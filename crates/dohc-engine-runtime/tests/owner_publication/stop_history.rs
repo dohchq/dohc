@@ -262,22 +262,23 @@ async fn a_stop_before_the_relay_history_arrives_lists_the_words_once_under_thei
         .await
         .unwrap()
         .moments;
-    let typed: Vec<Option<String>> = f
+    let typed: Vec<(usize, String)> = f
         .store
         .read_with(|conn| {
             let mut stmt = conn
                 .prepare(
-                    "SELECT m.author_json FROM moments m
+                    "SELECT b.text FROM moments m
                      JOIN blobs a ON a.sha256=m.after_blob_sha256
-                     LEFT JOIN blobs b ON b.sha256=m.before_blob_sha256
+                     JOIN blobs b ON b.sha256=m.before_blob_sha256
                      WHERE m.moment_id=?1 AND instr(a.text,'Pending edit 0')>0
-                       AND (b.text IS NULL OR instr(b.text,'Pending edit 0')=0)",
+                       AND instr(b.text,'Pending edit 0')=0",
                 )
                 .unwrap();
             listed
                 .iter()
-                .filter_map(|moment| {
-                    stmt.query_row([&moment.moment_id], |r| r.get(0))
+                .enumerate()
+                .filter_map(|(index, moment)| {
+                    stmt.query_row([&moment.moment_id], |r| Ok((index, r.get(0)?)))
                         .optional()
                         .transpose()
                 })
@@ -285,9 +286,35 @@ async fn a_stop_before_the_relay_history_arrives_lists_the_words_once_under_thei
         })
         .unwrap();
     assert_eq!(typed.len(), 1, "{listed:?}");
-    let authors: serde_json::Value = serde_json::from_str(typed[0].as_deref().unwrap()).unwrap();
+    let (index, before) = typed[0].clone();
+    let moment = &listed[index];
+    let authors: serde_json::Value =
+        serde_json::from_str(moment.author_json.as_deref().unwrap()).unwrap();
     assert_eq!(authors[0]["humanId"], OWNER_PERSON, "{authors}");
     assert_eq!(authors.as_array().unwrap().len(), 1, "{authors}");
+    actor
+        .versioned_text_write_indexed_with_history(
+            dohc_engine_domain::WriteText {
+                workspace_id: "workspace".into(),
+                version_id: "main".into(),
+                object_id: "object".into(),
+                path: moment.path.clone(),
+                text: before,
+                moment_id: "restore-before-stop".into(),
+                metadata_origin: "restore".into(),
+                metadata_summary: None,
+                metadata_correlation_id: None,
+                author_json: None,
+                now_ms: 50,
+                request_id: None,
+            },
+            f.root.path().to_owned(),
+            Some(moment.moment_id.clone()),
+            Arc::new(NoFaults),
+            CancellationToken::new(),
+        )
+        .await
+        .unwrap();
     host_owner.close().await.unwrap();
     supervisor.close_all().unwrap();
 }

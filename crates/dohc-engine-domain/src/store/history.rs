@@ -221,11 +221,18 @@ fn text_query(cursor: &HistoryCursor, limit: usize) -> (String, Vec<Box<dyn rusq
     } else {
         "idx_moments_history_time"
     };
+    let relay_copy = relay_copy("m", "r");
     // No payload column is selected, including for oversized live-document blobs.
     let mut sql = format!(
         "SELECT m.moment_order,m.moment_id,m.version_id,m.object_id,m.path,m.recorded_at_ms,m.operation, \
          COALESCE(m.after_content_kind,'text'),COALESCE(b.byte_length,bb.byte_length), \
-         m.metadata_origin,m.metadata_summary,m.metadata_correlation_id,m.author_json,COALESCE(m.sync_record_only,0),m.payload_before_path \
+         m.metadata_origin,m.metadata_summary,m.metadata_correlation_id, \
+         COALESCE((SELECT r.author_json FROM moments r WHERE r.workspace_id=m.workspace_id \
+             AND r.moment_order=(SELECT MIN(n.moment_order) FROM moments n \
+                 WHERE n.workspace_id=m.workspace_id AND n.object_id=m.object_id \
+                 AND n.moment_order>m.moment_order) \
+             AND r.moment_order<=?3 AND {relay_copy}),m.author_json), \
+         COALESCE(m.sync_record_only,0),m.payload_before_path \
          FROM moments m INDEXED BY {index} \
          LEFT JOIN blobs b ON b.sha256=m.after_blob_sha256 \
          LEFT JOIN binary_blobs bb ON bb.sha256=m.after_binary_sha256 \
@@ -256,17 +263,16 @@ fn text_query(cursor: &HistoryCursor, limit: usize) -> (String, Vec<Box<dyn rusq
             " AND NOT COALESCE((m.operation='write' \
                 AND m.payload_before_path=m.payload_after_path \
                 AND m.payload_before_content_kind=m.payload_after_content_kind \
-                AND m.payload_before_blob_sha256=m.payload_after_blob_sha256), 0) \
-             AND NOT (m.metadata_origin='ydoc' AND COALESCE(m.sync_record_only,0)=0 \
-                AND m.operation='write' AND instr(m.author_json,'\"kind\":\"unattributed\"')>0 \
-                AND EXISTS (SELECT 1 FROM moments r INDEXED BY idx_moments_object_order \
-                    WHERE r.workspace_id=m.workspace_id AND r.object_id=m.object_id \
-                    AND r.moment_order>m.moment_order AND r.moment_order<=?3 \
-                    AND r.version_id=m.version_id AND r.path=m.path AND r.operation='write' \
-                    AND r.sync_record_only=1 \
-                    AND r.payload_after_blob_sha256=m.payload_after_blob_sha256 \
-                    AND instr(r.author_json,'\"kind\":\"unattributed\"')=0))",
+                AND m.payload_before_blob_sha256=m.payload_after_blob_sha256), 0)",
         );
+        sql.push_str(&format!(
+            " AND NOT (COALESCE(m.sync_record_only,0)=1 AND EXISTS (SELECT 1 FROM moments l \
+                WHERE l.workspace_id=m.workspace_id AND l.moment_order=(SELECT MAX(p.moment_order) \
+                    FROM moments p WHERE p.workspace_id=m.workspace_id AND p.object_id=m.object_id \
+                    AND p.moment_order<m.moment_order) \
+                AND {}))",
+            relay_copy("l", "m")
+        ));
     }
     if let Some(position) = &cursor.text {
         sql.push_str(&format!(
@@ -283,6 +289,21 @@ fn text_query(cursor: &HistoryCursor, limit: usize) -> (String, Vec<Box<dyn rusq
     ));
     binds.push(Box::new(limit as i64));
     (sql, binds)
+}
+
+fn relay_copy(local: &str, relay: &str) -> String {
+    format!(
+        "{local}.metadata_origin='ydoc' AND COALESCE({local}.sync_record_only,0)=0 \
+         AND {local}.operation='write' \
+         AND instr(COALESCE({local}.author_json,''),'\"kind\":\"unattributed\"')>0 \
+         AND {relay}.sync_record_only=1 AND {relay}.operation='write' \
+         AND {relay}.author_json IS NOT NULL \
+         AND instr({relay}.author_json,'\"kind\":\"unattributed\"')=0 \
+         AND {relay}.version_id={local}.version_id AND {relay}.object_id={local}.object_id \
+         AND {relay}.path={local}.path AND {relay}.before_present={local}.before_present \
+         AND {relay}.payload_before_blob_sha256 IS {local}.payload_before_blob_sha256 \
+         AND {relay}.payload_after_blob_sha256={local}.payload_after_blob_sha256"
+    )
 }
 
 fn map_history_text_row(

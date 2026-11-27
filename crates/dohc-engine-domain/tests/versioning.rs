@@ -666,6 +666,75 @@ fn history_pages_skip_unchanged_writes_after_creation_and_resume() {
 }
 
 #[test]
+fn history_lists_a_relay_record_of_the_change_a_local_save_just_made_once_under_its_author() {
+    let scratch = ScratchDir::new().expect("scratch");
+    let db = engine_db_path(&scratch).expect("db");
+    let mut store = EngineStore::open(&db, 1).expect("open");
+    bootstrap(&mut store);
+    let unattributed = r#"[{"kind":"unattributed"}]"#;
+    let credited = r#"[{"humanId":"owner","humanName":"Owner","kind":"human"}]"#;
+    {
+        let mut vt = VersionedTextStore::new(&mut store);
+        for (moment_id, object, text, origin, at) in [
+            ("same-created", "same", "A\n", "user", 10),
+            ("same-stop", "same", "A\nC\n", "ydoc", 20),
+            ("other-created", "other", "A\n", "user", 10),
+            ("other-edited", "other", "B\n", "user", 15),
+            ("other-stop", "other", "C\n", "ydoc", 20),
+        ] {
+            let mut input = write("main", &format!("{object}.md"), text, moment_id, object, at);
+            input.metadata_origin = origin.into();
+            input.author_json = (origin == "ydoc").then(|| unattributed.into());
+            vt.write_text(&input, &NO_FAULTS).expect("write");
+        }
+    }
+    store
+        .write_with(&NO_FAULTS, |tx| {
+            for (local, relay, before_from) in [
+                ("same-stop", "same-relay", "same-stop"),
+                ("other-stop", "other-relay", "other-created"),
+            ] {
+                tx.execute_batch(&format!(
+                    "CREATE TEMP TABLE copied AS SELECT * FROM moments WHERE moment_id='{local}';
+                     UPDATE copied SET moment_id='{relay}', recorded_at_ms=15, metadata_origin='local-file',
+                       sync_record_only=1, author_json='{credited}',
+                       moment_order=(SELECT MAX(moment_order)+1 FROM moments),
+                       payload_before_blob_sha256=(SELECT payload_before_blob_sha256 FROM moments
+                         WHERE moment_id='{before_from}');
+                     INSERT INTO moments SELECT * FROM copied;
+                     DROP TABLE copied;"
+                ))
+                .expect("copy");
+            }
+            Ok::<_, StorageError>(())
+        })
+        .expect("relay records");
+    let mut vt = VersionedTextStore::new(&mut store);
+    fn listed(vt: &mut VersionedTextStore<'_>, object: &str) -> Vec<(String, Option<String>)> {
+        vt.history_page(WS, None, Some(object), None, 50, None)
+            .expect("page")
+            .moments
+            .into_iter()
+            .map(|row| (row.moment_id, row.author_json))
+            .collect()
+    }
+    assert_eq!(
+        listed(&mut vt, "same"),
+        [
+            ("same-stop".to_owned(), Some(credited.to_owned())),
+            ("same-created".to_owned(), None),
+        ]
+    );
+    assert_eq!(
+        listed(&mut vt, "other")
+            .into_iter()
+            .map(|(id, _)| id)
+            .collect::<Vec<_>>(),
+        ["other-stop", "other-relay", "other-edited", "other-created"]
+    );
+}
+
+#[test]
 fn delete_text_file_does_not_affect_sibling_fork() {
     let scratch = ScratchDir::new().expect("scratch");
     let db = engine_db_path(&scratch).expect("db");
