@@ -221,7 +221,7 @@ fn text_query(cursor: &HistoryCursor, limit: usize) -> (String, Vec<Box<dyn rusq
     } else {
         "idx_moments_history_time"
     };
-    let relay_copy = relay_copy("m", "r");
+    let next_is_relay_copy = relay_copy("m", "r");
     // No payload column is selected, including for oversized live-document blobs.
     let mut sql = format!(
         "SELECT m.moment_order,m.moment_id,m.version_id,m.object_id,m.path,m.recorded_at_ms,m.operation, \
@@ -231,7 +231,7 @@ fn text_query(cursor: &HistoryCursor, limit: usize) -> (String, Vec<Box<dyn rusq
              AND r.moment_order=(SELECT MIN(n.moment_order) FROM moments n \
                  WHERE n.workspace_id=m.workspace_id AND n.object_id=m.object_id \
                  AND n.moment_order>m.moment_order) \
-             AND r.moment_order<=?3 AND {relay_copy}),m.author_json), \
+             AND r.moment_order<=?3 AND {next_is_relay_copy}),m.author_json), \
          COALESCE(m.sync_record_only,0),m.payload_before_path \
          FROM moments m INDEXED BY {index} \
          LEFT JOIN blobs b ON b.sha256=m.after_blob_sha256 \
