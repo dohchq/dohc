@@ -256,7 +256,16 @@ fn text_query(cursor: &HistoryCursor, limit: usize) -> (String, Vec<Box<dyn rusq
             " AND NOT COALESCE((m.operation='write' \
                 AND m.payload_before_path=m.payload_after_path \
                 AND m.payload_before_content_kind=m.payload_after_content_kind \
-                AND m.payload_before_blob_sha256=m.payload_after_blob_sha256), 0)",
+                AND m.payload_before_blob_sha256=m.payload_after_blob_sha256), 0) \
+             AND NOT (m.metadata_origin='ydoc' AND COALESCE(m.sync_record_only,0)=0 \
+                AND m.operation='write' AND instr(m.author_json,'\"kind\":\"unattributed\"')>0 \
+                AND EXISTS (SELECT 1 FROM moments r INDEXED BY idx_moments_object_order \
+                    WHERE r.workspace_id=m.workspace_id AND r.object_id=m.object_id \
+                    AND r.moment_order>m.moment_order AND r.moment_order<=?3 \
+                    AND r.version_id=m.version_id AND r.path=m.path AND r.operation='write' \
+                    AND r.sync_record_only=1 \
+                    AND r.payload_after_blob_sha256=m.payload_after_blob_sha256 \
+                    AND instr(r.author_json,'\"kind\":\"unattributed\"')=0))",
         );
     }
     if let Some(position) = &cursor.text {
