@@ -4536,6 +4536,15 @@ mod tests {
     }
 
     fn canonical_image_scene(element_id: &str) -> String {
+        let (seed, bytes) = image_scene_seed(element_id);
+        let doc = dohc_engine_collab::Ydoc::wire();
+        doc.apply(&seed).expect("apply scene seed");
+        doc.fold_scene()
+            .portable_json_with_asset_bytes(&BTreeMap::from([("image-file".to_owned(), bytes)]))
+            .expect("project canonical scene")
+    }
+
+    fn image_scene_seed(element_id: &str) -> (Vec<u8>, Vec<u8>) {
         let source = serde_json::to_string(&json!({
             "type": "excalidraw",
             "version": 2,
@@ -4589,14 +4598,7 @@ mod tests {
         .expect("asset update");
         let seed = dohc_engine_collab::merge_updates(&[imported.initial_update, asset_update])
             .expect("scene seed");
-        let doc = dohc_engine_collab::Ydoc::wire();
-        doc.apply(&seed).expect("apply scene seed");
-        doc.fold_scene()
-            .portable_json_with_asset_bytes(&BTreeMap::from([(
-                "image-file".to_owned(),
-                file.bytes.clone(),
-            )]))
-            .expect("project canonical scene")
+        (seed, file.bytes.clone())
     }
 
     fn scene_conflict_store(
@@ -6252,6 +6254,68 @@ mod tests {
                 incoming_text,
             );
         }
+    }
+
+    #[test]
+    fn a_reviewed_drawing_successor_installs_from_the_portable_drawing() {
+        let current_text = canonical_scene("current-box");
+        let incoming_text = canonical_image_scene("incoming-image");
+        let (_scratch, mut store, key) = scene_conflict_store(&current_text, &incoming_text, None);
+        let local_claim = dohc_engine_collab::read_marker(&store, &key)
+            .expect("read local marker")
+            .and_then(|marker| marker.lineage_claim_id)
+            .expect("local claim");
+        let (reviewed, _) = image_scene_seed("incoming-image");
+        let doc = dohc_engine_collab::Ydoc::wire();
+        doc.apply(&reviewed).expect("apply reviewed drawing");
+        store
+            .write_with(&NoFaults, |tx| {
+                let claim = dohc_engine_storage::put_binary_blob(tx, &reviewed)?;
+                let vector = dohc_engine_storage::put_binary_blob(tx, &doc.encode_state_vector())?;
+                tx.execute(
+                    "UPDATE conflicts SET incoming_object_id='drawing-object' \
+                     WHERE conflict_id='scene-conflict'",
+                    [],
+                )
+                .map_err(StorageError::corrupt_public)?;
+                tx.execute(
+                    "INSERT INTO ydoc_inactive_lineages (workspace_id,version_id,object_id, \
+                     lineage_claim_id,parent_claim_id,disposition,content_kind,path,epoch_tag, \
+                     full_state_blob_sha256,state_vector_blob_sha256,open_conflict_id, \
+                     recorded_at_ms,updated_at_ms) VALUES ('ws','main','drawing-object',?1,?2, \
+                     'conflicting-successor','scene','drawing.excalidraw',?3,?1,?4, \
+                     'scene-conflict',12,12)",
+                    params![claim, local_claim, "e".repeat(64), vector],
+                )
+                .map_err(StorageError::corrupt_public)?;
+                Ok::<_, StorageError>(())
+            })
+            .expect("archive reviewed drawing");
+        let built = resolve_content_conflict(&mut store, "scene-conflict", "drawing-object", 20);
+        assert_eq!(
+            built
+                .validated
+                .payload
+                .lineage_transition
+                .as_ref()
+                .map(|transition| transition.predecessor_claim_id.as_str()),
+            Some(local_claim.as_str())
+        );
+        let loaded = dohc_engine_collab::load_persisted(&store, &key)
+            .expect("load drawing successor")
+            .expect("active drawing successor");
+        assert_eq!(
+            store
+                .read_with(|tx| crate::project_ydoc_with_store(
+                    tx,
+                    &key,
+                    &loaded.doc,
+                    ContentKind::Scene,
+                ))
+                .expect("project resolved drawing")
+                .content,
+            incoming_text,
+        );
     }
 
     #[test]

@@ -2386,3 +2386,76 @@ fn an_applied_review_of_an_edited_conversion_takes_its_latest_text_and_converges
     assert_eq!(text(&mut owner_store), EDITED_THERE);
     assert_eq!(note(&owner_store, &key), (2, EDITED_THERE.to_owned()));
 }
+
+#[test]
+fn a_merged_review_of_a_conversion_builds_on_it_and_the_converter_adopts_it() {
+    const MERGED: &str = "Merged on the reviewing desktop.\n";
+    let base = base_of(&[NOTE]);
+    let key = doc_key();
+    let (_owner_scratch, mut owner_store, carrier) = converted_owner(&base);
+    let (_peer_scratch, mut peer) = reviewing_peer(&owner_store, &base, &carrier, None);
+    let merged = resolve_review(
+        &mut peer,
+        ResolveConflictKind::ApplyMerged {
+            text: MERGED.to_owned(),
+        },
+        "moment-merged",
+    );
+    assert_eq!(predecessor_claim(&merged), successor_claim(&carrier));
+    put_text(&mut owner_store, MERGED);
+    receive(&peer, &mut owner_store, &merged, "peer").unwrap();
+    assert_eq!(open_reviews(&owner_store), 0);
+    assert_eq!(claim(&owner_store, &key), Some(successor_claim(&merged)));
+    assert_eq!(claim(&peer, &key), claim(&owner_store, &key));
+    assert_eq!(text(&mut owner_store), MERGED);
+    assert_eq!(note(&owner_store, &key), (2, MERGED.to_owned()));
+}
+
+#[test]
+fn a_kept_review_of_a_conversion_with_a_deletion_there_is_reviewed_there() {
+    const DELETED: &str = "A .\n";
+    let base = base_of(&[NOTE]);
+    let key = doc_key();
+    let (_owner_scratch, mut owner_store, carrier) = converted_owner(&base);
+    let later = later_edit(&mut owner_store, &key, DELETED);
+    let (_peer_scratch, mut peer) = reviewing_peer(&owner_store, &base, &carrier, Some(&later));
+    let kept = resolve_review(&mut peer, ResolveConflictKind::KeepCurrent, "moment-kept");
+    assert_eq!(predecessor_claim(&kept), successor_claim(&carrier));
+    put_text(&mut owner_store, KEPT_HERE);
+    receive(&peer, &mut owner_store, &kept, "peer").unwrap();
+    assert_eq!(open_reviews(&owner_store), 1);
+    assert_eq!(claim(&owner_store, &key), Some(successor_claim(&carrier)));
+    assert_eq!(text(&mut owner_store), DELETED);
+    assert_eq!(note(&owner_store, &key), (2, DELETED.to_owned()));
+}
+
+#[test]
+fn a_late_edit_of_the_old_note_after_adopting_a_kept_review_is_recovered() {
+    let base = base_of(&[NOTE]);
+    let (_owner_scratch, mut owner_store, key, carrier) = converted_peer(&base);
+    let (_peer_scratch, mut peer) = reviewing_peer(&owner_store, &base, &carrier, None);
+    let kept = resolve_review(&mut peer, ResolveConflictKind::KeepCurrent, "moment-kept");
+    put_text(&mut owner_store, KEPT_HERE);
+    receive(&peer, &mut owner_store, &kept, "peer").unwrap();
+    assert_eq!(claim(&owner_store, &key), Some(successor_claim(&kept)));
+    let typed = typed_on_replaced(&owner_store, &base, &carrier, "joiner");
+    let outcome = pull(&relay(vec![typed]), &mut owner_store, &NoLiveLeases);
+    assert!(
+        matches!(outcome, SyncPassOutcome::Complete { .. }),
+        "{outcome:?}"
+    );
+    assert_eq!(claim(&owner_store, &key), Some(successor_claim(&kept)));
+    assert_eq!(text(&mut owner_store), KEPT_HERE);
+    assert_eq!(note(&owner_store, &key), (2, KEPT_HERE.to_owned()));
+    let recovered: Vec<String> = owner_store
+        .read_with(|conn| {
+            conn.prepare(
+                "SELECT b.text FROM snapshots s JOIN blobs b ON b.sha256=s.blob_sha256 \
+                 WHERE s.metadata_correlation_id GLOB 'ydoc-inactive-recovery:*'",
+            )?
+            .query_map([], |row| row.get(0))?
+            .collect::<Result<Vec<String>, _>>()
+        })
+        .unwrap();
+    assert_eq!(recovered, vec![STALE.to_owned()]);
+}
