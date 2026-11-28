@@ -1,8 +1,9 @@
 use std::collections::BTreeSet;
 
 use dohc_engine_collab::{
-    ContentKind, DocKey, LineageClaimStatus, SuccessorAuthor, SuccessorBase, SuccessorIdentity,
-    SuccessorIdentityInput, SuccessorInstallOutcome, SuccessorReplacement, fresh_successor_base,
+    ContentKind, DocKey, IncomingBase, LineageClaimStatus, SuccessorAuthor, SuccessorBase,
+    SuccessorIdentity, SuccessorIdentityInput, SuccessorInstallOutcome, SuccessorReplacement,
+    fresh_successor_base,
 };
 use dohc_engine_domain::{
     CollectionRecordApplyFacts, ConflictChoice, ConflictContentKind, ConflictFileState,
@@ -229,7 +230,8 @@ enum LocalLineagePlan {
         predecessor_state_vector_sha256: String,
         predecessor_delete_set_sha256: String,
         path: String,
-        successor: SuccessorBase,
+        successor: Box<SuccessorBase>,
+        reviewed_local_predecessor: Option<(String, String)>,
     },
     ExactArchive {
         key: DocKey,
@@ -3315,8 +3317,12 @@ fn archive_conflicting_successor(
 pub fn prepare_local_conflict_resolve_v1_in_tx(
     tx: &Transaction<'_>,
     input: &ResolveTextConflict,
-    conflict: &TextConflict,
+    conflict: &mut TextConflict,
 ) -> Result<PreparedLocalConflictResolveV1, SyncError> {
+    if matches!(input.resolution, ResolveConflictKind::ApplyIncoming) {
+        refresh_reviewed_incoming(tx, conflict)?;
+    }
+    let conflict = &*conflict;
     let (current_binary_updated_at_ms, incoming_binary_updated_at_ms) = tx
         .query_row(
             "SELECT current_updated_at_ms,incoming_updated_at_ms FROM conflicts \
@@ -3462,11 +3468,12 @@ pub fn commit_local_conflict_resolve_v1_in_tx(
             predecessor_state_vector_sha256,
             path,
             successor,
+            reviewed_local_predecessor,
             ..
         } => {
             let scene_result = scene_successor_result(tx, successor)?;
             installed_record_facts(
-                dohc_engine_collab::replace_lineage_with_successor_in_tx(
+                dohc_engine_collab::replace_reviewed_lineage_with_successor_in_tx(
                     tx,
                     SuccessorReplacement {
                         key,
@@ -3482,6 +3489,9 @@ pub fn commit_local_conflict_resolve_v1_in_tx(
                         },
                         now_ms: result.conflict.updated_at_ms,
                     },
+                    reviewed_local_predecessor
+                        .as_ref()
+                        .map(|(claim, vector)| (claim.as_str(), vector.as_str())),
                 )
                 .map_err(map_successor_collab_error)?,
             )
@@ -3858,15 +3868,47 @@ fn prepare_local_lineage_in_tx(
             Ok(LocalLineagePlan::UnclaimedRetire { key })
         }
         LineageClaimStatus::Exact => {
-            let predecessor_claim_id = marker
+            let local_claim_id = marker
                 .lineage_claim_id
                 .clone()
                 .ok_or_else(|| corrupt_local("exact Y.Doc lineage is missing its claim ID"))?;
+            let reviewed = if result_is_same_text_object {
+                reviewed_successor(tx, &key, &conflict.conflict_id, &local_claim_id)?
+            } else {
+                None
+            };
+            let reviewed_doc = reviewed
+                .as_ref()
+                .map(|reviewed| {
+                    let state = if payload.chosen_from == ResolveChoiceV1::Incoming {
+                        &reviewed.current
+                    } else {
+                        &reviewed.arrived
+                    };
+                    IncomingBase::new(state)
+                        .into_doc()
+                        .map_err(map_successor_collab_error)
+                })
+                .transpose()?;
+            let predecessor = reviewed_doc.as_ref().unwrap_or(&doc);
             let predecessor_delete_set_sha256 =
-                dohc_engine_storage::hex_sha256(&doc.encode_delete_set());
-            let predecessor_state_vector = doc.encode_state_vector();
+                dohc_engine_storage::hex_sha256(&predecessor.encode_delete_set());
             let predecessor_state_vector_sha256 =
-                dohc_engine_storage::hex_sha256(&predecessor_state_vector);
+                dohc_engine_storage::hex_sha256(&predecessor.encode_state_vector());
+            let schema_version = doc
+                .note_schema_version()
+                .max(predecessor.note_schema_version());
+            let (predecessor_claim_id, content_kind, reviewed_local_predecessor) = match reviewed {
+                Some(reviewed) => (
+                    reviewed.claim,
+                    reviewed.content_kind,
+                    Some((
+                        local_claim_id,
+                        dohc_engine_storage::hex_sha256(&doc.encode_state_vector()),
+                    )),
+                ),
+                None => (local_claim_id, marker.content_kind, None),
+            };
             if result_is_same_text_object {
                 if current.content_kind != HeadContentKindV1::Text {
                     return Err(corrupt_local(
@@ -3885,10 +3927,10 @@ fn prepare_local_lineage_in_tx(
                         artifact_op_kind: "conflict.resolve",
                         artifact_id: &payload.conflict_id,
                         artifact_preimage_sha256: &current.blob_sha256,
-                        content_kind: marker.content_kind,
+                        content_kind,
                         result_sha256: &result.blob_sha256,
                     },
-                    doc.note_schema_version(),
+                    schema_version,
                 );
                 let successor = fresh_successor_base(
                     &identity,
@@ -3910,7 +3952,8 @@ fn prepare_local_lineage_in_tx(
                     predecessor_state_vector_sha256,
                     predecessor_delete_set_sha256,
                     path: payload.paths[result.path_ref].clone(),
-                    successor,
+                    successor: Box::new(successor),
+                    reviewed_local_predecessor,
                 })
             } else {
                 Ok(LocalLineagePlan::ExactArchive {
@@ -3992,6 +4035,100 @@ fn prepare_retired_incoming_lineage_in_tx(
             .ok_or_else(|| corrupt_local("kept text has no canonical body"))?
             .to_owned(),
     })
+}
+
+struct ReviewedSuccessor {
+    claim: String,
+    content_kind: ContentKind,
+    arrived: Vec<u8>,
+    current: Vec<u8>,
+}
+
+fn reviewed_successor(
+    tx: &Transaction<'_>,
+    key: &DocKey,
+    conflict_id: &str,
+    local_claim_id: &str,
+) -> Result<Option<ReviewedSuccessor>, SyncError> {
+    let row = tx
+        .query_row(
+            "SELECT l.lineage_claim_id,l.content_kind,a.bytes,c.bytes \
+             FROM ydoc_inactive_lineages l \
+             JOIN binary_blobs a ON a.sha256=l.lineage_claim_id \
+             JOIN binary_blobs c ON c.sha256=l.full_state_blob_sha256 \
+             WHERE l.workspace_id=?1 AND l.version_id=?2 AND l.object_id=?3 \
+               AND l.open_conflict_id=?4 AND l.parent_claim_id=?5 \
+               AND l.disposition='conflicting-successor'",
+            params![
+                key.workspace_id,
+                key.version_id,
+                key.object_id,
+                conflict_id,
+                local_claim_id
+            ],
+            |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, Vec<u8>>(2)?,
+                    row.get::<_, Vec<u8>>(3)?,
+                ))
+            },
+        )
+        .optional()
+        .map_err(SyncError::corrupt)?;
+    row.map(|(claim, kind, arrived, current)| {
+        Ok(ReviewedSuccessor {
+            claim,
+            content_kind: ContentKind::parse(&kind).map_err(map_local_collab_error)?,
+            arrived,
+            current,
+        })
+    })
+    .transpose()
+}
+
+fn refresh_reviewed_incoming(
+    tx: &Transaction<'_>,
+    conflict: &mut TextConflict,
+) -> Result<(), SyncError> {
+    let (Some(current), Some(incoming)) = (
+        conflict.current.snapshot.as_ref(),
+        conflict.incoming.snapshot.as_ref(),
+    ) else {
+        return Ok(());
+    };
+    if current.object_id != incoming.object_id {
+        return Ok(());
+    }
+    let key = DocKey::new(
+        &conflict.workspace_id,
+        &conflict.target_version_id,
+        &current.object_id,
+    )
+    .map_err(|_| SyncError::InvalidInput {
+        reason: "conflict.resolve Y.Doc coordinates are invalid",
+    })?;
+    let Some(local_claim_id) = dohc_engine_collab::read_marker_in(tx, &key)
+        .map_err(map_local_collab_error)?
+        .and_then(|marker| marker.lineage_claim_id)
+    else {
+        return Ok(());
+    };
+    let Some(reviewed) = reviewed_successor(tx, &key, &conflict.conflict_id, &local_claim_id)?
+    else {
+        return Ok(());
+    };
+    let doc = IncomingBase::new(&reviewed.current)
+        .into_doc()
+        .map_err(map_successor_collab_error)?;
+    let text =
+        crate::ydoc_apply::project_ydoc_with_store(tx, &key, &doc, reviewed.content_kind)?.content;
+    if let Some(incoming) = conflict.incoming.snapshot.as_mut() {
+        incoming.blob_sha256 = dohc_engine_storage::hex_sha256(text.as_bytes());
+        incoming.text = text;
+    }
+    Ok(())
 }
 
 fn lineage_transition(plan: &LocalLineagePlan) -> Result<Option<LineageTransitionV1>, SyncError> {
