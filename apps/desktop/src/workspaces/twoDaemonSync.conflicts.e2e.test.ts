@@ -129,18 +129,8 @@ it.skipIf(engine.missing)(
       await pull(daemonB);
       await pull(daemonA);
       expect(await daemonA.capture.countOpenConflicts(), "A after review resolution").toBe(0);
-      const { conflicts: peerReviews } = await daemonB.capture.listOpenConflictsPage();
-      expect(peerReviews).toHaveLength(1);
-      expect(peerReviews[0]).toMatchObject({
-        path,
-        current: { text: textB },
-        incoming: { text: liveA },
-      });
-      await daemonB.capture.resolveConflict(peerReviews[0]!.id, { kind: "apply-incoming" });
-      expect((await pushUntilDrained(daemonB.relay)).pushed).toBeGreaterThan(0);
-      await pull(daemonA);
-      await pull(daemonB);
       expect(await daemonB.capture.countOpenConflicts(), "B after review resolution").toBe(0);
+      expect(await readFile(join(rootB, path), "utf8")).toBe(liveA);
       const editorA = await openEditor(daemonA, path);
       editors.push(editorA);
       const editorB = await openEditor(daemonB, path);

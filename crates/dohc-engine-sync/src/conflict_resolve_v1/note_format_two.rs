@@ -131,7 +131,8 @@ pub fn convert_note_to_format_two_in_tx(
             predecessor_state_vector_sha256: predecessor_state_vector_sha256.clone(),
             predecessor_delete_set_sha256,
             path: path.clone(),
-            successor: successor.clone(),
+            successor: Box::new(successor.clone()),
+            reviewed_local_predecessor: None,
         })?,
         exported_before: None,
     })?;

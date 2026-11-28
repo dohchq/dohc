@@ -1,8 +1,9 @@
 use std::collections::BTreeSet;
 
 use dohc_engine_collab::{
-    ContentKind, DocKey, LineageClaimStatus, SuccessorAuthor, SuccessorBase, SuccessorIdentity,
-    SuccessorIdentityInput, SuccessorInstallOutcome, SuccessorReplacement, fresh_successor_base,
+    ContentKind, DocKey, IncomingBase, LineageClaimStatus, SuccessorAuthor, SuccessorBase,
+    SuccessorIdentity, SuccessorIdentityInput, SuccessorInstallOutcome, SuccessorReplacement,
+    fresh_successor_base,
 };
 use dohc_engine_domain::{
     CollectionRecordApplyFacts, ConflictChoice, ConflictContentKind, ConflictFileState,
@@ -229,7 +230,8 @@ enum LocalLineagePlan {
         predecessor_state_vector_sha256: String,
         predecessor_delete_set_sha256: String,
         path: String,
-        successor: SuccessorBase,
+        successor: Box<SuccessorBase>,
+        reviewed_local_predecessor: Option<(String, String)>,
     },
     ExactArchive {
         key: DocKey,
@@ -3315,8 +3317,10 @@ fn archive_conflicting_successor(
 pub fn prepare_local_conflict_resolve_v1_in_tx(
     tx: &Transaction<'_>,
     input: &ResolveTextConflict,
-    conflict: &TextConflict,
+    conflict: &mut TextConflict,
 ) -> Result<PreparedLocalConflictResolveV1, SyncError> {
+    let reviewed = reviewed_successor(tx, input, conflict)?;
+    let conflict = &*conflict;
     let (current_binary_updated_at_ms, incoming_binary_updated_at_ms) = tx
         .query_row(
             "SELECT current_updated_at_ms,incoming_updated_at_ms FROM conflicts \
@@ -3395,7 +3399,8 @@ pub fn prepare_local_conflict_resolve_v1_in_tx(
         lineage_transition: None,
         exported_before: None,
     };
-    let lineage = prepare_local_lineage_in_tx(tx, conflict, &payload, result_text.as_deref())?;
+    let lineage =
+        prepare_local_lineage_in_tx(tx, conflict, &payload, result_text.as_deref(), reviewed)?;
     payload.lineage_transition = lineage_transition(&lineage)?;
     if payload.lineage_transition.is_none()
         && let Some(current) = payload.current.present()
@@ -3462,11 +3467,12 @@ pub fn commit_local_conflict_resolve_v1_in_tx(
             predecessor_state_vector_sha256,
             path,
             successor,
+            reviewed_local_predecessor,
             ..
         } => {
             let scene_result = scene_successor_result(tx, successor)?;
             installed_record_facts(
-                dohc_engine_collab::replace_lineage_with_successor_in_tx(
+                dohc_engine_collab::replace_reviewed_lineage_with_successor_in_tx(
                     tx,
                     SuccessorReplacement {
                         key,
@@ -3482,6 +3488,9 @@ pub fn commit_local_conflict_resolve_v1_in_tx(
                         },
                         now_ms: result.conflict.updated_at_ms,
                     },
+                    reviewed_local_predecessor
+                        .as_ref()
+                        .map(|(claim, vector)| (claim.as_str(), vector.as_str())),
                 )
                 .map_err(map_successor_collab_error)?,
             )
@@ -3783,6 +3792,7 @@ fn prepare_local_lineage_in_tx(
     conflict: &TextConflict,
     payload: &ConflictResolveV1,
     result_text: Option<&str>,
+    reviewed: Option<ReviewedSuccessor>,
 ) -> Result<LocalLineagePlan, SyncError> {
     let Some(current) = payload.current.present() else {
         return prepare_retired_incoming_lineage_in_tx(tx, payload, result_text);
@@ -3858,15 +3868,30 @@ fn prepare_local_lineage_in_tx(
             Ok(LocalLineagePlan::UnclaimedRetire { key })
         }
         LineageClaimStatus::Exact => {
-            let predecessor_claim_id = marker
+            let local_claim_id = marker
                 .lineage_claim_id
                 .clone()
                 .ok_or_else(|| corrupt_local("exact Y.Doc lineage is missing its claim ID"))?;
+            let reviewed = reviewed.filter(|_| result_is_same_text_object);
+            let predecessor = reviewed.as_ref().map_or(&doc, |reviewed| &reviewed.doc);
             let predecessor_delete_set_sha256 =
-                dohc_engine_storage::hex_sha256(&doc.encode_delete_set());
-            let predecessor_state_vector = doc.encode_state_vector();
+                dohc_engine_storage::hex_sha256(&predecessor.encode_delete_set());
             let predecessor_state_vector_sha256 =
-                dohc_engine_storage::hex_sha256(&predecessor_state_vector);
+                dohc_engine_storage::hex_sha256(&predecessor.encode_state_vector());
+            let schema_version = doc
+                .note_schema_version()
+                .max(predecessor.note_schema_version());
+            let (predecessor_claim_id, content_kind, reviewed_local_predecessor) = match reviewed {
+                Some(reviewed) => (
+                    reviewed.claim,
+                    reviewed.content_kind,
+                    Some((
+                        local_claim_id,
+                        dohc_engine_storage::hex_sha256(&doc.encode_state_vector()),
+                    )),
+                ),
+                None => (local_claim_id, marker.content_kind, None),
+            };
             if result_is_same_text_object {
                 if current.content_kind != HeadContentKindV1::Text {
                     return Err(corrupt_local(
@@ -3885,10 +3910,10 @@ fn prepare_local_lineage_in_tx(
                         artifact_op_kind: "conflict.resolve",
                         artifact_id: &payload.conflict_id,
                         artifact_preimage_sha256: &current.blob_sha256,
-                        content_kind: marker.content_kind,
+                        content_kind,
                         result_sha256: &result.blob_sha256,
                     },
-                    doc.note_schema_version(),
+                    schema_version,
                 );
                 let successor = fresh_successor_base(
                     &identity,
@@ -3910,7 +3935,8 @@ fn prepare_local_lineage_in_tx(
                     predecessor_state_vector_sha256,
                     predecessor_delete_set_sha256,
                     path: payload.paths[result.path_ref].clone(),
-                    successor,
+                    successor: Box::new(successor),
+                    reviewed_local_predecessor,
                 })
             } else {
                 Ok(LocalLineagePlan::ExactArchive {
@@ -3992,6 +4018,120 @@ fn prepare_retired_incoming_lineage_in_tx(
             .ok_or_else(|| corrupt_local("kept text has no canonical body"))?
             .to_owned(),
     })
+}
+
+struct ReviewedSuccessor {
+    claim: String,
+    content_kind: ContentKind,
+    doc: dohc_engine_collab::Ydoc,
+}
+
+fn reviewed_successor(
+    tx: &Transaction<'_>,
+    input: &ResolveTextConflict,
+    conflict: &mut TextConflict,
+) -> Result<Option<ReviewedSuccessor>, SyncError> {
+    let (object_id, stored_text) = match (
+        conflict.current.snapshot.as_ref(),
+        conflict.incoming.snapshot.as_ref(),
+    ) {
+        (Some(current), Some(incoming))
+            if current.object_id == incoming.object_id
+                && conflict.current.path == conflict.incoming.path =>
+        {
+            (current.object_id.clone(), incoming.text.clone())
+        }
+        _ => return Ok(None),
+    };
+    let key = DocKey::new(
+        &conflict.workspace_id,
+        &conflict.target_version_id,
+        &object_id,
+    )
+    .map_err(|_| SyncError::InvalidInput {
+        reason: "conflict.resolve Y.Doc coordinates are invalid",
+    })?;
+    let Some(marker) =
+        dohc_engine_collab::read_marker_in(tx, &key).map_err(map_local_collab_error)?
+    else {
+        return Ok(None);
+    };
+    let Some(local_claim_id) = marker.lineage_claim_id.filter(|_| {
+        marker.lineage_claim_status == LineageClaimStatus::Exact
+            && marker
+                .path
+                .as_deref()
+                .is_none_or(|path| path == conflict.current.path)
+    }) else {
+        return Ok(None);
+    };
+    let Some((claim, kind, full_state)) = tx
+        .query_row(
+            "SELECT lineage_claim_id,content_kind,full_state_blob_sha256 \
+             FROM ydoc_inactive_lineages \
+             WHERE workspace_id=?1 AND version_id=?2 AND object_id=?3 \
+               AND open_conflict_id=?4 AND parent_claim_id=?5 \
+               AND disposition='conflicting-successor' AND content_kind<>'scene' \
+             ORDER BY lineage_claim_id LIMIT 1",
+            params![
+                key.workspace_id,
+                key.version_id,
+                key.object_id,
+                conflict.conflict_id,
+                local_claim_id
+            ],
+            |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, String>(2)?,
+                ))
+            },
+        )
+        .optional()
+        .map_err(SyncError::corrupt)?
+    else {
+        return Ok(None);
+    };
+    let content_kind = ContentKind::parse(&kind).map_err(map_local_collab_error)?;
+    if matches!(input.resolution, ResolveConflictKind::ApplyIncoming) && full_state != claim {
+        let doc = reviewed_doc(tx, &full_state)?;
+        if !doc.has_pending_dependencies() {
+            let projection = doc
+                .project(content_kind)
+                .map_err(map_successor_collab_error)?
+                .content;
+            let text = if content_kind == ContentKind::Richdoc {
+                doc.settled_markdown_source(&projection, || Ok::<_, SyncError>(Some(stored_text)))?
+                    .unwrap_or(projection)
+            } else {
+                projection
+            };
+            if let Some(incoming) = conflict.incoming.snapshot.as_mut() {
+                incoming.blob_sha256 = dohc_engine_storage::hex_sha256(text.as_bytes());
+                incoming.text = text;
+            }
+            return Ok(Some(ReviewedSuccessor {
+                claim,
+                content_kind,
+                doc,
+            }));
+        }
+    }
+    Ok(Some(ReviewedSuccessor {
+        doc: reviewed_doc(tx, &claim)?,
+        claim,
+        content_kind,
+    }))
+}
+
+fn reviewed_doc(tx: &Transaction<'_>, sha: &str) -> Result<dohc_engine_collab::Ydoc, SyncError> {
+    let bytes = dohc_engine_storage::get_binary_blob(tx, sha)
+        .map_err(SyncError::Storage)?
+        .ok_or_else(|| corrupt_local("reviewed successor state is missing"))?;
+    IncomingBase::new(&bytes)
+        .into_doc()
+        .map_err(map_successor_collab_error)
 }
 
 fn lineage_transition(plan: &LocalLineagePlan) -> Result<Option<LineageTransitionV1>, SyncError> {
@@ -4399,6 +4539,15 @@ mod tests {
     }
 
     fn canonical_image_scene(element_id: &str) -> String {
+        let (seed, bytes) = image_scene_seed(element_id);
+        let doc = dohc_engine_collab::Ydoc::wire();
+        doc.apply(&seed).expect("apply scene seed");
+        doc.fold_scene()
+            .portable_json_with_asset_bytes(&BTreeMap::from([("image-file".to_owned(), bytes)]))
+            .expect("project canonical scene")
+    }
+
+    fn image_scene_seed(element_id: &str) -> (Vec<u8>, Vec<u8>) {
         let source = serde_json::to_string(&json!({
             "type": "excalidraw",
             "version": 2,
@@ -4452,14 +4601,7 @@ mod tests {
         .expect("asset update");
         let seed = dohc_engine_collab::merge_updates(&[imported.initial_update, asset_update])
             .expect("scene seed");
-        let doc = dohc_engine_collab::Ydoc::wire();
-        doc.apply(&seed).expect("apply scene seed");
-        doc.fold_scene()
-            .portable_json_with_asset_bytes(&BTreeMap::from([(
-                "image-file".to_owned(),
-                file.bytes.clone(),
-            )]))
-            .expect("project canonical scene")
+        (seed, file.bytes.clone())
     }
 
     fn scene_conflict_store(
@@ -6114,6 +6256,267 @@ mod tests {
                     .content,
                 incoming_text,
             );
+        }
+    }
+
+    #[test]
+    fn a_reviewed_drawing_successor_installs_from_the_portable_drawing() {
+        let current_text = canonical_scene("current-box");
+        let incoming_text = canonical_image_scene("incoming-image");
+        let (_scratch, mut store, key) = scene_conflict_store(&current_text, &incoming_text, None);
+        let local_claim = dohc_engine_collab::read_marker(&store, &key)
+            .expect("read local marker")
+            .and_then(|marker| marker.lineage_claim_id)
+            .expect("local claim");
+        let (reviewed, _) = image_scene_seed("incoming-image");
+        let doc = dohc_engine_collab::Ydoc::wire();
+        doc.apply(&reviewed).expect("apply reviewed drawing");
+        store
+            .write_with(&NoFaults, |tx| {
+                let claim = dohc_engine_storage::put_binary_blob(tx, &reviewed)?;
+                let vector = dohc_engine_storage::put_binary_blob(tx, &doc.encode_state_vector())?;
+                tx.execute(
+                    "UPDATE conflicts SET incoming_object_id='drawing-object' \
+                     WHERE conflict_id='scene-conflict'",
+                    [],
+                )
+                .map_err(StorageError::corrupt_public)?;
+                tx.execute(
+                    "INSERT INTO ydoc_inactive_lineages (workspace_id,version_id,object_id, \
+                     lineage_claim_id,parent_claim_id,disposition,content_kind,path,epoch_tag, \
+                     full_state_blob_sha256,state_vector_blob_sha256,open_conflict_id, \
+                     recorded_at_ms,updated_at_ms) VALUES ('ws','main','drawing-object',?1,?2, \
+                     'conflicting-successor','scene','drawing.excalidraw',?3,?1,?4, \
+                     'scene-conflict',12,12)",
+                    params![claim, local_claim, "e".repeat(64), vector],
+                )
+                .map_err(StorageError::corrupt_public)?;
+                Ok::<_, StorageError>(())
+            })
+            .expect("archive reviewed drawing");
+        let built = resolve_content_conflict(&mut store, "scene-conflict", "drawing-object", 20);
+        assert_eq!(
+            built
+                .validated
+                .payload
+                .lineage_transition
+                .as_ref()
+                .map(|transition| transition.predecessor_claim_id.as_str()),
+            Some(local_claim.as_str())
+        );
+        let loaded = dohc_engine_collab::load_persisted(&store, &key)
+            .expect("load drawing successor")
+            .expect("active drawing successor");
+        assert_eq!(
+            store
+                .read_with(|tx| crate::project_ydoc_with_store(
+                    tx,
+                    &key,
+                    &loaded.doc,
+                    ContentKind::Scene,
+                ))
+                .expect("project resolved drawing")
+                .content,
+            incoming_text,
+        );
+    }
+
+    fn open_conflict_ids(store: &EngineStore) -> Vec<String> {
+        store
+            .read_with(|conn| {
+                conn.prepare("SELECT conflict_id FROM conflicts WHERE status='open'")?
+                    .query_map([], |row| row.get(0))?
+                    .collect::<Result<Vec<String>, _>>()
+            })
+            .expect("open conflicts")
+    }
+
+    fn local_claim(store: &EngineStore, key: &DocKey) -> String {
+        dohc_engine_collab::read_marker(store, key)
+            .expect("read marker")
+            .and_then(|marker| marker.lineage_claim_id)
+            .expect("local claim")
+    }
+
+    #[test]
+    fn an_applied_review_of_an_unedited_raw_html_note_keeps_its_bytes_and_is_adopted() {
+        const CURRENT: &str = "Current note.\n";
+        const HTML: &str = "<div>Source meaning stays in this file</div>\n";
+        let (_a_scratch, mut a, key) =
+            content_conflict_store(CURRENT, HTML, None, ContentKind::Richdoc);
+        let predecessor = a
+            .get_binary_blob(&local_claim(&a, &key))
+            .expect("read predecessor")
+            .expect("predecessor");
+        let built = resolve_content_conflict(&mut a, "document-conflict", "document-object", 20);
+        let (_b_scratch, mut b, _) =
+            content_conflict_store(CURRENT, HTML, Some(&predecessor), ContentKind::Richdoc);
+        b.write_with(&NoFaults, |tx| {
+            tx.execute(
+                "DELETE FROM conflicts WHERE conflict_id='document-conflict'",
+                [],
+            )
+            .map_err(StorageError::persist_public)?;
+            Ok::<_, StorageError>(())
+        })
+        .expect("B never saw A's conflict");
+        VersionedTextStore::new(&mut b)
+            .write_text(
+                &WriteText {
+                    workspace_id: "ws".to_owned(),
+                    version_id: "main".to_owned(),
+                    object_id: "document-object".to_owned(),
+                    path: "doc.md".to_owned(),
+                    text: "Edited on B.\n".to_owned(),
+                    moment_id: "moment-b-edit".to_owned(),
+                    metadata_origin: "api".to_owned(),
+                    metadata_summary: None,
+                    metadata_correlation_id: None,
+                    author_json: None,
+                    now_ms: 15,
+                    request_id: None,
+                },
+                &NoFaults,
+            )
+            .expect("edit on B");
+        copy_resolution_roots(&a, &mut b, &built);
+        import_text_keep(&mut b, &built);
+        let [review] = open_conflict_ids(&b).try_into().expect("one review on B");
+        let answer = resolve_content_conflict(&mut b, &review, "document-object", 30);
+        let file = |store: &mut EngineStore| {
+            VersionedTextStore::new(store)
+                .read_text("ws", "main", "doc.md")
+                .expect("read file")
+                .expect("file")
+                .text
+        };
+        assert_eq!(file(&mut b), HTML);
+        copy_resolution_roots(&b, &mut a, &answer);
+        import_text_keep(&mut a, &answer);
+        assert_eq!(open_conflict_ids(&a), Vec::<String>::new());
+        assert_eq!(local_claim(&a, &key), local_claim(&b, &key));
+        assert_eq!(file(&mut a), HTML);
+    }
+
+    fn finds_reviewed_successor(store: &mut EngineStore) -> bool {
+        let input = ResolveTextConflict {
+            workspace_id: "ws".to_owned(),
+            conflict_id: "document-conflict".to_owned(),
+            resolution: ResolveConflictKind::ApplyIncoming,
+            object_id: "document-object".to_owned(),
+            write_moment_id: "moment-look".to_owned(),
+            delete_moment_id: "moment-look-delete".to_owned(),
+            metadata_origin: "sync".to_owned(),
+            metadata_summary: None,
+            metadata_correlation_id: None,
+            author_json: None,
+            now_ms: 20,
+            request_id: None,
+            conflict_answer_budget_bytes: usize::MAX,
+        };
+        let found = RefCell::new(None);
+        let looked = VersionedTextStore::new(store).resolve_text_conflict_with(
+            &input,
+            &NoFaults,
+            |tx, conflict, _| {
+                let reviewed = reviewed_successor(tx, &input, conflict);
+                *found.borrow_mut() = Some(reviewed.map_err(sync_as_domain)?.is_some());
+                Err::<(), _>(dohc_engine_domain::DomainError::InvalidInput {
+                    reason: "only look",
+                })
+            },
+            |_, _, ()| Ok(()),
+        );
+        assert!(looked.is_err());
+        found
+            .into_inner()
+            .expect("looked up the reviewed successor")
+    }
+
+    #[test]
+    fn a_successor_off_this_review_or_lineage_keeps_the_local_predecessor() {
+        for case in [
+            "this review",
+            "another review",
+            "another lineage",
+            "unclaimed here",
+            "moved here",
+        ] {
+            let (_scratch, mut store, key) = content_conflict_store(
+                "Current note.\n",
+                "Incoming note.\n",
+                None,
+                ContentKind::Richdoc,
+            );
+            let local = local_claim(&store, &key);
+            store
+                .write_with(&NoFaults, |tx| {
+                    tx.execute(
+                        "UPDATE conflicts SET incoming_object_id='document-object' \
+                         WHERE conflict_id='document-conflict'",
+                        [],
+                    )
+                    .map_err(StorageError::corrupt_public)?;
+                    let doc = dohc_engine_collab::Ydoc::wire();
+                    doc.rewrite_content_to_markdown(ContentKind::Richdoc, "Reviewed there.\n")
+                        .expect("reviewed text");
+                    let claim = dohc_engine_storage::put_binary_blob(tx, &doc.encode_full_state())?;
+                    let vector =
+                        dohc_engine_storage::put_binary_blob(tx, &doc.encode_state_vector())?;
+                    let parent = if case == "another lineage" {
+                        &vector
+                    } else {
+                        &local
+                    };
+                    let review = (case != "another review").then_some("document-conflict");
+                    tx.execute(
+                        "INSERT INTO ydoc_inactive_lineages (workspace_id,version_id,object_id, \
+                         lineage_claim_id,parent_claim_id,disposition,content_kind,path,epoch_tag, \
+                         full_state_blob_sha256,state_vector_blob_sha256,open_conflict_id, \
+                         recorded_at_ms,updated_at_ms) VALUES ('ws','main','document-object',?1, \
+                         ?2,'conflicting-successor','richdoc','doc.md',?3,?1,?4,?5,12,12)",
+                        params![claim, parent, "e".repeat(64), vector, review],
+                    )
+                    .map_err(StorageError::corrupt_public)?;
+                    let marker = match case {
+                        "unclaimed here" => {
+                            "lineage_claim_status='unclaimed',lineage_claim_id=NULL, \
+                             lineage_parent_claim_id=NULL,lineage_epoch_tag=NULL"
+                        }
+                        "moved here" => "path='moved.md'",
+                        _ => "path=path",
+                    };
+                    tx.execute(
+                        &format!("UPDATE ydoc_docs SET {marker} WHERE object_id='document-object'"),
+                        [],
+                    )
+                    .map_err(StorageError::corrupt_public)?;
+                    Ok::<_, StorageError>(())
+                })
+                .expect(case);
+            assert_eq!(
+                finds_reviewed_successor(&mut store),
+                case == "this review",
+                "{case}"
+            );
+            if case.starts_with("another") {
+                let built = resolve_content_conflict(
+                    &mut store,
+                    "document-conflict",
+                    "document-object",
+                    20,
+                );
+                assert_eq!(
+                    built
+                        .validated
+                        .payload
+                        .lineage_transition
+                        .as_ref()
+                        .map(|transition| transition.predecessor_claim_id.as_str()),
+                    Some(local.as_str()),
+                    "{case}"
+                );
+            }
         }
     }
 

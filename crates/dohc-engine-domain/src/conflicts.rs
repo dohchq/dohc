@@ -755,7 +755,11 @@ impl VersionedTextStore<'_> {
         after: A,
     ) -> Result<ResolveTextConflictResult, DomainError>
     where
-        B: FnOnce(&Transaction<'_>, &TextConflict, &ConflictFileState) -> Result<T, DomainError>,
+        B: FnOnce(
+            &Transaction<'_>,
+            &mut TextConflict,
+            &ConflictFileState,
+        ) -> Result<T, DomainError>,
         A: FnOnce(&Transaction<'_>, &ResolveTextConflictResult, T) -> Result<(), DomainError>,
     {
         // Non-empty only. What this request contributes to its own answer is
@@ -900,7 +904,7 @@ impl VersionedTextStore<'_> {
                     Some(&conflict),
                 )?;
             }
-            let prepared = before(tx, &conflict, &live)?;
+            let prepared = before(tx, &mut conflict, &live)?;
 
             let mut write = None;
             let mut deletion = None;
