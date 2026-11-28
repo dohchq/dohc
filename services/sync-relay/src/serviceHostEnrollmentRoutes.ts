@@ -3,6 +3,7 @@ import {
   HELD_CHANGED,
   LiveHostingRefusal,
   ServiceHostRetirementConflict,
+  endIdleRetireHold,
 } from "./storage/serviceHostEnrollment";
 import { DRAIN_TIMEOUT_HEADER, readBoundedJson } from "@dohc/service-http";
 import type { ResolveActor } from "@dohc/workspace-auth/session";
@@ -800,10 +801,14 @@ export function createServiceHostEnrollmentRoutes(options: {
       if (request.method === "DELETE" && input.idle !== undefined) {
         if (
           Object.keys(input).some((key) => key !== "objectId" && key !== "idle") ||
-          input.idle !== true ||
+          typeof input.idle !== "boolean" ||
           typeof input.objectId !== "string"
         )
           throw badRequest("An object ID is required to retire an idle note.");
+        if (!input.idle) {
+          endIdleRetireHold(storage, workspaceId, input.objectId, true);
+          return response({ ok: true });
+        }
         const status = await retireIdleLiveNote(
           { storage, liveHost: () => host, liveRooms: () => options.rooms?.() },
           {

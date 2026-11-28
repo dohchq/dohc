@@ -2279,18 +2279,20 @@ async function relayForNoteConversion(
     return (await remoteForWorkspace(current)).credentials;
   };
   await syncing();
+  const idleHost = async (objectId: string, idle: boolean) =>
+    relayShareJsonWithCredentials<unknown>(
+      await syncing(),
+      `/sync/${encodeURIComponent(workspace.workspaceId)}/live-host`,
+      { method: "DELETE", body: JSON.stringify({ objectId, idle }) },
+    );
   return {
     liveNotes: async () =>
       relayShareJsonWithCredentials<unknown>(
         await syncing(),
         `/sync/${encodeURIComponent(workspace.workspaceId)}/live-notes`,
       ),
-    retireIdle: async (objectId) =>
-      relayShareJsonWithCredentials<unknown>(
-        await syncing(),
-        `/sync/${encodeURIComponent(workspace.workspaceId)}/live-host`,
-        { method: "DELETE", body: JSON.stringify({ objectId, idle: true }) },
-      ),
+    retireIdle: (objectId) => idleHost(objectId, true),
+    restoreIdle: (objectId) => idleHost(objectId, false),
     ownerPassed: () =>
       desktopEngine.ownerPassed(workspace.workspaceId, AbortSignal.timeout(NOTE_OWNER_PASS_MS)),
     drainRecorded: () => activity.drainRecorded(workspace.workspaceId),

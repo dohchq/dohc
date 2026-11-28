@@ -78,6 +78,7 @@ const IdleRetire = z.object({ status: z.enum(["retired", "active", "unsettled"])
 export interface NoteConversionRelay {
   liveNotes(): Promise<unknown>;
   retireIdle(objectId: string): Promise<unknown>;
+  restoreIdle(objectId: string): Promise<unknown>;
   ownerPassed(): Promise<void>;
   drainRecorded(): Promise<void>;
 }
@@ -133,24 +134,35 @@ async function liveAboveFloor(relay: NoteConversionRelay): Promise<LiveNote[]> {
 
 const ids = (notes: LiveNote[]) => notes.map(({ objectId }) => objectId);
 
-async function liveOnceIdleRetired(
-  relay: NoteConversionRelay,
-  assertCurrent: () => void,
-  only?: string,
-): Promise<string[]> {
-  const live = await liveAboveFloor(relay);
-  const idle = live.filter(
-    ({ objectId, kinds }) =>
-      (only === undefined || objectId === only) && kinds.every((kind) => IDLE_KINDS.has(kind)),
+const OPEN_ELSEWHERE = "open-elsewhere";
+
+const idle = (live: LiveNote[], objectId: string) =>
+  live.some(
+    (note) => note.objectId === objectId && note.kinds.every((kind) => IDLE_KINDS.has(kind)),
   );
-  if (idle.length === 0) return ids(live);
-  for (const { objectId } of idle) {
-    assertCurrent();
-    IdleRetire.parse(await relay.retireIdle(objectId));
+
+async function convertOnceRetired(
+  relay: NoteConversionRelay,
+  run: NoteConversionRun,
+  objectId: string,
+): Promise<EnginePass | null> {
+  let held = true;
+  try {
+    run.assertCurrent();
+    if (IdleRetire.parse(await relay.retireIdle(objectId)).status !== "retired") {
+      held = false;
+      return null;
+    }
+    run.assertCurrent();
+    await relay.ownerPassed();
+    const relayLive = ids(await liveAboveFloor(relay));
+    run.assertCurrent();
+    const pass = EnginePass.parse(await run.convert({ objectId, budget: 1, relayLive }));
+    held = pass.converted === 0;
+    return pass;
+  } finally {
+    if (held) await relay.restoreIdle(objectId).catch(() => undefined);
   }
-  assertCurrent();
-  await relay.ownerPassed();
-  return ids(await liveAboveFloor(relay));
 }
 
 const emptyResult = (): ConvertNotesResult => ({
@@ -206,11 +218,17 @@ export function createNoteConversion(batch = NOTE_CONVERSION_BATCH) {
           run.assertCurrent();
           const { relay } = run;
           if (relay) await relay.drainRecorded();
-          const relayLive = relay
-            ? { relayLive: await liveOnceIdleRetired(relay, run.assertCurrent, objectId) }
-            : {};
+          const live = relay ? await liveAboveFloor(relay) : [];
           run.assertCurrent();
-          const pass = EnginePass.parse(await run.convert({ objectId, budget: 1, ...relayLive }));
+          let pass = EnginePass.parse(
+            await run.convert({ objectId, budget: 1, ...(relay ? { relayLive: ids(live) } : {}) }),
+          );
+          if (
+            relay &&
+            pass.skipped.some(({ reason }) => reason === OPEN_ELSEWHERE) &&
+            idle(live, objectId)
+          )
+            pass = (await convertOnceRetired(relay, run, objectId)) ?? pass;
           if (pass.skipped.some(({ reason }) => reason === "open-here")) return null;
           const result = emptyResult();
           addPass(result, pass);
@@ -244,6 +262,7 @@ export function createNoteConversion(batch = NOTE_CONVERSION_BATCH) {
     run: NoteConversionRun,
   ): Promise<ConvertNotesResult> {
     const here = new Map<string, string>();
+    const elsewhere: { objectId: string; path: string }[] = [];
     const { relay } = run;
     run.assertCurrent();
     if (relay) {
@@ -261,9 +280,7 @@ export function createNoteConversion(batch = NOTE_CONVERSION_BATCH) {
       let more = true;
       while (more) {
         run.assertCurrent();
-        const relayLive = relay
-          ? { relayLive: await liveOnceIdleRetired(relay, run.assertCurrent) }
-          : {};
+        const relayLive = relay ? { relayLive: ids(await liveAboveFloor(relay)) } : {};
         const before = result.converted;
         for (let note = 0; note < batch && more; note += 1) {
           run.assertCurrent();
@@ -277,6 +294,7 @@ export function createNoteConversion(batch = NOTE_CONVERSION_BATCH) {
           addPass(result, pass);
           for (const { objectId, path, reason } of pass.skipped)
             if (reason === "open-here") here.set(path, objectId);
+            else if (reason === OPEN_ELSEWHERE) elsewhere.push({ objectId, path });
           const done =
             result.converted +
             result.unchanged +
@@ -289,6 +307,14 @@ export function createNoteConversion(batch = NOTE_CONVERSION_BATCH) {
           else after = pass.resumeAfter;
         }
         if (more && relay && result.converted > before) await relay.drainRecorded();
+      }
+      const live = relay && elsewhere.length > 0 ? await liveAboveFloor(relay) : [];
+      for (const { objectId, path } of elsewhere) {
+        if (!relay || !idle(live, objectId)) continue;
+        const pass = await convertOnceRetired(relay, run, objectId);
+        if (!pass) continue;
+        result.skipped = result.skipped.filter((skip) => skip.path !== path);
+        addPass(result, pass);
       }
     } catch (error) {
       if (error instanceof Error && error.message === "note-format-two-relay-unchecked")

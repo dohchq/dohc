@@ -602,7 +602,7 @@ it("an idle retire keeps an Edit-shared note off until the conversion's resolve 
   const note = await sharedNote();
   const validate = validation();
   expect(await activate(note, validate)).toMatchObject({ replayed: false });
-  vi.useFakeTimers({ toFake: ["Date"] });
+  vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
   vi.setSystemTime(10);
   expect(await retireIdle(note)).toBe("retired");
   expect(enrolment(note)).toEqual([{ state: "off", retired: 1 }]);
@@ -629,12 +629,12 @@ it("an idle retire with no conversion after it lets the Edit share host the note
   const note = await sharedNote();
   const validate = validation();
   expect(await activate(note, validate)).toMatchObject({ replayed: false });
-  vi.useFakeTimers({ toFake: ["Date"] });
+  vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
   vi.setSystemTime(10);
   expect(await retireIdle(note)).toBe("retired");
-  vi.setSystemTime(10 + IDLE_RETIRE_HOLD_MS - 1);
+  vi.advanceTimersByTime(IDLE_RETIRE_HOLD_MS - 1);
   expect(heldOff(note)).toBe(true);
-  vi.setSystemTime(10 + IDLE_RETIRE_HOLD_MS);
+  vi.advanceTimersByTime(1);
   expect(heldOff(note)).toBe(false);
   shareHosts(note, 10 + IDLE_RETIRE_HOLD_MS);
   expect(enrolment(note)).toMatchObject([{ retired: 0 }]);

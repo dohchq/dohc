@@ -1839,8 +1839,7 @@ async function idleNote(options: { rooms?: Pick<LiveRooms, "saveFirst"> } = {}) 
 }
 
 it("retires an idle note an Edit share keeps live without a Stop, keeps its grant, and hosts it at the same share once the hold ends", async () => {
-  vi.useFakeTimers({ toFake: ["Date"] });
-  vi.setSystemTime(1_000_000);
+  vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
   const { f, enrolled, retire } = await idleNote();
   const grant = f.storage.getShareGrant(scope.grantId);
   expect(await (await retire()).json()).toEqual({ ok: true, status: "retired" });
@@ -1852,10 +1851,10 @@ it("retires an idle note an Edit share keeps live without a Stop, keeps its gran
   });
   expect(f.storage.getShareGrant(scope.grantId)).toEqual(grant);
   discoverServiceHostDocuments(f.storage);
-  vi.setSystemTime(1_000_000 + IDLE_RETIRE_HOLD_MS - 1);
+  vi.advanceTimersByTime(IDLE_RETIRE_HOLD_MS - 1);
   discoverServiceHostDocuments(f.storage);
   expect(f.storage.listServiceHostEnrollments()).toEqual([]);
-  vi.setSystemTime(1_000_000 + IDLE_RETIRE_HOLD_MS);
+  vi.advanceTimersByTime(1);
   discoverServiceHostDocuments(f.storage);
   expect(f.storage.listServiceHostEnrollments()).toEqual([
     expect.objectContaining({
