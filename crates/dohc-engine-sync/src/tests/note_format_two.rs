@@ -10,7 +10,8 @@ use dohc_engine_collab::{
     fresh_successor_base,
 };
 use dohc_engine_domain::{
-    CreateNamedVersion, DeleteTextFile, WriteText, select_snapshot_by_path_in_tx,
+    CreateNamedVersion, DeleteTextFile, ResolveConflictKind, WriteText,
+    select_snapshot_by_path_in_tx,
 };
 use dohc_engine_storage::hex_sha256;
 
@@ -309,7 +310,7 @@ fn receive(
 ) -> Result<ApplyDisposition<ConflictApplyResult>, SyncError> {
     hand_over(from, to, carrier);
     let mut parent = envelope(origin, 0, "conflict.resolve", carrier.clone());
-    parent.recorded_at_ms = 21;
+    parent.recorded_at_ms = carrier["effectContext"]["recordedAtMs"].as_i64().unwrap();
     on(|| apply_conflict_envelope(to, &parent, &NoFaults, &NoLiveLeases))
         .map(|outcome| outcome.primary)
 }
@@ -2194,4 +2195,194 @@ fn a_save_of_a_successor_edit_by_a_device_that_typed_on_the_replaced_claim_is_no
         "{waits:?}"
     );
     assert!(!recorded(&store, &saved));
+}
+
+const KEPT_HERE: &str = "Kept on the reviewing desktop.\n";
+const EDITED_THERE: &str = "Edited on the converting desktop.\n";
+
+fn doc_key() -> DocKey {
+    DocKey::new("ws", "main", "object-a").unwrap()
+}
+
+fn later_edit(store: &mut EngineStore, key: &DocKey, text: &str) -> Vec<u8> {
+    edit(store, key, text, "moment-later");
+    store
+        .read_with(|conn| {
+            conn.query_row(
+                "SELECT b.bytes FROM ydoc_updates u \
+                 JOIN binary_blobs b ON b.sha256=u.update_blob_sha256 \
+                 WHERE u.object_id='object-a' ORDER BY u.seq DESC LIMIT 1",
+                [],
+                |row| row.get(0),
+            )
+        })
+        .unwrap()
+}
+
+fn reviewing_peer(
+    owner_store: &EngineStore,
+    base: &[u8],
+    carrier: &serde_json::Value,
+    later: Option<&[u8]>,
+) -> (ScratchDir, EngineStore) {
+    let (scratch, _path, mut peer) = open_store();
+    seed_identity(&mut peer);
+    let key = seed_note(&mut peer, NOTE, "moment-current", Some(base));
+    edit(&mut peer, &key, KEPT_HERE, "moment-kept-here");
+    hand_over(owner_store, &mut peer, carrier);
+    let mut ops = vec![conversion_op(0, carrier)];
+    if let Some(later) = later {
+        ops.push(successor_update(&peer, 1, carrier, later));
+    }
+    let outcome = pull(&relay(ops), &mut peer, &NoLiveLeases);
+    assert!(
+        matches!(outcome, SyncPassOutcome::Complete { .. }),
+        "{outcome:?}"
+    );
+    assert_eq!(open_reviews(&peer), 1);
+    (scratch, peer)
+}
+
+fn resolve_review(
+    store: &mut EngineStore,
+    resolution: ResolveConflictKind,
+    moment_id: &str,
+) -> serde_json::Value {
+    let conflict_id: String = store
+        .read_with(|conn| {
+            conn.query_row(
+                "SELECT conflict_id FROM conflicts WHERE workspace_id='ws' AND status='open'",
+                [],
+                |row| row.get(0),
+            )
+        })
+        .unwrap();
+    let input = dohc_engine_domain::ResolveTextConflict {
+        workspace_id: "ws".to_owned(),
+        conflict_id,
+        resolution,
+        object_id: "object-a".to_owned(),
+        write_moment_id: moment_id.to_owned(),
+        delete_moment_id: format!("{moment_id}-delete"),
+        metadata_origin: "sync".to_owned(),
+        metadata_summary: None,
+        metadata_correlation_id: None,
+        author_json: None,
+        now_ms: 40,
+        request_id: None,
+        conflict_answer_budget_bytes: usize::MAX,
+    };
+    let map_error = |error: SyncError| {
+        dohc_engine_domain::DomainError::Storage(dohc_engine_storage::StorageError::corrupt_public(
+            error,
+        ))
+    };
+    on(|| {
+        VersionedTextStore::new(store).resolve_text_conflict_with(
+            &input,
+            &NoFaults,
+            |tx, conflict, _| {
+                crate::prepare_local_conflict_resolve_v1_in_tx(tx, &input, conflict)
+                    .map_err(map_error)
+            },
+            |tx, result, prepared| {
+                crate::commit_local_conflict_resolve_v1_in_tx(tx, &prepared, result)
+                    .map(drop)
+                    .map_err(map_error)
+            },
+        )
+    })
+    .unwrap();
+    let installed = claim(store, &doc_key());
+    carriers(store)
+        .into_iter()
+        .find(|carrier| {
+            carrier["lineageTransition"]["successor"]["lineageClaimId"].as_str()
+                == installed.as_deref()
+        })
+        .unwrap()
+}
+
+#[test]
+fn a_kept_review_of_a_conversion_builds_on_it_and_the_converter_adopts_it() {
+    let base = base_of(&[NOTE]);
+    let key = doc_key();
+    let (_owner_scratch, mut owner_store, carrier) = converted_owner(&base);
+    let (_peer_scratch, mut peer) = reviewing_peer(&owner_store, &base, &carrier, None);
+    let kept = resolve_review(&mut peer, ResolveConflictKind::KeepCurrent, "moment-kept");
+    assert_eq!(predecessor_claim(&kept), successor_claim(&carrier));
+    assert_eq!(note(&peer, &key), (2, KEPT_HERE.to_owned()));
+    put_text(&mut owner_store, KEPT_HERE);
+    let applied = receive(&peer, &mut owner_store, &kept, "peer").unwrap();
+    assert!(
+        matches!(applied, ApplyDisposition::Applied(_)),
+        "{applied:?}"
+    );
+    assert_eq!(open_reviews(&owner_store), 0);
+    assert_eq!(claim(&owner_store, &key), Some(successor_claim(&kept)));
+    assert_eq!(claim(&peer, &key), claim(&owner_store, &key));
+    assert_eq!(text(&mut owner_store), KEPT_HERE);
+    assert_eq!(note(&owner_store, &key), (2, KEPT_HERE.to_owned()));
+}
+
+#[test]
+fn a_kept_review_of_an_edited_conversion_is_reviewed_once_there_and_converges() {
+    let base = base_of(&[NOTE]);
+    let key = doc_key();
+    let (_owner_scratch, mut owner_store, carrier) = converted_owner(&base);
+    let later = later_edit(&mut owner_store, &key, EDITED_THERE);
+    let (_peer_scratch, mut peer) = reviewing_peer(&owner_store, &base, &carrier, Some(&later));
+    let kept = resolve_review(&mut peer, ResolveConflictKind::KeepCurrent, "moment-kept");
+    assert_eq!(predecessor_claim(&kept), successor_claim(&carrier));
+    put_text(&mut owner_store, KEPT_HERE);
+    receive(&peer, &mut owner_store, &kept, "peer").unwrap();
+    assert_eq!(open_reviews(&owner_store), 1);
+    assert_eq!(claim(&owner_store, &key), Some(successor_claim(&carrier)));
+    assert_eq!(text(&mut owner_store), EDITED_THERE);
+    assert_eq!(note(&owner_store, &key), (2, EDITED_THERE.to_owned()));
+
+    let answered = resolve_review(
+        &mut owner_store,
+        ResolveConflictKind::KeepCurrent,
+        "moment-answered",
+    );
+    assert_eq!(predecessor_claim(&answered), successor_claim(&kept));
+    put_text(&mut peer, EDITED_THERE);
+    let applied = receive(&owner_store, &mut peer, &answered, "owner-answer").unwrap();
+    assert!(
+        matches!(applied, ApplyDisposition::Applied(_)),
+        "{applied:?}"
+    );
+    assert_eq!(open_reviews(&peer), 0);
+    assert_eq!(claim(&peer, &key), Some(successor_claim(&answered)));
+    assert_eq!(claim(&owner_store, &key), claim(&peer, &key));
+    assert_eq!(text(&mut peer), EDITED_THERE);
+    assert_eq!(note(&peer, &key), (2, EDITED_THERE.to_owned()));
+}
+
+#[test]
+fn an_applied_review_of_an_edited_conversion_takes_its_latest_text_and_converges() {
+    let base = base_of(&[NOTE]);
+    let key = doc_key();
+    let (_owner_scratch, mut owner_store, carrier) = converted_owner(&base);
+    let later = later_edit(&mut owner_store, &key, EDITED_THERE);
+    let (_peer_scratch, mut peer) = reviewing_peer(&owner_store, &base, &carrier, Some(&later));
+    let taken = resolve_review(
+        &mut peer,
+        ResolveConflictKind::ApplyIncoming,
+        "moment-taken",
+    );
+    assert_eq!(predecessor_claim(&taken), successor_claim(&carrier));
+    assert_eq!(text(&mut peer), EDITED_THERE);
+    assert_eq!(note(&peer, &key), (2, EDITED_THERE.to_owned()));
+    put_text(&mut owner_store, KEPT_HERE);
+    let applied = receive(&peer, &mut owner_store, &taken, "peer").unwrap();
+    assert!(
+        matches!(applied, ApplyDisposition::Applied(_)),
+        "{applied:?}"
+    );
+    assert_eq!(open_reviews(&owner_store), 0);
+    assert_eq!(claim(&owner_store, &key), Some(successor_claim(&taken)));
+    assert_eq!(text(&mut owner_store), EDITED_THERE);
+    assert_eq!(note(&owner_store, &key), (2, EDITED_THERE.to_owned()));
 }
