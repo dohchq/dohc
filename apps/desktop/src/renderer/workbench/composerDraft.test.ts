@@ -15,8 +15,10 @@ describe("splitComposerDraft", () => {
     ["hi\n@[x.md]\n@[a.png]", "hi\n@[x.md]", ["a.png"]],
     // A code fence the words leave open does not hide the files.
     ["```js\n@[a.png]", "```js", ["a.png"]],
-    ["```js\nlet a\n````\n@[a.png]", "```js\nlet a", ["a.png"]],
+    ["```js\nlet a\n```` \n@[a.png]", "```js\nlet a", ["a.png"]],
     ["```js\nlet a\n```\n@[a.png]", "```js\nlet a\n```", ["a.png"]],
+    // A longer close the person typed stays.
+    ["```js\nlet a\n````\n@[a.png]", "```js\nlet a\n````", ["a.png"]],
     // Words on the line, a link with a heading, or a trailing space keep the links as words.
     ["see @[a.png]", "see @[a.png]", []],
     ["hi\n@[notes.md#plan]", "hi\n@[notes.md#plan]", []],
@@ -36,6 +38,8 @@ describe("splitComposerDraft", () => {
     ["```js\nlet a", ["@[a.png]"]],
     ["```js\nlet a\n```", ["@[a.png]"]],
     ["~~~~\nlet a\n~~~", ["@[a.png]"]],
+    ["```js\nlet a\n````", ["@[a.png]"]],
+    ["- item\n  ```js\n  let a", ["@[a.png]"]],
     ["hi", []],
   ])("gives back the words %j and their files", (text, links) => {
     const joined = joinComposerDraft(

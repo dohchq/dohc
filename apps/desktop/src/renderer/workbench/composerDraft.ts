@@ -44,24 +44,30 @@ export function joinComposerDraft(text: string, files: readonly { text: string }
   const line = files.map((file) => file.text).join(" ");
   if (text === "") return line;
   // Links inside an open code fence are code, and the message would not link
-  // the files. One mark longer than the opener closes it, and tells this
-  // close apart from one the person typed.
+  // the files. One mark longer than the opener and a trailing space close it,
+  // and tell this close apart from one the person typed.
   const fence = closingFence(text);
   return fence ? `${text}\n${fence}\n${line}` : `${text}\n${line}`;
 }
 
-const FENCE = /^[ \t]*(`{3,}|~{3,})/u;
+const FENCE = /^([ \t]*)(`{3,}|~{3,})/u;
 
 // The line that closes the code fence the words leave open, or null. Fences
-// open and close as codeRanges in chatMentions reads them.
+// open and close as codeRanges in chatMentions reads them. The close keeps the
+// opener's indent, so a fence in a list closes in that list.
 function closingFence(text: string): string | null {
-  let open: string | null = null;
+  let open: { indent: string; marker: string } | null = null;
   for (const line of text.split("\n")) {
-    const marker = FENCE.exec(line)?.[1];
+    const [, indent = "", marker] = FENCE.exec(line) ?? [];
     if (!marker) continue;
-    if (open === null) open = marker;
-    else if (marker[0] === open[0] && marker.length >= open.length && line.trim() === marker)
+    if (open === null) open = { indent, marker };
+    else if (
+      marker[0] === open.marker[0] &&
+      marker.length >= open.marker.length &&
+      line.trim() === marker
+    )
       open = null;
   }
-  return open === null ? null : open[0]!.repeat(open.length + 1);
+  if (open === null) return null;
+  return `${open.indent}${open.marker[0]!.repeat(open.marker.length + 1)} `;
 }

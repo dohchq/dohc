@@ -12,6 +12,7 @@ import {
   type ChatParseRequest,
 } from "./chatMarkdownParse";
 import { CHAT_PARSE_DEADLINE_MS } from "./chatMarkdownWorker";
+import { joinComposerDraft } from "./composerDraft";
 
 vi.mock("../bridge", () => ({ bridge: vi.fn() }));
 vi.mock("./chatMarkdownParse", async (original) => {
@@ -140,6 +141,16 @@ describe("ChatMarkdown", () => {
     // The engine reads "**@agent" as no mention, so neither does the chat.
     expect(view.queryByTestId("body-mention")).toBeNull();
   });
+
+  it.each([["```js\nlet a"], ["- item\n  - inner\n    ```js\n    let a"]])(
+    "draws a file added after the open code fence in %j as a link, not code",
+    (words) => {
+      const view = renderBody(joinComposerDraft(words, [{ text: "@[team/plan.md]" }]));
+      const chip = view.getByTestId("body-file-mention");
+      expect(chip.closest("code, pre")).toBeNull();
+      expect(view.container.querySelector("code")?.textContent).toContain("let a");
+    },
+  );
 
   it("shows a linked picture from the workspace, and its chip when it cannot load", () => {
     const onOpenPath = vi.fn();
