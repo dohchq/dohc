@@ -96,4 +96,10 @@ export const workspaceWords = {
   openInAnotherApp: "Open in another app",
   shareFile: "Share file",
   fileOpenFailed: "dohc could not open this file in another app.",
+  search: "Search",
+  searchPlaceholder: "Search pages",
+  clearSearch: "Clear search",
+  searchIndexing: "Indexing pages… Some results are not ready yet.",
+  noSearchResults: (query: string) => `No pages match "${query}".`,
+  searchFailed: "dohc could not search this workspace.",
 } as const;

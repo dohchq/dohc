@@ -2,7 +2,7 @@ import { isFolderMarkerPath } from "@dohc/security-contract/access-rules";
 import { APP_BACKEND_UPLOAD_REQUEST_BYTES } from "@dohc/security-contract/app-backend";
 import { jsonResponse, readBoundedJson, TokenBucketLimiter } from "@dohc/service-http";
 import type { ResolveAccountSession } from "@dohc/workspace-auth/session";
-import { validateUserWritePath } from "@dohc/workspace-core";
+import { validateUserReadPath, validateUserWritePath } from "@dohc/workspace-core";
 import {
   isAccountFileWriteOperation,
   runAccountFileWrite,
@@ -40,7 +40,7 @@ import {
 import type { DiscussionActivityHub } from "./discussionActivity";
 import { untilAborted } from "./namedLiveFrameHost";
 import { appendNamedChatMessage } from "./namedRecipientChat";
-import { COULD_NOT_SEND } from "./operationPublication";
+import { COULD_NOT_SEND, FILE_CHANGED } from "./operationPublication";
 import { parseChatContext, readWakeChanges, runAccountChatContext } from "./accountTalkContext";
 import { isPhoneAppOperation, type PhoneApps } from "./phoneApps";
 import { isPhoneCollectionOperation, type PhoneCollections } from "./phoneCollections";
@@ -54,6 +54,7 @@ import { bearerAccountSession } from "./accountWorkspaceRoutes";
 import type { ChatWakeWaits } from "./chatWakeRoutes";
 import { badRequest, notFound, RelayError, relayError } from "./errors";
 import type { PhonePages } from "./phonePages";
+import { runPhoneSearch } from "./phoneSearch";
 import {
   isPhoneSketchOperation,
   runPhoneSketchOperation,
@@ -63,6 +64,7 @@ import { pathShown, phoneMember, type PhoneMember } from "./phoneMember";
 import { authorizeShareGrantAction } from "./shareAuthorization";
 import { isWorkspaceSelector } from "./shareFilter";
 import { accountIsFenced } from "./storage/accountDeletion";
+import { commentFileOf, currentFileAt, type CommentFile } from "./storage/personalAgentChat";
 import { parseWorkspaceId } from "./requestInputs";
 import type { ServerCopies } from "./serverCopies";
 import { SyncRelayConflictError, type SyncRelayStorage } from "./storage";
@@ -148,6 +150,12 @@ class MemberTargetMissing extends Error {
   constructor(reason: string) {
     super(reason);
     this.reason = reason;
+  }
+}
+
+class MemberFileChanged extends Error {
+  constructor() {
+    super(FILE_CHANGED);
   }
 }
 
@@ -240,7 +248,9 @@ export function createAccountOperationRoute(options: {
     const docCollectionRead = isPhoneDocumentCollectionReadOperation(route.operation);
     const docCollectionWrite = isPhoneDocumentCollectionWriteOperation(route.operation);
     const write = isPhoneWriteOperation(route.operation);
-    const memberWrite = route.operation === "post" || route.operation === "reply";
+    const search = route.operation === "searchWorkspace";
+    const memberWrite =
+      route.operation === "post" || route.operation === "reply" || route.operation === "comment";
     if (
       !feed &&
       !wakeFeed &&
@@ -262,6 +272,7 @@ export function createAccountOperationRoute(options: {
       app ||
       collection ||
       page ||
+      search ||
       memberWrite ||
       isAccountOperation(route.operation);
     const owner = storage.workspaceOwner(route.workspaceId);
@@ -290,6 +301,7 @@ export function createAccountOperationRoute(options: {
         docCollectionWrite ||
         fileWrite ||
         write ||
+        search ||
         sketch ||
         mark ||
         retry ||
@@ -522,7 +534,12 @@ export function createAccountOperationRoute(options: {
     if (write) {
       const parsed = parsePhoneWrite(route.operation, args);
       if (member !== null) {
-        if (parsed.operation !== "post" && parsed.operation !== "reply") throw notFound();
+        if (
+          parsed.operation !== "post" &&
+          parsed.operation !== "reply" &&
+          parsed.operation !== "comment"
+        )
+          throw notFound();
         if (
           parsed.args.needsDecision !== undefined ||
           parsed.args.options !== undefined ||
@@ -537,17 +554,31 @@ export function createAccountOperationRoute(options: {
             cursor: currentAccountFeedCursor(storage, route.workspaceId, memberOf(caller.userId)),
           });
         };
-        const channelWireId =
-          parsed.operation === "post"
-            ? parsed.args.groupId
-            : storage.findThreadCreateChannelWireId(route.workspaceId, parsed.args.threadId);
-        if (typeof channelWireId !== "string")
+        let channelWireId: string | null = null;
+        let fileTarget: CommentFile | null = null;
+        if (parsed.operation === "post") {
+          channelWireId = parsed.args.groupId;
+        } else if (parsed.operation === "comment") {
+          const validated = validateUserReadPath(parsed.args.path, { platform: process.platform });
+          if (!validated.ok) throw badRequest("invalid path");
+          if (!pathShown(member, validated.normalized)) throw notFound();
+          fileTarget = { objectId: parsed.args.expectedObjectId, filePath: validated.normalized };
+        } else {
+          const found = storage.findThreadCreateChannelWireId(
+            route.workspaceId,
+            parsed.args.threadId,
+          );
+          if (typeof found === "string") channelWireId = found;
+          else if (found === null)
+            fileTarget = commentFileOf(storage, route.workspaceId, parsed.args.threadId);
+        }
+        if (channelWireId === null && fileTarget === null)
           return await replyAnswer({
             ok: false,
             refusal: "missing",
             reason: `chat thread not found: ${parsed.operation === "reply" ? parsed.args.threadId : ""}`,
           });
-        const authorizeMemberGroup = (action: "read" | "append") => {
+        const authorizeMemberWrite = (action: "read" | "append") => {
           const role = storage.phoneRole(caller.userId, route.workspaceId);
           if (
             role === null ||
@@ -562,16 +593,30 @@ export function createAccountOperationRoute(options: {
             fresh.grantId !== member.grantId
           )
             throw notFound();
-          if (
-            !workspaceGroupReachable(fresh.selector, channelWireId, {
-              channelKind: (wireId) => storage.findChannelCreateKind(route.workspaceId, wireId),
-            })
-          )
-            throw new MemberTargetMissing(
-              parsed.operation === "post"
-                ? `no such group: ${channelWireId}`
-                : `chat thread not found: ${parsed.args.threadId}`,
-            );
+          let resolvedFile = fileTarget;
+          if (channelWireId !== null) {
+            if (
+              !workspaceGroupReachable(fresh.selector, channelWireId, {
+                channelKind: (wireId) => storage.findChannelCreateKind(route.workspaceId, wireId),
+              })
+            )
+              throw new MemberTargetMissing(
+                parsed.operation === "post"
+                  ? `no such group: ${channelWireId}`
+                  : `chat thread not found: ${parsed.operation === "reply" ? parsed.args.threadId : ""}`,
+              );
+          } else if (parsed.operation === "comment") {
+            if (!pathShown(fresh, fileTarget!.filePath)) throw notFound();
+          } else if (parsed.operation === "reply") {
+            resolvedFile = commentFileOf(storage, route.workspaceId, parsed.args.threadId);
+            if (
+              resolvedFile === null ||
+              resolvedFile.objectId !== fileTarget!.objectId ||
+              !pathShown(fresh, resolvedFile.filePath) ||
+              !fresh.selector.reach.objectVisible(resolvedFile.objectId)
+            )
+              throw new MemberTargetMissing(`chat thread not found: ${parsed.args.threadId}`);
+          }
           if (action === "read") {
             return {
               share: { shareId: fresh.shareId, workspaceId: route.workspaceId },
@@ -592,15 +637,38 @@ export function createAccountOperationRoute(options: {
             !isWorkspaceSelector(granted.effectiveSelector)
           )
             throw notFound();
-          if (workspaceChatAccess(granted.effectiveSelector, channelWireId) !== "read-write")
-            throw relayError("share_read_only");
-          if (
-            parsed.operation === "post" &&
-            storage
-              .listChannelCreates(route.workspaceId)
-              .find((group) => group.channelWireId === channelWireId)?.type === "chat"
-          )
-            throw relayError("share_op_rejected");
+          if (channelWireId !== null) {
+            if (workspaceChatAccess(granted.effectiveSelector, channelWireId) !== "read-write")
+              throw relayError("share_read_only");
+            if (
+              parsed.operation === "post" &&
+              storage
+                .listChannelCreates(route.workspaceId)
+                .find((group) => group.channelWireId === channelWireId)?.type === "chat"
+            )
+              throw relayError("share_op_rejected");
+          } else {
+            const level = granted.effectiveSelector.reach.levelAt(resolvedFile!.filePath);
+            if (level === null) {
+              if (parsed.operation === "reply")
+                throw new MemberTargetMissing(`chat thread not found: ${parsed.args.threadId}`);
+              throw notFound();
+            }
+            if (level === "view") throw relayError("share_read_only");
+            if (parsed.operation === "comment") {
+              const live = currentFileAt(storage, route.workspaceId, resolvedFile!.filePath);
+              if (live === null)
+                throw new MemberTargetMissing(`No document at ${resolvedFile!.filePath}.`);
+              if (live.objectId !== resolvedFile!.objectId) throw new MemberFileChanged();
+              if (!granted.effectiveSelector.reach.objectVisible(live.objectId)) throw notFound();
+            } else if (
+              parsed.operation === "reply" &&
+              typeof storage.objectCurrentPath(route.workspaceId, resolvedFile!.objectId) !==
+                "string"
+            ) {
+              throw new MemberTargetMissing(`chat thread not found: ${parsed.args.threadId}`);
+            }
+          }
           return {
             share: { shareId: granted.share.shareId, workspaceId: granted.share.workspaceId },
             effectiveSelector: granted.effectiveSelector,
@@ -617,20 +685,23 @@ export function createAccountOperationRoute(options: {
             redactFileLinks: true,
             bindRequest: true,
             channelWireId,
+            file: fileTarget,
             id: parsed.args.operationId,
             body: parsed.args.body,
             ...(parsed.operation === "post"
               ? { lane: "posts" as const, title: parsed.args.title }
-              : { threadId: parsed.args.threadId, parentMessageId: parsed.args.parentMessageId }),
+              : parsed.operation === "reply"
+                ? { threadId: parsed.args.threadId, parentMessageId: parsed.args.parentMessageId }
+                : {}),
             nowMs: () => options.nowMs(),
             signal: visitor.signal,
             lookupUserDisplayName: options.lookupUserDisplayName,
             refreshMentionAccountNames: options.refreshMentionAccountNames,
             activity: options.activity,
             authorizeRetry: () => {
-              authorizeMemberGroup("read");
+              authorizeMemberWrite("read");
             },
-            authorizeAppend: () => authorizeMemberGroup("append"),
+            authorizeAppend: () => authorizeMemberWrite("append"),
             requireParentMessage: (tid, parentId) => {
               if (!storage.hasThreadMessage(route.workspaceId, tid, parentId))
                 throw new MemberTargetMissing(`chat message not found: ${parentId}`);
@@ -644,6 +715,8 @@ export function createAccountOperationRoute(options: {
             messageId: saved.messageId,
           });
         } catch (error) {
+          if (error instanceof MemberFileChanged)
+            return await replyAnswer({ ok: false, refusal: "refused", reason: FILE_CHANGED });
           if (error instanceof MemberTargetMissing)
             return await replyAnswer({ ok: false, refusal: "missing", reason: error.reason });
           if (
@@ -762,6 +835,20 @@ export function createAccountOperationRoute(options: {
       );
       return jsonResponse({ ok: true, result, cursor });
     }
+    if (search) {
+      const { result, cursor } = await runPhoneSearch(
+        { storage, copies },
+        {
+          owner,
+          member,
+          workspaceId: route.workspaceId,
+          args,
+          visitor,
+          authorize,
+        },
+      );
+      return jsonResponse({ ok: true, result, cursor });
+    }
     const { result, cursor } = await runAccountOperation(
       { storage, copies },
       {
@@ -781,7 +868,10 @@ export function createAccountOperationRoute(options: {
     request: Request,
     route: AccountOperationRoute,
   ): Promise<Response> {
-    if (request.method === "POST" && isAccountOperation(route.operation))
+    if (
+      request.method === "POST" &&
+      (isAccountOperation(route.operation) || route.operation === "searchWorkspace")
+    )
       return await withAccountReadDeadline(request.signal, (signal) =>
         respond(request, route, signal),
       );
