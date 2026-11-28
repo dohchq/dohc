@@ -1,5 +1,7 @@
 import { createHash } from "node:crypto";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { retireIdleLiveNote } from "./accountFileWrites.js";
+import { IDLE_RETIRE_HOLD_MS } from "./storage/serviceHostEnrollment.js";
 import * as Y from "yjs";
 import { createLiveValidationExecutor } from "./liveValidation.js";
 import type { StorageContext } from "./storage/context.js";
@@ -25,6 +27,7 @@ import { ACTIVATION, typedRelayNote as seedTypedRelayNote } from "./testing/type
 
 const cleanup: (() => Promise<void> | void)[] = [];
 afterEach(async () => {
+  vi.useRealTimers();
   for (const close of cleanup.splice(0).reverse()) await close();
   cleanupLiveDeliveryFixtures();
 });
@@ -547,6 +550,92 @@ it("a claim the resolve did not name can't register against the retired row", as
   );
   expect(String((outcome as Error).message)).toMatch(/lineage-conflict/u);
   expect(liveDocumentRows(note)).toEqual(before);
+});
+
+function retireIdle(note: Note) {
+  return retireIdleLiveNote(
+    { storage: note.deployment.storage },
+    {
+      workspaceId: "workspace",
+      objectId: note.document.objectId,
+      ownerUserId: "owner",
+      nowMs: Date.now,
+      signal: new AbortController().signal,
+    },
+  );
+}
+
+const heldOff = (note: Note) =>
+  note.deployment.storage.hasKeptServiceHostEnrollment("workspace", note.path);
+
+function shareHosts(note: Note, nowMs: number) {
+  note.deployment.storage.ensureOwnedLiveDocument({
+    intent: "share",
+    workspaceId: "workspace",
+    path: note.path,
+    shareId: "share",
+    ownerUserId: "owner",
+    nowMs,
+    guard() {},
+  });
+}
+
+it("an idle retire keeps an Edit-shared note off until the conversion's resolve lands, and then its successor takes over", async () => {
+  const note = await sharedNote();
+  const validate = validation();
+  expect(await activate(note, validate)).toMatchObject({ replayed: false });
+  vi.useFakeTimers({ toFake: ["Date"] });
+  vi.setSystemTime(10);
+  expect(await retireIdle(note)).toBe("retired");
+  expect(enrolment(note)).toEqual([{ state: "off", retired: 1 }]);
+  expect(heldOff(note)).toBe(true);
+  const next = successor(note.document, note.path, "Converted on the owner's desktop\n", 3);
+  const { baseRelaySeq } = resolveTypedNote(note, next);
+  expect(heldOff(note)).toBe(false);
+  hostRetires(note);
+  shareHosts(note, 40);
+  expect(enrolment(note)).toMatchObject([{ retired: 0 }]);
+  const capture = captureOf(note, next, {
+    baseOriginId: "owner-desktop",
+    baseOriginSeq: 0,
+    baseRelaySeq,
+  });
+  expect(await activate(note, validate, capture)).toEqual({
+    document: next.document,
+    replayed: false,
+    completed: false,
+  });
+  expect(liveDocumentRows(note).map((row) => row.lineage_state)).toEqual(["retired", "current"]);
+});
+
+it("an idle retire with no conversion after it lets the Edit share host the note again once the hold ends, and a later retire and conversion still work", async () => {
+  const note = await sharedNote();
+  const validate = validation();
+  expect(await activate(note, validate)).toMatchObject({ replayed: false });
+  vi.useFakeTimers({ toFake: ["Date"] });
+  vi.setSystemTime(10);
+  expect(await retireIdle(note)).toBe("retired");
+  vi.setSystemTime(10 + IDLE_RETIRE_HOLD_MS - 1);
+  expect(heldOff(note)).toBe(true);
+  vi.setSystemTime(10 + IDLE_RETIRE_HOLD_MS);
+  expect(heldOff(note)).toBe(false);
+  shareHosts(note, 10 + IDLE_RETIRE_HOLD_MS);
+  expect(enrolment(note)).toMatchObject([{ retired: 0 }]);
+  expect(note.deployment.storage.serviceHostDocumentEnabled(note.document)).toBe(true);
+
+  expect(await retireIdle(note)).toBe("retired");
+  expect(heldOff(note)).toBe(true);
+  const next = successor(note.document, note.path, "Converted on the owner's desktop\n", 3);
+  const { baseRelaySeq } = resolveTypedNote(note, next);
+  expect(heldOff(note)).toBe(false);
+  hostRetires(note);
+  shareHosts(note, 20 + IDLE_RETIRE_HOLD_MS);
+  const capture = captureOf(note, next, {
+    baseOriginId: "owner-desktop",
+    baseOriginSeq: 0,
+    baseRelaySeq,
+  });
+  expect(await activate(note, validate, capture)).toMatchObject({ document: next.document });
 });
 
 describe("a retirement reading the journal of the note its resolve closed", () => {

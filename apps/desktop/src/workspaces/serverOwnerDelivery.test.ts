@@ -537,3 +537,35 @@ it("runs an explicit retry at once when a targeted request took its wake-up", as
   expect(runPass.mock.calls.map(([id]) => id)).toEqual(["one", "two"]);
   await owner.stop();
 });
+
+it("answers a wait for a pass only once a pass for that workspace that started after it ends", async () => {
+  vi.useFakeTimers();
+  const running = deferred<{ documentCount: number; acknowledged: boolean }>();
+  const next = deferred<{ documentCount: number; acknowledged: boolean }>();
+  const runPass = vi
+    .fn()
+    .mockImplementationOnce(() => running.promise)
+    .mockImplementationOnce(() => next.promise)
+    .mockResolvedValue({ documentCount: 1, acknowledged: false });
+  const owner = startServerOwnerDelivery({
+    workspaceIds: () => ["one"],
+    attemptTimeoutMs: 5000,
+    retryDelayMs: 1000,
+    runPass,
+    onError: vi.fn(),
+  });
+  await vi.advanceTimersByTimeAsync(0);
+  let answered = false;
+  void owner.passed("one", new AbortController().signal).then(() => {
+    answered = true;
+  });
+  running.resolve({ documentCount: 1, acknowledged: false });
+  await vi.advanceTimersByTimeAsync(1);
+  expect(runPass).toHaveBeenCalledTimes(2);
+  expect(answered).toBe(false);
+  next.resolve({ documentCount: 1, acknowledged: false });
+  await vi.advanceTimersByTimeAsync(0);
+  expect(answered).toBe(true);
+  await expect(owner.passed("gone", new AbortController().signal)).resolves.toBeUndefined();
+  await owner.stop();
+});

@@ -52,12 +52,14 @@ const converted = (count: number): Outcome[] =>
 
 const live = (objectIds: string[], engineApiMin: unknown = 2) => ({
   engineApiMin,
-  notes: objectIds.map((objectId) => ({ objectId })),
+  notes: objectIds.map((objectId) => ({ objectId, kinds: ["session"] })),
 });
 
 function relay(overrides: Partial<NoteConversionRelay> = {}) {
   return {
     liveNotes: vi.fn(async (): Promise<unknown> => live(["live-1"])),
+    retireIdle: vi.fn(async (_objectId: string): Promise<unknown> => ({ status: "retired" })),
+    ownerPassed: vi.fn(async () => undefined),
     drainRecorded: vi.fn(async () => undefined),
     ...overrides,
   };
@@ -752,6 +754,108 @@ describe("converting a note once its editor closes", () => {
     await running;
     await expect(done).resolves.toMatchObject({ result: { converted: 1 } });
     expect(convert).toHaveBeenCalledOnce();
+  });
+});
+
+describe("converting a note shared for editing that nobody has open", () => {
+  const kinds = (notes: Record<string, string[]>) => ({
+    engineApiMin: 2,
+    notes: Object.entries(notes).map(([objectId, kinds]) => ({ objectId, kinds })),
+  });
+  const shared = {
+    open: ["session", "enrolment"],
+    idle: ["enrolment", "activation"],
+    paused: ["pause", "enrolment"],
+  };
+
+  function sharedRelay(retired: () => Record<string, string[]>, status = "retired") {
+    const order: string[] = [];
+    let after = false;
+    const remote = relay({
+      liveNotes: vi.fn(async () => kinds(after ? retired() : shared)),
+      retireIdle: vi.fn(async (objectId: string) => {
+        order.push(`retire ${objectId}`);
+        after = true;
+        return { ok: true, status };
+      }),
+      ownerPassed: vi.fn(async () => void order.push("owner pass")),
+    });
+    const convert = vi.fn(async (params: Params) => {
+      order.push(`convert past ${params.relayLive?.join(" ")}`);
+      return pass({ converted: 1, total: 1 });
+    });
+    return { remote, convert, order };
+  }
+
+  it("retires only the idle note, lets this computer release it, then converts with it no longer live", async () => {
+    const { remote, convert, order } = sharedRelay(() => ({
+      open: shared.open,
+      paused: shared.paused,
+    }));
+    await createNoteConversion()("ws", { relay: remote, convert, assertCurrent: () => undefined });
+    expect(remote.retireIdle.mock.calls).toEqual([["idle"]]);
+    expect(order).toEqual(["retire idle", "owner pass", "convert past open paused"]);
+  });
+
+  it("converts nothing early and asks nothing of the relay when every live note is open or paused", async () => {
+    const { remote, convert } = sharedRelay(() => shared);
+    remote.liveNotes.mockResolvedValue(kinds({ open: shared.open, paused: shared.paused }));
+    await createNoteConversion()("ws", { relay: remote, convert, assertCurrent: () => undefined });
+    expect(remote.retireIdle).not.toHaveBeenCalled();
+    expect(remote.ownerPassed).not.toHaveBeenCalled();
+  });
+
+  it("leaves the note skipped as open elsewhere when the retire finds an editor or its binding is still here", async () => {
+    for (const status of ["active", "retired"]) {
+      const { remote } = sharedRelay(() => (status === "active" ? shared : {}), status);
+      const convert = vi.fn(async (_params: Params) =>
+        pass({ skipped: [{ objectId: "idle", path: "idle.md", reason: "open-elsewhere" }], total: 1 }),
+      );
+      const result = await createNoteConversion()("ws", {
+        relay: remote,
+        convert,
+        assertCurrent: () => undefined,
+      });
+      expect(result.skipped, status).toEqual([{ path: "idle.md", reason: "open-elsewhere" }]);
+    }
+  });
+
+  it("stops before converting when the relay refuses the retire", async () => {
+    const { remote, convert } = sharedRelay(() => ({}));
+    remote.retireIdle.mockRejectedValue(new Error("dohc could not reach the relay."));
+    await expect(
+      createNoteConversion()("ws", { relay: remote, convert, assertCurrent: () => undefined }),
+    ).rejects.toThrow("dohc could not reach the relay.");
+    expect(convert).not.toHaveBeenCalled();
+  });
+
+  it("stops before the retire once the workspace changes", async () => {
+    const { remote, convert } = sharedRelay(() => ({}));
+    const assertCurrent = () => {
+      if (remote.liveNotes.mock.calls.length > 1) throw new Error("switched");
+    };
+    await expect(
+      createNoteConversion()("ws", { relay: remote, convert, assertCurrent }),
+    ).rejects.toThrow("switched");
+    expect(remote.retireIdle).not.toHaveBeenCalled();
+    expect(convert).not.toHaveBeenCalled();
+  });
+
+  it("retires a closed note that is idle on the relay before its retry converts it", async () => {
+    const conversion = createNoteConversion();
+    await conversion("ws", {
+      relay: relay(),
+      convert: oneNoteAtATime([
+        { skipped: [{ objectId: "idle", path: "idle.md", reason: "open-here" }] },
+      ]),
+      assertCurrent: () => undefined,
+    });
+    const { remote, convert, order } = sharedRelay(() => ({ open: shared.open }));
+    await conversion.closed("ws", "idle.md", (use) =>
+      use({ relay: remote, convert, assertCurrent: () => undefined }),
+    );
+    expect(remote.retireIdle.mock.calls).toEqual([["idle"]]);
+    expect(order).toEqual(["retire idle", "owner pass", "convert past open"]);
   });
 });
 
