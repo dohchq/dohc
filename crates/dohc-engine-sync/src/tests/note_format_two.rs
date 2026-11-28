@@ -2402,6 +2402,7 @@ fn a_merged_review_of_a_conversion_builds_on_it_and_the_converter_adopts_it() {
         "moment-merged",
     );
     assert_eq!(predecessor_claim(&merged), successor_claim(&carrier));
+    put_text(&mut owner_store, KEPT_HERE);
     put_text(&mut owner_store, MERGED);
     receive(&peer, &mut owner_store, &merged, "peer").unwrap();
     assert_eq!(open_reviews(&owner_store), 0);
