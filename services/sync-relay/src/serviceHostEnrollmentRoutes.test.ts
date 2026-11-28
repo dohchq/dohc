@@ -1995,6 +1995,8 @@ it("refuses an idle retire or its undo from anyone but the workspace's owner, an
     { objectId: enrolled.objectId, idle: true, path: enrolled.path },
     { idle: true },
     { idle: false },
+    { objectId: "", idle: true },
+    { objectId: "", idle: false },
   ])
     expect((await f.handle(f.request("DELETE", body))).status).toBe(400);
   expect(f.storage.listServiceHostEnrollments()).toEqual([

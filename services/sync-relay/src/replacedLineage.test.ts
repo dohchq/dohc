@@ -2,7 +2,6 @@ import { createHash } from "node:crypto";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { retireIdleLiveNote } from "./accountFileWrites.js";
 import { IDLE_RETIRE_HOLD_MS } from "./storage/serviceHostEnrollment.js";
-import { appendLogBatchInTransaction } from "./storage/log.js";
 import * as Y from "yjs";
 import { createLiveValidationExecutor } from "./liveValidation.js";
 import type { StorageContext } from "./storage/context.js";
@@ -664,15 +663,15 @@ it("keeps an idle retire's hold when the transaction carrying the conversion's r
   const blob = note.raw.prepare(
     "INSERT OR IGNORE INTO sync_relay_blobs(workspace_id,sha256,byte_length,content) VALUES ('workspace',?,?,?)",
   );
-  const rolledBack = {
-    appendLogBatch: (input: Parameters<typeof appendLogBatchInTransaction>[1]) =>
-      storage.tx(() => {
-        appendLogBatchInTransaction(storage, input);
-        throw new Error("rolled back");
-      }),
-  };
+  const tx = storage.tx.bind(storage);
+  vi.spyOn(storage, "tx").mockImplementation((run, scope) =>
+    tx(() => {
+      run();
+      throw new Error("rolled back");
+    }, scope),
+  );
   expect(() =>
-    pushResolve(rolledBack, (bytes) => blob.run(sha256(bytes), bytes.length, bytes), {
+    pushResolve(note.deployment.storage, (bytes) => blob.run(sha256(bytes), bytes.length, bytes), {
       predecessor: note.document,
       path: note.path,
       current: markdownOf(note.note.fullState),

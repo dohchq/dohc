@@ -623,3 +623,32 @@ it("answers a wait for a workspace that leaves the list, without a pass for it",
   expect(runPass.mock.calls.map(([workspaceId]) => workspaceId)).not.toContain("two");
   await owner.stop();
 });
+
+it("answers a wait at once when its signal aborts, and drops it so later passes keep their backoff", async () => {
+  vi.useFakeTimers();
+  const running = deferred<{ documentCount: number; acknowledged: boolean }>();
+  const runPass = vi
+    .fn()
+    .mockImplementationOnce(() => running.promise)
+    .mockResolvedValue({ documentCount: 1, acknowledged: false });
+  const owner = startServerOwnerDelivery({
+    workspaceIds: () => ["one"],
+    attemptTimeoutMs: 5000,
+    retryDelayMs: 1000,
+    runPass,
+    onError: vi.fn(),
+  });
+  await vi.advanceTimersByTimeAsync(0);
+  const waiting = new AbortController();
+  let answered = false;
+  void owner.passed("one", waiting.signal).then(() => {
+    answered = true;
+  });
+  waiting.abort();
+  await vi.advanceTimersByTimeAsync(0);
+  expect(answered).toBe(true);
+  running.resolve({ documentCount: 1, acknowledged: false });
+  await vi.advanceTimersByTimeAsync(10);
+  expect(runPass).toHaveBeenCalledTimes(2);
+  await owner.stop();
+});

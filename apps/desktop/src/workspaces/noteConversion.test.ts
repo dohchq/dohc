@@ -1001,6 +1001,71 @@ describe("converting a note shared for editing that nobody has open", () => {
     expect(order).toEqual(["convert idle", "retire idle", "owner pass", "convert idle"]);
     expect(retried).toMatchObject({ result: { converted: 1, skipped: [] } });
   });
+
+  it("hosts a converted note on the relay again when its send fails, before it retires the next", async () => {
+    const { remote, order, run } = workspace({ first: { kinds: IDLE }, second: { kinds: IDLE } });
+    let failed = false;
+    remote.drainRecorded = vi.fn(async () => {
+      order.push("send");
+      if (!failed && order.includes("convert first")) {
+        failed = true;
+        throw new Error("offline");
+      }
+    });
+    const result = await run();
+    expect(order.slice(order.indexOf("convert first"), order.indexOf("retire second") + 1)).toEqual(
+      ["convert first", "send", "restore first", "retire second"],
+    );
+    expect(result).toMatchObject({ converted: 2, sent: false });
+  });
+
+  it("hosts a closed note on the relay again when the send after its conversion fails", async () => {
+    const conversion = createNoteConversion();
+    await conversion("ws", {
+      relay: relay(),
+      convert: oneNoteAtATime([
+        { skipped: [{ objectId: "idle", path: "idle.md", reason: "open-here" }] },
+      ]),
+      assertCurrent: () => undefined,
+    });
+    const { remote, convert, order } = workspace({ idle: { kinds: IDLE } });
+    remote.drainRecorded = vi.fn(async () => {
+      order.push("send");
+      if (order.includes("owner pass")) throw new Error("offline");
+    });
+    const retried = await conversion.closed("ws", "idle.md", (use) =>
+      use({ relay: remote, convert, assertCurrent: () => undefined }),
+    );
+    expect(order.slice(order.indexOf("owner pass"))).toEqual([
+      "owner pass",
+      "convert idle",
+      "send",
+      "restore idle",
+    ]);
+    expect(retried).toMatchObject({ result: { converted: 1, sent: false }, drained: false });
+  });
+
+  it("leaves a relay note with no kinds skipped and never retires it", async () => {
+    const { remote, run } = workspace({ empty: { kinds: [] } });
+    const result = await run();
+    expect(remote.retireIdle).not.toHaveBeenCalled();
+    expect(result.skipped).toEqual([{ path: "empty.md", reason: "open-elsewhere" }]);
+  });
+
+  it("stops before it reads the relay again when the workspace changes during the owner pass", async () => {
+    const { remote, order, run } = workspace({ idle: { kinds: IDLE } });
+    let reads = 0;
+    remote.ownerPassed.mockImplementation(async () => {
+      order.push("owner pass");
+      reads = remote.liveNotes.mock.calls.length;
+    });
+    const assertCurrent = () => {
+      if (remote.ownerPassed.mock.calls.length > 0) throw new Error("switched");
+    };
+    await expect(run(assertCurrent)).rejects.toThrow("switched");
+    expect(remote.liveNotes).toHaveBeenCalledTimes(reads);
+    expect(order.slice(-2)).toEqual(["owner pass", "restore idle"]);
+  });
 });
 
 describe("who converts a workspace's notes", () => {
