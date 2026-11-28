@@ -20,6 +20,7 @@ import {
   type ServiceHostRetirementPreparation,
 } from "./storage/serviceHostEnrollment";
 import { liveEditors } from "./liveEditors";
+import { observeRelayWrites } from "./relayWriteChanges";
 import type { StorageContext } from "./storage/context";
 import { createLiveJournalHistoryAuthority } from "./storage/liveJournalHistory";
 import {
@@ -1833,7 +1834,8 @@ async function idleNote(options: { rooms?: Pick<LiveRooms, "saveFirst"> } = {}) 
     f.release(enrolled.objectId);
   });
   const retire = () => f.handle(f.request("DELETE", { objectId: enrolled.objectId, idle: true }));
-  return { f, enrolled, retire };
+  const undo = () => f.handle(f.request("DELETE", { objectId: enrolled.objectId, idle: false }));
+  return { f, enrolled, retire, undo };
 }
 
 it("retires an idle note an Edit share keeps live without a Stop, keeps its grant, and hosts it at the same share once the hold ends", async () => {
@@ -1901,15 +1903,55 @@ it("answers active for a note an editor opened before the idle retire, and unset
   ]);
 });
 
-it("refuses an idle retire from anyone but the workspace's owner, and a request with other fields", async () => {
+it("undoes an idle retire for the workspace's owner, so the share hosts the note again at the same share at once", async () => {
+  const { f, enrolled, retire, undo } = await idleNote();
+  expect(await (await retire()).json()).toEqual({ ok: true, status: "retired" });
+  discoverServiceHostDocuments(f.storage);
+  expect(f.storage.listServiceHostEnrollments()).toEqual([]);
+  expect(await (await undo()).json()).toEqual({ ok: true });
+  discoverServiceHostDocuments(f.storage);
+  expect(f.storage.listServiceHostEnrollments()).toEqual([
+    expect.objectContaining({
+      objectId: enrolled.objectId,
+      path: enrolled.path,
+      shareId: scope.shareId,
+      enabled: true,
+    }),
+  ]);
+});
+
+it("hosts an idle-retired note again on a quiet relay once its hold runs out", async () => {
+  vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
   const { f, enrolled, retire } = await idleNote();
+  expect(await (await retire()).json()).toEqual({ ok: true, status: "retired" });
+  const stop = observeRelayWrites(f.storage, () => discoverServiceHostDocuments(f.storage));
+  try {
+    await vi.advanceTimersByTimeAsync(IDLE_RETIRE_HOLD_MS - 1);
+    expect(f.storage.listServiceHostEnrollments()).toEqual([]);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(f.storage.listServiceHostEnrollments()).toEqual([
+      expect.objectContaining({
+        objectId: enrolled.objectId,
+        shareId: scope.shareId,
+        enabled: true,
+      }),
+    ]);
+  } finally {
+    stop();
+  }
+});
+
+it("refuses an idle retire or its undo from anyone but the workspace's owner, and a request with other fields", async () => {
+  const { f, enrolled, retire, undo } = await idleNote();
   f.setActor({ workspaceId: scope.workspaceId, userId: "editor-1" });
   expect((await retire()).status).toBe(404);
+  expect((await undo()).status).toBe(404);
   f.setActor({ workspaceId: scope.workspaceId, userId: "owner-1" });
   for (const body of [
-    { objectId: enrolled.objectId, idle: false },
+    { objectId: enrolled.objectId, idle: "yes" },
     { objectId: enrolled.objectId, idle: true, path: enrolled.path },
     { idle: true },
+    { idle: false },
   ])
     expect((await f.handle(f.request("DELETE", body))).status).toBe(400);
   expect(f.storage.listServiceHostEnrollments()).toEqual([
