@@ -26,6 +26,7 @@ import {
   waitForWorkspaceFile,
   waitForWorkspaceReady,
   writeWorkspaceFiles,
+  chooseJoinFolder,
 } from "./helpers/workspace";
 
 test.skip(
@@ -160,7 +161,7 @@ test("@live-note-conflict-resume a live-shared note whose version conflict is re
     await approveDesktop(secondApproval, account);
     await expect(secondPage.getByTestId("join-sync-code")).toBeEnabled({ timeout: 60_000 });
     await secondPage.getByTestId("join-sync-code").fill(syncCode);
-    await secondPage.getByTestId("join-choose-folder").click();
+    await chooseJoinFolder(secondPage);
     await secondPage.getByTestId("join-workspace-start").click();
     await waitForWorkspaceReady(secondPage);
     await waitForWorkspaceFile(secondPage, workspaceId, PATH);

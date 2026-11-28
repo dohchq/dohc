@@ -260,6 +260,17 @@ export async function openRecordAsPage(page: Page, name: string): Promise<void> 
     .click();
 }
 
+/**
+ * Picks the join form's folder and waits until the form holds it. The pick
+ * answers over IPC after the click returns, and Join pressed before then sees
+ * no folder and does nothing.
+ */
+export async function chooseJoinFolder(page: Page): Promise<void> {
+  const chip = page.getByTestId("join-choose-folder");
+  await chip.click();
+  await expect(chip).toHaveAttribute("title", /.+/);
+}
+
 export async function waitForWorkspaceReady(page: Page): Promise<void> {
   await expect(page.getByTestId("workspace-shell")).toHaveAttribute("data-ready", "true");
 }

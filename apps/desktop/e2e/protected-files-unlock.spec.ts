@@ -11,6 +11,7 @@ import {
   showExplorerFiles,
   waitForWorkspaceFile,
   waitForWorkspaceReady,
+  chooseJoinFolder,
 } from "./helpers/workspace";
 import {
   createWorkspaceEngineCapture,
@@ -72,7 +73,7 @@ test("@protected-files a computer without the key keeps syncing, then unlocks th
     await page.emulateMedia({ reducedMotion: "reduce" });
     await page.getByTestId("first-run-join-synced").click();
     await page.getByTestId("join-sync-code").fill(`dohc-sync:${workspaceId}:${relay.baseUrl}`);
-    await page.getByTestId("join-choose-folder").click();
+    await chooseJoinFolder(page);
     await page.getByTestId("join-workspace-start").click();
     await waitForWorkspaceReady(page);
     await showExplorerFiles(page);

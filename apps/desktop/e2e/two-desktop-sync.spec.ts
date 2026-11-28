@@ -20,6 +20,7 @@ import {
   waitForWorkspaceFile,
   waitForWorkspaceReady,
   writeWorkspaceFiles,
+  chooseJoinFolder,
 } from "./helpers/workspace";
 
 type Desktop = Awaited<ReturnType<typeof launchDesktopApp>>;
@@ -81,7 +82,7 @@ async function joinWorkspace(
   try {
     await desktop.page.getByTestId("first-run-join-synced").click();
     await desktop.page.getByTestId("join-sync-code").fill(`dohc-sync:${workspaceId}:${relayUrl}`);
-    await desktop.page.getByTestId("join-choose-folder").click();
+    await chooseJoinFolder(desktop.page);
     await desktop.page.getByTestId("join-workspace-start").click();
     await waitForWorkspaceReady(desktop.page);
     await showExplorerFiles(desktop.page);

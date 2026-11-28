@@ -21,6 +21,7 @@ import {
   waitForWorkspaceFile,
   waitForWorkspaceReady,
   writeWorkspaceFiles,
+  chooseJoinFolder,
 } from "./helpers/workspace";
 
 test.skip(
@@ -125,7 +126,7 @@ test("@self-host-onboarding a real account connects two fresh desktops and keeps
     await approveDesktop(otherPage, account);
     await expect(right.page.getByTestId("join-sync-code")).toBeEnabled();
     await right.page.getByTestId("join-sync-code").fill(syncCode);
-    await right.page.getByTestId("join-choose-folder").click();
+    await chooseJoinFolder(right.page);
     await right.page.getByTestId("join-workspace-start").click();
     await waitForWorkspaceReady(right.page);
     await waitForWorkspaceFile(right.page, workspace.workspaceId, "welcome.md");
