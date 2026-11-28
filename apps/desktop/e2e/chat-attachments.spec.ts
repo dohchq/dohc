@@ -89,17 +89,27 @@ test("a Group chat takes pasted, dropped and picked files, and shows a sent pict
 
     const composer = channelView.getByTestId("chats-lane-composer");
     await composer.fill("Here are the photos");
+    const added = channelView.getByTestId("chats-lane-added-file");
     await pasteImage(page, "chats-lane-composer");
-    await expect(composer).toHaveValue(
-      /^Here are the photos @\[trip-plan\/image-[0-9a-z]+\.png\] $/u,
-    );
+    await expect(added).toHaveCount(1);
+    await expect(added.first()).toHaveAttribute("data-path", /^trip-plan\/image-[0-9a-z]+\.png$/u);
+    await expect
+      .poll(() =>
+        added
+          .first()
+          .locator("img")
+          .evaluate((image: HTMLImageElement) => image.naturalWidth),
+      )
+      .toBeGreaterThan(0);
 
     await dropFile(desktop.app, page, "chats-lane-composer", clip);
-    await expect(composer).toHaveValue(/@\[trip-plan\/Beach clip\.mp4\] $/u);
+    await expect(added.nth(1)).toHaveAttribute("data-path", "trip-plan/Beach clip.mp4");
 
     await channelView.getByTestId("chats-lane-add").click();
     await page.getByTestId("chats-lane-add-files").click();
-    await expect(composer).toHaveValue(/@\[trip-plan\/Budget\.pdf\] $/u);
+    await expect(added.nth(2)).toHaveAttribute("data-path", "trip-plan/Budget.pdf");
+    // The text box keeps only the words.
+    await expect(composer).toHaveValue("Here are the photos");
     await page.screenshot({ path: test.info().outputPath("composer.png") });
 
     await composer.press("Enter");

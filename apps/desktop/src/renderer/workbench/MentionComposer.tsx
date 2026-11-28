@@ -768,11 +768,8 @@ export function MentionComposer(props: {
     if (linked.length === 0) return paths.length;
     const current = splitComposerDraft(value);
     const added = linked.map((path) => ({ text: formatChatFileReferenceToken({ path }) }));
-    // The words stay as they are, and the caret where it was.
-    pendingCaret.current = Math.min(
-      textareaRef.current?.selectionEnd ?? current.text.length,
-      current.text.length,
-    );
+    // The words stay as they are, and so does their selection.
+    textareaRef.current?.focus();
     onChange(joinComposerDraft(current.text, [...current.files, ...added]));
     return paths.length - linked.length;
   };
@@ -801,7 +798,7 @@ export function MentionComposer(props: {
   const empty = !props.allowEmptySend && props.value.trim().length === 0;
   // A poll sends once it has a question and two choices the engine accepts.
   const pollUnready =
-    poll !== null && (text.trim().length === 0 || pollChoicesToSend(poll) === null);
+    poll !== null && (props.value.trim().length === 0 || pollChoicesToSend(poll) === null);
   const sendDisabled = props.disabled === true || empty || pollUnready || adding > 0;
   const pollBlock =
     poll !== null && props.onPollChange ? (

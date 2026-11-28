@@ -1,16 +1,16 @@
 import { FileText, X } from "lucide-react";
 import { useState } from "react";
-import type { ChatFileReferenceToken } from "@dohc/workspace-contracts/chat-mentions";
 import { fileKindForPath } from "@dohc/workspace-contracts/kinds";
 import { assetUrl } from "../editor/imageSrc";
 import { basenameOf } from "../path";
 import { useShownWorkspaceId } from "../workspace/workspaceSession";
+import type { ComposerFile as AddedFile } from "./composerDraft";
 
 // The files added to a draft, as previews above its words: a picture for an
 // image, and the name for anything else.
 export function ComposerFiles(props: {
   testIdPrefix: string;
-  files: readonly ChatFileReferenceToken[];
+  files: readonly AddedFile[];
   // Where this workspace keeps a linked file, when that differs from its link.
   readPath: (path: string) => string;
   disabled: boolean;

@@ -12,6 +12,8 @@ describe("splitComposerDraft", () => {
     ["hi\n@[a.png] @[My notes.pdf]", "hi", ["a.png", "My notes.pdf"]],
     ["hi\n\n@[a.png]", "hi\n", ["a.png"]],
     ["hi\n@[x.md]\n@[a.png]", "hi\n@[x.md]", ["a.png"]],
+    // A code fence the words leave open does not hide the files.
+    ["```js\n@[a.png]", "```js", ["a.png"]],
     // Words on the line, a link with a heading, or a trailing space keep the links as words.
     ["see @[a.png]", "see @[a.png]", []],
     ["hi\n@[notes.md#plan]", "hi\n@[notes.md#plan]", []],
