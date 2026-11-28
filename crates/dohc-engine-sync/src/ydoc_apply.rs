@@ -7010,7 +7010,7 @@ fn apply_inactive_batch_in_tx(
     )
     .map_err(SyncError::persist)?;
     for sha in [&old_full_sha, &old_vector_sha] {
-        if sha != &full_sha && sha != &vector_sha && *sha != payload.lineage_claim_id {
+        if sha != &full_sha && sha != &vector_sha {
             delete_replaced_inactive_blob(tx, key, &payload.lineage_claim_id, sha)?;
         }
     }

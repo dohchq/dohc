@@ -4058,7 +4058,7 @@ fn reviewed_successor(
              JOIN binary_blobs c ON c.sha256=l.full_state_blob_sha256 \
              WHERE l.workspace_id=?1 AND l.version_id=?2 AND l.object_id=?3 \
                AND l.open_conflict_id=?4 AND l.parent_claim_id=?5 \
-               AND l.disposition='conflicting-successor'",
+               AND l.disposition='conflicting-successor' AND l.content_kind<>'scene'",
             params![
                 key.workspace_id,
                 key.version_id,
