@@ -75,6 +75,8 @@ import {
 import { isComposingKey, isOptionReturn, isSendKey } from "../ui/keys";
 import { dragCarriesFiles } from "../editor/imagePaste";
 import { useToastsAbove } from "./toastClearance";
+import { ComposerFiles } from "./ComposerFiles";
+import { joinComposerDraft, splitComposerDraft } from "./composerDraft";
 
 // What a control outside the composer can ask of it. Neither sends.
 export interface MentionComposerHandle {
@@ -245,16 +247,22 @@ export function MentionComposer(props: {
   const pollDraft = props.onPollChange ? (props.poll ?? null) : null;
   const poll = openPollChoices(pollDraft);
   const expanded = props.surface !== "post" || focused || props.value.length > 0 || poll !== null;
+  const draft = useMemo(() => splitComposerDraft(props.value), [props.value]);
+  const text = draft.text;
+  const changeText = useCallback(
+    (next: string) => props.onChange(joinComposerDraft(next, draft.files)),
+    [props.onChange, draft.files],
+  );
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
   const rosterPick = useRef<AgentRosterPick | null>(null);
   const beforeInput = useRef<{ from: number; to: number } | null>(null);
   useEffect(() => {
     const pick = rosterPick.current;
     if (!pick) return;
-    if (agentRosterPickIsPresent(pick, props.value)) return;
+    if (agentRosterPickIsPresent(pick, text)) return;
     rosterPick.current = null;
     props.onRosterPick?.(null);
-  }, [props.value, props.onRosterPick]);
+  }, [text, props.onRosterPick]);
   useEffect(() => {
     const pick = rosterPick.current;
     if (
@@ -321,13 +329,12 @@ export function MentionComposer(props: {
           return;
         }
         // Already mentioned: the caret goes back to the end, as on the first press.
-        if (pick?.candidate.id === candidateId && agentRosterPickIsPresent(pick, props.value)) {
+        if (pick?.candidate.id === candidateId && agentRosterPickIsPresent(pick, text)) {
           focusEnd();
           return;
         }
         // A mention glued to a word is not a mention; give it its own word.
-        const draft =
-          props.value.length > 0 && !/\s$/u.test(props.value) ? `${props.value} ` : props.value;
+        const draft = text.length > 0 && !/\s$/u.test(text) ? `${text} ` : text;
         const from = draft.length;
         const value = `${draft}@${candidate.handle} `;
         pendingCaret.current = value.length;
@@ -337,23 +344,23 @@ export function MentionComposer(props: {
             ? { candidate, from, to: from + 1 + candidate.handle.length }
             : rosterPick.current;
         rosterPick.current = next;
-        props.onChange(value);
+        changeText(value);
         props.onRosterPick?.(next);
       },
     }),
-    [props.candidates, props.value, props.onChange, props.onRosterPick],
+    [props.candidates, text, changeText, props.onRosterPick],
   );
   const highlightFileOnOpen = useRef(false);
   const pollRef = useRef<HTMLFieldSetElement | null>(null);
   const focusPollOnOpen = useRef(false);
 
   const active = useMemo(
-    () => (menuOpen ? activeMentionQuery(props.value, caret) : null),
-    [caret, menuOpen, props.value],
+    () => (menuOpen ? activeMentionQuery(text, caret) : null),
+    [caret, menuOpen, text],
   );
   const catalogQuery = useMemo(
-    () => (menuOpen && !active ? activeCatalogQuery(props.value, caret) : null),
-    [active, caret, menuOpen, props.value],
+    () => (menuOpen && !active ? activeCatalogQuery(text, caret) : null),
+    [active, caret, menuOpen, text],
   );
   const hasFiles = (props.fileCandidates?.length ?? 0) > 0;
   const offersPoll = props.onPollChange !== undefined;
@@ -504,9 +511,9 @@ export function MentionComposer(props: {
 
   const complete = useCallback(
     (candidate: MentionCandidate) => {
-      const current = activeMentionQuery(props.value, caret);
+      const current = activeMentionQuery(text, caret);
       if (!current) return;
-      const result = applyMentionCompletion(props.value, current, candidate);
+      const result = applyMentionCompletion(text, current, candidate);
       pendingCaret.current = result.caret;
       setMenuOpen(false);
       const pick = !props.onRosterPick
@@ -519,25 +526,25 @@ export function MentionComposer(props: {
               insertedLength: result.caret - current.start,
             });
       rosterPick.current = pick;
-      props.onChange(result.value);
+      changeText(result.value);
       props.onRosterPick?.(pick);
     },
-    [caret, props.onChange, props.value, props.onRosterPick],
+    [caret, changeText, text, props.onRosterPick],
   );
 
   const completeFile = useCallback(
     (reference: { path: string; headingAnchor?: string }) => {
-      const current = activeMentionQuery(props.value, caret);
+      const current = activeMentionQuery(text, caret);
       if (!current) return;
       const token = `${formatChatFileReferenceToken(reference)} `;
       const end = current.start + 1 + current.query.length;
-      const next = `${props.value.slice(0, current.start)}${token}${props.value.slice(end)}`;
+      const next = `${text.slice(0, current.start)}${token}${text.slice(end)}`;
       pendingCaret.current = current.start + token.length;
       setFileStage(null);
       setMenuOpen(false);
-      props.onChange(next);
+      changeText(next);
     },
-    [caret, props.onChange, props.value],
+    [caret, changeText, text],
   );
 
   const chooseFile = useCallback(
@@ -596,15 +603,15 @@ export function MentionComposer(props: {
 
   const pickCatalogRow = useCallback(
     (id: CatalogRowId) => {
-      const current = activeCatalogQuery(props.value, caret);
+      const current = activeCatalogQuery(text, caret);
       if (!current) return;
-      const before = props.value.slice(0, current.start);
-      const after = props.value.slice(current.start + 1 + current.query.length);
+      const before = text.slice(0, current.start);
+      const after = text.slice(current.start + 1 + current.query.length);
       setHighlight(0);
       if (id === "poll") {
         pendingCaret.current = current.start;
         setMenuOpen(false);
-        props.onChange(`${before}${after}`);
+        changeText(`${before}${after}`);
         if (!poll) togglePoll(`${before}${after}`);
         return;
       }
@@ -612,9 +619,9 @@ export function MentionComposer(props: {
       // open on the roster, or on the files for File or heading.
       highlightFileOnOpen.current = id === "file";
       pendingCaret.current = current.start + 1;
-      props.onChange(`${before}@${after}`);
+      changeText(`${before}@${after}`);
     },
-    [caret, poll, props.onChange, props.value, togglePoll],
+    [caret, poll, changeText, text, togglePoll],
   );
 
   const onKeyDown = useCallback(
@@ -731,16 +738,17 @@ export function MentionComposer(props: {
           ? `${listboxId}-${matches[boundedHighlight]?.id}`
           : `${listboxId}-file-${boundedHighlight - matches.length}`;
 
-  const insertAtCaret = (text: string) => {
+  const insertAtCaret = (insert: string) => {
     const node = textareaRef.current;
     if (!node) return;
-    const at = node.selectionStart ?? props.value.length;
-    const before = props.value.slice(0, at);
+    const at = node.selectionStart ?? text.length;
+    const before = text.slice(0, at);
     // A trigger glued to a word is not a mention; give it its own word.
-    const separator = text.startsWith("@") && before.length > 0 && !/\s$/u.test(before) ? " " : "";
-    const next = `${before}${separator}${text}${props.value.slice(at)}`;
-    pendingCaret.current = at + separator.length + text.length;
-    props.onChange(next);
+    const separator =
+      insert.startsWith("@") && before.length > 0 && !/\s$/u.test(before) ? " " : "";
+    const next = `${before}${separator}${insert}${text.slice(at)}`;
+    pendingCaret.current = at + separator.length + insert.length;
+    changeText(next);
     openMenuFromCaret();
   };
 
@@ -758,12 +766,14 @@ export function MentionComposer(props: {
     const room = CHAT_FILE_REFERENCES_MAX - extractChatFileReferences(value).length;
     const linked = paths.slice(0, Math.max(0, room));
     if (linked.length === 0) return paths.length;
-    const at = Math.min(textareaRef.current?.selectionEnd ?? value.length, value.length);
-    const before = value.slice(0, at);
-    const links = linked.map((path) => formatChatFileReferenceToken({ path })).join(" ");
-    const text = `${before === "" || /\s$/u.test(before) ? "" : " "}${links} `;
-    pendingCaret.current = at + text.length;
-    onChange(`${before}${text}${value.slice(at)}`);
+    const current = splitComposerDraft(value);
+    const added = linked.map((path) => ({ text: formatChatFileReferenceToken({ path }) }));
+    // The words stay as they are, and the caret where it was.
+    pendingCaret.current = Math.min(
+      textareaRef.current?.selectionEnd ?? current.text.length,
+      current.text.length,
+    );
+    onChange(joinComposerDraft(current.text, [...current.files, ...added]));
     return paths.length - linked.length;
   };
 
@@ -791,7 +801,7 @@ export function MentionComposer(props: {
   const empty = !props.allowEmptySend && props.value.trim().length === 0;
   // A poll sends once it has a question and two choices the engine accepts.
   const pollUnready =
-    poll !== null && (props.value.trim().length === 0 || pollChoicesToSend(poll) === null);
+    poll !== null && (text.trim().length === 0 || pollChoicesToSend(poll) === null);
   const sendDisabled = props.disabled === true || empty || pollUnready || adding > 0;
   const pollBlock =
     poll !== null && props.onPollChange ? (
@@ -846,7 +856,7 @@ export function MentionComposer(props: {
             testId: `${props.testIdPrefix}-poll-toggle`,
             onSelect: () => {
               textareaRef.current?.focus();
-              togglePoll(props.value);
+              togglePoll(text);
             },
           },
         ]
@@ -863,7 +873,7 @@ export function MentionComposer(props: {
       disabled={locked}
       onMouseDown={(event) => {
         event.preventDefault();
-        togglePoll(props.value);
+        togglePoll(text);
       }}
       className="flex h-7 items-center gap-1.5 rounded-md px-2 text-[12px] text-muted hover:bg-hover hover:text-ink disabled:opacity-40 aria-pressed:bg-selected aria-pressed:text-ink"
     >
@@ -1123,6 +1133,25 @@ export function MentionComposer(props: {
         </ul>
       ) : null}
 
+      {draft.files.length > 0 ? (
+        <ComposerFiles
+          testIdPrefix={props.testIdPrefix}
+          files={draft.files}
+          readPath={(path) =>
+            props.fileCandidates?.find((candidate) => candidate.path === path)?.readPath ?? path
+          }
+          disabled={locked}
+          onRemove={(index) =>
+            props.onChange(
+              joinComposerDraft(
+                text,
+                draft.files.filter((_, at) => at !== index),
+              ),
+            )
+          }
+          className={isPost ? "pb-2" : "px-3 pt-2.5"}
+        />
+      ) : null}
       <label className="sr-only" htmlFor={props.composerId}>
         Message
       </label>
@@ -1130,7 +1159,7 @@ export function MentionComposer(props: {
         ref={textareaRef}
         id={props.composerId}
         data-testid={`${props.testIdPrefix}-composer`}
-        value={props.value}
+        value={text}
         disabled={locked}
         rows={isPost ? (poll ? 1 : 2) : 1}
         // While a poll is open the message is its question.
@@ -1150,7 +1179,7 @@ export function MentionComposer(props: {
           const nextCaret = event.target.selectionStart ?? nextValue.length;
           const pick = rosterPick.current;
           if (pick) {
-            const delta = nextValue.length - props.value.length;
+            const delta = nextValue.length - text.length;
             const range = beforeInput.current;
             const edit =
               range && (range.from !== range.to || delta >= 0)
@@ -1166,7 +1195,7 @@ export function MentionComposer(props: {
           setCaret(nextCaret);
           setMenuOpen(menuQueryAt(nextValue, nextCaret));
           setHighlight(0);
-          props.onChange(nextValue);
+          changeText(nextValue);
         }}
         onPaste={(event) => {
           const files = Array.from(event.clipboardData.files);

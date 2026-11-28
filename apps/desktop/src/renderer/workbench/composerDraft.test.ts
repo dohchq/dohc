@@ -1,0 +1,41 @@
+import { describe, expect, it } from "vitest";
+import { joinComposerDraft, splitComposerDraft } from "./composerDraft";
+
+const split = (value: string) => {
+  const { text, files } = splitComposerDraft(value);
+  return { text, files: files.map((file) => file.path) };
+};
+
+describe("splitComposerDraft", () => {
+  it.each([
+    ["@[a.png]", "", ["a.png"]],
+    ["hi\n@[a.png] @[My notes.pdf]", "hi", ["a.png", "My notes.pdf"]],
+    ["hi\n\n@[a.png]", "hi\n", ["a.png"]],
+    ["hi\n@[x.md]\n@[a.png]", "hi\n@[x.md]", ["a.png"]],
+    // Words on the line, a link with a heading, or a trailing space keep the links as words.
+    ["see @[a.png]", "see @[a.png]", []],
+    ["hi\n@[notes.md#plan]", "hi\n@[notes.md#plan]", []],
+    ["hi\n@[notes.md#plan] @[a.png]", "hi\n@[notes.md#plan] @[a.png]", []],
+    ["hi\n@[a.png] ", "hi\n@[a.png] ", []],
+    ["hi\n@[a.png]  @[b.png]", "hi\n@[a.png]  @[b.png]", []],
+    ["", "", []],
+  ])("splits %j", (value, text, files) => {
+    expect(split(value)).toEqual({ text, files });
+  });
+
+  it.each([
+    ["", ["@[a.png]"]],
+    ["hi", ["@[a.png]", "@[b.pdf]"]],
+    ["hi\n", ["@[a.png]"]],
+    ["hi\n@[x.md]", ["@[a.png]"]],
+    ["hi", []],
+  ])("gives back the words %j and their files", (text, links) => {
+    const joined = joinComposerDraft(
+      text,
+      links.map((link) => ({ text: link })),
+    );
+    const parts = splitComposerDraft(joined);
+    expect(parts.text).toBe(text);
+    expect(parts.files.map((file) => file.text)).toEqual(links);
+  });
+});

@@ -15,22 +15,29 @@ function Harness(props: {
 }) {
   const [value, setValue] = useState(props.initial ?? "");
   return (
-    <MentionComposer
-      key={props.composerKey}
-      surface={props.surface}
-      testIdPrefix="chats"
-      composerId={props.composerId ?? "chats-composer"}
-      value={value}
-      sending={false}
-      placeholder="Write a message…"
-      sendLabel="Send message"
-      candidates={[]}
-      onAddFiles={props.onAddFiles}
-      onChange={setValue}
-      onSend={props.onSend ?? (() => {})}
-    />
+    <>
+      <output data-testid="draft">{value}</output>
+      <MentionComposer
+        key={props.composerKey}
+        surface={props.surface}
+        testIdPrefix="chats"
+        composerId={props.composerId ?? "chats-composer"}
+        value={value}
+        sending={false}
+        placeholder="Write a message…"
+        sendLabel="Send message"
+        candidates={[]}
+        onAddFiles={props.onAddFiles}
+        onChange={setValue}
+        onSend={props.onSend ?? (() => {})}
+      />
+    </>
   );
 }
+
+const draft = () => screen.getByTestId("draft").textContent;
+const added = () =>
+  screen.queryAllByTestId("chats-added-file").map((tile) => tile.getAttribute("data-path"));
 
 function transfer(files: File[], text = ""): DataTransfer {
   return {
@@ -57,7 +64,7 @@ afterEach(() => {
 });
 
 describe("MentionComposer files", () => {
-  it("links pasted files where the caret is, and holds Send while they save", async () => {
+  it("shows pasted files above the words, and holds Send while they save", async () => {
     const onSend = vi.fn();
     const saving = deferred();
     const onAddFiles = vi.fn<AddMessageFiles>(async (link) => {
@@ -80,7 +87,9 @@ describe("MentionComposer files", () => {
       saving.resolve();
       await saving.promise;
     });
-    expect(composer.value).toBe("look at this @[team/image-1.png] @[team/My notes.pdf] ");
+    expect(composer.value).toBe("look at this");
+    expect(added()).toEqual(["team/image-1.png", "team/My notes.pdf"]);
+    expect(draft()).toBe("look at this\n@[team/image-1.png] @[team/My notes.pdf]");
     expect(screen.queryByTestId("chats-adding-files")).toBeNull();
     expect(screen.getByTestId<HTMLButtonElement>("chats-send").disabled).toBe(false);
   });
@@ -111,7 +120,28 @@ describe("MentionComposer files", () => {
 
     expect(onAddFiles).toHaveBeenCalledWith(expect.any(Function), [video]);
     expect(form.dataset.dropping).toBeUndefined();
-    expect(composer.value).toBe("@[clip.mp4] ");
+    expect(composer.value).toBe("");
+    expect(added()).toEqual(["clip.mp4"]);
+  });
+
+  it("keeps added files after the words as they change, and removes one with its ×", async () => {
+    const onAddFiles = vi.fn<AddMessageFiles>(async (link) => {
+      link(["a.png", "b.pdf"]);
+    });
+    render(<Harness onAddFiles={onAddFiles} />);
+    const composer = screen.getByTestId<HTMLTextAreaElement>("chats-composer");
+    await act(async () => {
+      fireEvent.paste(composer, { clipboardData: transfer([picture]) });
+    });
+    await userEvent.type(composer, "first{Shift>}{Enter}{/Shift}second");
+
+    expect(composer.value).toBe("first\nsecond");
+    expect(draft()).toBe("first\nsecond\n@[a.png] @[b.pdf]");
+
+    await userEvent.click(screen.getByRole("button", { name: "Remove a.png" }));
+    expect(added()).toEqual(["b.pdf"]);
+    expect(composer.value).toBe("first\nsecond");
+    expect(draft()).toBe("first\nsecond\n@[b.pdf]");
   });
 
   it("offers Add files in + only where files can be added, and opens the picker", async () => {
@@ -127,7 +157,7 @@ describe("MentionComposer files", () => {
     await userEvent.click(await screen.findByTestId("chats-add-files"));
 
     expect(onAddFiles).toHaveBeenCalledWith(expect.any(Function), undefined);
-    expect(screen.getByTestId<HTMLTextAreaElement>("chats-composer").value).toBe("@[notes.txt] ");
+    expect(added()).toEqual(["notes.txt"]);
   });
 
   it("opens the picker from a new post's paperclip with the keyboard", async () => {
@@ -216,9 +246,8 @@ describe("MentionComposer files", () => {
       });
     });
 
-    const value = screen.getByTestId<HTMLTextAreaElement>("chats-composer").value;
-    expect(value).toContain("@[c.png] @[d.png] ");
-    expect(value).not.toContain("e.png");
+    expect(added()).toEqual(["c.png", "d.png"]);
+    expect(draft()).not.toContain("e.png");
     expect(unlinked).toBe(1);
   });
 });
