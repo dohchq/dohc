@@ -24,6 +24,7 @@ import {
   waitForWorkspaceFile,
   waitForWorkspaceReady,
   writeWorkspaceFiles,
+  chooseJoinFolder,
 } from "./helpers/workspace";
 
 // The Phase 2 two-instance gate: a board drag on one device updates the
@@ -145,7 +146,7 @@ test("@two-computer-drag a drag's field write on one device moves the card on th
     const page = desktop.page;
     await page.getByTestId("first-run-join-synced").click();
     await page.getByTestId("join-sync-code").fill(`dohc-sync:${workspaceId}:${relay.baseUrl}`);
-    await page.getByTestId("join-choose-folder").click();
+    await chooseJoinFolder(page);
     await page.getByTestId("join-workspace-start").click();
     await waitForWorkspaceReady(page);
     await showExplorerFiles(page);
@@ -355,7 +356,7 @@ test("@two-computer-conflict an agent's file save on one device opens a conflict
     const page = desktop.page;
     await page.getByTestId("first-run-join-synced").click();
     await page.getByTestId("join-sync-code").fill(`dohc-sync:${workspaceId}:${relay.baseUrl}`);
-    await page.getByTestId("join-choose-folder").click();
+    await chooseJoinFolder(page);
     await page.getByTestId("join-workspace-start").click();
     await waitForWorkspaceReady(page);
     await showExplorerFiles(page);

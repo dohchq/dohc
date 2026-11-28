@@ -33,6 +33,7 @@ import {
   waitForWorkspaceReady,
   activeWorkspace,
   writeWorkspaceFiles,
+  chooseJoinFolder,
 } from "./helpers/workspace";
 
 // The multi-machine sync product proof. One real Electron app is
@@ -162,7 +163,7 @@ test("offline edits reach the Electron conflict review and its resolution surviv
     let page = desktop.page;
     await page.getByTestId("first-run-join-synced").click();
     await page.getByTestId("join-sync-code").fill(`dohc-sync:${workspaceId}:${relay.baseUrl}`);
-    await page.getByTestId("join-choose-folder").click();
+    await chooseJoinFolder(page);
     await page.getByTestId("join-workspace-start").click();
     await waitForWorkspaceReady(page);
     await waitForWorkspaceFile(page, workspaceId, path);
@@ -326,7 +327,7 @@ test("join flow: paste the sync code, pick a folder, and the workspace arrives w
     await page.getByTestId("join-sync-code").fill(`dohc-sync:${workspaceId}:${relay.baseUrl}`);
     // The folder picker resolves to the spec's empty workspace dir
     // (DOHC_TEST_PICK_PATH).
-    await page.getByTestId("join-choose-folder").click();
+    await chooseJoinFolder(page);
     await expect(page.getByTestId("join-synced-workspace")).toContainText(temp.rootPath);
     const joinStartedAt = Date.now();
     await page.getByTestId("join-workspace-start").click();
@@ -522,7 +523,7 @@ test("protected join preserves a failed folder, then restores exact secret and b
 
     await page.getByTestId("first-run-join-synced").click();
     await page.getByTestId("join-sync-code").fill(`dohc-sync:${workspaceId}:${relay.baseUrl}`);
-    await page.getByTestId("join-choose-folder").click();
+    await chooseJoinFolder(page);
     await page.getByTestId("join-workspace-start").click();
 
     await expect(page.getByTestId("join-sync-passphrase")).toBeFocused();
@@ -541,7 +542,7 @@ test("protected join preserves a failed folder, then restores exact secret and b
     await desktop.app.evaluate((_electron, path) => {
       process.env.DOHC_TEST_PICK_PATH = path;
     }, retryRoot);
-    await page.getByTestId("join-choose-folder").click();
+    await chooseJoinFolder(page);
     await page.getByTestId("join-workspace-start").click();
     await waitForWorkspaceReady(page);
     expect((await activeWorkspace(page, retryRoot)).workspaceId).toBe(workspaceId);
