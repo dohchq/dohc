@@ -802,7 +802,8 @@ export function createServiceHostEnrollmentRoutes(options: {
         if (
           Object.keys(input).some((key) => key !== "objectId" && key !== "idle") ||
           typeof input.idle !== "boolean" ||
-          typeof input.objectId !== "string"
+          typeof input.objectId !== "string" ||
+          input.objectId === ""
         )
           throw badRequest("An object ID is required to retire an idle note.");
         if (!input.idle) {

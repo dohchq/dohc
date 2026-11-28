@@ -384,28 +384,28 @@ export async function retireIdleLiveNote(
     signal: AbortSignal;
   },
 ): Promise<"retired" | "active" | "unsettled"> {
-  const unheld = () => endIdleRetireHold(deps.storage, input.workspaceId, input.objectId, true);
-  const prepared = await prepareLiveMutation(
-    deps,
-    input.workspaceId,
-    input.objectId,
-    undefined,
-    input.ownerUserId,
-    input.nowMs,
-    input.signal,
-    true,
-  ).catch((error: unknown) => {
-    unheld();
-    throw error;
-  });
-  if (prepared.blocked) {
-    unheld();
-    return !prepared.blocked.ok && prepared.blocked.refusal === "live-active"
-      ? "active"
-      : "unsettled";
+  let retired = false;
+  try {
+    const prepared = await prepareLiveMutation(
+      deps,
+      input.workspaceId,
+      input.objectId,
+      undefined,
+      input.ownerUserId,
+      input.nowMs,
+      input.signal,
+      true,
+    );
+    if (prepared.blocked)
+      return !prepared.blocked.ok && prepared.blocked.refusal === "live-active"
+        ? "active"
+        : "unsettled";
+    prepared.release();
+    retired = true;
+    return "retired";
+  } finally {
+    if (!retired) endIdleRetireHold(deps.storage, input.workspaceId, input.objectId, true);
   }
-  prepared.release();
-  return "retired";
 }
 
 export async function runAccountFileWrite(
