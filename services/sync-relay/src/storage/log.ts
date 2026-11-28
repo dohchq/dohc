@@ -50,6 +50,7 @@ import { sha256Hex } from "@dohc/workspace-core/hash";
 import { deletedAppendDigests, tombstoneForDeletedAppend } from "./messageDeletes";
 import {
   bindStoppedNoteClient,
+  endIdleRetireHold,
   isOwnerSaveOfStoppedNote,
   isOwnerSaveOfUnhostedNote,
   isResumedHostSave,
@@ -187,10 +188,13 @@ export function appendLogBatch(
     };
   },
 ): AppendLogBatchResult {
-  return storage.tx(
-    () => appendLogBatchInTransaction(storage, input),
+  const resolved: string[] = [];
+  const result = storage.tx(
+    () => appendLogBatchInTransaction(storage, input, resolved),
     chatAppend(input.ops) ? NO_LIVE_AUTHORITY : undefined,
   );
+  for (const objectId of resolved) endIdleRetireHold(storage, input.workspaceId, objectId);
+  return result;
 }
 
 // Chat ops that change no live authority: posts, replies and reactions, with
@@ -227,6 +231,7 @@ export function appendLogBatchInTransaction(
      */
     quotaExempt?: "message-delete";
   },
+  resolved?: string[],
 ): AppendLogBatchResult {
   for (const op of input.ops) {
     if (!Number.isSafeInteger(op.recordedAtMs))
@@ -470,6 +475,7 @@ export function appendLogBatchInTransaction(
       },
       closedAtMs,
     );
+    resolved?.push(resolve.current.objectId);
   }
 
   const insertStmt = storage.db.prepare(

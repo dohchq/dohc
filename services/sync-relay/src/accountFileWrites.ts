@@ -26,6 +26,7 @@ import type { CopyVisitor, ServerCopies } from "./serverCopies";
 import type { SyncRelayStorage } from "./storage";
 import {
   ServiceHostRetirementConflict,
+  endIdleRetireHold,
   type RetireIdleServiceHostEnrollmentResult,
   type ServiceHostRetirementPreparation,
 } from "./storage/serviceHostEnrollment";
@@ -404,6 +405,7 @@ async function prepareLiveMutation(
   ownerUserId: string,
   nowMs: () => number,
   signal: AbortSignal,
+  hold = false,
 ): Promise<
   | { readonly blocked: AccountFileWriteResult }
   | { readonly blocked: null; readonly release: () => void }
@@ -422,6 +424,7 @@ async function prepareLiveMutation(
       ownerUserId,
       prepared,
       drainNow: host === undefined,
+      hold,
       nowMs: nowMs(),
       guard: () => signal.throwIfAborted(),
     });
@@ -463,6 +466,40 @@ async function prepareLiveMutation(
     }
   }
   return { blocked: null, release: outcome.release };
+}
+
+export async function retireIdleLiveNote(
+  deps: Parameters<typeof prepareLiveMutation>[0],
+  input: {
+    workspaceId: string;
+    objectId: string;
+    ownerUserId: string;
+    nowMs: () => number;
+    signal: AbortSignal;
+  },
+): Promise<"retired" | "active" | "unsettled"> {
+  let retired = false;
+  try {
+    const prepared = await prepareLiveMutation(
+      deps,
+      input.workspaceId,
+      input.objectId,
+      undefined,
+      input.ownerUserId,
+      input.nowMs,
+      input.signal,
+      true,
+    );
+    if (prepared.blocked)
+      return !prepared.blocked.ok && prepared.blocked.refusal === "live-active"
+        ? "active"
+        : "unsettled";
+    prepared.release();
+    retired = true;
+    return "retired";
+  } finally {
+    if (!retired) endIdleRetireHold(deps.storage, input.workspaceId, input.objectId, true);
+  }
 }
 
 export async function runAccountFileWrite(

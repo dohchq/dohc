@@ -319,6 +319,7 @@ export function createDesktopEngine<State extends EngineAuthorityState>(
   let ownerDelivery:
     | (ReturnType<typeof startDesktopOwnerDelivery> & {
         retry?(workspaceId: string): void;
+        passed?(workspaceId: string, signal: AbortSignal): Promise<void>;
         catchUp?(
           workspaceId: string,
           objectIds: readonly string[],
@@ -2097,6 +2098,10 @@ export function createDesktopEngine<State extends EngineAuthorityState>(
       signal: AbortSignal,
     ): Promise<boolean> {
       return ownerDelivery?.catchUp?.(workspaceId, objectIds, signal) ?? Promise.resolve(false);
+    },
+    /** Resolves once an owner pass that started after this call ends, so a note the server retired is released here. */
+    ownerPassed(workspaceId: string, signal: AbortSignal): Promise<void> {
+      return ownerDelivery?.passed?.(workspaceId, signal) ?? Promise.resolve();
     },
     retryOwnerDelivery(workspaceId: string): void {
       if (dependencies.serverOwnerDelivery?.workspaceIds().includes(workspaceId))

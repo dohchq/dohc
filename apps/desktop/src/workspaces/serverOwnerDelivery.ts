@@ -130,6 +130,7 @@ export function startServerOwnerDelivery(options: {
     { objectIds: readonly string[]; signal: AbortSignal; answer(answered: boolean): void }
   >();
   let lastTurnTargeted = false;
+  const passWaiters = new Map<string, Set<() => void>>();
   const targetedTurn = async () => {
     for (const [id, request] of targeted)
       if (request.signal.aborted) {
@@ -169,10 +170,16 @@ export function startServerOwnerDelivery(options: {
         return { documentCount: 1, acknowledged: false, targeted: true };
       }
       lastTurnTargeted = false;
-      const requested = retryWorkspace;
+      const retried = retryWorkspace;
       retryWorkspace = undefined;
       const workspaces = options.workspaceIds();
       for (const id of nextDocument.keys()) if (!workspaces.includes(id)) nextDocument.delete(id);
+      for (const [id, waiting] of passWaiters)
+        if (!workspaces.includes(id)) {
+          passWaiters.delete(id);
+          waiting.forEach((answer) => answer());
+        }
+      const requested = retried ?? passWaiters.keys().next().value;
       if (!workspaces.length) return { documentCount: 0, acknowledged: false };
       if (requested && workspaces.includes(requested))
         nextWorkspace = workspaces.indexOf(requested);
@@ -182,11 +189,15 @@ export function startServerOwnerDelivery(options: {
       // A note whose pass fails must not hold back the others: the next pass
       // takes the next note. runPass reads the index modulo its note count.
       nextDocument.set(workspaceId, index + 1);
-      const result = await options.runPass(
-        workspaceId,
-        index,
-        AbortSignal.any([lifetime.signal, AbortSignal.timeout(options.attemptTimeoutMs)]),
-      );
+      const waiting = passWaiters.get(workspaceId);
+      passWaiters.delete(workspaceId);
+      const result = await options
+        .runPass(
+          workspaceId,
+          index,
+          AbortSignal.any([lifetime.signal, AbortSignal.timeout(options.attemptTimeoutMs)]),
+        )
+        .finally(() => waiting?.forEach((answer) => answer()));
       if (lifetime.signal.aborted) return { documentCount: 0, acknowledged: false };
       nextDocument.set(workspaceId, result.documentCount ? (index + 1) % result.documentCount : 0);
       return {
@@ -227,16 +238,17 @@ export function startServerOwnerDelivery(options: {
           const result = yield* Effect.uninterruptible(pass);
           // A targeted turn keeps the ordinary schedule, and an explicit retry whose wake-up it took.
           if ("targeted" in result) {
-            delayMs = targeted.size || retryWorkspace ? 0 : ordinaryDelayMs;
+            delayMs = targeted.size || retryWorkspace || passWaiters.size ? 0 : ordinaryDelayMs;
             continue;
           }
-          ordinaryDelayMs = retryWorkspace
-            ? 0
-            : result.acknowledged
-              ? Math.min(options.retryDelayMs, 200)
-              : result.documentCount === 0
-                ? Math.min(options.retryDelayMs * 5, 60_000)
-                : options.retryDelayMs;
+          ordinaryDelayMs =
+            retryWorkspace || passWaiters.size
+              ? 0
+              : result.acknowledged
+                ? Math.min(options.retryDelayMs, 200)
+                : result.documentCount === 0
+                  ? Math.min(options.retryDelayMs * 5, 60_000)
+                  : options.retryDelayMs;
           delayMs = targeted.size ? 0 : ordinaryDelayMs;
         }
       }),
@@ -248,6 +260,30 @@ export function startServerOwnerDelivery(options: {
       if (lifetime.signal.aborted) return;
       retryWorkspace = workspaceId;
       Queue.offerUnsafe(retries, undefined);
+    },
+    /** Resolves once a pass for the workspace that started after this call ends, or on `signal`. Never rejects. */
+    passed(workspaceId: string, signal: AbortSignal): Promise<void> {
+      if (
+        lifetime.signal.aborted ||
+        signal.aborted ||
+        !options.workspaceIds().includes(workspaceId)
+      )
+        return Promise.resolve();
+      return new Promise<void>((resolve) => {
+        const waiting = passWaiters.get(workspaceId) ?? new Set();
+        passWaiters.set(workspaceId, waiting);
+        const answer = () => {
+          waiting.delete(answer);
+          if (!waiting.size && passWaiters.get(workspaceId) === waiting)
+            passWaiters.delete(workspaceId);
+          signal.removeEventListener("abort", answer);
+          resolve();
+        };
+        waiting.add(answer);
+        signal.addEventListener("abort", answer, { once: true });
+        retryWorkspace = workspaceId;
+        Queue.offerUnsafe(retries, undefined);
+      });
     },
     /** Resolves true once one owner sync answered for every listed document. Never rejects. */
     catchUp(
@@ -267,6 +303,8 @@ export function startServerOwnerDelivery(options: {
       lifetime.abort();
       for (const request of targeted.values()) request.answer(false);
       targeted.clear();
+      for (const waiting of passWaiters.values()) waiting.forEach((answer) => answer());
+      passWaiters.clear();
       const exit = await finished;
       if (exit._tag === "Failure" && !Cause.hasInterruptsOnly(exit.cause))
         throw Cause.squash(exit.cause);

@@ -3,6 +3,7 @@ import {
   HELD_CHANGED,
   LiveHostingRefusal,
   ServiceHostRetirementConflict,
+  endIdleRetireHold,
 } from "./storage/serviceHostEnrollment";
 import { DRAIN_TIMEOUT_HEADER, readBoundedJson } from "@dohc/service-http";
 import type { ResolveActor } from "@dohc/workspace-auth/session";
@@ -38,6 +39,7 @@ import {
 } from "./storage/serviceKeptEdits";
 import { ServiceActivationDamaged } from "./storage/serviceActivation";
 import { LiveRoomUnsavedError, type LiveRooms } from "./liveRoom";
+import { retireIdleLiveNote } from "./accountFileWrites";
 
 export function serviceHostSharePaths(
   storage: SyncRelayStorage,
@@ -795,6 +797,30 @@ export function createServiceHostEnrollmentRoutes(options: {
           release();
           throw error;
         }
+      }
+      if (request.method === "DELETE" && input.idle !== undefined) {
+        if (
+          Object.keys(input).some((key) => key !== "objectId" && key !== "idle") ||
+          typeof input.idle !== "boolean" ||
+          typeof input.objectId !== "string" ||
+          input.objectId === ""
+        )
+          throw badRequest("An object ID is required to retire an idle note.");
+        if (!input.idle) {
+          endIdleRetireHold(storage, workspaceId, input.objectId, true);
+          return response({ ok: true });
+        }
+        const status = await retireIdleLiveNote(
+          { storage, liveHost: () => host, liveRooms: () => options.rooms?.() },
+          {
+            workspaceId,
+            objectId: input.objectId,
+            ownerUserId: actor.userId,
+            nowMs: Date.now,
+            signal: request.signal,
+          },
+        );
+        return response({ ok: true, status });
       }
       if (request.method === "DELETE") {
         if (

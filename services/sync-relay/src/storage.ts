@@ -464,6 +464,7 @@ class SqliteSyncRelayStorage implements SyncRelayStorage {
   }
 
   close(): void {
+    serviceHostEnrollmentStorage.endIdleRetireHolds(this);
     this.owner.close();
   }
 
