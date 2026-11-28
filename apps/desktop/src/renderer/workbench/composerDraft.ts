@@ -28,8 +28,13 @@ export function splitComposerDraft(value: string): ComposerDraft {
     files.every((file) => file.headingAnchor === undefined) &&
     files.map((file) => file.text).join(" ") === line;
   if (!whole) return { text: value, files: [] };
+  const words = value.slice(0, Math.max(0, start - 1));
+  // Take back the fence joinComposerDraft closed for the words.
+  const cut = words.lastIndexOf("\n");
+  const before = words.slice(0, Math.max(0, cut));
+  const closed = cut >= 0 && words.slice(cut + 1) === closingFence(before);
   return {
-    text: value.slice(0, Math.max(0, start - 1)),
+    text: closed ? before : words,
     files: files.map((file) => ({ path: file.path, text: file.text })),
   };
 }
@@ -37,5 +42,26 @@ export function splitComposerDraft(value: string): ComposerDraft {
 export function joinComposerDraft(text: string, files: readonly { text: string }[]): string {
   if (files.length === 0) return text;
   const line = files.map((file) => file.text).join(" ");
-  return text === "" ? line : `${text}\n${line}`;
+  if (text === "") return line;
+  // Links inside an open code fence are code, and the message would not link
+  // the files. One mark longer than the opener closes it, and tells this
+  // close apart from one the person typed.
+  const fence = closingFence(text);
+  return fence ? `${text}\n${fence}\n${line}` : `${text}\n${line}`;
+}
+
+const FENCE = /^[ \t]*(`{3,}|~{3,})/u;
+
+// The line that closes the code fence the words leave open, or null. Fences
+// open and close as codeRanges in chatMentions reads them.
+function closingFence(text: string): string | null {
+  let open: string | null = null;
+  for (const line of text.split("\n")) {
+    const marker = FENCE.exec(line)?.[1];
+    if (!marker) continue;
+    if (open === null) open = marker;
+    else if (marker[0] === open[0] && marker.length >= open.length && line.trim() === marker)
+      open = null;
+  }
+  return open === null ? null : open[0]!.repeat(open.length + 1);
 }
