@@ -106,14 +106,27 @@ fn owner(base: &[u8]) -> (ScratchDir, EngineStore, DocKey) {
 }
 
 fn edit(store: &mut EngineStore, key: &DocKey, text: &str, moment_id: &str) {
+    edit_keeping_source(store, key, text, moment_id, false);
+}
+
+fn edit_keeping_source(
+    store: &mut EngineStore,
+    key: &DocKey,
+    text: &str,
+    moment_id: &str,
+    keep_source: bool,
+) {
     on(|| {
         let doc = dohc_engine_collab::load_persisted(store, key)
             .unwrap()
             .unwrap()
             .doc;
-        let delta = doc
-            .rewrite_content_to_markdown(ContentKind::Richdoc, text)
-            .unwrap();
+        let delta = if keep_source {
+            doc.rewrite_content_to_markdown_preserving_source(ContentKind::Richdoc, text)
+        } else {
+            doc.rewrite_content_to_markdown(ContentKind::Richdoc, text)
+        }
+        .unwrap();
         dohc_engine_collab::record_local_update(
             store,
             &mut WriterDocCache::new(),
@@ -2205,7 +2218,16 @@ fn doc_key() -> DocKey {
 }
 
 fn later_edit(store: &mut EngineStore, key: &DocKey, text: &str) -> Vec<u8> {
-    edit(store, key, text, "moment-later");
+    later_edit_keeping_source(store, key, text, false)
+}
+
+fn later_edit_keeping_source(
+    store: &mut EngineStore,
+    key: &DocKey,
+    text: &str,
+    keep_source: bool,
+) -> Vec<u8> {
+    edit_keeping_source(store, key, text, "moment-later", keep_source);
     store
         .read_with(|conn| {
             conn.query_row(
@@ -2225,9 +2247,19 @@ fn reviewing_peer(
     carrier: &serde_json::Value,
     later: Option<&[u8]>,
 ) -> (ScratchDir, EngineStore) {
+    reviewing_peer_of(owner_store, NOTE, base, carrier, later)
+}
+
+fn reviewing_peer_of(
+    owner_store: &EngineStore,
+    seed: &str,
+    base: &[u8],
+    carrier: &serde_json::Value,
+    later: Option<&[u8]>,
+) -> (ScratchDir, EngineStore) {
     let (scratch, _path, mut peer) = open_store();
     seed_identity(&mut peer);
-    let key = seed_note(&mut peer, NOTE, "moment-current", Some(base));
+    let key = seed_note(&mut peer, seed, "moment-current", Some(base));
     edit(&mut peer, &key, KEPT_HERE, "moment-kept-here");
     hand_over(owner_store, &mut peer, carrier);
     let mut ops = vec![conversion_op(0, carrier)];
@@ -2477,6 +2509,12 @@ fn an_applied_review_with_an_update_out_of_order_there_takes_the_reviewed_text()
     assert_eq!(predecessor_claim(&taken), successor_claim(&carrier));
     assert_eq!(text(&mut peer), NOTE);
     assert_eq!(note(&peer, &key), (2, NOTE.to_owned()));
+    let edited_twice = claim(&owner_store, &key);
+    put_text(&mut owner_store, KEPT_HERE);
+    receive(&peer, &mut owner_store, &taken, "peer").unwrap();
+    assert_eq!(open_reviews(&owner_store), 1);
+    assert_eq!(text(&mut owner_store), "Edited twice there.\n");
+    assert_eq!(claim(&owner_store, &key), edited_twice);
 }
 
 #[test]
@@ -2502,4 +2540,33 @@ fn a_merged_review_of_an_edited_conversion_is_reviewed_there_and_keeps_its_edit(
     assert_eq!(claim(&owner_store, &key), Some(successor_claim(&carrier)));
     assert_eq!(text(&mut owner_store), EDITED_THERE);
     assert_eq!(note(&owner_store, &key), (2, EDITED_THERE.to_owned()));
+}
+
+#[test]
+fn an_applied_review_of_an_edited_raw_html_conversion_keeps_the_html_and_the_edit() {
+    const RAW_HTML: &str = "<div>Source meaning stays in this file</div>\n";
+    let edited = format!("{RAW_HTML}\nAdded there.\n");
+    let doc = dohc_engine_collab::Ydoc::wire();
+    doc.rewrite_content_to_markdown_preserving_source(ContentKind::Richdoc, RAW_HTML)
+        .unwrap();
+    let base = doc.encode_full_state();
+    let key = doc_key();
+    let (_owner_scratch, _path, mut owner_store) = open_store();
+    seed_note(&mut owner_store, RAW_HTML, "moment-current", Some(&base));
+    assert_eq!(
+        on(|| convert(&mut owner_store, &key, &NoLiveLeases)),
+        FormatTwoConversion::Converted
+    );
+    let carrier = carriers(&owner_store).pop().unwrap();
+    assert_eq!(note(&owner_store, &key), (2, RAW_HTML.to_owned()));
+    let later = later_edit_keeping_source(&mut owner_store, &key, &edited, true);
+    assert_eq!(note(&owner_store, &key), (2, edited.clone()));
+    let (_peer_scratch, mut peer) =
+        reviewing_peer_of(&owner_store, RAW_HTML, &base, &carrier, Some(&later));
+    resolve_review(
+        &mut peer,
+        ResolveConflictKind::ApplyIncoming,
+        "moment-taken",
+    );
+    assert_eq!(text(&mut peer), edited);
 }

@@ -6398,59 +6398,126 @@ mod tests {
         assert_eq!(file(&mut a), HTML);
     }
 
-    #[test]
-    fn another_reviews_successor_or_one_on_another_lineage_keeps_the_local_predecessor() {
-        let (_scratch, mut store, key) = content_conflict_store(
-            "Current note.\n",
-            "Incoming note.\n",
-            None,
-            ContentKind::Richdoc,
+    fn finds_reviewed_successor(store: &mut EngineStore) -> bool {
+        let input = ResolveTextConflict {
+            workspace_id: "ws".to_owned(),
+            conflict_id: "document-conflict".to_owned(),
+            resolution: ResolveConflictKind::ApplyIncoming,
+            object_id: "document-object".to_owned(),
+            write_moment_id: "moment-look".to_owned(),
+            delete_moment_id: "moment-look-delete".to_owned(),
+            metadata_origin: "sync".to_owned(),
+            metadata_summary: None,
+            metadata_correlation_id: None,
+            author_json: None,
+            now_ms: 20,
+            request_id: None,
+            conflict_answer_budget_bytes: usize::MAX,
+        };
+        let found = RefCell::new(None);
+        let looked = VersionedTextStore::new(store).resolve_text_conflict_with(
+            &input,
+            &NoFaults,
+            |tx, conflict, _| {
+                let reviewed = reviewed_successor(tx, &input, conflict);
+                *found.borrow_mut() = Some(reviewed.map_err(sync_as_domain)?.is_some());
+                Err::<(), _>(dohc_engine_domain::DomainError::InvalidInput {
+                    reason: "only look",
+                })
+            },
+            |_, _, ()| Ok(()),
         );
-        let local = local_claim(&store, &key);
-        store
-            .write_with(&NoFaults, |tx| {
-                tx.execute(
-                    "UPDATE conflicts SET incoming_object_id='document-object' \
-                     WHERE conflict_id='document-conflict'",
-                    [],
-                )
-                .map_err(StorageError::corrupt_public)?;
-                let mut parent = local.clone();
-                for (text, conflict) in [
-                    ("Reviewed elsewhere.\n", None),
-                    ("Built on another lineage.\n", Some("document-conflict")),
-                ] {
+        assert!(looked.is_err());
+        found
+            .into_inner()
+            .expect("looked up the reviewed successor")
+    }
+
+    #[test]
+    fn a_successor_off_this_review_or_lineage_keeps_the_local_predecessor() {
+        for case in [
+            "this review",
+            "another review",
+            "another lineage",
+            "unclaimed here",
+            "moved here",
+        ] {
+            let (_scratch, mut store, key) = content_conflict_store(
+                "Current note.\n",
+                "Incoming note.\n",
+                None,
+                ContentKind::Richdoc,
+            );
+            let local = local_claim(&store, &key);
+            store
+                .write_with(&NoFaults, |tx| {
+                    tx.execute(
+                        "UPDATE conflicts SET incoming_object_id='document-object' \
+                         WHERE conflict_id='document-conflict'",
+                        [],
+                    )
+                    .map_err(StorageError::corrupt_public)?;
                     let doc = dohc_engine_collab::Ydoc::wire();
-                    doc.rewrite_content_to_markdown(ContentKind::Richdoc, text)
+                    doc.rewrite_content_to_markdown(ContentKind::Richdoc, "Reviewed there.\n")
                         .expect("reviewed text");
                     let claim = dohc_engine_storage::put_binary_blob(tx, &doc.encode_full_state())?;
                     let vector =
                         dohc_engine_storage::put_binary_blob(tx, &doc.encode_state_vector())?;
+                    let parent = if case == "another lineage" {
+                        &vector
+                    } else {
+                        &local
+                    };
+                    let review = (case != "another review").then_some("document-conflict");
                     tx.execute(
                         "INSERT INTO ydoc_inactive_lineages (workspace_id,version_id,object_id, \
                          lineage_claim_id,parent_claim_id,disposition,content_kind,path,epoch_tag, \
                          full_state_blob_sha256,state_vector_blob_sha256,open_conflict_id, \
                          recorded_at_ms,updated_at_ms) VALUES ('ws','main','document-object',?1, \
                          ?2,'conflicting-successor','richdoc','doc.md',?3,?1,?4,?5,12,12)",
-                        params![claim, parent, "e".repeat(64), vector, conflict],
+                        params![claim, parent, "e".repeat(64), vector, review],
                     )
                     .map_err(StorageError::corrupt_public)?;
-                    parent = claim;
-                }
-                Ok::<_, StorageError>(())
-            })
-            .expect("archive successors this review did not open");
-        let built =
-            resolve_content_conflict(&mut store, "document-conflict", "document-object", 20);
-        assert_eq!(
-            built
-                .validated
-                .payload
-                .lineage_transition
-                .as_ref()
-                .map(|transition| transition.predecessor_claim_id.as_str()),
-            Some(local.as_str())
-        );
+                    let marker = match case {
+                        "unclaimed here" => {
+                            "lineage_claim_status='unclaimed',lineage_claim_id=NULL, \
+                             lineage_parent_claim_id=NULL,lineage_epoch_tag=NULL"
+                        }
+                        "moved here" => "path='moved.md'",
+                        _ => "path=path",
+                    };
+                    tx.execute(
+                        &format!("UPDATE ydoc_docs SET {marker} WHERE object_id='document-object'"),
+                        [],
+                    )
+                    .map_err(StorageError::corrupt_public)?;
+                    Ok::<_, StorageError>(())
+                })
+                .expect(case);
+            assert_eq!(
+                finds_reviewed_successor(&mut store),
+                case == "this review",
+                "{case}"
+            );
+            if case.starts_with("another") {
+                let built = resolve_content_conflict(
+                    &mut store,
+                    "document-conflict",
+                    "document-object",
+                    20,
+                );
+                assert_eq!(
+                    built
+                        .validated
+                        .payload
+                        .lineage_transition
+                        .as_ref()
+                        .map(|transition| transition.predecessor_claim_id.as_str()),
+                    Some(local.as_str()),
+                    "{case}"
+                );
+            }
+        }
     }
 
     #[test]
