@@ -2460,3 +2460,46 @@ fn a_late_edit_of_the_old_note_after_adopting_a_kept_review_is_recovered() {
         .unwrap();
     assert_eq!(recovered, vec![STALE.to_owned()]);
 }
+
+#[test]
+fn an_applied_review_with_an_update_out_of_order_there_takes_the_reviewed_text() {
+    let base = base_of(&[NOTE]);
+    let key = doc_key();
+    let (_owner_scratch, mut owner_store, carrier) = converted_owner(&base);
+    edit(&mut owner_store, &key, EDITED_THERE, "moment-first");
+    let later = later_edit(&mut owner_store, &key, "Edited twice there.\n");
+    let (_peer_scratch, mut peer) = reviewing_peer(&owner_store, &base, &carrier, Some(&later));
+    let taken = resolve_review(
+        &mut peer,
+        ResolveConflictKind::ApplyIncoming,
+        "moment-taken",
+    );
+    assert_eq!(predecessor_claim(&taken), successor_claim(&carrier));
+    assert_eq!(text(&mut peer), NOTE);
+    assert_eq!(note(&peer, &key), (2, NOTE.to_owned()));
+}
+
+#[test]
+fn a_merged_review_of_an_edited_conversion_is_reviewed_there_and_keeps_its_edit() {
+    const MERGED: &str = "Merged on the reviewing desktop.\n";
+    let base = base_of(&[NOTE]);
+    let key = doc_key();
+    let (_owner_scratch, mut owner_store, carrier) = converted_owner(&base);
+    let later = later_edit(&mut owner_store, &key, EDITED_THERE);
+    let (_peer_scratch, mut peer) = reviewing_peer(&owner_store, &base, &carrier, Some(&later));
+    let merged = resolve_review(
+        &mut peer,
+        ResolveConflictKind::ApplyMerged {
+            text: MERGED.to_owned(),
+        },
+        "moment-merged",
+    );
+    assert_eq!(predecessor_claim(&merged), successor_claim(&carrier));
+    put_text(&mut owner_store, KEPT_HERE);
+    put_text(&mut owner_store, MERGED);
+    receive(&peer, &mut owner_store, &merged, "peer").unwrap();
+    assert_eq!(open_reviews(&owner_store), 1);
+    assert_eq!(claim(&owner_store, &key), Some(successor_claim(&carrier)));
+    assert_eq!(text(&mut owner_store), EDITED_THERE);
+    assert_eq!(note(&owner_store, &key), (2, EDITED_THERE.to_owned()));
+}

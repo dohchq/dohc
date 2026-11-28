@@ -6318,6 +6318,138 @@ mod tests {
         );
     }
 
+    fn open_conflict_ids(store: &EngineStore) -> Vec<String> {
+        store
+            .read_with(|conn| {
+                conn.prepare("SELECT conflict_id FROM conflicts WHERE status='open'")?
+                    .query_map([], |row| row.get(0))?
+                    .collect::<Result<Vec<String>, _>>()
+            })
+            .expect("open conflicts")
+    }
+
+    fn local_claim(store: &EngineStore, key: &DocKey) -> String {
+        dohc_engine_collab::read_marker(store, key)
+            .expect("read marker")
+            .and_then(|marker| marker.lineage_claim_id)
+            .expect("local claim")
+    }
+
+    #[test]
+    fn an_applied_review_of_an_unedited_raw_html_note_keeps_its_bytes_and_is_adopted() {
+        const CURRENT: &str = "Current note.\n";
+        const HTML: &str = "<div>Source meaning stays in this file</div>\n";
+        let (_a_scratch, mut a, key) =
+            content_conflict_store(CURRENT, HTML, None, ContentKind::Richdoc);
+        let predecessor = a
+            .get_binary_blob(&local_claim(&a, &key))
+            .expect("read predecessor")
+            .expect("predecessor");
+        let built = resolve_content_conflict(&mut a, "document-conflict", "document-object", 20);
+        let (_b_scratch, mut b, _) =
+            content_conflict_store(CURRENT, HTML, Some(&predecessor), ContentKind::Richdoc);
+        b.write_with(&NoFaults, |tx| {
+            tx.execute(
+                "DELETE FROM conflicts WHERE conflict_id='document-conflict'",
+                [],
+            )
+            .map_err(StorageError::persist_public)?;
+            Ok::<_, StorageError>(())
+        })
+        .expect("B never saw A's conflict");
+        VersionedTextStore::new(&mut b)
+            .write_text(
+                &WriteText {
+                    workspace_id: "ws".to_owned(),
+                    version_id: "main".to_owned(),
+                    object_id: "document-object".to_owned(),
+                    path: "doc.md".to_owned(),
+                    text: "Edited on B.\n".to_owned(),
+                    moment_id: "moment-b-edit".to_owned(),
+                    metadata_origin: "api".to_owned(),
+                    metadata_summary: None,
+                    metadata_correlation_id: None,
+                    author_json: None,
+                    now_ms: 15,
+                    request_id: None,
+                },
+                &NoFaults,
+            )
+            .expect("edit on B");
+        copy_resolution_roots(&a, &mut b, &built);
+        import_text_keep(&mut b, &built);
+        let [review] = open_conflict_ids(&b).try_into().expect("one review on B");
+        let answer = resolve_content_conflict(&mut b, &review, "document-object", 30);
+        let file = |store: &mut EngineStore| {
+            VersionedTextStore::new(store)
+                .read_text("ws", "main", "doc.md")
+                .expect("read file")
+                .expect("file")
+                .text
+        };
+        assert_eq!(file(&mut b), HTML);
+        copy_resolution_roots(&b, &mut a, &answer);
+        import_text_keep(&mut a, &answer);
+        assert_eq!(open_conflict_ids(&a), Vec::<String>::new());
+        assert_eq!(local_claim(&a, &key), local_claim(&b, &key));
+        assert_eq!(file(&mut a), HTML);
+    }
+
+    #[test]
+    fn another_reviews_successor_or_one_on_another_lineage_keeps_the_local_predecessor() {
+        let (_scratch, mut store, key) = content_conflict_store(
+            "Current note.\n",
+            "Incoming note.\n",
+            None,
+            ContentKind::Richdoc,
+        );
+        let local = local_claim(&store, &key);
+        store
+            .write_with(&NoFaults, |tx| {
+                tx.execute(
+                    "UPDATE conflicts SET incoming_object_id='document-object' \
+                     WHERE conflict_id='document-conflict'",
+                    [],
+                )
+                .map_err(StorageError::corrupt_public)?;
+                let mut parent = local.clone();
+                for (text, conflict) in [
+                    ("Reviewed elsewhere.\n", None),
+                    ("Built on another lineage.\n", Some("document-conflict")),
+                ] {
+                    let doc = dohc_engine_collab::Ydoc::wire();
+                    doc.rewrite_content_to_markdown(ContentKind::Richdoc, text)
+                        .expect("reviewed text");
+                    let claim = dohc_engine_storage::put_binary_blob(tx, &doc.encode_full_state())?;
+                    let vector =
+                        dohc_engine_storage::put_binary_blob(tx, &doc.encode_state_vector())?;
+                    tx.execute(
+                        "INSERT INTO ydoc_inactive_lineages (workspace_id,version_id,object_id, \
+                         lineage_claim_id,parent_claim_id,disposition,content_kind,path,epoch_tag, \
+                         full_state_blob_sha256,state_vector_blob_sha256,open_conflict_id, \
+                         recorded_at_ms,updated_at_ms) VALUES ('ws','main','document-object',?1, \
+                         ?2,'conflicting-successor','richdoc','doc.md',?3,?1,?4,?5,12,12)",
+                        params![claim, parent, "e".repeat(64), vector, conflict],
+                    )
+                    .map_err(StorageError::corrupt_public)?;
+                    parent = claim;
+                }
+                Ok::<_, StorageError>(())
+            })
+            .expect("archive successors this review did not open");
+        let built =
+            resolve_content_conflict(&mut store, "document-conflict", "document-object", 20);
+        assert_eq!(
+            built
+                .validated
+                .payload
+                .lineage_transition
+                .as_ref()
+                .map(|transition| transition.predecessor_claim_id.as_str()),
+            Some(local.as_str())
+        );
+    }
+
     #[test]
     fn signed_out_agent_resolution_preserves_local_history_and_syncs_without_installation_id() {
         let current_text = canonical_scene("current");
