@@ -869,6 +869,7 @@ import { WorkspaceDaemonRequester } from "@dohc/workspace-engine-client";
 import {
   NOTE_CONVERSION_PAUSED,
   createNoteConversion,
+  idleNoteHosting,
   noteConversionOffered,
   noteConversionReach,
   stopsOnceSyncChanges,
@@ -2269,6 +2270,7 @@ const NOTE_OWNER_PASS_MS = 30_000;
 
 async function relayForNoteConversion(
   workspace: RegistryEntry,
+  signal: AbortSignal,
 ): Promise<NoteConversionRelay | null> {
   await warmCredentialCache();
   const reach = noteConversionReach(workspace, cachedCredentials);
@@ -2279,34 +2281,37 @@ async function relayForNoteConversion(
     return (await remoteForWorkspace(current)).credentials;
   };
   await syncing();
-  const idleHost = async (objectId: string, idle: boolean) =>
-    relayShareJsonWithCredentials<unknown>(
-      await syncing(),
-      `/sync/${encodeURIComponent(workspace.workspaceId)}/live-host`,
-      { method: "DELETE", body: JSON.stringify({ objectId, idle }) },
-    );
   return {
     liveNotes: async () =>
       relayShareJsonWithCredentials<unknown>(
         await syncing(),
         `/sync/${encodeURIComponent(workspace.workspaceId)}/live-notes`,
       ),
-    retireIdle: (objectId) => idleHost(objectId, true),
-    restoreIdle: (objectId) => idleHost(objectId, false),
+    ...idleNoteHosting(syncing, (credentials, body) =>
+      relayShareJsonWithCredentials<unknown>(
+        credentials,
+        `/sync/${encodeURIComponent(workspace.workspaceId)}/live-host`,
+        { method: "DELETE", body: JSON.stringify(body) },
+      ),
+    ),
     ownerPassed: () =>
-      desktopEngine.ownerPassed(workspace.workspaceId, AbortSignal.timeout(NOTE_OWNER_PASS_MS)),
+      desktopEngine.ownerPassed(
+        workspace.workspaceId,
+        AbortSignal.any([signal, AbortSignal.timeout(NOTE_OWNER_PASS_MS)]),
+      ),
     drainRecorded: () => activity.drainRecorded(workspace.workspaceId),
   };
 }
 
 async function noteConversionRun(operation: {
   workspace: PhysicalWorkspace<RegistryEntry>;
+  signal: AbortSignal;
   assertCurrent(): void;
 }): Promise<NoteConversionRun> {
   operation.assertCurrent();
   const sessions = desktopEngine.sessions;
   if (!sessions) throw new Error("Rust engine workspace sessions are unavailable.");
-  const relay = await relayForNoteConversion(operation.workspace);
+  const relay = await relayForNoteConversion(operation.workspace, operation.signal);
   const engineWorkspace = receivedShareEngine.workspaceForRegistered(operation.workspace);
   const { workspaceId } = operation.workspace;
   return {

@@ -83,6 +83,25 @@ export interface NoteConversionRelay {
   drainRecorded(): Promise<void>;
 }
 
+export function idleNoteHosting<Credentials>(
+  syncing: () => Promise<Credentials>,
+  send: (credentials: Credentials, body: { objectId: string; idle: boolean }) => Promise<unknown>,
+): Pick<NoteConversionRelay, "retireIdle" | "restoreIdle"> {
+  const retiredWith = new Map<string, Credentials>();
+  return {
+    async retireIdle(objectId) {
+      const credentials = await syncing();
+      retiredWith.set(objectId, credentials);
+      return send(credentials, { objectId, idle: true });
+    },
+    async restoreIdle(objectId) {
+      const credentials = retiredWith.get(objectId) ?? (await syncing());
+      retiredWith.delete(objectId);
+      return send(credentials, { objectId, idle: false });
+    },
+  };
+}
+
 export interface NoteConversionRun {
   relay: NoteConversionRelay | null;
   convert(params: {
@@ -146,11 +165,16 @@ async function convertOnceRetired(
   run: NoteConversionRun,
   objectId: string,
 ): Promise<EnginePass | null> {
-  let held = true;
+  let held = false;
   try {
     run.assertCurrent();
-    if (IdleRetire.parse(await relay.retireIdle(objectId)).status !== "retired") {
-      held = false;
+    held = true;
+    const status = await relay
+      .retireIdle(objectId)
+      .then((answer) => IdleRetire.parse(answer).status)
+      .catch(() => "failed" as const);
+    if (status !== "retired") {
+      held = status === "failed";
       return null;
     }
     run.assertCurrent();
@@ -315,6 +339,9 @@ export function createNoteConversion(batch = NOTE_CONVERSION_BATCH) {
         if (!pass) continue;
         result.skipped = result.skipped.filter((skip) => skip.path !== path);
         addPass(result, pass);
+        for (const skip of pass.skipped)
+          if (skip.reason === "open-here") here.set(skip.path, skip.objectId);
+        if (pass.converted > 0) await relay.drainRecorded();
       }
     } catch (error) {
       if (error instanceof Error && error.message === "note-format-two-relay-unchecked")

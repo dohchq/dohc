@@ -170,10 +170,16 @@ export function startServerOwnerDelivery(options: {
         return { documentCount: 1, acknowledged: false, targeted: true };
       }
       lastTurnTargeted = false;
-      const requested = retryWorkspace;
+      const retried = retryWorkspace;
       retryWorkspace = undefined;
       const workspaces = options.workspaceIds();
       for (const id of nextDocument.keys()) if (!workspaces.includes(id)) nextDocument.delete(id);
+      for (const [id, waiting] of passWaiters)
+        if (!workspaces.includes(id)) {
+          passWaiters.delete(id);
+          waiting.forEach((answer) => answer());
+        }
+      const requested = retried ?? passWaiters.keys().next().value;
       if (!workspaces.length) return { documentCount: 0, acknowledged: false };
       if (requested && workspaces.includes(requested))
         nextWorkspace = workspaces.indexOf(requested);
@@ -232,16 +238,17 @@ export function startServerOwnerDelivery(options: {
           const result = yield* Effect.uninterruptible(pass);
           // A targeted turn keeps the ordinary schedule, and an explicit retry whose wake-up it took.
           if ("targeted" in result) {
-            delayMs = targeted.size || retryWorkspace ? 0 : ordinaryDelayMs;
+            delayMs = targeted.size || retryWorkspace || passWaiters.size ? 0 : ordinaryDelayMs;
             continue;
           }
-          ordinaryDelayMs = retryWorkspace
-            ? 0
-            : result.acknowledged
-              ? Math.min(options.retryDelayMs, 200)
-              : result.documentCount === 0
-                ? Math.min(options.retryDelayMs * 5, 60_000)
-                : options.retryDelayMs;
+          ordinaryDelayMs =
+            retryWorkspace || passWaiters.size
+              ? 0
+              : result.acknowledged
+                ? Math.min(options.retryDelayMs, 200)
+                : result.documentCount === 0
+                  ? Math.min(options.retryDelayMs * 5, 60_000)
+                  : options.retryDelayMs;
           delayMs = targeted.size ? 0 : ordinaryDelayMs;
         }
       }),
@@ -267,6 +274,8 @@ export function startServerOwnerDelivery(options: {
         passWaiters.set(workspaceId, waiting);
         const answer = () => {
           waiting.delete(answer);
+          if (!waiting.size && passWaiters.get(workspaceId) === waiting)
+            passWaiters.delete(workspaceId);
           signal.removeEventListener("abort", answer);
           resolve();
         };

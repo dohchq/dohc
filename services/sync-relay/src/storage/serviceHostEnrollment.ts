@@ -1033,7 +1033,12 @@ export function endIdleRetireHold(
   if (expiry === undefined) return;
   clearTimeout(expiry);
   holds!.delete(key);
+  if (holds!.size === 0) idleRetireHolds.delete(storage);
   if (wake) notifyRelayWrite(storage, NO_LIVE_AUTHORITY);
+}
+export function endIdleRetireHolds(storage: object): void {
+  idleRetireHolds.get(storage)?.forEach((expiry) => clearTimeout(expiry));
+  idleRetireHolds.delete(storage);
 }
 const idleRetireHeld = (storage: object, workspaceId: string, objectId: string) =>
   idleRetireHolds.get(storage)?.has(mutationFenceKey(workspaceId, objectId)) === true;

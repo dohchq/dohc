@@ -22,6 +22,7 @@ import type { CopyVisitor, ServerCopies } from "./serverCopies";
 import type { SyncRelayStorage } from "./storage";
 import {
   ServiceHostRetirementConflict,
+  endIdleRetireHold,
   type RetireIdleServiceHostEnrollmentResult,
   type ServiceHostRetirementPreparation,
 } from "./storage/serviceHostEnrollment";
@@ -383,6 +384,7 @@ export async function retireIdleLiveNote(
     signal: AbortSignal;
   },
 ): Promise<"retired" | "active" | "unsettled"> {
+  const unheld = () => endIdleRetireHold(deps.storage, input.workspaceId, input.objectId, true);
   const prepared = await prepareLiveMutation(
     deps,
     input.workspaceId,
@@ -392,11 +394,16 @@ export async function retireIdleLiveNote(
     input.nowMs,
     input.signal,
     true,
-  );
-  if (prepared.blocked)
+  ).catch((error: unknown) => {
+    unheld();
+    throw error;
+  });
+  if (prepared.blocked) {
+    unheld();
     return !prepared.blocked.ok && prepared.blocked.refusal === "live-active"
       ? "active"
       : "unsettled";
+  }
   prepared.release();
   return "retired";
 }

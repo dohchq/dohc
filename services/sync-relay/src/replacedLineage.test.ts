@@ -660,14 +660,14 @@ it("keeps an idle retire's hold when the transaction carrying the conversion's r
   expect(await activate(note, validation())).toMatchObject({ replayed: false });
   vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
   expect(await retireIdle(note)).toBe("retired");
-  const storage = note.deployment.storage;
+  const storage = note.deployment.storage as unknown as StorageContext;
   const blob = note.raw.prepare(
     "INSERT OR IGNORE INTO sync_relay_blobs(workspace_id,sha256,byte_length,content) VALUES ('workspace',?,?,?)",
   );
   const rolledBack = {
-    appendLogBatch: (input: Parameters<typeof storage.appendLogBatch>[0]) =>
+    appendLogBatch: (input: Parameters<typeof appendLogBatchInTransaction>[1]) =>
       storage.tx(() => {
-        appendLogBatchInTransaction(storage as unknown as StorageContext, input);
+        appendLogBatchInTransaction(storage, input);
         throw new Error("rolled back");
       }),
   };

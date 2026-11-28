@@ -927,7 +927,7 @@ describe("converting a note shared for editing that nobody has open", () => {
 
   it("sends each converted note before it retires the next", async () => {
     const { remote, order, run } = workspace({ first: { kinds: IDLE }, second: { kinds: IDLE } });
-    remote.drainRecorded.mockImplementation(async () => void order.push("send"));
+    vi.mocked(remote.drainRecorded).mockImplementation(async () => void order.push("send"));
     await run();
     expect(order.slice(order.indexOf("convert first"), order.indexOf("retire second") + 1)).toEqual(
       ["convert first", "send", "retire second"],
