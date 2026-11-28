@@ -1889,8 +1889,10 @@ it("answers active for a note an editor opened before the idle retire, and unset
   ]);
 
   const unsaved = await idleNote({
-    async saveFirst() {
-      throw new LiveRoomUnsavedError();
+    rooms: {
+      async saveFirst() {
+        throw new LiveRoomUnsavedError();
+      },
     },
   });
   expect(await (await unsaved.retire()).json()).toEqual({ ok: true, status: "unsettled" });

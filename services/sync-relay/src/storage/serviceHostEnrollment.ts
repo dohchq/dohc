@@ -995,13 +995,33 @@ export function hasKeptServiceHostEnrollment(
   path: string,
 ): boolean {
   storage.captureStanding();
+  const workspace = parseWorkspaceId(workspaceId);
+  const value = storage.db
+    .prepare(
+      `SELECT object_id,(retired=0 OR owner_stop IS NOT NULL OR reason='start-failed') AS kept FROM ${SERVICE_HOST_ENROLLMENTS} WHERE workspace_id=? AND path=?`,
+    )
+    .get(workspace, canonicalPath(path));
   return (
-    storage.db
-      .prepare(
-        `SELECT 1 FROM ${SERVICE_HOST_ENROLLMENTS} WHERE workspace_id=? AND path=? AND (retired=0 OR owner_stop IS NOT NULL OR reason='start-failed')`,
-      )
-      .get(parseWorkspaceId(workspaceId), canonicalPath(path)) !== undefined
+    value !== undefined &&
+    (value.kept === 1 || idleRetireHeld(storage, workspace, String(value.object_id)))
   );
+}
+export const IDLE_RETIRE_HOLD_MS = 60_000;
+const idleRetireHolds = new WeakMap<object, Map<string, number>>();
+function holdIdleRetired(storage: object, workspaceId: string, objectId: string, nowMs: number) {
+  let holds = idleRetireHolds.get(storage);
+  if (!holds) idleRetireHolds.set(storage, (holds = new Map()));
+  holds.set(mutationFenceKey(workspaceId, objectId), nowMs + IDLE_RETIRE_HOLD_MS);
+}
+export function endIdleRetireHold(storage: object, workspaceId: string, objectId: string): void {
+  idleRetireHolds.get(storage)?.delete(mutationFenceKey(workspaceId, objectId));
+}
+function idleRetireHeld(storage: object, workspaceId: string, objectId: string): boolean {
+  const until = idleRetireHolds.get(storage)?.get(mutationFenceKey(workspaceId, objectId));
+  if (until === undefined) return false;
+  if (until > Date.now()) return true;
+  endIdleRetireHold(storage, workspaceId, objectId);
+  return false;
 }
 const CAPACITY_FULL = "Service host enrollment capacity is full.";
 const MOVED = "Service host enrollment document moved from its retained path.";
@@ -1754,6 +1774,7 @@ function start(
     by,
   });
   if (!started.moved) throw new Error("Service host enrollment is damaged.");
+  endIdleRetireHold(storage, workspaceId, objectId);
   if (
     storage.db
       .prepare(
@@ -2241,6 +2262,7 @@ export function retireIdleServiceHostEnrollment(
     ownerUserId: string;
     prepared?: ServiceHostRetirementPreparation;
     drainNow?: boolean;
+    hold?: boolean;
     nowMs: number;
     guard(): void;
   },
@@ -2293,6 +2315,7 @@ export function retireIdleServiceHostEnrollment(
           )
           .run(nowMs, nowMs, workspaceId, objectId);
       }
+      if (input.hold) holdIdleRetired(storage, workspaceId, objectId, nowMs);
       release = acquireMutationFence(storage, workspaceId, objectId);
       return {
         status: "retired",

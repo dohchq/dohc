@@ -310,6 +310,7 @@ async function prepareLiveMutation(
   ownerUserId: string,
   nowMs: () => number,
   signal: AbortSignal,
+  hold = false,
 ): Promise<
   | { readonly blocked: AccountFileWriteResult }
   | { readonly blocked: null; readonly release: () => void }
@@ -328,6 +329,7 @@ async function prepareLiveMutation(
       ownerUserId,
       prepared,
       drainNow: host === undefined,
+      hold,
       nowMs: nowMs(),
       guard: () => signal.throwIfAborted(),
     });
@@ -369,6 +371,34 @@ async function prepareLiveMutation(
     }
   }
   return { blocked: null, release: outcome.release };
+}
+
+export async function retireIdleLiveNote(
+  deps: Parameters<typeof prepareLiveMutation>[0],
+  input: {
+    workspaceId: string;
+    objectId: string;
+    ownerUserId: string;
+    nowMs: () => number;
+    signal: AbortSignal;
+  },
+): Promise<"retired" | "active" | "unsettled"> {
+  const prepared = await prepareLiveMutation(
+    deps,
+    input.workspaceId,
+    input.objectId,
+    undefined,
+    input.ownerUserId,
+    input.nowMs,
+    input.signal,
+    true,
+  );
+  if (prepared.blocked)
+    return !prepared.blocked.ok && prepared.blocked.refusal === "live-active"
+      ? "active"
+      : "unsettled";
+  prepared.release();
+  return "retired";
 }
 
 export async function runAccountFileWrite(

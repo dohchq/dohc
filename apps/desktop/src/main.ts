@@ -2265,6 +2265,7 @@ async function recordSyncedIfNeeded(workspace: RegistryEntry): Promise<void> {
 }
 
 const convertNotesInWorkspace = createNoteConversion();
+const NOTE_OWNER_PASS_MS = 30_000;
 
 async function relayForNoteConversion(
   workspace: RegistryEntry,
@@ -2284,6 +2285,14 @@ async function relayForNoteConversion(
         await syncing(),
         `/sync/${encodeURIComponent(workspace.workspaceId)}/live-notes`,
       ),
+    retireIdle: async (objectId) =>
+      relayShareJsonWithCredentials<unknown>(
+        await syncing(),
+        `/sync/${encodeURIComponent(workspace.workspaceId)}/live-host`,
+        { method: "DELETE", body: JSON.stringify({ objectId, idle: true }) },
+      ),
+    ownerPassed: () =>
+      desktopEngine.ownerPassed(workspace.workspaceId, AbortSignal.timeout(NOTE_OWNER_PASS_MS)),
     drainRecorded: () => activity.drainRecorded(workspace.workspaceId),
   };
 }

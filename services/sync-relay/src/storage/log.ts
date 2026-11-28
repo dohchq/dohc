@@ -37,6 +37,7 @@ import { forgetDeletedOrdinaryCheckpoints } from "./ordinaryActivationCheckpoint
 import { confirmLiveApplication } from "./liveApplicationAuthorship";
 import { REFUSED_OP_KIND } from "./relayAdmission";
 import { closeResolvedLineage } from "./liveDocumentAuthority";
+import { endIdleRetireHold } from "./serviceHostEnrollment";
 import { parseConflictResolve } from "../conflictResolve";
 import {
   parseLiveAuthorSnapshot,
@@ -470,6 +471,7 @@ export function appendLogBatchInTransaction(
       },
       closedAtMs,
     );
+    endIdleRetireHold(storage, input.workspaceId, resolve.current.objectId);
   }
 
   const insertStmt = storage.db.prepare(

@@ -771,15 +771,16 @@ describe("converting a note shared for editing that nobody has open", () => {
   function sharedRelay(retired: () => Record<string, string[]>, status = "retired") {
     const order: string[] = [];
     let after = false;
-    const remote = relay({
-      liveNotes: vi.fn(async () => kinds(after ? retired() : shared)),
-      retireIdle: vi.fn(async (objectId: string) => {
+    const remote = {
+      ...relay(),
+      liveNotes: vi.fn(async (): Promise<unknown> => kinds(after ? retired() : shared)),
+      retireIdle: vi.fn(async (objectId: string): Promise<unknown> => {
         order.push(`retire ${objectId}`);
         after = true;
         return { ok: true, status };
       }),
       ownerPassed: vi.fn(async () => void order.push("owner pass")),
-    });
+    };
     const convert = vi.fn(async (params: Params) => {
       order.push(`convert past ${params.relayLive?.join(" ")}`);
       return pass({ converted: 1, total: 1 });
@@ -809,7 +810,10 @@ describe("converting a note shared for editing that nobody has open", () => {
     for (const status of ["active", "retired"]) {
       const { remote } = sharedRelay(() => (status === "active" ? shared : {}), status);
       const convert = vi.fn(async (_params: Params) =>
-        pass({ skipped: [{ objectId: "idle", path: "idle.md", reason: "open-elsewhere" }], total: 1 }),
+        pass({
+          skipped: [{ objectId: "idle", path: "idle.md", reason: "open-elsewhere" }],
+          total: 1,
+        }),
       );
       const result = await createNoteConversion()("ws", {
         relay: remote,

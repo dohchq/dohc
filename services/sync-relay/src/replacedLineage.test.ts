@@ -553,8 +553,26 @@ it("a claim the resolve did not name can't register against the retired row", as
 });
 
 function retireIdle(note: Note) {
+  const storage = note.deployment.storage;
   return retireIdleLiveNote(
-    { storage: note.deployment.storage },
+    {
+      storage,
+      liveHost: () => ({
+        async stop(document, fence) {
+          const activation = storage.retirableServiceActivation(document);
+          return fence(activation ? { ...activation, assertCurrent() {} } : undefined);
+        },
+        reconcile() {
+          if (readServiceActivationRetirement(storage as unknown as StorageContext, note.document))
+            completeRetirement(note, note.document);
+          storage.releaseServiceHostEnrollment({
+            workspaceId: "workspace",
+            objectId: note.document.objectId,
+            nowMs: 31,
+          });
+        },
+      }),
+    },
     {
       workspaceId: "workspace",
       objectId: note.document.objectId,
@@ -592,7 +610,6 @@ it("an idle retire keeps an Edit-shared note off until the conversion's resolve 
   const next = successor(note.document, note.path, "Converted on the owner's desktop\n", 3);
   const { baseRelaySeq } = resolveTypedNote(note, next);
   expect(heldOff(note)).toBe(false);
-  hostRetires(note);
   shareHosts(note, 40);
   expect(enrolment(note)).toMatchObject([{ retired: 0 }]);
   const capture = captureOf(note, next, {
@@ -628,7 +645,6 @@ it("an idle retire with no conversion after it lets the Edit share host the note
   const next = successor(note.document, note.path, "Converted on the owner's desktop\n", 3);
   const { baseRelaySeq } = resolveTypedNote(note, next);
   expect(heldOff(note)).toBe(false);
-  hostRetires(note);
   shareHosts(note, 20 + IDLE_RETIRE_HOLD_MS);
   const capture = captureOf(note, next, {
     baseOriginId: "owner-desktop",

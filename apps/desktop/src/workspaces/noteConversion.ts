@@ -69,11 +69,16 @@ type EnginePass = z.output<typeof EnginePass>;
 
 const LiveNotes = z.object({
   engineApiMin: z.unknown().optional(),
-  notes: z.array(z.object({ objectId: z.string() })),
+  notes: z.array(z.object({ objectId: z.string(), kinds: z.array(z.string()) })),
 });
+type LiveNote = z.output<typeof LiveNotes>["notes"][number];
+const IDLE_KINDS = new Set(["enrolment", "activation"]);
+const IdleRetire = z.object({ status: z.enum(["retired", "active", "unsettled"]) });
 
 export interface NoteConversionRelay {
   liveNotes(): Promise<unknown>;
+  retireIdle(objectId: string): Promise<unknown>;
+  ownerPassed(): Promise<void>;
   drainRecorded(): Promise<void>;
 }
 
@@ -107,7 +112,7 @@ function floorRefusal(found: string): Error {
   );
 }
 
-async function liveAboveFloor(relay: NoteConversionRelay): Promise<string[]> {
+async function liveAboveFloor(relay: NoteConversionRelay): Promise<LiveNote[]> {
   let answer: unknown;
   try {
     answer = await relay.liveNotes();
@@ -123,7 +128,29 @@ async function liveAboveFloor(relay: NoteConversionRelay): Promise<string[]> {
   if (typeof engineApiMin !== "number" || !Number.isInteger(engineApiMin))
     throw floorRefusal("is not a valid number");
   if (engineApiMin < RELAY_ENGINE_API_FLOOR) throw floorRefusal(`is ${engineApiMin}`);
-  return notes.map(({ objectId }) => objectId);
+  return notes;
+}
+
+const ids = (notes: LiveNote[]) => notes.map(({ objectId }) => objectId);
+
+async function liveOnceIdleRetired(
+  relay: NoteConversionRelay,
+  assertCurrent: () => void,
+  only?: string,
+): Promise<string[]> {
+  const live = await liveAboveFloor(relay);
+  const idle = live.filter(
+    ({ objectId, kinds }) =>
+      (only === undefined || objectId === only) && kinds.every((kind) => IDLE_KINDS.has(kind)),
+  );
+  if (idle.length === 0) return ids(live);
+  for (const { objectId } of idle) {
+    assertCurrent();
+    IdleRetire.parse(await relay.retireIdle(objectId));
+  }
+  assertCurrent();
+  await relay.ownerPassed();
+  return ids(await liveAboveFloor(relay));
 }
 
 const emptyResult = (): ConvertNotesResult => ({
@@ -179,7 +206,9 @@ export function createNoteConversion(batch = NOTE_CONVERSION_BATCH) {
           run.assertCurrent();
           const { relay } = run;
           if (relay) await relay.drainRecorded();
-          const relayLive = relay ? { relayLive: await liveAboveFloor(relay) } : {};
+          const relayLive = relay
+            ? { relayLive: await liveOnceIdleRetired(relay, run.assertCurrent, objectId) }
+            : {};
           run.assertCurrent();
           const pass = EnginePass.parse(await run.convert({ objectId, budget: 1, ...relayLive }));
           if (pass.skipped.some(({ reason }) => reason === "open-here")) return null;
@@ -232,7 +261,9 @@ export function createNoteConversion(batch = NOTE_CONVERSION_BATCH) {
       let more = true;
       while (more) {
         run.assertCurrent();
-        const relayLive = relay ? { relayLive: await liveAboveFloor(relay) } : {};
+        const relayLive = relay
+          ? { relayLive: await liveOnceIdleRetired(relay, run.assertCurrent) }
+          : {};
         const before = result.converted;
         for (let note = 0; note < batch && more; note += 1) {
           run.assertCurrent();
