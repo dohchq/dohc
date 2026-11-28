@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { retireIdleLiveNote } from "./accountFileWrites.js";
 import { IDLE_RETIRE_HOLD_MS } from "./storage/serviceHostEnrollment.js";
+import { appendLogBatchInTransaction } from "./storage/log.js";
 import * as Y from "yjs";
 import { createLiveValidationExecutor } from "./liveValidation.js";
 import type { StorageContext } from "./storage/context.js";
@@ -652,6 +653,33 @@ it("an idle retire with no conversion after it lets the Edit share host the note
     baseRelaySeq,
   });
   expect(await activate(note, validate, capture)).toMatchObject({ document: next.document });
+});
+
+it("keeps an idle retire's hold when the transaction carrying the conversion's resolve rolls back", async () => {
+  const note = await sharedNote();
+  expect(await activate(note, validation())).toMatchObject({ replayed: false });
+  vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
+  expect(await retireIdle(note)).toBe("retired");
+  const storage = note.deployment.storage;
+  const blob = note.raw.prepare(
+    "INSERT OR IGNORE INTO sync_relay_blobs(workspace_id,sha256,byte_length,content) VALUES ('workspace',?,?,?)",
+  );
+  const rolledBack = {
+    appendLogBatch: (input: Parameters<typeof storage.appendLogBatch>[0]) =>
+      storage.tx(() => {
+        appendLogBatchInTransaction(storage as unknown as StorageContext, input);
+        throw new Error("rolled back");
+      }),
+  };
+  expect(() =>
+    pushResolve(rolledBack, (bytes) => blob.run(sha256(bytes), bytes.length, bytes), {
+      predecessor: note.document,
+      path: note.path,
+      current: markdownOf(note.note.fullState),
+      next: successor(note.document, note.path, "Converted on the owner's desktop\n", 3),
+    }),
+  ).toThrow("rolled back");
+  expect(heldOff(note)).toBe(true);
 });
 
 describe("a retirement reading the journal of the note its resolve closed", () => {

@@ -569,3 +569,57 @@ it("answers a wait for a pass only once a pass for that workspace that started a
   await expect(owner.passed("gone", new AbortController().signal)).resolves.toBeUndefined();
   await owner.stop();
 });
+
+it("runs a waiting workspace's pass without backoff after another workspace's retry takes the next pass", async () => {
+  vi.useFakeTimers();
+  const runPass = vi.fn(async (_workspaceId: string) => ({
+    documentCount: 1,
+    acknowledged: false,
+  }));
+  const owner = startServerOwnerDelivery({
+    workspaceIds: () => ["one", "two"],
+    attemptTimeoutMs: 5000,
+    retryDelayMs: 1000,
+    runPass,
+    onError: vi.fn(),
+  });
+  await vi.advanceTimersByTimeAsync(0);
+  runPass.mockClear();
+  let answered = false;
+  void owner.passed("one", new AbortController().signal).then(() => {
+    answered = true;
+  });
+  owner.retry("two");
+  await vi.advanceTimersByTimeAsync(1);
+  expect(runPass.mock.calls.map(([workspaceId]) => workspaceId)).toEqual(["two", "one"]);
+  expect(answered).toBe(true);
+  await owner.stop();
+});
+
+it("answers a wait for a workspace that leaves the list, without a pass for it", async () => {
+  vi.useFakeTimers();
+  let listed = ["one", "two"];
+  const running = deferred<{ documentCount: number; acknowledged: boolean }>();
+  const runPass = vi
+    .fn()
+    .mockImplementationOnce(() => running.promise)
+    .mockResolvedValue({ documentCount: 1, acknowledged: false });
+  const owner = startServerOwnerDelivery({
+    workspaceIds: () => listed,
+    attemptTimeoutMs: 5000,
+    retryDelayMs: 1000,
+    runPass,
+    onError: vi.fn(),
+  });
+  await vi.advanceTimersByTimeAsync(0);
+  let answered = false;
+  void owner.passed("two", new AbortController().signal).then(() => {
+    answered = true;
+  });
+  listed = ["one"];
+  running.resolve({ documentCount: 1, acknowledged: false });
+  await vi.advanceTimersByTimeAsync(1);
+  expect(answered).toBe(true);
+  expect(runPass.mock.calls.map(([workspaceId]) => workspaceId)).not.toContain("two");
+  await owner.stop();
+});

@@ -1905,18 +1905,62 @@ it("answers active for a note an editor opened before the idle retire, and unset
 it("undoes an idle retire for the workspace's owner, so the share hosts the note again at the same share at once", async () => {
   const { f, enrolled, retire, undo } = await idleNote();
   expect(await (await retire()).json()).toEqual({ ok: true, status: "retired" });
-  discoverServiceHostDocuments(f.storage);
-  expect(f.storage.listServiceHostEnrollments()).toEqual([]);
-  expect(await (await undo()).json()).toEqual({ ok: true });
-  discoverServiceHostDocuments(f.storage);
-  expect(f.storage.listServiceHostEnrollments()).toEqual([
-    expect.objectContaining({
-      objectId: enrolled.objectId,
-      path: enrolled.path,
-      shareId: scope.shareId,
-      enabled: true,
-    }),
-  ]);
+  const stop = observeRelayWrites(f.storage, () => discoverServiceHostDocuments(f.storage));
+  try {
+    expect(f.storage.listServiceHostEnrollments()).toEqual([]);
+    expect(await (await undo()).json()).toEqual({ ok: true });
+    await vi.waitFor(() =>
+      expect(f.storage.listServiceHostEnrollments()).toEqual([
+        expect.objectContaining({
+          objectId: enrolled.objectId,
+          path: enrolled.path,
+          shareId: scope.shareId,
+          enabled: true,
+        }),
+      ]),
+    );
+  } finally {
+    stop();
+  }
+});
+
+it("ends the hold when the drain after an idle retire runs out, so the share hosts the note again once the host lets go", async () => {
+  vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
+  const f = await fixture(),
+    enrolled = f.storage.ensureOwnedLiveDocument({ intent: "share", ...f.input });
+  const answer = f.handle(f.request("DELETE", { objectId: enrolled.objectId, idle: true }));
+  await vi.advanceTimersByTimeAsync(10_000);
+  expect(await (await answer).json()).toEqual({ ok: true, status: "unsettled" });
+  const stop = observeRelayWrites(f.storage, () => discoverServiceHostDocuments(f.storage));
+  try {
+    f.release(enrolled.objectId);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(f.storage.listServiceHostEnrollments()).toEqual([
+      expect.objectContaining({
+        objectId: enrolled.objectId,
+        shareId: scope.shareId,
+        enabled: true,
+      }),
+    ]);
+  } finally {
+    stop();
+  }
+});
+
+it("drops an idle retire's hold timer when its storage closes", async () => {
+  vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
+  const { f, retire } = await idleNote();
+  expect(await (await retire()).json()).toEqual({ ok: true, status: "retired" });
+  const woke = vi.fn();
+  const stop = observeRelayWrites(f.storage, woke);
+  try {
+    cleanup.splice(cleanup.indexOf(f.close), 1);
+    await f.close();
+    await vi.advanceTimersByTimeAsync(IDLE_RETIRE_HOLD_MS);
+    expect(woke).not.toHaveBeenCalled();
+  } finally {
+    stop();
+  }
 });
 
 it("hosts an idle-retired note again on a quiet relay once its hold runs out", async () => {
