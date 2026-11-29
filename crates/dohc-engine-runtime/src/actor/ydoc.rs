@@ -3932,24 +3932,29 @@ fn ydoc_settle_attempt_on_store(
         witness_source_sha256,
     } = projection;
     let projected_text = settled_content_override.unwrap_or(ydoc_projected_text);
-    let previous_moment = head_probe
-        .as_ref()
-        .map_or("absent", |head| head.latest_moment_id.as_str());
-    let settle_moment = settle_moment_id(
-        key,
-        path,
-        session_id,
-        previous_moment,
-        &source_state_vector_sha256,
-    );
-    let pending_temp = PreparedTemps::start(
-        store,
-        root_dir,
-        format!("ydoc-mat_{settle_moment}"),
-        path,
-        projected_text.as_bytes().to_vec(),
-        DurabilityPolicy::per_os(),
-    );
+    let pending_temp = root_guard
+        .is_none()
+        .then(|| {
+            let previous_moment = head_probe
+                .as_ref()
+                .map_or("absent", |head| head.latest_moment_id.as_str());
+            let moment_id = settle_moment_id(
+                key,
+                path,
+                session_id,
+                previous_moment,
+                &source_state_vector_sha256,
+            );
+            PreparedTemps::start(
+                store,
+                root_dir,
+                format!("ydoc-mat_{moment_id}"),
+                path,
+                projected_text.as_bytes().to_vec(),
+                DurabilityPolicy::per_os(),
+            )
+        })
+        .flatten();
     let checkpoint_sha256 = hex_sha256(&doc.encode_full_state());
     let outcome = store.write_with(faults, |tx| -> Result<_, RuntimeError> {
         if live_audit.is_none() {
