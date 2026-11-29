@@ -244,7 +244,10 @@ function basisValues(
 }
 function basisCharge(values: unknown[], cut: VerifiedOrdinaryActivationCut) {
   const seed = cuts.get(cut)!.seedClientId;
-  return Buffer.byteLength(JSON.stringify(seed === null ? values : [...values, seed]));
+  return (
+    Buffer.byteLength(JSON.stringify(values)) +
+    (seed === null ? 0 : Buffer.byteLength(JSON.stringify([...values.slice(0, 4), seed])))
+  );
 }
 export function ordinaryActivationBasisCharge(
   storage: StorageContext,

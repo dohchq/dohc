@@ -1,10 +1,10 @@
 // A note made live through ordinary activation keeps the seed its base update names, once the relay has checked it
 // against the editor ids the base was written under.
-import { createHash } from "node:crypto";
 import { afterEach, expect, it } from "vitest";
 import { createLiveValidationExecutor } from "./liveValidation.js";
 import type { StorageContext } from "./storage/context.js";
 import { liveJournalSeedClientIds } from "./storage/liveUpdateJournal.js";
+import { readOrdinaryActivationBasis, seedClientIds } from "./storage/ordinaryActivationBasis.js";
 import { ACTIVATION, typedRelayNote, type TypedRelayNote } from "./testing/typedNotes.js";
 
 const cleanup: (() => Promise<void>)[] = [];
@@ -14,24 +14,14 @@ afterEach(async () => {
 
 const SEED = { seedMomentId: "seed-moment", seedBlobSha256: "5".repeat(64) };
 
-function engineSeedClient(schemaVersion: 1 | 2, seed = SEED) {
-  const digest = createHash("sha256").update(
-    schemaVersion === 2 ? "dohc:ydoc-seed-client:v1-format2" : "dohc:ydoc-seed-client:v1",
-  );
-  for (const field of [
-    "workspace",
-    "main",
-    "object",
-    "richdoc",
-    seed.seedMomentId,
-    seed.seedBlobSha256,
-  ]) {
-    const bytes = Buffer.from(field),
-      length = Buffer.alloc(8);
-    length.writeBigUInt64BE(BigInt(bytes.length));
-    digest.update(length).update(bytes);
-  }
-  return Math.max(1, digest.digest().readUInt32BE(0));
+function engineSeedClient(format: 1 | 2) {
+  const document = {
+    workspaceId: "workspace",
+    mainVersionId: "main",
+    objectId: "object",
+    lineageClaimId: "",
+  };
+  return seedClientIds(document, SEED.seedMomentId, SEED.seedBlobSha256)[format - 1]!;
 }
 
 async function activated(baseClientId: number, seed: Record<string, unknown>) {
@@ -63,6 +53,17 @@ it.each([1, 2] as const)(
     const seed = engineSeedClient(format);
     const note = await activated(seed, SEED);
     expect(seedIds(note)).toContain(seed);
+    const { accounted_bytes, ...basis } = readOrdinaryActivationBasis(
+      (note.deployment.storage as unknown as StorageContext).db,
+      note.document,
+    )!;
+    const { workspaceId, mainVersionId, objectId, lineageClaimId } = note.document;
+    expect(accounted_bytes).toBe(
+      Buffer.byteLength(JSON.stringify(Object.values(basis))) +
+        Buffer.byteLength(
+          JSON.stringify([workspaceId, mainVersionId, objectId, lineageClaimId, seed]),
+        ),
+    );
     note.reopen();
     expect(seedIds(note)).toContain(seed);
   },
