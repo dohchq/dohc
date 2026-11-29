@@ -168,6 +168,14 @@ const PAGE_SPECS: readonly PageSpec[] = [
     "Agent reference for automations.yaml triggers, conditions, formulas, actions, and incoming webhooks.",
   ],
   [
+    "/engineering/sandboxed-personal-apps",
+    "apps/site/content/engineering/sandboxed-personal-apps.md",
+    "docs",
+    "App isolation",
+    "How dohc isolates workspace apps and bounds their data access | dohc",
+    "Closed esbuild compilation with Seatbelt, Landlock, and Job Objects, sandboxed srcdoc iframes, QuickJS Wasm SQLite operations, and write-only host-pinned secrets.",
+  ],
+  [
     "/examples",
     "apps/site/content/examples.md",
     "examples",

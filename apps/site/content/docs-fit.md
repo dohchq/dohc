@@ -14,6 +14,6 @@
 
 dohc is an early alpha shipped as nightly builds. Saving a note can rewrite Markdown syntax dohc does not keep yet, so try dohc on a copy of a notes folder first.
 
-## Runnable examples
+## Runnable examples and architecture
 
-Browse working workspace apps on [Examples](/examples), including double-entry accounting, event registration, a multi-app team roadmap, a photo proofing studio, and a time-series workbench.
+Browse working workspace apps on [Examples](/examples), including double-entry accounting, event registration, a multi-app team roadmap, a photo proofing studio, and a time-series workbench. For the compiler, iframe, QuickJS, and secret bounds behind those apps, see [How dohc isolates workspace apps](/engineering/sandboxed-personal-apps).

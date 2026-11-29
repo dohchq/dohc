@@ -263,7 +263,8 @@ it("negotiates text/markdown for /docs and /examples while preserving 304 revali
       if (
         pathname === "/docs/self-host.md" ||
         pathname === "/docs.md" ||
-        pathname === "/examples.md"
+        pathname === "/examples.md" ||
+        pathname === "/engineering/sandboxed-personal-apps.md"
       ) {
         if (ifNoneMatch === MD_ETAG) {
           return new Response(null, { status: 304, headers: { etag: MD_ETAG } });
@@ -330,7 +331,12 @@ it("negotiates text/markdown for /docs and /examples while preserving 304 revali
   expect(html304.status).toBe(304);
   expect(html304.headers.get("vary")).toBe("Accept");
 
-  for (const directPath of ["/docs.md", "/examples.md", "/docs/self-host.md"]) {
+  for (const directPath of [
+    "/docs.md",
+    "/examples.md",
+    "/docs/self-host.md",
+    "/engineering/sandboxed-personal-apps.md",
+  ]) {
     const directMd = await worker.fetch(new Request(`https://dohc.computer${directPath}`), {
       ASSETS: contentAssets,
     });
@@ -340,6 +346,17 @@ it("negotiates text/markdown for /docs and /examples while preserving 304 revali
       "search=yes, ai-input=yes, ai-train=yes",
     );
   }
+
+  const engMd = await worker.fetch(
+    new Request("https://dohc.computer/engineering/sandboxed-personal-apps", {
+      headers: { accept: "text/markdown" },
+    }),
+    { ASSETS: contentAssets },
+  );
+  expect(engMd.status).toBe(200);
+  expect(engMd.headers.get("content-type")).toBe("text/markdown; charset=utf-8");
+  expect(engMd.headers.get("vary")).toBe("Accept");
+  expect(engMd.headers.get("content-signal")).toBe("search=yes, ai-input=yes, ai-train=yes");
 
   const directMd304 = await worker.fetch(
     new Request("https://dohc.computer/docs.md", {

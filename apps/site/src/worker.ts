@@ -1,8 +1,8 @@
 // The site's Cloudflare Worker. wrangler.jsonc runs it first for /discord,
 // /discord/, /ingest/* (site analytics), /telemetry/* (desktop and Drive
 // JSON batch forwarding), and /docs, /docs.md, /docs/*, /examples,
-// /examples.md, /examples/* (Markdown negotiation). The assets binding serves
-// every other path.
+// /examples.md, /examples/*, and /engineering/* (Markdown negotiation). The
+// assets binding serves every other path.
 
 interface Env {
   ASSETS: { fetch(request: Request): Promise<Response> };
@@ -12,7 +12,7 @@ interface Env {
 const PREFIX = "/ingest";
 const TELEMETRY_PREFIX = "/telemetry";
 const MARKDOWN_CONTENT_SIGNAL = "search=yes, ai-input=yes, ai-train=yes";
-const MARKDOWN_SECTION_RE = /^\/(?:docs|examples)(?:\.md|\/|$)/;
+const MARKDOWN_SECTION_RE = /^\/(?:docs|examples|engineering)(?:\.md|\/|$)/;
 const API_HOST = "us.i.posthog.com";
 const ASSET_HOST = "us-assets.i.posthog.com";
 const MAX_TELEMETRY_BODY_BYTES = 1_048_576;
