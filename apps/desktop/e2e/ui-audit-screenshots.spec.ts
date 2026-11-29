@@ -1,6 +1,6 @@
 import { activityPin, settingsNavPin, settingsSectionPin } from "../src/testPins";
 import { DOCUMENT_END } from "./helpers/keys";
-import { BUDGET, ITINERARY_MONTH, uiAuditSeed } from "./fixtures/uiAuditSeed";
+import { APP_ROOT, BUDGET, ITINERARY_MONTH, uiAuditSeed } from "./fixtures/uiAuditSeed";
 import { expect, test } from "@playwright/test";
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
@@ -383,6 +383,8 @@ test("@ui-audit capture baseline screenshots", async () => {
     await expect(deleted).toBeVisible();
     await shoot(page, "28-notices");
     await page.getByTestId("notice-center-toggle").click();
+    await toast.getByRole("button", { name: "Dismiss workspace notice" }).click();
+    await expect(toast).toHaveCount(0);
     await expect(notices).toHaveCount(0);
 
     await writeWorkspaceFiles(temp, [
@@ -426,14 +428,12 @@ test("@ui-audit capture baseline screenshots", async () => {
     await expect(settings).toHaveCount(0);
 
     await openExplorerHome(page);
-    await page.getByTestId("explorer-apps-add").click();
-    await page.getByTestId("app-view-review").click({ timeout: 20_000 });
+    await page.locator(`[data-testid="sites-row"][data-root="${APP_ROOT}"]`).click({
+      timeout: 20_000,
+    });
+    await page.getByTestId("app-view-review").click();
     const review = page.getByTestId("app-publication-dialog");
-    await expect(review.getByTestId("app-publication-approve")).toHaveAttribute(
-      "aria-busy",
-      "false",
-      { timeout: 20_000 },
-    );
+    await expect(review.getByTestId("app-publication-approve")).toBeEnabled({ timeout: 20_000 });
     await shoot(page, "31-app-review");
     if (git(["rev-parse", "HEAD"]) !== captureCommit || git(["status", "--porcelain"]) !== "") {
       throw new Error("the worktree changed during the UI audit capture");
