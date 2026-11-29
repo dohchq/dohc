@@ -103,4 +103,6 @@ export const workspaceWords = {
   searchIncomplete: "Search could not finish all pages.",
   noSearchResults: (query: string) => `No pages match "${query}".`,
   searchFailed: "dohc could not search this workspace.",
+  // ChatMarkdown.tsx
+  openFile: (name: string) => `Open ${name}`,
 } as const;

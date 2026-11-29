@@ -42,7 +42,7 @@ import {
   sampleYou,
 } from "./sample";
 import { confirmTryElsewhere } from "./wakeRetryAlert";
-import { localMessage } from "./serverMessages";
+import { localMessage, segmentWords } from "./serverMessages";
 import type { Message } from "./types";
 import { useShowing, useVisible } from "./useVisible";
 import {
@@ -74,10 +74,7 @@ interface Chosen {
   readonly to: ReplyTo;
 }
 
-const excerptOf = (message: Message) =>
-  message.body
-    .map((segment) => ("text" in segment ? segment.text : `@${segment.mention}`))
-    .join("");
+const excerptOf = (message: Message) => message.body.map(segmentWords).join("");
 
 /** A reply under `message`, which the sample's thread `threadId` shows. */
 const replyingTo = (message: Message, threadId: string): Chosen => ({

@@ -1,7 +1,8 @@
 import { workspaceWords } from "@dohc/interface-words/workspace";
-import { chatMentions } from "@dohc/workspace-contracts/chat-mentions";
+import { chatMentions, scanChatLinks } from "@dohc/workspace-contracts/chat-mentions";
 import { chatWords } from "@dohc/interface-words/notices";
 import { accountDisplayNameOf } from "@dohc/security-contract/share-discussion";
+import { fileKindForPath } from "@dohc/workspace-contracts/kinds";
 import { accountAuthorName } from "@dohc/workspace-contracts/names";
 import type { ChatMessage } from "../server/workspaceReads";
 import { decisionOf } from "./decisionAnswers";
@@ -122,28 +123,93 @@ export function localMessage(row: LocalRow, you: Author): Message {
   };
 }
 
-/** `body` with each `@handle` that names one of `candidates` drawn as a mention, as the desktop's chat draws it. */
-export function mentionSegments(body: string, candidates: readonly PhoneMention[]): Segment[] {
+/**
+ * `body` with each `@handle` that names one of `candidates` drawn as a mention, and each file link drawn as its file,
+ * as the desktop's chat draws them.
+ */
+export function bodySegments(body: string, candidates: readonly PhoneMention[]): Segment[] {
+  const { files } = scanChatLinks(body);
+  const marks = [
+    ...chatMentions(body, candidates, files).map(({ start, end, candidate }) => ({
+      start,
+      end,
+      segment: {
+        mention: body.slice(start + 1, end),
+        ...(candidate.kind === "agent" ? { agent: true } : {}),
+      } as Segment,
+    })),
+    ...files.map((file) => ({
+      start: file.start,
+      end: file.end,
+      segment: {
+        file: file.path,
+        ...(file.headingAnchor ? { heading: file.headingAnchor } : {}),
+      },
+    })),
+  ].sort((a, b) => a.start - b.start);
   const segments: Segment[] = [];
   let at = 0;
-  for (const { start, end, candidate } of chatMentions(body, candidates)) {
+  for (const { start, end, segment } of marks) {
     if (start > at) segments.push({ text: body.slice(at, start) });
-    segments.push({
-      mention: body.slice(start + 1, end),
-      ...(candidate.kind === "agent" ? { agent: true } : {}),
-    });
+    segments.push(segment);
     at = end;
   }
   if (at < body.length || segments.length === 0) segments.push({ text: body.slice(at) });
   return segments;
 }
 
-/** The message with its mentions of `candidates` drawn, or the same message when its text names none. */
-export function withMentions(message: Message, candidates: readonly PhoneMention[]): Message {
+/** The message with its mentions of `candidates` and its files drawn, or the same message when its text has none. */
+export function withLinks(message: Message, candidates: readonly PhoneMention[]): Message {
   const [only] = message.body;
   if (message.body.length !== 1 || only === undefined || !("text" in only)) return message;
-  const body = mentionSegments(only.text, candidates);
-  return body.some((segment) => "mention" in segment) ? { ...message, body } : message;
+  const body = bodySegments(only.text, candidates);
+  return body.some((segment) => !("text" in segment)) ? { ...message, body } : message;
+}
+
+export const segmentWords = (segment: Segment): string =>
+  "text" in segment
+    ? segment.text
+    : "mention" in segment
+      ? `@${segment.mention}`
+      : segment.file.slice(segment.file.lastIndexOf("/") + 1);
+
+const drawsAsPicture = (path: string) =>
+  fileKindForPath(path).displayKind === "image" && !path.toLowerCase().endsWith(".svg");
+
+type Block =
+  | { readonly kind: "words"; readonly segments: readonly Segment[] }
+  | { readonly kind: "picture"; readonly path: string };
+
+export const isPicture = (segment: Segment): segment is { file: string } =>
+  "file" in segment && segment.heading === undefined && drawsAsPicture(segment.file);
+
+export function bodyBlocks(segments: readonly Segment[]): Block[] {
+  const blocks: Block[] = [];
+  let words: Segment[] = [];
+  const flush = () => {
+    const afterPicture = blocks.at(-1)?.kind === "picture";
+    const kept = words
+      .map((segment, index) =>
+        !("text" in segment)
+          ? segment
+          : {
+              text: segment.text
+                .replace(index === 0 && afterPicture ? /^\s+/u : /^$/u, "")
+                .replace(index === words.length - 1 ? /\s+$/u : /^$/u, ""),
+            },
+      )
+      .filter((segment) => !("text" in segment) || segment.text !== "");
+    if (kept.length > 0) blocks.push({ kind: "words", segments: kept });
+    words = [];
+  };
+  for (const segment of segments) {
+    if (isPicture(segment)) {
+      flush();
+      blocks.push({ kind: "picture", path: segment.file });
+    } else words.push(segment);
+  }
+  flush();
+  return blocks;
 }
 
 const dayKey = (ms: number) => {
