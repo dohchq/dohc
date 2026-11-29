@@ -25,7 +25,7 @@ fn enrolled_base(client: impl Fn(&DocKey, &str) -> u32, schema_version: u8) -> s
                     moment_id: "seed-moment".into(),
                     path: "doc.md".into(),
                     text: TEXT.into(),
-                    metadata_origin: "capture".into(),
+                    metadata_origin: "sync".into(),
                     metadata_summary: None,
                     metadata_correlation_id: None,
                     author_json: None,
