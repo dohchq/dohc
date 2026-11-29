@@ -1,5 +1,3 @@
-import { planNewApp } from "@dohc/workspace-core/app-source";
-
 const TRIP = `# Trip to Kyoto
 
 Five days in late March, timed for the first cherry blossoms. Budget lives in [[Budget]] and the day plan is in the [itinerary Collection](Itinerary/).
@@ -154,11 +152,6 @@ const STOPS: Array<[string, string, string, string, number, string]> = [
 
 export const ITINERARY_MONTH = "March 2026";
 
-export const APP_ROOT = "trip-planner";
-
-const app = planNewApp({ appRoot: APP_ROOT, folder: "missing" });
-if (!app.ok) throw new Error(app.reason);
-
 export const uiAuditSeed = [
   { path: "Trip to Kyoto.md", contents: TRIP },
   { path: "Budget.md", contents: BUDGET },
@@ -170,5 +163,4 @@ export const uiAuditSeed = [
     path: `Itinerary/${name.replace(/'/g, "")}.md`,
     contents: `---\nName: "${name}"\nDay: ${day}\nStatus: ${status}\nArea: ${area}\nCost: ${cost}\nBooked by: ${by}\n---\n\nNotes about ${name}.\n`,
   })),
-  ...app.files.map((file) => ({ path: file.path, contents: file.content })),
 ];
