@@ -368,6 +368,11 @@ export function Composer({
               if (clearedBy(change, clear.request)) onCleared?.();
             }}
             onContentHeight={(event) => setHeight(event.nativeEvent.height)}
+            acceptsPictures={files !== null}
+            onPasteStarted={() => files?.pasteStarted()}
+            onPastePictures={(event) =>
+              files?.paste(event.nativeEvent.uris, event.nativeEvent.failed)
+            }
             style={{
               height: Math.min(
                 Math.max(height, FIELD_MIN),

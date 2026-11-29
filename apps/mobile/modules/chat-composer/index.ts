@@ -83,6 +83,12 @@ type ChatComposerFieldProps = {
   onChangeText: (event: { nativeEvent: FieldChange }) => void;
   /** The height the text needs at the field's width, in points, sent when it changes. */
   onContentHeight: (event: { nativeEvent: { height: number } }) => void;
+  /** Paste takes pictures as files: the field saves a copy of each and sends their URIs, instead of pasting text. */
+  acceptsPictures?: boolean;
+  /** Android only: a paste of pictures started, and their copies are on their way. */
+  onPasteStarted?: () => void;
+  /** `failed` counts the pictures the field couldn't copy. */
+  onPastePictures?: (event: { nativeEvent: { uris: string[]; failed: number } }) => void;
   style?: StyleProp<ViewStyle>;
 };
 

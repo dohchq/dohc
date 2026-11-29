@@ -31,6 +31,10 @@ export interface ChatFiles {
   /** A selection is still being read, so Send waits for the rest of it. */
   readonly adding: boolean;
   add(): void;
+  /** A paste of pictures started, so Send waits for them. */
+  pasteStarted(): void;
+  /** Pictures the message box pasted, as the field's copies of them. */
+  paste(uris: readonly string[], failed: number): void;
   remove(id: string): void;
   /** The message holding these files was kept, so they leave the box. */
   sent(ids: readonly string[]): void;
@@ -66,6 +70,8 @@ export function useChatFiles(folder: string | null): ChatFiles | null {
   const [adding, setAdding] = useState(0);
   const [failure, setFailure] = useState<Failure>(NO_FAILURE);
   const [refusal, setRefusal] = useState<Failure>(NO_FAILURE);
+  const [pasteFailure, setPasteFailure] = useState<Failure>(NO_FAILURE);
+  const pending = useRef(0);
   const failed = useRef(new Map<string, Pending>());
   const copies = useRef(new Map<string, string>());
   const removed = useRef(new Set<string>());
@@ -171,24 +177,9 @@ export function useChatFiles(folder: string | null): ChatFiles | null {
     [data, refused, release, signIn],
   );
 
-  const add = useCallback(() => {
-    if (folder === null) return;
-    void choose({
-      title: workspaceWords.addFiles,
-      options: [{ label: workspaceWords.photosAndVideos }, { label: workspaceWords.chooseFiles }],
-    }).then(async (picked) => {
-      if (picked === null) return;
-      let files: readonly PickedChatFile[];
-      try {
-        files = picked === 0 ? await pickChatMedia() : await pickChatDocuments();
-      } catch {
-        setRefusal((previous) => ({
-          problem: "refused",
-          failures: previous.failures + 1,
-          title: workspaceWords.fileUploadFailed,
-        }));
-        return;
-      }
+  const addFiles = useCallback(
+    async (files: readonly PickedChatFile[]) => {
+      if (folder === null) return;
       setAdding((count) => count + 1);
       try {
         for (const file of files) {
@@ -212,8 +203,59 @@ export function useChatFiles(folder: string | null): ChatFiles | null {
       } finally {
         setAdding((count) => count - 1);
       }
+    },
+    [folder, refused, save],
+  );
+
+  const add = useCallback(() => {
+    void choose({
+      title: workspaceWords.addFiles,
+      options: [{ label: workspaceWords.photosAndVideos }, { label: workspaceWords.chooseFiles }],
+    }).then(async (picked) => {
+      if (picked === null) return;
+      let files: readonly PickedChatFile[];
+      try {
+        files = picked === 0 ? await pickChatMedia() : await pickChatDocuments();
+      } catch {
+        setRefusal((previous) => ({
+          problem: "refused",
+          failures: previous.failures + 1,
+          title: workspaceWords.fileUploadFailed,
+        }));
+        return;
+      }
+      await addFiles(files);
     });
-  }, [folder, refused, save]);
+  }, [addFiles]);
+
+  const pasteStarted = useCallback(() => {
+    pending.current += 1;
+    setAdding((count) => count + 1);
+  }, []);
+  const paste = useCallback(
+    (uris: readonly string[], failed: number) => {
+      if (pending.current > 0) {
+        pending.current -= 1;
+        setAdding((count) => count - 1);
+      }
+      if (failed > 0)
+        setPasteFailure((previous) => ({
+          problem: "refused",
+          body: workspaceWords.pasteCopyFailed(failed),
+          failures: previous.failures + 1,
+          title: workspaceWords.pastedPicturesFailed(failed),
+        }));
+      void addFiles(
+        uris.map((uri) => ({
+          name: uri.slice(uri.lastIndexOf("/") + 1),
+          uri,
+          size: null,
+          picture: true,
+        })),
+      );
+    },
+    [addFiles],
+  );
 
   const retrying = useRef(false);
   const retry = useCallback(async () => {
@@ -234,6 +276,7 @@ export function useChatFiles(folder: string | null): ChatFiles | null {
   const scope = `chat-file:${data?.workspaceId ?? "none"}:${box}`;
   useFailureNotice(scope, failure.title, failure, () => void retry());
   useFailureNotice(`${scope}:refused`, refusal.title, refusal, null);
+  useFailureNotice(`${scope}:paste`, pasteFailure.title, pasteFailure, null);
 
   const forget = useCallback(
     (ids: readonly string[]) => {
@@ -252,7 +295,10 @@ export function useChatFiles(folder: string | null): ChatFiles | null {
   );
   const remove = useCallback((id: string) => forget([id]), [forget]);
   return useMemo(
-    () => (folder === null ? null : { items, adding: adding > 0, add, remove, sent: forget }),
-    [folder, items, adding, add, remove, forget],
+    () =>
+      folder === null
+        ? null
+        : { items, adding: adding > 0, add, pasteStarted, paste, remove, sent: forget },
+    [folder, items, adding, add, pasteStarted, paste, remove, forget],
   );
 }
