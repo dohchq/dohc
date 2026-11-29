@@ -90,31 +90,36 @@ export function useChatFiles(folder: string | null): ChatFiles | null {
     copies.current.delete(id);
   }, []);
 
+  const refused = useCallback(
+    (name: string, body: string) =>
+      setRefusal((previous) => ({
+        problem: "refused",
+        body,
+        failures: previous.failures + 1,
+        title: workspaceWords.fileAddFailed(name),
+      })),
+    [],
+  );
+
   const save = useCallback(
     async (id: string, pending: Pending) => {
       const { file } = pending;
       const signal = lifetime.current.signal;
       if (!signIn || !data || signal.aborted) return discard(file.uri);
       copies.current.set(id, file.uri);
-      const refuse = (title: string, body?: string) => {
+      const refuse = (body: string) => {
         release(id);
-        if (body === undefined) {
-          showToast({ tone: "failure", title });
-          return;
-        }
-        setRefusal((previous) => ({
-          problem: "refused",
-          body,
-          failures: previous.failures + 1,
-          title,
-        }));
+        refused(file.name, body);
       };
       let bytes: Uint8Array;
       try {
-        bytes = await new File(file.uri).bytes();
+        const copy = new File(file.uri);
+        if (copy.size > MAX_WORKSPACE_UPLOAD_BYTES)
+          return refuse(workspaceWords.fileOverLimit(file.name, formatByteSize(copy.size)));
+        bytes = await copy.bytes();
       } catch {
         if (signal.aborted) return;
-        return refuse(workspaceWords.fileAddFailed(file.name), workspaceWords.fileReadFailed);
+        return refuse(workspaceWords.fileReadFailed);
       }
       if (signal.aborted) return;
       if (bytes.byteLength === 0) return refuse(workspaceWords.fileEmpty);
@@ -148,17 +153,14 @@ export function useChatFiles(folder: string | null): ChatFiles | null {
           return;
         }
         drop();
-        refuse(
-          workspaceWords.fileAddFailed(file.name),
-          fileWriteRefusalText(result.refusal, result.reason),
-        );
+        refuse(fileWriteRefusalText(result.refusal, result.reason));
       } catch (error) {
         if (signal.aborted || !signIn.isCurrent() || !data.isOpen() || removed.current.has(id))
           return;
         drop();
         const problem = shownProblem(error);
         if (problem === null) return release(id);
-        if (problem === "refused") return refuse(workspaceWords.fileAddFailed(file.name), "");
+        if (problem === "refused") return refuse("");
         failed.current.set(id, last);
         const names = [...failed.current.values()].map((each) => each.file.name);
         setFailure((previous) => ({
@@ -168,7 +170,7 @@ export function useChatFiles(folder: string | null): ChatFiles | null {
         }));
       }
     },
-    [data, release, showToast, signIn],
+    [data, refused, release, signIn],
   );
 
   const add = useCallback(() => {
@@ -192,13 +194,10 @@ export function useChatFiles(folder: string | null): ChatFiles | null {
           if (lifetime.current.signal.aborted) discard(file.uri);
           else if (name === null) {
             discard(file.uri);
-            showToast({ tone: "failure", title: workspaceWords.filePathNotAllowed });
+            refused(file.name, workspaceWords.filePathNotAllowed);
           } else if (file.size !== null && file.size > MAX_WORKSPACE_UPLOAD_BYTES) {
             discard(file.uri);
-            showToast({
-              tone: "failure",
-              title: workspaceWords.fileOverLimit(name, formatByteSize(file.size)),
-            });
+            refused(name, workspaceWords.fileOverLimit(name, formatByteSize(file.size)));
           } else {
             const requestId = newFileRequestId();
             await save(requestId, {
@@ -212,7 +211,7 @@ export function useChatFiles(folder: string | null): ChatFiles | null {
         setAdding((count) => count - 1);
       }
     });
-  }, [folder, save, showToast]);
+  }, [folder, refused, save, showToast]);
 
   const retrying = useRef(false);
   const retry = useCallback(async () => {
