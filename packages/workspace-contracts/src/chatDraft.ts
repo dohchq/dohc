@@ -1,11 +1,39 @@
-/**
- * A message's words with the files added to it as links on its last line, separated by spaces, as the desktop's chat
- * box sends them. Links inside an open code fence would be code, so a fence the words leave open is closed first, by
- * a line one mark longer than its opener and ending in a space, at the opener's indent.
- */
-export function joinComposerDraft(text: string, links: readonly string[]): string {
-  if (links.length === 0) return text;
-  const line = links.join(" ");
+import { scanChatLinks } from "./chatMentions";
+
+export interface ComposerFile {
+  path: string;
+  text: string;
+}
+
+export interface ComposerDraft {
+  text: string;
+  files: readonly ComposerFile[];
+}
+
+export function splitComposerDraft(value: string): ComposerDraft {
+  if (!value.includes("@[")) return { text: value, files: [] };
+  const start = value.lastIndexOf("\n") + 1;
+  const line = value.slice(start);
+  const { files, works } = scanChatLinks(line);
+  const whole =
+    works.length === 0 &&
+    files.length > 0 &&
+    files.every((file) => file.headingAnchor === undefined) &&
+    files.map((file) => file.text).join(" ") === line;
+  if (!whole) return { text: value, files: [] };
+  const words = value.slice(0, Math.max(0, start - 1));
+  const cut = words.lastIndexOf("\n");
+  const before = words.slice(0, Math.max(0, cut));
+  const closed = cut >= 0 && words.slice(cut + 1) === closingFence(before);
+  return {
+    text: closed ? before : words,
+    files: files.map((file) => ({ path: file.path, text: file.text })),
+  };
+}
+
+export function joinComposerDraft(text: string, files: readonly { text: string }[]): string {
+  if (files.length === 0) return text;
+  const line = files.map((file) => file.text).join(" ");
   if (text === "") return line;
   const fence = closingFence(text);
   return fence ? `${text}\n${fence}\n${line}` : `${text}\n${line}`;

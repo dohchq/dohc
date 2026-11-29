@@ -216,7 +216,7 @@ export function Composer({
     const attached = saved;
     const body = joinComposerDraft(
       sent.text,
-      attached.map((file) => formatChatFileReferenceToken({ path: file.path! })),
+      attached.map((file) => ({ text: formatChatFileReferenceToken({ path: file.path! }) })),
     );
     setSubmitting(true);
     const outcome = await onSubmit(kind, body, sent.title);
