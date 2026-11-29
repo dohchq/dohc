@@ -144,6 +144,7 @@ function engine(input: {
     fastForwardedPaths: readonly RelayMaterializedPath[];
   }) => Promise<void>;
   afterPass?: (pass: { failed: boolean }) => Promise<boolean>;
+  pagePulled?: (paths: readonly RelayMaterializedPath[]) => void;
   operations?: RelaySyncOperations;
   idlePullMs?: number;
   waitForChange?: (since: number, signal: AbortSignal) => Promise<RelayLogChange>;
@@ -156,6 +157,7 @@ function engine(input: {
     ...(input.syncSharedChannels ? { syncSharedChannels: input.syncSharedChannels } : {}),
     ...(input.afterSuccessfulPull ? { afterSuccessfulPull: input.afterSuccessfulPull } : {}),
     ...(input.afterPass ? { afterPass: input.afterPass } : {}),
+    ...(input.pagePulled ? { pagePulled: input.pagePulled } : {}),
     ...(input.idlePullMs === undefined ? {} : { idlePullMs: input.idlePullMs }),
     ...(input.waitForChange === undefined ? {} : { waitForChange: input.waitForChange }),
     operations: input.operations ?? mockOperations(),
@@ -193,6 +195,37 @@ afterEach(() => {
 });
 
 describe("relaySyncEngine", () => {
+  it("names each pull page's paths once the page is on disk, even when writing it fails", async () => {
+    const events: string[] = [];
+    const page = (path: string): RelayMaterializedPath => ({
+      versionId: "main",
+      path,
+      operation: "write",
+      contentKind: "text",
+    });
+    const writing = Object.assign(capture(), {
+      runRelaySync: <T>(task: Parameters<WorkspaceEngineCapture["runRelaySync"]>[0]) =>
+        task(async (changed) => {
+          events.push(`write ${changed.map((change) => change.path).join()}`);
+          if (changed.some((change) => change.path === "broken.md")) throw new Error("disk full");
+        }) as Promise<T>,
+    });
+    pullMock.mockImplementationOnce(async (materializePage) => {
+      await materializePage([page("a.md")]);
+      await materializePage([page("broken.md")]).catch(() => undefined);
+      return pullResult();
+    });
+    const sync = engine({
+      capture: writing,
+      pagePulled: (paths) => events.push(`pulled ${paths.map((change) => change.path).join()}`),
+    });
+    await sync.start();
+    sync.queueSync();
+    await vi.advanceTimersByTimeAsync(100);
+    expect(events).toEqual(["write a.md", "pulled a.md", "write broken.md", "pulled broken.md"]);
+    await sync.stop();
+  });
+
   it("admits capture, document opens, and History while a fetch waits", async () => {
     const { serialCapture, enqueue } = serialCaptureFake();
     const entered = Promise.withResolvers<void>();

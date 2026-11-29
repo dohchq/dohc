@@ -3841,14 +3841,16 @@ function engineForWorkspace(
         void collectionAutomationsOf(workspace.workspaceId)?.groupMessagesArrived();
       return outcome.changed;
     },
+    pagePulled: (paths) => {
+      const syncedNotes = syncedNotePaths(paths);
+      if (syncedNotes.length > 0) backgroundLiveStart.pulled(workspace.workspaceId, syncedNotes);
+    },
     // A replicated chat message can mark a live bookmark pending without
     // touching the file watcher. Project immediately after the pull commits;
     // the periodic worker remains only a crash/retry backstop.
-    afterSuccessfulPull: ({ recovered, applied, fastForwardedPaths }) => {
+    afterSuccessfulPull: ({ recovered, applied }) => {
       // Waits rerun their inbox query, so only a pull that brought ops wakes them.
       if (applied) signalChatWrite(workspace.workspaceId);
-      const syncedNotes = syncedNotePaths(fastForwardedPaths);
-      if (syncedNotes.length > 0) backgroundLiveStart.pulled(workspace.workspaceId, syncedNotes);
       backgroundLiveStart.retry(workspace.workspaceId);
       // A deferred wake's message or decision may have arrived. An empty pull brought nothing to wait for.
       void chatWakes.pulled({ applied, recovered });

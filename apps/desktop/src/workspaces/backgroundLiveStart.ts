@@ -141,12 +141,6 @@ export function createBackgroundLiveStart(
       !(other instanceof AbortSignal) &&
       identityKeyOf(workspaceId, other) === identityKey;
     if (started.has(identityKey)) return;
-    if (
-      note.pulled &&
-      (await unlessCancelled(options.writtenOnlyByThisAccount(workspaceId, identity.objectId))) !==
-        false
-    )
-      return;
     const shown = await unlessCancelled(options.showsOnPhone(workspaceId));
     if (shown === null) return defer(note);
     if (shown !== true || cancel.aborted || !options.eligible(workspaceId)) return;
@@ -160,6 +154,12 @@ export function createBackgroundLiveStart(
     if (typeof bytes !== "number" || bytes > WYSIWYG_MARKDOWN_THRESHOLD_BYTES) return;
     if ((await unlessCancelled(options.isLossyNote(workspaceId, path))) !== false) return;
     if (!sameNote(await unlessCancelled(options.noteIdentity(workspaceId, path)))) return;
+    if (
+      note.pulled &&
+      (await unlessCancelled(options.writtenOnlyByThisAccount(workspaceId, identity.objectId))) !==
+        false
+    )
+      return;
     if (cancel.aborted || !options.eligible(workspaceId)) return;
     await options.start(workspaceId, path);
     if (sameNote(await options.noteIdentity(workspaceId, path).catch(() => null)))
@@ -212,8 +212,9 @@ export function createBackgroundLiveStart(
       const existing = queued.get(key);
       if (!existing && queued.size >= BACKGROUND_LIVE_START_MAX_QUEUED) continue;
       accepted = true;
+      const wasPulled = existing?.pulled === true || deferred.get(key)?.pulled === true;
       deferred.delete(key);
-      queued.set(key, { workspaceId, path, pulled: pulled && existing?.pulled !== false });
+      queued.set(key, { workspaceId, path, pulled: pulled || wasPulled });
     }
     if (!accepted) return;
     quietUntil = Date.now() + quietMs;

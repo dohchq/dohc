@@ -486,26 +486,47 @@ describe("background live start", () => {
     expect(started).toEqual(["w:mine.md"]);
   });
 
-  it("starts a note this device wrote even when a pull brings the same path", async () => {
+  it("asks who wrote a pulled note that capture also saw, whichever came first", async () => {
     const { queue, started } = setup({ writtenOnlyByThisAccount: async () => true });
     queue.note("w", ["a.md"]);
     queue.pulled("w", ["a.md"]);
     queue.pulled("w", ["b.md"]);
     queue.note("w", ["b.md"]);
     await vi.advanceTimersByTimeAsync(QUIET + 10 * GAP);
-    expect(started).toEqual(["w:a.md", "w:b.md"]);
+    expect(started).toEqual([]);
   });
 
   it("still asks who wrote a pulled note when its deferred start is retried", async () => {
     let shown: boolean | null = null;
+    let asked = 0;
     const { queue, started } = setup({
       showsOnPhone: async () => shown,
-      writtenOnlyByThisAccount: async () => true,
+      writtenOnlyByThisAccount: async () => {
+        asked += 1;
+        return true;
+      },
     });
     queue.pulled("w", ["mine.md"]);
     await vi.advanceTimersByTimeAsync(QUIET);
+    expect(asked).toBe(0);
     shown = true;
+    queue.note("w", ["mine.md"]);
     queue.retry("w");
+    await vi.advanceTimersByTimeAsync(QUIET);
+    expect(asked).toBe(1);
+    expect(started).toEqual([]);
+  });
+
+  it("asks who wrote a pulled note after catching up, so a newer write the catch-up brings counts", async () => {
+    let caughtUp = false;
+    const { queue, started } = setup({
+      catchUp: async () => {
+        caughtUp = true;
+        return true;
+      },
+      writtenOnlyByThisAccount: async () => caughtUp,
+    });
+    queue.pulled("w", ["a.md"]);
     await vi.advanceTimersByTimeAsync(QUIET);
     expect(started).toEqual([]);
   });

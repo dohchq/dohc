@@ -63,6 +63,7 @@ export interface CloudSyncEngineOptions {
     applied: boolean;
     fastForwardedPaths: readonly RelayMaterializedPath[];
   }) => Promise<void>;
+  pagePulled?: (paths: readonly RelayMaterializedPath[]) => void;
   // Runs as every pass ends, while the snapshot still says it is syncing, so
   // the owner can read what the pass left behind, such as a pull it did not
   // finish. Resolves whether that changed what the status shows. A failure
@@ -580,7 +581,17 @@ export function createRelaySyncEngine(options: CloudSyncEngineOptions): CloudSyn
     const pull = async () => {
       const ended = options.pullStarting?.();
       try {
-        return await operations.pull((apply) => options.capture.runRelaySync(apply));
+        return await operations.pull((apply) =>
+          options.capture.runRelaySync((materializePage) =>
+            apply(async (changed) => {
+              try {
+                await materializePage(changed);
+              } finally {
+                options.pagePulled?.(changed);
+              }
+            }),
+          ),
+        );
       } finally {
         ended?.();
       }

@@ -8,6 +8,7 @@ import { openLiveDaemonWorkspace } from "../../e2e/helpers/daemonSeed";
 import { spawnSyncRelay } from "../../e2e/helpers/syncRelay";
 import { REAL_DAEMON_DEADLINE_MS } from "../testing/realDaemonWorkspaceSessions";
 import { createBackgroundLiveStart, syncedNotePaths, writtenOnlyBy } from "./backgroundLiveStart";
+import { CAPTURE_MOMENT_RECORDED_EVENT, scopeOf } from "./captureActivityBridge";
 import { createRelaySyncEngine } from "./relaySyncEngine";
 import { RELAY_FETCH_TIMEOUT_MS, relayFetchWithTimeout } from "./sharedChannels";
 import { createShowOnPhone } from "./showOnPhone";
@@ -509,6 +510,10 @@ describe.skipIf(engine.missing)("ordinary relay scenarios", () => {
           capture: b.capture,
           onChange: () => undefined,
           debounceMs: 50,
+          pagePulled: (paths) => {
+            const notes = syncedNotePaths(paths);
+            if (notes.length > 0) backgroundLiveStart!.pulled(workspaceId, notes);
+          },
           afterSuccessfulPull: async ({ fastForwardedPaths }) => {
             const notes = syncedNotePaths(fastForwardedPaths);
             if (notes.includes("synced-plain.md") && !pulledPlainDisk) {
@@ -518,7 +523,6 @@ describe.skipIf(engine.missing)("ordinary relay scenarios", () => {
                 modified: (await stat(file, { bigint: true })).mtimeNs,
               };
             }
-            if (notes.length > 0) backgroundLiveStart!.pulled(workspaceId, notes);
             backgroundLiveStart!.retry(workspaceId);
           },
         });
@@ -584,6 +588,7 @@ describe.skipIf(engine.missing)("ordinary relay scenarios", () => {
       let b: LiveDaemonCapture | undefined;
       let syncB: ReturnType<typeof createRelaySyncEngine> | undefined;
       let backgroundLiveStart: ReturnType<typeof createBackgroundLiveStart> | undefined;
+      let stopCapturing: (() => void) | undefined;
       try {
         a = await openLiveDaemonCapture({ workspaceId, rootPath: rootA, relay });
         await a.relay.claim();
@@ -666,16 +671,28 @@ describe.skipIf(engine.missing)("ordinary relay scenarios", () => {
           capture: b.capture,
           onChange: () => undefined,
           debounceMs: 50,
-          afterSuccessfulPull: async ({ fastForwardedPaths }) => {
-            const notes = syncedNotePaths(fastForwardedPaths);
+          pagePulled: (paths) => {
+            const notes = syncedNotePaths(paths);
             if (notes.length > 0) backgroundLiveStart!.pulled(workspaceId, notes);
+          },
+          afterSuccessfulPull: async () => {
             backgroundLiveStart!.retry(workspaceId);
           },
         });
+        const captured: string[] = [];
+        const unsubscribe = b.onEvent((event) => {
+          if (event.name !== CAPTURE_MOMENT_RECORDED_EVENT) return;
+          const scope = scopeOf(event.payload);
+          if (scope?.workspaceId !== workspaceId || !scope.paths) return;
+          captured.push(...scope.paths);
+          backgroundLiveStart!.note(workspaceId, scope.paths);
+        });
+        stopCapturing = unsubscribe;
         await syncB.start();
 
         await vi.waitFor(
           () => {
+            expect(captured).toContain("own.md");
             expect(answers.get(ownObjectId)).toBe(true);
             expect(outcomes.get("helper.md")).toBe("absent");
           },
@@ -695,6 +712,7 @@ describe.skipIf(engine.missing)("ordinary relay scenarios", () => {
         await vi.waitFor(
           async () => {
             await pushUntilDrained(a!.relay);
+            await pullCaptured(a!.relay, a!.capture);
             expect(claimOf(rootA, ownObjectId)?.baseSeq ?? null).not.toBeNull();
           },
           { timeout: REAL_DAEMON_DEADLINE_MS, interval: 100 },
@@ -710,6 +728,7 @@ describe.skipIf(engine.missing)("ordinary relay scenarios", () => {
         );
         expect(claimOf(rootB, ownObjectId)!.claim).toBe(ownerClaim);
       } finally {
+        stopCapturing?.();
         await backgroundLiveStart?.stop();
         await syncB?.stop();
         await Promise.allSettled([b?.close(), a?.close()]);

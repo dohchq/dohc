@@ -111,6 +111,7 @@ export interface LiveDaemonCapture {
   capture: WorkspaceEngineCapture;
   chats: DesktopLinkedChatStore;
   relay: EngineRelayWorkspaceClient;
+  onEvent: ReturnType<LiveDaemonWorkspace["nativeClient"]>["onEvent"];
   refusalNotices(): Promise<unknown>;
   queryCollectionRecords: VersionedLiveAdapter["queryCollectionRecords"];
   // Rescan the folder and wait until capture has taken in what it found.
@@ -173,6 +174,7 @@ export async function openLiveDaemonCapture(input: {
     capture,
     chats: workspace.chats,
     relay,
+    onEvent: (handler) => workspace.nativeClient().onEvent(handler),
     queryCollectionRecords: (query) =>
       workspace.sessions.run(workspace.workspace, async ({ client, workspace: handle }) =>
         new VersionedLiveAdapter(client, handle, {
@@ -258,6 +260,7 @@ export async function openJoinedDaemonCapture(input: {
     capture,
     chats: workspace.chats,
     relay,
+    onEvent: (handler) => workspace.nativeClient().onEvent(handler),
     queryCollectionRecords: (query) =>
       workspace.sessions.run(workspace.workspace, async ({ client, workspace: handle }) =>
         new VersionedLiveAdapter(client, handle, {
