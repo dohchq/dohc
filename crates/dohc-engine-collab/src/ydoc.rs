@@ -1668,7 +1668,7 @@ impl Ydoc {
                     body_markdown
                 })?;
                 end_with_line_break(&mut preserved, if uses_crlf { "\r\n" } else { "\n" })?;
-                return Ok(preserved.into_string());
+                return ensure_projection_string(preserved.into_string());
             }
         }
         let mut out = ProjectionBuffer::new();
@@ -1685,11 +1685,11 @@ impl Ydoc {
         out.push_str(&body_markdown)?;
         end_with_line_break(&mut out, "\n")?;
         let projected = out.into_string();
-        if uses_crlf {
-            ensure_projection_string(projected.replace('\n', "\r\n"))
+        ensure_projection_string(if uses_crlf {
+            projected.replace('\n', "\r\n")
         } else {
-            Ok(projected)
-        }
+            projected
+        })
     }
 
     // ---- Rust-side edit helpers (used to build lineages in unit tests without
@@ -11404,6 +11404,30 @@ mod projection_tests {
             paragraph_markdown(vec![(&typed, marks(&["bold"])), (&typed, Attrs::new())]),
             format!("**{typed}**{typed}\n")
         );
+    }
+
+    #[test]
+    fn a_flat_spelling_past_the_projection_limit_keeps_the_nested_one() {
+        let tail = format!(" {}{}", "a".repeat(8_500_000), "&".repeat(1_655_440));
+        let written = paragraph_markdown(vec![
+            ("a", marks(&["bold", "italic"])),
+            ("b", marks(&["bold"])),
+            ("c", marks(&["bold", "italic"])),
+            (&tail, Attrs::new()),
+        ]);
+        assert_eq!(written.len(), 16_777_213);
+        assert!(written.starts_with("***a*b*c*** a"));
+    }
+
+    #[test]
+    fn typed_private_use_characters_count_toward_the_projection_limit() {
+        let text = format!("{}{}", "\u{e006}".repeat(1_000_000), "&".repeat(2_900_000));
+        let doc = remote_doc_with_body([paragraph(&text)]);
+        assert!(matches!(
+            doc.project(ContentKind::Richdoc),
+            Err(CollabError::ProjectionTooLarge { actual, max: MAX_PROJECTION_BYTES })
+                if actual == 17_500_001
+        ));
     }
 
     #[test]

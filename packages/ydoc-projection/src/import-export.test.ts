@@ -784,6 +784,17 @@ it.each([
   },
 );
 
+it("writes a long paragraph that closes and reopens marks in one pass", { timeout: 60_000 }, () => {
+  const content = [boldItalic("a"), bold("b"), boldItalic("c"), plain(" ")];
+  for (let at = 0; at < 8_000; at += 1) content.push(bold("y"), plain(" z "));
+  const document = { type: "doc", content: [{ type: "paragraph", content }] };
+  const started = performance.now();
+  const saved = serializeRichdocBody(document);
+  const elapsed = performance.now() - started;
+  expect(saved).toBe(`***a***__b__***c*** ${"**y** z ".repeat(8_000)}`);
+  expect(elapsed).toBeLessThan(1_000);
+});
+
 // The engine keeps a paragraph it can't read as the Markdown the file spells,
 // with no mark but code, so a paragraph like that keeps the bytes it had. The
 // engine writer's test has the same cases.

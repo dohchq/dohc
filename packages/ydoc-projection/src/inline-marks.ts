@@ -202,7 +202,10 @@ export class DohcMarkdownManager extends MarkdownManager {
       }
       closeTo(keep);
       const leading = /^\s*/u.exec(text)![0];
-      let before = leading.slice(-1) || tokens.write(result.join(separator).slice(-256)).slice(-1);
+      let before = leading.slice(-1);
+      for (let at = result.length - 1; !before && at >= 0; at -= 1) {
+        before = tokens.write(result[at]!).slice(-1);
+      }
       let openers = "";
       let first = true;
       for (const mark of wanted.slice(keep)) {

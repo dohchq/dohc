@@ -487,16 +487,16 @@ pub(super) fn write_inline(pieces: &[Piece]) -> ProjectionResult<String> {
     if !kept.strands {
         return Ok(kept.text);
     }
-    let flat = write_flat(pieces)?;
+    let Ok(flat) = write_flat(pieces) else {
+        return Ok(kept.text);
+    };
     if flat == nested || plain.as_ref() == Some(&flat) {
         return Ok(kept.text);
     }
-    let written = write_held_characters(flat, true)?;
-    Ok(if written.strands {
-        kept.text
-    } else {
-        written.text
-    })
+    match write_held_characters(flat, true) {
+        Ok(written) if !written.strands => Ok(written.text),
+        _ => Ok(kept.text),
+    }
 }
 
 const FLAT_ORDER: [MarkKind; 6] = [
