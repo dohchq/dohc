@@ -188,9 +188,10 @@ export const views = {
       id: `thread:${threadId}`,
       read: (client, workspaceId, signal) => readThread(client, workspaceId, threadId, signal),
       messages: (value) => (value.kind === "thread" ? value.messages : []),
-      affectedBy: (changes) =>
-        changes.chats !== undefined &&
-        (changes.chats.length === 0 || changes.chats.includes(threadId)),
+      affectedBy: (changes, _known, value) =>
+        (changes.chats !== undefined &&
+          (changes.chats.length === 0 || changes.chats.includes(threadId))) ||
+        (changes.files !== undefined && value?.kind === "thread" && value.access !== undefined),
     };
   },
 

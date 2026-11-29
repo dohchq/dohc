@@ -1829,4 +1829,58 @@ describe("prefetching pages", () => {
     expect(count(joinedServer, "/sync/ws-joined/ops/documentCollections")).toBe(0);
     expect(gone).not.toHaveBeenCalled();
   });
+
+  it("refreshes a Member file-comment thread on file changes without reloading regular chat threads", async () => {
+    const server = testServer();
+    let fileThreadReads = 0;
+    let groupThreadReads = 0;
+    server.on("POST", "/sync/ws-member/ops/chat", (call) => {
+      const threadId = (call.body as { threadId?: string })?.threadId;
+      if (threadId === "thread-file") {
+        fileThreadReads += 1;
+        return ops(
+          {
+            ok: true,
+            thread: {
+              id: "thread-file",
+              title: "Comment",
+              access: fileThreadReads === 1 ? "read-write" : "read-only",
+            },
+            messages: [],
+          },
+          `0.1.${fileThreadReads}`,
+        );
+      }
+      groupThreadReads += 1;
+      return ops(
+        { ok: true, thread: { id: "thread-group", title: "General" }, messages: [] },
+        "0.1.1",
+      );
+    });
+    server.on(
+      "GET",
+      feedPath("ws-member", "0.1.1"),
+      feed({ cursor: "0.1.2", changed: { files: ["obj-deleted"] } }),
+    );
+    server.on("GET", feedPath("ws-member", "0.1.2"), held);
+
+    const data = createWorkspaceData({
+      signIn: signInTo(server),
+      workspaceId: "ws-member",
+      role: "member",
+      cache: createReadCache(),
+    });
+    data.resume();
+    data.subscribe(views.thread("thread-file"), () => {});
+    data.subscribe(views.thread("thread-group"), () => {});
+
+    await vi.waitFor(() =>
+      expect(data.state(views.thread("thread-file")).value).toMatchObject({
+        kind: "thread",
+        access: "read-only",
+      }),
+    );
+    expect(fileThreadReads).toBe(2);
+    expect(groupThreadReads).toBe(1);
+  });
 });

@@ -376,6 +376,112 @@ describe("searchWorkspacePages", () => {
     expect(JSON.stringify(fromBody)).not.toContain("private/");
     expect(JSON.stringify(fromBody)).not.toContain("Secret Bud");
     expect(fromBody.results[0]?.snippet).toContain("(a file not shared here) quartz");
+
+    const nestedAndToctou = await searchWorkspacePages(
+      {
+        ...mockFiles(
+          ["private/budget.md", "docs/nested.md", "docs/stale.md", "docs/prose.md"],
+          () =>
+            searchResult({
+              results: [
+                hit({
+                  id: "nested-link",
+                  path: "docs/nested.md",
+                  title: `Heading ${"a".repeat(145)} [Secret [Budg…`,
+                  snippet: "quartz [Secret [Budget]](../private/budget.md)",
+                  matchedTerms: ["quartz"],
+                }),
+                hit({
+                  id: "stale-after-edit",
+                  path: "docs/stale.md",
+                  title: "Plan [Budget](../private/budget.md)",
+                  snippet: "quartz [Budget](../private/budget.md)",
+                  matchedTerms: ["quartz"],
+                }),
+                hit({
+                  id: "prose-before-h1",
+                  path: "docs/prose.md",
+                  title: "Later Heading [Secret](../private/budget.md)",
+                  snippet: "quartz [Secret](../private/budget.md)",
+                  matchedTerms: ["quartz"],
+                }),
+              ],
+            }),
+        ),
+        readTextFile: async ({ path }) => {
+          if (path === "docs/nested.md")
+            return {
+              contentKind: "text",
+              text: `# Heading ${"a".repeat(145)} [Secret [Budget]](../private/budget.md)\n\nquartz [Secret [Budget]](../private/budget.md)\n`,
+            };
+          if (path === "docs/stale.md")
+            return { contentKind: "text", text: "# Plan\n\nquartz updated body without link\n" };
+          if (path === "docs/prose.md")
+            return {
+              contentKind: "text",
+              text: "Intro line before heading.\n\n# Later Heading [Secret](../private/budget.md)\n\nquartz\n",
+            };
+          return null;
+        },
+      },
+      {
+        workspaceId: "trip",
+        query: "quartz",
+        limit: 20,
+        member,
+        signal: new AbortController().signal,
+      },
+    );
+    expect(JSON.stringify(nestedAndToctou)).not.toContain("private/");
+    expect(JSON.stringify(nestedAndToctou)).not.toContain("Secret [Budg");
+    expect(JSON.stringify(nestedAndToctou)).not.toContain("[Budget]");
+    expect(nestedAndToctou.results).toEqual([
+      {
+        path: "docs/nested.md",
+        title: `Heading ${"a".repeat(145)} (a fi…`,
+        snippet: "quartz (a file not shared here)",
+      },
+      {
+        path: "docs/stale.md",
+        title: "Plan (a file not shared here)",
+        snippet: "quartz (a file not shared here)",
+      },
+      {
+        path: "docs/prose.md",
+        title: "Later Heading (a file not shared here)",
+        snippet: "quartz",
+      },
+    ]);
+
+    const nestedOracle = await searchWorkspacePages(
+      {
+        ...mockFiles(["private/budget.md", "docs/nested.md"], () =>
+          searchResult({
+            results: [
+              hit({
+                id: "nested-oracle",
+                path: "docs/nested.md",
+                title: "Nested",
+                snippet: "See [Secret [Budget]](../private/budget.md)",
+                matchedTerms: ["budget"],
+              }),
+            ],
+          }),
+        ),
+        readTextFile: async () => ({
+          contentKind: "text",
+          text: "# Nested\n\nSee [Secret [Budget]](../private/budget.md)\n",
+        }),
+      },
+      {
+        workspaceId: "trip",
+        query: "budget",
+        limit: 20,
+        member,
+        signal: new AbortController().signal,
+      },
+    );
+    expect(nestedOracle.results).toEqual([]);
   });
 
   it("searches beyond 32 root pages when a folder rule exists and marks incomplete when time budget expires", async () => {
