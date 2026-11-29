@@ -2691,10 +2691,8 @@ fn a_save_on_an_archived_conversion_is_history_and_both_desktops_converge() {
     assert_eq!(text(&mut owner_store), EDITED_THERE);
     assert_eq!(text(&mut peer), EDITED_THERE);
     for word in [KEPT_HERE, EDITED_THERE] {
-        assert!(
-            files_holding(&owner_store, word) + files_holding(&peer, word) > 0,
-            "{word}"
-        );
+        assert!(files_holding(&owner_store, word) > 0, "{word}");
+        assert!(files_holding(&peer, word) > 0, "{word}");
     }
 }
 
@@ -2747,5 +2745,115 @@ fn a_diverging_save_on_a_claim_nothing_replaced_still_opens_a_review() {
         assert_eq!(open_reviews(&store), 1, "{lineage:?}");
         assert_eq!(note(&store, &key), (1, KEPT_HERE.to_owned()));
         assert_eq!(text(&mut store), KEPT_HERE);
+    }
+}
+
+fn joiner() -> serde_json::Value {
+    json!({"kind": "human", "humanId": "joiner", "humanName": "Joiner"})
+}
+
+fn settled_on(mut save: ReplicationEnvelope, claim: &str) -> ReplicationEnvelope {
+    save.payload["settlementReference"] = json!({"record": {
+        "settlementId": "settlement", "momentId": save.payload["momentId"],
+        "binding": {"workspaceId": "ws", "lineageClaimId": claim}
+    }});
+    save.relay_seq = Some(1);
+    save.settlement_admission = Some(crate::SettlementAdmission::Accepted {
+        settlement_id: "settlement".into(),
+    });
+    save.admitted_author_snapshot = Some(json!([joiner()]));
+    save
+}
+
+fn history_only(store: &EngineStore, moment_id: &str) -> (i64, serde_json::Value) {
+    let (record_only, authors): (i64, String) = store
+        .read_with(|conn| {
+            conn.query_row(
+                "SELECT sync_record_only,author_json FROM moments WHERE moment_id=?1",
+                [moment_id],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+        })
+        .unwrap();
+    (record_only, serde_json::from_str(&authors).unwrap())
+}
+
+#[test]
+fn a_settled_save_on_the_replaced_claim_is_history_only_once_its_update_applied_here() {
+    let base = base_of(&[NOTE]);
+    for update in ["applied", "refused", "missing"] {
+        let (_scratch, mut store, key, carrier) = converted_peer(&base);
+        let mut save = saved_as(&mut store, "joiner", &settled('e'), STALE);
+        save.origin_seq = i64::from(update != "missing");
+        let save = settled_on(save, predecessor_claim(&carrier));
+        let other = typed_on_replaced(&store, &base, &carrier, "other");
+        deliver(&mut store, &other);
+        let own = typed_on_replaced(&store, &base, &carrier, "joiner");
+        match update {
+            "applied" => deliver(&mut store, &own),
+            "refused" => exec(
+                &mut store,
+                &format!(
+                    "INSERT INTO replication_log (workspace_id,origin_id,origin_seq,op_kind, \
+                     payload_json,recorded_at_ms,imported,apply_disposition) \
+                     VALUES('ws','joiner',0,'ydoc.update','{}',1,1,'refused')",
+                    own.payload
+                ),
+            ),
+            _ => {}
+        }
+        edit(&mut store, &key, EDITED_THERE, "moment-later");
+        deliver(&mut store, &save);
+        assert!(recorded(&store, &settled('e')), "{update}");
+        assert_eq!(text(&mut store), EDITED_THERE, "{update}");
+        if update == "applied" {
+            assert_eq!(open_reviews(&store), 0);
+            let mut author = joiner();
+            author["relayConfirmed"] = json!(true);
+            assert_eq!(history_only(&store, &settled('e')), (1, json!([author])));
+        } else {
+            assert_eq!(open_reviews(&store), 1, "{update}");
+        }
+    }
+}
+
+#[test]
+fn a_save_after_an_origins_earlier_save_on_the_replaced_claim_still_opens_a_review() {
+    let base = base_of(&[NOTE]);
+    let (_scratch, mut store, key, carrier) = converted_peer(&base);
+    let typed = typed_on_replaced(&store, &base, &carrier, "joiner");
+    let first = saved_as(&mut store, "joiner", &settled('c'), STALE);
+    let mut second = saved_as(&mut store, "joiner", &settled('f'), OTHER_NOTE);
+    second.origin_seq = 2;
+    let outcome = pull(&relay(vec![typed, first]), &mut store, &NoLiveLeases);
+    assert!(
+        matches!(outcome, SyncPassOutcome::Complete { .. }),
+        "{outcome:?}"
+    );
+    assert_eq!(history_only(&store, &settled('c')).0, 1);
+    edit(&mut store, &key, EDITED_THERE, "moment-later");
+    deliver(&mut store, &second);
+    assert_eq!(open_reviews(&store), 1);
+    assert_eq!(history_only(&store, &settled('f')).0, 0);
+    assert_eq!(text(&mut store), EDITED_THERE);
+}
+
+#[test]
+fn a_diverging_save_on_the_converted_claim_still_opens_a_review() {
+    let base = base_of(&[NOTE]);
+    for reference in [false, true] {
+        let (_scratch, mut store, key, carrier) = converted_peer(&base);
+        let mut save = saved_as(&mut store, "joiner", &settled('g'), OTHER_NOTE);
+        save.origin_seq = 0;
+        if reference {
+            save = settled_on(save, &successor_claim(&carrier));
+        }
+        let other = typed_on_replaced(&store, &base, &carrier, "other");
+        deliver(&mut store, &other);
+        edit(&mut store, &key, EDITED_THERE, "moment-later");
+        deliver(&mut store, &save);
+        assert_eq!(open_reviews(&store), 1, "{reference}");
+        assert_eq!(history_only(&store, &settled('g')).0, 0, "{reference}");
+        assert_eq!(text(&mut store), EDITED_THERE, "{reference}");
     }
 }
