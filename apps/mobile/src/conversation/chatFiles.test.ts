@@ -20,8 +20,9 @@ describe("renamedChatFilePath", () => {
 });
 
 describe("saveChatFile", () => {
-  it("saves under a new name and a new key when the folder has the name", async () => {
+  it("saves under a new name and a new key when the folder has the name, and says which it sent last", async () => {
     const sent: ChatFileUpload[] = [];
+    const heard: string[] = [];
     const result = await saveChatFile(
       async (attempt) => {
         sent.push(attempt);
@@ -29,7 +30,9 @@ describe("saveChatFile", () => {
       },
       first,
       () => "f00dbeef-0000",
+      (attempt) => heard.push(attempt.path),
     );
+    expect(heard).toEqual(["trip/photo.jpg", "trip/photo-f00dbe.jpg"]);
     expect(result).toEqual({ ok: true, path: "trip/photo-f00dbe.jpg", objectId: "object-1" });
     expect(sent.map(({ path, requestId }) => [path, requestId])).toEqual([
       ["trip/photo.jpg", "key-1"],

@@ -200,6 +200,7 @@ export function Composer({
   const ready =
     (text.trim().length > 0 || saved.length > 0) &&
     saved.length === added.length &&
+    files?.adding !== true &&
     !composing(field) &&
     !replacePending(replacing) &&
     blocked === null &&

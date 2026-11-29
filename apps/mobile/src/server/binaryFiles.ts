@@ -323,7 +323,7 @@ export async function pickChatDocuments(): Promise<readonly PickedChatFile[]> {
     multiple: true,
   });
   if (result.canceled) return [];
-  return result.assets.slice(0, PICKS).map((asset) => ({
+  return result.assets.map((asset) => ({
     name: asset.name || "file",
     uri: asset.uri,
     size: typeof asset.size === "number" ? asset.size : null,

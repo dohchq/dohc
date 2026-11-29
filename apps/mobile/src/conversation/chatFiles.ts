@@ -21,15 +21,18 @@ const NAME_TRIES = 3;
 
 /**
  * Saves a file added to a message. A name the folder already has is tried again under a new name and a new key, as the
- * desktop names a pasted picture; the same attempt sent again is answered as the first was.
+ * desktop names a pasted picture. `sending` hears each attempt before it goes, so Try again after a lost answer can
+ * send that same attempt, which the server answers as it did the first time.
  */
 export async function saveChatFile(
   send: (attempt: ChatFileUpload) => Promise<FileWriteResult>,
   first: ChatFileUpload,
   newId: () => string,
+  sending: (attempt: ChatFileUpload) => void = () => {},
 ): Promise<FileWriteResult> {
   let attempt = first;
   for (let tries = 1; ; tries += 1) {
+    sending(attempt);
     const result = await send(attempt);
     if (result.ok || result.refusal !== "path-exists" || tries === NAME_TRIES) return result;
     const id = newId();
