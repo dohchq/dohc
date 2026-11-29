@@ -2726,8 +2726,9 @@ fn a_diverging_save_on_a_claim_nothing_replaced_still_opens_a_review() {
         let (_scratch, _path, mut store) = open_store();
         seed_identity(&mut store);
         let key = seed_note(&mut store, NOTE, "moment-current", Some(&base));
-        let save = saved_as(&mut store, "other", &settled('d'), OTHER_NOTE);
+        let mut save = saved_as(&mut store, "other", &settled('d'), OTHER_NOTE);
         edit(&mut store, &key, KEPT_HERE, "moment-kept-here");
+        save.origin_seq = i64::from(lineage.is_some());
         if let Some(lineage) = lineage {
             let update = json!({
                 "versionId": "main", "objectId": "object-a", "path": "doc.md",
