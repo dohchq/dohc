@@ -1,6 +1,6 @@
 export const FORM_CSS = `
-:root { color-scheme: light dark; --bg: #faf9f5; --panel: #f3f1ea; --ink: #1c1b18; --muted: #55524a; --line: #e4e1d8; --accent: #2d342e; --danger: #a43e2a; }
-@media (prefers-color-scheme: dark) { :root { --bg: #131211; --panel: #1b1d1a; --ink: #f6f4ee; --muted: #a9a599; --line: #2a2925; --accent: #d7d0c0; --danger: #e08065; } }
+:root { color-scheme: light dark; --bg: #faf9f5; --panel: #f3f1ea; --ink: #1c1b18; --muted: #55524a; --line: #e4e1d8; --accent: #2d342e; --danger: #9d3c28; }
+@media (prefers-color-scheme: dark) { :root { --bg: #131211; --panel: #181715; --ink: #f6f4ee; --muted: #aba79b; --line: #2a2925; --accent: #d7d0c0; --danger: #e1866c; } }
 * { box-sizing: border-box; }
 [hidden] { display: none !important; }
 body { margin: 0; background: var(--bg); color: var(--ink); font: 16px/1.5 system-ui, sans-serif; }

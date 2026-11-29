@@ -105,7 +105,7 @@ export function ActivityBar(props: {
     <nav
       aria-label="Activity bar"
       data-testid={desktopPins.activityBar}
-      className="flex w-12 shrink-0 flex-col items-center gap-1 border-r border-line bg-panel pb-2 pt-1"
+      className="dohc-window-chrome flex w-12 shrink-0 flex-col items-center gap-1 border-r border-line bg-panel pb-2 pt-1"
     >
       {/* The view list scrolls, so enough pinned apps never push the
           Sharing and Settings buttons off the rail. It spans the rail and pads

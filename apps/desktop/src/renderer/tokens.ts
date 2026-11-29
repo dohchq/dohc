@@ -44,13 +44,13 @@ export const palette: Record<"light" | "dark", ThemeTokens> = {
     panel2: "#ebe8e0",
     line: "#e4e1d8",
     ink: "#1c1b18",
-    // State fills are ink alpha so one value serves both themes: 7% hover,
+    // State fills are ink alpha so one value serves both themes: 5% hover,
     // 14% selected, far enough apart to tell a hovered row from the
     // selection (see the contrast test).
-    hover: "color-mix(in srgb, var(--dohc-ink) 7%, transparent)",
+    hover: "color-mix(in srgb, var(--dohc-ink) 5%, transparent)",
     selected: "color-mix(in srgb, var(--dohc-ink) 14%, transparent)",
     skeleton: "color-mix(in srgb, var(--dohc-ink) 11%, transparent)",
-    scrim: "rgba(0, 0, 0, 0.40)",
+    scrim: "rgba(28, 27, 24, 0.32)",
     muted: "#55524a",
     // Decorative text must clear 3.0:1 on every surface it sits on —
     // panel-2 (insets), not just bg — in both modes (see the contrast
@@ -91,12 +91,12 @@ export const palette: Record<"light" | "dark", ThemeTokens> = {
     panel2: "#201f1c",
     line: "#2a2925",
     ink: "#f6f4ee",
-    hover: "color-mix(in srgb, var(--dohc-ink) 7%, transparent)",
+    hover: "color-mix(in srgb, var(--dohc-ink) 5%, transparent)",
     selected: "color-mix(in srgb, var(--dohc-ink) 14%, transparent)",
     skeleton: "color-mix(in srgb, var(--dohc-ink) 11%, transparent)",
-    // Black dims a near-black page far less than a paper one, so dark needs
-    // more of it for the page behind a dialog to recede.
-    scrim: "rgba(0, 0, 0, 0.65)",
+    // A dark page needs more dim than a paper one for the page behind a
+    // dialog to recede.
+    scrim: "rgba(10, 9, 8, 0.56)",
     muted: "#aba79b",
     subtle: "#7d7a6e",
     accent: "#d7d0c0",

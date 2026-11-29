@@ -478,6 +478,8 @@ export const TreeRow = memo(function TreeRow(props: {
   selected: boolean;
   // In a selection an action would act on that is not just the open file.
   picked: boolean;
+  // Other rows are picked, so the open file gives the fill up to them.
+  pickedElsewhere?: boolean;
   active: boolean;
   tabbable: boolean;
   dropPreview: RowDropPreview | null;
@@ -510,7 +512,7 @@ export const TreeRow = memo(function TreeRow(props: {
       ? "text-success"
       : ""
     : glyphTone(props.picked || props.active);
-  const openEdge = !props.dropPreview && props.picked && props.active;
+  const openEdge = !props.dropPreview && props.pickedElsewhere === true && props.active;
   // The view's code loads while the pointer travels to the click.
   const preloadView = () => {
     if (props.collection || !row.isFolder) props.onRowPointed?.(row.fullPath, props.collection);
@@ -576,9 +578,11 @@ export const TreeRow = memo(function TreeRow(props: {
           props.dropPreview
             ? dropClass
             : props.picked
-              ? `bg-(--dohc-selection) text-ink${props.active ? " font-medium" : ""}`
+              ? `bg-selected text-ink${props.active ? " font-medium" : ""}`
               : props.active
-                ? "bg-selected font-medium text-ink"
+                ? props.pickedElsewhere
+                  ? "font-medium text-ink hover:bg-hover"
+                  : "bg-selected font-medium text-ink"
                 : notVersioned
                   ? "text-subtle hover:bg-hover hover:text-muted"
                   : "text-muted hover:bg-hover hover:text-ink"
@@ -2639,6 +2643,9 @@ export const Explorer = memo(function Explorer(props: ExplorerProps) {
           app={row.isFolder && (props.appFolders?.has(row.fullPath) ?? false)}
           selected={selection.has(row.fullPath)}
           picked={!selectionIsOpenFile && selection.has(row.fullPath)}
+          pickedElsewhere={
+            activeTab === row.fullPath && !selectionIsOpenFile && selection.size > 0
+          }
           active={activeTab === row.fullPath}
           tabbable={tabbablePath === row.fullPath}
           dropPreview={dropPreviewFor(row.fullPath)}

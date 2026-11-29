@@ -939,7 +939,7 @@ describe("selecting several rows in Home", () => {
   };
   const picked = () =>
     [...document.querySelectorAll<HTMLElement>("[data-home-key]")]
-      .filter((button) => button.parentElement?.className.includes("bg-(--dohc-selection)"))
+      .filter((button) => button.hasAttribute("aria-describedby"))
       .map((button) => button.dataset.homeKey);
   const edged = () =>
     [...document.querySelectorAll<HTMLElement>("[data-testid='home-row-open-edge']")].map(

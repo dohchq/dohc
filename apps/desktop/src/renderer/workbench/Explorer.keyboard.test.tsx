@@ -192,7 +192,6 @@ describe("Explorer tree tab stop", () => {
 });
 
 describe("active and picked rows", () => {
-  const TINT = "bg-(--dohc-selection)";
   const untitled = newPageTabPath("page-1", "");
   const opened = (activeTab: string | null) => ({
     editorGroups: [
@@ -203,7 +202,7 @@ describe("active and picked rows", () => {
   const marked = () =>
     screen
       .getAllByRole("treeitem")
-      .filter((item) => item.className.includes(TINT) || item.className.includes("bg-selected"))
+      .filter((item) => item.className.includes("bg-selected"))
       .map((item) => item.dataset.path);
   const edged = () =>
     screen
@@ -227,7 +226,7 @@ describe("active and picked rows", () => {
     ).toBe(false);
   });
 
-  it("shows one click as one active row with no tint", async () => {
+  it("shows one click as one filled active row with no edge", async () => {
     const user = userEvent.setup();
     const props = explorerProps(expanded);
     const view = render(<Fixture {...props} />);
@@ -237,11 +236,11 @@ describe("active and picked rows", () => {
     expect(marked()).toEqual(["notes.md"]);
     expect(row("notes.md").className).toContain("bg-selected");
     expect(row("notes.md").className).toContain("font-medium");
-    expect(row("notes.md").className).not.toContain(TINT);
+    expect(edged()).toEqual([]);
     expect(row("notes.md").getAttribute("aria-selected")).toBe("true");
   });
 
-  it("tints two picked rows, and the open one keeps its weight after focus leaves", async () => {
+  it("fills two picked rows, and the open one keeps its weight after focus leaves", async () => {
     const user = userEvent.setup();
     const props = explorerProps(expanded);
     const view = render(<Fixture {...props} />);
@@ -251,8 +250,7 @@ describe("active and picked rows", () => {
     await user.click(screen.getByRole("button", { name: "After tree" }));
 
     for (const path of ["notes.md", "apps/reading-list/index.html"]) {
-      expect(row(path).className).toContain(TINT);
-      expect(row(path).className).not.toContain("bg-selected");
+      expect(row(path).className).toContain("bg-selected");
       expect(row(path).getAttribute("aria-selected")).toBe("true");
     }
     expect(row("notes.md").className).toContain("font-medium");
@@ -263,16 +261,16 @@ describe("active and picked rows", () => {
     expect(row("notes.md").className).toContain("bg-selected");
   });
 
-  it("tints a folder clicked while a file is open, and keeps the file active", async () => {
+  it("fills a folder clicked while a file is open, and edges the open file instead", async () => {
     const user = userEvent.setup();
     render(<Fixture {...explorerProps({ ...expanded, ...opened("notes.md") })} />);
     await user.click(row("apps"));
 
-    expect(row("apps").className).toContain(TINT);
+    expect(row("apps").className).toContain("bg-selected");
     expect(row("apps").getAttribute("aria-selected")).toBe("true");
-    expect(row("notes.md").className).toContain("bg-selected");
+    expect(row("notes.md").className).not.toContain("bg-selected");
     expect(row("notes.md").className).toContain("font-medium");
-    expect(row("notes.md").className).not.toContain(TINT);
+    expect(edged()).toEqual(["notes.md"]);
   });
 
   it("keeps a folder picked on purpose when another editor becomes active", async () => {
@@ -283,7 +281,6 @@ describe("active and picked rows", () => {
     view.rerender(<Fixture {...props} {...opened(untitled)} />);
 
     expect(marked()).toEqual(["apps"]);
-    expect(row("apps").className).toContain(TINT);
   });
 
   it("edges the open file among picked rows, and keeps the edge after focus leaves", async () => {
@@ -293,7 +290,7 @@ describe("active and picked rows", () => {
 
     await user.click(screen.getByRole("button", { name: "After tree" }));
     expect(edged()).toEqual(["notes.md"]);
-    expect(row("notes.md").className).toContain(TINT);
+    expect(row("notes.md").className).toContain("bg-selected");
   });
 
   it("edges neither the open file alone nor a picked row that is not open", async () => {
@@ -302,7 +299,7 @@ describe("active and picked rows", () => {
 
     fireEvent.click(row("apps/reading-list/index.html"), { ctrlKey: true });
     expect(edged()).toEqual(["notes.md"]);
-    expect(row("apps/reading-list/index.html").className).toContain(TINT);
+    expect(row("apps/reading-list/index.html").className).toContain("bg-selected");
   });
 
   it("removes the edge when the pick clears", async () => {
@@ -339,7 +336,6 @@ describe("the open file's selection after a new page opens", () => {
     for (const item of screen.getAllByRole("treeitem")) {
       expect(item.getAttribute("aria-selected")).toBe("false");
       expect(item.className).not.toContain("bg-selected");
-      expect(item.className).not.toContain("bg-(--dohc-selection)");
     }
   });
 
@@ -472,8 +468,9 @@ describe("selecting several rows in Files", () => {
 
     fireEvent.click(row("c.md"), { ctrlKey: true });
     for (const path of ["b.md", "c.md"])
-      expect(row(path).className).toContain("bg-(--dohc-selection) text-ink");
-    expect(row("a.md").className).toContain("bg-selected font-medium");
+      expect(row(path).className).toContain("bg-selected text-ink");
+    expect(row("a.md").className).not.toContain("bg-selected");
+    expect(row("a.md").className).toContain("font-medium");
     expect(bar()?.textContent).toBe("2 selected");
 
     fireEvent.click(within(bar()!).getByRole("button", { name: "Clear selection" }));

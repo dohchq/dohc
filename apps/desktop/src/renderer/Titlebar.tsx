@@ -222,7 +222,7 @@ export function Titlebar(props: {
   return (
     <header
       data-testid={desktopPins.titlebar}
-      className="titlebar-drag relative flex shrink-0 items-center gap-2 border-b border-line bg-panel [--quick-open-width:20rem] [anchor-scope:--titlebar-names-end] max-[1100px]:[--quick-open-width:5rem]"
+      className="titlebar-drag dohc-window-chrome relative flex shrink-0 items-center gap-2 border-b border-line bg-panel [--quick-open-width:20rem] [anchor-scope:--titlebar-names-end] max-[1100px]:[--quick-open-width:5rem]"
       style={{ height: TITLEBAR_HEIGHT_PX, paddingLeft: leftInset }}
     >
       {/* Reserve space for centered quick-open. */}

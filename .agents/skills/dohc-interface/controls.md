@@ -2,7 +2,7 @@
 
 The look: warm paper, quiet graphite, one sans for every word of the interface, serif for brand moments, and color only for meaning.
 
-Use the controls in [`ui/controls.tsx`](../../../apps/desktop/src/renderer/ui/controls.tsx) first: `PrimaryButton`, `SecondaryButton`, `GhostButton`, `DangerButton`, `IconButton`, `Pill`, `SectionLabel`, `EmptyState`, `RetryRow`, and `FieldError`. Use the recipes below only for parts that file doesn't cover.
+Use the controls in [`ui/controls.tsx`](../../../apps/desktop/src/renderer/ui/controls.tsx) first: `PrimaryButton`, `SecondaryButton`, `GhostButton`, `DangerButton`, `IconButton`, `Pill`, `SectionLabel`, `EmptyState`, `RetryRow`, and `FieldError`. Then the parts in [`ui/recipes.tsx`](../../../apps/desktop/src/renderer/ui/recipes.tsx): `PanelHeader`, `ActivityRow`, `StatusMark`, and `NumberCell`. Use the class recipes below only for parts those files don't cover. If a surface needs a part that none of them covers, propose one rather than inventing it in place.
 
 For the logo, use `DohcMark`, `DohcWordmark`, or `DohcLockup` from `packages/brand/src/DohcLogo.tsx`.
 
@@ -24,7 +24,7 @@ Token values live in `apps/desktop/src/renderer/styles.css`, mirrored in `tokens
 | `text-subtle` | Decorative text only: hints, timestamps, kbd |
 | `bg-accent`, `text-accent` | Primary buttons, checked and active states, keyboard focus |
 | `bg-agent`, `text-agent` | The default agent color |
-| `bg-match`, `text-match` | Find-match highlight only |
+| `bg-match`, `text-match` | Find-match highlight only. Nothing else is blue |
 | `text-success`, `text-warning`, `text-danger` | State only |
 | `bg-danger-fill`, `text-on-danger` | A danger confirm's fill and label |
 | `bg-line` as a fill | A disabled primary or danger confirm |
@@ -84,7 +84,13 @@ The scale is 4, 8, 12, 16, 20, 24, 32, 40, and 48 px (Tailwind `1` to `12`). Tak
 
 - **Text input:** `w-full rounded-md border border-line bg-bg px-2.5 py-1.5 text-[13px] text-ink placeholder:text-subtle focus:border-ink`.
 - **List row:** copy `MENU_ROW` and `MENU_ROW_TONE` from `ui/Menu.tsx`. At rest, `hover:bg-hover hover:text-ink`. Selected, `bg-selected text-ink`. Never fade a state fill. A disabled menu row says why on a second line, through `MenuItem`'s `description`.
-- **Card:** `rounded-lg border border-line bg-panel p-3`, `gap-2` inside.
+- **Card:** `rounded-lg border border-line bg-panel p-3`, `gap-2` inside. Only for repeated, independent items. Never a card in a card.
+- **Link:** `text-accent underline decoration-accent/40 underline-offset-2 hover:decoration-accent`. Documents draw the same link in `styles.css`. Never blue.
+- **Empty state:** `EmptyState`. One line that says what is missing, then at most one primary action and one secondary. Never a dashed box.
+- **Panel header:** `PanelHeader`. The panel's name, then its own actions at the right. The 36px band lines up with the tab strip.
+- **Activity or timeline row:** `ActivityRow` inside a `ul`. A mark, who did what in one sentence, a detail line if needed, and the time at the right in tabular figures. Group a run of entries under one heading per day. Never box each entry or repeat the same time in bold.
+- **Status mark:** `StatusMark`. Normal is plain words. Other states take a dot or a tinted fill, never both, and one form for a whole list. Color marks severity only.
+- **Number cell:** `NumberCell`. Grouped, tabular, right-aligned, so digits line up. Its column header aligns right too.
 - **Segmented control:** track `flex rounded-lg border border-line bg-panel-2 p-0.5`, segment `rounded-md px-2.5 py-1 text-xs`, active `bg-bg text-ink shadow-sm`, rest `text-muted hover:text-ink`.
 - **Kbd chip:** `rounded border border-line bg-bg px-1 font-sans text-[11px] text-subtle`.
 - Every dialog, picker, popover, and menu closes on a press outside.

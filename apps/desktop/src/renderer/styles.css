@@ -45,11 +45,11 @@
   --dohc-panel-2: #ebe8e0;
   --dohc-line: #e4e1d8;
   --dohc-ink: #1c1b18;
-  --dohc-hover: color-mix(in srgb, var(--dohc-ink) 7%, transparent);
+  --dohc-hover: color-mix(in srgb, var(--dohc-ink) 5%, transparent);
   --dohc-selected: color-mix(in srgb, var(--dohc-ink) 14%, transparent);
   /* The fill of loading bars. */
   --dohc-skeleton: color-mix(in srgb, var(--dohc-ink) 11%, transparent);
-  --dohc-scrim: rgba(0, 0, 0, 0.40);
+  --dohc-scrim: rgba(28, 27, 24, 0.32);
   --dohc-muted: #55524a;
   --dohc-subtle: #7f7b6e;
   --dohc-accent: #2d342e;
@@ -83,10 +83,10 @@
   --dohc-panel-2: #201f1c;
   --dohc-line: #2a2925;
   --dohc-ink: #f6f4ee;
-  --dohc-hover: color-mix(in srgb, var(--dohc-ink) 7%, transparent);
+  --dohc-hover: color-mix(in srgb, var(--dohc-ink) 5%, transparent);
   --dohc-selected: color-mix(in srgb, var(--dohc-ink) 14%, transparent);
   --dohc-skeleton: color-mix(in srgb, var(--dohc-ink) 11%, transparent);
-  --dohc-scrim: rgba(0, 0, 0, 0.65);
+  --dohc-scrim: rgba(10, 9, 8, 0.56);
   --dohc-muted: #aba79b;
   --dohc-subtle: #7d7a6e;
   --dohc-accent: #d7d0c0;
@@ -436,6 +436,15 @@ table {
 .app-chrome {
   user-select: none;
   cursor: default;
+}
+
+/* While another window is in front, the title bar and rail recede. */
+.dohc-window-chrome > * {
+  transition: opacity 150ms ease-out;
+}
+
+:root[data-window-inactive] .dohc-window-chrome > * {
+  opacity: 0.55;
 }
 
 /* Dialogs and error messages read like documents: a person copies what they
@@ -830,7 +839,8 @@ body {
   list-style-type: square;
 }
 
-.dohc-notion-editor li > p {
+.dohc-notion-editor li > p,
+.dohc-notion-editor li:is([data-type="taskItem"], [data-checked]) > div > p {
   margin: 0;
   min-height: 1.65em;
 }
@@ -907,17 +917,13 @@ body {
   text-decoration-thickness: 1px;
 }
 
-/* Quotes get the serif voice — an editorial moment on the paper. */
 .dohc-notion-editor blockquote {
-  border-left: 2px solid var(--dohc-accent);
-  color: var(--dohc-ink);
+  border-left: 2px solid var(--dohc-line);
+  color: var(--dohc-muted);
   padding: 2px 0 2px 18px;
-  font-family: var(--font-serif);
-  font-size: calc(var(--dohc-editor-font-size) * 16 / 15);
-  font-style: italic;
 }
 
-/* Top-level quotes: text on the content edge, the accent bar hanging in the
+/* Top-level quotes: text on the content edge, the bar hanging in the
  * gutter as a ::before (a negative margin would defeat the `> *` auto-margin
  * centering). Nested quotes keep the classic inside bar. */
 .dohc-notion-editor > blockquote {
@@ -934,7 +940,7 @@ body {
   left: -12px;
   width: 2px;
   border-radius: 1px;
-  background: var(--dohc-accent);
+  background: var(--dohc-line);
 }
 
 .dohc-notion-editor code {
@@ -1454,8 +1460,7 @@ body {
 
 .dohc-atom {
   border-radius: 4px;
-  background: color-mix(in srgb, var(--dohc-match) 10%, transparent);
-  /* Ink, not the match blue: blue text on its own tint is about 4:1. */
+  background: var(--dohc-panel-2);
   color: var(--dohc-ink);
   font-family: var(--font-mono);
   font-size: 13px;
@@ -1627,13 +1632,13 @@ body {
 /* ── link menu ── */
 
 .dohc-notion-editor a {
-  border-bottom: 1px solid color-mix(in srgb, var(--dohc-match) 45%, transparent);
-  color: var(--dohc-match);
-  text-decoration: none;
+  color: var(--dohc-accent);
+  text-decoration: underline 1px color-mix(in srgb, var(--dohc-accent) 40%, transparent);
+  text-underline-offset: 3px;
 }
 
 .dohc-notion-editor a:hover {
-  border-bottom-color: var(--dohc-match);
+  text-decoration-color: var(--dohc-accent);
 }
 
 .dohc-notion-editor[contenteditable="false"] a {
@@ -1681,7 +1686,7 @@ body {
 }
 
 .dohc-link-menu__input:focus {
-  border-color: var(--dohc-match);
+  border-color: var(--dohc-muted);
 }
 
 .dohc-link-menu__button {
@@ -2781,7 +2786,7 @@ body {
 /* ===================================================================== *
  * Obsidian callouts + ==highlight== mark.
  * Warm-paper tinted boxes: a low-opacity tint of the type's semantic token
- * over the page, plus a 3px left bar in the solid token color. The accent is
+ * over the page, framed by a hairline of it. The accent is
  * exposed as a per-type custom property so one rule set covers all types and
  * both themes (tokens re-resolve under [data-theme='dark']). Unknown callout
  * types inherit the default (note) accent while keeping their type string.
@@ -2789,14 +2794,13 @@ body {
 
 .dohc-callout {
   /* Default + unknown types render with note styling. */
-  --dohc-callout-accent: var(--dohc-match);
+  --dohc-callout-accent: var(--dohc-subtle);
   position: relative;
   /* `auto` inline margins: this rule outranks the editor's `> *` centering
    * (source order), so a plain `14px 0` would pin callouts to the left rail
    * while everything else centers. */
   margin: 14px auto;
   border: 1px solid color-mix(in srgb, var(--dohc-callout-accent) 26%, var(--dohc-line));
-  border-left: 3px solid var(--dohc-callout-accent);
   border-radius: 8px;
   background: color-mix(in srgb, var(--dohc-callout-accent) 8%, var(--dohc-bg));
 }
@@ -2805,7 +2809,7 @@ body {
   --dohc-callout-accent: var(--dohc-success);
 }
 .dohc-callout[data-callout-type="info"] {
-  --dohc-callout-accent: var(--dohc-match);
+  --dohc-callout-accent: var(--dohc-accent);
 }
 .dohc-callout[data-callout-type="warning"] {
   --dohc-callout-accent: var(--dohc-warning);
@@ -2818,10 +2822,9 @@ body {
 }
 
 .dohc-callout-body {
-  /* Horizontal padding + the callout borders (3px bar left, 1px right) add up
-   * to one block inset per side, landing body text on the content edge. */
-  padding: 6px calc(var(--dohc-editor-block-inset) - 1px) 8px
-    calc(var(--dohc-editor-block-inset) - 3px);
+  /* Horizontal padding + the 1px callout border add up to one block inset
+   * per side, landing body text on the content edge. */
+  padding: 6px calc(var(--dohc-editor-block-inset) - 1px) 8px;
 }
 
 .dohc-callout-body > *:first-child {
@@ -2977,13 +2980,13 @@ body {
   width: 13px;
   height: 13px;
   flex: 0 0 auto;
-  color: var(--dohc-match);
+  color: var(--dohc-subtle);
 }
 .dohc-callout-type-option[data-callout-type="tip"] .dohc-callout-type-option-icon {
   color: var(--dohc-success);
 }
 .dohc-callout-type-option[data-callout-type="info"] .dohc-callout-type-option-icon {
-  color: var(--dohc-match);
+  color: var(--dohc-accent);
 }
 .dohc-callout-type-option[data-callout-type="warning"] .dohc-callout-type-option-icon {
   color: var(--dohc-warning);
@@ -3138,7 +3141,7 @@ mark.dohc-highlight,
   padding: 0 1px;
 }
 .dohc-math-inline:hover {
-  background: color-mix(in srgb, var(--dohc-match) 12%, transparent);
+  background: var(--dohc-hover);
 }
 
 .dohc-math-block {
@@ -3153,7 +3156,7 @@ mark.dohc-highlight,
   overflow-x: auto;
 }
 .dohc-math-block:hover {
-  background: color-mix(in srgb, var(--dohc-match) 8%, transparent);
+  background: var(--dohc-hover);
 }
 
 /* KaTeX's bundled display rule centers the typeset child independently of
@@ -3189,7 +3192,7 @@ mark.dohc-highlight,
 }
 
 .dohc-math--editing {
-  outline: 1px solid color-mix(in srgb, var(--dohc-match) 45%, transparent);
+  outline: 1px solid var(--dohc-subtle);
   border-radius: 4px;
 }
 
@@ -3208,7 +3211,7 @@ mark.dohc-highlight,
 }
 .dohc-math__source:focus {
   outline: none;
-  border-color: color-mix(in srgb, var(--dohc-match) 55%, var(--dohc-line));
+  border-color: var(--dohc-muted);
 }
 textarea.dohc-math__source {
   display: block;

@@ -1,8 +1,8 @@
 /* dohc marketing site: warm paper + graphite.
  *
- * Colors mirror packages/brand/src/tokens.css. Source Serif 4 headings
- * pair with Inter body text and labels. Color separates surface and
- * hierarchy, never decoration. */
+ * The site keeps its own neutrals and shares the app's accent
+ * (tokens.test.ts). Source Serif 4 headings pair with Inter body text
+ * and labels. Color separates surface and hierarchy, never decoration. */
 
 @font-face {
   font-family: 'Inter';

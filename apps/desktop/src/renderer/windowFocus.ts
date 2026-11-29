@@ -7,6 +7,7 @@ const listeners = new Set<() => void>();
 export function initWindowFocus(): void {
   window.dohcDesktop?.onWindowFocused((event) => {
     focused = event.focused;
+    document.documentElement.toggleAttribute("data-window-inactive", !focused);
     for (const listener of listeners) listener();
   });
 }

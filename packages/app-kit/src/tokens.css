@@ -10,10 +10,10 @@
   --kit-accent: #2d342e;
   --kit-on-accent: #faf9f5;
   --kit-focus: color-mix(in srgb, var(--kit-accent) 65%, transparent);
-  --kit-hover: color-mix(in srgb, var(--kit-ink) 7%, transparent);
+  --kit-hover: color-mix(in srgb, var(--kit-ink) 5%, transparent);
   --kit-selected: color-mix(in srgb, var(--kit-ink) 14%, transparent);
   --kit-skeleton: color-mix(in srgb, var(--kit-ink) 11%, transparent);
-  --kit-scrim: rgba(0, 0, 0, 0.4);
+  --kit-scrim: rgba(28, 27, 24, 0.32);
   --kit-info: #23528c;
   --kit-success: #2d5e43;
   --kit-warning: #785314;
@@ -48,7 +48,7 @@
     --kit-accent: #d7d0c0;
     --kit-on-accent: #131211;
     --kit-focus: color-mix(in srgb, var(--kit-accent) 58%, transparent);
-    --kit-scrim: rgba(0, 0, 0, 0.65);
+    --kit-scrim: rgba(10, 9, 8, 0.56);
     --kit-info: #8ab8eb;
     --kit-success: #82c29b;
     --kit-warning: #e2b458;

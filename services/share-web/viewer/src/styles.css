@@ -5,8 +5,8 @@
   --viewer-surface: #f3f1ea;
   --viewer-panel: #f3f1ea;
   --viewer-panel-2: #ebe8e0;
-  --viewer-selected: #dfdcd3;
-  --viewer-hover: #eceae3;
+  --viewer-selected: color-mix(in srgb, var(--viewer-ink) 14%, transparent);
+  --viewer-hover: color-mix(in srgb, var(--viewer-ink) 5%, transparent);
   --viewer-line: #e4e1d8;
   --viewer-line-strong: #cfcbbf;
   --viewer-field: #faf9f5;
@@ -15,7 +15,7 @@
   --viewer-subtle: #656155;
   --viewer-accent: #2d342e;
   --viewer-on-accent: #faf9f5;
-  --viewer-link: #285884;
+  --viewer-link: #2d342e;
   --viewer-agent: #666d2e;
   --viewer-warning: #855f1e;
   --viewer-danger: #9d3c28;
@@ -23,8 +23,8 @@
   /* A danger confirm's fill and label. Dark has its own deeper fill, as on the desktop. */
   --viewer-danger-fill: #9d3c28;
   --viewer-on-danger: #faf9f5;
-  --viewer-skeleton: #e6e3db;
-  --viewer-scrim: rgba(0, 0, 0, 0.4);
+  --viewer-skeleton: color-mix(in srgb, var(--viewer-ink) 11%, transparent);
+  --viewer-scrim: rgba(28, 27, 24, 0.32);
   --viewer-shadow: 0 1px 2px rgba(28, 27, 24, 0.05), 0 8px 24px rgba(28, 27, 24, 0.12);
   --viewer-drawing: #ffffff;
   --viewer-vh: 100dvh;
@@ -52,8 +52,8 @@
     --viewer-surface: #181715;
     --viewer-panel: #181715;
     --viewer-panel-2: #201f1c;
-    --viewer-selected: #33312d;
-    --viewer-hover: #232220;
+    --viewer-selected: color-mix(in srgb, var(--viewer-ink) 14%, transparent);
+    --viewer-hover: color-mix(in srgb, var(--viewer-ink) 5%, transparent);
     --viewer-line: #2a2925;
     --viewer-line-strong: #45423b;
     --viewer-field: #131211;
@@ -62,15 +62,15 @@
     --viewer-subtle: #8f8b7f;
     --viewer-accent: #d7d0c0;
     --viewer-on-accent: #131211;
-    --viewer-link: #9bbfe6;
+    --viewer-link: #d7d0c0;
     --viewer-agent: #c0c585;
     --viewer-warning: #d9a94e;
     --viewer-danger: #e1866c;
     --viewer-danger-tint: #30241f;
     --viewer-danger-fill: #b04530;
     --viewer-on-danger: #f6f4ee;
-    --viewer-skeleton: #2a2926;
-    --viewer-scrim: rgba(0, 0, 0, 0.65);
+    --viewer-skeleton: color-mix(in srgb, var(--viewer-ink) 11%, transparent);
+    --viewer-scrim: rgba(10, 9, 8, 0.56);
     --viewer-shadow: 0 1px 2px rgba(0, 0, 0, 0.3), 0 10px 28px rgba(0, 0, 0, 0.45);
     --viewer-drawing: #121212;
     --viewer-vh: 100dvh;
