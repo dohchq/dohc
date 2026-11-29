@@ -198,6 +198,25 @@ pub fn writing_new_notes_in_format_two_here<R>(run: impl FnOnce() -> R) -> R {
     switched_on(&WRITES_NEW_NOTES_IN_FORMAT_TWO_HERE, run)
 }
 
+/// The seed an editor writes for a note holding `markdown` under `client`, in
+/// note format `schema_version`.
+#[cfg(any(test, feature = "test-support"))]
+#[doc(hidden)]
+pub fn seed_for_test(client: u32, schema_version: u8, markdown: &str) -> Vec<u8> {
+    reading_body_sequence_here(|| {
+        let doc = Ydoc::with_client_id(u64::from(client));
+        if schema_version == 2 {
+            let meta = doc.doc.get_or_insert_map(ROOT_META);
+            meta.insert(&mut doc.doc.transact_mut(), "schemaVersion", 2.0);
+            doc.rewrite_content_to_markdown_for_fold(ContentKind::Richdoc, markdown)
+        } else {
+            doc.rewrite_content_to_markdown(ContentKind::Richdoc, markdown)
+        }
+        .expect("seed the note");
+        doc.encode_full_state()
+    })
+}
+
 /// A format-2 rich document holding `markdown`, read by an engine that reads
 /// format 2.
 #[cfg(any(test, feature = "test-support"))]
