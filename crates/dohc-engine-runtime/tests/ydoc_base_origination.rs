@@ -473,11 +473,13 @@ async fn a_first_edit_on_a_synced_workspace_originates_one_base_then_deltas() {
 
     let supervisor = WorkspaceSupervisor::new();
     let handle = supervisor.open(&db, 1).expect("open actor").actor;
-    let object_id = capture_seed(&handle, WS, PATH, 100).await;
-    let key = DocKey::new(WS, "main", &object_id).expect("key");
+    capture_seed(&handle, WS, PATH, 100).await;
+    let (state, first) = open_with_seed(&handle, WS, PATH).await;
+    let key = state.key;
+    let source = state.owner_seed_source.expect("captured seed source");
 
     let doc = Ydoc::wire();
-    let first = doc.plaintext_insert(0, "hello ");
+    doc.apply(&first).expect("apply seed");
     let first_append = handle
         .ydoc_record_update(
             key.clone(),
@@ -491,7 +493,7 @@ async fn a_first_edit_on_a_synced_workspace_originates_one_base_then_deltas() {
             // The real seed path: `ydoc.recordUpdate` sets this for the first
             // update of an absent lineage.
             true,
-            None,
+            Some(source.clone()),
             None,
             200,
             Arc::new(NoFaults),
@@ -505,13 +507,15 @@ async fn a_first_edit_on_a_synced_workspace_originates_one_base_then_deltas() {
     assert_eq!(ops.len(), 1, "the first edit originates exactly one op");
     assert!(ops[0].is_base(), "and that op is the base state");
     assert_eq!(ops[0].op_kind, "ydoc.update");
+    assert_eq!(ops[0].payload["seedMomentId"], source.moment_id);
+    assert_eq!(ops[0].payload["seedBlobSha256"], source.blob_sha256);
     assert_eq!(
         marker_state(&db, &key),
         (Regime::Replicated, true),
         "originating promotes the lineage and claims its base"
     );
 
-    let second = doc.plaintext_insert(6, "world");
+    let second = doc.plaintext_insert(5, "world");
     handle
         .ydoc_record_update(
             key.clone(),
@@ -539,11 +543,13 @@ async fn a_first_edit_on_a_synced_workspace_originates_one_base_then_deltas() {
     assert_eq!(ops.len(), 2, "base once, then deltas");
     assert!(ops[0].is_base());
     assert!(!ops[1].is_base(), "a claimed lineage never re-emits a base");
+    assert!(ops[1].payload.get("seedMomentId").is_none());
+    assert!(ops[1].payload.get("seedBlobSha256").is_none());
     assert_eq!(read_base_ops_in_log(&store), 1);
 
     assert_eq!(
         replay_into_clean_peer(&store, &ops, WS, PATH),
-        "hello world",
+        "seed\nworld",
         "a peer with no file and no prior state reconstructs the document"
     );
 }
@@ -562,7 +568,8 @@ async fn a_folded_edit_names_the_file_change_it_came_from() {
     let supervisor = WorkspaceSupervisor::new();
     let handle = supervisor.open(&db, 1).expect("open actor").actor;
     capture_seed(&handle, WS, PATH, 100).await;
-    let (key, _, seed) = open_with_seed(&handle, WS, PATH).await;
+    let (state, seed) = open_with_seed(&handle, WS, PATH).await;
+    let key = state.key;
     record_editor_update(&handle, &key, PATH, seed, None, true).await;
     supervisor.close(&db).expect("close actor");
     let journaled = local_ydoc_ops(&db).len();
@@ -973,7 +980,7 @@ async fn open_with_seed(
     handle: &dohc_engine_runtime::ActorHandle,
     workspace_id: &str,
     path: &str,
-) -> (DocKey, u32, Vec<u8>) {
+) -> (dohc_engine_runtime::YdocOpenState, Vec<u8>) {
     let state = handle
         .ydoc_open_state(
             workspace_id.to_owned(),
@@ -992,6 +999,7 @@ async fn open_with_seed(
         .expect("an absent lineage names its seed client");
     let text = state
         .seed_content
+        .as_deref()
         .expect("an absent lineage carries seed content");
     let doc = Doc::with_options(Options {
         client_id: yrs::ClientID::new(u64::from(client_id)),
@@ -999,11 +1007,11 @@ async fn open_with_seed(
         ..Options::default()
     });
     let root = doc.get_or_insert_text(dohc_engine_collab::ROOT_PLAINTEXT);
-    root.insert(&mut doc.transact_mut(), 0, &text);
+    root.insert(&mut doc.transact_mut(), 0, text);
     let seed = doc
         .transact()
         .encode_state_as_update_v1(&yrs::StateVector::default());
-    (state.key, client_id, seed)
+    (state, seed)
 }
 
 async fn record_editor_update(
@@ -1041,7 +1049,8 @@ async fn record_editor_update(
 async fn open_and_type(db: &Path, path: &str, edit: &str) -> DocKey {
     let supervisor = WorkspaceSupervisor::new();
     let handle = supervisor.open(db, 1).expect("open actor").actor;
-    let (key, _, seed) = open_with_seed(&handle, WS_TWO_DEVICES, path).await;
+    let (state, seed) = open_with_seed(&handle, WS_TWO_DEVICES, path).await;
+    let key = state.key;
     let claim = record_editor_update(&handle, &key, path, seed.clone(), None, true).await;
     let doc = Ydoc::wire();
     doc.apply(&seed).expect("apply seed");
@@ -1700,8 +1709,8 @@ async fn oversized_close_decline_survives_prune_and_restart() {
         .unwrap();
     drop(store);
     let handle = supervisor.open(&db, 800).unwrap().actor;
-    let (reopened_key, _, seed) = open_with_seed(&handle, WS, "notes/renamed.md").await;
-    assert_eq!(reopened_key, key);
+    let (state, seed) = open_with_seed(&handle, WS, "notes/renamed.md").await;
+    assert_eq!(state.key, key);
     assert!(seed.len() < dohc_engine_collab::limits::MAX_YDOC_UPDATE_BYTES);
     let source = handle
         .ydoc_open_state(
@@ -2082,4 +2091,9 @@ async fn a_rolled_back_claim_leaves_no_schema_version_and_its_retry_proposes_the
         "the claim adds the schema version's one row"
     );
     assert_first_version_names_its_schema_version(&store, "retried claim");
+    let ops = read_local_ydoc_ops(&store);
+    assert_eq!(ops.len(), 1);
+    assert!(ops[0].is_base());
+    assert!(ops[0].payload.get("seedMomentId").is_none());
+    assert!(ops[0].payload.get("seedBlobSha256").is_none());
 }

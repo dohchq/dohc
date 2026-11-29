@@ -18,10 +18,14 @@ import { DatabaseSync } from "node:sqlite";
 import { WebSocket } from "ws";
 import { getCookies, parseSetCookieHeader } from "better-auth/cookies";
 import { Client, Pool } from "pg";
-import { expect, it, vi } from "vitest";
+import { beforeAll, expect, it, vi } from "vitest";
 import * as Y from "yjs";
 import { markdownToYDoc, yDocToMarkdown } from "@dohc/ydoc-projection";
+import { admitBodySequenceNotes } from "@dohc/ydoc-projection/live-journal-validation";
+import { BODY_SEQUENCE_SETTING } from "../../sync-relay/src/bodySequenceSetting.js";
 import { createLiveValidationExecutor } from "../../sync-relay/src/liveValidation.js";
+import { createLiveRooms } from "../../sync-relay/src/liveRoom.js";
+import { readOrdinaryActivationBasis } from "../../sync-relay/src/storage/ordinaryActivationBasis.js";
 import { createEngineClient } from "../../../packages/workspace-engine-client/src/daemon/engineClient.js";
 import { YdocLiveAdapter } from "../../../packages/workspace-engine-client/src/ydoc/ydocLiveAdapter.js";
 import { serveFetchHandler } from "@dohc/service-http";
@@ -80,6 +84,17 @@ import {
 } from "@dohc/ydoc-projection/named-live-browser-transport";
 
 const hash = (bytes: Uint8Array) => createHash("sha256").update(bytes).digest("hex");
+beforeAll(() => {
+  const previous = process.env[BODY_SEQUENCE_SETTING];
+  process.env[BODY_SEQUENCE_SETTING] = "1";
+  admitBodySequenceNotes(true);
+  return () => {
+    if (previous === undefined) delete process.env[BODY_SEQUENCE_SETTING];
+    else process.env[BODY_SEQUENCE_SETTING] = previous;
+    admitBodySequenceNotes(false);
+  };
+});
+
 const profile = selfHostLiveProfile();
 const frames = profile.frames,
   browserLimits = profile.requests,
@@ -2010,20 +2025,22 @@ async function openSelfHostProof(name: string) {
       // Opens it once and closes it, as the desktop does: its adapter seeds the Y.Doc of a file that has none.
       const open = async () => {
         const adapter = new YdocLiveAdapter(owner!);
+        let initialUpdate: Uint8Array;
         try {
-          await (
-            await adapter.openSession({
-              workspace: handle,
-              versionId: mainVersionId,
-              path,
-              expectedObjectId: objectId,
-              contentKind: "richdoc",
-            })
-          ).close();
+          const session = await adapter.openSession({
+            workspace: handle,
+            versionId: mainVersionId,
+            path,
+            expectedObjectId: objectId,
+            contentKind: "richdoc",
+          });
+          initialUpdate = session.initialUpdate;
+          await session.close();
         } finally {
           adapter.dispose();
         }
         await push();
+        return initialUpdate;
       };
       if (seeded)
         await edit(
@@ -2129,6 +2146,20 @@ async function openSelfHostProof(name: string) {
       if (!host) throw new Error("No service daemon is running.");
       return host;
     };
+    const ownerFrameHost = async (document: typeof first.document, signal?: AbortSignal) => {
+      const binding = storage.resolveCurrentLiveDocumentBinding({
+        document,
+        actor: { kind: "owner", userId: ownerUser.id },
+      });
+      if (binding.kind !== "current") throw new Error("Activated binding is unavailable.");
+      return captureOwnerLiveFrameHost({
+        authenticatedUserId: ownerUser.id,
+        storage,
+        native: await live().captureNative(binding.binding, signal),
+        bounds: profile.namedLive.host,
+        validate,
+      });
+    };
     // A live view of a document through the session host: the owner's, or the
     // named collaborator's through a live ticket, as their browser redeems one.
     const frameHost = async <T>(
@@ -2165,18 +2196,7 @@ async function openSelfHostProof(name: string) {
           validate,
         });
       } else {
-        const binding = storage.resolveCurrentLiveDocumentBinding({
-          document,
-          actor: { kind: "owner", userId: ownerUser.id },
-        });
-        if (binding.kind !== "current") throw new Error("Activated binding is unavailable.");
-        host = captureOwnerLiveFrameHost({
-          authenticatedUserId: ownerUser.id,
-          storage,
-          native: await live().captureNative(binding.binding),
-          bounds: profile.namedLive.host,
-          validate,
-        });
+        host = await ownerFrameHost(document);
       }
       const doc = new Y.Doc();
       try {
@@ -2231,6 +2251,7 @@ async function openSelfHostProof(name: string) {
       relayRead,
       reports,
       ownerDocument,
+      ownerFrameHost,
       ownerEdit: first.edit,
       ownerRename: async (fromPath: string, toPath: string) => {
         for (let page = 0; page < 8; page++) {
@@ -2692,6 +2713,79 @@ async function withSelfHostProof(
   }
   await close();
 }
+
+it.each([1, 2])(
+  "refuses edits under the format %i seed editor after ordinary activation",
+  async (format) => {
+    vi.stubEnv("DOHC_ENGINE_NOTE_BODY_SEQUENCE", "1");
+    vi.stubEnv("DOHC_ENGINE_NEW_NOTE_BODY_SEQUENCE", format === 2 ? "1" : "0");
+    try {
+      await withSelfHostProof(`self-host-ordinary-seed-${format}`, async (proof) => {
+        const page = await proof.ownerDocument("docs/seeded.md", "From a file\n", {
+          seeded: false,
+        });
+        const seed = await page.open();
+        const clients = [...Y.parseUpdateMeta(seed).to.keys()];
+        expect(clients).toHaveLength(1);
+        const [seedClientId] = clients as [number];
+        const activation = await vi.waitFor(
+          () => {
+            const current = proof.activation(page.path);
+            expect(current?.completed).toBe(true);
+            return current!;
+          },
+          { timeout: 30_000 },
+        );
+        const { workspaceId, mainVersionId, objectId, lineageClaimId } = activation.binding;
+        const document = { workspaceId, mainVersionId, objectId, lineageClaimId };
+        expect(
+          readOrdinaryActivationBasis((proof.storage as unknown as StorageContext).db, document),
+        ).toBeDefined();
+        const rooms = createLiveRooms({
+          storage: proof.storage,
+          openSaver: proof.ownerFrameHost,
+          maxUpdateBytes: profile.namedLive.host.maxSubmissionBytes,
+          maxNoteBytes: profile.namedLive.host.maxAdmissionBytes,
+          maxAppliedBytes: profile.namedLive.host.maxAppliedUpdateBytes,
+        });
+        const doc = new Y.Doc();
+        const signal = AbortSignal.timeout(30_000);
+        try {
+          const room = rooms.join(await proof.ownerFrameHost(document, signal));
+          try {
+            const sync = await room.openSync(Y.encodeStateVector(doc), signal);
+            try {
+              Y.applyUpdate(doc, sync.missingStateUpdate);
+            } finally {
+              sync.close();
+            }
+            expect(doc.getMap("meta").get("schemaVersion")).toBe(format);
+            expect(yDocToMarkdown(doc)).toBe("From a file\n");
+            expect(Y.decodeStateVector(Y.encodeStateVector(doc)).has(seedClientId)).toBe(true);
+            const before = Y.encodeStateVector(doc);
+            doc.clientID = seedClientId;
+            doc.getMap("frontmatter").set("property", "new value");
+            const updateBytes = Y.encodeStateAsUpdate(doc, before);
+            const result = await room.submit(
+              { deliveryId: randomUUID(), updateDigest: hash(updateBytes), updateBytes },
+              signal,
+            );
+            expect(result).toEqual({ result: "refused", reason: "provenance-refused" });
+            return { objectId: page.objectId, seedClientId, result };
+          } finally {
+            room.close();
+          }
+        } finally {
+          doc.destroy();
+          await rooms.close();
+        }
+      });
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  },
+  120_000,
+);
 
 // The live journal row of an accepted edit, as `journal` reads it.
 const journaled = (

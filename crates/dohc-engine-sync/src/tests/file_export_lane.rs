@@ -1007,7 +1007,7 @@ fn lane_skips_every_retry_until_a_fresh_seed_then_claims_once() {
         tx.execute("INSERT INTO ydoc_updates(workspace_id,version_id,object_id,seq,update_blob_sha256,recorded_at_ms) VALUES ('ws','main','doc',1,?1,20)",[corrupt]).map_err(SyncError::persist)?;
         for _ in 0..3 {
             assert_eq!(originate_ydoc_base_in_tx(tx,&key,"doc.md",None,None,30)?,BaseOrigination::NothingToDo);
-            assert_eq!(originate_appended_ydoc_base_in_tx(tx,&key,"doc.md",None,None,false,30)?,BaseOrigination::NothingToDo);
+            assert_eq!(originate_appended_ydoc_base_in_tx(tx,&key,"doc.md",None,None,None,30)?,BaseOrigination::NothingToDo);
             assert_eq!(crate::enrolment::originate_closing_ydoc_base_in_tx(tx,&key,30)?,BaseOrigination::NothingToDo);
             assert_eq!(crate::enrolment::originate_live_ydoc_base_in_tx(tx,&key,30)?,BaseOrigination::NothingToDo);
             crate::enrolment::originate_unclaimed_ydoc_bases_in_tx(tx,"ws",&NoLiveLeases,30)?;
@@ -1015,6 +1015,10 @@ fn lane_skips_every_retry_until_a_fresh_seed_then_claims_once() {
         tx.execute("DELETE FROM ydoc_updates",[]).map_err(SyncError::persist)?;tx.execute("UPDATE ydoc_docs SET head_update_seq=0",[]).map_err(SyncError::persist)?;Ok::<_,SyncError>(())
     }).unwrap();
     fresh_seed(&mut source, &key, "A");
+    let seed = dohc_engine_collab::owner_base_source::OwnerSeedSource {
+        moment_id: "a".to_owned(),
+        blob_sha256: dohc_engine_storage::hex_sha256(b"A"),
+    };
     let marker = dohc_engine_collab::read_marker(&source, &key)
         .unwrap()
         .unwrap();
@@ -1030,7 +1034,15 @@ fn lane_skips_every_retry_until_a_fresh_seed_then_claims_once() {
                 "the live-session push hook must skip a reseeded lane too"
             );
             assert!(matches!(
-                originate_appended_ydoc_base_in_tx(tx, &key, "doc.md", None, None, true, 110)?,
+                originate_appended_ydoc_base_in_tx(
+                    tx,
+                    &key,
+                    "doc.md",
+                    None,
+                    None,
+                    Some(&seed),
+                    110
+                )?,
                 BaseOrigination::Originated { .. }
             ));
             Ok::<_, SyncError>(())
