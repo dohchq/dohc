@@ -2480,6 +2480,20 @@ describe("CLI socket server", () => {
           webhooks: [webhook],
           limit: 20,
         })),
+        updateWebhook: vi.fn(async (_workspaceId, input) => ({
+          kind: "ready" as const,
+          serverOrigin: "https://relay.test",
+          webhooks: [{ ...webhook, paused: input.paused ?? webhook.paused }],
+          limit: 20,
+        })),
+        rotateWebhook: vi.fn(async () => ({
+          webhook,
+          token: webhookToken,
+          endpointUrl,
+          webhooks: [webhook],
+          limit: 20,
+        })),
+        deleteWebhook: vi.fn(async () => true),
       };
       serverOptions.agentSetup = agentSetup;
     });
@@ -2494,6 +2508,10 @@ describe("CLI socket server", () => {
       });
     const useServer = (generation = 3) => send("automationUseServer", { generation });
     const create = () => send("webhookCreate", { name: "Waitlist", collection: "waitlist" });
+    const webhookId = webhook.webhookId;
+    const pause = () => send("webhookUpdate", { webhookId, paused: true });
+    const rotate = () => send("webhookRotate", { webhookId });
+    const remove = () => send("webhookDelete", { webhookId });
     const refused = (reason: string) => ({ ok: true, result: { ok: false, reason } });
     const RUN_REFUSAL =
       "Agent runs can't set up incoming webhooks or the automation host. Finish the active agent run first.";
@@ -2586,8 +2604,39 @@ describe("CLI socket server", () => {
       });
     });
 
+    it("pauses, rotates, and deletes through the owner's operations", async () => {
+      expect(await pause()).toEqual({
+        protocolVersion: CLI_PROTOCOL_VERSION,
+        ok: true,
+        result: { ok: true, webhook: { ...webhook, paused: true } },
+      });
+      expect(agentSetup.updateWebhook).toHaveBeenCalledWith(WORKSPACE_ID, {
+        webhookId,
+        paused: true,
+      });
+      // MCP advertises each field as optional, so the handler asks for one.
+      expect(await send("webhookUpdate", { webhookId })).toMatchObject(
+        refused("Provide a new name or paused state."),
+      );
+      expect(agentSetup.updateWebhook).toHaveBeenCalledTimes(1);
+
+      expect(await rotate()).toEqual({
+        protocolVersion: CLI_PROTOCOL_VERSION,
+        ok: true,
+        result: { ok: true, webhook, endpointUrl },
+      });
+      expect(agentSetup.rotateWebhook).toHaveBeenCalledWith(WORKSPACE_ID, webhookId);
+
+      expect(await remove()).toMatchObject({ ok: true, result: { ok: true, webhookId } });
+      // The relay answers ok for an id it doesn't hold; that is not a delete.
+      agentSetup.deleteWebhook.mockResolvedValueOnce(false);
+      expect(await remove()).toMatchObject(
+        refused(`No incoming webhook ${webhookId} in this workspace.`),
+      );
+    });
+
     it("refuses every dohc agent run, a shared view, and a received share", async () => {
-      const writes = [useServer, create];
+      const writes = [useServer, create, pause, rotate, remove];
       const reads = () => [send("automationHost"), send("webhookList")];
       const unreached = () => {
         const { anyAgentRun: _checked, ...setup } = agentSetup;
@@ -2634,6 +2683,9 @@ describe("CLI socket server", () => {
         ["webhookList", {}],
         ["automationUseServer", { generation: 3 }],
         ["webhookCreate", { name: "Waitlist", collection: "waitlist" }],
+        ["webhookUpdate", { webhookId: webhook.webhookId, paused: true }],
+        ["webhookRotate", { webhookId: webhook.webhookId }],
+        ["webhookDelete", { webhookId: webhook.webhookId }],
       ] as const)
         expect(await send(verb, { ...args, cwd: inShare }), verb).toEqual({
           protocolVersion: CLI_PROTOCOL_VERSION,

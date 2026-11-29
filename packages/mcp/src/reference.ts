@@ -805,7 +805,7 @@ export const MCP_TOOL_GROUPS: readonly {
     id: "automations-and-buttons",
     title: "Automations and Buttons",
     summary:
-      "Inspect Collection automations, toggle them, press Button fields, check run logs, move automations to the server, and create incoming webhooks.",
+      "Inspect Collection automations, toggle them, press Button fields, check run logs, move automations to the server, and create and manage incoming webhooks.",
     tools: [
       "dohc_list_automations",
       "dohc_switch_automation",
@@ -818,6 +818,9 @@ export const MCP_TOOL_GROUPS: readonly {
       "dohc_use_server_for_automations",
       "dohc_list_incoming_webhooks",
       "dohc_create_incoming_webhook",
+      "dohc_update_incoming_webhook",
+      "dohc_rotate_incoming_webhook",
+      "dohc_delete_incoming_webhook",
     ],
   },
   {

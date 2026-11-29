@@ -210,6 +210,36 @@ test("an agent moves automations to the server and creates a webhook with only t
         { timeout: 90_000, intervals: [500] },
       )
       .toContain("Waitlist: ada@example.com");
+
+    // The agent manages the same webhook with only the CLI.
+    const { webhookId } = (JSON.parse(listed.stdout) as { webhooks: { webhookId: string }[] })
+      .webhooks[0]!;
+    const post = (hookToken: string) =>
+      fetch(`${relay!.baseUrl}/sync/hooks/${encodeURIComponent(hookToken)}`, {
+        method: "POST",
+        headers: { "content-type": "application/x-www-form-urlencoded" },
+        body: "email=grace%40example.com",
+      }).then((response) => response.status);
+    const paused = await runDohcCli(temp, ["webhook", "update", webhookId, "--pause", "--json"]);
+    expect(JSON.parse(paused.stdout)).toMatchObject({ webhook: { webhookId, paused: true } });
+    expect(await post(token)).toBe(404);
+    await runDohcCli(temp, ["webhook", "update", webhookId, "--resume"]);
+    expect(await post(token)).toBe(202);
+
+    const rotated = JSON.parse(
+      (await runDohcCli(temp, ["webhook", "rotate", webhookId, "--json"])).stdout,
+    ) as { endpointUrl: string };
+    const rotatedToken = rotated.endpointUrl.split("/sync/hooks/")[1]!;
+    expect(rotatedToken).not.toBe(token);
+    expect(await post(token)).toBe(404);
+    expect(await post(rotatedToken)).toBe(202);
+
+    await runDohcCli(temp, ["webhook", "delete", webhookId]);
+    expect(await post(rotatedToken)).toBe(404);
+    const again = await runDohcCli(temp, ["webhook", "delete", webhookId]).catch(
+      (error: unknown) => error,
+    );
+    expect((again as DohcCliFailure).stderr).toContain(`No incoming webhook ${webhookId}`);
   } finally {
     try {
       await desktop?.close();

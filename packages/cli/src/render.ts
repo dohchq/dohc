@@ -631,9 +631,23 @@ export function renderCliResult<Verb extends keyof CliResultByVerb>(
       const keep = created.webhook.form
         ? `It is a website form address: anyone who loads your page can post to it, and dohc keeps only ${created.webhook.form.fields.map(lineSafe).join(", ")}. dohc shows it once:`
         : "Keep this address secret; dohc shows it once:";
-      return `Created ${lineSafe(created.webhook.name)} for ${lineSafe(created.webhook.collectionPath)}. ${keep}
+      return `Created ${lineSafe(created.webhook.name)} (${created.webhook.webhookId}) for ${lineSafe(created.webhook.collectionPath)}. ${keep}
 ${created.endpointUrl}`;
     }
+    case "webhookUpdate": {
+      const { webhook } = result as Extract<CliResultByVerb["webhookUpdate"], { ok: true }>;
+      return `${lineSafe(webhook.name)} (${webhook.webhookId}) is ${webhook.paused ? "paused" : "taking posts"}.`;
+    }
+    case "webhookRotate": {
+      const rotated = result as Extract<CliResultByVerb["webhookRotate"], { ok: true }>;
+      const keep = rotated.webhook.form
+        ? "Put the new one in your page"
+        : "Keep the new one secret";
+      return `The old address of ${lineSafe(rotated.webhook.name)} no longer works. ${keep}; dohc shows it once:
+${rotated.endpointUrl}`;
+    }
+    case "webhookDelete":
+      return `Deleted ${(result as Extract<CliResultByVerb["webhookDelete"], { ok: true }>).webhookId}.`;
     case "documentRead": {
       const document = result as CliResultByVerb["documentRead"];
       if (!document.ok) throw new DohcCliError(document.reason);

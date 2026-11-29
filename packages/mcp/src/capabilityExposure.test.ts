@@ -29,6 +29,9 @@ it("offers workspace setup only to the owner's own agents", async () => {
     "dohc_use_server_for_automations",
     "dohc_list_incoming_webhooks",
     "dohc_create_incoming_webhook",
+    "dohc_update_incoming_webhook",
+    "dohc_rotate_incoming_webhook",
+    "dohc_delete_incoming_webhook",
   ];
   const names = async (level?: "view" | "comment" | "edit") =>
     (await advertisedCapabilityTools(level)).map((tool) => tool.name);

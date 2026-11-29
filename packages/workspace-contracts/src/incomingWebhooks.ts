@@ -56,7 +56,7 @@ export const IncomingWebhookId = z
   .string()
   .regex(INCOMING_WEBHOOK_ID_PATTERN, "Invalid webhook ID.");
 
-const IncomingWebhookName = z
+export const IncomingWebhookName = z
   .string()
   .transform((value) => sanitizeInboxSingleLine(value, MAX_INCOMING_WEBHOOK_NAME_CHARS))
   .refine((value) => value.length >= 1, "Enter a webhook name.")
@@ -182,6 +182,14 @@ export const AgentIncomingWebhookCreated = IncomingWebhookCreatedResult.pick({
   webhook: true,
   endpointUrl: true,
 });
+// No object-level refine: declared writes extend their input. The handler asks for a name or paused.
+export const AgentIncomingWebhookUpdateInput = z
+  .object({
+    webhookId: IncomingWebhookId,
+    name: IncomingWebhookName.optional(),
+    paused: z.boolean().optional(),
+  })
+  .strict();
 
 export const IncomingWebhooksState = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("none") }).strict(),

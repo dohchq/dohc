@@ -139,6 +139,35 @@ describe("parseCliArguments", () => {
       expect(() =>
         parseCliArguments(["webhook", "create", "Waitlist", "--collection", collection], {}),
       ).toThrow("Choose a Collection folder, not the workspace root.");
+    const id = "whk_0123456789abcdef";
+    expect(parseCliArguments(["webhook", "update", id, "--pause"], {})).toMatchObject({
+      verb: "webhookUpdate",
+      webhookId: id,
+      paused: true,
+    });
+    expect(
+      parseCliArguments(["webhook", "update", id, "--resume", "--name", "Signups"], {}),
+    ).toMatchObject({ verb: "webhookUpdate", paused: false, name: "Signups" });
+    expect(() => parseCliArguments(["webhook", "update", id, "--pause", "--resume"], {})).toThrow(
+      "choose --pause or --resume, not both",
+    );
+    expect(() => parseCliArguments(["webhook", "update", id], {})).toThrow(
+      "webhook update requires --name, --pause, or --resume",
+    );
+    expect(parseCliArguments(["webhook", "rotate", id], {})).toMatchObject({
+      verb: "webhookRotate",
+      webhookId: id,
+    });
+    expect(parseCliArguments(["webhook", "delete", id], {})).toMatchObject({
+      verb: "webhookDelete",
+      webhookId: id,
+    });
+    expect(() => parseCliArguments(["webhook", "delete"], {})).toThrow(
+      "webhook delete requires a webhook id",
+    );
+    expect(() => parseCliArguments(["webhook", "delete", "Waitlist"], {})).toThrow(
+      "Invalid webhook ID.",
+    );
   });
   it("parses the read verbs and global actor options", () => {
     expect(parseCliArguments(["chat", "groups"], {})).toEqual({
