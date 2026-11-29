@@ -42,6 +42,14 @@ export function appTitleFromRoot(root: string): string {
     .trim();
 }
 
+export function newAppRoot(occupied: Iterable<string>): string {
+  const taken = new Set([...occupied].map((path) => path.toLowerCase()));
+  for (let index = 1; ; index += 1) {
+    const root = index === 1 ? "new-app" : `new-app-${index}`;
+    if (!taken.has(root.toLowerCase())) return root;
+  }
+}
+
 export type NewAppFolder = "missing" | "file" | { entryCount: number };
 
 export type NewAppPlan =
