@@ -2803,6 +2803,16 @@ describe("Y.Doc markdown import/export", () => {
     expect(yDocToMarkdown(doc)).toBe(input);
   });
 
+  it.each(["a\r&#32;b", "a\r&#9;b", "- a\r\tb"])(
+    "ends a line at a lone carriage return before reading %j",
+    (markdown) => {
+      const body = (source: string) =>
+        getDohcYDocBodyFragment(markdownToYDoc(source)).toJSON() as unknown;
+
+      expect(body(markdown)).toEqual(body(markdown.replace("\r", "\n")));
+    },
+  );
+
   it("keeps comment-only frontmatter as an empty map and as the text written", () => {
     const input = ["---", "# metadata", "", "---", "# Body", ""].join("\n");
     const doc = markdownToYDoc(input);

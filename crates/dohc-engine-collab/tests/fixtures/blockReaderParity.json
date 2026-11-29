@@ -194,6 +194,42 @@
       ]
      }
     ]
+   },
+   {
+    "markdown": "a\r&#32;b",
+    "reading": [
+     {
+      "t": "paragraph",
+      "c": [
+       {
+        "x": "a\n b"
+       }
+      ]
+     }
+    ]
+   },
+   {
+    "markdown": "- a\r\tb",
+    "reading": [
+     {
+      "t": "bulletList",
+      "c": [
+       {
+        "t": "listItem",
+        "c": [
+         {
+          "t": "paragraph",
+          "c": [
+           {
+            "x": "a\n  b"
+           }
+          ]
+         }
+        ]
+       }
+      ]
+     }
+    ]
    }
   ]
  }

@@ -1127,6 +1127,16 @@ mod tests {
                 .collect();
             normalized(&Value::Array(blocks))
         };
+        let file_reading = |markdown: &str| {
+            let doc = Ydoc::wire();
+            doc.rewrite_content_to_markdown_as(
+                ContentKind::Richdoc,
+                markdown,
+                MarkdownReading::Source,
+            )
+            .unwrap_or_else(|error| panic!("{markdown:?} reads as a file: {error}"));
+            reading_of(&doc)
+        };
         for case in fixture["expected"]["cases"].as_array().expect("cases") {
             let markdown = case["markdown"].as_str().expect("markdown");
             let editor = normalized(&case["reading"]);
@@ -1146,16 +1156,9 @@ mod tests {
                     "{markdown:?} keeps its own bytes"
                 );
             }
-            let reset = Ydoc::wire();
-            reset
-                .rewrite_content_to_markdown_as(
-                    ContentKind::Richdoc,
-                    markdown,
-                    MarkdownReading::Source,
-                )
-                .unwrap_or_else(|error| panic!("{markdown:?} reads as a file: {error}"));
-            assert_eq!(reading_of(&reset), editor, "file reading {markdown:?}");
+            assert_eq!(file_reading(markdown), editor, "file reading {markdown:?}");
         }
+        assert_eq!(file_reading("    a\r    b"), file_reading("    a\n    b"));
     }
 
     #[test]

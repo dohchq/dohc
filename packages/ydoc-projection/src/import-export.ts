@@ -639,10 +639,7 @@ export function markdownToYDoc(
 ): Y.Doc {
   const usesCrlf = markdown.includes("\r\n");
   const { meta, body, frontmatterSource } = parseFrontmatter(markdown, usesCrlf);
-  const tiptapJson = parseRichdocMarkdown(
-    usesCrlf ? body.replaceAll("\r\n", "\n") : body,
-    options.reading,
-  );
+  const tiptapJson = parseRichdocMarkdown(body.replace(/\r\n?/gu, "\n"), options.reading);
   // Checked before the Y.Doc is built, which costs far more memory than parsing.
   if (options.maxElements !== undefined && !withinElements(tiptapJson, options.maxElements))
     throw new MarkdownCapacityError();
