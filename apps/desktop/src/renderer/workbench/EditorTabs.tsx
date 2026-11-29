@@ -1096,11 +1096,11 @@ export const EditorTabs = memo(function EditorTabs(props: {
       <span
         aria-hidden
         data-strip-fade="left"
-        className={`${STRIP_FADE} left-0 bg-linear-to-r shadow-[inset_6px_0_6px_-6px_var(--dohc-selected)]`}
+        className={`${STRIP_FADE} left-0 bg-linear-to-r shadow-[inset_6px_0_6px_-6px_color-mix(in_srgb,var(--dohc-ink)_14%,transparent)]`}
       />
       <span aria-hidden data-strip-fade="right" className="relative w-0 shrink-0">
         <span
-          className={`${STRIP_FADE} right-0 bg-linear-to-l shadow-[inset_-6px_0_6px_-6px_var(--dohc-selected)]`}
+          className={`${STRIP_FADE} right-0 bg-linear-to-l shadow-[inset_-6px_0_6px_-6px_color-mix(in_srgb,var(--dohc-ink)_14%,transparent)]`}
         />
       </span>
       {/* The open document's actions, after the tabs in the keyboard order
