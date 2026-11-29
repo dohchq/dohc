@@ -638,8 +638,8 @@ export function EngineMomentDiffPage({
               data-testid="engine-diff-record-only"
               className="col-start-2 m-0 mt-1 text-[12px] text-muted"
             >
-              Kept in History only. This save never changed the file on this computer, so it cannot
-              be restored.
+              Recorded in History only, so it cannot be restored. If the note lacks this text, dohc
+              kept it in a “(recovered …)” copy beside the note.
             </p>
           ) : null}
           <div role="status" aria-live="polite" className="col-start-2">
@@ -701,7 +701,7 @@ export function EngineMomentDiffPage({
                 canRestore
                   ? restoreDetail
                   : moment.syncRecordOnly
-                    ? "A save kept in History only cannot be restored."
+                    ? "A save recorded in History only cannot be restored."
                     : "This change cannot be restored directly."
               }
             >

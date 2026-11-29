@@ -85,9 +85,9 @@ it("offers no restore for a save kept in History only, and says why", async () =
   const restore = renderPage(true);
   const button = (await screen.findByTestId("engine-diff-restore-file")) as HTMLButtonElement;
   expect(button.disabled).toBe(true);
-  expect(button.title).toBe("A save kept in History only cannot be restored.");
+  expect(button.title).toBe("A save recorded in History only cannot be restored.");
   expect(screen.getByTestId("engine-diff-record-only").textContent).toBe(
-    "Kept in History only. This save never changed the file on this computer, so it cannot be restored.",
+    "Recorded in History only, so it cannot be restored. If the note lacks this text, dohc kept it in a “(recovered …)” copy beside the note.",
   );
   fireEvent.click(button);
   expect(restore).not.toHaveBeenCalled();
