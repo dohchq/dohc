@@ -37,7 +37,7 @@ import { bridge } from "../bridge";
 import { isChatMentionPageChanged, refusalCode } from "../../ipc/errorWords";
 import { ipcErrorMessage } from "../ipcError";
 import { EmptyState, IconButton, RetryRow } from "../ui/controls";
-import { GROUP_HUES, GraphCanvas, LINK_STYLE } from "./GraphCanvas";
+import { GROUP_HUES, GraphCanvas, LINK_FLOW, LINK_STYLE } from "./GraphCanvas";
 import type { ApprovalSurge, CanvasNode, GraphLink } from "./GraphCanvas";
 import { APPROVAL_SURGE_MS } from "./graphVisuals";
 import {
@@ -150,6 +150,20 @@ const linkStyle = (edge: GraphEdge) =>
         ? LINK_STYLE.prose
         : LINK_STYLE.structural;
 
+export const linkFlow = (edge: GraphEdge) =>
+  edge.approval === "requested"
+    ? LINK_FLOW.pending
+    : edge.kind.startsWith("chat-")
+      ? LINK_FLOW.chat
+      : edge.kind.startsWith("automation-")
+        ? LINK_FLOW.automation
+        : edge.kind === "relation" ||
+            (edge.kind === "app-uses-data" && edge.approval === "approved")
+          ? LINK_FLOW.data
+          : edge.kind === "wikilink" || edge.kind === "markdown"
+            ? LINK_FLOW.link
+            : LINK_FLOW.still;
+
 export const detectApprovedEdges = (
   prev: ReadonlySet<string>,
   edges: LinksConnectionsResult["edges"],
@@ -235,7 +249,7 @@ function buildModel(
     const s = index.get(edge.source),
       t = index.get(edge.target);
     if (s === undefined || t === undefined) continue;
-    links.push([s, t, linkStyle(edge)]);
+    links.push([s, t, linkStyle(edge), linkFlow(edge)]);
     linkDegree[s]!++;
     linkDegree[t]!++;
   }

@@ -2,6 +2,7 @@ import { ChevronRight, Plus, RotateCcw, X } from "lucide-react";
 import { useRef, useState, type ReactNode, type RefObject } from "react";
 import { SwitchControl } from "../settings/SettingRow";
 import { GhostButton, IconButton } from "../ui/controls";
+import { prefersReducedMotion } from "../reducedMotion";
 import { useDismiss } from "../ui/useDismiss";
 import { GROUP_HUES, DEFAULT_DISPLAY, type GraphDisplay, type GraphShape } from "./GraphCanvas";
 import { DEFAULT_FORCES, type GraphForces } from "./graphLayout";
@@ -343,6 +344,19 @@ export function GraphSettings(props: {
         </div>
       </Section>
       <Section title="Display" open={open.display} onToggle={() => toggle("display")}>
+        <Row label="Ambient motion">
+          <SwitchControl
+            label="Ambient motion"
+            tooltip={
+              prefersReducedMotion()
+                ? "Off while your system asks for reduced motion"
+                : "Links keep moving, each kind at its own pace"
+            }
+            disabled={prefersReducedMotion()}
+            checked={value.display.motion === "ambient"}
+            onChange={(on) => setDisplay({ motion: on ? "ambient" : "live" })}
+          />
+        </Row>
         <Row label="Arrows">
           <SwitchControl
             label="Arrows"

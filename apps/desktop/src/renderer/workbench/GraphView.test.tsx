@@ -17,7 +17,8 @@ import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import type { ChatFileMentionRecord } from "../../ipc/bridgeContract";
 import { SHARE_OMITTED_CONNECTIONS, type LinksEdgesResult } from "@dohc/workspace-contracts/links";
 import { WorkspaceSessionProvider } from "../workspace/workspaceSession";
-import { GraphView, detectApprovedEdges, searchMatches } from "./GraphView";
+import { LINK_FLOW } from "./GraphCanvas";
+import { GraphView, detectApprovedEdges, linkFlow, searchMatches } from "./GraphView";
 import type { GraphNode } from "./graphData";
 import { collectionTabPath, siteTabPath } from "./workbenchState";
 import { deferred } from "../../testing/deferred";
@@ -1137,6 +1138,23 @@ describe("structural kind hues and approval surge", () => {
     await user.type(screen.getByTestId("graph-search"), "Board");
     const option = await screen.findByTestId("graph-search-option");
     expect(option.querySelector("svg")!.getAttribute("class")).toContain("text-hue-indigo");
+  });
+
+  it("gives each kind of connection its own ambient motion", () => {
+    const flow = (kind: graphData.GraphEdge["kind"], approval?: "approved" | "requested") =>
+      linkFlow({ source: "a", target: "b", kind, approval });
+    expect(flow("wikilink")).toBe(LINK_FLOW.link);
+    expect(flow("markdown")).toBe(LINK_FLOW.link);
+    expect(flow("app-uses-data", "approved")).toBe(LINK_FLOW.data);
+    expect(flow("relation")).toBe(LINK_FLOW.data);
+    expect(flow("automation-trigger")).toBe(LINK_FLOW.automation);
+    expect(flow("automation-action")).toBe(LINK_FLOW.automation);
+    expect(flow("automation-runs-file")).toBe(LINK_FLOW.automation);
+    expect(flow("app-uses-data", "requested")).toBe(LINK_FLOW.pending);
+    expect(flow("chat-mentions-file")).toBe(LINK_FLOW.chat);
+    expect(flow("chat-mentions-heading")).toBe(LINK_FLOW.chat);
+    expect(flow("heading-in-file")).toBe(LINK_FLOW.still);
+    expect(flow("record-in-collection")).toBe(LINK_FLOW.still);
   });
 
   it("detects approved edges and gates the live surge on onLocalAppsChanged", async () => {

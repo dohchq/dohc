@@ -2,8 +2,10 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { contrastRatio, mixHex } from "../accentColor";
 import { identityHues, palette } from "../tokens";
 import {
+  DEFAULT_DISPLAY,
   GROUP_HUES,
   LABEL_DIM,
+  LINK_FLOW,
   LINK_STYLE,
   NODE_DIM,
   NODE_TOKEN,
@@ -294,6 +296,7 @@ function createMockContext() {
     lineTo: rec("lineTo"),
     quadraticCurveTo: rec("quadraticCurveTo"),
     arc: rec("arc"),
+    rect: rec("rect"),
     roundRect: rec("roundRect"),
     stroke: rec("stroke"),
     fill: rec("fill"),
@@ -389,6 +392,53 @@ describe("createGraphRenderer visual behaviours", () => {
     vi.unstubAllGlobals();
   });
 
+  it("keeps ambient motion running only while it shows and motion is allowed", () => {
+    const env = setupRendererEnv();
+    const { canvas, calls } = env.makeCanvas();
+    const settled = vi.fn();
+    const renderer = createGraphRenderer(canvas, "bg", { open: vi.fn(), settled });
+    renderer.resize(400, 300);
+    renderer.setModel({
+      nodes: [
+        { path: "a.md", title: "A", kind: "Page", shape: "circle", degree: 1 },
+        { path: "b.md", title: "B", kind: "Page", shape: "circle", degree: 1 },
+      ],
+      links: [[0, 1, LINK_STYLE.structural, LINK_FLOW.data]],
+    });
+    const forces = { center: 0.25, repel: 0.5, link: 0.4, distance: 0.5 };
+    const motion = (value: "live" | "ambient") =>
+      renderer.setOptions({ display: { ...DEFAULT_DISPLAY, motion: value }, forces, local: false });
+    expect(env.drain()).toBeLessThan(200);
+    expect(settled).toHaveBeenCalledOnce();
+
+    motion("ambient");
+    calls.length = 0;
+    expect(env.drain(30)).toBe(30);
+    expect(env.pending()).toBe(1);
+    expect(calls.some((c) => c.op === "rect")).toBe(true);
+    expect(settled).toHaveBeenCalledOnce();
+
+    renderer.setVisible(false);
+    expect(env.pending()).toBe(0);
+    renderer.setVisible(true);
+    expect(env.drain(30)).toBe(30);
+
+    motion("live");
+    expect(env.drain()).toBeLessThan(5);
+    expect(env.pending()).toBe(0);
+
+    vi.stubGlobal("window", {
+      devicePixelRatio: 1,
+      matchMedia: vi.fn(() => ({ matches: true })),
+    });
+    renderer.retheme();
+    motion("ambient");
+    calls.length = 0;
+    expect(env.drain()).toBeLessThan(5);
+    expect(calls.some((c) => c.op === "rect")).toBe(false);
+    renderer.destroy();
+  });
+
   it("draws curved structural/pending links, obeys display.arrows=false, and restores label stroke state after lit pill", () => {
     const env = setupRendererEnv();
     const { canvas, calls } = env.makeCanvas();
@@ -430,7 +480,7 @@ describe("createGraphRenderer visual behaviours", () => {
 
     calls.length = 0;
     renderer.setOptions({
-      display: { arrows: false, textFade: 0, nodeSize: 0.5, linkThickness: 0.5 },
+      display: { ...DEFAULT_DISPLAY, arrows: false, textFade: 0 },
       forces: { center: 0.25, repel: 0.5, link: 0.4, distance: 0.5 },
       local: false,
     });

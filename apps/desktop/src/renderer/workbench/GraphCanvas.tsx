@@ -20,8 +20,27 @@ export type GraphShape =
   | "hexagon"
   | "triangle";
 export const LINK_STYLE = { prose: 0, structural: 1, pending: 2, mention: 3 } as const;
-export type GraphLink = readonly [source: number, target: number, style?: number];
+export const LINK_FLOW = {
+  still: 0,
+  link: 1,
+  data: 2,
+  automation: 3,
+  chat: 4,
+  pending: 5,
+} as const;
+export type GraphLink = readonly [source: number, target: number, style?: number, flow?: number];
 const LINK_DASH: readonly (readonly number[])[] = [[], [], [5, 4], [1.5, 3]];
+const FLOW = [
+  null,
+  { speed: 18, gap: 48, size: 2.4, alpha: 0.75 },
+  { speed: 44, gap: 14, size: 3, alpha: 1 },
+  { speed: 130, gap: 10, size: 3.4, alpha: 1 },
+  { speed: 30, gap: 36, size: 2.8, alpha: 0.9 },
+  { speed: 8, gap: 30, size: 2.8, alpha: 1 },
+] as const;
+const BURST = 3,
+  BURST_REST_S = 0.9,
+  FLOW_FRAME_MS = 28;
 
 export type ApprovalSurge = { nonce: number; edges: readonly (readonly [string, string])[] };
 
@@ -45,12 +64,14 @@ export type GraphDisplay = {
   textFade: number;
   nodeSize: number;
   linkThickness: number;
+  motion: "live" | "ambient";
 };
 export const DEFAULT_DISPLAY: GraphDisplay = {
   arrows: true,
   textFade: 0.5,
   nodeSize: 0.5,
   linkThickness: 0.5,
+  motion: "live",
 };
 export const GROUP_HUES = ["teal", "amber", "plum", "blue", "rust", "indigo", "rose"] as const;
 
@@ -260,6 +281,7 @@ export function createGraphRenderer(
   let source = new Uint32Array(0);
   let target = new Uint32Array(0);
   let style = new Uint8Array(0);
+  let flow = new Uint8Array(0);
   let radius = new Float64Array(0);
   // Measured label widths, 0 until a label is first drawn.
   let labelWidth = new Float32Array(0);
@@ -293,6 +315,10 @@ export function createGraphRenderer(
   let visible = true;
   let frame: number | null = null;
   let reduced = prefersReducedMotion();
+  let scene: [visuals.GlowLayer, visuals.GlowLayer] | null = null;
+  let sceneValid = false;
+  let flowAt = 0;
+  let proseShown = 0;
 
   let hover = -1;
   let focus = -1;
@@ -369,15 +395,17 @@ export function createGraphRenderer(
     source = new Uint32Array(next.links.length);
     target = new Uint32Array(next.links.length);
     style = new Uint8Array(next.links.length);
+    flow = new Uint8Array(next.links.length);
     hasPending = new Uint8Array(count);
     pathIndex = new Map(next.nodes.map((node, i) => [node.path, i]));
     let structuralNodes = 0,
       curved = 0;
     for (let i = 0; i < count; i++) if (next.nodes[i]!.structural) structuralNodes++;
-    next.links.forEach(([s, t, kind = LINK_STYLE.prose], l) => {
+    next.links.forEach(([s, t, kind = LINK_STYLE.prose, moves = LINK_FLOW.still], l) => {
       source[l] = s;
       target[l] = t;
       style[l] = kind;
+      flow[l] = next.nodes[s]!.paused || next.nodes[t]!.paused ? LINK_FLOW.still : moves;
       if (kind === LINK_STYLE.pending) hasPending[s] = 1;
       if (kind === LINK_STYLE.structural || kind === LINK_STYLE.pending) curved++;
       degree[s]!++;
@@ -567,12 +595,18 @@ export function createGraphRenderer(
   }
 
   function wake(): void {
+    sceneValid = false;
     if (frame === null && visible) frame = requestAnimationFrame(step);
   }
 
   function step(now: number): void {
     frame = null;
     if (!visible) return;
+    if (sceneValid && !incoming && now - flowAt < FLOW_FRAME_MS) {
+      frame = requestAnimationFrame(step);
+      return;
+    }
+    flowAt = now;
     if (incoming && !(reduced && held)) {
       // Hand the drawn buffer back; the worker fills it with the next tick.
       const drawn = positions;
@@ -605,7 +639,7 @@ export function createGraphRenderer(
       if (!fading && mixTo === 0) lit = -1;
     }
     const tick = (on: boolean, start: number, ms: number): [number, number] => {
-      if (!on || reduced || !ctx) return [-1, -1];
+      if (!on || reduced || !ctx || ambient()) return [-1, -1];
       const s = start < 0 ? now : start,
         dt = Math.max(0, now - s);
       return dt >= ms ? [-1, -1] : [s, dt / ms];
@@ -616,21 +650,173 @@ export function createGraphRenderer(
     const [ss, surgeProgress] = tick(surgeEdges.length > 0, surgeStart, 950);
     surgeStart = ss;
     if (surgeProgress < 0) surgeEdges = [];
-    const labelsFading = draw(now, hoverProgress, surgeProgress);
+    let moving = false;
+    const flowing = ambient() && ctx !== null;
+    if (!flowing) scene = null;
+    if (flowing && !scene) {
+      const layer = () => {
+        const c = document.createElement("canvas");
+        const g = c.getContext("2d");
+        return g && { canvas: c, ctx: g };
+      };
+      const under = layer(),
+        over = layer();
+      scene = under && over && [under, over];
+    }
+    const size = { width: canvas.width, height: canvas.height };
+    if (
+      flowing &&
+      scene &&
+      (scene[0].canvas.width !== size.width || scene[0].canvas.height !== size.height)
+    ) {
+      sceneValid = false;
+      for (const layer of scene) Object.assign(layer.canvas, size);
+    }
+    const layers = flowing ? scene : null;
+    const labelsFading =
+      flowing && sceneValid
+        ? false
+        : draw(now, hoverProgress, surgeProgress, layers ? layers[0].ctx : ctx, layers?.[1].ctx);
     const coreDone = !fading && !easing && !labelsFading;
+    if (flowing && ctx) {
+      sceneValid = coreDone && layoutSettled && !incoming;
+      const blit = (layer: visuals.GlowLayer) => {
+        ctx.setTransform(1, 0, 0, 1, 0, 0);
+        ctx.globalAlpha = 1;
+        ctx.globalCompositeOperation = "source-over";
+        ctx.drawImage(layer.canvas, 0, 0);
+      };
+      if (layers) blit(layers[0]);
+      moving = drawFlows(now, ctx);
+      if (layers) blit(layers[1]);
+    }
     if (coreDone && layoutSettled && !incoming && canvas.dataset.settled !== "true") {
       canvas.dataset.settled = "true";
       callbacks.settled();
     }
-    if (!coreDone || hoverFlowActive || surgeEdges.length > 0) frame = requestAnimationFrame(step);
+    if (!coreDone || moving || hoverFlowActive || surgeEdges.length > 0)
+      frame = requestAnimationFrame(step);
+  }
+
+  function ambient(): boolean {
+    return options.display.motion === "ambient" && !reduced && ctx !== null;
+  }
+
+  function drawFlows(now: number, ctx: CanvasRenderingContext2D): boolean {
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    const seconds = now / 1000;
+    const highlight = lit >= 0 && mix > 0;
+    const linkRest = highlight ? 1 - (1 - LINK_DIM) * mix : 1;
+    const minR = options.local ? 2.5 : 1.25;
+    const sx = (i: number) => px(i) * k + tx;
+    const sy = (i: number) => py(i) * k + ty;
+    const outerR = (i: number) =>
+      visuals.outerRadius(model.nodes[i]!.shape, Math.max(minR, radius[i]! * k));
+    const hue = (i: number) => palette.groups[i < groups.length ? groups[i]! : -1];
+    const color = (l: number): string => {
+      const s = source[l]!,
+        t = target[l]!;
+      switch (flow[l]) {
+        case LINK_FLOW.link:
+          return palette.edge;
+        case LINK_FLOW.pending:
+          return palette.warning;
+        case LINK_FLOW.chat:
+          return hue(s) ?? palette.match;
+        case LINK_FLOW.automation:
+          return hue(model.nodes[s]!.shape === "triangle" ? s : t) ?? palette.match;
+        default:
+          return hue(t) ?? palette.match;
+      }
+    };
+    const skipProse = proseShown > DENSE_LINKS;
+    const zoom = Math.max(0.75, Math.min(1.6, Math.sqrt(k)));
+    let any = false;
+    let fill = "",
+      fillAlpha = -1;
+    ctx.beginPath();
+    const flush = () => {
+      if (fillAlpha >= 0) {
+        ctx.fillStyle = fill;
+        ctx.globalAlpha = fillAlpha;
+        ctx.fill();
+      }
+      ctx.beginPath();
+    };
+    for (let l = 0; l < source.length; l++) {
+      const kind = flow[l]!;
+      const spec = FLOW[kind];
+      if (!spec || (skipProse && kind === LINK_FLOW.link)) continue;
+      const s = source[l]!,
+        t = target[l]!;
+      const x1 = sx(s),
+        y1 = sy(s),
+        x2 = sx(t),
+        y2 = sy(t);
+      if (
+        (x1 < 0 && x2 < 0) ||
+        (y1 < 0 && y2 < 0) ||
+        (x1 > width && x2 > width) ||
+        (y1 > height && y2 > height)
+      )
+        continue;
+      const dist = Math.hypot(x2 - x1, y2 - y1);
+      const start = outerR(s) + 2,
+        end = dist - outerR(t) - 2;
+      if (end - start < 4) continue;
+      const own = highlight && (s === lit || t === lit);
+      const breath = kind === LINK_FLOW.pending ? 0.55 + 0.45 * Math.sin(seconds * 2.4) : 1;
+      const c = color(l),
+        a = (own ? 1 : linkRest) * spec.alpha * breath;
+      if (a < 0.02) continue;
+      any = true;
+      if (c !== fill || a !== fillAlpha) {
+        flush();
+        fill = c;
+        fillAlpha = a;
+      }
+      const curved = visuals.isCurvedEdge(useCurved, style[l]!);
+      const seed = ((l * 2654435761) >>> 0) / 4294967296;
+      const size = spec.size * zoom;
+      const dot = (d: number) => {
+        const u = d / dist;
+        const p = curved ? visuals.quadAt([x1, y1, x2, y2], u) : null;
+        const x = p ? p[0] : x1 + (x2 - x1) * u,
+          y = p ? p[1] : y1 + (y2 - y1) * u;
+        ctx.rect(x - size / 2, y - size / 2, size, size);
+      };
+      const span = end - start;
+      if (kind === LINK_FLOW.automation) {
+        const cycle = span / spec.speed + BURST_REST_S;
+        const head = ((seconds + seed * cycle) % cycle) * spec.speed;
+        for (let n = 0; n < BURST; n++) {
+          const d = head - n * spec.gap;
+          if (d >= 0 && d <= span) dot(start + d);
+        }
+        continue;
+      }
+      const clock = kind === LINK_FLOW.chat ? Math.floor(seconds * 4) / 4 : seconds;
+      const offset = (clock * spec.speed + seed * spec.gap) % spec.gap;
+      for (let d = offset; d <= span; d += spec.gap) dot(start + d);
+    }
+    flush();
+    return any;
   }
 
   // Draws a frame and reports whether a label is still fading.
-  function draw(now: number, hoverProgress: number, surgeProgress: number): boolean {
+  function draw(
+    now: number,
+    hoverProgress: number,
+    surgeProgress: number,
+    under: CanvasRenderingContext2D | null,
+    over?: CanvasRenderingContext2D,
+  ): boolean {
     const fadeStep = reduced ? 1 : Math.min(34, now - lastDraw) / FADE_MS;
     lastDraw = now;
-    if (!ctx) return false;
+    if (!under) return false;
+    let ctx = under;
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.globalAlpha = 1;
     ctx.fillStyle = palette.bg;
     ctx.fillRect(0, 0, width, height);
     const count = model.nodes.length;
@@ -765,6 +951,7 @@ export function createGraphRenderer(
         ctx.lineTo(x2, y2);
         shown++;
       }
+      if (pass === LINK_STYLE.prose) proseShown = shown;
       ctx.lineWidth = strokeWidth(shown, lineWidth);
       ctx.stroke();
     }
@@ -878,6 +1065,11 @@ export function createGraphRenderer(
       }
     }
 
+    if (over) {
+      over.setTransform(dpr, 0, 0, dpr, 0, 0);
+      over.clearRect(0, 0, width, height);
+      ctx = over;
+    }
     const visibleNode = (i: number) => {
       const r = screenR(i) * 1.3 + 2;
       const x = sx(i),
@@ -1336,6 +1528,7 @@ export function createGraphRenderer(
       if (frame !== null) cancelAnimationFrame(frame);
       frame = null;
       glowLayer = null;
+      scene = null;
       worker?.terminate();
       worker = null;
       canvas.removeEventListener("pointerdown", onPointerDown);
@@ -1402,6 +1595,7 @@ export function GraphCanvas(props: {
             sync();
           });
     viewObserver?.observe(canvas);
+    sync();
     document.addEventListener("visibilitychange", sync);
     const themeObserver = new MutationObserver(() => renderer.retheme());
     const themed = canvas.closest("[data-theme]") ?? document.documentElement;
