@@ -2835,7 +2835,77 @@ fn a_settled_save_on_the_replaced_claim_is_history_and_its_text_stays_visible() 
             recovered_copies(&store).contains(&SAVED.to_owned()),
             "{update}"
         );
+        author.as_object_mut().unwrap().remove("humanName");
+        let credited: Vec<serde_json::Value> = strings(&store, SAVE_COPY_AUTHORS)
+            .iter()
+            .map(|json| serde_json::from_str(json).unwrap())
+            .collect();
+        assert_eq!(credited, vec![json!([author])], "{update}");
+        assert!(strings(&store, REFUSALS).is_empty(), "{update}");
     }
+}
+
+const SAVE_COPIES: &str = "SELECT b.text FROM snapshots s JOIN blobs b ON b.sha256=s.blob_sha256 \
+     WHERE s.metadata_correlation_id GLOB 'ydoc-inactive-recovery:save:*'";
+const PROJECTION_COPIES: &str = "SELECT b.text FROM snapshots s JOIN blobs b ON b.sha256=s.blob_sha256 \
+     WHERE s.metadata_correlation_id GLOB 'ydoc-inactive-recovery:*' \
+       AND s.metadata_correlation_id NOT GLOB 'ydoc-inactive-recovery:save:*'";
+const SAVE_COPY_HISTORY: &str = "SELECT b.text FROM moments m JOIN blobs b ON b.sha256=m.after_blob_sha256 \
+     WHERE m.metadata_correlation_id GLOB 'ydoc-inactive-recovery:save:*' ORDER BY m.rowid";
+const SAVE_COPY_AUTHORS: &str = "SELECT COALESCE(author_json,'null') FROM moments \
+     WHERE metadata_correlation_id GLOB 'ydoc-inactive-recovery:save:*'";
+const REFUSALS: &str = "SELECT reason_message FROM replication_pending_refusals";
+
+fn strings(store: &EngineStore, sql: &str) -> Vec<String> {
+    store
+        .read_with(|conn| {
+            conn.prepare(sql)?
+                .query_map([], |row| row.get(0))?
+                .collect::<Result<Vec<String>, _>>()
+        })
+        .unwrap()
+}
+
+fn saves_on_the_replaced_claim(saves: &[(char, &str)]) -> (ScratchDir, EngineStore) {
+    let base = base_of(&[NOTE]);
+    let (scratch, mut store, key, carrier) = converted_peer(&base);
+    let saves: Vec<ReplicationEnvelope> = saves
+        .iter()
+        .zip(0..)
+        .map(|(&(digit, text), seq)| {
+            let mut save = saved_as(&mut store, "joiner", &settled(digit), text);
+            save.origin_seq = seq;
+            settled_on(save, predecessor_claim(&carrier))
+        })
+        .collect();
+    let other = typed_on_replaced(&store, &base, &carrier, "other");
+    deliver(&mut store, &other);
+    edit(&mut store, &key, EDITED_THERE, "moment-later");
+    for save in &saves {
+        deliver(&mut store, save);
+    }
+    assert_eq!(open_reviews(&store), 0);
+    assert_eq!(text(&mut store), EDITED_THERE);
+    (scratch, store)
+}
+
+#[test]
+fn saves_on_the_replaced_claim_share_one_copy_whose_history_keeps_each_text() {
+    let (_scratch, store) = saves_on_the_replaced_claim(&[('6', SAVED), ('7', OTHER_NOTE)]);
+    assert_eq!(strings(&store, PROJECTION_COPIES), vec![STALE.to_owned()]);
+    assert_eq!(strings(&store, SAVE_COPIES), vec![OTHER_NOTE.to_owned()]);
+    assert_eq!(
+        strings(&store, SAVE_COPY_HISTORY),
+        vec![SAVED.to_owned(), OTHER_NOTE.to_owned()]
+    );
+}
+
+#[test]
+fn a_save_back_to_an_earlier_text_makes_no_new_copy() {
+    let (_scratch, store) =
+        saves_on_the_replaced_claim(&[('8', SAVED), ('9', OTHER_NOTE), ('0', SAVED)]);
+    assert_eq!(strings(&store, PROJECTION_COPIES), vec![STALE.to_owned()]);
+    assert_eq!(strings(&store, SAVE_COPIES), vec![SAVED.to_owned()]);
 }
 
 #[test]
