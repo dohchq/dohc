@@ -774,7 +774,7 @@ try {
   // timed open, until the document's row exists.
   async function revealTreeRow(page, name) {
     await showExplorer(page, "files");
-    const row = page.getByTestId("file-tree").getByRole("treeitem", { name, exact: true });
+    const row = page.getByTestId("file-tree").locator(`[role="treeitem"][data-path="${name}"]`);
     for (let step = 0; !(await row.count()); step++) {
       if (step > 400) throw Error(`Explorer never rendered ${name}`);
       await page.getByTestId("file-tree").evaluate((tree, down) => {
