@@ -56,7 +56,7 @@ export const IncomingWebhookId = z
   .string()
   .regex(INCOMING_WEBHOOK_ID_PATTERN, "Invalid webhook ID.");
 
-export const IncomingWebhookName = z
+const IncomingWebhookName = z
   .string()
   .transform((value) => sanitizeInboxSingleLine(value, MAX_INCOMING_WEBHOOK_NAME_CHARS))
   .refine((value) => value.length >= 1, "Enter a webhook name.")
