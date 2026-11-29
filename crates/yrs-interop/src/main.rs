@@ -499,19 +499,20 @@ fn out_json_attr<T: ReadTxn>(txn: &T, out: Out) -> Value {
 }
 
 fn text_delta<T: ReadTxn>(txn: &T, t: &yrs::TextRef) -> Value {
-    diffs_json(t.diff(txn, YChange::identity))
+    diffs_json(txn, t.diff(txn, YChange::identity))
 }
 
 fn xml_text_delta<T: ReadTxn>(txn: &T, t: &yrs::XmlTextRef) -> Value {
-    diffs_json(t.diff(txn, YChange::identity))
+    diffs_json(txn, t.diff(txn, YChange::identity))
 }
 
-fn diffs_json(diffs: Vec<Diff<YChange>>) -> Value {
+fn diffs_json<T: ReadTxn>(txn: &T, diffs: Vec<Diff<YChange>>) -> Value {
     let items: Vec<Value> = diffs
         .into_iter()
         .map(|d| {
             let insert = match d.insert {
                 Out::Any(any) => any_to_json(&any),
+                Out::YXmlElement(element) => xml_json(txn, XmlOut::Element(element)),
                 other => json!(format!("{other:?}")),
             };
             let attrs = d.attributes.map(|a| {
@@ -576,5 +577,58 @@ fn json_to_any(value: &Value) -> Any {
                 .map(|(k, v)| (k.clone(), json_to_any(v)))
                 .collect::<HashMap<String, Any>>(),
         ),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const GOLDEN: &str = include_str!("../fixtures/canonical-format-two.json");
+
+    fn without_empty_attrs(value: Value) -> Value {
+        match value {
+            Value::Array(items) => {
+                Value::Array(items.into_iter().map(without_empty_attrs).collect())
+            }
+            Value::Object(map) => Value::Object(
+                map.into_iter()
+                    .filter(|(key, value)| !(key == "attrs" && value == &json!({})))
+                    .map(|(key, value)| (key, without_empty_attrs(value)))
+                    .collect(),
+            ),
+            other => other,
+        }
+    }
+
+    #[test]
+    fn a_format_two_note_reads_as_the_canonical_golden_yjs_also_reads() {
+        let golden: Value = serde_json::from_str(GOLDEN).expect("the golden");
+        let update = B64
+            .decode(golden["update"].as_str().expect("an update"))
+            .expect("base64");
+        let doc = Doc::with_options(Options {
+            offset_kind: OffsetKind::Utf16,
+            skip_gc: true,
+            ..Options::default()
+        });
+        doc.transact_mut()
+            .apply_update(Update::decode_v1(&update).expect("decode"))
+            .expect("apply");
+        let schema = HashMap::from(
+            [
+                ("frontmatter", RootKind::Map),
+                ("meta", RootKind::Map),
+                ("body", RootKind::XmlFragment),
+                ("plainText", RootKind::Text),
+                ("sequence", RootKind::Text),
+                ("containers", RootKind::Map),
+            ]
+            .map(|(name, kind)| (name.to_owned(), kind)),
+        );
+        assert_eq!(
+            without_empty_attrs(content_json(&doc, &schema)),
+            golden["content"]
+        );
     }
 }

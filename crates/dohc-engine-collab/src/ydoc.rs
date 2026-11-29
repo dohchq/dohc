@@ -163,6 +163,16 @@ pub fn reading_body_sequence_here<R>(run: impl FnOnce() -> R) -> R {
     switched_on(&READS_BODY_SEQUENCE_HERE, run)
 }
 
+#[cfg(test)]
+thread_local! {
+    static REFUSES_THE_REREAD_HERE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+#[cfg(test)]
+fn refusing_the_reread_here<R>(run: impl FnOnce() -> R) -> R {
+    switched_on(&REFUSES_THE_REREAD_HERE, run)
+}
+
 /// The engine's setting for new notes. An engine started with this and
 /// [`BODY_SEQUENCE_SETTING`] both set to `1` writes a rich document it makes,
 /// or asks an editor to seed, in format 2.
@@ -2011,6 +2021,29 @@ impl Ydoc {
         reading: MarkdownReading,
         fold: FileFold,
     ) -> Result<Vec<u8>, CollabError> {
+        if !WIRE_SEED || self.body_sequence_roots().is_none() {
+            return self.rewrite_in_place::<WIRE_SEED>(content_kind, markdown, reading, fold);
+        }
+        let staged = self.staged_under(self.doc.client_id())?;
+        let update = staged.rewrite_in_place::<true>(content_kind, markdown, reading, fold)?;
+        self.apply(&update)?;
+        Ok(update)
+    }
+
+    fn staged_under(&self, client: yrs::ClientID) -> Result<Ydoc, CollabError> {
+        let mut staged = Ydoc::with_client_id(client.get());
+        staged.reads_body_sequence = self.reads_body_sequence;
+        staged.apply(&self.encode_full_state())?;
+        Ok(staged)
+    }
+
+    fn rewrite_in_place<const WIRE_SEED: bool>(
+        &self,
+        content_kind: ContentKind,
+        markdown: &str,
+        reading: MarkdownReading,
+        fold: FileFold,
+    ) -> Result<Vec<u8>, CollabError> {
         let file_fold = fold != FileFold::No;
         let update = match content_kind {
             ContentKind::Plaintext => {
@@ -2144,6 +2177,10 @@ impl Ydoc {
                     let (mut nodes, mut bytes) = (MAX_PROJECTION_NODES, 0);
                     let written =
                         body_sequence::blocks(&txn, sequence, containers, &mut nodes, &mut bytes)?;
+                    #[cfg(test)]
+                    if REFUSES_THE_REREAD_HERE.get() {
+                        return Err(CollabError::MarkdownNotRepresentable);
+                    }
                     if !same_reading(&written, read)
                         && markdown_document(&written)? != markdown_document(read)?
                     {

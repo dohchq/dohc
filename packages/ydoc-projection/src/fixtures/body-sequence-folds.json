@@ -4832,6 +4832,266 @@
     }
   },
   {
+    "name": "a rule added between two lines",
+    "before": "AQkBACgBBG1ldGENc2NoZW1hVmVyc2lvbgF9AgcBCHNlcXVlbmNlAwVibG9jaygAAQEEdHlwZQF3CXBhcmFncmFwaCgAAQEEcGF0aAF1AIQBAQFBhwEEAwVibG9jaygAAQUEdHlwZQF3CXBhcmFncmFwaCgAAQUEcGF0aAF1AIQBBQFCAA==",
+    "target": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "A"
+            }
+          ]
+        },
+        {
+          "type": "horizontalRule"
+        },
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "B"
+            }
+          ]
+        }
+      ]
+    },
+    "file": "A\n\n---\n\nB\n",
+    "after": {
+      "document": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "paragraph",
+            "content": [
+              {
+                "type": "text",
+                "text": "A"
+              }
+            ]
+          },
+          {
+            "type": "horizontalRule"
+          },
+          {
+            "type": "paragraph",
+            "content": [
+              {
+                "type": "text",
+                "text": "B"
+              }
+            ]
+          }
+        ]
+      },
+      "markdown": "A\n\n---\n\nB\n"
+    },
+    "peer": {
+      "update": "AQICAKgBBgF3B2hlYWRpbmcoAAEFBWxldmVsAX0BAQEBBgE=",
+      "merged": "A\n\n---\n\n# B\n"
+    }
+  },
+  {
+    "name": "a rule deleted between two lines",
+    "before": "AQwBACgBBG1ldGENc2NoZW1hVmVyc2lvbgF9AgcBCHNlcXVlbmNlAwVibG9jaygAAQEEdHlwZQF3CXBhcmFncmFwaCgAAQEEcGF0aAF1AIQBAQFBhwEEAwVibG9jaygAAQUEdHlwZQF3Dmhvcml6b250YWxSdWxlKAABBQRwYXRoAXUAhwEFAwVibG9jaygAAQgEdHlwZQF3CXBhcmFncmFwaCgAAQgEcGF0aAF1AIQBCAFCAA==",
+    "target": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "A"
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "B"
+            }
+          ]
+        }
+      ]
+    },
+    "file": "A\n\nB\n",
+    "after": {
+      "document": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "paragraph",
+            "content": [
+              {
+                "type": "text",
+                "text": "A"
+              }
+            ]
+          },
+          {
+            "type": "paragraph",
+            "content": [
+              {
+                "type": "text",
+                "text": "B"
+              }
+            ]
+          }
+        ]
+      },
+      "markdown": "A\n\nB\n"
+    },
+    "peer": {
+      "update": "AQICAKgBCQF3B2hlYWRpbmcoAAEIBWxldmVsAX0BAQEBCQE=",
+      "merged": "A\n\n# B\n"
+    }
+  },
+  {
+    "name": "a rule added over a title",
+    "before": "AQYBACgBBG1ldGENc2NoZW1hVmVyc2lvbgF9AgcBCHNlcXVlbmNlAwVibG9jaygAAQEFbGV2ZWwBfQEoAAEBBHR5cGUBdwdoZWFkaW5nKAABAQRwYXRoAXUAhAEBBVRpdGxlAA==",
+    "target": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "horizontalRule"
+        },
+        {
+          "type": "heading",
+          "attrs": {
+            "level": 1
+          },
+          "content": [
+            {
+              "type": "text",
+              "text": "Title"
+            }
+          ]
+        }
+      ]
+    },
+    "file": "***\n\n# Title\n",
+    "after": {
+      "document": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "horizontalRule"
+          },
+          {
+            "type": "heading",
+            "attrs": {
+              "level": 1
+            },
+            "content": [
+              {
+                "type": "text",
+                "text": "Title"
+              }
+            ]
+          }
+        ]
+      },
+      "markdown": "***\n\n# Title\n"
+    },
+    "peer": {
+      "update": "AQECAKgBAgF9AgEBAQIB",
+      "merged": "***\n\n## Title\n"
+    }
+  },
+  {
+    "name": "a rule deleted over a title",
+    "before": "AQkBACgBBG1ldGENc2NoZW1hVmVyc2lvbgF9AgcBCHNlcXVlbmNlAwVibG9jaygAAQEEdHlwZQF3Dmhvcml6b250YWxSdWxlKAABAQRwYXRoAXUAhwEBAwVibG9jaygAAQQFbGV2ZWwBfQEoAAEEBHR5cGUBdwdoZWFkaW5nKAABBARwYXRoAXUAhAEEBVRpdGxlAA==",
+    "target": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "heading",
+          "attrs": {
+            "level": 1
+          },
+          "content": [
+            {
+              "type": "text",
+              "text": "Title"
+            }
+          ]
+        }
+      ]
+    },
+    "file": "# Title\n",
+    "after": {
+      "document": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "heading",
+            "attrs": {
+              "level": 1
+            },
+            "content": [
+              {
+                "type": "text",
+                "text": "Title"
+              }
+            ]
+          }
+        ]
+      },
+      "markdown": "# Title\n"
+    },
+    "peer": {
+      "update": "AQECAKgBBQF9AgEBAQUB",
+      "merged": "## Title\n"
+    }
+  },
+  {
+    "name": "a line deleted whose letters start the next line",
+    "before": "AQkBACgBBG1ldGENc2NoZW1hVmVyc2lvbgF9AgcBCHNlcXVlbmNlAwVibG9jaygAAQEEdHlwZQF3CXBhcmFncmFwaCgAAQEEcGF0aAF1AIQBAQFhhwEEAwVibG9jaygAAQUEdHlwZQF3CXBhcmFncmFwaCgAAQUEcGF0aAF1AIQBBQJhYgA=",
+    "target": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "ab"
+            }
+          ]
+        }
+      ]
+    },
+    "file": "ab\n",
+    "after": {
+      "document": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "paragraph",
+            "content": [
+              {
+                "type": "text",
+                "text": "ab"
+              }
+            ]
+          }
+        ]
+      },
+      "markdown": "ab\n"
+    },
+    "peer": {
+      "update": "AAEBAQgB",
+      "merged": "b\n"
+    }
+  },
+  {
     "name": "a whole file replaced",
     "before": "AQoBACgBBG1ldGENc2NoZW1hVmVyc2lvbgF9AgcBCHNlcXVlbmNlAwVibG9jaygAAQEFbGV2ZWwBfQEoAAEBBHR5cGUBdwdoZWFkaW5nKAABAQRwYXRoAXUAhAEBAUGHAQUDBWJsb2NrKAABBgR0eXBlAXcJcGFyYWdyYXBoKAABBgRwYXRoAXUAhAEGAUIA",
     "target": {

@@ -153,6 +153,22 @@ fn a_successor_format_two_cannot_hold_is_written_in_format_one() {
 }
 
 #[test]
+fn a_successor_holds_a_row_height_up_to_a_million_in_format_two() {
+    reading_body_sequence_here(|| {
+        for (height, schema_version) in [(1_000_000, 2), (1_000_001, 1)] {
+            let artifact =
+                format!("<!-- dohc:table row-heights=1:{height} -->\n| a   |\n| --- |\n| 1   |\n");
+            let note = loaded(&successor(&artifact));
+            assert_eq!(
+                (note.schema_version, note.file.as_str()),
+                (schema_version, artifact.as_str()),
+                "{height}"
+            );
+        }
+    });
+}
+
+#[test]
 fn a_successor_keeps_room_for_a_kept_source_under_the_struct_limit() {
     let note = |paragraphs: usize, headings: usize, end: &str| {
         format!(
