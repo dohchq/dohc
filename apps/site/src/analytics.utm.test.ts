@@ -32,3 +32,13 @@ it("attaches allowlisted landing campaign tags while still stripping the URL que
   expect(sent).not.toContain("a%40b.c");
   expect(sent).not.toContain("#hero");
 });
+
+it("normalizes chatgpt.com utm_source to chatgpt while stripping arbitrary parameters", async () => {
+  const { readAllowedCampaignParams } = await import("./analytics");
+  expect(readAllowedCampaignParams("?utm_source=chatgpt.com&email=a%40b.c")).toEqual({
+    utm_source: "chatgpt",
+  });
+  expect(readAllowedCampaignParams("?utm_source=ChatGPT")).toEqual({
+    utm_source: "chatgpt",
+  });
+});

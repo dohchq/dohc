@@ -12,7 +12,7 @@ const WAITLIST_OUTCOMES = new Set(["succeeded", "failed", "rate_limited"]);
 
 const ALLOWED_CAMPAIGN_VALUES = {
   utm_source: new Set(
-    "x twitter hn hackernews reddit github producthunt lobsters youtube discord bluesky linkedin newsletter blog docs email direct drive".split(
+    "x twitter hn hackernews reddit github producthunt lobsters youtube discord bluesky linkedin newsletter blog docs email direct drive chatgpt".split(
       " ",
     ),
   ),
@@ -21,6 +21,10 @@ const ALLOWED_CAMPAIGN_VALUES = {
   ),
   utm_campaign: new Set("launch alpha nightly beta waitlist drive docs release".split(" ")),
 } as const;
+
+const UTM_SOURCE_ALIASES: Record<string, string> = {
+  "chatgpt.com": "chatgpt",
+};
 
 export function resolveSitePostHogToken(configured: string | undefined): string {
   const trimmed = configured?.trim() ?? "";
@@ -31,7 +35,8 @@ export function readAllowedCampaignParams(search: string): Record<string, string
   const params = new URLSearchParams(search);
   const allowed: Record<string, string> = {};
   for (const [key, values] of Object.entries(ALLOWED_CAMPAIGN_VALUES)) {
-    const candidate = params.get(key)?.trim().toLowerCase();
+    const raw = params.get(key)?.trim().toLowerCase();
+    const candidate = key === "utm_source" && raw ? (UTM_SOURCE_ALIASES[raw] ?? raw) : raw;
     if (candidate && values.has(candidate)) allowed[key] = candidate;
   }
   return allowed;
