@@ -162,6 +162,9 @@ export function FileViewerScreen() {
       <Stack.Screen
         options={{
           title,
+          headerTransparent: false,
+          headerStyle: { backgroundColor: theme.bg },
+          headerShadowVisible: false,
           headerRight:
             state.status === "ready"
               ? () => (
@@ -205,6 +208,7 @@ export function FileViewerScreen() {
           // Keep every URL inside onShouldStartLoadWithRequest; a narrow originWhitelist triggers Linking.openURL first.
           originWhitelist={["*"]}
           javaScriptEnabled={false}
+          contentInsetAdjustmentBehavior="automatic"
           onShouldStartLoadWithRequest={(req) => req.url === state.loaded.uri}
           style={styles.flex}
         />

@@ -3,15 +3,8 @@ import { chatWords, noticesWords, relativeTime } from "@dohc/interface-words/not
 import { useRouter } from "expo-router";
 import { ChevronRight, MessageSquare } from "lucide-react-native";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import {
-  KeyboardAvoidingView,
-  Platform,
-  Pressable,
-  ScrollView,
-  StyleSheet,
-  Text,
-  View,
-} from "react-native";
+import { Platform, Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
+import { KeyboardAvoidingView } from "react-native-keyboard-controller";
 import { useAccount, useSignIn } from "../account/AccountProvider";
 import { ProblemLine } from "../account/ProblemLine";
 import { useAccountName } from "../account/useAccountName";
@@ -144,11 +137,12 @@ export function FileCommentsSheet(props: {
       closeLabel={documentWords.close}
       onClose={onClose}
     >
-      <KeyboardAvoidingView
-        style={styles.flex}
-        behavior={Platform.OS === "ios" ? "padding" : undefined}
-      >
-        <ScrollView keyboardShouldPersistTaps="handled" contentContainerStyle={styles.list}>
+      <KeyboardAvoidingView style={styles.flex} behavior="padding" automaticOffset>
+        <ScrollView
+          keyboardShouldPersistTaps="handled"
+          keyboardDismissMode={Platform.OS === "ios" ? "interactive" : "on-drag"}
+          contentContainerStyle={styles.list}
+        >
           {state.value === null ? (
             state.problem ? (
               <View style={styles.inset}>
