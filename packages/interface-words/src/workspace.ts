@@ -104,5 +104,6 @@ export const workspaceWords = {
   noSearchResults: (query: string) => `No pages match "${query}".`,
   searchFailed: "dohc could not search this workspace.",
   // ChatMarkdown.tsx
-  openFile: (name: string) => `Open ${name}`,
+  openFile: (name: string, heading?: string) =>
+    heading ? `Open ${name} at #${heading}` : `Open ${name}`,
 } as const;

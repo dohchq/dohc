@@ -7,6 +7,7 @@ import { FileText } from "lucide-react-native";
 import { useAccount } from "../account/AccountProvider";
 import { createPictureCache, type PictureCache } from "../server/binaryFiles";
 import type { Theme } from "../theme";
+import type { LinkedFile } from "./serverMessages";
 import { ripple, TOUCH } from "../touch";
 
 const PICTURE_HEIGHT = 192;
@@ -44,14 +45,14 @@ function useOpenFile(path: string) {
   };
 }
 
-export function FileChip({ path, theme }: { path: string; theme: Theme }) {
-  const open = useOpenFile(path);
-  const name = nameOf(path);
+export function FileChip({ file, theme }: { file: LinkedFile; theme: Theme }) {
+  const open = useOpenFile(file.path);
+  const name = nameOf(file.path);
   return (
     <Text
       onPress={open}
       accessibilityRole="link"
-      accessibilityLabel={workspaceWords.openFile(name)}
+      accessibilityLabel={workspaceWords.openFile(name, file.heading)}
       style={[styles.chip, { backgroundColor: theme.panel2, color: theme.ink }]}
     >
       {" "}
@@ -61,25 +62,25 @@ export function FileChip({ path, theme }: { path: string; theme: Theme }) {
   );
 }
 
-export function FileButtons({ paths, theme }: { paths: readonly string[]; theme: Theme }) {
+export function FileButtons({ files, theme }: { files: readonly LinkedFile[]; theme: Theme }) {
   return (
     <View style={styles.buttons}>
-      {paths.map((path, index) => (
-        <FileButton key={`${index}:${path}`} path={path} theme={theme} />
+      {files.map((file, index) => (
+        <FileButton key={`${index}:${file.path}`} file={file} theme={theme} />
       ))}
     </View>
   );
 }
 
-function FileButton({ path, theme }: { path: string; theme: Theme }) {
-  const open = useOpenFile(path);
-  const name = nameOf(path);
+function FileButton({ file, theme }: { file: LinkedFile; theme: Theme }) {
+  const open = useOpenFile(file.path);
+  const name = nameOf(file.path);
   return (
     <Pressable
       onPress={open}
       android_ripple={ripple(theme)}
       accessibilityRole="button"
-      accessibilityLabel={workspaceWords.openFile(name)}
+      accessibilityLabel={workspaceWords.openFile(name, file.heading)}
       style={({ pressed }) => [
         styles.button,
         { backgroundColor: pressed ? theme.panel2 : theme.panel, borderColor: theme.line },
@@ -88,6 +89,7 @@ function FileButton({ path, theme }: { path: string; theme: Theme }) {
       <FileText size={16} color={theme.muted} />
       <Text numberOfLines={1} style={[styles.buttonText, { color: theme.ink }]}>
         {name}
+        {file.heading ? <Text style={{ color: theme.muted }}>{` #${file.heading}`}</Text> : null}
       </Text>
     </Pressable>
   );
@@ -115,7 +117,7 @@ export function FilePicture({ path, theme }: { path: string; theme: Theme }) {
     };
   }, [pictures, path]);
   if (picture.status === "failed" || pictures === undefined)
-    return <FileButtons paths={[path]} theme={theme} />;
+    return <FileButtons files={[{ path }]} theme={theme} />;
   const name = nameOf(path);
   return (
     <Pressable

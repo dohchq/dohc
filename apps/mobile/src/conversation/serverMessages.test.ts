@@ -179,7 +179,7 @@ describe("bodyBlocks", () => {
       { kind: "words", segments: [{ text: "Here are the photos" }] },
       { kind: "picture", path: "trip/a.png" },
       { kind: "picture", path: "trip/b.JPG" },
-      { kind: "files", paths: ["trip/c.mp4", "d.svg"] },
+      { kind: "files", files: [{ path: "trip/c.mp4" }, { path: "d.svg" }] },
     ]);
   });
 
@@ -194,7 +194,39 @@ describe("bodyBlocks", () => {
 
   it("draws a picture link with a heading as a chip", () => {
     expect(bodyBlocks(bodySegments("@[a.png#Top]", []))).toEqual([
-      { kind: "files", paths: ["a.png"] },
+      { kind: "files", files: [{ path: "a.png", heading: "Top" }] },
+    ]);
+  });
+
+  it("keeps a line of files between words as a row of files", () => {
+    expect(bodyBlocks(bodySegments("Itinerary below\n@[trip/plan.pdf]\nThoughts?", []))).toEqual([
+      { kind: "words", segments: [{ text: "Itinerary below" }] },
+      { kind: "files", files: [{ path: "trip/plan.pdf" }] },
+      { kind: "words", segments: [{ text: "Thoughts?" }] },
+    ]);
+  });
+
+  it("keeps a line with a mention and a file among the words", () => {
+    const ice = [
+      { id: "ice", kind: "user" as const, handle: "Ice", label: "Ice", connected: false },
+    ];
+    expect(bodyBlocks(bodySegments("@Ice @[trip/plan.pdf]", ice))).toEqual([
+      { kind: "words", segments: [{ mention: "Ice" }, { text: " " }, { file: "trip/plan.pdf" }] },
+    ]);
+  });
+
+  it("keeps the words' own line breaks", () => {
+    expect(bodyBlocks(bodySegments("One\n\nTwo @[a.pdf]", []))).toEqual([
+      {
+        kind: "words",
+        segments: [
+          { text: "One" },
+          { text: "\n" },
+          { text: "\n" },
+          { text: "Two " },
+          { file: "a.pdf" },
+        ],
+      },
     ]);
   });
 

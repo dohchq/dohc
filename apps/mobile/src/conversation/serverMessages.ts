@@ -176,41 +176,80 @@ export const segmentWords = (segment: Segment): string =>
 const drawsAsPicture = (path: string) =>
   fileKindForPath(path).displayKind === "image" && !path.toLowerCase().endsWith(".svg");
 
+export interface LinkedFile {
+  readonly path: string;
+  readonly heading?: string;
+}
+
 type Block =
   | { readonly kind: "words"; readonly segments: readonly Segment[] }
   | { readonly kind: "picture"; readonly path: string }
-  | { readonly kind: "files"; readonly paths: readonly string[] };
+  | { readonly kind: "files"; readonly files: readonly LinkedFile[] };
 
-export const isPicture = (segment: Segment): segment is { file: string } =>
+const isPicture = (segment: Segment) =>
   "file" in segment && segment.heading === undefined && drawsAsPicture(segment.file);
 
+function lines(segments: readonly Segment[]): Segment[][] {
+  const split: Segment[][] = [[]];
+  for (const segment of segments) {
+    if (!("text" in segment)) {
+      split.at(-1)!.push(segment);
+      continue;
+    }
+    segment.text.split("\n").forEach((text, index) => {
+      if (index > 0) split.push([]);
+      if (text !== "") split.at(-1)!.push({ text });
+    });
+  }
+  return split;
+}
+
+const blank = (segment: Segment) => "text" in segment && segment.text.trim() === "";
+
+/**
+ * A message's words, pictures and files as the phone lays them out: each picture on its own, a line of only file links
+ * as a row of files, and every other line among the words.
+ */
 export function bodyBlocks(segments: readonly Segment[]): Block[] {
   const blocks: Block[] = [];
   let words: Segment[] = [];
   const flush = () => {
-    const afterPicture = blocks.at(-1)?.kind === "picture";
-    const kept = words
-      .map((segment, index) =>
-        !("text" in segment)
-          ? segment
-          : {
-              text: segment.text
-                .replace(index === 0 && afterPicture ? /^\s+/u : /^$/u, "")
-                .replace(index === words.length - 1 ? /\s+$/u : /^$/u, ""),
-            },
-      )
-      .filter((segment) => !("text" in segment) || segment.text !== "");
-    const files = kept.flatMap((segment) => ("file" in segment ? [segment.file] : []));
-    const onlyFiles = kept.every((segment) => !("text" in segment) || segment.text.trim() === "");
-    if (files.length > 0 && onlyFiles) blocks.push({ kind: "files", paths: files });
-    else if (kept.length > 0) blocks.push({ kind: "words", segments: kept });
+    const start = words.findIndex((segment) => !blank(segment));
+    let end = words.length - 1;
+    while (end > start && blank(words[end]!)) end -= 1;
+    if (start >= 0) {
+      const kept = words.slice(start, end + 1);
+      const trim = (index: number, edge: RegExp) => {
+        const segment = kept[index]!;
+        if ("text" in segment) kept[index] = { text: segment.text.replace(edge, "") };
+      };
+      trim(0, /^\s+/u);
+      trim(kept.length - 1, /\s+$/u);
+      blocks.push({ kind: "words", segments: kept });
+    }
     words = [];
   };
-  for (const segment of segments) {
-    if (isPicture(segment)) {
-      flush();
-      blocks.push({ kind: "picture", path: segment.file });
-    } else words.push(segment);
+  const addFile = (file: LinkedFile) => {
+    const previous = blocks.at(-1);
+    if (previous?.kind === "files")
+      blocks[blocks.length - 1] = { kind: "files", files: [...previous.files, file] };
+    else blocks.push({ kind: "files", files: [file] });
+  };
+  for (const line of lines(segments)) {
+    const onlyFiles =
+      line.some((segment) => "file" in segment) &&
+      line.every((segment) => "file" in segment || blank(segment));
+    if (onlyFiles) flush();
+    else if (words.length > 0) words.push({ text: "\n" });
+    for (const segment of line) {
+      if ("file" in segment && isPicture(segment)) {
+        flush();
+        blocks.push({ kind: "picture", path: segment.file });
+      } else if (onlyFiles) {
+        if ("file" in segment)
+          addFile({ path: segment.file, ...(segment.heading ? { heading: segment.heading } : {}) });
+      } else words.push(segment);
+    }
   }
   flush();
   return blocks;

@@ -582,7 +582,7 @@ function Body({ segments, theme }: { segments: readonly Segment[]; theme: Theme 
         block.kind === "picture" ? (
           <FilePicture key={index} path={block.path} theme={theme} />
         ) : block.kind === "files" ? (
-          <FileButtons key={index} paths={block.paths} theme={theme} />
+          <FileButtons key={index} files={block.files} theme={theme} />
         ) : (
           <Words key={index} segments={block.segments} theme={theme} />
         ),
@@ -609,7 +609,11 @@ function Words({ segments, theme }: { segments: readonly Segment[]; theme: Theme
             {"\u200A"}
           </Text>
         ) : "file" in segment ? (
-          <FileChip key={index} path={segment.file} theme={theme} />
+          <FileChip
+            key={index}
+            file={{ path: segment.file, heading: segment.heading }}
+            theme={theme}
+          />
         ) : (
           segment.text
         ),
