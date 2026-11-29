@@ -20,7 +20,6 @@ import {
 } from "react";
 import { StyleSheet, Text, View } from "react-native";
 import { useAccount, useSignIn } from "../account/AccountProvider";
-import { useWorkspaces } from "../chats/Workspaces";
 import { canWriteFiles } from "../server/fileWrites";
 import { useAccountName } from "../account/useAccountName";
 import { ProblemLine } from "../account/ProblemLine";
@@ -394,8 +393,11 @@ const EMPTY_QUESTIONS: ReadonlySet<string> = new Set();
 
 /** The folder an owned chat adds files into, where this phone can write files and the server named one. */
 function useFileFolder(group: { readonly fileFolder?: string } | null | undefined): string | null {
-  const { current } = useWorkspaces();
-  const { data } = useAccount();
+  const { data, workspaces } = useAccount();
+  const current =
+    workspaces.status === "ready"
+      ? workspaces.workspaces.find((each) => each.workspaceId === data?.workspaceId)
+      : null;
   return canWriteFiles(data, current) && group?.fileFolder !== undefined ? group.fileFolder : null;
 }
 
