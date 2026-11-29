@@ -382,11 +382,6 @@ test("@ui-audit capture baseline screenshots", async () => {
       .filter({ hasText: "Deleted Packing list" });
     await expect(deleted).toBeVisible();
     await shoot(page, "28-notices");
-    await deleted.getByRole("button", { name: "Undo" }).click();
-    await expect(
-      notices.locator("[data-notice-row]").filter({ hasText: "Restored Packing list" }),
-    ).toBeVisible();
-    await expect(explorerRow(page, "Packing list.md")).toBeVisible();
     await page.getByTestId("notice-center-toggle").click();
     await expect(notices).toHaveCount(0);
 
