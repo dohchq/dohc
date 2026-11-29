@@ -6,6 +6,9 @@ export { SYNC_RELAY_REQUEST_LOG } from "./requestLog";
 import { createWorkReferenceRoutes } from "./workReferenceRoutes";
 import { parsePublicEditRelease, type PublicEditRelease } from "@dohc/security-contract";
 import { normalizeLinkRefusal } from "./linkRefusal";
+import { FORMAT_TWO_NOTES_HEADER } from "@dohc/workspace-contracts/relay-values";
+import { RELAY_API_VERSIONS, engineApiMinimum } from "./apiVersion";
+import { bodySequenceNotesAdmitted } from "./bodySequenceSetting";
 import {
   APP_COLLECTION_REQUEST_BYTES,
   type AppPublicationLimits,
@@ -2272,10 +2275,15 @@ export function createSyncRelayHandler({
       return errorResponse(error);
     }
   };
+  const formatTwoNotes =
+    (engineApiMinimum() ?? RELAY_API_VERSIONS.min) >= 2 && bodySequenceNotesAdmitted();
   const handle: SyncRelayHandler = async (request) => {
     const result = await dispatch(request);
-    const path = new URL(request.url).pathname;
-    return normalizeLinkRefusal(result, path);
+    const answer = await normalizeLinkRefusal(result, new URL(request.url).pathname);
+    if (!formatTwoNotes) return answer;
+    const vouched = new Response(answer.body, answer);
+    vouched.headers.set(FORMAT_TWO_NOTES_HEADER, "1");
+    return vouched;
   };
   return Object.assign(handle, {
     linkAuthority,

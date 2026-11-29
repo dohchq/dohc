@@ -45,7 +45,7 @@ interface DeltaItem {
 
 function deltaJson(delta: DeltaItem[]): Json[] {
   return delta.map((item): Json => {
-    const insert = plainJson(item.insert);
+    const insert = item.insert instanceof Y.XmlElement ? xmlJson(item.insert) : plainJson(item.insert);
     return item.attributes !== undefined
       ? { insert, attrs: plainJson(item.attributes) }
       : { insert };

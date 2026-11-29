@@ -31,6 +31,7 @@ use dohc_engine_domain::{
     validate_addressable_plaintext_path, validate_plaintext_storable_path,
     write_projected_text_in_tx,
 };
+use dohc_engine_files::materialize::{PreparedTemps, materialize_one_prepared};
 use dohc_engine_files::{
     DurabilityPolicy, JobOutcome, MaterializeError, MaterializeOptions, ProjectionTargetKind,
     ProjectionTargetState, StdBackoff, StdReplacer, materialize_one, probe_projection_target,
@@ -72,7 +73,7 @@ pub struct YdocOpenState {
     /// when `seed_content` is; see [`dohc_engine_collab::seed_client_id`].
     pub seed_client_id: Option<u32>,
     /// The rich-document schema version the seed of `seed_content` is
-    /// written in; see [`dohc_engine_collab::new_note_schema_version`].
+    /// written in; see [`WriterDocCache::relay_vouches_format_two`].
     pub seed_schema_version: u8,
     pub artifact_assets: Vec<ArtifactAssetDescriptor>,
     pub seed_materialization_jobs: Vec<String>,
@@ -2654,7 +2655,11 @@ pub(super) fn ydoc_open_state_on_store(
     let seed = (content_kind != ContentKind::Scene && !lineage_existing)
         .then_some(head.as_ref())
         .flatten();
-    let seed_schema_version = dohc_engine_collab::new_note_schema_version(content_kind);
+    let seed_schema_version = if doc_cache.relay_vouches_format_two {
+        dohc_engine_collab::new_note_schema_version(content_kind)
+    } else {
+        1
+    };
     let seed_client_id = seed.map(|snapshot| {
         dohc_engine_collab::seed_client_id(
             &key,
@@ -3922,7 +3927,6 @@ fn ydoc_settle_attempt_on_store(
         }
         projection.markdown_write_safety = MarkdownWriteSafety::SourcePreserving;
     }
-    let checkpoint_sha256 = hex_sha256(&doc.encode_full_state());
     let Projection {
         content: ydoc_projected_text,
         content_kind: projected_content_kind,
@@ -3932,6 +3936,30 @@ fn ydoc_settle_attempt_on_store(
         witness_source_sha256,
     } = projection;
     let projected_text = settled_content_override.unwrap_or(ydoc_projected_text);
+    let pending_temp = root_guard
+        .is_none()
+        .then(|| {
+            let previous_moment = head_probe
+                .as_ref()
+                .map_or("absent", |head| head.latest_moment_id.as_str());
+            let moment_id = settle_moment_id(
+                key,
+                path,
+                session_id,
+                previous_moment,
+                &source_state_vector_sha256,
+            );
+            PreparedTemps::start(
+                store,
+                root_dir,
+                format!("ydoc-mat_{moment_id}"),
+                path,
+                projected_text.as_bytes().to_vec(),
+                DurabilityPolicy::per_os(),
+            )
+        })
+        .flatten();
+    let checkpoint_sha256 = hex_sha256(&doc.encode_full_state());
     let outcome = store.write_with(faults, |tx| -> Result<_, RuntimeError> {
         if live_audit.is_none() {
             dohc_engine_collab::owner_outbox::draft::require_ordinary_write(tx, key).map_err(
@@ -4047,19 +4075,12 @@ fn ydoc_settle_attempt_on_store(
             .snapshot
             .as_ref()
             .map_or("absent", |snapshot| snapshot.latest_moment_id.as_str());
-        let fingerprint = format!(
-            "{}\0{}\0{}\0{}\0{}\0{}\0{}",
-            key.workspace_id,
-            key.version_id,
-            key.object_id,
+        let moment_id = settle_moment_id(
+            key,
             path,
             session_id,
             previous_moment,
-            source_state_vector_sha256,
-        );
-        let moment_id = format!(
-            "moment-ydoc-{}",
-            dohc_engine_storage::hex_sha256(fingerprint.as_bytes())
+            &source_state_vector_sha256,
         );
         let author_json = dohc_engine_collab::author_coverage::interval_in(tx, key, i64::MAX)
             .map_err(|error| DomainError::Storage(StorageError::persist_public(error)))?
@@ -4236,7 +4257,9 @@ fn ydoc_settle_attempt_on_store(
         &write.snapshot.path,
         &write.snapshot.blob_sha256,
     );
-    let job_outcome = materialize_one(
+    let prepared =
+        pending_temp.map_or_else(PreparedTemps::default, |temp| temp.finish(store, &job));
+    let job_outcome = materialize_one_prepared(
         store,
         root_dir,
         &job,
@@ -4248,6 +4271,7 @@ fn ydoc_settle_attempt_on_store(
             now_ms,
             faults,
         },
+        &prepared,
     );
     let job_outcome = match job_outcome {
         Ok(outcome) => outcome,
@@ -4325,6 +4349,26 @@ fn ydoc_settle_attempt_on_store(
         collection_reconcile_required,
         projection,
     })))
+}
+
+fn settle_moment_id(
+    key: &DocKey,
+    path: &str,
+    session_id: &str,
+    previous_moment: &str,
+    source_state_vector_sha256: &str,
+) -> String {
+    let fingerprint = format!(
+        "{}\0{}\0{}\0{}\0{}\0{}\0{}",
+        key.workspace_id,
+        key.version_id,
+        key.object_id,
+        path,
+        session_id,
+        previous_moment,
+        source_state_vector_sha256,
+    );
+    format!("moment-ydoc-{}", hex_sha256(fingerprint.as_bytes()))
 }
 
 pub(super) fn refresh_markdown_witnesses_on_store(

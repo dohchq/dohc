@@ -903,22 +903,35 @@ it.each([
   ).toBe(input.stored.sha256);
 });
 
-const resumed = blob("save after resume");
+const resumed = blob("save after resume"),
+  unsent = blob("owner save not yet sent"),
+  later = blob("owner save after resume");
 it.each([
-  { name: "the host that resumed from it", source: owner, host: true, stored: resumed },
-  { name: "a host that resumed from another file", source: last, host: true, stored: owner },
-  { name: "a push that is not the host's", source: owner, host: false, stored: owner },
+  {
+    name: "the host that resumed from the owner's computer",
+    after: null,
+    host: true,
+    stored: resumed,
+  },
+  {
+    name: "a host whose owner saved after the Resume",
+    after: [owner, later],
+    host: true,
+    stored: later,
+  },
+  {
+    name: "a host after a stale save that left the copy",
+    after: [A, later],
+    host: true,
+    stored: resumed,
+  },
+  { name: "a push that is not the host's", after: null, host: false, stored: owner },
 ] as const)(
   "lets a save from its host's last one replace the owner's save: $name",
   async (input) => {
     const f = await fixture();
     retainServiceActivation(f.raw, namespace, true);
-    f.raw
-      .prepare(
-        "UPDATE sync_relay_service_activations SET source_json=json_set(source_json,'$.sourceDigest',?)",
-      )
-      .run(input.source.sha256);
-    for (const content of [last, owner, resumed])
+    for (const content of [last, owner, resumed, unsent, later])
       f.storage.putBlob({ workspaceId: ws, ...content, createdAtMs: 1 });
     const save = (originId: string, originSeq: number, before: Blob, after: Blob) =>
       f.storage.appendLogBatch({
@@ -940,10 +953,21 @@ it.each([
       });
     save(HOST_ORIGIN, 0, A, last);
     save("owner-laptop", 0, last, owner);
-    save(HOST_ORIGIN, 1, owner, owner);
-    save(HOST_ORIGIN, 2, owner, owner);
-    if (input.host) save(HOST_ORIGIN, 3, last, resumed);
-    else save("other-laptop", 0, last, resumed);
+    const ownerSeq = Number(
+      f.raw
+        .prepare("SELECT MAX(relay_seq) AS seq FROM sync_relay_log WHERE workspace_id=?")
+        .get(ws)!.seq,
+    );
+    f.raw
+      .prepare(
+        "UPDATE sync_relay_service_activations SET source_json=json_set(source_json,'$.sourceDigest',?,'$.committedCursor',?)",
+      )
+      .run(unsent.sha256, ownerSeq);
+    if (input.after) save("owner-laptop", 1, ...input.after);
+    if (input.host) {
+      save(HOST_ORIGIN, 1, unsent, unsent);
+      save(HOST_ORIGIN, 2, unsent, resumed);
+    } else save("other-laptop", 0, unsent, resumed);
     expect(
       f.raw
         .prepare("SELECT blob_sha256 FROM sync_relay_current_files WHERE workspace_id=? AND path=?")

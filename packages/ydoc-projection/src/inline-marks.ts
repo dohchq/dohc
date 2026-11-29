@@ -27,6 +27,7 @@ const DELIMITERS: Record<string, string> = {
 const UNDERSCORES: Record<string, string> = { bold: "__", italic: "_" };
 
 const FLANKING = new Set(["bold", "italic", "strike"]);
+const FLAT_ORDER = ["link", "highlight", "underline", "bold", "italic", "strike"];
 const STARRED = new Set(["bold", "italic"]);
 
 const LOOSE = /^[\s!-)+-/:-@[-^`{-}]/u;
@@ -48,6 +49,7 @@ export type InlineTokens = {
   held: ReadonlyMap<string, string>;
   opaque: readonly [string, string];
   scope: readonly [string, string];
+  starred: Readonly<Record<string, readonly [string, string]>>;
   raw: (text: string) => string;
   reference: (character: string) => string;
 };
@@ -57,21 +59,24 @@ const NO_TOKENS: InlineTokens = {
   held: new Map(),
   opaque: ["", ""],
   scope: ["", ""],
+  starred: { bold: ["", ""], italic: ["", ""] },
   raw: (text) => text,
   reference: (character) => character,
 };
 
 function opening(mark: Mark, mode: OpeningMode, tokens: InlineTokens): string {
-  if (mode === "underscore") return UNDERSCORES[mark.type] ?? "";
-  if (STARRED.has(mark.type)) return DELIMITERS[mark.type]!;
+  const tag = tokens.starred[mark.type]?.[0] ?? "";
+  if (mode === "underscore") return tag + (UNDERSCORES[mark.type] ?? "");
+  if (STARRED.has(mark.type)) return tag + DELIMITERS[mark.type]!;
   const written = mark.type === "link" ? "[" : (DELIMITERS[mark.type] ?? "");
   if (written === "") return "";
   return tokens.scope[0] + tokens.opaque[0] + written + tokens.opaque[1];
 }
 
 function closing(mark: Mark, mode: OpeningMode, tokens: InlineTokens): string {
-  if (mode === "underscore") return UNDERSCORES[mark.type] ?? "";
-  if (STARRED.has(mark.type)) return DELIMITERS[mark.type]!;
+  const tag = tokens.starred[mark.type]?.[1] ?? "";
+  if (mode === "underscore") return tag + (UNDERSCORES[mark.type] ?? "");
+  if (STARRED.has(mark.type)) return tag + DELIMITERS[mark.type]!;
   let written = DELIMITERS[mark.type] ?? "";
   if (mark.type === "link") {
     const href = mark.attrs?.href ?? "";
@@ -127,7 +132,95 @@ export class DohcMarkdownManager extends MarkdownManager {
       const kept = writeHeldCharacters(plain, this.tokens, true);
       if (!kept.strands) return kept.written;
     }
-    return writeHeldCharacters(nested, this.tokens).written;
+    const kept = writeHeldCharacters(nested, this.tokens, layered);
+    if (!kept.strands || !layered) return kept.written;
+    const flat = this.writeFlat(nodes, parentNode, separator, level, rendered);
+    if (flat === nested || flat === plain) return kept.written;
+    const written = writeHeldCharacters(flat, this.tokens, true);
+    return written.strands ? kept.written : written.written;
+  }
+
+  private writeFlat(
+    nodes: JSONContent[],
+    parentNode: JSONContent | undefined,
+    separator: string,
+    level: number,
+    rendered: Map<number, string>,
+  ): string {
+    const tokens = this.tokens;
+    const opaque = nodes.some((node) => node.type === "text") ? tokens.opaque : ["", ""];
+    const result: string[] = [];
+    const stack: Array<{ mark: Mark; mode: OpeningMode }> = [];
+    const closeTo = (keep: number): void => {
+      if (stack.length <= keep) return;
+      let closers = "";
+      while (stack.length > keep) {
+        const { mark, mode } = stack.pop()!;
+        closers += closing(mark, mode, tokens);
+      }
+      const last = result.pop() ?? "";
+      const spaces = /\s*$/u.exec(last)![0];
+      result.push(last.slice(0, last.length - spaces.length) + closers + spaces);
+    };
+    nodes.forEach((node, index) => {
+      if (!node.type) return;
+      if (node.type !== "text") {
+        closeTo(0);
+        result.push(
+          opaque[0] + this.renderNodeToMarkdown(node, parentNode, index, level) + opaque[1],
+        );
+        return;
+      }
+      let text = rendered.get(index);
+      if (text === undefined) {
+        text = this.renderNodeToMarkdown(node, parentNode, index, level);
+        rendered.set(index, text);
+      }
+      const wanted = FLAT_ORDER.flatMap((type) =>
+        (node.marks ?? []).filter((mark) => mark.type === type),
+      );
+      let keep = 0;
+      while (
+        keep < stack.length &&
+        keep < wanted.length &&
+        !FLANKING.has(wanted[keep]!.type) &&
+        carries([stack[keep]!.mark], wanted[keep]!)
+      ) {
+        keep += 1;
+      }
+      const same =
+        stack.length === wanted.length &&
+        stack.every(({ mark }, at) => carries([mark], wanted[at]!));
+      if (/^\s*$/u.test(text)) {
+        if (!same) closeTo(keep);
+        result.push(text);
+        return;
+      }
+      if (same) {
+        result.push(text);
+        return;
+      }
+      closeTo(keep);
+      const leading = /^\s*/u.exec(text)![0];
+      let before = leading.slice(-1);
+      for (let at = result.length - 1; !before && at >= 0; at -= 1) {
+        before = tokens.write(result[at]!).slice(-1);
+      }
+      let openers = "";
+      let first = true;
+      for (const mark of wanted.slice(keep)) {
+        const mode: OpeningMode =
+          first && STARRED.has(mark.type) && before === "*" ? "underscore" : "markdown";
+        if (STARRED.has(mark.type)) first = false;
+        const written = opening(mark, mode, tokens);
+        openers += written;
+        before = tokens.write(written).slice(-1) || before;
+        stack.push({ mark, mode });
+      }
+      result.push(leading + openers + text.slice(leading.length));
+    });
+    closeTo(0);
+    return result.join(separator);
   }
 
   private writeMarks(

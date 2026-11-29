@@ -113,6 +113,25 @@ function fold(name: string, before: Y.Doc, file: string, held = true) {
   };
 }
 
+function beside(made: ReturnType<typeof fold>, edit: (doc: Y.Doc) => void, merged: string) {
+  const doc = new Y.Doc();
+  doc.clientID = 2;
+  Y.applyUpdate(doc, Buffer.from(made.before, "base64"));
+  const before = Y.encodeStateVector(doc);
+  edit(doc);
+  const update = Buffer.from(Y.encodeStateAsUpdate(doc, before)).toString("base64");
+  return { ...made, peer: { update, merged } };
+}
+
+const lastLine = (attributes: Record<string, unknown>) => (doc: Y.Doc) => {
+  const lines = doc
+    .getText(BODY_SEQUENCE_FIELD)
+    .toDelta()
+    .flatMap(({ insert }: { insert: unknown }) => (insert instanceof Y.XmlElement ? [insert] : []));
+  for (const [key, value] of Object.entries(attributes))
+    lines.at(-1)!.setAttribute(key, value as string);
+};
+
 const list = (items: string[]) => items.map((item) => `- ${item}\n`).join("");
 const items = Array.from({ length: 100 }, (_, at) => `item ${String(at)}`);
 const CODE_FENCE = "```";
@@ -239,6 +258,31 @@ function folds() {
     fold("a line added under a rule", formatTwo(RULED), "A\n\n---\n\nNew\n\nB\n"),
     fold("a line added over a rule", formatTwo(RULED), "A\n\nNew\n\n---\n\nB\n"),
     fold("a line's start edited under a rule", formatTwo(RULED), "A\n\n---\n\nXB\n"),
+    beside(
+      fold("a rule added between two lines", formatTwo("A\n\nB\n"), RULED),
+      lastLine({ type: "heading", level: 1 }),
+      "A\n\n---\n\n# B\n",
+    ),
+    beside(
+      fold("a rule deleted between two lines", formatTwo(RULED), "A\n\nB\n"),
+      lastLine({ type: "heading", level: 1 }),
+      "A\n\n# B\n",
+    ),
+    beside(
+      fold("a rule added over a title", formatTwo("# Title\n"), "***\n\n# Title\n"),
+      lastLine({ level: 2 }),
+      "***\n\n## Title\n",
+    ),
+    beside(
+      fold("a rule deleted over a title", formatTwo("***\n\n# Title\n"), "# Title\n"),
+      lastLine({ level: 2 }),
+      "## Title\n",
+    ),
+    beside(
+      fold("a line deleted whose letters start the next line", formatTwo("a\n\nab\n"), "ab\n"),
+      (doc) => doc.getText(BODY_SEQUENCE_FIELD).delete(3, 1),
+      "b\n",
+    ),
     fold("a whole file replaced", formatTwo("# A\n\nB\n"), "- x\n- y\n\n> z\n"),
     fold(
       "code inside a link, which format 2 holds as code alone",

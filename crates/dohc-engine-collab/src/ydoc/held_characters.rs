@@ -1,5 +1,5 @@
 use std::cell::OnceCell;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::OnceLock;
 
 use super::{is_js_whitespace, ProjectionBuffer, ProjectionResult};
@@ -10,6 +10,10 @@ pub(super) const SCOPE_OPEN: char = '\u{e002}';
 pub(super) const SCOPE_CLOSE: char = '\u{e003}';
 pub(super) const TYPED: char = '\u{e004}';
 pub(super) const LITERAL: char = '\u{e005}';
+pub(super) const BOLD_OPEN: char = '\u{e006}';
+pub(super) const BOLD_CLOSE: char = '\u{e007}';
+pub(super) const ITALIC_OPEN: char = '\u{e008}';
+pub(super) const ITALIC_CLOSE: char = '\u{e009}';
 
 const PAIRING_WORK_PER_CELL: usize = 256;
 const PAIRING_MINIMUM_CELLS: usize = 256;
@@ -17,7 +21,7 @@ const PAIRING_WORK_LIMIT: usize = 1 << 21;
 const PAIRING_CELL_LIMIT: usize = 1 << 16;
 
 pub(super) fn is_marker(character: char) -> bool {
-    (OPAQUE_OPEN..=LITERAL).contains(&character)
+    (OPAQUE_OPEN..=ITALIC_CLOSE).contains(&character)
 }
 
 pub(super) fn written_len(text: &str) -> usize {
@@ -72,8 +76,8 @@ pub(super) fn resolved(text: &str) -> String {
     let mut characters = text.chars();
     while let Some(character) = characters.next() {
         match character {
-            OPAQUE_OPEN | OPAQUE_CLOSE | SCOPE_OPEN | SCOPE_CLOSE => {}
             TYPED | LITERAL => written.extend(characters.next()),
+            _ if is_marker(character) => {}
             _ => written.push(character),
         }
     }
@@ -160,7 +164,7 @@ enum Cell {
         first: Shown,
         last: Shown,
     },
-    Delimiter(char),
+    Delimiter(char, Option<usize>),
     Held {
         character: char,
         at: usize,
@@ -183,9 +187,15 @@ enum Side {
 
 pub(super) fn write_held_characters(markdown: String, judged: bool) -> ProjectionResult<Written> {
     let holds = markdown.contains(TYPED);
-    let (decided, strands) = if holds || (judged && markdown.contains(['*', '_', '~'])) {
+    let addresses =
+        judged && (markdown.contains("++") || markdown.contains("==")) && markdown.contains("](");
+    let (decided, strands) = if holds || addresses || (judged && markdown.contains(['*', '_', '~']))
+    {
         cells_of(&markdown)
-            .and_then(|cells| decide(&cells, holds))
+            .and_then(|cells| {
+                let (decided, paired) = decide(&cells, holds)?;
+                Some((decided, paired || (addresses && closes_in_address(&cells))))
+            })
             .map_or((None, false), |(decided, strands)| (Some(decided), strands))
     } else {
         (Some(Vec::new()), false)
@@ -201,7 +211,6 @@ pub(super) fn write_held_characters(markdown: String, judged: bool) -> Projectio
     let mut characters = markdown.chars();
     while let Some(character) = characters.next() {
         match character {
-            OPAQUE_OPEN | OPAQUE_CLOSE | SCOPE_OPEN | SCOPE_CLOSE => {}
             LITERAL => {
                 if let Some(literal) = characters.next() {
                     written.push(literal)?;
@@ -221,6 +230,7 @@ pub(super) fn write_held_characters(markdown: String, judged: bool) -> Projectio
                 }
                 at += 1;
             }
+            _ if is_marker(character) => {}
             _ => written.push(character)?,
         }
     }
@@ -233,6 +243,28 @@ pub(super) fn write_held_characters(markdown: String, judged: bool) -> Projectio
 pub(super) struct Written {
     pub(super) text: String,
     pub(super) strands: bool,
+}
+
+fn closes_in_address(cells: &[Cell]) -> bool {
+    let mut open: Vec<&str> = Vec::new();
+    for cell in cells {
+        let Cell::Opaque { written, .. } = cell else {
+            continue;
+        };
+        if written == "++" || written == "==" {
+            match open.iter().position(|delimiter| delimiter == written) {
+                Some(at) => {
+                    open.remove(at);
+                }
+                None => open.push(written),
+            }
+        } else if written.starts_with("](")
+            && open.iter().any(|delimiter| written.contains(delimiter))
+        {
+            return true;
+        }
+    }
+    false
 }
 
 fn decide(cells: &[Cell], holds: bool) -> Option<(Vec<Option<String>>, bool)> {
@@ -291,6 +323,9 @@ fn cells_of(markdown: &str) -> Option<Vec<Cell>> {
     }
     let mut cells = Vec::new();
     let mut scopes: Vec<usize> = Vec::new();
+    let mut groups: [Vec<usize>; 2] = Default::default();
+    let mut group_count = 0usize;
+    let mut tagged: Option<Tag> = None;
     let mut plain = String::new();
     let mut opaque = String::new();
     let mut depth = 0usize;
@@ -306,7 +341,7 @@ fn cells_of(markdown: &str) -> Option<Vec<Cell>> {
                 if depth > 0 {
                     opaque.push(held);
                 } else {
-                    flush(&mut cells, &mut plain);
+                    flush(&mut cells, &mut plain, &mut tagged);
                     cells.push(Cell::Held {
                         character: held,
                         at,
@@ -318,14 +353,14 @@ fn cells_of(markdown: &str) -> Option<Vec<Cell>> {
             LITERAL => characters.next(),
             OPAQUE_OPEN => {
                 if depth == 0 {
-                    flush(&mut cells, &mut plain);
+                    flush(&mut cells, &mut plain, &mut tagged);
                 }
                 depth += 1;
                 continue;
             }
             OPAQUE_CLOSE => {
                 if depth == 0 {
-                    flush(&mut cells, &mut plain);
+                    flush(&mut cells, &mut plain, &mut tagged);
                 } else {
                     depth -= 1;
                     if depth == 0 {
@@ -337,15 +372,31 @@ fn cells_of(markdown: &str) -> Option<Vec<Cell>> {
                 }
                 continue;
             }
-            SCOPE_OPEN | SCOPE_CLOSE if depth > 0 => continue,
+            SCOPE_OPEN | SCOPE_CLOSE | BOLD_OPEN..=ITALIC_CLOSE if depth > 0 => continue,
+            BOLD_OPEN..=ITALIC_CLOSE => {
+                flush(&mut cells, &mut plain, &mut tagged);
+                let open = &mut groups[usize::from(character >= ITALIC_OPEN)];
+                let group = if matches!(character, BOLD_OPEN | ITALIC_OPEN) {
+                    open.push(group_count);
+                    group_count += 1;
+                    Some(group_count - 1)
+                } else {
+                    open.pop()
+                };
+                tagged = Some(Tag {
+                    group,
+                    character: None,
+                });
+                continue;
+            }
             SCOPE_OPEN => {
-                flush(&mut cells, &mut plain);
+                flush(&mut cells, &mut plain, &mut tagged);
                 scopes.push(cells.len());
                 cells.push(Cell::Open { close: usize::MAX });
                 continue;
             }
             SCOPE_CLOSE => {
-                flush(&mut cells, &mut plain);
+                flush(&mut cells, &mut plain, &mut tagged);
                 if let Some(open) = scopes.pop() {
                     let close = cells.len();
                     cells[open] = Cell::Open { close };
@@ -363,7 +414,7 @@ fn cells_of(markdown: &str) -> Option<Vec<Cell>> {
             }
         }
     }
-    flush(&mut cells, &mut plain);
+    flush(&mut cells, &mut plain, &mut tagged);
     if cells.len() > PAIRING_CELL_LIMIT {
         return None;
     }
@@ -382,7 +433,13 @@ fn reference_len(text: &str) -> Option<usize> {
         .then(|| text.len() - rest.len() + digits + 1)
 }
 
-fn flush(cells: &mut Vec<Cell>, plain: &mut String) {
+struct Tag {
+    group: Option<usize>,
+    character: Option<char>,
+}
+
+fn flush(cells: &mut Vec<Cell>, plain: &mut String, tagged: &mut Option<Tag>) {
+    let mut tagging = tagged.take();
     let mut rest = plain.as_str();
     while let Some(character) = rest.chars().next() {
         if cells.len() > PAIRING_CELL_LIMIT {
@@ -401,6 +458,19 @@ fn flush(cells: &mut Vec<Cell>, plain: &mut String) {
         } else {
             Shown::Character(character)
         };
+        let delimiter = match shown {
+            Shown::Character(delimiter @ ('*' | '_')) => Some(delimiter),
+            _ => None,
+        };
+        match tagging.as_mut() {
+            Some(tag)
+                if delimiter.is_some()
+                    && tag.character.is_none_or(|kept| Some(kept) == delimiter) =>
+            {
+                tag.character = delimiter;
+            }
+            _ => tagging = None,
+        }
         let joins_run = matches!(shown, Shown::Character(next) if !matches!(next, '*' | '_' | '`'))
             && matches!(
                 cells.last(),
@@ -412,7 +482,9 @@ fn flush(cells: &mut Vec<Cell>, plain: &mut String) {
             }
         } else {
             cells.push(match shown {
-                Shown::Character(delimiter @ ('*' | '_')) => Cell::Delimiter(delimiter),
+                Shown::Character(delimiter @ ('*' | '_')) => {
+                    Cell::Delimiter(delimiter, tagging.as_ref().and_then(|tag| tag.group))
+                }
                 _ => Cell::Text {
                     first: shown,
                     last: shown,
@@ -445,7 +517,7 @@ fn shown(cell: &Cell, escaped: &[bool], index: usize, side: Side) -> Option<Show
             Side::First => *first,
             Side::Last => *last,
         }),
-        Cell::Delimiter(character) => Some(Shown::Character(*character)),
+        Cell::Delimiter(character, _) => Some(Shown::Character(*character)),
         Cell::Held { character, .. } => Some(if escaped[index] {
             Shown::Reference
         } else {
@@ -519,7 +591,7 @@ fn marker_runs(cells: &[Cell], escaped: &[bool], character: char) -> Vec<MarkerR
                 push(*first, None, true);
                 push(*last, None, true);
             }
-            Cell::Delimiter(delimiter) => push(Shown::Character(*delimiter), None, true),
+            Cell::Delimiter(delimiter, _) => push(Shown::Character(*delimiter), None, true),
             Cell::Held {
                 character: held, ..
             } => {
@@ -765,7 +837,7 @@ fn backtick_runs(
                     return runs.found;
                 }
             }
-            Cell::Delimiter(_) => {
+            Cell::Delimiter(..) => {
                 if runs.end() {
                     return runs.found;
                 }
@@ -810,6 +882,7 @@ struct Pairing<'a> {
     cells: &'a [Cell],
     escaped: Vec<bool>,
     consumed: Vec<bool>,
+    matched: Vec<(usize, usize, usize)>,
     blockers: Vec<bool>,
     broken: bool,
     work: isize,
@@ -823,6 +896,7 @@ impl<'a> Pairing<'a> {
             cells,
             escaped,
             consumed: vec![false; cells.len()],
+            matched: Vec::new(),
             blockers: vec![false; cells.len()],
             broken: false,
             work: isize::try_from(work).unwrap_or(isize::MAX),
@@ -840,7 +914,7 @@ impl<'a> Pairing<'a> {
 
     fn delimits(&self, index: usize, character: char) -> bool {
         match self.cells[index] {
-            Cell::Delimiter(delimiter) => delimiter == character,
+            Cell::Delimiter(delimiter, _) => delimiter == character,
             Cell::Held {
                 character: held, ..
             } => held == character && !self.escaped[index],
@@ -926,7 +1000,7 @@ impl<'a> Pairing<'a> {
     fn backticks_hiding_loose(&self) -> Vec<usize> {
         let mut loose_before = vec![0];
         for (index, cell) in self.cells.iter().enumerate() {
-            let loose = matches!(cell, Cell::Delimiter(_)) && !self.consumed[index];
+            let loose = matches!(cell, Cell::Delimiter(..)) && !self.consumed[index];
             loose_before.push(loose_before[index] + usize::from(loose));
         }
         self.code_spans(0, self.cells.len())
@@ -1231,6 +1305,7 @@ impl<'a> Pairing<'a> {
                             self.consumed[found.from + offset] = true;
                             self.consumed[found.end - 1 - offset] = true;
                         }
+                        self.matched.push((found.from, found.width, found.end));
                         self.lex(found.from + found.width, found.end - found.width)?;
                         before = None;
                         index = found.end;
@@ -1267,10 +1342,51 @@ impl<'a> Pairing<'a> {
         }
     }
 
+    fn mispaired(&self) -> bool {
+        let mut runs = vec![0; self.cells.len()];
+        let mut groups: HashMap<usize, (usize, Option<usize>, usize)> = HashMap::new();
+        let mut run = None;
+        let mut previous = None;
+        for (index, cell) in self.cells.iter().enumerate() {
+            let Cell::Delimiter(character, group) = *cell else {
+                previous = None;
+                continue;
+            };
+            if previous != Some(character) {
+                run = Some(run.map_or(0, |run| run + 1));
+            }
+            previous = Some(character);
+            let run = run.expect("a delimiter starts a run");
+            runs[index] = run;
+            let Some(group) = group else {
+                continue;
+            };
+            let (open, close, width) = groups.entry(group).or_insert((run, None, 0));
+            if *open == run {
+                *width += 1;
+            } else {
+                *close = Some(run);
+            }
+        }
+        let mut counts: HashMap<(usize, usize, usize), isize> = HashMap::new();
+        for &(open, close, width) in groups.values() {
+            if let Some(close) = close {
+                *counts.entry((open, close, width)).or_default() += 1;
+            }
+        }
+        for &(from, width, end) in &self.matched {
+            *counts
+                .entry((runs[from], runs[end - 1], width))
+                .or_default() -= 1;
+        }
+        counts.values().any(|&count| count != 0)
+    }
+
     fn escape_pairs(&mut self) -> Pairs<bool> {
         let cells = self.cells;
         loop {
             self.consumed.fill(false);
+            self.matched.clear();
             self.blockers.fill(false);
             self.broken = false;
             self.lex(0, cells.len())?;
@@ -1287,7 +1403,7 @@ impl<'a> Pairing<'a> {
                 .into_iter()
                 .filter(|&character| {
                     cells.iter().enumerate().any(|(index, cell)| {
-                        matches!(cell, Cell::Delimiter(delimiter) if *delimiter == character)
+                        matches!(cell, Cell::Delimiter(delimiter, _) if *delimiter == character)
                             && !self.consumed[index]
                     })
                 })
@@ -1296,8 +1412,8 @@ impl<'a> Pairing<'a> {
                 !stranded.is_empty()
                     && (index
                         .checked_sub(1)
-                        .is_some_and(|before| matches!(cells[before], Cell::Delimiter(_)))
-                        || matches!(cells.get(index + 1), Some(Cell::Delimiter(_))))
+                        .is_some_and(|before| matches!(cells[before], Cell::Delimiter(..)))
+                        || matches!(cells.get(index + 1), Some(Cell::Delimiter(..))))
             };
             let mut blocking: Vec<usize> = (0..cells.len())
                 .filter(|&index| {
@@ -1328,7 +1444,7 @@ impl<'a> Pairing<'a> {
                 self.escape_run(index);
             }
             if blocking.is_empty() {
-                return Ok(!stranded.is_empty() || self.broken);
+                return Ok(!stranded.is_empty() || self.broken || self.mispaired());
             }
         }
     }

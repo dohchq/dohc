@@ -2028,7 +2028,7 @@ fn cleanup_collection_relation_on_store(
             .ok_or(DomainError::StateCorrupt {
                 reason: "collection relation cleanup has no Markdown artifact seed",
             })?;
-        match doc.seed_collection_relation_markdown(seed) {
+        match doc.seed_collection_relation_markdown(seed, state.seed_schema_version) {
             Err(CollabError::MarkdownNotRepresentable) => {
                 return Ok(CollectionRelationCleanupExecution::Skipped);
             }

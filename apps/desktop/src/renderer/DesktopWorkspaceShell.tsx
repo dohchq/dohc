@@ -23,7 +23,7 @@ import {
 } from "../shortcuts/shortcutRegistry";
 import { hasBlockingModal } from "./modalFocus";
 import { SkeletonRows, SkeletonSlot } from "./ui/SkeletonRows";
-import { planNewApp } from "@dohc/workspace-core/app-source";
+import { newAppRoot, planNewApp } from "@dohc/workspace-core/app-source";
 import { isSharedWithMePath } from "@dohc/workspace-core/paths";
 import { ChevronRight, Eye, RefreshCw, Send, X } from "lucide-react";
 import {
@@ -6289,7 +6289,7 @@ function WorkspaceShell(props: {
     try {
       const { path: appRoot } = await bridge().createWorkspaceFolder({
         workspaceId,
-        relativePath: uniqueNewPath(files, folders, "New app"),
+        relativePath: newAppRoot([...files.map((file) => file.path), ...folders]),
         exclusive: true,
       });
       const plan = planNewApp({ appRoot, folder: { entryCount: 0 } });

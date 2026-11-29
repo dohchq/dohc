@@ -88,5 +88,7 @@ mod ydoc_pristine_settlement;
 mod ydoc_record_reject;
 #[path = "ydoc_settle_rebind.rs"]
 mod ydoc_settle_rebind;
+#[path = "ydoc_settle_temp.rs"]
+mod ydoc_settle_temp;
 #[path = "ydoc_successor_settlement.rs"]
 mod ydoc_successor_settlement;

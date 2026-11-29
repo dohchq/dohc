@@ -917,3 +917,28 @@ it("binds UTF-8 bytes without stripping a BOM or replacing invalid input", () =>
     base.destroy();
   }
 });
+
+it("two readers that take in the same outside save write it once, and different saves under different clients", () => {
+  const checkpoint = Y.encodeStateAsUpdate(markdownToYDoc("Before\n\n- parent\n  - child\n"));
+  const fold = (source: string) => {
+    const result = reader.construct({ ...context, source, checkpoint });
+    if (result.kind !== "accepted") throw Error(JSON.stringify(result));
+    return result.delta;
+  };
+  const writers = (update: Uint8Array) => [
+    ...Y.decodeStateVector(Y.encodeStateVectorFromUpdate(update)).keys(),
+  ];
+  const source = "A *changed* line\n\n- parent\n  - child\n";
+  const [mine, theirs, other] = [
+    fold(source),
+    fold(source),
+    fold("Another *change*\n\n- parent\n  - child\n"),
+  ];
+  expect(theirs).toEqual(mine);
+  expect(writers(mine)).toHaveLength(1);
+  expect(writers(other)).not.toEqual(writers(mine));
+  const merged = new Y.Doc({ gc: false });
+  for (const update of [checkpoint, mine, theirs]) Y.applyUpdate(merged, update);
+  expect(yDocToMarkdown(merged)).toBe(yDocToMarkdown(markdownToYDoc(source)));
+  merged.destroy();
+});

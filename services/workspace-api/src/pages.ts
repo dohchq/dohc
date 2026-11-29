@@ -68,7 +68,18 @@ function field(id: string, label: string, attributes: string): string {
 // and offer no plain verification link.
 const CLOSED = "closed";
 
-export function signInPage(options: { next?: string } = {}): string {
+const DOWNLOAD_URL = "https://dohc.computer/#downloads";
+const SELF_HOST_DEFAULT_NAME = "dohc";
+
+function newHere(next: string | undefined, serverName: string | undefined): string {
+  const openedFromServerAddress = next === undefined || next === "/account";
+  if (!openedFromServerAddress) return "";
+  const server = serverName && serverName !== SELF_HOST_DEFAULT_NAME ? serverName : "This server";
+  return `<div class="intro"><p>${escapeHtml(server)} syncs and shares your dohc workspaces.</p>
+<p>New here? <a href="${DOWNLOAD_URL}">Download dohc</a>, then choose Connect server in the app.</p></div>`;
+}
+
+export function signInPage(options: { next?: string; serverName?: string } = {}): string {
   const next = options.next;
   const signUpHref = next
     ? `/account/sign-up?next=${encodeURIComponent(next)}`
@@ -78,6 +89,7 @@ export function signInPage(options: { next?: string } = {}): string {
     page: "sign-in",
     data: { next },
     main: `<h1>Sign in to dohc</h1>
+${newHere(next, options.serverName)}
 <form id="form">
 ${field("email", "Email", 'type="email" name="email" autocomplete="username" required autofocus')}
 ${field("password", "Password", 'type="password" name="password" autocomplete="current-password" required')}
@@ -88,13 +100,16 @@ ${STATUS}
   });
 }
 
-export function signUpPage(options: { next?: string; closed?: boolean } = {}): string {
+export function signUpPage(
+  options: { next?: string; closed?: boolean; serverName?: string } = {},
+): string {
   const { next, closed } = options;
   return shell({
     title: "Create an account",
     page: "sign-up",
     data: { next },
     main: `<h1>Create your dohc account</h1>
+${newHere(next, options.serverName)}
 <form id="form">
 ${closed ? "" : field("name", "Name", 'type="text" name="name" autocomplete="name" required autofocus')}
 ${field("email", "Email", `type="email" name="email" autocomplete="username" required${closed ? " autofocus" : ""}`)}
@@ -277,6 +292,7 @@ ${STATUS}`,
 export function accountPage(
   user: { name: string; email: string; emailVerified: boolean },
   closed = false,
+  serverName?: string,
 ): string {
   return shell({
     title: "Your account",
@@ -293,6 +309,7 @@ ${
     : `<p>Until you verify this address, other people cannot share work with you at it.</p>
 <button type="button" id="resend" class="secondary">Send a verification link</button>`
 }
+${newHere(undefined, serverName)}
 ${STATUS}
 <p class="links"><a href="/account/forgot-password">Change your password</a><a href="/device">Connect a device</a></p>
 <button type="button" id="sign-out" class="secondary">Sign out</button>`,

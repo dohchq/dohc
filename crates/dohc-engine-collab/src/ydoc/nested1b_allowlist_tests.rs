@@ -31,7 +31,7 @@ fn nested1b_disagreeing_readings_hold() {
         assert!(successor(source).is_err(), "{source:?}");
         assert!(
             Ydoc::wire()
-                .seed_collection_relation_markdown(source)
+                .seed_collection_relation_markdown(source, 1)
                 .is_err(),
             "{source:?}"
         );
@@ -52,7 +52,7 @@ fn nested1b_multiline_setext_and_any_reading_item_blocks_hold() {
         assert!(successor(source).is_err(), "{source:?}");
         assert!(
             Ydoc::wire()
-                .seed_collection_relation_markdown(source)
+                .seed_collection_relation_markdown(source, 1)
                 .is_err(),
             "{source:?}"
         );
@@ -66,7 +66,7 @@ fn nested1b_dash_setext_continuations_hold() {
         assert!(successor(source).is_err(), "{source:?}");
         assert!(
             Ydoc::wire()
-                .seed_collection_relation_markdown(source)
+                .seed_collection_relation_markdown(source, 1)
                 .is_err(),
             "{source:?}"
         );
@@ -86,7 +86,7 @@ fn nested1b_desktop_block_starts_hold() {
         assert!(successor(source).is_err(), "{source:?}");
         assert!(
             Ydoc::wire()
-                .seed_collection_relation_markdown(source)
+                .seed_collection_relation_markdown(source, 1)
                 .is_err(),
             "{source:?}"
         );
@@ -104,7 +104,7 @@ fn nested1b_fence_tracking_cannot_hide_blocks() {
         assert!(successor(source).is_err(), "{source:?}");
         assert!(
             Ydoc::wire()
-                .seed_collection_relation_markdown(source)
+                .seed_collection_relation_markdown(source, 1)
                 .is_err(),
             "{source:?}"
         );
@@ -156,7 +156,7 @@ fn nested1b_flat_unsupported_marker_keeps_builder_refusal() {
     assert!(!refused_fold_item_bodies(&blocks));
     assert!(successor(source).is_err());
     assert!(Ydoc::wire()
-        .seed_collection_relation_markdown(source)
+        .seed_collection_relation_markdown(source, 1)
         .is_err());
 }
 
@@ -331,7 +331,7 @@ fn production_docs(source: &str) -> [Ydoc; 2] {
     doc.apply(&successor.update).unwrap();
     let relation = Ydoc::wire();
     relation
-        .seed_collection_relation_markdown(source)
+        .seed_collection_relation_markdown(source, 1)
         .unwrap_or_else(|error| panic!("relation {source:?}: {error}"));
     [doc, relation]
 }
@@ -371,7 +371,7 @@ fn nested1b_positive_grammar_and_strict_admission_remains_off() {
         assert_eq!(fixture["builders"].as_array().unwrap().len(), 0);
         assert!(successor(source).is_err());
         assert!(Ydoc::wire()
-            .seed_collection_relation_markdown(source)
+            .seed_collection_relation_markdown(source, 1)
             .is_err());
     }
     for (source, fixture) in sources
@@ -576,7 +576,7 @@ fn nested1b_positive_inline_allowlist_on_both_builders() {
         assert!(successor(source).is_err(), "{source:?}");
         assert!(
             Ydoc::wire()
-                .seed_collection_relation_markdown(source)
+                .seed_collection_relation_markdown(source, 1)
                 .is_err(),
             "{source:?}"
         );
@@ -691,7 +691,7 @@ fn nested1b_export_differential_witnesses() {
         assert!(successor(source).is_err(), "{source:?}");
         assert!(
             Ydoc::wire()
-                .seed_collection_relation_markdown(source)
+                .seed_collection_relation_markdown(source, 1)
                 .is_err(),
             "{source:?}"
         );

@@ -14,7 +14,8 @@
     "./live-frame": "./src/liveFrame.ts",
     "./limits": "./src/limits.ts",
     "./live-connection": "./src/liveConnection.ts",
-    "./named-session-check": "./src/namedSessionCheck.ts"
+    "./named-session-check": "./src/namedSessionCheck.ts",
+    "./seed-client": "./src/seedClient.ts"
   },
   "scripts": {
     "test": "vitest run",

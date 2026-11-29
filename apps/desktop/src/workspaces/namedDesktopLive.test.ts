@@ -615,9 +615,15 @@ it("does not guess why when the host gives a refusal dohc does not know", async 
   });
 });
 
-it("keeps waiting for the host after a refusal without a host answer", async () => {
+it.each([
+  ["answers 404", () => Promise.resolve(Response.json({ ok: false }, { status: 404 }))],
+  [
+    "holds the open past its deadline",
+    () => Promise.reject(new DOMException("The operation timed out.", "TimeoutError")),
+  ],
+])("says the relay is not ready for the file when it %s", async (_case, answer) => {
   const f = fixture();
-  f.request.mockResolvedValueOnce(Response.json({ ok: false }, { status: 404 }));
+  f.request.mockImplementationOnce(answer);
   await expect(
     f.capture.openYDocSession({
       path: "docs/a.md",
@@ -629,8 +635,22 @@ it("keeps waiting for the host after a refusal without a host answer", async () 
       state: "failed",
       message: "dohc could not open this file for editing.",
       reason: "The server did not start live editing for this page.",
+      relayNotReady: true,
     },
   });
+});
+
+it.each([
+  ["the relay answers 503", () => Promise.resolve(new Response(null, { status: 503 }))],
+  ["the connection fails", () => Promise.reject(new TypeError("offline"))],
+])("does not say the relay is not ready for the file when %s", async (_case, answer) => {
+  const f = fixture();
+  f.request.mockImplementationOnce(answer);
+  const error = await f.capture
+    .openYDocSession({ path: "docs/a.md", contentKind: "richdoc", onRemoteUpdate: vi.fn() })
+    .catch((caught: unknown) => caught);
+  expect(error).toMatchObject({ waiting: { state: "failed" } });
+  expect((error as SharedDocumentWaitingError).waiting.relayNotReady).toBeUndefined();
 });
 
 it.each(Object.entries(LIVE_CONNECTION_LIMIT_MESSAGES))(
