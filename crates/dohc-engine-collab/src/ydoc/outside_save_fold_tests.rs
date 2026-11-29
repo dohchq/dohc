@@ -543,8 +543,13 @@ fn where_the_comparisons_could_disagree_the_direct_one_keeps_nothing_json_would_
 
 fn fold_work(doc: &Ydoc, markdown: &str) -> FoldWork {
     FOLD_WORK.with(|work| work.set(FoldWork::default()));
-    doc.rewrite_content_to_markdown_for_fold(ContentKind::Richdoc, markdown)
-        .expect(markdown);
+    doc.rewrite_content_to_markdown_checked::<true>(
+        ContentKind::Richdoc,
+        markdown,
+        MarkdownReading::Projection,
+        FileFold::Strict,
+    )
+    .expect(markdown);
     FOLD_WORK.with(|work| work.get())
 }
 
@@ -827,4 +832,75 @@ fn a_line_holding_a_string_embed_is_replaced_rather_than_edited() {
     doc.rewrite_content_to_markdown_for_fold(ContentKind::Richdoc, markdown)
         .expect(markdown);
     assert_eq!(body_json(&doc), body_json(&folded(markdown)));
+}
+
+fn writers(update: &[u8]) -> Vec<u64> {
+    let update = Update::decode_v1(update).expect("an update");
+    let mut clients: Vec<u64> = update.state_vector().iter().map(|(c, _)| c.get()).collect();
+    clients.sort_unstable();
+    clients
+}
+
+fn elsewhere(doc: &Ydoc) -> Ydoc {
+    let copy = Ydoc::wire();
+    copy.apply(&doc.encode_full_state()).expect("the copy");
+    copy
+}
+
+fn fold(doc: &Ydoc, kind: ContentKind, file: &str) -> Vec<u8> {
+    doc.rewrite_content_to_markdown_for_fold(kind, file)
+        .expect(file)
+}
+
+#[test]
+fn two_computers_that_take_in_the_same_outside_save_write_it_once() {
+    for (kind, before, saved) in [
+        (ContentKind::Richdoc, note(20, ""), note(20, " Edited.")),
+        (
+            ContentKind::Plaintext,
+            "one\ntwo\n".to_owned(),
+            "one\nthree\n".to_owned(),
+        ),
+    ] {
+        let base = Ydoc::wire();
+        fold(&base, kind, &before);
+        let (here, there) = (elsewhere(&base), elsewhere(&base));
+        let (mine, theirs) = (fold(&here, kind, &saved), fold(&there, kind, &saved));
+        assert_eq!(mine, theirs, "{kind:?}");
+        here.apply(&theirs).expect("their fold");
+        assert_eq!(here.project(kind).unwrap().content, saved, "{kind:?}");
+    }
+}
+
+#[test]
+fn different_outside_saves_onto_one_note_never_share_a_writer() {
+    let base = folded(&note(20, ""));
+    let edited = note(20, " Edited.");
+    let fewer = edited.replacen(
+        "Paragraph 3 says something ordinary about the week.\n\n",
+        "",
+        1,
+    );
+    let writer = |file: &str| writers(&fold(&elsewhere(&base), ContentKind::Richdoc, file));
+    let (one, other, shorter) = (
+        writer(&edited),
+        writer(&note(20, " Changed.")),
+        writer(&fewer),
+    );
+    assert_eq!(one.len(), 1);
+    assert_ne!(one, other);
+    assert_ne!(one, shorter);
+    let doc = elsewhere(&base);
+    let first = writers(&fold(&doc, ContentKind::Richdoc, &edited));
+    fold(&doc, ContentKind::Richdoc, &note(20, ""));
+    let again = writers(&fold(&doc, ContentKind::Richdoc, &edited));
+    assert_ne!(first, again);
+    assert_eq!(doc.project_richdoc().unwrap(), edited);
+    let merged = elsewhere(&base);
+    for file in [&edited, &note(20, " Changed.")] {
+        merged
+            .apply(&fold(&elsewhere(&base), ContentKind::Richdoc, file))
+            .expect("a fold");
+    }
+    merged.project_richdoc().expect("the merged note reads");
 }

@@ -147,6 +147,26 @@ function refused(error: unknown): Refused {
   if (!(error instanceof Refusal)) throw error;
   return { kind: "refused", reason: error.reason };
 }
+const FOLD_PLACEHOLDER_CLIENT = 4_428_881_043_807_150;
+const READER_FOLD_CLIENT_DOMAIN = utf8.encode("dohc:ydoc-reader-fold-client:v1");
+/** One client per checkpoint state and fold, so two readers that construct the same fold write the same items. */
+function readerFoldClientId(vector: Uint8Array, placeholder: Uint8Array): number {
+  const parts: Uint8Array[] = [READER_FOLD_CLIENT_DOMAIN];
+  for (const field of [vector, placeholder]) {
+    const length = new Uint8Array(8);
+    new DataView(length.buffer).setBigUint64(0, BigInt(field.length));
+    parts.push(length, field);
+  }
+  const bytes = new Uint8Array(parts.reduce((total, part) => total + part.length, 0));
+  let at = 0;
+  for (const part of parts) {
+    bytes.set(part, at);
+    at += part.length;
+  }
+  const hashed = digest(bytes);
+  const value = new DataView(hashed.buffer, hashed.byteOffset).getBigUint64(0) & ((1n << 53n) - 1n);
+  return Math.max(1, Number(value));
+}
 function setIfChanged(meta: Y.Map<unknown>, key: string, value: unknown): void {
   if (meta.get(key) !== value) meta.set(key, value);
 }
@@ -190,111 +210,146 @@ export function createEngineMarkdownReader(policy: OrderedLiveUpdateCutPolicy) {
       stateVector: Y.encodeStateVector(doc),
     };
   }
+  function constructed<T>(
+    input: EngineMarkdownInput,
+    source: string,
+    clientID: number | undefined,
+    finish: (
+      delta: Uint8Array,
+      doc: Y.Doc,
+      before: Uint8Array,
+      canonical: string,
+      native: boolean,
+    ) => T,
+  ): T {
+    let doc: Y.Doc | undefined, imported: Y.Doc | undefined;
+    try {
+      doc = new Y.Doc({ gc: false });
+      if (clientID !== undefined) doc.clientID = clientID;
+      Y.applyUpdate(doc, input.checkpoint);
+      checkCapacity(doc, policy);
+      requireReading(
+        doc.getMap("meta").get("schemaVersion") === DOHC_SCHEMA_VERSION,
+        "invalid-schema",
+      );
+      const before = Y.encodeStateVector(doc);
+      const updates: Uint8Array[] = [];
+      doc.on("update", (update: Uint8Array) => updates.push(update));
+      // The blocks pair with the elements, and a reading leaves empty shells out.
+      deleteEmptyShells(doc.getXmlFragment("body"));
+      imported = importSource(source, policy);
+      const target = root(imported);
+      checkRoot(target);
+      const beforeRoot = root(doc),
+        fragment = doc.getXmlFragment("body");
+      // Reuse equal prefix/suffix blocks, as document-edit does outside its changed range.
+      const mapping = new Map<Y.XmlElement, typeof target>();
+      const elements = fragment.toArray();
+      let prefix = 0,
+        suffix = 0;
+      while (
+        prefix < Math.min(beforeRoot.childCount, target.childCount) &&
+        beforeRoot.child(prefix).eq(target.child(prefix))
+      ) {
+        mapping.set(elements[prefix] as Y.XmlElement, target.child(prefix));
+        prefix++;
+      }
+      while (
+        suffix < Math.min(beforeRoot.childCount, target.childCount) - prefix &&
+        beforeRoot
+          .child(beforeRoot.childCount - suffix - 1)
+          .eq(target.child(target.childCount - suffix - 1))
+      ) {
+        mapping.set(
+          elements[elements.length - suffix - 1] as Y.XmlElement,
+          target.child(target.childCount - suffix - 1),
+        );
+        suffix++;
+      }
+      const sourceValues = getDohcYDocFrontmatter(imported),
+        oldValues = getDohcYDocFrontmatter(doc);
+      const meta = doc.getMap("meta"),
+        sourceMeta = imported.getMap("meta"),
+        frontmatter = doc.getMap("frontmatter");
+      const canonical = yDocToMarkdown(imported);
+      const native = input.nativeFold === true;
+      if (native)
+        requireReading(
+          !meta.has("dohcMarkdownSourceReader") &&
+            (source === canonical || omitsFinalMarkdownNewline(source, canonical)),
+          "reading-mismatch",
+        );
+      doc.transact(() => {
+        updateYFragment(doc!, fragment, target, { mapping, isOMark: new Map() });
+        for (const key of frontmatter.keys())
+          if (!Object.hasOwn(sourceValues, key)) frontmatter.delete(key);
+        writeFrontmatterMap(
+          frontmatter,
+          Object.fromEntries(
+            Object.entries(sourceValues).filter(
+              ([key, value]) =>
+                !Object.hasOwn(oldValues, key) || !sameFrontmatterValue(value, oldValues[key]),
+            ),
+          ),
+        );
+        for (const key of [FRONTMATTER_SOURCE_META_KEY, MARKDOWN_CRLF_META_KEY]) {
+          if (sourceMeta.has(key)) setIfChanged(meta, key, sourceMeta.get(key));
+          else meta.delete(key);
+        }
+        recordFrontmatterSourceItems(frontmatter, meta);
+        if (native) {
+          for (const key of [
+            "dohcMarkdownSource",
+            "dohcMarkdownSourceSha256",
+            "dohcMarkdownSourceProjectionSha256",
+            "dohcMarkdownSourceReader",
+          ])
+            meta.delete(key);
+        } else {
+          setIfChanged(meta, "dohcMarkdownSource", source);
+          setIfChanged(meta, "dohcMarkdownSourceSha256", sha(input.source));
+          setIfChanged(meta, "dohcMarkdownSourceProjectionSha256", textSha(canonical));
+          setIfChanged(meta, "dohcMarkdownSourceReader", 1);
+        }
+      });
+      // The changed blocks add to the note; refuse before the journal copies it again.
+      checkCapacity(doc, policy);
+      compareReadings(doc, imported);
+      // Full-state encoding repeats historical deletes even for a no-op; keep only this construction's updates.
+      const delta = Y.diffUpdate(Y.mergeUpdates(updates), before);
+      return finish(delta, doc, before, canonical, native);
+    } finally {
+      doc?.destroy();
+      imported?.destroy();
+    }
+  }
   return {
     construct(input: EngineMarkdownInput): EngineMarkdownConstruction {
-      let doc: Y.Doc | undefined, imported: Y.Doc | undefined;
       try {
-        const checked = checkInput(input),
-          source = checked.source;
-        input = checked.input;
-        doc = new Y.Doc({ gc: false });
-        Y.applyUpdate(doc, input.checkpoint);
-        checkCapacity(doc, policy);
-        requireReading(
-          doc.getMap("meta").get("schemaVersion") === DOHC_SCHEMA_VERSION,
-          "invalid-schema",
+        const { source, input: checked } = checkInput(input);
+        const placeholder = constructed(
+          checked,
+          source,
+          FOLD_PLACEHOLDER_CLIENT,
+          (delta, _, before) => ({
+            delta,
+            before,
+          }),
         );
-        const before = Y.encodeStateVector(doc);
-        const updates: Uint8Array[] = [];
-        doc.on("update", (update: Uint8Array) => updates.push(update));
-        // The blocks pair with the elements, and a reading leaves empty shells out.
-        deleteEmptyShells(doc.getXmlFragment("body"));
-        imported = importSource(source, policy);
-        const target = root(imported);
-        checkRoot(target);
-        const beforeRoot = root(doc),
-          fragment = doc.getXmlFragment("body");
-        // Reuse equal prefix/suffix blocks, as document-edit does outside its changed range.
-        const mapping = new Map<Y.XmlElement, typeof target>();
-        const elements = fragment.toArray();
-        let prefix = 0,
-          suffix = 0;
-        while (
-          prefix < Math.min(beforeRoot.childCount, target.childCount) &&
-          beforeRoot.child(prefix).eq(target.child(prefix))
-        ) {
-          mapping.set(elements[prefix] as Y.XmlElement, target.child(prefix));
-          prefix++;
-        }
-        while (
-          suffix < Math.min(beforeRoot.childCount, target.childCount) - prefix &&
-          beforeRoot
-            .child(beforeRoot.childCount - suffix - 1)
-            .eq(target.child(target.childCount - suffix - 1))
-        ) {
-          mapping.set(
-            elements[elements.length - suffix - 1] as Y.XmlElement,
-            target.child(target.childCount - suffix - 1),
-          );
-          suffix++;
-        }
-        const sourceValues = getDohcYDocFrontmatter(imported),
-          oldValues = getDohcYDocFrontmatter(doc);
-        const meta = doc.getMap("meta"),
-          sourceMeta = imported.getMap("meta"),
-          frontmatter = doc.getMap("frontmatter");
-        const canonical = yDocToMarkdown(imported);
-        const native = input.nativeFold === true;
-        if (native)
-          requireReading(
-            !meta.has("dohcMarkdownSourceReader") &&
-              (source === canonical || omitsFinalMarkdownNewline(source, canonical)),
-            "reading-mismatch",
-          );
-        doc.transact(() => {
-          updateYFragment(doc!, fragment, target, { mapping, isOMark: new Map() });
-          for (const key of frontmatter.keys())
-            if (!Object.hasOwn(sourceValues, key)) frontmatter.delete(key);
-          writeFrontmatterMap(
-            frontmatter,
-            Object.fromEntries(
-              Object.entries(sourceValues).filter(
-                ([key, value]) =>
-                  !Object.hasOwn(oldValues, key) || !sameFrontmatterValue(value, oldValues[key]),
-              ),
-            ),
-          );
-          for (const key of [FRONTMATTER_SOURCE_META_KEY, MARKDOWN_CRLF_META_KEY]) {
-            if (sourceMeta.has(key)) setIfChanged(meta, key, sourceMeta.get(key));
-            else meta.delete(key);
-          }
-          recordFrontmatterSourceItems(frontmatter, meta);
-          if (native) {
-            for (const key of [
-              "dohcMarkdownSource",
-              "dohcMarkdownSourceSha256",
-              "dohcMarkdownSourceProjectionSha256",
-              "dohcMarkdownSourceReader",
-            ])
-              meta.delete(key);
-          } else {
-            setIfChanged(meta, "dohcMarkdownSource", source);
-            setIfChanged(meta, "dohcMarkdownSourceSha256", sha(input.source));
-            setIfChanged(meta, "dohcMarkdownSourceProjectionSha256", textSha(canonical));
-            setIfChanged(meta, "dohcMarkdownSourceReader", 1);
-          }
-        });
-        // The changed blocks add to the note; refuse before the journal copies it again.
-        checkCapacity(doc, policy);
-        compareReadings(doc, imported);
-        // Full-state encoding repeats historical deletes even for a no-op; keep only this construction's updates.
-        const delta = Y.diffUpdate(Y.mergeUpdates(updates), before);
-        return { ...validate(input, delta, doc, canonical, native), delta };
+        const taken = Y.decodeStateVector(placeholder.before);
+        const derived = readerFoldClientId(placeholder.before, placeholder.delta);
+        const free = !taken.has(FOLD_PLACEHOLDER_CLIENT) && !taken.has(derived);
+        return constructed(
+          checked,
+          source,
+          free ? derived : undefined,
+          (delta, doc, _, canonical, native) => ({
+            ...validate(checked, delta, doc, canonical, native),
+            delta,
+          }),
+        );
       } catch (error) {
         return refused(error);
-      } finally {
-        doc?.destroy();
-        imported?.destroy();
       }
     },
     prove(input: EngineMarkdownInput): EngineMarkdownProof {

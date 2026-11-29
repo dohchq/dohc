@@ -301,6 +301,7 @@ const SUCCESSOR_CLIENT_DOMAIN: &[u8] = b"dohc:ydoc-successor-client:v1";
 const SEED_CLIENT_DOMAIN: &[u8] = b"dohc:ydoc-seed-client:v1";
 const SEED_CLIENT_FORMAT_TWO_DOMAIN: &[u8] = b"dohc:ydoc-seed-client:v1-format2";
 const SCHEMA_VERSION_CLIENT_DOMAIN: &[u8] = b"dohc:ydoc-schema-version-client:v1";
+const FOLD_CLIENT_DOMAIN: &[u8] = b"dohc:ydoc-fold-client:v1";
 
 /// The Yjs client an editor seeds `key`'s lineage under, from the head it
 /// seeds.
@@ -357,6 +358,23 @@ fn schema_version_client_id(key: &crate::DocKey) -> u32 {
     }
     let digest = hash.finalize();
     u32::from_be_bytes([digest[0], digest[1], digest[2], digest[3]]).max(1)
+}
+
+const FOLD_PLACEHOLDER_CLIENT: u64 = 4_428_881_043_807_150;
+
+/// The client a fold is written under: one per note state and fold, read off
+/// the fold as written under [`FOLD_PLACEHOLDER_CLIENT`].
+fn fold_client_id(vector: &[u8], deletes: &[u8], placeholder: &[u8]) -> u64 {
+    let mut hash = Sha256::new();
+    hash.update(FOLD_CLIENT_DOMAIN);
+    for field in [vector, deletes, placeholder] {
+        hash.update(u64::try_from(field.len()).unwrap_or(u64::MAX).to_be_bytes());
+        hash.update(field);
+    }
+    let digest = hash.finalize();
+    let mut bytes = [0; 8];
+    bytes.copy_from_slice(&digest[..8]);
+    (u64::from_be_bytes(bytes) & ((1_u64 << 53) - 1)).max(1)
 }
 
 /// The deterministic identity of one fresh successor lineage.
@@ -1866,17 +1884,40 @@ impl Ydoc {
 
     /// Rewrite a file fold, refusing nested items and quote-depth overflow
     /// before mutation. A new fold invalidates the previous exact-source witness.
+    ///
+    /// The fold is written under a client derived from the note's state and
+    /// the fold itself, so two computers that fold the same file onto the same
+    /// note write the same items, and their copies merge as one.
     pub fn rewrite_content_to_markdown_for_fold(
         &self,
         content_kind: ContentKind,
         markdown: &str,
     ) -> Result<Vec<u8>, CollabError> {
-        self.rewrite_content_to_markdown_checked::<true>(
-            content_kind,
-            markdown,
-            MarkdownReading::Projection,
-            FileFold::Strict,
-        )
+        let state = self.encode_full_state();
+        let fold = |client: u64| {
+            self.staged_under(client, &state)?.rewrite_in_place::<true>(
+                content_kind,
+                markdown,
+                MarkdownReading::Projection,
+                FileFold::Strict,
+            )
+        };
+        let own = self.doc.client_id().get();
+        let vector = self.state_vector();
+        let free = |client: u64| client != own && vector.get(&yrs::ClientID::new(client)) == 0;
+        let update = if self.has_pending_dependencies() || !free(FOLD_PLACEHOLDER_CLIENT) {
+            fold(own)?
+        } else {
+            let placeholder = fold(FOLD_PLACEHOLDER_CLIENT)?;
+            let derived = fold_client_id(
+                &self.encode_state_vector(),
+                &self.encode_delete_set(),
+                &placeholder,
+            );
+            fold(if free(derived) { derived } else { own })?
+        };
+        self.apply(&update)?;
+        Ok(update)
     }
 
     /// Check a reader fold on a clone. Reader witnesses cannot authorize this path.
@@ -2024,16 +2065,16 @@ impl Ydoc {
         if !WIRE_SEED || self.body_sequence_roots().is_none() {
             return self.rewrite_in_place::<WIRE_SEED>(content_kind, markdown, reading, fold);
         }
-        let staged = self.staged_under(self.doc.client_id())?;
+        let staged = self.staged_under(self.doc.client_id().get(), &self.encode_full_state())?;
         let update = staged.rewrite_in_place::<true>(content_kind, markdown, reading, fold)?;
         self.apply(&update)?;
         Ok(update)
     }
 
-    fn staged_under(&self, client: yrs::ClientID) -> Result<Ydoc, CollabError> {
-        let mut staged = Ydoc::with_client_id(client.get());
+    fn staged_under(&self, client: u64, state: &[u8]) -> Result<Ydoc, CollabError> {
+        let mut staged = Ydoc::with_client_id(client);
         staged.reads_body_sequence = self.reads_body_sequence;
-        staged.apply(&self.encode_full_state())?;
+        staged.apply(state)?;
         Ok(staged)
     }
 
