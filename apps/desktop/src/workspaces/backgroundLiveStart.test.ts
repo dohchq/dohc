@@ -535,6 +535,31 @@ describe("background live start", () => {
     expect(started).toEqual([]);
   });
 
+  it("asks who wrote a note capture sees again while its pulled start is running", async () => {
+    let catchUp!: () => void;
+    const caughtUp = new Promise<void>((resolve) => {
+      catchUp = resolve;
+    });
+    let asked = 0;
+    const { queue, started } = setup({
+      catchUp: async () => {
+        await caughtUp;
+        return true;
+      },
+      writtenOnlyByThisAccount: async () => {
+        asked += 1;
+        return true;
+      },
+    });
+    queue.pulled("w", ["a.md"]);
+    await vi.advanceTimersByTimeAsync(QUIET);
+    queue.note("w", ["a.md"]);
+    catchUp();
+    await vi.advanceTimersByTimeAsync(QUIET + 10 * GAP);
+    expect(asked).toBe(2);
+    expect(started).toEqual([]);
+  });
+
   it("asks who wrote a note capture is already starting when a pull brings it", async () => {
     let catchUp!: () => void;
     const caughtUp = new Promise<void>((resolve) => {

@@ -209,12 +209,18 @@ export function createBackgroundLiveStart(
       if (liveDocumentKindForPath(path) !== "richdoc") continue;
       if (classifyEngineFilePathForRead(path, process.platform).kind !== "tracked") continue;
       const key = keyOf(workspaceId, path);
-      if (pulled && inFlight && keyOf(inFlight.note.workspaceId, inFlight.note.path) === key)
-        inFlight.note.pulled = true;
+      const starting =
+        inFlight && keyOf(inFlight.note.workspaceId, inFlight.note.path) === key
+          ? inFlight.note
+          : undefined;
+      if (pulled && starting) starting.pulled = true;
       const existing = queued.get(key);
       if (!existing && queued.size >= BACKGROUND_LIVE_START_MAX_QUEUED) continue;
       accepted = true;
-      const wasPulled = existing?.pulled === true || deferred.get(key)?.pulled === true;
+      const wasPulled =
+        existing?.pulled === true ||
+        deferred.get(key)?.pulled === true ||
+        starting?.pulled === true;
       deferred.delete(key);
       queued.set(key, { workspaceId, path, pulled: pulled || wasPulled });
     }
