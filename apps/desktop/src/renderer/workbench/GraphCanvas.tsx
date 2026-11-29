@@ -43,6 +43,19 @@ const BURST = 3,
   FLOW_FRAME_MS = 28;
 const CURVE_SAMPLES = Array.from({ length: 17 }, (_, i) => i / 16);
 
+function missesView([x1, y1, x2, y2]: readonly number[], width: number, height: number): boolean {
+  const [left, top, right, bottom] = [-8, -8, width + 8, height + 8];
+  const side = (x: number, y: number) =>
+    Math.sign((x2! - x1!) * (y - y1!) - (y2! - y1!) * (x - x1!));
+  return (
+    (x1! < left && x2! < left) ||
+    (y1! < top && y2! < top) ||
+    (x1! > right && x2! > right) ||
+    (y1! > bottom && y2! > bottom) ||
+    Math.abs(side(left, top) + side(right, top) + side(left, bottom) + side(right, bottom)) === 4
+  );
+}
+
 export type ApprovalSurge = { nonce: number; edges: readonly (readonly [string, string])[] };
 
 export type CanvasNode = {
@@ -673,7 +686,7 @@ export function createGraphRenderer(
       sceneValid = false;
       for (const layer of scene) Object.assign(layer.canvas, size);
     }
-    const layers = flowing && size.width > 0 && size.height > 0 ? scene : null;
+    const layers = flowing ? scene : null;
     const labelsFading =
       flowing && sceneValid
         ? false
@@ -700,7 +713,13 @@ export function createGraphRenderer(
   }
 
   function ambient(): boolean {
-    return options.display.motion === "ambient" && !reduced && ctx !== null;
+    return (
+      options.display.motion === "ambient" &&
+      !reduced &&
+      ctx !== null &&
+      canvas.width > 0 &&
+      canvas.height > 0
+    );
   }
 
   function drawFlows(now: number, ctx: CanvasRenderingContext2D): boolean {
@@ -755,18 +774,13 @@ export function createGraphRenderer(
         x2 = sx(t),
         y2 = sy(t);
       const curved = visuals.isCurvedEdge(useCurved, style[l]!);
-      const side = (x: number, y: number) => Math.sign((x2 - x1) * (y - y1) - (y2 - y1) * (x - x1));
-      const inView = ([x, y]: readonly number[]) =>
-        x! > -8 && y! > -8 && x! < width + 8 && y! < height + 8;
-      if (
-        curved
-          ? !CURVE_SAMPLES.some((u) => inView(visuals.quadAt([x1, y1, x2, y2], u)))
-          : (x1 < 0 && x2 < 0) ||
-            (y1 < 0 && y2 < 0) ||
-            (x1 > width && x2 > width) ||
-            (y1 > height && y2 > height) ||
-            Math.abs(side(0, 0) + side(width, 0) + side(0, height) + side(width, height)) === 4
-      )
+      const path = curved
+        ? CURVE_SAMPLES.map((u) => visuals.quadAt([x1, y1, x2, y2], u).slice(0, 2))
+        : [
+            [x1, y1],
+            [x2, y2],
+          ];
+      if (path.slice(1).every((end, i) => missesView([...path[i]!, ...end], width, height)))
         continue;
       const dist = Math.hypot(x2 - x1, y2 - y1);
       const start = outerR(s) + 2,

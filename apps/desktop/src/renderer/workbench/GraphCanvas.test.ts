@@ -474,21 +474,26 @@ describe("createGraphRenderer visual behaviours", () => {
   });
 
   it.each([
-    ["straight", LINK_STYLE.prose, LINK_FLOW.link],
-    ["curved", LINK_STYLE.structural, LINK_FLOW.data],
+    ["stops", "straight", "passes outside", LINK_STYLE.prose, LINK_FLOW.link],
+    ["stops", "curved", "passes outside", LINK_STYLE.structural, LINK_FLOW.data],
+    ["keeps", "curved", "clips", LINK_STYLE.structural, LINK_FLOW.data],
   ] as const)(
-    "stops ambient motion when its only %s link passes outside a corner of the view",
-    (_, linkStyle, linkFlow) => {
+    "%s ambient motion when its only %s link %s a corner of the view",
+    (expected, _, placement, linkStyle, linkFlow) => {
       const env = setupRendererEnv();
       const { canvas, calls, fire } = env.makeCanvas();
       const renderer = createGraphRenderer(canvas, "bg", { open: vi.fn(), settled: vi.fn() });
       renderer.resize(400, 300);
+      const last = placement === "clips" ? 49 : 1;
       renderer.setModel({
-        nodes: [
-          { path: "a.md", title: "A", kind: "Page", shape: "circle", degree: 1 },
-          { path: "b.md", title: "B", kind: "Page", shape: "circle", degree: 1 },
-        ],
-        links: [[0, 1, linkStyle, linkFlow]],
+        nodes: Array.from({ length: last + 1 }, (_, i) => ({
+          path: `${i}.md`,
+          title: `${i}`,
+          kind: "Page",
+          shape: "circle" as const,
+          degree: i === 0 || i === last ? 1 : 0,
+        })),
+        links: [[0, last, linkStyle, linkFlow]],
       });
       const motion = (value: "live" | "ambient") =>
         renderer.setOptions({
@@ -508,30 +513,89 @@ describe("createGraphRenderer visual behaviours", () => {
         const end = calls[i]!.args as number[];
         const [x2, y2] = end.slice(-2);
         const [cx, cy] = end.length > 2 ? end : [(x1! + x2!) / 2, (y1! + y2!) / 2];
-        return [x1!, y1!, x2!, y2!, Math.hypot(cx! - (x1! + x2!) / 2, cy! - (y1! + y2!) / 2)];
+        return [x1!, y1!, x2!, y2!, cx!, cy!];
       };
-      const [x1, y1, x2, y2, bow] = segment() as [number, number, number, number, number];
+      const [x1, y1, x2, y2, cx, cy] = segment() as [
+        number,
+        number,
+        number,
+        number,
+        number,
+        number,
+      ];
+      const at = (u: number) => [
+        (1 - u) ** 2 * x1 + 2 * u * (1 - u) * cx + u * u * x2,
+        (1 - u) ** 2 * y1 + 2 * u * (1 - u) * cy + u * u * y2,
+      ];
+      const bow = Math.hypot(cx - (x1 + x2) / 2, cy - (y1 + y2) / 2);
       const length = Math.hypot(x2 - x1, y2 - y1);
       const [ux, uy] = [(x2 - x1) / length, (y2 - y1) / length];
       const corner = ux * uy < 0 ? [0, 0] : [400, 0];
       const outward = (corner[0]! - 200) * -uy + (corner[1]! - 150) * ux > 0 ? 1 : -1;
-      const away = 10 + bow;
-      const shiftX = corner[0]! - uy * outward * away - (x1 + x2) / 2;
-      const shiftY = corner[1]! + ux * outward * away - (y1 + y2) / 2;
+      const away = 14 + bow;
+      const outside = ([x, y]: number[]) => Math.max(-x!, -y!, x! - 400, y! - 300);
+      const samples = Array.from({ length: 17 }, (_, i) => at(i / 16));
+      const missBy = ([dx, dy]: number[]) =>
+        Math.min(...samples.map(([x, y]) => outside([x! + dx!, y! + dy!])));
+      const corners = [
+        [2, 2],
+        [398, 2],
+        [2, 298],
+        [398, 298],
+      ];
+      const [shiftX, shiftY] =
+        placement === "clips"
+          ? Array.from({ length: 512 }, (_, i) => at(i / 512))
+              .flatMap(([x, y]) => corners.map(([cx2, cy2]) => [cx2! - x!, cy2! - y!]))
+              .reduce((best, next) => (missBy(next) > missBy(best) ? next : best))
+          : [
+              corner[0]! - uy * outward * away - (x1 + x2) / 2,
+              corner[1]! + ux * outward * away - (y1 + y2) / 2,
+            ];
       const grab = [x1 + x2 > 400 ? 20 : 380, y1 + y2 > 300 ? 20 : 280] as const;
       fire("pointerdown", { button: 0, pointerId: 1, clientX: grab[0], clientY: grab[1] });
-      fire("pointermove", { pointerId: 1, clientX: grab[0] + shiftX, clientY: grab[1] + shiftY });
+      fire("pointermove", { pointerId: 1, clientX: grab[0] + shiftX!, clientY: grab[1] + shiftY! });
       fire("pointerup", { pointerId: 1 });
       env.drain();
-      const [a1, b1, a2, b2] = [x1 + shiftX, y1 + shiftY, x2 + shiftX, y2 + shiftY];
-      expect(Math.min(a1, a2) < 0 && Math.max(a1, a2) > 0).toBe(true);
-      expect(Math.min(b1, b2) < 0 && Math.max(b1, b2) > 0).toBe(true);
+      const [a1, b1, a2, b2] = [x1 + shiftX!, y1 + shiftY!, x2 + shiftX!, y2 + shiftY!];
+      if (placement !== "clips") {
+        expect(Math.min(a1, a2) < 0 && Math.max(a1, a2) > 0).toBe(true);
+        expect(Math.min(b1, b2) < 0 && Math.max(b1, b2) > 0).toBe(true);
+      }
+      expect(missBy([shiftX!, shiftY!])).toBeGreaterThan(8);
       motion("ambient");
-      expect(env.drain(60)).toBeLessThan(60);
-      expect(env.pending()).toBe(0);
+      if (expected === "keeps") {
+        expect(env.drain(60)).toBe(60);
+        expect(env.pending()).toBe(1);
+      } else {
+        expect(env.drain(60)).toBeLessThan(60);
+        expect(env.pending()).toBe(0);
+      }
       renderer.destroy();
     },
   );
+
+  it("keeps ambient motion still while the graph has no size", () => {
+    const env = setupRendererEnv();
+    const { canvas } = env.makeCanvas();
+    const renderer = createGraphRenderer(canvas, "bg", { open: vi.fn(), settled: vi.fn() });
+    renderer.resize(0, 0);
+    renderer.setModel({
+      nodes: [
+        { path: "a.md", title: "A", kind: "Page", shape: "circle", degree: 1 },
+        { path: "b.md", title: "B", kind: "Page", shape: "circle", degree: 1 },
+      ],
+      links: [[0, 1, LINK_STYLE.prose, LINK_FLOW.link]],
+    });
+    renderer.setOptions({
+      display: { ...DEFAULT_DISPLAY, motion: "ambient" },
+      forces: { center: 0.25, repel: 0.5, link: 0.4, distance: 0.5 },
+      local: false,
+    });
+    expect(env.drain(60)).toBeLessThan(60);
+    expect(env.pending()).toBe(0);
+    renderer.destroy();
+  });
 
   it("draws curved structural/pending links, obeys display.arrows=false, and restores label stroke state after lit pill", () => {
     const env = setupRendererEnv();
