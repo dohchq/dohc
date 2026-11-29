@@ -215,7 +215,7 @@ export function parseAppPublicationDeclaration(
       throw new Error(
         folder === undefined
           ? `${manifestPath} lists ${path}, which dohc cannot publish.`
-          : `Rename the folder ${folder}${portable ? ` to ${portable}` : ""}. App folder names cannot hold spaces or most symbols.`,
+          : `Rename the folder ${folder} without spaces or symbols${portable ? `, such as ${portable}` : ""}.`,
       );
     }
     return resolved;

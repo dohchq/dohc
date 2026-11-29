@@ -173,7 +173,7 @@ describe("the starter app New app creates", () => {
     const sources = new Map<string, string>();
     starter(sources, "New app");
     await expect(review(sources, "New app")).rejects.toThrow(
-      "Rename the folder New app to new-app",
+      "Rename the folder New app without spaces or symbols, such as new-app",
     );
   });
 });
