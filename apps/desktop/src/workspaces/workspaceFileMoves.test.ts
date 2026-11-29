@@ -41,6 +41,7 @@ import { randomUUID } from "node:crypto";
 import { saveRecoveryRecord } from "./workspaceDeleteRecovery";
 import { moveIntoWorkspaceTrash } from "./workspaceFiles";
 import { resumeWorkspaceLinkRewrites } from "./workspaceLinkRewrites";
+import { MAX_ENGINE_CAPTURE_BINARY_BYTES } from "./workspaceEngineCaptureLimits";
 
 const faults = vi.hoisted(
   () =>
@@ -526,8 +527,8 @@ describe("agent moves and deletes", () => {
         throw new Error("Move reply lost");
       },
     });
-    await write(f.rootPath, "source.png", new Uint8Array(6 * 1024 * 1024));
-    await write(f.rootPath, "dest.png", new Uint8Array(7 * 1024 * 1024));
+    await write(f.rootPath, "source.png", new Uint8Array(MAX_ENGINE_CAPTURE_BINARY_BYTES + 1));
+    await write(f.rootPath, "dest.png", new Uint8Array(MAX_ENGINE_CAPTURE_BINARY_BYTES + 2));
     await f.start();
     const result = await f.move("source.png", "dest.png", named, true);
     expect(result).toMatchObject({
@@ -542,9 +543,11 @@ describe("agent moves and deletes", () => {
     });
     if (result.ok || !result.replaced?.trashPath) throw new Error("Expected retained replacement");
     expect((await readFile(join(f.rootPath, result.replaced.trashPath))).byteLength).toBe(
-      7 * 1024 * 1024,
+      MAX_ENGINE_CAPTURE_BINARY_BYTES + 2,
     );
-    expect((await readFile(join(f.rootPath, "dest.png"))).byteLength).toBe(6 * 1024 * 1024);
+    expect((await readFile(join(f.rootPath, "dest.png"))).byteLength).toBe(
+      MAX_ENGINE_CAPTURE_BINARY_BYTES + 1,
+    );
     expect(await readFile(join(f.rootPath, "source.png"), "utf8")).toBe("theirs");
     expect((await f.workspaceTrash()).filter((name) => name.startsWith("replace-"))).toEqual([]);
     await f.engine().stop();

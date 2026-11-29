@@ -43,7 +43,6 @@ fn binary_capture_routing_and_caps_do_not_depend_on_json_or_csv_directories() {
     let (db, mut sink) = sink_for(&scratch, &supervisor);
     let small = b"UTF-8-clean image bytes";
     let oversized = vec![0; MAX_CAPTURE_BINARY_BYTES as usize + 1];
-    assert!(oversized.len() as u64 <= MAX_CAPTURE_TEXT_BYTES);
 
     for directory in ["ordinary", "json-assets", "csv-backups"] {
         let path = format!("{directory}/image.png");
@@ -65,14 +64,15 @@ fn binary_capture_routing_and_caps_do_not_depend_on_json_or_csv_directories() {
     }
 
     let text_path = "json-assets/notes.txt";
-    write_file(scratch.path(), text_path, &oversized);
+    let at_text_cap = vec![0; MAX_CAPTURE_TEXT_BYTES as usize];
+    write_file(scratch.path(), text_path, &at_text_cap);
     assert!(matches!(
         ingest_as(&mut sink, text_path, "text/plain").expect("text cap"),
         IngestOutcome::Captured { .. }
     ));
     assert_eq!(
         snapshot(&db, text_path).expect("text captured").text.len(),
-        oversized.len()
+        at_text_cap.len()
     );
     drop(sink);
     supervisor.close(&db).expect("close actor");

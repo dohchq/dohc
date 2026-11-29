@@ -12,7 +12,7 @@ import { SHELL_ERROR_MAX_CHARS } from "./useShellError";
 const SHOWN_PATH_MAX_CHARS = 80;
 const COPIED_LINE_MAX_CHARS = IMPORT_SKIPPED_PATH_MAX_CHARS + 120;
 
-// A limit reads as a round number: 10 MB, not a measured 10.0 MB.
+// A limit reads as a round number: 5 MB, not a measured 5.0 MB.
 const megabytes = (bytes: number) => `${bytes / (1024 * 1024)} MB`;
 
 // What a skipped source is, and what to do when there is something to do.
