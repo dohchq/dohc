@@ -1363,10 +1363,7 @@ export function writingTableCellTokens<T>(write: (markdown: string) => string, r
 // spans by the same rule, which doesn't skip link addresses, autolinks or raw
 // HTML: a backtick in one of them can pair with a later code span's.
 function writeTableCellBreaks(markdown: string): string {
-  const spelled = (text: string) =>
-    text
-      .replaceAll("&amp;lt;br&amp;gt;", GFM_TABLE_CELL_BLOCK_SEPARATOR)
-      .replaceAll("&lt;br&gt;", GFM_TABLE_CELL_BLOCK_SEPARATOR);
+  const spelled = (text: string) => text.replaceAll("&lt;br&gt;", GFM_TABLE_CELL_BLOCK_SEPARATOR);
   let output = "";
   let plain = 0;
   let at = 0;

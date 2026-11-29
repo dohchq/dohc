@@ -8738,10 +8738,7 @@ fn render_table_cell_block(
 /// skip link addresses, autolinks or raw HTML: a backtick in one of them can
 /// pair with a later code span's.
 fn write_table_cell_breaks(markdown: &str) -> String {
-    let spelled = |text: &str| {
-        text.replace("&amp;lt;br&amp;gt;", GFM_TABLE_CELL_BLOCK_SEPARATOR)
-            .replace("&lt;br&gt;", GFM_TABLE_CELL_BLOCK_SEPARATOR)
-    };
+    let spelled = |text: &str| text.replace("&lt;br&gt;", GFM_TABLE_CELL_BLOCK_SEPARATOR);
     let mut output = String::with_capacity(markdown.len());
     let mut plain = 0;
     for span in inline_code_spans(markdown) {
@@ -12179,7 +12176,8 @@ mod projection_tests {
                 "| a |\n|---|\n| <br> |\n\n<img src=https://evil.example/p>",
                 "| a |\n|---|\n| &lt;br&gt; |\n\n<img src=https://evil.example/p>\n",
             ),
-            // A typed `&lt;br&gt;` is text, not the cell's break.
+            // A typed `&lt;br&gt;` is text, so it doesn't project as the
+            // cell's break.
             (
                 "| a |\n|---|\n| x<br>y |",
                 "| a |\n|---|\n| x&amp;lt;br&amp;gt;y |\n",
