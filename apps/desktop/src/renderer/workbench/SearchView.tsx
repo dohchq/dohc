@@ -24,7 +24,7 @@ import {
   groupVisibleEntries,
   moveSearchSelection,
   visibleFlatEntries,
-  windowPreviewForRow,
+  previewForRow,
   type SearchGroup,
 } from "./search-model";
 import type { SearchCriteria, SearchRunOptions, WorkspaceSearchApi } from "./useWorkspaceSearch";
@@ -55,22 +55,23 @@ function isBlankSearchQuery(value: string): boolean {
   return value.trim().length === 0;
 }
 
-// Offset-based match highlighting: slice the preview at matchStart/matchEnd.
-// The row END-truncates, so deep-column matches are lead-trimmed first
-// (windowPreviewForRow) — the match must always be visible in its own row.
-// The mark is the OPAQUE --dohc-match blue with paper text (3:1+ vs every
-// surface and the selected row in both themes, AA for the text; one hue
-// means "your match" here and in the editor).
+// The lead gives way first, cut at its start, so the match stays in view at
+// any panel width. The mark is the OPAQUE --dohc-match blue with paper text
+// (3:1+ vs every surface and the selected row in both themes, AA for the
+// text; one hue means "your match" here and in the editor).
 function HighlightedPreview({ entry }: { entry: SearchResultsEventEntry }) {
-  const windowed = windowPreviewForRow(entry);
+  const { lead, match, tail } = previewForRow(entry);
   return (
-    <span className="block truncate text-[13px] leading-5 text-muted">
-      {windowed.leadTrimmed ? <span aria-hidden>…</span> : null}
-      {windowed.text.slice(0, windowed.matchStart)}
-      <mark className="rounded-[2px] bg-match px-px font-semibold text-bg">
-        {windowed.text.slice(windowed.matchStart, windowed.matchEnd)}
-      </mark>
-      {windowed.text.slice(windowed.matchEnd)}
+    <span className="flex min-w-0 text-[13px] leading-5 text-muted">
+      {lead ? (
+        <span className="min-w-0 shrink-[1000] truncate [direction:rtl]">
+          <bdi>{lead.replace(/ $/, " ")}</bdi>
+        </span>
+      ) : null}
+      <span className="min-w-0 truncate">
+        <mark className="rounded-[2px] bg-match px-px font-semibold text-bg">{match}</mark>
+        {tail}
+      </span>
     </span>
   );
 }

@@ -1040,6 +1040,10 @@ export const Explorer = memo(function Explorer(props: ExplorerProps) {
     walk(tree, 0, null);
     return out;
   }, [tree, expandedSet]);
+  const listShowsActive =
+    activeTab !== null &&
+    !TAB_KINDS[parseTab(activeTab).kind].virtual &&
+    (home || (filesExpanded && rows.some((row) => row.fullPath === activeTab)));
   // Same mirror as selectionRef: rows already re-render when the tree changes
   // (their row objects are rebuilt), so nothing is lost by keeping them out of
   // the click callback's identity.
@@ -2803,7 +2807,9 @@ export const Explorer = memo(function Explorer(props: ExplorerProps) {
                             // focus follows the row's rounded fill; the close
                             // button sits on top at the right.
                             className={`group relative mx-1 flex h-7 items-center rounded-md transition-colors duration-75 hover:bg-hover ${
-                              active ? "text-ink font-medium" : "text-muted hover:text-ink"
+                              active
+                                ? `text-ink font-medium${listShowsActive ? "" : " bg-selected"}`
+                                : "text-muted hover:text-ink"
                             }`}
                           >
                             <button
@@ -2812,6 +2818,7 @@ export const Explorer = memo(function Explorer(props: ExplorerProps) {
                               // The whole title, read once, though
                               // MiddleCutName draws it in two parts.
                               aria-label={dirty ? `${title}, unsaved changes` : title}
+                              aria-current={active || undefined}
                               onClick={() => props.onActivateTab(group.id, tab.path)}
                               className="dohc-focus-row flex h-full min-w-0 flex-1 items-center gap-2 rounded-md py-0 pl-2 pr-9 text-left text-[13px]"
                             >

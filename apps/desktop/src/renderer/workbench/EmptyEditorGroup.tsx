@@ -98,6 +98,7 @@ export function EmptyEditorGroup(props: {
   // A press while an action runs does nothing, so a double click creates once.
   const running = useRef(false);
   const [busyKind, setBusyKind] = useState<StartKind | null>(null);
+  const [over, setOver] = useState(false);
   const recent = useMemo(
     () => (props.files ? recentFiles(props.recent, props.files) : []),
     [props.recent, props.files],
@@ -133,9 +134,36 @@ export function EmptyEditorGroup(props: {
     void pending.then(release, release);
   }
 
+  const dropProps = onDropFiles
+    ? {
+        onDragOver: (event: DragEvent) => {
+          if (!hasFiles(event)) return;
+          event.preventDefault();
+          event.dataTransfer.dropEffect = "copy";
+          setOver(true);
+        },
+        onDragLeave: (event: DragEvent) => {
+          if (
+            !(
+              event.relatedTarget instanceof Node &&
+              event.currentTarget.contains(event.relatedTarget)
+            )
+          )
+            setOver(false);
+        },
+        onDrop: (event: DragEvent) => {
+          event.preventDefault();
+          setOver(false);
+          const files = [...event.dataTransfer.files];
+          if (files.length > 0) onDropFiles(files);
+        },
+      }
+    : {};
+
   return (
     <div
       data-testid="start-surface"
+      {...dropProps}
       className="@container flex min-h-0 flex-1 flex-col overflow-y-auto"
     >
       {/* The cards sit at a share of the group's height, so what lands later
@@ -173,7 +201,7 @@ export function EmptyEditorGroup(props: {
               </span>
             </button>
             {rest.length > 0 ? (
-              <div className="grid grid-cols-1 gap-2 @xs:grid-cols-3">
+              <div className="grid grid-cols-1 gap-2 @sm:grid-cols-3">
                 {rest.map((tile) => (
                   <button
                     key={tile.kind}
@@ -192,7 +220,7 @@ export function EmptyEditorGroup(props: {
         ) : null}
         {onDropFiles || onConnectAgent ? (
           <div className="flex flex-wrap gap-x-4 gap-y-1">
-            {onDropFiles ? <DropZone onDrop={onDropFiles} onImportFiles={onImportFiles} /> : null}
+            {onDropFiles ? <DropTarget over={over} onImportFiles={onImportFiles} /> : null}
             {onConnectAgent ? (
               <button
                 type="button"
@@ -250,48 +278,22 @@ function hasFiles(event: DragEvent): boolean {
   return Array.from(event.dataTransfer.types).includes("Files");
 }
 
-// Files dropped here land at the workspace root, as on the Explorer's empty space.
-function DropZone(props: { onDrop: (files: File[]) => void; onImportFiles?: () => void }) {
-  const [over, setOver] = useState(false);
-  const dragProps = {
-    "data-testid": "start-drop",
-    onDragOver: (event: DragEvent) => {
-      if (!hasFiles(event)) return;
-      event.preventDefault();
-      event.dataTransfer.dropEffect = "copy";
-      setOver(true);
-    },
-    onDragLeave: (event: DragEvent) => {
-      if (
-        !(event.relatedTarget instanceof Node && event.currentTarget.contains(event.relatedTarget))
-      )
-        setOver(false);
-    },
-    onDrop: (event: DragEvent) => {
-      event.preventDefault();
-      setOver(false);
-      const files = [...event.dataTransfer.files];
-      if (files.length > 0) props.onDrop(files);
-    },
-  };
-  const label = over ? "Drop to add files" : "Add files";
+// Files dropped anywhere on the start surface land at the workspace root, as
+// on the Explorer's empty space.
+function DropTarget(props: { over: boolean; onImportFiles?: () => void }) {
+  const tone = `${QUIET_ACTION} ${props.over ? "bg-hover text-ink" : ""}`;
   if (props.onImportFiles) {
     return (
-      <button
-        type="button"
-        {...dragProps}
-        onClick={props.onImportFiles}
-        className={`${QUIET_ACTION} ${over ? "bg-hover text-ink" : ""}`}
-      >
+      <button type="button" data-testid="start-drop" onClick={props.onImportFiles} className={tone}>
         <Upload size={16} aria-hidden />
-        {label}
+        {props.over ? "Drop to add files" : "Add files"}
       </button>
     );
   }
   return (
-    <div {...dragProps} className={`${QUIET_ACTION} ${over ? "bg-hover text-ink" : ""}`}>
+    <div data-testid="start-drop" className={tone}>
       <Upload size={16} aria-hidden />
-      {over ? label : "Drop files here to add them"}
+      {props.over ? "Drop to add files" : "Drop files here to add them"}
     </div>
   );
 }

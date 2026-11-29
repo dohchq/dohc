@@ -832,6 +832,42 @@ describe("Explorer Home", () => {
     expect(screen.getByTestId("open-editors-list").style.maxHeight).toBe("168px");
   });
 
+  it("fills the current Open editors row only when the list beside it can't show that item", () => {
+    const groups = (activeTab: string) => [
+      {
+        id: "group-1",
+        tabs: [{ path: "notes.md" }, { path: "Plans/Spring.md" }, { path: "tab://collection/c1" }],
+        activeTab,
+        size: 1,
+      },
+    ];
+    const current = () => {
+      const row = within(section("Open editors"))
+        .getAllByTestId("open-editor-row")
+        .find((element) => element.querySelector('[aria-current="true"]'));
+      if (!row) throw new Error("no current Open editors row");
+      return row;
+    };
+    const { rerender } = render(
+      <Explorer {...explorerProps({ editorGroups: groups("notes.md") })} />,
+    );
+    expect(current().dataset.path).toBe("notes.md");
+    expect(current().className).not.toContain("bg-selected");
+
+    rerender(<Explorer {...explorerProps({ editorGroups: groups("tab://collection/c1") })} />);
+    expect(current().dataset.path).toBe("tab://collection/c1");
+    expect(current().className).toContain("bg-selected");
+
+    rerender(<Explorer {...explorerProps({ mode: "files", editorGroups: groups("notes.md") })} />);
+    expect(current().className).not.toContain("bg-selected");
+
+    rerender(
+      <Explorer {...explorerProps({ mode: "files", editorGroups: groups("Plans/Spring.md") })} />,
+    );
+    expect(current().dataset.path).toBe("Plans/Spring.md");
+    expect(current().className).toContain("bg-selected");
+  });
+
   it("measures the Pages window again while Open editors above it is resized", () => {
     const originalInnerHeight = window.innerHeight;
     Object.defineProperty(window, "innerHeight", { configurable: true, value: 1_000 });
