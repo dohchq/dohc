@@ -10,6 +10,7 @@ import {
 import { type AppDatasetBinding, type DatasetRevision } from "@dohc/security-contract/dataset";
 import { describeDatasetRevision } from "@dohc/security-contract/dataset-artifacts";
 import { sourceCaptureAdapter } from "../testing/sourceCaptureAdapter";
+import { newAppRoot, planNewApp } from "@dohc/workspace-core/app-source";
 
 const backend = {
   entryPath: "app/backend.ts",
@@ -136,6 +137,45 @@ it("refuses to approve a folder without app.publish.json on this device, before 
   ).rejects.toThrow("Add app.publish.json to app before approving it on this device.");
   expect(h.capturePaths).toEqual([]);
   expect(h.compile).not.toHaveBeenCalled();
+});
+
+describe("the starter app New app creates", () => {
+  const review = (sources: Map<string, string>, appRoot: string) =>
+    prepareLocalAppPublication(
+      { workspaceId: "w", appRoot, versionId: "main" },
+      {
+        adapter: sourceCaptureAdapter(sources),
+        signal: new AbortController().signal,
+        assertCurrent() {},
+        deferredWrites: [],
+        compile: compileClosedApp,
+      },
+    );
+  const starter = (sources: Map<string, string>, appRoot: string) => {
+    const plan = planNewApp({ appRoot, folder: "missing" });
+    if (!plan.ok) throw new Error(plan.reason);
+    for (const file of plan.files) sources.set(file.path, file.content);
+  };
+
+  it("prepares for approval on this device, and so does a second one", async () => {
+    const sources = new Map<string, string>();
+    const first = newAppRoot([]);
+    starter(sources, first);
+    const second = newAppRoot(sources.keys());
+    starter(sources, second);
+    for (const appRoot of [first, second]) {
+      const { candidate } = await review(sources, appRoot);
+      expect(candidate.entryPath).toBe(`${appRoot}/src/App.tsx`);
+    }
+  });
+
+  it("names the rename that lets a folder an earlier build made publish", async () => {
+    const sources = new Map<string, string>();
+    starter(sources, "New app");
+    await expect(review(sources, "New app")).rejects.toThrow(
+      "Rename the folder New app to new-app",
+    );
+  });
 });
 
 describe("local app source revision", () => {

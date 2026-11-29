@@ -5,7 +5,7 @@ import {
 } from "@dohc/security-contract/app-external";
 import { resolveDatasetAddress } from "./datasetAddress";
 import { assertSourcePathsNotDeferred } from "./datasetSourceCapture";
-import { isPortableNamePath } from "@dohc/workspace-contracts/names";
+import { isPortableNamePath, nameSlug } from "@dohc/workspace-contracts/names";
 import {
   parseAppPublicationCandidate,
   parseAppCollectionCapability,
@@ -209,8 +209,15 @@ export function parseAppPublicationDeclaration(
     const resolved = posix.normalize(`${appRoot}/${path}`);
     if (resolved === ".." || resolved.startsWith("../"))
       throw new Error(`${manifestPath} lists ${path}, which is outside the workspace.`);
-    if (!isShareablePath(resolved) || !isPortableNamePath(resolved))
-      throw new Error(`${manifestPath} lists ${path}, which dohc cannot publish.`);
+    if (!isShareablePath(resolved) || !isPortableNamePath(resolved)) {
+      const folder = appRoot.split("/").find((part) => !isPortableNamePath(part));
+      const portable = folder === undefined ? "" : nameSlug(folder);
+      throw new Error(
+        folder === undefined
+          ? `${manifestPath} lists ${path}, which dohc cannot publish.`
+          : `Rename the folder ${folder}${portable ? ` to ${portable}` : ""}. App folder names cannot hold spaces or most symbols.`,
+      );
+    }
     return resolved;
   };
   const entryPath = resolve(row.entryPath, "entryPath");
