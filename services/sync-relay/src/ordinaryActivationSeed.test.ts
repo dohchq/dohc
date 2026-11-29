@@ -1,5 +1,3 @@
-// A note made live through ordinary activation keeps the seed its base update names, once the relay has checked it
-// against the editor ids the base was written under.
 import { afterEach, expect, it } from "vitest";
 import { createLiveValidationExecutor } from "./liveValidation.js";
 import type { StorageContext } from "./storage/context.js";
