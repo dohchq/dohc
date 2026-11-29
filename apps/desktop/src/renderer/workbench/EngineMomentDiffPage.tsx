@@ -296,7 +296,8 @@ export function EngineMomentDiffPage({
     return { sides, diff, lines: buildUnifiedDiffLines(diff) };
   }, [diffMoment]);
   const restoreBusy = restoreState.status === "restoring" || restoreState.status === "undoing";
-  const canRestore = moment !== null && moment.operation !== "rename" && !undoMomentId;
+  const canRestore =
+    moment !== null && moment.operation !== "rename" && !moment.syncRecordOnly && !undoMomentId;
 
   // One restore through the engine. Restore returns the file to before this
   // change, and Undo to before the restore it recorded; each records a new
@@ -632,6 +633,15 @@ export function EngineMomentDiffPage({
           >
             {summary}
           </p>
+          {moment.syncRecordOnly ? (
+            <p
+              data-testid="engine-diff-record-only"
+              className="col-start-2 m-0 mt-1 text-[12px] text-muted"
+            >
+              Kept in History only. This save never changed the file on this computer, so it cannot
+              be restored.
+            </p>
+          ) : null}
           <div role="status" aria-live="polite" className="col-start-2">
             {restoreState.status === "restored" ? (
               <p
@@ -687,7 +697,13 @@ export function EngineMomentDiffPage({
                 void restoreFile();
               }}
               disabled={!canRestore || restoreBusy}
-              title={canRestore ? restoreDetail : "This change cannot be restored directly."}
+              title={
+                canRestore
+                  ? restoreDetail
+                  : moment.syncRecordOnly
+                    ? "A save kept in History only cannot be restored."
+                    : "This change cannot be restored directly."
+              }
             >
               {restoreState.status === "restoring" ? "Restoring…" : "Restore earlier state"}
             </PrimaryButton>

@@ -274,6 +274,7 @@ export function engineMomentDetailForIpc(
     afterText: afterBinary !== null || moment.operation === "delete" ? null : after.text,
     ...(beforeBinary !== null ? { beforeBinary: binarySideDetail(beforeBinary) } : {}),
     ...(afterBinary !== null ? { afterBinary: binarySideDetail(afterBinary) } : {}),
+    ...(moment.syncRecordOnly ? { syncRecordOnly: true as const } : {}),
   };
 }
 
