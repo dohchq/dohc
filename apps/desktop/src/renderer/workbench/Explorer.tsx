@@ -2643,9 +2643,7 @@ export const Explorer = memo(function Explorer(props: ExplorerProps) {
           app={row.isFolder && (props.appFolders?.has(row.fullPath) ?? false)}
           selected={selection.has(row.fullPath)}
           picked={!selectionIsOpenFile && selection.has(row.fullPath)}
-          pickedElsewhere={
-            activeTab === row.fullPath && !selectionIsOpenFile && selection.size > 0
-          }
+          pickedElsewhere={activeTab === row.fullPath && !selectionIsOpenFile && selection.size > 0}
           active={activeTab === row.fullPath}
           tabbable={tabbablePath === row.fullPath}
           dropPreview={dropPreviewFor(row.fullPath)}
