@@ -2863,7 +2863,7 @@ fn a_diverging_save_on_the_converted_claim_still_opens_a_review() {
     let base = base_of(&[NOTE]);
     for reference in [false, true] {
         let (_scratch, mut store, key, carrier) = converted_peer(&base);
-        let mut save = saved_as(&mut store, "joiner", &settled('g'), OTHER_NOTE);
+        let mut save = saved_as(&mut store, "joiner", &settled('1'), OTHER_NOTE);
         save.origin_seq = 0;
         if reference {
             save = settled_on(save, &successor_claim(&carrier));
@@ -2881,7 +2881,7 @@ fn a_diverging_save_on_the_converted_claim_still_opens_a_review() {
 fn a_save_after_a_refused_update_on_the_replaced_claim_is_in_a_recovered_copy() {
     let base = base_of(&[NOTE]);
     let (_scratch, mut store, key, carrier) = converted_peer(&base);
-    let mut save = saved_as(&mut store, "joiner", &settled('h'), SAVED);
+    let mut save = saved_as(&mut store, "joiner", &settled('2'), SAVED);
     save.origin_seq = 2;
     let refused = typed_on_replaced_as(&store, &base, &carrier, "joiner", OTHER_NOTE);
     exec(
@@ -2907,7 +2907,7 @@ fn a_save_after_a_refused_update_on_the_replaced_claim_is_in_a_recovered_copy() 
 fn a_save_after_an_update_waiting_on_a_missing_one_is_in_a_recovered_copy() {
     let base = base_of(&[NOTE]);
     let (_scratch, mut store, key, carrier) = converted_peer(&base);
-    let save = saved_as(&mut store, "joiner", &settled('i'), SAVED);
+    let save = saved_as(&mut store, "joiner", &settled('3'), SAVED);
     let waiting = on(|| {
         let doc = dohc_engine_collab::Ydoc::wire();
         doc.apply(&base).unwrap();
@@ -2936,7 +2936,7 @@ fn a_save_typed_into_a_paragraph_deleted_before_the_conversion_is_in_a_recovered
     let (_scratch, _path, mut store) = open_store();
     seed_identity(&mut store);
     let key = seed_note(&mut store, BOTH_PARAGRAPHS, "moment-current", Some(&both));
-    let save = saved_as(&mut store, "joiner", &settled('j'), TYPED_INTO_GONE);
+    let save = saved_as(&mut store, "joiner", &settled('4'), TYPED_INTO_GONE);
     edit(&mut store, &key, KEPT_PARAGRAPH, "moment-deleted");
     assert_eq!(
         on(|| convert(&mut store, &key, &NoLiveLeases)),
@@ -2955,7 +2955,7 @@ fn a_save_typed_into_a_paragraph_deleted_before_the_conversion_is_in_a_recovered
 fn a_hosted_save_on_the_converted_claim_is_history_where_the_conversion_is_reviewed() {
     let base = base_of(&[NOTE]);
     let (_owner_scratch, mut owner_store, key, carrier) = converted_at(&base, "moment-here");
-    let mut hosted = saved_as(&mut owner_store, "host", &settled('k'), EDITED_THERE);
+    let mut hosted = saved_as(&mut owner_store, "host", &settled('5'), EDITED_THERE);
     hosted.origin_seq = 0;
     hosted.payload["beforeLatestMomentId"] = json!("moment-current");
     let hosted = settled_on(hosted, &successor_claim(&carrier));
@@ -2964,7 +2964,7 @@ fn a_hosted_save_on_the_converted_claim_is_history_where_the_conversion_is_revie
     put_text(&mut peer, EDITED_THERE);
     deliver(&mut peer, &hosted);
     assert_eq!(open_reviews(&peer), 1);
-    assert!(recorded(&peer, &settled('k')));
+    assert!(recorded(&peer, &settled('5')));
     assert_eq!(text(&mut peer), KEPT_HERE);
     assert!(files_holding(&peer, EDITED_THERE) > 0);
 }
