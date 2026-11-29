@@ -100,6 +100,8 @@ The publish job checks both rules again before it creates the release.
 A run that publishes after 18:00 UTC therefore counts for the nightly day it published in.
 A nightly published by hand before 18:00 UTC doesn't hold back that evening's scheduled nightly.
 When the workflow refuses a nightly, its error names the time the next nightly can publish.
+If the release owner asks for a second nightly in the same nightly day, dispatch with `extra_nightly=true`.
+That input skips only the day rule. The platform rule still applies, and the scheduled job never sets it.
 A dry run skips both rules, so a dry run can test one platform at any time.
 If any package fails, the publish job does not run.
 

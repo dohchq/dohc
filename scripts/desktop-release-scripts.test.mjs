@@ -228,7 +228,7 @@ test("at most one nightly publishes per nightly day, which starts at 18:00 UTC, 
     () => check([lastNight]),
     (error) =>
       error.message ===
-      "v0.1.1-nightly.20261018.37.1 published at 2026-10-18 20:30 UTC, and one nightly publishes per nightly day, which starts at 18:00 UTC. The next nightly can publish from 2026-10-19 18:00 UTC. Before then, use dry_run=true.",
+      "v0.1.1-nightly.20261018.37.1 published at 2026-10-18 20:30 UTC, and one nightly publishes per nightly day, which starts at 18:00 UTC. The next nightly can publish from 2026-10-19 18:00 UTC. Before then, use dry_run=true, or extra_nightly=true when the release owner asks for another nightly today.",
   );
   assert.throws(
     () =>
@@ -248,6 +248,17 @@ test("at most one nightly publishes per nightly day, which starts at 18:00 UTC, 
   );
   assert.throws(() => check([manual]), /can publish from 2026-10-19 18:00 UTC/);
   assert.doesNotThrow(() => check([manual], new Date("2026-10-19T20:00:00Z")));
+  // The release owner can allow another nightly in the same nightly day. The platform rule still holds.
+  const extra = (platforms) =>
+    checkDesktopReleasePublication({
+      channel: "nightly",
+      platforms,
+      releases: [lastNight, manual],
+      extraNightly: true,
+      now,
+    });
+  assert.doesNotThrow(() => extra("windows-linux"));
+  assert.throws(() => extra("windows"), /A nightly publishes every platform/);
   const morning = publishedRelease(
     "v0.1.1-nightly.20261026.152.1",
     ["nightly.yml", "nightly-linux.yml"],
@@ -335,6 +346,17 @@ test("the publication check exits unsuccessfully when a release breaks a rule", 
     promisify(execFile)(process.execPath, args),
     (error) => error.code === 1 && /The next nightly can publish from/.test(error.stderr),
   );
+  // The workflow always passes the input; false keeps the rule and anything else is refused.
+  await assert.rejects(
+    promisify(execFile)(process.execPath, [...args, "--extra-nightly", "false"]),
+    (error) => error.code === 1 && /The next nightly can publish from/.test(error.stderr),
+  );
+  await assert.rejects(
+    promisify(execFile)(process.execPath, [...args, "--extra-nightly", "yes"]),
+    (error) => error.code === 1 && /Invalid --extra-nightly 'yes'/.test(error.stderr),
+  );
+  const extra = await promisify(execFile)(process.execPath, [...args, "--extra-nightly", "true"]);
+  assert.match(extra.stdout, /meets the publication rules/);
 });
 
 test("release metadata requires a real commit sha", async () => {
@@ -746,7 +768,10 @@ test("desktop releases start only by dispatch, use pinned GitHub images, and pre
       "${{ needs.preflight.outputs.release_channel }}",
     );
     assert.equal(publicationRules.env.RELEASE_PLATFORMS, "${{ inputs.platforms }}");
+    assert.equal(publicationRules.env.RELEASE_EXTRA_NIGHTLY, "${{ inputs.extra_nightly }}");
+    assert.match(publicationRules.run, /--extra-nightly "\$RELEASE_EXTRA_NIGHTLY"/);
   }
+  assert.equal(releaseWorkflow.on.workflow_dispatch.inputs.extra_nightly.default, false);
   assert.ok(
     jobs.publish.steps.indexOf(rulesBeforePublishing) <
       jobs.publish.steps.indexOf(releaseStep(jobs.publish, "softprops/action-gh-release@")),
