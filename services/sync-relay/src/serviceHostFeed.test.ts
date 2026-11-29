@@ -907,16 +907,25 @@ const resumed = blob("save after resume"),
   unsent = blob("owner save not yet sent"),
   later = blob("owner save after resume");
 it.each([
-  { name: "the host that resumed after pulling it", pulled: true, host: true, stored: resumed },
-  { name: "a host that resumed before pulling it", pulled: false, host: true, stored: owner },
+  {
+    name: "the host that resumed from the owner's computer",
+    after: null,
+    host: true,
+    stored: resumed,
+  },
   {
     name: "a host whose owner saved after the Resume",
-    pulled: true,
+    after: [owner, later],
     host: true,
-    ownerAfter: true,
     stored: later,
   },
-  { name: "a push that is not the host's", pulled: true, host: false, stored: unsent },
+  {
+    name: "a host after a stale save that left the copy",
+    after: [A, later],
+    host: true,
+    stored: resumed,
+  },
+  { name: "a push that is not the host's", after: null, host: false, stored: owner },
 ] as const)(
   "lets a save from its host's last one replace the owner's save: $name",
   async (input) => {
@@ -953,12 +962,12 @@ it.each([
       .prepare(
         "UPDATE sync_relay_service_activations SET source_json=json_set(source_json,'$.sourceDigest',?,'$.committedCursor',?)",
       )
-      .run(unsent.sha256, input.pulled ? ownerSeq : ownerSeq - 1);
-    if ("ownerAfter" in input) save("owner-laptop", 1, owner, later);
-    save(HOST_ORIGIN, 1, unsent, unsent);
-    save(HOST_ORIGIN, 2, unsent, unsent);
-    if (input.host) save(HOST_ORIGIN, 3, last, resumed);
-    else save("other-laptop", 0, last, resumed);
+      .run(unsent.sha256, ownerSeq);
+    if (input.after) save("owner-laptop", 1, ...input.after);
+    if (input.host) {
+      save(HOST_ORIGIN, 1, unsent, unsent);
+      save(HOST_ORIGIN, 2, unsent, resumed);
+    } else save("other-laptop", 0, unsent, resumed);
     expect(
       f.raw
         .prepare("SELECT blob_sha256 FROM sync_relay_current_files WHERE workspace_id=? AND path=?")

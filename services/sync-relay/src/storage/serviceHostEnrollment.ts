@@ -845,23 +845,16 @@ export function isResumedHostSave(
         AND retire_requested_at_ms IS NULL AND retired_at_ms IS NULL`,
     )
     .get(workspaceId, save.objectId);
+  const stored = storage.db
+    .prepare(
+      "SELECT blob_sha256,state_relay_seq FROM sync_relay_current_files WHERE workspace_id=? AND version_id='main' AND path=?",
+    )
+    .get(workspaceId, save.path);
   return (
     source?.path === save.path &&
     typeof source.cursor === "number" &&
-    storage.currentFileBlobSha256({ workspaceId, versionId: "main", path: save.path }) !==
-      undefined &&
-    storage.db
-      .prepare(
-        `SELECT 1 FROM sync_relay_log WHERE workspace_id=? AND relay_seq>? AND op_kind='moment.append'
-          AND substr(origin_id,1,?)<>? AND json_extract(payload_json,'$.path')=? LIMIT 1`,
-      )
-      .get(
-        workspaceId,
-        source.cursor,
-        SERVICE_HOST_ORIGIN_PREFIX.length,
-        SERVICE_HOST_ORIGIN_PREFIX,
-        save.path,
-      ) === undefined
+    typeof stored?.blob_sha256 === "string" &&
+    Number(stored.state_relay_seq) <= source.cursor
   );
 }
 /** Whether the server hosts the document for live editing, or is still letting go of it after a Stop. */
