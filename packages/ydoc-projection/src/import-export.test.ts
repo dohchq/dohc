@@ -2813,6 +2813,33 @@ describe("Y.Doc markdown import/export", () => {
     },
   );
 
+  it.each([
+    {
+      type: "blockquote",
+      content: [{ type: "paragraph", content: [{ type: "text", text: "    x" }] }],
+    },
+    {
+      type: "bulletList",
+      content: [
+        {
+          type: "listItem",
+          content: [{ type: "paragraph", content: [{ type: "text", text: " x" }] }],
+        },
+      ],
+    },
+  ])("reads back the space it writes as a reference after a marker: %j", (block) => {
+    const doc = new Y.Doc();
+    prosemirrorJSONToYXmlFragment(
+      getDohcProseMirrorSchema(),
+      { type: "doc", content: [block] },
+      getDohcYDocBodyFragment(doc),
+    );
+
+    expect(getDohcYDocBodyFragment(markdownToYDoc(yDocToMarkdown(doc))).toJSON()).toEqual(
+      getDohcYDocBodyFragment(doc).toJSON(),
+    );
+  });
+
   it("keeps comment-only frontmatter as an empty map and as the text written", () => {
     const input = ["---", "# metadata", "", "---", "# Body", ""].join("\n");
     const doc = markdownToYDoc(input);

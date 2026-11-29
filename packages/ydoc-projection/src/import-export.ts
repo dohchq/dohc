@@ -720,7 +720,7 @@ export function parseRichdocMarkdown(
   // A block escape reads as its character anywhere, as does a leading space or
   // tab. Any other reference reads so only inside a tag the text holds.
   const tagReferences = new Set<string>();
-  const itemWhitespaceEntities = new Set<string>();
+  const markerWhitespaceEntities = new Set<string>();
   const prepared = markdown.replace(
     PARSE_REFERENCE_RE,
     (entity, code: string | undefined, offset: number, source: string) => {
@@ -731,12 +731,11 @@ export function parseRichdocMarkdown(
       if (
         (code === "9" || code === "32") &&
         source[offset - 1] === " " &&
-        (reading === "projection"
-          ? /^ *(?:> *)*(?:(?:[-+*]|\d{1,9}[.)]) (?:\[[ xX]\] )?)?$/u
-          : /^ *$/u
-        ).test(source.slice(source.lastIndexOf("\n", offset - 1) + 1, offset))
+        /^ *(?:> *)*(?:(?:[-+*]|\d{1,9}[.)]) (?:\[[ xX]\] )?)?$/u.test(
+          source.slice(source.lastIndexOf("\n", offset - 1) + 1, offset),
+        )
       )
-        itemWhitespaceEntities.add(sentinel);
+        markerWhitespaceEntities.add(sentinel);
       if (code && !BLOCK_ESCAPE_CODES.has(Number(code)) && !leading) {
         tagReferences.add(sentinel);
       }
@@ -802,7 +801,7 @@ export function parseRichdocMarkdown(
           decodedEntities,
           encodedEntities,
           tagEntities,
-          itemWhitespaceEntities,
+          markerWhitespaceEntities,
         })
       : parsed,
   );
@@ -847,7 +846,7 @@ function decodeBlockEntity(entity: string): string {
 }
 
 type ParseReferences = {
-  itemWhitespaceEntities: ReadonlySet<string>;
+  markerWhitespaceEntities: ReadonlySet<string>;
   // Each reference's spelling, for code, links, and literal attributes.
   encodedEntities: Map<string, string>;
   // Each reference read where the text holds no tag.
@@ -864,10 +863,11 @@ function restoreBlockEntityParseSentinels(
   references: ParseReferences,
   insideCodeBlock = false,
   span?: TextSpan,
-  insideItem = false,
+  afterMarker = false,
 ): JSONContent {
-  const { decodedEntities, encodedEntities, tagEntities, itemWhitespaceEntities } = references;
-  insideItem ||= node.type === "listItem" || node.type === "taskItem";
+  const { decodedEntities, encodedEntities, tagEntities, markerWhitespaceEntities } = references;
+  afterMarker ||=
+    node.type === "listItem" || node.type === "taskItem" || node.type === "blockquote";
   const restored = node;
   const insideCode =
     insideCodeBlock ||
@@ -893,8 +893,8 @@ function restoreBlockEntityParseSentinels(
               span !== undefined && span.from + at >= span.start && span.from + at < span.end;
             return (
               (inTag ||
-              (insideItem &&
-                itemWhitespaceEntities.has(sentinel) &&
+              (afterMarker &&
+                markerWhitespaceEntities.has(sentinel) &&
                 (at === 0 || node.text![at - 1] === "\n"))
                 ? tagEntities
                 : decodedEntities
@@ -940,7 +940,13 @@ function restoreBlockEntityParseSentinels(
     restored.content = node.content.map((child, index) => {
       const childSpan = tag && { start: tag.start, end: tag.end, from };
       from += tag?.texts[index]?.length ?? 0;
-      return restoreBlockEntityParseSentinels(child, references, insideCode, childSpan, insideItem);
+      return restoreBlockEntityParseSentinels(
+        child,
+        references,
+        insideCode,
+        childSpan,
+        afterMarker,
+      );
     });
   }
   return restored;
