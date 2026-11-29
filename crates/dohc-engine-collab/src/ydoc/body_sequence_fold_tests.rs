@@ -63,7 +63,7 @@ fn each_shared_fold_reads_as_its_document_after() {
             }
         }
     });
-    assert_eq!(folds.len(), 30);
+    assert_eq!(folds.len(), 35);
     assert!(differing.is_empty(), "{}", differing.join("\n"));
 }
 
@@ -89,6 +89,23 @@ fn an_outside_save_format_two_cannot_hold_keeps_its_file_as_the_source() {
                 .as_deref(),
             Some(file)
         );
+    });
+}
+
+#[test]
+fn a_rewrite_whose_reread_fails_leaves_its_note_alone() {
+    reading_body_sequence_here(|| {
+        let doc = note(&shared_folds()[0].before);
+        let (state, vector) = (doc.encode_full_state(), doc.encode_state_vector());
+        let refused = refusing_the_reread_here(|| {
+            doc.rewrite_content_to_markdown_for_fold(ContentKind::Richdoc, "Changed\n")
+        });
+        assert!(matches!(
+            refused,
+            Err(CollabError::MarkdownNotRepresentable)
+        ));
+        assert_eq!(doc.encode_full_state(), state);
+        assert_eq!(doc.encode_state_vector(), vector);
     });
 }
 

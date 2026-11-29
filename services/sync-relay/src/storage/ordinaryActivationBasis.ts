@@ -1,5 +1,5 @@
-import { createHash } from "node:crypto";
 import type { LiveDocumentKey } from "@dohc/live-session-contract/live-update-admission";
+import { seedClientId } from "@dohc/live-session-contract/seed-client";
 import type { SqliteDb } from "./types";
 
 export const ORDINARY_ACTIVATION_BASES = "sync_relay_live_document_ordinary_bases";
@@ -69,23 +69,15 @@ export function initializeOrdinaryActivationBasis(db: SqliteDb) {
 
 /** The editor ids a note's base is written under when its owner seeded it from a file, one per note format. */
 export function seedClientIds(document: LiveDocumentKey, momentId: string, blobSha256: string) {
-  return ["dohc:ydoc-seed-client:v1", "dohc:ydoc-seed-client:v1-format2"].map((domain) => {
-    const hash = createHash("sha256").update(domain);
-    for (const field of [
-      document.workspaceId,
-      document.mainVersionId,
-      document.objectId,
-      "richdoc",
-      momentId,
-      blobSha256,
-    ]) {
-      const bytes = Buffer.from(field),
-        length = Buffer.alloc(8);
-      length.writeBigUInt64BE(BigInt(bytes.length));
-      hash.update(length).update(bytes);
-    }
-    return Math.max(1, hash.digest().readUInt32BE(0));
-  });
+  const fields = [
+    document.workspaceId,
+    document.mainVersionId,
+    document.objectId,
+    "richdoc",
+    momentId,
+    blobSha256,
+  ];
+  return [seedClientId(fields, 1), seedClientId(fields, 2)];
 }
 /**
  * The seed a lineage's base update names, when the base was written under it: the editor id, among the base's own,

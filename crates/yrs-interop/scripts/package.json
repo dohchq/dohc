@@ -8,6 +8,7 @@
     "harvest": "node harvest.mjs",
     "fidelity": "tsx fidelity.ts",
     "fuzz": "tsx fuzz.ts",
+    "test": "tsx --test canonical.test.ts",
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {

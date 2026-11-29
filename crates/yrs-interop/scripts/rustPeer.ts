@@ -14,12 +14,15 @@ const REQUEST_TIMEOUT_MS = 30_000;
 export type RootKind = "map" | "text" | "xmlFragment";
 export type RootSchema = Record<string, RootKind>;
 
-// The dohc Y.Doc schema (packages/ydoc-projection/src/import-export.ts).
+// The dohc Y.Doc schema (packages/ydoc-projection/src/import-export.ts and, for a format-2 body,
+// bodySequenceStore.ts).
 export const DOHC_SCHEMA: RootSchema = {
   frontmatter: "map",
   meta: "map",
   body: "xmlFragment",
   plainText: "text",
+  sequence: "text",
+  containers: "map",
 };
 
 interface OkResponse {

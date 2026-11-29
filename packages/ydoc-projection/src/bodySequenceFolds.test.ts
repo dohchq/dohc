@@ -239,6 +239,11 @@ function folds() {
     fold("a line added under a rule", formatTwo(RULED), "A\n\n---\n\nNew\n\nB\n"),
     fold("a line added over a rule", formatTwo(RULED), "A\n\nNew\n\n---\n\nB\n"),
     fold("a line's start edited under a rule", formatTwo(RULED), "A\n\n---\n\nXB\n"),
+    fold("a rule added between two lines", formatTwo("A\n\nB\n"), RULED),
+    fold("a rule deleted between two lines", formatTwo(RULED), "A\n\nB\n"),
+    fold("a rule added over a title", formatTwo("# Title\n"), "***\n\n# Title\n"),
+    fold("a rule deleted over a title", formatTwo("***\n\n# Title\n"), "# Title\n"),
+    fold("a line deleted whose letters start the next line", formatTwo("a\n\nab\n"), "ab\n"),
     fold("a whole file replaced", formatTwo("# A\n\nB\n"), "- x\n- y\n\n> z\n"),
     fold(
       "code inside a link, which format 2 holds as code alone",

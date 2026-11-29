@@ -1,5 +1,5 @@
-import { createHash } from "node:crypto";
 import * as Y from "yjs";
+import { seedClientId } from "@dohc/live-session-contract/seed-client";
 import { EXCALIDRAW_SCENE_ROOTS } from "@dohc/workspace-contracts/live-documents";
 import type { CompletedDaemonBlob } from "../live/daemonLiveAdapter";
 import type { Event, JsonValue, Request, Response } from "../protocol";
@@ -131,23 +131,7 @@ function deriveObjectId(fileLookupKey: string): string {
   return `object-derived-${fileLookupKey}`;
 }
 
-// Mirrors `dohc_engine_collab::seed_client_id`: one client per head moment,
-// so every device seeding one replicated head sends the same seed.
-export function seedClientId(
-  fields: readonly [string, string, string, YdocContentKind, string, string],
-  schemaVersion: 1 | 2,
-): number {
-  const hash = createHash("sha256").update(
-    schemaVersion === 2 ? "dohc:ydoc-seed-client:v1-format2" : "dohc:ydoc-seed-client:v1",
-  );
-  for (const field of fields) {
-    const bytes = Buffer.from(field),
-      length = Buffer.alloc(8);
-    length.writeBigUInt64BE(BigInt(bytes.length));
-    hash.update(length).update(bytes);
-  }
-  return Math.max(1, hash.digest().readUInt32BE(0));
-}
+export { seedClientId };
 
 function lineageKey(workspace: string, versionId: string, objectId: string): string {
   return `${workspace}\u0000${versionId}\u0000${objectId}`;
