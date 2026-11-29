@@ -759,77 +759,6 @@ const RICHDOC_PROJECTION_CASES = [
       ]),
   },
   {
-    name: "multi-block-table-cell-containers",
-    makeDoc: () => {
-      const cell = (block) =>
-        xmlElement("tableCell", { colspan: 1, rowspan: 1 }, [
-          paragraph("first"),
-          block,
-          paragraph("last"),
-        ]);
-      return directRichdoc([
-        table([
-          tableRow(["Quote", "Callout", "Numbered", "Table"].map((name) =>
-            tableCell("tableHeader", name),
-          )),
-          tableRow([
-            cell(xmlElement("blockquote", {}, [paragraph("quoted")])),
-            cell(xmlElement("callout", { calloutType: "note", fold: "", title: "" }, [
-              paragraph("inside"),
-            ])),
-            cell(xmlElement("orderedList", { start: 1 }, [
-              xmlElement("listItem", {}, [paragraph("item")]),
-            ])),
-            cell(table([tableRow([tableCell("tableHeader", "cell")])])),
-          ]),
-        ]),
-      ]);
-    },
-  },
-  {
-    name: "multi-block-table-cell-context",
-    makeDoc: () => {
-      const cell = (...blocks) =>
-        xmlElement("tableCell", { colspan: 1, rowspan: 1 }, [
-          paragraph("first"),
-          ...blocks,
-          paragraph("last"),
-        ]);
-      return directRichdoc([
-        table([
-          tableRow(["Code", "Empty", "Numbered", "Task"].map((name) =>
-            tableCell("tableHeader", name),
-          )),
-          tableRow([
-            cell(xmlElement("blockquote", {}, [
-              xmlElement("codeBlock", { language: "js" }, [xmlText("x")]),
-            ])),
-            cell(paragraph([]), paragraph([])),
-            cell(xmlElement("orderedList", { start: 1 }, [
-              xmlElement("listItem", {}, [paragraph(" one")]),
-            ])),
-            cell(xmlElement("taskList", {}, [
-              xmlElement("taskItem", { checked: true }, [paragraph(" done")]),
-            ])),
-          ]),
-          tableRow([
-            cell(xmlElement("codeBlock", { language: "" }, [xmlText("a\n\n\nb")])),
-            cell(xmlElement("codeBlock", { language: "" }, []), paragraph([])),
-            cell(xmlElement("bulletList", {}, [
-              xmlElement("listItem", {}, [
-                paragraph("one"),
-                xmlElement("codeBlock", { language: "" }, [xmlText("x")]),
-              ]),
-            ])),
-            cell(xmlElement("callout", { calloutType: "note", fold: "", title: "" }, [
-              xmlElement("codeBlock", { language: "lang`tick" }, [xmlText("y ``` z")]),
-            ])),
-          ]),
-        ]),
-      ]);
-    },
-  },
-  {
     name: "code-language-leading-tilde",
     makeDoc: () => directRichdoc([
       xmlElement("codeBlock", { language: "~lang`tick" }, [xmlText("before\n~~~\n```\nafter")]),
@@ -1305,6 +1234,77 @@ const RICHDOC_PROJECTION_CASES = [
           paragraph([xmlRuns([["b", { bold: {} }], [" " + "*_`\\x ".repeat(repeats) + end]])]),
         ),
       ),
+  },
+  {
+    name: "multi-block-table-cell-containers",
+    makeDoc: () => {
+      const cell = (block) =>
+        xmlElement("tableCell", { colspan: 1, rowspan: 1 }, [
+          paragraph("first"),
+          block,
+          paragraph("last"),
+        ]);
+      return directRichdoc([
+        table([
+          tableRow(["Quote", "Callout", "Numbered", "Table"].map((name) =>
+            tableCell("tableHeader", name),
+          )),
+          tableRow([
+            cell(xmlElement("blockquote", {}, [paragraph("quoted")])),
+            cell(xmlElement("callout", { calloutType: "note", fold: "", title: "" }, [
+              paragraph("inside"),
+            ])),
+            cell(xmlElement("orderedList", { start: 1 }, [
+              xmlElement("listItem", {}, [paragraph("item")]),
+            ])),
+            cell(table([tableRow([tableCell("tableHeader", "cell")])])),
+          ]),
+        ]),
+      ]);
+    },
+  },
+  {
+    name: "multi-block-table-cell-context",
+    makeDoc: () => {
+      const cell = (...blocks) =>
+        xmlElement("tableCell", { colspan: 1, rowspan: 1 }, [
+          paragraph("first"),
+          ...blocks,
+          paragraph("last"),
+        ]);
+      return directRichdoc([
+        table([
+          tableRow(["Code", "Empty", "Numbered", "Task"].map((name) =>
+            tableCell("tableHeader", name),
+          )),
+          tableRow([
+            cell(xmlElement("blockquote", {}, [
+              xmlElement("codeBlock", { language: "js" }, [xmlText("x")]),
+            ])),
+            cell(paragraph([]), paragraph([])),
+            cell(xmlElement("orderedList", { start: 1 }, [
+              xmlElement("listItem", {}, [paragraph(" one")]),
+            ])),
+            cell(xmlElement("taskList", {}, [
+              xmlElement("taskItem", { checked: true }, [paragraph(" done")]),
+            ])),
+          ]),
+          tableRow([
+            cell(xmlElement("codeBlock", { language: "" }, [xmlText("a\n\n\nb")])),
+            cell(xmlElement("codeBlock", { language: "" }, []), paragraph([])),
+            cell(xmlElement("bulletList", {}, [
+              xmlElement("listItem", {}, [
+                paragraph("one"),
+                xmlElement("codeBlock", { language: "" }, [xmlText("x")]),
+              ]),
+            ])),
+            cell(xmlElement("callout", { calloutType: "note", fold: "", title: "" }, [
+              xmlElement("codeBlock", { language: "lang`tick" }, [xmlText("y ``` z")]),
+            ])),
+          ]),
+        ]),
+      ]);
+    },
   },
 ];
 
