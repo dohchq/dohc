@@ -876,9 +876,7 @@ describe("CLI socket server", () => {
           body: kind === "mention" ? "@agent synced" : "A synced reply",
         };
         const source = await readFile(new URL("../main.ts", import.meta.url), "utf8");
-        const start = source.indexOf(
-          "    afterSuccessfulPull: ({ recovered, applied, fastForwardedPaths }) => {",
-        );
+        const start = source.indexOf("    afterSuccessfulPull: (");
         const end = source.indexOf("\n    // Recorded durably before each pull", start);
         expect(start).toBeGreaterThan(-1);
         expect(end).toBeGreaterThan(start);

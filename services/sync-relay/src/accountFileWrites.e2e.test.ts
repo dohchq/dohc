@@ -598,7 +598,7 @@ describe.skipIf(engine.missing)(
         await live.disconnect();
 
         // 3A. Arrival Order A: Desktop A pulls 1 op per page (file moment materializes BEFORE ydoc lineage),
-        //     with PR #4833's backgroundLiveStart active on afterSuccessfulPull.
+        //     with PR #4833's backgroundLiveStart active on each pull page.
         const rootA = join(stack.root, "desktop-a");
         await mkdir(rootA, { recursive: true });
         const desktopA = await openLiveDaemonWorkspace(
@@ -667,6 +667,7 @@ describe.skipIf(engine.missing)(
           noteBytes: async (_ws, path) =>
             (await readFile(join(rootA, path)).catch(() => null))?.byteLength ?? null,
           isLossyNote: async () => false,
+          writtenOnlyByThisAccount: async () => false,
           start: async (_ws, path) => {
             localLiveStarts += 1;
             const session = await captureA.openYDocSession({
@@ -701,9 +702,11 @@ describe.skipIf(engine.missing)(
           capture: captureA,
           onChange: () => undefined,
           debounceMs: 25,
-          afterSuccessfulPull: async ({ fastForwardedPaths }) => {
-            const notes = syncedNotePaths(fastForwardedPaths);
-            if (notes.length > 0) backgroundLiveStart.note(WORKSPACE, notes);
+          pagePulled: (paths) => {
+            const notes = syncedNotePaths(paths);
+            if (notes.length > 0) backgroundLiveStart.pulled(WORKSPACE, notes);
+          },
+          afterSuccessfulPull: async () => {
             backgroundLiveStart.retry(WORKSPACE);
           },
         });

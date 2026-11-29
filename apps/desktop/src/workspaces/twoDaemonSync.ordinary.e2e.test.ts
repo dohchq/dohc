@@ -7,7 +7,8 @@ import { VersionedLiveAdapter } from "@dohc/workspace-engine-client";
 import { openLiveDaemonWorkspace } from "../../e2e/helpers/daemonSeed";
 import { spawnSyncRelay } from "../../e2e/helpers/syncRelay";
 import { REAL_DAEMON_DEADLINE_MS } from "../testing/realDaemonWorkspaceSessions";
-import { createBackgroundLiveStart, syncedNotePaths } from "./backgroundLiveStart";
+import { createBackgroundLiveStart, syncedNotePaths, writtenOnlyBy } from "./backgroundLiveStart";
+import { CAPTURE_MOMENT_RECORDED_EVENT, scopeOf } from "./captureActivityBridge";
 import { createRelaySyncEngine } from "./relaySyncEngine";
 import { RELAY_FETCH_TIMEOUT_MS, relayFetchWithTimeout } from "./sharedChannels";
 import { createShowOnPhone } from "./showOnPhone";
@@ -18,6 +19,7 @@ import {
 } from "./workspaceEngineCapture";
 import { waitForPathMoments } from "./waitForPathMoments";
 import { createSuiteTestScratchSync, createTestScratch } from "./testTemp";
+import { SECRET_FILE_STORE_RELATIVE_PATH } from "./workspaceDataKey";
 import {
   engine,
   compiledRelayMain,
@@ -484,6 +486,7 @@ describe.skipIf(engine.missing)("ordinary relay scenarios", () => {
               () => null,
             ),
           isLossyNote: async () => false,
+          writtenOnlyByThisAccount: async () => false,
           start: async (_targetWorkspaceId, path) => {
             const session = await b!.capture.openYDocSession({
               path,
@@ -507,6 +510,10 @@ describe.skipIf(engine.missing)("ordinary relay scenarios", () => {
           capture: b.capture,
           onChange: () => undefined,
           debounceMs: 50,
+          pagePulled: (paths) => {
+            const notes = syncedNotePaths(paths);
+            if (notes.length > 0) backgroundLiveStart!.pulled(workspaceId, notes);
+          },
           afterSuccessfulPull: async ({ fastForwardedPaths }) => {
             const notes = syncedNotePaths(fastForwardedPaths);
             if (notes.includes("synced-plain.md") && !pulledPlainDisk) {
@@ -516,7 +523,6 @@ describe.skipIf(engine.missing)("ordinary relay scenarios", () => {
                 modified: (await stat(file, { bigint: true })).mtimeNs,
               };
             }
-            if (notes.length > 0) backgroundLiveStart!.note(workspaceId, notes);
             backgroundLiveStart!.retry(workspaceId);
           },
         });
@@ -547,6 +553,182 @@ describe.skipIf(engine.missing)("ordinary relay scenarios", () => {
           modified: (await stat(afterFile, { bigint: true })).mtimeNs,
         }).toEqual(pulledPlainDisk);
       } finally {
+        await backgroundLiveStart?.stop();
+        await syncB?.stop();
+        await Promise.allSettled([b?.close(), a?.close()]);
+      }
+    },
+    3 * REAL_DAEMON_DEADLINE_MS,
+  );
+
+  it(
+    "leaves a pulled note the owner wrote for the owner's desktop to seed, so the joiner takes the owner's claim",
+    async () => {
+      const workspaceId = `two-daemon-own-note-${randomUUID()}`;
+      const relay = { baseUrl: relayServer.baseUrl, token: "test:" + workspaceId };
+      const rootA = await createTestScratch("dohc-own-note-a-");
+      const rootB = await createTestScratch("dohc-own-note-b-");
+      const claimOf = (root: string, objectId: string) => {
+        const db = new DatabaseSync(join(root, SECRET_FILE_STORE_RELATIVE_PATH), {
+          readOnly: true,
+        });
+        try {
+          return db
+            .prepare(
+              "SELECT lineage_claim_id AS claim, base_relay_seq AS baseSeq FROM ydoc_docs WHERE workspace_id=? AND version_id='main' AND object_id=?",
+            )
+            .get(workspaceId, objectId) as
+            | { claim: string | null; baseSeq: number | null }
+            | undefined;
+        } finally {
+          db.close();
+        }
+      };
+      let a: LiveDaemonCapture | undefined;
+      let b: LiveDaemonCapture | undefined;
+      let syncB: ReturnType<typeof createRelaySyncEngine> | undefined;
+      let backgroundLiveStart: ReturnType<typeof createBackgroundLiveStart> | undefined;
+      let stopCapturing: (() => void) | undefined;
+      try {
+        a = await openLiveDaemonCapture({ workspaceId, rootPath: rootA, relay });
+        await a.relay.claim();
+        await a.chats.ensureGeneralChannel({ workspaceId });
+        expect((await pushUntilDrained(a.relay)).pushed).toBeGreaterThan(0);
+        const relayDb = new DatabaseSync(relayServer.dbPath, { readOnly: true });
+        const { owner_user_id: ownerUserId } = relayDb
+          .prepare("SELECT owner_user_id FROM sync_relay_workspaces WHERE workspace_id=?")
+          .get(workspaceId) as { owner_user_id: string };
+        relayDb.close();
+
+        b = await openJoinedDaemonCapture({ workspaceId, rootPath: rootB, relay });
+        await pullCaptured(b.relay, b.capture);
+
+        await writeAndCapture(a, rootA, "own.md", "# Mine\n");
+        await a.sessions.run(a.workspace, async ({ client, workspace: handle }) => {
+          await new VersionedLiveAdapter(client, handle, { workspaceId }).writeTextFile({
+            workspaceId,
+            versionId: "main",
+            path: "helper.md",
+            text: "# From a helper\n",
+            publish: true,
+            metadata: { origin: "api" },
+            author: { kind: "agent", agentId: "helper", onBehalfOf: "teammate" },
+          });
+        });
+        const ownObjectId = (await a.capture.fileObjectIdForPath("own.md"))!;
+        expect(ownObjectId).toBeTruthy();
+        expect((await pushUntilDrained(a.relay)).pushed).toBeGreaterThan(0);
+
+        const answers = new Map<string, boolean>();
+        const outcomes = new Map<string, "existing" | "absent">();
+        const errors: unknown[] = [];
+        backgroundLiveStart = createBackgroundLiveStart({
+          eligible: () => true,
+          noteIdentity: async (_targetWorkspaceId, path) => {
+            const objectId = await b!.capture.fileObjectIdForPath(path);
+            return objectId ? { versionId: "main", objectId } : null;
+          },
+          showsOnPhone: async () => true,
+          catchUp: async (_targetWorkspaceId, signal) => {
+            await syncB!.catchUp({ signal });
+            return !signal.aborted && syncB!.snapshot().syncFailure === null;
+          },
+          relayLiveNotes: async () => new Set(),
+          noteBytes: async (_targetWorkspaceId, path) =>
+            await stat(join(rootB, path)).then(
+              (entry) => entry.size,
+              () => null,
+            ),
+          isLossyNote: async () => false,
+          writtenOnlyByThisAccount: async (_targetWorkspaceId, objectId) => {
+            const { moments } = await b!.capture.listMoments({
+              versionId: "main",
+              objectId,
+              limit: 1,
+            });
+            const answer = !moments[0] || writtenOnlyBy(moments[0].authors, ownerUserId);
+            answers.set(objectId, answer);
+            return answer;
+          },
+          start: async (_targetWorkspaceId, path) => {
+            const session = await b!.capture.openYDocSession({
+              path,
+              contentKind: "richdoc",
+              onRemoteUpdate: () => undefined,
+            });
+            await session.close();
+            outcomes.set(path, session.lineageAtOpen);
+          },
+          onError: (_message, error) => errors.push(error),
+          quietMs: 50,
+          gapMs: 50,
+          maxWaitMs: 500,
+        });
+        syncB = createRelaySyncEngine({
+          rootDir: rootB,
+          relay,
+          operations: b.relay,
+          capture: b.capture,
+          onChange: () => undefined,
+          debounceMs: 50,
+          pagePulled: (paths) => {
+            const notes = syncedNotePaths(paths);
+            if (notes.length > 0) backgroundLiveStart!.pulled(workspaceId, notes);
+          },
+          afterSuccessfulPull: async () => {
+            backgroundLiveStart!.retry(workspaceId);
+          },
+        });
+        const captured: string[] = [];
+        const unsubscribe = b.onEvent((event) => {
+          if (event.name !== CAPTURE_MOMENT_RECORDED_EVENT) return;
+          const scope = scopeOf(event.payload);
+          if (scope?.workspaceId !== workspaceId || !scope.paths) return;
+          captured.push(...scope.paths);
+          backgroundLiveStart!.note(workspaceId, scope.paths);
+        });
+        stopCapturing = unsubscribe;
+        await syncB.start();
+
+        await vi.waitFor(
+          () => {
+            expect(captured).toContain("own.md");
+            expect(answers.get(ownObjectId)).toBe(true);
+            expect(outcomes.get("helper.md")).toBe("absent");
+          },
+          { timeout: REAL_DAEMON_DEADLINE_MS, interval: 50 },
+        );
+        expect(outcomes.has("own.md")).toBe(false);
+        expect(claimOf(rootB, ownObjectId)?.claim ?? null).toBeNull();
+        expect(errors).toEqual([]);
+
+        const ownerSeed = await a.capture.openYDocSession({
+          path: "own.md",
+          contentKind: "richdoc",
+          onRemoteUpdate: () => undefined,
+        });
+        await ownerSeed.close();
+        expect(ownerSeed.lineageAtOpen).toBe("absent");
+        await vi.waitFor(
+          async () => {
+            await pushUntilDrained(a!.relay);
+            await pullCaptured(a!.relay, a!.capture);
+            expect(claimOf(rootA, ownObjectId)?.baseSeq ?? null).not.toBeNull();
+          },
+          { timeout: REAL_DAEMON_DEADLINE_MS, interval: 100 },
+        );
+        const ownerClaim = claimOf(rootA, ownObjectId)!.claim;
+        expect(ownerClaim).toMatch(/^[0-9a-f]{64}$/);
+        await vi.waitFor(
+          () => {
+            syncB!.queuePull();
+            expect(claimOf(rootB, ownObjectId)?.baseSeq ?? null).not.toBeNull();
+          },
+          { timeout: REAL_DAEMON_DEADLINE_MS, interval: 100 },
+        );
+        expect(claimOf(rootB, ownObjectId)!.claim).toBe(ownerClaim);
+      } finally {
+        stopCapturing?.();
         await backgroundLiveStart?.stop();
         await syncB?.stop();
         await Promise.allSettled([b?.close(), a?.close()]);

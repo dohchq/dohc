@@ -3,6 +3,7 @@ import {
   BACKGROUND_LIVE_START_MAX_QUEUED,
   createBackgroundLiveStart,
   syncedNotePaths,
+  writtenOnlyBy,
   type BackgroundLiveStartOptions,
 } from "./backgroundLiveStart";
 import { WYSIWYG_MARKDOWN_THRESHOLD_BYTES } from "./workspaceTextLimits";
@@ -21,6 +22,7 @@ function setup(overrides: Partial<BackgroundLiveStartOptions> = {}) {
     relayLiveNotes: async () => new Set(),
     noteBytes: async () => 10,
     isLossyNote: async () => false,
+    writtenOnlyByThisAccount: async () => false,
     start: async (workspaceId, path) => {
       started.push(`${workspaceId}:${path}`);
     },
@@ -461,6 +463,171 @@ describe("background live start", () => {
     queue.note("w", syncedNotePaths(burst));
     await vi.advanceTimersByTimeAsync(QUIET + burst.length * GAP);
     expect(started).toHaveLength(BACKGROUND_LIVE_START_MAX_QUEUED);
+  });
+
+  it("leaves a pulled note this account wrote to the device that wrote it", async () => {
+    const asked: string[] = [];
+    const { queue, started } = setup({
+      writtenOnlyByThisAccount: async (_workspaceId, objectId) => {
+        asked.push(objectId);
+        return objectId === "object:mine.md";
+      },
+    });
+    queue.pulled("w", ["mine.md", "teammate.md"]);
+    await vi.advanceTimersByTimeAsync(QUIET + 10 * GAP);
+    expect(started).toEqual(["w:teammate.md"]);
+    expect(asked).toEqual(["object:mine.md", "object:teammate.md"]);
+  });
+
+  it("starts a note this device wrote without asking who wrote it", async () => {
+    const { queue, started } = setup({ writtenOnlyByThisAccount: async () => true });
+    queue.note("w", ["mine.md"]);
+    await vi.advanceTimersByTimeAsync(QUIET);
+    expect(started).toEqual(["w:mine.md"]);
+  });
+
+  it("asks who wrote a pulled note that capture also saw, whichever came first", async () => {
+    const { queue, started } = setup({ writtenOnlyByThisAccount: async () => true });
+    queue.note("w", ["a.md"]);
+    queue.pulled("w", ["a.md"]);
+    queue.pulled("w", ["b.md"]);
+    queue.note("w", ["b.md"]);
+    await vi.advanceTimersByTimeAsync(QUIET + 10 * GAP);
+    expect(started).toEqual([]);
+  });
+
+  it("still asks who wrote a pulled note when its deferred start is retried", async () => {
+    let shown: boolean | null = null;
+    let asked = 0;
+    const { queue, started } = setup({
+      showsOnPhone: async () => shown,
+      writtenOnlyByThisAccount: async () => {
+        asked += 1;
+        return true;
+      },
+    });
+    queue.pulled("w", ["mine.md"]);
+    await vi.advanceTimersByTimeAsync(QUIET);
+    expect(asked).toBe(0);
+    shown = true;
+    queue.retry("w");
+    await vi.advanceTimersByTimeAsync(QUIET);
+    expect(asked).toBe(1);
+    expect(started).toEqual([]);
+  });
+
+  it("still asks who wrote a deferred pulled note when capture sees it again", async () => {
+    let shown: boolean | null = null;
+    let asked = 0;
+    const { queue, started } = setup({
+      showsOnPhone: async () => shown,
+      writtenOnlyByThisAccount: async () => {
+        asked += 1;
+        return true;
+      },
+    });
+    queue.pulled("w", ["mine.md"]);
+    await vi.advanceTimersByTimeAsync(QUIET);
+    shown = true;
+    queue.note("w", ["mine.md"]);
+    await vi.advanceTimersByTimeAsync(QUIET);
+    expect(asked).toBe(1);
+    expect(started).toEqual([]);
+  });
+
+  it("asks who wrote a note capture sees again while its pulled start is running", async () => {
+    let catchUp!: () => void;
+    const caughtUp = new Promise<void>((resolve) => {
+      catchUp = resolve;
+    });
+    let asked = 0;
+    const { queue, started } = setup({
+      catchUp: async () => {
+        await caughtUp;
+        return true;
+      },
+      writtenOnlyByThisAccount: async () => {
+        asked += 1;
+        return true;
+      },
+    });
+    queue.pulled("w", ["a.md"]);
+    await vi.advanceTimersByTimeAsync(QUIET);
+    queue.note("w", ["a.md"]);
+    catchUp();
+    await vi.advanceTimersByTimeAsync(QUIET + 10 * GAP);
+    expect(asked).toBe(2);
+    expect(started).toEqual([]);
+  });
+
+  it("asks who wrote a note capture is already starting when a pull brings it", async () => {
+    let catchUp!: () => void;
+    const caughtUp = new Promise<void>((resolve) => {
+      catchUp = resolve;
+    });
+    let asked = 0;
+    const { queue, started } = setup({
+      catchUp: async () => {
+        await caughtUp;
+        return true;
+      },
+      writtenOnlyByThisAccount: async () => {
+        asked += 1;
+        return true;
+      },
+    });
+    queue.note("w", ["a.md"]);
+    await vi.advanceTimersByTimeAsync(QUIET);
+    queue.pulled("w", ["a.md"]);
+    catchUp();
+    await vi.advanceTimersByTimeAsync(QUIET + 10 * GAP);
+    expect(asked).toBeGreaterThan(0);
+    expect(started).toEqual([]);
+  });
+
+  it("asks who wrote a pulled note after catching up, so a newer write the catch-up brings counts", async () => {
+    let caughtUp = false;
+    const { queue, started } = setup({
+      catchUp: async () => {
+        caughtUp = true;
+        return true;
+      },
+      writtenOnlyByThisAccount: async () => caughtUp,
+    });
+    queue.pulled("w", ["a.md"]);
+    await vi.advanceTimersByTimeAsync(QUIET);
+    expect(started).toEqual([]);
+  });
+
+  it("counts a note as this account's only when every author is the account or works for it", () => {
+    expect(writtenOnlyBy(undefined, "me")).toBe(true);
+    expect(writtenOnlyBy([{ kind: "unattributed" }], "me")).toBe(true);
+    expect(writtenOnlyBy([{ kind: "human", humanId: "me" }], "me")).toBe(true);
+    expect(writtenOnlyBy([{ kind: "agent", agentId: "a", onBehalfOf: "me" }], "me")).toBe(true);
+    expect(
+      writtenOnlyBy([{ kind: "automation", automationId: "x", onBehalfOf: "me", depth: 1 }], "me"),
+    ).toBe(true);
+    expect(writtenOnlyBy([{ kind: "human", humanId: "you" }], "me")).toBe(false);
+    expect(writtenOnlyBy([{ kind: "human", humanId: "me", onBehalfOf: "you" }], "me")).toBe(false);
+    expect(writtenOnlyBy([{ kind: "agent", agentId: "a" }], "me")).toBe(false);
+    expect(writtenOnlyBy([{ kind: "agent", agentId: "a", onBehalfOf: "you" }], "me")).toBe(false);
+    expect(writtenOnlyBy([{ kind: "automation", automationId: "x", depth: 1 }], "me")).toBe(false);
+    expect(
+      writtenOnlyBy([{ kind: "named", userId: "me", grantId: "g", grantGeneration: 1 }], "me"),
+    ).toBe(false);
+    expect(
+      writtenOnlyBy([{ kind: "link", grantId: "g", grantGeneration: 1, principalId: "p" }], "me"),
+    ).toBe(false);
+    expect(writtenOnlyBy([{ kind: "public", principalId: "p", grantId: "g" }], "me")).toBe(false);
+    expect(
+      writtenOnlyBy(
+        [
+          { kind: "human", humanId: "me" },
+          { kind: "human", humanId: "you" },
+        ],
+        "me",
+      ),
+    ).toBe(false);
   });
 
   it("starts nothing in a workspace its server doesn't confirm shows on the phone", async () => {
