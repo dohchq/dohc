@@ -195,10 +195,7 @@ test(`${String(PEOPLE)} people make ordinary edits for ${String(MINUTES)} minute
         await page.keyboard.press("Backspace");
         log(by, `joined "${text.slice(0, 50)}" to the line above`);
       },
-      /**
-       * A new line inside a to-do: this person's own to-do while new lines are kept apart, else the
-       * last one. The own to-do is found by its text, as new to-dos above it move it down the list.
-       */
+      /** A new line inside a to-do: this person's own to-do while new lines are kept apart, else the last one. */
       async addToTodo() {
         if (apart && by >= OWN_TODOS.length) return;
         const items = editor(page).locator("li");
