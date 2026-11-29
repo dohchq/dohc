@@ -88,19 +88,17 @@ fn temps(root: &Path) -> Temps {
         .collect()
 }
 
-/// Notes the temps beside the file when the save's job starts, then writes
-/// `edit` over the file, as an editor outside dohc would.
 struct AtJobStart {
     root: PathBuf,
-    edit: Option<&'static [u8]>,
+    outside_edit: Option<&'static [u8]>,
     seen: Mutex<Option<Temps>>,
 }
 
 impl AtJobStart {
-    fn new(root: &Path, edit: Option<&'static [u8]>) -> Arc<Self> {
+    fn new(root: &Path, outside_edit: Option<&'static [u8]>) -> Arc<Self> {
         Arc::new(Self {
             root: root.into(),
-            edit,
+            outside_edit,
             seen: Mutex::new(None),
         })
     }
@@ -115,7 +113,7 @@ impl FaultInjector for AtJobStart {
         let mut seen = self.seen.lock().unwrap();
         if point == FaultPoint::MaterializeAfterJobCommit && seen.is_none() {
             *seen = Some(temps(&self.root));
-            if let Some(edit) = self.edit {
+            if let Some(edit) = self.outside_edit {
                 std::fs::write(self.root.join(FILE), edit).expect("outside edit");
             }
         }

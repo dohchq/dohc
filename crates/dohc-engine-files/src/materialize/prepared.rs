@@ -24,7 +24,6 @@ pub struct PreparedTemps {
     temps: RefCell<HashMap<String, PreparedTemp>>,
 }
 
-/// A written temp, named by its job or by the hash of what it holds.
 type Written = (String, PreparedTemp, Option<Flushed>);
 
 struct PreparedTemp {
