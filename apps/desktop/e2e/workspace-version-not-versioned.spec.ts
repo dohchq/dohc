@@ -11,7 +11,7 @@ import {
   writeWorkspaceFiles,
 } from "./helpers/workspace";
 
-// A version does not copy a file over 5 MiB, so Main and every version share
+// A version does not copy a file over 10 MiB, so Main and every version share
 // its one copy. In a version, the Explorer marks the file and asks before a
 // rename, and the rename then shows in Main too.
 
@@ -42,7 +42,7 @@ test("in a version, a file over the size limit is marked and its rename asks fir
   try {
     await writeWorkspaceFiles(temp, [
       { path: "plan.md", contents: "# Plan\n" },
-      { path: "clip.bin", contents: Buffer.alloc(6 * 1024 * 1024, 7) },
+      { path: "clip.bin", contents: Buffer.alloc(11 * 1024 * 1024, 7) },
     ]);
     desktop = await launchDesktopApp({ workspace: temp });
     const page = desktop.page;

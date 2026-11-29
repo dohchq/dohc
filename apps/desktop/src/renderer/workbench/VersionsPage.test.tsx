@@ -1325,7 +1325,7 @@ describe("VersionsPage", () => {
     expect(screen.getAllByTestId("versions-page-new")).toHaveLength(1);
     await user.click(within(empty).getByTestId("versions-page-new"));
     expect(screen.getByTestId("version-new-same").textContent).toBe(
-      "Chats are the same in every version. Files over 5\u00a0MB, or text over 10\u00a0MB, are not copied, so changing one here changes it in Main too.",
+      "Chats are the same in every version. Files over 10\u00a0MB are not copied, so changing one here changes it in Main too.",
     );
   });
 

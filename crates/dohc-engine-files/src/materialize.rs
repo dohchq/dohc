@@ -7665,7 +7665,6 @@ mod tests {
             bytes
         };
         for (path, bytes, read) in [
-            ("past-binary-cap.md", vec![b'x'; binary + 95], true),
             ("at-text-cap.md", vec![b'x'; text], true),
             ("past-text-cap.md", vec![b'x'; text + 1], false),
             ("at-binary-cap.png", vec![b'x'; binary], true),

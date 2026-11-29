@@ -5,7 +5,6 @@ import { useAccount } from "../account/AccountProvider";
 import { choose } from "../confirm";
 import {
   encodeBase64,
-  formatByteSize,
   MAX_WORKSPACE_UPLOAD_BYTES,
   pickChatDocuments,
   pickChatMedia,
@@ -119,7 +118,9 @@ export function useChatFiles(folder: string | null): ChatFiles | null {
       try {
         const copy = new File(file.uri);
         if (copy.size > MAX_WORKSPACE_UPLOAD_BYTES)
-          return refuse(workspaceWords.fileOverLimit(file.name, formatByteSize(copy.size)));
+          return refuse(
+            workspaceWords.fileOverLimit(file.name, copy.size, MAX_WORKSPACE_UPLOAD_BYTES),
+          );
         bytes = await copy.bytes();
       } catch {
         if (signal.aborted) return;
@@ -128,7 +129,9 @@ export function useChatFiles(folder: string | null): ChatFiles | null {
       if (signal.aborted) return;
       if (bytes.byteLength === 0) return refuse(workspaceWords.fileEmpty);
       if (bytes.byteLength > MAX_WORKSPACE_UPLOAD_BYTES)
-        return refuse(workspaceWords.fileOverLimit(file.name, formatByteSize(bytes.byteLength)));
+        return refuse(
+          workspaceWords.fileOverLimit(file.name, bytes.byteLength, MAX_WORKSPACE_UPLOAD_BYTES),
+        );
       if (signal.aborted) return;
       setItems((current) => [
         ...current,
@@ -190,7 +193,10 @@ export function useChatFiles(folder: string | null): ChatFiles | null {
             refused(file.name, workspaceWords.filePathNotAllowed);
           } else if (file.size !== null && file.size > MAX_WORKSPACE_UPLOAD_BYTES) {
             discard(file.uri);
-            refused(name, workspaceWords.fileOverLimit(name, formatByteSize(file.size)));
+            refused(
+              name,
+              workspaceWords.fileOverLimit(name, file.size, MAX_WORKSPACE_UPLOAD_BYTES),
+            );
           } else {
             const requestId = newFileRequestId();
             await save(requestId, {

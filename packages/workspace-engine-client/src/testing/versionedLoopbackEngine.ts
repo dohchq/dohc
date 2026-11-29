@@ -2,6 +2,7 @@ import type { HistoryCursor, VersionRecord } from "../versioned/versionedWireCon
 import { createHash, randomUUID } from "node:crypto";
 import { classifyEngineFilePath } from "@dohc/security-contract/engine-path-floor";
 import { hasIgnoredSegment, validateUserWritePath } from "@dohc/workspace-core/paths";
+import { MAX_VERSIONED_BINARY_FILE_BYTES } from "@dohc/workspace-contracts/engine";
 import type { ErrorCode, Event, JsonValue, Request, Response, WireError } from "../protocol";
 import type { EngineTransport } from "../ydoc/ydocLiveAdapter";
 import type { JsonObject } from "../ydoc/ydocWireContract";
@@ -55,7 +56,7 @@ function refusalFrom(error: unknown): unknown {
 const INBAND_LIMIT_BYTES = 48 * 1024;
 
 const MAX_SECRET_FILE_BYTES = 1024 * 1024;
-const MAX_CAPTURE_BINARY_FILE_BYTES = 5 * 1024 * 1024;
+const MAX_CAPTURE_BINARY_FILE_BYTES = MAX_VERSIONED_BINARY_FILE_BYTES;
 const COMPARE_PAGE_SIZE = 200;
 const MAX_MERGE_LINES = 2_000;
 // Mirrors MAX_METADATA_FIELD_BYTES in crates/dohc-workspace-engine/src/lib.rs.

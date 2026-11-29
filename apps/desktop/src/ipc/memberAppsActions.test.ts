@@ -344,10 +344,10 @@ describe("createMemberAppsActions", () => {
 
     it("refuses a file larger than History keeps, naming its size", async () => {
       const root = await personalFolder();
-      const { actions } = shared([file("trip/photo.txt", "x".repeat(6 * 1024 * 1024))]);
+      const { actions } = shared([file("trip/photo.txt", "x".repeat(11 * 1024 * 1024))]);
       await expect(
         actions.promote(ownedAt(root), { publicationId, folder: "apps/trip" }),
-      ).rejects.toThrow("photo.txt is 6.0 MiB. dohc promotes files up to 5 MiB.");
+      ).rejects.toThrow("photo.txt is 11.0 MiB. dohc promotes files up to 10 MiB.");
       expect(await readdir(root)).toEqual([]);
     });
 

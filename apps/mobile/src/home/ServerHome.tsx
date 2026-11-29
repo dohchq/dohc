@@ -191,7 +191,7 @@ export function ServerHome() {
       if (!picked.ok) {
         const title =
           picked.reason === "too-large"
-            ? workspaceWords.fileTooLarge
+            ? workspaceWords.fileOverLimit(picked.name, picked.size, MAX_WORKSPACE_UPLOAD_BYTES)
             : picked.reason === "empty"
               ? workspaceWords.fileEmpty
               : picked.reason === "unreadable"

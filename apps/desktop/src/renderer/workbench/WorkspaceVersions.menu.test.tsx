@@ -302,7 +302,7 @@ describe("VersionMenu", () => {
 
   it("opens the New version dialog from New version…, with focus in its name field", async () => {
     const same =
-      "Chats are the same in every version. Files over 5\u00a0MB, or text over 10\u00a0MB, are not copied, so changing one here changes it in Main too.";
+      "Chats are the same in every version. Files over 10\u00a0MB are not copied, so changing one here changes it in Main too.";
     bridgeMock.listWorkspaceVersions.mockResolvedValue({
       versions: [MAIN],
       activeVersionId: "main",

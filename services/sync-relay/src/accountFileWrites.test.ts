@@ -728,7 +728,7 @@ describe("binary file upload (uploadFile) and download (fileBytes)", () => {
     });
   }
 
-  it("validates uploadFile paths and enforces the 5 MiB binary upload cap", () => {
+  it("validates uploadFile paths and enforces the 10 MiB binary upload cap", () => {
     expect(validateBinaryUploadPath("photo.png")).toBe("photo.png");
     expect(validateBinaryUploadPath("docs/invoice.pdf")).toBe("docs/invoice.pdf");
     const blocked = [
@@ -756,6 +756,7 @@ describe("binary file upload (uploadFile) and download (fileBytes)", () => {
     for (const path of blocked) {
       expect(() => validateBinaryUploadPath(path), path).toThrow();
     }
+    expect(MAX_UPLOAD_FILE_BYTES).toBe(10 * 1024 * 1024);
     const exact = Buffer.alloc(MAX_UPLOAD_FILE_BYTES, 7).toString("base64");
     expect(
       parseAccountFileWrite("uploadFile", {
@@ -772,7 +773,15 @@ describe("binary file upload (uploadFile) and download (fileBytes)", () => {
         requestId: "req-over",
         bytesBase64: over,
       }),
-    ).toThrow(/5 MiB/u);
+    ).toThrow("Files can be up to 10 MiB (10485760 bytes). This one is 10485761 bytes.");
+    const wayOver = Buffer.alloc(10 * 1024 * 1024 + 3, 7).toString("base64");
+    expect(() =>
+      parseAccountFileWrite("uploadFile", {
+        path: "way-over.bin",
+        requestId: "req-way-over",
+        bytesBase64: wayOver,
+      }),
+    ).toThrow("Files can be up to 10 MiB (10485760 bytes). This one is 10485763 bytes.");
     expect(() =>
       parseAccountFileWrite("uploadFile", {
         path: "empty.bin",
@@ -789,7 +798,7 @@ describe("binary file upload (uploadFile) and download (fileBytes)", () => {
     ).toThrow();
   });
 
-  it("uploads PNG/PDF via uploadFile with idempotency, rejects >5 MiB, and downloads byte-for-byte with strict non-executing headers", async () => {
+  it("uploads PNG/PDF via uploadFile with idempotency, rejects >10 MiB, and downloads byte-for-byte with strict non-executing headers", async () => {
     const storage = (await testStorage()) as StorageContext;
     const engine = new VersionedLoopbackEngine();
     const client = {

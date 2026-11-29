@@ -3,7 +3,10 @@ import { rm } from "node:fs/promises";
 import { join } from "node:path";
 import { isFolderMarkerPath } from "@dohc/security-contract/access-rules";
 import { classifyEngineFilePath } from "@dohc/security-contract/engine-path-floor";
-import { OPERATION_ID_PREFIX } from "@dohc/workspace-contracts/engine";
+import {
+  MAX_VERSIONED_BINARY_FILE_BYTES,
+  OPERATION_ID_PREFIX,
+} from "@dohc/workspace-contracts/engine";
 import { liveDocumentKindForPath } from "@dohc/workspace-contracts/live-documents";
 import {
   workspaceDestinationError,
@@ -44,7 +47,7 @@ export const isAccountFileWriteOperation = (name: string): name is AccountFileWr
   name === "deleteFile" ||
   name === "restoreDeletedFile";
 
-export const MAX_UPLOAD_FILE_BYTES = 5 * 1024 * 1024;
+export const MAX_UPLOAD_FILE_BYTES = MAX_VERSIONED_BINARY_FILE_BYTES;
 const MAX_UPLOAD_FILE_BASE64_CHARS = 4 * Math.ceil(MAX_UPLOAD_FILE_BYTES / 3);
 export const UPLOAD_FILE_MAX_BODY_BYTES = MAX_UPLOAD_FILE_BASE64_CHARS + 64 * 1024;
 const RESERVED_UPLOAD_BASENAMES = new Set([
@@ -262,15 +265,16 @@ export function validateBinaryUploadPath(value: unknown): string {
 
 function parseUploadBytes(value: unknown): Uint8Array {
   if (typeof value !== "string" || !value.length) throw badRequest("File content is required.");
-  if (value.length > MAX_UPLOAD_FILE_BASE64_CHARS)
-    throw relayError("payload_too_large", "Binary uploads can be up to 5 MiB.");
+  const pad = value.endsWith("==") ? 2 : value.endsWith("=") ? 1 : 0;
+  const byteLength = Math.floor(value.length / 4) * 3 - pad;
+  if (byteLength > MAX_UPLOAD_FILE_BYTES)
+    throw relayError(
+      "payload_too_large",
+      `Files can be up to ${MAX_UPLOAD_FILE_BYTES / (1024 * 1024)} MiB (${MAX_UPLOAD_FILE_BYTES} bytes). This one is ${byteLength} bytes.`,
+    );
   if (value.length % 4 !== 0 || !/^[A-Za-z0-9+/]*={0,2}$/.test(value))
     throw badRequest("Invalid file content encoding.");
-  const pad = value.endsWith("==") ? 2 : value.endsWith("=") ? 1 : 0;
-  const byteLength = (value.length / 4) * 3 - pad;
   if (byteLength < 1) throw badRequest("File content cannot be empty.");
-  if (byteLength > MAX_UPLOAD_FILE_BYTES)
-    throw relayError("payload_too_large", "Binary uploads can be up to 5 MiB.");
   const last = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/".indexOf(
     value[value.length - pad - 1]!,
   );

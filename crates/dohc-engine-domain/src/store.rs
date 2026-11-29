@@ -101,6 +101,8 @@ use sha2::{Digest, Sha256};
 /// (`versions-write-text-file`).
 pub const MAX_TEXT_BYTES: usize = 10 * 1024 * 1024;
 const _: () = assert!(MAX_TEXT_BYTES as u64 == dohc_engine_files::MAX_CAPTURE_TEXT_BYTES);
+const _: () =
+    assert!(MAX_CAPTURE_BINARY_FILE_BYTES as u64 == dohc_engine_files::MAX_CAPTURE_BINARY_BYTES);
 pub const MAX_METADATA_FIELD_BYTES: usize = 16 * 1024;
 pub const MAX_AUTHOR_FIELD_BYTES: usize = MAX_IDENTIFIER_BYTES;
 // Without control characters, quotes and backslashes take at most 2 bytes.

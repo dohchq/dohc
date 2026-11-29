@@ -2262,14 +2262,14 @@ pub(super) mod tests {
         );
     }
 
-    /// Capture reads a file at a binary extension only up to 5 MiB, but a
-    /// text head there can be larger. The caller approved such a file's
+    /// Capture reads a file at a binary extension only up to the binary cap, but a
+    /// text head there can be as large as the text cap. The caller approved such a file's
     /// bytes, so its head writes over it instead of refusing every retry.
     #[test]
     fn approved_heads_write_a_large_text_file_at_a_binary_extension() {
         let (scratch, _, mut store) = dohc_engine_testkit::open_store();
         ensure_mutation_version_on_store(&mut store, "ws", "main", 1, &NoFaults).unwrap();
-        let old = "o".repeat(dohc_engine_files::MAX_CAPTURE_BINARY_BYTES as usize + 95);
+        let old = "o".repeat(dohc_engine_files::MAX_CAPTURE_TEXT_BYTES as usize);
         let head = "h".repeat(old.len());
         write_head(&mut store, "big", "big.bin", &old, 2);
         write_head(&mut store, "big", "big.bin", &head, 3);
@@ -2560,7 +2560,7 @@ pub(super) mod tests {
     fn a_pages_delete_removes_a_text_file_past_five_mebibytes() {
         let (scratch, _, mut store) = dohc_engine_testkit::open_store();
         ensure_mutation_version_on_store(&mut store, "ws", "main", 1, &NoFaults).unwrap();
-        let text = "x".repeat(dohc_engine_files::MAX_CAPTURE_BINARY_BYTES as usize + 95);
+        let text = "x".repeat(dohc_engine_files::MAX_CAPTURE_TEXT_BYTES as usize);
         write_head(&mut store, "big", "big.md", &text, 2);
         std::fs::write(scratch.join("big.md"), &text).unwrap();
         delete_head(&mut store, "big.md", 3);

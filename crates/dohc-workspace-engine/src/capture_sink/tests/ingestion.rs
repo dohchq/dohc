@@ -43,7 +43,6 @@ fn binary_capture_routing_and_caps_do_not_depend_on_json_or_csv_directories() {
     let (db, mut sink) = sink_for(&scratch, &supervisor);
     let small = b"UTF-8-clean image bytes";
     let oversized = vec![0; MAX_CAPTURE_BINARY_BYTES as usize + 1];
-    assert!(oversized.len() as u64 <= MAX_CAPTURE_TEXT_BYTES);
 
     for directory in ["ordinary", "json-assets", "csv-backups"] {
         let path = format!("{directory}/image.png");
@@ -65,26 +64,26 @@ fn binary_capture_routing_and_caps_do_not_depend_on_json_or_csv_directories() {
     }
 
     let text_path = "json-assets/notes.txt";
-    write_file(scratch.path(), text_path, &oversized);
+    let at_text_cap = vec![0; MAX_CAPTURE_TEXT_BYTES as usize];
+    write_file(scratch.path(), text_path, &at_text_cap);
     assert!(matches!(
         ingest_as(&mut sink, text_path, "text/plain").expect("text cap"),
         IngestOutcome::Captured { .. }
     ));
     assert_eq!(
         snapshot(&db, text_path).expect("text captured").text.len(),
-        oversized.len()
+        at_text_cap.len()
     );
     drop(sink);
     supervisor.close(&db).expect("close actor");
 }
 
 #[test]
-fn json_family_extensions_capture_utf8_above_the_binary_cap_as_text() {
+fn json_family_extensions_capture_large_utf8_as_text() {
     let scratch = ScratchDir::new().expect("scratch");
     let supervisor = WorkspaceSupervisor::new();
     let (db, mut sink) = sink_for(&scratch, &supervisor);
     let content = format!(r#"{{"description":"{}"}}"#, "é".repeat(3 * 1024 * 1024));
-    assert!(content.len() as u64 > MAX_CAPTURE_BINARY_BYTES);
     assert!((content.len() as u64) < MAX_CAPTURE_TEXT_BYTES);
     let sha256 = hex_sha256(content.as_bytes());
 
@@ -172,14 +171,11 @@ fn image_heavy_excalidraw_is_utf8_text_up_to_max_text_bytes() {
     let supervisor = WorkspaceSupervisor::new();
     let (db, mut sink) = sink_for(&scratch, &supervisor);
     // Three representative 2 MiB image payloads become 8 MiB of base64.
-    // The portable JSON remains below MAX_TEXT_BYTES (10,485,760 bytes)
-    // and above the 5 MiB binary cap, proving classification selects the
-    // text ceiling before the read.
+    // The portable JSON remains below MAX_TEXT_BYTES (10,485,760 bytes).
     let encoded = "A".repeat(2_700_000);
     let portable = format!(
         r#"{{"type":"excalidraw","version":2,"source":"https://excalidraw.com","elements":[{{"id":"ea","type":"image","version":1,"versionNonce":1,"isDeleted":false,"index":"a0","fileId":"a"}},{{"id":"eb","type":"image","version":1,"versionNonce":2,"isDeleted":false,"index":"a1","fileId":"b"}},{{"id":"ec","type":"image","version":1,"versionNonce":3,"isDeleted":false,"index":"a2","fileId":"c"}}],"appState":{{}},"files":{{"a":{{"id":"a","mimeType":"image/png","created":1,"dataURL":"data:image/png;base64,{encoded}"}},"b":{{"id":"b","mimeType":"image/jpeg","created":2,"dataURL":"data:image/jpeg;base64,{encoded}"}},"c":{{"id":"c","mimeType":"image/webp","created":3,"dataURL":"data:image/webp;base64,{encoded}"}}}}}}"#
     );
-    assert!(portable.len() > MAX_CAPTURE_BINARY_BYTES as usize);
     assert!(portable.len() < MAX_CAPTURE_TEXT_BYTES as usize);
     let imported = dohc_engine_collab::import_portable_scene(&portable)
         .expect("representative healthy scene imports");

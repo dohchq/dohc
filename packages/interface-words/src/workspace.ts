@@ -85,7 +85,8 @@ export const workspaceWords = {
   uploadFile: "Upload file",
   fileUploaded: (name: string) => `Uploaded ${name}`,
   fileUploadFailed: "dohc could not upload this file.",
-  fileTooLarge: "Files can be up to 5 MiB. Choose a smaller file.",
+  fileOverLimit: (name: string, bytes: number, limitBytes: number) =>
+    `${name} is ${(Math.ceil((bytes / 1_048_576) * 10) / 10).toFixed(1)} MiB. Files can be up to ${limitBytes / 1_048_576} MiB. Choose a smaller file.`,
   fileEmpty: "Empty files cannot be uploaded. Choose a file with content.",
   filePathNotAllowed:
     "This file name or type cannot be uploaded here. Rename it or choose another file.",
@@ -118,9 +119,7 @@ export const workspaceWords = {
       : "The phone could not copy them from the clipboard. Copy them again, then paste.",
   pastedPicturesFailed: (count: number) =>
     count === 1 ? "dohc could not paste a picture." : `dohc could not paste ${count} pictures.`,
-  /** Phone only: the Add files menu, and a file over the upload limit. */
+  /** Phone only: the Add files menu. */
   photosAndVideos: "Photos and videos",
   chooseFiles: "Files",
-  fileOverLimit: (name: string, size: string) =>
-    `${name} is ${size}. Files can be up to 5 MiB. Choose a smaller file.`,
 } as const;
