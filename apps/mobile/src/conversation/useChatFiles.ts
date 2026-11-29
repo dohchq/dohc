@@ -3,7 +3,6 @@ import { File } from "expo-file-system";
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import { useAccount } from "../account/AccountProvider";
 import { choose } from "../confirm";
-import { useShowToast } from "../notices/Toast";
 import {
   encodeBase64,
   formatByteSize,
@@ -63,7 +62,6 @@ const failedTitle = (names: readonly string[]) =>
 export function useChatFiles(folder: string | null): ChatFiles | null {
   const { state, data } = useAccount();
   const signIn = state.status === "signed-in" ? state.signIn : null;
-  const showToast = useShowToast();
   const [items, setItems] = useState<readonly AddedFile[]>([]);
   const [adding, setAdding] = useState(0);
   const [failure, setFailure] = useState<Failure>(NO_FAILURE);
@@ -184,7 +182,11 @@ export function useChatFiles(folder: string | null): ChatFiles | null {
       try {
         files = picked === 0 ? await pickChatMedia() : await pickChatDocuments();
       } catch {
-        showToast({ tone: "failure", title: workspaceWords.fileUploadFailed });
+        setRefusal((previous) => ({
+          problem: "refused",
+          failures: previous.failures + 1,
+          title: workspaceWords.fileUploadFailed,
+        }));
         return;
       }
       setAdding((count) => count + 1);
@@ -211,7 +213,7 @@ export function useChatFiles(folder: string | null): ChatFiles | null {
         setAdding((count) => count - 1);
       }
     });
-  }, [folder, refused, save, showToast]);
+  }, [folder, refused, save]);
 
   const retrying = useRef(false);
   const retry = useCallback(async () => {
