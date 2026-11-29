@@ -19,7 +19,14 @@ export function nextNightlyDay(time) {
 export const utcMinute = (time) =>
   `${new Date(time).toISOString().slice(0, 16).replace("T", " ")} UTC`;
 
-export function checkDesktopReleasePublication({ channel, platforms, releases, now = new Date() }) {
+// `extraNightly` lets the release owner publish a second nightly in one nightly day, by hand only.
+export function checkDesktopReleasePublication({
+  channel,
+  platforms,
+  releases,
+  extraNightly = false,
+  now = new Date(),
+}) {
   if (!["latest", "nightly"].includes(channel)) {
     throw new Error(`Invalid release channel '${channel}'. Expected latest or nightly.`);
   }
@@ -51,13 +58,15 @@ export function checkDesktopReleasePublication({ channel, platforms, releases, n
         "A nightly publishes every platform this workflow builds. Select platforms=windows-linux, or use dry_run=true to test fewer platforms.",
       );
     }
-    const todays = published.find(
-      (release) =>
-        release.tag_name.includes("-nightly.") && nextNightlyDay(release.published_at) > now,
-    );
+    const todays =
+      !extraNightly &&
+      published.find(
+        (release) =>
+          release.tag_name.includes("-nightly.") && nextNightlyDay(release.published_at) > now,
+      );
     if (todays) {
       throw new Error(
-        `${todays.tag_name} published at ${utcMinute(todays.published_at)}, and one nightly publishes per nightly day, which starts at 18:00 UTC. The next nightly can publish from ${utcMinute(nextNightlyDay(todays.published_at))}. Before then, use dry_run=true.`,
+        `${todays.tag_name} published at ${utcMinute(todays.published_at)}, and one nightly publishes per nightly day, which starts at 18:00 UTC. The next nightly can publish from ${utcMinute(nextNightlyDay(todays.published_at))}. Before then, use dry_run=true, or extra_nightly=true when the release owner asks for another nightly today.`,
       );
     }
   }
@@ -86,7 +95,7 @@ async function main() {
   const args = process.argv.slice(2);
   for (let index = 0; index < args.length; index += 2) {
     const name = args[index];
-    if (!["--channel", "--platforms", "--releases"].includes(name))
+    if (!["--channel", "--platforms", "--releases", "--extra-nightly"].includes(name))
       throw new Error(`Unknown argument '${name}'.`);
     const value = args[index + 1];
     if (!value || value.startsWith("--")) throw new Error(`Missing value for ${name}.`);
@@ -101,7 +110,10 @@ async function main() {
     .split(/\r?\n/)
     .filter(Boolean)
     .map((line) => JSON.parse(line));
-  checkDesktopReleasePublication({ ...options, releases });
+  const extra = options["extra-nightly"] ?? "false";
+  if (!["true", "false"].includes(extra))
+    throw new Error(`Invalid --extra-nightly '${extra}'. Expected true or false.`);
+  checkDesktopReleasePublication({ ...options, releases, extraNightly: extra === "true" });
   console.log(`The ${options.channel} release meets the publication rules.`);
 }
 

@@ -39,6 +39,11 @@ on:
         description: Build only if main is at this commit. The scheduled nightly job sets it.
         required: false
         type: string
+      extra_nightly:
+        description: Publish a second nightly in one nightly day. Only when the release owner asks.
+        required: false
+        default: false
+        type: boolean
 
 # A second dispatch on a channel waits. Cancelling a publish in progress
 # could leave a release with only some of its files.
@@ -202,6 +207,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           RELEASE_CHANNEL: ${{ needs.preflight.outputs.release_channel }}
           RELEASE_PLATFORMS: ${{ inputs.platforms }}
+          RELEASE_EXTRA_NIGHTLY: ${{ inputs.extra_nightly }}
         run: |
           set -euo pipefail
           gh api --paginate "repos/${GITHUB_REPOSITORY}/releases?per_page=100" \
@@ -209,7 +215,8 @@ jobs:
           node scripts/check-desktop-release-publication.mjs \
             --channel "$RELEASE_CHANNEL" \
             --platforms "$RELEASE_PLATFORMS" \
-            --releases release-history.jsonl
+            --releases release-history.jsonl \
+            --extra-nightly "$RELEASE_EXTRA_NIGHTLY"
 
       - name: Refuse a version that has a tag or release
         shell: bash
@@ -491,6 +498,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           RELEASE_CHANNEL: ${{ needs.preflight.outputs.release_channel }}
           RELEASE_PLATFORMS: ${{ inputs.platforms }}
+          RELEASE_EXTRA_NIGHTLY: ${{ inputs.extra_nightly }}
         run: |
           set -euo pipefail
           gh api --paginate "repos/${GITHUB_REPOSITORY}/releases?per_page=100" \
@@ -498,7 +506,8 @@ jobs:
           node scripts/check-desktop-release-publication.mjs \
             --channel "$RELEASE_CHANNEL" \
             --platforms "$RELEASE_PLATFORMS" \
-            --releases release-history.jsonl
+            --releases release-history.jsonl \
+            --extra-nightly "$RELEASE_EXTRA_NIGHTLY"
 
       - name: Download packaged artifacts
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
