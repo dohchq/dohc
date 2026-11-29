@@ -521,7 +521,7 @@ describe("copies of the palette mirror tokens.ts", () => {
       expect(checked.dark.toSorted()).toEqual(copy.shared.toSorted());
       for (const alias of copy.aliases ?? []) {
         expect(blocks.light).toContain(alias);
-        expect(blocks.dark).not.toContain(alias.slice(0, alias.indexOf(":")));
+        expect(blocks.dark).toContain(alias);
       }
     });
   }

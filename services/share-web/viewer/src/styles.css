@@ -62,6 +62,7 @@
     --viewer-subtle: #8f8b7f;
     --viewer-accent: #d7d0c0;
     --viewer-on-accent: #131211;
+    --viewer-link: var(--viewer-accent);
     --viewer-agent: #c0c585;
     --viewer-warning: #d9a94e;
     --viewer-danger: #e1866c;
