@@ -2071,9 +2071,16 @@ fn a_storage_failure_reading_the_file_proof_stops_the_pass() {
 const STALE: &str = "Typed on the old note.\n";
 
 fn converted_peer(base: &[u8]) -> (ScratchDir, EngineStore, DocKey, serde_json::Value) {
+    converted_at(base, "moment-current")
+}
+
+fn converted_at(
+    base: &[u8],
+    moment_id: &str,
+) -> (ScratchDir, EngineStore, DocKey, serde_json::Value) {
     let (scratch, _path, mut store) = open_store();
     seed_identity(&mut store);
-    let key = seed_note(&mut store, NOTE, "moment-current", Some(base));
+    let key = seed_note(&mut store, NOTE, moment_id, Some(base));
     assert_eq!(
         on(|| convert(&mut store, &key, &NoLiveLeases)),
         FormatTwoConversion::Converted
@@ -2088,10 +2095,20 @@ fn typed_on_replaced(
     carrier: &serde_json::Value,
     origin: &str,
 ) -> ReplicationEnvelope {
+    typed_on_replaced_as(store, base, carrier, origin, STALE)
+}
+
+fn typed_on_replaced_as(
+    store: &EngineStore,
+    base: &[u8],
+    carrier: &serde_json::Value,
+    origin: &str,
+    text: &str,
+) -> ReplicationEnvelope {
     let typed = on(|| {
         let doc = dohc_engine_collab::Ydoc::wire();
         doc.apply(base).unwrap();
-        doc.rewrite_content_to_markdown(ContentKind::Richdoc, STALE)
+        doc.rewrite_content_to_markdown(ContentKind::Richdoc, text)
             .unwrap()
     });
     envelope(
@@ -2569,4 +2586,165 @@ fn an_applied_review_of_an_edited_raw_html_conversion_keeps_the_html_and_the_edi
         "moment-taken",
     );
     assert_eq!(text(&mut peer), edited);
+}
+
+fn settled(digit: char) -> String {
+    format!("moment-ydoc-{}", digit.to_string().repeat(64))
+}
+
+fn deliver(store: &mut EngineStore, op: &ReplicationEnvelope) {
+    let applied = on(|| {
+        crate::apply_replication_envelope(
+            store,
+            &mut WriterDocCache::new(),
+            op,
+            &NoFaults,
+            &NoLiveLeases,
+        )
+    })
+    .unwrap();
+    assert!(
+        matches!(applied.primary, ApplyDisposition::Applied(_)),
+        "{applied:?}"
+    );
+}
+
+fn files_holding(store: &EngineStore, text: &str) -> i64 {
+    store
+        .read_with(|conn| {
+            conn.query_row(
+                "SELECT COUNT(*) FROM snapshots s JOIN blobs b ON b.sha256=s.blob_sha256 \
+                 WHERE s.workspace_id='ws' AND b.text=?1",
+                [text],
+                |row| row.get(0),
+            )
+        })
+        .unwrap()
+}
+
+fn recovered_copies(store: &EngineStore) -> Vec<String> {
+    store
+        .read_with(|conn| {
+            conn.prepare(
+                "SELECT b.text FROM snapshots s JOIN blobs b ON b.sha256=s.blob_sha256 \
+                 WHERE s.metadata_correlation_id GLOB 'ydoc-inactive-recovery:*'",
+            )?
+            .query_map([], |row| row.get(0))?
+            .collect::<Result<Vec<String>, _>>()
+        })
+        .unwrap()
+}
+
+#[test]
+fn a_save_on_an_archived_conversion_is_history_and_both_desktops_converge() {
+    let base = base_of(&[NOTE]);
+    let (_owner_scratch, mut owner_store, key, carrier) = converted_at(&base, "moment-here");
+    let owner_saved = settled('a');
+    let mut owner_save = saved_as(&mut owner_store, "owner", &owner_saved, EDITED_THERE);
+    owner_save.origin_seq = 2;
+    owner_save.payload["beforeLatestMomentId"] = json!("moment-current");
+    let typed = typed_on_replaced_as(&owner_store, &base, &carrier, "reviewer", KEPT_HERE);
+    let reviewer_saved = settled('b');
+    let mut reviewer_save = saved_as(&mut owner_store, "reviewer", &reviewer_saved, KEPT_HERE);
+    reviewer_save.payload["beforeLatestMomentId"] = json!("moment-current");
+    let later = later_edit(&mut owner_store, &key, EDITED_THERE);
+    let (_peer_scratch, mut peer) = reviewing_peer(&owner_store, &base, &carrier, Some(&later));
+
+    put_text(&mut peer, EDITED_THERE);
+    deliver(&mut peer, &owner_save);
+    assert_eq!(open_reviews(&peer), 1);
+    assert!(recorded(&peer, &owner_saved));
+    assert!(files_holding(&peer, EDITED_THERE) > 0);
+    let kept = resolve_review(&mut peer, ResolveConflictKind::KeepCurrent, "moment-kept");
+    assert_eq!(open_reviews(&peer), 0);
+    assert_eq!(text(&mut peer), KEPT_HERE);
+
+    let outcome = pull(
+        &relay(vec![typed, reviewer_save]),
+        &mut owner_store,
+        &NoLiveLeases,
+    );
+    assert!(
+        matches!(outcome, SyncPassOutcome::Complete { .. }),
+        "{outcome:?}"
+    );
+    assert_eq!(open_reviews(&owner_store), 0);
+    assert!(recorded(&owner_store, &reviewer_saved));
+    assert!(files_holding(&owner_store, KEPT_HERE) > 0);
+    receive(&peer, &mut owner_store, &kept, "peer").unwrap();
+    assert_eq!(open_reviews(&owner_store), 1);
+    let answered = resolve_review(
+        &mut owner_store,
+        ResolveConflictKind::KeepCurrent,
+        "moment-answered",
+    );
+    let applied = receive(&owner_store, &mut peer, &answered, "owner-answer").unwrap();
+    assert!(
+        matches!(applied, ApplyDisposition::Applied(_)),
+        "{applied:?}"
+    );
+
+    assert_eq!(open_reviews(&owner_store), 0);
+    assert_eq!(open_reviews(&peer), 0);
+    assert_eq!(claim(&peer, &key), Some(successor_claim(&answered)));
+    assert_eq!(claim(&owner_store, &key), claim(&peer, &key));
+    assert_eq!(text(&mut owner_store), EDITED_THERE);
+    assert_eq!(text(&mut peer), EDITED_THERE);
+    for word in [KEPT_HERE, EDITED_THERE] {
+        assert!(
+            files_holding(&owner_store, word) + files_holding(&peer, word) > 0,
+            "{word}"
+        );
+    }
+}
+
+#[test]
+fn a_save_on_the_replaced_claim_after_an_edit_here_is_history_and_recovered() {
+    let base = base_of(&[NOTE]);
+    let (_scratch, mut store, key, carrier) = converted_peer(&base);
+    let typed = typed_on_replaced(&store, &base, &carrier, "joiner");
+    let saved = settled('c');
+    let save = saved_as(&mut store, "joiner", &saved, STALE);
+    edit(&mut store, &key, EDITED_THERE, "moment-later");
+    let outcome = pull(&relay(vec![typed, save]), &mut store, &NoLiveLeases);
+    assert!(
+        matches!(outcome, SyncPassOutcome::Complete { .. }),
+        "{outcome:?}"
+    );
+    assert_eq!(open_reviews(&store), 0);
+    assert!(recorded(&store, &saved));
+    assert_eq!(claim(&store, &key), Some(successor_claim(&carrier)));
+    assert_eq!(note(&store, &key), (2, EDITED_THERE.to_owned()));
+    assert_eq!(text(&mut store), EDITED_THERE);
+    assert_eq!(recovered_copies(&store), vec![STALE.to_owned()]);
+}
+
+#[test]
+fn a_diverging_save_on_a_claim_nothing_replaced_still_opens_a_review() {
+    let base = base_of(&[NOTE]);
+    for lineage in [None, Some("claim-elsewhere")] {
+        let (_scratch, _path, mut store) = open_store();
+        seed_identity(&mut store);
+        let key = seed_note(&mut store, NOTE, "moment-current", Some(&base));
+        let active = claim(&store, &key).unwrap();
+        let save = saved_as(&mut store, "other", &settled('d'), OTHER_NOTE);
+        edit(&mut store, &key, KEPT_HERE, "moment-kept-here");
+        let update = json!({
+            "versionId": "main", "objectId": "object-a", "path": "doc.md",
+            "contentKind": "richdoc", "lineageClaimId": lineage.unwrap_or(&active),
+            "isBaseState": false
+        });
+        exec(
+            &mut store,
+            &format!(
+                "INSERT INTO replication_log (workspace_id,origin_id,origin_seq,op_kind, \
+                 payload_json,recorded_at_ms,imported,apply_disposition) \
+                 VALUES('ws','other',0,'ydoc.update','{update}',1,1,'applied')"
+            ),
+        );
+        deliver(&mut store, &save);
+        assert_eq!(open_reviews(&store), 1, "{lineage:?}");
+        assert_eq!(note(&store, &key), (1, KEPT_HERE.to_owned()));
+        assert_eq!(text(&mut store), KEPT_HERE);
+    }
 }
