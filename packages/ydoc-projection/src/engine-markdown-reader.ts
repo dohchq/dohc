@@ -1,3 +1,4 @@
+import * as encoding from "lib0/encoding";
 import { digest } from "lib0/hash/sha256";
 import { LIVE_MARKDOWN_MAX_BYTES } from "@dohc/live-session-contract/limits";
 import { updateYFragment, yXmlFragmentToProseMirrorRootNode } from "y-prosemirror";
@@ -148,22 +149,13 @@ function refused(error: unknown): Refused {
   return { kind: "refused", reason: error.reason };
 }
 const FOLD_PLACEHOLDER_CLIENT = 4_428_881_043_807_150;
-const READER_FOLD_CLIENT_DOMAIN = utf8.encode("dohc:ydoc-reader-fold-client:v1");
 /** One client per checkpoint state and fold, so two readers that construct the same fold write the same items. */
 function readerFoldClientId(vector: Uint8Array, placeholder: Uint8Array): number {
-  const parts: Uint8Array[] = [READER_FOLD_CLIENT_DOMAIN];
-  for (const field of [vector, placeholder]) {
-    const length = new Uint8Array(8);
-    new DataView(length.buffer).setBigUint64(0, BigInt(field.length));
-    parts.push(length, field);
-  }
-  const bytes = new Uint8Array(parts.reduce((total, part) => total + part.length, 0));
-  let at = 0;
-  for (const part of parts) {
-    bytes.set(part, at);
-    at += part.length;
-  }
-  const hashed = digest(bytes);
+  const encoder = encoding.createEncoder();
+  encoding.writeVarString(encoder, "dohc:ydoc-reader-fold-client:v1");
+  encoding.writeVarUint8Array(encoder, vector);
+  encoding.writeVarUint8Array(encoder, placeholder);
+  const hashed = digest(encoding.toUint8Array(encoder));
   const value = new DataView(hashed.buffer, hashed.byteOffset).getBigUint64(0) & ((1n << 53n) - 1n);
   return Math.max(1, Number(value));
 }
@@ -214,13 +206,7 @@ export function createEngineMarkdownReader(policy: OrderedLiveUpdateCutPolicy) {
     input: EngineMarkdownInput,
     source: string,
     clientID: number | undefined,
-    finish: (
-      delta: Uint8Array,
-      doc: Y.Doc,
-      before: Uint8Array,
-      canonical: string,
-      native: boolean,
-    ) => T,
+    finish: (delta: Uint8Array, doc: Y.Doc, canonical: string, native: boolean) => T,
   ): T {
     let doc: Y.Doc | undefined, imported: Y.Doc | undefined;
     try {
@@ -317,7 +303,7 @@ export function createEngineMarkdownReader(policy: OrderedLiveUpdateCutPolicy) {
       compareReadings(doc, imported);
       // Full-state encoding repeats historical deletes even for a no-op; keep only this construction's updates.
       const delta = Y.diffUpdate(Y.mergeUpdates(updates), before);
-      return finish(delta, doc, before, canonical, native);
+      return finish(delta, doc, canonical, native);
     } finally {
       doc?.destroy();
       imported?.destroy();
@@ -327,23 +313,16 @@ export function createEngineMarkdownReader(policy: OrderedLiveUpdateCutPolicy) {
     construct(input: EngineMarkdownInput): EngineMarkdownConstruction {
       try {
         const { source, input: checked } = checkInput(input);
-        const placeholder = constructed(
-          checked,
-          source,
-          FOLD_PLACEHOLDER_CLIENT,
-          (delta, _, before) => ({
-            delta,
-            before,
-          }),
-        );
-        const taken = Y.decodeStateVector(placeholder.before);
-        const derived = readerFoldClientId(placeholder.before, placeholder.delta);
+        const vector = Y.encodeStateVectorFromUpdate(checked.checkpoint);
+        const placeholder = constructed(checked, source, FOLD_PLACEHOLDER_CLIENT, (delta) => delta);
+        const taken = Y.decodeStateVector(vector);
+        const derived = readerFoldClientId(vector, placeholder);
         const free = !taken.has(FOLD_PLACEHOLDER_CLIENT) && !taken.has(derived);
         return constructed(
           checked,
           source,
           free ? derived : undefined,
-          (delta, doc, _, canonical, native) => ({
+          (delta, doc, canonical, native) => ({
             ...validate(checked, delta, doc, canonical, native),
             delta,
           }),
