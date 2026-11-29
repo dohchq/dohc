@@ -1,6 +1,6 @@
 import { workspaceWords } from "@dohc/interface-words/workspace";
 import { File } from "expo-file-system";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import { useAccount } from "../account/AccountProvider";
 import { choose } from "../confirm";
 import { useShowToast } from "../notices/Toast";
@@ -72,6 +72,7 @@ export function useChatFiles(folder: string | null): ChatFiles | null {
   const copies = useRef(new Map<string, string>());
   const removed = useRef(new Set<string>());
   const lifetime = useRef(new AbortController());
+  const box = useId();
   useEffect(() => {
     const controller = new AbortController();
     const kept = copies.current;
@@ -113,7 +114,7 @@ export function useChatFiles(folder: string | null): ChatFiles | null {
         bytes = await new File(file.uri).bytes();
       } catch {
         if (signal.aborted) return;
-        return refuse(workspaceWords.fileAddFailed(file.name));
+        return refuse(workspaceWords.fileAddFailed(file.name), workspaceWords.fileReadFailed);
       }
       if (signal.aborted) return;
       if (bytes.byteLength === 0) return refuse(workspaceWords.fileEmpty);
@@ -229,7 +230,7 @@ export function useChatFiles(folder: string | null): ChatFiles | null {
     }
   }, [save]);
 
-  const scope = `chat-file:${data?.workspaceId ?? "none"}:${folder ?? ""}`;
+  const scope = `chat-file:${data?.workspaceId ?? "none"}:${box}`;
   useFailureNotice(scope, failure.title, failure, () => void retry());
   useFailureNotice(`${scope}:refused`, refusal.title, refusal, null);
 

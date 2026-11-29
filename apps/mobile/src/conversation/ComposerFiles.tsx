@@ -63,7 +63,7 @@ export function ComposerFiles({
             onPress={() => onRemove(file.id)}
             accessibilityRole="button"
             accessibilityLabel={workspaceWords.removeFile(file.name)}
-            hitSlop={12}
+            hitSlop={14}
             style={styles.remove}
           >
             <X size={12} color="#ffffff" strokeWidth={2.6} />

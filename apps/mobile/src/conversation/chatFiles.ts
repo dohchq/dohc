@@ -10,11 +10,19 @@ export interface ChatFileUpload {
 export const chatFilePath = (folder: string, name: string) =>
   folder === "" ? name : `${folder}/${name}`;
 
-/** `path` with `id` before its extension, for a file whose name the folder already has. */
+const MAX_NAME = 255;
+
+/**
+ * `path` with `id` before its extension, for a file whose name the folder already has. A long name is shortened first,
+ * so the new one keeps within the 255 characters a name may have.
+ */
 export function renamedChatFilePath(path: string, id: string): string {
   const slash = path.lastIndexOf("/") + 1;
   const dot = path.lastIndexOf(".");
-  return dot > slash ? `${path.slice(0, dot)}-${id}${path.slice(dot)}` : `${path}-${id}`;
+  const end = dot > slash ? dot : path.length;
+  const extension = path.slice(end);
+  const room = MAX_NAME - extension.length - id.length - 1;
+  return `${path.slice(0, Math.min(end, slash + room))}-${id}${extension}`;
 }
 
 const NAME_TRIES = 3;

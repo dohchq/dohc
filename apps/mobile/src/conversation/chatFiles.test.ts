@@ -16,6 +16,10 @@ describe("renamedChatFilePath", () => {
   it("adds the ID before the extension, and at the end of a name without one", () => {
     expect(renamedChatFilePath("trip/photo.jpg", "a1b2c3")).toBe("trip/photo-a1b2c3.jpg");
     expect(renamedChatFilePath("trip.v2/notes", "a1b2c3")).toBe("trip.v2/notes-a1b2c3");
+    const long = `trip/${"a".repeat(251)}.jpg`;
+    const renamed = renamedChatFilePath(long, "a1b2c3");
+    expect(renamed.slice("trip/".length)).toHaveLength(255);
+    expect(renamed).toMatch(/^trip\/a+-a1b2c3\.jpg$/u);
   });
 });
 
