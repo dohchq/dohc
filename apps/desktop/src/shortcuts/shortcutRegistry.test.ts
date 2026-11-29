@@ -11,6 +11,7 @@ import {
   matchShellShortcutChord,
   shortcutAccelerators,
   shortcutChords,
+  shortcutHint,
   shortcutKeys,
   shortcutText,
   type ShortcutId,
@@ -230,6 +231,9 @@ describe("shortcut menu contract", () => {
         "palette-accept",
         "palette-dismiss",
         "palette-move",
+        "explorer-delete",
+        "explorer-rename",
+        "menu-delete",
       ].sort(),
     );
     expect(shortcutAccelerators("show-chats", "darwin")).toEqual([]);
@@ -237,6 +241,19 @@ describe("shortcut menu contract", () => {
 });
 
 describe("shortcut display", () => {
+  it("labels the delete keys as the keyboard does", () => {
+    expect(shortcutHint("menu-delete", "darwin")).toEqual({ label: "⌫", keys: "Backspace" });
+    expect(shortcutHint("explorer-delete", "darwin")).toEqual({
+      label: "⌘⌫",
+      keys: "Meta+Backspace",
+    });
+    for (const platform of ["win32", "linux"]) {
+      expect(shortcutHint("menu-delete", platform)).toEqual({ label: "Del", keys: "Delete" });
+      expect(shortcutHint("explorer-delete", platform)).toEqual({ label: "Del", keys: "Delete" });
+      expect(shortcutHint("explorer-rename", platform)).toEqual({ label: "F2", keys: "F2" });
+    }
+  });
+
   it.each(["win32", "darwin", "linux"])("keeps the exact %s text", (platform) => {
     const mac = platform === "darwin";
     expect(shortcutText("quick-open", platform)).toBe(mac ? "⌘P" : "Ctrl+P");

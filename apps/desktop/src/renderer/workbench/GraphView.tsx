@@ -315,6 +315,18 @@ function useDelayed(active: boolean): boolean {
 const markTone = (hue: number, active = false) =>
   hue >= 0 ? HUE_TEXT[GROUP_HUES[hue]!] : active ? "text-ink" : "text-subtle";
 
+function useGraphFolders(model: GraphViewModel): ReadonlyMap<string, string> {
+  return useMemo(
+    () =>
+      sharedNameFolders(
+        model.sources.flatMap((node) =>
+          node.kind === "file" ? [{ path: node.path, name: node.title }] : [],
+        ),
+      ),
+    [model],
+  );
+}
+
 function GraphRows(props: {
   model: GraphViewModel;
   groups: Int16Array;
@@ -323,15 +335,7 @@ function GraphRows(props: {
   onFocusNode: (index: number) => void;
   onPointNode: (index: number) => void;
 }) {
-  const folders = useMemo(
-    () =>
-      sharedNameFolders(
-        props.model.sources.flatMap((node) =>
-          node.kind === "file" ? [{ path: node.path, name: node.title }] : [],
-        ),
-      ),
-    [props.model],
-  );
+  const folders = useGraphFolders(props.model);
   // Rows keep their places: sorted by title, never by which page is open.
   const order = useMemo(
     () =>
@@ -423,7 +427,10 @@ function GraphRows(props: {
               <span className="min-w-0 flex-1 truncate">
                 {node.title}
                 {folders.get(node.path) ? (
-                  <span className="ml-2 text-[12px] text-subtle">{folders.get(node.path)}</span>
+                  <>
+                    {" "}
+                    <span className="ml-1 text-[12px] text-subtle">{folders.get(node.path)}</span>
+                  </>
                 ) : null}
               </span>
               <span className="text-[12px] tabular-nums text-subtle">
@@ -445,6 +452,7 @@ function GraphSearch(props: {
   onOpen: (node: GraphNode) => void;
   onPointNode: (index: number) => void;
 }) {
+  const folders = useGraphFolders(props.model);
   const [open, setOpen] = useState(false);
   const [active, setActive] = useState(0);
   const matches = useMemo(
@@ -542,7 +550,15 @@ function GraphSearch(props: {
                 shape={node.shape}
                 className={markTone(props.groups[index] ?? -1, activeMatch?.index === index)}
               />
-              <span className="min-w-0 flex-1 truncate">{node.title}</span>
+              <span className="min-w-0 flex-1 truncate">
+                {node.title}
+                {folders.get(node.path) ? (
+                  <>
+                    {" "}
+                    <span className="ml-1 text-[12px] text-subtle">{folders.get(node.path)}</span>
+                  </>
+                ) : null}
+              </span>
               <span className="text-[12px] tabular-nums text-subtle">
                 {node.degree.toLocaleString()}
               </span>

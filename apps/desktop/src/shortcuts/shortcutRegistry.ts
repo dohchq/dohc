@@ -48,7 +48,10 @@ type OwnedShortcutId =
   | "find-again-previous"
   | "find-close"
   | "app-inspect"
-  | "dev-panel";
+  | "dev-panel"
+  | "explorer-rename"
+  | "explorer-delete"
+  | "menu-delete";
 export type ShortcutOwner =
   | "history-restore"
   | "shell"
@@ -60,7 +63,9 @@ export type ShortcutOwner =
   | "find"
   | "find-field"
   | "app"
-  | "dev";
+  | "dev"
+  | "explorer"
+  | "menu";
 interface ShortcutKeys {
   accelerators: readonly string[];
   // Shown instead of the text derived from the first accelerator.
@@ -198,6 +203,13 @@ export const SHORTCUTS = {
   "palette-move": { owner: "palette", accelerators: ["Up", "Down"], keys: ["↑↓"] },
   "palette-accept": { owner: "palette", accelerators: ["Enter"] },
   "palette-dismiss": { owner: "palette", accelerators: ["Escape"] },
+  "explorer-rename": { owner: "explorer", accelerators: ["F2"] },
+  "explorer-delete": {
+    owner: "explorer",
+    accelerators: ["Delete"],
+    mac: { accelerators: ["CommandOrControl+Backspace"] },
+  },
+  "menu-delete": { owner: "menu", accelerators: ["Delete"], mac: { accelerators: ["Backspace"] } },
 } as const satisfies Partial<Record<StaticCommandId | OwnedShortcutId, ShortcutDefinition>>;
 
 export type ShortcutId = keyof typeof SHORTCUTS;
@@ -247,6 +259,7 @@ const OTHER_KEYS: Readonly<Record<string, string>> = {
   ...ANY_KEYS,
   CommandOrControl: "Ctrl",
   Escape: "Esc",
+  Delete: "Del",
   PageUp: "Page Up",
   PageDown: "Page Down",
 };
@@ -369,4 +382,12 @@ export function matchesShortcut(
       (row.macOptionCode !== undefined && mac && event.code === row.macOptionCode)
     );
   });
+}
+
+// A menu row's shortcut: the text it shows and its aria-keyshortcuts.
+export function shortcutHint(
+  id: ShortcutId,
+  platform: string | undefined,
+): { label: string; keys: string } {
+  return { label: shortcutText(id, platform), keys: shortcutAria(id, platform) ?? "" };
 }

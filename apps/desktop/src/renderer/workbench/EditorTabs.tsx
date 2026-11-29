@@ -182,6 +182,7 @@ const Tab = memo(function Tab(props: {
   onDragStart: (event: ReactPointerEvent<HTMLDivElement>, path: string) => void;
 }) {
   const name = fileName(props.path, props.label);
+  const named = props.folder ? `${name} ${props.folder}` : name;
   return (
     <div
       role="tab"
@@ -288,7 +289,7 @@ const Tab = memo(function Tab(props: {
         ) : null}
         <button
           type="button"
-          aria-label={`Close ${name}`}
+          aria-label={`Close ${named}`}
           title="Close"
           tabIndex={-1}
           // Don't let a press on the close button arm the drag above.
@@ -1260,7 +1261,17 @@ export const EditorTabs = memo(function EditorTabs(props: {
           items={[
             ...props.tabs.map((tab) => ({
               id: tab.path,
-              label: fileName(tab.path, props.tabLabels?.get(tab.path)),
+              label: (
+                <>
+                  {fileName(tab.path, props.tabLabels?.get(tab.path))}
+                  {folders.get(tab.path) ? (
+                    <>
+                      {" "}
+                      <span className="ml-1 text-[12px] text-subtle">{folders.get(tab.path)}</span>
+                    </>
+                  ) : null}
+                </>
+              ),
               title: tab.path,
               // Ink on the current row's selected fill and subtle elsewhere,
               // as Explorer's open editors tone the same glyph.

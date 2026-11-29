@@ -635,8 +635,8 @@ describe("History timeline changes", () => {
     });
     fireEvent.click(screen.getByTestId("engine-moment-run-toggle"));
     const [newest, earlier, person] = screen.getAllByTestId("engine-moment-open").map(describedBy);
-    expect(newest).toMatch(/^Updated plan\.md, Agent Nova, /);
-    expect(earlier).toMatch(/^Updated plan\.md, Agent Nova, /);
+    expect(newest).toMatch(/^Updated plan, Agent Nova, /);
+    expect(earlier).toMatch(/^Updated plan, Agent Nova, /);
     expect(earlier).not.toBe(newest);
     expect(person).toMatch(/^Edited plan, Sam Rivera, /);
   });

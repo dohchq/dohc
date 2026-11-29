@@ -7,7 +7,6 @@ import {
   MENU_SEPARATOR,
   MENU_SHORTCUT,
   Menu,
-  deleteShortcut,
   menuEnterFrom,
   moveInMenu,
   revealMenuRow,
@@ -914,14 +913,6 @@ describe("menuEnterFrom", () => {
       "--dohc-menu-from": "0px",
       "--dohc-menu-from-x": "4px",
     });
-  });
-});
-
-describe("deleteShortcut", () => {
-  it("labels the key as the keyboard does: ⌫ on macOS, Del elsewhere", () => {
-    expect(deleteShortcut("darwin")).toEqual({ label: "⌫", keys: "Backspace" });
-    expect(deleteShortcut("win32")).toEqual({ label: "Del", keys: "Delete" });
-    expect(deleteShortcut("linux")).toEqual({ label: "Del", keys: "Delete" });
   });
 });
 

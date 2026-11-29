@@ -150,7 +150,7 @@ describe("GraphView", () => {
       />,
     );
     await waitFor(() =>
-      expect(rowPaths()).toEqual(["app:board", "collection:Tasks", "Tasks/one.md"]),
+      expect(rowPaths()).toEqual(["app:board", "Tasks/one.md", "collection:Tasks"]),
     );
     expect(screen.getByTestId("graph-local-badge")).toBeTruthy();
     fireEvent.click(screen.getByText("Board"));
@@ -243,7 +243,7 @@ describe("GraphView", () => {
     expect(screen.getByTestId("graph-canvas").getAttribute("aria-describedby")).toBe(
       description.id,
     );
-    expect(description.textContent).toBe("beta.md, Page, 1 link");
+    expect(description.textContent).toBe("beta, Page, 1 link");
     fireEvent.click(beta);
     expect(onOpenPath).toHaveBeenCalledWith("beta.md");
   });
@@ -267,7 +267,7 @@ describe("GraphView", () => {
     fireEvent.focus(alpha!);
     fireEvent.mouseEnter(beta!);
     expect(canvas.dataset.hovered).toBe("alpha.md");
-    expect(description.textContent).toBe("alpha.md, Page, 1 link");
+    expect(description.textContent).toBe("alpha, Page, 1 link");
   });
 
   it("lights the search's active option without speaking", async () => {
@@ -374,7 +374,7 @@ describe("GraphView", () => {
     await waitFor(() => expect(canvas.dataset.nodeCount).toBe("3"));
     canvas.focus();
     fireEvent.keyDown(canvas, { key: "ArrowRight" });
-    expect(screen.getByTestId("graph-focused-node").textContent).toBe("beta.md, Page, 2 links");
+    expect(screen.getByTestId("graph-focused-node").textContent).toBe("beta, Page, 2 links");
     fireEvent.keyDown(canvas, { key: "Enter" });
     expect(onOpenPath).toHaveBeenCalledWith("beta.md");
     fireEvent.keyDown(canvas, { key: "Escape" });
@@ -416,7 +416,7 @@ describe("GraphView", () => {
     canvas.focus();
     fireEvent.keyDown(canvas, { key: "ArrowRight" });
     const focused = description.textContent;
-    expect(["sketch.excalidraw, Drawing, 1 link", "alpha.md, Page, 1 link"]).toContain(focused);
+    expect(["sketch.excalidraw, Drawing, 1 link", "alpha, Page, 1 link"]).toContain(focused);
     const focusedPath = focused!.split(",")[0]!;
     const other = hoverSomeNode(focusedPath);
     expect(other).not.toBe("");
@@ -545,7 +545,7 @@ describe("GraphView", () => {
       .mockImplementation(() => second.promise);
     stubDesktop({ linksEdges });
     render(<GraphView workspaceId="ws" activePath={null} refreshKey="0" onOpenPath={vi.fn()} />);
-    expect(await screen.findAllByText("a.md")).toBeTruthy();
+    expect(await screen.findAllByText("a")).toBeTruthy();
     expect(linksEdges).toHaveBeenCalledOnce();
     expect(screen.getByText("Gathering linked mentions…").textContent).toBe(
       "Gathering linked mentions…",
@@ -568,7 +568,7 @@ describe("GraphView", () => {
     // The counts truncate together in a narrow panel, so their tooltip holds both.
     expect(screen.getByTestId("graph-doc-count").parentElement?.title).toBe("3 items · 1 link");
     const row = screen.getAllByTestId("graph-file-row").find((row) => row.dataset.path === "a.md")!;
-    expect(row.textContent).toBe("a.md1");
+    expect(row.textContent).toBe("a1");
     expect(screen.queryByText("Gathering linked mentions…")).toBeNull();
   });
 
@@ -584,16 +584,16 @@ describe("GraphView", () => {
     const props = { activePath: null, refreshKey: "0", onOpenPath: vi.fn(), onError };
     const view = render(<GraphView {...props} workspaceId="a" />);
     view.rerender(<GraphView {...props} workspaceId="b" />);
-    expect(await screen.findAllByText("b.md")).toBeTruthy();
+    expect(await screen.findAllByText("b")).toBeTruthy();
     await act(async () => late.resolve(page("late.md")));
     expect(screen.queryByText("late.md")).toBeNull();
     linksEdges.mockRejectedValueOnce(new Error("offline"));
     fireEvent.click(screen.getByLabelText("Refresh graph"));
     await waitFor(() => expect(onError).toHaveBeenCalledOnce());
-    expect(screen.getAllByText("b.md")).toBeTruthy();
+    expect(screen.getAllByText("b")).toBeTruthy();
     linksEdges.mockResolvedValue(page("recovered.md"));
     act(() => onError.mock.calls[0]![2]());
-    expect(await screen.findAllByText("recovered.md")).toBeTruthy();
+    expect(await screen.findAllByText("recovered")).toBeTruthy();
   });
 
   it("leaves terminal unchecked coverage visible without polling", async () => {
@@ -604,7 +604,7 @@ describe("GraphView", () => {
     }));
     stubDesktop({ linksEdges });
     render(<GraphView workspaceId="ws" activePath={null} refreshKey="0" onOpenPath={vi.fn()} />);
-    expect(await screen.findAllByText("a.md")).toBeTruthy();
+    expect(await screen.findAllByText("a")).toBeTruthy();
     expect(screen.queryByText("Gathering linked mentions…")).toBeNull();
     expect(screen.getByTestId("graph-unresolved-count").getAttribute("aria-label")).toContain(
       "1 unchecked",
@@ -717,17 +717,17 @@ describe("GraphView", () => {
         chatMentionsAvailable
       />,
     );
-    expect(await screen.findAllByText("a.md")).toBeTruthy();
+    expect(await screen.findAllByText("a")).toBeTruthy();
     fireEvent.click(screen.getByTestId("graph-chat-mentions-toggle"));
     await waitFor(() => expect(chatFileMentionsPage).toHaveBeenCalled());
     fireEvent.click(screen.getByTestId("graph-chat-mentions-toggle"));
     await act(async () => chat.reject(new Error("chat offline")));
     expect(onError).not.toHaveBeenCalled();
-    expect(screen.getAllByText("a.md")).toBeTruthy();
+    expect(screen.getAllByText("a")).toBeTruthy();
     chatFileMentionsPage.mockRejectedValue(new Error("chat offline"));
     fireEvent.click(screen.getByTestId("graph-chat-mentions-toggle"));
     await waitFor(() => expect(onError).toHaveBeenCalledOnce());
-    expect(screen.getAllByText("a.md")).toBeTruthy();
+    expect(screen.getAllByText("a")).toBeTruthy();
   });
   it("keeps the drawn graph through every page of a refresh", async () => {
     const next = deferred<LinksEdgesResult>();
@@ -738,15 +738,15 @@ describe("GraphView", () => {
       .mockReturnValueOnce(next.promise);
     stubDesktop({ linksEdges });
     render(<GraphView workspaceId="ws" activePath={null} refreshKey="0" onOpenPath={vi.fn()} />);
-    await screen.findAllByText("old.md");
+    await screen.findAllByText("old");
     fireEvent.click(screen.getByLabelText("Refresh graph"));
     await waitFor(() => expect(linksEdges).toHaveBeenCalledTimes(3));
-    expect(screen.getAllByText("old.md")).toBeTruthy();
-    expect(screen.queryByText("replacement.md")).toBeNull();
+    expect(screen.getAllByText("old")).toBeTruthy();
+    expect(screen.queryByText("replacement")).toBeNull();
     await act(async () => next.resolve(page("last.md")));
-    await screen.findAllByText("replacement.md");
-    expect(screen.queryByText("old.md")).toBeNull();
-    expect(screen.getAllByText("last.md")).toBeTruthy();
+    await screen.findAllByText("replacement");
+    expect(screen.queryByText("old")).toBeNull();
+    expect(screen.getAllByText("last")).toBeTruthy();
   });
 
   it.each([false, true])(
@@ -772,7 +772,7 @@ describe("GraphView", () => {
           onError={onError}
         />,
       );
-      await screen.findAllByText("a.md");
+      await screen.findAllByText("a");
       await act(async () => {
         while (frames.pending) frames.runNext();
       });
@@ -785,10 +785,10 @@ describe("GraphView", () => {
       ]);
       if (repeated) {
         await waitFor(() => expect(onError).toHaveBeenCalledOnce());
-        expect(screen.getAllByText("a.md")).toBeTruthy();
+        expect(screen.getAllByText("a")).toBeTruthy();
       } else {
-        await screen.findAllByText("last.md");
-        expect(screen.queryByText("a.md")).toBeNull();
+        await screen.findAllByText("last");
+        expect(screen.queryByText("a")).toBeNull();
         expect(onError).not.toHaveBeenCalled();
       }
     },
@@ -814,7 +814,7 @@ describe("GraphView", () => {
         chatMentionsAvailable
       />,
     );
-    await screen.findAllByText("a.md");
+    await screen.findAllByText("a");
     fireEvent.click(screen.getByTestId("graph-chat-mentions-toggle"));
     await screen.findAllByText("Picture discussion");
     expect(chatFileMentionsPage).toHaveBeenCalledOnce();
@@ -856,7 +856,7 @@ describe("GraphView", () => {
         chatMentionsAvailable
       />,
     );
-    await screen.findAllByText("a.md");
+    await screen.findAllByText("a");
     fireEvent.click(screen.getByTestId("graph-chat-mentions-toggle"));
     await screen.findAllByText("Discussion");
     linksEdges.mockReturnValueOnce(held.promise);
@@ -910,7 +910,7 @@ it("paints the first chat page, continues once, and deduplicates attachments acr
         chatMentionsAvailable
       />,
     );
-    await screen.findAllByText("a.md");
+    await screen.findAllByText("a");
     fireEvent.click(screen.getByTestId("graph-chat-mentions-toggle"));
     await screen.findAllByText("First discussion");
     await waitFor(() => expect(chatFileMentionsPage).toHaveBeenCalledTimes(2));
@@ -947,7 +947,7 @@ it("discards a continuation after the chat toggle is disabled", async () => {
       chatMentionsAvailable
     />,
   );
-  await screen.findAllByText("a.md");
+  await screen.findAllByText("a");
   fireEvent.click(screen.getByTestId("graph-chat-mentions-toggle"));
   await waitFor(() => expect(chatFileMentionsPage).toHaveBeenCalledTimes(2));
   fireEvent.click(screen.getByTestId("graph-chat-mentions-toggle"));
@@ -995,7 +995,7 @@ it.each(["chat-mention-access-changed", "chat-mention-version-changed"])(
         chatMentionsAvailable
       />,
     );
-    await screen.findAllByText("a.md");
+    await screen.findAllByText("a");
     fireEvent.click(screen.getByTestId("graph-chat-mentions-toggle"));
     await screen.findAllByText("Old access");
     await waitFor(() => expect(chatFileMentionsPage).toHaveBeenCalledTimes(2));
@@ -1019,7 +1019,7 @@ it.each(["chat-mention-access-changed", "chat-mention-version-changed"])(
     );
     expect(onError).toHaveBeenCalledOnce();
     expect(chatFileMentionsPage).toHaveBeenCalledTimes(3);
-    expect(screen.getAllByText("a.md").length).toBeGreaterThan(0);
+    expect(screen.getAllByText("a").length).toBeGreaterThan(0);
   },
 );
 

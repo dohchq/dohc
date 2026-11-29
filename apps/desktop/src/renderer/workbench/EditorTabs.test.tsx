@@ -67,6 +67,31 @@ describe("EditorTabs strip scrolling", () => {
     }
   });
 
+  it("names the folder of two tabs with the same name in their tab, close, and All tabs row", () => {
+    render(
+      <EditorTabs
+        groupId="left"
+        groupNumber={1}
+        tabs={[{ path: "Lisbon/plan.md" }, { path: "Porto/plan.md" }]}
+        activeTab="Lisbon/plan.md"
+        activeTabDirty={false}
+        recoveryPaths={new Set<string>()}
+        onActivate={noop}
+        onClose={noop}
+        onContextMenu={noop}
+        onMove={noop}
+        onMoveToGroup={noop}
+        onCreateGroupRight={noop}
+      />,
+    );
+    fireEvent.click(screen.getByTestId("tabs-overflow"));
+    for (const folder of ["Lisbon", "Porto"]) {
+      expect(screen.getByRole("tab", { name: new RegExp(`^plan ?${folder}$`, "u") })).toBeTruthy();
+      expect(screen.getByRole("button", { name: `Close plan ${folder}` })).toBeTruthy();
+      expect(screen.getByRole("menuitem", { name: `plan ${folder}` })).toBeTruthy();
+    }
+  });
+
   it.each([
     [siteTabPath("apps/trip"), "Discovered name", "apps/trip"],
     [collectionTabPath("notes/旅"), "旅", "notes/旅"],

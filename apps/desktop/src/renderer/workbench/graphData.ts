@@ -135,7 +135,7 @@ export function graphWalk() {
   };
   return {
     append(page: LinksEdgesResult) {
-      for (const file of page.files) Object.assign(ensure(file.path), file);
+      for (const file of page.files) Object.assign(ensure(file.path), { objectId: file.objectId });
       for (const { source, target, kind } of page.entries) {
         const key = JSON.stringify([source, target, kind]);
         if (edges.has(key)) continue;

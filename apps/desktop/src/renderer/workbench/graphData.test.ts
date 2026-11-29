@@ -33,7 +33,7 @@ describe("graph walk accumulation", () => {
     const first = walk.snapshot();
     walk.append({
       ...page,
-      files: [{ path: "b.md", objectId: "b", title: "B" }],
+      files: [{ path: "b.md", objectId: "b", title: "A heading in b" }],
       entries: [edge, { source: "b.md", target: "a.md", kind: "markdown", ordinal: 1 }],
     });
     const last = walk.snapshot();
@@ -43,7 +43,7 @@ describe("graph walk accumulation", () => {
       outgoing: 0,
     });
     expect(last.nodes.find((n) => n.path === "b.md")).toMatchObject({
-      title: "B",
+      title: "b",
       objectId: "b",
       incoming: 1,
       outgoing: 1,

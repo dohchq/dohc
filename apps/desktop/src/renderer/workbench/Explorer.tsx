@@ -4,7 +4,7 @@ import {
   fileKindForPath,
   type FileKindRecord,
 } from "@dohc/workspace-contracts/kinds";
-import { hasPrimaryModifier } from "../../shortcuts/shortcutRegistry";
+import { hasPrimaryModifier, shortcutHint } from "../../shortcuts/shortcutRegistry";
 import { useFocusSurface } from "../ui/focusReturn";
 import { isComposingKey, isContextMenuKey, isDeleteKey } from "../ui/keys";
 import { Menu, MENU_SEPARATOR, type MenuEntry } from "../ui/Menu";
@@ -684,11 +684,10 @@ type OpenMenu = {
 function explorerMenuShortcut(
   id: ExplorerMenuCommand,
 ): { label: string; keys: string } | undefined {
-  if (id === "rename") return { label: "F2", keys: "F2" };
-  if (id !== "delete") return undefined;
-  return window.dohcDesktop?.platform === "darwin"
-    ? { label: "⌘⌫", keys: "Meta+Backspace" }
-    : { label: "Del", keys: "Delete" };
+  const platform = window.dohcDesktop?.platform;
+  if (id === "rename") return shortcutHint("explorer-rename", platform);
+  if (id === "delete") return shortcutHint("explorer-delete", platform);
+  return undefined;
 }
 
 // The Menu rows for the entries main returned, in main's order and words. A
@@ -2787,6 +2786,7 @@ export const Explorer = memo(function Explorer(props: ExplorerProps) {
                           props.dirtyPaths.has(tab.path) || props.recoveryPaths.has(tab.path);
                         const title = editorTitle(tab.path, props.tabLabels?.get(tab.path));
                         const folder = openEditorFolders.get(group.id)?.get(tab.path);
+                        const named = folder ? `${title} ${folder}` : title;
                         return (
                           <li
                             key={`${group.id}:${tab.path}`}
@@ -2808,7 +2808,7 @@ export const Explorer = memo(function Explorer(props: ExplorerProps) {
                               title={tab.path}
                               // The whole title, read once, though
                               // MiddleCutName draws it in two parts.
-                              aria-label={dirty ? `${title}, unsaved changes` : title}
+                              aria-label={dirty ? `${named}, unsaved changes` : named}
                               onClick={() => props.onActivateTab(group.id, tab.path)}
                               className={`dohc-focus-row flex h-full min-w-0 flex-1 items-center gap-2 rounded-md py-0 pl-2 pr-9 text-left text-[13px] ${active ? "bg-transparent" : ""}`}
                             >
@@ -2834,8 +2834,8 @@ export const Explorer = memo(function Explorer(props: ExplorerProps) {
                             <button
                               type="button"
                               data-testid="open-editor-close"
-                              aria-label={`Close ${title}`}
-                              title={`Close ${title}`}
+                              aria-label={`Close ${named}`}
+                              title={`Close ${named}`}
                               onClick={(event) => {
                                 event.stopPropagation();
                                 props.onCloseTab(group.id, tab.path);

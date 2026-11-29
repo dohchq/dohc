@@ -124,7 +124,13 @@ export function engineMomentSummary(
   if (moment.origin === "restore" && moment.correlationId?.startsWith("restore-agent-run-")) {
     return "Undid agent run";
   }
-  if (moment.summary) return moment.summary;
+  if (moment.summary) {
+    const written = basenameOf(moment.path);
+    const at = moment.summary.lastIndexOf(written);
+    return at < 0
+      ? moment.summary
+      : `${moment.summary.slice(0, at)}${fileDisplayName(moment.path)}${moment.summary.slice(at + written.length)}`;
+  }
   if (moment.operation === "rename") return `Renamed to ${fileDisplayName(moment.path)}`;
   if (moment.operation === "delete") return `Deleted ${fileDisplayName(moment.path)}`;
   if (moment.contentKind === "binary") {
@@ -904,15 +910,12 @@ function WorkspaceMomentLine(props: { moment: EngineMomentRecord; fileOnly?: boo
     props.fileOnly || (!moment.summary && moment.operation === "write")
       ? null
       : engineMomentSummary(moment);
-  const written = basenameOf(moment.path);
   const named =
-    summary === null
-      ? null
-      : summary.includes(written)
-        ? written
-        : !moment.summary && summary.includes(name)
-          ? name
-          : null;
+    summary !== null &&
+    (!moment.summary || moment.summary.includes(basenameOf(moment.path))) &&
+    summary.includes(name)
+      ? name
+      : null;
   const folder = summary === null ? dirnameOf(moment.path) : "";
   return (
     <span

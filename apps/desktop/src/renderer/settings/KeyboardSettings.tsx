@@ -23,9 +23,11 @@ const OWNER_HEADINGS = {
   "history-restore": "Workbench",
   app: "Workbench",
   dev: "Workbench",
+  explorer: "Workbench",
   document: "Document",
   editor: "Document",
   find: "Document",
+  menu: "Document",
   "find-field": "Find field",
   palette: "Command palette and Go to",
 } as const satisfies Record<ShortcutOwner, Heading>;

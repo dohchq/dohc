@@ -8,12 +8,12 @@ import {
   MENU_ROW_TONE,
   MENU_SEPARATOR_LINE,
   MENU_SHORTCUT,
-  deleteShortcut,
   menuEnterFrom,
   movedPointer,
   moveInMenu,
   revealMenuRow,
 } from "../ui/Menu";
+import { shortcutHint } from "../../shortcuts/shortcutRegistry";
 import { listenForDismiss } from "../ui/useDismiss";
 // Table row, column, and header controls: hover handles, "+" strips on the
 // right and bottom edges, and menus layered on TableKit's existing commands.
@@ -596,7 +596,7 @@ export function buildTableMenu(
     if (row.destructive) {
       // Delete and Backspace run the destructive row from anywhere in the
       // menu; the chip shows the one this keyboard labels.
-      const { label: keyLabel, keys } = deleteShortcut();
+      const { label: keyLabel, keys } = shortcutHint("menu-delete", window.dohcDesktop?.platform);
       button.setAttribute("aria-keyshortcuts", keys);
       const shortcut = ownerDocument.createElement("span");
       shortcut.setAttribute("aria-hidden", "true");
