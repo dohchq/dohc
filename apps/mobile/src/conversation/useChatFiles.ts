@@ -112,8 +112,10 @@ export function useChatFiles(folder: string | null): ChatFiles | null {
       try {
         bytes = await new File(file.uri).bytes();
       } catch {
+        if (signal.aborted) return;
         return refuse(workspaceWords.fileAddFailed(file.name));
       }
+      if (signal.aborted) return;
       if (bytes.byteLength === 0) return refuse(workspaceWords.fileEmpty);
       if (bytes.byteLength > MAX_WORKSPACE_UPLOAD_BYTES)
         return refuse(workspaceWords.fileOverLimit(file.name, formatByteSize(bytes.byteLength)));
@@ -211,7 +213,10 @@ export function useChatFiles(folder: string | null): ChatFiles | null {
     });
   }, [folder, save, showToast]);
 
+  const retrying = useRef(false);
   const retry = useCallback(async () => {
+    if (retrying.current) return;
+    retrying.current = true;
     const waiting = [...failed.current.entries()];
     failed.current.clear();
     setFailure((previous) => ({ ...previous, problem: null }));
@@ -219,6 +224,7 @@ export function useChatFiles(folder: string | null): ChatFiles | null {
     try {
       for (const [id, pending] of waiting) await save(id, pending);
     } finally {
+      retrying.current = false;
       setAdding((count) => count - 1);
     }
   }, [save]);
@@ -234,6 +240,10 @@ export function useChatFiles(folder: string | null): ChatFiles | null {
         failed.current.delete(id);
         release(id);
       }
+      if (failed.current.size === 0)
+        setFailure((previous) =>
+          previous.problem === null ? previous : { ...previous, problem: null },
+        );
       setItems((current) => current.filter((item) => !ids.includes(item.id)));
     },
     [release],
