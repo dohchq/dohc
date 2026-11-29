@@ -8798,10 +8798,7 @@ fn render_table_cell_block(
 /// skip link addresses, autolinks or raw HTML: a backtick in one of them can
 /// pair with a later code span's.
 fn write_table_cell_breaks(markdown: &str) -> String {
-    let spelled = |text: &str| {
-        text.replace("&amp;lt;br&amp;gt;", GFM_TABLE_CELL_BLOCK_SEPARATOR)
-            .replace("&lt;br&gt;", GFM_TABLE_CELL_BLOCK_SEPARATOR)
-    };
+    let spelled = |text: &str| text.replace("&lt;br&gt;", GFM_TABLE_CELL_BLOCK_SEPARATOR);
     let mut output = String::with_capacity(markdown.len());
     let mut plain = 0;
     for span in inline_code_spans(markdown) {
@@ -11515,6 +11512,14 @@ mod projection_tests {
     }
 
     #[test]
+    fn a_table_cell_writes_a_typed_break_spelling_as_text() {
+        assert_eq!(
+            write_table_cell_breaks("a&amp;lt;br&amp;gt;b&lt;br&gt;c"),
+            "a&amp;lt;br&amp;gt;b<br>c"
+        );
+    }
+
+    #[test]
     fn a_table_cell_br_bounds_no_raw_html_span() {
         let doc = remote_doc_with_body([xml_element(
             "table",
@@ -12284,6 +12289,21 @@ mod projection_tests {
             );
             assert_eq!(doc.project_richdoc().unwrap(), canonical, "{forged:?}");
         }
+    }
+
+    #[test]
+    fn a_source_spelling_a_cell_break_as_typed_text_is_not_preserved() {
+        let forged = "| a |\n|---|\n| x&amp;lt;br&amp;gt;y |\n\n";
+        let doc = Ydoc::wire();
+        doc.rewrite_content_to_markdown_as(
+            ContentKind::Richdoc,
+            "| a |\n|---|\n| x<br>y |",
+            MarkdownReading::Source,
+        )
+        .expect("richdoc rewrite");
+        let canonical = witness_source(&doc, forged);
+        assert_eq!(doc.preserved_markdown_source(&canonical), None);
+        assert_eq!(doc.project_richdoc().unwrap(), canonical);
     }
 
     /// The relay's `renderedReferences` checks the same vectors.
