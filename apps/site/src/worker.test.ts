@@ -1,5 +1,5 @@
 import { afterEach, expect, it, vi } from "vitest";
-import worker from "./worker";
+import worker, { prefersMarkdown } from "./worker";
 
 const assets = { fetch: vi.fn(async () => new Response("page")) };
 const upstream = vi.fn(
@@ -251,4 +251,129 @@ it("refuses /telemetry/batch/ when unconfigured, wrong media type, wrong key, wr
   expect(protoResponse.status).toBe(200);
   expect(upstream.mock.calls[0]![1].body).toContain('"__proto__":{"keep":1}');
   expect(upstream.mock.calls[0]![1].body).not.toContain('"$ip"');
+});
+
+it("negotiates text/markdown for /docs and /examples while preserving 304 revalidation and Vary: Accept", async () => {
+  const MD_ETAG = '"md-etag"';
+  const HTML_ETAG = '"html-etag"';
+  const contentAssets = {
+    fetch: vi.fn(async (request: Request) => {
+      const { pathname } = new URL(request.url);
+      const ifNoneMatch = request.headers.get("if-none-match");
+      if (
+        pathname === "/docs/self-host.md" ||
+        pathname === "/docs.md" ||
+        pathname === "/examples.md"
+      ) {
+        if (ifNoneMatch === MD_ETAG) {
+          return new Response(null, { status: 304, headers: { etag: MD_ETAG } });
+        }
+        return new Response("# Set up a dohc server\n", {
+          status: 200,
+          headers: { "content-type": "text/plain", etag: MD_ETAG },
+        });
+      }
+      if (pathname === "/docs/self-host/") {
+        return new Response(null, { status: 307, headers: { location: "/docs/self-host" } });
+      }
+      if (pathname === "/docs/self-host") {
+        if (ifNoneMatch === HTML_ETAG) {
+          return new Response(null, { status: 304, headers: { etag: HTML_ETAG } });
+        }
+        return new Response("<!doctype html><h1>Set up</h1>", {
+          status: 200,
+          headers: { "content-type": "text/html; charset=utf-8", etag: HTML_ETAG },
+        });
+      }
+      return new Response("Not Found", { status: 404 });
+    }),
+  };
+
+  const mdResponse = await worker.fetch(
+    new Request("https://dohc.computer/docs/self-host", {
+      headers: { accept: "text/markdown;q=1.0, text/html;q=0.7" },
+    }),
+    { ASSETS: contentAssets },
+  );
+  expect(mdResponse.status).toBe(200);
+  expect(mdResponse.headers.get("content-type")).toBe("text/markdown; charset=utf-8");
+  expect(mdResponse.headers.get("vary")).toBe("Accept");
+  expect(mdResponse.headers.get("content-signal")).toBe("search=yes, ai-input=yes, ai-train=yes");
+  expect(await mdResponse.text()).toContain("# Set up a dohc server");
+
+  const md304 = await worker.fetch(
+    new Request("https://dohc.computer/docs/self-host", {
+      headers: { accept: "text/markdown", "if-none-match": MD_ETAG },
+    }),
+    { ASSETS: contentAssets },
+  );
+  expect(md304.status).toBe(304);
+  expect(md304.headers.get("vary")).toBe("Accept");
+  expect(md304.headers.get("content-signal")).toBe("search=yes, ai-input=yes, ai-train=yes");
+
+  const htmlResponse = await worker.fetch(
+    new Request("https://dohc.computer/docs/self-host", {
+      headers: { accept: "text/html,application/xhtml+xml;q=0.9,*/*;q=0.8" },
+    }),
+    { ASSETS: contentAssets },
+  );
+  expect(htmlResponse.status).toBe(200);
+  expect(htmlResponse.headers.get("content-type")).toBe("text/html; charset=utf-8");
+  expect(htmlResponse.headers.get("vary")).toBe("Accept");
+
+  const html304 = await worker.fetch(
+    new Request("https://dohc.computer/docs/self-host", {
+      headers: { accept: "text/html", "if-none-match": HTML_ETAG },
+    }),
+    { ASSETS: contentAssets },
+  );
+  expect(html304.status).toBe(304);
+  expect(html304.headers.get("vary")).toBe("Accept");
+
+  for (const directPath of ["/docs.md", "/examples.md", "/docs/self-host.md"]) {
+    const directMd = await worker.fetch(new Request(`https://dohc.computer${directPath}`), {
+      ASSETS: contentAssets,
+    });
+    expect(directMd.status, directPath).toBe(200);
+    expect(directMd.headers.get("content-type"), directPath).toBe("text/markdown; charset=utf-8");
+    expect(directMd.headers.get("content-signal"), directPath).toBe(
+      "search=yes, ai-input=yes, ai-train=yes",
+    );
+  }
+
+  const directMd304 = await worker.fetch(
+    new Request("https://dohc.computer/docs.md", {
+      headers: { "if-none-match": MD_ETAG },
+    }),
+    { ASSETS: contentAssets },
+  );
+  expect(directMd304.status).toBe(304);
+  expect(directMd304.headers.get("content-signal")).toBe("search=yes, ai-input=yes, ai-train=yes");
+
+  const trailingSlashMd = await worker.fetch(
+    new Request("https://dohc.computer/docs/self-host/", {
+      headers: { accept: "text/markdown" },
+    }),
+    { ASSETS: contentAssets },
+  );
+  expect(trailingSlashMd.status).toBe(307);
+  expect(trailingSlashMd.headers.get("location")).toBe("/docs/self-host");
+
+  const missing = await worker.fetch(
+    new Request("https://dohc.computer/docs/nope", {
+      headers: { accept: "text/markdown" },
+    }),
+    { ASSETS: contentAssets },
+  );
+  expect(missing.status).toBe(404);
+});
+
+it("compares text/markdown quality against wildcard Accept media ranges", () => {
+  expect(prefersMarkdown("text/markdown")).toBe(true);
+  expect(prefersMarkdown("text/markdown, */*")).toBe(true);
+  expect(prefersMarkdown("text/markdown;q=0.8, text/html;q=0.7, text/*;q=1")).toBe(true);
+  expect(prefersMarkdown("text/markdown;q=0.1, text/*;q=1")).toBe(false);
+  expect(prefersMarkdown("text/markdown;q=0.5, */*;q=1")).toBe(false);
+  expect(prefersMarkdown("text/html, */*;q=0.8")).toBe(false);
+  expect(prefersMarkdown("text/markdown;q=0")).toBe(false);
 });

@@ -156,8 +156,10 @@ jobs:
               # Workflow tests validate packaging and cache-warming workflows.
               - '.github/workflows/desktop-release.yml'
               - '.github/workflows/warm-ci-caches.yml'
-              # packages/mcp's reference test compares this page with its generator.
-              - 'docs/reference/cli-mcp-sdk.md'
+              # packages/mcp's reference test compares cli-mcp-sdk.md; apps/site renders docs/ into hosted pages.
+              - 'docs/README.md'
+              - 'docs/how-to/**'
+              - 'docs/reference/**'
               # packages/mcp and share-web serve the public skill as guides and test their copies against it.
               - 'skills/dohc/**'
               # Source-backed example apps are compiled and staged by the desktop scripts.

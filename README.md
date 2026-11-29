@@ -14,8 +14,9 @@
 <p align="center">
   <a href="https://dohc.computer">Website</a> |
   <a href="https://dohc.computer/#downloads">Download</a> |
-  <a href="docs/README.md">Docs</a> |
-  <a href="docs/how-to/self-host.md">Self-host</a> |
+  <a href="https://dohc.computer/docs">Docs</a> |
+  <a href="https://dohc.computer/examples">Examples</a> |
+  <a href="https://dohc.computer/docs/self-host">Self-host</a> |
   <a href="CONTRIBUTING.md">Contributing</a>
 </p>
 

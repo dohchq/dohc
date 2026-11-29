@@ -14,6 +14,11 @@ on:
       - apps/desktop/src/**
       - apps/desktop/package.json
       - apps/desktop/tsconfig*.json
+      - docs/README.md
+      - docs/how-to/**
+      - docs/reference/**
+      - skills/dohc/**
+      - examples/*/README.md
       - packages/**
       - package.json
       - pnpm-lock.yaml

@@ -1,6 +1,8 @@
 // The site's Cloudflare Worker. wrangler.jsonc runs it first for /discord,
-// /discord/, /ingest/* (site analytics), and /telemetry/* (desktop and Drive
-// JSON batch forwarding). The assets binding serves every other path.
+// /discord/, /ingest/* (site analytics), /telemetry/* (desktop and Drive
+// JSON batch forwarding), and /docs, /docs.md, /docs/*, /examples,
+// /examples.md, /examples/* (Markdown negotiation). The assets binding serves
+// every other path.
 
 interface Env {
   ASSETS: { fetch(request: Request): Promise<Response> };
@@ -9,6 +11,8 @@ interface Env {
 
 const PREFIX = "/ingest";
 const TELEMETRY_PREFIX = "/telemetry";
+const MARKDOWN_CONTENT_SIGNAL = "search=yes, ai-input=yes, ai-train=yes";
+const MARKDOWN_SECTION_RE = /^\/(?:docs|examples)(?:\.md|\/|$)/;
 const API_HOST = "us.i.posthog.com";
 const ASSET_HOST = "us-assets.i.posthog.com";
 const MAX_TELEMETRY_BODY_BYTES = 1_048_576;
@@ -199,6 +203,98 @@ async function forward(request: Request, path: string): Promise<Response> {
   return forwarded;
 }
 
+function mediaQuality(accept: string, target: string): number {
+  let best = -1;
+  for (const part of accept.split(",")) {
+    const [rawType, ...params] = part.trim().toLowerCase().split(";");
+    if (rawType?.trim() !== target) continue;
+    let q = 1;
+    for (const param of params) {
+      const [key, value] = param.split("=").map((item) => item.trim());
+      if (key === "q") {
+        const parsed = Number(value);
+        if (Number.isFinite(parsed) && parsed >= 0 && parsed <= 1) q = parsed;
+      }
+    }
+    if (q > best) best = q;
+  }
+  return best;
+}
+
+function effectiveHtmlQuality(accept: string): number {
+  for (const target of ["text/html", "text/*", "*/*"]) {
+    const q = mediaQuality(accept, target);
+    if (q >= 0) return q;
+  }
+  return -1;
+}
+
+export function prefersMarkdown(accept: string | null): boolean {
+  if (!accept) return false;
+  const md = mediaQuality(accept, "text/markdown");
+  if (md <= 0) return false;
+  const html = effectiveHtmlQuality(accept);
+  return html < 0 || md >= html;
+}
+
+function appendVaryAccept(headers: Headers): void {
+  const existing = headers.get("vary");
+  if (!existing) {
+    headers.set("vary", "Accept");
+    return;
+  }
+  if (!existing.split(",").some((token) => token.trim().toLowerCase() === "accept")) {
+    headers.set("vary", `${existing}, Accept`);
+  }
+}
+
+function cloneWithHeaders(response: Response, mutate: (headers: Headers) => void): Response {
+  const headers = new Headers(response.headers);
+  mutate(headers);
+  return new Response(response.status === 304 ? null : response.body, {
+    status: response.status,
+    statusText: response.statusText,
+    headers,
+  });
+}
+
+async function serveContentAsset(request: Request, env: Env, pathname: string): Promise<Response> {
+  if (request.method !== "GET" && request.method !== "HEAD") {
+    return env.ASSETS.fetch(request);
+  }
+  if (pathname.endsWith(".md")) {
+    const response = await env.ASSETS.fetch(request);
+    if (!response.ok && response.status !== 304) return response;
+    return cloneWithHeaders(response, (headers) => {
+      if (response.ok) headers.set("content-type", "text/markdown; charset=utf-8");
+      headers.set("content-signal", MARKDOWN_CONTENT_SIGNAL);
+    });
+  }
+  const cleanPath = pathname.length > 1 ? pathname.replace(/\/+$/, "") : pathname;
+  const isCanonicalPage = pathname === cleanPath && !/\.[a-z0-9]+$/i.test(cleanPath);
+  if (isCanonicalPage && prefersMarkdown(request.headers.get("accept"))) {
+    const mdUrl = new URL(request.url);
+    mdUrl.pathname = `${cleanPath}.md`;
+    const mdResponse = await env.ASSETS.fetch(new Request(mdUrl, request));
+    if (mdResponse.ok || mdResponse.status === 304) {
+      return cloneWithHeaders(mdResponse, (headers) => {
+        if (mdResponse.ok) headers.set("content-type", "text/markdown; charset=utf-8");
+        headers.set("content-signal", MARKDOWN_CONTENT_SIGNAL);
+        appendVaryAccept(headers);
+      });
+    }
+  }
+  const response = await env.ASSETS.fetch(request);
+  if (
+    isCanonicalPage &&
+    (response.status === 304 ||
+      (response.ok && /text\/html/i.test(response.headers.get("content-type") ?? "")))
+  ) {
+    return cloneWithHeaders(response, appendVaryAccept);
+  }
+  return response;
+}
+
 export default {
   fetch(request: Request, env: Env): Promise<Response> {
     const { pathname } = new URL(request.url);
@@ -221,6 +317,9 @@ export default {
     }
     if (pathname === TELEMETRY_PREFIX || pathname.startsWith(`${TELEMETRY_PREFIX}/`)) {
       return Promise.resolve(new Response("Not Found", { status: 404 }));
+    }
+    if (MARKDOWN_SECTION_RE.test(pathname)) {
+      return serveContentAsset(request, env, pathname);
     }
     return env.ASSETS.fetch(request);
   },
