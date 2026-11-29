@@ -1394,17 +1394,7 @@ fn apply_moment_append(
                                 protected.map_or(pending, SyncError::ReleasedLineageUnsettled)
                             );
                         }
-                        tx.execute_batch(
-                            "ROLLBACK TO moment_resulting_head; RELEASE moment_resulting_head",
-                        )
-                        .map_err(SyncError::persist)?;
-                        ensure_file_object(tx, &envelope.workspace_id, payload)?;
-                        insert_moment(tx, &envelope.workspace_id, payload, &remote_before, true)?;
-                        return Ok(MomentApplyResult {
-                            conflicts_opened: 0,
-                            materialization_changes: Vec::new(),
-                            record_facts: None,
-                        });
+                        return record_replaced_save(tx, envelope, payload, &remote_before);
                     }
                     reconciled => reconciled?,
                 }
@@ -1567,6 +1557,12 @@ fn apply_moment_append(
         });
     }
 
+    if mode.ordinary()
+        && conflicting_occupant.is_none()
+        && saved_on_replaced_claim(tx, envelope, payload)?
+    {
+        return record_replaced_save(tx, envelope, payload, &remote_before);
+    }
     // A text settlement of the protected lineage's own document that would
     // open a conflict holds before the conflict writes anything: the conflict
     // would strand retained work no host could settle. An occupant's
@@ -1930,6 +1926,23 @@ fn holds_earlier_lineage_artifact(
         }
     }
     Ok(false)
+}
+
+fn record_replaced_save(
+    tx: &Transaction<'_>,
+    envelope: &ReplicationEnvelope,
+    payload: &MomentAppendPayload,
+    before: &MomentBefore,
+) -> Result<MomentApplyResult, SyncError> {
+    tx.execute_batch("ROLLBACK TO moment_resulting_head; RELEASE moment_resulting_head")
+        .map_err(SyncError::persist)?;
+    ensure_file_object(tx, &envelope.workspace_id, payload)?;
+    insert_moment(tx, &envelope.workspace_id, payload, before, true)?;
+    Ok(MomentApplyResult {
+        conflicts_opened: 0,
+        materialization_changes: Vec::new(),
+        record_facts: None,
+    })
 }
 
 fn saved_on_replaced_claim(
