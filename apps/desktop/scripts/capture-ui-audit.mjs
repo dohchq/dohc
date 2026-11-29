@@ -1,11 +1,13 @@
 #!/usr/bin/env node
 // pnpm --filter desktop capture:ui-audit
 //
-// Builds the committed worktree and runs every @ui-audit spec. Screenshots go
-// to .agent-artifacts/ui-audit/<12-character commit>/ under the repository
-// root, or to UI_AUDIT_SHOT_DIR when set (relative to the repository root).
-// The folder must be empty. ui-audit-capture.json in it lists each shot of
-// ui-audit-screenshots.spec.ts as <surface>-light.png and <surface>-dark.png.
+// Builds the committed worktree and runs the tour in
+// e2e/ui-audit-screenshots.spec.ts. Screenshots go to
+// .agent-artifacts/ui-audit/<12-character commit>/ under the repository root,
+// or to UI_AUDIT_SHOT_DIR when set (relative to the repository root). The
+// folder must be empty. ui-audit-capture.json in it lists each shot as
+// <surface>-light.png and <surface>-dark.png. Other @ui-audit specs capture
+// one feature each; run them with UI_AUDIT_SHOT_DIR and qa:e2e --grep.
 
 import { execFileSync, spawnSync } from "node:child_process";
 import { mkdirSync, readdirSync } from "node:fs";
@@ -66,7 +68,7 @@ run(
     "--config",
     join(desktopRoot, "playwright.config.ts"),
     "--grep",
-    "@ui-audit",
+    "@ui-audit capture baseline screenshots",
   ],
   { ...process.env, DOHC_TEST_ENGINE_BINARY: enginePath, UI_AUDIT_SHOT_DIR: shotDir },
 );
