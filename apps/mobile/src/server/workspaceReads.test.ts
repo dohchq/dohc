@@ -284,6 +284,21 @@ describe("the account's unread state", () => {
     ]);
   });
 
+  it("keeps the folder an owned chat adds files into, the root's included, and none where the server names none", async () => {
+    const answer = (fileFolder: unknown) => {
+      const base = listed(listedThread("thread-1", 0));
+      return { ...base, groups: base.groups.map((group) => ({ ...group, fileFolder })) };
+    };
+    for (const [fileFolder, read] of [
+      ["trip", "trip"],
+      ["", ""],
+      [null, undefined],
+    ] as const) {
+      const { client } = serveOps("groupsFull", answer(fileFolder));
+      expect((await readChats(client, "ws-a", signal)).value[0]?.fileFolder).toBe(read);
+    }
+  });
+
   it("keeps which threads are posts, by the lane each names", async () => {
     const { client } = serveOps(
       "groupsFull",

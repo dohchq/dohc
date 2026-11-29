@@ -20,6 +20,7 @@ import {
 } from "react";
 import { StyleSheet, Text, View } from "react-native";
 import { useAccount, useSignIn } from "../account/AccountProvider";
+import { canWriteFiles } from "../server/fileWrites";
 import { useAccountName } from "../account/useAccountName";
 import { ProblemLine } from "../account/ProblemLine";
 import { chatTitle } from "../chats/chatLabels";
@@ -70,6 +71,7 @@ import {
 } from "./conversationWrites";
 import { PicturesProvider } from "./MessageFiles";
 import { MessageRow } from "./MessageRow";
+import { useChatFiles } from "./useChatFiles";
 import { ComposerBar, RevealAboveComposer, useRevealAboveComposer } from "./revealAboveComposer";
 import { streamRows, threadRows } from "./outboxMessages";
 import { confirmedReactions, reactionRecords, withReactions } from "./reactions";
@@ -389,6 +391,16 @@ const excerptOf = (message: Message) => message.body.map(segmentWords).join("");
 
 const EMPTY_QUESTIONS: ReadonlySet<string> = new Set();
 
+/** The folder an owned chat adds files into, where this phone can write files and the server named one. */
+function useFileFolder(group: { readonly fileFolder?: string } | null | undefined): string | null {
+  const { data, workspaces } = useAccount();
+  const current =
+    workspaces.status === "ready"
+      ? workspaces.workspaces.find((each) => each.workspaceId === data?.workspaceId)
+      : null;
+  return canWriteFiles(data, current) && group?.fileFolder !== undefined ? group.fileFolder : null;
+}
+
 function OwnerWritableStream({ groupId, name }: { groupId: string; name: string }) {
   const lanesView = useMemo(() => views.lanes(groupId), [groupId]);
   const { state: lanesState, retry: retryLanes } = useView(lanesView);
@@ -453,6 +465,8 @@ function WritableStream({
     chooser,
     writable,
   } = useScreenWrites(postGroupId);
+  const listed = useView(views.chats).state.value?.find((each) => each.id === groupId);
+  const files = useChatFiles(useFileFolder(joined ? null : listed));
   const [replyTo, setReplyTo] = useState<StreamReply | null>(null);
   const local = useCallback(
     (shown: ReadonlySet<string>, questions: ReadonlySet<string>) =>
@@ -566,6 +580,7 @@ function WritableStream({
               onSubmit={submit}
               onLayoutHeight={onLayoutHeight}
               mentions={mentions}
+              files={files}
             />
           )
         : lanesProblem
@@ -573,7 +588,7 @@ function WritableStream({
               <ComposerProblem problem={lanesProblem} onLayoutHeight={onLayoutHeight} />
             )
           : null,
-    [lanes, blocked, problem, replyTo, cancelReply, submit, lanesProblem],
+    [lanes, blocked, problem, replyTo, cancelReply, submit, lanesProblem, files],
   );
   const streamWrites = useMemo<ScreenWrites>(
     () => ({
@@ -631,6 +646,7 @@ function WritableThread({
   const { state: chatsState, retry: retryChats } = useView(views.chats);
   const chats = chatsState.value;
   const group = chats?.find((each) => each.threadIds.includes(threadId)) ?? null;
+  const files = useChatFiles(useFileFolder(joined ? null : group));
   const phase = useEnsureThreadListed(
     joined ? null : threadId,
     chats,
@@ -778,9 +794,10 @@ function WritableThread({
           onSubmit={submit}
           onLayoutHeight={onLayoutHeight}
           mentions={mentions}
+          files={files}
         />
       ),
-    [blocked, problem, question, replyTarget, parent, cancelReply, submit],
+    [blocked, problem, question, replyTarget, parent, cancelReply, submit, files],
   );
   const threadWrites = useMemo<ScreenWrites>(
     () => ({

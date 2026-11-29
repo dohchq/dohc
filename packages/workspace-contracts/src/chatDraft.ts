@@ -1,4 +1,4 @@
-import { scanChatLinks } from "@dohc/workspace-contracts/chat-mentions";
+import { scanChatLinks } from "./chatMentions";
 
 export interface ComposerFile {
   path: string;

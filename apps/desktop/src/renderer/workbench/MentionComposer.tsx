@@ -76,7 +76,7 @@ import { isComposingKey, isOptionReturn, isSendKey } from "../ui/keys";
 import { dragCarriesFiles } from "../editor/imagePaste";
 import { useToastsAbove } from "./toastClearance";
 import { ComposerFiles } from "./ComposerFiles";
-import { joinComposerDraft, splitComposerDraft } from "./composerDraft";
+import { joinComposerDraft, splitComposerDraft } from "@dohc/workspace-contracts/chat-draft";
 
 // What a control outside the composer can ask of it. Neither sends.
 export interface MentionComposerHandle {

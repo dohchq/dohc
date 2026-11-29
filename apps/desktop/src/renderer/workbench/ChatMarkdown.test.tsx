@@ -12,7 +12,7 @@ import {
   type ChatParseRequest,
 } from "./chatMarkdownParse";
 import { CHAT_PARSE_DEADLINE_MS } from "./chatMarkdownWorker";
-import { joinComposerDraft } from "./composerDraft";
+import { joinComposerDraft } from "@dohc/workspace-contracts/chat-draft";
 
 vi.mock("../bridge", () => ({ bridge: vi.fn() }));
 vi.mock("./chatMarkdownParse", async (original) => {

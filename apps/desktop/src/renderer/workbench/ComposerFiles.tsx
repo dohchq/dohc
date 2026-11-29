@@ -4,7 +4,7 @@ import { fileKindForPath } from "@dohc/workspace-contracts/kinds";
 import { assetUrl } from "../editor/imageSrc";
 import { basenameOf } from "../path";
 import { useShownWorkspaceId } from "../workspace/workspaceSession";
-import type { ComposerFile as AddedFile } from "./composerDraft";
+import type { ComposerFile as AddedFile } from "@dohc/workspace-contracts/chat-draft";
 
 export function ComposerFiles(props: {
   testIdPrefix: string;

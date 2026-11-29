@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { extractChatFileReferences } from "@dohc/workspace-contracts/chat-mentions";
-import { joinComposerDraft, splitComposerDraft } from "./composerDraft";
+import { extractChatFileReferences } from "./chatMentions";
+import { joinComposerDraft, splitComposerDraft } from "./chatDraft";
 
 const split = (value: string) => {
   const { text, files } = splitComposerDraft(value);

@@ -105,4 +105,15 @@ export const workspaceWords = {
   searchFailed: "dohc could not search this workspace.",
   // ChatMarkdown.tsx
   openFile: (name: string) => `Open ${name}`,
+  // MentionComposer.tsx
+  addFiles: "Add files",
+  // ComposerFiles.tsx
+  removeFile: (name: string) => `Remove ${name}`,
+  // ChatsView.tsx
+  fileAddFailed: (name: string) => `dohc could not add ${name}.`,
+  /** Phone only: the Add files menu, and a file over the upload limit. */
+  photosAndVideos: "Photos and videos",
+  chooseFiles: "Files",
+  fileOverLimit: (name: string, size: string) =>
+    `${name} is ${size}. Files can be up to 5 MiB. Choose a smaller file.`,
 } as const;
