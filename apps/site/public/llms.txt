@@ -9,8 +9,8 @@
 - **Platforms:** Windows x64, macOS Apple silicon (arm64; macOS 13.5 or later required for the app compiler), and Linux x64 (`.deb`, `.rpm`, AppImage; Linux 5.13 or later with Landlock required for the app compiler). There is no Intel Mac build.
 - **Local first:** Local work requires no account, server, or network connection. Files live in an ordinary folder on your computer.
 - **Sync and sharing:** Client-server (not peer-to-peer). Run a self-hosted Docker Compose server (`ghcr.io/dohchq/dohc-self-host`, public HTTPS or private Tailscale) or connect to dohc Drive (`https://drive.dohc.computer`, currently in invite-only alpha).
-- **App isolation and limits:** Apps compile through a closed esbuild bundler with pinned React 19 and `@dohc/app-kit`, then run inside an opaque-origin `srcdoc` iframe over a `MessageChannel` broker after explicit owner approval pinning code and Collection operations. Owner approval bounds workspace data and operations; browser frontends can still make ordinary network requests, so review what an app does.
-- **Not shipped yet:** A public mobile app store release (phone app is in early development), full Workspace Members roles and folder access rules (planned), and offline writes to shared transactional Collections (collaborators can read cached pages offline; shared writes require the authoritative host online).
+- **App isolation and limits:** Apps compile through a closed esbuild bundler with pinned React 19 and `@dohc/app-kit`, then run inside an opaque-origin `srcdoc` iframe over a `MessageChannel` broker. Official workspace apps require explicit owner approval pinning code and Collection operations; when Member app sharing is enabled, each viewer reviews a member's app before opening it, capped by both the author's and the viewer's reach. Approval bounds workspace data and operations; browser frontends can still make ordinary network requests, so review what an app does.
+- **Current limits:** A public mobile app store release is not available yet (the phone app is in early development), and shared transactional Collections require the authoritative host online for writes (collaborators can read cached pages offline).
 
 ## When dohc fits
 
@@ -20,7 +20,7 @@
 
 ## When another tool is a better fit
 
-- You need a mature public phone app, Intel Mac support, or production team RBAC today.
+- You need a mature public phone app or Intel Mac support today.
 - You are building a public high-scale SaaS product that needs custom backend networking, arbitrary server packages, or a dedicated cloud stack.
 - You need pure peer-to-peer sync with no server at all.
 
@@ -49,4 +49,5 @@ The desktop MCP server registers over 75 tools, including sync recovery and shar
 - [CLI, MCP, and app channel reference](https://github.com/dohchq/dohc/blob/main/docs/reference/cli-mcp-sdk.md): Generated reference for every desktop MCP tool, `dohc` CLI command, and app channel operation.
 - [Workspace file versions](https://github.com/dohchq/dohc/blob/main/docs/reference/workspace-file-versions.md): `version: 1` rules for `app.publish.json`, `collection.yaml`, `dohc.json`, and `.dohc/files.toml`.
 - [Self-hosting guide](https://github.com/dohchq/dohc/blob/main/docs/how-to/self-host.md): Run your own sync and sharing server.
+- [Fundraiser example](https://github.com/dohchq/dohc/blob/main/examples/fundraiser/README.md): Complete transactional Collection + custom operations + web app example.
 - [Runnable examples](https://github.com/dohchq/dohc/tree/main/examples): Double-entry accounting, fundraiser registration, team roadmap, photo proofing studio, time-series workbench, tournament brackets, and more.
