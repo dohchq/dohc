@@ -2769,7 +2769,7 @@ fn history_only(store: &EngineStore, moment_id: &str) -> (i64, serde_json::Value
     let (record_only, authors): (i64, String) = store
         .read_with(|conn| {
             conn.query_row(
-                "SELECT sync_record_only,author_json FROM moments WHERE moment_id=?1",
+                "SELECT sync_record_only,COALESCE(author_json,'null') FROM moments WHERE moment_id=?1",
                 [moment_id],
                 |row| Ok((row.get(0)?, row.get(1)?)),
             )
