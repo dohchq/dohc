@@ -639,7 +639,7 @@ export function markdownToYDoc(
 ): Y.Doc {
   const usesCrlf = markdown.includes("\r\n");
   const { meta, body, frontmatterSource } = parseFrontmatter(markdown, usesCrlf);
-  const tiptapJson = parseRichdocMarkdown(body.replace(/\r\n?/gu, "\n"), options.reading);
+  const tiptapJson = parseRichdocMarkdown(body, options.reading);
   // Checked before the Y.Doc is built, which costs far more memory than parsing.
   if (options.maxElements !== undefined && !withinElements(tiptapJson, options.maxElements))
     throw new MarkdownCapacityError();
@@ -682,6 +682,7 @@ export function parseRichdocMarkdown(
   reading: "source" | "projection" = "source",
   note?: string,
 ): JSONContent {
+  markdown = markdown.replace(/\r\n?/gu, "\n");
   const reservedSentinels = new Set(markdown.match(PARSE_SENTINEL_RE) ?? []);
   const entitySentinels = new Map<string, string>();
   let sentinelIndex = 0;
