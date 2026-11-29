@@ -361,6 +361,7 @@ fn schema_version_client_id(key: &crate::DocKey) -> u32 {
 }
 
 const FOLD_PLACEHOLDER_CLIENT: u64 = 4_428_881_043_807_150;
+const DERIVED_FOLD_MAX_STATE_BYTES: usize = 256 * 1024;
 
 /// The client a fold is written under: one per note state and fold, read off
 /// the fold as written under [`FOLD_PLACEHOLDER_CLIENT`].
@@ -1887,13 +1888,29 @@ impl Ydoc {
     ///
     /// The fold is written under a client derived from the note's state and
     /// the fold itself, so two computers that fold the same file onto the same
-    /// note write the same items, and their copies merge as one.
+    /// note write the same items, and their copies merge as one. Deriving it
+    /// folds twice, so a note above `DERIVED_FOLD_MAX_STATE_BYTES` folds once
+    /// under its own client.
     pub fn rewrite_content_to_markdown_for_fold(
         &self,
         content_kind: ContentKind,
         markdown: &str,
     ) -> Result<Vec<u8>, CollabError> {
         let state = self.encode_full_state();
+        let own = self.doc.client_id().get();
+        let vector = self.state_vector();
+        let free = |client: u64| client != own && vector.get(&yrs::ClientID::new(client)) == 0;
+        if state.len() > DERIVED_FOLD_MAX_STATE_BYTES
+            || self.has_pending_dependencies()
+            || !free(FOLD_PLACEHOLDER_CLIENT)
+        {
+            return self.rewrite_content_to_markdown_checked::<true>(
+                content_kind,
+                markdown,
+                MarkdownReading::Projection,
+                FileFold::Strict,
+            );
+        }
         let fold = |client: u64| {
             self.staged_under(client, &state)?.rewrite_in_place::<true>(
                 content_kind,
@@ -1902,20 +1919,13 @@ impl Ydoc {
                 FileFold::Strict,
             )
         };
-        let own = self.doc.client_id().get();
-        let vector = self.state_vector();
-        let free = |client: u64| client != own && vector.get(&yrs::ClientID::new(client)) == 0;
-        let update = if self.has_pending_dependencies() || !free(FOLD_PLACEHOLDER_CLIENT) {
-            fold(own)?
-        } else {
-            let placeholder = fold(FOLD_PLACEHOLDER_CLIENT)?;
-            let derived = fold_client_id(
-                &self.encode_state_vector(),
-                &self.encode_delete_set(),
-                &placeholder,
-            );
-            fold(if free(derived) { derived } else { own })?
-        };
+        let placeholder = fold(FOLD_PLACEHOLDER_CLIENT)?;
+        let derived = fold_client_id(
+            &self.encode_state_vector(),
+            &self.encode_delete_set(),
+            &placeholder,
+        );
+        let update = fold(if free(derived) { derived } else { own })?;
         self.apply(&update)?;
         Ok(update)
     }

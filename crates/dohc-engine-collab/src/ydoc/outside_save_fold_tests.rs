@@ -904,3 +904,15 @@ fn different_outside_saves_onto_one_note_never_share_a_writer() {
     }
     merged.project_richdoc().expect("the merged note reads");
 }
+
+#[test]
+fn a_note_too_large_to_fold_twice_takes_an_outside_save_under_its_own_client() {
+    for (blocks, derived) in [(2000, true), (3000, false)] {
+        let doc = elsewhere(&folded(&note(blocks, "")));
+        let saved = note(blocks, " Edited.");
+        let update = fold(&doc, ContentKind::Richdoc, &saved);
+        let own = vec![doc.doc.client_id().get()];
+        assert_eq!(writers(&update) != own, derived, "{blocks} blocks");
+        assert_eq!(doc.project_richdoc().unwrap(), saved, "{blocks} blocks");
+    }
+}
