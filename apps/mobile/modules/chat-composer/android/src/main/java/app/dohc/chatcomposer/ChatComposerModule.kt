@@ -85,28 +85,28 @@ class ComposerEditText(context: Context) : EditText(context) {
   var onEditingState: (() -> Unit)? = null
   /** Paste takes pictures as files, for a chat that takes them, and hands their copies to `onPastePictures`. */
   var acceptsPictures = false
-  var onPastePictures: ((List<String>) -> Unit)? = null
+  var onPastePictures: ((List<String>, Int) -> Unit)? = null
 
   override fun onTextContextMenuItem(id: Int): Boolean {
-    if (acceptsPictures && (id == android.R.id.paste || id == android.R.id.pasteAsPlainText)) {
-      val pictures = pastedPictures()
+    if (acceptsPictures && id == android.R.id.paste) {
+      val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+      val uris = clipboard?.primaryClip?.let { clip -> (0 until clip.itemCount).mapNotNull { clip.getItemAt(it).uri } }
+      val resolver = context.contentResolver
+      val pictures = uris.orEmpty().filter { resolver.getType(it)?.startsWith("image/") == true }
       if (pictures.isNotEmpty()) {
-        onPastePictures?.invoke(pictures)
+        Thread { copyPictures(pictures) }.start()
         return true
       }
     }
     return super.onTextContextMenuItem(id)
   }
 
-  private fun pastedPictures(): List<String> {
-    val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager ?: return emptyList()
-    val clip = clipboard.primaryClip ?: return emptyList()
+  /** Copies each picture off the UI thread, since a provider can be slow, then reports the copies and the failures. */
+  private fun copyPictures(pictures: List<Uri>) {
     val folder = File(context.cacheDir, "dohc-paste").apply { mkdirs() }
     val resolver = context.contentResolver
-    return (0 until clip.itemCount).mapNotNull { index ->
-      val uri = clip.getItemAt(index).uri ?: return@mapNotNull null
-      val type = resolver.getType(uri) ?: return@mapNotNull null
-      if (!type.startsWith("image/")) return@mapNotNull null
+    val copies = pictures.mapNotNull { uri ->
+      val type = resolver.getType(uri) ?: "image/png"
       val extension = MimeTypeMap.getSingleton().getExtensionFromMimeType(type) ?: "png"
       val id = UUID.randomUUID().toString().replace("-", "").take(14)
       val file = File(folder, "image-$id.$extension")
@@ -119,11 +119,7 @@ class ComposerEditText(context: Context) : EditText(context) {
         null
       }
     }
-  }
-
-  override fun onSelectionChanged(selStart: Int, selEnd: Int) {
-    super.onSelectionChanged(selStart, selEnd)
-    onEditingState?.invoke()
+    post { onPastePictures?.invoke(copies, pictures.size - copies.size) }
   }
 
   override fun onCreateInputConnection(outAttrs: EditorInfo): InputConnection? {
@@ -208,7 +204,7 @@ class ChatComposerView(context: Context, appContext: AppContext) : ExpoView(cont
       }
     })
     field.onEditingState = { if (!quiet) report() }
-    field.onPastePictures = { uris -> onPastePictures(mapOf("uris" to uris)) }
+    field.onPastePictures = { uris, failed -> onPastePictures(mapOf("uris" to uris, "failed" to failed)) }
     addView(field, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
   }
 

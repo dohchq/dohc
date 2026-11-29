@@ -32,7 +32,7 @@ export interface ChatFiles {
   readonly adding: boolean;
   add(): void;
   /** Pictures the message box pasted, as the field's copies of them. */
-  paste(uris: readonly string[]): void;
+  paste(uris: readonly string[], failed: number): void;
   remove(id: string): void;
   /** The message holding these files was kept, so they leave the box. */
   sent(ids: readonly string[]): void;
@@ -225,7 +225,13 @@ export function useChatFiles(folder: string | null): ChatFiles | null {
   }, [addFiles]);
 
   const paste = useCallback(
-    (uris: readonly string[]) =>
+    (uris: readonly string[], failed: number) => {
+      if (failed > 0)
+        setRefusal((previous) => ({
+          problem: "refused",
+          failures: previous.failures + 1,
+          title: workspaceWords.pastedPicturesFailed(failed),
+        }));
       void addFiles(
         uris.map((uri) => ({
           name: uri.slice(uri.lastIndexOf("/") + 1),
@@ -233,7 +239,8 @@ export function useChatFiles(folder: string | null): ChatFiles | null {
           size: null,
           picture: true,
         })),
-      ),
+      );
+    },
     [addFiles],
   );
 
