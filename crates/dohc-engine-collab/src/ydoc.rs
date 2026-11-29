@@ -12176,12 +12176,6 @@ mod projection_tests {
                 "| a |\n|---|\n| <br> |\n\n<img src=https://evil.example/p>",
                 "| a |\n|---|\n| &lt;br&gt; |\n\n<img src=https://evil.example/p>\n",
             ),
-            // A typed `&lt;br&gt;` is text, so it doesn't project as the
-            // cell's break.
-            (
-                "| a |\n|---|\n| x<br>y |",
-                "| a |\n|---|\n| x&amp;lt;br&amp;gt;y |\n",
-            ),
         ]
         .into_iter()
         .chain(
@@ -12235,6 +12229,21 @@ mod projection_tests {
             );
             assert_eq!(doc.project_richdoc().unwrap(), canonical, "{forged:?}");
         }
+    }
+
+    #[test]
+    fn a_source_spelling_a_cell_break_as_typed_text_is_not_preserved() {
+        let forged = "| a |\n|---|\n| x&amp;lt;br&amp;gt;y |\n\n";
+        let doc = Ydoc::wire();
+        doc.rewrite_content_to_markdown_as(
+            ContentKind::Richdoc,
+            "| a |\n|---|\n| x<br>y |",
+            MarkdownReading::Source,
+        )
+        .expect("richdoc rewrite");
+        let canonical = witness_source(&doc, forged);
+        assert_eq!(doc.preserved_markdown_source(&canonical), None);
+        assert_eq!(doc.project_richdoc().unwrap(), canonical);
     }
 
     /// The relay's `renderedReferences` checks the same vectors.
