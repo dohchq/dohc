@@ -6,12 +6,9 @@ import { basenameOf } from "../path";
 import { useShownWorkspaceId } from "../workspace/workspaceSession";
 import type { ComposerFile as AddedFile } from "./composerDraft";
 
-// The files added to a draft, as previews above its words: a picture for an
-// image, and the name for anything else.
 export function ComposerFiles(props: {
   testIdPrefix: string;
   files: readonly AddedFile[];
-  // Where this workspace keeps a linked file, when that differs from its link.
   readPath: (path: string) => string;
   disabled: boolean;
   onRemove: (index: number) => void;
@@ -19,10 +16,12 @@ export function ComposerFiles(props: {
 }) {
   const workspaceId = useShownWorkspaceId();
   return (
-    <ul className={`flex flex-wrap gap-2 ${props.className}`} aria-label="Added files">
+    <ul
+      className={`flex max-h-30 flex-wrap gap-2 overflow-y-auto ${props.className}`}
+      aria-label="Added files"
+    >
       {props.files.map((file, index) => (
         <ComposerFile
-          // Not the position: removing one file must not reload the others.
           key={`${file.text}:${props.files.slice(0, index).filter((other) => other.text === file.text).length}`}
           testIdPrefix={props.testIdPrefix}
           path={file.path}
@@ -78,10 +77,9 @@ function ComposerFile(props: {
         aria-label={`Remove ${name}`}
         title="Remove"
         disabled={props.disabled}
-        // The text box keeps focus, so typing carries on.
         onMouseDown={(event) => event.preventDefault()}
         onClick={props.onRemove}
-        className="absolute right-1 top-1 flex size-[18px] items-center justify-center rounded-full bg-black/70 text-white opacity-0 transition-opacity duration-75 group-hover:opacity-100 focus-visible:opacity-100 disabled:hidden"
+        className="absolute right-1 top-1 flex size-[18px] items-center justify-center rounded-full bg-ink text-bg opacity-0 transition-opacity duration-75 group-hover:opacity-100 focus-visible:opacity-100 disabled:hidden"
       >
         <X size={12} strokeWidth={2.6} aria-hidden />
       </button>

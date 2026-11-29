@@ -768,7 +768,6 @@ export function MentionComposer(props: {
     if (linked.length === 0) return paths.length;
     const current = splitComposerDraft(value);
     const added = linked.map((path) => ({ text: formatChatFileReferenceToken({ path }) }));
-    // The words stay as they are, and so does their selection.
     textareaRef.current?.focus();
     onChange(joinComposerDraft(current.text, [...current.files, ...added]));
     return paths.length - linked.length;

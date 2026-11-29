@@ -108,7 +108,6 @@ test("a Group chat takes pasted, dropped and picked files, and shows a sent pict
     await channelView.getByTestId("chats-lane-add").click();
     await page.getByTestId("chats-lane-add-files").click();
     await expect(added.nth(2)).toHaveAttribute("data-path", "trip-plan/Budget.pdf");
-    // The text box keeps only the words.
     await expect(composer).toHaveValue("Here are the photos");
     await page.screenshot({ path: test.info().outputPath("composer.png") });
 
