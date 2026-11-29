@@ -974,6 +974,7 @@ const RICHDOC_PROJECTION_CASES = [
           tableRow([tableCell("tableCell", '[](a "x <br> y")')]),
           tableRow([tableCell("tableCell", "[](a<br>b)")]),
           tableRow([tableCell("tableCell", "[](a&lt;br&gt;b)")]),
+          tableRow([tableCell("tableCell", "a&lt;br&gt;b")]),
           tableRow([tableCell("tableCell", [xmlText("&lt;br&gt;", { code: {} })])]),
           tableRow([tableCell("tableCell", [xmlText("&amp;lt;br&amp;gt;", { code: {} })])]),
           // A backtick or backslash in the text moves where both writers
@@ -1340,6 +1341,77 @@ const RICHDOC_PROJECTION_CASES = [
         paragraph([xmlRuns([["B", { bold: {} }], [" ==x ==y== ~"], ["code", { code: {} }]])]),
         paragraph([xmlRuns([["B", { bold: {} }], ["c++", { code: {} }], [" c++"]])]),
         paragraph([xmlRuns([["a~"], ["!", { bold: {} }], [" b~"]])]),
+      ]),
+  },
+  {
+    name: "mixed-mark-pairing",
+    makeDoc: () =>
+      directRichdoc([
+        paragraph([
+          xmlRuns([
+            ["a", { bold: {}, italic: {} }],
+            ["b", { bold: {} }],
+            ["c", { bold: {}, italic: {} }],
+          ]),
+        ]),
+        paragraph([xmlRuns([["a", { bold: {}, underline: {} }], ["b"], ["c", { bold: {} }]])]),
+        paragraph([
+          xmlRuns([
+            ["a", { bold: {}, underline: {} }],
+            ["b", { bold: {}, italic: {} }],
+            ["c", { bold: {} }],
+          ]),
+        ]),
+        paragraph([xmlRuns([["a"], ["b", { bold: {}, strike: {} }], ["c", { strike: {} }]])]),
+        paragraph([xmlRuns([["a++"], ["x", { bold: {}, underline: {} }]])]),
+        paragraph([
+          xmlRuns([
+            ["x "],
+            ["a ", { bold: {}, italic: {} }],
+            ["b", { bold: {} }],
+            [" c", { bold: {}, highlight: {} }],
+          ]),
+        ]),
+      ]),
+  },
+  {
+    name: "link-address-delimiters",
+    makeDoc: () =>
+      directRichdoc([
+        paragraph([
+          xmlRuns([
+            ["a", { underline: {} }],
+            ["b", { underline: {}, link: linkAttrs("x++y") }],
+            ["c", { underline: {} }],
+          ]),
+        ]),
+        paragraph([
+          xmlRuns([
+            ["a", { highlight: {} }],
+            ["b", { highlight: {}, link: linkAttrs("https://e.example/?t=YQ==") }],
+            ["c", { highlight: {} }],
+          ]),
+        ]),
+        paragraph([
+          xmlRuns([
+            ["b", { highlight: {}, link: linkAttrs("==y") }],
+            ["c", { highlight: {} }],
+          ]),
+        ]),
+        paragraph([
+          xmlRuns([
+            ["a", { bold: {}, underline: {} }],
+            ["b", { bold: {}, underline: {}, link: linkAttrs("x++y") }],
+            ["c", { underline: {} }],
+          ]),
+        ]),
+        paragraph([
+          xmlRuns([
+            ["a", { underline: {} }],
+            ["b", { underline: {}, link: linkAttrs("x==y") }],
+            ["c", { underline: {} }],
+          ]),
+        ]),
       ]),
   },
 ];

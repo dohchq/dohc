@@ -163,6 +163,16 @@ pub fn reading_body_sequence_here<R>(run: impl FnOnce() -> R) -> R {
     switched_on(&READS_BODY_SEQUENCE_HERE, run)
 }
 
+#[cfg(test)]
+thread_local! {
+    static REFUSES_THE_REREAD_HERE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+#[cfg(test)]
+fn refusing_the_reread_here<R>(run: impl FnOnce() -> R) -> R {
+    switched_on(&REFUSES_THE_REREAD_HERE, run)
+}
+
 /// The engine's setting for new notes. An engine started with this and
 /// [`BODY_SEQUENCE_SETTING`] both set to `1` writes a rich document it makes,
 /// or asks an editor to seed, in format 2.
@@ -196,6 +206,30 @@ thread_local! {
 #[cfg(any(test, feature = "test-support"))]
 pub fn writing_new_notes_in_format_two_here<R>(run: impl FnOnce() -> R) -> R {
     switched_on(&WRITES_NEW_NOTES_IN_FORMAT_TWO_HERE, run)
+}
+
+/// The seed an editor writes for a note holding `markdown` under `client`, in
+/// note format `schema_version`.
+#[cfg(any(test, feature = "test-support"))]
+#[doc(hidden)]
+pub fn seed_for_test(client: u32, schema_version: u8, markdown: &str) -> Vec<u8> {
+    reading_body_sequence_here(|| {
+        let doc = Ydoc::with_client_id(u64::from(client));
+        if schema_version == 2 {
+            let meta = doc.doc.get_or_insert_map(ROOT_META);
+            meta.insert(&mut doc.doc.transact_mut(), "schemaVersion", 2.0);
+            doc.rewrite_content_to_markdown_checked::<true>(
+                ContentKind::Richdoc,
+                markdown,
+                MarkdownReading::Projection,
+                FileFold::Strict,
+            )
+        } else {
+            doc.rewrite_content_to_markdown(ContentKind::Richdoc, markdown)
+        }
+        .expect("seed the note");
+        doc.encode_full_state()
+    })
 }
 
 /// A format-2 rich document holding `markdown`, read by an engine that reads
@@ -272,6 +306,7 @@ const SUCCESSOR_CLIENT_DOMAIN: &[u8] = b"dohc:ydoc-successor-client:v1";
 const SEED_CLIENT_DOMAIN: &[u8] = b"dohc:ydoc-seed-client:v1";
 const SEED_CLIENT_FORMAT_TWO_DOMAIN: &[u8] = b"dohc:ydoc-seed-client:v1-format2";
 const SCHEMA_VERSION_CLIENT_DOMAIN: &[u8] = b"dohc:ydoc-schema-version-client:v1";
+const FOLD_CLIENT_DOMAIN: &[u8] = b"dohc:ydoc-fold-client:v1";
 
 /// The Yjs client an editor seeds `key`'s lineage under, from the head it
 /// seeds.
@@ -328,6 +363,22 @@ fn schema_version_client_id(key: &crate::DocKey) -> u32 {
     }
     let digest = hash.finalize();
     u32::from_be_bytes([digest[0], digest[1], digest[2], digest[3]]).max(1)
+}
+
+const FOLD_PLACEHOLDER_CLIENT: u64 = 4_428_881_043_807_150;
+const DERIVED_FOLD_MAX_STATE_BYTES: usize = 256 * 1024;
+
+fn fold_client_id(vector: &[u8], deletes: &[u8], placeholder: &[u8]) -> u64 {
+    let mut hash = Sha256::new();
+    hash.update(FOLD_CLIENT_DOMAIN);
+    for field in [vector, deletes, placeholder] {
+        hash.update(u64::try_from(field.len()).unwrap_or(u64::MAX).to_be_bytes());
+        hash.update(field);
+    }
+    let digest = hash.finalize();
+    let mut bytes = [0; 8];
+    bytes.copy_from_slice(&digest[..8]);
+    (u64::from_be_bytes(bytes) & ((1_u64 << 53) - 1)).max(1)
 }
 
 /// The deterministic identity of one fresh successor lineage.
@@ -1668,7 +1719,7 @@ impl Ydoc {
                     body_markdown
                 })?;
                 end_with_line_break(&mut preserved, if uses_crlf { "\r\n" } else { "\n" })?;
-                return Ok(preserved.into_string());
+                return ensure_projection_string(preserved.into_string());
             }
         }
         let mut out = ProjectionBuffer::new();
@@ -1685,11 +1736,11 @@ impl Ydoc {
         out.push_str(&body_markdown)?;
         end_with_line_break(&mut out, "\n")?;
         let projected = out.into_string();
-        if uses_crlf {
-            ensure_projection_string(projected.replace('\n', "\r\n"))
+        ensure_projection_string(if uses_crlf {
+            projected.replace('\n', "\r\n")
         } else {
-            Ok(projected)
-        }
+            projected
+        })
     }
 
     // ---- Rust-side edit helpers (used to build lineages in unit tests without
@@ -1837,17 +1888,49 @@ impl Ydoc {
 
     /// Rewrite a file fold, refusing nested items and quote-depth overflow
     /// before mutation. A new fold invalidates the previous exact-source witness.
+    ///
+    /// The fold is written under a client derived from the note's state and
+    /// the fold itself, so two computers that fold the same file onto the same
+    /// note write the same items, and their copies merge as one. Deriving it
+    /// folds twice, so a note above `DERIVED_FOLD_MAX_STATE_BYTES` folds once
+    /// under its own client.
     pub fn rewrite_content_to_markdown_for_fold(
         &self,
         content_kind: ContentKind,
         markdown: &str,
     ) -> Result<Vec<u8>, CollabError> {
-        self.rewrite_content_to_markdown_checked::<true>(
-            content_kind,
-            markdown,
-            MarkdownReading::Projection,
-            FileFold::Strict,
-        )
+        let state = self.encode_full_state();
+        let own = self.doc.client_id().get();
+        let vector = self.state_vector();
+        let free = |client: u64| client != own && vector.get(&yrs::ClientID::new(client)) == 0;
+        if state.len() > DERIVED_FOLD_MAX_STATE_BYTES
+            || self.has_pending_dependencies()
+            || !free(FOLD_PLACEHOLDER_CLIENT)
+        {
+            return self.rewrite_content_to_markdown_checked::<true>(
+                content_kind,
+                markdown,
+                MarkdownReading::Projection,
+                FileFold::Strict,
+            );
+        }
+        let fold = |client: u64| {
+            self.staged_under(client, &state)?.rewrite_in_place::<true>(
+                content_kind,
+                markdown,
+                MarkdownReading::Projection,
+                FileFold::Strict,
+            )
+        };
+        let placeholder = fold(FOLD_PLACEHOLDER_CLIENT)?;
+        let derived = fold_client_id(
+            &self.encode_state_vector(),
+            &self.encode_delete_set(),
+            &placeholder,
+        );
+        let update = fold(if free(derived) { derived } else { own })?;
+        self.apply(&update)?;
+        Ok(update)
     }
 
     /// Check a reader fold on a clone. Reader witnesses cannot authorize this path.
@@ -1945,13 +2028,17 @@ impl Ydoc {
 
     /// Seed a never-opened Collection relation referrer through the outside
     /// grammar and exact-source proof before it can enter a lineage. The note
-    /// is written in [`new_note_schema_version`], or in format 1 where format
-    /// 2 does not hold it.
-    pub fn seed_collection_relation_markdown(&self, markdown: &str) -> Result<(), CollabError> {
+    /// is written in `schema_version`, or in format 1 where format 2 does not
+    /// hold it.
+    pub fn seed_collection_relation_markdown(
+        &self,
+        markdown: &str,
+        schema_version: u8,
+    ) -> Result<(), CollabError> {
         if !outside_markdown_is_allowlisted(markdown) {
             return Err(CollabError::MarkdownNotRepresentable);
         }
-        if new_note_schema_version(ContentKind::Richdoc) == 2 {
+        if schema_version == 2 {
             let staged = Ydoc::wire();
             staged.apply(&self.encode_full_state())?;
             let meta = staged.doc.get_or_insert_map(ROOT_META);
@@ -1986,6 +2073,29 @@ impl Ydoc {
     }
 
     fn rewrite_content_to_markdown_checked<const WIRE_SEED: bool>(
+        &self,
+        content_kind: ContentKind,
+        markdown: &str,
+        reading: MarkdownReading,
+        fold: FileFold,
+    ) -> Result<Vec<u8>, CollabError> {
+        if !WIRE_SEED || self.body_sequence_roots().is_none() {
+            return self.rewrite_in_place::<WIRE_SEED>(content_kind, markdown, reading, fold);
+        }
+        let staged = self.staged_under(self.doc.client_id().get(), &self.encode_full_state())?;
+        let update = staged.rewrite_in_place::<true>(content_kind, markdown, reading, fold)?;
+        self.apply(&update)?;
+        Ok(update)
+    }
+
+    fn staged_under(&self, client: u64, state: &[u8]) -> Result<Ydoc, CollabError> {
+        let mut staged = Ydoc::with_client_id(client);
+        staged.reads_body_sequence = self.reads_body_sequence;
+        staged.apply(state)?;
+        Ok(staged)
+    }
+
+    fn rewrite_in_place<const WIRE_SEED: bool>(
         &self,
         content_kind: ContentKind,
         markdown: &str,
@@ -2125,6 +2235,10 @@ impl Ydoc {
                     let (mut nodes, mut bytes) = (MAX_PROJECTION_NODES, 0);
                     let written =
                         body_sequence::blocks(&txn, sequence, containers, &mut nodes, &mut bytes)?;
+                    #[cfg(test)]
+                    if REFUSES_THE_REREAD_HERE.get() {
+                        return Err(CollabError::MarkdownNotRepresentable);
+                    }
                     if !same_reading(&written, read)
                         && markdown_document(&written)? != markdown_document(read)?
                     {
@@ -8738,10 +8852,7 @@ fn render_table_cell_block(
 /// skip link addresses, autolinks or raw HTML: a backtick in one of them can
 /// pair with a later code span's.
 fn write_table_cell_breaks(markdown: &str) -> String {
-    let spelled = |text: &str| {
-        text.replace("&amp;lt;br&amp;gt;", GFM_TABLE_CELL_BLOCK_SEPARATOR)
-            .replace("&lt;br&gt;", GFM_TABLE_CELL_BLOCK_SEPARATOR)
-    };
+    let spelled = |text: &str| text.replace("&lt;br&gt;", GFM_TABLE_CELL_BLOCK_SEPARATOR);
     let mut output = String::with_capacity(markdown.len());
     let mut plain = 0;
     for span in inline_code_spans(markdown) {
@@ -10951,6 +11062,42 @@ mod projection_tests {
             ),
             (
                 vec![
+                    ("a", marks(&["bold", "italic"])),
+                    ("b", marks(&["bold"])),
+                    ("c", marks(&["bold", "italic"])),
+                ],
+                "***a***__b__***c***\n",
+            ),
+            (
+                vec![
+                    ("a", marks(&["bold", "underline"])),
+                    ("b", plain()),
+                    ("c", marks(&["bold"])),
+                ],
+                "++**a**++b**c**\n",
+            ),
+            (
+                vec![
+                    ("a", marks(&["bold", "underline"])),
+                    ("b", marks(&["bold", "italic"])),
+                    ("c", marks(&["bold"])),
+                ],
+                "++**a**++***b***__c__\n",
+            ),
+            (
+                vec![
+                    ("a", plain()),
+                    ("b", marks(&["bold", "strike"])),
+                    ("c", marks(&["strike"])),
+                ],
+                "a**~~b~~**~~c~~\n",
+            ),
+            (
+                vec![("a++", plain()), ("x", marks(&["bold", "underline"]))],
+                "a&#43;&#43;++**x**++\n",
+            ),
+            (
+                vec![
                     ("a", marks(&["italic"])),
                     ("b", marks(&["bold", "italic"])),
                     (" ", marks(&["bold"])),
@@ -11208,6 +11355,58 @@ mod projection_tests {
     }
 
     #[test]
+    fn a_link_whose_address_holds_the_delimiter_around_it_is_written_so_it_reads_back() {
+        let linked = |names: &[&str], href: &str| {
+            let mut attrs = marks(names);
+            attrs.insert("link".into(), json_to_any(&json!({ "href": href })));
+            attrs
+        };
+        let underline = || marks(&["underline"]);
+        let highlight = || marks(&["highlight"]);
+        let cases: Vec<(Vec<(&str, Attrs)>, &str)> = vec![
+            (
+                vec![
+                    ("a", underline()),
+                    ("b", linked(&["underline"], "x++y")),
+                    ("c", underline()),
+                ],
+                "++a++[++b++](x++y)++c++\n",
+            ),
+            (
+                vec![
+                    ("a", highlight()),
+                    ("b", linked(&["highlight"], "https://e.example/?t=YQ==")),
+                    ("c", highlight()),
+                ],
+                "==a==[==b==](https://e.example/?t=YQ==)==c==\n",
+            ),
+            (
+                vec![("b", linked(&["highlight"], "==y")), ("c", highlight())],
+                "[==b==](==y)==c==\n",
+            ),
+            (
+                vec![
+                    ("a", marks(&["bold", "underline"])),
+                    ("b", linked(&["bold", "underline"], "x++y")),
+                    ("c", underline()),
+                ],
+                "++**a**++[++**b**++](x++y)++c++\n",
+            ),
+            (
+                vec![
+                    ("a", underline()),
+                    ("b", linked(&["underline"], "x==y")),
+                    ("c", underline()),
+                ],
+                "++a[b](x==y)c++\n",
+            ),
+        ];
+        for (runs, expected) in cases {
+            assert_eq!(paragraph_markdown(runs), expected);
+        }
+    }
+
+    #[test]
     fn a_paragraph_without_other_marks_keeps_its_typed_bytes() {
         let plain = Attrs::new;
         let cases: Vec<(Vec<(&str, Attrs)>, &str)> = vec![
@@ -11371,6 +11570,30 @@ mod projection_tests {
     }
 
     #[test]
+    fn a_flat_spelling_past_the_projection_limit_keeps_the_nested_one() {
+        let tail = format!(" {}{}", "a".repeat(8_500_000), "&".repeat(1_655_440));
+        let written = paragraph_markdown(vec![
+            ("a", marks(&["bold", "italic"])),
+            ("b", marks(&["bold"])),
+            ("c", marks(&["bold", "italic"])),
+            (&tail, Attrs::new()),
+        ]);
+        assert_eq!(written.len(), 16_777_213);
+        assert!(written.starts_with("***a*b*c*** a"));
+    }
+
+    #[test]
+    fn typed_private_use_characters_count_toward_the_projection_limit() {
+        let text = format!("{}{}", "\u{e006}".repeat(1_000_000), "&".repeat(2_900_000));
+        let doc = remote_doc_with_body([paragraph(&text)]);
+        assert!(matches!(
+            doc.project(ContentKind::Richdoc),
+            Err(CollabError::ProjectionTooLarge { actual, max: MAX_PROJECTION_BYTES })
+                if actual == 17_500_001
+        ));
+    }
+
+    #[test]
     fn a_large_table_cell_writes_its_breaks_in_one_pass() {
         let mut cell = String::from("&lt;br&gt;");
         let mut width = 1;
@@ -11391,6 +11614,14 @@ mod projection_tests {
             "{} unmatched backtick runs in {} bytes took {elapsed:?}",
             width - 1,
             cell.len()
+        );
+    }
+
+    #[test]
+    fn a_table_cell_writes_a_typed_break_spelling_as_text() {
+        assert_eq!(
+            write_table_cell_breaks("a&amp;lt;br&amp;gt;b&lt;br&gt;c"),
+            "a&amp;lt;br&amp;gt;b<br>c"
         );
     }
 
@@ -12164,6 +12395,21 @@ mod projection_tests {
             );
             assert_eq!(doc.project_richdoc().unwrap(), canonical, "{forged:?}");
         }
+    }
+
+    #[test]
+    fn a_source_spelling_a_cell_break_as_typed_text_is_not_preserved() {
+        let forged = "| a |\n|---|\n| x&amp;lt;br&amp;gt;y |\n\n";
+        let doc = Ydoc::wire();
+        doc.rewrite_content_to_markdown_as(
+            ContentKind::Richdoc,
+            "| a |\n|---|\n| x<br>y |",
+            MarkdownReading::Source,
+        )
+        .expect("richdoc rewrite");
+        let canonical = witness_source(&doc, forged);
+        assert_eq!(doc.preserved_markdown_source(&canonical), None);
+        assert_eq!(doc.project_richdoc().unwrap(), canonical);
     }
 
     /// The relay's `renderedReferences` checks the same vectors.

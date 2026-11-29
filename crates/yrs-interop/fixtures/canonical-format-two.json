@@ -1,0 +1,108 @@
+{
+  "update": "ARUBACgBBG1ldGENc2NoZW1hVmVyc2lvbgF9AigBCmNvbnRhaW5lcnMBMAF3CHRhc2tMaXN0KAEKY29udGFpbmVycwcwLmxvb3NlAX4oAQpjb250YWluZXJzBzAuc3RhcnQBfQEoAQpjb250YWluZXJzBjAudHlwZQF+KAEKY29udGFpbmVycwExAXcIdGFza0l0ZW0oAQpjb250YWluZXJzCTEuY2hlY2tlZAF5KAEKY29udGFpbmVycwEyAXcKYnVsbGV0TGlzdCgBCmNvbnRhaW5lcnMHMi5sb29zZQF+KAEKY29udGFpbmVycwcyLnN0YXJ0AX0BKAEKY29udGFpbmVycwYyLnR5cGUBfigBCmNvbnRhaW5lcnMBMwF3CGxpc3RJdGVtKAEKY29udGFpbmVycwkzLmNoZWNrZWQBeQcBCHNlcXVlbmNlAwVibG9jaygAAQ0EdHlwZQF3CXBhcmFncmFwaCgAAQ0EcGF0aAF1AncBMHcBMYQBDQFhhwEQAwVibG9jaygAAREEdHlwZQF3CXBhcmFncmFwaCgAAREEcGF0aAF1BHcBMHcBMXcBMncBM4QBEQFiAA==",
+  "content": {
+    "containers": {
+      "type": "map",
+      "value": {
+        "0": {
+          "type": "any",
+          "value": "taskList"
+        },
+        "1": {
+          "type": "any",
+          "value": "taskItem"
+        },
+        "2": {
+          "type": "any",
+          "value": "bulletList"
+        },
+        "3": {
+          "type": "any",
+          "value": "listItem"
+        },
+        "0.loose": {
+          "type": "any",
+          "value": null
+        },
+        "0.start": {
+          "type": "any",
+          "value": 1
+        },
+        "0.type": {
+          "type": "any",
+          "value": null
+        },
+        "1.checked": {
+          "type": "any",
+          "value": false
+        },
+        "2.loose": {
+          "type": "any",
+          "value": null
+        },
+        "2.start": {
+          "type": "any",
+          "value": 1
+        },
+        "2.type": {
+          "type": "any",
+          "value": null
+        },
+        "3.checked": {
+          "type": "any",
+          "value": false
+        }
+      }
+    },
+    "meta": {
+      "type": "map",
+      "value": {
+        "schemaVersion": {
+          "type": "any",
+          "value": 2
+        }
+      }
+    },
+    "sequence": {
+      "delta": [
+        {
+          "insert": {
+            "attrs": {
+              "path": [
+                "0",
+                "1"
+              ],
+              "type": "paragraph"
+            },
+            "children": [],
+            "tag": "block",
+            "type": "element"
+          }
+        },
+        {
+          "insert": "a"
+        },
+        {
+          "insert": {
+            "attrs": {
+              "path": [
+                "0",
+                "1",
+                "2",
+                "3"
+              ],
+              "type": "paragraph"
+            },
+            "children": [],
+            "tag": "block",
+            "type": "element"
+          }
+        },
+        {
+          "insert": "b"
+        }
+      ],
+      "type": "text"
+    }
+  }
+}

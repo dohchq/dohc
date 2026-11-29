@@ -2445,8 +2445,9 @@ impl ActorHandle {
         } else {
             http_transport
         });
+        let answered = Arc::clone(&http_transport);
         // Keep the deferred I/O state out of callers' inline RPC futures.
-        Box::pin(self.relay_with_io(
+        let outcome = Box::pin(self.relay_with_io(
             http_transport.publishes_native_settlements(),
             operation,
             leases,
@@ -2454,7 +2455,17 @@ impl ActorHandle {
             reservation,
             move |request, token| execute_http_request(Arc::clone(&http_transport), request, token),
         ))
-        .await
+        .await;
+        let Some(vouches) = answered.vouches_format_two_notes() else {
+            return outcome;
+        };
+        let recorded = self
+            .run(move |_store, cache| {
+                cache.relay_vouches_format_two = vouches;
+                Ok(())
+            })
+            .await;
+        outcome.and_then(|outcome| recorded.map(|()| outcome))
     }
 
     /// [`Self::relay`], answered by `transport` instead of a relay over HTTP.

@@ -13,6 +13,7 @@ import { join } from "node:path";
 import { createServer as createTlsServer, type Server as TlsServer } from "node:tls";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { chromium, expect, type Browser } from "@playwright/test";
+import { RELAY_API_VERSION_HEADER } from "@dohc/workspace-contracts/relay-values";
 import { patchFrontmatter } from "@dohc/ydoc-projection/frontmatter-map";
 import * as Y from "yjs";
 import { mintLocalhostCa } from "../../../../services/share-web/src/testing/localhostCa";
@@ -199,6 +200,7 @@ function ownerRequest(
         method: json === undefined ? "GET" : "POST",
         headers: {
           authorization: `Bearer ${token}`,
+          [RELAY_API_VERSION_HEADER]: "2",
           ...(json === undefined ? {} : { "content-type": "application/json" }),
         },
         // A hang guard: a relay that takes the request and never answers.

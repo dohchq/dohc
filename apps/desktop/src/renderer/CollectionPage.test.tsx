@@ -2751,6 +2751,7 @@ describe("a new record in the table", () => {
         state: "failed",
         message: "dohc could not open this file for editing.",
         reason: "The server did not start live editing for this page.",
+        relayNotReady: true,
       },
     });
     const onNewRecord = vi.fn<CollectionPageProps["onNewRecord"]>();
@@ -2767,6 +2768,44 @@ describe("a new record in the table", () => {
     page.rerender(pageWithHost(onNewRecord));
     await waitFor(() => expect(doc.getMap("frontmatter").get("title")).toBe("Milk"));
     expect(screen.queryByTestId("collection-write-waiting")).toBeNull();
+  });
+
+  it("says a later new record waits for the owner's dohc beside an earlier new record's error", async () => {
+    const bridge = makeBridge([], TWO_FIELDS);
+    docMock.current = (input: unknown) =>
+      engineDocState({
+        sharedWaiting:
+          (input as { path: string }).path === "tasks/Milk.md"
+            ? {
+                state: "failed",
+                message: "dohc could not connect. Check your connection.",
+                reason: "dohc could not connect to the server. Check your connection.",
+              }
+            : {
+                state: "failed",
+                message: "dohc could not open this file for editing.",
+                reason: "The server did not start live editing for this page.",
+                relayNotReady: true,
+              },
+      });
+    const onNewRecord = vi.fn<CollectionPageProps["onNewRecord"]>();
+    renderPage(bridge, onNewRecord);
+    await startRow("Milk", "Enter");
+    typeNext("Bread");
+    await waitFor(() => expect(onNewRecord).toHaveBeenCalledTimes(2));
+    act(() => {
+      onNewRecord.mock.calls[0]![1]!({ path: "tasks/Milk.md", recordId: "rec-milk" });
+      onNewRecord.mock.calls[1]![1]!({ path: "tasks/Bread.md", recordId: "rec-bread" });
+    });
+    expect((await screen.findByTestId("collection-write-waiting")).textContent).toBe(
+      "Waiting for the owner's dohc",
+    );
+    expect(screen.getByTestId("collection-write-error").textContent).toBe(
+      "dohc could not connect. Check your connection.",
+    );
+    expect(collectionWriteFailures().map((failure) => failure.change.recordId)).toEqual([
+      "rec-milk",
+    ]);
   });
 
   it("keeps a field write the workspace does not take in the list of unsaved changes, and makes no second file for it", async () => {

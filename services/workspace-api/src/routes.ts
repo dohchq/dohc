@@ -168,10 +168,19 @@ export function createRouter(options: RouterOptions): (request: Request) => Prom
         case "/":
           return redirect("/account");
         case "/account/sign-in":
-          return page(signInPage({ next: samePath(url.searchParams.get("next")) ?? undefined }));
+          return page(
+            signInPage({
+              next: samePath(url.searchParams.get("next")) ?? undefined,
+              serverName: options.descriptor.name,
+            }),
+          );
         case "/account/sign-up":
           return page(
-            signUpPage({ next: samePath(url.searchParams.get("next")) ?? undefined, closed }),
+            signUpPage({
+              next: samePath(url.searchParams.get("next")) ?? undefined,
+              closed,
+              serverName: options.descriptor.name,
+            }),
           );
         case "/account/forgot-password":
           return page(forgotPasswordPage());
@@ -200,7 +209,7 @@ export function createRouter(options: RouterOptions): (request: Request) => Prom
         case "/account": {
           const session = await options.auth.api.getSession({ headers: request.headers });
           if (!session) return redirect("/account/sign-in?next=%2Faccount");
-          return page(accountPage(session.user, closed));
+          return page(accountPage(session.user, closed, options.descriptor.name));
         }
       }
       if (options.seams?.sentEmails && path === "/test/email/messages") {

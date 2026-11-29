@@ -208,6 +208,8 @@ const harness = vi.hoisted(() => ({
   unreachable: new Set<string>(),
   // While set, each push is answered as though nothing were left to push, and never reaches the engine.
   unpublished: false,
+  // While set, the owner's pushes reach the relay naming no seed, as an older engine or sync enrolment sends a base.
+  unnamedSeeds: false,
   // The service host's hosted pull replies, in order.
   pulls: [] as Record<string, any>[],
   // The engine's replies to releasing a retiring activation, in order, including one withheld.
@@ -1899,7 +1901,11 @@ async function openSelfHostProof(name: string) {
           ? serviceReplication(request)
           : new URL(request.url).pathname.endsWith("/live-host")
             ? enrollment!(request)
-            : relayApp(request),
+            : harness.unnamedSeeds &&
+                request.method === "POST" &&
+                new URL(request.url).pathname.endsWith("/log")
+              ? withoutSeedNames(request).then(relayApp)
+              : relayApp(request),
       maxBodyBytes: () => 8_000_000,
       oversized: () => new Response(null, { status: 404 }),
       failure: () => new Response(null, { status: 500 }),
@@ -1967,6 +1973,7 @@ async function openSelfHostProof(name: string) {
       throw new Error("Owner push exceeded its eight-page bound.");
     };
     await rpc("sync.claim", { workspaceId: "workspace" });
+    await rpc("sync.probe", { workspaceId: "workspace" });
     const mainVersionId = (await rpc("versions.ensureMain", {})).id as string;
     await push();
     // A rich document the owner writes and edits ordinarily on their device, each change pushed to the relay.
@@ -2672,6 +2679,17 @@ type SelfHostProof = Awaited<ReturnType<typeof openSelfHostProof>>["proof"];
 // A quiet workspace pulls only for a relay change, so a count of its pulls says nothing of how many passes ran.
 const settledPasses = (proof: SelfHostProof) => proof.settled();
 
+async function withoutSeedNames(request: Request): Promise<Request> {
+  const body = (await request.json()) as { ops?: { payload?: Record<string, unknown> }[] };
+  for (const op of body.ops ?? []) {
+    delete op.payload?.seedMomentId;
+    delete op.payload?.seedBlobSha256;
+  }
+  const headers = new Headers(request.headers);
+  headers.delete("content-length");
+  return new Request(request.url, { method: "POST", headers, body: JSON.stringify(body) });
+}
+
 async function withSelfHostProof(
   name: string,
   run: (proof: SelfHostProof) => Promise<Record<string, unknown>>,
@@ -2714,73 +2732,96 @@ async function withSelfHostProof(
   await close();
 }
 
-it.each([1, 2])(
-  "refuses edits under the format %i seed editor after ordinary activation",
-  async (format) => {
+it.each([
+  [1, "names it"],
+  [2, "names it"],
+  [1, "names none"],
+  [2, "names none"],
+] as const)(
+  "refuses edits under the format %i seed editor after ordinary activation of a base that %s",
+  async (format, naming) => {
     vi.stubEnv("DOHC_ENGINE_NOTE_BODY_SEQUENCE", "1");
     vi.stubEnv("DOHC_ENGINE_NEW_NOTE_BODY_SEQUENCE", format === 2 ? "1" : "0");
+    vi.stubEnv("DOHC_RELAY_ENGINE_API_MIN", "2");
+    harness.unnamedSeeds = naming === "names none";
     try {
-      await withSelfHostProof(`self-host-ordinary-seed-${format}`, async (proof) => {
-        const page = await proof.ownerDocument("docs/seeded.md", "From a file\n", {
-          seeded: false,
-        });
-        const seed = await page.open();
-        const clients = [...Y.parseUpdateMeta(seed).to.keys()];
-        expect(clients).toHaveLength(1);
-        const [seedClientId] = clients as [number];
-        const activation = await vi.waitFor(
-          () => {
-            const current = proof.activation(page.path);
-            expect(current?.completed).toBe(true);
-            return current!;
-          },
-          { timeout: 30_000 },
-        );
-        const { workspaceId, mainVersionId, objectId, lineageClaimId } = activation.binding;
-        const document = { workspaceId, mainVersionId, objectId, lineageClaimId };
-        expect(
-          readOrdinaryActivationBasis((proof.storage as unknown as StorageContext).db, document),
-        ).toBeDefined();
-        const rooms = createLiveRooms({
-          storage: proof.storage,
-          openSaver: proof.ownerFrameHost,
-          maxUpdateBytes: profile.namedLive.host.maxSubmissionBytes,
-          maxNoteBytes: profile.namedLive.host.maxAdmissionBytes,
-          maxAppliedBytes: profile.namedLive.host.maxAppliedUpdateBytes,
-        });
-        const doc = new Y.Doc();
-        const signal = AbortSignal.timeout(30_000);
-        try {
-          const room = rooms.join(await proof.ownerFrameHost(document, signal));
+      await withSelfHostProof(
+        `self-host-ordinary-seed-${format}-${naming.replace(" ", "-")}`,
+        async (proof) => {
+          const page = await proof.ownerDocument("docs/seeded.md", "From a file\n", {
+            seeded: false,
+          });
+          const seed = await page.open();
+          const clients = [...Y.parseUpdateMeta(seed).to.keys()];
+          expect(clients).toHaveLength(1);
+          const [seedClientId] = clients as [number];
+          const activation = await vi.waitFor(
+            () => {
+              const current = proof.activation(page.path);
+              expect(current?.completed).toBe(true);
+              return current!;
+            },
+            { timeout: 30_000 },
+          );
+          const { workspaceId, mainVersionId, objectId, lineageClaimId } = activation.binding;
+          const document = { workspaceId, mainVersionId, objectId, lineageClaimId };
+          const relay = (proof.storage as unknown as StorageContext).db;
+          const basis = readOrdinaryActivationBasis(relay, document);
+          expect(basis).toBeDefined();
+          const base = JSON.parse(
+            String(
+              relay
+                .prepare(
+                  "SELECT payload_json FROM sync_relay_log WHERE workspace_id=? AND relay_seq=?",
+                )
+                .get(workspaceId, basis!.base_relay_seq)!.payload_json,
+            ),
+          );
+          expect([typeof base.seedMomentId, typeof base.seedBlobSha256]).toEqual(
+            naming === "names it" ? ["string", "string"] : ["undefined", "undefined"],
+          );
+          const rooms = createLiveRooms({
+            storage: proof.storage,
+            openSaver: proof.ownerFrameHost,
+            maxUpdateBytes: profile.namedLive.host.maxSubmissionBytes,
+            maxNoteBytes: profile.namedLive.host.maxAdmissionBytes,
+            maxAppliedBytes: profile.namedLive.host.maxAppliedUpdateBytes,
+          });
+          const doc = new Y.Doc();
+          const signal = AbortSignal.timeout(30_000);
           try {
-            const sync = await room.openSync(Y.encodeStateVector(doc), signal);
+            const room = rooms.join(await proof.ownerFrameHost(document, signal));
             try {
-              Y.applyUpdate(doc, sync.missingStateUpdate);
+              const sync = await room.openSync(Y.encodeStateVector(doc), signal);
+              try {
+                Y.applyUpdate(doc, sync.missingStateUpdate);
+              } finally {
+                sync.close();
+              }
+              expect(doc.getMap("meta").get("schemaVersion")).toBe(format);
+              expect(yDocToMarkdown(doc)).toBe("From a file\n");
+              expect(Y.decodeStateVector(Y.encodeStateVector(doc)).has(seedClientId)).toBe(true);
+              const before = Y.encodeStateVector(doc);
+              doc.clientID = seedClientId;
+              doc.getMap("frontmatter").set("property", "new value");
+              const updateBytes = Y.encodeStateAsUpdate(doc, before);
+              const result = await room.submit(
+                { deliveryId: randomUUID(), updateDigest: hash(updateBytes), updateBytes },
+                signal,
+              );
+              expect(result).toEqual({ result: "refused", reason: "provenance-refused" });
+              return { objectId: page.objectId, seedClientId, result };
             } finally {
-              sync.close();
+              room.close();
             }
-            expect(doc.getMap("meta").get("schemaVersion")).toBe(format);
-            expect(yDocToMarkdown(doc)).toBe("From a file\n");
-            expect(Y.decodeStateVector(Y.encodeStateVector(doc)).has(seedClientId)).toBe(true);
-            const before = Y.encodeStateVector(doc);
-            doc.clientID = seedClientId;
-            doc.getMap("frontmatter").set("property", "new value");
-            const updateBytes = Y.encodeStateAsUpdate(doc, before);
-            const result = await room.submit(
-              { deliveryId: randomUUID(), updateDigest: hash(updateBytes), updateBytes },
-              signal,
-            );
-            expect(result).toEqual({ result: "refused", reason: "provenance-refused" });
-            return { objectId: page.objectId, seedClientId, result };
           } finally {
-            room.close();
+            doc.destroy();
+            await rooms.close();
           }
-        } finally {
-          doc.destroy();
-          await rooms.close();
-        }
-      });
+        },
+      );
     } finally {
+      harness.unnamedSeeds = false;
       vi.unstubAllEnvs();
     }
   },

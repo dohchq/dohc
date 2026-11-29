@@ -18,7 +18,7 @@ type Opaque = {
 
 type Cell =
   | { kind: "text"; first: string; last: string }
-  | { kind: "delimiter"; character: string }
+  | { kind: "delimiter"; character: string; group: number | undefined }
   | { kind: "held"; character: string; at: number }
   | Opaque
   | { kind: "open"; close: number }
@@ -40,14 +40,19 @@ export function writeHeldCharacters(
   judged = false,
 ): { written: string; strands: boolean } {
   const holds = tokens.held.size > 0 && markdown.includes("DOHCHELD");
-  if (!holds && !(judged && /[*_~]/u.test(markdown))) return { written: markdown, strands: false };
+  const addresses =
+    judged && (markdown.includes("++") || markdown.includes("==")) && markdown.includes("](");
+  if (!holds && !addresses && !(judged && /[*_~]/u.test(markdown))) {
+    return { written: markdown, strands: false };
+  }
   const cells = cellsOf(markdown, tokens);
   if (cells === undefined) return { written: writtenAsTyped(markdown, tokens), strands: false };
   const escaped = new Set<number>();
   escapeBackticksBesideCode(cells, escaped);
   escapeMarkerRuns(cells, escaped);
-  const strands = escapePairs(cells, escaped);
-  if (strands === undefined) return { written: writtenAsTyped(markdown, tokens), strands: false };
+  const paired = escapePairs(cells, escaped);
+  if (paired === undefined) return { written: writtenAsTyped(markdown, tokens), strands: false };
+  const strands = paired || (addresses && closesInAddress(cells));
   if (!holds) return { written: markdown, strands };
   const decided = new Map<number, string>();
   cells.forEach((cell, index) => {
@@ -66,6 +71,19 @@ export function writeHeldCharacters(
     return written;
   });
   return { written, strands };
+}
+
+function closesInAddress(cells: Cell[]): boolean {
+  const open = new Set<string>();
+  for (const cell of cells) {
+    if (cell.kind !== "opaque") continue;
+    if (cell.written === "++" || cell.written === "==") {
+      if (!open.delete(cell.written)) open.add(cell.written);
+    } else if (cell.written.startsWith("](")) {
+      for (const delimiter of open) if (cell.written.includes(delimiter)) return true;
+    }
+  }
+  return false;
 }
 
 function writtenAsTyped(markdown: string, tokens: InlineTokens): string {
@@ -91,22 +109,38 @@ function cellsOf(markdown: string, tokens: InlineTokens): Cell[] | undefined {
   if (holdsPastCellLimit(markdown, tokens)) return undefined;
   const cells: Cell[] = [];
   const scopes: number[] = [];
+  const tags = new Map<string, { type: string; opens: boolean }>();
+  for (const [type, [open, close]] of Object.entries(tokens.starred)) {
+    if (open) tags.set(open, { type, opens: true });
+    if (close) tags.set(close, { type, opens: false });
+  }
+  const groups = new Map<string, number[]>();
+  let groupCount = 0;
+  let tagged: { group: number | undefined; character?: string } | undefined;
   let plain = "";
   let opaque = "";
   let depth = 0;
   let at = 0;
   let last = 0;
   const flush = () => {
+    let tagging = tagged;
+    tagged = undefined;
     for (const [, reference, delimiter, other] of tokens
       .write(plain)
       .matchAll(/(&(?:amp;)?#\d+;|\\=)|([*_`])|([^*_`&\\]+|[\s\S])/gu)) {
       if (cells.length > PAIRING_CELL_LIMIT) break;
+      const continues =
+        tagging !== undefined &&
+        (delimiter === "*" || delimiter === "_") &&
+        (tagging.character ?? delimiter) === delimiter;
+      if (continues) tagging!.character = delimiter;
+      else tagging = undefined;
       if (reference) {
         cells.push({ kind: "text", first: REFERENCE, last: REFERENCE });
       } else if (delimiter === "`") {
         cells.push({ kind: "text", first: delimiter, last: delimiter });
       } else if (delimiter) {
-        cells.push({ kind: "delimiter", character: delimiter });
+        cells.push({ kind: "delimiter", character: delimiter, group: tagging?.group });
       } else {
         const characters = Array.from(other!);
         const previous = cells.at(-1);
@@ -124,7 +158,8 @@ function cellsOf(markdown: string, tokens: InlineTokens): Cell[] | undefined {
     const token = match[0];
     const held = tokens.held.get(token);
     const marker = [...tokens.opaque, ...tokens.scope].indexOf(token);
-    if (held === undefined && marker === -1) continue;
+    const tag = tags.get(token);
+    if (held === undefined && marker === -1 && tag === undefined) continue;
     const between = markdown.slice(last, match.index);
     last = match.index + token.length;
     if (depth > 0) {
@@ -144,6 +179,14 @@ function cellsOf(markdown: string, tokens: InlineTokens): Cell[] | undefined {
     if (held !== undefined) {
       cells.push({ kind: "held", character: held, at });
       at += 1;
+    } else if (tag !== undefined) {
+      const open = groups.get(tag.type) ?? [];
+      groups.set(tag.type, open);
+      if (tag.opens) {
+        open.push(groupCount);
+        tagged = { group: groupCount };
+        groupCount += 1;
+      } else tagged = { group: open.pop() };
     } else if (marker === 0) {
       depth = 1;
     } else if (marker === 2) {
@@ -460,6 +503,7 @@ function escapePairs(cells: Cell[], escaped: Set<number>): boolean | undefined {
     return first?.kind === "opaque" && first.written.startsWith("[");
   };
   const consumed = new Set<number>();
+  const matches: Match[] = [];
 
   const codeSpans = (from: number, to: number): Backtick[][] => {
     const runs = backtickRuns(cells, escaped, from, to, true);
@@ -669,6 +713,7 @@ function escapePairs(cells: Cell[], escaped: Set<number>): boolean | undefined {
             consumed.add(match.from + offset);
             consumed.add(match.end - 1 - offset);
           }
+          matches.push(match);
           lex(match.from + match.width, match.end - match.width);
           before = "";
           index = match.end;
@@ -694,6 +739,38 @@ function escapePairs(cells: Cell[], escaped: Set<number>): boolean | undefined {
     );
   };
 
+  const mispaired = (): boolean => {
+    const runs: number[] = [];
+    const groups = new Map<number, { open: number; close?: number; width: number }>();
+    let run = -1;
+    cells.forEach((cell, index) => {
+      const previous = cells[index - 1];
+      if (cell.kind !== "delimiter") return;
+      if (previous?.kind !== "delimiter" || previous.character !== cell.character) run += 1;
+      runs[index] = run;
+      if (cell.group === undefined) return;
+      const group = groups.get(cell.group) ?? { open: run, width: 0 };
+      groups.set(cell.group, group);
+      if (group.open === run) group.width += 1;
+      else group.close = run;
+    });
+    const counts = new Map<string, number>();
+    const add = (
+      open: number | undefined,
+      close: number | undefined,
+      width: number,
+      by: number,
+    ) => {
+      const key = `${open}:${close}:${width}`;
+      counts.set(key, (counts.get(key) ?? 0) + by);
+    };
+    for (const { open, close, width } of groups.values()) {
+      if (close !== undefined) add(open, close, width, 1);
+    }
+    for (const { from, width, end } of matches) add(runs[from], runs[end - 1], width, -1);
+    return [...counts.values()].some((count) => count !== 0);
+  };
+
   const escapeRun = (index: number): void => {
     const { character } = cells[index] as { character: string };
     let from = index;
@@ -710,6 +787,7 @@ function escapePairs(cells: Cell[], escaped: Set<number>): boolean | undefined {
   try {
     for (;;) {
       consumed.clear();
+      matches.length = 0;
       blockers.clear();
       broken = false;
       lex(0, cells.length);
@@ -742,7 +820,7 @@ function escapePairs(cells: Cell[], escaped: Set<number>): boolean | undefined {
       });
       if (blocking.length === 0 && stranded.length > 0) blocking.push(...backticksHidingLoose());
       for (const index of blocking) escapeRun(index);
-      if (blocking.length === 0) return stranded.length > 0 || broken;
+      if (blocking.length === 0) return stranded.length > 0 || broken || mispaired();
     }
   } catch (error) {
     if (error instanceof PairingTooLong) return undefined;

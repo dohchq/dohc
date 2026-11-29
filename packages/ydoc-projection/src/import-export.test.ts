@@ -624,6 +624,31 @@ it.each([
   ],
   ["italic and underline at the end", [plain("a"), marked("b", "italic", "underline")], "a++*b*++"],
   [
+    "italic stopping inside bold",
+    [boldItalic("a"), bold("b"), boldItalic("c")],
+    "***a***__b__***c***",
+  ],
+  [
+    "plain text between bold and underline and bold",
+    [marked("a", "bold", "underline"), plain("b"), bold("c")],
+    "++**a**++b**c**",
+  ],
+  [
+    "bold and italic between bold and underline and bold",
+    [marked("a", "bold", "underline"), boldItalic("b"), bold("c")],
+    "++**a**++***b***__c__",
+  ],
+  [
+    "strike over bold",
+    [plain("a"), marked("b", "bold", "strike"), marked("c", "strike")],
+    "a**~~b~~**~~c~~",
+  ],
+  [
+    "typed pluses before bold and underline",
+    [plain("a++"), marked("x", "bold", "underline")],
+    "a&#43;&#43;++**x**++",
+  ],
+  [
     "bold ending on a space after italic",
     [italic("a"), boldItalic("b"), bold(" "), plain("c")],
     "*a**b*** c",
@@ -758,6 +783,73 @@ it.each([
     expect(serializeRichdocBody(reopened)).toBe(saved);
   },
 );
+
+const linked = (text: string, href: string, ...marks: string[]): JSONContent => ({
+  type: "text",
+  text,
+  marks: [...marks.map((type) => ({ type })), { type: "link", attrs: { href } }],
+});
+const addressesOf = (document: JSONContent): Array<string | undefined> =>
+  (document.content?.[0]?.content ?? []).map(
+    (node) => node.marks?.find((mark) => mark.type === "link")?.attrs?.href,
+  );
+
+it.each([
+  [
+    "pluses in a link inside underline",
+    [marked("a", "underline"), linked("b", "x++y", "underline"), marked("c", "underline")],
+    "++a++[++b++](x++y)++c++",
+  ],
+  [
+    "equals signs in a link inside highlight",
+    [
+      marked("a", "highlight"),
+      linked("b", "https://e.example/?t=YQ==", "highlight"),
+      marked("c", "highlight"),
+    ],
+    "==a==[==b==](https://e.example/?t=YQ==)==c==",
+  ],
+  [
+    "equals signs that start a highlighted link",
+    [linked("b", "==y", "highlight"), marked("c", "highlight")],
+    "[==b==](==y)==c==",
+  ],
+  [
+    "pluses in a bold link inside underline",
+    [
+      marked("a", "bold", "underline"),
+      linked("b", "x++y", "bold", "underline"),
+      marked("c", "underline"),
+    ],
+    "++**a**++[++**b**++](x++y)++c++",
+  ],
+  [
+    "equals signs in a link inside underline",
+    [marked("a", "underline"), linked("b", "x==y", "underline"), marked("c", "underline")],
+    "++a[b](x==y)c++",
+  ],
+] satisfies Array<[string, JSONContent[], string]>)(
+  "writes %s so the link reads back",
+  (_name, content, saved) => {
+    const document = { type: "doc", content: [{ type: "paragraph", content }] };
+    expect(serializeRichdocBody(document)).toBe(saved);
+    const reopened = parseRichdocMarkdown(saved);
+    expect(markedCharactersOf(reopened)).toEqual(markedCharactersOf(document));
+    expect(addressesOf(reopened)).toEqual(addressesOf(document));
+    expect(serializeRichdocBody(reopened)).toBe(saved);
+  },
+);
+
+it("writes a long paragraph that closes and reopens marks in one pass", { timeout: 60_000 }, () => {
+  const content = [boldItalic("a"), bold("b"), boldItalic("c"), plain(" ")];
+  for (let at = 0; at < 8_000; at += 1) content.push(bold("y"), plain(" z "));
+  const document = { type: "doc", content: [{ type: "paragraph", content }] };
+  const started = performance.now();
+  const saved = serializeRichdocBody(document);
+  const elapsed = performance.now() - started;
+  expect(saved).toBe(`***a***__b__***c*** ${"**y** z ".repeat(8_000)}`);
+  expect(elapsed).toBeLessThan(1_000);
+});
 
 // The engine keeps a paragraph it can't read as the Markdown the file spells,
 // with no mark but code, so a paragraph like that keeps the bytes it had. The
@@ -1814,6 +1906,16 @@ it("keeps a break spelled in code in a table cell as the code's text", () => {
   expectSavedAsTheSameDocument(document);
   // Outside the code, the spelled break is still the cell's <br>.
   expect(serializeRichdocBody(document)).toContain("``x`&lt;br&gt;`` y<br>z");
+});
+
+it("keeps a typed break's spelling in a table cell as text", () => {
+  const document = parseRichdocMarkdown("| a |\n|---|\n| a&amp;lt;br&amp;gt;b<br>c |\n");
+  const cell = document.content?.[0]?.content?.[1]?.content?.[0];
+  expect(cell?.content?.map((block) => block.content)).toEqual([
+    [{ type: "text", text: "a&lt;br&gt;b<br>c" }],
+  ]);
+  expectSavedAsTheSameDocument(document);
+  expect(serializeRichdocBody(document)).toContain("| a&amp;lt;br&amp;gt;b<br>c |");
 });
 
 it("keeps a definition and the table after it apart", () => {

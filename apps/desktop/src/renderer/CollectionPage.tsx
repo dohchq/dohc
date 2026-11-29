@@ -1672,14 +1672,25 @@ export function CollectionPage({
           <span data-testid="collection-writes-paused" className="truncate text-[12px] text-muted">
             Editing is paused while dohc changes files in this workspace.
           </span>
-        ) : writeError ? (
-          <span data-testid="collection-write-error" className="truncate text-[12px] text-danger">
-            {writeError}
-          </span>
-        ) : writeStatus.waiting ? (
-          <span data-testid="collection-write-waiting" className="truncate text-[12px] text-muted">
-            {writeStatus.waiting}
-          </span>
+        ) : writeError || writeStatus.waiting ? (
+          <>
+            {writeStatus.waiting ? (
+              <span
+                data-testid="collection-write-waiting"
+                className="truncate text-[12px] text-muted"
+              >
+                {writeStatus.waiting}
+              </span>
+            ) : null}
+            {writeError ? (
+              <span
+                data-testid="collection-write-error"
+                className="truncate text-[12px] text-danger"
+              >
+                {writeError}
+              </span>
+            ) : null}
+          </>
         ) : null
       }
       tabs={

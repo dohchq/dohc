@@ -16,6 +16,8 @@ export const SharedDocumentOpenState = z.object({
   reason: z.string().min(1).optional(),
   /** The host takes the document once its owner's desktop starts its live history, so the open waits for the host, not Try again. */
   awaitsHost: z.literal(true).optional(),
+  /** The relay does not know the file, or held the open until it timed out while it waited for the owner's live host. A record this device just created may not have reached the owner yet. */
+  relayNotReady: z.literal(true).optional(),
 });
 export type SharedDocumentOpenState = z.infer<typeof SharedDocumentOpenState>;
 
