@@ -58,6 +58,7 @@ export function JoinSyncedWorkspace(
   const [usedFolder, setUsedFolder] = useState<string | null>(null);
   const [passphrase, setPassphrase] = useState("");
   const [joining, setJoining] = useState(false);
+  const [picking, setPicking] = useState(false);
   const [codeTouched, setCodeTouched] = useState(false);
   const [passphraseTouched, setPassphraseTouched] = useState(false);
   const [fieldErrors, setFieldErrors] = useState<FieldErrors>({});
@@ -133,15 +134,20 @@ export function JoinSyncedWorkspace(
   }
 
   async function chooseFolder() {
-    const picked = await bridge().pickWorkspaceRoot();
-    if (picked) {
-      setFolder(picked);
-      setFieldError("folder", undefined);
+    setPicking(true);
+    try {
+      const picked = await bridge().pickWorkspaceRoot();
+      if (picked) {
+        setFolder(picked);
+        setFieldError("folder", undefined);
+      }
+    } finally {
+      setPicking(false);
     }
   }
 
   async function join() {
-    if (joining) return;
+    if (joining || picking) return;
     setCodeTouched(true);
     if (needsPassphrase) setPassphraseTouched(true);
     const found: FieldErrors = {
@@ -328,7 +334,7 @@ export function JoinSyncedWorkspace(
             placeholder={usedFolder ? "Choose another empty folder" : "Choose an empty folder"}
             testId="join-choose-folder"
             errorId={fieldErrors.folder ? "join-choose-folder-error" : undefined}
-            disabled={joining}
+            disabled={joining || picking}
             onClick={() => void chooseFolder()}
           />
           {fieldErrors.folder ? (
@@ -353,7 +359,7 @@ export function JoinSyncedWorkspace(
             type="button"
             data-testid="join-workspace-start"
             onClick={() => void join()}
-            disabled={joining}
+            disabled={joining || picking}
             className="mt-2"
           >
             {joining ? "Joining…" : "Join workspace"}
