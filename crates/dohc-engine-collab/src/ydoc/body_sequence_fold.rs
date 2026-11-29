@@ -241,7 +241,7 @@ pub(super) fn plan<T: ReadTxn>(
                 .filter(|name| !shown.contains_key(*name))
                 .map(|name| (name.clone(), Any::Null)),
         );
-        if at + 1 == start {
+        if offsets[at] + 1 == offsets[start] {
             last = Some(diff.clone());
         }
         let offset = offsets[at];
@@ -430,14 +430,16 @@ fn changes(had: &Line, given: &WantedLine, before: &Trace, ids: &Ids) -> Vec<(&'
     let moved = !ids_had.eq(given.frames.iter().map(|frame| ids.ids[*frame].as_str()));
     let mut changes = Vec::new();
     for (name, value) in &given.attributes {
+        let not_stored = || {
+            had.boundary.as_ref().is_none_or(|element| {
+                body_sequence::stored_under(element, name).as_ref() != Some(value)
+            })
+        };
         let changed = match *name {
             "type" => retyped,
             "path" => moved,
-            _ if retyped => match &had.boundary {
-                Some(element) => body_sequence::stored_under(element, name).as_ref() != Some(value),
-                None => true,
-            },
-            _ => had.attributes.get(name) != Some(value),
+            _ if retyped => not_stored(),
+            _ => had.attributes.get(name) != Some(value) && not_stored(),
         };
         if changed {
             let value = match *name {

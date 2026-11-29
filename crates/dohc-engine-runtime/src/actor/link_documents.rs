@@ -336,33 +336,112 @@ mod tests {
         doc
     }
 
+    fn marker() -> Marker {
+        Marker {
+            file_export_lane: FileExportLane::Off,
+            content_kind: ContentKind::Richdoc,
+            regime: Regime::LocalOnly,
+            head_update_seq: 0,
+            head_snapshot_seq: 0,
+            lineage_claim_status: LineageClaimStatus::Unclaimed,
+            lineage_claim_id: None,
+            lineage_parent_claim_id: None,
+            lineage_epoch_tag: None,
+            path: None,
+            base_origin_id: None,
+            base_origin_seq: None,
+            base_relay_seq: None,
+            base_relay_confirmed_absent: false,
+        }
+    }
+
+    fn peer_of(doc: &Ydoc) -> (yrs::Doc, yrs::TextRef) {
+        let peer = yrs::Doc::new();
+        let state =
+            <yrs::Update as yrs::updates::decoder::Decode>::decode_v1(&doc.encode_full_state())
+                .unwrap();
+        peer.transact_mut().apply_update(state).unwrap();
+        let sequence = peer.get_or_insert_text("sequence");
+        (peer, sequence)
+    }
+
+    fn linked_at_the_at_sign(markdown: &str, target: &str, label: &str) -> Ydoc {
+        let note = dohc_engine_collab::ydoc::format_two_note_for_test(markdown);
+        let (peer, sequence) = peer_of(&note);
+        let vector = peer.transact().state_vector();
+        let mut txn = peer.transact_mut();
+        let mut at = 0;
+        for diff in sequence.diff(&txn, yrs::types::text::YChange::identity) {
+            match diff.insert {
+                yrs::Out::Any(Any::String(letters)) => match letters.find('@') {
+                    Some(found) => {
+                        at += found as u32;
+                        break;
+                    }
+                    None => at += letters.len() as u32,
+                },
+                _ => at += 1,
+            }
+        }
+        sequence.remove_range(&mut txn, at, 1);
+        let link = sequence.insert_embed(&mut txn, at, XmlElementPrelim::empty("wikilink"));
+        link.insert_attribute(&mut txn, "target", Any::from(target));
+        link.insert_attribute(&mut txn, "label", Any::from(label));
+        note.apply(&txn.encode_state_as_update_v1(&vector)).unwrap();
+        note
+    }
+
+    fn relabeled(doc: &Ydoc, label: &str) -> Vec<u8> {
+        let (peer, sequence) = peer_of(doc);
+        let vector = peer.transact().state_vector();
+        let mut txn = peer.transact_mut();
+        let link = sequence
+            .diff(&txn, yrs::types::text::YChange::identity)
+            .into_iter()
+            .find_map(|diff| match diff.insert {
+                yrs::Out::YXmlElement(element) if element.tag().as_ref() == "wikilink" => {
+                    Some(element)
+                }
+                _ => None,
+            })
+            .expect("the wikilink");
+        link.insert_attribute(&mut txn, "label", Any::from(label));
+        txn.encode_state_as_update_v1(&vector)
+    }
+
     #[test]
     fn a_rename_rewrites_a_wikilink_in_a_format_two_note() {
         dohc_engine_collab::ydoc::reading_body_sequence_here(|| {
             let doc = linked("old");
             let (before, after) = ("See [[old]] here\n", "See [[new]] here\n");
             assert_eq!(doc.project(ContentKind::Richdoc).unwrap().content, before);
-            let marker = Marker {
-                file_export_lane: FileExportLane::Off,
-                content_kind: ContentKind::Richdoc,
-                regime: Regime::LocalOnly,
-                head_update_seq: 0,
-                head_snapshot_seq: 0,
-                lineage_claim_status: LineageClaimStatus::Unclaimed,
-                lineage_claim_id: None,
-                lineage_parent_claim_id: None,
-                lineage_epoch_tag: None,
-                path: None,
-                base_origin_id: None,
-                base_origin_seq: None,
-                base_relay_seq: None,
-                base_relay_confirmed_absent: false,
-            };
-            let edit = prepare_doc(&doc, marker, before, after)
+            let edit = prepare_doc(&doc, marker(), before, after)
                 .unwrap()
                 .expect("the rename");
             doc.apply(&edit.update).unwrap();
             assert_eq!(doc.project(ContentKind::Richdoc).unwrap().content, after);
+        });
+    }
+
+    #[test]
+    fn a_rename_keeps_the_label_of_a_wikilink_in_a_quoted_format_two_line() {
+        dohc_engine_collab::ydoc::reading_body_sequence_here(|| {
+            let (before, after) = (
+                "> See [[old#part|label]] here\n",
+                "> See [[new#part|label]] here\n",
+            );
+            let doc = linked_at_the_at_sign("> See @ here\n", "old#part", "label");
+            assert_eq!(doc.project(ContentKind::Richdoc).unwrap().content, before);
+            let edit = prepare_doc(&doc, marker(), before, after)
+                .unwrap()
+                .expect("the rename");
+            let peer = relabeled(&doc, "other");
+            doc.apply(&edit.update).unwrap();
+            doc.apply(&peer).unwrap();
+            assert_eq!(
+                doc.project(ContentKind::Richdoc).unwrap().content,
+                "> See [[new#part|other]] here\n"
+            );
         });
     }
 }

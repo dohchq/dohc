@@ -454,3 +454,19 @@ fn each_recipe_gets_its_typescript_format_and_where_read_alike_at_least_its_inde
     });
     assert_eq!(unlike, Vec::<String>::new());
 }
+
+#[test]
+fn a_test_switch_goes_back_to_what_it_was_when_its_run_ends() {
+    let panicked = std::panic::catch_unwind(|| {
+        reading_body_sequence_here(|| writing_new_notes_in_format_two_here(|| panic!("the run")))
+    });
+    assert!(panicked.is_err());
+    assert!(!READS_BODY_SEQUENCE_HERE.get());
+    assert!(!WRITES_NEW_NOTES_IN_FORMAT_TWO_HERE.get());
+    reading_body_sequence_here(|| {
+        writing_new_notes_in_format_two_here(|| {
+            writing_new_notes_in_format_two_here(|| ());
+            assert_eq!(new_note_schema_version(ContentKind::Richdoc), 2);
+        })
+    });
+}
