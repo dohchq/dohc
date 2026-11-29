@@ -1,5 +1,6 @@
 import {
   Mark,
+  type Attrs,
   type Fragment,
   type Node as ProseMirrorNode,
   type ResolvedPos,
@@ -112,11 +113,17 @@ function splitsPair(doc: ProseMirrorNode, pos: number): boolean {
   );
 }
 
+const holdsHalf = (value: unknown) => typeof value === "string" && LONE_HALF.test(value);
+const attrsHoldHalf = (attrs: Attrs) => Object.values(attrs).some(holdsHalf);
+const marksHoldHalf = (marks: readonly Mark[]) => marks.some((mark) => attrsHoldHalf(mark.attrs));
+
 /**
  * Whether a step leaves every surrogate pair whole: it inserts, deletes, splits and formats
- * nowhere between the two units of one, and each run of letters it puts in under one set of
- * marks holds whole pairs only, as the reference writer's `typeLetters` asks. Yjs sends half a
- * pair as another letter, so a peer would read a different note. A step that does not is refused.
+ * nowhere between the two units of one, each run of letters it puts in under one set of marks
+ * holds whole pairs only, as the reference writer's `typeLetters` asks, and no string attribute
+ * it sets on a block, an inline item or a mark holds half of one. Yjs sends half a pair as
+ * another letter, and the relay refuses it in a value, so a peer would read a different note. A
+ * step that does not is refused.
  */
 export function keepsPairs(step: Step, before: ProseMirrorNode): boolean {
   let kept = true;
@@ -125,9 +132,12 @@ export function keepsPairs(step: Step, before: ProseMirrorNode): boolean {
   });
   if (step instanceof AddMarkStep || step instanceof RemoveMarkStep)
     kept = !splitsPair(before, step.from) && !splitsPair(before, step.to);
+  if (step instanceof AddMarkStep) kept &&= !attrsHoldHalf(step.mark.attrs);
+  if (step instanceof AttrStep) kept &&= !holdsHalf(step.value);
   if (step instanceof ReplaceStep || step instanceof ReplaceAroundStep)
     step.slice.content.descendants((node) => {
       if (node.isText && LONE_HALF.test(node.text!)) kept = false;
+      if (attrsHoldHalf(node.attrs) || marksHoldHalf(node.marks)) kept = false;
     });
   return kept;
 }
@@ -837,9 +847,8 @@ function writeContainersThatDiffer(
     writing.wanting?.push(...moving);
     return false;
   }
-  const isWellFormed = (value: unknown) => typeof value !== "string" || !LONE_HALF.test(value);
   for (const { starts, changes } of made.values())
-    if (![...Object.values(starts ?? {}), ...changes.values()].every(isWellFormed)) return false;
+    if ([...Object.values(starts ?? {}), ...changes.values()].some(holdsHalf)) return false;
   const writes = writesOf(after.type.schema, doc, lines, freshId);
   if (!writes) return false;
   const recorded = [...writes.records].filter(
@@ -1157,7 +1166,7 @@ function containerAttributes(
         if (reading.paths[block]![depth] !== id) return null;
       for (const [name, value] of Object.entries(node.attrs)) {
         if (same(was.attrs[name], value)) continue;
-        if (typeof value === "string" && LONE_HALF.test(value)) return null;
+        if (holdsHalf(value)) return null;
         writes.push([`${id}.${name}`, value]);
       }
     }

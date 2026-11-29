@@ -1521,6 +1521,64 @@ describe("letters that are two units long", () => {
       expect(each.lines()).toEqual([`a${FACE}b`]);
     }
   });
+
+  const link = (href: string) => schema.marks.link!.create({ href });
+  const math = (tex: string) => schema.nodes.mathBlock!.create({ tex });
+  const image = (alt: string) => schema.nodes.image!.create({ src: "/a.png", alt });
+  const inlineMath = (tex: string) => schema.nodes.mathInline!.create({ tex });
+  type Attributed = (tr: Transaction, value: string) => Transaction;
+  it.each<[string, Attributed]>([
+    ["a math block's tex as it is put in", (tr, value) => tr.insert(0, math(value))],
+    [
+      "a math block's tex as it is changed",
+      (tr, value) => tr.setNodeAttribute(tr.doc.content.size - 1, "tex", value),
+    ],
+    ["an image's alt as it is put in", (tr, value) => tr.insert(1, image(value))],
+    [
+      "an inline formula's tex as it is changed",
+      (tr, value) => tr.setNodeAttribute(5, "tex", value),
+    ],
+    [
+      "a code block's language",
+      (tr, value) => tr.setBlockType(1, 1, schema.nodes.codeBlock!, { language: value }),
+    ],
+    ["a link's href put on letters", (tr, value) => tr.addMark(3, 5, link(value))],
+    [
+      "a link's href on letters put in",
+      (tr, value) => tr.insert(2, schema.text("x", [link(value)])),
+    ],
+  ])(
+    "refuses half of one in %s, says it cannot be written, and writes a whole one",
+    (_name, change) => {
+      const start = (a: Person) => {
+        const { tr } = a.view.state;
+        tr.insert(4, inlineMath("x")).insert(2, image("x"));
+        a.view.dispatch(tr.insert(tr.doc.content.size, math("x")));
+      };
+      const told: string[] = [];
+      const a = editorOn(page(note("abcd"), 10), "bare", [], [], {
+        unwritten: (why) => told.push(why),
+      });
+      const b = person(note("abcd"), 20);
+      start(a);
+      exchange(a, b);
+      const before = a.view.state.doc;
+      a.view.dispatch(change(a.view.state.tr, FACE[0]!));
+      a.view.dispatch(change(a.view.state.tr, FACE[1]!));
+      expect(a.view.state.doc).toBe(before);
+      expect(a.sent).toEqual([]);
+      expect(told).toEqual(["unwritable", "unwritable"]);
+      a.expectMirror();
+      const whole = change(a.view.state.tr, FACE);
+      a.view.dispatch(whole);
+      expect(told).toHaveLength(2);
+      exchange(a, b);
+      for (const each of [a, b]) {
+        each.expectMirror();
+        expect(each.view.state.doc.toJSON()).toEqual(whole.doc.toJSON());
+      }
+    },
+  );
 });
 
 describe("formatting items Yjs would delete on its own", () => {
