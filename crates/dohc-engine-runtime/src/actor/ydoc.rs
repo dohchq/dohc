@@ -5993,7 +5993,7 @@ fn journal_local_append_in_tx(
         path,
         actor_origin_id,
         attribution,
-        seed_source.is_some(),
+        seed_source,
         now_ms,
     )
     .map_err(|error| dohc_engine_collab::CollabError::Corrupt {

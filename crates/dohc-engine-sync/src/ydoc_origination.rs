@@ -1,3 +1,4 @@
+use dohc_engine_collab::owner_base_source::OwnerSeedSource;
 use dohc_engine_collab::{ClaimOutcome, ContentKind, DocKey};
 use dohc_engine_domain::ChangeAttribution;
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
@@ -167,6 +168,18 @@ pub fn originate_ydoc_base_in_tx(
     attribution: Option<&ChangeAttribution>,
     now_ms: i64,
 ) -> Result<BaseOrigination, SyncError> {
+    originate_ydoc_base_inner(tx, key, path, actor_origin_id, attribution, None, now_ms)
+}
+
+fn originate_ydoc_base_inner(
+    tx: &Transaction<'_>,
+    key: &DocKey,
+    path: &str,
+    actor_origin_id: Option<&str>,
+    attribution: Option<&ChangeAttribution>,
+    seed: Option<&OwnerSeedSource>,
+    now_ms: i64,
+) -> Result<BaseOrigination, SyncError> {
     let Some(marker) = dohc_engine_collab::read_marker_in(tx, key).map_err(SyncError::corrupt)?
     else {
         return Ok(BaseOrigination::NothingToDo);
@@ -274,22 +287,22 @@ pub fn originate_ydoc_base_in_tx(
     .map_err(SyncError::corrupt)?
     {
         ClaimOutcome::Claimed { base_snapshot_sha } => {
-            let origin_seq = journal_local_op_in_tx(
-                tx,
-                &key.workspace_id,
-                "ydoc.update",
-                &ydoc_update_payload(
-                    key,
-                    path,
-                    marker.content_kind,
-                    &base_snapshot_sha,
-                    &base_snapshot_sha,
-                    actor_origin_id,
-                    attribution,
-                    true,
-                ),
-                now_ms,
-            )?;
+            let mut payload = ydoc_update_payload(
+                key,
+                path,
+                marker.content_kind,
+                &base_snapshot_sha,
+                &base_snapshot_sha,
+                actor_origin_id,
+                attribution,
+                true,
+            );
+            if let Some(seed) = seed {
+                payload["seedMomentId"] = serde_json::Value::String(seed.moment_id.clone());
+                payload["seedBlobSha256"] = serde_json::Value::String(seed.blob_sha256.clone());
+            }
+            let origin_seq =
+                journal_local_op_in_tx(tx, &key.workspace_id, "ydoc.update", &payload, now_ms)?;
             let origin_id: String = tx
                 .query_row(
                     "SELECT origin_id FROM sync_identity WHERE workspace_id=?1",
@@ -342,17 +355,17 @@ pub fn originate_appended_ydoc_base_in_tx(
     path: &str,
     actor_origin_id: Option<&str>,
     attribution: Option<&ChangeAttribution>,
-    fresh_seed: bool,
+    seed: Option<&OwnerSeedSource>,
     now_ms: i64,
 ) -> Result<BaseOrigination, SyncError> {
-    if !fresh_seed
+    if seed.is_none()
         && dohc_engine_collab::read_marker_in(tx, key)
             .map_err(SyncError::corrupt)?
             .is_some_and(|marker| marker.file_export_lane.is_enabled())
     {
         return Ok(BaseOrigination::NothingToDo);
     }
-    originate_ydoc_base_in_tx(tx, key, path, actor_origin_id, attribution, now_ms)
+    originate_ydoc_base_inner(tx, key, path, actor_origin_id, attribution, seed, now_ms)
 }
 
 /// Build the one wire payload used by every locally journaled Y.Doc update.
