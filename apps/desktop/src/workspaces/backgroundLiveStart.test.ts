@@ -3,6 +3,7 @@ import {
   BACKGROUND_LIVE_START_MAX_QUEUED,
   createBackgroundLiveStart,
   syncedNotePaths,
+  writtenOnlyBy,
   type BackgroundLiveStartOptions,
 } from "./backgroundLiveStart";
 import { WYSIWYG_MARKDOWN_THRESHOLD_BYTES } from "./workspaceTextLimits";
@@ -21,6 +22,7 @@ function setup(overrides: Partial<BackgroundLiveStartOptions> = {}) {
     relayLiveNotes: async () => new Set(),
     noteBytes: async () => 10,
     isLossyNote: async () => false,
+    writtenOnlyByThisAccount: async () => false,
     start: async (workspaceId, path) => {
       started.push(`${workspaceId}:${path}`);
     },
@@ -461,6 +463,82 @@ describe("background live start", () => {
     queue.note("w", syncedNotePaths(burst));
     await vi.advanceTimersByTimeAsync(QUIET + burst.length * GAP);
     expect(started).toHaveLength(BACKGROUND_LIVE_START_MAX_QUEUED);
+  });
+
+  it("leaves a pulled note this account wrote to the device that wrote it", async () => {
+    const asked: string[] = [];
+    const { queue, started } = setup({
+      writtenOnlyByThisAccount: async (_workspaceId, objectId) => {
+        asked.push(objectId);
+        return objectId === "object:mine.md";
+      },
+    });
+    queue.pulled("w", ["mine.md", "teammate.md"]);
+    await vi.advanceTimersByTimeAsync(QUIET + 10 * GAP);
+    expect(started).toEqual(["w:teammate.md"]);
+    expect(asked).toEqual(["object:mine.md", "object:teammate.md"]);
+  });
+
+  it("starts a note this device wrote without asking who wrote it", async () => {
+    const { queue, started } = setup({ writtenOnlyByThisAccount: async () => true });
+    queue.note("w", ["mine.md"]);
+    await vi.advanceTimersByTimeAsync(QUIET);
+    expect(started).toEqual(["w:mine.md"]);
+  });
+
+  it("starts a note this device wrote even when a pull brings the same path", async () => {
+    const { queue, started } = setup({ writtenOnlyByThisAccount: async () => true });
+    queue.note("w", ["a.md"]);
+    queue.pulled("w", ["a.md"]);
+    queue.pulled("w", ["b.md"]);
+    queue.note("w", ["b.md"]);
+    await vi.advanceTimersByTimeAsync(QUIET + 10 * GAP);
+    expect(started).toEqual(["w:a.md", "w:b.md"]);
+  });
+
+  it("still asks who wrote a pulled note when its deferred start is retried", async () => {
+    let shown: boolean | null = null;
+    const { queue, started } = setup({
+      showsOnPhone: async () => shown,
+      writtenOnlyByThisAccount: async () => true,
+    });
+    queue.pulled("w", ["mine.md"]);
+    await vi.advanceTimersByTimeAsync(QUIET);
+    shown = true;
+    queue.retry("w");
+    await vi.advanceTimersByTimeAsync(QUIET);
+    expect(started).toEqual([]);
+  });
+
+  it("counts a note as this account's only when every author is the account or works for it", () => {
+    expect(writtenOnlyBy(undefined, "me")).toBe(true);
+    expect(writtenOnlyBy([{ kind: "unattributed" }], "me")).toBe(true);
+    expect(writtenOnlyBy([{ kind: "human", humanId: "me" }], "me")).toBe(true);
+    expect(writtenOnlyBy([{ kind: "agent", agentId: "a", onBehalfOf: "me" }], "me")).toBe(true);
+    expect(
+      writtenOnlyBy([{ kind: "automation", automationId: "x", onBehalfOf: "me", depth: 1 }], "me"),
+    ).toBe(true);
+    expect(writtenOnlyBy([{ kind: "human", humanId: "you" }], "me")).toBe(false);
+    expect(writtenOnlyBy([{ kind: "human", humanId: "me", onBehalfOf: "you" }], "me")).toBe(false);
+    expect(writtenOnlyBy([{ kind: "agent", agentId: "a" }], "me")).toBe(false);
+    expect(writtenOnlyBy([{ kind: "agent", agentId: "a", onBehalfOf: "you" }], "me")).toBe(false);
+    expect(writtenOnlyBy([{ kind: "automation", automationId: "x", depth: 1 }], "me")).toBe(false);
+    expect(
+      writtenOnlyBy([{ kind: "named", userId: "me", grantId: "g", grantGeneration: 1 }], "me"),
+    ).toBe(false);
+    expect(
+      writtenOnlyBy([{ kind: "link", grantId: "g", grantGeneration: 1, principalId: "p" }], "me"),
+    ).toBe(false);
+    expect(writtenOnlyBy([{ kind: "public", principalId: "p", grantId: "g" }], "me")).toBe(false);
+    expect(
+      writtenOnlyBy(
+        [
+          { kind: "human", humanId: "me" },
+          { kind: "human", humanId: "you" },
+        ],
+        "me",
+      ),
+    ).toBe(false);
   });
 
   it("starts nothing in a workspace its server doesn't confirm shows on the phone", async () => {

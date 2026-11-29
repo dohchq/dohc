@@ -456,7 +456,11 @@ import { CHANNELS } from "./ipc/channels";
 import { createSitesIpcHandlers } from "./ipc/sitesIpc";
 import { createShareMountIpcHandlers } from "./ipc/shareMountIpc";
 import { createEngineYDocSessionIpc } from "./workspaces/engineYDocSessionIpc";
-import { createBackgroundLiveStart, syncedNotePaths } from "./workspaces/backgroundLiveStart";
+import {
+  createBackgroundLiveStart,
+  syncedNotePaths,
+  writtenOnlyBy,
+} from "./workspaces/backgroundLiveStart";
 import { createShowOnPhone } from "./workspaces/showOnPhone";
 import { holdsRoom } from "./workspaces/ownerLivePause";
 import { createDocumentProjectionWorker } from "./workspaces/documentProjection";
@@ -3844,7 +3848,7 @@ function engineForWorkspace(
       // Waits rerun their inbox query, so only a pull that brought ops wakes them.
       if (applied) signalChatWrite(workspace.workspaceId);
       const syncedNotes = syncedNotePaths(fastForwardedPaths);
-      if (syncedNotes.length > 0) backgroundLiveStart.note(workspace.workspaceId, syncedNotes);
+      if (syncedNotes.length > 0) backgroundLiveStart.pulled(workspace.workspaceId, syncedNotes);
       backgroundLiveStart.retry(workspace.workspaceId);
       // A deferred wake's message or decision may have arrived. An empty pull brought nothing to wait for.
       void chatWakes.pulled({ applied, recovered });
@@ -9199,6 +9203,13 @@ const backgroundLiveStart = createBackgroundLiveStart({
     if (read.truncated) return true;
     const digest = createHash("sha256").update(read.text).digest("hex");
     return await documentProjection.run({ kind: "lossy", markdown: read.text, digest });
+  },
+  writtenOnlyByThisAccount: async (workspaceId, objectId) => {
+    const userId = cachedCredentials?.userId;
+    const capture = activity.engineCaptureFor(workspaceId);
+    if (!userId || !capture) return true;
+    const { moments } = await capture.listMoments({ versionId: "main", objectId, limit: 1 });
+    return !moments[0] || writtenOnlyBy(moments[0].authors, userId);
   },
   start: async (workspaceId, path) => {
     const result = await engineYDocSessionIpc.startLiveInBackground({ workspaceId, path });

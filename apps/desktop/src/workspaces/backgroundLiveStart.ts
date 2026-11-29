@@ -1,4 +1,5 @@
 import { classifyEngineFilePathForRead } from "@dohc/security-contract/engine-path-floor";
+import type { MomentAuthor } from "@dohc/workspace-contracts/engine";
 import { liveDocumentKindForPath } from "@dohc/workspace-contracts/live-documents";
 import type { RelayMaterializedPath } from "@dohc/workspace-contracts/relay";
 import { WYSIWYG_MARKDOWN_THRESHOLD_BYTES } from "./workspaceTextLimits";
@@ -10,6 +11,7 @@ export interface BackgroundLiveStartIdentity {
 
 export interface BackgroundLiveStart {
   note(workspaceId: string, paths: readonly string[]): void;
+  pulled(workspaceId: string, paths: readonly string[]): void;
   retry(workspaceId: string): void;
   drop(workspaceId?: string): Promise<void>;
   pause(): Promise<void>;
@@ -25,6 +27,7 @@ export interface BackgroundLiveStartOptions {
   relayLiveNotes(workspaceId: string, signal: AbortSignal): Promise<ReadonlySet<string> | null>;
   noteBytes(workspaceId: string, path: string): Promise<number | null>;
   isLossyNote(workspaceId: string, path: string): Promise<boolean>;
+  writtenOnlyByThisAccount(workspaceId: string, objectId: string): Promise<boolean>;
   start(workspaceId: string, path: string): Promise<void>;
   onError(message: string, error: unknown): void;
   quietMs?: number;
@@ -38,12 +41,32 @@ export function syncedNotePaths(paths: readonly RelayMaterializedPath[]): string
     .map((c) => c.path);
 }
 
+export function writtenOnlyBy(
+  authors: readonly MomentAuthor[] | undefined,
+  userId: string,
+): boolean {
+  return (authors ?? []).every((author) => {
+    switch (author.kind) {
+      case "unattributed":
+        return true;
+      case "human":
+        return author.humanId === userId && (author.onBehalfOf ?? userId) === userId;
+      case "agent":
+      case "automation":
+        return author.onBehalfOf === userId;
+      default:
+        return false;
+    }
+  });
+}
+
 export const BACKGROUND_LIVE_START_MAX_QUEUED = 32;
 export const BACKGROUND_LIVE_START_REMEMBERED = 1024;
 
 interface QueuedNote {
   workspaceId: string;
   path: string;
+  pulled: boolean;
 }
 
 interface InFlight {
@@ -94,14 +117,15 @@ export function createBackgroundLiveStart(
       started.delete(started.values().next().value!);
   }
 
-  function defer(workspaceId: string, path: string): void {
+  function defer(note: QueuedNote): void {
     if (stopped || paused) return;
-    const key = keyOf(workspaceId, path);
+    const key = keyOf(note.workspaceId, note.path);
     if (deferred.has(key) || deferred.size < BACKGROUND_LIVE_START_MAX_QUEUED)
-      deferred.set(key, { workspaceId, path });
+      deferred.set(key, note);
   }
 
-  async function startNote({ workspaceId, path }: QueuedNote, cancel: AbortSignal): Promise<void> {
+  async function startNote(note: QueuedNote, cancel: AbortSignal): Promise<void> {
+    const { workspaceId, path } = note;
     const cancelled = new Promise<typeof cancel>((resolve) =>
       cancel.addEventListener("abort", () => resolve(cancel), { once: true }),
     );
@@ -117,14 +141,20 @@ export function createBackgroundLiveStart(
       !(other instanceof AbortSignal) &&
       identityKeyOf(workspaceId, other) === identityKey;
     if (started.has(identityKey)) return;
+    if (
+      note.pulled &&
+      (await unlessCancelled(options.writtenOnlyByThisAccount(workspaceId, identity.objectId))) !==
+        false
+    )
+      return;
     const shown = await unlessCancelled(options.showsOnPhone(workspaceId));
-    if (shown === null) return defer(workspaceId, path);
+    if (shown === null) return defer(note);
     if (shown !== true || cancel.aborted || !options.eligible(workspaceId)) return;
     const liveOnRelay = await unlessCancelled(options.relayLiveNotes(workspaceId, cancel));
-    if (liveOnRelay === null) return defer(workspaceId, path);
+    if (liveOnRelay === null) return defer(note);
     if (liveOnRelay instanceof AbortSignal || liveOnRelay.has(identity.objectId)) return;
     const caughtUp = await unlessCancelled(options.catchUp(workspaceId, cancel));
-    if (caughtUp === false) return defer(workspaceId, path);
+    if (caughtUp === false) return defer(note);
     if (caughtUp !== true) return;
     const bytes = await unlessCancelled(options.noteBytes(workspaceId, path));
     if (typeof bytes !== "number" || bytes > WYSIWYG_MARKDOWN_THRESHOLD_BYTES) return;
@@ -171,33 +201,45 @@ export function createBackgroundLiveStart(
     await current.ended;
   }
 
+  function enqueue(workspaceId: string, notes: readonly Omit<QueuedNote, "workspaceId">[]): void {
+    if (stopped || paused || !options.eligible(workspaceId)) return;
+    const before = queued.size;
+    let accepted = false;
+    for (const { path, pulled } of notes) {
+      if (liveDocumentKindForPath(path) !== "richdoc") continue;
+      if (classifyEngineFilePathForRead(path, process.platform).kind !== "tracked") continue;
+      const key = keyOf(workspaceId, path);
+      const existing = queued.get(key);
+      if (!existing && queued.size >= BACKGROUND_LIVE_START_MAX_QUEUED) continue;
+      accepted = true;
+      deferred.delete(key);
+      queued.set(key, { workspaceId, path, pulled: pulled && existing?.pulled !== false });
+    }
+    if (!accepted) return;
+    quietUntil = Date.now() + quietMs;
+    if (before === 0 && deadline === 0) deadline = Date.now() + maxWaitMs;
+    if (inFlight) return;
+    scheduleNext();
+  }
+
   const liveStart: BackgroundLiveStart = {
     note(workspaceId, paths) {
-      if (stopped || paused || !options.eligible(workspaceId)) return;
-      const before = queued.size;
-      let accepted = false;
-      for (const path of paths) {
-        if (liveDocumentKindForPath(path) !== "richdoc") continue;
-        if (classifyEngineFilePathForRead(path, process.platform).kind !== "tracked") continue;
-        const key = keyOf(workspaceId, path);
-        if (!queued.has(key) && queued.size >= BACKGROUND_LIVE_START_MAX_QUEUED) continue;
-        accepted = true;
-        deferred.delete(key);
-        queued.set(key, { workspaceId, path });
-      }
-      if (!accepted) return;
-      quietUntil = Date.now() + quietMs;
-      if (before === 0 && deadline === 0) deadline = Date.now() + maxWaitMs;
-      if (inFlight) return;
-      scheduleNext();
+      enqueue(
+        workspaceId,
+        paths.map((path) => ({ path, pulled: false })),
+      );
+    },
+    pulled(workspaceId, paths) {
+      enqueue(
+        workspaceId,
+        paths.map((path) => ({ path, pulled: true })),
+      );
     },
     retry(workspaceId) {
       if (stopped || paused || inFlight?.workspaceId === workspaceId || deferred.size === 0) return;
       if (queued.size >= BACKGROUND_LIVE_START_MAX_QUEUED) return;
-      const paths = [...deferred.values()].flatMap((e) =>
-        e.workspaceId === workspaceId ? [e.path] : [],
-      );
-      if (paths.length > 0) liveStart.note(workspaceId, paths);
+      const notes = [...deferred.values()].filter((e) => e.workspaceId === workspaceId);
+      if (notes.length > 0) enqueue(workspaceId, notes);
     },
     drop,
     async pause() {
