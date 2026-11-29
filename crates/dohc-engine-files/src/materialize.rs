@@ -22,8 +22,8 @@
 //!    before their jobs run ([`PreparedTemps`]), and a document save writes
 //!    and flushes its temp on another thread while it commits the job
 //!    ([`PreparedTemps::start`]). A job takes its temp in place of steps 2
-//!    and 3. A crash before the job's commit can leave that temp, which no
-//!    job names; like any temp, the path floor keeps it out of capture.
+//!    and 3. A crash before the job's commit can leave that temp until the
+//!    save is retried; like any temp, the path floor keeps it out of capture.
 //! 4. **Revalidate the preimage** immediately before the replace: if an external
 //!    editor produced newer content after the DB commit, do not overwrite —
 //!    preserve both and mark the job `conflict`.
