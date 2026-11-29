@@ -1852,6 +1852,16 @@ it("keeps a break spelled in code in a table cell as the code's text", () => {
   expect(serializeRichdocBody(document)).toContain("``x`&lt;br&gt;`` y<br>z");
 });
 
+it("keeps a typed break's spelling in a table cell as text", () => {
+  const document = parseRichdocMarkdown("| a |\n|---|\n| a&amp;lt;br&amp;gt;b<br>c |\n");
+  const cell = document.content?.[0]?.content?.[1]?.content?.[0];
+  expect(cell?.content?.map((block) => block.content)).toEqual([
+    [{ type: "text", text: "a&lt;br&gt;b<br>c" }],
+  ]);
+  expectSavedAsTheSameDocument(document);
+  expect(serializeRichdocBody(document)).toContain("| a&amp;lt;br&amp;gt;b<br>c |");
+});
+
 it("keeps a definition and the table after it apart", () => {
   const source = '[x]: u "a\n| b |"\n| c |\n| - |\n| d |';
   const document = parseRichdocMarkdown(source);

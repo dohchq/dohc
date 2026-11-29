@@ -11455,6 +11455,14 @@ mod projection_tests {
     }
 
     #[test]
+    fn a_table_cell_writes_a_typed_break_spelling_as_text() {
+        assert_eq!(
+            write_table_cell_breaks("a&amp;lt;br&amp;gt;b&lt;br&gt;c"),
+            "a&amp;lt;br&amp;gt;b<br>c"
+        );
+    }
+
+    #[test]
     fn a_table_cell_br_bounds_no_raw_html_span() {
         let doc = remote_doc_with_body([xml_element(
             "table",
@@ -12170,6 +12178,11 @@ mod projection_tests {
             (
                 "| a |\n|---|\n| <br> |\n\n<img src=https://evil.example/p>",
                 "| a |\n|---|\n| &lt;br&gt; |\n\n<img src=https://evil.example/p>\n",
+            ),
+            // A typed `&lt;br&gt;` is text, not the cell's break.
+            (
+                "| a |\n|---|\n| x<br>y |",
+                "| a |\n|---|\n| x&amp;lt;br&amp;gt;y |\n",
             ),
         ]
         .into_iter()

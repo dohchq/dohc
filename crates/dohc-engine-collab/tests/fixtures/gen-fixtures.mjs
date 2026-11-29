@@ -974,6 +974,7 @@ const RICHDOC_PROJECTION_CASES = [
           tableRow([tableCell("tableCell", '[](a "x <br> y")')]),
           tableRow([tableCell("tableCell", "[](a<br>b)")]),
           tableRow([tableCell("tableCell", "[](a&lt;br&gt;b)")]),
+          tableRow([tableCell("tableCell", "a&lt;br&gt;b")]),
           tableRow([tableCell("tableCell", [xmlText("&lt;br&gt;", { code: {} })])]),
           tableRow([tableCell("tableCell", [xmlText("&amp;lt;br&amp;gt;", { code: {} })])]),
           // A backtick or backslash in the text moves where both writers
