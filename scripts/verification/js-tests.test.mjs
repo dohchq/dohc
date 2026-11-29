@@ -1115,7 +1115,7 @@ test("a change affects its own packages and every package that depends on them",
       [
         "docs/README.md",
         "docs/how-to/self-host.md",
-        "apps/site/content/engineering/sandboxed-personal-apps.md",
+        "apps/site/content/examples.md",
         "examples/accounting/README.md",
       ],
       packages,

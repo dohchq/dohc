@@ -28,6 +28,7 @@ const sources = [
   "privacy.html",
   "404.html",
   "site.js",
+  "pages.ts",
   "release-assets.ts",
   ...readdirSync(join(site, "src"))
     .filter((name) => /\.(ts|tsx|js)$/.test(name) && !/\.test\./.test(name))
@@ -35,6 +36,9 @@ const sources = [
 ].map((path) => ({ path, text: readFileSync(join(site, path), "utf8") }));
 
 function isJsonLdSchemaContext(path: string, text: string, index: number): boolean {
+  if (path === "pages.ts") {
+    return /"@context":\s*"$/.test(text.slice(Math.max(0, index - 24), index));
+  }
   if (!path.endsWith(".html")) return false;
   const openTag = text.lastIndexOf('<script type="application/ld+json">', index);
   if (openTag < 0) return false;
@@ -53,7 +57,13 @@ it("names only disclosed hosts and the Discord redirect in the site's own source
           /\bheaders:\s*\{\s*location:\s*["']$/.test(text.slice(0, match.index));
         const isSchemaContext =
           match[1] === "schema.org" && isJsonLdSchemaContext(path, text, match.index);
-        return !isDiscordRedirect && !isSchemaContext && !KNOWN_HOSTS.has(match[1]!);
+        const isSitemapXmlns =
+          path === "pages.ts" &&
+          match[1] === "www.sitemaps.org" &&
+          text.slice(Math.max(0, match.index - 20), match.index).endsWith('<urlset xmlns="');
+        return (
+          !isDiscordRedirect && !isSchemaContext && !isSitemapXmlns && !KNOWN_HOSTS.has(match[1]!)
+        );
       })
       .map((match) => `${match[1]} (${path})`),
   );

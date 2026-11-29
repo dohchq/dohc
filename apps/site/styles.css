@@ -237,7 +237,7 @@ body {
 .nav-github svg { width: 15px; height: 15px; flex: none; fill: currentColor; }
 
 /* A narrower header has room for only the mark. */
-@media (max-width: 840px) {
+@media (max-width: 1080px) {
   .nav-github { padding: 0 10px; }
   .nav-github-label { display: none; }
 }
@@ -2054,7 +2054,7 @@ p { text-wrap: pretty; }
   font-size: 12px;
 }
 
-@media (max-width: 720px) {
+@media (max-width: 920px) {
   .nav-links a[href='#demo'],
   .nav-links a[href='/#demo'],
   .nav-links a[href='/examples'],
@@ -2062,7 +2062,7 @@ p { text-wrap: pretty; }
 }
 
 /* The alpha tag beside the logo leaves a phone room for one section link. */
-@media (max-width: 420px) {
+@media (max-width: 480px) {
   .nav-links a[href='#drive'],
   .nav-links a[href='/#drive'],
   .nav-links a[href='#downloads'],

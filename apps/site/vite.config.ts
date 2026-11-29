@@ -55,6 +55,12 @@ function dohcPagesPlugin(): Plugin {
           next();
           return;
         }
+        if (pathname !== cleanPath) {
+          res.statusCode = 307;
+          res.setHeader("location", cleanPath);
+          res.end();
+          return;
+        }
         const rendered = renderGeneratedPage(pageDef, REPO_ROOT, DEV_ASSETS);
         if (prefersMarkdown(req.headers.accept ?? null)) {
           res.setHeader("content-type", "text/markdown; charset=utf-8");

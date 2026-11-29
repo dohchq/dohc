@@ -18,8 +18,10 @@
       "/ingest/*",
       "/telemetry/*",
       "/docs",
+      "/docs.md",
       "/docs/*",
       "/examples",
+      "/examples.md",
       "/examples/*"
     ]
   }

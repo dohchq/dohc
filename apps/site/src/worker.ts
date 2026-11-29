@@ -1,6 +1,8 @@
 // The site's Cloudflare Worker. wrangler.jsonc runs it first for /discord,
-// /discord/, /ingest/* (site analytics), and /telemetry/* (desktop and Drive
-// JSON batch forwarding). The assets binding serves every other path.
+// /discord/, /ingest/* (site analytics), /telemetry/* (desktop and Drive
+// JSON batch forwarding), and /docs, /docs.md, /docs/*, /examples,
+// /examples.md, /examples/* (Markdown negotiation). The assets binding serves
+// every other path.
 
 interface Env {
   ASSETS: { fetch(request: Request): Promise<Response> };
@@ -10,7 +12,7 @@ interface Env {
 const PREFIX = "/ingest";
 const TELEMETRY_PREFIX = "/telemetry";
 const MARKDOWN_CONTENT_SIGNAL = "search=yes, ai-input=yes, ai-train=yes";
-const MARKDOWN_SECTION_RE = /^\/(?:docs|examples)(?:\/|$)/;
+const MARKDOWN_SECTION_RE = /^\/(?:docs|examples)(?:\.md|\/|$)/;
 const API_HOST = "us.i.posthog.com";
 const ASSET_HOST = "us-assets.i.posthog.com";
 const MAX_TELEMETRY_BODY_BYTES = 1_048_576;
@@ -211,7 +213,7 @@ function mediaQuality(accept: string, target: string): number {
       const [key, value] = param.split("=").map((item) => item.trim());
       if (key === "q") {
         const parsed = Number(value);
-        if (Number.isFinite(parsed)) q = parsed;
+        if (Number.isFinite(parsed) && parsed >= 0 && parsed <= 1) q = parsed;
       }
     }
     if (q > best) best = q;
@@ -219,11 +221,19 @@ function mediaQuality(accept: string, target: string): number {
   return best;
 }
 
+function effectiveHtmlQuality(accept: string): number {
+  for (const target of ["text/html", "text/*", "*/*"]) {
+    const q = mediaQuality(accept, target);
+    if (q >= 0) return q;
+  }
+  return -1;
+}
+
 export function prefersMarkdown(accept: string | null): boolean {
   if (!accept) return false;
   const md = mediaQuality(accept, "text/markdown");
   if (md <= 0) return false;
-  const html = mediaQuality(accept, "text/html");
+  const html = effectiveHtmlQuality(accept);
   return html < 0 || md >= html;
 }
 
@@ -238,41 +248,49 @@ function appendVaryAccept(headers: Headers): void {
   }
 }
 
+function cloneWithHeaders(response: Response, mutate: (headers: Headers) => void): Response {
+  const headers = new Headers(response.headers);
+  mutate(headers);
+  return new Response(response.status === 304 ? null : response.body, {
+    status: response.status,
+    statusText: response.statusText,
+    headers,
+  });
+}
+
 async function serveContentAsset(request: Request, env: Env, pathname: string): Promise<Response> {
   if (request.method !== "GET" && request.method !== "HEAD") {
     return env.ASSETS.fetch(request);
   }
   if (pathname.endsWith(".md")) {
     const response = await env.ASSETS.fetch(request);
-    if (!response.ok) return response;
-    const out = new Response(response.body, response);
-    out.headers.set("content-type", "text/markdown; charset=utf-8");
-    out.headers.set("content-signal", MARKDOWN_CONTENT_SIGNAL);
-    return out;
+    if (!response.ok && response.status !== 304) return response;
+    return cloneWithHeaders(response, (headers) => {
+      if (response.ok) headers.set("content-type", "text/markdown; charset=utf-8");
+      headers.set("content-signal", MARKDOWN_CONTENT_SIGNAL);
+    });
   }
   const cleanPath = pathname.length > 1 ? pathname.replace(/\/+$/, "") : pathname;
-  const hasExtension = /\.[a-z0-9]+$/i.test(cleanPath);
-  if (!hasExtension && prefersMarkdown(request.headers.get("accept"))) {
+  const isCanonicalPage = pathname === cleanPath && !/\.[a-z0-9]+$/i.test(cleanPath);
+  if (isCanonicalPage && prefersMarkdown(request.headers.get("accept"))) {
     const mdUrl = new URL(request.url);
     mdUrl.pathname = `${cleanPath}.md`;
     const mdResponse = await env.ASSETS.fetch(new Request(mdUrl, request));
-    if (mdResponse.ok) {
-      const out = new Response(mdResponse.body, mdResponse);
-      out.headers.set("content-type", "text/markdown; charset=utf-8");
-      out.headers.set("content-signal", MARKDOWN_CONTENT_SIGNAL);
-      appendVaryAccept(out.headers);
-      return out;
+    if (mdResponse.ok || mdResponse.status === 304) {
+      return cloneWithHeaders(mdResponse, (headers) => {
+        if (mdResponse.ok) headers.set("content-type", "text/markdown; charset=utf-8");
+        headers.set("content-signal", MARKDOWN_CONTENT_SIGNAL);
+        appendVaryAccept(headers);
+      });
     }
   }
   const response = await env.ASSETS.fetch(request);
   if (
-    !hasExtension &&
-    response.ok &&
-    /text\/html/i.test(response.headers.get("content-type") ?? "")
+    isCanonicalPage &&
+    (response.status === 304 ||
+      (response.ok && /text\/html/i.test(response.headers.get("content-type") ?? "")))
   ) {
-    const out = new Response(response.body, response);
-    appendVaryAccept(out.headers);
-    return out;
+    return cloneWithHeaders(response, appendVaryAccept);
   }
   return response;
 }

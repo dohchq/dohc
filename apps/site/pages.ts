@@ -15,7 +15,7 @@ const GITHUB_ICON =
 const DOCS_HUB_LEAD =
   "dohc is a free, open-source, local-first desktop app and runtime for small personal apps built with your own coding agents. Open an ordinary folder on disk to keep plain Markdown pages, Excalidraw sketches, structured Collections, chat, History, and sandboxed web apps together, then share what you choose over a self-hosted Docker server or invite-only alpha dohc Drive.\n\n";
 
-export type PageSection = "docs" | "examples" | "engineering";
+export type PageSection = "docs" | "examples";
 
 export interface GeneratedPageDef {
   route: string;
@@ -28,7 +28,6 @@ export interface GeneratedPageDef {
   navLabel: string;
   leadMarkdown?: string;
   extraSourcePath?: string;
-  inlineMarkdown?: string;
 }
 
 export interface PageAssets {
@@ -233,7 +232,6 @@ export const GENERATED_PAGES: readonly GeneratedPageDef[] = PAGE_SPECS.map(
 );
 
 const SOURCE_TO_ROUTE = new Map(GENERATED_PAGES.map((page) => [page.sourcePath, page.route]));
-const ROUTE_SET = new Set(["/", "/privacy", ...GENERATED_PAGES.map((page) => page.route)]);
 
 export function stripLeadingFrontmatter(markdown: string): string {
   return markdown.replace(/^---\r?\n[\s\S]*?\r?\n---(?:\r?\n)*/, "");
@@ -290,8 +288,9 @@ function resolveHref(
     return `#${fragment ?? ""}`;
   }
   if (pathPart.startsWith("/")) {
+    if (pathPart.startsWith("//")) return null;
     const cleanRoute = pathPart.length > 1 ? pathPart.replace(/\/+$/, "") : "/";
-    if (!absolute && ROUTE_SET.has(cleanRoute)) {
+    if (!absolute) {
       internalLinks.push({ href, route: cleanRoute, fragment });
     }
     return `${absolute ? SITE_ORIGIN : ""}${cleanRoute}${hashSuffix}`;
@@ -327,7 +326,7 @@ function rewriteMarkdownLinks(markdown: string, page: GeneratedPageDef, repoRoot
     return line.replace(
       /(!?\[[^\]]*\])\(([^)\s]+)([^)]*)\)/g,
       (full, label: string, url: string, tail: string) => {
-        if (label.startsWith("!")) return label.slice(1);
+        if (label.startsWith("!")) return label.slice(2, -1);
         const next = resolveHref(url, page, repoRoot, true, [], []);
         return next ? `${label}(${next}${tail})` : full;
       },
@@ -337,9 +336,9 @@ function rewriteMarkdownLinks(markdown: string, page: GeneratedPageDef, repoRoot
 }
 
 function sectionMeta(section: PageSection): { label: string; hubRoute: string } {
-  if (section === "examples") return { label: "Examples", hubRoute: "/examples" };
-  if (section === "engineering") return { label: "Engineering", hubRoute: "/engineering" };
-  return { label: "Docs", hubRoute: "/docs" };
+  return section === "examples"
+    ? { label: "Examples", hubRoute: "/examples" }
+    : { label: "Docs", hubRoute: "/docs" };
 }
 
 function buildJsonLd(page: GeneratedPageDef): string {
@@ -394,9 +393,10 @@ function renderPageHtml(page: GeneratedPageDef, bodyHtml: string, assets: PageAs
   ].join('<span aria-hidden="true">/</span>');
   const docsCurrent = page.section === "docs" ? ' aria-current="page"' : "";
   const examplesCurrent = page.section === "examples" ? ' aria-current="page"' : "";
-  const sourceLink = page.sourcePath.startsWith("apps/site/content/")
-    ? `<a href="${GITHUB_REPO}/tree/main/examples">Browse examples on GitHub</a>`
-    : `<a href="${GITHUB_REPO}/blob/main/${page.sourcePath}">View source on GitHub</a>`;
+  const sourceLink =
+    page.route === "/examples"
+      ? `<a href="${GITHUB_REPO}/tree/main/examples">Browse examples on GitHub</a>`
+      : `<a href="${GITHUB_REPO}/blob/main/${page.sourcePath}">View source on GitHub</a>`;
 
   return `<!doctype html>
 <html lang="en">
@@ -467,7 +467,7 @@ export function renderGeneratedPage(
   repoRoot: string,
   assets: PageAssets,
 ): RenderedPage {
-  const rawSource = page.inlineMarkdown ?? readFileSync(join(repoRoot, page.sourcePath), "utf8");
+  const rawSource = readFileSync(join(repoRoot, page.sourcePath), "utf8");
   let assembled = stripHtmlCommentsOutsideFences(stripLeadingFrontmatter(rawSource));
   if (page.leadMarkdown)
     assembled = assembled.replace(/^(# [^\r\n]+\r?\n)/, `$1\n${page.leadMarkdown}`);
@@ -506,11 +506,13 @@ export function renderGeneratedPage(
       heading({ tokens, depth }) {
         const inlineHtml = this.parser.parseInline(tokens);
         const base = githubHeadingSlug(stripTagsAndDecode(inlineHtml));
-        const seen = headingCounts.get(base) ?? 0;
-        headingCounts.set(base, seen + 1);
-        let id = seen === 0 ? base : `${base}-${seen}`;
-        while (headingIds.has(id))
-          id = `${base}-${headingCounts.set(base, (headingCounts.get(base) ?? seen) + 1).get(base)}`;
+        let id = base;
+        let suffix = headingCounts.get(base) ?? 0;
+        while (headingIds.has(id)) {
+          suffix += 1;
+          id = `${base}-${suffix}`;
+        }
+        headingCounts.set(base, suffix);
         headingIds.add(id);
         return `<h${depth} id="${escapeHtml(id)}">${inlineHtml}</h${depth}>\n`;
       },
@@ -571,12 +573,16 @@ export function buildSitemapXml(): string {
 
 export function extractBuildPageAssets(privacyHtml: string, notFoundHtml: string): PageAssets {
   const fontPreloads = [
-    ...notFoundHtml.matchAll(/<link\b[^>]*\brel="preload"[^>]*\bas="font"[^>]*>/g),
+    ...notFoundHtml.matchAll(/<link\b(?=[^>]*\brel="preload")(?=[^>]*\bas="font")[^>]*>/g),
   ].map((m) => m[0]!);
-  const scriptsAndStyles = [
-    ...privacyHtml.matchAll(
-      /<(?:script\b[^>]*\btype="module"[^>]*><\/script>|link\b[^>]*\brel="(?:stylesheet|modulepreload)"[^>]*>)/g,
-    ),
+  const stylesheets = [
+    ...privacyHtml.matchAll(/<link\b(?=[^>]*\brel="(?:stylesheet|modulepreload)")[^>]*>/g),
   ].map((m) => m[0]!);
-  return { headTags: [...fontPreloads, ...scriptsAndStyles].join("\n") };
+  const moduleScripts = [
+    ...privacyHtml.matchAll(/<script\b(?=[^>]*\btype="module")[^>]*><\/script>/g),
+  ].map((m) => m[0]!);
+  if (!stylesheets.some((tag) => /\brel="stylesheet"/.test(tag)) || moduleScripts.length === 0) {
+    throw new Error("Expected stylesheet and module script tags in built privacy.html.");
+  }
+  return { headTags: [...fontPreloads, ...stylesheets, ...moduleScripts].join("\n") };
 }

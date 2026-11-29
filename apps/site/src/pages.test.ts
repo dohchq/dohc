@@ -1,4 +1,6 @@
-import { resolve } from "node:path";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
 import { describe, expect, it } from "vitest";
 import {
   buildSitemapXml,
@@ -99,27 +101,40 @@ describe("generated site pages", () => {
       expect(body, `${page.def.route} javascript link`).not.toMatch(/href="javascript:/i);
     }
 
-    const malicious = renderGeneratedPage(
-      {
-        route: "/docs/test-xss",
-        outputPath: "docs/test-xss.html",
-        markdownPath: "docs/test-xss.md",
-        sourcePath: "apps/site/content/examples.md",
-        section: "docs",
-        title: "Test | dohc",
-        description: "Test",
-        navLabel: "Test",
-        inlineMarkdown:
-          '# Test\n\n<script>alert(1)</script>\n\n<img src="https://evil.example/p.png" />\n\n![alt](https://evil.example/a.png)\n\n[bad](javascript:alert(1))\n',
-      },
-      REPO_ROOT,
-      TEST_ASSETS,
-    );
-    const body = malicious.html.match(/<article class="doc-prose">([\s\S]*?)<\/article>/)![1]!;
-    expect(body).not.toMatch(/<script\b/i);
-    expect(body).not.toMatch(/<img\b/i);
-    expect(body).not.toContain("javascript:");
-    expect(body).toContain("&lt;script&gt;alert(1)&lt;/script&gt;");
+    const tempRoot = mkdtempSync(join(tmpdir(), "dohc-site-xss-"));
+    try {
+      writeFileSync(
+        join(tempRoot, "xss.md"),
+        '# Test\n\n## Repeat\n\n## Repeat\n\n<script>alert(1)</script>\n\n<img src="https://evil.example/p.png" />\n\n![alt text](https://evil.example/a.png)\n\n[bad](javascript:alert(1)) [proto](//evil.example/x) [missing](/docs/missing-route)\n',
+      );
+      const malicious = renderGeneratedPage(
+        {
+          route: "/docs/test-xss",
+          outputPath: "docs/test-xss.html",
+          markdownPath: "docs/test-xss.md",
+          sourcePath: "xss.md",
+          section: "docs",
+          title: "Test | dohc",
+          description: "Test",
+          navLabel: "Test",
+        },
+        tempRoot,
+        TEST_ASSETS,
+      );
+      const body = malicious.html.match(/<article class="doc-prose">([\s\S]*?)<\/article>/)![1]!;
+      expect(body).not.toMatch(/<script\b/i);
+      expect(body).not.toMatch(/<img\b/i);
+      expect(body).not.toContain("javascript:");
+      expect(body).not.toMatch(/href="\/\//);
+      expect(body).toContain("<p>bad proto <a href=");
+      expect(body).toContain("&lt;script&gt;alert(1)&lt;/script&gt;");
+      expect(malicious.markdown).toContain("alt text");
+      expect(malicious.markdown).not.toContain("[alt text]");
+      expect([...malicious.headingIds]).toEqual(["test", "repeat", "repeat-1"]);
+      expect(malicious.internalLinks.map((link) => link.route)).toEqual(["/docs/missing-route"]);
+    } finally {
+      rmSync(tempRoot, { recursive: true, force: true });
+    }
   });
 
   it("generates sitemap.xml containing every canonical route and extracts Vite head assets", () => {
@@ -131,12 +146,15 @@ describe("generated site pages", () => {
     }
 
     const assets = extractBuildPageAssets(
-      '<script type="module" crossorigin src="/assets/analytics-1.js"></script><link rel="stylesheet" crossorigin href="/assets/analytics-2.css">',
-      '<link rel="preload" href="/assets/inter.woff2" as="font" type="font/woff2" crossorigin>',
+      '<script src="/assets/analytics-1.js" type="module" crossorigin></script><link href="/assets/analytics-2.css" rel="stylesheet" crossorigin>',
+      '<link as="font" href="/assets/inter.woff2" rel="preload" type="font/woff2" crossorigin>',
     );
     expect(assets.headTags).toContain("/assets/inter.woff2");
     expect(assets.headTags).toContain("/assets/analytics-1.js");
     expect(assets.headTags).toContain("/assets/analytics-2.css");
+    expect(() => extractBuildPageAssets("<title>Empty</title>", "")).toThrow(
+      /Expected stylesheet and module script tags/,
+    );
   });
 
   it("preserves underscores in GitHub heading slugs", () => {
