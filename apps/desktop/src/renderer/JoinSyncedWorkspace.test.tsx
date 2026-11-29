@@ -166,6 +166,42 @@ describe("JoinSyncedWorkspace", () => {
     expect(bridgeMock.cloudStatus).toHaveBeenCalledTimes(2);
   });
 
+  it("holds Join until the folder dialog answers, so a fast click is not dropped", async () => {
+    const user = userEvent.setup();
+    const onReady = vi.fn();
+    let resolvePick!: (path: string) => void;
+    bridgeMock.pickWorkspaceRoot.mockImplementationOnce(
+      () =>
+        new Promise<string>((resolve) => {
+          resolvePick = resolve;
+        }),
+    );
+    render(<JoinSyncedWorkspace onWorkspaceReady={onReady} onBack={() => {}} />);
+    const code = await screen.findByTestId("join-sync-code");
+    await user.type(code, "dohc-sync:ws-joined:http://localhost:1788");
+    const chip = screen.getByTestId("join-choose-folder") as HTMLButtonElement;
+    const start = screen.getByTestId("join-workspace-start") as HTMLButtonElement;
+    await user.click(chip);
+
+    expect(start.disabled).toBe(true);
+    expect(chip.disabled).toBe(true);
+    await user.type(code, "{Enter}");
+    expect(document.getElementById("join-choose-folder-error")).toBeNull();
+
+    resolvePick("/home/sam/dohc/notes");
+    await waitFor(() => expect(start.disabled).toBe(false));
+    expect(chip.disabled).toBe(false);
+    expect(bridgeMock.pickWorkspaceRoot).toHaveBeenCalledTimes(1);
+    await user.click(start);
+    await waitFor(() =>
+      expect(bridgeMock.cloudJoinWorkspace).toHaveBeenCalledWith({
+        syncCode: "dohc-sync:ws-joined:http://localhost:1788",
+        rootPath: "/home/sam/dohc/notes",
+      }),
+    );
+    await waitFor(() => expect(onReady).toHaveBeenCalledWith(JOINED));
+  });
+
   it("disables Back while a join is in flight and ignores a resolve after unmount", async () => {
     const user = userEvent.setup();
     const onReady = vi.fn();
