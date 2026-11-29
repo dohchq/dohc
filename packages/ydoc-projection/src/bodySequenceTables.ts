@@ -21,38 +21,34 @@ export function isUnevenTable(table: ProseMirrorNode): boolean {
   return problems?.some((problem) => problem.type !== "colwidth mismatch") ?? false;
 }
 
-function tableDepth($pos: ResolvedPos): number {
-  for (let depth = $pos.depth; depth > 0; depth -= 1)
-    if ($pos.node(depth).type.spec.tableRole === "table") return depth;
-  return 0;
-}
-
 export function inUnevenTable($pos: ResolvedPos): boolean {
-  const depth = tableDepth($pos);
-  return depth > 0 && isUnevenTable($pos.node(depth));
+  for (let depth = $pos.depth; depth > 0; depth -= 1)
+    if ($pos.node(depth).type.spec.tableRole === "table") return isUnevenTable($pos.node(depth));
+  return false;
 }
 
 /**
- * Evens out the uneven table the selection is in, as `prosemirror-tables` would: each short row
- * gets empty cells, and a cell that overlaps another gives up the columns it overlaps.
- * It is a person's own change, written, shown and undone like any other. When two people do it at
- * once, a row can end up a cell long, and doing it again evens the table out. False outside an
- * uneven table.
+ * Evens out the uneven table at `pos`, as `prosemirror-tables` would, and leaves the tables inside
+ * it as they are: each short row gets empty cells, and a cell that overlaps another gives up the
+ * columns it overlaps. It is a person's own change, written, shown and undone like any other.
+ * When two people do it at once, a row can end up a cell long, and doing it again evens the table
+ * out. False when no uneven table starts at `pos`.
  */
-export const evenOutTable: Command = (state, dispatch) => {
-  const { $head } = state.selection;
-  const depth = tableDepth($head);
-  if (depth === 0 || !isUnevenTable($head.node(depth))) return false;
-  if (!dispatch) return true;
-  const alone = EditorState.create({
-    doc: state.schema.topNodeType.create(null, $head.node(depth)),
-  });
-  const into = StepMap.offset($head.before(depth));
-  const tr = state.tr;
-  for (const step of fixTables(alone)!.steps) tr.step(step.map(into)!);
-  dispatch(tr.scrollIntoView());
-  return true;
-};
+export function evenOutTable(pos: number): Command {
+  return (state, dispatch) => {
+    const table = state.doc.nodeAt(pos);
+    if (table?.type.spec.tableRole !== "table" || !isUnevenTable(table)) return false;
+    if (!dispatch) return true;
+    const holding = (node: ProseMirrorNode) =>
+      EditorState.create({ doc: state.schema.topNodeType.create(null, node) });
+    const rowsAsTheyAre = table.type.create(table.attrs, table.content, table.marks);
+    const fixed = fixTables(holding(table), holding(rowsAsTheyAre))!;
+    const tr = state.tr;
+    for (const step of fixed.steps) tr.step(step.map(StepMap.offset(pos))!);
+    dispatch(tr.scrollIntoView());
+    return true;
+  };
+}
 
 /**
  * Keeps a format 2 editor off what `prosemirror-tables` can't do in an uneven table. A cell

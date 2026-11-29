@@ -793,6 +793,28 @@ describe("the desktop editor in a table two people's changes left uneven", () =>
     expect(a.editor.state.doc.eq(was)).toBe(true);
   });
 
+  it("evens out the table from its menu when its first cell opens with another table, and leaves that one as it is", () => {
+    const a = unevenTable();
+    const { schema } = a.editor;
+    const cell = (text: string) =>
+      schema.nodes.tableCell!.create(null, schema.nodes.paragraph!.create(null, schema.text(text)));
+    const row = (...texts: string[]) => schema.nodes.tableRow!.create(null, texts.map(cell));
+    const inner = schema.nodes.table!.create(null, [row("p", "q"), row("r", "s")]);
+    const tablePos = a.editor.state.doc.child(0).nodeSize;
+    a.editor.view.dispatch(a.editor.state.tr.insert(tablePos + 3, inner));
+    expect(a.editor.state.doc.child(1).child(0).child(0).firstChild!.eq(inner)).toBe(true);
+    const menu = a.editor.view.dom.querySelector<HTMLElement>(".dohc-table-menu-btn")!;
+    for (const type of ["mousedown", "click"])
+      menu.dispatchEvent(new MouseEvent(type, { bubbles: true, cancelable: true }));
+    const items = [...window.document.querySelectorAll(".dohc-table-menu__item")];
+    expect(items[0]!.firstElementChild?.textContent).toBe("Even out table");
+    items[0]!.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true }));
+    const outer = a.editor.state.doc.child(1);
+    expect(isUnevenTable(outer)).toBe(false);
+    expect(outer.child(0).child(0).firstChild!.eq(inner)).toBe(true);
+    a.expectMirror();
+  });
+
   it("turns a selection of cells into a caret in its head cell", () => {
     const a = unevenTable();
     const { state } = a.editor;

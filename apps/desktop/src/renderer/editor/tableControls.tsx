@@ -57,18 +57,13 @@ import {
   columnResizingPluginKey,
   deleteColumn,
   deleteRow,
-  deleteTable,
   moveTableColumn,
   moveTableRow,
   TableMap,
   toggleHeaderRow,
 } from "@tiptap/pm/tables";
 import { Mapping } from "@tiptap/pm/transform";
-import {
-  evenOutTable,
-  inUnevenTable,
-  isUnevenTable,
-} from "@dohc/ydoc-projection/body-sequence-tables";
+import { evenOutTable, isUnevenTable } from "@dohc/ydoc-projection/body-sequence-tables";
 import { Decoration, DecorationSet, type EditorView } from "@tiptap/pm/view";
 
 const tableControlsKey = new PluginKey("dohc-table-controls");
@@ -535,18 +530,27 @@ function rowMenuItems(cellPos: number): GripMenuItem[] {
   ];
 }
 
-function tableMenuItems(uneven: boolean): GripMenuItem[] {
+function tableMenuItems(tablePos: number, uneven: boolean): GripMenuItem[] {
   return [
     uneven
-      ? { label: "Even out table", run: (view) => runTableCommand(view, evenOutTable) }
+      ? { label: "Even out table", run: (view) => runTableCommand(view, evenOutTable(tablePos)) }
       : { label: "Toggle header row", run: (view) => runTableCommand(view, toggleHeaderRow) },
     {
       label: "Delete table",
       destructive: true,
       separatorBefore: true,
-      run: (view) => runTableCommand(view, deleteTable),
+      run: (view) => runTableCommand(view, deleteTableAt(tablePos)),
     },
   ];
+}
+
+function deleteTableAt(tablePos: number): TableCommand {
+  return (state, dispatch) => {
+    const table = state.doc.nodeAt(tablePos);
+    if (table?.type.spec.tableRole !== "table") return false;
+    dispatch?.(state.tr.delete(tablePos, tablePos + table.nodeSize).scrollIntoView());
+    return true;
+  };
 }
 
 /** What draws a grip menu row; what it does stays with the menu. */
@@ -1559,8 +1563,9 @@ function buildTableMenuButton(
     const currentCellPos = cellPos();
     if (currentCellPos === undefined) return;
     focusCell(view, currentCellPos);
-    const uneven = inUnevenTable(view.state.doc.resolve(currentCellPos + 1));
-    openGripMenu(runtime, view, button, tableMenuItems(uneven), "table");
+    const $cell = view.state.doc.resolve(currentCellPos);
+    const items = tableMenuItems($cell.before(-1), isUnevenTable($cell.node(-1)));
+    openGripMenu(runtime, view, button, items, "table");
   });
   return button;
 }

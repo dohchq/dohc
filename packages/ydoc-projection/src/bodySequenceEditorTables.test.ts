@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it } from "vitest";
-import { Fragment, Slice, type ResolvedPos } from "@tiptap/pm/model";
+import { Fragment, Slice, type Node as ProseMirrorNode, type ResolvedPos } from "@tiptap/pm/model";
 import type { Command } from "@tiptap/pm/state";
 import {
   addColumnAfter,
@@ -316,10 +316,9 @@ describe("table changes the editor writes", () => {
 });
 
 describe("an uneven table a person evens out", () => {
-  const cellCounts = (a: Person, child: number) => {
-    const table = a.view.state.doc.child(child);
-    return Array.from({ length: table.childCount }, (_, row) => table.child(row).childCount);
-  };
+  const cellCounts = (table: ProseMirrorNode) =>
+    Array.from({ length: table.childCount }, (_, row) => table.child(row).childCount);
+  const evenOut = (a: Person, pos: number) => evenOutTable(pos)(a.view.state, a.view.dispatch);
 
   it("evens out a table that a row and a column added at once left uneven, for everyone, and undo makes it uneven again", () => {
     const told: BodySequenceUnwritten[] = [];
@@ -332,12 +331,11 @@ describe("an uneven table a person evens out", () => {
     caretIn(b, "name");
     expect(addColumnAfter(b.view.state, b.view.dispatch)).toBe(true);
     exchange(a, b);
-    expect(cellCounts(a, 1)).toEqual([3, 3, 2]);
+    expect(cellCounts(a.view.state.doc.child(1))).toEqual([3, 3, 2]);
     const was = a.view.state.doc;
-    caretIn(a, "apple");
-    expect(evenOutTable(a.view.state, a.view.dispatch)).toBe(true);
+    expect(evenOut(a, was.child(0).nodeSize)).toBe(true);
     expect(told).toEqual([]);
-    expect(cellCounts(a, 1)).toEqual([3, 3, 3]);
+    expect(cellCounts(a.view.state.doc.child(1))).toEqual([3, 3, 3]);
     expect(isUnevenTable(a.view.state.doc.child(1))).toBe(false);
     a.expectMirror();
     expect(containerRulesBroken(page(even, 30).doc, a.doc)).toEqual([]);
@@ -351,26 +349,51 @@ describe("an uneven table a person evens out", () => {
   it("leaves a row a cell long when two people even out a table at once, and evens it out when one does it again", () => {
     const a = person(uneven, 10);
     const b = person(uneven, 20);
-    for (const each of [a, b]) {
-      caretIn(each, "apple");
-      expect(evenOutTable(each.view.state, each.view.dispatch)).toBe(true);
-    }
+    for (const each of [a, b]) expect(evenOut(each, 0)).toBe(true);
     exchange(a, b);
-    expect(cellCounts(a, 0)).toEqual([2, 3]);
-    caretIn(a, "apple");
-    expect(evenOutTable(a.view.state, a.view.dispatch)).toBe(true);
-    expect(cellCounts(a, 0)).toEqual([3, 3]);
+    expect(cellCounts(a.view.state.doc.child(0))).toEqual([2, 3]);
+    expect(evenOut(a, 0)).toBe(true);
+    expect(cellCounts(a.view.state.doc.child(0))).toEqual([3, 3]);
     exchange(a, b);
     expect(b.view.state.doc.eq(a.view.state.doc)).toBe(true);
     a.expectMirror();
   });
 
-  it("does nothing in an even table or outside a table", () => {
+  it("leaves an uneven table inside one of its cells as it is", () => {
+    const nested = noteIn(
+      [
+        ["TB", "table"],
+        ["R1", "tableRow"],
+        ["R2", "tableRow"],
+        ["A1", "tableCell"],
+        ["A2", "tableCell"],
+        ["B1", "tableCell"],
+        ["IN", "table"],
+        ["S1", "tableRow"],
+        ["S2", "tableRow"],
+        ["X1", "tableCell"],
+        ["X2", "tableCell"],
+        ["Y1", "tableCell"],
+      ],
+      [
+        [["TB", "R1", "A1"], "a1"],
+        [["TB", "R1", "A2"], "a2"],
+        [["TB", "R2", "B1", "IN", "S1", "X1"], "x1"],
+        [["TB", "R2", "B1", "IN", "S1", "X2"], "x2"],
+        [["TB", "R2", "B1", "IN", "S2", "Y1"], "y1"],
+      ],
+    );
+    const a = person(nested, 10);
+    expect(evenOut(a, 0)).toBe(true);
+    const outer = a.view.state.doc.child(0);
+    expect(cellCounts(outer)).toEqual([2, 2]);
+    expect(cellCounts(outer.child(1).child(0).child(0))).toEqual([2, 1]);
+    a.expectMirror();
+  });
+
+  it("does nothing to an even table or what is no table", () => {
     const a = person(even, 10);
-    for (const at of ["apple", "before"]) {
-      caretIn(a, at);
-      expect(evenOutTable(a.view.state, a.view.dispatch)).toBe(false);
-    }
+    for (const pos of [a.view.state.doc.child(0).nodeSize, 0]) expect(evenOut(a, pos)).toBe(false);
     expect(a.sent).toEqual([]);
   });
 });
