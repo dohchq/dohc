@@ -69,13 +69,12 @@ function field(id: string, label: string, attributes: string): string {
 const CLOSED = "closed";
 
 const DOWNLOAD_URL = "https://dohc.computer/#downloads";
+const SELF_HOST_DEFAULT_NAME = "dohc";
 
-// For someone who typed the server's address or followed an invite, who may not
-// have the app yet. The app's sign-in and share links send their own `next`,
-// so their visitors skip it. The self-host recipe names a server "dohc" by default.
 function newHere(next: string | undefined, serverName: string | undefined): string {
-  if (next !== undefined && next !== "/account") return "";
-  const server = serverName && serverName !== "dohc" ? serverName : "This server";
+  const openedFromServerAddress = next === undefined || next === "/account";
+  if (!openedFromServerAddress) return "";
+  const server = serverName && serverName !== SELF_HOST_DEFAULT_NAME ? serverName : "This server";
   return `<div class="intro"><p>${escapeHtml(server)} syncs and shares your dohc workspaces.</p>
 <p>New here? <a href="${DOWNLOAD_URL}">Download dohc</a>, then choose Connect server in the app.</p></div>`;
 }

@@ -245,7 +245,6 @@ describe("account pages", () => {
     expect(body).toContain('class="brand-mark"');
     expect(body).not.toContain("<script>");
     expect(body).not.toContain("<style");
-    // The one outside address is a plain link to download dohc.
     expect(body.replace('<a href="https://dohc.computer/#downloads">', "")).not.toMatch(
       /https?:\/\/(?!localhost)/,
     );
@@ -391,7 +390,6 @@ describe("account pages", () => {
         '<a href="https://dohc.computer/#downloads">Download dohc</a>, then choose Connect server in the app.',
       );
     }
-    // The app's sign-in and share links already know where they are going.
     for (const next of ["/device?user_code=ABCD-EFGH", "/join", "/workspaces"]) {
       for (const page of ["sign-in", "sign-up"]) {
         const body = await (
