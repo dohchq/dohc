@@ -108,7 +108,7 @@ h1 {
 p { margin: 0 0 1rem; color: var(--muted); }
 
 .intro { display: grid; gap: 0.25rem; margin-bottom: 1rem; }
-.intro p { margin: 0; }
+.intro p { margin: 0; overflow-wrap: anywhere; }
 .intro a { color: var(--ink); }
 
 .field { margin-bottom: 0.875rem; }
