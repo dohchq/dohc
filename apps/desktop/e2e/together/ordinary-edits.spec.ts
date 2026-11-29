@@ -31,14 +31,12 @@ const SEED = Number(process.env.TOGETHER_SEED ?? 41);
 
 /** A paragraph and a to-do for each person, for the edits that are kept apart while a fault is open. */
 const OWN_LINES = ["Alpha keeps", "Bravo keeps", "Charlie keeps", "Delta keeps"];
+const OWN_TODOS = ["task one", "task two", "task three", "task four"];
 const NOTE = [
   "# Together",
   "",
   ...OWN_LINES.flatMap((start) => [`${start} these words.`, ""]),
-  "- [ ] task one",
-  "- [ ] task two",
-  "- [ ] task three",
-  "- [ ] task four",
+  ...OWN_TODOS.map((task) => `- [ ] ${task}`),
   "",
   "Omega ends the note.",
   "",
@@ -197,12 +195,15 @@ test(`${String(PEOPLE)} people make ordinary edits for ${String(MINUTES)} minute
         await page.keyboard.press("Backspace");
         log(by, `joined "${text.slice(0, 50)}" to the line above`);
       },
-      /** A new line inside a to-do: this person's own to-do while new lines are kept apart, else the last one. */
+      /**
+       * A new line inside a to-do: this person's own to-do while new lines are kept apart, else the
+       * last one. The own to-do is found by its text, as new to-dos above it move it down the list.
+       */
       async addToTodo() {
+        if (apart && by >= OWN_TODOS.length) return;
         const items = editor(page).locator("li");
-        const count = await items.count();
-        if (!count || (apart && by >= count)) return;
-        const item = apart ? items.nth(by) : items.last();
+        if (!(await items.count())) return;
+        const item = apart ? items.filter({ hasText: OWN_TODOS[by] }).first() : items.last();
         const pasted = word();
         const after = await item.locator("p").last().innerText();
         await clickEndOf(item.locator("p").last());
