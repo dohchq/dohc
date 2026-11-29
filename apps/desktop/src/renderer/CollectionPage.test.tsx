@@ -113,6 +113,7 @@ function engineDocState(
       | "doc"
       | "saveState"
       | "saveError"
+      | "sharedWaiting"
       | "readOnlyWhileEditing"
       | "deletedWhileEditing"
     >
@@ -2741,6 +2742,31 @@ describe("a new record in the table", () => {
     expect(onNewRecord).toHaveBeenCalledOnce();
     expect(onOpenRecord).not.toHaveBeenCalled();
     expect(screen.queryByTestId("collection-record-panel")).toBeNull();
+  });
+
+  it("says a typed value waits for the owner's dohc until the new record opens, then writes it", async () => {
+    const bridge = makeBridge([], TWO_FIELDS);
+    docMock.current = engineDocState({
+      sharedWaiting: {
+        state: "failed",
+        message: "dohc could not open this file for editing.",
+        reason: "The server did not start live editing for this page.",
+      },
+    });
+    const onNewRecord = vi.fn<CollectionPageProps["onNewRecord"]>();
+    const page = renderPage(bridge, onNewRecord);
+    await startRow("Milk", "Enter");
+    act(() => onNewRecord.mock.calls[0]![1]!({ path: "tasks/Milk.md", recordId: "rec-new" }));
+    expect((await screen.findByTestId("collection-write-waiting")).textContent).toBe(
+      "Waiting for the owner's dohc",
+    );
+    expect(collectionWriteFailures()).toEqual([]);
+    const doc = new Y.Doc();
+    doc.getMap("frontmatter").set("id", "rec-new");
+    docMock.current = engineDocState({ available: true, doc });
+    page.rerender(pageWithHost(onNewRecord));
+    await waitFor(() => expect(doc.getMap("frontmatter").get("title")).toBe("Milk"));
+    expect(screen.queryByTestId("collection-write-waiting")).toBeNull();
   });
 
   it("keeps a field write the workspace does not take in the list of unsaved changes, and makes no second file for it", async () => {

@@ -69,6 +69,7 @@ import {
   collectionWritesPaused,
   currentCollectionWriteLineage,
   enqueueCollectionFieldWrite,
+  markNewCollectionRecord,
   retainUnsavedCollectionRecord,
   retainUnsavedFieldText,
   useCollectionWriteLineage,
@@ -677,8 +678,10 @@ export function CollectionPage({
       onNewRecord(
         collectionPath,
         (record) => {
-          if (field !== undefined && value !== undefined && value !== null)
+          if (field !== undefined && value !== undefined && value !== null) {
+            markNewCollectionRecord(workspaceId, record.path);
             enqueueCellChange({ recordId: record.recordId, recordPath: record.path, field, value });
+          }
           const show = () => {
             if (pageOpen.current && panelShows.current === asked) openMade.current(record.recordId);
           };
@@ -688,7 +691,7 @@ export function CollectionPage({
         { open: false },
       );
     },
-    [onNewRecord, collectionPath, enqueueCellChange, store],
+    [onNewRecord, workspaceId, collectionPath, enqueueCellChange, store],
   );
   const newRecord = useCallback(
     () => (tableSide.current ? tableSide.current.start() : makeRecord()),
@@ -794,6 +797,7 @@ export function CollectionPage({
           // without them, where its own name would not put it.
           let writes = entries.length;
           if (writes === 0) ended(record.recordId);
+          else markNewCollectionRecord(workspaceId, record.path);
           for (const { field, value } of entries) {
             now.enqueueCellChange(
               { recordId: record.recordId, recordPath: record.path, field, value },
@@ -1663,6 +1667,10 @@ export function CollectionPage({
         ) : writeError ? (
           <span data-testid="collection-write-error" className="truncate text-[12px] text-danger">
             {writeError}
+          </span>
+        ) : writeStatus.waiting ? (
+          <span data-testid="collection-write-waiting" className="truncate text-[12px] text-muted">
+            {writeStatus.waiting}
           </span>
         ) : null
       }

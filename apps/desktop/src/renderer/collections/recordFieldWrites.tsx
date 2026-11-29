@@ -29,6 +29,8 @@ export const COLLECTION_WRITE_STALL_MS = 20_000;
 
 export const RECORD_ADMISSION_WAIT_MS = 45_000;
 
+const OWNER_WAITING_MESSAGE = "Waiting for the owner's dohc";
+
 /**
  * Frontmatter values are what js-yaml round-trips. The one indexed shape it
  * cannot carry as-is is bigint (the engine's wire marker for big integers):
@@ -124,7 +126,9 @@ export function CollectionRecordFieldWrite({
   const releasePreparation = useRef<(() => void) | undefined>(undefined);
   const lockedReport = useRef<ReturnType<typeof setTimeout> | null>(null);
   const admissionWait = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const [admissionExpired, setAdmissionExpired] = useState(false);
+  const [ownerWait, setOwnerWait] = useState<"none" | "waiting" | "expired">("none");
+  const newRecordKey = keyFor(workspaceId, change.recordPath);
+  const [newRecord] = useState(() => unopenedNewRecords.has(newRecordKey));
   useEffect(
     () => () => {
       alive.current = false;
@@ -136,19 +140,32 @@ export function CollectionRecordFieldWrite({
     [],
   );
 
-  const admissionFailed = docState.sharedWaiting?.state === "failed";
+  const awaitsOwner =
+    newRecord &&
+    (docState.sharedWaiting?.state === "failed" || docState.sharedWaiting?.awaitsHost === true);
   useEffect(() => {
-    if (!admissionFailed || admissionWait.current !== null) return;
-    admissionWait.current = setTimeout(() => setAdmissionExpired(true), RECORD_ADMISSION_WAIT_MS);
-  }, [admissionFailed]);
+    if (!awaitsOwner || admissionWait.current !== null) return;
+    setOwnerWait("waiting");
+    admissionWait.current = setTimeout(() => {
+      unopenedNewRecords.delete(newRecordKey);
+      setOwnerWait("expired");
+    }, RECORD_ADMISSION_WAIT_MS);
+  }, [awaitsOwner, newRecordKey]);
+  useEffect(() => {
+    if (docState.available) unopenedNewRecords.delete(newRecordKey);
+  }, [docState.available, newRecordKey]);
   const openWaiting =
-    docState.sharedWaiting?.state === "pending" || (admissionFailed && !admissionExpired);
+    docState.sharedWaiting?.state === "pending" || (awaitsOwner && ownerWait !== "expired");
 
   useEffect(() => {
     onWaiting?.(
-      docState.sharedWaiting?.state === "pending" ? docState.sharedWaiting.message : null,
+      docState.sharedWaiting?.state === "pending"
+        ? docState.sharedWaiting.message
+        : ownerWait === "waiting" && !docState.available
+          ? OWNER_WAITING_MESSAGE
+          : null,
     );
-  }, [docState.sharedWaiting, onWaiting]);
+  }, [docState.sharedWaiting, docState.available, ownerWait, onWaiting]);
 
   useEffect(() => {
     if (accessRefusals.has(workspaceId) || !checkedClear) return;
@@ -440,6 +457,11 @@ const workspaceLineages = new Map<string, number>();
 const schemaMutations = new Map<symbol, { workspaceId: string }>();
 const schemaPreparations = new Map<number, AbortController>();
 const listeners = new Set<() => void>();
+const unopenedNewRecords = new Set<string>();
+
+export function markNewCollectionRecord(workspaceId: string, recordPath: string): void {
+  unopenedNewRecords.add(keyFor(workspaceId, recordPath));
+}
 
 function retainSchemaMutation(workspaceId: string): () => void {
   const id = Symbol();
@@ -759,7 +781,7 @@ function completeCollectionFieldWrite(id: number): void {
   queue = queue.slice(1);
   const key = keyFor(head.workspaceId, head.collectionPath);
   const current = statuses.get(key) ?? EMPTY_STATUS;
-  statuses.set(key, { ...current, settled: current.settled + 1 });
+  statuses.set(key, { ...current, settled: current.settled + 1, waiting: null });
   head.onIndexed?.();
   notify();
 }
@@ -777,7 +799,7 @@ function failCollectionFieldWrite(id: number, message: string | null, recoveryOn
   retainFailure(head, line, recoveryOnly);
   const key = keyFor(head.workspaceId, head.collectionPath);
   const current = statuses.get(key) ?? EMPTY_STATUS;
-  statuses.set(key, { ...current, error: line });
+  statuses.set(key, { ...current, error: line, waiting: null });
   notify();
 }
 
@@ -1086,6 +1108,7 @@ export function resetCollectionFieldWritesForTests(): void {
   workspaceLineages.clear();
   schemaMutations.clear();
   schemaPreparations.clear();
+  unopenedNewRecords.clear();
   nextWriteId = 0;
   appliedWrite = null;
   notify();

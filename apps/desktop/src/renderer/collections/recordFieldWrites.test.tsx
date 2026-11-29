@@ -27,6 +27,7 @@ import {
   enqueueCollectionFieldWrite,
   FILE_LOCKED_REPORT_MS,
   hasPendingCollectionFieldWrites,
+  markNewCollectionRecord,
   RECORD_ADMISSION_WAIT_MS,
   retainedCollectionFieldWritePaths,
   resetCollectionFieldWritesForTests,
@@ -332,39 +333,75 @@ describe("retained failures", () => {
     message: "dohc could not open this file for editing.",
     reason: "The server did not start live editing for this page.",
   };
+  const OWNER_NOT_STARTED = {
+    state: "host-refused" as const,
+    message:
+      "dohc could not open this page for editing. Editing starts once the owner's dohc is online.",
+    reason: "Editing starts once the owner's dohc is online.",
+    awaitsHost: true as const,
+  };
 
-  it("keeps a new record's field edit while the owner's computer catches up, and applies it once the record opens", () => {
-    docMock.current = engineDocState({ sharedWaiting: RELAY_NOT_READY });
-    const host = render(<CollectionFieldWriteHost />);
-    enqueue();
-    expect(collectionWriteFailures()).toEqual([]);
-    expect(hasPendingCollectionFieldWrites()).toBe(true);
-    const doc = new Y.Doc();
-    try {
-      doc.getMap("frontmatter").set("id", CHANGE.recordId);
-      docMock.current = engineDocState({ available: true, doc });
-      host.rerender(<CollectionFieldWriteHost />);
-      expect(doc.getMap("frontmatter").get("status")).toBe("done");
-      settleHead(host, doc);
-      expect(hasPendingCollectionFieldWrites()).toBe(false);
+  it.each([
+    ["the relay does not know the record yet", RELAY_NOT_READY],
+    ["the owner's dohc has not started its live history", OWNER_NOT_STARTED],
+  ])(
+    "keeps a new record's field edit while %s, says it waits, and applies it once the record opens",
+    (_case, waiting) => {
+      markNewCollectionRecord("ws-1", CHANGE.recordPath);
+      docMock.current = engineDocState({ sharedWaiting: waiting });
+      const host = render(<CollectionFieldWriteHost />);
+      const status = renderHook(() => useCollectionWriteStatus("ws-1", "tasks"));
+      enqueue();
       expect(collectionWriteFailures()).toEqual([]);
-    } finally {
-      host.unmount();
-      doc.destroy();
-    }
-  });
+      expect(hasPendingCollectionFieldWrites()).toBe(true);
+      expect(status.result.current.waiting).toBe("Waiting for the owner's dohc");
+      const doc = new Y.Doc();
+      try {
+        doc.getMap("frontmatter").set("id", CHANGE.recordId);
+        docMock.current = engineDocState({ available: true, doc });
+        host.rerender(<CollectionFieldWriteHost />);
+        expect(doc.getMap("frontmatter").get("status")).toBe("done");
+        expect(status.result.current.waiting).toBeNull();
+        settleHead(host, doc);
+        expect(hasPendingCollectionFieldWrites()).toBe(false);
+        expect(collectionWriteFailures()).toEqual([]);
+      } finally {
+        host.unmount();
+        doc.destroy();
+      }
+    },
+  );
 
-  it("keeps a field edit as an unsaved change when the owner's computer never lets the record open", () => {
+  it("keeps a new record's field edit as an unsaved change when the owner's dohc never lets the record open", () => {
     vi.useFakeTimers();
+    markNewCollectionRecord("ws-1", CHANGE.recordPath);
     docMock.current = engineDocState({ sharedWaiting: RELAY_NOT_READY });
     render(<CollectionFieldWriteHost />);
+    const status = renderHook(() => useCollectionWriteStatus("ws-1", "tasks"));
     enqueue();
     act(() => vi.advanceTimersByTime(RECORD_ADMISSION_WAIT_MS - 1));
     expect(collectionWriteFailures()).toEqual([]);
     act(() => vi.advanceTimersByTime(1));
     expect(collectionWriteFailures()).toMatchObject([{ message: RELAY_NOT_READY.message }]);
+    expect(status.result.current.waiting).toBeNull();
     expect(screen.getByTestId("collection-write-retry").textContent).toBe("Try again");
   });
+
+  it.each([
+    ["the relay refuses the open", RELAY_NOT_READY],
+    ["the owner's dohc has not started its live history", OWNER_NOT_STARTED],
+  ])(
+    "keeps an existing record's field edit as an unsaved change at once when %s",
+    (_case, waiting) => {
+      docMock.current = engineDocState({ sharedWaiting: waiting });
+      render(<CollectionFieldWriteHost />);
+      const status = renderHook(() => useCollectionWriteStatus("ws-1", "tasks"));
+      enqueue();
+      expect(collectionWriteFailures()).toMatchObject([{ message: waiting.message }]);
+      expect(status.result.current.waiting).toBeNull();
+      expect(hasPendingCollectionFieldWrites()).toBe(false);
+    },
+  );
   it.each([
     "&root {id: rec-1, status: draft, score: .nan}",
     "!!map &root {id: rec-1, status: draft, score: .nan}",
