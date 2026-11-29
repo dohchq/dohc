@@ -154,7 +154,7 @@ function ChatLink(props: { href?: string; children?: ReactNode }) {
       onKeyDown={(event) => {
         if (event.key === "Enter") activate(event);
       }}
-      className="cursor-pointer text-accent underline decoration-accent/40 underline-offset-2 hover:decoration-accent"
+      className="cursor-pointer text-accent underline decoration-accent/60 underline-offset-2 hover:decoration-accent"
     >
       <InLink value={true}>{props.children}</InLink>
     </a>

@@ -239,7 +239,7 @@ body {
  * without fading, and clears when its owner removes the class at 900ms. */
 @keyframes dohc-target-flash {
   from {
-    background-color: var(--dohc-selection);
+    background-color: var(--dohc-selected);
   }
   to {
     background-color: transparent;
@@ -254,13 +254,13 @@ body {
 @media (prefers-reduced-motion: reduce) {
   :where(:root:not([data-system-reduced-motion='false']) .dohc-target-flash) {
     animation: none !important;
-    background-color: var(--dohc-selection);
+    background-color: var(--dohc-selected);
   }
 }
 
 :where(:root[data-system-reduced-motion='true'] .dohc-target-flash) {
   animation: none !important;
-  background-color: var(--dohc-selection);
+  background-color: var(--dohc-selected);
 }
 
 /* Text fields use their border and a thin underline, including borderless
@@ -438,13 +438,10 @@ table {
   cursor: default;
 }
 
-/* While another window is in front, the title bar and rail recede. */
-.dohc-window-chrome > * {
-  transition: opacity 150ms ease-out;
-}
-
-:root[data-window-inactive] .dohc-window-chrome > * {
-  opacity: 0.55;
+/* While another window is in front, the title bar and rail recede: ink
+ * steps down to muted, and everything else keeps its contrast. */
+:root[data-window-inactive] .dohc-window-chrome {
+  --dohc-ink: var(--dohc-muted);
 }
 
 /* Dialogs and error messages read like documents: a person copies what they
@@ -1635,7 +1632,7 @@ body {
 
 .dohc-notion-editor a {
   color: var(--dohc-accent);
-  text-decoration: underline 1px color-mix(in srgb, var(--dohc-accent) 40%, transparent);
+  text-decoration: underline 1px color-mix(in srgb, var(--dohc-accent) 60%, transparent);
   text-underline-offset: 3px;
 }
 

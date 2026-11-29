@@ -753,12 +753,10 @@ describe("History timeline sources", () => {
 
   it("puts the Collections that did not load first and the ones left out under them", () => {
     view({ unavailableSources: [{ datasetId: GUESTS }], omittedSources: 3 });
-    expect(screen.getByText("dohc could not load changes from Guests.").className).toContain(
-      "text-sm",
-    );
-    expect(screen.getByText(/History includes 128 of 131 Collections\./).className).toContain(
-      "text-subtle",
-    );
+    const failed = screen.getByText("dohc could not load changes from Guests.");
+    const omitted = screen.getByText(/History includes 128 of 131 Collections\./);
+    expect(failed.compareDocumentPosition(omitted) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(omitted.className).toContain("text-subtle");
     expect(screen.getByTestId("history-sources-retry")).toBeTruthy();
   });
 

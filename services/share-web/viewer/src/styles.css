@@ -15,7 +15,7 @@
   --viewer-subtle: #656155;
   --viewer-accent: #2d342e;
   --viewer-on-accent: #faf9f5;
-  --viewer-link: #2d342e;
+  --viewer-link: var(--viewer-accent);
   --viewer-agent: #666d2e;
   --viewer-warning: #855f1e;
   --viewer-danger: #9d3c28;
@@ -62,7 +62,6 @@
     --viewer-subtle: #8f8b7f;
     --viewer-accent: #d7d0c0;
     --viewer-on-accent: #131211;
-    --viewer-link: #d7d0c0;
     --viewer-agent: #c0c585;
     --viewer-warning: #d9a94e;
     --viewer-danger: #e1866c;

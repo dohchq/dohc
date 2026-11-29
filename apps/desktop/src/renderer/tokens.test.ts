@@ -449,24 +449,47 @@ describe("copies of the palette mirror tokens.ts", () => {
         "danger",
         "danger-fill",
       ],
+      shared: ["bg", "ink", "muted", "accent", "scrim", "on-danger"],
+      lightOnly: ["hover", "selected", "skeleton"],
     },
     {
       file: "../../../../services/share-web/viewer/src/styles.css",
       prefix: "--viewer-",
       dark: /@media \(prefers-color-scheme: dark\)/,
       own: ["subtle"],
+      shared: [
+        "panel",
+        "panel-2",
+        "selected",
+        "hover",
+        "line",
+        "ink",
+        "muted",
+        "accent",
+        "agent",
+        "warning",
+        "danger",
+        "danger-tint",
+        "danger-fill",
+        "on-danger",
+        "skeleton",
+        "scrim",
+      ],
+      aliases: ["--viewer-link: var(--viewer-accent);"],
     },
     {
       file: "../../../site/styles.css",
       prefix: "--",
       dark: /\[data-theme='dark'\] \{/,
       own: ["bg", "panel", "panel-2", "line", "ink", "muted", "subtle"],
+      shared: ["accent"],
     },
     {
       file: "../workspaces/datasetFormStyles.ts",
       prefix: "--",
       dark: /@media \(prefers-color-scheme: dark\)/,
       own: [],
+      shared: ["bg", "panel", "ink", "muted", "line", "accent", "danger"],
     },
   ];
 
@@ -475,11 +498,12 @@ describe("copies of the palette mirror tokens.ts", () => {
       const css = readFileSync(new URL(copy.file, import.meta.url), "utf8");
       const darkAt = css.search(copy.dark);
       expect(darkAt).toBeGreaterThan(0);
-      let checked = 0;
-      for (const [mode, block] of [
-        ["light", firstBlock(css, css.indexOf(":root"))],
-        ["dark", firstBlock(css, darkAt)],
-      ] as const) {
+      const checked = { light: [] as string[], dark: [] as string[] };
+      const blocks = {
+        light: firstBlock(css, css.indexOf(":root")),
+        dark: firstBlock(css, darkAt),
+      };
+      for (const [mode, block] of Object.entries(blocks) as ["light" | "dark", string][]) {
         for (const [, name, value] of block.matchAll(/(--[a-z0-9-]+):\s*([^;]+);/g)) {
           const role = name!.slice(copy.prefix.length);
           const key = keyOf[`--dohc-${role}`];
@@ -488,10 +512,17 @@ describe("copies of the palette mirror tokens.ts", () => {
             value!.trim().replaceAll(`var(${copy.prefix}`, "var(--dohc-"),
             `${name} (${mode})`,
           ).toBe(palette[mode][key]);
-          checked += 1;
+          checked[mode].push(role);
         }
       }
-      expect(checked).toBeGreaterThan(1);
+      expect(checked.light.toSorted()).toEqual(
+        [...copy.shared, ...(copy.lightOnly ?? [])].toSorted(),
+      );
+      expect(checked.dark.toSorted()).toEqual(copy.shared.toSorted());
+      for (const alias of copy.aliases ?? []) {
+        expect(blocks.light).toContain(alias);
+        expect(blocks.dark).not.toContain(alias.slice(0, alias.indexOf(":")));
+      }
     });
   }
 
