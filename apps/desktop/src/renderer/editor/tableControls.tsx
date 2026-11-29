@@ -1621,7 +1621,6 @@ function isTableNode(node: { type: { name: string } }): boolean {
 // table moves, and a position captured at build time would go stale.
 type WidgetPos = () => number | undefined;
 
-// Places a widget at `pos` for a control that acts on `anchor`.
 function tableMenuDecoration(runtime: TableControlsRuntime, cellPos: number): Decoration {
   return widgetDecoration(
     cellPos + 1,
@@ -1631,6 +1630,7 @@ function tableMenuDecoration(runtime: TableControlsRuntime, cellPos: number): De
   );
 }
 
+// Places a widget at `pos` for a control that acts on `anchor`.
 function widgetDecoration(
   pos: number,
   anchor: number,

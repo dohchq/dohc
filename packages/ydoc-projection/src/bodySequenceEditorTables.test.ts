@@ -391,6 +391,40 @@ describe("an uneven table a person evens out", () => {
     a.expectMirror();
   });
 
+  it.each([
+    [
+      "a cell three rows tall over a cell two columns wide",
+      [
+        ["a", "b", "c"],
+        ["x", "e"],
+        ["f", "g"],
+      ],
+      { b: { rowspan: 3 }, f: { colspan: 2 } },
+    ],
+    [
+      "two cells two rows tall over a cell three columns wide",
+      [["a", "b", "c"], ["d"]],
+      { b: { rowspan: 2 }, c: { rowspan: 2 }, d: { colspan: 3 } },
+    ],
+  ])("evens out at one go a table where %s overlap", (_name, rows, spans) => {
+    const frames: Frame[] = [
+      ["TB", "table"],
+      ...rows.flatMap((row, at): Frame[] => [
+        [`R${String(at)}`, "tableRow"],
+        ...row.map((text): Frame => [text, "tableCell", spans[text as keyof typeof spans] ?? {}]),
+      ]),
+    ];
+    const lines = rows.flatMap((row, at) =>
+      row.map((text): Row => [["TB", `R${String(at)}`, text], text]),
+    );
+    const a = person(noteIn(frames, lines), 10);
+    expect(isUnevenTable(a.view.state.doc.child(0))).toBe(true);
+    expect(evenOut(a, 0)).toBe(true);
+    expect(isUnevenTable(a.view.state.doc.child(0))).toBe(false);
+    expect(a.sent).toHaveLength(1);
+    a.expectMirror();
+  });
+
   it("does nothing to an even table or what is no table", () => {
     const a = person(even, 10);
     for (const pos of [a.view.state.doc.child(0).nodeSize, 0]) expect(evenOut(a, pos)).toBe(false);
