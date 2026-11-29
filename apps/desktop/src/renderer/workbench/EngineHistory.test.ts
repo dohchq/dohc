@@ -7,6 +7,7 @@ import {
   engineOriginLabel,
   momentDescription,
   fileMomentSteps,
+  fileMomentSummary,
   groupAgentAuthorName,
   groupTimeline,
   collectionListPhrase,
@@ -35,6 +36,12 @@ describe("engineMomentSummary", () => {
     expect(
       engineMomentSummary(moment({ id: "m2", summary: "Changed while dohc was closed" })),
     ).toBe("Changed while dohc was closed");
+  });
+
+  it("names the file in a stored summary by the display rule, in both Histories", () => {
+    const restored = moment({ id: "m1", summary: "Restored notes/plan.md" });
+    expect(engineMomentSummary(restored)).toBe("Restored notes/plan");
+    expect(fileMomentSummary(restored)).toBe("Restored notes/plan");
   });
 
   it("names only the admitted after path for a rename", () => {

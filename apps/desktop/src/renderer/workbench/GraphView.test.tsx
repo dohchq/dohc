@@ -303,6 +303,7 @@ describe("GraphView", () => {
           title: path,
           incoming: 0,
           outgoing: 0,
+          indexTitle: path === "gamma.md" ? "Annual expedition agenda" : undefined,
         }) satisfies GraphNode,
     );
     const lagging = {
@@ -318,6 +319,7 @@ describe("GraphView", () => {
     expect(searchMatches(lagging, "gam").map(({ node, index }) => [node.path, index])).toEqual([
       ["gamma.md", 1],
     ]);
+    expect(searchMatches(lagging, "expedition").map(({ node }) => node.path)).toEqual(["gamma.md"]);
     expect(searchMatches(lagging, "zzz")).toEqual([]);
     expect(searchMatches(lagging, "  ")).toEqual([]);
     expect(searchMatches(lagging, "A", 1).map(({ node }) => node.path)).toEqual(["alpha.md"]);

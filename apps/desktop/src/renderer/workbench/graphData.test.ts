@@ -45,6 +45,7 @@ describe("graph walk accumulation", () => {
     expect(last.nodes.find((n) => n.path === "b.md")).toMatchObject({
       title: "b",
       objectId: "b",
+      indexTitle: "A heading in b",
       incoming: 1,
       outgoing: 1,
     });

@@ -112,6 +112,14 @@ export function HistoryPaused(props: { testId: string; className?: string }) {
   );
 }
 
+function writtenSummary(summary: string, path: string): string {
+  const written = basenameOf(path);
+  const at = summary.lastIndexOf(written);
+  return at < 0
+    ? summary
+    : `${summary.slice(0, at)}${fileDisplayName(path)}${summary.slice(at + written.length)}`;
+}
+
 // The list label for one moment: its real engine summary when it has one,
 // else calm product copy derived from the operation.
 export function engineMomentSummary(
@@ -124,13 +132,7 @@ export function engineMomentSummary(
   if (moment.origin === "restore" && moment.correlationId?.startsWith("restore-agent-run-")) {
     return "Undid agent run";
   }
-  if (moment.summary) {
-    const written = basenameOf(moment.path);
-    const at = moment.summary.lastIndexOf(written);
-    return at < 0
-      ? moment.summary
-      : `${moment.summary.slice(0, at)}${fileDisplayName(moment.path)}${moment.summary.slice(at + written.length)}`;
-  }
+  if (moment.summary) return writtenSummary(moment.summary, moment.path);
   if (moment.operation === "rename") return `Renamed to ${fileDisplayName(moment.path)}`;
   if (moment.operation === "delete") return `Deleted ${fileDisplayName(moment.path)}`;
   if (moment.contentKind === "binary") {
@@ -718,7 +720,7 @@ export function OriginMark(props: { moment: CreditedMoment }) {
 export function fileMomentSummary(
   moment: Pick<EngineMomentRecord, "summary" | "operation" | "path">,
 ): string {
-  if (moment.summary) return moment.summary;
+  if (moment.summary) return writtenSummary(moment.summary, moment.path);
   if (moment.operation === "rename") return `Renamed to ${fileDisplayName(moment.path)}`;
   return moment.operation === "delete" ? "Deleted" : "Edited";
 }

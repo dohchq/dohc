@@ -117,7 +117,9 @@ type GraphViewModel = {
 
 function matchesSearch(node: GraphNode, query: string): boolean {
   return (
-    node.title.toLocaleLowerCase().includes(query) || node.path.toLocaleLowerCase().includes(query)
+    node.title.toLocaleLowerCase().includes(query) ||
+    node.path.toLocaleLowerCase().includes(query) ||
+    (node.kind === "file" && !!node.indexTitle?.toLocaleLowerCase().includes(query))
   );
 }
 
