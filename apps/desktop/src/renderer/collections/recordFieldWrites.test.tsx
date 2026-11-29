@@ -358,6 +358,12 @@ describe("retained failures", () => {
     state: "failed" as const,
     message: "dohc could not open this file for editing.",
     reason: "The server did not start live editing for this page.",
+    relayNotReady: true as const,
+  };
+  const CONNECTION_LOST = {
+    state: "failed" as const,
+    message: "dohc could not connect. Check your connection.",
+    reason: "dohc could not connect to the server. Check your connection.",
   };
   const OWNER_NOT_STARTED = {
     state: "host-refused" as const,
@@ -409,6 +415,16 @@ describe("retained failures", () => {
     expect(collectionWriteFailures()).toMatchObject([{ message: RELAY_NOT_READY.message }]);
     expect(status.result.current.waiting).toBeNull();
     expect(screen.getByTestId("collection-write-retry").textContent).toBe("Try again");
+  });
+
+  it("keeps a new record's field edit as an unsaved change at once when the connection is lost, without saying it waits", () => {
+    docMock.current = engineDocState({ sharedWaiting: CONNECTION_LOST });
+    render(<CollectionFieldWriteHost />);
+    const status = renderHook(() => useCollectionWriteStatus("ws-1", "tasks"));
+    enqueueNewRecord();
+    expect(collectionWriteFailures()).toMatchObject([{ message: CONNECTION_LOST.message }]);
+    expect(status.result.current.waiting).toBeNull();
+    expect(hasPendingCollectionFieldWrites()).toBe(false);
   });
 
   it.each([
