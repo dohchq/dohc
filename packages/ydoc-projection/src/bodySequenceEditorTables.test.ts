@@ -406,6 +406,14 @@ describe("an uneven table a person evens out", () => {
       [["a", "b", "c"], ["d"]],
       { b: { rowspan: 2 }, c: { rowspan: 2 }, d: { colspan: 3 } },
     ],
+    [
+      "a cell two columns wide and two rows tall over cells five and three columns wide",
+      [
+        ["a", "b"],
+        ["c", "d"],
+      ],
+      { a: { colspan: 2, rowspan: 2 }, b: { colspan: 2 }, c: { colspan: 5 }, d: { colspan: 3 } },
+    ],
   ])("evens out at one go a table where %s overlap", (_name, rows, spans) => {
     const frames: Frame[] = [
       ["TB", "table"],

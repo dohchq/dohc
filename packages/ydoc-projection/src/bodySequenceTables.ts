@@ -27,15 +27,14 @@ export function inUnevenTable($pos: ResolvedPos): boolean {
   return false;
 }
 
-const REPAIR_PASSES = 8;
-
 /**
  * Evens out the uneven table at `pos`, as `prosemirror-tables` would, and leaves the tables inside
  * it as they are: each short row gets empty cells, and a cell that overlaps another gives up the
  * columns it overlaps. One such repair can leave rows short where cells overlapped, so it repairs
- * the table again until it is even. It is a person's own change, written, shown and undone like
- * any other. When two people do it at once, a row can end up a cell long, and doing it again
- * evens the table out. False when no uneven table starts at `pos`.
+ * the table again until it is even, or until a repair changes nothing. It is a person's own
+ * change, written, shown and undone like any other. When two people do it at once, a row can end
+ * up a cell long, and doing it again evens the table out. False when no uneven table starts at
+ * `pos`.
  */
 export function evenOutTable(pos: number): Command {
   return (state, dispatch) => {
@@ -45,16 +44,13 @@ export function evenOutTable(pos: number): Command {
     const holding = (node: ProseMirrorNode) =>
       EditorState.create({ doc: state.schema.topNodeType.create(null, node) });
     const tr = state.tr;
-    let now = table;
-    for (
-      let pass = 0;
-      pass < REPAIR_PASSES && now.type === table.type && isUnevenTable(now);
-      pass++
-    ) {
+    let now: ProseMirrorNode | null = table;
+    while (now?.type === table.type && isUnevenTable(now)) {
       const rowsAsTheyAre = now.type.create(now.attrs, now.content, now.marks);
-      const fixed = fixTables(holding(now), holding(rowsAsTheyAre))!;
+      const fixed = fixTables(holding(now), holding(rowsAsTheyAre));
+      if (!fixed?.docChanged) break;
       for (const step of fixed.steps) tr.step(step.map(StepMap.offset(pos))!);
-      now = fixed.doc.firstChild!;
+      now = fixed.doc.firstChild;
     }
     dispatch(tr.scrollIntoView());
     return true;
