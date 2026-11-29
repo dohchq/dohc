@@ -1854,9 +1854,17 @@ type Copy = {
   longer: number;
 };
 
+/**
+ * A copy of the whole note to try a write on. It keeps the content of what it held from the start
+ * when the trial deletes it: Yjs merges that with the deleted items next to it one by one, which
+ * takes seconds for letters written apart. The trial's change holds only new items, and those it
+ * still collects, so the change is the one the note would make.
+ */
 function copyOfNote({ sequence, reader }: BodyWriting, transactions: readonly Transform[]): Copy {
-  const copy = new Y.Doc();
+  let held = new Map<number, number>();
+  const copy = new Y.Doc({ gcFilter: (item) => item.id.clock >= (held.get(item.id.client) ?? 0) });
   Y.applyUpdate(copy, Y.encodeStateAsUpdate(sequence.doc!));
+  held = Y.decodeStateVector(Y.encodeStateVector(copy));
   copy.clientID = sequence.doc!.clientID;
   const copied = copy.getText(BODY_SEQUENCE_FIELD);
   const records = copy.getMap(BODY_CONTAINERS_FIELD);

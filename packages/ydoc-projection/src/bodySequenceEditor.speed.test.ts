@@ -5,13 +5,14 @@ import { lift, wrapIn } from "@tiptap/pm/commands";
 import { liftListItem, wrapInList } from "@tiptap/pm/schema-list";
 import { EditorState, TextSelection, type Command } from "@tiptap/pm/state";
 import { addColumnAfter, setCellAttr } from "@tiptap/pm/tables";
-import { dropPoint } from "@tiptap/pm/transform";
+import { dropPoint, Transform } from "@tiptap/pm/transform";
 import type { EditorView } from "@tiptap/pm/view";
 import { bodySequenceAnchor, bodySequencePlugin } from "./bodySequenceEditor.js";
 import { toggleListCommand } from "./browser-editor.js";
 import { recordsOfContainer } from "./bodySequenceGrammar.js";
 import { bodySequenceChangeLimit, bodySequenceChangeSize } from "./bodySequenceIntake.js";
 import { createBodyReader } from "./bodySequenceReading.js";
+import { howToWriteOrWhy } from "./bodySequenceWriting.js";
 import { WORKER_LIVE_VALIDATION_POLICY } from "./liveValidationPolicy.js";
 import {
   boundary,
@@ -584,4 +585,42 @@ it("reads a column of a 10,000-row table aligned by someone else in time, as the
     ).toBe(align);
   }
   console.log(report.join("\n"));
+});
+
+it("refuses deleting 25 lines whose letters were written apart, each a made bold, in time, naming the room's limit", () => {
+  const lines = 25;
+  const pairs = 1_001;
+  const apart = noteOf(({ sequence }) => {
+    sequence.applyDelta([
+      ...Array.from({ length: lines }, () => [
+        { insert: boundary() },
+        { insert: "a?b?".repeat(pairs) },
+      ]).flat(),
+      { insert: boundary() },
+      { insert: "after" },
+    ]);
+    const each = (pair: { retain: number; attributes?: object }[]) =>
+      Array.from({ length: lines }, () => [
+        { retain: 1 },
+        ...Array.from({ length: pairs }, () => pair).flat(),
+      ]).flat();
+    sequence.applyDelta(
+      each([{ retain: 1 }, { delete: 1 } as never, { retain: 1 }, { delete: 1 } as never]),
+    );
+    sequence.applyDelta(each([{ retain: 1, attributes: { bold: {} } }, { retain: 1 }]));
+  });
+  const base = page(apart, 64);
+  const reader = createBodyReader(schema, base.sequence, base.containers);
+  const { doc } = reader.reading();
+  const deleted = new Transform(doc).delete(0, doc.content.size - doc.lastChild!.nodeSize);
+  const start = performance.now();
+  const how = howToWriteOrWhy({ sequence: base.sequence, reader }, [deleted]);
+  const took = performance.now() - start;
+  console.log(`25 lines whose letters were written apart, deleted: ${took.toFixed(0)} ms`);
+  expect(how).toEqual({
+    refused: "limit",
+    limit:
+      "One change to a note holds at most 100,000 items, counting two more for each range it deletes, which can split one. This one holds 100,102.",
+  });
+  expect(took).toBeLessThan(2_000);
 });
