@@ -9,6 +9,7 @@ use std::fs::File;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::thread::JoinHandle;
 
 const WORKERS: usize = 64;
 const BYTE_BUDGET: usize = 64 << 20;
@@ -22,6 +23,8 @@ const BYTE_BUDGET: usize = 64 << 20;
 pub struct PreparedTemps {
     temps: RefCell<HashMap<String, PreparedTemp>>,
 }
+
+type Written = (String, PreparedTemp, Option<Flushed>);
 
 struct PreparedTemp {
     path: PathBuf,
@@ -51,8 +54,8 @@ type TargetStamp = Option<Stamp>;
 #[cfg(windows)]
 type TargetStamp = Option<i64>;
 
-struct Work<'a> {
-    job: &'a MaterializationJob,
+struct Work {
+    job_id: String,
     target: PathBuf,
     content: Vec<u8>,
 }
@@ -74,7 +77,7 @@ impl PreparedTemps {
             return prepared;
         };
         let mut budget = BYTE_BUDGET;
-        let work: Vec<Work<'_>> = jobs
+        let work: Vec<Work> = jobs
             .iter()
             .filter_map(|&job| {
                 if job.operation != MaterializationOperation::Write
@@ -91,7 +94,7 @@ impl PreparedTemps {
                 }
                 budget -= content.len();
                 Some(Work {
-                    job,
+                    job_id: job.job_id.clone(),
                     target,
                     content,
                 })
@@ -129,6 +132,50 @@ impl PreparedTemps {
         prepared
     }
 
+    /// Start writing and flushing, on a thread of its own, the temp for the
+    /// write that job `job_id` will make of `content` at `target_path`, so
+    /// the caller can commit that job meanwhile. Nothing starts for a path
+    /// [`prepare`](Self::prepare) would leave out.
+    pub fn start(
+        store: &EngineStore,
+        root: &Path,
+        job_id: String,
+        target_path: &str,
+        content: Vec<u8>,
+        policy: DurabilityPolicy,
+    ) -> Option<PendingTemp> {
+        if store.is_passive()
+            || crate::floor::names_os_metadata(target_path)
+            || crate::policy::normalized_path_is_secret(target_path)
+            || content.len() > MAX_MATERIALIZE_BYTES
+        {
+            return None;
+        }
+        let root = std::fs::canonicalize(root).ok()?;
+        let target = resolve_target(&root, target_path).ok()?;
+        let flusher = policy.fsync_file.then(|| store.file_flusher());
+        let work = Work {
+            job_id: job_id.clone(),
+            target,
+            content,
+        };
+        let thread = std::thread::Builder::new()
+            .name("dohc-temp-flush".into())
+            .spawn(move || {
+                let (_, temp, flushed) = prepare_one(&root, &work, flusher)?;
+                Some((
+                    dohc_engine_storage::hex_sha256(&work.content),
+                    temp,
+                    flushed,
+                ))
+            })
+            .ok()?;
+        Some(PendingTemp {
+            job_id,
+            thread: Some(thread),
+        })
+    }
+
     /// Whether `job_id` has at `tmp` the file prepared and flushed for it,
     /// unchanged since, and `target` is as it was then. Any other file there
     /// is left for the job to replace.
@@ -158,11 +205,49 @@ impl Drop for PreparedTemps {
     }
 }
 
-fn prepare_one(
-    root: &Path,
-    work: &Work<'_>,
-    flusher: Option<FileFlusher>,
-) -> Option<(String, PreparedTemp, Option<Flushed>)> {
+/// A temp [`PreparedTemps::start`] is writing and flushing. Dropping it waits
+/// for the thread and removes the temp.
+pub struct PendingTemp {
+    job_id: String,
+    thread: Option<JoinHandle<Option<Written>>>,
+}
+
+impl PendingTemp {
+    /// Wait for the temp, and hold it for `job` when that is the job it was
+    /// written for and it holds exactly that job's content.
+    pub fn finish(mut self, store: &EngineStore, job: &MaterializationJob) -> PreparedTemps {
+        let prepared = PreparedTemps::default();
+        if let Some((sha256, temp, flushed)) = self.join() {
+            if job.job_id == self.job_id
+                && job.operation == MaterializationOperation::Write
+                && job.content_sha256 == sha256
+                && matches!(store.staging_location(&job.job_id), Ok(None))
+            {
+                if let Some(flushed) = flushed {
+                    store.record_flush(flushed);
+                }
+                prepared.temps.borrow_mut().insert(job.job_id.clone(), temp);
+            } else {
+                remove_if_unchanged(&temp.path, temp.stamp);
+            }
+        }
+        prepared
+    }
+
+    fn join(&mut self) -> Option<Written> {
+        self.thread.take()?.join().ok().flatten()
+    }
+}
+
+impl Drop for PendingTemp {
+    fn drop(&mut self) {
+        if let Some((_, temp, _)) = self.join() {
+            remove_if_unchanged(&temp.path, temp.stamp);
+        }
+    }
+}
+
+fn prepare_one(root: &Path, work: &Work, flusher: Option<FileFlusher>) -> Option<Written> {
     walk_target_components(
         root,
         work.target.parent()?,
@@ -178,14 +263,14 @@ fn prepare_one(
         _ => return None,
     }
     let target = target_stamp(&work.target);
-    let path = temp_sibling(&work.target, &work.job.job_id);
+    let path = temp_sibling(&work.target, &work.job_id);
     let file = write_temp(&work.target, &path, &work.content, false).ok()?;
     let flushed = flusher.map(|flusher| flusher.flush(&file)).transpose();
     let stamp = file_stamp(&file);
     drop(file);
     match (flushed, stamp) {
         (Ok(flushed), Some(stamp)) => Some((
-            work.job.job_id.clone(),
+            work.job_id.clone(),
             PreparedTemp {
                 path,
                 stamp,
