@@ -40,14 +40,19 @@ export function writeHeldCharacters(
   judged = false,
 ): { written: string; strands: boolean } {
   const holds = tokens.held.size > 0 && markdown.includes("DOHCHELD");
-  if (!holds && !(judged && /[*_~]/u.test(markdown))) return { written: markdown, strands: false };
+  const addresses =
+    judged && (markdown.includes("++") || markdown.includes("==")) && markdown.includes("](");
+  if (!holds && !addresses && !(judged && /[*_~]/u.test(markdown))) {
+    return { written: markdown, strands: false };
+  }
   const cells = cellsOf(markdown, tokens);
   if (cells === undefined) return { written: writtenAsTyped(markdown, tokens), strands: false };
   const escaped = new Set<number>();
   escapeBackticksBesideCode(cells, escaped);
   escapeMarkerRuns(cells, escaped);
-  const strands = escapePairs(cells, escaped);
-  if (strands === undefined) return { written: writtenAsTyped(markdown, tokens), strands: false };
+  const paired = escapePairs(cells, escaped);
+  if (paired === undefined) return { written: writtenAsTyped(markdown, tokens), strands: false };
+  const strands = paired || (addresses && closesInAddress(cells));
   if (!holds) return { written: markdown, strands };
   const decided = new Map<number, string>();
   cells.forEach((cell, index) => {
@@ -66,6 +71,19 @@ export function writeHeldCharacters(
     return written;
   });
   return { written, strands };
+}
+
+function closesInAddress(cells: Cell[]): boolean {
+  const open = new Set<string>();
+  for (const cell of cells) {
+    if (cell.kind !== "opaque") continue;
+    if (cell.written === "++" || cell.written === "==") {
+      if (!open.delete(cell.written)) open.add(cell.written);
+    } else if (cell.written.startsWith("](")) {
+      for (const delimiter of open) if (cell.written.includes(delimiter)) return true;
+    }
+  }
+  return false;
 }
 
 function writtenAsTyped(markdown: string, tokens: InlineTokens): string {

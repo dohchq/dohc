@@ -11301,6 +11301,58 @@ mod projection_tests {
     }
 
     #[test]
+    fn a_link_whose_address_holds_the_delimiter_around_it_is_written_so_it_reads_back() {
+        let linked = |names: &[&str], href: &str| {
+            let mut attrs = marks(names);
+            attrs.insert("link".into(), json_to_any(&json!({ "href": href })));
+            attrs
+        };
+        let underline = || marks(&["underline"]);
+        let highlight = || marks(&["highlight"]);
+        let cases: Vec<(Vec<(&str, Attrs)>, &str)> = vec![
+            (
+                vec![
+                    ("a", underline()),
+                    ("b", linked(&["underline"], "x++y")),
+                    ("c", underline()),
+                ],
+                "++a++[++b++](x++y)++c++\n",
+            ),
+            (
+                vec![
+                    ("a", highlight()),
+                    ("b", linked(&["highlight"], "https://e.example/?t=YQ==")),
+                    ("c", highlight()),
+                ],
+                "==a==[==b==](https://e.example/?t=YQ==)==c==\n",
+            ),
+            (
+                vec![("b", linked(&["highlight"], "==y")), ("c", highlight())],
+                "[==b==](==y)==c==\n",
+            ),
+            (
+                vec![
+                    ("a", marks(&["bold", "underline"])),
+                    ("b", linked(&["bold", "underline"], "x++y")),
+                    ("c", underline()),
+                ],
+                "++**a**++[++**b**++](x++y)++c++\n",
+            ),
+            (
+                vec![
+                    ("a", underline()),
+                    ("b", linked(&["underline"], "x==y")),
+                    ("c", underline()),
+                ],
+                "++a[b](x==y)c++\n",
+            ),
+        ];
+        for (runs, expected) in cases {
+            assert_eq!(paragraph_markdown(runs), expected);
+        }
+    }
+
+    #[test]
     fn a_paragraph_without_other_marks_keeps_its_typed_bytes() {
         let plain = Attrs::new;
         let cases: Vec<(Vec<(&str, Attrs)>, &str)> = vec![

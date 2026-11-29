@@ -187,9 +187,15 @@ enum Side {
 
 pub(super) fn write_held_characters(markdown: String, judged: bool) -> ProjectionResult<Written> {
     let holds = markdown.contains(TYPED);
-    let (decided, strands) = if holds || (judged && markdown.contains(['*', '_', '~'])) {
+    let addresses =
+        judged && (markdown.contains("++") || markdown.contains("==")) && markdown.contains("](");
+    let (decided, strands) = if holds || addresses || (judged && markdown.contains(['*', '_', '~']))
+    {
         cells_of(&markdown)
-            .and_then(|cells| decide(&cells, holds))
+            .and_then(|cells| {
+                let (decided, paired) = decide(&cells, holds)?;
+                Some((decided, paired || (addresses && closes_in_address(&cells))))
+            })
             .map_or((None, false), |(decided, strands)| (Some(decided), strands))
     } else {
         (Some(Vec::new()), false)
@@ -237,6 +243,28 @@ pub(super) fn write_held_characters(markdown: String, judged: bool) -> Projectio
 pub(super) struct Written {
     pub(super) text: String,
     pub(super) strands: bool,
+}
+
+fn closes_in_address(cells: &[Cell]) -> bool {
+    let mut open: Vec<&str> = Vec::new();
+    for cell in cells {
+        let Cell::Opaque { written, .. } = cell else {
+            continue;
+        };
+        if written == "++" || written == "==" {
+            match open.iter().position(|delimiter| delimiter == written) {
+                Some(at) => {
+                    open.remove(at);
+                }
+                None => open.push(written),
+            }
+        } else if written.starts_with("](")
+            && open.iter().any(|delimiter| written.contains(delimiter))
+        {
+            return true;
+        }
+    }
+    false
 }
 
 fn decide(cells: &[Cell], holds: bool) -> Option<(Vec<Option<String>>, bool)> {
