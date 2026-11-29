@@ -2,8 +2,8 @@
 // static files. .github/workflows/site-deploy.yml deploys it from main.
 // An unknown path gets 404.html with a 404 status. src/worker.ts runs first
 // for /discord and /discord/ (Discord invite), /ingest/* (site analytics),
-// /telemetry/* (desktop and Drive batch proxy), and /docs/* and /examples/*
-// (Accept: text/markdown negotiation for coding agents).
+// /telemetry/* (desktop and Drive batch proxy), and /docs/*, /examples/*, and
+// /engineering/* (Accept: text/markdown negotiation for coding agents).
 {
   "name": "dohc-site",
   "compatibility_date": "2026-10-22",
@@ -22,7 +22,8 @@
       "/docs/*",
       "/examples",
       "/examples.md",
-      "/examples/*"
+      "/examples/*",
+      "/engineering/*"
     ]
   }
 }

@@ -1,6 +1,6 @@
 # dohc
 
-> dohc (`https://dohc.computer`, `https://github.com/dohchq/dohc`) is a free, open-source, local-first desktop app and runtime for small personal apps. Open any ordinary folder on disk as a workspace to build, run, and share web apps alongside plain Markdown pages, Excalidraw sketches, structured Collections, automations, version history, and chat with your own coding agents (Claude Code, Codex, OpenCode, OpenClaw, or any CLI/MCP tool). Every `/docs` and `/examples` URL also serves clean Markdown when requested with `Accept: text/markdown` or a `.md` extension.
+> dohc (`https://dohc.computer`, `https://github.com/dohchq/dohc`) is a free, open-source, local-first desktop app and runtime for small personal apps. Open any ordinary folder on disk as a workspace to build, run, and share web apps alongside plain Markdown pages, Excalidraw sketches, structured Collections, automations, version history, and chat with your own coding agents (Claude Code, Codex, OpenCode, OpenClaw, or any CLI/MCP tool). Every hosted page under `/docs`, `/examples`, and `/engineering/sandboxed-personal-apps` also serves clean Markdown when requested with `Accept: text/markdown` or a `.md` extension.
 
 ## Key facts
 
@@ -52,4 +52,5 @@ The desktop MCP server registers over 75 tools, including sync recovery and shar
 - [Self-hosting guide](https://dohc.computer/docs/self-host): Run your own sync and sharing server.
 - [Self-hosted backup and recovery](https://dohc.computer/docs/self-host-recovery): Encrypted snapshots, continuity checks, salvage, and host migration.
 - [Usage and error reports](https://dohc.computer/docs/usage-and-error-reports): Optional desktop telemetry disclosures and opt-out settings.
+- [How dohc isolates workspace apps](https://dohc.computer/engineering/sandboxed-personal-apps): Compiler containment (Seatbelt, Landlock + seccomp, Windows Job Objects), sandboxed `srcdoc` iframes, QuickJS Wasm SQLite operations, Member app dual-reach rules, and write-only host-pinned secrets.
 - [Runnable examples](https://dohc.computer/examples): Working workspace apps including [Accounting](https://dohc.computer/examples/accounting), [Fundraiser](https://dohc.computer/examples/fundraiser), [Team roadmap](https://dohc.computer/examples/team-roadmap), [Lightbox](https://dohc.computer/examples/lightbox), and [SignalBook](https://dohc.computer/examples/quant-workbench).
