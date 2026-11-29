@@ -157,11 +157,10 @@ export const linkFlow = (edge: GraphEdge) =>
       ? LINK_FLOW.chat
       : edge.kind.startsWith("automation-")
         ? LINK_FLOW.automation
-        : edge.kind === "relation" ||
-            (edge.kind === "app-uses-data" && edge.approval === "approved")
-          ? LINK_FLOW.data
-          : edge.kind === "wikilink" || edge.kind === "markdown"
-            ? LINK_FLOW.link
+        : linkStyle(edge) === LINK_STYLE.prose
+          ? LINK_FLOW.link
+          : edge.kind === "relation" || edge.approval === "approved"
+            ? LINK_FLOW.data
             : LINK_FLOW.still;
 
 export const detectApprovedEdges = (

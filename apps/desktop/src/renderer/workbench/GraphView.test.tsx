@@ -1153,8 +1153,8 @@ describe("structural kind hues and approval surge", () => {
     expect(flow("app-uses-data", "requested")).toBe(LINK_FLOW.pending);
     expect(flow("chat-mentions-file")).toBe(LINK_FLOW.chat);
     expect(flow("chat-mentions-heading")).toBe(LINK_FLOW.chat);
-    expect(flow("heading-in-file")).toBe(LINK_FLOW.still);
-    expect(flow("record-in-collection")).toBe(LINK_FLOW.still);
+    expect(flow("heading-in-file")).toBe(LINK_FLOW.link);
+    expect(flow("record-in-collection")).toBe(LINK_FLOW.link);
   });
 
   it("detects approved edges and gates the live surge on onLocalAppsChanged", async () => {

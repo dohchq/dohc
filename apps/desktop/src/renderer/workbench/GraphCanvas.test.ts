@@ -439,6 +439,52 @@ describe("createGraphRenderer visual behaviours", () => {
     renderer.destroy();
   });
 
+  it("stops ambient motion when its only link passes outside a corner of the view", () => {
+    const env = setupRendererEnv();
+    const { canvas, calls, fire } = env.makeCanvas();
+    const renderer = createGraphRenderer(canvas, "bg", { open: vi.fn(), settled: vi.fn() });
+    renderer.resize(400, 300);
+    renderer.setModel({
+      nodes: [
+        { path: "a.md", title: "A", kind: "Page", shape: "circle", degree: 1 },
+        { path: "b.md", title: "B", kind: "Page", shape: "circle", degree: 1 },
+      ],
+      links: [[0, 1, LINK_STYLE.prose, LINK_FLOW.link]],
+    });
+    const motion = (value: "live" | "ambient") =>
+      renderer.setOptions({
+        display: { ...DEFAULT_DISPLAY, arrows: false, motion: value },
+        forces: { center: 0.25, repel: 0.5, link: 0.4, distance: 0.5 },
+        local: false,
+      });
+    motion("live");
+    renderer.zoomBy(4);
+    env.drain();
+    const segment = () => {
+      const i = calls.findLastIndex((c, j) => c.op === "lineTo" && calls[j - 1]?.op === "moveTo");
+      return [...calls[i - 1]!.args, ...calls[i]!.args] as number[];
+    };
+    const [x1, y1, x2, y2] = segment() as [number, number, number, number];
+    const length = Math.hypot(x2 - x1, y2 - y1);
+    const [ux, uy] = [(x2 - x1) / length, (y2 - y1) / length];
+    const corner = ux * uy < 0 ? [0, 0] : [400, 0];
+    const outward = (corner[0]! - 200) * -uy + (corner[1]! - 150) * ux > 0 ? 1 : -1;
+    const shiftX = corner[0]! - uy * outward * 10 - (x1 + x2) / 2;
+    const shiftY = corner[1]! + ux * outward * 10 - (y1 + y2) / 2;
+    const grab = [x1 + x2 > 400 ? 20 : 380, y1 + y2 > 300 ? 20 : 280] as const;
+    fire("pointerdown", { button: 0, pointerId: 1, clientX: grab[0], clientY: grab[1] });
+    fire("pointermove", { pointerId: 1, clientX: grab[0] + shiftX, clientY: grab[1] + shiftY });
+    fire("pointerup", { pointerId: 1 });
+    env.drain();
+    const [a1, b1, a2, b2] = segment() as [number, number, number, number];
+    expect(Math.min(a1, a2) < 400 && Math.max(a1, a2) > 0).toBe(true);
+    expect(Math.min(b1, b2) < 300 && Math.max(b1, b2) > 0).toBe(true);
+    motion("ambient");
+    expect(env.drain(60)).toBeLessThan(60);
+    expect(env.pending()).toBe(0);
+    renderer.destroy();
+  });
+
   it("draws curved structural/pending links, obeys display.arrows=false, and restores label stroke state after lit pill", () => {
     const env = setupRendererEnv();
     const { canvas, calls } = env.makeCanvas();

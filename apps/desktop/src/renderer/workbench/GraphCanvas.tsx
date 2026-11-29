@@ -651,7 +651,7 @@ export function createGraphRenderer(
     surgeStart = ss;
     if (surgeProgress < 0) surgeEdges = [];
     let moving = false;
-    const flowing = ambient() && ctx !== null;
+    const flowing = ambient();
     if (!flowing) scene = null;
     if (flowing && !scene) {
       const layer = () => {
@@ -760,6 +760,13 @@ export function createGraphRenderer(
         (y1 > height && y2 > height)
       )
         continue;
+      const curved = visuals.isCurvedEdge(useCurved, style[l]!);
+      const side = (x: number, y: number) => Math.sign((x2 - x1) * (y - y1) - (y2 - y1) * (x - x1));
+      if (
+        !curved &&
+        Math.abs(side(0, 0) + side(width, 0) + side(0, height) + side(width, height)) === 4
+      )
+        continue;
       const dist = Math.hypot(x2 - x1, y2 - y1);
       const start = outerR(s) + 2,
         end = dist - outerR(t) - 2;
@@ -775,7 +782,6 @@ export function createGraphRenderer(
         fill = c;
         fillAlpha = a;
       }
-      const curved = visuals.isCurvedEdge(useCurved, style[l]!);
       const seed = ((l * 2654435761) >>> 0) / 4294967296;
       const size = spec.size * zoom;
       const dot = (d: number) => {
