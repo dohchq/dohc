@@ -53,7 +53,7 @@ class ChatComposerModule : Module() {
   override fun definition() = ModuleDefinition {
     Name("ChatComposer")
     View(ChatComposerView::class) {
-      Events("onChangeText", "onContentHeight", "onPastePictures")
+      Events("onChangeText", "onContentHeight", "onPasteStarted", "onPastePictures")
       Prop("placeholder") { view: ChatComposerView, value: String -> view.field.hint = value }
       Prop("fieldLabel") { view: ChatComposerView, value: String -> view.label = value }
       Prop("editable") { view: ChatComposerView, value: Boolean -> view.setEditable(value) }
@@ -86,6 +86,12 @@ class ComposerEditText(context: Context) : EditText(context) {
   /** Paste takes pictures as files, for a chat that takes them, and hands their copies to `onPastePictures`. */
   var acceptsPictures = false
   var onPastePictures: ((List<String>, Int) -> Unit)? = null
+  var onPasteStarted: (() -> Unit)? = null
+
+  override fun onSelectionChanged(selStart: Int, selEnd: Int) {
+    super.onSelectionChanged(selStart, selEnd)
+    onEditingState?.invoke()
+  }
 
   override fun onTextContextMenuItem(id: Int): Boolean {
     if (acceptsPictures && id == android.R.id.paste) {
@@ -94,6 +100,7 @@ class ComposerEditText(context: Context) : EditText(context) {
       val resolver = context.contentResolver
       val pictures = uris.orEmpty().filter { resolver.getType(it)?.startsWith("image/") == true }
       if (pictures.isNotEmpty()) {
+        onPasteStarted?.invoke()
         Thread { copyPictures(pictures) }.start()
         return true
       }
@@ -166,6 +173,7 @@ class ChatComposerView(context: Context, appContext: AppContext) : ExpoView(cont
   private val onChangeText by EventDispatcher()
   private val onContentHeight by EventDispatcher()
   private val onPastePictures by EventDispatcher()
+  private val onPasteStarted by EventDispatcher()
   private val density = resources.displayMetrics.density
 
   /** What a report says of the field, apart from its text, which only changes with `revision`. A composing start of -1
@@ -205,6 +213,7 @@ class ChatComposerView(context: Context, appContext: AppContext) : ExpoView(cont
     })
     field.onEditingState = { if (!quiet) report() }
     field.onPastePictures = { uris, failed -> onPastePictures(mapOf("uris" to uris, "failed" to failed)) }
+    field.onPasteStarted = { onPasteStarted(mapOf<String, Any>()) }
     addView(field, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
   }
 

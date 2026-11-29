@@ -369,6 +369,7 @@ export function Composer({
             }}
             onContentHeight={(event) => setHeight(event.nativeEvent.height)}
             acceptsPictures={files !== null}
+            onPasteStarted={() => files?.pasteStarted()}
             onPastePictures={(event) =>
               files?.paste(event.nativeEvent.uris, event.nativeEvent.failed)
             }

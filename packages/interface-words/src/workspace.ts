@@ -112,6 +112,7 @@ export const workspaceWords = {
   // ChatsView.tsx
   fileAddFailed: (name: string) => `dohc could not add ${name}.`,
   /** Phone only: pasted pictures the message box couldn't copy. */
+  pasteCopyFailed: "The phone could not copy it from the clipboard. Copy it again, then paste.",
   pastedPicturesFailed: (count: number) =>
     count === 1 ? "dohc could not paste a picture." : `dohc could not paste ${count} pictures.`,
   /** Phone only: the Add files menu, and a file over the upload limit. */
