@@ -1306,6 +1306,42 @@ const RICHDOC_PROJECTION_CASES = [
       ]);
     },
   },
+  {
+    name: "typed-tildes-equals-and-pluses",
+    makeDoc: () =>
+      directRichdoc([
+        paragraph([xmlRuns([["~50", { strike: {} }], [" and "], ["50~", { strike: {} }]])]),
+        paragraph([xmlRuns([["a"], ["~", { strike: {} }], ["b "], ["a~b", { strike: {} }]])]),
+        paragraph([
+          xmlRuns([["x+", { underline: {} }], [" "], ["+x", { underline: {} }], [" "], ["a++b", { underline: {} }]]),
+        ]),
+        paragraph([xmlRuns([["x=", { highlight: {} }], [" "], ["a=b", { highlight: {} }], [" ==c"]])]),
+        paragraph([xmlRuns([["b", { bold: {} }], [" ~~a~~ ~a~ ==a== ++a++"]])]),
+        paragraph([xmlRuns([["a ~~b~~ c", { bold: {} }]])]),
+        paragraph([xmlRuns([["b", { bold: {} }], [" c++ and c++"]])]),
+        paragraph([xmlRuns([["c++ "], ["x", { underline: {} }]])]),
+        paragraph([xmlRuns([["b", { bold: {} }], [" c++ is fine, ~/a and ~/b, a = b == c == d"]])]),
+        paragraph([xmlRuns([["~/a "], ["x", { strike: {} }], [" +++++"]])]),
+        paragraph([xmlRuns([["b", { bold: {} }], [" x"]]), xmlElement("hardBreak"), xmlText("~~~ y")]),
+        paragraph([
+          xmlRuns([
+            ["a~"],
+            ["b", { strike: {} }],
+            [" a+"],
+            ["b", { underline: {} }],
+            [" a="],
+            ["b", { highlight: {} }],
+          ]),
+        ]),
+        paragraph([xmlRuns([["===x== "], ["B", { bold: {} }]])]),
+        paragraph([
+          xmlRuns([["B", { bold: {} }], [" ++a "], ["++", { code: {} }], [" ==a "], ["x==y", { code: {} }]]),
+        ]),
+        paragraph([xmlRuns([["B", { bold: {} }], [" ==x ==y== ~"], ["code", { code: {} }]])]),
+        paragraph([xmlRuns([["B", { bold: {} }], ["c++", { code: {} }], [" c++"]])]),
+        paragraph([xmlRuns([["a~"], ["!", { bold: {} }], [" b~"]])]),
+      ]),
+  },
 ];
 
 function makeRichdocProjection(index, fixture) {

@@ -45,7 +45,7 @@ pub(super) fn escape_markers(text: String) -> String {
     escaped
 }
 
-pub(super) fn hold_typed(text: &str) -> String {
+pub(super) fn hold_typed(text: &str, highlighted: bool) -> String {
     let mut held = String::with_capacity(text.len());
     let mut depth = 0usize;
     let mut characters = text.chars();
@@ -58,7 +58,8 @@ pub(super) fn hold_typed(text: &str) -> String {
             }
             OPAQUE_OPEN => depth += 1,
             OPAQUE_CLOSE => depth = depth.saturating_sub(1),
-            '*' | '_' | '`' | '\\' if depth == 0 => held.push(TYPED),
+            '*' | '_' | '`' | '\\' | '~' | '+' if depth == 0 => held.push(TYPED),
+            '=' if depth == 0 && !highlighted => held.push(TYPED),
             _ => {}
         }
         held.push(character);
@@ -183,9 +184,11 @@ enum Side {
 pub(super) fn write_held_characters(markdown: String, judged: bool) -> ProjectionResult<Written> {
     let holds = markdown.contains(TYPED);
     let (decided, strands) = if holds || (judged && markdown.contains(['*', '_', '~'])) {
-        cells_of(&markdown).map_or((Vec::new(), false), |cells| decide(&cells, holds))
+        cells_of(&markdown)
+            .and_then(|cells| decide(&cells, holds))
+            .map_or((None, false), |(decided, strands)| (Some(decided), strands))
     } else {
-        (Vec::new(), false)
+        (Some(Vec::new()), false)
     };
     if !markdown.chars().any(is_marker) {
         return Ok(Written {
@@ -206,9 +209,15 @@ pub(super) fn write_held_characters(markdown: String, judged: bool) -> Projectio
             }
             TYPED => {
                 let held = characters.next().expect("a held character follows");
-                match decided.get(at).and_then(Option::as_deref) {
-                    Some(decision) => written.push_str(decision)?,
-                    None => written.push(held)?,
+                match decided
+                    .as_ref()
+                    .map(|decided| decided.get(at).and_then(Option::as_deref))
+                {
+                    Some(Some(decision)) => written.push_str(decision)?,
+                    None if MARKERS.contains(&held) => {
+                        written.push_str(&format!("&#{};", u32::from(held)))?;
+                    }
+                    _ => written.push(held)?,
                 }
                 at += 1;
             }
@@ -226,15 +235,14 @@ pub(super) struct Written {
     pub(super) strands: bool,
 }
 
-fn decide(cells: &[Cell], holds: bool) -> (Vec<Option<String>>, bool) {
+fn decide(cells: &[Cell], holds: bool) -> Option<(Vec<Option<String>>, bool)> {
     let mut escaped = vec![false; cells.len()];
     escape_backticks_beside_code(cells, &mut escaped);
+    escape_marker_runs(cells, &mut escaped);
     let mut pairing = Pairing::new(cells, escaped);
-    let Ok(strands) = pairing.escape_pairs() else {
-        return (Vec::new(), false);
-    };
+    let strands = pairing.escape_pairs().ok()?;
     if !holds {
-        return (Vec::new(), strands);
+        return Some((Vec::new(), strands));
     }
     let escaped = pairing.escaped;
     let mut decided = Vec::new();
@@ -254,7 +262,7 @@ fn decide(cells: &[Cell], holds: bool) -> (Vec<Option<String>>, bool) {
         }
         decided[at] = Some(decision);
     }
-    (decided, strands)
+    Some((decided, strands))
 }
 
 fn holds_past_cell_limit(markdown: &str) -> bool {
@@ -460,6 +468,145 @@ fn char_before(cells: &[Cell], escaped: &[bool], end: usize) -> Option<Shown> {
     (0..end)
         .rev()
         .find_map(|index| shown(&cells[index], escaped, index, Side::Last))
+}
+
+const MARKERS: [char; 3] = ['~', '=', '+'];
+
+struct MarkerRun {
+    width: usize,
+    typed: Vec<usize>,
+    written: bool,
+    lexed: bool,
+    before: Option<Shown>,
+    after: Option<Shown>,
+}
+
+fn marker_runs(cells: &[Cell], escaped: &[bool], character: char) -> Vec<MarkerRun> {
+    let mut runs: Vec<MarkerRun> = Vec::new();
+    let mut open = false;
+    let mut previous: Option<Shown> = None;
+    let mut push = |shown: Shown, held: Option<usize>, lexed: bool| {
+        if shown.is(character) {
+            if !open {
+                runs.push(MarkerRun {
+                    width: 0,
+                    typed: Vec::new(),
+                    written: false,
+                    lexed: true,
+                    before: previous,
+                    after: None,
+                });
+                open = true;
+            }
+            let run = runs.last_mut().expect("an open run");
+            run.width += 1;
+            match held {
+                Some(index) => run.typed.push(index),
+                None => run.written = true,
+            }
+            run.lexed &= lexed;
+        } else {
+            if open {
+                runs.last_mut().expect("an open run").after = Some(shown);
+            }
+            open = false;
+        }
+        previous = Some(shown);
+    };
+    for (index, cell) in cells.iter().enumerate() {
+        match cell {
+            Cell::Text { first, last } => {
+                push(*first, None, true);
+                push(*last, None, true);
+            }
+            Cell::Delimiter(delimiter) => push(Shown::Character(*delimiter), None, true),
+            Cell::Held {
+                character: held, ..
+            } => {
+                if escaped[index] {
+                    push(Shown::Reference, None, true);
+                } else {
+                    push(Shown::Character(*held), Some(index), true);
+                }
+            }
+            Cell::Opaque { written, .. } => {
+                let lexed = written.chars().eq([character, character]);
+                for shown in written.chars() {
+                    push(Shown::Character(shown), None, lexed);
+                }
+            }
+            Cell::Open { .. } | Cell::Close => {}
+        }
+    }
+    runs
+}
+
+fn escape_marker_runs(cells: &[Cell], escaped: &mut [bool]) {
+    let filled = |side: Option<Shown>| side.is_some_and(|side| !side.space());
+    let escape = |escaped: &mut [bool], run: &MarkerRun| {
+        for &index in &run.typed {
+            escaped[index] = true;
+        }
+    };
+    for character in MARKERS {
+        for run in marker_runs(cells, escaped, character) {
+            if run.written || (character == '~' && run.after.is_some_and(|after| after.is('`'))) {
+                escape(escaped, &run);
+            }
+        }
+        let runs = marker_runs(cells, escaped, character);
+        match character {
+            '+' | '=' => {
+                let mut next: Option<&MarkerRun> = None;
+                for run in runs.iter().filter(|run| run.width >= 2).rev() {
+                    let opens = !run.typed.is_empty()
+                        && (character == '+'
+                            || run.width == 3
+                            || (run.width == 2 && filled(run.after)));
+                    let pairs = if character == '+' {
+                        next.is_some() || run.width >= 5
+                    } else {
+                        filled(next.and_then(|next| next.before))
+                    };
+                    if opens && pairs {
+                        escape(escaped, run);
+                    } else {
+                        next = Some(run);
+                    }
+                }
+            }
+            _ => {
+                let narrow: Vec<&MarkerRun> = runs.iter().filter(|run| run.width <= 2).collect();
+                let opens = |run: &MarkerRun| {
+                    run.lexed
+                        && filled(run.after)
+                        && (!run.after.is_some_and(Shown::punctuation)
+                            || !filled(run.before)
+                            || run.before.is_some_and(Shown::punctuation))
+                };
+                let mut closers = [0usize; 3];
+                let mut openers = [0usize; 3];
+                for run in &narrow {
+                    if filled(run.before) {
+                        closers[run.width] += 1;
+                    }
+                }
+                for run in &narrow {
+                    let closes = filled(run.before);
+                    if closes {
+                        closers[run.width] -= 1;
+                    }
+                    if (opens(run) && closers[run.width] > 0) || (closes && openers[run.width] > 0)
+                    {
+                        escape(escaped, run);
+                    }
+                    if opens(run) {
+                        openers[run.width] += 1;
+                    }
+                }
+            }
+        }
+    }
 }
 
 #[derive(Clone, Copy)]

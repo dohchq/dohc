@@ -696,6 +696,58 @@ it.each([
     [plain("*Terms apply. Also "), italic("em")],
     "*Terms apply. Also *em*",
   ],
+  ["a struck tilde that starts the strike", [marked("~50", "strike")], "~~&#126;50~~"],
+  ["a struck tilde that ends the strike", [marked("50~", "strike")], "~~50&#126;~~"],
+  ["a struck tilde alone", [plain("a"), marked("~", "strike"), plain("b")], "a~~&#126;~~b"],
+  ["a typed tilde inside a strike", [marked("a~b", "strike")], "~~a~b~~"],
+  ["an underlined plus that ends the underline", [marked("x+", "underline")], "++x&#43;++"],
+  ["an underlined plus that starts the underline", [marked("+x", "underline")], "++&#43;x++"],
+  ["typed pluses inside an underline", [marked("a++b", "underline")], "++a&#43;&#43;b++"],
+  ["typed double tildes", [bold("b"), plain(" ~~a~~")], "**b** &#126;&#126;a&#126;&#126;"],
+  ["typed single tildes", [bold("b"), plain(" ~a~")], "**b** &#126;a&#126;"],
+  ["typed equals signs", [bold("b"), plain(" ==a==")], "**b** &#61;&#61;a=="],
+  ["typed pluses", [bold("b"), plain(" ++a++")], "**b** &#43;&#43;a++"],
+  ["typed tildes inside bold", [bold("a ~~b~~ c")], "**a &#126;&#126;b&#126;&#126; c**"],
+  ["a language name twice", [bold("b"), plain(" c++ and c++")], "**b** c&#43;&#43; and c++"],
+  [
+    "a language name before an underline",
+    [plain("c++ "), marked("x", "underline")],
+    "c&#43;&#43; ++x++",
+  ],
+  ["a language name once", [bold("b"), plain(" c++ is fine")], "**b** c++ is fine"],
+  ["home folder paths", [bold("b"), plain(" ~/a and ~/b")], "**b** ~/a and ~/b"],
+  ["comparisons", [bold("b"), plain(" a = b == c == d")], "**b** a = b == c == d"],
+  ["a tilde before a strike", [plain("~/a "), marked("x", "strike")], "~/a ~~x~~"],
+  ["a tilde against a strike", [plain("a~"), marked("b", "strike")], "a&#126;~~b~~"],
+  ["a plus against an underline", [plain("a+"), marked("b", "underline")], "a&#43;++b++"],
+  ["an equals sign against a highlight", [plain("a="), marked("b", "highlight")], "a&#61;==b=="],
+  [
+    "three equals signs that start a paragraph",
+    [plain("===x== "), bold("B")],
+    "&#61;&#61;&#61;x== **B**",
+  ],
+  [
+    "pluses before code with pluses",
+    [bold("B"), plain(" ++a "), marked("++", "code")],
+    "**B** &#43;&#43;a `++`",
+  ],
+  [
+    "equals signs before code with equals signs",
+    [bold("B"), plain(" ==a "), marked("x==y", "code")],
+    "**B** &#61;&#61;a `x==y`",
+  ],
+  [
+    "equals signs that would pair once later ones are escaped",
+    [bold("B"), plain(" ==x ==y==")],
+    "**B** &#61;&#61;x &#61;&#61;y==",
+  ],
+  ["a tilde before code", [bold("B"), plain(" ~"), marked("code", "code")], "**B** &#126;`code`"],
+  ["tildes that can't open", [plain("a~"), bold("!"), plain(" b~")], "a~**!** b~"],
+  [
+    "a language name after code",
+    [bold("B"), marked("c++", "code"), plain(" c++")],
+    "**B**`c++` c++",
+  ],
 ] satisfies Array<[string, JSONContent[], string]>)(
   "writes %s so it reads back",
   (_name, content, saved) => {
@@ -728,6 +780,11 @@ it.each([
 it.each([
   ["globs", [plain(" *.txt *.md".repeat(8_000))], " *.txt *.md".repeat(8_000)],
   [
+    "globs and tildes",
+    [plain(`${" *.txt *.md".repeat(8_000)} ~x~`)],
+    `${" *.txt *.md".repeat(8_000)} &#126;x&#126;`,
+  ],
+  [
     "a backslash before punctuation",
     [plain(` ${"*_`\\x ".repeat(106)}\\!`)],
     ` ${"*_`\\x ".repeat(106)}\\!`,
@@ -755,6 +812,11 @@ it.each([
 it.each([
   ["at", " a_b".repeat(32_763) + " *x*_", " a_b".repeat(32_763) + " &#42;x&#42;_"],
   ["one past", " a_b".repeat(32_764) + " *x*", " a_b".repeat(32_764) + " *x*"],
+  [
+    "one past, with tildes",
+    " a_b".repeat(32_764) + " ~x~",
+    " a_b".repeat(32_764) + " &#126;x&#126;",
+  ],
 ])("writes the typed characters of a paragraph %s the cell limit", (_name, typed, saved) => {
   const document = {
     type: "doc",
