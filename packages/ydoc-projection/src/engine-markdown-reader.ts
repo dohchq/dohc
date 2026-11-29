@@ -149,7 +149,6 @@ function refused(error: unknown): Refused {
   return { kind: "refused", reason: error.reason };
 }
 const FOLD_PLACEHOLDER_CLIENT = 4_428_881_043_807_150;
-/** One client per checkpoint state and fold, so two readers that construct the same fold write the same items. */
 function readerFoldClientId(vector: Uint8Array, placeholder: Uint8Array): number {
   const encoder = encoding.createEncoder();
   encoding.writeVarString(encoder, "dohc:ydoc-reader-fold-client:v1");
@@ -313,9 +312,9 @@ export function createEngineMarkdownReader(policy: OrderedLiveUpdateCutPolicy) {
     construct(input: EngineMarkdownInput): EngineMarkdownConstruction {
       try {
         const { source, input: checked } = checkInput(input);
-        const vector = Y.encodeStateVectorFromUpdate(checked.checkpoint);
+        const taken = Y.decodeStateVector(Y.encodeStateVectorFromUpdate(checked.checkpoint));
+        const vector = Y.encodeStateVector(taken);
         const placeholder = constructed(checked, source, FOLD_PLACEHOLDER_CLIENT, (delta) => delta);
-        const taken = Y.decodeStateVector(vector);
         const derived = readerFoldClientId(vector, placeholder);
         const free = !taken.has(FOLD_PLACEHOLDER_CLIENT) && !taken.has(derived);
         return constructed(

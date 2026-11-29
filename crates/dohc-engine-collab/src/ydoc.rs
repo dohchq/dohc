@@ -363,8 +363,6 @@ fn schema_version_client_id(key: &crate::DocKey) -> u32 {
 const FOLD_PLACEHOLDER_CLIENT: u64 = 4_428_881_043_807_150;
 const DERIVED_FOLD_MAX_STATE_BYTES: usize = 256 * 1024;
 
-/// The client a fold is written under: one per note state and fold, read off
-/// the fold as written under [`FOLD_PLACEHOLDER_CLIENT`].
 fn fold_client_id(vector: &[u8], deletes: &[u8], placeholder: &[u8]) -> u64 {
     let mut hash = Sha256::new();
     hash.update(FOLD_CLIENT_DOMAIN);
