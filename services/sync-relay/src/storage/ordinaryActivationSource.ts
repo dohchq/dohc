@@ -4,7 +4,12 @@ import type { NativeOwnerActivationSource } from "@dohc/workspace-engine-client/
 import type { LiveDocumentKey } from "@dohc/live-session-contract/live-update-admission";
 import type { LiveDocumentBaselineRegistrationInput, SqliteDb } from "./types";
 import type { StorageContext } from "./context";
-import { ORDINARY_ACTIVATION_BASES, beginsLineage } from "./ordinaryActivationBasis";
+import {
+  ORDINARY_ACTIVATION_BASES,
+  ORDINARY_ACTIVATION_SEEDS,
+  beginsLineage,
+  verifiedSeedClientId,
+} from "./ordinaryActivationBasis";
 import { ServerLogError } from "../serverLogWords";
 import { parseConflictResolve } from "../conflictResolve";
 import type { OrdinaryActivationBaseline } from "./ordinaryActivationValidation";
@@ -47,6 +52,7 @@ const cuts = new WeakMap<
     source: NativeOwnerActivationSource;
     baseRelaySeq: number;
     baseline: LiveDocumentBaselineRegistrationInput["evidence"];
+    seedClientId: number | null;
   }
 >();
 const hash = (bytes: Uint8Array | string) => createHash("sha256").update(bytes).digest("hex");
@@ -142,8 +148,19 @@ export function verifyOrdinaryActivationCut(
     projectedMarkdownSha256: baseline.projectedMarkdownSha256,
     projectedMarkdownByteLength: baseline.projectedMarkdownByteLength,
   };
+  const seedClientId = verifiedSeedClientId(
+    base.payload_json,
+    document,
+    baseline.checkpoint.ranges.map((range) => range.clientId),
+  );
   const cut = Object.freeze({ verified: true as const });
-  cuts.set(cut, { storage, source: structuredClone(source), baseRelaySeq, baseline: evidence });
+  cuts.set(cut, {
+    storage,
+    source: structuredClone(source),
+    baseRelaySeq,
+    baseline: evidence,
+    seedClientId,
+  });
   return cut;
 }
 export function ordinaryActivationBaseline(
@@ -225,12 +242,16 @@ function basisValues(
     baseline.projectedMarkdownByteLength,
   ];
 }
+function basisCharge(values: unknown[], cut: VerifiedOrdinaryActivationCut) {
+  const seed = cuts.get(cut)!.seedClientId;
+  return Buffer.byteLength(JSON.stringify(seed === null ? values : [...values, seed]));
+}
 export function ordinaryActivationBasisCharge(
   storage: StorageContext,
   input: LiveDocumentBaselineRegistrationInput,
   cut: VerifiedOrdinaryActivationCut,
 ) {
-  return Buffer.byteLength(JSON.stringify(basisValues(storage, input, cut)));
+  return basisCharge(basisValues(storage, input, cut), cut);
 }
 export function persistOrdinaryActivationBasis(
   storage: StorageContext,
@@ -238,9 +259,16 @@ export function persistOrdinaryActivationBasis(
   cut: VerifiedOrdinaryActivationCut,
 ) {
   const values = basisValues(storage, input, cut),
-    charge = Buffer.byteLength(JSON.stringify(values));
+    charge = basisCharge(values, cut),
+    { seedClientId } = cuts.get(cut)!;
   storage.db
     .prepare(`INSERT INTO ${ORDINARY_ACTIVATION_BASES} (workspace_id,main_version_id,object_id,lineage_claim_id,base_relay_seq,base_origin_id,base_origin_seq,
     replication_epoch,stream_identity,current_path,projected_sha256,projected_byte_length,accounted_bytes) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)`)
     .run(...values, charge);
+  if (seedClientId !== null)
+    storage.db
+      .prepare(
+        `INSERT INTO ${ORDINARY_ACTIVATION_SEEDS} (workspace_id,main_version_id,object_id,lineage_claim_id,seed_client_id) VALUES (?,?,?,?,?)`,
+      )
+      .run(...values.slice(0, 4), seedClientId);
 }

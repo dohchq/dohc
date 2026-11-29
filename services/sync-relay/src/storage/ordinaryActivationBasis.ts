@@ -1,3 +1,5 @@
+import { createHash } from "node:crypto";
+import type { LiveDocumentKey } from "@dohc/live-session-contract/live-update-admission";
 import type { SqliteDb } from "./types";
 
 export const ORDINARY_ACTIVATION_BASES = "sync_relay_live_document_ordinary_bases";
@@ -20,38 +22,94 @@ const schema = `CREATE TABLE ${ORDINARY_ACTIVATION_BASES} (
   FOREIGN KEY (workspace_id,main_version_id,object_id,lineage_claim_id)
     REFERENCES sync_relay_live_documents(workspace_id,main_version_id,object_id,lineage_claim_id) ON DELETE CASCADE
 ) STRICT`;
-export function initializeOrdinaryActivationBasis(db: SqliteDb) {
+export const ORDINARY_ACTIVATION_SEEDS = "sync_relay_live_document_ordinary_seeds";
+const seedSchema = `CREATE TABLE ${ORDINARY_ACTIVATION_SEEDS} (
+  workspace_id TEXT NOT NULL,
+  main_version_id TEXT NOT NULL CHECK (main_version_id='main'),
+  object_id TEXT NOT NULL,
+  lineage_claim_id TEXT NOT NULL,
+  seed_client_id INTEGER NOT NULL CHECK (seed_client_id BETWEEN 1 AND 4294967295),
+  PRIMARY KEY (workspace_id,main_version_id,object_id,lineage_claim_id),
+  FOREIGN KEY (workspace_id,main_version_id,object_id,lineage_claim_id)
+    REFERENCES sync_relay_live_documents(workspace_id,main_version_id,object_id,lineage_claim_id) ON DELETE CASCADE
+) STRICT`;
+function initializeTable(db: SqliteDb, marker: string, table: string, sql: string) {
   const marked = db.prepare("SELECT 1 FROM sync_relay_migrations WHERE migration_id=?").get(marker);
-  const row = db
-    .prepare("SELECT type,sql FROM sqlite_schema WHERE name=?")
-    .get(ORDINARY_ACTIVATION_BASES);
+  const row = db.prepare("SELECT type,sql FROM sqlite_schema WHERE name=?").get(table);
   if (!marked) {
-    if (row) throw new Error("Unmarked ordinary activation basis exists.");
-    db.exec(schema);
+    if (row) throw new Error(`Unmarked ${table} exists.`);
+    db.exec(sql);
   } else if (
     !row ||
     row.type !== "table" ||
     typeof row.sql !== "string" ||
-    row.sql.replace(/\s+/g, " ").trim() !== schema.replace(/\s+/g, " ").trim()
+    row.sql.replace(/\s+/g, " ").trim() !== sql.replace(/\s+/g, " ").trim()
   )
-    throw new Error("Ordinary activation basis is damaged.");
-  const indexes = db.prepare(`PRAGMA index_list(${ORDINARY_ACTIVATION_BASES})`).all();
+    throw new Error(`${table} is damaged.`);
+  const indexes = db.prepare(`PRAGMA index_list(${table})`).all();
   if (
     indexes.length !== 1 ||
     indexes[0]!.unique !== 1 ||
     indexes[0]!.partial !== 0 ||
     indexes[0]!.origin !== "pk" ||
-    db.prepare(`PRAGMA foreign_key_check(${ORDINARY_ACTIVATION_BASES})`).all().length ||
-    db
-      .prepare("SELECT 1 FROM sqlite_schema WHERE type='trigger' AND tbl_name=?")
-      .get(ORDINARY_ACTIVATION_BASES)
+    db.prepare(`PRAGMA foreign_key_check(${table})`).all().length ||
+    db.prepare("SELECT 1 FROM sqlite_schema WHERE type='trigger' AND tbl_name=?").get(table)
   )
-    throw new Error("Ordinary activation basis constraints are damaged.");
+    throw new Error(`${table} constraints are damaged.`);
   if (!marked)
     db.prepare("INSERT INTO sync_relay_migrations(migration_id,completed_at_ms) VALUES (?,?)").run(
       marker,
       Date.now(),
     );
+}
+export function initializeOrdinaryActivationBasis(db: SqliteDb) {
+  initializeTable(db, marker, ORDINARY_ACTIVATION_BASES, schema);
+  initializeTable(db, "ordinary-live-seed-v1", ORDINARY_ACTIVATION_SEEDS, seedSchema);
+}
+
+/** The editor ids a note's base is written under when its owner seeded it from a file, one per note format. */
+export function seedClientIds(document: LiveDocumentKey, momentId: string, blobSha256: string) {
+  return ["dohc:ydoc-seed-client:v1", "dohc:ydoc-seed-client:v1-format2"].map((domain) => {
+    const hash = createHash("sha256").update(domain);
+    for (const field of [
+      document.workspaceId,
+      document.mainVersionId,
+      document.objectId,
+      "richdoc",
+      momentId,
+      blobSha256,
+    ]) {
+      const bytes = Buffer.from(field),
+        length = Buffer.alloc(8);
+      length.writeBigUInt64BE(BigInt(bytes.length));
+      hash.update(length).update(bytes);
+    }
+    return Math.max(1, hash.digest().readUInt32BE(0));
+  });
+}
+/**
+ * The seed a lineage's base update names, when the base was written under it: the editor id, among the base's own,
+ * that the named file derives. None for a base that names no seed, or one it was not written under.
+ */
+export function verifiedSeedClientId(
+  payloadJson: string,
+  document: LiveDocumentKey,
+  baseClientIds: readonly number[],
+): number | null {
+  const { seedMomentId: moment, seedBlobSha256: blob } = JSON.parse(payloadJson) as {
+    seedMomentId?: unknown;
+    seedBlobSha256?: unknown;
+  };
+  if (
+    typeof moment !== "string" ||
+    moment.length < 1 ||
+    Buffer.byteLength(moment) > 512 ||
+    moment.includes("\0") ||
+    typeof blob !== "string" ||
+    !/^[0-9a-f]{64}$/.test(blob)
+  )
+    return null;
+  return seedClientIds(document, moment, blob).find((id) => baseClientIds.includes(id)) ?? null;
 }
 
 export function readOrdinaryActivationBasis(
