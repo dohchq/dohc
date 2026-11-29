@@ -2708,6 +2708,8 @@ fn a_save_on_an_archived_conversion_is_history_and_both_desktops_converge() {
     }
     assert!(files_holding(&peer, EDITED_THERE) > 0);
     assert!(in_history(&peer, KEPT_HERE) > 0);
+    assert_eq!(recovered_copies(&owner_store), vec![KEPT_HERE.to_owned()]);
+    assert_eq!(recovered_copies(&peer), vec![EDITED_THERE.to_owned()]);
 }
 
 #[test]
@@ -2762,6 +2764,8 @@ fn a_diverging_save_on_a_claim_nothing_replaced_still_opens_a_review() {
     }
 }
 
+const SAVED: &str = "Typed on the old note, then saved.\n";
+
 fn joiner() -> serde_json::Value {
     json!({"kind": "human", "humanId": "joiner", "humanName": "Joiner"})
 }
@@ -2793,11 +2797,11 @@ fn history_only(store: &EngineStore, moment_id: &str) -> (i64, serde_json::Value
 }
 
 #[test]
-fn a_settled_save_on_the_replaced_claim_is_history_only_once_its_update_applied_here() {
+fn a_settled_save_on_the_replaced_claim_is_history_and_its_text_stays_visible() {
     let base = base_of(&[NOTE]);
     for update in ["applied", "refused", "missing"] {
         let (_scratch, mut store, key, carrier) = converted_peer(&base);
-        let mut save = saved_as(&mut store, "joiner", &settled('e'), STALE);
+        let mut save = saved_as(&mut store, "joiner", &settled('e'), SAVED);
         save.origin_seq = i64::from(update != "missing");
         let save = settled_on(save, predecessor_claim(&carrier));
         let other = typed_on_replaced(&store, &base, &carrier, "other");
@@ -2818,16 +2822,19 @@ fn a_settled_save_on_the_replaced_claim_is_history_only_once_its_update_applied_
         }
         edit(&mut store, &key, EDITED_THERE, "moment-later");
         deliver(&mut store, &save);
-        assert!(recorded(&store, &settled('e')), "{update}");
+        assert_eq!(open_reviews(&store), 0, "{update}");
         assert_eq!(text(&mut store), EDITED_THERE, "{update}");
-        if update == "applied" {
-            assert_eq!(open_reviews(&store), 0);
-            let mut author = joiner();
-            author["relayConfirmed"] = json!(true);
-            assert_eq!(history_only(&store, &settled('e')), (1, json!([author])));
-        } else {
-            assert_eq!(open_reviews(&store), 1, "{update}");
-        }
+        let mut author = joiner();
+        author["relayConfirmed"] = json!(true);
+        assert_eq!(
+            history_only(&store, &settled('e')),
+            (1, json!([author])),
+            "{update}"
+        );
+        assert!(
+            recovered_copies(&store).contains(&SAVED.to_owned()),
+            "{update}"
+        );
     }
 }
 
@@ -2868,4 +2875,103 @@ fn a_diverging_save_on_the_converted_claim_still_opens_a_review() {
         assert_eq!(open_reviews(&store), 1, "{reference}");
         assert_eq!(text(&mut store), EDITED_THERE, "{reference}");
     }
+}
+
+#[test]
+fn a_save_after_a_refused_update_on_the_replaced_claim_is_in_a_recovered_copy() {
+    let base = base_of(&[NOTE]);
+    let (_scratch, mut store, key, carrier) = converted_peer(&base);
+    let mut save = saved_as(&mut store, "joiner", &settled('h'), SAVED);
+    save.origin_seq = 2;
+    let refused = typed_on_replaced_as(&store, &base, &carrier, "joiner", OTHER_NOTE);
+    exec(
+        &mut store,
+        &format!(
+            "INSERT INTO replication_log (workspace_id,origin_id,origin_seq,op_kind, \
+             payload_json,recorded_at_ms,imported,apply_disposition) \
+             VALUES('ws','joiner',0,'ydoc.update','{}',1,1,'refused')",
+            refused.payload
+        ),
+    );
+    let mut typed = typed_on_replaced(&store, &base, &carrier, "joiner");
+    typed.origin_seq = 1;
+    deliver(&mut store, &typed);
+    edit(&mut store, &key, EDITED_THERE, "moment-later");
+    deliver(&mut store, &save);
+    assert_eq!(open_reviews(&store), 0);
+    assert_eq!(text(&mut store), EDITED_THERE);
+    assert!(recovered_copies(&store).contains(&SAVED.to_owned()));
+}
+
+#[test]
+fn a_save_after_an_update_waiting_on_a_missing_one_is_in_a_recovered_copy() {
+    let base = base_of(&[NOTE]);
+    let (_scratch, mut store, key, carrier) = converted_peer(&base);
+    let save = saved_as(&mut store, "joiner", &settled('i'), SAVED);
+    let waiting = on(|| {
+        let doc = dohc_engine_collab::Ydoc::wire();
+        doc.apply(&base).unwrap();
+        doc.rewrite_content_to_markdown(ContentKind::Richdoc, STALE)
+            .unwrap();
+        doc.rewrite_content_to_markdown(ContentKind::Richdoc, SAVED)
+            .unwrap()
+    });
+    let mut typed = typed_on_replaced(&store, &base, &carrier, "joiner");
+    typed.payload["updateBlobSha256"] = json!(store.put_binary_blob(&waiting).unwrap());
+    deliver(&mut store, &typed);
+    edit(&mut store, &key, EDITED_THERE, "moment-later");
+    deliver(&mut store, &save);
+    assert_eq!(open_reviews(&store), 0);
+    assert_eq!(text(&mut store), EDITED_THERE);
+    assert!(recovered_copies(&store).contains(&SAVED.to_owned()));
+}
+
+const BOTH_PARAGRAPHS: &str = "Kept.\n\nGone.\n";
+const KEPT_PARAGRAPH: &str = "Kept.\n";
+const TYPED_INTO_GONE: &str = "Kept.\n\nGone, and typed into offline.\n";
+
+#[test]
+fn a_save_typed_into_a_paragraph_deleted_before_the_conversion_is_in_a_recovered_copy() {
+    let (both, deleted) = on(|| {
+        let doc = dohc_engine_collab::Ydoc::wire();
+        doc.rewrite_content_to_markdown(ContentKind::Richdoc, BOTH_PARAGRAPHS)
+            .unwrap();
+        let both = doc.encode_full_state();
+        doc.rewrite_content_to_markdown(ContentKind::Richdoc, KEPT_PARAGRAPH)
+            .unwrap();
+        (both, doc.encode_full_state())
+    });
+    let (_scratch, _path, mut store) = open_store();
+    seed_identity(&mut store);
+    let key = seed_note(&mut store, KEPT_PARAGRAPH, "moment-current", Some(&deleted));
+    let save = saved_as(&mut store, "joiner", &settled('j'), TYPED_INTO_GONE);
+    assert_eq!(
+        on(|| convert(&mut store, &key, &NoLiveLeases)),
+        FormatTwoConversion::Converted
+    );
+    let carrier = carriers(&store).pop().unwrap();
+    let typed = typed_on_replaced_as(&store, &both, &carrier, "joiner", TYPED_INTO_GONE);
+    deliver(&mut store, &typed);
+    deliver(&mut store, &save);
+    assert_eq!(open_reviews(&store), 0);
+    assert_eq!(text(&mut store), KEPT_PARAGRAPH);
+    assert!(recovered_copies(&store).contains(&TYPED_INTO_GONE.to_owned()));
+}
+
+#[test]
+fn a_hosted_save_on_the_converted_claim_is_history_where_the_conversion_is_reviewed() {
+    let base = base_of(&[NOTE]);
+    let (_owner_scratch, mut owner_store, key, carrier) = converted_at(&base, "moment-here");
+    let mut hosted = saved_as(&mut owner_store, "host", &settled('k'), EDITED_THERE);
+    hosted.origin_seq = 0;
+    hosted.payload["beforeLatestMomentId"] = json!("moment-current");
+    let hosted = settled_on(hosted, &successor_claim(&carrier));
+    let later = later_edit(&mut owner_store, &key, EDITED_THERE);
+    let (_peer_scratch, mut peer) = reviewing_peer(&owner_store, &base, &carrier, Some(&later));
+    put_text(&mut peer, EDITED_THERE);
+    deliver(&mut peer, &hosted);
+    assert_eq!(open_reviews(&peer), 1);
+    assert!(recorded(&peer, &settled('k')));
+    assert_eq!(text(&mut peer), KEPT_HERE);
+    assert!(files_holding(&peer, EDITED_THERE) > 0);
 }
