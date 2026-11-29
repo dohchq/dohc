@@ -144,11 +144,23 @@ thread_local! {
 }
 
 #[cfg(any(test, feature = "test-support"))]
+type TestSwitch = std::thread::LocalKey<std::cell::Cell<bool>>;
+
+#[cfg(any(test, feature = "test-support"))]
+fn switched_on<R>(switch: &'static TestSwitch, run: impl FnOnce() -> R) -> R {
+    struct Restore(&'static TestSwitch, bool);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            self.0.set(self.1);
+        }
+    }
+    let _restore = Restore(switch, switch.replace(true));
+    run()
+}
+
+#[cfg(any(test, feature = "test-support"))]
 pub fn reading_body_sequence_here<R>(run: impl FnOnce() -> R) -> R {
-    let before = READS_BODY_SEQUENCE_HERE.replace(true);
-    let ran = run();
-    READS_BODY_SEQUENCE_HERE.set(before);
-    ran
+    switched_on(&READS_BODY_SEQUENCE_HERE, run)
 }
 
 /// The engine's setting for new notes. An engine started with this and
@@ -183,10 +195,7 @@ thread_local! {
 
 #[cfg(any(test, feature = "test-support"))]
 pub fn writing_new_notes_in_format_two_here<R>(run: impl FnOnce() -> R) -> R {
-    WRITES_NEW_NOTES_IN_FORMAT_TWO_HERE.set(true);
-    let ran = run();
-    WRITES_NEW_NOTES_IN_FORMAT_TWO_HERE.set(false);
-    ran
+    switched_on(&WRITES_NEW_NOTES_IN_FORMAT_TWO_HERE, run)
 }
 
 /// A format-2 rich document holding `markdown`, read by an engine that reads
