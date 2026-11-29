@@ -40,8 +40,8 @@ export const ACTIVATION = selfHostLiveProfile().service.activation;
  * A note as one person types it: a one-paragraph base, then one update per keystroke, as the editor sends them,
  * with a new paragraph about every 400 characters. Generated, never stored.
  */
-export function typedNote(keystrokes: number) {
-  const base = markdownToYDoc("Notes\n", { clientID: 1 }),
+export function typedNote(keystrokes: number, baseClientId = 1) {
+  const base = markdownToYDoc("Notes\n", { clientID: baseClientId }),
     baseline = Y.encodeStateAsUpdate(base);
   base.destroy();
   const doc = new Y.Doc();
@@ -82,11 +82,14 @@ export function typedNote(keystrokes: number) {
 /**
  * A relay holding a note that was created, given its base, and then typed `keystrokes` times, and the owner's
  * capture of it, as the engine names it after the last row it applied. Rows are seeded as the relay stores them.
- * `cleanup` receives the work that closes and removes it.
+ * `cleanup` receives the work that closes and removes it. `baseClientId` is the editor id the base is written under,
+ * and `basePayload` adds to what its row recorded.
  */
 export async function typedRelayNote(
   keystrokes: number,
   cleanup: (close: () => Promise<void>) => void,
+  baseClientId = 1,
+  basePayload: Record<string, unknown> = {},
 ) {
   const root = await mkdtemp(join(tmpdir(), "activation-typed-history-")),
     configPath = join(root, "deployment.json");
@@ -113,7 +116,7 @@ export async function typedRelayNote(
     deployment = openRelayDeployment(configPath);
   };
 
-  const note = typedNote(keystrokes),
+  const note = typedNote(keystrokes, baseClientId),
     path = "notes/typed.md",
     origin = "typist";
   const document = {
@@ -260,7 +263,8 @@ export async function typedRelayNote(
       }),
       0,
     );
-    for (const bytes of [note.baseline, ...note.updates]) insertUpdate(bytes, {});
+    insertUpdate(note.baseline, basePayload);
+    for (const bytes of note.updates) insertUpdate(bytes, {});
     raw
       .prepare(
         "INSERT INTO sync_relay_object_moments(workspace_id,object_id,relay_seq,moment_id,version_id,path,blob_sha256,content_kind,byte_length,recorded_at_ms) VALUES ('workspace',?,?,'created','main',?,?,'text',?,0)",

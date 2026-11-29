@@ -62,6 +62,7 @@ import {
 import type { HostControlSnapshot } from "@dohc/live-session-contract/host-control";
 import type { StorageContext } from "./context";
 import { SERVICE_ACTIVATIONS } from "./serviceActivationSchema";
+import { ORDINARY_ACTIVATION_SEEDS, seedClientIds } from "./ordinaryActivationBasis";
 import { currentIdentity, type RetirementKey } from "./serviceActivationRetirement";
 import type {
   SqliteDb,
@@ -225,48 +226,21 @@ export function documentParams(document: LiveDocumentKey): [string, string, stri
 }
 const JOURNAL_DOCUMENT_WHERE =
   "workspace_id=? AND main_version_id=? AND object_id=? AND lineage_claim_id=?";
-function liveJournalSeedSource(
-  storage: StorageContext,
-  document: LiveDocumentKey,
-): Record<string, unknown> | undefined {
-  const source = storage.db
-    .prepare(`SELECT m.moment_id,m.blob_sha256 FROM sync_relay_live_documents d
-    JOIN sync_relay_object_moments m ON m.workspace_id=d.workspace_id AND m.object_id=d.object_id
-      AND m.relay_seq=d.baseline_moment_relay_seq WHERE d.workspace_id=? AND d.main_version_id=? AND d.object_id=? AND d.lineage_claim_id=?`)
-    .get(...documentParams(document));
-  return source;
-}
-function liveJournalSeedClients(
-  document: LiveDocumentKey,
-  source: Record<string, unknown> | undefined,
-): number[] {
-  if (!source || typeof source.moment_id !== "string" || typeof source.blob_sha256 !== "string")
-    return [];
-  const { moment_id, blob_sha256 } = source;
-  return ["dohc:ydoc-seed-client:v1", "dohc:ydoc-seed-client:v1-format2"].map((domain) => {
-    const hash = createHash("sha256").update(domain);
-    for (const field of [
-      document.workspaceId,
-      document.mainVersionId,
-      document.objectId,
-      "richdoc",
-      moment_id,
-      blob_sha256,
-    ]) {
-      const bytes = Buffer.from(field),
-        length = Buffer.alloc(8);
-      length.writeBigUInt64BE(BigInt(bytes.length));
-      hash.update(length).update(bytes);
-    }
-    return Math.max(1, hash.digest().readUInt32BE(0));
-  });
-}
-/** The editor ids a note's original content can be written under, one per format. Nobody may write under them. */
+/** The editor ids a note's original content can be written under. Nobody may write under them. */
 export function liveJournalSeedClientIds(
   storage: StorageContext,
   document: LiveDocumentKey,
 ): number[] {
-  return liveJournalSeedClients(document, liveJournalSeedSource(storage, document));
+  const seed = storage.db
+    .prepare(`SELECT s.seed_client_id,m.moment_id,m.blob_sha256 FROM sync_relay_live_documents d
+    LEFT JOIN ${ORDINARY_ACTIVATION_SEEDS} s ON s.workspace_id=d.workspace_id AND s.main_version_id=d.main_version_id
+      AND s.object_id=d.object_id AND s.lineage_claim_id=d.lineage_claim_id
+    LEFT JOIN sync_relay_object_moments m ON m.workspace_id=d.workspace_id AND m.object_id=d.object_id
+      AND m.relay_seq=d.baseline_moment_relay_seq WHERE d.workspace_id=? AND d.main_version_id=? AND d.object_id=? AND d.lineage_claim_id=?`)
+    .get(...documentParams(document));
+  if (typeof seed?.seed_client_id === "number") return [seed.seed_client_id];
+  if (typeof seed?.moment_id !== "string" || typeof seed.blob_sha256 !== "string") return [];
+  return seedClientIds(document, seed.moment_id, seed.blob_sha256);
 }
 interface DecodedJournalRow {
   admitted: AdmittedLiveUpdate;
@@ -1773,8 +1747,7 @@ export function commitLiveUpdateJournal(
     token.suffixBytes + updateBytes.byteLength,
   );
   const validation = snapshotJournalValidation(outer.validation, anticipatedCheckpoint);
-  const seedSource = liveJournalSeedSource(storage, document);
-  const seedIds = liveJournalSeedClients(document, seedSource);
+  const seedIds = liveJournalSeedClientIds(storage, document);
   if (validation.kind === "accepted") {
     const evidence = validation.evidence;
     if (
@@ -1958,7 +1931,7 @@ export function commitLiveUpdateJournal(
         : personal
           ? personalLiveAuthorSnapshot(storage, personal)
           : deriveLiveAuthorSnapshot(storage, current.authority, authorContext, trustedAccount);
-      journalIntegrity(isDeepStrictEqual(seedSource, liveJournalSeedSource(storage, document)));
+      journalIntegrity(isDeepStrictEqual(seedIds, liveJournalSeedClientIds(storage, document)));
       const seedFirstSeen = allFirstSeen.filter((range) => seedIds.includes(range.clientId));
       const firstSeen = allFirstSeen.filter((range) => !seedIds.includes(range.clientId));
       const firstSeenDeletes = validation.evidence.candidate.firstSeenDeletes;
