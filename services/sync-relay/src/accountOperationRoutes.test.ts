@@ -5636,7 +5636,7 @@ describe("a Member's phone reads in a workspace they joined", () => {
     engine.files.seedTextFile({
       workspace: "trip",
       path: "docs/plan.md",
-      text: "# Plan @[private/budget.md]\n\nVisible quartz @[private/budget.md]\n",
+      text: "# Plan\n\nVisible quartz details\n",
       objectId: "object-plan",
     });
     vi.spyOn(engine, "sendRequest").mockImplementation(async (request) => {
@@ -5664,12 +5664,20 @@ describe("a Member's phone reads in a workspace they joined", () => {
           {
             id: "h-plan",
             kind: "page",
-            title: "Plan @[private/budget.md]",
-            snippet: "Visible quartz @[private/budget.md]",
+            title: "Plan",
+            snippet: "Visible quartz details",
             path: "docs/plan.md",
             objectId: "object-plan",
             matchedTerms: ["quartz"],
-            related: [],
+            related: [
+              {
+                kind: "page",
+                edge: "wikilink",
+                direction: "out",
+                title: "Secret",
+                path: "private/budget.md",
+              },
+            ],
           },
         ].filter((item) => !prefix || item.path === prefix || item.path.startsWith(`${prefix}/`));
         return {
@@ -5709,8 +5717,8 @@ describe("a Member's phone reads in a workspace they joined", () => {
       results: [
         {
           path: "docs/plan.md",
-          title: "Plan (a file not shared here)",
-          snippet: "Visible quartz (a file not shared here)",
+          title: "Plan",
+          snippet: "Visible quartz details",
         },
       ],
       indexBuilding: false,

@@ -1374,10 +1374,7 @@ it.skipIf(engine.missing)(
         `# Secret Quartz ${i}\n\nquartz quartz quartz CONFIDENTIAL_${i}\n`,
       );
     }
-    await writeDoc(
-      "docs/plan.md",
-      "# Lisbon Plan\n\nMention quartz and @[private/secret-00.md] here.\n",
-    );
+    await writeDoc("docs/plan.md", "# Lisbon Plan\n\nVisible Lisbon quartz notes here.\n");
     const ownerChats = new ChatsLiveAdapter(owner.client, owner.workspace, {
       workspaceId: WORKSPACE,
     });
