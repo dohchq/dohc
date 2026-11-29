@@ -1111,7 +1111,7 @@ async function withLinkedFiles(
   command: WriteCommand,
   roster: PhoneWriteInput["roster"],
 ): Promise<WriteCommand> {
-  if (command.kind === "react") return command;
+  if (command.kind === "react" || command.kind === "comment") return command;
   const texts = [
     command.body,
     ...("title" in command && command.title ? [command.title] : []),
