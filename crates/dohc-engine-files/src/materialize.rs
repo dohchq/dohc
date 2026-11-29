@@ -19,8 +19,11 @@
 //! 3. **Flush** per the per-OS [`DurabilityPolicy`], through
 //!    [`EngineStore::flush_before_commits`], so the file persists before the
 //!    job's status. A version switch writes and flushes many temps at once
-//!    before their jobs run ([`PreparedTemps`]); a job takes its temp in place
-//!    of steps 2 and 3.
+//!    before their jobs run ([`PreparedTemps`]), and a document save writes
+//!    and flushes its temp on another thread while it commits the job
+//!    ([`PreparedTemps::start`]). A job takes its temp in place of steps 2
+//!    and 3. A crash before the job's commit can leave that temp, which no
+//!    job names; like any temp, the path floor keeps it out of capture.
 //! 4. **Revalidate the preimage** immediately before the replace: if an external
 //!    editor produced newer content after the DB commit, do not overwrite —
 //!    preserve both and mark the job `conflict`.
@@ -145,7 +148,7 @@ mod prepared;
 mod readonly_link;
 #[cfg(windows)]
 mod staged_dacl;
-pub use prepared::PreparedTemps;
+pub use prepared::{PendingTemp, PreparedTemps};
 
 #[cfg(not(windows))]
 mod staged_dacl {
@@ -1130,7 +1133,19 @@ pub fn materialize_one(
     job: &MaterializationJob,
     options: &MaterializeOptions<'_>,
 ) -> Result<JobOutcome, MaterializeError> {
-    match materialize_one_ordinary(store, root, job, options) {
+    materialize_one_prepared(store, root, job, options, &PreparedTemps::default())
+}
+
+/// [`materialize_one`], placing the temp `prepared` holds for the job, if any,
+/// instead of writing one.
+pub fn materialize_one_prepared(
+    store: &EngineStore,
+    root: &Path,
+    job: &MaterializationJob,
+    options: &MaterializeOptions<'_>,
+    prepared: &PreparedTemps,
+) -> Result<JobOutcome, MaterializeError> {
+    match materialize_one_ordinary_prepared(store, root, job, options, prepared) {
         Err(MaterializeError::SymlinkTarget | MaterializeError::RecoveryUnavailable) => {
             Ok(JobOutcome::Blocked)
         }

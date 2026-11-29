@@ -201,3 +201,82 @@ fn a_target_whose_access_changed_since_preparation_gets_a_fresh_temp() {
         assert_eq!(mode & 0o777, 0o600);
     }
 }
+
+impl Workspace {
+    fn start(&self, job: &MaterializationJob, content: &[u8]) -> PendingTemp {
+        PreparedTemps::start(
+            &self.store,
+            self.root(),
+            job.job_id.clone(),
+            &job.target_path,
+            content.to_vec(),
+            DurabilityPolicy::per_os(),
+        )
+        .unwrap()
+    }
+
+    fn temps_left(&self, folder: &str) -> Vec<std::ffi::OsString> {
+        std::fs::read_dir(self.root.join(folder))
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name())
+            .filter(|name| name.to_string_lossy().starts_with(".dohc-write-"))
+            .collect()
+    }
+}
+
+#[test]
+fn a_job_places_the_temp_started_for_it() {
+    let mut ws = Workspace::new("started");
+    let job = ws.job(0, "notes/a.md", Some(b"before"), b"after");
+    let prepared = ws.start(&job, b"after").finish(&ws.store, &job);
+    let temp = same_file::Handle::from_path(ws.temp(&job)).unwrap();
+    assert_eq!(ws.run(&job, &prepared), JobOutcome::Completed);
+    assert!(same_file::Handle::from_path(ws.root.join("notes/a.md")).unwrap() == temp);
+    assert_eq!(ws.read("notes/a.md"), b"after");
+    drop(prepared);
+    assert_eq!(ws.temps_left("notes"), Vec::<std::ffi::OsString>::new());
+}
+
+#[test]
+fn a_started_temp_holding_other_content_is_removed_and_the_job_writes_its_own() {
+    let mut ws = Workspace::new("started-other");
+    let job = ws.job(0, "a.md", Some(b"before"), b"after");
+    let prepared = ws.start(&job, b"guessed").finish(&ws.store, &job);
+    assert!(!ws.temp(&job).exists());
+    assert_eq!(ws.run(&job, &prepared), JobOutcome::Completed);
+    assert_eq!(ws.read("a.md"), b"after");
+}
+
+#[test]
+fn a_started_temp_for_another_job_is_removed() {
+    let mut ws = Workspace::new("started-job");
+    let job = ws.job(0, "a.md", Some(b"before"), b"after");
+    let other = ws.job(1, "a.md", None, b"after");
+    let prepared = ws.start(&other, b"after").finish(&ws.store, &job);
+    assert!(!ws.temp(&other).exists());
+    assert_eq!(ws.run(&job, &prepared), JobOutcome::Completed);
+    assert_eq!(ws.read("a.md"), b"after");
+    assert_eq!(ws.temps_left("."), Vec::<std::ffi::OsString>::new());
+}
+
+#[test]
+fn a_dropped_started_temp_is_removed() {
+    let mut ws = Workspace::new("started-dropped");
+    let job = ws.job(0, "a.md", Some(b"before"), b"after");
+    drop(ws.start(&job, b"after"));
+    assert_eq!(ws.temps_left("."), Vec::<std::ffi::OsString>::new());
+    assert_eq!(ws.read("a.md"), b"before");
+}
+
+#[test]
+fn an_outside_edit_while_a_started_temp_flushes_is_kept() {
+    let mut ws = Workspace::new("started-edit");
+    let job = ws.job(0, "a.md", Some(b"before"), b"after");
+    let pending = ws.start(&job, b"after");
+    std::fs::write(ws.root.join("a.md"), b"typed outside").unwrap();
+    let prepared = pending.finish(&ws.store, &job);
+    assert_eq!(ws.run(&job, &prepared), JobOutcome::Conflict);
+    assert_eq!(ws.read("a.md"), b"typed outside");
+    drop(prepared);
+    assert_eq!(ws.temps_left("."), Vec::<std::ffi::OsString>::new());
+}
