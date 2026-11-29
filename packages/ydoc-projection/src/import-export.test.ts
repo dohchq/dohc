@@ -4221,6 +4221,167 @@ describe("Y.Doc markdown import/export", () => {
     expect(output).not.toMatch(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/u);
   });
 
+  it("writes each block of a multi-block table cell as that block, keeping a nested table's text", () => {
+    const paragraph = (text: string): JSONContent => ({
+      type: "paragraph",
+      content: [{ type: "text", text }],
+    });
+    const cell = (type: string, content: JSONContent[]): JSONContent => ({ type, content });
+    const block = (middle: JSONContent) =>
+      cell("tableCell", [paragraph("first"), middle, paragraph("last")]);
+    const output = yDocToMarkdown(
+      yDocFromBody([
+        {
+          type: "table",
+          content: [
+            {
+              type: "tableRow",
+              content: ["Quote", "Callout", "Numbered", "Table"].map((name) =>
+                cell("tableHeader", [paragraph(name)]),
+              ),
+            },
+            {
+              type: "tableRow",
+              content: [
+                block({ type: "blockquote", content: [paragraph("quoted")] }),
+                block({
+                  type: "callout",
+                  attrs: { calloutType: "note", fold: "", title: "" },
+                  content: [paragraph("inside")],
+                }),
+                block({
+                  type: "orderedList",
+                  attrs: { start: 1 },
+                  content: [{ type: "listItem", content: [paragraph("item")] }],
+                }),
+                block({
+                  type: "table",
+                  content: [
+                    { type: "tableRow", content: [cell("tableHeader", [paragraph("cell")])] },
+                  ],
+                }),
+              ],
+            },
+          ],
+        },
+      ]),
+    );
+
+    expect(output.split("\n")[2]).toBe(
+      "| first<br>> quoted<br>last | first<br>> [!note]<br>> inside<br>last | first<br>1. item<br>last | first<br>\\| cell \\|<br>\\| ---- \\|<br>last |",
+    );
+  });
+
+  it("writes a table cell's blocks with the block before them and their parents, as the engine does", () => {
+    const paragraph = (text = ""): JSONContent => ({
+      type: "paragraph",
+      ...(text ? { content: [{ type: "text", text }] } : {}),
+    });
+    const cell = (...middle: JSONContent[]): JSONContent => ({
+      type: "tableCell",
+      content: [paragraph("first"), ...middle, paragraph("last")],
+    });
+    const output = yDocToMarkdown(
+      yDocFromBody([
+        {
+          type: "table",
+          content: [
+            {
+              type: "tableRow",
+              content: ["Code", "Empty", "Numbered", "Task"].map((name) => ({
+                type: "tableHeader",
+                content: [paragraph(name)],
+              })),
+            },
+            {
+              type: "tableRow",
+              content: [
+                cell({
+                  type: "blockquote",
+                  content: [
+                    {
+                      type: "codeBlock",
+                      attrs: { language: "js" },
+                      content: [{ type: "text", text: "x" }],
+                    },
+                  ],
+                }),
+                cell(paragraph(), paragraph()),
+                cell({
+                  type: "orderedList",
+                  attrs: { start: 1 },
+                  content: [{ type: "listItem", content: [paragraph(" one")] }],
+                }),
+                cell({
+                  type: "taskList",
+                  content: [
+                    { type: "taskItem", attrs: { checked: true }, content: [paragraph(" done")] },
+                  ],
+                }),
+              ],
+            },
+          ],
+        },
+      ]),
+    );
+
+    expect(output.split("\n")[2]).toBe(
+      "| first<br>> ```js<br>> x<br>> ```<br>last | first<br><br>&nbsp;<br>last | first<br>1. &#32;one<br>last | first<br>- [x] &#32;done<br>last |",
+    );
+  });
+
+  it("writes a code block in a multi-block table cell as the engine does", () => {
+    const paragraph = (text = ""): JSONContent => ({
+      type: "paragraph",
+      ...(text ? { content: [{ type: "text", text }] } : {}),
+    });
+    const code = (text: string, language = ""): JSONContent => ({
+      type: "codeBlock",
+      attrs: { language },
+      ...(text ? { content: [{ type: "text", text }] } : {}),
+    });
+    const cell = (...middle: JSONContent[]): JSONContent => ({
+      type: "tableCell",
+      content: [paragraph("first"), ...middle, paragraph("last")],
+    });
+    const output = yDocToMarkdown(
+      yDocFromBody([
+        {
+          type: "table",
+          content: [
+            {
+              type: "tableRow",
+              content: ["Lines", "Empty", "List", "Callout"].map((name) => ({
+                type: "tableHeader",
+                content: [paragraph(name)],
+              })),
+            },
+            {
+              type: "tableRow",
+              content: [
+                cell(code("a\n\n\nb")),
+                cell(code(""), paragraph()),
+                cell({
+                  type: "bulletList",
+                  content: [{ type: "listItem", content: [paragraph("one"), code("x")] }],
+                }),
+                cell({
+                  type: "callout",
+                  attrs: { calloutType: "note", fold: "", title: "" },
+                  content: [code("y ``` z", "lang`tick")],
+                }),
+              ],
+            },
+          ],
+        },
+      ]),
+    );
+
+    expect(output.split("\n")[2]).toBe(
+      "| first<br>`a`<br><br><br>`b`<br>last | first<br><br><br>last | first<br>- one<br>```<br>x<br>```<br>last | first<br>> [!note]<br>> ~~~lang`tick<br>> y ``` z<br>> ~~~<br>last |",
+    );
+  });
+
   it("projects a multiline fenced code block in a table cell as legal inline content", () => {
     const once = yDocToMarkdown(
       yDocFromBody([

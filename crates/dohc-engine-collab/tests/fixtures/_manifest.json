@@ -89,6 +89,8 @@
   "richdocProjection-empty-list-in-table-cell.json",
   "richdocProjection-mixed-formatting.json",
   "richdocProjection-pairing-budget.json",
+  "richdocProjection-multi-block-table-cell-containers.json",
+  "richdocProjection-multi-block-table-cell-context.json",
   "offsetProbe.json",
   "surrogateProbe.json",
   "nestedFrontmatter.json",
