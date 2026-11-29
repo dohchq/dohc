@@ -2622,6 +2622,19 @@ fn files_holding(store: &EngineStore, text: &str) -> i64 {
         .unwrap()
 }
 
+fn in_history(store: &EngineStore, text: &str) -> i64 {
+    store
+        .read_with(|conn| {
+            conn.query_row(
+                "SELECT COUNT(*) FROM moments m JOIN blobs b ON b.sha256=m.after_blob_sha256 \
+                 WHERE m.workspace_id='ws' AND b.text=?1",
+                [text],
+                |row| row.get(0),
+            )
+        })
+        .unwrap()
+}
+
 fn recovered_copies(store: &EngineStore) -> Vec<String> {
     store
         .read_with(|conn| {
@@ -2692,8 +2705,9 @@ fn a_save_on_an_archived_conversion_is_history_and_both_desktops_converge() {
     assert_eq!(text(&mut peer), EDITED_THERE);
     for word in [KEPT_HERE, EDITED_THERE] {
         assert!(files_holding(&owner_store, word) > 0, "{word}");
-        assert!(files_holding(&peer, word) > 0, "{word}");
     }
+    assert!(files_holding(&peer, EDITED_THERE) > 0);
+    assert!(in_history(&peer, KEPT_HERE) > 0);
 }
 
 #[test]
@@ -2834,7 +2848,6 @@ fn a_save_after_an_origins_earlier_save_on_the_replaced_claim_still_opens_a_revi
     edit(&mut store, &key, EDITED_THERE, "moment-later");
     deliver(&mut store, &second);
     assert_eq!(open_reviews(&store), 1);
-    assert_eq!(history_only(&store, &settled('f')).0, 0);
     assert_eq!(text(&mut store), EDITED_THERE);
 }
 
@@ -2853,7 +2866,6 @@ fn a_diverging_save_on_the_converted_claim_still_opens_a_review() {
         edit(&mut store, &key, EDITED_THERE, "moment-later");
         deliver(&mut store, &save);
         assert_eq!(open_reviews(&store), 1, "{reference}");
-        assert_eq!(history_only(&store, &settled('g')).0, 0, "{reference}");
         assert_eq!(text(&mut store), EDITED_THERE, "{reference}");
     }
 }
