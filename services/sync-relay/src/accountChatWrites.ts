@@ -344,7 +344,7 @@ function messageRecords(
   threadId: string,
   messageId: string,
   author: AuthorSnapshot,
-  content: ChatMessageContent,
+  content: ChatMessageContent & Attached,
   parentMessageId?: string,
 ): ExpectedRecord[] {
   const options = (content.options ?? []).map(engineTrim);
@@ -382,6 +382,10 @@ function messageRecords(
     follow(threadId, author),
     readMark(threadId, messageId, author),
     ...question,
+    ...(content.attachments ?? []).map(({ objectId, pathHint }) => ({
+      kind: "chat.attachment.add",
+      fields: { threadId, messageId, targetKind: "file", objectId, pathHint },
+    })),
   ];
 }
 
