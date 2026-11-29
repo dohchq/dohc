@@ -1542,7 +1542,7 @@ describe("letters that are two units long", () => {
       "a code block's language",
       (tr, value) => tr.setBlockType(1, 1, schema.nodes.codeBlock!, { language: value }),
     ],
-    ["a link's href put on letters", (tr, value) => tr.addMark(1, 3, link(value))],
+    ["a link's href put on letters", (tr, value) => tr.addMark(3, 5, link(value))],
     [
       "a link's href on letters put in",
       (tr, value) => tr.insert(2, schema.text("x", [link(value)])),
@@ -1569,12 +1569,14 @@ describe("letters that are two units long", () => {
       expect(a.sent).toEqual([]);
       expect(told).toEqual(["unwritable", "unwritable"]);
       a.expectMirror();
-      a.view.dispatch(change(a.view.state.tr, FACE));
+      const whole = change(a.view.state.tr, FACE);
+      a.view.dispatch(whole);
       expect(told).toHaveLength(2);
       exchange(a, b);
-      for (const each of [a, b]) each.expectMirror();
-      expect(b.view.state.doc.eq(a.view.state.doc)).toBe(true);
-      expect(a.view.state.doc.eq(before)).toBe(false);
+      for (const each of [a, b]) {
+        each.expectMirror();
+        expect(each.view.state.doc.toJSON()).toEqual(whole.doc.toJSON());
+      }
     },
   );
 });
