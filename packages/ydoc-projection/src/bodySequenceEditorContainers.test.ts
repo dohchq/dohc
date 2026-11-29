@@ -25,7 +25,10 @@ import {
   containerRulesBroken,
   expectTheWindowToAgree,
   type Agreement,
+  writingOf,
 } from "./bodySequenceEditorTestSupport.js";
+import { howToWriteOrWhy, sizeLimitPast, writeTransaction } from "./bodySequenceWriting.js";
+import { createBodyReader } from "./bodySequenceReading.js";
 import {
   CONTAINER_ACTS,
   noteIn,
@@ -508,6 +511,28 @@ describe("a dispatch the editor writes whole or not at all", () => {
     expect(told).toEqual([]);
     expect(a.sent.map((update) => update.byteLength)).toEqual([LIVE_UPDATE_MAX_BYTES - 2]);
     expect(a.lines()).toEqual([`a${"x".repeat(letters)}`]);
+  });
+
+  it("measures a heading's new level, the heading deleted and a paste past the room's bytes on a copy of the whole note, as a plain copy makes that change", () => {
+    const headed = noteOf(({ sequence }) => {
+      sequence.insertEmbed(0, boundary({ type: "heading", level: 1 }), {});
+      sequence.insert(1, "T", {});
+      sequence.insertEmbed(2, boundary(), {});
+      sequence.insert(3, "a", {});
+    });
+    const a = person(headed, 10);
+    const tr = a.view.state.tr.setNodeAttribute(0, "level", 2).delete(0, 3);
+    tr.insertText("x".repeat(LIVE_UPDATE_MAX_BYTES), 2);
+    const plain = page(Y.encodeStateAsUpdate(a.sequence.doc!), 10);
+    const changes: Uint8Array[] = [];
+    plain.doc.on("update", (change: Uint8Array) => changes.push(change));
+    const reader = createBodyReader(schema, plain.sequence, plain.containers);
+    plain.doc.transact(() => writeTransaction({ sequence: plain.sequence, reader }, tr));
+    expect(changes).toHaveLength(1);
+    expect(howToWriteOrWhy(writingOf(a), [tr], "note")).toEqual({
+      refused: "limit",
+      limit: sizeLimitPast(changes[0]!),
+    });
   });
 
   it("refuses a paste longer than the room takes in one change", () => {
