@@ -25,6 +25,7 @@ import {
 } from "./workspaceInbox";
 import { AuthoredTextChangedError } from "./workspaceEngineCapture";
 import { createInboxIpcHandlers } from "../ipc/inboxIpc";
+import { MAX_ENGINE_CAPTURE_BINARY_BYTES } from "./workspaceEngineCaptureLimits";
 
 vi.mock("electron", () => ({
   app: { isPackaged: false },
@@ -251,7 +252,7 @@ describe("workspaceInbox", () => {
     tempDirs.push(externalDir);
 
     const hugeFile = join(externalDir, "huge.bin");
-    await writeFile(hugeFile, Buffer.alloc(MAX_INBOX_IMAGE_BYTES + 16, 0x41));
+    await writeFile(hugeFile, Buffer.alloc(MAX_ENGINE_CAPTURE_BINARY_BYTES + 16, 0x41));
 
     const oversizedOnly = await captureFilesToInbox(
       operation,

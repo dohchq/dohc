@@ -774,14 +774,14 @@ describe("binary file upload (uploadFile) and download (fileBytes)", () => {
         bytesBase64: over,
       }),
     ).toThrow("Files can be up to 10 MiB (10485760 bytes). This one is 10485761 bytes.");
-    const wayOver = Buffer.alloc(12 * 1024 * 1024, 7).toString("base64");
+    const wayOver = Buffer.alloc(10 * 1024 * 1024 + 3, 7).toString("base64");
     expect(() =>
       parseAccountFileWrite("uploadFile", {
         path: "way-over.bin",
         requestId: "req-way-over",
         bytesBase64: wayOver,
       }),
-    ).toThrow("Files can be up to 10 MiB (10485760 bytes). This one is 12582912 bytes.");
+    ).toThrow("Files can be up to 10 MiB (10485760 bytes). This one is 10485763 bytes.");
     expect(() =>
       parseAccountFileWrite("uploadFile", {
         path: "empty.bin",
