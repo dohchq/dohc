@@ -838,15 +838,31 @@ export function isResumedHostSave(
       save.objectId
   )
     return false;
-  const stored = storage.currentFileBlobSha256({ workspaceId, versionId: "main", path: save.path });
   const source = storage.db
     .prepare(
-      `SELECT json_extract(source_json,'$.currentPath') AS path,json_extract(source_json,'$.sourceDigest') AS digest
+      `SELECT json_extract(source_json,'$.currentPath') AS path,json_extract(source_json,'$.committedCursor') AS cursor
         FROM ${SERVICE_ACTIVATIONS} WHERE workspace_id=? AND main_version_id='main' AND object_id=?
         AND retire_requested_at_ms IS NULL AND retired_at_ms IS NULL`,
     )
     .get(workspaceId, save.objectId);
-  return stored !== undefined && source?.path === save.path && source.digest === stored;
+  return (
+    source?.path === save.path &&
+    typeof source.cursor === "number" &&
+    storage.currentFileBlobSha256({ workspaceId, versionId: "main", path: save.path }) !==
+      undefined &&
+    storage.db
+      .prepare(
+        `SELECT 1 FROM sync_relay_log WHERE workspace_id=? AND relay_seq>? AND op_kind='moment.append'
+          AND substr(origin_id,1,?)<>? AND json_extract(payload_json,'$.path')=? LIMIT 1`,
+      )
+      .get(
+        workspaceId,
+        source.cursor,
+        SERVICE_HOST_ORIGIN_PREFIX.length,
+        SERVICE_HOST_ORIGIN_PREFIX,
+        save.path,
+      ) === undefined
+  );
 }
 /** Whether the server hosts the document for live editing, or is still letting go of it after a Stop. */
 export function isHostedForLiveEditing(

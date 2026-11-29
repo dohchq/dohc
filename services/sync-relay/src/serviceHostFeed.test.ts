@@ -903,22 +903,26 @@ it.each([
   ).toBe(input.stored.sha256);
 });
 
-const resumed = blob("save after resume");
+const resumed = blob("save after resume"),
+  unsent = blob("owner save not yet sent"),
+  later = blob("owner save after resume");
 it.each([
-  { name: "the host that resumed from it", source: owner, host: true, stored: resumed },
-  { name: "a host that resumed from another file", source: last, host: true, stored: owner },
-  { name: "a push that is not the host's", source: owner, host: false, stored: owner },
+  { name: "the host that resumed after pulling it", pulled: true, host: true, stored: resumed },
+  { name: "a host that resumed before pulling it", pulled: false, host: true, stored: owner },
+  {
+    name: "a host whose owner saved after the Resume",
+    pulled: true,
+    host: true,
+    ownerAfter: true,
+    stored: later,
+  },
+  { name: "a push that is not the host's", pulled: true, host: false, stored: unsent },
 ] as const)(
   "lets a save from its host's last one replace the owner's save: $name",
   async (input) => {
     const f = await fixture();
     retainServiceActivation(f.raw, namespace, true);
-    f.raw
-      .prepare(
-        "UPDATE sync_relay_service_activations SET source_json=json_set(source_json,'$.sourceDigest',?)",
-      )
-      .run(input.source.sha256);
-    for (const content of [last, owner, resumed])
+    for (const content of [last, owner, resumed, unsent, later])
       f.storage.putBlob({ workspaceId: ws, ...content, createdAtMs: 1 });
     const save = (originId: string, originSeq: number, before: Blob, after: Blob) =>
       f.storage.appendLogBatch({
@@ -940,8 +944,19 @@ it.each([
       });
     save(HOST_ORIGIN, 0, A, last);
     save("owner-laptop", 0, last, owner);
-    save(HOST_ORIGIN, 1, owner, owner);
-    save(HOST_ORIGIN, 2, owner, owner);
+    const ownerSeq = Number(
+      f.raw
+        .prepare("SELECT MAX(relay_seq) AS seq FROM sync_relay_log WHERE workspace_id=?")
+        .get(ws)!.seq,
+    );
+    f.raw
+      .prepare(
+        "UPDATE sync_relay_service_activations SET source_json=json_set(source_json,'$.sourceDigest',?,'$.committedCursor',?)",
+      )
+      .run(unsent.sha256, input.pulled ? ownerSeq : ownerSeq - 1);
+    if ("ownerAfter" in input) save("owner-laptop", 1, owner, later);
+    save(HOST_ORIGIN, 1, unsent, unsent);
+    save(HOST_ORIGIN, 2, unsent, unsent);
     if (input.host) save(HOST_ORIGIN, 3, last, resumed);
     else save("other-laptop", 0, last, resumed);
     expect(
