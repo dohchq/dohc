@@ -1684,7 +1684,9 @@ export const DohcMarkdownTable = Table.extend({
     const tableHelpers: MarkdownRendererHelpers = {
       ...helpers,
       renderChildren: (nodes, separator) =>
-        prepareRenderedTableCell(helpers.renderChildren(nodes, separator)),
+        prepareRenderedTableCell(
+          helpers.renderChildren(Array.isArray(nodes) ? nodes : [nodes], separator),
+        ),
     };
     // Tiptap's table renderer wraps the table in newlines. The block joiners
     // already put a blank line around a table, so keeping them adds a second.

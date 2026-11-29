@@ -75,6 +75,7 @@
   "richdocProjection-atom-and-callout-openers.json",
   "richdocProjection-code-language-backtick.json",
   "richdocProjection-multi-block-table-cell-separator.json",
+  "richdocProjection-multi-block-table-cell-containers.json",
   "richdocProjection-code-language-leading-tilde.json",
   "richdocProjection-empty-code-block-containers.json",
   "richdocProjection-raw-html-literal-text.json",

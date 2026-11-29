@@ -4221,6 +4221,57 @@ describe("Y.Doc markdown import/export", () => {
     expect(output).not.toMatch(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/u);
   });
 
+  it("writes each block of a multi-block table cell as that block, keeping a nested table's text", () => {
+    const paragraph = (text: string): JSONContent => ({
+      type: "paragraph",
+      content: [{ type: "text", text }],
+    });
+    const cell = (type: string, content: JSONContent[]): JSONContent => ({ type, content });
+    const block = (middle: JSONContent) =>
+      cell("tableCell", [paragraph("first"), middle, paragraph("last")]);
+    const output = yDocToMarkdown(
+      yDocFromBody([
+        {
+          type: "table",
+          content: [
+            {
+              type: "tableRow",
+              content: ["Quote", "Callout", "Numbered", "Table"].map((name) =>
+                cell("tableHeader", [paragraph(name)]),
+              ),
+            },
+            {
+              type: "tableRow",
+              content: [
+                block({ type: "blockquote", content: [paragraph("quoted")] }),
+                block({
+                  type: "callout",
+                  attrs: { calloutType: "note", fold: "", title: "" },
+                  content: [paragraph("inside")],
+                }),
+                block({
+                  type: "orderedList",
+                  attrs: { start: 1 },
+                  content: [{ type: "listItem", content: [paragraph("item")] }],
+                }),
+                block({
+                  type: "table",
+                  content: [
+                    { type: "tableRow", content: [cell("tableHeader", [paragraph("cell")])] },
+                  ],
+                }),
+              ],
+            },
+          ],
+        },
+      ]),
+    );
+
+    expect(output.split("\n")[2]).toBe(
+      "| first<br>> quoted<br>last | first<br>> [!note]<br>> inside<br>last | first<br>1. item<br>last | first<br>\\| cell \\|<br>\\| ---- \\|<br>last |",
+    );
+  });
+
   it("projects a multiline fenced code block in a table cell as legal inline content", () => {
     const once = yDocToMarkdown(
       yDocFromBody([
