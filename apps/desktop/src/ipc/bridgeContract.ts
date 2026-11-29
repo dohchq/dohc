@@ -2601,6 +2601,7 @@ export const EngineMomentDetailRecord = EngineMomentFields.omit({
     // text side and one binary side; each side presents by its own kind.
     beforeBinary: ENGINE_MOMENT_BINARY_SIDE.optional(),
     afterBinary: ENGINE_MOMENT_BINARY_SIDE.optional(),
+    syncRecordOnly: z.literal(true).optional(),
   })
   .refine(authorsPresented, AUTHORS_PRESENTED);
 export type EngineMomentDetailRecord = z.infer<typeof EngineMomentDetailRecord>;

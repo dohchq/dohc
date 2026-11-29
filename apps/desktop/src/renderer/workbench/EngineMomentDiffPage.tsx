@@ -68,11 +68,14 @@ export type ActiveUndoHandler = {
   acceptsEvent: (event: KeyboardEvent) => boolean;
 };
 
-// Who a change credits. Account names can arrive after the change is read,
-// so the page refreshes these without building the change's diff again.
+// Who a change credits, and whether it is kept in History only. Account names
+// can arrive after the change is read, and sync can later make a History-only
+// save restorable, so the page refreshes these without building the change's
+// diff again.
 type MomentCredit = {
   namedAuthor: EngineMomentDetailRecord["namedAuthor"];
   authorLabels: EngineMomentDetailRecord["authorLabels"];
+  syncRecordOnly: EngineMomentDetailRecord["syncRecordOnly"];
 };
 
 // Engine history diff page: one MOMENT's
@@ -226,11 +229,12 @@ export function EngineMomentDiffPage({
         }
         if (result.moment) onPathResolved(momentId, result.moment.path);
         const next = result.moment;
-        // A change never changes, so reading the same one again keeps the
-        // diff already built for it. Only its authors' names can change.
+        // A change's text never changes, so reading the same one again keeps
+        // the diff already built for it. Only its credit can change.
         const credit: MomentCredit = {
           namedAuthor: next?.namedAuthor,
           authorLabels: next?.authorLabels,
+          syncRecordOnly: next?.syncRecordOnly,
         };
         setState((current) => {
           if (current.status === "ready" && next !== null && current.moment?.id === next.id) {
@@ -296,7 +300,8 @@ export function EngineMomentDiffPage({
     return { sides, diff, lines: buildUnifiedDiffLines(diff) };
   }, [diffMoment]);
   const restoreBusy = restoreState.status === "restoring" || restoreState.status === "undoing";
-  const canRestore = moment !== null && moment.operation !== "rename" && !undoMomentId;
+  const canRestore =
+    moment !== null && moment.operation !== "rename" && !moment.syncRecordOnly && !undoMomentId;
 
   // One restore through the engine. Restore returns the file to before this
   // change, and Undo to before the restore it recorded; each records a new
@@ -632,6 +637,15 @@ export function EngineMomentDiffPage({
           >
             {summary}
           </p>
+          {moment.syncRecordOnly ? (
+            <p
+              data-testid="engine-diff-record-only"
+              className="col-start-2 m-0 mt-1 text-[12px] text-muted"
+            >
+              Recorded in History only, so it cannot be restored. Its text may be in a “(recovered
+              …)” copy beside the note or at the top of the workspace.
+            </p>
+          ) : null}
           <div role="status" aria-live="polite" className="col-start-2">
             {restoreState.status === "restored" ? (
               <p
@@ -687,7 +701,13 @@ export function EngineMomentDiffPage({
                 void restoreFile();
               }}
               disabled={!canRestore || restoreBusy}
-              title={canRestore ? restoreDetail : "This change cannot be restored directly."}
+              title={
+                canRestore
+                  ? restoreDetail
+                  : moment.syncRecordOnly
+                    ? "A save recorded in History only cannot be restored."
+                    : "This change cannot be restored directly."
+              }
             >
               {restoreState.status === "restoring" ? "Restoring…" : "Restore earlier state"}
             </PrimaryButton>
