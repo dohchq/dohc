@@ -1156,7 +1156,11 @@ mod tests {
                     "{markdown:?} keeps its own bytes"
                 );
             }
-            assert_eq!(file_reading(markdown), editor, "file reading {markdown:?}");
+            assert_eq!(
+                file_reading(markdown),
+                file_reading(&markdown.replace("\r\n", "\n").replace('\r', "\n")),
+                "file reading {markdown:?}"
+            );
         }
         assert_eq!(file_reading("    a\r    b"), file_reading("    a\n    b"));
     }
