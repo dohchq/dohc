@@ -982,6 +982,7 @@ export function createSyncRelayHandler({
           ? { browser: { origin: shareWebOrigin, hasExchangeKey: hasValidRelayExchangeKey } }
           : {}),
         admitBlobBytes: admitLinkBlobBytes,
+        readOwnerShares,
       })
     : undefined;
   // The owner's computers claim wakes here; the phone reads wakes through its operations route.

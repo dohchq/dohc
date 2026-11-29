@@ -16,6 +16,7 @@ import { notFound } from "./errors";
 import { OPERATION_KEEP_SETTLED_MS } from "./storage/operationRecords";
 import { closeTestStorages, inspectDatabase, storagePath, testStorage } from "./testing";
 import { PhoneWriteEngine, seedPhoneChats, type PhoneWriteRow } from "./testing/phoneWriteEngine";
+import type { RosterListing } from "@dohc/automation-executor/roster-listing";
 
 // The phone's chat writes on a copy whose engine is an in-memory stand-in for
 // its chats and files. The stand-in writes a receipt for each keyed stage, as
@@ -102,8 +103,10 @@ async function fixture() {
   const chats = new ChatsLiveAdapter(engine.chats, WORKSPACE, { workspaceId: WORKSPACE });
   let ms = 0;
   const authorize = vi.fn(async () => undefined);
+  let roster: RosterListing | null = null;
   const run = (write: PhoneWrite, displayName = "Ana") =>
     runPhoneWrite({
+      roster: async () => roster,
       storage,
       copy,
       write,
@@ -135,6 +138,20 @@ async function fixture() {
     authorize,
     relay: (mode: typeof relay) => {
       relay = mode;
+    },
+    shareGroup: (channelWireId: string, paths: string[]) => {
+      roster = {
+        grants: [
+          {
+            status: "active",
+            fileScope: "served",
+            selector: { kind: "group", channelWireId, paths },
+          },
+        ],
+        links: [],
+        formerGrants: [],
+        endedGrants: [],
+      } as unknown as RosterListing;
     },
     failSync: (error: Error | null) => {
       syncError = error;
@@ -975,6 +992,76 @@ describe("a phone's chat write through the server's copy", () => {
     );
     expect(f.engine.asked).not.toContain(CHATS_METHOD.reactionsList);
     expect(f.engine.asked).not.toContain(CHATS_METHOD.decisionsListForThread);
+  });
+});
+
+describe("a phone message that links files", () => {
+  const send = (operationId: string, streamId: string, body: string): PhoneWrite => ({
+    operation: "send",
+    args: { operationId, streamId, body },
+  });
+
+  it("attaches each linked file by its object, as the desktop does, and keeps them for a retry", async () => {
+    const f = await fixture();
+    const { planning } = await seed(f.chats);
+    f.engine.files.seedBinaryFile({
+      workspace: WORKSPACE,
+      path: "planning/photo.png",
+      bytes: [1, 2, 3],
+      objectId: "object-photo",
+    });
+    const write = send("op-files", planning.channelId, "Look\n@[planning/photo.png]");
+    expect(await f.run(write)).toMatchObject({ ok: true, state: "saved" });
+    const attachments = [{ objectId: "object-photo", pathHint: "planning/photo.png" }];
+    expect(f.engine.writes).toMatchObject([{ params: { attachments } }]);
+    expect(JSON.parse(String(f.operation("op-files")?.command_json))).toMatchObject({
+      write: { attachments },
+    });
+    expect(await f.run(write)).toMatchObject({ ok: true, state: "saved" });
+    expect(f.engine.writes).toHaveLength(1);
+  });
+
+  it("refuses a link to a file the server's copy doesn't track, writing nothing", async () => {
+    const f = await fixture();
+    const { planning } = await seed(f.chats);
+    await expect(
+      f.run(send("op-missing", planning.channelId, "@[planning/gone.png]")),
+    ).rejects.toMatchObject({ code: "bad_request" });
+    expect(f.rows()).toBe(0);
+    expect(f.engine.writes).toHaveLength(0);
+  });
+
+  it("refuses a link the Group's share doesn't cover, and takes one it does", async () => {
+    const f = await fixture();
+    const { planning } = await seed(f.chats);
+    for (const path of ["planning/photo.png", "private/plan.pdf"])
+      f.engine.files.seedBinaryFile({ workspace: WORKSPACE, path, bytes: [1] });
+    f.shareGroup(planning.channelId, ["planning"]);
+    await expect(
+      f.run(send("op-private", planning.channelId, "@[private/plan.pdf]")),
+    ).rejects.toMatchObject({ code: "bad_request" });
+    expect(f.rows()).toBe(0);
+    expect(
+      await f.run(send("op-shared", planning.channelId, "@[planning/photo.png]")),
+    ).toMatchObject({ ok: true, state: "saved" });
+  });
+
+  it("refuses any file link in a direct message", async () => {
+    const f = await fixture();
+    f.engine.files.seedBinaryFile({
+      workspace: WORKSPACE,
+      path: "photo.png",
+      bytes: [1],
+    });
+    const dm = await f.chats.createChannel({
+      workspaceId: WORKSPACE,
+      name: "Ana",
+      kind: "dm",
+      type: "chat",
+    });
+    await expect(f.run(send("op-dm", dm.channelId, "@[photo.png]"))).rejects.toMatchObject({
+      code: "bad_request",
+    });
   });
 });
 

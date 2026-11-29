@@ -3,6 +3,11 @@ import {
   type CliResultByVerb,
   type ServerOperation,
 } from "@dohc/cli/protocol";
+import {
+  chatFileFolder,
+  ownedChatFileLinkScope,
+} from "@dohc/automation-executor/chat-file-link-scope";
+import type { RosterListing } from "@dohc/automation-executor/roster-listing";
 import { agentIdForChannelWireId } from "@dohc/security-contract/chat-wire-ids";
 import { isChatRunnerAgentId } from "@dohc/workspace-contracts/chat-wakes";
 import { LIVE_MARKDOWN_MAX_BYTES } from "@dohc/live-session-contract/limits";
@@ -76,7 +81,12 @@ type GroupsResult = CliResultByVerb["groupsFull"];
 type PhoneGroupsResult =
   | GroupsResult
   | (Extract<GroupsResult, { ok: true }> & {
-      groups: Array<Extract<GroupsResult, { ok: true }>["groups"][number] & { archived?: true }>;
+      groups: Array<
+        Extract<GroupsResult, { ok: true }>["groups"][number] & {
+          archived?: true;
+          fileFolder?: string | null;
+        }
+      >;
     });
 
 function phoneGroups(names: Map<string, string> | null, result: GroupsResult): PhoneGroupsResult {
@@ -91,6 +101,39 @@ function phoneGroups(names: Map<string, string> | null, result: GroupsResult): P
       if (agentId === null || !isChatRunnerAgentId(agentId)) return group;
       const name = names.get(agentId);
       return name === undefined ? { ...group, archived: true as const } : { ...group, name };
+    }),
+  };
+}
+
+/**
+ * The owner's chats, each with the folder a message's added files go into, by the desktop's rule: none in a DM, and
+ * none in a Group whose shares don't cover its folder.
+ */
+async function withFileFolders(
+  replica: AutomationReplica,
+  input: AccountOperationInput,
+  result: PhoneGroupsResult,
+): Promise<PhoneGroupsResult> {
+  if (!result.ok) return result;
+  const chats = new ChatsLiveAdapter(replica.client, replica.workspace, {
+    workspaceId: input.workspaceId,
+  });
+  const [channels, roster] = await Promise.all([
+    chats.listChannels({ workspaceId: input.workspaceId }),
+    input.roster?.() ?? null,
+  ]);
+  const byId = new Map(channels.map((channel) => [channel.channelId, channel]));
+  return {
+    ...result,
+    groups: result.groups.map((group) => {
+      const channel = byId.get(group.id);
+      const fileFolder = channel
+        ? chatFileFolder(
+            ownedChatFileLinkScope(roster, channel, group.channelWireId ?? null),
+            channel.folderPath ?? null,
+          )
+        : null;
+      return { ...group, fileFolder };
     }),
   };
 }
@@ -130,6 +173,8 @@ export interface AccountOperationInput {
   visitor: Extract<CopyVisitor, { reason: "account" }>;
   /** Checks the caller's credential and reach again. It runs once the copy is open and again once it has synced. */
   authorize(): Promise<void>;
+  /** The owner's share roster, which decides where an owned chat takes files, or null when it can't be read. */
+  roster?(): Promise<RosterListing | null>;
 }
 
 type ParsedOperation = {
@@ -236,12 +281,16 @@ export async function runAccountOperation(
                 memberResult,
               )
             : request.operation === "groupsFull" && input.visitor.phone && input.member === null
-              ? phoneGroups(
-                  server.storage.declaredAgentNames({
-                    accountId: input.owner,
-                    workspaceId: input.workspaceId,
-                  }),
-                  read as GroupsResult,
+              ? await withFileFolders(
+                  replica,
+                  input,
+                  phoneGroups(
+                    server.storage.declaredAgentNames({
+                      accountId: input.owner,
+                      workspaceId: input.workspaceId,
+                    }),
+                    read as GroupsResult,
+                  ),
                 )
               : read;
         await authorize();

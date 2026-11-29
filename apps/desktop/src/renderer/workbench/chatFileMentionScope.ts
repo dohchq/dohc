@@ -1,5 +1,5 @@
 import type { ChatChannelRecord } from "../../ipc/bridgeContract";
-import { chatFileLinkCovers } from "../../workspaces/chatFileLinkCovers";
+import { chatFileLinkCovers } from "@dohc/automation-executor/chat-file-link-scope";
 import type { FileMentionCandidate } from "./MentionComposer";
 
 const NO_FILES: readonly FileMentionCandidate[] = [];
