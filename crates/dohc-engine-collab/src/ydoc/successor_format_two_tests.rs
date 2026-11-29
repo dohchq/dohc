@@ -352,8 +352,11 @@ fn a_collection_relation_seed_is_written_in_the_new_note_format() {
     let many_lines = format!("{}a\n", "a\n\n".repeat(26_000));
     let seeded = |markdown: &str| {
         let doc = Ydoc::wire();
-        doc.seed_collection_relation_markdown(markdown)
-            .expect("seed");
+        doc.seed_collection_relation_markdown(
+            markdown,
+            new_note_schema_version(ContentKind::Richdoc),
+        )
+        .expect("seed");
         let body = doc.doc.get_or_insert_xml_fragment(ROOT_BODY);
         let sequence = doc.doc.get_or_insert_text(ROOT_SEQUENCE);
         let txn = doc.doc.transact();
@@ -382,8 +385,11 @@ fn a_collection_relation_seed_format_two_cannot_hold_is_written_in_format_one() 
     reading_body_sequence_here(|| {
         writing_new_notes_in_format_two_here(|| {
             let doc = Ydoc::wire();
-            doc.seed_collection_relation_markdown(linked_code)
-                .expect("seed");
+            doc.seed_collection_relation_markdown(
+                linked_code,
+                new_note_schema_version(ContentKind::Richdoc),
+            )
+            .expect("seed");
             let sequence = doc.doc.get_or_insert_text(ROOT_SEQUENCE);
             let sequence_length = sequence.len(&doc.doc.transact());
             assert_eq!((doc.note_schema_version(), sequence_length), (1, 0));

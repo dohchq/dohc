@@ -153,3 +153,60 @@ fn a_replicating_workspace_without_a_relay_check_is_refused() {
     ));
     assert_eq!(changes(&store), before);
 }
+
+#[test]
+fn a_new_note_is_seeded_in_format_two_only_while_its_relay_vouches_for_it() {
+    let scratch = ScratchDir::new().unwrap();
+    let mut store = EngineStore::open(&scratch.path().join("engine.db"), 0).unwrap();
+    let mut versions = VersionedTextStore::new(&mut store);
+    versions
+        .ensure_main_version("ws", "main", 1_000, &NoFaults)
+        .unwrap();
+    versions
+        .write_text(
+            &WriteText {
+                workspace_id: "ws".to_owned(),
+                version_id: "main".to_owned(),
+                object_id: "object-a".to_owned(),
+                path: "a.md".to_owned(),
+                text: "A note.\n".to_owned(),
+                moment_id: "moment-a".to_owned(),
+                metadata_origin: "sync".to_owned(),
+                metadata_summary: None,
+                metadata_correlation_id: None,
+                author_json: None,
+                now_ms: 10,
+                request_id: None,
+            },
+            &NoFaults,
+        )
+        .unwrap();
+    let mut seeded_in = |cache: &mut WriterDocCache| {
+        writing_new_notes_in_format_two_here(|| {
+            reading_body_sequence_here(|| {
+                ydoc_open_state_on_store(
+                    &mut store,
+                    cache,
+                    "ws",
+                    20,
+                    true,
+                    None,
+                    "main",
+                    "a.md",
+                    Some(ContentKind::Richdoc),
+                    true,
+                    &crate::CancellationToken::new(),
+                )
+                .unwrap()
+                .seed_schema_version
+            })
+        })
+    };
+    let mut cache = WriterDocCache::new();
+    assert_eq!(seeded_in(&mut cache), 1);
+    cache.relay_vouches_format_two = true;
+    assert_eq!(seeded_in(&mut cache), 2);
+    assert_eq!(seeded_in(&mut WriterDocCache::new()), 1);
+    cache.relay_vouches_format_two = false;
+    assert_eq!(seeded_in(&mut cache), 1);
+}

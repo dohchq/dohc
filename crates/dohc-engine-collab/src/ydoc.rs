@@ -1974,13 +1974,17 @@ impl Ydoc {
 
     /// Seed a never-opened Collection relation referrer through the outside
     /// grammar and exact-source proof before it can enter a lineage. The note
-    /// is written in [`new_note_schema_version`], or in format 1 where format
-    /// 2 does not hold it.
-    pub fn seed_collection_relation_markdown(&self, markdown: &str) -> Result<(), CollabError> {
+    /// is written in `schema_version`, or in format 1 where format 2 does not
+    /// hold it.
+    pub fn seed_collection_relation_markdown(
+        &self,
+        markdown: &str,
+        schema_version: u8,
+    ) -> Result<(), CollabError> {
         if !outside_markdown_is_allowlisted(markdown) {
             return Err(CollabError::MarkdownNotRepresentable);
         }
-        if new_note_schema_version(ContentKind::Richdoc) == 2 {
+        if schema_version == 2 {
             let staged = Ydoc::wire();
             staged.apply(&self.encode_full_state())?;
             let meta = staged.doc.get_or_insert_map(ROOT_META);
