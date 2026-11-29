@@ -64,7 +64,7 @@ function HighlightedPreview({ entry }: { entry: SearchResultsEventEntry }) {
   return (
     <span className="flex min-w-0 text-[13px] leading-5 text-muted">
       {lead ? (
-        <span className="min-w-0 shrink-[1000] truncate [direction:rtl]">
+        <span className="min-w-[1em] shrink-[1000] truncate [direction:rtl]">
           <bdi>{lead.replace(/ $/, " ")}</bdi>
         </span>
       ) : null}
