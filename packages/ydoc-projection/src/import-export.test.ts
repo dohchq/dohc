@@ -2827,6 +2827,27 @@ describe("Y.Doc markdown import/export", () => {
         },
       ],
     },
+    {
+      type: "callout",
+      attrs: { calloutType: "note", fold: "", title: "" },
+      content: [{ type: "paragraph", content: [{ type: "text", text: "    x" }] }],
+    },
+    {
+      type: "bulletList",
+      content: [
+        {
+          type: "listItem",
+          content: [
+            { type: "paragraph", content: [{ type: "text", text: "a" }] },
+            {
+              type: "callout",
+              attrs: { calloutType: "note", fold: "", title: "" },
+              content: [{ type: "paragraph", content: [{ type: "text", text: "    x" }] }],
+            },
+          ],
+        },
+      ],
+    },
   ])("reads back the space it writes as a reference after a marker: %j", (block) => {
     const doc = new Y.Doc();
     prosemirrorJSONToYXmlFragment(
@@ -2839,6 +2860,15 @@ describe("Y.Doc markdown import/export", () => {
       getDohcYDocBodyFragment(doc).toJSON(),
     );
   });
+
+  it.each(["> &#32;h | b\n> --- | ---\n> &#32;c | d", "> &#32;x\n> ==="])(
+    "keeps a reference after a quote marker as text outside a paragraph: %j",
+    (markdown) => {
+      expect(JSON.stringify(getDohcYDocBodyFragment(markdownToYDoc(markdown)).toJSON())).toContain(
+        "&#32;",
+      );
+    },
+  );
 
   it("keeps comment-only frontmatter as an empty map and as the text written", () => {
     const input = ["---", "# metadata", "", "---", "# Body", ""].join("\n");

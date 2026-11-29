@@ -858,6 +858,8 @@ type ParseReferences = {
 // Where a text node sits in its block's tag span, if the block has one.
 type TextSpan = { start: number; end: number; from: number };
 
+const MARKER_PARAGRAPH_OWNERS = new Set(["listItem", "taskItem", "blockquote", "callout"]);
+
 function restoreBlockEntityParseSentinels(
   node: JSONContent,
   references: ParseReferences,
@@ -866,8 +868,6 @@ function restoreBlockEntityParseSentinels(
   afterMarker = false,
 ): JSONContent {
   const { decodedEntities, encodedEntities, tagEntities, markerWhitespaceEntities } = references;
-  afterMarker ||=
-    node.type === "listItem" || node.type === "taskItem" || node.type === "blockquote";
   const restored = node;
   const insideCode =
     insideCodeBlock ||
@@ -945,7 +945,7 @@ function restoreBlockEntityParseSentinels(
         references,
         insideCode,
         childSpan,
-        afterMarker,
+        node.type === "paragraph" ? afterMarker : MARKER_PARAGRAPH_OWNERS.has(node.type ?? ""),
       );
     });
   }
