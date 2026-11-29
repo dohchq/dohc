@@ -784,6 +784,62 @@ it.each([
   },
 );
 
+const linked = (text: string, href: string, ...marks: string[]): JSONContent => ({
+  type: "text",
+  text,
+  marks: [...marks.map((type) => ({ type })), { type: "link", attrs: { href } }],
+});
+const addressesOf = (document: JSONContent): Array<string | undefined> =>
+  (document.content?.[0]?.content ?? []).map(
+    (node) => node.marks?.find((mark) => mark.type === "link")?.attrs?.href,
+  );
+
+it.each([
+  [
+    "pluses in a link inside underline",
+    [marked("a", "underline"), linked("b", "x++y", "underline"), marked("c", "underline")],
+    "++a++[++b++](x++y)++c++",
+  ],
+  [
+    "equals signs in a link inside highlight",
+    [
+      marked("a", "highlight"),
+      linked("b", "https://e.example/?t=YQ==", "highlight"),
+      marked("c", "highlight"),
+    ],
+    "==a==[==b==](https://e.example/?t=YQ==)==c==",
+  ],
+  [
+    "equals signs that start a highlighted link",
+    [linked("b", "==y", "highlight"), marked("c", "highlight")],
+    "[==b==](==y)==c==",
+  ],
+  [
+    "pluses in a bold link inside underline",
+    [
+      marked("a", "bold", "underline"),
+      linked("b", "x++y", "bold", "underline"),
+      marked("c", "underline"),
+    ],
+    "++**a**++[++**b**++](x++y)++c++",
+  ],
+  [
+    "equals signs in a link inside underline",
+    [marked("a", "underline"), linked("b", "x==y", "underline"), marked("c", "underline")],
+    "++a[b](x==y)c++",
+  ],
+] satisfies Array<[string, JSONContent[], string]>)(
+  "writes %s so the link reads back",
+  (_name, content, saved) => {
+    const document = { type: "doc", content: [{ type: "paragraph", content }] };
+    expect(serializeRichdocBody(document)).toBe(saved);
+    const reopened = parseRichdocMarkdown(saved);
+    expect(markedCharactersOf(reopened)).toEqual(markedCharactersOf(document));
+    expect(addressesOf(reopened)).toEqual(addressesOf(document));
+    expect(serializeRichdocBody(reopened)).toBe(saved);
+  },
+);
+
 it("writes a long paragraph that closes and reopens marks in one pass", { timeout: 60_000 }, () => {
   const content = [boldItalic("a"), bold("b"), boldItalic("c"), plain(" ")];
   for (let at = 0; at < 8_000; at += 1) content.push(bold("y"), plain(" z "));

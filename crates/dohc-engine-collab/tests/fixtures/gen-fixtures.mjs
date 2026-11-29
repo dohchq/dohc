@@ -1373,6 +1373,46 @@ const RICHDOC_PROJECTION_CASES = [
         ]),
       ]),
   },
+  {
+    name: "link-address-delimiters",
+    makeDoc: () =>
+      directRichdoc([
+        paragraph([
+          xmlRuns([
+            ["a", { underline: {} }],
+            ["b", { underline: {}, link: linkAttrs("x++y") }],
+            ["c", { underline: {} }],
+          ]),
+        ]),
+        paragraph([
+          xmlRuns([
+            ["a", { highlight: {} }],
+            ["b", { highlight: {}, link: linkAttrs("https://e.example/?t=YQ==") }],
+            ["c", { highlight: {} }],
+          ]),
+        ]),
+        paragraph([
+          xmlRuns([
+            ["b", { highlight: {}, link: linkAttrs("==y") }],
+            ["c", { highlight: {} }],
+          ]),
+        ]),
+        paragraph([
+          xmlRuns([
+            ["a", { bold: {}, underline: {} }],
+            ["b", { bold: {}, underline: {}, link: linkAttrs("x++y") }],
+            ["c", { underline: {} }],
+          ]),
+        ]),
+        paragraph([
+          xmlRuns([
+            ["a", { underline: {} }],
+            ["b", { underline: {}, link: linkAttrs("x==y") }],
+            ["c", { underline: {} }],
+          ]),
+        ]),
+      ]),
+  },
 ];
 
 function makeRichdocProjection(index, fixture) {
