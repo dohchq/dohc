@@ -22,7 +22,8 @@ export interface Author {
 
 export type Segment =
   | { readonly text: string }
-  | { readonly mention: string; readonly agent?: boolean };
+  | { readonly mention: string; readonly agent?: boolean }
+  | { readonly file: string; readonly heading?: string };
 
 /**
  * Where a message only this phone has stands, from its outbox record. `waiting`: never sent. `sending`: a request may

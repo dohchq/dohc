@@ -68,6 +68,7 @@ import {
   type Lanes,
   type ReplyTarget,
 } from "./conversationWrites";
+import { PicturesProvider } from "./MessageFiles";
 import { MessageRow } from "./MessageRow";
 import { ComposerBar, RevealAboveComposer, useRevealAboveComposer } from "./revealAboveComposer";
 import { streamRows, threadRows } from "./outboxMessages";
@@ -80,7 +81,8 @@ import {
   localAuthor,
   type ConversationItem,
   serverMessage,
-  withMentions,
+  segmentWords,
+  withLinks,
 } from "./serverMessages";
 import { phoneMentions } from "./mentionDraft";
 import type { Message } from "./types";
@@ -383,10 +385,7 @@ interface StreamReply {
   readonly to: ReplyTo;
 }
 
-const excerptOf = (message: Message) =>
-  message.body
-    .map((segment) => ("text" in segment ? segment.text : `@${segment.mention}`))
-    .join("");
+const excerptOf = (message: Message) => message.body.map(segmentWords).join("");
 
 const EMPTY_QUESTIONS: ReadonlySet<string> = new Set();
 
@@ -1057,9 +1056,8 @@ function Conversation({
   const mentions = wakes?.mentions;
   const items = useMemo(() => {
     if (!messages) return [];
-    const candidates = mentions?.length ? phoneMentions(mentions) : null;
-    const drawn = (list: readonly Message[]) =>
-      candidates ? list.map((entry) => withMentions(entry, candidates)) : list;
+    const candidates = mentions?.length ? phoneMentions(mentions) : [];
+    const drawn = (list: readonly Message[]) => list.map((entry) => withLinks(entry, candidates));
     return conversationItems(drawn(messages), Date.now(), local && drawn(local));
   }, [messages, local, mentions]);
   // Where the list opens: at the anchored message when this read has it, else at the end.
@@ -1187,49 +1185,51 @@ function Conversation({
       ) : null}
       <ComposerBar.Provider value={bar}>
         <RevealAboveComposer.Provider value={reveal}>
-          {items.length === 0 ? (
-            <EmptyLine text={workspaceWords.noMessages} />
-          ) : composer === undefined ? (
-            <LegendList
-              data={items}
-              extraData={wakeData}
-              keyExtractor={(item) => item.key}
-              getItemType={(item) => item.type}
-              estimatedItemSize={64}
-              alignItemsAtEnd
-              initialScrollAtEnd={anchorIndex < 0}
-              {...(anchorIndex < 0 ? {} : { initialScrollIndex: anchorIndex })}
-              maintainScrollAtEnd
-              {...(onViewableItemsChanged
-                ? { onViewableItemsChanged, viewabilityConfig: onScreenConfig }
-                : {})}
-              contentContainerStyle={{ paddingBottom: 24 }}
-              renderItem={({ item }) => renderItem(item)}
-            />
-          ) : (
-            // Where writes are on, the list rides the keyboard with the composer, and its end clears the composer.
-            <KeyboardAwareLegendList
-              ref={list}
-              data={items}
-              extraData={wakeData}
-              keyExtractor={(item) => item.key}
-              getItemType={(item) => item.type}
-              estimatedItemSize={64}
-              alignItemsAtEnd
-              initialScrollAtEnd={anchorIndex < 0}
-              {...(anchorIndex < 0 ? {} : { initialScrollIndex: anchorIndex })}
-              maintainScrollAtEnd
-              keyboardDismissMode="interactive"
-              {...(onViewableItemsChanged
-                ? { onViewableItemsChanged, viewabilityConfig: onScreenConfig }
-                : {})}
-              contentContainerStyle={{ paddingBottom: (composer ? composerHeight : 0) + 24 }}
-              renderItem={({ item }) => renderItem(item)}
-            />
-          )}
-          {composer
-            ? composer(setComposerHeight, title, wakes && !wakes.failed ? wakes.mentions : null)
-            : null}
+          <PicturesProvider>
+            {items.length === 0 ? (
+              <EmptyLine text={workspaceWords.noMessages} />
+            ) : composer === undefined ? (
+              <LegendList
+                data={items}
+                extraData={wakeData}
+                keyExtractor={(item) => item.key}
+                getItemType={(item) => item.type}
+                estimatedItemSize={64}
+                alignItemsAtEnd
+                initialScrollAtEnd={anchorIndex < 0}
+                {...(anchorIndex < 0 ? {} : { initialScrollIndex: anchorIndex })}
+                maintainScrollAtEnd
+                {...(onViewableItemsChanged
+                  ? { onViewableItemsChanged, viewabilityConfig: onScreenConfig }
+                  : {})}
+                contentContainerStyle={{ paddingBottom: 24 }}
+                renderItem={({ item }) => renderItem(item)}
+              />
+            ) : (
+              // Where writes are on, the list rides the keyboard with the composer, and its end clears the composer.
+              <KeyboardAwareLegendList
+                ref={list}
+                data={items}
+                extraData={wakeData}
+                keyExtractor={(item) => item.key}
+                getItemType={(item) => item.type}
+                estimatedItemSize={64}
+                alignItemsAtEnd
+                initialScrollAtEnd={anchorIndex < 0}
+                {...(anchorIndex < 0 ? {} : { initialScrollIndex: anchorIndex })}
+                maintainScrollAtEnd
+                keyboardDismissMode="interactive"
+                {...(onViewableItemsChanged
+                  ? { onViewableItemsChanged, viewabilityConfig: onScreenConfig }
+                  : {})}
+                contentContainerStyle={{ paddingBottom: (composer ? composerHeight : 0) + 24 }}
+                renderItem={({ item }) => renderItem(item)}
+              />
+            )}
+            {composer
+              ? composer(setComposerHeight, title, wakes && !wakes.failed ? wakes.mentions : null)
+              : null}
+          </PicturesProvider>
         </RevealAboveComposer.Provider>
       </ComposerBar.Provider>
     </View>

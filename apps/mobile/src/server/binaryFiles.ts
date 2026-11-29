@@ -145,6 +145,71 @@ export async function writeCachedBinary(
   return { uri: file.uri, file };
 }
 
+const PICTURE_DOWNLOADS = 3;
+let picturesLoading = 0;
+const pictureQueue: (() => void)[] = [];
+
+async function picturesTurn<T>(run: () => Promise<T>): Promise<T> {
+  if (picturesLoading >= PICTURE_DOWNLOADS)
+    await new Promise<void>((resolve) => pictureQueue.push(resolve));
+  picturesLoading += 1;
+  try {
+    return await run();
+  } finally {
+    picturesLoading -= 1;
+    pictureQueue.shift()?.();
+  }
+}
+
+export interface PictureCache {
+  picture(path: string): Promise<string>;
+  close(): void;
+}
+
+export function createPictureCache(client: ServerClient, workspaceId: string): PictureCache {
+  const controller = new AbortController();
+  const pictures = new Map<string, Promise<string>>();
+  const files: File[] = [];
+  const remove = (file: File) => {
+    try {
+      if (file.exists) file.delete();
+    } catch {}
+  };
+  return {
+    picture(path) {
+      const kept = pictures.get(path);
+      if (kept) return kept;
+      const loading = picturesTurn(async () => {
+        controller.signal.throwIfAborted();
+        const bytes = await client.bytes(
+          "GET",
+          `/sync/${segment(workspaceId)}/ops/fileBytes?path=${encodeURIComponent(path)}`,
+          undefined,
+          { signal: controller.signal, timeoutMs: 60_000, maxBytes: MAX_WORKSPACE_UPLOAD_BYTES },
+        );
+        const cached = await writeCachedBinary(path, bytes);
+        if (!cached) throw new Error("The file cache was cleared.");
+        if (controller.signal.aborted) {
+          remove(cached.file);
+          throw controller.signal.reason;
+        }
+        files.push(cached.file);
+        return cached.uri;
+      });
+      pictures.set(path, loading);
+      loading.catch(() => {
+        if (pictures.get(path) === loading) pictures.delete(path);
+      });
+      return loading;
+    },
+    close() {
+      controller.abort();
+      pictures.clear();
+      for (const file of files.splice(0)) remove(file);
+    },
+  };
+}
+
 export const downloadWorkspaceFile = (
   client: ServerClient,
   workspaceId: string,

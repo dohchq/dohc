@@ -3,10 +3,12 @@ import type { ChatMessage } from "../server/workspaceReads";
 import {
   conversationItems,
   localMessage,
-  mentionSegments,
+  bodyBlocks,
+  bodySegments,
   localAuthor,
+  segmentWords,
   serverMessage,
-  withMentions,
+  withLinks,
 } from "./serverMessages";
 
 const at = new Date(2026, 10, 5, 12, 0).getTime();
@@ -111,14 +113,14 @@ describe("a conversation's runs", () => {
   });
 });
 
-describe("mentionSegments", () => {
+describe("bodySegments", () => {
   const candidates = [
     { id: "ice", kind: "user" as const, handle: "Ice", label: "Ice", connected: false },
     { id: "claude", kind: "agent" as const, handle: "Claude", label: "Claude", connected: false },
   ];
 
   it("draws each @handle that names a candidate as a mention, as written", () => {
-    expect(mentionSegments("Can @ice and @Claude join? @Nobody", candidates)).toEqual([
+    expect(bodySegments("Can @ice and @Claude join? @Nobody", candidates)).toEqual([
       { text: "Can " },
       { mention: "ice" },
       { text: " and " },
@@ -128,16 +130,118 @@ describe("mentionSegments", () => {
   });
 
   it("leaves a handle in code as text", () => {
-    expect(mentionSegments("`@Ice`", candidates)).toEqual([{ text: "`@Ice`" }]);
+    expect(bodySegments("`@Ice`", candidates)).toEqual([{ text: "`@Ice`" }]);
   });
 
   it("keeps a message that names nobody as it was", () => {
     const message = serverMessage(entry("hello", "human", "Ice", 0), null, ["#000000"]);
-    expect(withMentions(message, candidates)).toBe(message);
+    expect(withLinks(message, candidates)).toBe(message);
     const named = serverMessage({ ...entry("m", "human", "Ice", 0), body: "@Ice" }, null, [
       "#000000",
     ]);
-    expect(withMentions(named, candidates).body).toEqual([{ mention: "Ice" }]);
+    expect(withLinks(named, candidates).body).toEqual([{ mention: "Ice" }]);
+  });
+
+  it("draws each file link as its file, and a name inside a file's name as text", () => {
+    expect(
+      bodySegments("See @[trip/plan@Ice.pdf] and @[notes.md#Day 1], @Ice", candidates),
+    ).toEqual([
+      { text: "See " },
+      { file: "trip/plan@Ice.pdf" },
+      { text: " and " },
+      { file: "notes.md", heading: "Day 1" },
+      { text: ", " },
+      { mention: "Ice" },
+    ]);
+  });
+
+  it("leaves a file link in code as text", () => {
+    expect(bodySegments("```\n@[a.png]\n```", [])).toEqual([{ text: "```\n@[a.png]\n```" }]);
+  });
+
+  it("draws a message with a file but no mention", () => {
+    const message = serverMessage(
+      { ...entry("m", "human", "Ice", 0), body: "@[image-1.png]" },
+      null,
+      ["#000000"],
+    );
+    expect(withLinks(message, []).body).toEqual([{ file: "image-1.png" }]);
+  });
+});
+
+describe("bodyBlocks", () => {
+  it("puts each picture on its own line, and keeps other files among the words", () => {
+    expect(
+      bodyBlocks(
+        bodySegments("Here are the photos\n@[trip/a.png] @[trip/b.JPG] @[trip/c.mp4] @[d.svg]", []),
+      ),
+    ).toEqual([
+      { kind: "words", segments: [{ text: "Here are the photos" }] },
+      { kind: "picture", path: "trip/a.png" },
+      { kind: "picture", path: "trip/b.JPG" },
+      { kind: "files", files: [{ path: "trip/c.mp4" }, { path: "d.svg" }] },
+    ]);
+  });
+
+  it("keeps a file named inside a sentence among its words", () => {
+    expect(bodyBlocks(bodySegments("See @[plan.pdf] before Friday", []))).toEqual([
+      {
+        kind: "words",
+        segments: [{ text: "See " }, { file: "plan.pdf" }, { text: " before Friday" }],
+      },
+    ]);
+  });
+
+  it("draws a picture link with a heading as a chip", () => {
+    expect(bodyBlocks(bodySegments("@[a.png#Top]", []))).toEqual([
+      { kind: "files", files: [{ path: "a.png", heading: "Top" }] },
+    ]);
+  });
+
+  it("keeps a line of files between words as a row of files", () => {
+    expect(bodyBlocks(bodySegments("Itinerary below\n@[trip/plan.pdf]\nThoughts?", []))).toEqual([
+      { kind: "words", segments: [{ text: "Itinerary below" }] },
+      { kind: "files", files: [{ path: "trip/plan.pdf" }] },
+      { kind: "words", segments: [{ text: "Thoughts?" }] },
+    ]);
+  });
+
+  it("keeps a line with a mention and a file among the words", () => {
+    const ice = [
+      { id: "ice", kind: "user" as const, handle: "Ice", label: "Ice", connected: false },
+    ];
+    expect(bodyBlocks(bodySegments("@Ice @[trip/plan.pdf]", ice))).toEqual([
+      { kind: "words", segments: [{ mention: "Ice" }, { text: " " }, { file: "trip/plan.pdf" }] },
+    ]);
+  });
+
+  it("keeps the words' leading spaces at the start of the message", () => {
+    expect(bodyBlocks(bodySegments("    const x = 1;\n@[a.pdf]", []))).toEqual([
+      { kind: "words", segments: [{ text: "    const x = 1;" }] },
+      { kind: "files", files: [{ path: "a.pdf" }] },
+    ]);
+    expect(bodyBlocks(bodySegments("    @[a.pdf] is here", []))).toEqual([
+      { kind: "words", segments: [{ text: "    " }, { file: "a.pdf" }, { text: " is here" }] },
+    ]);
+  });
+
+  it("keeps the words' own line breaks", () => {
+    expect(bodyBlocks(bodySegments("One\n\nTwo @[a.pdf]", []))).toEqual([
+      {
+        kind: "words",
+        segments: [
+          { text: "One" },
+          { text: "\n" },
+          { text: "\n" },
+          { text: "Two " },
+          { file: "a.pdf" },
+        ],
+      },
+    ]);
+  });
+
+  it("names a file by its name in an excerpt", () => {
+    expect(bodySegments("Look @[trip/a.png]", []).map(segmentWords).join("")).toBe("Look a.png");
   });
 });
 

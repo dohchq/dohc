@@ -28,7 +28,9 @@ import { ActionPill } from "../notices/ActionPill";
 import { sampleBuild } from "../sampleBuild";
 import { useTheme, type Theme } from "../theme";
 import { DecisionCard } from "./DecisionCard";
+import { FileButtons, FileChip, FilePicture } from "./MessageFiles";
 import { RevealAboveComposer } from "./revealAboveComposer";
+import { bodyBlocks } from "./serverMessages";
 import { localOffers } from "./outboxMessages";
 import type { Author, LocalMark, Message, Reaction, ReactionMark, Segment } from "./types";
 import type { AnswerActions, LocalActions, ReactActions } from "./useOutbox";
@@ -572,6 +574,24 @@ function AgentTarget({ author, top, name }: { author: Author; top: number; name:
 }
 
 function Body({ segments, theme }: { segments: readonly Segment[]; theme: Theme }) {
+  if (!segments.some((segment) => "file" in segment))
+    return <Words segments={segments} theme={theme} />;
+  return (
+    <>
+      {bodyBlocks(segments).map((block, index) =>
+        block.kind === "picture" ? (
+          <FilePicture key={index} path={block.path} theme={theme} />
+        ) : block.kind === "files" ? (
+          <FileButtons key={index} files={block.files} theme={theme} />
+        ) : (
+          <Words key={index} segments={block.segments} theme={theme} />
+        ),
+      )}
+    </>
+  );
+}
+
+function Words({ segments, theme }: { segments: readonly Segment[]; theme: Theme }) {
   return (
     <Text style={[styles.body, { color: theme.ink }]}>
       {segments.map((segment, index) =>
@@ -588,6 +608,12 @@ function Body({ segments, theme }: { segments: readonly Segment[]; theme: Theme 
             {"\u200A"}@{segment.mention}
             {"\u200A"}
           </Text>
+        ) : "file" in segment ? (
+          <FileChip
+            key={index}
+            file={{ path: segment.file, heading: segment.heading }}
+            theme={theme}
+          />
         ) : (
           segment.text
         ),
