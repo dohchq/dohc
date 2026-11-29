@@ -2614,7 +2614,6 @@ describe("CLI socket server", () => {
         webhookId,
         paused: true,
       });
-      // MCP advertises each field as optional, so the handler asks for one.
       expect(await send("webhookUpdate", { webhookId })).toMatchObject(
         refused("Provide a new name or paused state."),
       );
@@ -2628,7 +2627,6 @@ describe("CLI socket server", () => {
       expect(agentSetup.rotateWebhook).toHaveBeenCalledWith(WORKSPACE_ID, webhookId);
 
       expect(await remove()).toMatchObject({ ok: true, result: { ok: true, webhookId } });
-      // The relay answers ok for an id it doesn't hold; that is not a delete.
       agentSetup.deleteWebhook.mockResolvedValueOnce(false);
       expect(await remove()).toMatchObject(
         refused(`No incoming webhook ${webhookId} in this workspace.`),

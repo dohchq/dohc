@@ -211,7 +211,6 @@ test("an agent moves automations to the server and creates a webhook with only t
       )
       .toContain("Waitlist: ada@example.com");
 
-    // The agent manages the same webhook with only the CLI.
     const { webhookId } = (JSON.parse(listed.stdout) as { webhooks: { webhookId: string }[] })
       .webhooks[0]!;
     const post = (hookToken: string) =>

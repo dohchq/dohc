@@ -6770,7 +6770,6 @@ function missingWebhookMessage(webhookId: string): string {
   return `No incoming webhook ${webhookId} in this workspace.`;
 }
 
-// `deleted` is false when the webhook was already gone, such as after another session deleted it.
 async function deleteIncomingWebhookState(
   workspaceId: string,
   webhookId: string,
