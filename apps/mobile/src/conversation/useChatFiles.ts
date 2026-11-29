@@ -17,7 +17,7 @@ import { shownProblem } from "../server/client";
 import { fileWriteOperations, fileWriteRefusalText, newFileRequestId } from "../server/fileWrites";
 import type { ReadProblem } from "../server/workspaceData";
 import { useFailureNotice } from "../workspace/useView";
-import { chatFilePath, saveChatFile, type ChatFileUpload } from "./chatFiles";
+import { chatFilePath, saveChatFile } from "./chatFiles";
 
 /** A file added to a message: its picture for a thumbnail, and its path once the chat's folder has it. */
 export interface AddedFile {
@@ -39,7 +39,8 @@ export interface ChatFiles {
 
 type Failure = { problem: ReadProblem | null; failures: number; body?: string; title: string };
 const NO_FAILURE: Failure = { problem: null, failures: 0, title: "" };
-type Failed = { file: PickedChatFile; attempt: ChatFileUpload };
+/** A file to save: its picker copy, read again for each try, and the attempt it last sent. */
+type Pending = { file: PickedChatFile; path: string; requestId: string };
 
 /** Deletes the picker's copy of a file, which only this box uses. */
 function discard(uri: string) {
@@ -49,10 +50,15 @@ function discard(uri: string) {
   } catch {}
 }
 
+const failedTitle = (names: readonly string[]) =>
+  workspaceWords.fileAddFailed(names.length > 1 ? `${names.length} files` : (names[0] ?? ""));
+
 /**
  * Adds files to a message in an owned chat, as the desktop does: each is saved into the chat's `folder` first, and
  * the message links it once saved. Null where the chat takes no files. A file that can't be saved leaves the box, with
- * a toast and a Notices row; Try again saves each such file again under the attempt it last sent.
+ * a toast and a Notices row. Try again saves each such file again, one at a time, under the attempt it last sent; a
+ * file the server refused is reported on its own, without Try again. The picker's copy of a file stays until the file
+ * is sent, removed or refused, or the box goes.
  */
 export function useChatFiles(folder: string | null): ChatFiles | null {
   const { state, data } = useAccount();
@@ -61,12 +67,14 @@ export function useChatFiles(folder: string | null): ChatFiles | null {
   const [items, setItems] = useState<readonly AddedFile[]>([]);
   const [adding, setAdding] = useState(0);
   const [failure, setFailure] = useState<Failure>(NO_FAILURE);
-  const failed = useRef(new Map<string, Failed>());
-  const pictures = useRef(new Map<string, string>());
+  const [refusal, setRefusal] = useState<Failure>(NO_FAILURE);
+  const failed = useRef(new Map<string, Pending>());
+  const copies = useRef(new Map<string, string>());
+  const removed = useRef(new Set<string>());
   const lifetime = useRef(new AbortController());
   useEffect(() => {
     const controller = new AbortController();
-    const kept = pictures.current;
+    const kept = copies.current;
     lifetime.current = controller;
     return () => {
       controller.abort();
@@ -75,99 +83,93 @@ export function useChatFiles(folder: string | null): ChatFiles | null {
     };
   }, []);
 
-  const reportFailed = useCallback((problem: ReadProblem, body?: string) => {
-    const waiting = [...failed.current.values()];
-    const title =
-      waiting.length > 1
-        ? workspaceWords.fileAddFailed(`${waiting.length} files`)
-        : workspaceWords.fileAddFailed(waiting[0]?.file.name ?? "");
-    setFailure((previous) => ({
-      problem,
-      failures: previous.failures + 1,
-      title,
-      ...(body ? { body } : {}),
-    }));
+  const release = useCallback((id: string) => {
+    const uri = copies.current.get(id);
+    if (uri) discard(uri);
+    copies.current.delete(id);
   }, []);
 
   const save = useCallback(
-    async (id: string, file: PickedChatFile, first: ChatFileUpload) => {
-      if (!signIn || !data) return;
+    async (id: string, pending: Pending) => {
+      const { file } = pending;
       const signal = lifetime.current.signal;
-      if (file.picture) pictures.current.set(id, file.uri);
+      if (!signIn || !data || signal.aborted) return discard(file.uri);
+      copies.current.set(id, file.uri);
+      const refuse = (title: string, body?: string) => {
+        release(id);
+        if (body === undefined) {
+          showToast({ tone: "failure", title });
+          return;
+        }
+        setRefusal((previous) => ({
+          problem: "refused",
+          body,
+          failures: previous.failures + 1,
+          title,
+        }));
+      };
+      let bytes: Uint8Array;
+      try {
+        bytes = await new File(file.uri).bytes();
+      } catch {
+        return refuse(workspaceWords.fileAddFailed(file.name));
+      }
+      if (bytes.byteLength === 0) return refuse(workspaceWords.fileEmpty);
+      if (bytes.byteLength > MAX_WORKSPACE_UPLOAD_BYTES)
+        return refuse(workspaceWords.fileOverLimit(file.name, formatByteSize(bytes.byteLength)));
+      if (signal.aborted) return;
       setItems((current) => [
         ...current,
         { id, name: file.name, picture: file.picture ? file.uri : null, path: null },
       ]);
       const drop = () => setItems((current) => current.filter((item) => item.id !== id));
       const operations = fileWriteOperations(signIn.client, data.workspaceId);
-      let last = first;
+      const bytesBase64 = encodeBase64(bytes);
+      let last: Pending = pending;
       try {
         const result = await saveChatFile(
           (each) => operations.uploadFile(each, signal),
-          first,
+          { path: pending.path, requestId: pending.requestId, bytesBase64 },
           newFileRequestId,
           (attempt) => {
-            last = attempt;
+            last = { file, path: attempt.path, requestId: attempt.requestId };
           },
         );
-        if (signal.aborted || !signIn.isCurrent() || !data.isOpen()) return;
+        if (signal.aborted || !signIn.isCurrent() || !data.isOpen() || removed.current.has(id))
+          return;
         if (result.ok) {
+          if (!file.picture) release(id);
           setItems((current) =>
             current.map((item) => (item.id === id ? { ...item, path: result.path } : item)),
           );
           return;
         }
         drop();
-        setFailure((previous) => ({
-          problem: "refused",
-          body: fileWriteRefusalText(result.refusal, result.reason),
-          failures: previous.failures + 1,
-          title: workspaceWords.fileAddFailed(file.name),
-        }));
+        refuse(
+          workspaceWords.fileAddFailed(file.name),
+          fileWriteRefusalText(result.refusal, result.reason),
+        );
       } catch (error) {
-        if (signal.aborted || !signIn.isCurrent() || !data.isOpen()) return;
+        if (signal.aborted || !signIn.isCurrent() || !data.isOpen() || removed.current.has(id))
+          return;
         drop();
         const problem = shownProblem(error);
-        if (problem === null) return;
-        if (problem !== "refused") failed.current.set(id, { file, attempt: last });
-        reportFailed(problem);
+        if (problem === null) return release(id);
+        if (problem === "refused") return refuse(workspaceWords.fileAddFailed(file.name), "");
+        failed.current.set(id, last);
+        const names = [...failed.current.values()].map((each) => each.file.name);
+        setFailure((previous) => ({
+          problem,
+          failures: previous.failures + 1,
+          title: failedTitle(names),
+        }));
       }
     },
-    [data, reportFailed, signIn],
-  );
-
-  const addPicked = useCallback(
-    async (file: PickedChatFile) => {
-      if (folder === null) return;
-      const refuse = (title: string) => {
-        discard(file.uri);
-        showToast({ tone: "failure", title });
-      };
-      const name = sanitizeUploadFileName(file.name);
-      if (name === null) return refuse(workspaceWords.filePathNotAllowed);
-      if (file.size !== null && file.size > MAX_WORKSPACE_UPLOAD_BYTES)
-        return refuse(workspaceWords.fileOverLimit(name, formatByteSize(file.size)));
-      let bytes: Uint8Array;
-      try {
-        bytes = await new File(file.uri).bytes();
-      } catch {
-        return refuse(workspaceWords.fileAddFailed(name));
-      }
-      if (bytes.byteLength === 0) return refuse(workspaceWords.fileEmpty);
-      if (bytes.byteLength > MAX_WORKSPACE_UPLOAD_BYTES)
-        return refuse(workspaceWords.fileOverLimit(name, formatByteSize(bytes.byteLength)));
-      if (!file.picture) discard(file.uri);
-      const requestId = newFileRequestId();
-      await save(
-        requestId,
-        { ...file, name },
-        { path: chatFilePath(folder, name), requestId, bytesBase64: encodeBase64(bytes) },
-      );
-    },
-    [folder, save, showToast],
+    [data, release, showToast, signIn],
   );
 
   const add = useCallback(() => {
+    if (folder === null) return;
     void choose({
       title: workspaceWords.addFiles,
       options: [{ label: workspaceWords.photosAndVideos }, { label: workspaceWords.chooseFiles }],
@@ -182,35 +184,60 @@ export function useChatFiles(folder: string | null): ChatFiles | null {
       }
       setAdding((count) => count + 1);
       try {
-        for (const file of files) await addPicked(file);
+        for (const file of files) {
+          const name = sanitizeUploadFileName(file.name);
+          if (lifetime.current.signal.aborted) discard(file.uri);
+          else if (name === null) {
+            discard(file.uri);
+            showToast({ tone: "failure", title: workspaceWords.filePathNotAllowed });
+          } else if (file.size !== null && file.size > MAX_WORKSPACE_UPLOAD_BYTES) {
+            discard(file.uri);
+            showToast({
+              tone: "failure",
+              title: workspaceWords.fileOverLimit(name, formatByteSize(file.size)),
+            });
+          } else {
+            const requestId = newFileRequestId();
+            await save(requestId, {
+              file: { ...file, name },
+              path: chatFilePath(folder, name),
+              requestId,
+            });
+          }
+        }
       } finally {
         setAdding((count) => count - 1);
       }
     });
-  }, [addPicked, showToast]);
+  }, [folder, save, showToast]);
 
-  useFailureNotice(
-    `chat-file:${data?.workspaceId ?? "none"}:${folder ?? ""}`,
-    failure.title,
-    failure,
-    failure.problem === "refused"
-      ? null
-      : () => {
-          const retries = [...failed.current.entries()];
-          failed.current.clear();
-          setFailure((previous) => ({ ...previous, problem: null }));
-          for (const [id, retry] of retries) void save(id, retry.file, retry.attempt);
-        },
-  );
-
-  const forget = useCallback((ids: readonly string[]) => {
-    for (const id of ids) {
-      const uri = pictures.current.get(id);
-      if (uri) discard(uri);
-      pictures.current.delete(id);
+  const retry = useCallback(async () => {
+    const waiting = [...failed.current.entries()];
+    failed.current.clear();
+    setFailure((previous) => ({ ...previous, problem: null }));
+    setAdding((count) => count + 1);
+    try {
+      for (const [id, pending] of waiting) await save(id, pending);
+    } finally {
+      setAdding((count) => count - 1);
     }
-    setItems((current) => current.filter((item) => !ids.includes(item.id)));
-  }, []);
+  }, [save]);
+
+  const scope = `chat-file:${data?.workspaceId ?? "none"}:${folder ?? ""}`;
+  useFailureNotice(scope, failure.title, failure, () => void retry());
+  useFailureNotice(`${scope}:refused`, refusal.title, refusal, null);
+
+  const forget = useCallback(
+    (ids: readonly string[]) => {
+      for (const id of ids) {
+        removed.current.add(id);
+        failed.current.delete(id);
+        release(id);
+      }
+      setItems((current) => current.filter((item) => !ids.includes(item.id)));
+    },
+    [release],
+  );
   const remove = useCallback((id: string) => forget([id]), [forget]);
   return useMemo(
     () => (folder === null ? null : { items, adding: adding > 0, add, remove, sent: forget }),
