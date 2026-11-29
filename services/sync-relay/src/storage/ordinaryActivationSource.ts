@@ -6,9 +6,10 @@ import type { LiveDocumentBaselineRegistrationInput, SqliteDb } from "./types";
 import type { StorageContext } from "./context";
 import {
   ORDINARY_ACTIVATION_BASES,
-  ORDINARY_ACTIVATION_SEEDS,
+  ORDINARY_SEED_INSERT,
+  baseSeedClientId,
   beginsLineage,
-  verifiedSeedClientId,
+  ordinarySeedRow,
 } from "./ordinaryActivationBasis";
 import { ServerLogError } from "../serverLogWords";
 import { parseConflictResolve } from "../conflictResolve";
@@ -148,9 +149,10 @@ export function verifyOrdinaryActivationCut(
     projectedMarkdownSha256: baseline.projectedMarkdownSha256,
     projectedMarkdownByteLength: baseline.projectedMarkdownByteLength,
   };
-  const seedClientId = verifiedSeedClientId(
-    base.payload_json,
+  const seedClientId = baseSeedClientId(
+    storage.db,
     document,
+    { opKind: base.op_kind, payloadJson: base.payload_json },
     baseline.checkpoint.ranges.map((range) => range.clientId),
   );
   const cut = Object.freeze({ verified: true as const });
@@ -243,10 +245,10 @@ function basisValues(
   ];
 }
 function basisCharge(values: unknown[], cut: VerifiedOrdinaryActivationCut) {
-  const seed = cuts.get(cut)!.seedClientId;
+  const { seedClientId, baseline } = cuts.get(cut)!;
   return (
     Buffer.byteLength(JSON.stringify(values)) +
-    (seed === null ? 0 : Buffer.byteLength(JSON.stringify([...values.slice(0, 4), seed])))
+    (seedClientId === null ? 0 : ordinarySeedRow(baseline.document, seedClientId).charge)
   );
 }
 export function ordinaryActivationBasisCharge(
@@ -263,15 +265,13 @@ export function persistOrdinaryActivationBasis(
 ) {
   const values = basisValues(storage, input, cut),
     charge = basisCharge(values, cut),
-    { seedClientId } = cuts.get(cut)!;
+    { seedClientId, baseline } = cuts.get(cut)!;
   storage.db
     .prepare(`INSERT INTO ${ORDINARY_ACTIVATION_BASES} (workspace_id,main_version_id,object_id,lineage_claim_id,base_relay_seq,base_origin_id,base_origin_seq,
     replication_epoch,stream_identity,current_path,projected_sha256,projected_byte_length,accounted_bytes) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)`)
     .run(...values, charge);
   if (seedClientId !== null)
     storage.db
-      .prepare(
-        `INSERT INTO ${ORDINARY_ACTIVATION_SEEDS} (workspace_id,main_version_id,object_id,lineage_claim_id,seed_client_id) VALUES (?,?,?,?,?)`,
-      )
-      .run(...values.slice(0, 4), seedClientId);
+      .prepare(ORDINARY_SEED_INSERT)
+      .run(...ordinarySeedRow(baseline.document, seedClientId).values);
 }
