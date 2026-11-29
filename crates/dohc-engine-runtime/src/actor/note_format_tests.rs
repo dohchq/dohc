@@ -193,7 +193,7 @@ fn a_new_note_is_seeded_in_format_two_only_while_its_relay_vouches_for_it() {
                     None,
                     "main",
                     "a.md",
-                    None,
+                    Some(ContentKind::Richdoc),
                     true,
                     &crate::CancellationToken::new(),
                 )
