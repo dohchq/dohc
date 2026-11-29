@@ -215,6 +215,13 @@ describe("bodyBlocks", () => {
     ]);
   });
 
+  it("keeps the words' leading spaces at the start of the message", () => {
+    expect(bodyBlocks(bodySegments("    const x = 1;\n@[a.pdf]", []))).toEqual([
+      { kind: "words", segments: [{ text: "    const x = 1;" }] },
+      { kind: "files", files: [{ path: "a.pdf" }] },
+    ]);
+  });
+
   it("keeps the words' own line breaks", () => {
     expect(bodyBlocks(bodySegments("One\n\nTwo @[a.pdf]", []))).toEqual([
       {

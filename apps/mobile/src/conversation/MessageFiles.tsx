@@ -52,11 +52,12 @@ export function FileChip({ file, theme }: { file: LinkedFile; theme: Theme }) {
     <Text
       onPress={open}
       accessibilityRole="link"
-      accessibilityLabel={workspaceWords.openFile(name, file.heading)}
+      accessibilityLabel={workspaceWords.openFile(name)}
       style={[styles.chip, { backgroundColor: theme.panel2, color: theme.ink }]}
     >
       {" "}
       {name}
+      {file.heading ? <Text style={{ color: theme.muted }}>{` #${file.heading}`}</Text> : null}
       {" "}
     </Text>
   );
@@ -80,7 +81,7 @@ function FileButton({ file, theme }: { file: LinkedFile; theme: Theme }) {
       onPress={open}
       android_ripple={ripple(theme)}
       accessibilityRole="button"
-      accessibilityLabel={workspaceWords.openFile(name, file.heading)}
+      accessibilityLabel={workspaceWords.openFile(name)}
       style={({ pressed }) => [
         styles.button,
         { backgroundColor: pressed ? theme.panel2 : theme.panel, borderColor: theme.line },

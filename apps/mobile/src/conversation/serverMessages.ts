@@ -223,7 +223,7 @@ export function bodyBlocks(segments: readonly Segment[]): Block[] {
         const segment = kept[index]!;
         if ("text" in segment) kept[index] = { text: segment.text.replace(edge, "") };
       };
-      trim(0, /^\s+/u);
+      if (blocks.length > 0) trim(0, /^\s+/u);
       trim(kept.length - 1, /\s+$/u);
       blocks.push({ kind: "words", segments: kept });
     }
@@ -231,8 +231,7 @@ export function bodyBlocks(segments: readonly Segment[]): Block[] {
   };
   const addFile = (file: LinkedFile) => {
     const previous = blocks.at(-1);
-    if (previous?.kind === "files")
-      blocks[blocks.length - 1] = { kind: "files", files: [...previous.files, file] };
+    if (previous?.kind === "files") (previous.files as LinkedFile[]).push(file);
     else blocks.push({ kind: "files", files: [file] });
   };
   for (const line of lines(segments)) {
