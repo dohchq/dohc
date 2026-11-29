@@ -2932,19 +2932,12 @@ const TYPED_INTO_GONE: &str = "Kept.\n\nGone, and typed into offline.\n";
 
 #[test]
 fn a_save_typed_into_a_paragraph_deleted_before_the_conversion_is_in_a_recovered_copy() {
-    let (both, deleted) = on(|| {
-        let doc = dohc_engine_collab::Ydoc::wire();
-        doc.rewrite_content_to_markdown(ContentKind::Richdoc, BOTH_PARAGRAPHS)
-            .unwrap();
-        let both = doc.encode_full_state();
-        doc.rewrite_content_to_markdown(ContentKind::Richdoc, KEPT_PARAGRAPH)
-            .unwrap();
-        (both, doc.encode_full_state())
-    });
+    let both = base_of(&[BOTH_PARAGRAPHS]);
     let (_scratch, _path, mut store) = open_store();
     seed_identity(&mut store);
-    let key = seed_note(&mut store, KEPT_PARAGRAPH, "moment-current", Some(&deleted));
+    let key = seed_note(&mut store, BOTH_PARAGRAPHS, "moment-current", Some(&both));
     let save = saved_as(&mut store, "joiner", &settled('j'), TYPED_INTO_GONE);
+    edit(&mut store, &key, KEPT_PARAGRAPH, "moment-deleted");
     assert_eq!(
         on(|| convert(&mut store, &key, &NoLiveLeases)),
         FormatTwoConversion::Converted
