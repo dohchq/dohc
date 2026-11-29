@@ -169,6 +169,10 @@ test("transition-all, uppercase, fractional text, and shadows without a token fa
     ),
     ["uppercase", "transition-all"],
   );
+  assert.deepEqual(rules('const b = <button aria-label="Convert to uppercase" />;'), []);
+  assert.deepEqual(rules('const dialog = "w-[420px]! max-w-none! p-0! text-[12.5px]";'), [
+    "fractional-text",
+  ]);
 });
 
 test("icon import, re-export, require, and dynamic import use lucide-react", () => {

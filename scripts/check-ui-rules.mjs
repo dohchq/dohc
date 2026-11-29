@@ -165,7 +165,7 @@ export function scanSource(path, source) {
       }
       for (const [start, end] of segments) {
         const value = source.slice(start, end);
-        if (/[.,;:!?](?:\s|$)/u.test(value)) continue;
+        if (/[.,;:?](?:\s|$)|(?:^|\s)\p{Lu}/u.test(value)) continue;
         for (const [rule, pattern] of classRules)
           for (const match of value.matchAll(pattern)) add(start + match.index, rule, match[0]);
       }
