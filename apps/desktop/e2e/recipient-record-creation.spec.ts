@@ -900,7 +900,12 @@ test("@two-client a waiting editor becomes editable when the owner's computer re
         await fixture.stopOwner();
         release();
         await expect(
-          page.getByText("dohc could not open this file for editing.", { exact: true }),
+          page
+            .getByRole("main")
+            .getByText(
+              "The server did not start live editing for this page. You can still read it.",
+              { exact: true },
+            ),
         ).toBeVisible({ timeout: 120_000 });
         await expect(page.getByTestId("property-add")).toHaveCount(0);
         await expect(page.locator('[contenteditable="true"]')).toHaveCount(0);
