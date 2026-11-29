@@ -18,6 +18,7 @@ import {
   setCellAttr,
   splitCell,
   tableEditing,
+  TableMap,
   toggleHeaderCell,
   toggleHeaderColumn,
   toggleHeaderRow,
@@ -414,6 +415,22 @@ describe("an uneven table a person evens out", () => {
       ],
       { a: { colspan: 2, rowspan: 2 }, b: { colspan: 2 }, c: { colspan: 5 }, d: { colspan: 3 } },
     ],
+    [
+      "a cell three rows tall in a table two rows tall and the table's end",
+      [["a", "b"], ["c"]],
+      { b: { rowspan: 3 } },
+    ],
+    [
+      "cells two rows tall and up to 28 columns wide",
+      [["a"], ["b"], ["c", "d", "e"]],
+      {
+        a: { colspan: 8, rowspan: 2 },
+        b: { colspan: 27, rowspan: 2 },
+        c: { colspan: 11 },
+        d: { colspan: 8 },
+        e: { colspan: 28 },
+      },
+    ],
   ])("evens out at one go a table where %s overlap", (_name, rows, spans) => {
     const frames: Frame[] = [
       ["TB", "table"],
@@ -426,9 +443,13 @@ describe("an uneven table a person evens out", () => {
       row.map((text): Row => [["TB", `R${String(at)}`, text], text]),
     );
     const a = person(noteIn(frames, lines), 10);
-    expect(isUnevenTable(a.view.state.doc.child(0))).toBe(true);
+    const before = a.view.state.doc.child(0);
+    expect(isUnevenTable(before)).toBe(true);
     expect(evenOut(a, 0)).toBe(true);
     expect(isUnevenTable(a.view.state.doc.child(0))).toBe(false);
+    expect(TableMap.get(a.view.state.doc.child(0)).width).toBeLessThanOrEqual(
+      TableMap.get(before).width,
+    );
     expect(a.sent).toHaveLength(1);
     a.expectMirror();
   });
