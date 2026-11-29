@@ -112,11 +112,26 @@ export function HistoryPaused(props: { testId: string; className?: string }) {
   );
 }
 
-function writtenSummary(summary: string): string {
-  return summary.replace(
-    /\S+\.\S+/gu,
-    (word) => `${dirnameOf(word) ? `${dirnameOf(word)}/` : ""}${fileDisplayName(word)}`,
-  );
+function writtenName(summary: string, path: string): { at: number; written: string } | null {
+  for (const written of [path, basenameOf(path)]) {
+    const at = summary.lastIndexOf(written);
+    const end = at + written.length;
+    if (
+      at >= 0 &&
+      (at === 0 || /[\s/]/u.test(summary[at - 1]!)) &&
+      (end === summary.length || /[\s,;:)!?]/u.test(summary[end]!))
+    ) {
+      return { at, written };
+    }
+  }
+  return null;
+}
+
+function writtenSummary(summary: string, path: string): string {
+  const found = writtenName(summary, path);
+  if (found === null) return summary;
+  const folder = dirnameOf(found.written);
+  return `${summary.slice(0, found.at)}${folder ? `${folder}/` : ""}${fileDisplayName(path)}${summary.slice(found.at + found.written.length)}`;
 }
 
 // The list label for one moment: its real engine summary when it has one,
@@ -131,7 +146,7 @@ export function engineMomentSummary(
   if (moment.origin === "restore" && moment.correlationId?.startsWith("restore-agent-run-")) {
     return "Undid agent run";
   }
-  if (moment.summary) return writtenSummary(moment.summary);
+  if (moment.summary) return writtenSummary(moment.summary, moment.path);
   if (moment.operation === "rename") return `Renamed to ${fileDisplayName(moment.path)}`;
   if (moment.operation === "delete") return `Deleted ${fileDisplayName(moment.path)}`;
   if (moment.contentKind === "binary") {
@@ -719,7 +734,7 @@ export function OriginMark(props: { moment: CreditedMoment }) {
 export function fileMomentSummary(
   moment: Pick<EngineMomentRecord, "summary" | "operation" | "path">,
 ): string {
-  if (moment.summary) return writtenSummary(moment.summary);
+  if (moment.summary) return writtenSummary(moment.summary, moment.path);
   if (moment.operation === "rename") return `Renamed to ${fileDisplayName(moment.path)}`;
   return moment.operation === "delete" ? "Deleted" : "Edited";
 }
@@ -914,7 +929,7 @@ function WorkspaceMomentLine(props: { moment: EngineMomentRecord; fileOnly?: boo
   const named =
     summary !== null &&
     summary.includes(name) &&
-    (!moment.summary || moment.summary.split(/[\s/]/u).includes(basenameOf(moment.path)))
+    (!moment.summary || writtenName(moment.summary, moment.path) !== null)
       ? name
       : null;
   const folder = summary === null ? dirnameOf(moment.path) : "";

@@ -38,18 +38,24 @@ describe("engineMomentSummary", () => {
     ).toBe("Changed while dohc was closed");
   });
 
-  it("names the file in a stored summary by the display rule, in both Histories", () => {
+  it("names the file a stored summary ends with by the display rule, in both Histories", () => {
     const restored = moment({ id: "m1", summary: "Restored notes/plan.md" });
     expect(engineMomentSummary(restored)).toBe("Restored notes/plan");
     expect(fileMomentSummary(restored)).toBe("Restored notes/plan");
-    const moved = moment({ id: "m2", summary: "Renamed old/plan.md to new/plan.md" });
-    expect(engineMomentSummary(moved)).toBe("Renamed old/plan to new/plan");
-    const linked = moment({
-      id: "m3",
-      path: "guide.md",
-      summary: "Updated links to guide.md.notes.md in v2.0",
-    });
-    expect(fileMomentSummary(linked)).toBe("Updated links to guide.md.notes in v2.0");
+    const shown = (path: string, summary: string) =>
+      engineMomentSummary(moment({ id: "m2", path, summary }));
+    expect(shown("notes/plan.md", "Updated plan.md")).toBe("Updated plan");
+    expect(shown("plan.md", "Moved plan.md to the archive")).toBe("Moved plan to the archive");
+    expect(shown("notes/trip plan.md", "Restored notes/trip plan.md")).toBe(
+      "Restored notes/trip plan",
+    );
+    expect(shown("notes/plan.md backup.txt", "Restored notes/plan.md backup.txt")).toBe(
+      "Restored notes/plan.md backup.txt",
+    );
+    expect(shown("guide.md", "Updated links to guide.md.notes.md")).toBe(
+      "Updated links to guide.md.notes.md",
+    );
+    expect(shown("plan.md", "Restored myplan.md")).toBe("Restored myplan.md");
   });
 
   it("names only the admitted after path for a rename", () => {

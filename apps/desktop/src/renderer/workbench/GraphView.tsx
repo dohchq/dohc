@@ -269,11 +269,7 @@ function groupsFor(model: GraphViewModel, groups: GraphSettingsValue["groups"]):
     return result;
   }
   model.sources.forEach((node, i) => {
-    const title = node.title.toLocaleLowerCase(),
-      path = node.path.toLocaleLowerCase();
-    const match = queries.find(
-      (group) => title.includes(group.query) || path.includes(group.query),
-    );
+    const match = queries.find((group) => matchesSearch(node, group.query));
     if (match) result[i] = match.hue;
   });
   return result;
