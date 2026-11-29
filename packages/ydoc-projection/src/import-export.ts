@@ -1171,8 +1171,8 @@ export function serializeRichdocBody(root: JSONContent): string {
         return node;
       }
       const syntax = node.marks?.some((mark) => mark.type === "highlight")
-        ? /\\=|[*_`\\]/g
-        : /[*_`\\]/g;
+        ? /\\=|[*_`\\~=+]/g
+        : /[*_`\\~=+]/g;
       const text = node.text
         .split(/(DOHC(?:[A-Z_]+_\d+|[A-Z]+\d+))/u)
         .map((part, index) =>
@@ -1323,8 +1323,8 @@ export function serializeRichdocBody(root: JSONContent): string {
 
   const prepared = visit(root);
   if (heldCharacters.size > 0) {
-    for (const text of ["*", "_", "`", "\\", "\\\\"]) encodeRaw(text);
-    for (const character of ["*", "_", "`"]) encodeBlockEscape(character);
+    for (const text of ["*", "_", "`", "\\", "\\\\", "~", "=", "+"]) encodeRaw(text);
+    for (const character of ["*", "_", "`", "~", "=", "+"]) encodeBlockEscape(character);
   }
   // A character token's text can hold the other tokens, so it is written
   // first. Every token is reserved by now.

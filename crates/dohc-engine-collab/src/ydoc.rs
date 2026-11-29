@@ -9624,7 +9624,7 @@ fn render_inline(
                 unreachable!();
             };
             run.text = if formatted_beyond_code {
-                held_characters::hold_typed(&escaped)
+                held_characters::hold_typed(&escaped, false)
             } else {
                 escaped
             };
@@ -9883,7 +9883,7 @@ fn written_run_text(
 ) -> ProjectionResult<String> {
     let mut text =
         if hold && !literal_markdown && !code_context && !has_mark(&run.marks, MarkKind::Code) {
-            held_characters::hold_typed(&run.text)
+            held_characters::hold_typed(&run.text, has_mark(&run.marks, MarkKind::Highlight))
         } else {
             run.text.clone()
         };
@@ -11087,6 +11087,120 @@ mod projection_tests {
                 vec![("*Terms apply. Also ", plain()), ("em", marks(&["italic"]))],
                 "*Terms apply. Also *em*\n",
             ),
+            (vec![("~50", marks(&["strike"]))], "~~&#126;50~~\n"),
+            (vec![("50~", marks(&["strike"]))], "~~50&#126;~~\n"),
+            (
+                vec![("a", plain()), ("~", marks(&["strike"])), ("b", plain())],
+                "a~~&#126;~~b\n",
+            ),
+            (vec![("a~b", marks(&["strike"]))], "~~a~b~~\n"),
+            (vec![("x+", marks(&["underline"]))], "++x&#43;++\n"),
+            (vec![("+x", marks(&["underline"]))], "++&#43;x++\n"),
+            (vec![("a++b", marks(&["underline"]))], "++a&#43;&#43;b++\n"),
+            (
+                vec![("b", marks(&["bold"])), (" ~~a~~", plain())],
+                "**b** &#126;&#126;a&#126;&#126;\n",
+            ),
+            (
+                vec![("b", marks(&["bold"])), (" ~a~", plain())],
+                "**b** &#126;a&#126;\n",
+            ),
+            (
+                vec![("b", marks(&["bold"])), (" ==a==", plain())],
+                "**b** &#61;&#61;a==\n",
+            ),
+            (
+                vec![("b", marks(&["bold"])), (" ++a++", plain())],
+                "**b** &#43;&#43;a++\n",
+            ),
+            (
+                vec![("a ~~b~~ c", marks(&["bold"]))],
+                "**a &#126;&#126;b&#126;&#126; c**\n",
+            ),
+            (
+                vec![("b", marks(&["bold"])), (" c++ and c++", plain())],
+                "**b** c&#43;&#43; and c++\n",
+            ),
+            (
+                vec![("c++ ", plain()), ("x", marks(&["underline"]))],
+                "c&#43;&#43; ++x++\n",
+            ),
+            (
+                vec![("b", marks(&["bold"])), (" c++ is fine", plain())],
+                "**b** c++ is fine\n",
+            ),
+            (
+                vec![("b", marks(&["bold"])), (" ~/a and ~/b", plain())],
+                "**b** ~/a and ~/b\n",
+            ),
+            (
+                vec![("b", marks(&["bold"])), (" a = b == c == d", plain())],
+                "**b** a = b == c == d\n",
+            ),
+            (
+                vec![("~/a ", plain()), ("x", marks(&["strike"]))],
+                "~/a ~~x~~\n",
+            ),
+            (
+                vec![("a=b", marks(&["highlight"])), (" ==c", plain())],
+                "==a\\=b== ==c\n",
+            ),
+            (
+                vec![("a~", plain()), ("b", marks(&["strike"]))],
+                "a&#126;~~b~~\n",
+            ),
+            (
+                vec![("a+", plain()), ("b", marks(&["underline"]))],
+                "a&#43;++b++\n",
+            ),
+            (
+                vec![("a=", plain()), ("b", marks(&["highlight"]))],
+                "a&#61;==b==\n",
+            ),
+            (
+                vec![("===x== ", plain()), ("B", marks(&["bold"]))],
+                "&#61;&#61;&#61;x== **B**\n",
+            ),
+            (
+                vec![
+                    ("B", marks(&["bold"])),
+                    (" ++a ", plain()),
+                    ("++", marks(&["code"])),
+                ],
+                "**B** &#43;&#43;a `++`\n",
+            ),
+            (
+                vec![
+                    ("B", marks(&["bold"])),
+                    (" ==a ", plain()),
+                    ("x==y", marks(&["code"])),
+                ],
+                "**B** &#61;&#61;a `x==y`\n",
+            ),
+            (
+                vec![("B", marks(&["bold"])), (" ==x ==y==", plain())],
+                "**B** &#61;&#61;x &#61;&#61;y==\n",
+            ),
+            (
+                vec![
+                    ("B", marks(&["bold"])),
+                    (" ~", plain()),
+                    ("code", marks(&["code"])),
+                ],
+                "**B** &#126;`code`\n",
+            ),
+            (
+                vec![("a~", plain()), ("!", marks(&["bold"])), (" b~", plain())],
+                "a~**!** b~\n",
+            ),
+            (
+                vec![
+                    ("B", marks(&["bold"])),
+                    ("c++", marks(&["code"])),
+                    (" c++", plain()),
+                ],
+                "**B**`c++` c++\n",
+            ),
         ];
         for (runs, expected) in cases {
             assert_eq!(paragraph_markdown(runs), expected);
@@ -11119,6 +11233,11 @@ mod projection_tests {
                 format!("**b**{typed}\n")
             );
         }
+        let tildes = format!("{globs} ~x~");
+        assert_eq!(
+            paragraph_markdown(vec![("b", marks(&["bold"])), (&tildes, Attrs::new())]),
+            format!("**b**{globs} &#126;x&#126;\n")
+        );
         let before_code = format!("{globs} `");
         assert_eq!(
             paragraph_markdown(vec![
@@ -11137,6 +11256,7 @@ mod projection_tests {
         for (typed, expected) in [
             (format!("{at} *x*_"), format!("{at} &#42;x&#42;_")),
             (format!("{past} *x*"), format!("{past} *x*")),
+            (format!("{past} ~x~"), format!("{past} &#126;x&#126;")),
         ] {
             assert_eq!(
                 paragraph_markdown(vec![("b", marks(&["bold"])), (&typed, Attrs::new())]),

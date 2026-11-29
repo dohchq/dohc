@@ -45,6 +45,7 @@ export function writeHeldCharacters(
   if (cells === undefined) return { written: writtenAsTyped(markdown, tokens), strands: false };
   const escaped = new Set<number>();
   escapeBackticksBesideCode(cells, escaped);
+  escapeMarkerRuns(cells, escaped);
   const strands = escapePairs(cells, escaped);
   if (strands === undefined) return { written: writtenAsTyped(markdown, tokens), strands: false };
   if (!holds) return { written: markdown, strands };
@@ -70,7 +71,8 @@ export function writeHeldCharacters(
 function writtenAsTyped(markdown: string, tokens: InlineTokens): string {
   return markdown.replace(TOKEN, (token) => {
     const character = tokens.held.get(token);
-    return character === undefined ? token : tokens.raw(character);
+    if (character === undefined) return token;
+    return MARKERS.includes(character) ? tokens.reference(character) : tokens.raw(character);
   });
 }
 
@@ -311,6 +313,101 @@ function escapeBackticksBesideCode(cells: Cell[], escaped: Set<number>): void {
   for (const { backticks } of backtickRuns(cells, escaped, 0, cells.length)) {
     if (backticks.some(({ held }) => held) && backticks.some(({ held }) => !held)) {
       for (const { index, held } of backticks) if (held) escaped.add(index);
+    }
+  }
+}
+
+const MARKERS = ["~", "=", "+"];
+
+type MarkerRun = {
+  width: number;
+  typed: number[];
+  written: boolean;
+  lexed: boolean;
+  before: string | undefined;
+  after: string | undefined;
+};
+
+function markerRuns(cells: Cell[], escaped: Set<number>, character: string): MarkerRun[] {
+  const runs: MarkerRun[] = [];
+  let run: MarkerRun | undefined;
+  let previous: string | undefined;
+  const push = (shown: string, held?: number, lexed = true): void => {
+    if (shown !== character) {
+      if (run) run.after = shown;
+      run = undefined;
+    } else {
+      const current: MarkerRun = run ?? {
+        width: 0,
+        typed: [],
+        written: false,
+        lexed: true,
+        before: previous,
+        after: undefined,
+      };
+      if (!run) runs.push(current);
+      run = current;
+      current.width += 1;
+      if (held === undefined) current.written = true;
+      else current.typed.push(held);
+      current.lexed &&= lexed;
+    }
+    previous = shown;
+  };
+  cells.forEach((cell, index) => {
+    if (cell.kind === "text") {
+      push(cell.first);
+      push(cell.last);
+    } else if (cell.kind === "delimiter") push(cell.character);
+    else if (cell.kind === "held") {
+      if (escaped.has(index)) push(REFERENCE);
+      else push(cell.character, index);
+    } else if (cell.kind === "opaque") {
+      const lexed = cell.written === character.repeat(2);
+      for (const shown of cell.written) push(shown, undefined, lexed);
+    }
+  });
+  return runs;
+}
+
+function escapeMarkerRuns(cells: Cell[], escaped: Set<number>): void {
+  const filled = (side: string | undefined): boolean => side !== undefined && !SPACE.test(side);
+  const escape = (run: MarkerRun): void => {
+    for (const index of run.typed) escaped.add(index);
+  };
+  for (const character of MARKERS) {
+    for (const run of markerRuns(cells, escaped, character)) {
+      if (run.written || (character === "~" && run.after === "`")) escape(run);
+    }
+    const runs = markerRuns(cells, escaped, character);
+    if (character !== "~") {
+      let next: MarkerRun | undefined;
+      for (const run of runs.filter((run) => run.width >= 2).reverse()) {
+        const opens =
+          run.typed.length > 0 &&
+          (character === "+" || run.width === 3 || (run.width === 2 && filled(run.after)));
+        const pairs =
+          character === "+" ? next !== undefined || run.width >= 5 : filled(next?.before);
+        if (opens && pairs) escape(run);
+        else next = run;
+      }
+    } else {
+      const narrow = runs.filter((run) => run.width <= 2);
+      const opens = (run: MarkerRun): boolean =>
+        run.lexed &&
+        filled(run.after) &&
+        (!PUNCTUATION.test(run.after!) || !filled(run.before) || PUNCTUATION.test(run.before!));
+      const closers = [0, 0, 0];
+      const openers = [0, 0, 0];
+      for (const run of narrow) if (filled(run.before)) closers[run.width]! += 1;
+      for (const run of narrow) {
+        const closes = filled(run.before);
+        if (closes) closers[run.width]! -= 1;
+        if ((opens(run) && closers[run.width]! > 0) || (closes && openers[run.width]! > 0)) {
+          escape(run);
+        }
+        if (opens(run)) openers[run.width]! += 1;
+      }
     }
   }
 }
