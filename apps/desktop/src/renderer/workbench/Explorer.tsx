@@ -362,6 +362,11 @@ export function editorTitle(path: string, label?: string): string {
   return TAB_KINDS[tab.kind].explorerTitle(tab, label);
 }
 
+function editorTooltip(path: string, label?: string): string {
+  const tab = parseTab(path);
+  return TAB_KINDS[tab.kind].tooltip(tab, label);
+}
+
 function homeEditorTitle(path: string, label?: string): string {
   const page = parseTab(path).kind === "file" && fileKindForPath(path).displayKind === "markdown";
   return page ? pageTitle(path) : editorTitle(path, label);
@@ -2793,20 +2798,18 @@ export const Explorer = memo(function Explorer(props: ExplorerProps) {
                             // The open button spans the row, so its keyboard
                             // focus follows the row's rounded fill; the close
                             // button sits on top at the right.
-                            className={`group relative mx-1 flex h-7 items-center rounded-md transition-colors duration-75 ${
-                              active
-                                ? "bg-selected text-ink font-medium"
-                                : "text-muted hover:bg-hover hover:text-ink"
+                            className={`group relative mx-1 flex h-7 items-center rounded-md transition-colors duration-75 hover:bg-hover ${
+                              active ? "text-ink font-medium" : "text-muted hover:text-ink"
                             }`}
                           >
                             <button
                               type="button"
-                              title={tab.path}
+                              title={editorTooltip(tab.path, props.tabLabels?.get(tab.path))}
                               // The whole title, read once, though
                               // MiddleCutName draws it in two parts.
                               aria-label={dirty ? `${title}, unsaved changes` : title}
                               onClick={() => props.onActivateTab(group.id, tab.path)}
-                              className={`dohc-focus-row flex h-full min-w-0 flex-1 items-center gap-2 rounded-md py-0 pl-2 pr-9 text-left text-[13px] ${active ? "bg-transparent" : ""}`}
+                              className="dohc-focus-row flex h-full min-w-0 flex-1 items-center gap-2 rounded-md py-0 pl-2 pr-9 text-left text-[13px]"
                             >
                               <TabGlyph
                                 {...tabMark(tab.path, fileByPath, props.tabGlyphs?.get(tab.path))}

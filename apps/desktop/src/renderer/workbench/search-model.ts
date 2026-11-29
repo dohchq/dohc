@@ -145,8 +145,12 @@ export function visibleFlatEntries(
 
 // --- Preview lead-trim (the rendered row truncates at its END) ---
 //
-// Result rows render in a ~210px panel that fits roughly 28 monospace
-// characters before CSS end-truncation. A match starting deeper than that
+// A row shows the line as text: a leading Markdown block marker (heading,
+// list, to-do, quote) and indentation are dropped when the match lies past
+// them.
+//
+// Result rows render in a ~210px panel that fits roughly 28 characters
+// before CSS end-truncation. A match starting deeper than that
 // would be entirely invisible in its own result row — the engine's preview
 // windowing only kicks in past 250 chars and deliberately leaves ~83 chars
 // of lead-in. So the RENDERER windows again: when the match starts past the
@@ -156,6 +160,7 @@ export function visibleFlatEntries(
 
 export const PREVIEW_LEAD_TRIM_THRESHOLD = 24;
 export const PREVIEW_LEAD_CONTEXT_CHARS = 8;
+const BLOCK_MARKER = /^\s*(?:#{1,6}\s+|>\s?|(?:[-*+]|\d+[.)])\s+(?:\[[ xX]\]\s+)?)?/;
 
 interface WindowedPreview {
   text: string;
@@ -170,19 +175,19 @@ export function windowPreviewForRow(entry: {
   matchStart: number;
   matchEnd: number;
 }): WindowedPreview {
-  if (entry.matchStart <= PREVIEW_LEAD_TRIM_THRESHOLD) {
-    return {
-      text: entry.preview,
-      matchStart: entry.matchStart,
-      matchEnd: entry.matchEnd,
-      leadTrimmed: false,
-    };
+  const marker = BLOCK_MARKER.exec(entry.preview)?.[0].length ?? 0;
+  const cut = marker <= entry.matchStart ? marker : 0;
+  const text = entry.preview.slice(cut);
+  const matchStart = entry.matchStart - cut;
+  const matchEnd = entry.matchEnd - cut;
+  if (matchStart <= PREVIEW_LEAD_TRIM_THRESHOLD) {
+    return { text, matchStart, matchEnd, leadTrimmed: false };
   }
-  const trim = entry.matchStart - PREVIEW_LEAD_CONTEXT_CHARS;
+  const trim = matchStart - PREVIEW_LEAD_CONTEXT_CHARS;
   return {
-    text: entry.preview.slice(trim),
+    text: text.slice(trim),
     matchStart: PREVIEW_LEAD_CONTEXT_CHARS,
-    matchEnd: entry.matchEnd - trim,
+    matchEnd: matchEnd - trim,
     leadTrimmed: true,
   };
 }

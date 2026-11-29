@@ -129,6 +129,27 @@ describe("visibleFlatEntries", () => {
 });
 
 describe("windowPreviewForRow (lead-trim so the match survives end-truncation)", () => {
+  it("drops a leading Markdown block marker before the match", () => {
+    const cases = [
+      ["## Budget notes", "Budget"],
+      ["  - [x] Book the ryokan", "Book"],
+      ["> Joy: if it rains", "Joy"],
+      ["12. Ask Ana", "Ask"],
+    ] as const;
+    for (const [preview, word] of cases) {
+      const at = preview.indexOf(word);
+      const windowed = windowPreviewForRow({ preview, matchStart: at, matchEnd: at + word.length });
+      expect(windowed.text.startsWith(word)).toBe(true);
+      expect(windowed.text.slice(windowed.matchStart, windowed.matchEnd)).toBe(word);
+    }
+  });
+
+  it("keeps a marker the match covers", () => {
+    const windowed = windowPreviewForRow({ preview: "## Budget", matchStart: 0, matchEnd: 2 });
+    expect(windowed.text).toBe("## Budget");
+    expect(windowed.text.slice(windowed.matchStart, windowed.matchEnd)).toBe("##");
+  });
+
   it("leaves shallow matches untouched", () => {
     const shallow = { preview: "hello needle world", matchStart: 6, matchEnd: 12 };
     expect(windowPreviewForRow(shallow)).toEqual({

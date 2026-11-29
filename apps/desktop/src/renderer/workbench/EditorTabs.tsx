@@ -1249,7 +1249,7 @@ export const EditorTabs = memo(function EditorTabs(props: {
             ...props.tabs.map((tab) => ({
               id: tab.path,
               label: fileName(tab.path, props.tabLabels?.get(tab.path)),
-              title: tab.path,
+              title: tabTitle(tab.path, props.tabLabels?.get(tab.path)),
               // Ink on the current row's selected fill and subtle elsewhere,
               // as Explorer's open editors tone the same glyph.
               icon: (

@@ -3,7 +3,7 @@ import { cleanup, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { useState } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { beginSearch, idleSearchModel, type SearchModel } from "./search-model";
+import { applyBatch, beginSearch, idleSearchModel, type SearchModel } from "./search-model";
 import { SearchView } from "./SearchView";
 import type { SearchCriteria, WorkspaceSearchApi } from "./useWorkspaceSearch";
 
@@ -84,6 +84,32 @@ describe("SearchView", () => {
       clear: vi.fn(),
     };
   }
+
+  it("counts files and chats as what they are", () => {
+    const hit = (path: string, surface?: "chat") => ({
+      path,
+      line: 1,
+      column: 1,
+      preview: "- needle",
+      matchStart: 2,
+      matchEnd: 8,
+      surface,
+      title: surface ? "Trip planning" : undefined,
+    });
+    const search = emptySearch({ query: "needle" });
+    search.model = applyBatch(beginSearch("search-1", "needle"), {
+      searchId: "search-1",
+      entries: [hit("notes.md"), hit("notes.md"), hit("chat/a", "chat"), hit("chat/b", "chat")],
+      done: true,
+      limitHit: false,
+    });
+    render(<SearchView search={search} onOpenResult={vi.fn()} />);
+
+    expect(screen.getByTestId("search-summary").textContent).toBe(
+      "4 results in 1 file and 2 chats",
+    );
+    expect(screen.getAllByTestId("search-result-row")[0].textContent).toBe("needle");
+  });
 
   it("names the query that found nothing, not the next one the input holds", () => {
     render(<SearchView search={emptySearch({ query: "agent" })} onOpenResult={vi.fn()} />);

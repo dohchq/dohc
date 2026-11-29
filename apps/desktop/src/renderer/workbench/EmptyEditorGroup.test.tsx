@@ -49,7 +49,7 @@ describe("start surface tiles", () => {
     },
   );
 
-  it("shows only the kinds the workspace can make, in order", () => {
+  it("shows only the kinds the workspace can make, a page first", () => {
     renderStart({ create: { drawing: vi.fn(), markdown: vi.fn() } });
     expect(screen.getAllByRole("button").map((tile) => tile.textContent)).toEqual([
       `${DOCUMENT}Ctrl N`,
@@ -89,11 +89,11 @@ describe("start surface tiles", () => {
     const { create } = renderStart();
 
     await user.tab();
-    expect(document.activeElement).toBe(screen.getByRole("button", { name: LABELS.app }));
-    await user.tab();
     expect(document.activeElement).toBe(screen.getByRole("button", { name: DOCUMENT }));
     await user.keyboard("{Enter}");
     expect(create.markdown).toHaveBeenCalledOnce();
+    await user.tab();
+    expect(document.activeElement).toBe(screen.getByRole("button", { name: LABELS.app }));
 
     await user.tab();
     expect(document.activeElement).toBe(screen.getByRole("button", { name: "Collection" }));

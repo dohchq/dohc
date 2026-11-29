@@ -39,6 +39,18 @@ const DEBOUNCE_MS = 150;
 // copy; the authoritative cap lives in the main-process engine.
 const RESULT_CAP = 2000;
 
+function counted(count: number, noun: string): string {
+  return `${count} ${noun}${count === 1 ? "" : "s"}`;
+}
+
+function placesLabel(groups: readonly SearchGroup[]): string {
+  const chats = groups.filter((group) => group.entries[0]?.surface === "chat").length;
+  const files = groups.length - chats;
+  if (chats === 0) return counted(files, "file");
+  if (files === 0) return counted(chats, "chat");
+  return `${counted(files, "file")} and ${counted(chats, "chat")}`;
+}
+
 function isBlankSearchQuery(value: string): boolean {
   return value.trim().length === 0;
 }
@@ -52,7 +64,7 @@ function isBlankSearchQuery(value: string): boolean {
 function HighlightedPreview({ entry }: { entry: SearchResultsEventEntry }) {
   const windowed = windowPreviewForRow(entry);
   return (
-    <span className="block truncate font-mono text-[12px] leading-5 text-muted">
+    <span className="block truncate text-[13px] leading-5 text-muted">
       {windowed.leadTrimmed ? <span aria-hidden>…</span> : null}
       {windowed.text.slice(0, windowed.matchStart)}
       <mark className="rounded-[2px] bg-match px-px font-semibold text-bg">
@@ -105,13 +117,11 @@ const FileGroup = memo(function FileGroup(props: {
         )}
         {chatEntry ? (
           <>
-            <span className="inline-flex shrink-0 items-center gap-1 rounded bg-line px-1.5 text-[11px] font-medium leading-4 text-muted">
-              <MessageSquare size={10} aria-hidden />
-              Chat
-            </span>
+            <MessageSquare size={13} aria-hidden className="shrink-0 text-subtle" />
             <span className="min-w-0 truncate font-medium">
               {chatEntry.title ?? basenameOf(group.path)}
             </span>
+            <span className="sr-only">, chat</span>
           </>
         ) : (
           <>
@@ -153,11 +163,6 @@ const FileGroup = memo(function FileGroup(props: {
                     : "hover:bg-hover"
                 }`}
               >
-                {entry.surface !== "chat" && entry.line > 0 ? (
-                  <span aria-hidden className="shrink-0 text-[12px] tabular-nums text-subtle">
-                    {entry.line}
-                  </span>
-                ) : null}
                 <span className="min-w-0 flex-1">
                   <HighlightedPreview entry={entry} />
                 </span>
@@ -375,7 +380,7 @@ export function SearchView(props: {
     }
   }
 
-  const fileCount = model.groups.length;
+  const groupCount = model.groups.length;
   const hasGlobs = includeGlob.trim() !== "" || excludeGlob.trim() !== "";
   const narrowed = caseSensitive || wholeWord || regex || includeGlob !== "" || excludeGlob !== "";
   const allCollapsed =
@@ -494,11 +499,11 @@ export function SearchView(props: {
               <span data-testid="search-summary">
                 {model.totalMatches === 0
                   ? "No results"
-                  : `${model.totalMatches} result${model.totalMatches === 1 ? "" : "s"} in ${fileCount} file${fileCount === 1 ? "" : "s"}`}
+                  : `${model.totalMatches} result${model.totalMatches === 1 ? "" : "s"} in ${placesLabel(model.groups)}`}
               </span>
             )}
           </div>
-          {fileCount > 1 ? (
+          {groupCount > 1 ? (
             <button
               type="button"
               data-testid="search-collapse-all"
@@ -605,7 +610,7 @@ export function SearchView(props: {
                 onClick={() => setGroupWindow((current) => current + GROUP_WINDOW_STEP)}
                 className="dohc-focus-row flex h-7 w-full items-center rounded-md px-1.5 text-left text-[12px] text-subtle transition-colors hover:bg-hover hover:text-ink"
               >
-                Show {hiddenGroupCount} more file{hiddenGroupCount === 1 ? "" : "s"}
+                Show {hiddenGroupCount} more
               </button>
             </li>
           ) : null}
