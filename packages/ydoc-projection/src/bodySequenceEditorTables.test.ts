@@ -33,7 +33,12 @@ import {
   type Person,
 } from "./bodySequenceTestSupport.js";
 import { containerRulesBroken } from "./bodySequenceEditorTestSupport.js";
-import { inUnevenTable, isUnevenTable, unevenTableGuard } from "./bodySequenceTables.js";
+import {
+  evenOutTable,
+  inUnevenTable,
+  isUnevenTable,
+  unevenTableGuard,
+} from "./bodySequenceTables.js";
 import {
   CONTAINER_ACTS,
   noteIn,
@@ -307,6 +312,66 @@ describe("table changes the editor writes", () => {
     expect(a.lines()).toEqual(["name", "size", "apples"]);
     expect(a.view.state.doc.child(0).child(1).childCount).toBe(1);
     a.expectMirror();
+  });
+});
+
+describe("an uneven table a person evens out", () => {
+  const cellCounts = (a: Person, child: number) => {
+    const table = a.view.state.doc.child(child);
+    return Array.from({ length: table.childCount }, (_, row) => table.child(row).childCount);
+  };
+
+  it("evens out a table that a row and a column added at once left uneven, for everyone, and undo makes it uneven again", () => {
+    const told: BodySequenceUnwritten[] = [];
+    const a = editorOn(page(even, 10), "bare", [tableEditing(), unevenTableGuard()], [], {
+      unwritten: (why) => told.push(why),
+    });
+    const b = person(even, 20);
+    caretIn(a, "apple");
+    expect(addRowAfter(a.view.state, a.view.dispatch)).toBe(true);
+    caretIn(b, "name");
+    expect(addColumnAfter(b.view.state, b.view.dispatch)).toBe(true);
+    exchange(a, b);
+    expect(cellCounts(a, 1)).toEqual([3, 3, 2]);
+    const was = a.view.state.doc;
+    caretIn(a, "apple");
+    expect(evenOutTable(a.view.state, a.view.dispatch)).toBe(true);
+    expect(told).toEqual([]);
+    expect(cellCounts(a, 1)).toEqual([3, 3, 3]);
+    expect(isUnevenTable(a.view.state.doc.child(1))).toBe(false);
+    a.expectMirror();
+    expect(containerRulesBroken(page(even, 30).doc, a.doc)).toEqual([]);
+    exchange(a, b);
+    expect(b.view.state.doc.eq(a.view.state.doc)).toBe(true);
+    expect(a.undo()).toBe(true);
+    expect(a.view.state.doc.eq(was)).toBe(true);
+    a.expectMirror();
+  });
+
+  it("leaves a row a cell long when two people even out a table at once, and evens it out when one does it again", () => {
+    const a = person(uneven, 10);
+    const b = person(uneven, 20);
+    for (const each of [a, b]) {
+      caretIn(each, "apple");
+      expect(evenOutTable(each.view.state, each.view.dispatch)).toBe(true);
+    }
+    exchange(a, b);
+    expect(cellCounts(a, 0)).toEqual([2, 3]);
+    caretIn(a, "apple");
+    expect(evenOutTable(a.view.state, a.view.dispatch)).toBe(true);
+    expect(cellCounts(a, 0)).toEqual([3, 3]);
+    exchange(a, b);
+    expect(b.view.state.doc.eq(a.view.state.doc)).toBe(true);
+    a.expectMirror();
+  });
+
+  it("does nothing in an even table or outside a table", () => {
+    const a = person(even, 10);
+    for (const at of ["apple", "before"]) {
+      caretIn(a, at);
+      expect(evenOutTable(a.view.state, a.view.dispatch)).toBe(false);
+    }
+    expect(a.sent).toEqual([]);
   });
 });
 

@@ -64,7 +64,11 @@ import {
   toggleHeaderRow,
 } from "@tiptap/pm/tables";
 import { Mapping } from "@tiptap/pm/transform";
-import { isUnevenTable } from "@dohc/ydoc-projection/body-sequence-tables";
+import {
+  evenOutTable,
+  inUnevenTable,
+  isUnevenTable,
+} from "@dohc/ydoc-projection/body-sequence-tables";
 import { Decoration, DecorationSet, type EditorView } from "@tiptap/pm/view";
 
 const tableControlsKey = new PluginKey("dohc-table-controls");
@@ -531,9 +535,11 @@ function rowMenuItems(cellPos: number): GripMenuItem[] {
   ];
 }
 
-function tableMenuItems(): GripMenuItem[] {
+function tableMenuItems(uneven: boolean): GripMenuItem[] {
   return [
-    { label: "Toggle header row", run: (view) => runTableCommand(view, toggleHeaderRow) },
+    uneven
+      ? { label: "Even out table", run: (view) => runTableCommand(view, evenOutTable) }
+      : { label: "Toggle header row", run: (view) => runTableCommand(view, toggleHeaderRow) },
     {
       label: "Delete table",
       destructive: true,
@@ -1553,7 +1559,8 @@ function buildTableMenuButton(
     const currentCellPos = cellPos();
     if (currentCellPos === undefined) return;
     focusCell(view, currentCellPos);
-    openGripMenu(runtime, view, button, tableMenuItems(), "table");
+    const uneven = inUnevenTable(view.state.doc.resolve(currentCellPos + 1));
+    openGripMenu(runtime, view, button, tableMenuItems(uneven), "table");
   });
   return button;
 }
@@ -1610,6 +1617,15 @@ function isTableNode(node: { type: { name: string } }): boolean {
 type WidgetPos = () => number | undefined;
 
 // Places a widget at `pos` for a control that acts on `anchor`.
+function tableMenuDecoration(runtime: TableControlsRuntime, cellPos: number): Decoration {
+  return widgetDecoration(
+    cellPos + 1,
+    cellPos,
+    (view, anchorPos) => buildTableMenuButton(runtime, view, anchorPos),
+    "dohc-table-menu",
+  );
+}
+
 function widgetDecoration(
   pos: number,
   anchor: number,
@@ -1693,9 +1709,12 @@ function pushTableControls(
   rowResizeEnabled: boolean,
 ): void {
   decorations.push(Decoration.node(pos, pos + node.nodeSize, { class: "dohc-table-node" }));
-  if (isUnevenTable(node)) return;
-  const map = TableMap.get(node);
   const tableStart = pos + 1;
+  if (isUnevenTable(node)) {
+    if (node.firstChild?.firstChild) decorations.push(tableMenuDecoration(runtime, tableStart + 1));
+    return;
+  }
+  const map = TableMap.get(node);
 
   // Column grips: one per column, anchored inside that column's row-0
   // cell. Dedup guards against pasted-in colspan cells (the editor never
@@ -1718,15 +1737,7 @@ function pushTableControls(
 
   // Table menu affordance: anchored inside the top-left cell (the
   // spreadsheet "select-all corner"), floated into the top-left margin.
-  const topLeftCellPos = tableStart + map.map[0];
-  decorations.push(
-    widgetDecoration(
-      topLeftCellPos + 1,
-      topLeftCellPos,
-      (view, anchorPos) => buildTableMenuButton(runtime, view, anchorPos),
-      "dohc-table-menu",
-    ),
-  );
+  decorations.push(tableMenuDecoration(runtime, tableStart + map.map[0]));
 
   // Append-column "+": anchored inside the top-right cell, hugging the
   // table's right edge.
