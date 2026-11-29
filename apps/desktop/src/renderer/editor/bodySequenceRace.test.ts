@@ -39,6 +39,7 @@ import {
 import { lookupEmoji, makeEmojiPlugin } from "./emojiTrigger";
 import { desktopMarkdownExtensions } from "./extensions";
 import { ListConversions } from "./listEditing";
+import { makeTableControlsPlugin } from "./tableControls";
 
 afterEach(stopEveryone);
 
@@ -55,6 +56,11 @@ const BOUNDARY = { ...quiet(), boundaries: 1, attributes: 2 };
 const EmojiTrigger = Extension.create({
   name: "emojiTrigger",
   addProseMirrorPlugins: () => [makeEmojiPlugin(() => {})],
+});
+
+const TableControls = Extension.create({
+  name: "tableControls",
+  addProseMirrorPlugins: () => [makeTableControlsPlugin()],
 });
 
 function desktop(baseline: Uint8Array, clientID: number) {
@@ -86,6 +92,7 @@ function desktopOn(base: Page, shared?: Y.UndoManager) {
       TableKit.configure({ table: false }),
       DohcMarkdownTable,
       EmojiTrigger,
+      TableControls,
       BodySequence.configure({ sequence: base.sequence, containers: base.containers, history }),
     ],
     onTransaction({ transaction }) {
@@ -760,6 +767,51 @@ describe("the desktop editor in a table two people's changes left uneven", () =>
     );
     expect(a.sent).toEqual([]);
     expect(a.lines()).toEqual(lines);
+    a.expectMirror();
+  });
+
+  it("evens out the table from its menu, for everyone, and undo makes it uneven again", () => {
+    const a = unevenTable();
+    const was = a.editor.state.doc;
+    const menu = a.editor.view.dom.querySelectorAll<HTMLElement>(".dohc-table-menu-btn");
+    expect(menu).toHaveLength(1);
+    expect(a.editor.view.dom.querySelector(".dohc-table-grip--col")).toBeNull();
+    for (const type of ["mousedown", "click"])
+      menu[0]!.dispatchEvent(new MouseEvent(type, { bubbles: true, cancelable: true }));
+    const items = [...window.document.querySelectorAll(".dohc-table-menu__item")];
+    expect(items.map((item) => item.firstElementChild?.textContent)).toEqual([
+      "Even out table",
+      "Delete table",
+    ]);
+    items[0]!.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true }));
+    const table = a.editor.state.doc.child(1);
+    expect(isUnevenTable(table)).toBe(false);
+    expect(a.sent.length).toBeGreaterThan(0);
+    a.expectMirror();
+    expect(a.editor.view.dom.querySelector(".dohc-table-grip--col")).not.toBeNull();
+    expect(a.undo()).toBe(true);
+    expect(a.editor.state.doc.eq(was)).toBe(true);
+  });
+
+  it("evens out the table from its menu when its first cell opens with another table, and leaves that one as it is", () => {
+    const a = unevenTable();
+    const { schema } = a.editor;
+    const cell = (text: string) =>
+      schema.nodes.tableCell!.create(null, schema.nodes.paragraph!.create(null, schema.text(text)));
+    const row = (...texts: string[]) => schema.nodes.tableRow!.create(null, texts.map(cell));
+    const inner = schema.nodes.table!.create(null, [row("p", "q"), row("r", "s")]);
+    const tablePos = a.editor.state.doc.child(0).nodeSize;
+    a.editor.view.dispatch(a.editor.state.tr.insert(tablePos + 3, inner));
+    expect(a.editor.state.doc.child(1).child(0).child(0).firstChild!.eq(inner)).toBe(true);
+    const menu = a.editor.view.dom.querySelector<HTMLElement>(".dohc-table-menu-btn")!;
+    for (const type of ["mousedown", "click"])
+      menu.dispatchEvent(new MouseEvent(type, { bubbles: true, cancelable: true }));
+    const items = [...window.document.querySelectorAll(".dohc-table-menu__item")];
+    expect(items[0]!.firstElementChild?.textContent).toBe("Even out table");
+    items[0]!.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true }));
+    const outer = a.editor.state.doc.child(1);
+    expect(isUnevenTable(outer)).toBe(false);
+    expect(outer.child(0).child(0).firstChild!.eq(inner)).toBe(true);
     a.expectMirror();
   });
 

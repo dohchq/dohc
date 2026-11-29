@@ -107,7 +107,7 @@ describe("makeTableControlsPlugin — edits", () => {
     expect(shown(state, plugin)).toEqual(expected(state.doc));
   });
 
-  it("draws no controls on a table whose rows differ in length, and draws them once they match", () => {
+  it("draws only the table menu on a table whose rows differ in length, and every control once they match", () => {
     const even = table(2, 2);
     const short = even.child(1);
     const uneven = even.replace(
@@ -117,7 +117,7 @@ describe("makeTableControlsPlugin — edits", () => {
     );
     const plugin = makeTableControlsPlugin();
     let state = EditorState.create({ doc: doc(paragraph("lead"), uneven), plugins: [plugin] });
-    expect(shown(state, plugin).map(({ key }) => key)).toEqual(["table"]);
+    expect(shown(state, plugin).map(({ key }) => key)).toEqual(["table", "dohc-table-menu"]);
     const end = state.doc.content.size - 2;
     state = state.apply(state.tr.insert(end, short.lastChild!));
     expect(state.doc.child(1).eq(even)).toBe(true);

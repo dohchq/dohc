@@ -57,14 +57,13 @@ import {
   columnResizingPluginKey,
   deleteColumn,
   deleteRow,
-  deleteTable,
   moveTableColumn,
   moveTableRow,
   TableMap,
   toggleHeaderRow,
 } from "@tiptap/pm/tables";
 import { Mapping } from "@tiptap/pm/transform";
-import { isUnevenTable } from "@dohc/ydoc-projection/body-sequence-tables";
+import { evenOutTable, isUnevenTable } from "@dohc/ydoc-projection/body-sequence-tables";
 import { Decoration, DecorationSet, type EditorView } from "@tiptap/pm/view";
 
 const tableControlsKey = new PluginKey("dohc-table-controls");
@@ -531,16 +530,27 @@ function rowMenuItems(cellPos: number): GripMenuItem[] {
   ];
 }
 
-function tableMenuItems(): GripMenuItem[] {
+function tableMenuItems(tablePos: number, uneven: boolean): GripMenuItem[] {
   return [
-    { label: "Toggle header row", run: (view) => runTableCommand(view, toggleHeaderRow) },
+    uneven
+      ? { label: "Even out table", run: (view) => runTableCommand(view, evenOutTable(tablePos)) }
+      : { label: "Toggle header row", run: (view) => runTableCommand(view, toggleHeaderRow) },
     {
       label: "Delete table",
       destructive: true,
       separatorBefore: true,
-      run: (view) => runTableCommand(view, deleteTable),
+      run: (view) => runTableCommand(view, deleteTableAt(tablePos)),
     },
   ];
+}
+
+function deleteTableAt(tablePos: number): TableCommand {
+  return (state, dispatch) => {
+    const table = state.doc.nodeAt(tablePos);
+    if (table?.type.spec.tableRole !== "table") return false;
+    dispatch?.(state.tr.delete(tablePos, tablePos + table.nodeSize).scrollIntoView());
+    return true;
+  };
 }
 
 /** What draws a grip menu row; what it does stays with the menu. */
@@ -1553,7 +1563,9 @@ function buildTableMenuButton(
     const currentCellPos = cellPos();
     if (currentCellPos === undefined) return;
     focusCell(view, currentCellPos);
-    openGripMenu(runtime, view, button, tableMenuItems(), "table");
+    const $cell = view.state.doc.resolve(currentCellPos);
+    const items = tableMenuItems($cell.before(-1), isUnevenTable($cell.node(-1)));
+    openGripMenu(runtime, view, button, items, "table");
   });
   return button;
 }
@@ -1608,6 +1620,15 @@ function isTableNode(node: { type: { name: string } }): boolean {
 // no position, so ProseMirror keeps the control's DOM when text before the
 // table moves, and a position captured at build time would go stale.
 type WidgetPos = () => number | undefined;
+
+function tableMenuDecoration(runtime: TableControlsRuntime, cellPos: number): Decoration {
+  return widgetDecoration(
+    cellPos + 1,
+    cellPos,
+    (view, anchorPos) => buildTableMenuButton(runtime, view, anchorPos),
+    "dohc-table-menu",
+  );
+}
 
 // Places a widget at `pos` for a control that acts on `anchor`.
 function widgetDecoration(
@@ -1693,9 +1714,12 @@ function pushTableControls(
   rowResizeEnabled: boolean,
 ): void {
   decorations.push(Decoration.node(pos, pos + node.nodeSize, { class: "dohc-table-node" }));
-  if (isUnevenTable(node)) return;
-  const map = TableMap.get(node);
   const tableStart = pos + 1;
+  if (isUnevenTable(node)) {
+    if (node.firstChild?.firstChild) decorations.push(tableMenuDecoration(runtime, tableStart + 1));
+    return;
+  }
+  const map = TableMap.get(node);
 
   // Column grips: one per column, anchored inside that column's row-0
   // cell. Dedup guards against pasted-in colspan cells (the editor never
@@ -1718,15 +1742,7 @@ function pushTableControls(
 
   // Table menu affordance: anchored inside the top-left cell (the
   // spreadsheet "select-all corner"), floated into the top-left margin.
-  const topLeftCellPos = tableStart + map.map[0];
-  decorations.push(
-    widgetDecoration(
-      topLeftCellPos + 1,
-      topLeftCellPos,
-      (view, anchorPos) => buildTableMenuButton(runtime, view, anchorPos),
-      "dohc-table-menu",
-    ),
-  );
+  decorations.push(tableMenuDecoration(runtime, tableStart + map.map[0]));
 
   // Append-column "+": anchored inside the top-right cell, hugging the
   // table's right edge.

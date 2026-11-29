@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it } from "vitest";
-import { Fragment, Slice, type ResolvedPos } from "@tiptap/pm/model";
+import { Fragment, Slice, type Node as ProseMirrorNode, type ResolvedPos } from "@tiptap/pm/model";
 import type { Command } from "@tiptap/pm/state";
 import {
   addColumnAfter,
@@ -18,6 +18,7 @@ import {
   setCellAttr,
   splitCell,
   tableEditing,
+  TableMap,
   toggleHeaderCell,
   toggleHeaderColumn,
   toggleHeaderRow,
@@ -33,7 +34,12 @@ import {
   type Person,
 } from "./bodySequenceTestSupport.js";
 import { containerRulesBroken } from "./bodySequenceEditorTestSupport.js";
-import { inUnevenTable, isUnevenTable, unevenTableGuard } from "./bodySequenceTables.js";
+import {
+  evenOutTable,
+  inUnevenTable,
+  isUnevenTable,
+  unevenTableGuard,
+} from "./bodySequenceTables.js";
 import {
   CONTAINER_ACTS,
   noteIn,
@@ -307,6 +313,156 @@ describe("table changes the editor writes", () => {
     expect(a.lines()).toEqual(["name", "size", "apples"]);
     expect(a.view.state.doc.child(0).child(1).childCount).toBe(1);
     a.expectMirror();
+  });
+});
+
+describe("an uneven table a person evens out", () => {
+  const cellCounts = (table: ProseMirrorNode) =>
+    Array.from({ length: table.childCount }, (_, row) => table.child(row).childCount);
+  const evenOut = (a: Person, pos: number) => evenOutTable(pos)(a.view.state, a.view.dispatch);
+
+  it("evens out a table that a row and a column added at once left uneven, for everyone, and undo makes it uneven again", () => {
+    const told: BodySequenceUnwritten[] = [];
+    const a = editorOn(page(even, 10), "bare", [tableEditing(), unevenTableGuard()], [], {
+      unwritten: (why) => told.push(why),
+    });
+    const b = person(even, 20);
+    caretIn(a, "apple");
+    expect(addRowAfter(a.view.state, a.view.dispatch)).toBe(true);
+    caretIn(b, "name");
+    expect(addColumnAfter(b.view.state, b.view.dispatch)).toBe(true);
+    exchange(a, b);
+    expect(cellCounts(a.view.state.doc.child(1))).toEqual([3, 3, 2]);
+    const was = a.view.state.doc;
+    expect(evenOut(a, was.child(0).nodeSize)).toBe(true);
+    expect(told).toEqual([]);
+    expect(cellCounts(a.view.state.doc.child(1))).toEqual([3, 3, 3]);
+    expect(isUnevenTable(a.view.state.doc.child(1))).toBe(false);
+    a.expectMirror();
+    expect(containerRulesBroken(page(even, 30).doc, a.doc)).toEqual([]);
+    exchange(a, b);
+    expect(b.view.state.doc.eq(a.view.state.doc)).toBe(true);
+    expect(a.undo()).toBe(true);
+    expect(a.view.state.doc.eq(was)).toBe(true);
+    a.expectMirror();
+  });
+
+  it("leaves a row a cell long when two people even out a table at once, and evens it out when one does it again", () => {
+    const a = person(uneven, 10);
+    const b = person(uneven, 20);
+    for (const each of [a, b]) expect(evenOut(each, 0)).toBe(true);
+    exchange(a, b);
+    expect(cellCounts(a.view.state.doc.child(0))).toEqual([2, 3]);
+    expect(evenOut(a, 0)).toBe(true);
+    expect(cellCounts(a.view.state.doc.child(0))).toEqual([3, 3]);
+    exchange(a, b);
+    expect(b.view.state.doc.eq(a.view.state.doc)).toBe(true);
+    a.expectMirror();
+  });
+
+  it("leaves an uneven table inside one of its cells as it is", () => {
+    const nested = noteIn(
+      [
+        ["TB", "table"],
+        ["R1", "tableRow"],
+        ["R2", "tableRow"],
+        ["A1", "tableCell"],
+        ["A2", "tableCell"],
+        ["B1", "tableCell"],
+        ["IN", "table"],
+        ["S1", "tableRow"],
+        ["S2", "tableRow"],
+        ["X1", "tableCell"],
+        ["X2", "tableCell"],
+        ["Y1", "tableCell"],
+      ],
+      [
+        [["TB", "R1", "A1"], "a1"],
+        [["TB", "R1", "A2"], "a2"],
+        [["TB", "R2", "B1", "IN", "S1", "X1"], "x1"],
+        [["TB", "R2", "B1", "IN", "S1", "X2"], "x2"],
+        [["TB", "R2", "B1", "IN", "S2", "Y1"], "y1"],
+      ],
+    );
+    const a = person(nested, 10);
+    expect(evenOut(a, 0)).toBe(true);
+    const outer = a.view.state.doc.child(0);
+    expect(cellCounts(outer)).toEqual([2, 2]);
+    expect(cellCounts(outer.child(1).child(0).child(0))).toEqual([2, 1]);
+    a.expectMirror();
+  });
+
+  it.each([
+    [
+      "a cell three rows tall over a cell two columns wide",
+      [
+        ["a", "b", "c"],
+        ["x", "e"],
+        ["f", "g"],
+      ],
+      { b: { rowspan: 3 }, f: { colspan: 2 } },
+    ],
+    [
+      "two cells two rows tall over a cell three columns wide",
+      [["a", "b", "c"], ["d"]],
+      { b: { rowspan: 2 }, c: { rowspan: 2 }, d: { colspan: 3 } },
+    ],
+    [
+      "a cell two columns wide and two rows tall over cells five and three columns wide",
+      [
+        ["a", "b"],
+        ["c", "d"],
+      ],
+      { a: { colspan: 2, rowspan: 2 }, b: { colspan: 2 }, c: { colspan: 5 }, d: { colspan: 3 } },
+    ],
+    [
+      "a cell a thousand columns wide and the rows below it",
+      [["a"], ["b"], ["c"], ["d"], ["e"], ["f"], ["g"]],
+      { a: { colspan: 1000 } },
+    ],
+    [
+      "a cell three rows tall in a table two rows tall and the table's end",
+      [["a", "b"], ["c"]],
+      { b: { rowspan: 3 } },
+    ],
+    [
+      "cells two rows tall and up to 28 columns wide",
+      [["a"], ["b"], ["c", "d", "e"]],
+      {
+        a: { colspan: 8, rowspan: 2 },
+        b: { colspan: 27, rowspan: 2 },
+        c: { colspan: 11 },
+        d: { colspan: 8 },
+        e: { colspan: 28 },
+      },
+    ],
+  ])("evens out at one go a table where %s overlap", (_name, rows, spans) => {
+    const frames: Frame[] = [
+      ["TB", "table"],
+      ...rows.flatMap((row, at): Frame[] => [
+        [`R${String(at)}`, "tableRow"],
+        ...row.map((text): Frame => [text, "tableCell", spans[text as keyof typeof spans] ?? {}]),
+      ]),
+    ];
+    const lines = rows.flatMap((row, at) =>
+      row.map((text): Row => [["TB", `R${String(at)}`, text], text]),
+    );
+    const a = person(noteIn(frames, lines), 10);
+    const before = a.view.state.doc.child(0);
+    expect(isUnevenTable(before)).toBe(true);
+    expect(evenOut(a, 0)).toBe(true);
+    expect(isUnevenTable(a.view.state.doc.child(0))).toBe(false);
+    expect(TableMap.get(a.view.state.doc.child(0)).width).toBeLessThanOrEqual(
+      TableMap.get(before).width,
+    );
+    expect(a.sent).toHaveLength(1);
+    a.expectMirror();
+  });
+
+  it("does nothing to an even table or what is no table", () => {
+    const a = person(even, 10);
+    for (const pos of [a.view.state.doc.child(0).nodeSize, 0]) expect(evenOut(a, pos)).toBe(false);
+    expect(a.sent).toEqual([]);
   });
 });
 
