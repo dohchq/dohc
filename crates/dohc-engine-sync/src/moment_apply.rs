@@ -1389,12 +1389,12 @@ fn apply_moment_append(
                             reason: "ydoc-resulting-head-pending",
                         },
                     ) => {
-                        if !saved_on_replaced_claim(tx, envelope, payload)? {
+                        let Some(claim) = saved_on_replaced_claim(tx, envelope, payload)? else {
                             return Err(
                                 protected.map_or(pending, SyncError::ReleasedLineageUnsettled)
                             );
-                        }
-                        return record_replaced_save(tx, envelope, payload, &remote_before);
+                        };
+                        return record_replaced_save(tx, envelope, payload, &claim, search_policy);
                     }
                     reconciled => reconciled?,
                 }
@@ -1559,9 +1559,9 @@ fn apply_moment_append(
 
     if mode.ordinary()
         && conflicting_occupant.is_none()
-        && merged_on_replaced_claim(tx, envelope, payload)?
+        && let Some(claim) = merged_on_replaced_claim(tx, envelope, payload)?
     {
-        return record_replaced_save(tx, envelope, payload, &remote_before);
+        return record_replaced_save(tx, envelope, payload, &claim, search_policy);
     }
     // A text settlement of the protected lineage's own document that would
     // open a conflict holds before the conflict writes anything: the conflict
@@ -1932,12 +1932,43 @@ fn record_replaced_save(
     tx: &Transaction<'_>,
     envelope: &ReplicationEnvelope,
     payload: &MomentAppendPayload,
-    before: &MomentBefore,
+    claim: &str,
+    search_policy: Option<&SearchPolicySnapshot>,
 ) -> Result<MomentApplyResult, SyncError> {
     tx.execute_batch("ROLLBACK TO moment_resulting_head; RELEASE moment_resulting_head")
         .map_err(SyncError::persist)?;
     ensure_file_object(tx, &envelope.workspace_id, payload)?;
-    insert_moment(tx, &envelope.workspace_id, payload, before, true)?;
+    let before = moment_before_from_payload(tx, payload)?;
+    insert_moment(tx, &envelope.workspace_id, payload, &before, true)?;
+    let hidden: Option<(String, Option<String>)> = tx.query_row(
+        "SELECT b.text,m.author_json FROM blobs b JOIN moments m ON m.workspace_id=?1 AND m.moment_id=?7 WHERE b.sha256=?6 \
+           AND NOT EXISTS(SELECT 1 FROM snapshots WHERE workspace_id=?1 AND version_id=?2 AND path=?4 AND blob_sha256=?6) \
+           AND NOT EXISTS(SELECT 1 FROM ydoc_inactive_lineages WHERE workspace_id=?1 AND version_id=?2 AND object_id=?3 \
+             AND lineage_claim_id=?5 AND last_surfaced_projection_sha256=?6)",
+        params![envelope.workspace_id, payload.version_id, payload.object_id, payload.path, claim,
+            payload.payload_after_blob_sha256, payload.moment_id],
+        |row| Ok((row.get(0)?, row.get(1)?)),
+    ).optional().map_err(SyncError::corrupt)?;
+    if let Some((text, authors)) = hidden {
+        let key = DocKey::new(
+            &envelope.workspace_id,
+            &payload.version_id,
+            &payload.object_id,
+        )
+        .map_err(|_| SyncError::CoordinateDiverged)?;
+        crate::ydoc_recovery::recover_inactive_projection_in_tx(
+            tx,
+            &key,
+            &payload.path,
+            claim,
+            &text,
+            "",
+            &payload.payload_after_blob_sha256,
+            authors.as_deref(),
+            envelope.recorded_at_ms,
+            search_policy,
+        )?;
+    }
     Ok(MomentApplyResult {
         conflicts_opened: 0,
         materialization_changes: Vec::new(),
@@ -1949,27 +1980,28 @@ fn merged_on_replaced_claim(
     tx: &Transaction<'_>,
     envelope: &ReplicationEnvelope,
     payload: &MomentAppendPayload,
-) -> Result<bool, SyncError> {
-    let reference =
-        envelope.payload["settlementReference"]["record"]["binding"]["lineageClaimId"].as_str();
-    if !saved_on_replaced_claim(tx, envelope, payload)? {
-        return Ok(false);
-    }
-    if reference.is_none() && payload.moment_id.starts_with("moment-ydoc-apply-") {
-        return Ok(true);
+) -> Result<Option<String>, SyncError> {
+    let Some(claim) = saved_on_replaced_claim(tx, envelope, payload)? else {
+        return Ok(None);
+    };
+    if envelope.payload["settlementReference"]["record"]["binding"]["lineageClaimId"].is_string()
+        || payload.moment_id.starts_with("moment-ydoc-apply-")
+    {
+        return Ok(Some(claim));
     }
     tx.query_row(
         "SELECT EXISTS(SELECT 1 FROM replication_log INDEXED BY replication_ydoc_origin_document \
            WHERE workspace_id=?1 AND origin_id=?2 AND origin_seq<?5 AND op_kind='ydoc.update' \
              AND json_extract(payload_json,'$.versionId')=?3 AND json_extract(payload_json,'$.objectId')=?4 \
-             AND apply_disposition='applied' AND (?6 IS NULL OR json_extract(payload_json,'$.lineageClaimId')=?6) \
+             AND apply_disposition='applied' \
              AND origin_seq>(SELECT COALESCE(MAX(origin_seq),-1) FROM replication_log INDEXED BY replication_log_moment_object \
                WHERE workspace_id=?1 AND origin_id=?2 AND origin_seq<?5 AND op_kind='moment.append' \
                  AND json_extract(payload_json,'$.versionId')=?3 AND json_extract(payload_json,'$.objectId')=?4))",
         params![envelope.workspace_id, envelope.origin_id, payload.version_id, payload.object_id,
-            envelope.origin_seq, reference],
-        |row| row.get(0),
+            envelope.origin_seq],
+        |row| row.get::<_, bool>(0),
     )
+    .map(|merged| merged.then_some(claim))
     .map_err(SyncError::corrupt)
 }
 
@@ -1977,24 +2009,25 @@ fn saved_on_replaced_claim(
     tx: &Transaction<'_>,
     envelope: &ReplicationEnvelope,
     payload: &MomentAppendPayload,
-) -> Result<bool, SyncError> {
+) -> Result<Option<String>, SyncError> {
     if !is_ydoc_settlement_moment_id(&payload.moment_id)
         || payload.operation != "write"
         || payload.path != payload.payload_after_path
         || ContentKind::from_wire(payload.payload_after_content_kind.as_deref())
             != ContentKind::Text
     {
-        return Ok(false);
+        return Ok(None);
     }
-    let replaced = |claim: &str| -> Result<bool, SyncError> {
+    let replaced = |claim: &str| -> Result<Option<String>, SyncError> {
         tx.query_row(
             "SELECT EXISTS(SELECT 1 FROM ydoc_inactive_lineages i JOIN ydoc_docs d \
                ON d.workspace_id=i.workspace_id AND d.version_id=i.version_id AND d.object_id=i.object_id \
                AND d.lineage_claim_status='exact' AND d.lineage_claim_id<>i.lineage_claim_id \
              WHERE i.workspace_id=?1 AND i.version_id=?2 AND i.object_id=?3 AND i.lineage_claim_id=?4)",
             params![envelope.workspace_id, payload.version_id, payload.object_id, claim],
-            |row| row.get(0),
+            |row| row.get::<_, bool>(0),
         )
+        .map(|found| found.then(|| claim.to_owned()))
         .map_err(SyncError::corrupt)
     };
     if let Some(claim) =
@@ -2038,7 +2071,7 @@ fn saved_on_replaced_claim(
                 return replaced(&claim);
             }
         }
-        return Ok(false);
+        return Ok(None);
     }
     let claim: Option<String> = tx
         .query_row(
@@ -2054,7 +2087,7 @@ fn saved_on_replaced_claim(
         .optional()
         .map_err(SyncError::corrupt)?
         .flatten();
-    claim.map_or(Ok(false), |claim| replaced(&claim))
+    claim.map_or(Ok(None), |claim| replaced(&claim))
 }
 
 fn origin_settled_on_held_claim(
