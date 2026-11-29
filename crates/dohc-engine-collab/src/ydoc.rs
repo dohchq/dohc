@@ -10951,6 +10951,42 @@ mod projection_tests {
             ),
             (
                 vec![
+                    ("a", marks(&["bold", "italic"])),
+                    ("b", marks(&["bold"])),
+                    ("c", marks(&["bold", "italic"])),
+                ],
+                "***a***__b__***c***\n",
+            ),
+            (
+                vec![
+                    ("a", marks(&["bold", "underline"])),
+                    ("b", plain()),
+                    ("c", marks(&["bold"])),
+                ],
+                "++**a**++b**c**\n",
+            ),
+            (
+                vec![
+                    ("a", marks(&["bold", "underline"])),
+                    ("b", marks(&["bold", "italic"])),
+                    ("c", marks(&["bold"])),
+                ],
+                "++**a**++***b***__c__\n",
+            ),
+            (
+                vec![
+                    ("a", plain()),
+                    ("b", marks(&["bold", "strike"])),
+                    ("c", marks(&["strike"])),
+                ],
+                "a**~~b~~**~~c~~\n",
+            ),
+            (
+                vec![("a++", plain()), ("x", marks(&["bold", "underline"]))],
+                "a&#43;&#43;++**x**++\n",
+            ),
+            (
+                vec![
                     ("a", marks(&["italic"])),
                     ("b", marks(&["bold", "italic"])),
                     (" ", marks(&["bold"])),

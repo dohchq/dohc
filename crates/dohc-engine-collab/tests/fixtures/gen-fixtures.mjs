@@ -1342,6 +1342,37 @@ const RICHDOC_PROJECTION_CASES = [
         paragraph([xmlRuns([["a~"], ["!", { bold: {} }], [" b~"]])]),
       ]),
   },
+  {
+    name: "mixed-mark-pairing",
+    makeDoc: () =>
+      directRichdoc([
+        paragraph([
+          xmlRuns([
+            ["a", { bold: {}, italic: {} }],
+            ["b", { bold: {} }],
+            ["c", { bold: {}, italic: {} }],
+          ]),
+        ]),
+        paragraph([xmlRuns([["a", { bold: {}, underline: {} }], ["b"], ["c", { bold: {} }]])]),
+        paragraph([
+          xmlRuns([
+            ["a", { bold: {}, underline: {} }],
+            ["b", { bold: {}, italic: {} }],
+            ["c", { bold: {} }],
+          ]),
+        ]),
+        paragraph([xmlRuns([["a"], ["b", { bold: {}, strike: {} }], ["c", { strike: {} }]])]),
+        paragraph([xmlRuns([["a++"], ["x", { bold: {}, underline: {} }]])]),
+        paragraph([
+          xmlRuns([
+            ["x "],
+            ["a ", { bold: {}, italic: {} }],
+            ["b", { bold: {} }],
+            [" c", { bold: {}, highlight: {} }],
+          ]),
+        ]),
+      ]),
+  },
 ];
 
 function makeRichdocProjection(index, fixture) {

@@ -1161,6 +1161,10 @@ export function serializeRichdocBody(root: JSONContent): string {
   };
   const opaque = [reserveToken("MARK"), reserveToken("MARK")] as const;
   const scope = [reserveToken("MARK"), reserveToken("MARK")] as const;
+  const starred = {
+    bold: [reserveToken("MARK"), reserveToken("MARK")],
+    italic: [reserveToken("MARK"), reserveToken("MARK")],
+  } as const;
   const formattedBeyondCode = (content: JSONContent[]): boolean =>
     content.some(
       (node) => node.type === "text" && node.marks?.some((mark) => mark.type !== "code"),
@@ -1341,7 +1345,9 @@ export function serializeRichdocBody(root: JSONContent): string {
       ([whitespace, sentinel]) => [sentinel, whitespace === " " ? "&#32;" : "&#9;"] as const,
     ),
     ...heldCharacters,
-    ...[...opaque, ...scope].map((marker) => [marker, ""] as const),
+    ...[...opaque, ...scope, ...starred.bold, ...starred.italic].map(
+      (marker) => [marker, ""] as const,
+    ),
   ]);
   const writeTokens = (text: string) =>
     restoreCharacterSentinels(restoreCharacterSentinels(text, characters), others);
@@ -1350,6 +1356,7 @@ export function serializeRichdocBody(root: JSONContent): string {
     held: heldCharacters,
     opaque,
     scope,
+    starred,
     raw: (text) => characterSentinels.get(text) ?? text,
     reference: (character) => blockEscapeSentinels.get(character) ?? character,
   };

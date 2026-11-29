@@ -2,8 +2,8 @@ use std::cell::{OnceCell, RefCell};
 use std::collections::BTreeMap;
 
 use super::held_characters::{
-    escape_markers, resolved, write_held_characters, written_len, OPAQUE_CLOSE, OPAQUE_OPEN,
-    SCOPE_CLOSE, SCOPE_OPEN,
+    escape_markers, resolved, write_held_characters, written_len, BOLD_CLOSE, BOLD_OPEN,
+    ITALIC_CLOSE, ITALIC_OPEN, OPAQUE_CLOSE, OPAQUE_OPEN, SCOPE_CLOSE, SCOPE_OPEN,
 };
 use super::{
     active_mark, checked_projection_len, contains_same_mark, is_js_whitespace, js_value_string,
@@ -89,6 +89,17 @@ fn delimiter(kind: MarkKind) -> &'static str {
     }
 }
 
+fn tagged(kind: MarkKind, opens: bool, written: &str) -> String {
+    let tag = match (kind, opens) {
+        (MarkKind::Bold, true) => Some(BOLD_OPEN),
+        (MarkKind::Bold, false) => Some(BOLD_CLOSE),
+        (MarkKind::Italic, true) => Some(ITALIC_OPEN),
+        (MarkKind::Italic, false) => Some(ITALIC_CLOSE),
+        _ => None,
+    };
+    tag.into_iter().chain(written.chars()).collect()
+}
+
 fn underscores(kind: MarkKind) -> &'static str {
     match kind {
         MarkKind::Bold => "__",
@@ -99,8 +110,8 @@ fn underscores(kind: MarkKind) -> &'static str {
 
 fn opening(mark: &MarkdownMark, mode: Mode) -> String {
     match mode {
-        Mode::Underscore => underscores(mark.kind).to_owned(),
-        Mode::Markdown if starred(mark.kind) => delimiter(mark.kind).to_owned(),
+        Mode::Underscore => tagged(mark.kind, true, underscores(mark.kind)),
+        Mode::Markdown if starred(mark.kind) => tagged(mark.kind, true, delimiter(mark.kind)),
         Mode::Markdown => format!(
             "{SCOPE_OPEN}{OPAQUE_OPEN}{}{OPAQUE_CLOSE}",
             delimiter(mark.kind)
@@ -110,8 +121,8 @@ fn opening(mark: &MarkdownMark, mode: Mode) -> String {
 
 fn closing(mark: &MarkdownMark, mode: Mode) -> String {
     match mode {
-        Mode::Underscore => underscores(mark.kind).to_owned(),
-        Mode::Markdown if starred(mark.kind) => delimiter(mark.kind).to_owned(),
+        Mode::Underscore => tagged(mark.kind, false, underscores(mark.kind)),
+        Mode::Markdown if starred(mark.kind) => tagged(mark.kind, false, delimiter(mark.kind)),
         Mode::Markdown => {
             let written = if mark.kind == MarkKind::Link {
                 let attribute = |key: &str| {
@@ -463,13 +474,124 @@ pub(super) fn write_inline(pieces: &[Piece]) -> ProjectionResult<String> {
         None
     };
     let nested = write_marks(pieces, false)?.expect("the nested order always writes");
-    if let Some(plain) = plain.filter(|plain| *plain != nested) {
-        let kept = write_held_characters(plain, true)?;
+    if let Some(plain) = plain.as_ref().filter(|plain| **plain != nested) {
+        let kept = write_held_characters(plain.clone(), true)?;
         if !kept.strands {
             return Ok(kept.text);
         }
     }
-    Ok(write_held_characters(nested, false)?.text)
+    if !layered {
+        return Ok(write_held_characters(nested, false)?.text);
+    }
+    let kept = write_held_characters(nested.clone(), true)?;
+    if !kept.strands {
+        return Ok(kept.text);
+    }
+    let flat = write_flat(pieces)?;
+    if flat == nested || plain.as_ref() == Some(&flat) {
+        return Ok(kept.text);
+    }
+    let written = write_held_characters(flat, true)?;
+    Ok(if written.strands {
+        kept.text
+    } else {
+        written.text
+    })
+}
+
+const FLAT_ORDER: [MarkKind; 6] = [
+    MarkKind::Link,
+    MarkKind::Highlight,
+    MarkKind::Underline,
+    MarkKind::Bold,
+    MarkKind::Italic,
+    MarkKind::Strike,
+];
+
+fn write_flat(pieces: &[Piece]) -> ProjectionResult<String> {
+    let mut result: Vec<String> = Vec::with_capacity(pieces.len());
+    let mut stack: Vec<(MarkdownMark, Mode)> = Vec::new();
+    let close_to =
+        |result: &mut Vec<String>, stack: &mut Vec<(MarkdownMark, Mode)>, keep: usize| {
+            if stack.len() <= keep {
+                return;
+            }
+            let mut closers = String::new();
+            while stack.len() > keep {
+                let (mark, mode) = stack.pop().expect("the stack is past the kept marks");
+                closers.push_str(&closing(&mark, mode));
+            }
+            let last = result.pop().unwrap_or_default();
+            let (body, spaces) = split_trailing_js_whitespace(&last);
+            result.push(format!("{body}{closers}{spaces}"));
+        };
+    for piece in pieces {
+        let (text, marks) = match piece {
+            Piece::Node { rendered, .. } => {
+                close_to(&mut result, &mut stack, 0);
+                result.push(format!("{OPAQUE_OPEN}{rendered}{OPAQUE_CLOSE}"));
+                continue;
+            }
+            Piece::Text { text, marks } => (text, marks),
+        };
+        let current = by_kind(marks);
+        let wanted: Vec<MarkdownMark> = FLAT_ORDER
+            .iter()
+            .filter_map(|kind| active_mark(&current, *kind).cloned())
+            .collect();
+        let keep = stack
+            .iter()
+            .zip(&wanted)
+            .take_while(|((open, _), mark)| !flanking(mark.kind) && open == *mark)
+            .count();
+        let same = stack.len() == wanted.len()
+            && stack
+                .iter()
+                .zip(&wanted)
+                .all(|((open, _), mark)| open == mark);
+        if text.chars().all(is_js_whitespace) {
+            if !same {
+                close_to(&mut result, &mut stack, keep);
+            }
+            result.push(text.clone());
+            continue;
+        }
+        if same {
+            result.push(text.clone());
+            continue;
+        }
+        close_to(&mut result, &mut stack, keep);
+        let (leading, rest) = split_leading_js_whitespace(text);
+        let mut before = leading.chars().next_back().or_else(|| {
+            result
+                .iter()
+                .rev()
+                .find_map(|written| resolved(written).chars().next_back())
+        });
+        let mut openers = String::new();
+        let mut first = true;
+        for mark in &wanted[keep..] {
+            let mode = if first && starred(mark.kind) && before == Some('*') {
+                Mode::Underscore
+            } else {
+                Mode::Markdown
+            };
+            if starred(mark.kind) {
+                first = false;
+            }
+            let written = opening(mark, mode);
+            before = resolved(&written).chars().next_back().or(before);
+            openers.push_str(&written);
+            stack.push((mark.clone(), mode));
+        }
+        result.push(format!("{leading}{openers}{rest}"));
+    }
+    close_to(&mut result, &mut stack, 0);
+    let mut joined = ProjectionBuffer::new();
+    for text in &result {
+        joined.push_str(text)?;
+    }
+    Ok(joined.into_string())
 }
 
 fn write_marks(pieces: &[Piece], plain: bool) -> ProjectionResult<Option<String>> {

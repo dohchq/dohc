@@ -624,6 +624,31 @@ it.each([
   ],
   ["italic and underline at the end", [plain("a"), marked("b", "italic", "underline")], "a++*b*++"],
   [
+    "italic stopping inside bold",
+    [boldItalic("a"), bold("b"), boldItalic("c")],
+    "***a***__b__***c***",
+  ],
+  [
+    "plain text between bold and underline and bold",
+    [marked("a", "bold", "underline"), plain("b"), bold("c")],
+    "++**a**++b**c**",
+  ],
+  [
+    "bold and italic between bold and underline and bold",
+    [marked("a", "bold", "underline"), boldItalic("b"), bold("c")],
+    "++**a**++***b***__c__",
+  ],
+  [
+    "strike over bold",
+    [plain("a"), marked("b", "bold", "strike"), marked("c", "strike")],
+    "a**~~b~~**~~c~~",
+  ],
+  [
+    "typed pluses before bold and underline",
+    [plain("a++"), marked("x", "bold", "underline")],
+    "a&#43;&#43;++**x**++",
+  ],
+  [
     "bold ending on a space after italic",
     [italic("a"), boldItalic("b"), bold(" "), plain("c")],
     "*a**b*** c",
