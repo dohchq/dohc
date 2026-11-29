@@ -411,6 +411,10 @@ const TREE_VIRTUALIZATION_THRESHOLD = 200;
 const TREE_VIRTUAL_OVERSCAN = 12;
 const TREE_INITIAL_WINDOW_SIZE = 64;
 
+function wholeRows(height: number): number {
+  return Math.max(1, Math.floor(height / TREE_ROW_HEIGHT)) * TREE_ROW_HEIGHT;
+}
+
 function viewportOpenEditorsCap(): number {
   return Math.round(window.innerHeight * OPEN_EDITORS_VIEWPORT_FRACTION);
 }
@@ -2756,7 +2760,7 @@ export const Explorer = memo(function Explorer(props: ExplorerProps) {
                 // Editors pane). The cap is workbench state: the section's
                 // bottom-edge handle resizes it and the value persists — the
                 // render additionally bounds it to the viewport cap.
-                style={{ maxHeight: openEditorsHeight }}
+                style={{ maxHeight: wholeRows(openEditorsHeight) }}
                 className="m-0 list-none overflow-y-auto overscroll-contain p-0"
               >
                 {props.editorGroups.map((group, groupIndex) => (

@@ -827,6 +827,11 @@ describe("Explorer Home", () => {
     );
   });
 
+  it("ends Open editors on a whole row, so no row shows half under its heading", () => {
+    render(<Explorer {...explorerProps({ ...largeHome(), openEditorsHeight: 180 })} />);
+    expect(screen.getByTestId("open-editors-list").style.maxHeight).toBe("168px");
+  });
+
   it("measures the Pages window again while Open editors above it is resized", () => {
     const originalInnerHeight = window.innerHeight;
     Object.defineProperty(window, "innerHeight", { configurable: true, value: 1_000 });
@@ -843,7 +848,7 @@ describe("Explorer Home", () => {
       fireEvent.pointerDown(handle, { button: 0, buttons: 1, clientY: 0, pointerId: 1 });
       fireEvent.pointerMove(handle, { buttons: 1, clientY: 1_000, pointerId: 1 });
 
-      expect(screen.getByTestId("open-editors-list").style.maxHeight).toBe("600px");
+      expect(screen.getByTestId("open-editors-list").style.maxHeight).toBe("588px");
       expect(mounted("file-0080.md")).toBe(true);
     } finally {
       Object.defineProperty(window, "innerHeight", {

@@ -44,11 +44,11 @@ function counted(count: number, noun: string): string {
 }
 
 function placesLabel(groups: readonly SearchGroup[]): string {
-  const chats = groups.filter((group) => group.entries[0]?.surface === "chat").length;
-  const files = groups.length - chats;
-  if (chats === 0) return counted(files, "file");
-  if (files === 0) return counted(chats, "chat");
-  return `${counted(files, "file")} and ${counted(chats, "chat")}`;
+  const threads = groups.filter((group) => group.entries[0]?.surface === "chat").length;
+  const files = groups.length - threads;
+  if (threads === 0) return counted(files, "file");
+  if (files === 0) return counted(threads, "thread");
+  return `${counted(files, "file")} and ${counted(threads, "thread")}`;
 }
 
 function isBlankSearchQuery(value: string): boolean {

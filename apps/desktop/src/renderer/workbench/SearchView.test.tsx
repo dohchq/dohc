@@ -85,7 +85,7 @@ describe("SearchView", () => {
     };
   }
 
-  it("counts files and chats as what they are", () => {
+  it("counts files and chat threads as what they are", () => {
     const hit = (path: string, surface?: "chat") => ({
       path,
       line: 1,
@@ -106,7 +106,7 @@ describe("SearchView", () => {
     render(<SearchView search={search} onOpenResult={vi.fn()} />);
 
     expect(screen.getByTestId("search-summary").textContent).toBe(
-      "4 results in 1 file and 2 chats",
+      "4 results in 1 file and 2 threads",
     );
     expect(screen.getAllByTestId("search-result-row")[0].textContent).toBe("needle");
   });
