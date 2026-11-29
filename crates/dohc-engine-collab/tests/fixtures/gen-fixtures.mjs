@@ -1719,7 +1719,6 @@ function makeReaderParity() {
   };
 }
 
-// Whole notes the engine must read block for block as the editor does.
 function makeBlockReaderParity() {
   const markdowns = [
     "a\rb",
