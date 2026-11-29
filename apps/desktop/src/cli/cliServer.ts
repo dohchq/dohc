@@ -31,6 +31,7 @@ import {
 } from "@dohc/workspace-contracts/relay";
 import type {
   IncomingWebhookCreateInput,
+  IncomingWebhookUpdateInput,
   IncomingWebhookCreatedResult,
   IncomingWebhooksState,
 } from "@dohc/workspace-contracts/incoming-webhooks";
@@ -744,6 +745,13 @@ export interface CliServerOptions {
       workspaceId: string,
       input: IncomingWebhookCreateInput,
     ): Promise<IncomingWebhookCreatedResult>;
+    updateWebhook(
+      workspaceId: string,
+      input: IncomingWebhookUpdateInput,
+    ): Promise<IncomingWebhooksState>;
+    rotateWebhook(workspaceId: string, webhookId: string): Promise<IncomingWebhookCreatedResult>;
+    /** False when no such webhook was there to delete. */
+    deleteWebhook(workspaceId: string, webhookId: string): Promise<boolean>;
   };
   noteConversion?: { convert(workspaceId: string): Promise<ConvertNotesResult> };
   // The app's reader for each declared verb. A verb without one is unavailable.
@@ -3517,6 +3525,57 @@ const DECLARED_WRITERS: {
       return { ok: true as const, webhook, endpointUrl };
     } catch (error) {
       return pathFreeFailure(error, "dohc could not create this incoming webhook.");
+    }
+  },
+  webhookUpdate: async (request, context, options) => {
+    const refused = ownerSetupRefusal(context, options);
+    if (refused) return { ok: false as const, reason: refused };
+    const { webhookId, name, paused } = request.args;
+    if (name === undefined && paused === undefined)
+      return { ok: false as const, reason: "Provide a new name or paused state." };
+    try {
+      const state = await options.agentSetup!.updateWebhook(context.workspaceId, {
+        webhookId,
+        ...(name === undefined ? {} : { name }),
+        ...(paused === undefined ? {} : { paused }),
+      });
+      const webhook =
+        state.kind === "ready"
+          ? state.webhooks.find((row) => row.webhookId === webhookId)
+          : undefined;
+      if (!webhook)
+        return { ok: false as const, reason: "dohc could not read the updated webhook." };
+      return { ok: true as const, webhook };
+    } catch (error) {
+      return pathFreeFailure(error, "dohc could not update this incoming webhook.");
+    }
+  },
+  webhookRotate: async (request, context, options) => {
+    const refused = ownerSetupRefusal(context, options);
+    if (refused) return { ok: false as const, reason: refused };
+    try {
+      const { webhook, endpointUrl } = await options.agentSetup!.rotateWebhook(
+        context.workspaceId,
+        request.args.webhookId,
+      );
+      return { ok: true as const, webhook, endpointUrl };
+    } catch (error) {
+      return pathFreeFailure(error, "dohc could not rotate this incoming webhook.");
+    }
+  },
+  webhookDelete: async (request, context, options) => {
+    const refused = ownerSetupRefusal(context, options);
+    if (refused) return { ok: false as const, reason: refused };
+    const { webhookId } = request.args;
+    try {
+      if (!(await options.agentSetup!.deleteWebhook(context.workspaceId, webhookId)))
+        return {
+          ok: false as const,
+          reason: `No incoming webhook ${webhookId} in this workspace.`,
+        };
+      return { ok: true as const, webhookId };
+    } catch (error) {
+      return pathFreeFailure(error, "dohc could not delete this incoming webhook.");
     }
   },
   memberAppShare: (request, context) => memberAppWrite(context, "share", request.args),

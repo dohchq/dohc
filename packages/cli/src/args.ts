@@ -25,7 +25,11 @@ import {
   LinksResolveInput,
 } from "@dohc/workspace-contracts/links";
 import { PlanUndoAgentRunInput } from "@dohc/workspace-contracts/agent-run-undo";
-import { AgentIncomingWebhookCreateInput } from "@dohc/workspace-contracts/incoming-webhooks";
+import {
+  AgentIncomingWebhookCreateInput,
+  AgentIncomingWebhookUpdateInput,
+  IncomingWebhookId,
+} from "@dohc/workspace-contracts/incoming-webhooks";
 import { OutsideChangesInput } from "@dohc/workspace-contracts/outside-changes";
 import {
   DrawingCreateInput,
@@ -470,6 +474,15 @@ function personRequest(
     verb: "members",
     request: membersRequest(role ? { action, person, role } : { action, person }),
   };
+}
+
+function webhookIdInput(input: VerbInput, verb: string): { webhookId: string } {
+  const [webhookId, ...extra] = input.operands;
+  noExtraArgs(extra, verb);
+  if (!webhookId) fail(`${verb} requires a webhook id. dohc webhook list shows each one.`);
+  const parsed = IncomingWebhookId.safeParse(webhookId);
+  if (!parsed.success) fail(parsed.error.issues[0]?.message ?? "Invalid webhook ID.");
+  return { webhookId: parsed.data };
 }
 
 function lastValue(input: VerbInput, flag: string): string | undefined {
@@ -2675,7 +2688,7 @@ export const CLI_COMMANDS: Readonly<Record<string, CliCommandSpec>> = withDeclar
     },
   },
   webhook: {
-    summary: "List and create incoming webhooks that add records to Collections.",
+    summary: "List, create, and manage incoming webhooks that add records to Collections.",
     notes: ["Only the owner's own agents can use them, in a synced workspace."],
     verbs: {
       list: {
@@ -2704,6 +2717,24 @@ export const CLI_COMMANDS: Readonly<Record<string, CliCommandSpec>> = withDeclar
           fail(parsed.error.issues[0]?.message ?? "invalid webhook create input");
         return parsed.data;
       }),
+      update: declaredWrite("webhookUpdate", (input) => {
+        const [webhookId, ...extra] = input.operands;
+        noExtraArgs(extra, "webhook update");
+        const pause = input.flags.has("--pause");
+        if (pause && input.flags.has("--resume")) fail("choose --pause or --resume, not both");
+        const paused = pause ? true : input.flags.has("--resume") ? false : undefined;
+        const name = lastValue(input, "--name");
+        if (allValues(input, "--name").some((value) => value.startsWith("--")))
+          fail("--name requires a value");
+        if (name === undefined && paused === undefined)
+          fail("webhook update requires --name, --pause, or --resume");
+        const parsed = AgentIncomingWebhookUpdateInput.safeParse({ webhookId, name, paused });
+        if (!parsed.success)
+          fail(parsed.error.issues[0]?.message ?? "invalid webhook update input");
+        return parsed.data;
+      }),
+      rotate: declaredWrite("webhookRotate", (input) => webhookIdInput(input, "webhook rotate")),
+      delete: declaredWrite("webhookDelete", (input) => webhookIdInput(input, "webhook delete")),
     },
   },
   "member-apps": {

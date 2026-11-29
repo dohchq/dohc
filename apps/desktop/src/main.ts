@@ -6721,6 +6721,7 @@ async function updateIncomingWebhookState(
   if (credentialCacheGeneration !== credentialGeneration) {
     throw new Error("Your account changed while dohc updated this incoming webhook.");
   }
+  if (response.status === 404) throw new Error(missingWebhookMessage(input.webhookId));
   if (response.status !== 200) {
     throw new Error(relayErrorMessage(body, "dohc could not update this incoming webhook."));
   }
@@ -6748,6 +6749,7 @@ async function rotateIncomingWebhookState(
   if (credentialCacheGeneration !== credentialGeneration) {
     throw new Error("Your account changed while dohc rotated this incoming webhook.");
   }
+  if (response.status === 404) throw new Error(missingWebhookMessage(webhookId));
   if (response.status !== 200) {
     throw new Error(relayErrorMessage(body, "dohc could not rotate this incoming webhook."));
   }
@@ -6764,10 +6766,14 @@ async function rotateIncomingWebhookState(
   });
 }
 
+function missingWebhookMessage(webhookId: string): string {
+  return `No incoming webhook ${webhookId} in this workspace.`;
+}
+
 async function deleteIncomingWebhookState(
   workspaceId: string,
   webhookId: string,
-): Promise<IncomingWebhooksState> {
+): Promise<{ state: IncomingWebhooksState; deleted: boolean }> {
   const connection = await resolveIncomingWebhooksRelay(workspaceId, true);
   if (connection.kind !== "connected") {
     throw new Error("Incoming webhooks are unavailable for this workspace.");
@@ -6788,7 +6794,10 @@ async function deleteIncomingWebhookState(
   if (response.status !== 200) {
     throw new Error(relayErrorMessage(body, "dohc could not delete this incoming webhook."));
   }
-  return parseIncomingWebhooksList(body, serverOrigin);
+  return {
+    state: parseIncomingWebhooksList(body, serverOrigin),
+    deleted: (body as { deleted?: unknown }).deleted !== false,
+  };
 }
 
 function looseSharePathKey(rawPath: string): string {
@@ -8537,6 +8546,10 @@ const { startDesktopCliServer } = createDesktopCliServer({
       }),
     listWebhooks: listIncomingWebhooksState,
     createWebhook: createIncomingWebhookState,
+    updateWebhook: updateIncomingWebhookState,
+    rotateWebhook: rotateIncomingWebhookState,
+    deleteWebhook: async (workspaceId, webhookId) =>
+      (await deleteIncomingWebhookState(workspaceId, webhookId)).deleted,
   },
   shareCopy: shareCopyReader,
   shareLinkAgents: shareLinkAgentsForCli,
@@ -13456,8 +13469,8 @@ function registerIpcHandlers(): void {
       updateIncomingWebhook: (workspaceId, input) => updateIncomingWebhookState(workspaceId, input),
       rotateIncomingWebhook: (workspaceId, webhookId) =>
         rotateIncomingWebhookState(workspaceId, webhookId),
-      deleteIncomingWebhook: (workspaceId, webhookId) =>
-        deleteIncomingWebhookState(workspaceId, webhookId),
+      deleteIncomingWebhook: async (workspaceId, webhookId) =>
+        (await deleteIncomingWebhookState(workspaceId, webhookId)).state,
     }),
   );
 

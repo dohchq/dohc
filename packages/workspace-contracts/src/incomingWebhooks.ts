@@ -182,6 +182,14 @@ export const AgentIncomingWebhookCreated = IncomingWebhookCreatedResult.pick({
   webhook: true,
   endpointUrl: true,
 });
+// No object-level refine: declared writes extend their input. The handler asks for a name or paused.
+export const AgentIncomingWebhookUpdateInput = z
+  .object({
+    webhookId: IncomingWebhookId,
+    name: IncomingWebhookName.optional(),
+    paused: z.boolean().optional(),
+  })
+  .strict();
 
 export const IncomingWebhooksState = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("none") }).strict(),
