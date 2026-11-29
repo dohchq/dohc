@@ -119,7 +119,7 @@ export function createNamedDesktopLiveCapture(options: {
         if (typeof code === "string") throw hostRefused(code);
       }
       if (response.status === 404 && !response.redirected)
-        throw new SharedDocumentWaitingError({ ...LIVE_OPEN_FAILED, unknownToRelay: true });
+        throw new SharedDocumentWaitingError({ ...LIVE_OPEN_FAILED, relayNotReady: true });
       if (
         response.status !== 200 ||
         response.redirected ||
@@ -225,7 +225,9 @@ export function createNamedDesktopLiveCapture(options: {
                 message: "dohc could not connect. Check your connection.",
                 reason: "dohc could not connect to the server. Check your connection.",
               }
-            : LIVE_OPEN_FAILED,
+            : error instanceof DOMException && error.name === "TimeoutError"
+              ? { ...LIVE_OPEN_FAILED, relayNotReady: true }
+              : LIVE_OPEN_FAILED,
         );
       }
       let initial: typeof first | undefined = first;

@@ -2751,7 +2751,7 @@ describe("a new record in the table", () => {
         state: "failed",
         message: "dohc could not open this file for editing.",
         reason: "The server did not start live editing for this page.",
-        unknownToRelay: true,
+        relayNotReady: true,
       },
     });
     const onNewRecord = vi.fn<CollectionPageProps["onNewRecord"]>();
@@ -2785,7 +2785,7 @@ describe("a new record in the table", () => {
                 state: "failed",
                 message: "dohc could not open this file for editing.",
                 reason: "The server did not start live editing for this page.",
-                unknownToRelay: true,
+                relayNotReady: true,
               },
       });
     const onNewRecord = vi.fn<CollectionPageProps["onNewRecord"]>();

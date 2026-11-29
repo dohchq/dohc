@@ -358,7 +358,7 @@ describe("retained failures", () => {
     state: "failed" as const,
     message: "dohc could not open this file for editing.",
     reason: "The server did not start live editing for this page.",
-    unknownToRelay: true as const,
+    relayNotReady: true as const,
   };
   const CONNECTION_LOST = {
     state: "failed" as const,
