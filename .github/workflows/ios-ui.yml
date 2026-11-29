@@ -109,7 +109,7 @@ jobs:
           (cd ios && pod install --no-repo-update)
           shasum -a 256 ios/Podfile.lock
           cp ios/Podfile.lock "$OUT/"
-          for pod in BarBand ChatComposer DurableFile ExpoCamera ExpoWebBrowser PageScrollTop; do
+          for pod in BarBand ChatComposer DurableFile ExpoCamera ExpoDocumentPicker ExpoWebBrowser PageScrollTop; do
             grep -qE "^  - $pod \(" ios/Podfile.lock || { echo "::error::Podfile.lock has no $pod."; exit 1; }
             grep -qF "$pod" ios/Pods/Pods.xcodeproj/project.pbxproj || { echo "::error::The Pods project has no $pod."; exit 1; }
           done

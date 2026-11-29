@@ -1,11 +1,12 @@
 import type { ServerProblemKind } from "@dohc/interface-words/account";
 import { noticesWords } from "@dohc/interface-words/notices";
 import { workspaceWords } from "@dohc/interface-words/workspace";
-import { useRouter } from "expo-router";
+import { Stack, useRouter } from "expo-router";
 import { FileText, Search, X } from "lucide-react-native";
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
   ActivityIndicator,
+  Platform,
   Pressable,
   ScrollView,
   StyleSheet,
@@ -139,6 +140,14 @@ export function SearchScreen() {
 
   return (
     <View style={[styles.screen, { backgroundColor: theme.bg }]}>
+      <Stack.Screen
+        options={{
+          title: workspaceWords.search,
+          headerTransparent: false,
+          headerStyle: { backgroundColor: theme.bg },
+          headerShadowVisible: false,
+        }}
+      />
       <NoWorkspace />
       {workspaceId ? (
         <>
@@ -170,7 +179,11 @@ export function SearchScreen() {
               ) : null}
             </View>
           </View>
-          <ScrollView keyboardShouldPersistTaps="handled" contentContainerStyle={styles.list}>
+          <ScrollView
+            keyboardShouldPersistTaps="handled"
+            keyboardDismissMode={Platform.OS === "ios" ? "interactive" : "on-drag"}
+            contentContainerStyle={styles.list}
+          >
             {ui.kind === "loading" ? (
               <View style={styles.stateRow}>
                 <ActivityIndicator size="small" />

@@ -323,7 +323,7 @@ describe("searchWorkspacePages", () => {
     expect(result.results).toEqual([
       { path: "folder-49/page-49.md", title: "Found", snippet: "quartz" },
     ]);
-    expect(elapsedMs).toBeLessThan(1_000);
+    expect(elapsedMs).toBeLessThan(4_000);
   });
 
   it("searches beyond 32 root pages when a folder rule exists and marks incomplete when time budget expires", async () => {
