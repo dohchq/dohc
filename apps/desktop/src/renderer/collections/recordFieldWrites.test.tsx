@@ -27,6 +27,7 @@ import {
   enqueueCollectionFieldWrite,
   FILE_LOCKED_REPORT_MS,
   hasPendingCollectionFieldWrites,
+  RECORD_ADMISSION_WAIT_MS,
   retainedCollectionFieldWritePaths,
   resetCollectionFieldWritesForTests,
   remapCollectionFieldWritePaths,
@@ -325,6 +326,146 @@ describe("retained failures", () => {
       doc.destroy();
     }
   });
+
+  function enqueueNewRecord() {
+    let accepted = false;
+    act(() => {
+      accepted = enqueueCollectionFieldWrite(
+        "ws-1",
+        "tasks",
+        CHANGE,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        true,
+      );
+    });
+    return accepted;
+  }
+
+  function expectLaterEditUnsavedAtOnce() {
+    docMock.current = engineDocState({ sharedWaiting: RELAY_NOT_READY });
+    enqueue({ ...CHANGE, field: "title", value: "Later" });
+    expect(hasPendingCollectionFieldWrites()).toBe(false);
+    expect(collectionWriteFailures().some((failure) => failure.change.field === "title")).toBe(
+      true,
+    );
+  }
+
+  const RELAY_NOT_READY = {
+    state: "failed" as const,
+    message: "dohc could not open this file for editing.",
+    reason: "The server did not start live editing for this page.",
+  };
+  const OWNER_NOT_STARTED = {
+    state: "host-refused" as const,
+    message:
+      "dohc could not open this page for editing. Editing starts once the owner's dohc is online.",
+    reason: "Editing starts once the owner's dohc is online.",
+    awaitsHost: true as const,
+  };
+
+  it.each([
+    ["the relay does not know the record yet", RELAY_NOT_READY],
+    ["the owner's dohc has not started its live history", OWNER_NOT_STARTED],
+  ])(
+    "keeps a new record's field edit while %s, says it waits, and applies it once the record opens",
+    (_case, waiting) => {
+      docMock.current = engineDocState({ sharedWaiting: waiting });
+      const host = render(<CollectionFieldWriteHost />);
+      const status = renderHook(() => useCollectionWriteStatus("ws-1", "tasks"));
+      enqueueNewRecord();
+      expect(collectionWriteFailures()).toEqual([]);
+      expect(hasPendingCollectionFieldWrites()).toBe(true);
+      expect(status.result.current.waiting).toBe("Waiting for the owner's dohc");
+      const doc = new Y.Doc();
+      try {
+        doc.getMap("frontmatter").set("id", CHANGE.recordId);
+        docMock.current = engineDocState({ available: true, doc });
+        host.rerender(<CollectionFieldWriteHost />);
+        expect(doc.getMap("frontmatter").get("status")).toBe("done");
+        expect(status.result.current.waiting).toBeNull();
+        settleHead(host, doc);
+        expect(hasPendingCollectionFieldWrites()).toBe(false);
+        expect(collectionWriteFailures()).toEqual([]);
+      } finally {
+        host.unmount();
+        doc.destroy();
+      }
+    },
+  );
+
+  it("keeps a new record's field edit as an unsaved change when the owner's dohc never lets the record open", () => {
+    vi.useFakeTimers();
+    docMock.current = engineDocState({ sharedWaiting: RELAY_NOT_READY });
+    render(<CollectionFieldWriteHost />);
+    const status = renderHook(() => useCollectionWriteStatus("ws-1", "tasks"));
+    enqueueNewRecord();
+    act(() => vi.advanceTimersByTime(RECORD_ADMISSION_WAIT_MS - 1));
+    expect(collectionWriteFailures()).toEqual([]);
+    act(() => vi.advanceTimersByTime(1));
+    expect(collectionWriteFailures()).toMatchObject([{ message: RELAY_NOT_READY.message }]);
+    expect(status.result.current.waiting).toBeNull();
+    expect(screen.getByTestId("collection-write-retry").textContent).toBe("Try again");
+  });
+
+  it.each([
+    ["the relay refuses the open", RELAY_NOT_READY],
+    ["the owner's dohc has not started its live history", OWNER_NOT_STARTED],
+  ])(
+    "keeps an existing record's field edit as an unsaved change at once when %s",
+    (_case, waiting) => {
+      docMock.current = engineDocState({ sharedWaiting: waiting });
+      render(<CollectionFieldWriteHost />);
+      const status = renderHook(() => useCollectionWriteStatus("ws-1", "tasks"));
+      enqueue();
+      expect(collectionWriteFailures()).toMatchObject([{ message: waiting.message }]);
+      expect(status.result.current.waiting).toBeNull();
+      expect(hasPendingCollectionFieldWrites()).toBe(false);
+    },
+  );
+
+  it("does not make a later edit wait after the new record's first write was refused", () => {
+    render(<CollectionFieldWriteHost />);
+    let guard!: ReturnType<typeof beginCollectionWriteOperation>;
+    act(() => {
+      guard = beginCollectionWriteOperation("ws-1");
+    });
+    expect(enqueueNewRecord()).toBe(false);
+    act(() => guard.release());
+    expectLaterEditUnsavedAtOnce();
+  });
+
+  it("does not make a later edit wait after the new record's first open failed offline", () => {
+    docMock.current = engineDocState({});
+    render(<CollectionFieldWriteHost />);
+    enqueueNewRecord();
+    expect(collectionWriteFailures()).toHaveLength(1);
+    expectLaterEditUnsavedAtOnce();
+  });
+
+  it("does not make a later edit wait after the new record's waiting write was abandoned", () => {
+    docMock.current = engineDocState({ sharedWaiting: RELAY_NOT_READY });
+    render(<CollectionFieldWriteHost />);
+    enqueueNewRecord();
+    act(() => abandonPendingCollectionFieldWrites("stalled"));
+    expect(collectionWriteFailures()).toHaveLength(1);
+    expectLaterEditUnsavedAtOnce();
+  });
+
+  it("stops saying it waits for the owner's dohc once the waiting write is abandoned", () => {
+    docMock.current = engineDocState({ sharedWaiting: RELAY_NOT_READY });
+    render(<CollectionFieldWriteHost />);
+    const status = renderHook(() => useCollectionWriteStatus("ws-1", "tasks"));
+    enqueueNewRecord();
+    expect(status.result.current.waiting).toBe("Waiting for the owner's dohc");
+    act(() => abandonPendingCollectionFieldWrites("stalled"));
+    expect(collectionWriteFailures()).toMatchObject([{ message: "stalled" }]);
+    expect(status.result.current.waiting).toBeNull();
+  });
+
   it.each([
     "&root {id: rec-1, status: draft, score: .nan}",
     "!!map &root {id: rec-1, status: draft, score: .nan}",

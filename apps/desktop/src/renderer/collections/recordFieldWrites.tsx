@@ -27,6 +27,10 @@ export const FILE_LOCKED_REPORT_MS = 15_000;
 
 export const COLLECTION_WRITE_STALL_MS = 20_000;
 
+export const RECORD_ADMISSION_WAIT_MS = 45_000;
+
+const OWNER_WAITING_MESSAGE = "Waiting for the owner's dohc";
+
 /**
  * Frontmatter values are what js-yaml round-trips. The one indexed shape it
  * cannot carry as-is is bigint (the engine's wire marker for big integers):
@@ -58,6 +62,7 @@ export function CollectionRecordFieldWrite({
   collectionPath,
   change,
   createOption,
+  newRecord = false,
   onPrepared,
   onPreparationStarted,
   onMutationStarted,
@@ -74,6 +79,7 @@ export function CollectionRecordFieldWrite({
   // A select option the schema must contain before the cell value writes;
   // undefined for a plain edit or once the schema write landed.
   createOption?: string;
+  newRecord?: boolean;
   // The option's schema write landed: the queue clears it from the entry so
   // a later failure's retry does not redo a landed schema write.
   onPrepared: () => void;
@@ -121,27 +127,45 @@ export function CollectionRecordFieldWrite({
   const [preparationAbort] = useState(() => new AbortController());
   const releasePreparation = useRef<(() => void) | undefined>(undefined);
   const lockedReport = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const admissionWait = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const [ownerWait, setOwnerWait] = useState<"none" | "waiting" | "expired">("none");
   useEffect(
     () => () => {
       alive.current = false;
       preparationAbort.abort();
       releasePreparation.current?.();
       if (lockedReport.current !== null) clearTimeout(lockedReport.current);
+      if (admissionWait.current !== null) clearTimeout(admissionWait.current);
     },
     [],
   );
 
+  const awaitsOwner =
+    newRecord &&
+    (docState.sharedWaiting?.state === "failed" || docState.sharedWaiting?.awaitsHost === true);
+  useEffect(() => {
+    if (!awaitsOwner || admissionWait.current !== null) return;
+    setOwnerWait("waiting");
+    admissionWait.current = setTimeout(() => setOwnerWait("expired"), RECORD_ADMISSION_WAIT_MS);
+  }, [awaitsOwner]);
+  const openWaiting =
+    docState.sharedWaiting?.state === "pending" || (awaitsOwner && ownerWait !== "expired");
+
   useEffect(() => {
     onWaiting?.(
-      docState.sharedWaiting?.state === "pending" ? docState.sharedWaiting.message : null,
+      docState.sharedWaiting?.state === "pending"
+        ? docState.sharedWaiting.message
+        : ownerWait === "waiting" && !docState.available
+          ? OWNER_WAITING_MESSAGE
+          : null,
     );
-  }, [docState.sharedWaiting, onWaiting]);
+  }, [docState.sharedWaiting, docState.available, ownerWait, onWaiting]);
 
   useEffect(() => {
     if (accessRefusals.has(workspaceId) || !checkedClear) return;
     if (createOption === undefined || prepStarted.current || docState.opening) return;
     if (!docState.available || !docState.doc) {
-      if (docState.sharedWaiting?.state === "pending") return;
+      if (openWaiting) return;
       onFailed(docState.sharedWaiting?.message ?? null);
       return;
     }
@@ -226,6 +250,7 @@ export function CollectionRecordFieldWrite({
     docState.opening,
     docState.available,
     docState.sharedWaiting,
+    openWaiting,
     docState.doc,
     createOption,
     onPrepared,
@@ -243,7 +268,7 @@ export function CollectionRecordFieldWrite({
     if (applied.current || createOption !== undefined || docState.opening) return;
     if (!docState.available || !docState.doc) {
       // The open settled without a session (conflict, deletion, engine off).
-      if (docState.sharedWaiting?.state === "pending") return;
+      if (openWaiting) return;
       onFailed(docState.sharedWaiting?.message ?? null);
       return;
     }
@@ -280,6 +305,7 @@ export function CollectionRecordFieldWrite({
     docState.opening,
     docState.available,
     docState.sharedWaiting,
+    openWaiting,
     docState.doc,
     change,
     workspaceId,
@@ -374,6 +400,7 @@ export type CollectionFieldWrite = {
   // writes. Cleared when that schema write lands, so a retry after a later
   // failure replays only what did not land. Undefined for a plain edit.
   createOption?: string;
+  opensNewRecord?: boolean;
 };
 
 // A write that did NOT reach the engine, retained whole: the accepted value
@@ -425,6 +452,17 @@ const workspaceLineages = new Map<string, number>();
 const schemaMutations = new Map<symbol, { workspaceId: string }>();
 const schemaPreparations = new Map<number, AbortController>();
 const listeners = new Set<() => void>();
+
+function settleNewRecordWrites(write: CollectionFieldWrite): void {
+  if (!write.opensNewRecord) return;
+  queue = queue.map((later) =>
+    later.opensNewRecord &&
+    later.workspaceId === write.workspaceId &&
+    later.change.recordId === write.change.recordId
+      ? { ...later, opensNewRecord: false }
+      : later,
+  );
+}
 
 function retainSchemaMutation(workspaceId: string): () => void {
   const id = Symbol();
@@ -684,6 +722,7 @@ export function enqueueCollectionFieldWrite(
   onIndexed?: () => void,
   onDiscarded?: () => void,
   onRetained?: () => void,
+  opensNewRecord = false,
 ): boolean {
   nextWriteId += 1;
   const key = keyFor(workspaceId, collectionPath);
@@ -698,6 +737,7 @@ export function enqueueCollectionFieldWrite(
     onIndexed,
     onDiscarded,
     onRetained,
+    opensNewRecord,
   };
   if (
     accessRefusals.has(workspaceId) ||
@@ -742,9 +782,10 @@ function completeCollectionFieldWrite(id: number): void {
   if (head?.id !== id) return;
   if (appliedWrite?.id === id) appliedWrite = null;
   queue = queue.slice(1);
+  settleNewRecordWrites(head);
   const key = keyFor(head.workspaceId, head.collectionPath);
   const current = statuses.get(key) ?? EMPTY_STATUS;
-  statuses.set(key, { ...current, settled: current.settled + 1 });
+  statuses.set(key, { ...current, settled: current.settled + 1, waiting: null });
   head.onIndexed?.();
   notify();
 }
@@ -758,11 +799,12 @@ function failCollectionFieldWrite(id: number, message: string | null, recoveryOn
   if (head?.id !== id) return;
   if (appliedWrite?.id === id) appliedWrite = null;
   queue = queue.slice(1);
+  settleNewRecordWrites(head);
   const line = message ?? WRITE_NOT_SAVED_MESSAGE;
   retainFailure(head, line, recoveryOnly);
   const key = keyFor(head.workspaceId, head.collectionPath);
   const current = statuses.get(key) ?? EMPTY_STATUS;
-  statuses.set(key, { ...current, error: line });
+  statuses.set(key, { ...current, error: line, waiting: null });
   notify();
 }
 
@@ -873,6 +915,12 @@ export function abandonPendingCollectionFieldWrites(
   for (const write of abandoned) retainFailure(write, message);
   const abandonedIds = new Set(abandoned.map((write) => write.id));
   queue = queue.filter((write) => !abandonedIds.has(write.id));
+  for (const write of abandoned) {
+    settleNewRecordWrites(write);
+    const key = keyFor(write.workspaceId, write.collectionPath);
+    const current = statuses.get(key);
+    if (current?.waiting) statuses.set(key, { ...current, waiting: null });
+  }
   if (appliedWrite && queue[0]?.workspaceId !== exceptWorkspaceId) {
     if (appliedWrite.durableMessage !== null) {
       holdCollectionFieldWriteDurably(appliedWrite.id, appliedWrite.durableMessage);
@@ -1209,6 +1257,7 @@ export function CollectionFieldWriteHost() {
           collectionPath={head.collectionPath}
           change={head.change}
           createOption={head.createOption}
+          newRecord={head.opensNewRecord}
           onWaiting={(message) => {
             const key = keyFor(head.workspaceId, head.collectionPath);
             const status = statuses.get(key) ?? EMPTY_STATUS;

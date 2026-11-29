@@ -593,7 +593,12 @@ export function CollectionPage({
   const lineage = useCollectionWriteLineage(workspaceId);
   const enqueueCellChange = useCallback(
     // `settled`: the write landed, or is kept in the list of unsaved changes with its value. It runs once.
-    (change: CollectionCellChange, createOption?: string, settled?: () => void) => {
+    (
+      change: CollectionCellChange,
+      createOption?: string,
+      settled?: () => void,
+      opensNewRecord = false,
+    ) => {
       const editId = ++nextEditId.current;
       const key = JSON.stringify([change.recordId, change.recordPath, change.field]);
       enqueueCollectionFieldWrite(
@@ -610,6 +615,7 @@ export function CollectionPage({
           for (const listener of discardListeners.current) listener(editId);
         },
         settled,
+        opensNewRecord,
       );
       return editId;
     },
@@ -678,7 +684,12 @@ export function CollectionPage({
         collectionPath,
         (record) => {
           if (field !== undefined && value !== undefined && value !== null)
-            enqueueCellChange({ recordId: record.recordId, recordPath: record.path, field, value });
+            enqueueCellChange(
+              { recordId: record.recordId, recordPath: record.path, field, value },
+              undefined,
+              undefined,
+              true,
+            );
           const show = () => {
             if (pageOpen.current && panelShows.current === asked) openMade.current(record.recordId);
           };
@@ -802,6 +813,7 @@ export function CollectionPage({
                 writes -= 1;
                 if (writes === 0) ended(record.recordId);
               },
+              true,
             );
           }
         },
@@ -1663,6 +1675,10 @@ export function CollectionPage({
         ) : writeError ? (
           <span data-testid="collection-write-error" className="truncate text-[12px] text-danger">
             {writeError}
+          </span>
+        ) : writeStatus.waiting ? (
+          <span data-testid="collection-write-waiting" className="truncate text-[12px] text-muted">
+            {writeStatus.waiting}
           </span>
         ) : null
       }
