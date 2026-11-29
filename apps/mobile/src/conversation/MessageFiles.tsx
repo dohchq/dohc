@@ -3,9 +3,11 @@ import { fileKindForPath } from "@dohc/workspace-contracts/kinds";
 import { useRouter } from "expo-router";
 import { createContext, useContext, useEffect, useState, type ReactNode } from "react";
 import { Image, Pressable, StyleSheet, Text, View } from "react-native";
+import { FileText } from "lucide-react-native";
 import { useAccount } from "../account/AccountProvider";
 import { createPictureCache, type PictureCache } from "../server/binaryFiles";
 import type { Theme } from "../theme";
+import { ripple, TOUCH } from "../touch";
 
 const PICTURE_HEIGHT = 192;
 
@@ -59,6 +61,38 @@ export function FileChip({ path, theme }: { path: string; theme: Theme }) {
   );
 }
 
+export function FileButtons({ paths, theme }: { paths: readonly string[]; theme: Theme }) {
+  return (
+    <View style={styles.buttons}>
+      {paths.map((path, index) => (
+        <FileButton key={`${index}:${path}`} path={path} theme={theme} />
+      ))}
+    </View>
+  );
+}
+
+function FileButton({ path, theme }: { path: string; theme: Theme }) {
+  const open = useOpenFile(path);
+  const name = nameOf(path);
+  return (
+    <Pressable
+      onPress={open}
+      android_ripple={ripple(theme)}
+      accessibilityRole="button"
+      accessibilityLabel={workspaceWords.openFile(name)}
+      style={({ pressed }) => [
+        styles.button,
+        { backgroundColor: pressed ? theme.panel2 : theme.panel, borderColor: theme.line },
+      ]}
+    >
+      <FileText size={16} color={theme.muted} />
+      <Text numberOfLines={1} style={[styles.buttonText, { color: theme.ink }]}>
+        {name}
+      </Text>
+    </Pressable>
+  );
+}
+
 type Picture =
   | { readonly status: "loading" }
   | { readonly status: "ready"; readonly uri: string; readonly aspect: number | null }
@@ -81,11 +115,7 @@ export function FilePicture({ path, theme }: { path: string; theme: Theme }) {
     };
   }, [pictures, path]);
   if (picture.status === "failed" || pictures === undefined)
-    return (
-      <Text style={styles.chipLine}>
-        <FileChip path={path} theme={theme} />
-      </Text>
-    );
+    return <FileButtons paths={[path]} theme={theme} />;
   const name = nameOf(path);
   return (
     <Pressable
@@ -117,7 +147,18 @@ export function FilePicture({ path, theme }: { path: string; theme: Theme }) {
 
 const styles = StyleSheet.create({
   chip: { fontWeight: "500" },
-  chipLine: { fontSize: 16, lineHeight: 22 },
+  buttons: { flexDirection: "row", flexWrap: "wrap", gap: 6, marginVertical: 4 },
+  button: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 6,
+    minHeight: TOUCH,
+    maxWidth: "100%",
+    paddingHorizontal: 12,
+    borderRadius: 8,
+    borderWidth: StyleSheet.hairlineWidth,
+  },
+  buttonText: { flexShrink: 1, fontSize: 15, fontWeight: "500" },
   pictureFrame: { alignSelf: "flex-start", maxWidth: "100%", marginVertical: 4 },
   picture: { height: PICTURE_HEIGHT, maxWidth: "100%", borderRadius: 6, borderWidth: 1 },
   pictureUnsized: { width: PICTURE_HEIGHT },

@@ -179,13 +179,22 @@ describe("bodyBlocks", () => {
       { kind: "words", segments: [{ text: "Here are the photos" }] },
       { kind: "picture", path: "trip/a.png" },
       { kind: "picture", path: "trip/b.JPG" },
-      { kind: "words", segments: [{ file: "trip/c.mp4" }, { text: " " }, { file: "d.svg" }] },
+      { kind: "files", paths: ["trip/c.mp4", "d.svg"] },
+    ]);
+  });
+
+  it("keeps a file named inside a sentence among its words", () => {
+    expect(bodyBlocks(bodySegments("See @[plan.pdf] before Friday", []))).toEqual([
+      {
+        kind: "words",
+        segments: [{ text: "See " }, { file: "plan.pdf" }, { text: " before Friday" }],
+      },
     ]);
   });
 
   it("draws a picture link with a heading as a chip", () => {
     expect(bodyBlocks(bodySegments("@[a.png#Top]", []))).toEqual([
-      { kind: "words", segments: [{ file: "a.png", heading: "Top" }] },
+      { kind: "files", paths: ["a.png"] },
     ]);
   });
 

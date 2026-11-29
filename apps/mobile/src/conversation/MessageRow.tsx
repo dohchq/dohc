@@ -28,9 +28,9 @@ import { ActionPill } from "../notices/ActionPill";
 import { sampleBuild } from "../sampleBuild";
 import { useTheme, type Theme } from "../theme";
 import { DecisionCard } from "./DecisionCard";
-import { FileChip, FilePicture } from "./MessageFiles";
+import { FileButtons, FileChip, FilePicture } from "./MessageFiles";
 import { RevealAboveComposer } from "./revealAboveComposer";
-import { bodyBlocks, isPicture } from "./serverMessages";
+import { bodyBlocks } from "./serverMessages";
 import { localOffers } from "./outboxMessages";
 import type { Author, LocalMark, Message, Reaction, ReactionMark, Segment } from "./types";
 import type { AnswerActions, LocalActions, ReactActions } from "./useOutbox";
@@ -574,12 +574,15 @@ function AgentTarget({ author, top, name }: { author: Author; top: number; name:
 }
 
 function Body({ segments, theme }: { segments: readonly Segment[]; theme: Theme }) {
-  if (!segments.some(isPicture)) return <Words segments={segments} theme={theme} />;
+  if (!segments.some((segment) => "file" in segment))
+    return <Words segments={segments} theme={theme} />;
   return (
     <>
       {bodyBlocks(segments).map((block, index) =>
         block.kind === "picture" ? (
           <FilePicture key={index} path={block.path} theme={theme} />
+        ) : block.kind === "files" ? (
+          <FileButtons key={index} paths={block.paths} theme={theme} />
         ) : (
           <Words key={index} segments={block.segments} theme={theme} />
         ),

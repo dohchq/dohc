@@ -178,7 +178,8 @@ const drawsAsPicture = (path: string) =>
 
 type Block =
   | { readonly kind: "words"; readonly segments: readonly Segment[] }
-  | { readonly kind: "picture"; readonly path: string };
+  | { readonly kind: "picture"; readonly path: string }
+  | { readonly kind: "files"; readonly paths: readonly string[] };
 
 export const isPicture = (segment: Segment): segment is { file: string } =>
   "file" in segment && segment.heading === undefined && drawsAsPicture(segment.file);
@@ -199,7 +200,10 @@ export function bodyBlocks(segments: readonly Segment[]): Block[] {
             },
       )
       .filter((segment) => !("text" in segment) || segment.text !== "");
-    if (kept.length > 0) blocks.push({ kind: "words", segments: kept });
+    const files = kept.flatMap((segment) => ("file" in segment ? [segment.file] : []));
+    const onlyFiles = kept.every((segment) => !("text" in segment) || segment.text.trim() === "");
+    if (files.length > 0 && onlyFiles) blocks.push({ kind: "files", paths: files });
+    else if (kept.length > 0) blocks.push({ kind: "words", segments: kept });
     words = [];
   };
   for (const segment of segments) {
