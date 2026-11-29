@@ -1,4 +1,4 @@
-import { parseTab, TAB_KINDS } from "./workbenchState";
+import { parseTab, sameNameTabFolders, TAB_KINDS } from "./workbenchState";
 import { TabGlyph, tabMark, type TabMark } from "./tabGlyph";
 import type { ObjectKind } from "../ui/KindGlyph";
 import type { WorkspaceFileEntry } from "../../ipc/bridgeContract";
@@ -8,12 +8,14 @@ import { isMacContextClick } from "../ui/keys";
 import { MENU_SEPARATOR, Menu, type MenuEntry } from "../ui/Menu";
 import { ChevronDown, Columns2, Plus, Share2, X } from "lucide-react";
 import { shortcutAria, shortcutText } from "../../shortcuts/shortcutRegistry";
+import { COMMAND_ROWS } from "../commands/commandRows";
 import { NARROW_GROUP_HIDDEN, NARROW_GROUP_NO_MIN_WIDTH } from "./tabRowActions";
 import { UnreadPill } from "./ChatsControls";
 import {
   memo,
   useEffect,
   useLayoutEffect,
+  useMemo,
   useRef,
   useState,
   type PointerEvent as ReactPointerEvent,
@@ -33,6 +35,7 @@ function tabTitle(path: string, label?: string): string {
 }
 
 const TAB_GLYPH_SIZE = 14;
+const SPLIT_RIGHT = COMMAND_ROWS["new-editor-group-right"].label;
 
 const CORNER_RADIUS = 8;
 const MORPH_RANGE = 20;
@@ -166,6 +169,7 @@ const Tab = memo(function Tab(props: {
    * not a lookup: this component is memoized on its props. */
   label?: string;
   glyph: TabMark["glyph"];
+  folder: string | undefined;
   icon: string | undefined;
   active: boolean;
   dirty: boolean;
@@ -178,6 +182,7 @@ const Tab = memo(function Tab(props: {
   onDragStart: (event: ReactPointerEvent<HTMLDivElement>, path: string) => void;
 }) {
   const name = fileName(props.path, props.label);
+  const named = props.folder ? `${name} ${props.folder}` : name;
   return (
     <div
       role="tab"
@@ -255,6 +260,9 @@ const Tab = memo(function Tab(props: {
           }
         />
         <span className="max-w-44 truncate">{name}</span>
+        {props.folder ? (
+          <span className="max-w-32 truncate text-[12px] text-subtle">{props.folder}</span>
+        ) : null}
         {/* Ink when the user was addressed, as in Chats: a person or their
             agent. A group's count is quiet. */}
         {props.active ? null : (
@@ -281,7 +289,7 @@ const Tab = memo(function Tab(props: {
         ) : null}
         <button
           type="button"
-          aria-label={`Close ${name}`}
+          aria-label={`Close ${named}`}
           title="Close"
           tabIndex={-1}
           // Don't let a press on the close button arm the drag above.
@@ -860,6 +868,10 @@ export const EditorTabs = memo(function EditorTabs(props: {
     });
   }
   const drag = tabDrag.current;
+  const folders = useMemo(
+    () => sameNameTabFolders(props.tabs.map((tab) => tab.path)),
+    [props.tabs],
+  );
   syncCorners.current = () => {
     const frame = frameRef.current;
     const scroller = stripRef.current;
@@ -970,7 +982,7 @@ export const EditorTabs = memo(function EditorTabs(props: {
       resize?.disconnect();
     };
   }, [drag, props.tabs, props.activeTab]);
-  // The tab list ends with the group's own actions. New editor group right and
+  // The tab list ends with the group's own actions. Split right and
   // Share file are always here, because a narrow group hides their buttons
   // (NARROW_GROUP_HIDDEN). Share sits next to Close group. Their ids start
   // with "/", which no tab's path does.
@@ -980,7 +992,7 @@ export const EditorTabs = memo(function EditorTabs(props: {
     MENU_SEPARATOR,
     {
       id: "/new-group-right",
-      label: "New editor group right",
+      label: SPLIT_RIGHT,
       icon: <Columns2 size={14} aria-hidden />,
       shortcut: {
         label: shortcutText("new-editor-group-right", platform),
@@ -1058,6 +1070,7 @@ export const EditorTabs = memo(function EditorTabs(props: {
             path={tab.path}
             label={props.tabLabels?.get(tab.path)}
             {...tabMark(tab.path, props.files, props.tabGlyphs?.get(tab.path))}
+            folder={folders.get(tab.path) || undefined}
             active={tab.path === props.activeTab}
             unread={props.tabUnread?.get(tab.path) ?? 0}
             dirty={
@@ -1123,13 +1136,13 @@ export const EditorTabs = memo(function EditorTabs(props: {
       <button
         type="button"
         data-testid="create-editor-group-right"
-        aria-label="New editor group right"
+        aria-label={SPLIT_RIGHT}
         title={
           empty
             ? "Open a tab to split"
             : TAB_KINDS[parseTab(props.activeTab)?.kind ?? "removed"].singleton
               ? "This view cannot be split"
-              : "New editor group right"
+              : SPLIT_RIGHT
         }
         disabled={empty || TAB_KINDS[parseTab(props.activeTab)?.kind ?? "removed"].singleton}
         onClick={() => props.onCreateGroupRight(props.groupId)}
@@ -1248,7 +1261,17 @@ export const EditorTabs = memo(function EditorTabs(props: {
           items={[
             ...props.tabs.map((tab) => ({
               id: tab.path,
-              label: fileName(tab.path, props.tabLabels?.get(tab.path)),
+              label: (
+                <>
+                  {fileName(tab.path, props.tabLabels?.get(tab.path))}
+                  {folders.get(tab.path) ? (
+                    <>
+                      {" "}
+                      <span className="ml-1 text-[12px] text-subtle">{folders.get(tab.path)}</span>
+                    </>
+                  ) : null}
+                </>
+              ),
               title: tab.path,
               // Ink on the current row's selected fill and subtle elsewhere,
               // as Explorer's open editors tone the same glyph.

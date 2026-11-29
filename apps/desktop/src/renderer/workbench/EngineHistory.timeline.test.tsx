@@ -419,7 +419,7 @@ describe("History timeline changes", () => {
     expect(agent!.querySelector('[title="Nova"]')?.className).not.toContain("rounded-full");
     expect(screen.getAllByTestId("engine-moment-source")[0]!.textContent).toBe("Nova");
     expect(local!.querySelector('[title="Local file edit"] .lucide-file-pen')).not.toBeNull();
-    expect(local!.textContent).toContain("plan.mdnotes");
+    expect(local!.textContent).toContain("plannotes");
     expect(local!.textContent).not.toContain("Edited");
     expect(screen.getAllByTestId("engine-moment-source")[1]!.textContent).toBe("Local file edit");
   });
@@ -452,8 +452,7 @@ describe("History timeline changes", () => {
     expect(actor.className).not.toContain("max-w-");
     const base = within(open).getByText("product-planning-notes");
     expect(base.className).toContain("truncate");
-    expect(base.nextElementSibling!.textContent).toBe(".md");
-    expect(base.nextElementSibling!.className).toContain("shrink-0");
+    expect(open.textContent).not.toContain(".md");
     const folder = within(open).getByTestId("engine-moment-folder");
     expect(folder.textContent).toBe("work/clients");
     expect(folder.className.split(" ")).toEqual(
@@ -472,7 +471,7 @@ describe("History timeline changes", () => {
 
     const deleted = row({ operation: "delete" });
     const named = within(deleted).getByTestId("engine-moment-summary");
-    expect(named.textContent).toBe("Deleted product-planning-notes.md");
+    expect(named.textContent).toBe("Deleted product-planning-notes");
     const [verb, fileName] = [...named.children];
     expect(verb!.textContent).toBe("Deleted ");
     expect(verb!.className.split(" ")).toEqual(
@@ -483,8 +482,6 @@ describe("History timeline changes", () => {
     expect(verb!.className).not.toContain("truncate");
     expect(fileName!.className).toContain("text-ink");
     expect(fileName!.firstElementChild!.textContent).toBe("product-planning-notes");
-    expect(fileName!.lastElementChild!.textContent).toBe(".md");
-    expect(fileName!.lastElementChild!.className).toContain("shrink-0");
     const moved = row({ summary: "Moved product-planning-notes.md to the archive" });
     const [, , rest] = [...within(moved).getByTestId("engine-moment-summary").children];
     expect(rest!.textContent).toBe(" to the archive");
@@ -501,7 +498,7 @@ describe("History timeline changes", () => {
     expect(screen.getAllByTestId("engine-moment-open")).toHaveLength(1);
     const head = screen.getByTestId("engine-moment-open");
     expect(head.firstElementChild!.tagName).toBe("TIME");
-    expect(head.textContent).toMatch(/Nova.*plan\.mdnotes$/);
+    expect(head.textContent).toMatch(/Nova.*plannotes$/);
     const toggle = screen.getByTestId("engine-moment-run-toggle");
     expect(toggle.textContent).toBe("3 changes");
     expect(toggle.getAttribute("aria-label")).toBe("3 changes");
@@ -638,10 +635,10 @@ describe("History timeline changes", () => {
     });
     fireEvent.click(screen.getByTestId("engine-moment-run-toggle"));
     const [newest, earlier, person] = screen.getAllByTestId("engine-moment-open").map(describedBy);
-    expect(newest).toMatch(/^Updated plan\.md, Agent Nova, /);
-    expect(earlier).toMatch(/^Updated plan\.md, Agent Nova, /);
+    expect(newest).toMatch(/^Updated plan, Agent Nova, /);
+    expect(earlier).toMatch(/^Updated plan, Agent Nova, /);
     expect(earlier).not.toBe(newest);
-    expect(person).toMatch(/^Edited plan\.md, Sam Rivera, /);
+    expect(person).toMatch(/^Edited plan, Sam Rivera, /);
   });
 
   it("in one file's History, leaves a bare Edited unsaid after a name that already says it", () => {

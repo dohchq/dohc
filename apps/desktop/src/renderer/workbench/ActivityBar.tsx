@@ -1,5 +1,5 @@
 import { desktopPins, activityPin } from "../../testPins";
-import { shortcutTitle } from "../../shortcuts/shortcutRegistry";
+import { shortcutText } from "../../shortcuts/shortcutRegistry";
 import { Settings, Users, type LucideIcon } from "lucide-react";
 import type { ReactNode } from "react";
 import { pinnedAppInitial, type PinnedApp } from "./pinnedApps";
@@ -97,8 +97,8 @@ export function ActivityBar(props: {
   showSharing?: boolean;
 }) {
   const platform = window.dohcDesktop?.platform;
-  const sidebarKey = shortcutTitle("toggle-sidebar", platform);
-  const settingsKey = shortcutTitle("settings", platform);
+  const sidebarKey = shortcutText("toggle-sidebar", platform);
+  const settingsKey = shortcutText("settings", platform);
   const pinnedApps = props.pinnedApps ?? [];
   const conflictOnSharing = props.showSharing !== false;
   return (

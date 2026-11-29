@@ -71,6 +71,7 @@ function parts(element: HTMLElement): [string | null | undefined, string | null 
 }
 
 const NOTES = "2026-07-08-meeting-notes.md";
+const NOTES_TITLE = "2026-07-08-meeting-notes";
 const FOLDER = "quarterly-planning-and-budget-review-2026";
 
 describe("splitName", () => {
@@ -158,7 +159,7 @@ describe("Explorer names", () => {
       />,
     );
     const row = treeRow(`notes/${NOTES}`);
-    expect(parts(row)).toEqual(["2026-07-08-meeting-", "notes.md"]);
+    expect(parts(row)).toEqual(["2026-07-08-meeting-", "notes"]);
     expect(row.querySelector("[data-name-start]")?.className).toContain("truncate");
     expect(row.querySelector("[data-name-end]")?.className).toContain("shrink-0");
     expect(parts(treeRow(FOLDER))).toEqual(["quarterly-planning-and-budget-review", "-2026"]);
@@ -175,7 +176,7 @@ describe("Explorer names", () => {
       />,
     );
     for (const [path, name] of [
-      [`notes/${NOTES}`, NOTES],
+      [`notes/${NOTES}`, NOTES_TITLE],
       [FOLDER, FOLDER],
     ] as const) {
       const row = treeRow(path);
@@ -199,8 +200,8 @@ describe("Explorer names", () => {
       />,
     );
     const fits = treeRow("annual  report.md");
-    expect(parts(fits)).toEqual(["annual  r", "eport.md"]);
-    expect(fits.textContent).toBe("annual  report.md");
+    expect(parts(fits)).toEqual(["annual  r", "eport"]);
+    expect(fits.textContent).toBe("annual  report");
     expect(fits.innerHTML).not.toContain("whitespace-pre");
     expect(fits.querySelector("[data-name-start]")?.parentElement?.className).toContain(
       "whitespace-nowrap",
@@ -215,8 +216,8 @@ describe("Explorer names", () => {
     render(<Explorer {...explorerProps({ files: [file("plan.md")] })} />);
     const row = treeRow("plan.md");
     expect(parts(row)).toEqual([undefined, undefined]);
-    expect(row.textContent).toBe("plan.md");
-    expect(row.getAttribute("aria-label")).toBe("plan.md");
+    expect(row.textContent).toBe("plan");
+    expect(row.getAttribute("aria-label")).toBe("plan");
   });
 
   it("draws a long open editor title the same way and keeps its whole name", () => {
@@ -231,10 +232,10 @@ describe("Explorer names", () => {
       />,
     );
     const row = screen.getByTestId("open-editor-row");
-    expect(parts(row)).toEqual(["2026-07-08-meeting-", "notes.md"]);
-    const open = within(row).getByRole("button", { name: `${NOTES}, unsaved changes` });
+    expect(parts(row)).toEqual(["2026-07-08-meeting-", "notes"]);
+    const open = within(row).getByRole("button", { name: `${NOTES_TITLE}, unsaved changes` });
     expect(open.title).toBe(path);
-    expect(within(row).getByRole("button", { name: `Close ${NOTES}` })).toBeTruthy();
+    expect(within(row).getByRole("button", { name: `Close ${NOTES_TITLE}` })).toBeTruthy();
   });
 });
 
@@ -250,10 +251,10 @@ describe("pending share mark", () => {
     const row = treeRow("plan.md");
     expect(row.dataset.state).toBe("pending-share");
     expect(within(row).getByTestId("tree-row-pending-share")).toBeTruthy();
-    expect(row.getAttribute("aria-label")).toBe("plan.md, Saved locally · pending share");
+    expect(row.getAttribute("aria-label")).toBe("plan, Saved locally · pending share");
     expect(within(treeRow("notes.md")).queryByTestId("tree-row-pending-share")).toBeNull();
     act(() => marks.set(["plan.md"], ["plan.md"]));
     expect(within(treeRow("plan.md")).queryByTestId("tree-row-pending-share")).toBeNull();
-    expect(treeRow("plan.md").getAttribute("aria-label")).toBe("plan.md");
+    expect(treeRow("plan.md").getAttribute("aria-label")).toBe("plan");
   });
 });

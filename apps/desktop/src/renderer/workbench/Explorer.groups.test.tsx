@@ -107,7 +107,7 @@ describe("Explorer editor groups", () => {
     expect(within(firstRow).getByLabelText("Unsaved changes")).toBeTruthy();
 
     fireEvent.click(within(firstRow).getByTitle("one.md"));
-    fireEvent.click(within(secondRow).getByRole("button", { name: "Close two.md" }));
+    fireEvent.click(within(secondRow).getByRole("button", { name: "Close two" }));
 
     expect(onActivateTab).toHaveBeenCalledWith("group-1", "one.md");
     expect(onCloseTab).toHaveBeenCalledWith("group-2", "two.md");

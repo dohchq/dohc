@@ -1,4 +1,4 @@
-import { hasPrimaryModifier, shortcutTitle } from "../../shortcuts/shortcutRegistry";
+import { hasPrimaryModifier, shortcutText } from "../../shortcuts/shortcutRegistry";
 import { isEditableEditor } from "./pmHelpers";
 import type { CollabPositions } from "./collabPositions";
 import { isComposingKey, isMacContextClick } from "../ui/keys";
@@ -510,7 +510,7 @@ export function LinkBubbleButton({
       type="button"
       aria-label="Link"
       aria-pressed={active}
-      title={`Link (${shortcutTitle("editor-link", window.dohcDesktop?.platform)})`}
+      title={`Link (${shortcutText("editor-link", window.dohcDesktop?.platform)})`}
       className={`dohc-bubble-menu__button${active ? " is-active" : ""}`}
       onClick={() => onOpen(computeLinkMenuState(editor.view))}
     >

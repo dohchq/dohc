@@ -14,6 +14,7 @@ const NAMES = {
   "close-window": "Close window",
   quit: "Quit",
   "history-restore-undo": "Undo restore",
+  "app-inspect": "Inspect data",
   "dev-panel": "Dev tools",
   "editor-undo": "Undo",
   "editor-redo": "Redo",
@@ -54,6 +55,9 @@ const NAMES = {
   "palette-move": "Navigate",
   "palette-accept": "Open",
   "palette-dismiss": "Dismiss",
+  "explorer-rename": "Rename in Explorer",
+  "explorer-delete": "Delete in Explorer",
+  "menu-delete": "Delete from a block or table menu",
 } as const satisfies Record<Exclude<ShortcutId, StaticCommandId>, string>;
 
 export function shortcutName(id: ShortcutId): string {

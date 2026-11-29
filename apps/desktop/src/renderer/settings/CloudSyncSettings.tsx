@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState, type FocusEvent } from "react";
-import { Plug, Sparkles, TriangleAlert } from "lucide-react";
+import { Plug, TriangleAlert } from "lucide-react";
+import { AgentGlyph } from "../ui/KindGlyph";
 import { isConnectedAgentId, shownAgentName } from "@dohc/workspace-contracts/actor-presentation";
 import {
   MIN_SECRET_PASSPHRASE_LENGTH,
@@ -491,7 +492,7 @@ function SyncPausedLine(props: {
     author.kind === "agent" && !connected && props.agents
       ? listAgents({ agents: props.agents }).find(({ id }) => id === author.agentId)?.name
       : undefined;
-  const Mark = connected ? Plug : Sparkles;
+  const Mark = connected ? Plug : AgentGlyph;
   const by =
     author.kind === "agent" ? (
       <span className="text-agent">

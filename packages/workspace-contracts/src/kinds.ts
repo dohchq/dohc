@@ -46,7 +46,7 @@ export interface FileKindRecord {
   readonly displayKind: FileDisplayKind;
   readonly name: string;
   readonly glyphId: KindGlyphId;
-  readonly displayNameRule: "basename";
+  readonly displayNameRule: "basename" | "stem";
   readonly extensions: readonly string[];
   readonly opens: {
     readonly surface: "tab";
@@ -79,7 +79,7 @@ export const FILE_KIND_RECORDS = {
     displayKind: "markdown",
     name: "Document",
     glyphId: "file-text",
-    displayNameRule: "basename",
+    displayNameRule: "stem",
     extensions: ["md", "markdown"],
     opens: { surface: "tab", content: "text" },
     actions: [...FILE_ACTIONS, "copy-markdown", "export-markdown", "export-html", "export-pdf"],
@@ -229,4 +229,11 @@ export function fileKindForPath(path: string): FileKindRecord {
   const dot = path.lastIndexOf(".");
   const extension = dot === -1 ? "" : path.slice(dot + 1).toLowerCase();
   return KIND_BY_EXTENSION.get(extension) ?? FILE_KIND_RECORDS.binary;
+}
+
+/** A file's name as every list, tab, palette, and graph shows it, by its kind's `displayNameRule`. */
+export function fileDisplayName(path: string): string {
+  const name = path.slice(path.lastIndexOf("/") + 1);
+  if (fileKindForPath(name).displayNameRule === "basename") return name;
+  return name.slice(0, name.lastIndexOf(".")) || name;
 }

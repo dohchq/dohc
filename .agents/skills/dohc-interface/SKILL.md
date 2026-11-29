@@ -29,6 +29,7 @@ To test a surface, hide every word that isn't the person's content. If the purpo
 - Different states get different marks.
 - Color always comes with a shape, an icon, or a position.
 - Use the lucide icon people already know for the action.
+- Each kind of thing has one glyph everywhere, from `ui/KindGlyph.tsx`: a Collection is the same in the tree, tabs, header, and dialogs. An agent's glyph is `AgentGlyph`. No sparkles.
 
 ## Words
 
@@ -44,6 +45,9 @@ Most strings do one job:
 | Next: what the person can do | `Choose which copy to keep` |
 
 - Call a thing what the rest of the UI calls it. Never show an internal name.
+- Show a file's name with `fileDisplayName`: a page drops `.md`, and every other file keeps its whole name. When two names in one list match, show each one's folder beside it, with `sharedNameFolders`.
+- Name a command by what it does: `Show Chats`, `Show or hide sidebar`, `Agent settings`. No `View:` or `Settings:` prefixes and no `Toggle`. The palette, menu, and buttons use the command row's label.
+- Show a shortcut only with `shortcutText` from `shortcutRegistry.ts`: `⌘P` on macOS, `Ctrl+P` elsewhere. Never write a chord by hand.
 - Keep words literal. No metaphors, jokes, exclamation marks, emoji, or hype such as `seamless` or `powered by AI`.
 - Use sentence case: `New folder`. No period on labels and buttons.
 - Name who acted: `dohc could not reach the relay`, not `The relay could not be reached`.

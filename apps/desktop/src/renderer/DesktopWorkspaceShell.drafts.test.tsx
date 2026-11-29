@@ -702,7 +702,7 @@ describe("workspace switch-back file listing", () => {
       .mockImplementationOnce(() => revalidation.promise);
     renderShell(bridge);
 
-    expect((await screen.findAllByText("survivor.md")).length).toBeGreaterThan(0);
+    expect((await screen.findAllByText("survivor")).length).toBeGreaterThan(0);
     await waitFor(() => expect(bridge.listWorkspaceFiles).toHaveBeenCalledTimes(2));
     expect(await screen.findByTestId("tab-gone.md")).toBeTruthy();
 
@@ -731,7 +731,7 @@ describe("dirty tab close boundaries", () => {
 
     await user.click(
       within(screen.getByTestId("tab-a.md")).getByRole("button", {
-        name: "Close a.md",
+        name: "Close a",
       }),
     );
 
@@ -753,7 +753,7 @@ describe("dirty tab close boundaries", () => {
 
     fireEvent.click(
       within(screen.getByTestId("tab-b.md")).getByRole("button", {
-        name: "Close b.md",
+        name: "Close b",
       }),
     );
     expect(screen.queryByTestId("tab-b.md")).toBeNull();

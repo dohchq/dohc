@@ -160,7 +160,7 @@ describe("ChatAvatar presentation", () => {
   });
 });
 
-it("paints an agent's name and sparkle in its avatar's hue, olive by default, and repaints them together", () => {
+it("paints an agent's name and glyph in its avatar's hue, olive by default, and repaints them together", () => {
   let changed: Parameters<
     import("../../ipc/bridgeContract").DohcDesktopBridge["onAgentColorChanged"]
   >[0] = () => undefined;
@@ -279,7 +279,7 @@ it("repaints every avatar of the changed agent without reading or rerendering it
 });
 
 describe("ChatAvatar mark", () => {
-  it("draws a connected agent's plug, a share's agent post's plug, and your agent's sparkle for the same name", () => {
+  it("draws a connected agent's plug, a share's agent post's plug, and your agent's glyph for the same name", () => {
     const { container } = render(
       <>
         <ChatAvatar

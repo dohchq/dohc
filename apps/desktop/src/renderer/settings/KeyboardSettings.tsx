@@ -9,7 +9,7 @@ import {
 import { SettingRow, SettingsSection } from "./SettingRow";
 
 // A heading says where its keys work, so a chord with two meanings, such as
-// Ctrl+B for Toggle sidebar and Bold, or Enter for Next match and Open,
+// Ctrl+B for Show or hide sidebar and Bold, or Enter for Next match and Open,
 // reads once under each.
 const HEADINGS = ["Workbench", "Document", "Find field", "Command palette and Go to"] as const;
 type Heading = (typeof HEADINGS)[number];
@@ -21,10 +21,13 @@ const OWNER_HEADINGS = {
   main: "Workbench",
   native: "Workbench",
   "history-restore": "Workbench",
+  app: "Workbench",
   dev: "Workbench",
+  explorer: "Workbench",
   document: "Document",
   editor: "Document",
   find: "Document",
+  menu: "Document",
   "find-field": "Find field",
   palette: "Command palette and Go to",
 } as const satisfies Record<ShortcutOwner, Heading>;

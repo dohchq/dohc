@@ -1,5 +1,6 @@
 import {
   AppWindow,
+  Bot,
   Database,
   File,
   FileBraces,
@@ -16,7 +17,6 @@ import {
   Layers,
   MessageCircle,
   PenTool,
-  Sparkles,
   Table2,
   Workflow,
   type LucideIcon,
@@ -99,12 +99,14 @@ export type ObjectKind =
   | "history"
   | "news";
 
-const OBJECT_GLYPHS: Record<ObjectKind, LucideIcon> = {
+export const AgentGlyph: LucideIcon = Bot;
+
+export const OBJECT_GLYPHS: Record<ObjectKind, LucideIcon> = {
   app: AppWindow,
   collection: Table2,
   group: Hash,
   chat: MessageCircle,
-  agent: Sparkles,
+  agent: AgentGlyph,
   compare: Layers,
   change: FileDiff,
   graph: Workflow,

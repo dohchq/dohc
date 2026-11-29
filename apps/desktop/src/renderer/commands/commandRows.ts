@@ -39,7 +39,7 @@ export type CommandIconId =
   | "pen-tool"
   | "folder-plus"
   | "inbox"
-  | "table"
+  | "collection"
   | "search"
   | "folder-open"
   | "upload"
@@ -61,7 +61,7 @@ export type CommandIconId =
   | "cloud"
   | "settings"
   | "palette"
-  | "sparkles"
+  | "agent"
   | "refresh"
   | "gift"
   | "sun-moon"
@@ -114,7 +114,7 @@ export const COMMAND_ROWS = {
     label: "New Collection",
     availability: "collectionCreatable",
     group: "Create",
-    icon: "table",
+    icon: "collection",
     keywords: ["database", "table", "dataset", "records"],
   },
   "quick-capture": {
@@ -153,11 +153,11 @@ export const COMMAND_ROWS = {
     keywords: ["backup", "archive", "download"],
   },
   "toggle-sidebar": {
-    label: "Toggle sidebar",
+    label: "Show or hide sidebar",
     availability: "always",
     group: "Editor & layout",
     icon: "panel-left",
-    keywords: ["sidebar", "panel", "explorer", "hide", "show"],
+    keywords: ["toggle", "sidebar", "panel", "explorer", "hide", "show"],
   },
   "close-tab": {
     label: "Close tab",
@@ -181,18 +181,18 @@ export const COMMAND_ROWS = {
     keywords: ["switch tab", "cycle"],
   },
   "new-editor-group-right": {
-    label: "New editor group right",
+    label: "Split right",
     availability: "always",
     group: "Editor & layout",
     icon: "columns",
-    keywords: ["split", "pane", "side by side", "columns"],
+    keywords: ["editor group", "split", "pane", "side by side", "columns"],
   },
   "toggle-markdown-source": {
-    label: "Toggle Markdown source",
+    label: "Show or hide Markdown source",
     availability: "activeMarkdown",
     group: "Editor & layout",
     icon: "code",
-    keywords: ["raw", "code", "source", "markdown"],
+    keywords: ["toggle", "raw", "code", "source", "markdown"],
   },
   "share-file": {
     label: "Share…",
@@ -202,42 +202,42 @@ export const COMMAND_ROWS = {
     keywords: ["link", "invite", "collaborate"],
   },
   "toggle-about": {
-    label: "Toggle About",
+    label: "Show or hide About",
     availability: "always",
     group: "Editor & layout",
     icon: "panel-right",
-    keywords: ["inspector", "right sidebar", "info", "details", "sidebar"],
+    keywords: ["toggle", "inspector", "right sidebar", "info", "details", "sidebar"],
   },
   "show-explorer": {
-    label: "View: Explorer",
+    label: "Show Explorer",
     availability: "always",
     group: "Views",
     icon: "files",
     keywords: ["files", "tree", "sidebar"],
   },
   "show-chats": {
-    label: "View: Chats",
+    label: "Show Chats",
     availability: "localWorkspace",
     group: "Views",
     icon: "message-circle",
     keywords: ["messages", "channels", "discussion"],
   },
   "show-search": {
-    label: "View: Search",
+    label: "Show Search",
     availability: "always",
     group: "Views",
     icon: "search",
     keywords: ["find", "grep", "text"],
   },
   "show-graph": {
-    label: "View: Graph",
+    label: "Show Graph",
     availability: "always",
     group: "Views",
     icon: "workflow",
     keywords: ["links", "backlinks", "network"],
   },
   "show-history": {
-    label: "View: History",
+    label: "Show History",
     availability: "always",
     group: "Views",
     icon: "history",
@@ -281,17 +281,17 @@ export const COMMAND_ROWS = {
     keywords: ["prefs", "preferences", "options", "config"],
   },
   "settings-appearance": {
-    label: "Settings: Appearance",
+    label: "Appearance settings",
     availability: "always",
     group: "Settings & app",
     icon: "palette",
     keywords: ["prefs", "preferences", "theme", "dark", "light", "font", "accent", "sidebar"],
   },
   "settings-agents": {
-    label: "Settings: Agents",
+    label: "Agent settings",
     availability: "always",
     group: "Settings & app",
-    icon: "sparkles",
+    icon: "agent",
     keywords: ["prefs", "preferences", "mcp", "ai", "claude", "codex"],
   },
   "check-updates": {
@@ -323,11 +323,11 @@ export const COMMAND_ROWS = {
     keywords: ["changelog", "release notes", "updates"],
   },
   "toggle-theme": {
-    label: "Toggle light or dark theme",
+    label: "Switch between light and dark",
     availability: "always",
     group: "Settings & app",
     icon: "sun-moon",
-    keywords: ["theme", "dark", "light", "appearance", "color scheme"],
+    keywords: ["toggle", "theme", "dark", "light", "appearance", "color scheme"],
   },
   "zoom-in": {
     label: "Zoom in",
@@ -389,7 +389,7 @@ export function paletteCommandRows(context: CommandContext): CommandRow[] {
       rows.push(
         ...context.pinnedApps.map((app) => ({
           id: pinnedAppCommandId(app.root),
-          label: `View: ${app.label}`,
+          label: `Show ${app.label}`,
           availability: "pinnedApp" as const,
           group: "Views" as const,
           icon: "app-window" as const,

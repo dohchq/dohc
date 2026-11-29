@@ -47,7 +47,11 @@ type OwnedShortcutId =
   | "find-again-next"
   | "find-again-previous"
   | "find-close"
-  | "dev-panel";
+  | "app-inspect"
+  | "dev-panel"
+  | "explorer-rename"
+  | "explorer-delete"
+  | "menu-delete";
 export type ShortcutOwner =
   | "history-restore"
   | "shell"
@@ -58,7 +62,10 @@ export type ShortcutOwner =
   | "palette"
   | "find"
   | "find-field"
-  | "dev";
+  | "app"
+  | "dev"
+  | "explorer"
+  | "menu";
 interface ShortcutKeys {
   accelerators: readonly string[];
   // Shown instead of the text derived from the first accelerator.
@@ -120,6 +127,7 @@ export const SHORTCUTS = {
   "zoom-out": { owner: "main", accelerators: ["CommandOrControl+-", "CommandOrControl+numsub"] },
   "zoom-reset": { owner: "main", accelerators: ["CommandOrControl+0"] },
   "history-restore-undo": { owner: "history-restore", accelerators: ["CommandOrControl+Z"] },
+  "app-inspect": { owner: "app", accelerators: ["CommandOrControl+Shift+I"] },
   "dev-panel": { owner: "dev", accelerators: ["CommandOrControl+Shift+D"] },
   "toggle-markdown-source": { owner: "document", accelerators: ["CommandOrControl+/"] },
   "editor-undo": {
@@ -193,13 +201,15 @@ export const SHORTCUTS = {
   "find-previous": { owner: "find-field", accelerators: ["Shift+Enter"] },
   "find-close": { owner: "find-field", accelerators: ["Escape"] },
   "palette-move": { owner: "palette", accelerators: ["Up", "Down"], keys: ["↑↓"] },
-  "palette-accept": {
-    owner: "palette",
-    accelerators: ["Enter"],
-    keys: ["↵"],
-    mac: { keys: ["↩"] },
+  "palette-accept": { owner: "palette", accelerators: ["Enter"] },
+  "palette-dismiss": { owner: "palette", accelerators: ["Escape"] },
+  "explorer-rename": { owner: "explorer", accelerators: ["F2"] },
+  "explorer-delete": {
+    owner: "explorer",
+    accelerators: ["Delete"],
+    mac: { accelerators: ["CommandOrControl+Backspace"] },
   },
-  "palette-dismiss": { owner: "palette", accelerators: ["Escape"], keys: ["esc"] },
+  "menu-delete": { owner: "menu", accelerators: ["Delete"], mac: { accelerators: ["Backspace"] } },
 } as const satisfies Partial<Record<StaticCommandId | OwnedShortcutId, ShortcutDefinition>>;
 
 export type ShortcutId = keyof typeof SHORTCUTS;
@@ -249,6 +259,7 @@ const OTHER_KEYS: Readonly<Record<string, string>> = {
   ...ANY_KEYS,
   CommandOrControl: "Ctrl",
   Escape: "Esc",
+  Delete: "Del",
   PageUp: "Page Up",
   PageDown: "Page Down",
 };
@@ -276,13 +287,8 @@ export function shortcutChords(
   );
 }
 
-// A key chip: ⌘P on macOS, Ctrl P elsewhere.
+// A chord as every key chip, menu row, and tooltip shows it: ⌘P on macOS, Ctrl+P elsewhere.
 export function shortcutText(id: ShortcutId, platform: string | undefined): string {
-  return shortcutKeys(id, platform).join(platform === "darwin" ? "" : " ");
-}
-
-// A chord inside a tooltip: ⌘P on macOS, Ctrl+P elsewhere.
-export function shortcutTitle(id: ShortcutId, platform: string | undefined): string {
   return shortcutKeys(id, platform).join(platform === "darwin" ? "" : "+");
 }
 
@@ -376,4 +382,12 @@ export function matchesShortcut(
       (row.macOptionCode !== undefined && mac && event.code === row.macOptionCode)
     );
   });
+}
+
+// A menu row's shortcut: the text it shows and its aria-keyshortcuts.
+export function shortcutHint(
+  id: ShortcutId,
+  platform: string | undefined,
+): { label: string; keys: string } {
+  return { label: shortcutText(id, platform), keys: shortcutAria(id, platform) ?? "" };
 }

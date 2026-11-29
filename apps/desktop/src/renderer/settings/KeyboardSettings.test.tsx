@@ -83,7 +83,10 @@ describe("keyboard settings", () => {
   );
 
   it("says where a chord with two meanings works", () => {
-    expect(meaning("win32", "Ctrl B")).toEqual(["Workbench: Toggle sidebar", "Document: Bold"]);
+    expect(meaning("win32", "Ctrl B")).toEqual([
+      "Workbench: Show or hide sidebar",
+      "Document: Bold",
+    ]);
     expect(meaning("win32", "Ctrl K")).toEqual(["Workbench: Command palette", "Document: Link"]);
     expect(meaning("darwin", "⌘ Z")).toEqual(["Workbench: Undo restore", "Document: Undo"]);
     expect(meaning("win32", "Esc")).toEqual([
@@ -143,7 +146,7 @@ describe("keyboard settings", () => {
     expect(listed("darwin")).toEqual(
       expect.arrayContaining([
         "Workbench | Command palette | ⇧ ⌘ P",
-        "Workbench | Toggle About | ⌥ ⌘ B",
+        "Workbench | Show or hide About | ⌥ ⌘ B",
         "Find field | Close find | esc",
       ]),
     );

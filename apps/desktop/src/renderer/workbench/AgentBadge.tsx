@@ -7,7 +7,8 @@ import {
   useState,
   type ReactNode,
 } from "react";
-import { Plug, Sparkles } from "lucide-react";
+import { Plug } from "lucide-react";
+import { AgentGlyph } from "../ui/KindGlyph";
 import type { ActorPresentation, ChatReportedAgentRecord } from "../../ipc/bridgeContract";
 import { listAgents, type DesktopUserSettings } from "../../settings/userSettings";
 import { AGENT_TOOLS, launchCommand } from "../../agents/agentToolCatalog";
@@ -42,13 +43,13 @@ type AgentAuthor = {
 export function AgentBadge(props: {
   testIdPrefix: string;
   author: AgentAuthor;
-  // The agent's token where its avatar shows, so the sparkle takes the avatar's hue.
+  // The agent's token where its avatar shows, so the glyph takes the avatar's hue.
   // Its `self` says the message is your person's, which a name alone never proves.
   presentation?: ActorPresentation;
   // Whether the agent gave the name shown. Left out, "Agent" is dohc's word
   // for an agent that gave none, since a chat post stores the two alike.
   named?: boolean;
-  // What shows in place of the sparkle, such as the agent's face, which
+  // What shows in place of the agent glyph, such as the agent's face, which
   // then says whose agent it is on hover or focus.
   children?: ReactNode;
 }) {
@@ -63,7 +64,7 @@ export function AgentBadge(props: {
   const plug = props.presentation?.connected;
   const connected = plug === true;
   const label = connected ? "Connected agent" : "Agent";
-  const Mark = plug ? Plug : Sparkles;
+  const Mark = plug ? Plug : AgentGlyph;
   const ownAgent =
     !plug && props.presentation?.self && settings && author.authorAgentId
       ? (listAgents(settings).find(({ id }) => id === author.authorAgentId) ?? null)

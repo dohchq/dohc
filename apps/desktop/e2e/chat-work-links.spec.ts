@@ -95,7 +95,7 @@ test("an agent links a Group, a thread, and a file in a message, and each chip o
     await expect(chips).toHaveCount(3);
     await expect(chips.nth(0)).toContainText("Trip");
     await expect(chips.nth(1)).toContainText("Flights");
-    await expect(chips.nth(2)).toContainText("trip.md");
+    await expect(chips.nth(2)).toContainText("trip");
     await expect(card.getByRole("button", { name: "Open Trip", exact: true })).toHaveCount(0);
     await shoot(page, "a-post");
 

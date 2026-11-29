@@ -7,11 +7,11 @@ import {
   MonitorCog,
   Settings,
   Shield,
-  Sparkles,
   Users,
   Wrench,
   type LucideIcon,
 } from "lucide-react";
+import { AgentGlyph } from "../ui/KindGlyph";
 import { shownShortcutNames } from "../../shortcuts/shortcutNames";
 
 // The preload sets the bridge before the renderer loads, so search knows the
@@ -98,7 +98,7 @@ export const SETTINGS_SECTIONS = [
       "dispatch",
       "timeout",
     ],
-    Icon: Sparkles,
+    Icon: AgentGlyph,
   },
   {
     id: "files",
