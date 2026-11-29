@@ -1,6 +1,6 @@
 # dohc
 
-> dohc (`https://dohc.computer`, `https://github.com/dohchq/dohc`) is a free, open-source, local-first desktop app and runtime for small personal apps. Open any ordinary folder on disk as a workspace to build, run, and share web apps alongside plain Markdown pages, Excalidraw sketches, structured Collections, automations, version history, and chat with your own coding agents (Claude Code, Codex, OpenCode, OpenClaw, or any CLI/MCP tool). Every `/docs`, `/examples`, and `/engineering` URL also serves clean Markdown when requested with `Accept: text/markdown` or a `.md` extension.
+> dohc (`https://dohc.computer`, `https://github.com/dohchq/dohc`) is a free, open-source, local-first desktop app and runtime for small personal apps. Open any ordinary folder on disk as a workspace to build, run, and share web apps alongside plain Markdown pages, Excalidraw sketches, structured Collections, automations, version history, and chat with your own coding agents (Claude Code, Codex, OpenCode, OpenClaw, or any CLI/MCP tool). Every hosted page under `/docs`, `/examples`, and `/engineering/sandboxed-personal-apps` also serves clean Markdown when requested with `Accept: text/markdown` or a `.md` extension.
 
 ## Key facts
 
