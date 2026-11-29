@@ -9,6 +9,8 @@ interface Env {
 
 const PREFIX = "/ingest";
 const TELEMETRY_PREFIX = "/telemetry";
+const MARKDOWN_CONTENT_SIGNAL = "search=yes, ai-input=yes, ai-train=yes";
+const MARKDOWN_SECTION_RE = /^\/(?:docs|examples)(?:\/|$)/;
 const API_HOST = "us.i.posthog.com";
 const ASSET_HOST = "us-assets.i.posthog.com";
 const MAX_TELEMETRY_BODY_BYTES = 1_048_576;
@@ -199,6 +201,82 @@ async function forward(request: Request, path: string): Promise<Response> {
   return forwarded;
 }
 
+function mediaQuality(accept: string, target: string): number {
+  let best = -1;
+  for (const part of accept.split(",")) {
+    const [rawType, ...params] = part.trim().toLowerCase().split(";");
+    if (rawType?.trim() !== target) continue;
+    let q = 1;
+    for (const param of params) {
+      const [key, value] = param.split("=").map((item) => item.trim());
+      if (key === "q") {
+        const parsed = Number(value);
+        if (Number.isFinite(parsed)) q = parsed;
+      }
+    }
+    if (q > best) best = q;
+  }
+  return best;
+}
+
+export function prefersMarkdown(accept: string | null): boolean {
+  if (!accept) return false;
+  const md = mediaQuality(accept, "text/markdown");
+  if (md <= 0) return false;
+  const html = mediaQuality(accept, "text/html");
+  return html < 0 || md >= html;
+}
+
+function appendVaryAccept(headers: Headers): void {
+  const existing = headers.get("vary");
+  if (!existing) {
+    headers.set("vary", "Accept");
+    return;
+  }
+  if (!existing.split(",").some((token) => token.trim().toLowerCase() === "accept")) {
+    headers.set("vary", `${existing}, Accept`);
+  }
+}
+
+async function serveContentAsset(request: Request, env: Env, pathname: string): Promise<Response> {
+  if (request.method !== "GET" && request.method !== "HEAD") {
+    return env.ASSETS.fetch(request);
+  }
+  if (pathname.endsWith(".md")) {
+    const response = await env.ASSETS.fetch(request);
+    if (!response.ok) return response;
+    const out = new Response(response.body, response);
+    out.headers.set("content-type", "text/markdown; charset=utf-8");
+    out.headers.set("content-signal", MARKDOWN_CONTENT_SIGNAL);
+    return out;
+  }
+  const cleanPath = pathname.length > 1 ? pathname.replace(/\/+$/, "") : pathname;
+  const hasExtension = /\.[a-z0-9]+$/i.test(cleanPath);
+  if (!hasExtension && prefersMarkdown(request.headers.get("accept"))) {
+    const mdUrl = new URL(request.url);
+    mdUrl.pathname = `${cleanPath}.md`;
+    const mdResponse = await env.ASSETS.fetch(new Request(mdUrl, request));
+    if (mdResponse.ok) {
+      const out = new Response(mdResponse.body, mdResponse);
+      out.headers.set("content-type", "text/markdown; charset=utf-8");
+      out.headers.set("content-signal", MARKDOWN_CONTENT_SIGNAL);
+      appendVaryAccept(out.headers);
+      return out;
+    }
+  }
+  const response = await env.ASSETS.fetch(request);
+  if (
+    !hasExtension &&
+    response.ok &&
+    /text\/html/i.test(response.headers.get("content-type") ?? "")
+  ) {
+    const out = new Response(response.body, response);
+    appendVaryAccept(out.headers);
+    return out;
+  }
+  return response;
+}
+
 export default {
   fetch(request: Request, env: Env): Promise<Response> {
     const { pathname } = new URL(request.url);
@@ -221,6 +299,9 @@ export default {
     }
     if (pathname === TELEMETRY_PREFIX || pathname.startsWith(`${TELEMETRY_PREFIX}/`)) {
       return Promise.resolve(new Response("Not Found", { status: 404 }));
+    }
+    if (MARKDOWN_SECTION_RE.test(pathname)) {
+      return serveContentAsset(request, env, pathname);
     }
     return env.ASSETS.fetch(request);
   },

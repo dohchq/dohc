@@ -252,3 +252,61 @@ it("refuses /telemetry/batch/ when unconfigured, wrong media type, wrong key, wr
   expect(upstream.mock.calls[0]![1].body).toContain('"__proto__":{"keep":1}');
   expect(upstream.mock.calls[0]![1].body).not.toContain('"$ip"');
 });
+
+it("negotiates text/markdown for /docs and /examples while adding Vary: Accept to HTML", async () => {
+  const contentAssets = {
+    fetch: vi.fn(async (request: Request) => {
+      const { pathname } = new URL(request.url);
+      if (pathname === "/docs/self-host.md") {
+        return new Response("# Set up a dohc server\n", {
+          status: 200,
+          headers: { "content-type": "text/plain" },
+        });
+      }
+      if (pathname === "/docs/self-host") {
+        return new Response("<!doctype html><h1>Set up</h1>", {
+          status: 200,
+          headers: { "content-type": "text/html; charset=utf-8" },
+        });
+      }
+      return new Response("Not Found", { status: 404 });
+    }),
+  };
+
+  const mdResponse = await worker.fetch(
+    new Request("https://dohc.computer/docs/self-host", {
+      headers: { accept: "text/markdown;q=1.0, text/html;q=0.7" },
+    }),
+    { ASSETS: contentAssets },
+  );
+  expect(mdResponse.status).toBe(200);
+  expect(mdResponse.headers.get("content-type")).toBe("text/markdown; charset=utf-8");
+  expect(mdResponse.headers.get("vary")).toBe("Accept");
+  expect(mdResponse.headers.get("content-signal")).toBe("search=yes, ai-input=yes, ai-train=yes");
+  expect(await mdResponse.text()).toContain("# Set up a dohc server");
+
+  const htmlResponse = await worker.fetch(
+    new Request("https://dohc.computer/docs/self-host", {
+      headers: { accept: "text/html,application/xhtml+xml;q=0.9,*/*;q=0.8" },
+    }),
+    { ASSETS: contentAssets },
+  );
+  expect(htmlResponse.status).toBe(200);
+  expect(htmlResponse.headers.get("content-type")).toBe("text/html; charset=utf-8");
+  expect(htmlResponse.headers.get("vary")).toBe("Accept");
+
+  const directMd = await worker.fetch(new Request("https://dohc.computer/docs/self-host.md"), {
+    ASSETS: contentAssets,
+  });
+  expect(directMd.status).toBe(200);
+  expect(directMd.headers.get("content-type")).toBe("text/markdown; charset=utf-8");
+  expect(directMd.headers.get("content-signal")).toBe("search=yes, ai-input=yes, ai-train=yes");
+
+  const missing = await worker.fetch(
+    new Request("https://dohc.computer/docs/nope", {
+      headers: { accept: "text/markdown" },
+    }),
+    { ASSETS: contentAssets },
+  );
+  expect(missing.status).toBe(404);
+});

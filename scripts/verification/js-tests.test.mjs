@@ -1110,6 +1110,19 @@ test("a change affects its own packages and every package that depends on them",
     [],
     "documentation affects no package",
   );
+  assert.deepEqual(
+    affectedPackages(
+      [
+        "docs/README.md",
+        "docs/how-to/self-host.md",
+        "apps/site/content/engineering/sandboxed-personal-apps.md",
+        "examples/accounting/README.md",
+      ],
+      packages,
+    ),
+    ["@dohc/site"],
+    "hosted docs, site content, and example READMEs select @dohc/site",
+  );
   assert.equal(
     affectedPackages(["docs/reference/cli-mcp-sdk.md"], packages),
     null,
