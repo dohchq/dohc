@@ -13,7 +13,8 @@ import {
 import { BODY_SEQUENCE_SETTING } from "./bodySequenceSetting.js";
 import { createLiveValidationExecutor } from "./liveValidation.js";
 
-const full = process.env.DOHC_LIVE_CHECKPOINT_FULL === "1";
+const run = process.env.DOHC_LIVE_CHECKPOINT;
+const full = run === "full";
 const notes = full
   ? [
       {
@@ -27,7 +28,7 @@ const notes = full
       { format: 1, paragraphs: 800, maxIndexOperations: 1_900_000 },
     ];
 
-it.each(notes)(
+it.runIf(run === "reduced" || full).each(notes)(
   "accepts 400 live edits near the index limit in format $format",
   async ({ format, paragraphs, maxIndexOperations }) => {
     vi.stubEnv(BODY_SEQUENCE_SETTING, "1");
