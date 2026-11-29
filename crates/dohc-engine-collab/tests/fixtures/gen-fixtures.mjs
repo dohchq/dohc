@@ -1624,40 +1624,43 @@ function makeMarkedOracle() {
   };
 }
 
-// How the editor reads inline Markdown, for a shared corpus of paragraphs and
-// headings: each block's elements with their non-default attributes, and its
-// text as runs of one set of marks. The engine reads the same corpus and must
-// read each block the editor's way wherever it reads marks at all.
+// How the editor reads Markdown: each block's elements with their non-default
+// attributes, and its text as runs of one set of marks.
+const READING_DEFAULTS = { colspan: 1, rowspan: 1, loose: false, checked: false };
+function editorReading(node) {
+  if (typeof node.toDelta === "function") {
+    const runs = [];
+    for (const { insert, attributes } of node.toDelta()) {
+      const marks = attributes ?? {};
+      const last = runs.at(-1);
+      if (last && JSON.stringify(last.m ?? {}) === JSON.stringify(marks)) last.x += insert;
+      else runs.push(Object.keys(marks).length ? { x: insert, m: marks } : { x: insert });
+    }
+    return runs;
+  }
+  const children = node.toArray().flatMap(editorReading);
+  const merged = [];
+  for (const child of children) {
+    const last = merged.at(-1);
+    if (last && "x" in last && "x" in child && JSON.stringify(last.m ?? {}) === JSON.stringify(child.m ?? {})) last.x += child.x;
+    else merged.push(child);
+  }
+  if (typeof node.getAttributes !== "function") return merged;
+  const attrs = Object.fromEntries(
+    Object.entries(node.getAttributes()).filter(([key, value]) => value != null && READING_DEFAULTS[key] !== value),
+  );
+  return [{ t: node.nodeName, ...(Object.keys(attrs).length ? { a: attrs } : {}), ...(merged.length ? { c: merged } : {}) }];
+}
+const readAsEditor = (markdown) =>
+  getDohcYDocBodyFragment(markdownToYDoc(markdown)).toArray().flatMap(editorReading);
+
+// A shared corpus of paragraphs and headings. The engine reads the same corpus
+// and must read each block the editor's way wherever it reads marks at all.
 function makeReaderParity() {
   const random = rng(0x1d1e);
   const pick = (pool) => pool[Math.floor(random() * pool.length)];
   const phrase = (pool, max) =>
     Array.from({ length: 1 + Math.floor(random() * max) }, () => pick(pool)).join("");
-  const DEFAULTS = { colspan: 1, rowspan: 1, loose: false, checked: false };
-  const reading = (node) => {
-    if (typeof node.toDelta === "function") {
-      const runs = [];
-      for (const { insert, attributes } of node.toDelta()) {
-        const marks = attributes ?? {};
-        const last = runs.at(-1);
-        if (last && JSON.stringify(last.m ?? {}) === JSON.stringify(marks)) last.x += insert;
-        else runs.push(Object.keys(marks).length ? { x: insert, m: marks } : { x: insert });
-      }
-      return runs;
-    }
-    const children = node.toArray().flatMap(reading);
-    const merged = [];
-    for (const child of children) {
-      const last = merged.at(-1);
-      if (last && "x" in last && "x" in child && JSON.stringify(last.m ?? {}) === JSON.stringify(child.m ?? {})) last.x += child.x;
-      else merged.push(child);
-    }
-    if (typeof node.getAttributes !== "function") return merged;
-    const attrs = Object.fromEntries(
-      Object.entries(node.getAttributes()).filter(([key, value]) => value != null && DEFAULTS[key] !== value),
-    );
-    return [{ t: node.nodeName, ...(Object.keys(attrs).length ? { a: attrs } : {}), ...(merged.length ? { c: merged } : {}) }];
-  };
   const INLINE = [
     "*", "*", "**", "_", "__", "~", "~~", "`", "``", "a", "b", "word", " ", " ",
     "\n", ".", ",", "!", "?", "(", ")", "-", "#", "'", "\"", "é", "日本", "😀",
@@ -1690,7 +1693,7 @@ function makeReaderParity() {
     "*a&amp;*b and **&lt;**x", "# Title &amp; *x*", "&lt;b&gt;hidden&lt;/b&gt; *x*", "x &amp *y*",
     "&gt; not a quote *x*",
   ];
-  const read = (markdown) => getDohcYDocBodyFragment(markdownToYDoc(markdown)).toArray().flatMap(reading);
+  const read = readAsEditor;
   const accepted = (markdown) => {
     try {
       read(markdown);
@@ -1713,6 +1716,29 @@ function makeReaderParity() {
     expected: {
       cases: texts.map((markdown) => ({ markdown, reading: read(markdown) })),
     },
+  };
+}
+
+// Whole notes the engine must read block for block as the editor does.
+function makeBlockReaderParity() {
+  const markdowns = [
+    "a\rb",
+    "a\r\rb",
+    "a\r",
+    "a\r\nb\rc",
+    "# h\rtext",
+    "- a\rb",
+    "1. a\r2. b",
+    "> a\r> b",
+    "```\na\rb\n```",
+    "```\ra\r```",
+  ];
+  return {
+    seed: -6,
+    contentKind: "richdoc",
+    kind: "blockReaderParity",
+    updates: [],
+    expected: { cases: markdowns.map((markdown) => ({ markdown, reading: readAsEditor(markdown) })) },
   };
 }
 
@@ -1767,6 +1793,7 @@ emit(makeSurrogateProbe());
 emit(makeNestedFrontmatter());
 emit(makeMarkedOracle());
 emit(makeReaderParity());
+emit(makeBlockReaderParity());
 
 writeFileSync(
   join(outputDir, "_manifest.json"),

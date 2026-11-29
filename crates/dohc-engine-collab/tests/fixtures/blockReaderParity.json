@@ -1,0 +1,200 @@
+{
+ "seed": -6,
+ "contentKind": "richdoc",
+ "kind": "blockReaderParity",
+ "updates": [],
+ "expected": {
+  "cases": [
+   {
+    "markdown": "a\rb",
+    "reading": [
+     {
+      "t": "paragraph",
+      "c": [
+       {
+        "x": "a\nb"
+       }
+      ]
+     }
+    ]
+   },
+   {
+    "markdown": "a\r\rb",
+    "reading": [
+     {
+      "t": "paragraph",
+      "c": [
+       {
+        "x": "a"
+       }
+      ]
+     },
+     {
+      "t": "paragraph",
+      "c": [
+       {
+        "x": "b"
+       }
+      ]
+     }
+    ]
+   },
+   {
+    "markdown": "a\r",
+    "reading": [
+     {
+      "t": "paragraph",
+      "c": [
+       {
+        "x": "a"
+       }
+      ]
+     }
+    ]
+   },
+   {
+    "markdown": "a\r\nb\rc",
+    "reading": [
+     {
+      "t": "paragraph",
+      "c": [
+       {
+        "x": "a\nb\nc"
+       }
+      ]
+     }
+    ]
+   },
+   {
+    "markdown": "# h\rtext",
+    "reading": [
+     {
+      "t": "heading",
+      "a": {
+       "level": 1
+      },
+      "c": [
+       {
+        "x": "h"
+       }
+      ]
+     },
+     {
+      "t": "paragraph",
+      "c": [
+       {
+        "x": "text"
+       }
+      ]
+     }
+    ]
+   },
+   {
+    "markdown": "- a\rb",
+    "reading": [
+     {
+      "t": "bulletList",
+      "c": [
+       {
+        "t": "listItem",
+        "c": [
+         {
+          "t": "paragraph",
+          "c": [
+           {
+            "x": "a\nb"
+           }
+          ]
+         }
+        ]
+       }
+      ]
+     }
+    ]
+   },
+   {
+    "markdown": "1. a\r2. b",
+    "reading": [
+     {
+      "t": "orderedList",
+      "a": {
+       "start": 1
+      },
+      "c": [
+       {
+        "t": "listItem",
+        "c": [
+         {
+          "t": "paragraph",
+          "c": [
+           {
+            "x": "a"
+           }
+          ]
+         }
+        ]
+       },
+       {
+        "t": "listItem",
+        "c": [
+         {
+          "t": "paragraph",
+          "c": [
+           {
+            "x": "b"
+           }
+          ]
+         }
+        ]
+       }
+      ]
+     }
+    ]
+   },
+   {
+    "markdown": "> a\r> b",
+    "reading": [
+     {
+      "t": "blockquote",
+      "c": [
+       {
+        "t": "paragraph",
+        "c": [
+         {
+          "x": "a\nb"
+         }
+        ]
+       }
+      ]
+     }
+    ]
+   },
+   {
+    "markdown": "```\na\rb\n```",
+    "reading": [
+     {
+      "t": "codeBlock",
+      "c": [
+       {
+        "x": "a\nb"
+       }
+      ]
+     }
+    ]
+   },
+   {
+    "markdown": "```\ra\r```",
+    "reading": [
+     {
+      "t": "codeBlock",
+      "c": [
+       {
+        "x": "a"
+       }
+      ]
+     }
+    ]
+   }
+  ]
+ }
+}

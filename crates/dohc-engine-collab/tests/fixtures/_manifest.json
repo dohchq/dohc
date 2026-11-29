@@ -98,6 +98,7 @@
   "surrogateProbe.json",
   "nestedFrontmatter.json",
   "markedOracle.json",
-  "readerParity.json"
+  "readerParity.json",
+  "blockReaderParity.json"
  ]
 }

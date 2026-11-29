@@ -1110,6 +1110,55 @@ mod tests {
     }
 
     #[test]
+    fn the_engine_reads_these_notes_block_for_block_as_the_editor_does() {
+        let path = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/fixtures/blockReaderParity.json"
+        );
+        let fixture: Value =
+            serde_json::from_slice(&std::fs::read(path).expect("generated fixture"))
+                .expect("fixture json");
+        let reading_of = |doc: &Ydoc| {
+            let body = doc.doc.get_or_insert_xml_fragment(ROOT_BODY);
+            let txn = doc.doc.transact();
+            let blocks: Vec<Value> = body
+                .children(&txn)
+                .flat_map(|child| runs_of(&xml_json(&txn, child)))
+                .collect();
+            normalized(&Value::Array(blocks))
+        };
+        for case in fixture["expected"]["cases"].as_array().expect("cases") {
+            let markdown = case["markdown"].as_str().expect("markdown");
+            let editor = normalized(&case["reading"]);
+            let folded = Ydoc::wire();
+            folded
+                .rewrite_content_to_markdown_for_fold(ContentKind::Richdoc, markdown)
+                .unwrap_or_else(|error| panic!("{markdown:?} folds: {error}"));
+            assert_eq!(reading_of(&folded), editor, "outside save {markdown:?}");
+            let canonical = folded.project_richdoc().expect("projects");
+            if canonical != markdown {
+                folded
+                    .preserve_folded_markdown_source(markdown)
+                    .unwrap_or_else(|error| panic!("{markdown:?} keeps its source: {error}"));
+                assert_eq!(
+                    folded.preserved_markdown_source(&canonical).as_deref(),
+                    Some(markdown),
+                    "{markdown:?} keeps its own bytes"
+                );
+            }
+            let reset = Ydoc::wire();
+            reset
+                .rewrite_content_to_markdown_as(
+                    ContentKind::Richdoc,
+                    markdown,
+                    MarkdownReading::Source,
+                )
+                .unwrap_or_else(|error| panic!("{markdown:?} reads as a file: {error}"));
+            assert_eq!(reading_of(&reset), editor, "file reading {markdown:?}");
+        }
+    }
+
+    #[test]
     fn an_outside_edit_with_code_inside_a_link_keeps_every_paragraph_formatted() {
         let markdown = "# Notes
 
