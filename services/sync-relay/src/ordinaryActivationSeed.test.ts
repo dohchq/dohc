@@ -23,12 +23,10 @@ const NOTE = {
 function engineSeedClient(format: 1 | 2) {
   return seedClientIds(NOTE, SEED.seedMomentId, SEED.seedBlobSha256)[format - 1]!;
 }
-/** The note's text when its base was written, as its file moments name it. */
 const BASE_TEXT = {
   projectedMarkdownSha256: createHash("sha256").update("Notes\n").digest("hex"),
   projectedMarkdownByteLength: 6,
 };
-/** The seed the engine writes a note's base under when it seeds it from the file moment `momentId`. */
 function fileSeedClient(format: 1 | 2, momentId = "created") {
   return seedClientIds(NOTE, momentId, BASE_TEXT.projectedMarkdownSha256)[format - 1]!;
 }
