@@ -214,10 +214,11 @@ export function bodyBlocks(segments: readonly Segment[]): Block[] {
   const blocks: Block[] = [];
   let words: Segment[] = [];
   const flush = () => {
-    const start = words.findIndex((segment) => !blank(segment));
-    let end = words.length - 1;
-    while (end > start && blank(words[end]!)) end -= 1;
-    if (start >= 0) {
+    const first = words.findIndex((segment) => !blank(segment));
+    if (first >= 0) {
+      const start = blocks.length > 0 ? first : 0;
+      let end = words.length - 1;
+      while (end > first && blank(words[end]!)) end -= 1;
       const kept = words.slice(start, end + 1);
       const trim = (index: number, edge: RegExp) => {
         const segment = kept[index]!;

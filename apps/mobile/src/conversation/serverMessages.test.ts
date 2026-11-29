@@ -220,6 +220,9 @@ describe("bodyBlocks", () => {
       { kind: "words", segments: [{ text: "    const x = 1;" }] },
       { kind: "files", files: [{ path: "a.pdf" }] },
     ]);
+    expect(bodyBlocks(bodySegments("    @[a.pdf] is here", []))).toEqual([
+      { kind: "words", segments: [{ text: "    " }, { file: "a.pdf" }, { text: " is here" }] },
+    ]);
   });
 
   it("keeps the words' own line breaks", () => {
