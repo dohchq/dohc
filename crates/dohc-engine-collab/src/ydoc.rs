@@ -188,6 +188,35 @@ pub fn new_note_schema_version(content_kind: ContentKind) -> u8 {
     }
 }
 
+fn format_two_relays() -> std::sync::MutexGuard<'static, std::collections::BTreeSet<String>> {
+    static RELAYS: std::sync::Mutex<std::collections::BTreeSet<String>> =
+        std::sync::Mutex::new(std::collections::BTreeSet::new());
+    RELAYS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+/// Records what `workspace_id`'s relay said on its last log page: whether
+/// every engine it serves reads format-2 notes.
+pub fn relay_vouches_format_two(workspace_id: &str, vouches: bool) {
+    if vouches {
+        format_two_relays().insert(workspace_id.to_owned());
+    } else {
+        format_two_relays().remove(workspace_id);
+    }
+}
+
+/// [`new_note_schema_version`] for a new note in `workspace_id`, which is 2
+/// only once the workspace's relay vouched for format 2 in this process. A
+/// workspace that doesn't sync, or whose relay is older, writes format 1.
+pub fn new_note_schema_version_in(workspace_id: &str, content_kind: ContentKind) -> u8 {
+    if format_two_relays().contains(workspace_id) {
+        new_note_schema_version(content_kind)
+    } else {
+        1
+    }
+}
+
 #[cfg(any(test, feature = "test-support"))]
 thread_local! {
     static WRITES_NEW_NOTES_IN_FORMAT_TWO_HERE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
@@ -1964,13 +1993,17 @@ impl Ydoc {
 
     /// Seed a never-opened Collection relation referrer through the outside
     /// grammar and exact-source proof before it can enter a lineage. The note
-    /// is written in [`new_note_schema_version`], or in format 1 where format
-    /// 2 does not hold it.
-    pub fn seed_collection_relation_markdown(&self, markdown: &str) -> Result<(), CollabError> {
+    /// is written in `schema_version`, or in format 1 where format 2 does not
+    /// hold it.
+    pub fn seed_collection_relation_markdown(
+        &self,
+        markdown: &str,
+        schema_version: u8,
+    ) -> Result<(), CollabError> {
         if !outside_markdown_is_allowlisted(markdown) {
             return Err(CollabError::MarkdownNotRepresentable);
         }
-        if new_note_schema_version(ContentKind::Richdoc) == 2 {
+        if schema_version == 2 {
             let staged = Ydoc::wire();
             staged.apply(&self.encode_full_state())?;
             let meta = staged.doc.get_or_insert_map(ROOT_META);

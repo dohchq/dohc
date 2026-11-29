@@ -77,7 +77,7 @@ test("@body-sequence-live an owner's desktop and two share pages join and split 
         relayExchangeKey: exchangeKey,
         publicViewerOrigin: sharedDatasetViewerOrigin,
       },
-      env: { DOHC_RELAY_BODY_SEQUENCE_NOTES: "1", ...formatTwo },
+      env: { DOHC_RELAY_BODY_SEQUENCE_NOTES: "1", DOHC_RELAY_ENGINE_API_MIN: "2", ...formatTwo },
     });
     closers.push(() => relay.stop());
     proxy.routeRelayTo(relay.baseUrl);

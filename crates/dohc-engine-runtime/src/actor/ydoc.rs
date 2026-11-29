@@ -73,7 +73,7 @@ pub struct YdocOpenState {
     /// when `seed_content` is; see [`dohc_engine_collab::seed_client_id`].
     pub seed_client_id: Option<u32>,
     /// The rich-document schema version the seed of `seed_content` is
-    /// written in; see [`dohc_engine_collab::new_note_schema_version`].
+    /// written in; see [`dohc_engine_collab::new_note_schema_version_in`].
     pub seed_schema_version: u8,
     pub artifact_assets: Vec<ArtifactAssetDescriptor>,
     pub seed_materialization_jobs: Vec<String>,
@@ -2655,7 +2655,8 @@ pub(super) fn ydoc_open_state_on_store(
     let seed = (content_kind != ContentKind::Scene && !lineage_existing)
         .then_some(head.as_ref())
         .flatten();
-    let seed_schema_version = dohc_engine_collab::new_note_schema_version(content_kind);
+    let seed_schema_version =
+        dohc_engine_collab::new_note_schema_version_in(&key.workspace_id, content_kind);
     let seed_client_id = seed.map(|snapshot| {
         dohc_engine_collab::seed_client_id(
             &key,

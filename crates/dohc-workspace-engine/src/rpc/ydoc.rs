@@ -374,7 +374,7 @@ struct YdocOpenResult {
     #[serde(skip_serializing_if = "Option::is_none")]
     seed_client_id: Option<u32>,
     /// Set to 2 when the client must seed in format 2; see
-    /// `dohc_engine_collab::new_note_schema_version`.
+    /// `dohc_engine_collab::new_note_schema_version_in`.
     #[serde(skip_serializing_if = "Option::is_none")]
     seed_schema_version: Option<u8>,
     /// Set instead of `seed_content` for a seed past the in-band cap: the

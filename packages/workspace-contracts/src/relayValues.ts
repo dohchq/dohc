@@ -44,6 +44,10 @@ export function relayUrlsMatch(left: string, right: string): boolean {
 export const RELAY_API_VERSION_HEADER = "x-dohc-api-version";
 export const RELAY_API_VERSION = 2;
 
+// Set to "1" by a relay that requires version 2 and admits format-2 notes. An engine writes new
+// notes in format 2 only under it. Keep the copy in `crates/dohc-engine-sync-http` equal.
+export const FORMAT_TWO_NOTES_HEADER = "x-dohc-format-two-notes";
+
 // Share-web and the relay have independent wire contracts. Never stamp the
 // relay version onto share-web requests, even when both counters are equal.
 export const SHARE_WEB_API_VERSION_HEADER = "x-dohc-share-web-api-version";

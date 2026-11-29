@@ -2741,6 +2741,7 @@ it.each([
   async (format, naming) => {
     vi.stubEnv("DOHC_ENGINE_NOTE_BODY_SEQUENCE", "1");
     vi.stubEnv("DOHC_ENGINE_NEW_NOTE_BODY_SEQUENCE", format === 2 ? "1" : "0");
+    vi.stubEnv("DOHC_RELAY_ENGINE_API_MIN", "2");
     harness.unnamedSeeds = naming === "names none";
     try {
       await withSelfHostProof(
