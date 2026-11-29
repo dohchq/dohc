@@ -109,6 +109,8 @@ export function baseSeedClientId(
   const seeded = (moment: unknown, blob: unknown) =>
     typeof moment === "string" &&
     moment.length > 0 &&
+    Buffer.byteLength(moment) <= 512 &&
+    !moment.includes("\0") &&
     typeof blob === "string" &&
     /^[0-9a-f]{64}$/.test(blob)
       ? (seedClientIds(document, moment, blob).find((id) => baseClientIds.includes(id)) ?? null)

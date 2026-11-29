@@ -522,9 +522,7 @@ it("enrolls a self-hosted document, resumes native activation, and publishes own
             ? enrollment!(request)
             : new URL(request.url).pathname === "/sync/live/named-tickets"
               ? routes!.handle(request)
-              : harness.unnamedSeeds && new URL(request.url).pathname.endsWith("/log")
-                ? withoutSeedNames(request).then(relayApp)
-                : relayApp(request),
+              : relayApp(request),
       maxBodyBytes: () => 8_000_000,
       oversized: () => new Response(null, { status: 404 }),
       failure: () => new Response(null, { status: 500 }),
@@ -1903,7 +1901,11 @@ async function openSelfHostProof(name: string) {
           ? serviceReplication(request)
           : new URL(request.url).pathname.endsWith("/live-host")
             ? enrollment!(request)
-            : relayApp(request),
+            : harness.unnamedSeeds &&
+                request.method === "POST" &&
+                new URL(request.url).pathname.endsWith("/log")
+              ? withoutSeedNames(request).then(relayApp)
+              : relayApp(request),
       maxBodyBytes: () => 8_000_000,
       oversized: () => new Response(null, { status: 404 }),
       failure: () => new Response(null, { status: 500 }),
@@ -2761,9 +2763,21 @@ it.each([
           );
           const { workspaceId, mainVersionId, objectId, lineageClaimId } = activation.binding;
           const document = { workspaceId, mainVersionId, objectId, lineageClaimId };
-          expect(
-            readOrdinaryActivationBasis((proof.storage as unknown as StorageContext).db, document),
-          ).toBeDefined();
+          const relay = (proof.storage as unknown as StorageContext).db;
+          const basis = readOrdinaryActivationBasis(relay, document);
+          expect(basis).toBeDefined();
+          const base = JSON.parse(
+            String(
+              relay
+                .prepare(
+                  "SELECT payload_json FROM sync_relay_log WHERE workspace_id=? AND relay_seq=?",
+                )
+                .get(workspaceId, basis!.base_relay_seq)!.payload_json,
+            ),
+          );
+          expect([typeof base.seedMomentId, typeof base.seedBlobSha256]).toEqual(
+            naming === "names it" ? ["string", "string"] : ["undefined", "undefined"],
+          );
           const rooms = createLiveRooms({
             storage: proof.storage,
             openSaver: proof.ownerFrameHost,
