@@ -1559,7 +1559,7 @@ fn apply_moment_append(
 
     if mode.ordinary()
         && conflicting_occupant.is_none()
-        && saved_on_replaced_claim(tx, envelope, payload)?
+        && merged_on_replaced_claim(tx, envelope, payload)?
     {
         return record_replaced_save(tx, envelope, payload, &remote_before);
     }
@@ -1943,6 +1943,34 @@ fn record_replaced_save(
         materialization_changes: Vec::new(),
         record_facts: None,
     })
+}
+
+fn merged_on_replaced_claim(
+    tx: &Transaction<'_>,
+    envelope: &ReplicationEnvelope,
+    payload: &MomentAppendPayload,
+) -> Result<bool, SyncError> {
+    let reference =
+        envelope.payload["settlementReference"]["record"]["binding"]["lineageClaimId"].as_str();
+    if !saved_on_replaced_claim(tx, envelope, payload)? {
+        return Ok(false);
+    }
+    if reference.is_none() && payload.moment_id.starts_with("moment-ydoc-apply-") {
+        return Ok(true);
+    }
+    tx.query_row(
+        "SELECT EXISTS(SELECT 1 FROM replication_log INDEXED BY replication_ydoc_origin_document \
+           WHERE workspace_id=?1 AND origin_id=?2 AND origin_seq<?5 AND op_kind='ydoc.update' \
+             AND json_extract(payload_json,'$.versionId')=?3 AND json_extract(payload_json,'$.objectId')=?4 \
+             AND apply_disposition='applied' AND (?6 IS NULL OR json_extract(payload_json,'$.lineageClaimId')=?6) \
+             AND origin_seq>(SELECT COALESCE(MAX(origin_seq),-1) FROM replication_log INDEXED BY replication_log_moment_object \
+               WHERE workspace_id=?1 AND origin_id=?2 AND origin_seq<?5 AND op_kind='moment.append' \
+                 AND json_extract(payload_json,'$.versionId')=?3 AND json_extract(payload_json,'$.objectId')=?4))",
+        params![envelope.workspace_id, envelope.origin_id, payload.version_id, payload.object_id,
+            envelope.origin_seq, reference],
+        |row| row.get(0),
+    )
+    .map_err(SyncError::corrupt)
 }
 
 fn saved_on_replaced_claim(
