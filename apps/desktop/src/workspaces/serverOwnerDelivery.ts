@@ -110,6 +110,7 @@ export function startServerOwnerDelivery(options: {
     workspaceId: string,
     documentIndex: number,
     signal: AbortSignal,
+    fresh: boolean,
   ): Promise<{ documentCount: number; acknowledged: boolean }>;
   /** One owner sync for each listed document, for a move waiting on them. True only when every one answered. */
   runTargetedPass?(
@@ -196,6 +197,7 @@ export function startServerOwnerDelivery(options: {
           workspaceId,
           index,
           AbortSignal.any([lifetime.signal, AbortSignal.timeout(options.attemptTimeoutMs)]),
+          waiting !== undefined,
         )
         .finally(() => waiting?.forEach((answer) => answer()));
       if (lifetime.signal.aborted) return { documentCount: 0, acknowledged: false };

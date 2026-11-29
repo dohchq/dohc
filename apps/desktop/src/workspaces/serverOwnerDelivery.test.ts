@@ -652,3 +652,31 @@ it("answers a wait at once when its signal aborts, and drops it so later passes 
   expect(runPass).toHaveBeenCalledTimes(2);
   await owner.stop();
 });
+
+it("answers a wait only after a pass that read the server's listing fresh, so a note the server just retired is released", async () => {
+  vi.useFakeTimers();
+  let serverLists = true,
+    cached = true,
+    released = false;
+  const runPass = vi.fn(
+    async (_workspaceId: string, _index: number, _signal: AbortSignal, fresh?: boolean) => {
+      if (fresh) cached = serverLists;
+      released = !cached;
+      return { documentCount: 1, acknowledged: false };
+    },
+  );
+  const owner = startServerOwnerDelivery({
+    workspaceIds: () => ["workspace"],
+    attemptTimeoutMs: 5000,
+    retryDelayMs: 1000,
+    runPass,
+    onError: vi.fn(),
+  });
+  await vi.advanceTimersByTimeAsync(0);
+  serverLists = false;
+  const waited = owner.passed("workspace", new AbortController().signal);
+  await vi.advanceTimersByTimeAsync(1);
+  await waited;
+  expect(released).toBe(true);
+  await owner.stop();
+});
