@@ -1855,14 +1855,18 @@ type Copy = {
 };
 
 /**
- * A copy of the whole note to try a write on. It keeps the content of what it held from the start
- * when the trial deletes it: Yjs merges that with the deleted items next to it one by one, which
- * takes seconds for letters written apart. The trial's change holds only new items, and those it
- * still collects, so the change is the one the note would make.
+ * A copy of the whole note to try a write on. It keeps the content of the letters and marks it held
+ * from the start when the trial deletes them: Yjs merges those with the deleted items next to them
+ * one by one, which takes seconds for letters written apart. The trial's change holds only new
+ * items, and those it still collects, as it collects every element with what the trial wrote in
+ * it, so the change is the one the note would make.
  */
 function copyOfNote({ sequence, reader }: BodyWriting, transactions: readonly Transform[]): Copy {
   let held = new Map<number, number>();
-  const copy = new Y.Doc({ gcFilter: (item) => item.id.clock >= (held.get(item.id.client) ?? 0) });
+  const copy = new Y.Doc({
+    gcFilter: (item) =>
+      item.content instanceof Y.ContentType || item.id.clock >= (held.get(item.id.client) ?? 0),
+  });
   Y.applyUpdate(copy, Y.encodeStateAsUpdate(sequence.doc!));
   held = Y.decodeStateVector(Y.encodeStateVector(copy));
   copy.clientID = sequence.doc!.clientID;
