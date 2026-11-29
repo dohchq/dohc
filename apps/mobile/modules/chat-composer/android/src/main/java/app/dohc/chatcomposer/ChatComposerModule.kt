@@ -1,6 +1,11 @@
 package app.dohc.chatcomposer
 
+import android.content.ClipboardManager
 import android.content.Context
+import android.net.Uri
+import android.webkit.MimeTypeMap
+import java.io.File
+import java.util.UUID
 import android.graphics.Color
 import android.os.Build
 import android.text.Editable
@@ -48,7 +53,7 @@ class ChatComposerModule : Module() {
   override fun definition() = ModuleDefinition {
     Name("ChatComposer")
     View(ChatComposerView::class) {
-      Events("onChangeText", "onContentHeight")
+      Events("onChangeText", "onContentHeight", "onPastePictures")
       Prop("placeholder") { view: ChatComposerView, value: String -> view.field.hint = value }
       Prop("fieldLabel") { view: ChatComposerView, value: String -> view.label = value }
       Prop("editable") { view: ChatComposerView, value: Boolean -> view.setEditable(value) }
@@ -59,6 +64,7 @@ class ChatComposerModule : Module() {
       Prop("clearIf") { view: ChatComposerView, value: ClearRequest -> view.clearIf(value.revision, value.token) }
       Prop("replaceIf") { view: ChatComposerView, value: ReplaceRequest -> view.replaceIf(value) }
       Prop("initialText") { view: ChatComposerView, value: String -> view.seed(value) }
+      Prop("acceptsPictures") { view: ChatComposerView, value: Boolean -> view.field.acceptsPictures = value }
     }
   }
 }
@@ -77,6 +83,43 @@ private fun boundary(text: CharSequence, at: Int): Boolean =
 class ComposerEditText(context: Context) : EditText(context) {
   // TextView's constructor moves the selection before this is set; the call then finds it null.
   var onEditingState: (() -> Unit)? = null
+  /** Paste takes pictures as files, for a chat that takes them, and hands their copies to `onPastePictures`. */
+  var acceptsPictures = false
+  var onPastePictures: ((List<String>) -> Unit)? = null
+
+  override fun onTextContextMenuItem(id: Int): Boolean {
+    if (acceptsPictures && (id == android.R.id.paste || id == android.R.id.pasteAsPlainText)) {
+      val pictures = pastedPictures()
+      if (pictures.isNotEmpty()) {
+        onPastePictures?.invoke(pictures)
+        return true
+      }
+    }
+    return super.onTextContextMenuItem(id)
+  }
+
+  private fun pastedPictures(): List<String> {
+    val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager ?: return emptyList()
+    val clip = clipboard.primaryClip ?: return emptyList()
+    val folder = File(context.cacheDir, "dohc-paste").apply { mkdirs() }
+    val resolver = context.contentResolver
+    return (0 until clip.itemCount).mapNotNull { index ->
+      val uri = clip.getItemAt(index).uri ?: return@mapNotNull null
+      val type = resolver.getType(uri) ?: return@mapNotNull null
+      if (!type.startsWith("image/")) return@mapNotNull null
+      val extension = MimeTypeMap.getSingleton().getExtensionFromMimeType(type) ?: "png"
+      val id = UUID.randomUUID().toString().replace("-", "").take(14)
+      val file = File(folder, "image-$id.$extension")
+      try {
+        resolver.openInputStream(uri)?.use { input -> file.outputStream().use { input.copyTo(it) } }
+          ?: return@mapNotNull null
+        Uri.fromFile(file).toString()
+      } catch (_: Exception) {
+        file.delete()
+        null
+      }
+    }
+  }
 
   override fun onSelectionChanged(selStart: Int, selEnd: Int) {
     super.onSelectionChanged(selStart, selEnd)
@@ -126,6 +169,7 @@ class ChatComposerView(context: Context, appContext: AppContext) : ExpoView(cont
   private var reportedHeight = 0f
   private val onChangeText by EventDispatcher()
   private val onContentHeight by EventDispatcher()
+  private val onPastePictures by EventDispatcher()
   private val density = resources.displayMetrics.density
 
   /** What a report says of the field, apart from its text, which only changes with `revision`. A composing start of -1
@@ -164,6 +208,7 @@ class ChatComposerView(context: Context, appContext: AppContext) : ExpoView(cont
       }
     })
     field.onEditingState = { if (!quiet) report() }
+    field.onPastePictures = { uris -> onPastePictures(mapOf("uris" to uris)) }
     addView(field, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
   }
 

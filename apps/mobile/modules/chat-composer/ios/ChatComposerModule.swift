@@ -25,7 +25,7 @@ public final class ChatComposerModule: Module {
   public func definition() -> ModuleDefinition {
     Name("ChatComposer")
     View(ChatComposerView.self) {
-      Events("onChangeText", "onContentHeight")
+      Events("onChangeText", "onContentHeight", "onPastePictures")
       Prop("placeholder") { (view: ChatComposerView, value: String) in view.setPlaceholder(value) }
       Prop("fieldLabel") { (view: ChatComposerView, value: String) in view.textView.accessibilityLabel = value }
       Prop("editable") { (view: ChatComposerView, value: Bool) in view.textView.isEditable = value }
@@ -34,6 +34,7 @@ public final class ChatComposerModule: Module {
       Prop("clearIf") { (view: ChatComposerView, value: ClearRequest) in view.clear(if: value) }
       Prop("replaceIf") { (view: ChatComposerView, value: ReplaceRequest) in view.replace(if: value) }
       Prop("initialText") { (view: ChatComposerView, value: String) in view.seed(value) }
+      Prop("acceptsPictures") { (view: ChatComposerView, value: Bool) in view.textView.acceptsPictures = value }
     }
   }
 }
@@ -59,6 +60,36 @@ private func boundary(_ text: NSString, _ at: Int) -> Bool {
 /// the text, as when it commits exactly what it composed, and the delegate hears nothing of that.
 final class ComposerTextView: UITextView {
   var onMarkedText: (() -> Void)?
+  /// Paste takes pictures as files, for a chat that takes them, and hands their copies to `onPastePictures`.
+  var acceptsPictures = false
+  var onPastePictures: (([String]) -> Void)?
+
+  /// Only asks whether the pasteboard has pictures: reading them here would show iOS's paste prompt on every menu.
+  override func canPerformAction(_ action: Selector, withSender sender: Any?) -> Bool {
+    if action == #selector(paste(_:)) && acceptsPictures && UIPasteboard.general.hasImages { return true }
+    return super.canPerformAction(action, withSender: sender)
+  }
+
+  override func paste(_ sender: Any?) {
+    guard acceptsPictures, UIPasteboard.general.hasImages, let images = UIPasteboard.general.images else {
+      super.paste(sender)
+      return
+    }
+    let folder = FileManager.default.temporaryDirectory.appendingPathComponent("dohc-paste", isDirectory: true)
+    try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+    var uris: [String] = []
+    for image in images {
+      guard let data = image.pngData() else { continue }
+      let id = UUID().uuidString.lowercased().replacingOccurrences(of: "-", with: "").prefix(14)
+      let file = folder.appendingPathComponent("image-\(id).png")
+      if (try? data.write(to: file)) != nil { uris.append(file.absoluteString) }
+    }
+    if uris.isEmpty {
+      super.paste(sender)
+    } else {
+      onPastePictures?(uris)
+    }
+  }
 
   override func setMarkedText(_ markedText: String?, selectedRange: NSRange) {
     super.setMarkedText(markedText, selectedRange: selectedRange)
@@ -102,6 +133,7 @@ final class ChatComposerView: ExpoView, UITextViewDelegate, UIGestureRecognizerD
   private let inset: CGFloat = 11
   let onChangeText = EventDispatcher()
   let onContentHeight = EventDispatcher()
+  let onPastePictures = EventDispatcher()
 
   required init(appContext: AppContext? = nil) {
     super.init(appContext: appContext)
@@ -115,6 +147,7 @@ final class ChatComposerView: ExpoView, UITextViewDelegate, UIGestureRecognizerD
     // A status-bar tap scrolls the conversation, as React Native's own text view leaves it to.
     textView.scrollsToTop = false
     textView.delegate = self
+    textView.onPastePictures = { [weak self] uris in self?.onPastePictures(["uris": uris]) }
     textView.onMarkedText = { [weak self] in
       guard let self = self, !self.quiet else { return }
       self.report()
