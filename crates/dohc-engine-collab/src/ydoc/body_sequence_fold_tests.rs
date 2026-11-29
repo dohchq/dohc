@@ -80,7 +80,7 @@ fn each_shared_fold_reads_as_its_document_after() {
             }
             if let Some(peer) = &fold.peer {
                 let merged = beside_its_peer(fold, peer);
-                if merged.as_deref() != Ok(peer.merged.as_str()) {
+                if !matches!(&merged, Ok(text) if *text == peer.merged) {
                     differing.push(format!("{} beside its peer: {merged:?}", fold.name));
                 }
             }
