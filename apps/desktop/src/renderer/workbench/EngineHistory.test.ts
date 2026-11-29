@@ -42,6 +42,14 @@ describe("engineMomentSummary", () => {
     const restored = moment({ id: "m1", summary: "Restored notes/plan.md" });
     expect(engineMomentSummary(restored)).toBe("Restored notes/plan");
     expect(fileMomentSummary(restored)).toBe("Restored notes/plan");
+    const moved = moment({ id: "m2", summary: "Renamed old/plan.md to new/plan.md" });
+    expect(engineMomentSummary(moved)).toBe("Renamed old/plan to new/plan");
+    const linked = moment({
+      id: "m3",
+      path: "guide.md",
+      summary: "Updated links to guide.md.notes.md in v2.0",
+    });
+    expect(fileMomentSummary(linked)).toBe("Updated links to guide.md.notes in v2.0");
   });
 
   it("names only the admitted after path for a rename", () => {

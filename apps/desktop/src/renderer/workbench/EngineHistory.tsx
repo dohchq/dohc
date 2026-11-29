@@ -112,12 +112,11 @@ export function HistoryPaused(props: { testId: string; className?: string }) {
   );
 }
 
-function writtenSummary(summary: string, path: string): string {
-  const written = basenameOf(path);
-  const at = summary.lastIndexOf(written);
-  return at < 0
-    ? summary
-    : `${summary.slice(0, at)}${fileDisplayName(path)}${summary.slice(at + written.length)}`;
+function writtenSummary(summary: string): string {
+  return summary.replace(
+    /\S+\.\S+/gu,
+    (word) => `${dirnameOf(word) ? `${dirnameOf(word)}/` : ""}${fileDisplayName(word)}`,
+  );
 }
 
 // The list label for one moment: its real engine summary when it has one,
@@ -132,7 +131,7 @@ export function engineMomentSummary(
   if (moment.origin === "restore" && moment.correlationId?.startsWith("restore-agent-run-")) {
     return "Undid agent run";
   }
-  if (moment.summary) return writtenSummary(moment.summary, moment.path);
+  if (moment.summary) return writtenSummary(moment.summary);
   if (moment.operation === "rename") return `Renamed to ${fileDisplayName(moment.path)}`;
   if (moment.operation === "delete") return `Deleted ${fileDisplayName(moment.path)}`;
   if (moment.contentKind === "binary") {
@@ -720,7 +719,7 @@ export function OriginMark(props: { moment: CreditedMoment }) {
 export function fileMomentSummary(
   moment: Pick<EngineMomentRecord, "summary" | "operation" | "path">,
 ): string {
-  if (moment.summary) return writtenSummary(moment.summary, moment.path);
+  if (moment.summary) return writtenSummary(moment.summary);
   if (moment.operation === "rename") return `Renamed to ${fileDisplayName(moment.path)}`;
   return moment.operation === "delete" ? "Deleted" : "Edited";
 }
@@ -914,8 +913,8 @@ function WorkspaceMomentLine(props: { moment: EngineMomentRecord; fileOnly?: boo
       : engineMomentSummary(moment);
   const named =
     summary !== null &&
-    (!moment.summary || moment.summary.includes(basenameOf(moment.path))) &&
-    summary.includes(name)
+    summary.includes(name) &&
+    (!moment.summary || moment.summary.split(/[\s/]/u).includes(basenameOf(moment.path)))
       ? name
       : null;
   const folder = summary === null ? dirnameOf(moment.path) : "";
