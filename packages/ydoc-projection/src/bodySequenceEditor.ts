@@ -523,7 +523,10 @@ export function bodySequencePlugin(options: BodySequenceOptions): Plugin<readonl
       if (showsWhatStands && !showsWhatStands(unwritten ? unwritten.before : state.doc))
         return false;
       if (transaction.getMeta(fixTablesKey)) return false;
-      return transaction.steps.every((step, at) => keepsPairs(step, transaction.docs[at]!));
+      if (transaction.steps.every((step, at) => keepsPairs(step, transaction.docs[at]!)))
+        return true;
+      options.unwritten?.("unwritable");
+      return false;
     },
     props: {
       handleKeyDown: keydownHandler({
