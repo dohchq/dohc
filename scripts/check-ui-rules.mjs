@@ -8,6 +8,7 @@ import { pathToFileURL } from "node:url";
 const repoRoot = resolve(import.meta.dirname, "..");
 const allowlistPath = "scripts/ui-rules-allowlist.json";
 const renderer = "apps/desktop/src/renderer/";
+const collectionViews = "packages/collection-views/src/";
 const { typescriptLanguage, tsxLanguage } = createRequire(
   join(repoRoot, "apps/desktop/package.json"),
 )("@codemirror/lang-javascript");
@@ -40,6 +41,38 @@ export function isRendererSource(path) {
     path !== `${renderer}editor/testDocs.ts`
   );
 }
+
+export function isUiSource(path) {
+  return (
+    isRendererSource(path) ||
+    (path.startsWith(collectionViews) &&
+      /\.tsx?$/u.test(path) &&
+      !/\.(?:test|spec)\./u.test(path) &&
+      !path.endsWith("/testSupport.ts"))
+  );
+}
+
+const classRules = [
+  [
+    "transition-all",
+    /(?<![\w-])transition-all(?![\w-])/gu,
+    "Name the properties, such as transition-colors.",
+  ],
+  ["uppercase", /(?<![\w-])uppercase(?![\w-])/gu, "Use sentence case."],
+  ["fractional-text", /(?<![\w-])text-\[\d+\.\d+px\]/gu, "Use a whole size from the type scale."],
+  [
+    "raw-shadow",
+    /(?<![\w-])(?:inset-|drop-)?shadow-\[(?![^\]]*var\(--)[^\]]*\]/gu,
+    "Build the shadow from a var(--dohc-*) token.",
+  ],
+];
+const hints = {
+  "raw-hex": "Use interface tokens.",
+  palette: "Use interface tokens.",
+  backdrop: "Remove blur.",
+  "icon-library": "Use lucide-react.",
+  ...Object.fromEntries(classRules.map(([rule, , hint]) => [rule, hint])),
+};
 
 const isComment = (node) => node?.name === "LineComment" || node?.name === "BlockComment";
 function sibling(node, direction) {
@@ -165,6 +198,8 @@ export function scanSource(path, source) {
     /(?<![\w-])backdrop-blur(?:-[\w.]+|-\[[^\]]+\])?(?![\w-])|(?:-webkit-)?backdrop-filter(?=["']?\s*:|["'`]\s*,)|\b(?:backdropFilter|WebkitBackdropFilter)(?=["']?\s*(?:[:,}]|=(?![=>])))/gu,
   ))
     add(match.index, "backdrop", match[0]);
+  for (const [rule, pattern] of classRules)
+    for (const match of uncommented.matchAll(pattern)) add(match.index, rule, match[0]);
   return findings;
 }
 
@@ -173,13 +208,13 @@ export function checkUiRules(root, allowlist) {
   const counts = {};
   const violations = allowlist?.violations;
   const isRecord = (value) => value !== null && typeof value === "object" && !Array.isArray(value);
-  const rules = new Set(["raw-hex", "palette", "backdrop", "icon-library"]);
+  const rules = new Set(Object.keys(hints));
   if (!isRecord(allowlist) || !isRecord(violations))
     return { failures: [`${allowlistPath}: invalid violations map.`], counts };
   for (const [path, entries] of Object.entries(violations)) {
-    if (!isRendererSource(path) || !isRecord(entries) || !Object.keys(entries).length) {
+    if (!isUiSource(path) || !isRecord(entries) || !Object.keys(entries).length) {
       failures.push(
-        `${allowlistPath}: invalid entry ${path}. Use a renderer source path and rule counts.`,
+        `${allowlistPath}: invalid entry ${path}. Use a scanned source path and rule counts.`,
       );
       continue;
     }
@@ -190,9 +225,11 @@ export function checkUiRules(root, allowlist) {
         );
     }
   }
-  const paths = globSync(`${renderer}**/*.{ts,tsx}`, { cwd: root })
+  const paths = globSync([`${renderer}**/*.{ts,tsx}`, `${collectionViews}**/*.{ts,tsx}`], {
+    cwd: root,
+  })
     .map((path) => path.replaceAll("\\", "/"))
-    .filter(isRendererSource)
+    .filter(isUiSource)
     .sort();
   for (const path of paths) {
     const findings = scanSource(path, readFileSync(join(root, path), "utf8"));
@@ -203,7 +240,7 @@ export function checkUiRules(root, allowlist) {
       const allowed = Number.isSafeInteger(expected) && expected > 0 ? expected : 0;
       if (fileCounts[finding.rule] > allowed)
         failures.push(
-          `${path}:${finding.line}: ${finding.rule}: ${finding.value} (count exceeds ${allowed}). Use interface tokens and lucide-react; remove blur.`,
+          `${path}:${finding.line}: ${finding.rule}: ${finding.value} (count exceeds ${allowed}). ${hints[finding.rule]}`,
         );
     }
   }

@@ -1,5 +1,6 @@
-import { activityPin } from "../src/testPins";
+import { activityPin, settingsNavPin, settingsSectionPin } from "../src/testPins";
 import { DOCUMENT_END } from "./helpers/keys";
+import { BUDGET, ITINERARY_MONTH, uiAuditSeed } from "./fixtures/uiAuditSeed";
 import { expect, test } from "@playwright/test";
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
@@ -12,20 +13,22 @@ import {
   currentUiAuditBundles,
   readUiAuditBuildProvenance,
 } from "../scripts/ui-audit-build-provenance.mjs";
-import { expectedUiAuditShots } from "../scripts/validate-ui-audit.mjs";
+import { expectedUiAuditShots, uiAuditSurfaces } from "../scripts/validate-ui-audit.mjs";
 import {
   cleanupDesktopWorkspace,
   createTempWorkspace,
   explorerRow,
+  openExplorerHome,
   openWorkspaceFromFirstRun,
   revealExplorerPath,
   writeWorkspaceFiles,
 } from "./helpers/workspace";
 
-// UI-audit harness (@ui-audit): captures screenshots of the main surfaces in
-// light + dark for design polish passes. Not a regression test — it only runs
-// when UI_AUDIT_SHOT_DIR names the output directory, and is skipped otherwise
-// (including CI).
+// UI-audit harness (@ui-audit): captures every surface in uiAuditSurfaces in
+// light and dark, as <surface>-light.png and <surface>-dark.png, for design
+// passes. Not a regression test. Run it with `pnpm --filter desktop
+// capture:ui-audit` on a clean commit; capture-ui-audit.mjs says where the
+// screenshots go. Skipped unless UI_AUDIT_SHOT_DIR is set (including in CI).
 
 const SHOT_DIR = process.env.UI_AUDIT_SHOT_DIR ?? "";
 test.skip(SHOT_DIR === "", "set UI_AUDIT_SHOT_DIR to capture UI audit screenshots");
@@ -155,13 +158,15 @@ Created doc,860,0.18
 Invited agent,340,0.07
 `;
 
-async function shot(page: Page, name: string): Promise<void> {
+async function shot(page: Page, fileName: string): Promise<void> {
   if (!activeCapture) throw new Error("UI audit capture is not active");
-  const fileName = `${name}.png`;
   if (activeCapture.shots.some((shot) => shot.name === fileName)) {
     throw new Error(`duplicate UI audit screenshot: ${fileName}`);
   }
-  const bytes = await page.screenshot({ path: join(SHOT_DIR, fileName) });
+  const bytes = await page.screenshot({
+    path: join(SHOT_DIR, fileName),
+    animations: "disabled",
+  });
   activeCapture.shots.push({
     name: fileName,
     sha256: createHash("sha256").update(bytes).digest("hex"),
@@ -173,17 +178,22 @@ async function setTheme(page: Page, theme: "light" | "dark"): Promise<void> {
   await page.evaluate(async (value) => {
     document.documentElement.setAttribute("data-theme", value);
     // Force a style flush and wait two frames so the screenshot can't capture
-    // stale compositor tiles of the (heavy) document pane — under xvfb
-    // software rendering a blind timeout races the repaint and intermittently
-    // yields a light-themed editor inside dark chrome.
+    // stale compositor tiles of the (heavy) document pane under xvfb.
     void getComputedStyle(document.body).backgroundColor;
     await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
   }, theme);
-  await page.waitForTimeout(150);
+}
+
+async function shoot(page: Page, surface: string): Promise<void> {
+  if (!uiAuditSurfaces.includes(surface)) throw new Error(`unlisted UI audit surface: ${surface}`);
+  await shot(page, `${surface}-light.png`);
+  await setTheme(page, "dark");
+  await shot(page, `${surface}-dark.png`);
+  await setTheme(page, "light");
 }
 
 test("@ui-audit capture baseline screenshots", async () => {
-  test.setTimeout(240_000);
+  test.setTimeout(480_000);
   const captureCommit = git(["rev-parse", "HEAD"]);
   if (git(["status", "--porcelain"]) !== "") {
     throw new Error("commit the worktree before capturing UI audit evidence");
@@ -212,6 +222,7 @@ test("@ui-audit capture baseline screenshots", async () => {
       { path: "notes/meeting-2026-07-08.md", contents: MEETING_DOC },
       { path: "research/competitors.md", contents: RESEARCH_DOC },
       { path: "data/funnel.csv", contents: CSV_FILE },
+      ...uiAuditSeed,
     ]);
 
     desktop = await launchDesktopApp({ workspace: temp });
@@ -221,128 +232,92 @@ test("@ui-audit capture baseline screenshots", async () => {
       .getByTestId("workspace-manager")
       .getByRole("button", { name: "Open folder", exact: true });
     await openFolder.waitFor({ state: "visible", timeout: 8_000 });
-    await shot(page, "01-first-run-light");
-    await setTheme(page, "dark");
-    await shot(page, "01-first-run-dark");
-    await setTheme(page, "light");
+    await shoot(page, "01-first-run");
     await openWorkspaceFromFirstRun(page, temp);
 
     await expect(explorerRow(page, "notes")).toBeVisible();
-    await shot(page, "02-shell-explorer-light");
+    await shoot(page, "02-shell-explorer");
 
     await explorerRow(page, "notes").click();
     await explorerRow(page, "notes/product-plan.md").click();
-    await expect(page.getByTestId("markdown-editor")).toBeVisible({
-      timeout: 20_000,
-    });
-    await page.waitForTimeout(800);
-    await shot(page, "03-editor-doc-light");
-
-    await setTheme(page, "dark");
-    await shot(page, "04-editor-doc-dark");
-    await setTheme(page, "light");
-
     const editor = page.getByTestId("markdown-editor");
+    await expect(editor.locator("table")).toBeVisible({ timeout: 20_000 });
+    await expect(editor.getByText("export async function capture")).toBeVisible();
+    await shoot(page, "03-editor-doc");
+
     const paragraph = editor.getByText("dohc turns messy work", { exact: false });
     await paragraph.click({ clickCount: 3 });
-    await page.waitForTimeout(400);
-    await shot(page, "05-editor-bubble-menu-light");
+    await expect(page.locator(".dohc-bubble-menu")).toBeVisible();
+    await shoot(page, "05-editor-bubble-menu");
 
     await editor.click();
     await page.keyboard.press(DOCUMENT_END);
     await page.keyboard.press("Enter");
     await page.keyboard.type("/", { delay: 50 });
-    await page.waitForTimeout(400);
-    await shot(page, "06-editor-slash-menu-light");
+    await expect(page.locator(".dohc-slash-menu")).toBeVisible();
+    await shoot(page, "06-editor-slash-menu");
     await page.keyboard.press("Escape");
     await page.keyboard.press("Backspace");
 
     await page.getByTestId(activityPin("search")).click();
-    const searchInput = page.locator('input[type="search"], input[placeholder*="earch"]').first();
-    await searchInput.waitFor({ state: "visible", timeout: 5_000 });
-    await searchInput.fill("agent");
-    await page.waitForTimeout(1_200);
-    await shot(page, "07-search-light");
+    await page.getByTestId("search-input").fill("agent");
+    await expect(page.getByTestId("search-result-row").first()).toBeVisible({ timeout: 10_000 });
+    await shoot(page, "07-search");
 
     await page.getByTestId(activityPin("chats")).click();
-    await page.waitForTimeout(800);
-    await shot(page, "08-chats-light");
-    await setTheme(page, "dark");
-    await shot(page, "08-chats-dark");
-    await setTheme(page, "light");
+    await expect(page.getByTestId("chats-view")).toBeVisible();
+    await shoot(page, "08-chats");
     // Back to Search so later shots keep their earlier composition.
     await page.getByTestId(activityPin("search")).click();
 
     await page.getByTestId(activityPin("graph")).click();
-    await page.waitForTimeout(1_000);
-    await shot(page, "09-graph-light");
+    await expect(page.getByTestId("graph-file-row").first()).toBeVisible({ timeout: 10_000 });
+    await shoot(page, "09-graph");
 
     await page.getByTestId(activityPin("history")).click();
-    await page.waitForTimeout(800);
-    await shot(page, "10-history-light");
+    await expect(page.getByTestId("engine-moment-open").first()).toBeVisible({ timeout: 10_000 });
+    await shoot(page, "10-history");
 
-    // (Slots 11 and 12 stay vacant so later shot names keep matching earlier
-    // audit runs.)
+    // Slots 04, 11, 12 and 17 stay vacant so later names match earlier runs.
 
     await page.keyboard.press("ControlOrMeta+k");
-    await page.waitForTimeout(400);
-    await shot(page, "13-command-palette-light");
+    await expect(page.getByTestId("command-palette")).toBeVisible();
+    await shoot(page, "13-command-palette");
     await page.keyboard.press("Escape");
 
     await page.keyboard.press("ControlOrMeta+p");
-    await page.waitForTimeout(400);
-    await shot(page, "14-quick-open-light");
+    await expect(page.getByTestId("quick-open")).toBeVisible();
+    await shoot(page, "14-quick-open");
     await page.keyboard.press("Escape");
 
+    const settings = page.getByTestId("settings-dialog");
     await page.getByTestId(activityPin("settings")).click();
-    await page.waitForTimeout(600);
-    await shot(page, "15-settings-light");
-    await setTheme(page, "dark");
-    await shot(page, "15-settings-dark");
-    await setTheme(page, "light");
+    await expect(page.locator('[data-testid^="settings-section-"]').first()).toBeVisible();
+    await shoot(page, "15-settings");
     await page.keyboard.press("Escape");
+    await expect(settings).toHaveCount(0);
 
     await page.getByTestId(activityPin("explorer")).click();
     await explorerRow(page, "data").click();
     await explorerRow(page, "data/funnel.csv").click();
-    await page.waitForTimeout(1_000);
-    await shot(page, "16-csv-light");
-
-    await explorerRow(page, "notes/product-plan.md").click();
-    await expect(page.getByTestId("markdown-editor")).toBeVisible({
-      timeout: 20_000,
-    });
-    await page.waitForTimeout(500);
-    await setTheme(page, "dark");
-    await shot(page, "17-shell-dark");
-    await setTheme(page, "light");
+    await expect(page.getByTestId("csv-cell").first()).toBeVisible({ timeout: 10_000 });
+    await shoot(page, "16-csv");
 
     await page.keyboard.press("ControlOrMeta+n");
     await expect(page.getByLabel("Page title")).toBeFocused();
-    await shot(page, "18-new-page-light");
+    await shoot(page, "18-new-page");
     await page.keyboard.press("ControlOrMeta+w");
 
     await page.getByTestId(activityPin("settings")).click();
-    await page.waitForTimeout(500);
-    const appearanceNav = page.getByRole("button", { name: /appearance/i }).first();
-    await appearanceNav.waitFor({ state: "visible", timeout: 3_000 });
-    await appearanceNav.click();
-    await page.waitForTimeout(400);
-    await shot(page, "19-settings-appearance-light");
+    await page.getByTestId(settingsNavPin("appearance")).click();
+    await expect(page.getByTestId(settingsSectionPin("appearance"))).toBeVisible();
+    await shoot(page, "19-settings-appearance");
     await page.keyboard.press("Escape");
+    await expect(settings).toHaveCount(0);
 
-    if (
-      !(await explorerRow(page, "notes")
-        .isVisible()
-        .catch(() => false))
-    ) {
-      await page.getByTestId(activityPin("explorer")).click();
-    }
     await revealExplorerPath(page, "notes/product-plan.md");
     await explorerRow(page, "notes/product-plan.md").click();
-    await expect(page.getByTestId("markdown-editor")).toBeVisible({
-      timeout: 20_000,
-    });
+    await expect(editor).toBeVisible({ timeout: 20_000 });
     await page.getByTestId("properties-panel").waitFor({ state: "visible", timeout: 5_000 });
     const propertyKeys = page.getByTestId("property-key");
     await expect(propertyKeys).toHaveCount(3);
@@ -352,8 +327,114 @@ test("@ui-audit capture baseline screenshots", async () => {
     const statusIndex = propertyNames.indexOf("status");
     expect(statusIndex).toBeGreaterThanOrEqual(0);
     await expect(page.getByTestId("property-value").nth(statusIndex)).toHaveValue("In progress");
-    await page.waitForTimeout(500);
-    await shot(page, "20-properties-panel-light");
+    await shoot(page, "20-properties-panel");
+
+    await revealExplorerPath(page, "Itinerary");
+    await expect(explorerRow(page, "Itinerary")).toHaveAttribute("data-collection", "true");
+    await explorerRow(page, "Itinerary").click();
+    const view = (name: string) =>
+      page.getByTestId("collection-view-switcher").getByRole("button", { name, exact: true });
+    await expect(page.getByRole("button", { name: "Open Kaiseki dinner" })).toBeVisible({
+      timeout: 20_000,
+    });
+    await shoot(page, "21-collection-table");
+    await view("Board").click();
+    await expect(page.locator('[role="listitem"][aria-label="Kaiseki dinner"]')).toBeVisible();
+    await shoot(page, "22-collection-board");
+    await view("Calendar").click();
+    const calendar = page.locator(".dohc-collection-calendar");
+    const month = calendar.getByText(ITINERARY_MONTH, { exact: true });
+    const goToMonth = calendar.getByRole("button", { name: `Go to ${ITINERARY_MONTH}` });
+    await expect(calendar.locator(".rbc-month-view")).toBeVisible();
+    await expect(month.or(goToMonth)).toBeVisible();
+    await shoot(page, "23-collection-calendar-opened");
+    if (await goToMonth.isVisible()) await goToMonth.click();
+    await expect(month).toBeVisible();
+    await expect(calendar.locator(".rbc-event").filter({ hasText: "Tea ceremony" })).toBeVisible();
+    await shoot(page, "24-collection-calendar-records");
+
+    // The text menu (cut, copy, spelling) is a native menu that page
+    // screenshots cannot show; the Explorer's own menu stands in for it.
+    const explorerMenu = page.getByTestId("explorer-menu");
+    await revealExplorerPath(page, "Trip to Kyoto.md");
+    await explorerRow(page, "Trip to Kyoto.md").click({ button: "right" });
+    await expect(explorerMenu.getByRole("menuitem").first()).toBeFocused();
+    await shoot(page, "25-explorer-menu");
+    await page.getByTestId("explorer-menu-item-share").click();
+    const share = page.getByTestId("share-dialog");
+    await expect(share.getByTitle("Trip to Kyoto.md")).toBeVisible();
+    await shoot(page, "26-share-dialog");
+    await page.keyboard.press("Escape");
+    await expect(share).toHaveCount(0);
+
+    await revealExplorerPath(page, "Packing list.md");
+    await explorerRow(page, "Packing list.md").click({ button: "right" });
+    await explorerMenu.getByRole("menuitem", { name: "Delete" }).click();
+    const toast = page.getByTestId("workspace-shell-notice").filter({ hasText: "Packing list" });
+    await expect(toast.getByRole("button", { name: "Undo" })).toBeVisible();
+    // A pointer over a toast keeps it from fading while both themes are shot.
+    await toast.hover();
+    await shoot(page, "27-toast");
+    await page.getByTestId("notice-center-toggle").click();
+    const notices = page.getByRole("dialog", { name: "Notices", exact: true });
+    const deleted = notices.locator("[data-notice-row]").filter({ hasText: "Packing list" });
+    await expect(deleted).toBeVisible();
+    await shoot(page, "28-notices");
+    await deleted.getByRole("button", { name: "Undo" }).click();
+    await expect(explorerRow(page, "Packing list.md")).toBeVisible();
+    await page.getByTestId("notice-center-toggle").click();
+    await expect(notices).toHaveCount(0);
+
+    await writeWorkspaceFiles(temp, [
+      { path: "Budget.md", contents: BUDGET.replace("¥25,000 | ¥100,000", "¥30,000 | ¥120,000") },
+    ]);
+    await page.getByTestId(activityPin("history")).click();
+    const budgetMoment = page
+      .locator('[data-testid="engine-moment-open"][data-moment-path="Budget.md"]')
+      .first();
+    // Until History records the write, the newest Budget moment is the seed's.
+    await expect(async () => {
+      await budgetMoment.click();
+      await expect(page.getByTestId("engine-diff-lines")).toContainText("¥120,000", {
+        timeout: 1_000,
+      });
+    }).toPass({ timeout: 20_000 });
+    await shoot(page, "29-history-diff");
+
+    await page.keyboard.press("ControlOrMeta+k");
+    await page.keyboard.type("all versions");
+    await page
+      .getByTestId("command-palette")
+      .getByRole("option", { name: "Show all versions", exact: true })
+      .click();
+    const versions = page.getByTestId("versions-page");
+    await expect(
+      versions.getByTestId("versions-page-empty").or(versions.getByTestId("versions-page-list")),
+    ).toBeVisible();
+    await shoot(page, "30-versions");
+
+    await page.getByTestId(activityPin("settings")).click();
+    for (const [section, surface] of [
+      ["agents", "32-settings-agents"],
+      ["cloud", "33-settings-sync"],
+    ]) {
+      await page.getByTestId(settingsNavPin(section)).click();
+      await expect(page.getByTestId(settingsSectionPin(section))).toBeVisible();
+      await shoot(page, surface);
+    }
+    await page.keyboard.press("Escape");
+    await expect(settings).toHaveCount(0);
+
+    await openExplorerHome(page);
+    await page.getByTestId("explorer-apps-add").click();
+    await page.getByTestId("app-view-review").click({ timeout: 20_000 });
+    const review = page.getByTestId("app-publication-dialog");
+    await expect(review.getByTestId("app-publication-approve")).toHaveAttribute(
+      "aria-busy",
+      "false",
+      { timeout: 20_000 },
+    );
+    await shoot(page, "31-app-review");
     if (git(["rev-parse", "HEAD"]) !== captureCommit || git(["status", "--porcelain"]) !== "") {
       throw new Error("the worktree changed during the UI audit capture");
     }

@@ -769,7 +769,7 @@ export const DENSITY = {
     row: "grid-cols-[28px_minmax(0,1fr)] gap-x-2.5 mx-1 px-2",
     divider: "mx-3",
     avatar: "comment",
-    name: "text-[13.5px]",
+    name: "text-[13px]",
     text: "",
     toolbar: "-top-[30px] right-2",
   },

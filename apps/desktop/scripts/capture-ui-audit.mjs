@@ -1,4 +1,11 @@
 #!/usr/bin/env node
+// pnpm --filter desktop capture:ui-audit
+//
+// Builds the committed worktree and runs every @ui-audit spec. Screenshots go
+// to .agent-artifacts/ui-audit/<12-character commit>/ under the repository
+// root, or to UI_AUDIT_SHOT_DIR when set (relative to the repository root).
+// The folder must be empty. ui-audit-capture.json in it lists each shot of
+// ui-audit-screenshots.spec.ts as <surface>-light.png and <surface>-dark.png.
 
 import { execFileSync, spawnSync } from "node:child_process";
 import { mkdirSync, readdirSync } from "node:fs";
@@ -30,16 +37,16 @@ function run(command, args, env = process.env) {
   }
 }
 
-if (!process.env.UI_AUDIT_SHOT_DIR?.trim()) {
-  throw new Error("set UI_AUDIT_SHOT_DIR to an empty output directory");
-}
+const commit = git(["rev-parse", "HEAD"]);
 // Every audit spec writes into this folder, so check it once, before any runs.
-const shotDir = resolve(repoRoot, process.env.UI_AUDIT_SHOT_DIR);
+const shotDir = resolve(
+  repoRoot,
+  process.env.UI_AUDIT_SHOT_DIR?.trim() || `.agent-artifacts/ui-audit/${commit.slice(0, 12)}`,
+);
 mkdirSync(shotDir, { recursive: true });
 if (readdirSync(shotDir).length !== 0) {
-  throw new Error("UI_AUDIT_SHOT_DIR must be empty before capture");
+  throw new Error(`${shotDir} must be empty before capture. Remove it or set UI_AUDIT_SHOT_DIR.`);
 }
-const commit = git(["rev-parse", "HEAD"]);
 if (git(["status", "--porcelain"]) !== "") {
   throw new Error("commit the worktree before building UI audit evidence");
 }
@@ -63,3 +70,4 @@ run(
   ],
   { ...process.env, DOHC_TEST_ENGINE_BINARY: enginePath, UI_AUDIT_SHOT_DIR: shotDir },
 );
+console.log(`UI audit screenshots: ${shotDir}`);

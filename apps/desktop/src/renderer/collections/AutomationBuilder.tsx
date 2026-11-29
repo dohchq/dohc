@@ -222,7 +222,7 @@ const DIAGNOSTIC_SENTENCES: Partial<Record<AutomationDiagnostic["code"], string>
   "invalid-http-method": "Choose GET or POST.",
   "http-get-with-body": "A GET request sends no body. Choose POST or remove the body.",
   "invalid-secret-name":
-    "Secret names use 1 to 64 uppercase letters, digits, and underscores, starting with a letter.",
+    "Secret names use 1 to 64 capital letters, digits, and underscores, starting with a letter.",
   "invalid-http-header-name":
     "Header names use letters, digits, and hyphens with no spaces or control characters.",
   "forbidden-http-header":
