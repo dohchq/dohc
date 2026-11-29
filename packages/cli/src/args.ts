@@ -2724,8 +2724,8 @@ export const CLI_COMMANDS: Readonly<Record<string, CliCommandSpec>> = withDeclar
         if (pause && input.flags.has("--resume")) fail("choose --pause or --resume, not both");
         const paused = pause ? true : input.flags.has("--resume") ? false : undefined;
         const name = lastValue(input, "--name");
-        // `--name --pause` would otherwise rename the webhook "--pause".
-        if (name?.startsWith("--")) fail("--name requires a value");
+        if (allValues(input, "--name").some((value) => value.startsWith("--")))
+          fail("--name requires a value");
         if (name === undefined && paused === undefined)
           fail("webhook update requires --name, --pause, or --resume");
         const parsed = AgentIncomingWebhookUpdateInput.safeParse({ webhookId, name, paused });

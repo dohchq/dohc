@@ -151,9 +151,13 @@ describe("parseCliArguments", () => {
     expect(() => parseCliArguments(["webhook", "update", id, "--pause", "--resume"], {})).toThrow(
       "choose --pause or --resume, not both",
     );
-    expect(() =>
-      parseCliArguments(["webhook", "update", id, "--name", "--pause", "--resume"], {}),
-    ).toThrow("--name requires a value");
+    for (const argv of [
+      ["--name", "--pause", "--resume"],
+      ["--name", "--pause", "--name", "New", "--resume"],
+    ])
+      expect(() => parseCliArguments(["webhook", "update", id, ...argv], {})).toThrow(
+        "--name requires a value",
+      );
     expect(() => parseCliArguments(["webhook", "update", id], {})).toThrow(
       "webhook update requires --name, --pause, or --resume",
     );
