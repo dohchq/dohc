@@ -3,6 +3,7 @@ import { randomBytes } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { mintLocalhostCa } from "../../../services/share-web/src/testing/localhostCa";
+import { RELAY_API_VERSION_HEADER } from "@dohc/workspace-contracts/relay-values";
 import type { DohcDesktopBridge } from "../src/ipc/bridgeContract";
 import { resolveEngineBinary } from "../src/testing/engineBinary";
 import { launchDesktopApp } from "./helpers/desktopApp";
@@ -130,7 +131,11 @@ test("@body-sequence-live an owner's desktop and two share pages join and split 
     for (const note of notes) {
       const created = await fetch(`${relay.baseUrl}/sync/${WORKSPACE_ID}/shares/links`, {
         method: "POST",
-        headers: { authorization: `Bearer ${TOKEN}`, "content-type": "application/json" },
+        headers: {
+          authorization: `Bearer ${TOKEN}`,
+          "content-type": "application/json",
+          [RELAY_API_VERSION_HEADER]: "2",
+        },
         body: JSON.stringify({ paths: [pathOf(note)], access: "edit" }),
       });
       expect(created.status).toBe(200);
