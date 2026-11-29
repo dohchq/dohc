@@ -62,6 +62,12 @@ function hostRefused(code: string): SharedDocumentWaitingError {
   });
 }
 
+const LIVE_OPEN_FAILED = {
+  state: "failed",
+  message: "dohc could not open this file for editing.",
+  reason: "The server did not start live editing for this page.",
+} as const;
+
 interface Credentials {
   relayUrl: string;
   token: string;
@@ -112,6 +118,8 @@ export function createNamedDesktopLiveCapture(options: {
         if (code === "note-format-off") throw new LiveNoteFormatOffError();
         if (typeof code === "string") throw hostRefused(code);
       }
+      if (response.status === 404 && !response.redirected)
+        throw new SharedDocumentWaitingError({ ...LIVE_OPEN_FAILED, unknownToRelay: true });
       if (
         response.status !== 200 ||
         response.redirected ||
@@ -210,16 +218,15 @@ export function createNamedDesktopLiveCapture(options: {
       } catch (error) {
         if (error instanceof LiveNoteFormatOffError) throw hostRefused("note-format-off");
         if (error instanceof SharedDocumentWaitingError) throw error;
-        const offline = error instanceof TypeError;
-        throw new SharedDocumentWaitingError({
-          state: "failed",
-          message: offline
-            ? "dohc could not connect. Check your connection."
-            : "dohc could not open this file for editing.",
-          reason: offline
-            ? "dohc could not connect to the server. Check your connection."
-            : "The server did not start live editing for this page.",
-        });
+        throw new SharedDocumentWaitingError(
+          error instanceof TypeError
+            ? {
+                state: "failed",
+                message: "dohc could not connect. Check your connection.",
+                reason: "dohc could not connect to the server. Check your connection.",
+              }
+            : LIVE_OPEN_FAILED,
+        );
       }
       let initial: typeof first | undefined = first;
       const transport = createNamedLiveBrowserTransport<NamedLiveSelection>({

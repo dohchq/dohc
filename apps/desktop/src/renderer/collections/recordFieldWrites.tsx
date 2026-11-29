@@ -142,7 +142,8 @@ export function CollectionRecordFieldWrite({
 
   const awaitsOwner =
     newRecord &&
-    (docState.sharedWaiting?.state === "failed" || docState.sharedWaiting?.awaitsHost === true);
+    (docState.sharedWaiting?.unknownToRelay === true ||
+      docState.sharedWaiting?.awaitsHost === true);
   useEffect(() => {
     if (!awaitsOwner || admissionWait.current !== null) return;
     setOwnerWait("waiting");
