@@ -12,6 +12,48 @@ pub struct OwnerSeedSource {
     pub blob_sha256: String,
 }
 
+/// The file a base that names no seed was seeded from: one of the note's own
+/// text versions whose seed client, in either note format, wrote part of `base`.
+pub fn file_seed_source_in_tx(
+    tx: &Transaction<'_>,
+    key: &DocKey,
+    base: &[u8],
+) -> Result<Option<OwnerSeedSource>, CollabError> {
+    let doc = Ydoc::wire();
+    doc.apply(base)?;
+    let editors = doc.state_vector();
+    let mut moments = tx
+        .prepare(
+            "SELECT m.moment_id,m.after_blob_sha256 FROM moments m JOIN ydoc_docs d USING(workspace_id,version_id,object_id)
+             WHERE m.workspace_id=?1 AND m.version_id=?2 AND m.object_id=?3 AND m.after_content_kind='text'
+               AND m.after_blob_sha256=COALESCE(d.seed_source_sha256,m.after_blob_sha256) ORDER BY m.moment_order DESC",
+        )
+        .map_err(durable::map_sql)?;
+    let mut rows = moments
+        .query(params![key.workspace_id, key.version_id, key.object_id])
+        .map_err(durable::map_sql)?;
+    while let Some(row) = rows.next().map_err(durable::map_sql)? {
+        let source = OwnerSeedSource {
+            moment_id: row.get(0).map_err(durable::map_sql)?,
+            blob_sha256: row.get(1).map_err(durable::map_sql)?,
+        };
+        let seeded = |version| {
+            let client = crate::seed_client_id(
+                key,
+                ContentKind::Richdoc,
+                version,
+                &source.moment_id,
+                &source.blob_sha256,
+            );
+            editors.get(&yrs::ClientID::new(u64::from(client))) > 0
+        };
+        if seeded(1) || seeded(2) {
+            return Ok(Some(source));
+        }
+    }
+    Ok(None)
+}
+
 fn corrupt(reason: &str) -> CollabError {
     CollabError::Corrupt {
         reason: reason.into(),

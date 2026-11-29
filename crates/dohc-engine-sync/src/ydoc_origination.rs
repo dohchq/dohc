@@ -287,6 +287,18 @@ fn originate_ydoc_base_inner(
     .map_err(SyncError::corrupt)?
     {
         ClaimOutcome::Claimed { base_snapshot_sha } => {
+            let found = match seed {
+                None if marker.content_kind == ContentKind::Richdoc => {
+                    dohc_engine_collab::owner_base_source::file_seed_source_in_tx(
+                        tx,
+                        key,
+                        &encoded.base,
+                    )
+                    .map_err(SyncError::corrupt)?
+                }
+                _ => None,
+            };
+            let seed = seed.or(found.as_ref());
             let mut payload = ydoc_update_payload(
                 key,
                 path,
