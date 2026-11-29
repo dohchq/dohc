@@ -181,12 +181,12 @@ fn a_new_note_is_seeded_in_format_two_only_while_its_relay_vouches_for_it() {
             &NoFaults,
         )
         .unwrap();
-    let mut seeded_in = || {
+    let mut seeded_in = |cache: &mut WriterDocCache| {
         writing_new_notes_in_format_two_here(|| {
             reading_body_sequence_here(|| {
                 ydoc_open_state_on_store(
                     &mut store,
-                    &mut WriterDocCache::new(),
+                    cache,
                     "ws",
                     20,
                     true,
@@ -202,9 +202,11 @@ fn a_new_note_is_seeded_in_format_two_only_while_its_relay_vouches_for_it() {
             })
         })
     };
-    assert_eq!(seeded_in(), 1);
-    dohc_engine_collab::relay_vouches_format_two("ws", true);
-    assert_eq!(seeded_in(), 2);
-    dohc_engine_collab::relay_vouches_format_two("ws", false);
-    assert_eq!(seeded_in(), 1);
+    let mut cache = WriterDocCache::new();
+    assert_eq!(seeded_in(&mut cache), 1);
+    cache.relay_vouches_format_two = true;
+    assert_eq!(seeded_in(&mut cache), 2);
+    assert_eq!(seeded_in(&mut WriterDocCache::new()), 1);
+    cache.relay_vouches_format_two = false;
+    assert_eq!(seeded_in(&mut cache), 1);
 }

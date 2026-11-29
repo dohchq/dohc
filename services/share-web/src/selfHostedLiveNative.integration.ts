@@ -1973,6 +1973,7 @@ async function openSelfHostProof(name: string) {
       throw new Error("Owner push exceeded its eight-page bound.");
     };
     await rpc("sync.claim", { workspaceId: "workspace" });
+    await rpc("sync.probe", { workspaceId: "workspace" });
     const mainVersionId = (await rpc("versions.ensureMain", {})).id as string;
     await push();
     // A rich document the owner writes and edits ordinarily on their device, each change pushed to the relay.

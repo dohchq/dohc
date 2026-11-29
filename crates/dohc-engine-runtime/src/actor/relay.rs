@@ -2436,7 +2436,6 @@ impl ActorHandle {
         // A hosted replica reads and writes only the session host's scoped
         // feed, and so does the operation that creates one.
         let workspace_id = operation.workspace_id().to_owned();
-        let vouched_for = workspace_id.clone();
         let hosted = operation.replicas() == Replicas::Hosted
             || self
                 .run(move |store, _cache| Ok(is_hosted_replica(store, &workspace_id)?))
@@ -2457,10 +2456,16 @@ impl ActorHandle {
             move |request, token| execute_http_request(Arc::clone(&http_transport), request, token),
         ))
         .await;
-        if let Some(vouches) = answered.vouches_format_two_notes() {
-            dohc_engine_collab::relay_vouches_format_two(&vouched_for, vouches);
-        }
-        outcome
+        let Some(vouches) = answered.vouches_format_two_notes() else {
+            return outcome;
+        };
+        let recorded = self
+            .run(move |_store, cache| {
+                cache.relay_vouches_format_two = vouches;
+                Ok(())
+            })
+            .await;
+        outcome.and_then(|outcome| recorded.map(|()| outcome))
     }
 
     /// [`Self::relay`], answered by `transport` instead of a relay over HTTP.
