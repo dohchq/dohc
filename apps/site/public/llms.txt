@@ -1,6 +1,28 @@
 # dohc
 
-> dohc is a local-first workspace where people and their agents build, share, and manage small apps alongside files, Markdown documents, structured Collections, automations, and chat.
+> dohc (`https://dohc.computer`, `https://github.com/dohchq/dohc`) is a free, open-source, local-first desktop app and runtime for small personal apps. Open any ordinary folder on disk as a workspace to build, run, and share web apps alongside plain Markdown pages, Excalidraw sketches, structured Collections, automations, version history, and chat with your own coding agents (Claude Code, Codex, OpenCode, OpenClaw, or any CLI/MCP tool).
+
+## Key facts
+
+- **Status:** Early alpha, shipped as nightly builds. Expect rough edges and breaking changes. Saving a note can rewrite Markdown syntax dohc does not keep yet, so try dohc on a copy of a notes folder first.
+- **License:** AGPL-3.0-only for the desktop app, Rust engine, and services; shared libraries carry MIT licenses. Your files, documents, data, and independently authored apps keep their own licenses.
+- **Platforms:** Windows x64, macOS Apple silicon (arm64; macOS 13.5 or later required for the app compiler), and Linux x64 (`.deb`, `.rpm`, AppImage; Linux 5.13 or later with Landlock required for the app compiler). There is no Intel Mac build.
+- **Local first:** Local work requires no account, server, or network connection. Files live in an ordinary folder on your computer.
+- **Sync and sharing:** Client-server (not peer-to-peer). Run a self-hosted Docker Compose server (`ghcr.io/dohchq/dohc-self-host`, public HTTPS or private Tailscale) or connect to dohc Drive (`https://drive.dohc.computer`, currently in invite-only alpha).
+- **App isolation and limits:** Apps compile through a closed esbuild bundler with pinned React 19 and `@dohc/app-kit`, then run inside an opaque-origin `srcdoc` iframe over a `MessageChannel` broker. Official workspace apps require explicit owner approval pinning code and Collection operations; when Member app sharing is enabled, each viewer reviews a member's app before opening it, capped by both the author's and the viewer's reach. Approval bounds workspace data and operations; browser frontends can still make ordinary network requests, so review what an app does.
+- **Current limits:** A public mobile app store release is not available yet (the phone app is in early development), and shared transactional Collections require the authoritative host online for writes (collaborators can read cached pages offline).
+
+## When dohc fits
+
+- You use coding agents such as Claude Code, Codex, or OpenCode to build small personal or small-group tools and want local SQLite Collections, history, chat, and browser share links without wiring up Supabase, Postgres, auth, and cloud hosting.
+- You want plain Markdown files on disk alongside transactional tables, boards, calendars, forms, and sandboxed web apps.
+- You want to self-host sync and sharing on Docker or Tailscale under AGPL-3.0.
+
+## When another tool is a better fit
+
+- You need a mature public phone app or Intel Mac support today.
+- You are building a public high-scale SaaS product that needs custom backend networking, arbitrary server packages, or a dedicated cloud stack.
+- You need pure peer-to-peer sync with no server at all.
 
 ## Start here for agents
 
@@ -21,8 +43,11 @@ The desktop MCP server registers over 75 tools, including sync recovery and shar
 
 ## Complete documentation
 
+- [Desktop capabilities and platform matrix](https://github.com/dohchq/dohc/blob/main/docs/reference/desktop-capabilities.md): Platform requirements and limits by feature.
 - [Build an app connected to a Collection](https://github.com/dohchq/dohc/blob/main/docs/how-to/app-backend.md): End-to-end guide for Collections, forms, custom rules, migrations, and sharing.
+- [Built-in app kit](https://github.com/dohchq/dohc/blob/main/docs/reference/app-kit.md): Pinned React 19, `dohc/app`, `dohc/ui`, `dohc/charts`, `dohc/icons`, `dohc/money`, `dohc/csv`, and owner-approved `external` requests.
 - [CLI, MCP, and app channel reference](https://github.com/dohchq/dohc/blob/main/docs/reference/cli-mcp-sdk.md): Generated reference for every desktop MCP tool, `dohc` CLI command, and app channel operation.
 - [Workspace file versions](https://github.com/dohchq/dohc/blob/main/docs/reference/workspace-file-versions.md): `version: 1` rules for `app.publish.json`, `collection.yaml`, `dohc.json`, and `.dohc/files.toml`.
 - [Self-hosting guide](https://github.com/dohchq/dohc/blob/main/docs/how-to/self-host.md): Run your own sync and sharing server.
 - [Fundraiser example](https://github.com/dohchq/dohc/blob/main/examples/fundraiser/README.md): Complete transactional Collection + custom operations + web app example.
+- [Runnable examples](https://github.com/dohchq/dohc/tree/main/examples): Double-entry accounting, fundraiser registration, team roadmap, photo proofing studio, time-series workbench, tournament brackets, and more.

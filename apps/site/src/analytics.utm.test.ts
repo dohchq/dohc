@@ -6,7 +6,7 @@ it("attaches allowlisted landing campaign tags while still stripping the URL que
   history.replaceState(
     null,
     "",
-    "/?utm_source=github&utm_medium=referral&utm_campaign=launch&email=a%40b.c#hero",
+    "/?utm_source=chatgpt.com&utm_medium=referral&utm_campaign=launch&email=a%40b.c#hero",
   );
   const bodies: string[] = [];
   vi.stubGlobal(
@@ -26,9 +26,21 @@ it("attaches allowlisted landing campaign tags while still stripping the URL que
 
   const sent = bodies.join();
   expect(sent).toContain('"$current_url":"http://localhost:3000/"');
-  expect(sent).toContain('"utm_source":"github"');
+  expect(sent).toContain('"utm_source":"chatgpt"');
   expect(sent).toContain('"utm_medium":"referral"');
   expect(sent).toContain('"utm_campaign":"launch"');
+  expect(sent).not.toContain("chatgpt.com");
   expect(sent).not.toContain("a%40b.c");
   expect(sent).not.toContain("#hero");
+});
+
+it("keeps direct allowlisted sources and aliases case-insensitively", async () => {
+  const { readAllowedCampaignParams } = await import("./analytics");
+  expect(readAllowedCampaignParams("?utm_source=GitHub&utm_medium=referral")).toEqual({
+    utm_source: "github",
+    utm_medium: "referral",
+  });
+  expect(readAllowedCampaignParams("?utm_source=ChatGPT.COM")).toEqual({
+    utm_source: "chatgpt",
+  });
 });

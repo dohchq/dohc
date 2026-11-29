@@ -34,6 +34,15 @@ const sources = [
     .map((name) => join("src", name)),
 ].map((path) => ({ path, text: readFileSync(join(site, path), "utf8") }));
 
+function isJsonLdSchemaContext(path: string, text: string, index: number): boolean {
+  if (!path.endsWith(".html")) return false;
+  const openTag = text.lastIndexOf('<script type="application/ld+json">', index);
+  if (openTag < 0) return false;
+  const closeTag = text.indexOf("</script>", openTag);
+  if (closeTag < 0 || index > closeTag) return false;
+  return /"@context"\s*:\s*"$/.test(text.slice(openTag, index));
+}
+
 it("names only disclosed hosts and the Discord redirect in the site's own sources", () => {
   const unexpectedHosts = sources.flatMap(({ path, text }) =>
     [...text.matchAll(/https?:\/\/([a-z0-9.-]+)/gi)]
@@ -42,11 +51,27 @@ it("names only disclosed hosts and the Discord redirect in the site's own source
           path === join("src", "worker.ts") &&
           match[1] === "discord.gg" &&
           /\bheaders:\s*\{\s*location:\s*["']$/.test(text.slice(0, match.index));
-        return !isDiscordRedirect && !KNOWN_HOSTS.has(match[1]!);
+        const isSchemaContext =
+          match[1] === "schema.org" && isJsonLdSchemaContext(path, text, match.index);
+        return !isDiscordRedirect && !isSchemaContext && !KNOWN_HOSTS.has(match[1]!);
       })
       .map((match) => `${match[1]} (${path})`),
   );
   expect(unexpectedHosts).toEqual([]);
+});
+
+it("keeps every JSON-LD block valid JSON with only schema.org as its vocabulary context", () => {
+  const htmlSources = sources.filter(({ path }) => path.endsWith(".html"));
+  const blocks = htmlSources.flatMap(({ path, text }) =>
+    [...text.matchAll(/<script type="application\/ld\+json">([\s\S]*?)<\/script>/g)].map(
+      (match) => ({ path, raw: match[1]! }),
+    ),
+  );
+  expect(blocks.length).toBeGreaterThan(0);
+  for (const { path, raw } of blocks) {
+    const parsed = JSON.parse(raw) as Record<string, unknown>;
+    expect(parsed["@context"], path).toBe("https://schema.org");
+  }
 });
 
 it("discloses each place the invite form sends an email address", () => {
