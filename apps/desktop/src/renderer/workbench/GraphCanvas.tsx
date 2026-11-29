@@ -41,6 +41,7 @@ const FLOW = [
 const BURST = 3,
   BURST_REST_S = 0.9,
   FLOW_FRAME_MS = 28;
+const CURVE_SAMPLES = Array.from({ length: 17 }, (_, i) => i / 16);
 
 export type ApprovalSurge = { nonce: number; edges: readonly (readonly [string, string])[] };
 
@@ -672,14 +673,14 @@ export function createGraphRenderer(
       sceneValid = false;
       for (const layer of scene) Object.assign(layer.canvas, size);
     }
-    const layers = flowing ? scene : null;
+    const layers = flowing && size.width > 0 && size.height > 0 ? scene : null;
     const labelsFading =
       flowing && sceneValid
         ? false
         : draw(now, hoverProgress, surgeProgress, layers ? layers[0].ctx : ctx, layers?.[1].ctx);
     const coreDone = !fading && !easing && !labelsFading;
     if (flowing && ctx) {
-      sceneValid = coreDone && layoutSettled && !incoming;
+      sceneValid = layers !== null && coreDone && layoutSettled && !incoming;
       const blit = (layer: visuals.GlowLayer) => {
         ctx.setTransform(1, 0, 0, 1, 0, 0);
         ctx.globalAlpha = 1;
@@ -753,18 +754,18 @@ export function createGraphRenderer(
         y1 = sy(s),
         x2 = sx(t),
         y2 = sy(t);
-      if (
-        (x1 < 0 && x2 < 0) ||
-        (y1 < 0 && y2 < 0) ||
-        (x1 > width && x2 > width) ||
-        (y1 > height && y2 > height)
-      )
-        continue;
       const curved = visuals.isCurvedEdge(useCurved, style[l]!);
       const side = (x: number, y: number) => Math.sign((x2 - x1) * (y - y1) - (y2 - y1) * (x - x1));
+      const inView = ([x, y]: readonly number[]) =>
+        x! > -8 && y! > -8 && x! < width + 8 && y! < height + 8;
       if (
-        !curved &&
-        Math.abs(side(0, 0) + side(width, 0) + side(0, height) + side(width, height)) === 4
+        curved
+          ? !CURVE_SAMPLES.some((u) => inView(visuals.quadAt([x1, y1, x2, y2], u)))
+          : (x1 < 0 && x2 < 0) ||
+            (y1 < 0 && y2 < 0) ||
+            (x1 > width && x2 > width) ||
+            (y1 > height && y2 > height) ||
+            Math.abs(side(0, 0) + side(width, 0) + side(0, height) + side(width, height)) === 4
       )
         continue;
       const dist = Math.hypot(x2 - x1, y2 - y1);
@@ -825,6 +826,8 @@ export function createGraphRenderer(
     ctx.globalAlpha = 1;
     ctx.fillStyle = palette.bg;
     ctx.fillRect(0, 0, width, height);
+    over?.setTransform(dpr, 0, 0, dpr, 0, 0);
+    over?.clearRect(0, 0, width, height);
     const count = model.nodes.length;
     if (count === 0) return false;
     const { display } = options;
@@ -1071,11 +1074,7 @@ export function createGraphRenderer(
       }
     }
 
-    if (over) {
-      over.setTransform(dpr, 0, 0, dpr, 0, 0);
-      over.clearRect(0, 0, width, height);
-      ctx = over;
-    }
+    if (over) ctx = over;
     const visibleNode = (i: number) => {
       const r = screenR(i) * 1.3 + 2;
       const x = sx(i),
@@ -1465,6 +1464,10 @@ export function createGraphRenderer(
   function setVisible(next: boolean): void {
     if (next !== visible) send({ type: "visible", visible: next });
     visible = next;
+    if (!next) {
+      scene = null;
+      sceneValid = false;
+    }
     if (!next && frame !== null) {
       cancelAnimationFrame(frame);
       frame = null;
