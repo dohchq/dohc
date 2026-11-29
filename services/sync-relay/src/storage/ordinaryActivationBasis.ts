@@ -65,6 +65,13 @@ function initializeTable(db: SqliteDb, marker: string, table: string, sql: strin
 export function initializeOrdinaryActivationBasis(db: SqliteDb) {
   initializeTable(db, marker, ORDINARY_ACTIVATION_BASES, schema);
   initializeTable(db, "ordinary-live-seed-v1", ORDINARY_ACTIVATION_SEEDS, seedSchema);
+  const backfill = "ordinary-live-seed-backfill-v1";
+  if (db.prepare("SELECT 1 FROM sync_relay_migrations WHERE migration_id=?").get(backfill)) return;
+  backfillOrdinarySeeds(db);
+  db.prepare("INSERT INTO sync_relay_migrations(migration_id,completed_at_ms) VALUES (?,?)").run(
+    backfill,
+    Date.now(),
+  );
 }
 
 /** The editor ids a note's base is written under when its owner seeded it from a file, one per note format. */
@@ -88,28 +95,84 @@ export function seedClientIds(document: LiveDocumentKey, momentId: string, blobS
   });
 }
 /**
- * The seed a lineage's base update names, when the base was written under it: the editor id, among the base's own,
- * that the named file derives. None for a base that names no seed, or one it was not written under.
+ * The seed a lineage's base update was written under: the editor id, among the base's own, that a file derives. The
+ * file is the one the base names, else one of the note's files this relay holds, because a base that an older engine
+ * or sync enrolment wrote names none. None for a conflict resolve, or a base written under no such file.
  */
-export function verifiedSeedClientId(
-  payloadJson: string,
+export function baseSeedClientId(
+  db: SqliteDb,
   document: LiveDocumentKey,
+  base: { opKind: unknown; payloadJson: string | null },
   baseClientIds: readonly number[],
 ): number | null {
-  const { seedMomentId: moment, seedBlobSha256: blob } = JSON.parse(payloadJson) as {
+  if (base.opKind === "conflict.resolve") return null;
+  const seeded = (moment: unknown, blob: unknown) =>
+    typeof moment === "string" &&
+    moment.length > 0 &&
+    typeof blob === "string" &&
+    /^[0-9a-f]{64}$/.test(blob)
+      ? (seedClientIds(document, moment, blob).find((id) => baseClientIds.includes(id)) ?? null)
+      : null;
+  const named = JSON.parse(base.payloadJson ?? "{}") as {
     seedMomentId?: unknown;
     seedBlobSha256?: unknown;
   };
-  if (
-    typeof moment !== "string" ||
-    moment.length < 1 ||
-    Buffer.byteLength(moment) > 512 ||
-    moment.includes("\0") ||
-    typeof blob !== "string" ||
-    !/^[0-9a-f]{64}$/.test(blob)
-  )
-    return null;
-  return seedClientIds(document, moment, blob).find((id) => baseClientIds.includes(id)) ?? null;
+  const found = seeded(named.seedMomentId, named.seedBlobSha256);
+  if (found !== null) return found;
+  for (const row of db
+    .prepare(
+      `SELECT moment_id,blob_sha256 FROM sync_relay_object_moments WHERE workspace_id=? AND object_id=? AND version_id=?
+       AND content_kind='text' AND blob_sha256 IS NOT NULL ORDER BY relay_seq DESC`,
+    )
+    .iterate(document.workspaceId, document.objectId, document.mainVersionId)) {
+    const id = seeded(row.moment_id, row.blob_sha256);
+    if (id !== null) return id;
+  }
+  return null;
+}
+/** The row that keeps a note's seed, and the bytes it is charged. */
+export function ordinarySeedRow(document: LiveDocumentKey, seedClientId: number) {
+  const { workspaceId, mainVersionId, objectId, lineageClaimId } = document;
+  const values = [workspaceId, mainVersionId, objectId, lineageClaimId, seedClientId];
+  return { values, charge: Buffer.byteLength(JSON.stringify(values)) };
+}
+export const ORDINARY_SEED_INSERT = `INSERT INTO ${ORDINARY_ACTIVATION_SEEDS} (workspace_id,main_version_id,object_id,lineage_claim_id,seed_client_id) VALUES (?,?,?,?,?)`;
+/** Gives each note made live through ordinary activation with no seed the seed its base was written under, charged as registration charges it. */
+function backfillOrdinarySeeds(db: SqliteDb) {
+  const where = "workspace_id=? AND main_version_id=? AND object_id=? AND lineage_claim_id=?";
+  const notes = db
+    .prepare(
+      `SELECT b.workspace_id AS workspaceId,b.main_version_id AS mainVersionId,b.object_id AS objectId,b.lineage_claim_id AS lineageClaimId,
+       l.op_kind AS opKind,l.payload_json AS payloadJson FROM ${ORDINARY_ACTIVATION_BASES} b
+       LEFT JOIN sync_relay_log l ON l.workspace_id=b.workspace_id AND l.relay_seq=b.base_relay_seq
+       WHERE NOT EXISTS (SELECT 1 FROM ${ORDINARY_ACTIVATION_SEEDS} s WHERE s.workspace_id=b.workspace_id
+         AND s.main_version_id=b.main_version_id AND s.object_id=b.object_id AND s.lineage_claim_id=b.lineage_claim_id)`,
+    )
+    .all() as unknown as (LiveDocumentKey & { opKind: unknown; payloadJson: string | null })[];
+  for (const { opKind, payloadJson, ...document } of notes) {
+    const key = [
+      document.workspaceId,
+      document.mainVersionId,
+      document.objectId,
+      document.lineageClaimId,
+    ];
+    const baseClientIds = db
+      .prepare(
+        `SELECT DISTINCT client_id FROM sync_relay_live_document_baseline_ranges WHERE ${where}`,
+      )
+      .all(...key)
+      .map((row) => Number(row.client_id));
+    const seed = baseSeedClientId(db, document, { opKind, payloadJson }, baseClientIds);
+    if (seed === null) continue;
+    const { values, charge } = ordinarySeedRow(document, seed);
+    db.prepare(ORDINARY_SEED_INSERT).run(...values);
+    db.prepare(
+      `UPDATE ${ORDINARY_ACTIVATION_BASES} SET accounted_bytes=accounted_bytes+? WHERE ${where}`,
+    ).run(charge, ...key);
+    db.prepare(
+      "UPDATE sync_relay_workspace_usage SET usage_bytes=usage_bytes+? WHERE workspace_id=?",
+    ).run(charge, document.workspaceId);
+  }
 }
 
 export function readOrdinaryActivationBasis(
