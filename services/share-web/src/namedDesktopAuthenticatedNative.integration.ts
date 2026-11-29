@@ -708,6 +708,7 @@ it("edits and pauses through the desktop capture, IPC, renderer mirror and a rea
         state: "failed",
         message: "dohc could not open this file for editing.",
         reason: "The server did not start live editing for this page.",
+        relayNotReady: true,
       };
       expect(wrong.mirror.available).toBe(false);
       expect(wrong.mirror.doc).toBeNull();
