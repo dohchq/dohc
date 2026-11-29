@@ -245,7 +245,10 @@ describe("account pages", () => {
     expect(body).toContain('class="brand-mark"');
     expect(body).not.toContain("<script>");
     expect(body).not.toContain("<style");
-    expect(body).not.toMatch(/https?:\/\/(?!localhost)/);
+    // The one outside address is a plain link to download dohc.
+    expect(body.replace('<a href="https://dohc.computer/#downloads">', "")).not.toMatch(
+      /https?:\/\/(?!localhost)/,
+    );
   });
 
   it("keeps a hostile next destination off the page", async () => {
@@ -366,11 +369,41 @@ describe("account pages", () => {
     expect(response.headers.get("location")).toBe("/account/sign-in?next=%2Faccount");
   });
 
-  it("shows the signed-in account", async () => {
+  it("shows the signed-in account and where to get dohc", async () => {
     const response = await router({
       auth: gateway({ getSession: async () => SIGNED_IN }),
     })(get("/account"));
-    expect(await response.text()).toContain("ada@example.com");
+    const body = await response.text();
+    expect(body).toContain("ada@example.com");
+    expect(body).toContain("Download dohc</a>, then choose Connect server in the app.");
+  });
+
+  it("tells someone who opened the server's address what it is and where to get dohc", async () => {
+    const named = router({ descriptor: { ...DESCRIPTOR, name: "dohc Drive" } });
+    for (const path of [
+      "/account/sign-in",
+      "/account/sign-in?next=%2Faccount",
+      "/account/sign-up",
+    ]) {
+      const body = await (await named(get(path))).text();
+      expect(body).toContain("<p>dohc Drive syncs and shares your dohc workspaces.</p>");
+      expect(body).toContain(
+        '<a href="https://dohc.computer/#downloads">Download dohc</a>, then choose Connect server in the app.',
+      );
+    }
+    // The app's sign-in and share links already know where they are going.
+    for (const next of ["/device?user_code=ABCD-EFGH", "/join", "/workspaces"]) {
+      for (const page of ["sign-in", "sign-up"]) {
+        const body = await (
+          await named(get(`/account/${page}?next=${encodeURIComponent(next)}`))
+        ).text();
+        expect(body).not.toContain("Download dohc");
+      }
+    }
+    for (const descriptor of [DESCRIPTOR, { ...DESCRIPTOR, name: "dohc" }]) {
+      const body = await (await router({ descriptor })(get("/account/sign-in"))).text();
+      expect(body).toContain("<p>This server syncs and shares your dohc workspaces.</p>");
+    }
   });
 
   it("serves the reset page only as a token-carrying page", async () => {
