@@ -321,17 +321,15 @@ export class PhoneWriteEngine implements EngineTransport {
         }),
       );
     }
-    const attachments = Array.isArray(params.attachments) ? params.attachments : [];
-    for (const attachment of attachments) {
-      const { objectId, pathHint } = asRecord(attachment) ?? {};
+    for (const attachment of message.attachments) {
       rows.push(
         row("chat.attachment.add", {
-          attachmentId: `attachment-${message.id}-${String(objectId)}`,
+          attachmentId: attachment.attachmentId,
           threadId: message.threadId,
           messageId: message.id,
           targetKind: "file",
-          objectId: String(objectId),
-          ...(typeof pathHint === "string" ? { pathHint } : {}),
+          objectId: attachment.objectId ?? null,
+          ...(attachment.pathHint ? { pathHint: attachment.pathHint } : {}),
           createdAtMs: message.createdAtMs,
         }),
       );

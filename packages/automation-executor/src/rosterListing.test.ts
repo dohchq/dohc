@@ -702,6 +702,34 @@ describe("Group scope on the saved roster", () => {
     },
   );
 
+  it("lists a Group's share link with the file scope the relay names", async () => {
+    const group = {
+      kind: "group",
+      channelWireId: "wire-trip",
+      paths: ["Trip"],
+      versionId: null,
+    };
+    const answer = await listRosterGrants(
+      WORKSPACE,
+      relay({
+        "/sync/shares?workspaceId=ws-trip": { status: 200, body: { granted: [] } },
+        "/sync/ws-trip/shares/links": {
+          status: 200,
+          body: {
+            links: [
+              link({ selector: group, access: "read-only", fileScope: "served", dependents: [] }),
+            ],
+          },
+        },
+      }),
+    );
+    if (answer.kind !== "answered" || answer.listing.grants === null)
+      throw new Error("expected a listing");
+    expect(answer.listing.links).toMatchObject([
+      { ended: false, grant: { selector: group, fileScope: "served" } },
+    ]);
+  });
+
   it("rejects stored Group observations without an explicit file-scope answer", () => {
     expect(
       readStoredRoster({

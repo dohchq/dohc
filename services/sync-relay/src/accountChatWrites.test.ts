@@ -1021,6 +1021,44 @@ describe("a phone message that links files", () => {
     expect(f.engine.writes).toHaveLength(1);
   });
 
+  it("attaches a file once, by the path the copy knows it by, however the message spells it", async () => {
+    const f = await fixture();
+    const { planning } = await seed(f.chats);
+    f.engine.files.seedBinaryFile({
+      workspace: WORKSPACE,
+      path: "planning/photo.png",
+      bytes: [1],
+      objectId: "object-photo",
+    });
+    const write = send(
+      "op-spellings",
+      planning.channelId,
+      "@[planning/photo.png] @[./planning/photo.png]",
+    );
+    expect(await f.run(write)).toMatchObject({ ok: true, state: "saved" });
+    expect(f.engine.writes).toMatchObject([
+      { params: { attachments: [{ objectId: "object-photo", pathHint: "planning/photo.png" }] } },
+    ]);
+  });
+
+  it("attaches only the body's files, and still checks a title's links against the chat's rule", async () => {
+    const f = await fixture();
+    const { planning } = await seed(f.chats);
+    const post = (operationId: string, title: string): PhoneWrite => ({
+      operation: "post",
+      args: { operationId, groupId: planning.channelId, title, body: "Plans" },
+    });
+    expect(await f.run(post("op-title", "See @[missing.pdf]"))).toMatchObject({
+      ok: true,
+      state: "saved",
+    });
+    expect(f.engine.writes[0]?.params).not.toHaveProperty("attachments");
+    f.shareGroup(planning.channelId, ["planning"]);
+    await expect(f.run(post("op-title-private", "See @[private/plan.pdf]"))).rejects.toMatchObject({
+      code: "bad_request",
+    });
+  });
+
   it("refuses a link to a file the server's copy doesn't track, writing nothing", async () => {
     const f = await fixture();
     const { planning } = await seed(f.chats);

@@ -1102,7 +1102,6 @@ function serverWriteHost(
   };
 }
 
-/** The write's canonical command: its checked content, resolved targets, and derived IDs. */
 /**
  * The write with the files its message links, as the desktop sends them: refused when the chat's shares don't cover
  * one, or when the server's copy doesn't track it, and otherwise attached by object, so a rename keeps the link.
@@ -1140,23 +1139,25 @@ async function withLinkedFiles(
       error instanceof Error ? error.message : "This message can't link these files.",
     );
   }
-  const paths = [
-    ...new Set(texts.flatMap((text) => extractChatFileReferences(text).map((file) => file.path))),
-  ];
+  const paths = [...new Set(extractChatFileReferences(command.body).map((file) => file.path))];
+  if (paths.length === 0) return command;
   const files = new VersionedLiveAdapter(copy.client, copy.workspace, { workspaceId });
   const { results } = await files.resolveFiles({
     workspaceId,
     targets: paths.map((path) => ({ path })),
   });
-  const attachments = paths.map((path, index) => {
+  const attachments = new Map<string, { objectId: string; pathHint: string }>();
+  for (const [index, path] of paths.entries()) {
     const found = results[index];
     if (found?.status !== "found")
       throw new WriteInvalid(`Cannot mention ${path} because dohc is not tracking it yet.`);
-    return { objectId: found.objectId, pathHint: path };
-  });
-  return { ...command, attachments };
+    if (!attachments.has(found.objectId))
+      attachments.set(found.objectId, { objectId: found.objectId, pathHint: found.path });
+  }
+  return { ...command, attachments: [...attachments.values()] };
 }
 
+/** The write's canonical command: its checked content, resolved targets, and derived IDs. */
 async function canonicalWrite(
   write: PhoneWrite,
   ids: ReturnType<typeof phoneWriteIds>,
