@@ -29,8 +29,8 @@ export function inUnevenTable($pos: ResolvedPos): boolean {
 /**
  * Evens out the uneven table at `pos` and leaves the tables inside it as they are. Each cell takes
  * the next free place in its row and gives up the columns and rows where it would overlap another
- * cell or run past the table, then each row gets empty cells for the places left free, so the
- * table is never wider than its widest row was. It is a person's own change, written, shown and
+ * cell or run past the table, then each row gets an empty cell for each run of places left free,
+ * so the table is never wider than its widest row was. It is a person's own change, written, shown and
  * undone like any other. When two people do it at once, a row can end up a cell long, and doing it
  * again evens the table out. False when no uneven table starts at `pos`.
  */
@@ -68,9 +68,14 @@ export function evenOutTable(pos: number): Command {
     );
     table.forEach((row, rowOffset, rowIndex) => {
       const role = row.firstChild?.type.spec.tableRole === "header_cell" ? "header_cell" : "cell";
-      const cells = Array.from({ length: width - taken[rowIndex]!.size }, () =>
-        tableNodeTypes(state.schema)[role].createAndFill()!,
-      );
+      const cells: ProseMirrorNode[] = [];
+      for (let at = 0; at < width; at += 1) {
+        if (taken[rowIndex]!.has(at)) continue;
+        let colspan = 1;
+        while (at + colspan < width && !taken[rowIndex]!.has(at + colspan)) colspan += 1;
+        cells.push(tableNodeTypes(state.schema)[role].createAndFill({ colspan })!);
+        at += colspan - 1;
+      }
       if (cells.length) tr.insert(tr.mapping.map(pos + rowOffset + row.nodeSize), cells);
     });
     dispatch(tr.scrollIntoView());

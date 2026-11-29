@@ -416,6 +416,11 @@ describe("an uneven table a person evens out", () => {
       { a: { colspan: 2, rowspan: 2 }, b: { colspan: 2 }, c: { colspan: 5 }, d: { colspan: 3 } },
     ],
     [
+      "a cell a thousand columns wide and the rows below it",
+      [["a"], ["b"], ["c"], ["d"], ["e"], ["f"], ["g"]],
+      { a: { colspan: 1000 } },
+    ],
+    [
       "a cell three rows tall in a table two rows tall and the table's end",
       [["a", "b"], ["c"]],
       { b: { rowspan: 3 } },
