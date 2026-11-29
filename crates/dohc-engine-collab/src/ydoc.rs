@@ -218,7 +218,12 @@ pub fn seed_for_test(client: u32, schema_version: u8, markdown: &str) -> Vec<u8>
         if schema_version == 2 {
             let meta = doc.doc.get_or_insert_map(ROOT_META);
             meta.insert(&mut doc.doc.transact_mut(), "schemaVersion", 2.0);
-            doc.rewrite_content_to_markdown_for_fold(ContentKind::Richdoc, markdown)
+            doc.rewrite_content_to_markdown_checked::<true>(
+                ContentKind::Richdoc,
+                markdown,
+                MarkdownReading::Projection,
+                FileFold::Strict,
+            )
         } else {
             doc.rewrite_content_to_markdown(ContentKind::Richdoc, markdown)
         }
