@@ -144,7 +144,7 @@ test("History lists the first document of a new workspace while it is open", asy
     await openHistoryView(page);
     await expect(
       page.locator('[data-testid="engine-moment-open"][data-moment-path="Plan.md"]').first(),
-    ).toContainText("Plan.md");
+    ).toContainText("Plan");
     await expect(editor).toBeVisible();
   } finally {
     await cleanupDesktopWorkspace(desktop, temp);
