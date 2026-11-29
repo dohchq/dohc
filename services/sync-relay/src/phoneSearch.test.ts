@@ -455,23 +455,45 @@ describe("searchWorkspacePages", () => {
 
     const nestedOracle = await searchWorkspacePages(
       {
-        ...mockFiles(["private/budget.md", "docs/nested.md"], () =>
-          searchResult({
-            results: [
-              hit({
-                id: "nested-oracle",
-                path: "docs/nested.md",
-                title: "Nested",
-                snippet: "See [Secret [Budget]](../private/budget.md)",
-                matchedTerms: ["budget"],
-              }),
-            ],
-          }),
+        ...mockFiles(
+          [
+            "private/budget.md",
+            "docs/nested.md",
+            "docs/leading-nested.md",
+            "docs/paren-title.md",
+            "docs/empty-h1.md",
+            "docs/many-brackets.md",
+          ],
+          () =>
+            searchResult({
+              results: [
+                hit({
+                  id: "nested-oracle",
+                  path: "docs/nested.md",
+                  title: "Nested",
+                  snippet: "See [Secret [Budget]](../private/budget.md)",
+                  matchedTerms: ["budget"],
+                }),
+                hit({
+                  id: "leading-nested-oracle",
+                  path: "docs/leading-nested.md",
+                  title: "Leading Nested",
+                  snippet: "See [[Overview] Budget](../private/budget.md)",
+                  matchedTerms: ["budget"],
+                }),
+              ],
+            }),
         ),
-        readTextFile: async () => ({
-          contentKind: "text",
-          text: "# Nested\n\nSee [Secret [Budget]](../private/budget.md)\n",
-        }),
+        readTextFile: async ({ path }) =>
+          path === "docs/nested.md"
+            ? {
+                contentKind: "text",
+                text: "# Nested\n\nSee [Secret [Budget]](../private/budget.md)\n",
+              }
+            : {
+                contentKind: "text",
+                text: "# Leading Nested\n\nSee [[Overview] Budget](../private/budget.md)\n",
+              },
       },
       {
         workspaceId: "trip",
@@ -482,6 +504,108 @@ describe("searchWorkspacePages", () => {
       },
     );
     expect(nestedOracle.results).toEqual([]);
+
+    const edgeCases = await searchWorkspacePages(
+      {
+        ...mockFiles(
+          [
+            "private/budget.md",
+            "docs/leading-nested.md",
+            "docs/paren-title.md",
+            "docs/empty-h1.md",
+            "docs/many-brackets.md",
+          ],
+          () =>
+            searchResult({
+              results: [
+                hit({
+                  id: "leading-nested-visible",
+                  path: "docs/leading-nested.md",
+                  title: "Plan [[Overview] Budget](../private/budget.md)",
+                  snippet: "quartz [[Overview] Budget](../private/budget.md)",
+                  matchedTerms: ["quartz"],
+                }),
+                hit({
+                  id: "paren-title",
+                  path: "docs/paren-title.md",
+                  title: "Notes",
+                  snippet: "quartz [Doc](../private/budget.md (Owner's notes))",
+                  matchedTerms: ["quartz"],
+                }),
+                hit({
+                  id: "empty-h1",
+                  path: "docs/empty-h1.md",
+                  title: "empty-h1",
+                  snippet: "quartz [Secret](../private/budget.md)",
+                  matchedTerms: ["quartz"],
+                }),
+                hit({
+                  id: "many-brackets",
+                  path: "docs/many-brackets.md",
+                  title: "Many",
+                  snippet: "quartz",
+                  matchedTerms: ["quartz"],
+                }),
+              ],
+            }),
+        ),
+        readTextFile: async ({ path }) => {
+          if (path === "docs/leading-nested.md")
+            return {
+              contentKind: "text",
+              text: "# Plan [[Overview] Budget](../private/budget.md)\n\nquartz [[Overview] Budget](../private/budget.md)\n",
+            };
+          if (path === "docs/paren-title.md")
+            return {
+              contentKind: "text",
+              text: "# Notes\n\nquartz [Doc](../private/budget.md (Owner's notes)) and [Other](../private/budget.md)\n",
+            };
+          if (path === "docs/empty-h1.md")
+            return {
+              contentKind: "text",
+              text: "Intro\n\n# ###\n\n# Later Heading\n\nquartz [Secret](../private/budget.md)\n",
+            };
+          if (path === "docs/many-brackets.md")
+            return {
+              contentKind: "text",
+              text: `# Many\n\n${"[".repeat(32_768)} quartz [Secret](../private/budget.md)\n`,
+            };
+          return null;
+        },
+      },
+      {
+        workspaceId: "trip",
+        query: "quartz",
+        limit: 20,
+        member,
+        signal: new AbortController().signal,
+      },
+    );
+    expect(JSON.stringify(edgeCases)).not.toContain("private/");
+    expect(JSON.stringify(edgeCases)).not.toContain("Owner's notes");
+    expect(JSON.stringify(edgeCases)).not.toContain("Overview");
+    expect(edgeCases.results).toEqual([
+      {
+        path: "docs/leading-nested.md",
+        title: "Plan (a file not shared here)",
+        snippet: "quartz (a file not shared here)",
+      },
+      {
+        path: "docs/paren-title.md",
+        title: "Notes",
+        snippet: "quartz (a file not shared here) and (a file not shared here)",
+      },
+      {
+        path: "docs/empty-h1.md",
+        title: "empty-h1",
+        snippet: "quartz (a file not shared here)",
+      },
+      {
+        path: "docs/many-brackets.md",
+        title: "Many",
+        snippet: expect.stringContaining("quartz (a file not shared here)"),
+      },
+    ]);
   });
 
   it("searches beyond 32 root pages when a folder rule exists and marks incomplete when time budget expires", async () => {

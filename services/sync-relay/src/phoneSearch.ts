@@ -68,8 +68,7 @@ function extractRedactedHeading(text: string): string | null {
   }
   for (const line of lines) {
     if (!line.startsWith("# ")) continue;
-    const heading = cleanHeading(line.slice(2));
-    if (heading) return heading;
+    return cleanHeading(line.slice(2));
   }
   return null;
 }
@@ -89,26 +88,122 @@ function isBlankLineBreak(text: string, index: number): boolean {
   return text[k] === "\r" || text[k] === "\n";
 }
 
-function scanLinkTitleEnd(text: string, start: number): { closeParen: number; broke: boolean } {
+function skipLinkSpaces(text: string, start: number): { index: number; broke: boolean } {
   let k = start;
-  let quote: '"' | "'" | null = null;
+  let sawLine = false;
   while (k < text.length) {
     const c = text[k];
-    if (c === "\\" && quote !== null && k + 1 < text.length) {
+    if (c === " " || c === "\t") {
+      k += 1;
+    } else if (!sawLine && (c === "\r" || c === "\n")) {
+      if (isBlankLineBreak(text, k)) return { index: k, broke: true };
+      sawLine = true;
+      k += c === "\r" && text[k + 1] === "\n" ? 2 : 1;
+    } else {
+      break;
+    }
+  }
+  return { index: k, broke: false };
+}
+
+const MAX_DEST_PARENS = 32;
+
+function scanLinkTitle(
+  text: string,
+  start: number,
+  clipped: boolean,
+  unclosedTo: Record<'"' | "'" | "(" | "<", number>,
+): { closeParen: number; broke: boolean } {
+  const delim = text[start];
+  if (delim !== '"' && delim !== "'" && delim !== "(") return { closeParen: -1, broke: true };
+  if (!clipped && start < unclosedTo[delim]) return { closeParen: -1, broke: true };
+  const closeChar = delim === "(" ? ")" : delim;
+  let k = start + 1;
+  while (k < text.length) {
+    const c = text[k];
+    if (c === "\\" && k + 1 < text.length) {
       k += 2;
       continue;
     }
-    if (isBlankLineBreak(text, k)) return { closeParen: -1, broke: true };
-    if (quote !== null) {
-      if (c === quote) quote = null;
-    } else if (c === '"' || c === "'") {
-      quote = c;
-    } else if (c === ")") {
-      return { closeParen: k, broke: false };
+    if (isBlankLineBreak(text, k)) {
+      if (!clipped) unclosedTo[delim] = Math.max(unclosedTo[delim], k);
+      return { closeParen: -1, broke: true };
+    }
+    if (delim === "(" && c === "(") return { closeParen: -1, broke: true };
+    if (c === closeChar) {
+      const after = skipLinkSpaces(text, k + 1);
+      if (after.broke) return { closeParen: -1, broke: true };
+      return text[after.index] === ")"
+        ? { closeParen: after.index, broke: false }
+        : { closeParen: -1, broke: true };
     }
     k += 1;
   }
+  if (!clipped) unclosedTo[delim] = text.length;
   return { closeParen: -1, broke: false };
+}
+
+function scanLinkTarget(
+  text: string,
+  openParen: number,
+  clipped: boolean,
+  unclosedTo: Record<'"' | "'" | "(" | "<", number>,
+): { dest: string; closeParen: number; broke: boolean } {
+  const lead = skipLinkSpaces(text, openParen + 1);
+  if (lead.broke) return { dest: "", closeParen: -1, broke: true };
+  let k = lead.index;
+  let dest = "";
+  let closeParen = -1;
+  let broke = false;
+  if (text[k] === "<") {
+    if (!clipped && k < unclosedTo["<"]) return { dest: "", closeParen: -1, broke: true };
+    k += 1;
+    const start = k;
+    while (k < text.length && text[k] !== ">" && text[k] !== "\r" && text[k] !== "\n") {
+      if (text[k] === "\\" && k + 1 < text.length) k += 2;
+      else k += 1;
+    }
+    dest = text.slice(start, k);
+    if (text[k] === ">") {
+      k += 1;
+    } else {
+      broke = text[k] === "\r" || text[k] === "\n";
+      if (!clipped) unclosedTo["<"] = Math.max(unclosedTo["<"], k);
+      return { dest, closeParen: -1, broke };
+    }
+  } else {
+    const start = k;
+    let parens = 0;
+    while (k < text.length) {
+      const c = text[k];
+      if (c === "\\" && k + 1 < text.length) {
+        k += 2;
+        continue;
+      }
+      if (c === " " || c === "\t" || c === "\r" || c === "\n") break;
+      if (c === "(") {
+        parens += 1;
+        if (parens > MAX_DEST_PARENS) return { dest: "", closeParen: -1, broke: true };
+      } else if (c === ")") {
+        if (parens === 0) {
+          closeParen = k;
+          break;
+        }
+        parens -= 1;
+      }
+      k += 1;
+    }
+    dest = text.slice(start, k);
+    if (closeParen !== -1) return { dest, closeParen, broke: false };
+    if (k === text.length) return { dest, closeParen: -1, broke: false };
+  }
+  const afterDest = skipLinkSpaces(text, k);
+  if (afterDest.broke) return { dest, closeParen: -1, broke: true };
+  if (text[afterDest.index] === ")") return { dest, closeParen: afterDest.index, broke: false };
+  if (afterDest.index === text.length) return { dest, closeParen: -1, broke: false };
+  if (afterDest.index === k) return { dest, closeParen: -1, broke: true };
+  const title = scanLinkTitle(text, afterDest.index, clipped, unclosedTo);
+  return { dest, closeParen: title.closeParen, broke: title.broke };
 }
 
 function replaceMarkdownLinks(
@@ -116,125 +211,66 @@ function replaceMarkdownLinks(
   clipped: boolean,
   isAllowed: (target: string) => boolean,
 ): string {
-  let out = "";
+  const stack: Array<{ start: number; open: number }> = [];
+  const replacements: Array<{ start: number; end: number; value: string }> = [];
+  const unclosedTo: Record<'"' | "'" | "(" | "<", number> = { '"': 0, "'": 0, "(": 0, "<": 0 };
+  const pushReplacement = (start: number, end: number, value: string) => {
+    while (replacements.length > 0 && replacements[replacements.length - 1]!.start >= start)
+      replacements.pop();
+    replacements.push({ start, end, value });
+  };
   let i = 0;
-  const endsClipped = clipped && (text.endsWith("…") || text.endsWith("..."));
   while (i < text.length) {
     const ch = text[i];
-    const isImage = ch === "!" && text[i + 1] === "[";
-    const open = isImage ? i + 1 : ch === "[" ? i : -1;
-    if (open === -1) {
-      out += ch;
+    if (ch === "\\" && i + 1 < text.length) {
+      i += 2;
+      continue;
+    }
+    if (isBlankLineBreak(text, i)) {
+      stack.length = 0;
       i += 1;
       continue;
     }
-    if (text[open + 1] === "[" || (!isImage && open > 0 && text[open - 1] === "@")) {
-      out += text.slice(i, open + 1);
-      i = open + 1;
+    if (ch === "[") {
+      if (i === 0 || text[i - 1] !== "@") {
+        const isImage = i > 0 && text[i - 1] === "!" && (i < 2 || text[i - 2] !== "\\");
+        stack.push({ start: isImage ? i - 1 : i, open: i });
+      }
+      i += 1;
       continue;
     }
-    let j = open + 1;
-    let depth = 1;
-    let broke = false;
-    while (j < text.length && depth > 0) {
-      const c = text[j];
-      if (c === "\\" && j + 1 < text.length) {
-        j += 2;
-        continue;
-      }
-      if (isBlankLineBreak(text, j)) {
-        broke = true;
-        break;
-      }
-      if (c === "[") depth += 1;
-      else if (c === "]") depth -= 1;
-      j += 1;
-    }
-    if (depth > 0) {
-      if (!broke && endsClipped) {
-        out += CHAT_FILE_LINK_WITHHELD;
-        return out;
-      }
-      out += text.slice(i, open + 1);
-      i = open + 1;
-      continue;
-    }
-    const closeBracket = j - 1;
-    if (text[closeBracket + 1] !== "(") {
-      out += text.slice(i, open + 1);
-      i = open + 1;
-      continue;
-    }
-    let k = closeBracket + 2;
-    while (k < text.length && (text[k] === " " || text[k] === "\t")) k += 1;
-    let dest = "";
-    let closeParen = -1;
-    let hitBreak = false;
-    if (text[k] === "<") {
-      k += 1;
-      const start = k;
-      while (k < text.length && text[k] !== ">" && text[k] !== "\r" && text[k] !== "\n") {
-        if (text[k] === "\\" && k + 1 < text.length) k += 2;
-        else k += 1;
-      }
-      dest = text.slice(start, k);
-      if (text[k] === ">") {
-        const tail = scanLinkTitleEnd(text, k + 1);
-        closeParen = tail.closeParen;
-        hitBreak = tail.broke;
-      } else if (text[k] === "\r" || text[k] === "\n") {
-        hitBreak = true;
-      }
-    } else {
-      const start = k;
-      let parens = 0;
-      while (k < text.length) {
-        const c = text[k];
-        if (c === "\r" || c === "\n") {
-          hitBreak = true;
+    if (ch === "]" && stack.length > 0) {
+      const opener = stack.pop()!;
+      if (text[i + 1] === "(") {
+        const scanned = scanLinkTarget(text, i + 1, clipped, unclosedTo);
+        if (scanned.closeParen !== -1) {
+          if (!isAllowed(scanned.dest))
+            pushReplacement(opener.start, scanned.closeParen + 1, CHAT_FILE_LINK_WITHHELD);
+          i = scanned.closeParen + 1;
+          continue;
+        }
+        if (clipped && !scanned.broke && !URL_SCHEME_RE.test(scanned.dest)) {
+          pushReplacement(opener.start, text.length, CHAT_FILE_LINK_WITHHELD);
+          stack.length = 0;
           break;
         }
-        if (c === " " || c === "\t") break;
-        if (c === "(") {
-          parens += 1;
-        } else if (c === ")") {
-          if (parens === 0) {
-            closeParen = k;
-            break;
-          }
-          parens -= 1;
-        }
-        k += 1;
       }
-      dest = text.slice(start, k);
-      if (closeParen === -1 && !hitBreak && k < text.length) {
-        const tail = scanLinkTitleEnd(text, k);
-        closeParen = tail.closeParen;
-        hitBreak = tail.broke;
-      }
-    }
-    if (closeParen !== -1) {
-      if (isAllowed(dest)) {
-        const innerLabel = replaceMarkdownLinks(
-          text.slice(open + 1, closeBracket),
-          false,
-          isAllowed,
-        );
-        out += `${text.slice(i, open + 1)}${innerLabel}${text.slice(closeBracket, closeParen + 1)}`;
-      } else {
-        out += CHAT_FILE_LINK_WITHHELD;
-      }
-      i = closeParen + 1;
+      i += 1;
       continue;
     }
-    if (clipped && !hitBreak && !URL_SCHEME_RE.test(dest)) {
-      out += CHAT_FILE_LINK_WITHHELD;
-      return out;
-    }
-    out += text.slice(i, open + 1);
-    i = open + 1;
+    i += 1;
   }
-  return out;
+  if (clipped && stack.length > 0 && (text.endsWith("…") || text.endsWith("...")))
+    pushReplacement(stack[0]!.start, text.length, CHAT_FILE_LINK_WITHHELD);
+  if (replacements.length === 0) return text;
+  let out = "";
+  let cursor = 0;
+  for (const part of replacements) {
+    out += text.slice(cursor, part.start);
+    out += part.value;
+    cursor = part.end;
+  }
+  return out + text.slice(cursor);
 }
 
 export interface PhoneSearchHit {
