@@ -1049,7 +1049,7 @@ export function createDesktopEngine<State extends EngineAuthorityState>(
             workspaceIds: () => server.workspaceIds(),
             ...profile,
             onError: (error) => console.error("[desktop] server owner delivery failed:", error),
-            runPass: async (workspaceId, index, lifetime) => {
+            runPass: async (workspaceId, index, lifetime, fresh) => {
               if (!workspaceAuthorities.withOperation)
                 throw new Error("This build is missing a dependency required for live editing.");
               activeOwnerWorkspace = workspaceId;
@@ -1141,7 +1141,7 @@ export function createDesktopEngine<State extends EngineAuthorityState>(
                     const listedAt = ++ownerOpenClock;
                     const response = await session.documents(
                       signal,
-                      (ownerOpened.get(workspaceId)?.size ?? 0) > 0,
+                      fresh || (ownerOpened.get(workspaceId)?.size ?? 0) > 0,
                     );
                     check();
                     // A scan that does not complete keeps the last complete answer: the edits are still on the server.
