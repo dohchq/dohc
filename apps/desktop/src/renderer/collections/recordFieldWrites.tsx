@@ -27,6 +27,8 @@ export const FILE_LOCKED_REPORT_MS = 15_000;
 
 export const COLLECTION_WRITE_STALL_MS = 20_000;
 
+export const RECORD_ADMISSION_WAIT_MS = 45_000;
+
 /**
  * Frontmatter values are what js-yaml round-trips. The one indexed shape it
  * cannot carry as-is is bigint (the engine's wire marker for big integers):
@@ -121,15 +123,26 @@ export function CollectionRecordFieldWrite({
   const [preparationAbort] = useState(() => new AbortController());
   const releasePreparation = useRef<(() => void) | undefined>(undefined);
   const lockedReport = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const admissionWait = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const [admissionExpired, setAdmissionExpired] = useState(false);
   useEffect(
     () => () => {
       alive.current = false;
       preparationAbort.abort();
       releasePreparation.current?.();
       if (lockedReport.current !== null) clearTimeout(lockedReport.current);
+      if (admissionWait.current !== null) clearTimeout(admissionWait.current);
     },
     [],
   );
+
+  const admissionFailed = docState.sharedWaiting?.state === "failed";
+  useEffect(() => {
+    if (!admissionFailed || admissionWait.current !== null) return;
+    admissionWait.current = setTimeout(() => setAdmissionExpired(true), RECORD_ADMISSION_WAIT_MS);
+  }, [admissionFailed]);
+  const openWaiting =
+    docState.sharedWaiting?.state === "pending" || (admissionFailed && !admissionExpired);
 
   useEffect(() => {
     onWaiting?.(
@@ -141,7 +154,7 @@ export function CollectionRecordFieldWrite({
     if (accessRefusals.has(workspaceId) || !checkedClear) return;
     if (createOption === undefined || prepStarted.current || docState.opening) return;
     if (!docState.available || !docState.doc) {
-      if (docState.sharedWaiting?.state === "pending") return;
+      if (openWaiting) return;
       onFailed(docState.sharedWaiting?.message ?? null);
       return;
     }
@@ -226,6 +239,7 @@ export function CollectionRecordFieldWrite({
     docState.opening,
     docState.available,
     docState.sharedWaiting,
+    openWaiting,
     docState.doc,
     createOption,
     onPrepared,
@@ -243,7 +257,7 @@ export function CollectionRecordFieldWrite({
     if (applied.current || createOption !== undefined || docState.opening) return;
     if (!docState.available || !docState.doc) {
       // The open settled without a session (conflict, deletion, engine off).
-      if (docState.sharedWaiting?.state === "pending") return;
+      if (openWaiting) return;
       onFailed(docState.sharedWaiting?.message ?? null);
       return;
     }
@@ -280,6 +294,7 @@ export function CollectionRecordFieldWrite({
     docState.opening,
     docState.available,
     docState.sharedWaiting,
+    openWaiting,
     docState.doc,
     change,
     workspaceId,

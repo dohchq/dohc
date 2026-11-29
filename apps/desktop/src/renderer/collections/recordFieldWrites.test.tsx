@@ -27,6 +27,7 @@ import {
   enqueueCollectionFieldWrite,
   FILE_LOCKED_REPORT_MS,
   hasPendingCollectionFieldWrites,
+  RECORD_ADMISSION_WAIT_MS,
   retainedCollectionFieldWritePaths,
   resetCollectionFieldWritesForTests,
   remapCollectionFieldWritePaths,
@@ -324,6 +325,45 @@ describe("retained failures", () => {
       host.unmount();
       doc.destroy();
     }
+  });
+
+  const RELAY_NOT_READY = {
+    state: "failed" as const,
+    message: "dohc could not open this file for editing.",
+    reason: "The server did not start live editing for this page.",
+  };
+
+  it("keeps a new record's field edit while the owner's computer catches up, and applies it once the record opens", () => {
+    docMock.current = engineDocState({ sharedWaiting: RELAY_NOT_READY });
+    const host = render(<CollectionFieldWriteHost />);
+    enqueue();
+    expect(collectionWriteFailures()).toEqual([]);
+    expect(hasPendingCollectionFieldWrites()).toBe(true);
+    const doc = new Y.Doc();
+    try {
+      doc.getMap("frontmatter").set("id", CHANGE.recordId);
+      docMock.current = engineDocState({ available: true, doc });
+      host.rerender(<CollectionFieldWriteHost />);
+      expect(doc.getMap("frontmatter").get("status")).toBe("done");
+      settleHead(host, doc);
+      expect(hasPendingCollectionFieldWrites()).toBe(false);
+      expect(collectionWriteFailures()).toEqual([]);
+    } finally {
+      host.unmount();
+      doc.destroy();
+    }
+  });
+
+  it("keeps a field edit as an unsaved change when the owner's computer never lets the record open", () => {
+    vi.useFakeTimers();
+    docMock.current = engineDocState({ sharedWaiting: RELAY_NOT_READY });
+    render(<CollectionFieldWriteHost />);
+    enqueue();
+    act(() => vi.advanceTimersByTime(RECORD_ADMISSION_WAIT_MS - 1));
+    expect(collectionWriteFailures()).toEqual([]);
+    act(() => vi.advanceTimersByTime(1));
+    expect(collectionWriteFailures()).toMatchObject([{ message: RELAY_NOT_READY.message }]);
+    expect(screen.getByTestId("collection-write-retry").textContent).toBe("Try again");
   });
   it.each([
     "&root {id: rec-1, status: draft, score: .nan}",
