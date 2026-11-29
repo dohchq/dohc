@@ -7033,7 +7033,7 @@ fn apply_inactive_batch_in_tx(
                 path,
                 &payload.lineage_claim_id,
                 &content,
-                surfaced.as_deref().unwrap_or(""),
+                Some(surfaced.as_deref().unwrap_or("")),
                 &full_sha,
                 (pending_authors != "[]").then_some(pending_authors.as_str()),
                 now_ms,

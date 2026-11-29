@@ -1942,7 +1942,7 @@ fn record_replaced_save(
     insert_moment(tx, &envelope.workspace_id, payload, &before, true)?;
     let hidden: Option<(String, Option<String>)> = tx.query_row(
         "SELECT b.text,m.author_json FROM blobs b JOIN moments m ON m.workspace_id=?1 AND m.moment_id=?7 WHERE b.sha256=?6 \
-           AND NOT EXISTS(SELECT 1 FROM snapshots WHERE workspace_id=?1 AND version_id=?2 AND path=?4 AND blob_sha256=?6) \
+           AND NOT EXISTS(SELECT 1 FROM snapshots WHERE workspace_id=?1 AND version_id=?2 AND (object_id=?3 OR path=?4) AND blob_sha256=?6) \
            AND NOT EXISTS(SELECT 1 FROM ydoc_inactive_lineages WHERE workspace_id=?1 AND version_id=?2 AND object_id=?3 \
              AND lineage_claim_id=?5 AND last_surfaced_projection_sha256=?6)",
         params![envelope.workspace_id, payload.version_id, payload.object_id, payload.path, claim,
@@ -1950,6 +1950,9 @@ fn record_replaced_save(
         |row| Ok((row.get(0)?, row.get(1)?)),
     ).optional().map_err(SyncError::corrupt)?;
     if let Some((text, authors)) = hidden {
+        let authors = crate::settlement_publication::admitted_moment_authors(envelope)?
+            .or_else(|| authors.and_then(|json| serde_json::from_str(&json).ok()))
+            .and_then(|authors| unflagged_authors(&authors));
         let key = DocKey::new(
             &envelope.workspace_id,
             &payload.version_id,
@@ -1962,7 +1965,7 @@ fn record_replaced_save(
             &payload.path,
             claim,
             &text,
-            "",
+            None,
             &payload.payload_after_blob_sha256,
             authors.as_deref(),
             envelope.recorded_at_ms,
@@ -1974,6 +1977,15 @@ fn record_replaced_save(
         materialization_changes: Vec::new(),
         record_facts: None,
     })
+}
+
+fn unflagged_authors(authors: &serde_json::Value) -> Option<String> {
+    let mut kept = authors.as_array()?.clone();
+    kept.retain(|author| !matches!(author["kind"].as_str(), Some("public" | "named" | "link")));
+    for author in kept.iter_mut().filter_map(serde_json::Value::as_object_mut) {
+        author.remove("humanName");
+    }
+    (!kept.is_empty()).then(|| serde_json::Value::Array(kept).to_string())
 }
 
 fn merged_on_replaced_claim(

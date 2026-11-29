@@ -1096,7 +1096,7 @@ pub(crate) fn recover_inactive_projection_in_tx(
     path: &str,
     claim: &str,
     content: &str,
-    previous_sha: &str,
+    previous_sha: Option<&str>,
     state_sha: &str,
     author_json: Option<&str>,
     now_ms: i64,
@@ -1109,15 +1109,24 @@ pub(crate) fn recover_inactive_projection_in_tx(
         )
         .as_bytes(),
     );
-    let correlation = format!("ydoc-inactive-recovery:{identity}");
-    let existing: Option<(String,String)> = tx.query_row(
-        "SELECT object_id,path FROM snapshots WHERE workspace_id=?1 AND version_id=?2 \
-         AND metadata_correlation_id=?3 AND blob_sha256=?4 \
+    let save = if previous_sha.is_none() { "save:" } else { "" };
+    let correlation = format!("ydoc-inactive-recovery:{save}{identity}");
+    let held: bool = tx.query_row(
+        "SELECT EXISTS(SELECT 1 FROM snapshots WHERE workspace_id=?1 AND version_id=?2 AND blob_sha256=?4 \
+         AND metadata_correlation_id IN ('ydoc-inactive-recovery:'||?3,'ydoc-inactive-recovery:save:'||?3))",
+        params![key.workspace_id,key.version_id,identity,dohc_engine_storage::hex_sha256(content.as_bytes())],|row| row.get(0),
+    ).map_err(SyncError::corrupt)?;
+    if held {
+        return Ok(());
+    }
+    let existing: Option<(String,String,String)> = tx.query_row(
+        "SELECT object_id,path,blob_sha256 FROM snapshots WHERE workspace_id=?1 AND version_id=?2 \
+         AND metadata_correlation_id=?3 AND blob_sha256=COALESCE(?4,blob_sha256) \
          AND NOT EXISTS (SELECT 1 FROM ydoc_docs d WHERE d.workspace_id=snapshots.workspace_id \
           AND d.version_id=snapshots.version_id AND d.object_id=snapshots.object_id) ORDER BY updated_at_ms DESC LIMIT 1",
-        params![key.workspace_id,key.version_id,correlation,previous_sha],|row| Ok((row.get(0)?,row.get(1)?)),
+        params![key.workspace_id,key.version_id,correlation,previous_sha],|row| Ok((row.get(0)?,row.get(1)?,row.get(2)?)),
     ).optional().map_err(SyncError::corrupt)?;
-    let Some((object_id, path)) = existing else {
+    let Some((object_id, path, previous)) = existing else {
         create_recovery_with_correlation_in_tx(
             tx,
             key,
@@ -1157,13 +1166,8 @@ pub(crate) fn recover_inactive_projection_in_tx(
     )
     .map_err(|error| map_domain_payload_error(error, "Y.Doc recovery update failed"))?;
     if !result.deduped {
-        enqueue_write(
-            tx,
-            &result,
-            Preimage::Present(previous_sha.to_owned()),
-            "sync",
-        )
-        .map_err(map_domain_hard_error)?;
+        enqueue_write(tx, &result, Preimage::Present(previous), "sync")
+            .map_err(map_domain_hard_error)?;
         upsert_file_search_index(
             tx,
             &key.workspace_id,
