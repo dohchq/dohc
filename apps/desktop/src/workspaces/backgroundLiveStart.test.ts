@@ -510,10 +510,53 @@ describe("background live start", () => {
     await vi.advanceTimersByTimeAsync(QUIET);
     expect(asked).toBe(0);
     shown = true;
-    queue.note("w", ["mine.md"]);
     queue.retry("w");
     await vi.advanceTimersByTimeAsync(QUIET);
     expect(asked).toBe(1);
+    expect(started).toEqual([]);
+  });
+
+  it("still asks who wrote a deferred pulled note when capture sees it again", async () => {
+    let shown: boolean | null = null;
+    let asked = 0;
+    const { queue, started } = setup({
+      showsOnPhone: async () => shown,
+      writtenOnlyByThisAccount: async () => {
+        asked += 1;
+        return true;
+      },
+    });
+    queue.pulled("w", ["mine.md"]);
+    await vi.advanceTimersByTimeAsync(QUIET);
+    shown = true;
+    queue.note("w", ["mine.md"]);
+    await vi.advanceTimersByTimeAsync(QUIET);
+    expect(asked).toBe(1);
+    expect(started).toEqual([]);
+  });
+
+  it("asks who wrote a note capture is already starting when a pull brings it", async () => {
+    let catchUp!: () => void;
+    const caughtUp = new Promise<void>((resolve) => {
+      catchUp = resolve;
+    });
+    let asked = 0;
+    const { queue, started } = setup({
+      catchUp: async () => {
+        await caughtUp;
+        return true;
+      },
+      writtenOnlyByThisAccount: async () => {
+        asked += 1;
+        return true;
+      },
+    });
+    queue.note("w", ["a.md"]);
+    await vi.advanceTimersByTimeAsync(QUIET);
+    queue.pulled("w", ["a.md"]);
+    catchUp();
+    await vi.advanceTimersByTimeAsync(QUIET + 10 * GAP);
+    expect(asked).toBeGreaterThan(0);
     expect(started).toEqual([]);
   });
 

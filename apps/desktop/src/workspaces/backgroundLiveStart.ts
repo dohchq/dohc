@@ -70,7 +70,7 @@ interface QueuedNote {
 }
 
 interface InFlight {
-  workspaceId: string;
+  note: QueuedNote;
   cancel: AbortController;
   ended: Promise<void>;
 }
@@ -183,7 +183,7 @@ export function createBackgroundLiveStart(
         if (queued.size > 0) scheduleNext();
         else deadline = 0;
       });
-    inFlight = { workspaceId: note.workspaceId, cancel, ended };
+    inFlight = { note, cancel, ended };
   }
 
   async function drop(workspaceId?: string): Promise<void> {
@@ -196,7 +196,7 @@ export function createBackgroundLiveStart(
       deadline = 0;
     }
     const current = inFlight;
-    if (!current || (workspaceId !== undefined && current.workspaceId !== workspaceId)) return;
+    if (!current || (workspaceId !== undefined && current.note.workspaceId !== workspaceId)) return;
     current.cancel.abort();
     await current.ended;
   }
@@ -209,6 +209,8 @@ export function createBackgroundLiveStart(
       if (liveDocumentKindForPath(path) !== "richdoc") continue;
       if (classifyEngineFilePathForRead(path, process.platform).kind !== "tracked") continue;
       const key = keyOf(workspaceId, path);
+      if (pulled && inFlight && keyOf(inFlight.note.workspaceId, inFlight.note.path) === key)
+        inFlight.note.pulled = true;
       const existing = queued.get(key);
       if (!existing && queued.size >= BACKGROUND_LIVE_START_MAX_QUEUED) continue;
       accepted = true;
@@ -237,7 +239,8 @@ export function createBackgroundLiveStart(
       );
     },
     retry(workspaceId) {
-      if (stopped || paused || inFlight?.workspaceId === workspaceId || deferred.size === 0) return;
+      if (stopped || paused || inFlight?.note.workspaceId === workspaceId || deferred.size === 0)
+        return;
       if (queued.size >= BACKGROUND_LIVE_START_MAX_QUEUED) return;
       const notes = [...deferred.values()].filter((e) => e.workspaceId === workspaceId);
       if (notes.length > 0) enqueue(workspaceId, notes);
