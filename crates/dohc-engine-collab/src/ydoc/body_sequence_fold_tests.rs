@@ -268,7 +268,12 @@ fn a_fold_of_a_long_note_does_work_and_writes_bytes_in_proportion_to_its_change(
             let before = sequence_length(&doc);
             body_sequence_fold::SLOTS_VISITED.with(|visited| visited.set(0));
             let format_two = doc
-                .rewrite_content_to_markdown_for_fold(ContentKind::Richdoc, &edited)
+                .rewrite_content_to_markdown_checked::<true>(
+                    ContentKind::Richdoc,
+                    &edited,
+                    MarkdownReading::Projection,
+                    FileFold::Strict,
+                )
                 .expect("format 2")
                 .len();
             let visited = body_sequence_fold::SLOTS_VISITED.with(std::cell::Cell::get);
@@ -892,5 +897,43 @@ fn an_element_after_letters_that_lose_their_marks_and_a_bare_line_takes_no_marks
         fold(&doc, file);
         assert_eq!(markdown_of(&doc), file);
         assert_eq!(format_items(&doc), format_items(&seeded(2, file)));
+    });
+}
+
+fn writers(update: &[u8]) -> Vec<u64> {
+    let update = Update::decode_v1(update).expect("an update");
+    let mut clients: Vec<u64> = update.state_vector().iter().map(|(c, _)| c.get()).collect();
+    clients.sort_unstable();
+    clients
+}
+
+#[test]
+fn two_computers_that_take_in_the_same_outside_save_in_format_two_write_it_once() {
+    reading_body_sequence_here(|| {
+        let note = seeded(2, "# Plan\n\n- [ ] a\n  - b\n\nText\n");
+        let fold = |client: u64, file: &str| {
+            let doc = copy(&note, client);
+            let update = doc
+                .rewrite_content_to_markdown_for_fold(ContentKind::Richdoc, file)
+                .expect(file);
+            (doc, update)
+        };
+        let saved = "# Plan\n\n- [ ] a\n  - b\n  - c\n\n> Quoted\n\nText\n";
+        let ((here, mine), (_, theirs)) = (fold(CLIENTS[1], saved), fold(CLIENTS[2], saved));
+        assert_eq!(mine, theirs);
+        let length = sequence_length(&here);
+        here.apply(&theirs).expect("their fold");
+        assert_eq!(sequence_length(&here), length);
+        assert_eq!(here.project(ContentKind::Richdoc).unwrap().content, saved);
+        let other = "# Plan\n\n- [ ] a\n  - b\n  - d\n\nText\n";
+        let (_, different) = fold(CLIENTS[2], other);
+        assert_eq!(writers(&mine).len(), 1);
+        assert_ne!(writers(&mine), writers(&different));
+        let merged = copy(&note, CLIENTS[0]);
+        merged.apply(&mine).expect("one fold");
+        merged.apply(&different).expect("the other fold");
+        merged
+            .project(ContentKind::Richdoc)
+            .expect("the merged note reads");
     });
 }
