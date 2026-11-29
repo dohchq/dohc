@@ -293,6 +293,39 @@ describe("searchWorkspacePages", () => {
     ]);
   });
 
+  it("plans visible prefixes in linear time for large workspaces with many non-Markdown files", async () => {
+    const member = await memberFixture([
+      { folder: "private", yaml: "people:\n  cara@dohc.test: edit\n" },
+    ]);
+    const pages = Array.from(
+      { length: 20_000 },
+      (_, i) => `folder-${String(i % 50).padStart(2, "0")}/page-${i}.md`,
+    );
+    const images = Array.from({ length: 20_000 }, (_, i) => `assets/img-${i}.png`);
+    const files = mockFiles(["private/secret.md", ...pages, ...images], (input) =>
+      searchResult({
+        results:
+          input.pathPrefix === "folder-49"
+            ? [hit({ path: "folder-49/page-49.md", title: "Found", snippet: "quartz" })]
+            : [],
+      }),
+    );
+    const started = performance.now();
+    const result = await searchWorkspacePages(files, {
+      workspaceId: "trip",
+      query: "quartz",
+      limit: 20,
+      member,
+      signal: new AbortController().signal,
+    });
+    const elapsedMs = performance.now() - started;
+    expect(files.calls).toHaveLength(50);
+    expect(result.results).toEqual([
+      { path: "folder-49/page-49.md", title: "Found", snippet: "quartz" },
+    ]);
+    expect(elapsedMs).toBeLessThan(1_000);
+  });
+
   it("searches beyond 32 root pages when a folder rule exists and marks incomplete when time budget expires", async () => {
     const member = await memberFixture([
       { folder: "private", yaml: "people:\n  cara@dohc.test: edit\n" },

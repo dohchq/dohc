@@ -62,10 +62,23 @@ function visiblePrefixes(
   member: PhoneMember | null,
   query: string,
 ): string[] {
-  const ruled = member
-    ? member.selector.reach.evaluated.rules.map(([f]) => pathCollisionKey(f)).filter(Boolean)
-    : [];
-  const nonMdPaths = allPaths.filter((p) => !isMarkdownPage(p)).map((p) => pathCollisionKey(p));
+  const blocked = new Set<string>();
+  const blockAncestors = (foldedPath: string) => {
+    let slash = foldedPath.lastIndexOf("/");
+    while (slash > 0) {
+      blocked.add(foldedPath.slice(0, slash));
+      slash = foldedPath.lastIndexOf("/", slash - 1);
+    }
+  };
+  if (member) {
+    for (const [folder] of member.selector.reach.evaluated.rules) {
+      const folded = pathCollisionKey(folder);
+      if (folded) blockAncestors(folded);
+    }
+  }
+  for (const path of allPaths) {
+    if (!isMarkdownPage(path)) blockAncestors(pathCollisionKey(path));
+  }
   const folders = new Set<string>();
   const files = new Set<string>();
   for (const path of visiblePages) {
@@ -74,11 +87,9 @@ function visiblePrefixes(
     for (let i = 1; i < parts.length; i += 1) {
       const dir = parts.slice(0, i).join("/");
       const folded = pathCollisionKey(dir);
-      const prefix = `${folded}/`;
       if (
         (member === null || member.selector.reach.folderLevel(dir) !== null) &&
-        !ruled.some((r) => r.startsWith(prefix)) &&
-        !nonMdPaths.some((p) => p.startsWith(prefix))
+        !blocked.has(folded)
       ) {
         clean = dir;
         break;
