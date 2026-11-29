@@ -131,8 +131,6 @@ function deriveObjectId(fileLookupKey: string): string {
   return `object-derived-${fileLookupKey}`;
 }
 
-export { seedClientId };
-
 function lineageKey(workspace: string, versionId: string, objectId: string): string {
   return `${workspace}\u0000${versionId}\u0000${objectId}`;
 }

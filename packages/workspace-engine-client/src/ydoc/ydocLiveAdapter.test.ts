@@ -30,7 +30,8 @@ import {
   type YdocAdapterSession,
   type YdocDeliveredHead,
 } from "./ydocLiveAdapter";
-import { seedClientId, YdocLoopbackEngine } from "../testing/ydocLoopbackEngine";
+import { seedClientId } from "@dohc/live-session-contract/seed-client";
+import { YdocLoopbackEngine } from "../testing/ydocLoopbackEngine";
 import { isWellFormedUtf16 } from "./utf16Ledger";
 import {
   openEngineYdocProviderSession,

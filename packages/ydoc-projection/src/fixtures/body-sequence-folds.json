@@ -4889,6 +4889,10 @@
         ]
       },
       "markdown": "A\n\n---\n\nB\n"
+    },
+    "peer": {
+      "update": "AQICAKgBBgF3B2hlYWRpbmcoAAEFBWxldmVsAX0BAQEBBgE=",
+      "merged": "A\n\n---\n\n# B\n"
     }
   },
   {
@@ -4943,6 +4947,10 @@
         ]
       },
       "markdown": "A\n\nB\n"
+    },
+    "peer": {
+      "update": "AQICAKgBCQF3B2hlYWRpbmcoAAEIBWxldmVsAX0BAQEBCQE=",
+      "merged": "A\n\n# B\n"
     }
   },
   {
@@ -4991,6 +4999,10 @@
         ]
       },
       "markdown": "***\n\n# Title\n"
+    },
+    "peer": {
+      "update": "AQECAKgBAgF9AgEBAQIB",
+      "merged": "***\n\n## Title\n"
     }
   },
   {
@@ -5033,6 +5045,10 @@
         ]
       },
       "markdown": "# Title\n"
+    },
+    "peer": {
+      "update": "AQECAKgBBQF9AgEBAQUB",
+      "merged": "## Title\n"
     }
   },
   {
@@ -5069,6 +5085,10 @@
         ]
       },
       "markdown": "ab\n"
+    },
+    "peer": {
+      "update": "AAEBAQgB",
+      "merged": "b\n"
     }
   },
   {
