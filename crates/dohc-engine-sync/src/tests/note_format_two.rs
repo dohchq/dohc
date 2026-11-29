@@ -2726,22 +2726,22 @@ fn a_diverging_save_on_a_claim_nothing_replaced_still_opens_a_review() {
         let (_scratch, _path, mut store) = open_store();
         seed_identity(&mut store);
         let key = seed_note(&mut store, NOTE, "moment-current", Some(&base));
-        let active = claim(&store, &key).unwrap();
         let save = saved_as(&mut store, "other", &settled('d'), OTHER_NOTE);
         edit(&mut store, &key, KEPT_HERE, "moment-kept-here");
-        let update = json!({
-            "versionId": "main", "objectId": "object-a", "path": "doc.md",
-            "contentKind": "richdoc", "lineageClaimId": lineage.unwrap_or(&active),
-            "isBaseState": false
-        });
-        exec(
-            &mut store,
-            &format!(
-                "INSERT INTO replication_log (workspace_id,origin_id,origin_seq,op_kind, \
-                 payload_json,recorded_at_ms,imported,apply_disposition) \
-                 VALUES('ws','other',0,'ydoc.update','{update}',1,1,'applied')"
-            ),
-        );
+        if let Some(lineage) = lineage {
+            let update = json!({
+                "versionId": "main", "objectId": "object-a", "path": "doc.md",
+                "contentKind": "richdoc", "lineageClaimId": lineage, "isBaseState": false
+            });
+            exec(
+                &mut store,
+                &format!(
+                    "INSERT INTO replication_log (workspace_id,origin_id,origin_seq,op_kind, \
+                     payload_json,recorded_at_ms,imported,apply_disposition) \
+                     VALUES('ws','other',0,'ydoc.update','{update}',1,1,'applied')"
+                ),
+            );
+        }
         deliver(&mut store, &save);
         assert_eq!(open_reviews(&store), 1, "{lineage:?}");
         assert_eq!(note(&store, &key), (1, KEPT_HERE.to_owned()));
