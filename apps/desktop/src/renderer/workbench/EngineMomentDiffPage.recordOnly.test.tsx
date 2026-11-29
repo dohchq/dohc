@@ -87,7 +87,7 @@ it("offers no restore for a save kept in History only, and says why", async () =
   expect(button.disabled).toBe(true);
   expect(button.title).toBe("A save recorded in History only cannot be restored.");
   expect(screen.getByTestId("engine-diff-record-only").textContent).toBe(
-    "Recorded in History only, so it cannot be restored. If the note lacks this text, dohc kept it in a “(recovered …)” copy beside the note.",
+    "Recorded in History only, so it cannot be restored. Its text may be in a “(recovered …)” copy beside the note or at the top of the workspace.",
   );
   fireEvent.click(button);
   expect(restore).not.toHaveBeenCalled();

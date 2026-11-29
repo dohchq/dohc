@@ -638,8 +638,8 @@ export function EngineMomentDiffPage({
               data-testid="engine-diff-record-only"
               className="col-start-2 m-0 mt-1 text-[12px] text-muted"
             >
-              Recorded in History only, so it cannot be restored. If the note lacks this text, dohc
-              kept it in a “(recovered …)” copy beside the note.
+              Recorded in History only, so it cannot be restored. Its text may be in a “(recovered
+              …)” copy beside the note or at the top of the workspace.
             </p>
           ) : null}
           <div role="status" aria-live="polite" className="col-start-2">
