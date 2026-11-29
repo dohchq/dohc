@@ -624,6 +624,31 @@ it.each([
   ],
   ["italic and underline at the end", [plain("a"), marked("b", "italic", "underline")], "a++*b*++"],
   [
+    "italic stopping inside bold",
+    [boldItalic("a"), bold("b"), boldItalic("c")],
+    "***a***__b__***c***",
+  ],
+  [
+    "plain text between bold and underline and bold",
+    [marked("a", "bold", "underline"), plain("b"), bold("c")],
+    "++**a**++b**c**",
+  ],
+  [
+    "bold and italic between bold and underline and bold",
+    [marked("a", "bold", "underline"), boldItalic("b"), bold("c")],
+    "++**a**++***b***__c__",
+  ],
+  [
+    "strike over bold",
+    [plain("a"), marked("b", "bold", "strike"), marked("c", "strike")],
+    "a**~~b~~**~~c~~",
+  ],
+  [
+    "typed pluses before bold and underline",
+    [plain("a++"), marked("x", "bold", "underline")],
+    "a&#43;&#43;++**x**++",
+  ],
+  [
     "bold ending on a space after italic",
     [italic("a"), boldItalic("b"), bold(" "), plain("c")],
     "*a**b*** c",
@@ -758,6 +783,17 @@ it.each([
     expect(serializeRichdocBody(reopened)).toBe(saved);
   },
 );
+
+it("writes a long paragraph that closes and reopens marks in one pass", { timeout: 60_000 }, () => {
+  const content = [boldItalic("a"), bold("b"), boldItalic("c"), plain(" ")];
+  for (let at = 0; at < 8_000; at += 1) content.push(bold("y"), plain(" z "));
+  const document = { type: "doc", content: [{ type: "paragraph", content }] };
+  const started = performance.now();
+  const saved = serializeRichdocBody(document);
+  const elapsed = performance.now() - started;
+  expect(saved).toBe(`***a***__b__***c*** ${"**y** z ".repeat(8_000)}`);
+  expect(elapsed).toBeLessThan(1_000);
+});
 
 // The engine keeps a paragraph it can't read as the Markdown the file spells,
 // with no mark but code, so a paragraph like that keeps the bytes it had. The
