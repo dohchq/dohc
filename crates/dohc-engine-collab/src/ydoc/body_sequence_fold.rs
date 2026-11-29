@@ -431,9 +431,9 @@ fn changes(had: &Line, given: &WantedLine, before: &Trace, ids: &Ids) -> Vec<(&'
     let mut changes = Vec::new();
     for (name, value) in &given.attributes {
         let not_stored = || {
-            had.boundary
-                .as_ref()
-                .is_none_or(|element| body_sequence::stored_under(element, name).as_ref() != Some(value))
+            had.boundary.as_ref().is_none_or(|element| {
+                body_sequence::stored_under(element, name).as_ref() != Some(value)
+            })
         };
         let changed = match *name {
             "type" => retyped,

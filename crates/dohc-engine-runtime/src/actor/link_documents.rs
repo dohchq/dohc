@@ -357,10 +357,9 @@ mod tests {
 
     fn peer_of(doc: &Ydoc) -> (yrs::Doc, yrs::TextRef) {
         let peer = yrs::Doc::new();
-        let state = <yrs::Update as yrs::updates::decoder::Decode>::decode_v1(
-            &doc.encode_full_state(),
-        )
-        .unwrap();
+        let state =
+            <yrs::Update as yrs::updates::decoder::Decode>::decode_v1(&doc.encode_full_state())
+                .unwrap();
         peer.transact_mut().apply_update(state).unwrap();
         let sequence = peer.get_or_insert_text("sequence");
         (peer, sequence)
