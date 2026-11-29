@@ -60,7 +60,12 @@ function checkpoint(markdown = "Hello", edit?: (doc: Y.Doc) => void): Uint8Array
     doc.destroy();
   }
 }
-function validated(bytes = checkpoint(), currentPath = "docs/a.md", objectId = "object") {
+function validated(
+  bytes = checkpoint(),
+  currentPath = "docs/a.md",
+  objectId = "object",
+  registrationPolicy?: typeof policy,
+) {
   const captured = new Uint8Array(bytes.buffer, bytes.byteOffset, bytes.byteLength);
   const document = {
     workspaceId: "workspace",
@@ -68,7 +73,10 @@ function validated(bytes = checkpoint(), currentPath = "docs/a.md", objectId = "
     objectId,
     lineageClaimId: hash(captured),
   };
-  const result = validate({
+  const register = registrationPolicy
+    ? createLiveMarkdownRegistrationValidator(registrationPolicy)
+    : validate;
+  const result = register({
     document,
     currentPath,
     checkpoint: captured,
@@ -186,6 +194,7 @@ export function registered(
   options: {
     workspaceQuotaBytes?: number;
     baselineBytes?: Uint8Array;
+    registrationPolicy?: typeof policy;
     journalPolicy?: typeof policy;
     host?: LiveHostConnectionCoordinate;
     deployment?: boolean;
@@ -196,7 +205,12 @@ export function registered(
 ) {
   const f = fixture(options, options.host),
     input = {
-      ...validated(options.baselineBytes, options.currentPath),
+      ...validated(
+        options.baselineBytes,
+        options.currentPath,
+        undefined,
+        options.registrationPolicy,
+      ),
       host: { ...(options.host ?? host) },
     };
   f.moment(input);

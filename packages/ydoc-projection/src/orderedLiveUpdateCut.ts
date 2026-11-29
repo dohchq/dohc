@@ -2550,18 +2550,13 @@ function subtractFromSpan(
   return result;
 }
 
-/**
- * One client's sorted, disjoint live spans without its deletes. Spans already
- * exclude earlier deletes, so only those overlapping `added`, the deletes new
- * in this update, can change, and fragments keep their span's place in order.
- */
-function retireSpans(
+function spansWithoutDeletes(
   spans: readonly LiveSpan[],
-  added: readonly NumericRange[],
   deletes: readonly NumericRange[],
   budget: ValidationBudget,
   stage: OrderedLiveUpdateCutFailureStage,
-): LiveSpan[] {
+): readonly LiveSpan[] {
+  if (deletes.length === 0) return spans;
   const result: LiveSpan[] = [];
   let next = 0;
   const keep = (end: number) => {
@@ -2570,7 +2565,7 @@ function retireSpans(
       result.push(spans[next] as LiveSpan);
     }
   };
-  for (const range of added) {
+  for (const range of deletes) {
     keep(firstEndingAfter(spans, next, range.startClock, budget, stage));
     for (
       ;
@@ -2654,7 +2649,7 @@ function rangesEquivalent(
 
 class ReplayFrontier {
   private structural = new Map<number, NumericRange[]>();
-  private live = new Map<number, LiveSpan[]>();
+  private spans = new Map<number, LiveSpan[]>();
   private deletes = new Map<number, NumericRange[]>();
   private unsafe = new Map<number, number[]>();
   private rawDeleteEndpoints = new Map<number, number[]>();
@@ -2798,7 +2793,8 @@ class ReplayFrontier {
       candidateLive.set(span.clientId, client);
     }
     for (const [clientId, candidates] of candidateLive) {
-      const established = this.live.get(clientId) ?? [];
+      const established = this.spans.get(clientId) ?? [];
+      const deletes = this.deletes.get(clientId) ?? [];
       let establishedIndex = 0;
       for (const candidate of candidates) {
         establishedIndex = firstEndingAfter(
@@ -2814,7 +2810,19 @@ class ReplayFrontier {
           if (current.startClock >= candidate.endClock) break;
           const start = Math.max(current.startClock, candidate.startClock);
           const end = Math.min(current.endClock, candidate.endClock);
-          if (start < end) compareLiveOverlap(current, candidate, start, end, budget, stage);
+          if (start >= end) continue;
+          if (deletes.length === 0) {
+            compareLiveOverlap(current, candidate, start, end, budget, stage);
+          } else {
+            for (const span of subtractFromSpan(
+              slicedSpan(current, start, end),
+              deletes,
+              budget,
+              stage,
+            )) {
+              compareLiveOverlap(span, candidate, span.startClock, span.endClock, budget, stage);
+            }
+          }
         }
       }
     }
@@ -2827,7 +2835,9 @@ class ReplayFrontier {
         tombstoneClient = tombstone.clientId;
         establishedStart = 0;
       }
-      const established = this.live.get(tombstone.clientId) ?? [];
+      const established = this.spans.get(tombstone.clientId) ?? [];
+      const ownDeletes = ownDeleteMap.get(tombstone.clientId) ?? [];
+      const priorDeletes = this.deletes.get(tombstone.clientId) ?? [];
       establishedStart = firstEndingAfter(
         established,
         establishedStart,
@@ -2841,19 +2851,21 @@ class ReplayFrontier {
         if (span.startClock >= tombstone.endClock) break;
         const start = Math.max(span.startClock, tombstone.startClock);
         const end = Math.min(span.endClock, tombstone.endClock);
+        if (start >= end) continue;
+        if (rangeCovered(ownDeletes, start, end, budget, stage)) continue;
         if (
-          start < end &&
-          !rangeCovered(ownDeleteMap.get(tombstone.clientId) ?? [], start, end, budget, stage)
+          priorDeletes.length === 0 ||
+          subtractFromSpan(slicedSpan(span, start, end), priorDeletes, budget, stage).some(
+            (live) => !rangeCovered(ownDeletes, live.startClock, live.endClock, budget, stage),
+          )
         )
           fail("invalid-update", stage);
       }
     }
 
     this.structural = available;
-    // Each client's live spans and deletes stay sorted and disjoint, so a
-    // candidate is checked only against the ranges near it.
     for (const [clientId, candidates] of candidateLive) {
-      const existing = this.live.get(clientId) ?? [];
+      const existing = this.spans.get(clientId) ?? [];
       const deletes = this.deletes.get(clientId) ?? [];
       const additions: LiveSpan[] = [];
       for (const span of candidates) {
@@ -2878,7 +2890,7 @@ class ReplayFrontier {
         budget.visitIndexOperation(stage);
         existing.push(addition);
       }
-      this.live.set(clientId, existing);
+      this.spans.set(clientId, existing);
     }
 
     for (const [clientId, points] of input.unsafePoints) {
@@ -2894,27 +2906,12 @@ class ReplayFrontier {
       normalizeRanges([...input.deleteRanges, ...input.tombstones], budget, stage),
     );
     for (const [clientId, ranges] of candidateDeletes) {
-      this.deletes.set(
-        clientId,
-        mergeRanges(this.deletes.get(clientId) ?? [], ranges, budget, stage),
-      );
-    }
-    // Existing spans and newly added spans already exclude prior deletions.
-    // Only clients with deletions in this input can lose more live content.
-    for (const [clientId, added] of candidateDeletes) {
-      const retainedSpans = retireSpans(
-        this.live.get(clientId) ?? [],
-        added,
-        this.deletes.get(clientId) ?? [],
-        budget,
-        stage,
-      );
-      if (retainedSpans.length === 0) this.live.delete(clientId);
-      else this.live.set(clientId, retainedSpans);
+      const deletes = mergeRanges(this.deletes.get(clientId) ?? [], ranges, budget, stage);
+      this.deletes.set(clientId, deletes);
       const points = this.unsafe.get(clientId);
       if (points === undefined) continue;
       const retained = points.filter(
-        (point) => !rangeCovered(this.deletes.get(clientId) ?? [], point, point + 1, budget, stage),
+        (point) => !rangeCovered(deletes, point, point + 1, budget, stage),
       );
       if (retained.length === 0) this.unsafe.delete(clientId);
       else this.unsafe.set(clientId, retained);
@@ -2959,7 +2956,6 @@ class ReplayFrontier {
   ): boolean {
     if (!rangeMapEquivalent(this.structural, other.structural, budget, stage)) return false;
     let unsafe: ReadonlyMap<number, readonly number[]> = this.unsafe;
-    const retiredLive = new Map<number, readonly LiveSpan[]>();
     if (!rangeMapEquivalent(this.deletes, other.deletes, budget, stage)) {
       if (explained === undefined) return false;
       const implied = impliedDeletes(this.deletes, other.deletes, budget, stage);
@@ -2968,12 +2964,8 @@ class ReplayFrontier {
         if (!explained(clientId, ranges)) return false;
       }
       const retainedUnsafe = new Map<number, number[]>();
-      for (const [clientId, ranges] of implied) {
+      for (const clientId of implied.keys()) {
         const deletes = other.deletes.get(clientId) ?? [];
-        retiredLive.set(
-          clientId,
-          retireSpans(this.live.get(clientId) ?? [], ranges, deletes, budget, stage),
-        );
         const points = this.unsafe.get(clientId);
         if (points === undefined) continue;
         retainedUnsafe.set(
@@ -2990,10 +2982,11 @@ class ReplayFrontier {
       unsafe = compared;
     }
     if (!pointMapEquivalent(unsafe, other.unsafe, budget, stage)) return false;
-    const clients = new Set([...this.live.keys(), ...other.live.keys()]);
+    const clients = new Set([...this.spans.keys(), ...other.spans.keys()]);
     for (const clientId of clients) {
-      const left = retiredLive.get(clientId) ?? this.live.get(clientId) ?? [];
-      const right = other.live.get(clientId) ?? [];
+      const deletes = other.deletes.get(clientId) ?? [];
+      const left = spansWithoutDeletes(this.spans.get(clientId) ?? [], deletes, budget, stage);
+      const right = spansWithoutDeletes(other.spans.get(clientId) ?? [], deletes, budget, stage);
       let leftIndex = 0;
       let rightIndex = 0;
       let leftClock = left[0]?.startClock ?? 0;
