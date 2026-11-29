@@ -27,7 +27,6 @@ import {
   enqueueCollectionFieldWrite,
   FILE_LOCKED_REPORT_MS,
   hasPendingCollectionFieldWrites,
-  markNewCollectionRecord,
   RECORD_ADMISSION_WAIT_MS,
   retainedCollectionFieldWritePaths,
   resetCollectionFieldWritesForTests,
@@ -328,6 +327,33 @@ describe("retained failures", () => {
     }
   });
 
+  function enqueueNewRecord() {
+    let accepted = false;
+    act(() => {
+      accepted = enqueueCollectionFieldWrite(
+        "ws-1",
+        "tasks",
+        CHANGE,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        true,
+      );
+    });
+    return accepted;
+  }
+
+  function expectLaterEditUnsavedAtOnce() {
+    docMock.current = engineDocState({ sharedWaiting: RELAY_NOT_READY });
+    enqueue({ ...CHANGE, field: "title", value: "Later" });
+    expect(hasPendingCollectionFieldWrites()).toBe(false);
+    expect(collectionWriteFailures().some((failure) => failure.change.field === "title")).toBe(
+      true,
+    );
+  }
+
   const RELAY_NOT_READY = {
     state: "failed" as const,
     message: "dohc could not open this file for editing.",
@@ -347,11 +373,10 @@ describe("retained failures", () => {
   ])(
     "keeps a new record's field edit while %s, says it waits, and applies it once the record opens",
     (_case, waiting) => {
-      markNewCollectionRecord("ws-1", CHANGE.recordPath);
       docMock.current = engineDocState({ sharedWaiting: waiting });
       const host = render(<CollectionFieldWriteHost />);
       const status = renderHook(() => useCollectionWriteStatus("ws-1", "tasks"));
-      enqueue();
+      enqueueNewRecord();
       expect(collectionWriteFailures()).toEqual([]);
       expect(hasPendingCollectionFieldWrites()).toBe(true);
       expect(status.result.current.waiting).toBe("Waiting for the owner's dohc");
@@ -374,11 +399,10 @@ describe("retained failures", () => {
 
   it("keeps a new record's field edit as an unsaved change when the owner's dohc never lets the record open", () => {
     vi.useFakeTimers();
-    markNewCollectionRecord("ws-1", CHANGE.recordPath);
     docMock.current = engineDocState({ sharedWaiting: RELAY_NOT_READY });
     render(<CollectionFieldWriteHost />);
     const status = renderHook(() => useCollectionWriteStatus("ws-1", "tasks"));
-    enqueue();
+    enqueueNewRecord();
     act(() => vi.advanceTimersByTime(RECORD_ADMISSION_WAIT_MS - 1));
     expect(collectionWriteFailures()).toEqual([]);
     act(() => vi.advanceTimersByTime(1));
@@ -402,6 +426,46 @@ describe("retained failures", () => {
       expect(hasPendingCollectionFieldWrites()).toBe(false);
     },
   );
+
+  it("does not make a later edit wait after the new record's first write was refused", () => {
+    render(<CollectionFieldWriteHost />);
+    let guard!: ReturnType<typeof beginCollectionWriteOperation>;
+    act(() => {
+      guard = beginCollectionWriteOperation("ws-1");
+    });
+    expect(enqueueNewRecord()).toBe(false);
+    act(() => guard.release());
+    expectLaterEditUnsavedAtOnce();
+  });
+
+  it("does not make a later edit wait after the new record's first open failed offline", () => {
+    docMock.current = engineDocState({});
+    render(<CollectionFieldWriteHost />);
+    enqueueNewRecord();
+    expect(collectionWriteFailures()).toHaveLength(1);
+    expectLaterEditUnsavedAtOnce();
+  });
+
+  it("does not make a later edit wait after the new record's waiting write was abandoned", () => {
+    docMock.current = engineDocState({ sharedWaiting: RELAY_NOT_READY });
+    render(<CollectionFieldWriteHost />);
+    enqueueNewRecord();
+    act(() => abandonPendingCollectionFieldWrites("stalled"));
+    expect(collectionWriteFailures()).toHaveLength(1);
+    expectLaterEditUnsavedAtOnce();
+  });
+
+  it("stops saying it waits for the owner's dohc once the waiting write is abandoned", () => {
+    docMock.current = engineDocState({ sharedWaiting: RELAY_NOT_READY });
+    render(<CollectionFieldWriteHost />);
+    const status = renderHook(() => useCollectionWriteStatus("ws-1", "tasks"));
+    enqueueNewRecord();
+    expect(status.result.current.waiting).toBe("Waiting for the owner's dohc");
+    act(() => abandonPendingCollectionFieldWrites("stalled"));
+    expect(collectionWriteFailures()).toMatchObject([{ message: "stalled" }]);
+    expect(status.result.current.waiting).toBeNull();
+  });
+
   it.each([
     "&root {id: rec-1, status: draft, score: .nan}",
     "!!map &root {id: rec-1, status: draft, score: .nan}",
