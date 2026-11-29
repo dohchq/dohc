@@ -61,6 +61,7 @@ import {
   SAVE_SKETCH_MAX_BODY_BYTES,
 } from "./phoneSketches";
 import { pathShown, phoneMember, type PhoneMember } from "./phoneMember";
+import { listRosterGrants, type RosterListing } from "@dohc/automation-executor/roster-listing";
 import { authorizeShareGrantAction } from "./shareAuthorization";
 import { isWorkspaceSelector } from "./shareFilter";
 import { accountIsFenced } from "./storage/accountDeletion";
@@ -186,8 +187,16 @@ export function createAccountOperationRoute(options: {
   browser?: { origin: string; hasExchangeKey(request: Request): boolean };
   /** Admits bytes for an in-flight binary file stream, bounded per caller. */
   admitBlobBytes?(callerKey: string, byteLength: number): (() => void) | null;
+  /** A GET of the owner's share listings, answered in process, from which a chat's file rule is read. */
+  readOwnerShares?(ownerUserId: string, path: string): Promise<{ status: number; body: unknown }>;
 }) {
   const { storage, limiter } = options;
+  const roster = async (owner: string, workspaceId: string): Promise<RosterListing | null> => {
+    const read = options.readOwnerShares;
+    if (!read) return null;
+    const answer = await listRosterGrants(workspaceId, (path) => read(owner, path));
+    return answer.kind === "answered" ? answer.listing : null;
+  };
   const session = async (request: Request, browser = false) => {
     if (!browser) return bearerAccountSession(storage, options.resolveAccountSession, request);
     const cookie = request.headers.get("cookie");
@@ -744,6 +753,7 @@ export function createAccountOperationRoute(options: {
           visitor,
           authorize,
           writer: { accountId: caller.userId, displayName, serverUrl: options.serverUrl },
+          roster: () => roster(owner, route.workspaceId),
           // One clock with the runner declarations, so their leases read the same here.
           nowMs: () => options.nowMs(),
         },
@@ -862,6 +872,7 @@ export function createAccountOperationRoute(options: {
         args,
         authorize,
         visitor,
+        roster: () => roster(owner, route.workspaceId),
       },
     );
     return jsonResponse({ ok: true, result, cursor });

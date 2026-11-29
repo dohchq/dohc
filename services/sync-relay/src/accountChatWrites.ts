@@ -10,6 +10,13 @@ import {
   deriveLocalActor,
   serializeActorKey,
 } from "@dohc/workspace-contracts/actor-identity";
+import {
+  hasChatFileLink,
+  ownedChatFileLinkScope,
+  refuseChatFileLinks,
+} from "@dohc/automation-executor/chat-file-link-scope";
+import type { RosterListing } from "@dohc/automation-executor/roster-listing";
+import { extractChatFileReferences } from "@dohc/workspace-contracts/chat-mentions";
 import type { ChatWakeView } from "@dohc/workspace-contracts/chat-wakes";
 import type { ChatMessage, ChatThread, ChatThreadLane } from "@dohc/workspace-contracts/engine";
 import { accountAuthorName } from "@dohc/workspace-contracts/names";
@@ -132,28 +139,34 @@ export interface PhoneWriter {
 /** The author a write's row keeps, taken once when the row is made. */
 export type AuthorSnapshot = { accountId: string; displayName: string; actorKey: string | null };
 
-type StartWrite = ChatMessageContent & {
-  kind: "start";
-  lane: ChatThreadLane;
-  channelId: string;
-  threadId: string;
-  messageId: string;
-  title?: string;
-};
-type ReplyWrite = ChatMessageContent & {
-  kind: "reply";
-  threadId: string;
-  parentMessageId?: string;
-  messageId: string;
-};
-type AnswerWrite = ChatMessageContent & {
-  kind: "answer";
-  threadId: string;
-  parentMessageId?: string;
-  messageId: string;
-  questionId: string;
-  chosenOption?: string;
-};
+/** The files a message links, each by its object, as the server's copy found them when the write was admitted. */
+type Attached = { attachments?: { objectId: string; pathHint: string }[] };
+
+type StartWrite = ChatMessageContent &
+  Attached & {
+    kind: "start";
+    lane: ChatThreadLane;
+    channelId: string;
+    threadId: string;
+    messageId: string;
+    title?: string;
+  };
+type ReplyWrite = ChatMessageContent &
+  Attached & {
+    kind: "reply";
+    threadId: string;
+    parentMessageId?: string;
+    messageId: string;
+  };
+type AnswerWrite = ChatMessageContent &
+  Attached & {
+    kind: "answer";
+    threadId: string;
+    parentMessageId?: string;
+    messageId: string;
+    questionId: string;
+    chosenOption?: string;
+  };
 type ReactWrite = {
   kind: "react";
   threadId: string;
@@ -331,7 +344,7 @@ function messageRecords(
   threadId: string,
   messageId: string,
   author: AuthorSnapshot,
-  content: ChatMessageContent,
+  content: ChatMessageContent & Attached,
   parentMessageId?: string,
 ): ExpectedRecord[] {
   const options = (content.options ?? []).map(engineTrim);
@@ -369,6 +382,10 @@ function messageRecords(
     follow(threadId, author),
     readMark(threadId, messageId, author),
     ...question,
+    ...(content.attachments ?? []).map(({ objectId, pathHint }) => ({
+      kind: "chat.attachment.add",
+      fields: { threadId, messageId, targetKind: "file", objectId, pathHint },
+    })),
   ];
 }
 
@@ -509,10 +526,11 @@ const humanAuthor = (author: AuthorSnapshot) => ({
   authorActorKey: author.actorKey,
 });
 
-const contentOf = (content: ChatMessageContent) => ({
+const contentOf = (content: ChatMessageContent & Attached) => ({
   body: content.body,
   ...(content.needsDecision ? { needsDecision: true } : {}),
   ...(content.options ? { options: content.options } : {}),
+  ...(content.attachments?.length ? { attachments: content.attachments } : {}),
 });
 
 // Each engine stage, from the stored write alone, with its derived key and a receipt.
@@ -1084,6 +1102,61 @@ function serverWriteHost(
   };
 }
 
+/**
+ * The write with the files its message links, as the desktop sends them: refused when the chat's shares don't cover
+ * one, or when the server's copy doesn't track it, and otherwise attached by object, so a rename keeps the link.
+ */
+async function withLinkedFiles(
+  copy: AutomationReplica,
+  command: WriteCommand,
+  roster: PhoneWriteInput["roster"],
+): Promise<WriteCommand> {
+  if (command.kind === "react" || command.kind === "comment") return command;
+  const texts = [
+    command.body,
+    ...("title" in command && command.title ? [command.title] : []),
+    ...(command.options ?? []),
+  ];
+  if (!hasChatFileLink(texts)) return command;
+  const { workspaceId } = copy;
+  const chats = new ChatsLiveAdapter(copy.client, copy.workspace, { workspaceId });
+  const channelId =
+    command.kind === "start"
+      ? command.channelId
+      : await chats.findThreadChannelId({ workspaceId, threadId: command.threadId });
+  const channel =
+    channelId === null
+      ? null
+      : ((await chats.listChannels({ workspaceId })).find((each) => each.channelId === channelId) ??
+        null);
+  const wireId = channel
+    ? await chats.getChannelWireId({ workspaceId, channelId: channel.channelId })
+    : null;
+  try {
+    refuseChatFileLinks(ownedChatFileLinkScope((await roster?.()) ?? null, channel, wireId), texts);
+  } catch (error) {
+    throw new WriteInvalid(
+      error instanceof Error ? error.message : "This message can't link these files.",
+    );
+  }
+  const paths = [...new Set(extractChatFileReferences(command.body).map((file) => file.path))];
+  if (paths.length === 0) return command;
+  const files = new VersionedLiveAdapter(copy.client, copy.workspace, { workspaceId });
+  const { results } = await files.resolveFiles({
+    workspaceId,
+    targets: paths.map((path) => ({ path })),
+  });
+  const attachments = new Map<string, { objectId: string; pathHint: string }>();
+  for (const [index, path] of paths.entries()) {
+    const found = results[index];
+    if (found?.status !== "found")
+      throw new WriteInvalid(`Cannot mention ${path} because dohc is not tracking it yet.`);
+    if (!attachments.has(found.objectId))
+      attachments.set(found.objectId, { objectId: found.objectId, pathHint: found.path });
+  }
+  return { ...command, attachments: [...attachments.values()] };
+}
+
 /** The write's canonical command: its checked content, resolved targets, and derived IDs. */
 async function canonicalWrite(
   write: PhoneWrite,
@@ -1418,6 +1491,8 @@ export interface PhoneWriteInput {
   /** Tests shorten publication's wait. */
   deadlineMs?: number;
   pause?(ms: number, signal?: AbortSignal): Promise<void>;
+  /** The owner's share roster, which decides the files a chat's messages may link, or null when it can't be read. */
+  roster?(): Promise<RosterListing | null>;
 }
 
 /**
@@ -1506,7 +1581,11 @@ export async function runPhoneWrite(input: PhoneWriteInput): Promise<PhoneWriteA
       const targets = visibleTargets(storage, copy);
       let stored: StoredWrite;
       try {
-        const command = await canonicalWrite(write, ids, targets);
+        const command = await withLinkedFiles(
+          copy,
+          await canonicalWrite(write, ids, targets),
+          input.roster,
+        );
         const author = authorOf(writer, workspaceId);
         const wakes = await resolveWakeTargets(
           wakeSources(storage, copy, targets, writer.accountId, nowMs()),
@@ -1591,6 +1670,7 @@ export async function runAccountWrite(
     authorize(): Promise<void>;
     /** The route's clock, the one runner declarations are stamped with. */
     nowMs?(): number;
+    roster?(): Promise<RosterListing | null>;
   },
 ): Promise<{ result: PhoneWriteAnswer; cursor: string }> {
   const { storage } = server;
@@ -1609,6 +1689,7 @@ export async function runAccountWrite(
         authorize: () => input.authorize(),
         signal: input.visitor.signal,
         ...(input.nowMs ? { nowMs: input.nowMs } : {}),
+        ...(input.roster ? { roster: input.roster } : {}),
       });
       return { result, cursor };
     },

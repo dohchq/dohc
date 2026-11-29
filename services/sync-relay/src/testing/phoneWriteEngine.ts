@@ -321,6 +321,19 @@ export class PhoneWriteEngine implements EngineTransport {
         }),
       );
     }
+    for (const attachment of message.attachments) {
+      rows.push(
+        row("chat.attachment.add", {
+          attachmentId: attachment.attachmentId,
+          threadId: message.threadId,
+          messageId: message.id,
+          targetKind: "file",
+          objectId: attachment.objectId ?? null,
+          ...(attachment.pathHint ? { pathHint: attachment.pathHint } : {}),
+          createdAtMs: message.createdAtMs,
+        }),
+      );
+    }
     this.receipts.set(key, { threadId: message.threadId, outcome: "written", rows });
   }
 }

@@ -1,5 +1,5 @@
 import type { ChatChannelRecord } from "../../ipc/bridgeContract";
-import { chatFileLinkCovers } from "../../workspaces/chatFileLinkCovers";
+import { chatFileFolder, chatFileLinkCovers } from "@dohc/automation-executor/chat-file-link-scope";
 import type { FileMentionCandidate } from "./MentionComposer";
 
 const NO_FILES: readonly FileMentionCandidate[] = [];
@@ -33,10 +33,7 @@ export function channelFileFolder(
   joined: boolean,
 ): string | null {
   if (!channel || joined || channel.kind === "dm") return null;
-  const scope = channel.fileLinks;
-  const folder = channel.folderPath ?? "";
-  if (scope?.kind === "none") return null;
-  const fileInFolder = folder === "" ? "file" : `${folder}/file`;
-  if (scope?.kind === "shared" && !chatFileLinkCovers(scope, fileInFolder)) return null;
-  return folder;
+  return channel.fileLinks
+    ? chatFileFolder(channel.fileLinks, channel.folderPath ?? null)
+    : (channel.folderPath ?? "");
 }

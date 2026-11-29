@@ -340,6 +340,7 @@ export function createShareSummaries(
       ...labels(share.shareId, "owner"),
       sharerName: null,
       selector,
+      ...groupFileScope(share.workspaceId, selector, grant.access),
       ...(selector ? {} : { damaged: true as const, ...storedSelectorKind(share.selectorJson) }),
       access: grant.access,
       generation: grant.generation,

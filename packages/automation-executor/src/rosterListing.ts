@@ -279,6 +279,7 @@ const LinkRow = z.object({
   status: z.enum(["active", "revoked"]),
   selector: z.unknown(),
   access: z.unknown(),
+  fileScope: z.enum(["served", "not-served"]).optional(),
   automationsGeneration: GENERATION.nullable(),
   dependents: z.array(
     z.object({

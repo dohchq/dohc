@@ -5,6 +5,7 @@
   "type": "module",
   "exports": {
     "./automation-usage": "./src/automationUsage.ts",
+    "./chat-file-link-scope": "./src/chatFileLinkScope.ts",
     "./durable-batch": "./src/durableBatch.ts",
     "./button-presser": "./src/buttonPresser.ts",
     "./automation-buttons": "./src/automationButtons.ts",
