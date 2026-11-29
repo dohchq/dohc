@@ -138,8 +138,11 @@ test("transition-all, uppercase, fractional text, and shadows without a token fa
     ["hover:transition-all", "transition-all"],
     ["uppercase", "uppercase"],
     ["sm:uppercase", "uppercase"],
+    ["md:!uppercase", "uppercase"],
     ["text-[12.5px]", "fractional-text"],
     ["md:text-[13.25px]", "fractional-text"],
+    ["md:text-[length:12.5px]", "fractional-text"],
+    ["text-[.5px]", "fractional-text"],
     ["shadow-[0_8px_30px_rgba(0,0,0,0.12)]", "raw-shadow"],
     ["focus:inset-shadow-[0_1px_2px_black]", "raw-shadow"],
     ["drop-shadow-[0_1px_1px_rgb(0_0_0/0.2)]", "raw-shadow"],
@@ -148,12 +151,13 @@ test("transition-all, uppercase, fractional text, and shadows without a token fa
   }
   for (const value of [
     "transition-colors transition-[opacity,color]",
-    "normal-case uppercased",
+    "normal-case uppercased group/uppercase",
     "text-[12px] text-[2em] leading-[1.15]",
     "shadow-sm shadow-[inset_0_-1px_0_var(--dohc-danger)]",
   ]) {
     assert.deepEqual(rules(`const classes = "${value}";`), [], value);
   }
+  assert.deepEqual(rules("const caps = /^[A-Z]+$/u.test(name) || /uppercase/u.test(mode);"), []);
 });
 
 test("icon import, re-export, require, and dynamic import use lucide-react", () => {
@@ -319,7 +323,10 @@ test("collection views are scanned; their tests and test support are exempt", (t
   );
   const allowlist = empty();
   allowlist.violations[`${views}board/Board.tsx`] = { uppercase: 1 };
-  assert.deepEqual(checkUiRules(directory, allowlist).failures, []);
+  assert.match(
+    checkUiRules(directory, allowlist).failures.join("\n"),
+    /invalid entry packages\/collection-views\/src\/board\/Board\.tsx \(uppercase\)/u,
+  );
 });
 
 test("allowlist rejects growth, new paths, lower counts, and deleted entries", (t) => {

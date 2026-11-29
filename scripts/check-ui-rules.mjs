@@ -55,22 +55,29 @@ export function isUiSource(path) {
 const classRules = [
   [
     "transition-all",
-    /(?<![\w-])transition-all(?![\w-])/gu,
+    /(?<![\w/-])transition-all(?![\w/-])/gu,
     "Name the properties, such as transition-colors.",
   ],
-  ["uppercase", /(?<![\w-])uppercase(?![\w-])/gu, "Use sentence case."],
-  ["fractional-text", /(?<![\w-])text-\[\d+\.\d+px\]/gu, "Use a whole size from the type scale."],
+  ["uppercase", /(?<![\w/-])uppercase(?![\w/-])/gu, "Use sentence case."],
+  [
+    "fractional-text",
+    /(?<![\w-])text-\[(?:length:)?\d*\.\d+px\]/gu,
+    "Use a whole size from the type scale.",
+  ],
   [
     "raw-shadow",
     /(?<![\w-])(?:inset-|drop-)?shadow-\[(?![^\]]*var\(--)[^\]]*\]/gu,
     "Build the shadow from a var(--dohc-*) token.",
   ],
 ];
-const hints = {
+const allowlistedHints = {
   "raw-hex": "Use interface tokens.",
   palette: "Use interface tokens.",
   backdrop: "Remove blur.",
   "icon-library": "Use lucide-react.",
+};
+const hints = {
+  ...allowlistedHints,
   ...Object.fromEntries(classRules.map(([rule, , hint]) => [rule, hint])),
 };
 
@@ -208,7 +215,7 @@ export function checkUiRules(root, allowlist) {
   const counts = {};
   const violations = allowlist?.violations;
   const isRecord = (value) => value !== null && typeof value === "object" && !Array.isArray(value);
-  const rules = new Set(Object.keys(hints));
+  const rules = new Set(Object.keys(allowlistedHints));
   if (!isRecord(allowlist) || !isRecord(violations))
     return { failures: [`${allowlistPath}: invalid violations map.`], counts };
   for (const [path, entries] of Object.entries(violations)) {

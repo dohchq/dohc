@@ -186,10 +186,10 @@ async function setTheme(page: Page, theme: "light" | "dark"): Promise<void> {
 
 async function shoot(page: Page, surface: string): Promise<void> {
   if (!uiAuditSurfaces.includes(surface)) throw new Error(`unlisted UI audit surface: ${surface}`);
+  await setTheme(page, "light");
   await shot(page, `${surface}-light.png`);
   await setTheme(page, "dark");
   await shot(page, `${surface}-dark.png`);
-  await setTheme(page, "light");
 }
 
 test("@ui-audit capture baseline screenshots", async () => {
@@ -253,7 +253,7 @@ test("@ui-audit capture baseline screenshots", async () => {
     await editor.click();
     await page.keyboard.press(DOCUMENT_END);
     await page.keyboard.press("Enter");
-    await page.keyboard.type("/", { delay: 50 });
+    await page.keyboard.type("/");
     await expect(page.locator(".dohc-slash-menu")).toBeVisible();
     await shoot(page, "06-editor-slash-menu");
     await page.keyboard.press("Escape");
@@ -272,6 +272,9 @@ test("@ui-audit capture baseline screenshots", async () => {
 
     await page.getByTestId(activityPin("graph")).click();
     await expect(page.getByTestId("graph-file-row").first()).toBeVisible({ timeout: 10_000 });
+    await expect(page.getByTestId("graph-canvas")).toHaveAttribute("data-settled", "true", {
+      timeout: 10_000,
+    });
     await shoot(page, "09-graph");
 
     await page.getByTestId(activityPin("history")).click();
