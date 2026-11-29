@@ -8,7 +8,7 @@
     "harvest": "node harvest.mjs",
     "fidelity": "tsx fidelity.ts",
     "fuzz": "tsx fuzz.ts",
-    "test": "tsx --test canonical.test.ts",
+    "test": "vitest run",
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {
@@ -19,6 +19,7 @@
   "devDependencies": {
     "@types/node": "^24.13.3",
     "tsx": "^4.23.11",
-    "typescript": "^7.0.2"
+    "typescript": "^7.0.2",
+    "vitest": "^4.1.11"
   }
 }
