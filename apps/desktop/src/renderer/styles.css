@@ -867,8 +867,10 @@ body {
 }
 
 .dohc-notion-editor li:is([data-type="taskItem"], [data-checked]) > label {
+  display: flex;
   flex: 0 0 auto;
-  margin-top: 4px;
+  align-items: center;
+  height: 1.65em;
   /* 15px checkbox + 8px flex gap: hangs the whole checkbox left of the item's
    * content box, so task text starts exactly on the item's left edge. */
   margin-left: -23px;
