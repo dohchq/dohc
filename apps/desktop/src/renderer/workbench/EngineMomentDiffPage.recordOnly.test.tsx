@@ -45,7 +45,8 @@ const names = {
   presentations: neutralHistoryPresentations,
 };
 
-function renderPage(syncRecordOnly: boolean) {
+function renderPage(syncRecordOnly: boolean, laterRecordOnly = syncRecordOnly) {
+  let read = 0;
   const restoreEngineMomentFile = vi.fn(async () => ({
     restored: "text" as const,
     restoredMomentId: "m-2",
@@ -54,12 +55,15 @@ function renderPage(syncRecordOnly: boolean) {
   vi.stubGlobal("dohcDesktop", {
     readEngineMoment: vi.fn(async () =>
       ReadEngineMomentResult.parse({
-        moment: engineMomentDetailForIpc(detail(syncRecordOnly), names),
+        moment: engineMomentDetailForIpc(
+          detail(read++ === 0 ? syncRecordOnly : laterRecordOnly),
+          names,
+        ),
       }),
     ),
     restoreEngineMomentFile,
   });
-  render(
+  const page = (historyAnswer: object | null) => (
     <EngineMomentDiffPage
       workspaceId="workspace"
       tabPath={momentDiffTabPath("m-1")}
@@ -72,17 +76,21 @@ function renderPage(syncRecordOnly: boolean) {
       onStopAndRestore={noop}
       onError={noop}
       onSettled={noop}
-      historyAnswer={null}
+      historyAnswer={historyAnswer}
       onReopenRestore={noop}
       restoreRequested={false}
       onRestoreRequestTaken={noop}
-    />,
+    />
   );
-  return restoreEngineMomentFile;
+  const view = render(page(null));
+  return {
+    restore: restoreEngineMomentFile,
+    answerAgain: () => view.rerender(page({})),
+  };
 }
 
 it("offers no restore for a save kept in History only, and says why", async () => {
-  const restore = renderPage(true);
+  const { restore } = renderPage(true);
   const button = (await screen.findByTestId("engine-diff-restore-file")) as HTMLButtonElement;
   expect(button.disabled).toBe(true);
   expect(button.title).toBe("A save recorded in History only cannot be restored.");
@@ -94,7 +102,7 @@ it("offers no restore for a save kept in History only, and says why", async () =
 });
 
 it("keeps restore for an ordinary synced save", async () => {
-  const restore = renderPage(false);
+  const { restore } = renderPage(false);
   const button = (await screen.findByTestId("engine-diff-restore-file")) as HTMLButtonElement;
   expect(button.disabled).toBe(false);
   expect(screen.queryByTestId("engine-diff-record-only")).toBeNull();
@@ -102,4 +110,13 @@ it("keeps restore for an ordinary synced save", async () => {
   await vi.waitFor(() =>
     expect(restore).toHaveBeenCalledWith({ workspaceId: "workspace", momentId: "m-1" }),
   );
+});
+
+it("offers restore once sync makes a History-only save restorable", async () => {
+  const { answerAgain } = renderPage(true, false);
+  const button = (await screen.findByTestId("engine-diff-restore-file")) as HTMLButtonElement;
+  expect(button.disabled).toBe(true);
+  answerAgain();
+  await vi.waitFor(() => expect(button.disabled).toBe(false));
+  expect(screen.queryByTestId("engine-diff-record-only")).toBeNull();
 });

@@ -68,11 +68,14 @@ export type ActiveUndoHandler = {
   acceptsEvent: (event: KeyboardEvent) => boolean;
 };
 
-// Who a change credits. Account names can arrive after the change is read,
-// so the page refreshes these without building the change's diff again.
+// Who a change credits, and whether it is kept in History only. Account names
+// can arrive after the change is read, and sync can later make a History-only
+// save restorable, so the page refreshes these without building the change's
+// diff again.
 type MomentCredit = {
   namedAuthor: EngineMomentDetailRecord["namedAuthor"];
   authorLabels: EngineMomentDetailRecord["authorLabels"];
+  syncRecordOnly: EngineMomentDetailRecord["syncRecordOnly"];
 };
 
 // Engine history diff page: one MOMENT's
@@ -226,11 +229,12 @@ export function EngineMomentDiffPage({
         }
         if (result.moment) onPathResolved(momentId, result.moment.path);
         const next = result.moment;
-        // A change never changes, so reading the same one again keeps the
-        // diff already built for it. Only its authors' names can change.
+        // A change's text never changes, so reading the same one again keeps
+        // the diff already built for it. Only its credit can change.
         const credit: MomentCredit = {
           namedAuthor: next?.namedAuthor,
           authorLabels: next?.authorLabels,
+          syncRecordOnly: next?.syncRecordOnly,
         };
         setState((current) => {
           if (current.status === "ready" && next !== null && current.moment?.id === next.id) {
