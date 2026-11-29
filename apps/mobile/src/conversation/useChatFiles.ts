@@ -241,7 +241,7 @@ export function useChatFiles(folder: string | null): ChatFiles | null {
       if (failed > 0)
         setPasteFailure((previous) => ({
           problem: "refused",
-          body: workspaceWords.pasteCopyFailed,
+          body: workspaceWords.pasteCopyFailed(failed),
           failures: previous.failures + 1,
           title: workspaceWords.pastedPicturesFailed(failed),
         }));
