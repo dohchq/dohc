@@ -978,7 +978,7 @@ fn secret_version_fork_uses_peer_local_tip_ids() {
     assert_eq!(tips.1, "secret-sync-fork-peer-0-0");
 }
 
-/// Secret ciphertext refs ride the shared binary-blob transport (5 MiB cap),
+/// Secret ciphertext refs ride the shared binary-blob transport (10 MiB cap),
 /// which is far above the secret domain's own 1 MiB cap. AES-GCM here is
 /// length-preserving — IV and tag travel in their own payload fields — so a
 /// remote put referencing an oversized hydrated blob would park plaintext-sized

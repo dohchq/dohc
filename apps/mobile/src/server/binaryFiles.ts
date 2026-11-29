@@ -1,4 +1,5 @@
 import { appBackendFileSignatureMatches } from "@dohc/security-contract/app-backend";
+import { MAX_VERSIONED_BINARY_FILE_BYTES } from "@dohc/workspace-contracts/engine";
 import { workspaceNameError } from "@dohc/workspace-contracts/workspace-paths";
 import * as DocumentPicker from "expo-document-picker";
 import * as ImagePicker from "expo-image-picker";
@@ -8,7 +9,7 @@ import { segment } from "./api";
 import type { ServerClient } from "./client";
 import { newFileRequestId } from "./fileWrites";
 
-export const MAX_WORKSPACE_UPLOAD_BYTES = 5 * 1024 * 1024;
+export const MAX_WORKSPACE_UPLOAD_BYTES = MAX_VERSIONED_BINARY_FILE_BYTES;
 export const MAX_ATTACHMENT_UPLOAD_BYTES = 20 * 1024 * 1024;
 export const MAX_TEXT_PREVIEW_BYTES = 512 * 1024;
 export const BINARY_CACHE_DIR = "dohc-files";
@@ -249,7 +250,13 @@ export type PickedDocument =
       readonly mimeType: string;
       readonly bytes: Uint8Array;
     }
-  | { readonly ok: false; readonly reason: "canceled" | "too-large" | "empty" | "unreadable" };
+  | {
+      readonly ok: false;
+      readonly reason: "too-large";
+      readonly name: string;
+      readonly size: number;
+    }
+  | { readonly ok: false; readonly reason: "canceled" | "empty" | "unreadable" };
 
 export async function pickDocument(maxBytes: number): Promise<PickedDocument> {
   let temp: File | null = null;
@@ -263,10 +270,11 @@ export async function pickDocument(maxBytes: number): Promise<PickedDocument> {
     temp = new File(asset.uri);
     const knownSize = typeof asset.size === "number" ? asset.size : temp.size;
     if (typeof knownSize === "number" && knownSize > maxBytes)
-      return { ok: false, reason: "too-large" };
+      return { ok: false, reason: "too-large", name: asset.name || "file", size: knownSize };
     const bytes = await temp.bytes();
     if (bytes.byteLength === 0) return { ok: false, reason: "empty" };
-    if (bytes.byteLength > maxBytes) return { ok: false, reason: "too-large" };
+    if (bytes.byteLength > maxBytes)
+      return { ok: false, reason: "too-large", name: asset.name || "file", size: bytes.byteLength };
     return {
       ok: true,
       name: asset.name || "file",

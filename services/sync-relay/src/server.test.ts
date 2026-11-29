@@ -1336,7 +1336,7 @@ describe("sync relay handler", () => {
       blobHave: 256 * 1024,
       presence: 256 * 1024,
       moderation: 256 * 1024,
-      accountOpUploadFile: 4 * Math.ceil((5 * 1024 * 1024) / 3) + 64 * 1024,
+      accountOpUploadFile: 4 * Math.ceil((10 * 1024 * 1024) / 3) + 64 * 1024,
       accountOpAttachmentUpload: 28 * 1024 * 1024,
       accountOpSaveSketch: 4 * 1024 * 1024,
       accountOpDefault: 256 * 1024,

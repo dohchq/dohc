@@ -4,7 +4,7 @@ import { importSkipLines, skipSentence } from "./importSkips";
 describe("skipSentence", () => {
   it("writes a shared view's size limits as round numbers", () => {
     expect(skipSentence("too-large", "movie.mp4")).toBe(
-      "movie.mp4 exceeds the 5 MB limit for files in a shared view. Make it smaller, then import it.",
+      "movie.mp4 exceeds the 10 MB limit for files in a shared view. Make it smaller, then import it.",
     );
     expect(skipSentence("too-large-text", "notes.md")).toBe(
       "notes.md exceeds the 10 MB limit for text in a shared view. Make it smaller, then import it.",

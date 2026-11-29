@@ -95,7 +95,7 @@ export function promotedAppFiles(folder: string, files: ReadonlyArray<SourceFile
   for (const file of placed) {
     if (file.bytes.byteLength > MAX_VERSIONED_BINARY_FILE_BYTES)
       throw new Error(
-        `${file.rest} is ${mebibytes(file.bytes.byteLength)} MiB. dohc promotes files up to 5 MiB.`,
+        `${file.rest} is ${mebibytes(file.bytes.byteLength)} MiB. dohc promotes files up to ${MAX_VERSIONED_BINARY_FILE_BYTES / 1024 / 1024} MiB.`,
       );
     if (
       !validateUserMaterializePath(file.path, { platform: process.platform }).ok ||

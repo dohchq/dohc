@@ -289,7 +289,12 @@ describe("binary cache hygiene on Sign out and sign-in changes", () => {
       canceled: false,
       assets: [{ name: "picked.bin", uri: "file:///cache/picked.bin", lastModified: 1 }],
     });
-    await expect(pickDocument(1024)).resolves.toEqual({ ok: false, reason: "too-large" });
+    await expect(pickDocument(1024)).resolves.toEqual({
+      ok: false,
+      reason: "too-large",
+      name: "picked.bin",
+      size: 2048,
+    });
     expect(bytesReadCount).toBe(0);
     expect(files.has("file:///cache/picked.bin")).toBe(false);
   });

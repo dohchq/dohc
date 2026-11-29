@@ -966,7 +966,7 @@ pub const YDOC_ORIGIN: &str = "ydoc";
 /// crate's `MAX_CAPTURE_BINARY_BYTES`. Replication applies it too: blob ingest
 /// and share replay both refuse a binary above this ceiling. The storage blob
 /// cap (64 MiB) is what remains for writers neither path covers.
-pub const MAX_CAPTURE_BINARY_FILE_BYTES: usize = 5 * 1024 * 1024;
+pub const MAX_CAPTURE_BINARY_FILE_BYTES: usize = 10 * 1024 * 1024;
 
 /// Record observed binary content without admission, in the caller's transaction.
 ///

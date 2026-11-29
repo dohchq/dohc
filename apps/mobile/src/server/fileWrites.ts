@@ -7,6 +7,7 @@ import { writesIn } from "./phoneWrites";
 import type { WorkspaceData } from "./workspaceData";
 
 export const FILE_WRITE_TIMEOUT_MS = 45_000;
+const UPLOAD_TIMEOUT_MS = 60_000;
 
 const REFUSAL_TEXT = {
   "path-exists": () => documentWords.refusedExists,
@@ -112,7 +113,7 @@ export function fileWriteOperations(client: ServerClient, workspaceId: string) {
       args,
       {
         signal,
-        timeoutMs: FILE_WRITE_TIMEOUT_MS,
+        timeoutMs: operation === "uploadFile" ? UPLOAD_TIMEOUT_MS : FILE_WRITE_TIMEOUT_MS,
       },
     );
   return {

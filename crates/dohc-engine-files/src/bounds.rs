@@ -13,7 +13,7 @@ pub const MAX_CAPTURE_TEXT_BYTES: u64 = 10 * 1024 * 1024;
 /// Maximum binary payload owned by workspace capture. This mirrors
 /// `MAX_VERSIONED_BINARY_FILE_BYTES` (`versionedTextStore.ts`): content over
 /// this cap is not engine-ownable in any representation.
-pub const MAX_CAPTURE_BINARY_BYTES: u64 = 5 * 1024 * 1024;
+pub const MAX_CAPTURE_BINARY_BYTES: u64 = 10 * 1024 * 1024;
 
 /// What to do when a file exceeds [`ScanBounds::max_file_bytes`]. The TS capture
 /// path is tolerant — an over-cap file is skipped from the tracked listing, not

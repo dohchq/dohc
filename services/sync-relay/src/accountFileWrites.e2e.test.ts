@@ -1,3 +1,4 @@
+import { randomBytes } from "node:crypto";
 import { createServer as createHttpsServer } from "node:https";
 import { mkdir, mkdtemp, readFile, realpath, rm } from "node:fs/promises";
 import type { AddressInfo } from "node:net";
@@ -57,7 +58,7 @@ import { createPhonePages, type PhonePages } from "./phonePages";
 import { initializeRelayDeployment, openRelayDeployment } from "./relayDeployment";
 import { selfHostLiveProfile } from "./selfHostLiveProfile";
 import { selfHostedLiveHostId, startSelfHostedLiveHost } from "./selfHostedLiveHost";
-import { createSyncRelayHandler, streamsRequestBody } from "./server";
+import { createSyncRelayHandler, maxRequestBodyBytes, streamsRequestBody } from "./server";
 import { startServerCopies, type ServerCopies } from "./serverCopies";
 import { authorizeServiceHostReplication } from "./serviceHostCredential";
 import { createServiceHostReplication } from "./serviceHostReplication";
@@ -274,7 +275,7 @@ async function startRealStack(
   const listener = serveFetchHandler({
     handler: handleRequest,
     streamBody: streamsRequestBody,
-    maxBodyBytes: () => 21 * 1024 * 1024,
+    maxBodyBytes: maxRequestBodyBytes,
     oversized: () => new Response(null, { status: 413 }),
     failure: () => new Response(null, { status: 500 }),
   });
@@ -1605,6 +1606,17 @@ describe.skipIf(engine.missing)(
         expect(downloaded.headers.get("x-content-type-options")).toBe("nosniff");
         expect(downloaded.headers.get("cache-control")).toBe("private, no-store");
         expect(new Uint8Array(await downloaded.arrayBuffer())).toEqual(pngBytes);
+
+        const video = randomBytes(10 * 1024 * 1024);
+        expect(
+          await stack.phoneOp("uploadFile", {
+            path: "assets/clip.mp4",
+            requestId: "req-e2e-video",
+            bytesBase64: video.toString("base64"),
+          }),
+        ).toMatchObject({ ok: true, path: "assets/clip.mp4" });
+        await relay.pull((apply) => desktopCapture.runRelaySync(apply));
+        expect((await readFile(join(desktopRoot, "assets/clip.mp4"))).equals(video)).toBe(true);
       },
       4 * REAL_DAEMON_DEADLINE_MS,
     );

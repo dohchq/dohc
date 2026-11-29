@@ -9,7 +9,7 @@ export type WorkspaceId = string;
 type VersionedTextMomentId = string;
 type VersionedTextConflictId = string;
 
-export const MAX_VERSIONED_BINARY_FILE_BYTES = 5 * 1024 * 1024;
+export const MAX_VERSIONED_BINARY_FILE_BYTES = 10 * 1024 * 1024;
 
 // Text the engine kept on this computer only: typing capture kept when its
 // file changed outside dohc, and text a merge removed unseen.

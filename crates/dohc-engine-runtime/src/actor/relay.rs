@@ -4757,8 +4757,8 @@ mod hosted_refusal_tests {
             .unwrap();
         let files = [
             (
-                "past-binary-cap.md",
-                dohc_engine_files::MAX_CAPTURE_BINARY_BYTES as usize + 95,
+                "below-text-cap.md",
+                dohc_engine_files::MAX_CAPTURE_TEXT_BYTES as usize - 95,
             ),
             (
                 "at-text-cap.md",
@@ -4794,7 +4794,7 @@ mod hosted_refusal_tests {
                 tx.execute(
                     "INSERT INTO hosted_documents \
                      (workspace_id,object_id,path,state,scope_generation) \
-                     VALUES ('ws','doc-1','past-binary-cap.md','ready',1),\
+                     VALUES ('ws','doc-1','below-text-cap.md','ready',1),\
                      ('ws','doc-2','at-text-cap.md','ready',1)",
                     [],
                 )

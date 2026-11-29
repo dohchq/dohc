@@ -695,7 +695,7 @@ fn validate_fork_row(row: &SecretForkRow) -> Result<(), SyncError> {
 }
 
 /// The secret domain's own size cap, applied to every replicated byte length.
-/// Secret ciphertext rides the shared binary-blob transport, whose 5 MiB limit
+/// Secret ciphertext rides the shared binary-blob transport, whose 10 MiB limit
 /// is far above this one; AES-GCM here is length-preserving (IV and tag travel
 /// in their own fields), so the honest ciphertext length equals the plaintext
 /// length and the domain cap applies unchanged.

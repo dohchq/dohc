@@ -1,10 +1,7 @@
 import { ArrowLeftRight, CircleAlert, Info, Layers, Link, Lock, PenLine } from "lucide-react";
 import { type ReactNode, type Ref, useId, useRef } from "react";
 import type { WorkspaceVersionRecord } from "../../ipc/bridgeContract";
-import {
-  MAX_ENGINE_CAPTURE_BINARY_BYTES,
-  MAX_ENGINE_CAPTURE_TEXT_BYTES,
-} from "../../workspaces/workspaceEngineCaptureLimits";
+import { MAX_ENGINE_CAPTURE_BINARY_BYTES } from "../../workspaces/workspaceEngineCaptureLimits";
 import { bridge } from "../bridge";
 import { Overlay } from "../Overlay";
 import { relativeTime } from "../relativeTime";
@@ -26,9 +23,9 @@ export type VersionLastChange = { atMs: number; personName?: string };
 // A no-break space keeps each number on the same line as its unit.
 const megabytes = (bytes: number) => `${bytes / (1024 * 1024)} MB`;
 
-// What a version leaves alone. The sizes are the engine's capture caps:
+// What a version leaves alone. The size is the engine's capture cap:
 // larger files stay as they are on disk.
-export const SAME_IN_EVERY_VERSION = `Chats are the same in every version. Files over ${megabytes(MAX_ENGINE_CAPTURE_BINARY_BYTES)}, or text over ${megabytes(MAX_ENGINE_CAPTURE_TEXT_BYTES)}, are not copied, so changing one here changes it in Main too.`;
+export const SAME_IN_EVERY_VERSION = `Chats are the same in every version. Files over ${megabytes(MAX_ENGINE_CAPTURE_BINARY_BYTES)} are not copied, so changing one here changes it in Main too.`;
 
 type CardProps = {
   // The version you're in, which the new one starts from.
