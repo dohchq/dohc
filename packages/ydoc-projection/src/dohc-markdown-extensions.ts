@@ -4,7 +4,13 @@
 import { Extension, Mark, Node, markInputRule } from "@tiptap/core";
 import type { JSONContent, MarkdownRendererHelpers } from "@tiptap/core";
 import { getDefaults, Lexer, Tokenizer, type Tokens } from "marked";
-import { preprocessTablePipes, renderTableToMarkdown, Table } from "@tiptap/extension-table";
+import {
+  preprocessTablePipes,
+  renderTableToMarkdown,
+  Table,
+  TableCell,
+  TableHeader,
+} from "@tiptap/extension-table";
 import { BulletList, ListItem, OrderedList, TaskItem, TaskList } from "@tiptap/extension-list";
 import { Paragraph } from "@tiptap/extension-paragraph";
 import { sanitizeImageSrc } from "./image-src.js";
@@ -1681,22 +1687,42 @@ export const DohcMarkdownTable = Table.extend({
     return table;
   },
   renderMarkdown: (node, helpers) => {
+    const writtenCells = new Map<JSONContent, string>();
+    const rows = (node.content ?? []).map((row) => ({
+      ...row,
+      content: row.content?.map((cell, index) => {
+        if ((cell.content?.length ?? 0) < 2) return cell;
+        const written: JSONContent = { type: "text" };
+        writtenCells.set(written, helpers.renderChild!(cell, index));
+        return { ...cell, content: [written] };
+      }),
+    }));
     const tableHelpers: MarkdownRendererHelpers = {
       ...helpers,
-      renderChildren: (nodes, separator) =>
-        prepareRenderedTableCell(
-          helpers.renderChildren(Array.isArray(nodes) ? nodes : [nodes], separator),
-        ),
+      renderChildren: (nodes, separator) => {
+        const written =
+          Array.isArray(nodes) && nodes.length === 1 ? writtenCells.get(nodes[0]!) : undefined;
+        return written ?? prepareRenderedTableCell(helpers.renderChildren(nodes, separator));
+      },
     };
     // Tiptap's table renderer wraps the table in newlines. The block joiners
     // already put a blank line around a table, so keeping them adds a second.
-    const table = renderTableToMarkdown(node, tableHelpers, {
+    const table = renderTableToMarkdown({ ...node, content: rows }, tableHelpers, {
       cellLineSeparator: GFM_TABLE_CELL_BLOCK_SEPARATOR,
     }).replace(/^\n|\n$/gu, "");
     if (!table) return table;
     const annotation = tableRowHeightsAnnotation(node.content ?? []);
     return annotation ? `${annotation}\n${table}` : table;
   },
+});
+
+const renderTableCellBlocks = (node: JSONContent, helpers: MarkdownRendererHelpers): string =>
+  (node.content ?? [])
+    .map((block, index) => prepareRenderedTableCell(helpers.renderChild!(block, index)))
+    .join(GFM_TABLE_CELL_BLOCK_SEPARATOR);
+export const DohcMarkdownTableCell = TableCell.extend({ renderMarkdown: renderTableCellBlocks });
+export const DohcMarkdownTableHeader = TableHeader.extend({
+  renderMarkdown: renderTableCellBlocks,
 });
 
 // Tiptap's paragraph returns a lone image without its paragraph, for a block

@@ -787,6 +787,36 @@ const RICHDOC_PROJECTION_CASES = [
     },
   },
   {
+    name: "multi-block-table-cell-context",
+    makeDoc: () => {
+      const cell = (...blocks) =>
+        xmlElement("tableCell", { colspan: 1, rowspan: 1 }, [
+          paragraph("first"),
+          ...blocks,
+          paragraph("last"),
+        ]);
+      return directRichdoc([
+        table([
+          tableRow(["Code", "Empty", "Numbered", "Task"].map((name) =>
+            tableCell("tableHeader", name),
+          )),
+          tableRow([
+            cell(xmlElement("blockquote", {}, [
+              xmlElement("codeBlock", { language: "js" }, [xmlText("x")]),
+            ])),
+            cell(paragraph([]), paragraph([])),
+            cell(xmlElement("orderedList", { start: 1 }, [
+              xmlElement("listItem", {}, [paragraph(" one")]),
+            ])),
+            cell(xmlElement("taskList", {}, [
+              xmlElement("taskItem", { checked: true }, [paragraph(" done")]),
+            ])),
+          ]),
+        ]),
+      ]);
+    },
+  },
+  {
     name: "code-language-leading-tilde",
     makeDoc: () => directRichdoc([
       xmlElement("codeBlock", { language: "~lang`tick" }, [xmlText("before\n~~~\n```\nafter")]),

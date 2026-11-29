@@ -4272,6 +4272,64 @@ describe("Y.Doc markdown import/export", () => {
     );
   });
 
+  it("writes a table cell's blocks with the block before them and their parents, as the engine does", () => {
+    const paragraph = (text = ""): JSONContent => ({
+      type: "paragraph",
+      ...(text ? { content: [{ type: "text", text }] } : {}),
+    });
+    const cell = (...middle: JSONContent[]): JSONContent => ({
+      type: "tableCell",
+      content: [paragraph("first"), ...middle, paragraph("last")],
+    });
+    const output = yDocToMarkdown(
+      yDocFromBody([
+        {
+          type: "table",
+          content: [
+            {
+              type: "tableRow",
+              content: ["Code", "Empty", "Numbered", "Task"].map((name) => ({
+                type: "tableHeader",
+                content: [paragraph(name)],
+              })),
+            },
+            {
+              type: "tableRow",
+              content: [
+                cell({
+                  type: "blockquote",
+                  content: [
+                    {
+                      type: "codeBlock",
+                      attrs: { language: "js" },
+                      content: [{ type: "text", text: "x" }],
+                    },
+                  ],
+                }),
+                cell(paragraph(), paragraph()),
+                cell({
+                  type: "orderedList",
+                  attrs: { start: 1 },
+                  content: [{ type: "listItem", content: [paragraph(" one")] }],
+                }),
+                cell({
+                  type: "taskList",
+                  content: [
+                    { type: "taskItem", attrs: { checked: true }, content: [paragraph(" done")] },
+                  ],
+                }),
+              ],
+            },
+          ],
+        },
+      ]),
+    );
+
+    expect(output.split("\n")[2]).toBe(
+      "| first<br>> ```js<br>> x<br>> ```<br>last | first<br><br>&nbsp;<br>last | first<br>1. &#32;one<br>last | first<br>- [x] &#32;done<br>last |",
+    );
+  });
+
   it("projects a multiline fenced code block in a table cell as legal inline content", () => {
     const once = yDocToMarkdown(
       yDocFromBody([

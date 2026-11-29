@@ -13,11 +13,13 @@ import {
 } from "marked";
 import type { Node as ProseMirrorNode } from "@tiptap/pm/model";
 import { StarterKit } from "@tiptap/starter-kit";
-import { TableCell, TableHeader, TableRow } from "@tiptap/extension-table";
+import { TableRow } from "@tiptap/extension-table";
 import { prosemirrorToYXmlFragment, yXmlFragmentToProseMirrorRootNode } from "y-prosemirror";
 import * as Y from "yjs";
 import {
   DohcMarkdownTable,
+  DohcMarkdownTableCell,
+  DohcMarkdownTableHeader,
   DohcTaskItem,
   dohcMarkdownExtensions,
   escapeHighlightMarkdown,
@@ -422,8 +424,8 @@ const extensions: AnyExtension[] = [
   MarkdownTaskList,
   DohcTaskItem,
   DohcMarkdownTable,
-  TableCell,
-  TableHeader,
+  DohcMarkdownTableCell,
+  DohcMarkdownTableHeader,
   TableRow,
 ];
 // marked keeps a `def` token only for the first definition of a label and
@@ -1218,10 +1220,20 @@ export function serializeRichdocBody(root: JSONContent): string {
           content: row.content?.map((cell) => ({
             ...cell,
             type: rowIndex === 0 ? "tableHeader" : cell.type,
-            content: cell.content?.flatMap(prepareTableCellBlock),
+            content: cell.content?.flatMap((block) =>
+              prepareTableCellBlock(block, rowIndex === 0 ? "tableHeader" : (cell.type ?? "")),
+            ),
           })),
         })),
       };
+    }
+
+    if (node.type === "codeBlock" && insideTableCell) {
+      const content = textContent(node.content ?? []);
+      const language = String(node.attrs?.language ?? "");
+      const fence = codeBlockFence(content, language);
+      const info = language.startsWith(fence[0]!) ? ` ${language}` : language;
+      return { type: "rawBlock", attrs: { source: `${fence}${info}\n${content}\n${fence}` } };
     }
 
     if (node.type === "codeBlock") {
@@ -1231,9 +1243,7 @@ export function serializeRichdocBody(root: JSONContent): string {
     }
 
     const formatted = formattedBeyondCode(node.content ?? []);
-    let content = insideTableCell
-      ? node.content?.flatMap(prepareTableCellBlock)
-      : node.content?.map((child) => visit(child, false, node.type));
+    let content = node.content?.map((child) => visit(child, insideTableCell, node.type));
     if (content?.length) {
       const definition = node.type === "paragraph" && isDefinitionParagraph(content);
       // A definition reads back as plain text, so an empty link in it is
@@ -1281,8 +1291,8 @@ export function serializeRichdocBody(root: JSONContent): string {
     return content ? { ...node, content } : { ...node };
   }
 
-  function prepareTableCellBlock(node: JSONContent): JSONContent[] {
-    if (node.type !== "codeBlock") return [visit(node, true)];
+  function prepareTableCellBlock(node: JSONContent, cellType: string): JSONContent[] {
+    if (node.type !== "codeBlock") return [visit(node, true, cellType)];
 
     return textContent(node.content ?? [])
       .split("\n")
