@@ -3,6 +3,7 @@ import * as Y from "yjs";
 import { selfHostLiveProfile } from "../../../services/sync-relay/src/selfHostLiveProfile.js";
 import { getDohcYDocBodyFragment } from "./body-fragment.js";
 import { markdownToYDoc, yDocToMarkdown } from "./import-export.js";
+import { admitBodySequenceNotes } from "./liveDocumentValidation.js";
 import {
   validateJournalCutForProjection,
   validateRegistrationCutForProjection,
@@ -91,3 +92,62 @@ it.each([
     for (const document of documents) document.destroy();
   }
 });
+
+const UNBOUNDED = {
+  maxStructVisits: Number.MAX_SAFE_INTEGER,
+  maxValueNodeVisits: Number.MAX_SAFE_INTEGER,
+  maxDecodedPayloadByteVisits: Number.MAX_SAFE_INTEGER,
+  maxStructClientGroupVisits: Number.MAX_SAFE_INTEGER,
+  maxDeleteClientGroupVisits: Number.MAX_SAFE_INTEGER,
+  maxDeleteIntervalVisits: Number.MAX_SAFE_INTEGER,
+  maxIndexOperations: Number.MAX_SAFE_INTEGER,
+};
+
+function deleteReplayWork(format: 1 | 2, paragraphs: number) {
+  const document = markdownToYDoc(`${"a".repeat(201)}\n\n${"a\n\n".repeat(paragraphs)}`, {
+    bodySequence: format === 2,
+    clientID: 7,
+  });
+  try {
+    const checkpoint = Y.encodeStateAsUpdate(document);
+    document.clientID = 8;
+    const text =
+      format === 2
+        ? document.getText("sequence")
+        : ((document.getXmlFragment("body").get(0) as Y.XmlElement).get(0) as Y.XmlText);
+    const updates: Uint8Array[] = [];
+    document.on("update", (update: Uint8Array) => updates.push(update));
+    const work: number[] = [];
+    for (let edit = 1; edit <= 200; edit++) {
+      text.delete(format === 2 ? 1 : 0, 1);
+      if (edit !== 100 && edit !== 200) continue;
+      const result = validateJournalCutForProjection(
+        {
+          mode: "journal-candidate",
+          checkpoint,
+          suffix: updates.slice(0, -1),
+          candidate: updates[updates.length - 1]!,
+        },
+        UNBOUNDED,
+      );
+      if (result.kind !== "accepted") throw new Error(JSON.stringify(result));
+      work.push(result.cut.usage.indexOperations);
+      result.cut.document.destroy();
+    }
+    return work[1]! - work[0]!;
+  } finally {
+    document.destroy();
+  }
+}
+
+it.each([1, 2] as const)(
+  "replays single deletes with work that does not grow with the note's length in format %i",
+  (format) => {
+    admitBodySequenceNotes(true);
+    try {
+      expect(deleteReplayWork(format, 800)).toBeLessThan(2 * deleteReplayWork(format, 200));
+    } finally {
+      admitBodySequenceNotes(false);
+    }
+  },
+);
