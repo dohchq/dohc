@@ -15,14 +15,13 @@ export type CreateOffers = ReturnType<typeof workspaceCreateOffers>;
 export const EVERY_CREATE_OFFER: CreateOffers = { write: true, folder: true, collection: true };
 
 // Each item's label is its palette row's label, so the menu and the palette
-// cannot disagree. The menu already groups by category, so "View: Chats" shows
-// as "Chats". The palette does not list itself, and macOS's Edit > Find items
+// cannot disagree. The palette does not list itself, and macOS's Edit > Find items
 // act on the editor that has focus, which the palette would take, so neither
 // has a row: they take their shortcut's name. macOS adds the ellipsis of a
 // command that asks for more: Settings… in the app menu, and Find… and Find
 // and replace…, which open the find bar.
 function menuLabel(id: MenuCommand | StaticCommandId): string {
-  if (isStaticCommandId(id)) return COMMAND_ROWS[id].label.replace(/^View: /, "");
+  if (isStaticCommandId(id)) return COMMAND_ROWS[id].label;
   return id === "editor-find" || id === "editor-replace"
     ? `${shortcutName(id)}…`
     : shortcutName(id);

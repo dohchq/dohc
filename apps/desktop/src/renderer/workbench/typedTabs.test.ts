@@ -14,7 +14,7 @@ import {
 
 const dataset = "tab://data-collection/data%2Fdataset.json/123e4567-e89b-42d3-a456-426614174002";
 const rows = [
-  ["file", "notes/旅.md", ["旅.md", "notes/旅.md", "旅.md"], ["旅.md", "notes/旅.md", "旅.md"]],
+  ["file", "notes/旅.md", ["旅", "notes/旅.md", "旅"], ["旅", "notes/旅.md", "旅"]],
   [
     "graph",
     "tab://graph",

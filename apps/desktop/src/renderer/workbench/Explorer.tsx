@@ -1,5 +1,6 @@
 import {
   FILE_KIND_RECORDS,
+  fileDisplayName,
   fileKindForPath,
   type FileKindRecord,
 } from "@dohc/workspace-contracts/kinds";
@@ -89,6 +90,7 @@ import {
 import { buildTree, type TreeNode } from "./path-tree";
 import {
   parseTab,
+  sameNameTabFolders,
   TAB_KINDS,
   type EditorGroup,
   type ExplorerMode,
@@ -97,7 +99,7 @@ import {
 import { TabGlyph, tabMark } from "./tabGlyph";
 import type { ExplorerApps } from "./AppsSection";
 import { ExplorerHome } from "./ExplorerHome";
-import { pageTitle, type DataCollection } from "./explorerHomeModel";
+import type { DataCollection } from "./explorerHomeModel";
 import { EXPLORER_PANEL_ID } from "./ExplorerModeSwitch";
 import { useCommitOnRelease } from "./useCommitOnRelease";
 import { ipcErrorMessage } from "../ipcError";
@@ -362,11 +364,6 @@ export function editorTitle(path: string, label?: string): string {
   return TAB_KINDS[tab.kind].explorerTitle(tab, label);
 }
 
-function homeEditorTitle(path: string, label?: string): string {
-  const page = parseTab(path).kind === "file" && fileKindForPath(path).displayKind === "markdown";
-  return page ? pageTitle(path) : editorTitle(path, label);
-}
-
 function SectionActionButton(props: {
   label: string;
   onClick: () => void;
@@ -496,7 +493,7 @@ export const TreeRow = memo(function TreeRow(props: {
   onRowDragEnd: () => void;
 }) {
   const { row } = props;
-  const name = basenameOf(row.fullPath);
+  const name = row.isFolder ? basenameOf(row.fullPath) : fileDisplayName(row.fullPath);
   // A closed shared note whose edits wait for the server: the pending-share
   // mark, and its words in the row's name and tooltip.
   const pendingShare = usePendingShareMark(row.fullPath, !row.isFolder);
@@ -614,8 +611,12 @@ export const TreeRow = memo(function TreeRow(props: {
                 className={`shrink-0 ${CHEVRON_TONE} transition-transform ${row.isExpanded ? "rotate-90" : ""}`}
               />
             </span>
-            {props.app ? (
-              <ObjectGlyph kind="app" size={GLYPH_SIZE} className={glyphClass} />
+            {props.app || props.collection ? (
+              <ObjectGlyph
+                kind={props.app ? "app" : "collection"}
+                size={GLYPH_SIZE}
+                className={glyphClass}
+              />
             ) : row.isExpanded ? (
               <FolderOpen size={GLYPH_SIZE} aria-hidden className={`shrink-0 ${glyphClass}`} />
             ) : (
@@ -999,6 +1000,16 @@ export const Explorer = memo(function Explorer(props: ExplorerProps) {
 
   // Home draws no folder tree, so it builds none.
   const home = props.mode === "home";
+  const openEditorFolders = useMemo(
+    () =>
+      new Map(
+        props.editorGroups.map((group) => [
+          group.id,
+          sameNameTabFolders(group.tabs.map((tab) => tab.path)),
+        ]),
+      ),
+    [props.editorGroups],
+  );
   const tree = useMemo(
     () => (home ? EMPTY_TREE : buildTree(projected.files, projected.folders)),
     [home, projected],
@@ -2774,10 +2785,8 @@ export const Explorer = memo(function Explorer(props: ExplorerProps) {
                           group.id === props.activeEditorGroup && group.activeTab === tab.path;
                         const dirty =
                           props.dirtyPaths.has(tab.path) || props.recoveryPaths.has(tab.path);
-                        const title = (home ? homeEditorTitle : editorTitle)(
-                          tab.path,
-                          props.tabLabels?.get(tab.path),
-                        );
+                        const title = editorTitle(tab.path, props.tabLabels?.get(tab.path));
+                        const folder = openEditorFolders.get(group.id)?.get(tab.path);
                         return (
                           <li
                             key={`${group.id}:${tab.path}`}
@@ -2809,6 +2818,11 @@ export const Explorer = memo(function Explorer(props: ExplorerProps) {
                                 className={glyphTone(active)}
                               />
                               <MiddleCutName name={title} />
+                              {folder ? (
+                                <span className="min-w-0 shrink-[4] truncate text-[12px] text-subtle">
+                                  {folder}
+                                </span>
+                              ) : null}
                               {dirty ? (
                                 <span
                                   data-testid="open-editor-dirty"

@@ -67,6 +67,7 @@ import {
 } from "./chatShareLanes";
 import { EmptyState, SecondaryButton, SectionLabel } from "../ui/controls";
 import { SkeletonRows } from "../ui/SkeletonRows";
+import { AgentGlyph } from "../ui/KindGlyph";
 import { EMPTY_ART } from "./EmptyArt";
 import { formatChatTime, formatShortTime } from "../time";
 import { basenameOf } from "../path";
@@ -85,7 +86,6 @@ import {
   MessageSquare,
   Plus,
   Settings,
-  Sparkles,
   Square,
   TriangleAlert,
   UserPlus,
@@ -5303,7 +5303,7 @@ export function ChatsView(props: {
                 >
                   {hasAgent ? (
                     <>
-                      <Sparkles size={13} aria-hidden className="shrink-0 text-subtle" />
+                      <AgentGlyph size={13} aria-hidden className="shrink-0 text-subtle" />
                       Manage agents
                     </>
                   ) : (

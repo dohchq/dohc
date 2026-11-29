@@ -1,4 +1,5 @@
-import { AppWindow, Database, TriangleAlert, Zap } from "lucide-react";
+import { AppWindow, TriangleAlert, Zap } from "lucide-react";
+import { OBJECT_GLYPHS, ObjectGlyph } from "./ui/KindGlyph";
 import type { AddressedDatasetDescription } from "@dohc/cli/dataset";
 import { bridge } from "./bridge";
 import { boundAppStatusLabel } from "./CollectionMigrationReviewDialog";
@@ -82,7 +83,7 @@ export function CollectionConnectionsDialog(props: CollectionConnectionsDialogPr
       ) : !groups ? (
         <SkeletonRows label="Loading connections…" />
       ) : groups.length === 0 ? (
-        <EmptyState icon={Database} title="No Collections yet." />
+        <EmptyState icon={OBJECT_GLYPHS.collection} title="No Collections yet." />
       ) : (
         <div className="flex min-h-0 flex-col gap-5 overflow-auto" data-testid="connections">
           {failed > 0 && (
@@ -115,7 +116,7 @@ function Group({ group }: { group: CollectionConnections }) {
   return (
     <section aria-label={group.name} className="flex flex-col gap-1">
       <h3 className="m-0 flex min-w-0 items-center gap-2 text-[13px] font-semibold">
-        <Database size={14} strokeWidth={1.9} aria-hidden className="shrink-0 text-muted" />
+        <ObjectGlyph kind="collection" size={14} className="text-muted" />
         <span className="truncate">{group.name}</span>
       </h3>
       <ul className="m-0 flex list-none flex-col gap-1 p-0 pl-6 text-[12px]">

@@ -112,7 +112,7 @@ describe("EditorTabs glyphs", () => {
 
   it("draws a page's emoji in place of its glyph, without renaming the tab", () => {
     render(strip(["plan.md"], { files: [{ path: "plan.md", kind: "file", icon: "🧭" }] }));
-    const tab = screen.getByRole("tab", { name: "plan.md" });
+    const tab = screen.getByRole("tab", { name: "plan" });
     expect(glyphOf("plan.md")).toBeNull();
     expect(within(tab).getByText("🧭").getAttribute("aria-hidden")).toBe("true");
   });
@@ -120,7 +120,7 @@ describe("EditorTabs glyphs", () => {
   it("keeps each tab's and menu row's name, role and test id", () => {
     const paths = ["plan.md", collectionTabPath("people"), GRAPH_TAB_PATH];
     render(strip(paths, { files: [{ path: "plan.md", kind: "file", icon: "🧭" }] }));
-    const names = ["plan.md", "people", "Graph"];
+    const names = ["plan", "people", "Graph"];
     for (const [index, path] of paths.entries()) {
       expect(screen.getByRole("tab", { name: names[index] }).dataset.testid).toBe(
         editorTabTestId(path),

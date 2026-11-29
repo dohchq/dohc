@@ -7,18 +7,20 @@ import { Explorer, type ExplorerProps } from "./Explorer";
 import { createPathMarks, PendingShareMarks } from "./pendingShareMarks";
 import { buildTree } from "./path-tree";
 import { basenameOf } from "../path";
+import { fileDisplayName } from "@dohc/workspace-contracts/kinds";
 import { parseTab } from "./workbenchState";
 import { useWorkspaceListing } from "../shell/useWorkspaceListing";
 import { indexFileListing } from "./file-listing-index";
 import type { DohcDesktopBridge } from "../../ipc/bridgeContract";
 
 // Real implementations, spied: every TreeRow render names its row through
-// basenameOf, so its call count shows which rows actually re-rendered (the
-// chatFileMentions precedent). The fixtures keep every other basenameOf caller
+// basenameOf or fileDisplayName, so their call count shows which rows actually re-rendered (the
+// chatFileMentions precedent). The fixtures keep every other caller of either
 // quiet — no open editors, no pins, no inline edit, no delete dialog — so a
 // delta is TreeRow renders and nothing else.
 vi.mock("./path-tree", { spy: true });
 vi.mock("../path", { spy: true });
+vi.mock("@dohc/workspace-contracts/kinds", { spy: true });
 vi.mock("./workbenchState", { spy: true });
 vi.mock("./file-listing-index", { spy: true });
 
@@ -88,8 +90,8 @@ function rowButton(path: string): HTMLElement {
   return row;
 }
 
-function basenameOfCalls(): number {
-  return vi.mocked(basenameOf).mock.calls.length;
+function rowNameCalls(): number {
+  return vi.mocked(basenameOf).mock.calls.length + vi.mocked(fileDisplayName).mock.calls.length;
 }
 
 describe("Explorer render cost", () => {
@@ -187,13 +189,13 @@ describe("Explorer render cost", () => {
 
   it("re-renders only the rows a selection change touches", () => {
     render(<Explorer {...explorerProps()} />);
-    const baseline = basenameOfCalls();
+    const baseline = rowNameCalls();
 
     fireEvent.click(rowButton("b.md"));
-    expect(basenameOfCalls()).toBe(baseline + 2);
+    expect(rowNameCalls()).toBe(baseline + 2);
 
     fireEvent.click(rowButton("d.md"));
-    expect(basenameOfCalls()).toBe(baseline + 4);
+    expect(rowNameCalls()).toBe(baseline + 4);
   });
 
   it("re-renders only the row whose pending-share mark changes, in a large tree", () => {
@@ -207,13 +209,13 @@ describe("Explorer render cost", () => {
         />
       </PendingShareMarks.Provider>,
     );
-    const baseline = basenameOfCalls();
+    const baseline = rowNameCalls();
     act(() => marks.set(["file-0003.md"], []));
-    expect(basenameOfCalls()).toBe(baseline + 1);
+    expect(rowNameCalls()).toBe(baseline + 1);
     act(() => marks.set(["file-0003.md"], []));
-    expect(basenameOfCalls()).toBe(baseline + 1);
+    expect(rowNameCalls()).toBe(baseline + 1);
     act(() => marks.set([], []));
-    expect(basenameOfCalls()).toBe(baseline + 2);
+    expect(rowNameCalls()).toBe(baseline + 2);
   });
 
   it("mounts only a bounded window for a large tree", () => {

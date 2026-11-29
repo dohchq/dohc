@@ -1,8 +1,9 @@
 import { Clock, Pin } from "lucide-react";
 import { useCallback, useMemo, useRef } from "react";
+import { fileDisplayName } from "@dohc/workspace-contracts/kinds";
 import type { WorkspaceFileEntry } from "../ipc/bridgeContract";
 import { CommandPalette, MAX_COMMAND_PALETTE_MATCHES, type Command } from "./CommandPalette";
-import { basenameOf, dirnameOf } from "./path";
+import { dirnameOf } from "./path";
 import { FileGlyph, listedFileKind } from "./ui/KindGlyph";
 import { fileTone } from "./workbench/EmptyEditorGroup";
 import { prepareQuickOpenPaths, rankPreparedQuickOpenPaths } from "./workbench/quick-open-rank";
@@ -34,7 +35,7 @@ export function QuickOpenPalette(props: {
       const folder = dirnameOf(file.path);
       return {
         id: file.path,
-        label: basenameOf(file.path),
+        label: fileDisplayName(file.path),
         subtitle: folder || undefined,
         ariaLabel: file.path,
         icon: <FileGlyph kind={kind} icon={file.icon} size={14} className={fileTone(kind)} />,

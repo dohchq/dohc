@@ -37,6 +37,7 @@ import { bridge } from "../bridge";
 import { isChatMentionPageChanged, refusalCode } from "../../ipc/errorWords";
 import { ipcErrorMessage } from "../ipcError";
 import { EmptyState, IconButton, RetryRow } from "../ui/controls";
+import { sharedNameFolders } from "../path";
 import { GROUP_HUES, GraphCanvas, LINK_STYLE } from "./GraphCanvas";
 import type { ApprovalSurge, CanvasNode, GraphLink } from "./GraphCanvas";
 import { APPROVAL_SURGE_MS } from "./graphVisuals";
@@ -322,6 +323,15 @@ function GraphRows(props: {
   onFocusNode: (index: number) => void;
   onPointNode: (index: number) => void;
 }) {
+  const folders = useMemo(
+    () =>
+      sharedNameFolders(
+        props.model.sources.flatMap((node) =>
+          node.kind === "file" ? [{ path: node.path, name: node.title }] : [],
+        ),
+      ),
+    [props.model],
+  );
   // Rows keep their places: sorted by title, never by which page is open.
   const order = useMemo(
     () =>
@@ -410,7 +420,12 @@ function GraphRows(props: {
                 shape={SHAPES[graphKind(node)]}
                 className={markTone(props.groups[index] ?? -1, active)}
               />
-              <span className="min-w-0 flex-1 truncate">{node.title}</span>
+              <span className="min-w-0 flex-1 truncate">
+                {node.title}
+                {folders.get(node.path) ? (
+                  <span className="ml-2 text-[12px] text-subtle">{folders.get(node.path)}</span>
+                ) : null}
+              </span>
               <span className="text-[12px] tabular-nums text-subtle">
                 {props.model.nodes[index]!.degree.toLocaleString()}
               </span>

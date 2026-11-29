@@ -158,7 +158,7 @@ test("renaming a live Markdown file first lands the newest editor update", async
 
     await expect(explorerRow(page, "plan.md")).toBeVisible();
     await expect(explorerRow(page, "notes.md")).toHaveCount(0);
-    await expect(page.getByTestId("editor-tabs")).toContainText("plan.md");
+    await expect(page.getByTestId("editor-tabs")).toContainText("plan");
     await expect(page.getByTestId("workspace-shell-error")).toHaveCount(0);
     await expect(page.getByTestId("markdown-save-state")).toHaveAttribute("data-state", "saved");
     await expect

@@ -87,7 +87,7 @@ test("text, Enter, Backspace and a paste typed right after the title's Enter lan
       "data-active",
       "true",
     );
-    await expect(page.getByTestId("open-editor-row")).toHaveText("Lisbon.md");
+    await expect(page.getByTestId("open-editor-row")).toHaveText("Lisbon");
     await expectSettledFile(
       page,
       temp,

@@ -370,7 +370,7 @@ export function useChatEditorTabs(input: {
       ),
     [revision, input.agents, input.workspaceId, savedDirectName],
   );
-  // An agent's chat tab draws the agent's sparkle, as the sidebar does.
+  // An agent's chat tab draws the agent glyph, as the sidebar does.
   const glyphs = useMemo(
     () =>
       new Map(

@@ -59,9 +59,11 @@ describe("EditorTabs strip scrolling", () => {
   it("gives every tab's close the tooltip Close", () => {
     renderTabs("b.md");
     for (const path of ["a.md", "b.md", "c.md"]) {
-      expect(screen.getByRole("button", { name: `Close ${path}` }).getAttribute("title")).toBe(
-        "Close",
-      );
+      expect(
+        screen
+          .getByRole("button", { name: `Close ${path.replace(/\.md$/u, "")}` })
+          .getAttribute("title"),
+      ).toBe("Close");
     }
   });
 
@@ -192,7 +194,7 @@ describe("EditorTabs strip scrolling", () => {
       />,
     );
 
-    const tab = screen.getByRole("tab", { name: "Diff: plan.md" });
+    const tab = screen.getByRole("tab", { name: "Diff: plan" });
     expect(tab.title).toBe("History diff: notes/plan.md");
     expect(tab.textContent).not.toContain("moment-ydoc");
   });
@@ -648,8 +650,8 @@ describe("EditorTabs strip scrolling", () => {
     renderTabs("b.md");
     screen.getByTestId("tabs-overflow").focus();
     await user.keyboard("{Enter}");
-    const active = screen.getByRole("menuitem", { name: "a.md" });
-    const current = screen.getByRole("menuitem", { name: "b.md" });
+    const active = screen.getByRole("menuitem", { name: "a" });
+    const current = screen.getByRole("menuitem", { name: "b" });
     expect(document.activeElement).toBe(active);
     expect(current.classList).toContain("bg-selected");
     expect(active.classList).toContain("focus:bg-selected");
@@ -686,13 +688,13 @@ describe("EditorTabs strip scrolling", () => {
       press(screen.getByTestId("tab-b.md"));
       fireEvent.keyDown(screen.getByTestId("tab-a.md"), { key: "Enter" });
       fireEvent.keyDown(screen.getByTestId("tab-b.md"), { key: " " });
-      const close = screen.getByRole("button", { name: "Close a.md" });
+      const close = screen.getByRole("button", { name: "Close a" });
       press(close);
       fireEvent.click(close);
       // A macOS Control press opens the context menu.
       press(screen.getByTestId("tab-c.md"), { ctrlKey: true });
       await user.click(screen.getByTestId("tabs-overflow"));
-      await user.click(screen.getByRole("menuitem", { name: "a.md" }));
+      await user.click(screen.getByRole("menuitem", { name: "a" }));
       expect(calls).toEqual([
         "press a.md",
         "activate b.md",
@@ -1316,7 +1318,7 @@ describe("EditorTabs overlay scrollbar", () => {
 
     expect(screen.getByRole("tablist", { name: "Editor group 2 tabs" })).toBeTruthy();
     expect(screen.getByRole("button", { name: "All tabs in editor group 2" })).toBeTruthy();
-    fireEvent.click(screen.getByRole("button", { name: "New editor group right" }));
+    fireEvent.click(screen.getByRole("button", { name: "Split right" }));
     expect(onCreateGroupRight).toHaveBeenCalledOnce();
     expect(onCreateGroupRight).toHaveBeenCalledWith("left");
   });
@@ -1349,14 +1351,7 @@ describe("EditorTabs overlay scrollbar", () => {
       Array.from(menu.children, (row) =>
         row.getAttribute("role") === "separator" ? "---" : row.textContent,
       ),
-    ).toEqual([
-      "a.md",
-      "b.md",
-      "c.md",
-      "---",
-      `New editor group right${SPLIT_KEYS}`,
-      "Close group",
-    ]);
+    ).toEqual(["a", "b", "c", "---", `Split right${SPLIT_KEYS}`, "Close group"]);
     const close = screen.getByRole("menuitem", { name: "Close group" });
     expect(close.getAttribute("aria-current")).toBeNull();
     fireEvent.click(close);
@@ -1426,17 +1421,17 @@ describe("EditorTabs overlay scrollbar", () => {
     fireEvent.click(screen.getByTestId("tabs-overflow"));
     expect(screen.queryByRole("menuitem", { name: "Close group" })).toBeNull();
     expect(screen.getAllByRole("menuitem").map((row) => row.textContent)).toEqual([
-      "a.md",
-      "b.md",
-      "c.md",
-      `New editor group right${SPLIT_KEYS}`,
+      "a",
+      "b",
+      "c",
+      `Split right${SPLIT_KEYS}`,
     ]);
   });
 
-  // A narrow group hides Share file and New editor group right with a
+  // A narrow group hides Share file and Split right with a
   // container query, which jsdom can't evaluate, so this checks the class and
   // the rows that stand in for the buttons.
-  it("offers Share file and New editor group right in the tab list, where a narrow group moves them", async () => {
+  it("offers Share file and Split right in the tab list, where a narrow group moves them", async () => {
     const user = userEvent.setup();
     const onShare = vi.fn();
     const onCreateGroupRight = vi.fn();
@@ -1465,11 +1460,11 @@ describe("EditorTabs overlay scrollbar", () => {
     screen.getByTestId("tabs-overflow").focus();
     await user.keyboard("{Enter}");
     const share = screen.getByRole("menuitem", { name: "Share file" });
-    const split = screen.getByRole("menuitem", { name: "New editor group right" });
+    const split = screen.getByRole("menuitem", { name: "Split right" });
     expect(share.querySelector("svg")?.getAttribute("class")).toContain("lucide-share-2");
     expect(split.querySelector("svg")?.getAttribute("class")).toContain("lucide-columns-2");
     expect(split.getAttribute("aria-keyshortcuts")).toBe("Control+\\");
-    expect(split.textContent).toBe(`New editor group right${SPLIT_KEYS}`);
+    expect(split.textContent).toBe(`Split right${SPLIT_KEYS}`);
     await user.keyboard("{End}");
     expect(document.activeElement).toBe(share);
     await user.keyboard("{ArrowUp}");
@@ -1478,19 +1473,17 @@ describe("EditorTabs overlay scrollbar", () => {
     expect(onShare).toHaveBeenCalledWith("b.md");
 
     await user.click(screen.getByTestId("tabs-overflow"));
-    await user.click(screen.getByRole("menuitem", { name: "New editor group right" }));
+    await user.click(screen.getByRole("menuitem", { name: "Split right" }));
     expect(onCreateGroupRight).toHaveBeenCalledWith("left");
 
     rerender(group(siteTabPath("apps/trip")));
     await user.click(screen.getByTestId("tabs-overflow"));
     expect(
-      screen
-        .getByRole("menuitem", { name: "New editor group right" })
-        .getAttribute("aria-disabled"),
+      screen.getByRole("menuitem", { name: "Split right" }).getAttribute("aria-disabled"),
     ).toBe("true");
   });
 
-  it("keeps an empty group's New editor group right at every width", () => {
+  it("keeps an empty group's Split right at every width", () => {
     render(
       <EditorTabs
         groupId="left"
@@ -1564,7 +1557,7 @@ describe("EditorTabs overlay scrollbar", () => {
     );
 
     const split = screen.getByRole("button", {
-      name: "New editor group right",
+      name: "Split right",
     });
     expect((split as HTMLButtonElement).disabled).toBe(true);
     fireEvent.click(split);
@@ -1610,7 +1603,7 @@ it("uses one tab stop and arrow, Home and End activation", () => {
   render(<KeyboardTabs />);
   screen.getByTestId("tab-a.md").focus();
   expect(screen.getAllByRole("tab").map((tab) => tab.tabIndex)).toEqual([0, -1, -1]);
-  expect(screen.getByRole("button", { name: "Close a.md" }).tabIndex).toBe(-1);
+  expect(screen.getByRole("button", { name: "Close a" }).tabIndex).toBe(-1);
   for (const [key, path] of [
     ["ArrowRight", "b.md"],
     ["End", "c.md"],
@@ -1694,7 +1687,7 @@ it("leaves a focused tab open on ⌘⌫ on macOS", () => {
 });
 it("returns from a removed close button to the surviving tab", async () => {
   render(<KeyboardTabs />);
-  const close = screen.getByRole("button", { name: "Close a.md" });
+  const close = screen.getByRole("button", { name: "Close a" });
   close.focus();
   fireEvent.click(close);
   await waitFor(() => expect(document.activeElement).toBe(screen.getByTestId("tab-b.md")));
@@ -1705,12 +1698,12 @@ it("returns from the tab overflow menu on selection and Escape", async () => {
   const trigger = screen.getByTestId("tabs-overflow");
   trigger.focus();
   fireEvent.click(trigger);
-  const item = screen.getByRole("menuitem", { name: "b.md" });
+  const item = screen.getByRole("menuitem", { name: "b" });
   item.focus();
   fireEvent.click(item);
   await waitFor(() => expect(document.activeElement).toBe(trigger));
   fireEvent.click(trigger);
-  const next = screen.getByRole("menuitem", { name: "a.md" });
+  const next = screen.getByRole("menuitem", { name: "a" });
   next.focus();
   fireEvent.keyDown(next, { key: "Escape" });
   await waitFor(() => expect(document.activeElement).toBe(trigger));
@@ -1721,7 +1714,7 @@ it("returns from the tab overflow menu after a pointer click on blank space", as
   render(<KeyboardTabs focusableSurface={false} />);
   const trigger = screen.getByTestId("tabs-overflow");
   await user.click(trigger);
-  screen.getByRole("menuitem", { name: "b.md" }).focus();
+  screen.getByRole("menuitem", { name: "b" }).focus();
   await user.pointer({ target: document.body, keys: "[MouseLeft>]" });
   expect(screen.queryByTestId("tabs-overflow-menu")).toBeNull();
   // A browser's press on blank space takes focus to the page after the close.

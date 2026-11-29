@@ -54,7 +54,7 @@
     },
     {
       "id": "toggle-sidebar",
-      "label": "Toggle sidebar"
+      "label": "Show or hide sidebar"
     },
     {
       "id": "close-tab",
@@ -70,11 +70,11 @@
     },
     {
       "id": "new-editor-group-right",
-      "label": "New editor group right"
+      "label": "Split right"
     },
     {
       "id": "toggle-markdown-source",
-      "label": "Toggle Markdown source"
+      "label": "Show or hide Markdown source"
     },
     {
       "id": "share-file",
@@ -82,27 +82,27 @@
     },
     {
       "id": "toggle-about",
-      "label": "Toggle About"
+      "label": "Show or hide About"
     },
     {
       "id": "show-explorer",
-      "label": "View: Explorer"
+      "label": "Show Explorer"
     },
     {
       "id": "show-chats",
-      "label": "View: Chats"
+      "label": "Show Chats"
     },
     {
       "id": "show-search",
-      "label": "View: Search"
+      "label": "Show Search"
     },
     {
       "id": "show-graph",
-      "label": "View: Graph"
+      "label": "Show Graph"
     },
     {
       "id": "show-history",
-      "label": "View: History"
+      "label": "Show History"
     },
     {
       "id": "workspace-apps",
@@ -114,7 +114,7 @@
     },
     {
       "id": "show-app-view:apps%2FTrip%20planner",
-      "label": "View: Trip planner"
+      "label": "Show Trip planner"
     },
     {
       "id": "connect-cloud",
@@ -126,11 +126,11 @@
     },
     {
       "id": "settings-appearance",
-      "label": "Settings: Appearance"
+      "label": "Appearance settings"
     },
     {
       "id": "settings-agents",
-      "label": "Settings: Agents"
+      "label": "Agent settings"
     },
     {
       "id": "check-updates",
@@ -146,7 +146,7 @@
     },
     {
       "id": "toggle-theme",
-      "label": "Toggle light or dark theme"
+      "label": "Switch between light and dark"
     },
     {
       "id": "zoom-in",

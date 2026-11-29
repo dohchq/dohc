@@ -253,7 +253,7 @@ describe("About for an open conversation", () => {
         expect(header.querySelector(".lucide-hash")).toBeNull();
         expect(avatar?.textContent).toBe("S");
       } else {
-        expect(avatar?.querySelector(".lucide-sparkles")).toBeTruthy();
+        expect(avatar?.querySelector(".lucide-bot")).toBeTruthy();
         expect(avatar?.className).toContain("text-hue-teal");
       }
       if (here) expect(within(header).getByRole("img", { name: here })).toBeTruthy();
@@ -352,7 +352,7 @@ describe("About for an open conversation", () => {
         onSearchHitRead={onSearchHitRead}
       />,
     );
-    expect((await screen.findByTestId("about-header")).textContent).toBe("b.md");
+    expect((await screen.findByTestId("about-header")).textContent).toBe("b");
     await act(async () => undefined);
     expect(screen.queryByTestId("linked-chat-thread")).toBeNull();
     expect(onSearchHitRead).not.toHaveBeenCalled();

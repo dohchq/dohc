@@ -18,7 +18,7 @@ import {
   SHORTCUTS,
   matchShellShortcut,
   matchShellShortcutChord,
-  shortcutTitle,
+  shortcutText,
   type ShortcutId,
 } from "../shortcuts/shortcutRegistry";
 import { hasBlockingModal } from "./modalFocus";
@@ -7002,7 +7002,7 @@ function WorkspaceShell(props: {
       keywords: row.keywords,
       icon: renderCommandIcon(row.icon),
       shortcut: Object.hasOwn(SHORTCUTS, row.id)
-        ? shortcutTitle(row.id as ShortcutId, platform)
+        ? shortcutText(row.id as ShortcutId, platform)
         : undefined,
       run: () => runCommand(row.id),
     }));

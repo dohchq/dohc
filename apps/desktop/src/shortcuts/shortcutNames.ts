@@ -14,6 +14,7 @@ const NAMES = {
   "close-window": "Close window",
   quit: "Quit",
   "history-restore-undo": "Undo restore",
+  "app-inspect": "Inspect data",
   "dev-panel": "Dev tools",
   "editor-undo": "Undo",
   "editor-redo": "Redo",

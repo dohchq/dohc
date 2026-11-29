@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { fileKindForPath } from "@dohc/workspace-contracts/kinds";
+import { fileDisplayName, fileKindForPath } from "@dohc/workspace-contracts/kinds";
 import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { WorkspaceFileEntry } from "../../ipc/bridgeContract";
@@ -108,7 +108,7 @@ describe("Explorer kind glyphs", () => {
       expect(glyph.classList.contains(`lucide-${fileKindForPath(path).glyphId}`)).toBe(true);
       expect(glyph.getAttribute("width")).toBe("15");
       expect(glyph.getAttribute("aria-hidden")).toBe("true");
-      expect(screen.getByRole("treeitem", { name: path })).toBe(treeRow(path));
+      expect(screen.getByRole("treeitem", { name: fileDisplayName(path) })).toBe(treeRow(path));
     }
   });
 
@@ -136,7 +136,7 @@ describe("Explorer kind glyphs", () => {
     expect(row.querySelector("svg")).toBeNull();
     const hidden = [...row.querySelectorAll("[aria-hidden]")].map((element) => element.textContent);
     expect(hidden).toContain("🚀");
-    expect(screen.getByRole("treeitem", { name: "launch.md" })).toBe(row);
+    expect(screen.getByRole("treeitem", { name: "launch" })).toBe(row);
   });
 
   it("keeps folders on their folder icons", () => {
@@ -244,7 +244,7 @@ describe("Explorer kind glyphs", () => {
       const row = openEditor("launch.md");
       expect(row.querySelector("svg:not(.lucide-x)")).toBeNull();
       expect(within(row).getByText("🚀").getAttribute("aria-hidden")).toBe("true");
-      expect(within(row).getByRole("button", { name: "launch.md" })).toBeTruthy();
+      expect(within(row).getByRole("button", { name: "launch" })).toBeTruthy();
     });
 
     it("draws an app folder's app as its folder row does", () => {

@@ -1,4 +1,4 @@
-import { basenameOf, dirnameOf } from "../path";
+import { dirnameOf } from "../path";
 import {
   CaseSensitive,
   ChevronDown,
@@ -13,6 +13,7 @@ import {
   X,
 } from "lucide-react";
 import { memo, useEffect, useMemo, useRef, useState } from "react";
+import { fileDisplayName } from "@dohc/workspace-contracts/kinds";
 import type { SearchResultsEventEntry } from "../../ipc/bridgeContract";
 import { rendererMarks } from "../../performance/rendererMarks";
 import { EmptyState, SecondaryButton, SectionLabel } from "../ui/controls";
@@ -110,7 +111,7 @@ const FileGroup = memo(function FileGroup(props: {
               Chat
             </span>
             <span className="min-w-0 truncate font-medium">
-              {chatEntry.title ?? basenameOf(group.path)}
+              {chatEntry.title ?? fileDisplayName(group.path)}
             </span>
           </>
         ) : (
@@ -121,7 +122,7 @@ const FileGroup = memo(function FileGroup(props: {
               size={13}
               className="text-subtle"
             />
-            <span className="truncate font-medium text-ink">{basenameOf(group.path)}</span>
+            <span className="truncate font-medium text-ink">{fileDisplayName(group.path)}</span>
             {folder ? (
               <span className="min-w-0 truncate text-[12px] text-subtle">{folder}</span>
             ) : null}

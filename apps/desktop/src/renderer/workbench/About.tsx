@@ -1,5 +1,5 @@
 import type { AccessAnswer, AccessObjectRef } from "@dohc/workspace-contracts/access";
-import { fileKindForPath } from "@dohc/workspace-contracts/kinds";
+import { fileDisplayName, fileKindForPath } from "@dohc/workspace-contracts/kinds";
 import type { LinksInResult } from "@dohc/workspace-contracts/links";
 import { isSharedWithMePath } from "@dohc/workspace-core/paths";
 import {
@@ -40,7 +40,6 @@ import { isChatMentionPageChanged, isWorkspaceUpdatingError } from "../../ipc/er
 import { bridge } from "../bridge";
 import { SYNC_UNCONFIRMED_ACCOUNT } from "../cloudSyncWords";
 import { ipcErrorMessage } from "../ipcError";
-import { basenameOf } from "../path";
 import { formatChatTime, formatShortTime } from "../time";
 import { RetryRow, SecondaryButton } from "../ui/controls";
 import { KindGlyph, ObjectGlyph } from "../ui/KindGlyph";
@@ -120,7 +119,7 @@ const ABOUT_TWO_LINES =
 
 export function AboutHeader(props: { subject: { path: string } | AboutConversation }) {
   const { subject } = props;
-  const name = "path" in subject ? basenameOf(subject.path) : subject.name;
+  const name = "path" in subject ? fileDisplayName(subject.path) : subject.name;
   const person =
     "path" in subject || subject.kind !== "person"
       ? undefined

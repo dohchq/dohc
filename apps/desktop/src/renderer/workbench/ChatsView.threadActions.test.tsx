@@ -288,7 +288,7 @@ describe("ChatsView work and run links", () => {
       workspaceId: "workspace-a",
       threadId: "thread-1",
     });
-    expect(attachment.textContent).toContain("brief.md");
+    expect(attachment.textContent).toContain("brief");
     expect(attachment.getAttribute("title")).toBe("projects/launch/brief.md");
     expect(screen.getByRole("button", { name: "brief.md" })).toBe(attachment);
     await user.click(attachment);

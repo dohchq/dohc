@@ -4,7 +4,6 @@ import {
   ChevronDown,
   ChevronRight,
   Cloud,
-  Database,
   FileArchive,
   FilePen,
   Info,
@@ -24,6 +23,7 @@ import {
 import { EmptyState, SecondaryButton } from "../ui/controls";
 import { EMPTY_ART } from "./EmptyArt";
 import { NameLine } from "../ui/NameLine";
+import { ObjectGlyph } from "../ui/KindGlyph";
 import { useCallback, useId, useMemo, useState, type CSSProperties, type ReactNode } from "react";
 import { LegendList } from "@legendapp/list/react";
 import { isCaptureRecoveryOrigin } from "@dohc/workspace-contracts/engine";
@@ -1329,7 +1329,7 @@ function CollectionChangeRow(props: {
         </time>
       )}
       <span className={`${MARK_BOX} text-subtle`}>
-        <Database size={14} aria-hidden />
+        <ObjectGlyph kind="collection" size={14} />
       </span>
       {/* An undated row is one line, and this takes all of it beside the mark. */}
       <span data-testid="history-collection-line" className={`${LINE_TWO} flex-1 overflow-hidden`}>

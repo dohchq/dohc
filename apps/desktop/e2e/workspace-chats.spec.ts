@@ -333,7 +333,7 @@ test("About for a Group lists the files its messages mention and opens one", asy
       "data-active",
       "true",
     );
-    await expect(about.getByTestId("about-header")).toHaveText("plan.md");
+    await expect(about.getByTestId("about-header")).toHaveText("plan");
   } finally {
     await cleanupDesktopWorkspace(desktop, temp);
   }

@@ -38,7 +38,7 @@ describe("graph walk accumulation", () => {
     });
     const last = walk.snapshot();
     expect(first.nodes.find((n) => n.path === "b.md")).toMatchObject({
-      title: "b.md",
+      title: "b",
       incoming: 1,
       outgoing: 0,
     });

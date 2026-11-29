@@ -4,6 +4,7 @@ import type {
   LinksConnectionsResult,
   LinksEdgesResult,
 } from "@dohc/workspace-contracts/links";
+import { fileDisplayName } from "@dohc/workspace-contracts/kinds";
 import type { ChatFileMentionRecord } from "../../ipc/bridgeContract";
 import {
   chatTabPath,
@@ -98,7 +99,7 @@ const fileNode = (path: string): GraphNode => ({
   path,
   filePath: path,
   kind: "file",
-  title: path.split("/").at(-1) ?? path,
+  title: fileDisplayName(path),
   incoming: 0,
   outgoing: 0,
 });
