@@ -17,7 +17,6 @@ import {
 const appRow = (page: Page, root: string) =>
   page.locator(`[data-testid="sites-row"][data-root="${root}"]`);
 
-// Reads the heading the open app shows, from inside its sandboxed frame.
 const appHeading = (app: ElectronApplication) =>
   app.evaluate(async ({ webContents }) => {
     const guests = webContents
@@ -38,7 +37,6 @@ const appHeading = (app: ElectronApplication) =>
     return headings as (string | null)[];
   });
 
-// Review and approve the open app on this device, with no account or relay, then wait for its page.
 async function approveAndOpen(page: Page, app: ElectronApplication, root: string) {
   const shown = (testId: string) => page.getByTestId(testId).filter({ visible: true });
   await expect(shown("app-view-unapproved")).toBeVisible({ timeout: 20_000 });
@@ -55,8 +53,7 @@ async function approveAndOpen(page: Page, app: ElectronApplication, root: string
 
 // An empty workspace offers an app and an agent first: Connect an agent opens
 // agent settings, and New app from the start surface or the Explorer writes
-// the same starter app an agent's dohc_create_app writes, which dohc can then
-// approve and open on this device.
+// the same starter app an agent's dohc_create_app writes.
 test("an empty workspace makes apps that open, and points to agent settings", async () => {
   test.setTimeout(240_000);
   const temp = await createTempWorkspace();
@@ -103,8 +100,6 @@ test("an empty workspace makes apps that open, and points to agent settings", as
   }
 });
 
-// An earlier build named the starter's folder "New app". Its review names the
-// rename that lets it open, and the renamed folder approves and opens.
 test("an app folder an earlier build named New app opens once renamed", async () => {
   test.setTimeout(240_000);
   const temp = await createTempWorkspace();

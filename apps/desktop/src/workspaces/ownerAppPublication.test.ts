@@ -161,7 +161,8 @@ describe("the starter app New app creates", () => {
     const sources = new Map<string, string>();
     const first = newAppRoot([]);
     starter(sources, first);
-    const second = newAppRoot(sources.keys());
+    const second = newAppRoot([first]);
+    expect([first, second]).toEqual(["new-app", "new-app-2"]);
     starter(sources, second);
     for (const appRoot of [first, second]) {
       const { candidate } = await review(sources, appRoot);
