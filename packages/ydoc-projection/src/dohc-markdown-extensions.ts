@@ -1725,6 +1725,22 @@ export const DohcMarkdownTableHeader = TableHeader.extend({
   renderMarkdown: renderTableCellBlocks,
 });
 
+export const TABLE_CELL_INLINE_CODE = "dohcTableCellInlineCode";
+export const TABLE_CELL_FENCED_CODE = "dohcTableCellFencedCode";
+export const DohcTableCellCode = [
+  Extension.create({
+    name: TABLE_CELL_INLINE_CODE,
+    renderMarkdown: (node, helpers) =>
+      (node.content ?? [])
+        .map((line) => helpers.renderChildren(line.content ?? []))
+        .join(GFM_TABLE_CELL_BLOCK_SEPARATOR),
+  }),
+  Extension.create({
+    name: TABLE_CELL_FENCED_CODE,
+    renderMarkdown: (node) => String(node.attrs?.source),
+  }),
+];
+
 // Tiptap's paragraph returns a lone image without its paragraph, for a block
 // image. The dohc image is inline, so keep the paragraph around it.
 export const MarkdownParagraph = Paragraph.extend({

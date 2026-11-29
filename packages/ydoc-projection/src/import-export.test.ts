@@ -4330,6 +4330,58 @@ describe("Y.Doc markdown import/export", () => {
     );
   });
 
+  it("writes a code block in a multi-block table cell as the engine does", () => {
+    const paragraph = (text = ""): JSONContent => ({
+      type: "paragraph",
+      ...(text ? { content: [{ type: "text", text }] } : {}),
+    });
+    const code = (text: string, language = ""): JSONContent => ({
+      type: "codeBlock",
+      attrs: { language },
+      ...(text ? { content: [{ type: "text", text }] } : {}),
+    });
+    const cell = (...middle: JSONContent[]): JSONContent => ({
+      type: "tableCell",
+      content: [paragraph("first"), ...middle, paragraph("last")],
+    });
+    const output = yDocToMarkdown(
+      yDocFromBody([
+        {
+          type: "table",
+          content: [
+            {
+              type: "tableRow",
+              content: ["Lines", "Empty", "List", "Callout"].map((name) => ({
+                type: "tableHeader",
+                content: [paragraph(name)],
+              })),
+            },
+            {
+              type: "tableRow",
+              content: [
+                cell(code("a\n\n\nb")),
+                cell(code(""), paragraph()),
+                cell({
+                  type: "bulletList",
+                  content: [{ type: "listItem", content: [paragraph("one"), code("x")] }],
+                }),
+                cell({
+                  type: "callout",
+                  attrs: { calloutType: "note", fold: "", title: "" },
+                  content: [code("y ``` z", "lang`tick")],
+                }),
+              ],
+            },
+          ],
+        },
+      ]),
+    );
+
+    expect(output.split("\n")[2]).toBe(
+      "| first<br>`a`<br><br><br>`b`<br>last | first<br><br><br>last | first<br>- one<br>```<br>x<br>```<br>last | first<br>> [!note]<br>> ~~~lang`tick<br>> y ``` z<br>> ~~~<br>last |",
+    );
+  });
+
   it("projects a multiline fenced code block in a table cell as legal inline content", () => {
     const once = yDocToMarkdown(
       yDocFromBody([

@@ -812,6 +812,19 @@ const RICHDOC_PROJECTION_CASES = [
               xmlElement("taskItem", { checked: true }, [paragraph(" done")]),
             ])),
           ]),
+          tableRow([
+            cell(xmlElement("codeBlock", { language: "" }, [xmlText("a\n\n\nb")])),
+            cell(xmlElement("codeBlock", { language: "" }, []), paragraph([])),
+            cell(xmlElement("bulletList", {}, [
+              xmlElement("listItem", {}, [
+                paragraph("one"),
+                xmlElement("codeBlock", { language: "" }, [xmlText("x")]),
+              ]),
+            ])),
+            cell(xmlElement("callout", { calloutType: "note", fold: "", title: "" }, [
+              xmlElement("codeBlock", { language: "lang`tick" }, [xmlText("y ``` z")]),
+            ])),
+          ]),
         ]),
       ]);
     },
