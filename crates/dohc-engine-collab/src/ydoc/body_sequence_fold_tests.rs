@@ -832,3 +832,14 @@ fn an_element_before_bold_letters_writes_no_formatting_a_peer_must_undo() {
         }
     });
 }
+
+#[test]
+fn a_fold_of_an_unchanged_file_leaves_a_language_the_reader_refuses_alone() {
+    reading_body_sequence_here(|| {
+        let file = "```a\u{2028}b\nx\n```\n\npara\n";
+        let doc = seeded(2, file);
+        let before = doc.encode_full_state();
+        fold(&doc, file);
+        assert_eq!(doc.encode_full_state(), before);
+    });
+}
