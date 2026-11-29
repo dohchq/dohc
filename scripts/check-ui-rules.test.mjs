@@ -157,7 +157,18 @@ test("transition-all, uppercase, fractional text, and shadows without a token fa
   ]) {
     assert.deepEqual(rules(`const classes = "${value}";`), [], value);
   }
-  assert.deepEqual(rules("const caps = /^[A-Z]+$/u.test(name) || /uppercase/u.test(mode);"), []);
+  assert.deepEqual(rules("const caps = /^uppercase$/u.test(mode) || /uppercase/u.test(mode);"), []);
+  assert.deepEqual(rules("const hint = <p>Type uppercase letters</p>;"), []);
+  assert.deepEqual(
+    rules('const hint = "Names use 1 to 64 uppercase letters, digits, and underscores.";'),
+    [],
+  );
+  assert.deepEqual(
+    rules(
+      "const chip = `${base} uppercase`; const label = <b className={`${tone} transition-all`} />;",
+    ),
+    ["uppercase", "transition-all"],
+  );
 });
 
 test("icon import, re-export, require, and dynamic import use lucide-react", () => {
