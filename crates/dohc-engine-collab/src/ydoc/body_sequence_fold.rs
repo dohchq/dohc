@@ -241,7 +241,7 @@ pub(super) fn plan<T: ReadTxn>(
                 .filter(|name| !shown.contains_key(*name))
                 .map(|name| (name.clone(), Any::Null)),
         );
-        if at + 1 == start {
+        if offsets[at] + 1 == offsets[start] {
             last = Some(diff.clone());
         }
         let offset = offsets[at];

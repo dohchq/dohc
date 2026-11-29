@@ -843,3 +843,23 @@ fn a_fold_of_an_unchanged_file_leaves_a_language_the_reader_refuses_alone() {
         assert_eq!(doc.encode_full_state(), before);
     });
 }
+
+#[test]
+fn an_element_after_letters_that_lose_their_marks_and_a_bare_line_takes_no_marks() {
+    reading_body_sequence_here(|| {
+        let doc = by_hand(|txn, sequence, _| {
+            line(txn, sequence, "codeBlock", &[]);
+            sequence.insert_with_attributes(txn, 1, "ab", marked("bold", bold()));
+            let at = sequence.len(txn);
+            let image = sequence.insert_embed(txn, at, XmlElementPrelim::empty("image"));
+            image.insert_attribute(txn, "src", Any::from("x.png"));
+            image.insert_attribute(txn, "alt", Any::from("a"));
+        });
+        let body = markdown_of(&doc);
+        assert!(body.contains("![a](x.png)"), "{body}");
+        let file = "ab\n\n![a](y.png)\n";
+        fold(&doc, file);
+        assert_eq!(markdown_of(&doc), file);
+        assert_eq!(format_items(&doc), format_items(&seeded(2, file)));
+    });
+}
