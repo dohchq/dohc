@@ -3,7 +3,10 @@ import { chatWords } from "@dohc/interface-words/notices";
 import type { PhoneMentionCandidate } from "@dohc/workspace-contracts/chat-wakes";
 import * as Haptics from "expo-haptics";
 import { SymbolView } from "expo-symbols";
-import { ArrowUp, SquarePen, X } from "lucide-react-native";
+import { workspaceWords } from "@dohc/interface-words/workspace";
+import { joinComposerDraft } from "@dohc/workspace-contracts/chat-draft";
+import { formatChatFileReferenceToken } from "@dohc/workspace-contracts/chat-mentions";
+import { ArrowUp, Plus, SquarePen, X } from "lucide-react-native";
 import { useContext, useMemo, useRef, useState, type ReactNode } from "react";
 import {
   AccessibilityInfo,
@@ -37,7 +40,9 @@ import {
   type SubmitFailure,
   type SubmitOutcome,
 } from "./conversationWrites";
+import { ComposerFiles } from "./ComposerFiles";
 import { MentionMenu } from "./MentionMenu";
+import type { ChatFiles } from "./useChatFiles";
 import { ComposerBar } from "./revealAboveComposer";
 import {
   acceptsReport,
@@ -134,6 +139,7 @@ export function Composer({
   onLayoutHeight,
   docked = true,
   mentions = null,
+  files = null,
 }: {
   placeholder: string;
   lanes: Lanes;
@@ -150,6 +156,8 @@ export function Composer({
   onLayoutHeight?(height: number): void;
   docked?: boolean;
   mentions?: readonly PhoneMentionCandidate[] | null;
+  /** Where the chat takes files: what's added to the message, and Add files. */
+  files?: ChatFiles | null;
 }) {
   const theme = useTheme();
   const [draft, setDraft] = useState<Draft>(EMPTY_DRAFT);
@@ -187,8 +195,11 @@ export function Composer({
   const [failure, setFailure] = useState<SubmitFailure | null>(null);
   const status = clearStatus(clear.request, draft.textRevision, refused);
   const busy = submitting || status === "waiting";
+  const added = files?.items ?? [];
+  const saved = added.filter((file) => file.path !== null);
   const ready =
-    text.trim().length > 0 &&
+    (text.trim().length > 0 || saved.length > 0) &&
+    saved.length === added.length &&
     !composing(field) &&
     !replacePending(replacing) &&
     blocked === null &&
@@ -202,8 +213,13 @@ export function Composer({
     const sent = draft;
     const kind = mode;
     const chosen = replyTo;
+    const attached = saved;
+    const body = joinComposerDraft(
+      sent.text,
+      attached.map((file) => formatChatFileReferenceToken({ path: file.path! })),
+    );
     setSubmitting(true);
-    const outcome = await onSubmit(kind, sent.text, sent.title);
+    const outcome = await onSubmit(kind, body, sent.title);
     setSubmitting(false);
     if (outcome.kind === "kept" || outcome.kind === "withheld") {
       setFailure(null);
@@ -212,6 +228,7 @@ export function Composer({
         sent: kind === "reply" ? null : sent,
       }));
       if (kind !== "reply") setDraft((current) => clearSent(current, sent));
+      files?.sent(attached.map((file) => file.id));
       if (outcome.kind === "kept") void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
     } else if (outcome.kind === "not-kept" || outcome.kind === "parent-gone") {
       setFailure(
@@ -292,7 +309,24 @@ export function Composer({
         </View>
       ) : null}
       {matches ? <MentionMenu matches={matches} onPick={pick} /> : null}
+      {files && added.length > 0 ? <ComposerFiles files={added} onRemove={files.remove} /> : null}
       <View style={styles.row}>
+        {files ? (
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel={workspaceWords.addFiles}
+            onPress={files.add}
+            style={styles.round}
+          >
+            <SymbolView
+              name="plus"
+              size={20}
+              weight="medium"
+              tintColor={theme.muted}
+              fallback={<Plus size={22} color={theme.muted} strokeWidth={2} />}
+            />
+          </Pressable>
+        ) : null}
         {lanes.post && mode === "send" ? (
           <Pressable
             accessibilityRole="button"

@@ -106,6 +106,8 @@ export interface ChatGroup {
   readonly unreadThreadIds: readonly string[];
   /** An agent's chat whose agent none of the account's computers has now. Absent otherwise. */
   readonly archived?: true;
+  /** The owner's chats only: the folder a message's added files go into, which the server answers by the desktop's rule. */
+  readonly fileFolder?: string;
 }
 
 /** The workspace's groups, direct messages and agent chats, with the account's unread counts. A phone's read never creates General. */
@@ -145,6 +147,7 @@ export function readChats(
         const type = isGroupType(group.type) ? group.type : undefined;
         const access =
           group.access === "read-write" || group.access === "read-only" ? group.access : undefined;
+        const fileFolder = typeof group.fileFolder === "string" ? group.fileFolder : undefined;
         return Number.isSafeInteger(unreadCount)
           ? {
               id: group.id,
@@ -158,6 +161,7 @@ export function readChats(
               kind: group.kind,
               ...(type ? { type } : {}),
               ...(access ? { access } : {}),
+              ...(fileFolder === undefined ? {} : { fileFolder }),
               threadIds: threads.map((thread) => thread.id),
               ...(postThreadIds.length > 0 ? { postThreadIds } : {}),
               unreadCount,

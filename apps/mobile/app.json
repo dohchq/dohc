@@ -29,6 +29,14 @@
       "./plugins/apsEnvironmentPerBuild",
       "./plugins/androidLaunchTheme",
       "expo-document-picker",
+      [
+        "expo-image-picker",
+        {
+          "photosPermission": "dohc adds the photos and videos you choose to a chat.",
+          "cameraPermission": "dohc uses the camera to scan the QR code under Connect a phone on your computer.",
+          "microphonePermission": false
+        }
+      ],
       "expo-notifications",
       "./plugins/iosCameraWithoutBarcodeCompanion",
       [

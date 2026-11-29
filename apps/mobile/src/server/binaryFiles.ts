@@ -1,6 +1,7 @@
 import { appBackendFileSignatureMatches } from "@dohc/security-contract/app-backend";
 import { workspaceNameError } from "@dohc/workspace-contracts/workspace-paths";
 import * as DocumentPicker from "expo-document-picker";
+import * as ImagePicker from "expo-image-picker";
 import { Directory, File, Paths } from "expo-file-system";
 import type { Account, AccountState } from "./account";
 import { segment } from "./api";
@@ -279,4 +280,53 @@ export async function pickDocument(maxBytes: number): Promise<PickedDocument> {
       if (temp?.exists) temp.delete();
     } catch {}
   }
+}
+
+/** A file picked to add to a message, still in the picker's copy. */
+export interface PickedChatFile {
+  readonly name: string;
+  readonly uri: string;
+  readonly size: number | null;
+  readonly picture: boolean;
+}
+
+const PICKS = 10;
+
+/** Photos and videos from the system's photo picker. A picture iOS keeps as HEIC comes as a JPEG, which every reader draws. */
+export async function pickChatMedia(): Promise<readonly PickedChatFile[]> {
+  const result = await ImagePicker.launchImageLibraryAsync({
+    mediaTypes: ["images", "videos"],
+    allowsMultipleSelection: true,
+    selectionLimit: PICKS,
+    preferredAssetRepresentationMode:
+      ImagePicker.UIImagePickerPreferredAssetRepresentationMode.Compatible,
+  });
+  if (result.canceled) return [];
+  return result.assets.map((asset) => {
+    const picture = asset.type !== "video";
+    const ext = extensionOf(asset.uri) || (picture ? "jpg" : "mp4");
+    return {
+      name:
+        asset.fileName ||
+        `${picture ? "image" : "video"}-${newFileRequestId().slice(0, 12)}.${ext}`,
+      uri: asset.uri,
+      size: typeof asset.fileSize === "number" ? asset.fileSize : null,
+      picture,
+    };
+  });
+}
+
+/** Files from the system's document picker. */
+export async function pickChatDocuments(): Promise<readonly PickedChatFile[]> {
+  const result = await DocumentPicker.getDocumentAsync({
+    copyToCacheDirectory: true,
+    multiple: true,
+  });
+  if (result.canceled) return [];
+  return result.assets.slice(0, PICKS).map((asset) => ({
+    name: asset.name || "file",
+    uri: asset.uri,
+    size: typeof asset.size === "number" ? asset.size : null,
+    picture: IMAGE_EXTS.has(extensionOf(asset.name ?? "")),
+  }));
 }

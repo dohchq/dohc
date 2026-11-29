@@ -69,8 +69,16 @@ vi.mock("expo-document-picker", () => ({
   getDocumentAsync: vi.fn(),
 }));
 
+vi.mock("expo-image-picker", () => ({
+  launchImageLibraryAsync: vi.fn(),
+  UIImagePickerPreferredAssetRepresentationMode: { Compatible: "compatible" },
+}));
+
 import * as DocumentPicker from "expo-document-picker";
+import * as ImagePicker from "expo-image-picker";
 import {
+  pickChatDocuments,
+  pickChatMedia,
   BINARY_CACHE_DIR,
   classifyFilePreview,
   clearBinaryCacheOnSignInChange,
@@ -416,5 +424,54 @@ describe("Bearer-header-only binary downloads and idempotent upload retries", ()
     });
     expect(server.calls[2]!.body).toEqual(attachmentPayload);
     expect(server.calls[3]!.body).toEqual(attachmentPayload);
+  });
+});
+
+describe("the chat's pickers", () => {
+  it("names a photo or video the picker gives no name, and marks pictures", async () => {
+    vi.mocked(ImagePicker.launchImageLibraryAsync).mockResolvedValueOnce({
+      canceled: false,
+      assets: [
+        { uri: "file:///cache/a.jpg", fileName: "IMG_0001.jpg", fileSize: 1200, type: "image" },
+        { uri: "file:///cache/b.mov", fileName: null, type: "video" },
+      ],
+    } as never);
+    const picked = await pickChatMedia();
+    expect(picked[0]).toEqual({
+      name: "IMG_0001.jpg",
+      uri: "file:///cache/a.jpg",
+      size: 1200,
+      picture: true,
+    });
+    expect(picked[1]).toMatchObject({ uri: "file:///cache/b.mov", size: null, picture: false });
+    expect(picked[1]!.name).toMatch(/^video-[0-9a-z-]{12}\.mov$/u);
+    expect(vi.mocked(ImagePicker.launchImageLibraryAsync).mock.calls[0]![0]).toMatchObject({
+      mediaTypes: ["images", "videos"],
+      allowsMultipleSelection: true,
+    });
+  });
+
+  it("takes several documents, and nothing when the picker is cancelled", async () => {
+    vi.mocked(DocumentPicker.getDocumentAsync).mockResolvedValueOnce({
+      canceled: false,
+      assets: [
+        {
+          uri: "file:///cache/Budget.pdf",
+          name: "Budget.pdf",
+          size: 9,
+          mimeType: "application/pdf",
+        },
+        { uri: "file:///cache/map.png", name: "map.png", size: 4 },
+      ],
+    } as never);
+    expect(await pickChatDocuments()).toEqual([
+      { name: "Budget.pdf", uri: "file:///cache/Budget.pdf", size: 9, picture: false },
+      { name: "map.png", uri: "file:///cache/map.png", size: 4, picture: true },
+    ]);
+    vi.mocked(DocumentPicker.getDocumentAsync).mockResolvedValueOnce({
+      canceled: true,
+      assets: null,
+    } as never);
+    expect(await pickChatDocuments()).toEqual([]);
   });
 });
