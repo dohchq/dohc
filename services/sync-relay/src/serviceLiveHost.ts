@@ -3244,8 +3244,9 @@ export async function startServiceLiveHost(options: {
                   });
                 }
               }
-              // Every ready workspace pushes, then pulls unless its replica is quiet and its relay state unchanged, until the
-              // recovery probe. One with no documents still pulls while its replica has departures to finish. One held back
+              // Every ready workspace pushes while its last push left work or the engine was asked for anything since, so
+              // a quiet one pushes on the pass after a pull. It then pulls unless its replica is quiet and its relay state
+              // unchanged, until the recovery probe. One with no documents still pulls while its replica has departures to finish. One held back
               // only by documents waiting out a backoff pushes and pulls the same way.
               // Any other unready workspace pulls once a pass unless an activation above caught it up, so its held lists page
               // on and an ended hold is freed, however long another document holds readiness back. It does not push. One
@@ -3253,12 +3254,13 @@ export async function startServiceLiveHost(options: {
               for (const [workspaceId, attached] of [...attachments]) {
                 if (!attached.hosted.checked) continue;
                 const push = async () => {
-                  if (attached.hosted.pushedAll && attached.pushedAt === engineWork()) return;
-                  attached.pushedAt = engineWork();
+                  const work = engineWork();
+                  if (attached.hosted.pushedAll && attached.pushedAt === work) return;
                   const timed = passWorkspace(workspaceId),
                     startedAt = now();
                   try {
                     await attached.hosted.push(passSignal);
+                    attached.pushedAt = work;
                   } finally {
                     if (timed) timed.pushMs = Math.round(now() - startedAt);
                   }
