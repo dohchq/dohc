@@ -193,7 +193,9 @@ export async function openEditLinkOnServer(input: {
     });
     const linkPage = await shared.browser.newPage();
     await linkPage.goto(`${sharedDatasetViewerOrigin}/s${new URL(link.url).hash}`);
-    await linkPage.getByRole("button", { name: path, exact: true }).click({ timeout: 15_000 });
+    await linkPage
+      .getByRole(input.alsoLinked?.length ? "treeitem" : "button", { name: path, exact: true })
+      .click({ timeout: 15_000 });
     await linkPage.getByRole("button", { name: "Edit file", exact: true }).click({
       timeout: 15_000,
     });
