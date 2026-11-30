@@ -1633,12 +1633,9 @@ describe("HexClash authoritative strategy game", () => {
 
             await frame.locator("#open-seat-key-btn").click();
             await frame.locator("#copy-seat-key-btn").click();
-            await frame.locator("#seat-key-feedback").waitFor({
-              state: "visible",
-              timeout: 5_000,
-            });
-            const copyFeedback = await frame.locator("#seat-key-feedback").textContent();
-            expect(copyFeedback).toMatch(/Copied to clipboard|Press Ctrl\+C/i);
+            await frame
+              .locator("#seat-key-feedback", { hasText: /Copied to clipboard|Press Ctrl\+C/i })
+              .waitFor({ state: "visible", timeout: 5_000 });
             const seat2Key = await frame.locator("#seat-key-value").inputValue();
             expect(seat2Key).toMatch(/^HC1:g_[^:]+:[a-f0-9]{64}$/);
 
