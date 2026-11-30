@@ -1733,6 +1733,11 @@ function makeBlockReaderParity() {
     "```\ra\r```",
     "a\r&#32;b",
     "- a\r\tb",
+    "> &#32;x",
+    "> a\n> &#9;b",
+    "> &#32;   x",
+    "- &#32;x",
+    "> - &#32;x",
   ];
   return {
     seed: -6,

@@ -230,6 +230,111 @@
       ]
      }
     ]
+   },
+   {
+    "markdown": "> &#32;x",
+    "reading": [
+     {
+      "t": "blockquote",
+      "c": [
+       {
+        "t": "paragraph",
+        "c": [
+         {
+          "x": " x"
+         }
+        ]
+       }
+      ]
+     }
+    ]
+   },
+   {
+    "markdown": "> a\n> &#9;b",
+    "reading": [
+     {
+      "t": "blockquote",
+      "c": [
+       {
+        "t": "paragraph",
+        "c": [
+         {
+          "x": "a\n\tb"
+         }
+        ]
+       }
+      ]
+     }
+    ]
+   },
+   {
+    "markdown": "> &#32;   x",
+    "reading": [
+     {
+      "t": "blockquote",
+      "c": [
+       {
+        "t": "paragraph",
+        "c": [
+         {
+          "x": "    x"
+         }
+        ]
+       }
+      ]
+     }
+    ]
+   },
+   {
+    "markdown": "- &#32;x",
+    "reading": [
+     {
+      "t": "bulletList",
+      "c": [
+       {
+        "t": "listItem",
+        "c": [
+         {
+          "t": "paragraph",
+          "c": [
+           {
+            "x": " x"
+           }
+          ]
+         }
+        ]
+       }
+      ]
+     }
+    ]
+   },
+   {
+    "markdown": "> - &#32;x",
+    "reading": [
+     {
+      "t": "blockquote",
+      "c": [
+       {
+        "t": "bulletList",
+        "c": [
+         {
+          "t": "listItem",
+          "c": [
+           {
+            "t": "paragraph",
+            "c": [
+             {
+              "x": " x"
+             }
+            ]
+           }
+          ]
+         }
+        ]
+       }
+      ]
+     }
+    ]
    }
   ]
  }

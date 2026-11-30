@@ -2813,6 +2813,85 @@ describe("Y.Doc markdown import/export", () => {
     },
   );
 
+  it.each([
+    {
+      type: "blockquote",
+      content: [{ type: "paragraph", content: [{ type: "text", text: "    x" }] }],
+    },
+    {
+      type: "bulletList",
+      content: [
+        {
+          type: "listItem",
+          content: [{ type: "paragraph", content: [{ type: "text", text: " x" }] }],
+        },
+      ],
+    },
+    {
+      type: "callout",
+      attrs: { calloutType: "note", fold: "", title: "" },
+      content: [{ type: "paragraph", content: [{ type: "text", text: "    x" }] }],
+    },
+    {
+      type: "bulletList",
+      content: [
+        {
+          type: "listItem",
+          content: [
+            { type: "paragraph", content: [{ type: "text", text: "a" }] },
+            {
+              type: "callout",
+              attrs: { calloutType: "note", fold: "", title: "" },
+              content: [{ type: "paragraph", content: [{ type: "text", text: "    x" }] }],
+            },
+          ],
+        },
+      ],
+    },
+  ])("reads back the space it writes as a reference after a marker: %j", (block) => {
+    const doc = new Y.Doc();
+    prosemirrorJSONToYXmlFragment(
+      getDohcProseMirrorSchema(),
+      { type: "doc", content: [block] },
+      getDohcYDocBodyFragment(doc),
+    );
+
+    expect(getDohcYDocBodyFragment(markdownToYDoc(yDocToMarkdown(doc))).toJSON()).toEqual(
+      getDohcYDocBodyFragment(doc).toJSON(),
+    );
+  });
+
+  it.each(["> &#32;h | b\n> --- | ---\n> &#32;c | d", "> &#32;x\n> ==="])(
+    "keeps a reference after a quote marker as text outside a paragraph: %j",
+    (markdown) => {
+      expect(JSON.stringify(getDohcYDocBodyFragment(markdownToYDoc(markdown)).toJSON())).toContain(
+        "&#32;",
+      );
+    },
+  );
+
+  it.each([
+    ["> a\n    &#32;b", "<blockquote><paragraph>a\n&#32;b</paragraph></blockquote>"],
+    [
+      "> > a\n> &#32;b",
+      "<blockquote><blockquote><paragraph>a\n&#32;b</paragraph></blockquote></blockquote>",
+    ],
+    [
+      "> - a\n> &#32;b",
+      "<blockquote><bulletlist><listitem><paragraph>a\n&#32;b</paragraph></listitem></bulletlist></blockquote>",
+    ],
+    [
+      "> - a\n>   &#32;b",
+      "<blockquote><bulletlist><listitem><paragraph>a\n b</paragraph></listitem></bulletlist></blockquote>",
+    ],
+    [
+      "- > &#32;x",
+      "<bulletlist><listitem><paragraph></paragraph><blockquote><paragraph> x</paragraph></blockquote></listitem></bulletlist>",
+    ],
+  ])("reads a reference after the markers its line holds: %j", (markdown, body) => {
+    expect(getDohcYDocBodyFragment(markdownToYDoc(markdown)).toJSON()).toBe(body);
+  });
+
   it("keeps comment-only frontmatter as an empty map and as the text written", () => {
     const input = ["---", "# metadata", "", "---", "# Body", ""].join("\n");
     const doc = markdownToYDoc(input);
