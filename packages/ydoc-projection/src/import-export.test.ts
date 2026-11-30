@@ -2873,6 +2873,18 @@ describe("Y.Doc markdown import/export", () => {
   it.each([
     ["> a\n    &#32;b", "<blockquote><paragraph>a\n&#32;b</paragraph></blockquote>"],
     [
+      "> > a\n> &#32;b",
+      "<blockquote><blockquote><paragraph>a\n&#32;b</paragraph></blockquote></blockquote>",
+    ],
+    [
+      "> - a\n> &#32;b",
+      "<blockquote><bulletlist><listitem><paragraph>a\n&#32;b</paragraph></listitem></bulletlist></blockquote>",
+    ],
+    [
+      "> - a\n>   &#32;b",
+      "<blockquote><bulletlist><listitem><paragraph>a\n b</paragraph></listitem></bulletlist></blockquote>",
+    ],
+    [
       "- > &#32;x",
       "<bulletlist><listitem><paragraph></paragraph><blockquote><paragraph> x</paragraph></blockquote></listitem></bulletlist>",
     ],

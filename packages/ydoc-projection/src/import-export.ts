@@ -720,7 +720,7 @@ export function parseRichdocMarkdown(
   // A block escape reads as its character anywhere, as does a leading space or
   // tab. Any other reference reads so only inside a tag the text holds.
   const tagReferences = new Set<string>();
-  const markerWhitespaceEntities = new Map<string, boolean>();
+  const markerWhitespaceEntities = new Map<string, MarkerWhitespace>();
   const prepared = markdown.replace(
     PARSE_REFERENCE_RE,
     (entity, code: string | undefined, offset: number, source: string) => {
@@ -733,8 +733,14 @@ export function parseRichdocMarkdown(
         (code === "9" || code === "32") &&
         source[offset - 1] === " " &&
         /^ *(?:(?:>|(?:[-+*]|\d{1,9}[.)]) (?:\[[ xX]\] )?) *)*$/u.test(prefix)
-      )
-        markerWhitespaceEntities.set(sentinel, /^ +$/u.test(prefix));
+      ) {
+        const quotes = prefix.split(">").length - 1;
+        const rest = prefix.slice(prefix.lastIndexOf(">") + 1);
+        markerWhitespaceEntities.set(sentinel, {
+          quotes,
+          bare: (quotes > 0 ? rest.replace(/^ /u, "") : rest) === "",
+        });
+      }
       if (code && !BLOCK_ESCAPE_CODES.has(Number(code)) && !leading) {
         tagReferences.add(sentinel);
       }
@@ -845,7 +851,7 @@ function decodeBlockEntity(entity: string): string {
 }
 
 type ParseReferences = {
-  markerWhitespaceEntities: ReadonlyMap<string, boolean>;
+  markerWhitespaceEntities: ReadonlyMap<string, MarkerWhitespace>;
   // Each reference's spelling, for code, links, and literal attributes.
   encodedEntities: Map<string, string>;
   // Each reference read where the text holds no tag.
@@ -859,12 +865,31 @@ type TextSpan = { start: number; end: number; from: number };
 
 const MARKER_PARAGRAPH_OWNERS = new Set(["listItem", "taskItem", "blockquote", "callout"]);
 
+interface MarkerWhitespace {
+  quotes: number;
+  bare: boolean;
+}
+
+function readsAsMarkerWhitespace(
+  marker: MarkerWhitespace | undefined,
+  owner: string | undefined,
+  quoteDepth: number,
+): boolean {
+  return (
+    marker !== undefined &&
+    owner !== undefined &&
+    marker.quotes === quoteDepth &&
+    (!marker.bare || owner === "blockquote" || owner === "callout")
+  );
+}
+
 function restoreBlockEntityParseSentinels(
   node: JSONContent,
   references: ParseReferences,
   insideCodeBlock = false,
   span?: TextSpan,
   markerOwner?: string,
+  quoteDepth = 0,
 ): JSONContent {
   const { decodedEntities, encodedEntities, tagEntities, markerWhitespaceEntities } = references;
   const restored = node;
@@ -892,12 +917,12 @@ function restoreBlockEntityParseSentinels(
               span !== undefined && span.from + at >= span.start && span.from + at < span.end;
             return (
               (inTag ||
-              (markerOwner !== undefined &&
-                markerWhitespaceEntities.has(sentinel) &&
-                (!markerWhitespaceEntities.get(sentinel) ||
-                  markerOwner === "listItem" ||
-                  markerOwner === "taskItem") &&
-                (at === 0 || node.text![at - 1] === "\n"))
+              ((at === 0 || node.text![at - 1] === "\n") &&
+                readsAsMarkerWhitespace(
+                  markerWhitespaceEntities.get(sentinel),
+                  markerOwner,
+                  quoteDepth,
+                ))
                 ? tagEntities
                 : decodedEntities
               ).get(sentinel) ?? sentinel
@@ -952,6 +977,7 @@ function restoreBlockEntityParseSentinels(
           : MARKER_PARAGRAPH_OWNERS.has(node.type ?? "")
             ? node.type
             : undefined,
+        quoteDepth + (node.type === "blockquote" || node.type === "callout" ? 1 : 0),
       );
     });
   }
