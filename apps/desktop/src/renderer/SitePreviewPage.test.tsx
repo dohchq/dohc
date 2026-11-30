@@ -962,7 +962,7 @@ describe("SitePreviewPage", () => {
     expect(appViewBridge.startSitePreview).not.toHaveBeenCalled();
   });
 
-  it("opens Review app from Share on an app the server publishes", async () => {
+  it("offers Review app and no Share on an app the server publishes", async () => {
     const appViewBridge = {
       ...bridgeMock,
       appView: vi.fn(async (request: { viewId: string }) => ({
@@ -987,10 +987,10 @@ describe("SitePreviewPage", () => {
       <SitePreviewPage workspaceId="ws-sites" siteRoot="workouts" onShareSite={onShareSite} />,
     );
 
-    await screen.findByTestId("app-view-review");
-    await user.click(screen.getByTestId("site-preview-share"));
+    await user.click(await screen.findByTestId("app-view-review"));
 
     expect(await screen.findByRole("dialog", { name: /Workouts/ })).toBeTruthy();
+    expect(screen.queryByTestId("site-preview-share")).toBeNull();
     expect(screen.queryByTestId("site-preview-error")).toBeNull();
     expect(onShareSite).not.toHaveBeenCalled();
   });

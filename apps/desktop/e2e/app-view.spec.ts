@@ -679,7 +679,7 @@ test("@app-view an app's notice stays in Notices after its tab closes, and Try a
   }
 });
 
-test("@app-view Share on a Collection app opens Review app", async ({}, testInfo) => {
+test("@app-view a Collection app's one review control says whether its approval is current", async ({}, testInfo) => {
   test.setTimeout(180_000);
   const workspace = await createTempWorkspace();
   let desktop: Awaited<ReturnType<typeof launchDesktopApp>> | null = null;
@@ -691,13 +691,31 @@ test("@app-view Share on a Collection app opens Review app", async ({}, testInfo
     await createFormApp(electronApp, page, workspace);
     await openExplorerHome(page);
     await page.locator(`[data-testid="sites-row"][data-root="${appRoot}"]`).click();
-    await shown(page.getByTestId("app-view-review"));
-    await page.getByTestId("site-preview-share").click();
+    await page.getByTestId("app-view-review").click();
     const review = page.getByTestId("app-publication-dialog");
-    await expect(review.or(page.getByTestId("site-preview-error"))).toBeVisible();
-    await page.screenshot({ animations: "disabled", path: testInfo.outputPath("app-share.png") });
-    await expect(review).toBeVisible();
-    await expect(page.getByTestId("site-preview-error")).toHaveCount(0);
+    await shown(review);
+    await expect(review.getByTestId("app-publication-approve")).toBeEnabled();
+    await review.getByTestId("app-publication-approve").click();
+    await hidden(review);
+    await ready(page);
+    const trigger = page.getByTestId("app-view-review");
+    await expect(trigger).toHaveAttribute("data-status", "approved");
+    await expect(trigger).toHaveAccessibleName("Approved");
+    await expect(page.getByTestId("site-preview-share")).toHaveCount(0);
+    await page.screenshot({
+      animations: "disabled",
+      path: testInfo.outputPath("app-approved.png"),
+    });
+    await writeWorkspaceFiles(workspace, [
+      { path: `${appRoot}/frontend.js`, contents: `${frontend}\n// edited\n` },
+    ]);
+    await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+    await expect(trigger).toHaveAttribute("data-status", "changed");
+    await expect(trigger).toHaveAccessibleName("Changes ready");
+    await page.screenshot({ animations: "disabled", path: testInfo.outputPath("app-changed.png") });
+    await trigger.click();
+    await shown(review);
+    await expect(review.getByTestId("app-publication-approve")).toHaveText("Approve changes");
   } finally {
     await cleanupDesktopWorkspace(desktop, workspace);
   }
@@ -808,7 +826,6 @@ test("@app-view an app keeps its page when its tab moves to another editor group
       allTabs,
       page.getByTestId("app-view-reload"),
       page.getByTestId("site-preview-show-source"),
-      page.getByTestId("site-preview-share"),
       page.getByTestId("app-view-review"),
       page.getByTestId("app-view-inspector-toggle"),
       page.getByTestId("app-view-open-browser"),

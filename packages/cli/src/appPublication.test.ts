@@ -335,6 +335,14 @@ it("preserves the operator record in owner listings and rejects caller-selected 
       publications: [{ ...publication, operatorTakedown: { ...operatorTakedown, actor: "owner" } }],
     }).success,
   ).toBe(false);
+  const dated = { ...value, publications: [{ ...publication, createdAtMs: 1_790_000_000_000 }] };
+  expect(OwnerAppPublicationResult.parse(dated)).toEqual(dated);
+  expect(
+    OwnerAppPublicationResult.safeParse({
+      ...value,
+      publications: [{ ...publication, createdAtMs: 0 }],
+    }).success,
+  ).toBe(false);
 });
 
 describe("verifyFrontend app publication contract", () => {

@@ -8,6 +8,7 @@ import {
   EyeOff,
   Link as LinkIcon,
   LogIn,
+  Smartphone,
   Table2,
   TriangleAlert,
   Unlink,
@@ -40,6 +41,7 @@ import { ConfirmDialog } from "./ui/ConfirmDialog";
 import { CopyButton } from "./ui/CopyButton";
 import { GhostButton, IconButton, Pill, PrimaryButton, SecondaryButton } from "./ui/controls";
 import { SkeletonRows } from "./ui/SkeletonRows";
+import { formatDayClock } from "./time";
 import { syncNamesServer } from "./workbench/WorkspaceSyncStatus";
 import { accessReasonForLane, serverName, type AccessContext } from "./workbench/accessReason";
 
@@ -193,6 +195,7 @@ type ControlProps = PublicationProps & {
   testId: string;
   disabled?: boolean;
   hideTrigger?: boolean;
+  showStatus?: boolean;
 };
 
 /** Lists app source files that hold a likely secret token. It never blocks the review. */
@@ -231,17 +234,92 @@ export function OwnerAppPublication(props: ControlProps) {
   );
 }
 
+type ReviewStatus = "approved" | "changed" | null;
+
+// checkLocal flushes capture, so this never runs on each file save.
+function useReviewStatus(props: ControlProps): ReviewStatus {
+  const { workspaceId, appRoot } = props;
+  const versionId = props.version?.id ?? "main";
+  const enabled = !!props.showStatus && !props.hideTrigger && !props.open && !props.disabled;
+  const [status, setStatus] = useState<ReviewStatus>(null);
+  useEffect(() => {
+    if (!enabled) return;
+    const api = bridge();
+    let request = 0;
+    const check = async () => {
+      const mine = ++request;
+      try {
+        const listed = await api.publishOwnerApp({
+          action: "listLocal",
+          workspaceId,
+          appRoot,
+          versionId,
+        });
+        const approval =
+          listed.kind === "localListed"
+            ? listed.publications.find((row) => row.appRoot === appRoot && row.approved)
+            : undefined;
+        const [source, staged] = await Promise.all([
+          approval
+            ? api.publishOwnerApp({ action: "checkLocal", workspaceId, appRoot, versionId })
+            : null,
+          versionId === "main"
+            ? api.publishOwnerApp({ action: "listStaged", workspaceId, appRoot })
+            : null,
+        ]);
+        if (mine !== request) return;
+        const changed =
+          (source?.kind === "localChecked" &&
+            source.appRoot === appRoot &&
+            source.sourceRevision !== approval?.sourceRevision) ||
+          (staged?.kind === "stagedListed" && staged.stages.some((row) => row.appRoot === appRoot));
+        setStatus(changed ? "changed" : approval ? "approved" : null);
+      } catch {
+        if (mine === request) setStatus(null);
+      }
+    };
+    const onFocus = () => void check();
+    void check();
+    window.addEventListener("focus", onFocus);
+    const stop = api.onLocalAppsChanged((event) => {
+      if (event.workspaceId === workspaceId) void check();
+    });
+    return () => {
+      request += 1;
+      window.removeEventListener("focus", onFocus);
+      stop();
+    };
+  }, [enabled, workspaceId, appRoot, versionId]);
+  return props.showStatus ? status : null;
+}
+
 function PublicationControl(props: ControlProps) {
+  const status = useReviewStatus(props);
   return (
     <>
       {props.hideTrigger ? null : (
         <SecondaryButton
           size="compact"
           data-testid={props.testId}
+          data-status={status ?? "review"}
+          title={status ? "Review app" : undefined}
+          className="inline-flex items-center gap-1"
           disabled={props.disabled}
           onClick={() => props.onOpenChange(true)}
         >
-          Review app
+          {status === "approved" ? (
+            <>
+              <CircleCheck size={12} aria-hidden />
+              Approved
+            </>
+          ) : status === "changed" ? (
+            <>
+              <span aria-hidden className="size-1.5 shrink-0 rounded-full bg-warning" />
+              Changes ready
+            </>
+          ) : (
+            "Review app"
+          )}
         </SecondaryButton>
       )}
       {props.open && !props.disabled ? (
@@ -384,6 +462,8 @@ function AudienceRow(props: RowState & { icon: LucideIcon; testId: string; label
   );
 }
 
+type Phones = { kind: "off" } | { kind: "failed"; appRoot: string | null; reason: string } | null;
+
 type LocalReview =
   | { status: "loading" }
   | { status: "failed" }
@@ -481,6 +561,10 @@ function PublicationDialog(
   const filesId = useId();
   const api = useRef(bridge()).current;
   const selectedLink = links.find((link) => link.grantId === selected);
+  const linkName = (grantId: string) => {
+    const paths = links.find((link) => link.grantId === grantId)?.selector.paths;
+    return paths ? `Link to ${paths.join(", ") || "the workspace"}` : `Link ${grantId.slice(0, 8)}`;
+  };
   const committing =
     busy === "approve" || busy === "withdraw" || busy === "revokeCollection" || responsesBusy;
   // Backend data errors go to the shell's Notices when root passes reportShellError; otherwise this dialog's own alert line.
@@ -663,6 +747,47 @@ function PublicationDialog(
       current = false;
     };
   }, [api, props.workspaceId]);
+
+  const [phones, setPhones] = useState<Phones>(null);
+  const [phonesReload, setPhonesReload] = useState(0);
+  useEffect(() => {
+    if (!props.localApproval || props.version) return;
+    let current = true;
+    void (async () => {
+      const [settings, status] = await Promise.all([
+        api.getUserSettings(),
+        api.getSyncStatus({ workspaceId: props.workspaceId }),
+      ]);
+      if (!current) return;
+      const failure = status.appsNotSent?.find(
+        (row) => row.appRoot === props.appRoot || row.appRoot === null,
+      );
+      setPhones(
+        !settings.settings.apps.sendToPhones
+          ? { kind: "off" }
+          : failure
+            ? { kind: "failed", ...failure }
+            : null,
+      );
+    })().catch(() => {
+      if (current) setPhones(null);
+    });
+    return () => {
+      current = false;
+    };
+  }, [api, props.workspaceId, props.appRoot, props.localApproval, props.version, phonesReload]);
+  const retryPhones = async (appRoot: string | null) => {
+    try {
+      await api.retryPhoneApp({ workspaceId: props.workspaceId, appRoot });
+    } catch (cause) {
+      reportError(
+        "dohc could not send this app to your phones.",
+        cause,
+        () => void retryPhones(appRoot),
+      );
+    }
+    if (alive.current) setPhonesReload((value) => value + 1);
+  };
 
   // The approval here, then whether the source still matches it. Neither compiles the app.
   useEffect(() => {
@@ -1840,6 +1965,20 @@ function PublicationDialog(
                             label={MEMBERS_LABEL}
                             {...membersRowState()}
                           />
+                          {phones ? (
+                            <AudienceRow
+                              icon={Smartphone}
+                              testId="app-publish-phones"
+                              label="Your phones"
+                              {...(phones.kind === "off"
+                                ? rowState("Off in Settings", null, null)
+                                : rowState(
+                                    phones.reason,
+                                    false,
+                                    rowButton("Try again", () => void retryPhones(phones.appRoot)),
+                                  ))}
+                            />
+                          ) : null}
                         </>
                       )}
                       <li className="flex items-center justify-end px-1.5 py-1">
@@ -2075,7 +2214,7 @@ function PublicationDialog(
                             <div className="min-w-0 text-[12px] text-muted">
                               <p className="m-0 break-all">
                                 {publication.grantId
-                                  ? `Link ${publication.grantId.slice(0, 8)}`
+                                  ? linkName(publication.grantId)
                                   : MEMBERS_LABEL}{" "}
                                 ·{" "}
                                 {publication.operatorTakedown
@@ -2113,11 +2252,18 @@ function PublicationDialog(
                                   </p>
                                 </>
                               ) : (
-                                <p
-                                  className="m-0 truncate font-mono"
-                                  title={publication.sourceRevision}
-                                >
-                                  Source {publication.sourceRevision.slice(0, 12)}
+                                <p className="m-0 flex min-w-0 gap-2">
+                                  <span className="shrink-0 tabular-nums">
+                                    {publication.createdAtMs
+                                      ? `Published ${formatDayClock(publication.createdAtMs)}`
+                                      : "Source"}
+                                  </span>
+                                  <span
+                                    className="truncate font-mono"
+                                    title={publication.sourceRevision}
+                                  >
+                                    {publication.sourceRevision.slice(0, 12)}
+                                  </span>
                                 </p>
                               )}
                               {publication.collectionCapability === "unavailable" ? (
@@ -2224,9 +2370,7 @@ function PublicationDialog(
                 ),
               ].map((grantId) => (
                 <div key={grantId}>
-                  <p className="mb-2 mt-0 break-all font-mono text-[12px] text-muted">
-                    Link {grantId}
-                  </p>
+                  <p className="mb-2 mt-0 break-all text-[12px] text-muted">{linkName(grantId)}</p>
                   <OwnerAppResponses
                     workspaceId={props.workspaceId}
                     grantId={grantId}
