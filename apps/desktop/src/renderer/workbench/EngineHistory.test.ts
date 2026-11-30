@@ -672,7 +672,7 @@ describe("groupTimeline", () => {
     expect(
       groupEngineMoments([
         unattributed("m4", "Itinerary/a.md"),
-        unattributed("m3", "Itinerary/b.md"),
+        unattributed("m3", "Itinerary/b.md", { authors: [{ kind: "unattributed" }] }),
         unattributed("m2", "Itinerary/c.md", { agentAuthorName: "Nova" }),
         unattributed("m1", "Itinerary/d.md", { origin: "local-file" }),
       ]).map((group) => group.moments.map((entry) => entry.id)),

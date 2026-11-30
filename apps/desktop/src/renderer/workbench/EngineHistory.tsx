@@ -350,7 +350,10 @@ function burstEdit(moment: EngineMomentRecord): boolean {
 }
 
 function unclaimed(moment: EngineMomentRecord): boolean {
-  return (moment.authors ?? []).length === 0 && engineMomentAuthorName(moment) === undefined;
+  return (
+    (moment.authors ?? []).every((author) => author.kind === "unattributed") &&
+    engineMomentAuthorName(moment) === undefined
+  );
 }
 
 function continuesBurst(newer: EngineMomentRecord, older: EngineMomentRecord): boolean {
