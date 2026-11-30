@@ -152,7 +152,7 @@ describe("VersionComparePage protected rows", () => {
     render(<VersionComparePage workspaceId="ws-1" versionId="v-1" />);
     const protectedPanel = await screen.findByTestId("version-compare-protected");
     expect(protectedPanel.textContent).toContain("Protected file changed");
-    expect(screen.getByText("notes.md")).toBeTruthy();
+    expect(screen.getByText("notes")).toBeTruthy();
     expect(document.body.textContent).not.toContain(SECRET_VALUE);
     const files = screen.getAllByTestId("version-compare-file");
     expect(files).toHaveLength(2);

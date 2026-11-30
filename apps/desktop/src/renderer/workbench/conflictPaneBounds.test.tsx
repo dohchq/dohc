@@ -416,7 +416,7 @@ describe("a list of open conflicts", () => {
       nextAfterConflictId: null,
     });
     fireEvent.click(screen.getByTestId("version-conflict-keep-current"));
-    await screen.findByText("file-1.md");
+    await screen.findByText("file-1");
     const cards = screen.getAllByTestId("version-conflict");
     expect(cards).toHaveLength(39);
     expect(

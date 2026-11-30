@@ -521,7 +521,7 @@ describe("Undo after a rename, a move or a delete", () => {
   it.each([
     [
       { code: "old-path-occupied", path: "notes.md" } as const,
-      "dohc could not undo the rename. Move the new notes.md first.",
+      "dohc could not undo the rename. Move the new notes first.",
     ],
     [{ code: "unexplained" } as const, "dohc could not undo the rename."],
   ])("words a refused Undo from its refusal: %o", async (refusal, words) => {
@@ -589,7 +589,7 @@ describe("Undo after a rename, a move or a delete", () => {
     act(() => undo());
     await waitFor(() =>
       expect(props.onError).toHaveBeenCalledWith(
-        "dohc could not undo the rename. Stop live editing for ideas.md first.",
+        "dohc could not undo the rename. Stop live editing for ideas first.",
         expect.objectContaining({ message: reason }),
         expect.any(Function),
         undefined,

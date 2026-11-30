@@ -6,6 +6,7 @@ import {
   SecondaryButton,
   PrimaryButton,
 } from "../ui/controls";
+import { fileDisplayName } from "@dohc/workspace-contracts/kinds";
 import { EMPTY_ART } from "./EmptyArt";
 import { useRequestSequence } from "../useRequestSequence";
 import { ipcErrorMessage } from "../ipcError";
@@ -1749,7 +1750,7 @@ function ConflictResolver(props: {
         ) : (
           <FileText size={12} aria-hidden className="shrink-0 text-subtle" />
         )}
-        <span className="min-w-0 flex-1 truncate text-[12px] text-ink">{conflict.path}</span>
+        <span className="min-w-0 flex-1 truncate text-[12px] text-ink">{shownPath(conflict.path)}</span>
         {!expanded && combined !== null ? (
           <span
             data-testid="version-conflict-draft-marker"
@@ -2033,6 +2034,9 @@ export function openConflictId(
   return conflicts.some((conflict) => conflict.conflictId === chosenId) ? chosenId : firstId;
 }
 
+const shownPath = (path: string) =>
+  `${path.slice(0, path.lastIndexOf("/") + 1)}${fileDisplayName(path)}`;
+
 function changeStatusLabel(status: WorkspaceVersionFileChange["status"]): string {
   if (status === "added") return "Added";
   if (status === "deleted") return "Removed";
@@ -2278,7 +2282,7 @@ export function VersionComparePage(props: {
                   ) : (
                     <FileText size={13} aria-hidden className="shrink-0 text-subtle" />
                   )}
-                  <span className="min-w-0 flex-1 truncate text-[12px] text-ink">{file.path}</span>
+                  <span className="min-w-0 flex-1 truncate text-[12px] text-ink">{shownPath(file.path)}</span>
                   <span className="shrink-0 text-[12px] text-subtle">
                     {changeStatusLabel(file.status)}
                   </span>
