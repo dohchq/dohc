@@ -105,7 +105,9 @@ test("emoji reactions and floating mentions stay visible without moving the comp
     await page.setViewportSize({ width: 1280, height: 800 });
     await view.getByTestId("chats-thread-back").click();
     await page.setViewportSize({ width: 1280, height: 480 });
-    await view.getByTestId("chats-new-thread-composer").fill("Where do we stay?\nTwo nights\nor three");
+    await view
+      .getByTestId("chats-new-thread-composer")
+      .fill("Where do we stay?\nTwo nights\nor three");
     await view.getByTestId("chats-new-thread-add").click();
     await page.getByTestId("chats-new-thread-poll-toggle").click();
     const choices = view.getByTestId("chats-new-thread-poll-choice");
