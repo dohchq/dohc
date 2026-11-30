@@ -123,6 +123,7 @@ describe("the phone's app operations", () => {
       ...version(A),
       authorityRevision: 2,
       createdAtMs: 1_700_000_000_000,
+      capabilityChange: null,
       agent: { label: "Nova" },
       reach: [
         {
@@ -185,6 +186,78 @@ describe("the phone's app operations", () => {
     );
     expect(await ops.source(A, path)).toEqual({ available: true, text: "export {}" });
     expect(await ops.source(A, path)).toEqual({ available: false });
+  });
+
+  it("reads when a listed app was published, from servers that say and servers that don't", async () => {
+    const { server, ops } = setup();
+    const dated = { ...version(A, true, "events/signup", "owner"), createdAtMs: 1_700_000_000_000 };
+    server.on("POST", "/sync/ws-1/ops/apps", page([dated, version(B)]));
+    expect(await ops.list()).toEqual([dated, version(B)]);
+    for (const createdAtMs of [0, 1.5, "1700000000000", null]) {
+      server.on("POST", "/sync/ws-1/ops/apps", page([{ ...version(A), createdAtMs } as never]));
+      await expect(ops.list(), String(createdAtMs)).rejects.toMatchObject({ problem: "invalid" });
+    }
+  });
+
+  it("reads how a newer copy's permissions differ from the approved copy's, by the server's comparison", async () => {
+    const { server, ops } = setup();
+    const review = {
+      ...version(B, false, "events/signup", "owner"),
+      member: undefined,
+      author: null,
+      consent: null,
+      scopeDigest: null,
+      revocable: false,
+      createdAtMs: 1_700_000_000_000,
+      publishedByAgent: null,
+      capabilities: [],
+      sources: [],
+      approval: null,
+    };
+    const answer = (capabilityChange: unknown) =>
+      server.on("POST", "/sync/ws-1/ops/appReview", {
+        status: 200,
+        body: { ok: true, result: { ...review, capabilityChange } },
+      });
+    const unchanged = {
+      previousPublicationId: A,
+      unchanged: true,
+      addedDatasetIds: [],
+      changedDatasetIds: [],
+      addedOperationNames: {},
+    };
+    answer(unchanged);
+    expect((await ops.review(B)).capabilityChange).toEqual(unchanged);
+    const widened = {
+      previousPublicationId: A,
+      unchanged: false,
+      addedDatasetIds: ["waitlist-id"],
+      changedDatasetIds: ["registrations-id"],
+      addedOperationNames: {
+        "waitlist-id": ["waitlist.list"],
+        "registrations-id": ["registrations.remove"],
+      },
+    };
+    answer(widened);
+    expect((await ops.review(B)).capabilityChange).toEqual(widened);
+    answer(undefined);
+    expect((await ops.review(B)).capabilityChange).toBeNull();
+    // A comparison the phone can't read is never shown, so no update reads as unchanged by mistake.
+    for (const broken of [
+      null,
+      { ...unchanged, previousPublicationId: "a" },
+      { ...unchanged, unchanged: "yes" },
+      { ...unchanged, addedDatasetIds: [""] },
+      { ...unchanged, changedDatasetIds: "registrations-id" },
+      { ...unchanged, addedOperationNames: [] },
+      { ...unchanged, addedOperationNames: { "registrations-id": "registrations.remove" } },
+      { ...unchanged, addedOperationNames: { "registrations-id": [3] } },
+    ]) {
+      answer(broken);
+      await expect(ops.review(B), JSON.stringify(broken)).rejects.toMatchObject({
+        problem: "invalid",
+      });
+    }
   });
 
   it("reads a Member app's review: who made it, the allowing, and each Collection at its level", async () => {

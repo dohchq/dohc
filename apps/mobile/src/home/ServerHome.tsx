@@ -657,10 +657,11 @@ function Files({
       ) : !groupedApps || groupedApps.length === 0 ? (
         <EmptyLine text={appWords.noApps} />
       ) : (
-        groupedApps.map(({ key, app, approvedBefore }) => (
+        groupedApps.map(({ key, app, update, approvedBefore }) => (
           <AppRow
             key={key}
             app={app}
+            update={update}
             name={appName(app)}
             approvedBefore={approvedBefore}
             onPressIn={prefetchApp}
@@ -816,20 +817,23 @@ function Files({
 }
 
 /**
- * An app, which opens once approved, with its review on a button of its own, and otherwise opens its review and says
- * that it waits for one. A Member app shows who made it.
+ * An app, which opens once approved, with its review on a button of its own and its newer version's review on Update,
+ * and otherwise opens its review, or its newer version's, and says that it waits for one. A Member app shows who made
+ * it.
  */
 const AppRow = memo(function AppRow(props: {
   app: PhoneApp;
+  update: PhoneApp | null;
   name: string;
   approvedBefore: boolean;
   onPressIn(publicationId: string): void;
   actions: ReturnType<typeof useOpenApp>;
 }) {
-  const { app, name, approvedBefore, onPressIn, actions } = props;
+  const { update, name, approvedBefore, onPressIn, actions } = props;
   const theme = useTheme();
+  const opens = opensFromHome(props.app, canOpenApps);
+  const app = opens ? props.app : (update ?? props.app);
   const state = appState(app, approvedBefore);
-  const opens = opensFromHome(app, canOpenApps);
   const made = app.member
     ? app.member.author
       ? appWords.sharedBy(app.member.author)
@@ -873,6 +877,19 @@ const AppRow = memo(function AppRow(props: {
   return opens ? (
     <View style={styles.rowWrap}>
       {main}
+      {update ? (
+        <Pressable
+          onPressIn={() => onPressIn(update.publicationId)}
+          onPress={() => actions.review(update.publicationId)}
+          android_ripple={ripple(theme)}
+          style={styles.update}
+          accessibilityRole="button"
+          accessibilityLabel={appWords.updateThis(name)}
+        >
+          <View style={[styles.dot, { backgroundColor: theme.warning }]} />
+          <Text style={[styles.updateText, { color: theme.ink }]}>{appWords.update}</Text>
+        </Pressable>
+      ) : null}
       <Pressable
         onPressIn={() => onPressIn(app.publicationId)}
         onPress={() => actions.review(app.publicationId)}
@@ -1009,6 +1026,15 @@ const styles = StyleSheet.create({
   made: { fontSize: 15 },
   app: { paddingLeft: 32 },
   appOpens: { flex: 1, paddingRight: 4 },
+  update: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 6,
+    minHeight: TOUCH,
+    paddingHorizontal: 8,
+  },
+  dot: { width: 8, height: 8, borderRadius: 4 },
+  updateText: { fontSize: 15 },
   captureRow: {
     flexDirection: "row",
     alignItems: "center",

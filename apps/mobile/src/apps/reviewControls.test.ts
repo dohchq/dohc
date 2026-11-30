@@ -3,11 +3,22 @@ import { describe, expect, it } from "vitest";
 import type { MemberConsent } from "../server/phoneApps";
 import { appState, opensFromHome, reviewControls, reviewStatus } from "./reviewControls";
 
-const owner = { approved: false, revocable: false, member: null };
+const owner = { approved: false, revocable: false, member: null, capabilityChange: null };
 const member = (consent: MemberConsent, approved = false, revocable = false) => ({
   approved,
   revocable,
   member: { name: "tracker", author: "Ana", consent },
+  capabilityChange: null,
+});
+const update = (unchanged: boolean) => ({
+  ...owner,
+  capabilityChange: {
+    previousPublicationId: "a".repeat(64),
+    unchanged,
+    addedDatasetIds: [],
+    changedDatasetIds: unchanged ? [] : ["registrations-id"],
+    addedOperationNames: {},
+  },
 });
 const writes = { phoneWrites: true, canOpen: true };
 const readOnly = { phoneWrites: false, canOpen: false };
@@ -29,6 +40,16 @@ describe("an app review's controls", () => {
     });
     expect(reviewControls(owner, readOnly).approve).toBeNull();
     expect(reviewControls(member("changed"), readOnly).approve).toBeNull();
+  });
+
+  it("names an update's approval by whether the server found its permissions changed", () => {
+    const cantOpen = { phoneWrites: true, canOpen: false };
+    expect(reviewControls(update(true), writes).approve).toBe(appWords.updateAndOpen);
+    expect(reviewControls(update(true), cantOpen).approve).toBe(appWords.update);
+    expect(reviewControls(update(false), writes).approve).toBe(appWords.approveChangesAndOpen);
+    expect(reviewControls(update(false), cantOpen).approve).toBe(appWords.approveChanges);
+    expect(reviewControls(update(true), readOnly).approve).toBeNull();
+    expect(reviewControls({ ...update(true), approved: true }, writes).approve).toBeNull();
   });
 
   it("opens an approved app only in a build that runs apps", () => {

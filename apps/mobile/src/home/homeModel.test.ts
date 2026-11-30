@@ -129,7 +129,40 @@ describe("Home's apps", () => {
   const E = "e".repeat(64);
 
   const rows = (groups: ReturnType<typeof appGroups>) =>
-    groups.map(({ key, app, approvedBefore }) => [key, app.publicationId, approvedBefore]);
+    groups.map(({ key, app, update, approvedBefore }) =>
+      update
+        ? [key, app.publicationId, approvedBefore, update.publicationId]
+        : [key, app.publicationId, approvedBefore],
+    );
+  const owned = (publicationId: string, approved: boolean, createdAtMs?: number) => ({
+    ...version(publicationId, approved, "events/signup", "owner"),
+    ...(createdAtMs === undefined ? {} : { createdAtMs }),
+  });
+
+  it("open the approved copy for the owner's phones, with its newer copy as an update", () => {
+    expect(rows(appGroups([owned(B, false, 2), owned(A, true, 1)]))).toEqual([
+      ["events/signup", A, true, B],
+    ]);
+    expect(
+      rows(
+        appGroups([
+          version(D, true, "events/signup", "workspace"),
+          owned(A, true, 1),
+          owned(C, false, 3),
+          owned(B, false, 2),
+        ]),
+      ),
+    ).toEqual([["events/signup", A, true, C]]);
+    expect(rows(appGroups([owned(A, true), owned(B, false)]))).toEqual([
+      ["events/signup", A, true, B],
+    ]);
+    // An unapproved copy older than the approved one is no update.
+    expect(rows(appGroups([owned(A, true, 2), owned(B, false, 1)]))).toEqual([
+      ["events/signup", A, true],
+    ]);
+    expect(rows(appGroups([owned(A, true, 1)]))).toEqual([["events/signup", A, true]]);
+    expect(rows(appGroups([owned(B, false, 2)]))).toEqual([["events/signup", B, false]]);
+  });
 
   it("show one row per root folder, the copy for the owner's phones over its published ones", () => {
     expect(
