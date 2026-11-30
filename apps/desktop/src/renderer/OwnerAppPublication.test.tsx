@@ -1111,15 +1111,19 @@ describe("owner app publication", () => {
 
     it("names the folder under a title of its own, and not under the title its folder gives", async () => {
       api.publishOwnerApp.mockImplementation(local());
-      const { unmount } = renderLocal();
+      let { unmount } = renderLocal();
       await openLocal();
       expect(within(dialog()!.querySelector("header")!).getByTitle("trip").textContent).toBe(
         "trip",
       );
       unmount();
-      renderLocal({ appRoot: "trip.notes", title: "Trip Notes" });
+      ({ unmount } = renderLocal({ appRoot: "trip.notes", title: "Trip Notes" }));
       await openLocal();
       expect(within(dialog()!.querySelector("header")!).queryByTitle("trip.notes")).toBeNull();
+      unmount();
+      renderLocal({ appRoot: "c", title: "C++" });
+      await openLocal();
+      expect(within(dialog()!.querySelector("header")!).getByTitle("c").textContent).toBe("c");
     });
 
     it("asks for a first approval, shows what the app reaches, and approves and opens it", async () => {

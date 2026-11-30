@@ -130,7 +130,8 @@ const checkFailed = "dohc could not check whether this app is approved on this d
 const nameWords = (name: string) =>
   name
     .toLowerCase()
-    .replace(/[^\p{L}\p{N}]+/gu, " ")
+    .replace(/^@/, "")
+    .replace(/[-_.\s]+/g, " ")
     .trim();
 const sourceCheckFailed =
   "dohc could not check whether this app's source changed since you approved it.";
