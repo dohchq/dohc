@@ -4241,37 +4241,50 @@ fn markdown_fence(line: &str, source: bool) -> Option<(u8, usize, &str)> {
     (width >= 3).then(|| (delimiter, width, &line[width..]))
 }
 
+fn may_define_link(paragraph: &str, code_spans: &[std::ops::Range<usize>]) -> bool {
+    if !paragraph.contains("]:") {
+        return false;
+    }
+    if paragraph
+        .split('\n')
+        .any(|line| line.trim_start_matches(' ').starts_with('['))
+    {
+        return true;
+    }
+    let mut code_spans = code_spans.iter().peekable();
+    paragraph.match_indices("]:").any(|(at, _)| {
+        while code_spans.next_if(|span| span.end <= at).is_some() {}
+        !code_spans.peek().is_some_and(|span| span.contains(&at))
+    })
+}
+
 fn possible_tag_span(
     paragraph: &str,
-    code_spans: &[std::ops::Range<usize>],
+    code_spans: Option<&[std::ops::Range<usize>]>,
 ) -> Option<std::ops::Range<usize>> {
-    let bytes = paragraph.as_bytes();
-    let (mut start, mut end) = (None, None);
-    let mut code_spans = code_spans.iter().peekable();
-    let (mut at, mut line_start) = (0, true);
-    while at < bytes.len() {
-        if let Some(span) = code_spans.next_if(|span| span.start <= at) {
-            at = at.max(span.end);
-            line_start = false;
-            continue;
-        }
-        let opens_tag = bytes[at] == b'<'
-            && bytes.get(at + 1).is_some_and(|next| {
+    let opens_tag = |bytes: &[u8]| {
+        bytes.first() == Some(&b'<')
+            && bytes.get(1).is_some_and(|next| {
                 next.is_ascii_alphabetic() || matches!(next, b'/' | b'!' | b'?')
-            });
-        if opens_tag && line_start {
-            return Some(0..bytes.len());
-        }
-        if opens_tag && start.is_none() {
-            start = Some(at);
-        }
-        if bytes[at] == b'>' {
-            end = Some(at + 1);
-        }
-        line_start = bytes[at] == b'\n' || (line_start && bytes[at] == b' ');
-        at += 1;
+            })
+    };
+    if paragraph
+        .split('\n')
+        .any(|line| opens_tag(line.trim_start_matches(' ').as_bytes()))
+    {
+        return Some(0..paragraph.len());
     }
-    let (start, end) = (start?, end?);
+    let bytes = paragraph.as_bytes();
+    let trusted = code_spans.is_some();
+    let mut code_spans = code_spans.unwrap_or_default().iter().peekable();
+    let start = (0..bytes.len()).find(|&at| {
+        while code_spans.next_if(|span| span.end <= at).is_some() {}
+        !code_spans.peek().is_some_and(|span| span.contains(&at)) && opens_tag(&bytes[at..])
+    })?;
+    if !trusted {
+        return Some(0..paragraph.len());
+    }
+    let end = paragraph.rfind('>')? + 1;
     (start < end).then_some(start..end)
 }
 
@@ -4603,13 +4616,15 @@ fn parse_markdown_blocks_at<'src>(
         }
         let mut paragraph = para.join("\n");
         let code_spans = inline_code_spans(&paragraph);
+        let trusted_spans = (!["](", "[[", "$"]
+            .iter()
+            .any(|mark| paragraph.contains(mark)))
+        .then_some(code_spans.as_slice());
         if reading != MarkdownReading::Source
             && paragraph.contains("&#")
-            && !paragraph
-                .match_indices("]:")
-                .any(|(at, _)| !code_spans.iter().any(|span| span.contains(&at)))
+            && !may_define_link(&paragraph, trusted_spans.unwrap_or_default())
         {
-            let tag = possible_tag_span(&paragraph, &code_spans);
+            let tag = possible_tag_span(&paragraph, trusted_spans);
             let mut spans = code_spans;
             spans.extend(
                 empty_link_ranges(&paragraph)

@@ -1743,6 +1743,8 @@ function makeBlockReaderParity() {
     "- `<b>`\n  &#32;x",
     "a `<i>`\n&#32;x",
     "&lt;b\n&#32;x&gt;",
+    "`[a]:` b\n&#32;x",
+    "> `<b>`\n> &#32;x",
     "a b",
     " a",
     "a ",

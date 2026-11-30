@@ -1166,6 +1166,35 @@ mod tests {
     }
 
     #[test]
+    fn the_fold_keeps_a_reference_the_editor_seals_in_html_or_a_link_definition() {
+        for markdown in [
+            "a <span title=\"\n&#32;x`\">`",
+            "- a <span title=\"\n  &#32;x`\">`",
+            "a <i>\n<div>\n&#32;x",
+            "[x`]: /url \"close`\n&#32;x\"",
+            "Title\n=\n[x`]: /url \"close`\n&#32;x\"",
+            "[x](a`b) <i title=\"`\n&#32;x\">",
+            "[x](a`b \"]:\") `\n&#32;x`",
+        ] {
+            let folded = Ydoc::wire();
+            folded
+                .rewrite_content_to_markdown_for_fold(ContentKind::Richdoc, markdown)
+                .unwrap_or_else(|error| panic!("{markdown:?} folds: {error}"));
+            let body = folded.doc.get_or_insert_xml_fragment(ROOT_BODY);
+            let txn = folded.doc.transact();
+            let reading: Vec<Value> = body
+                .children(&txn)
+                .map(|child| xml_json(&txn, child))
+                .collect();
+            let reading = Value::Array(reading).to_string();
+            assert!(
+                reading.contains("&#32;x"),
+                "{markdown:?} reads as {reading}"
+            );
+        }
+    }
+
+    #[test]
     fn an_outside_edit_with_code_inside_a_link_keeps_every_paragraph_formatted() {
         let markdown = "# Notes
 

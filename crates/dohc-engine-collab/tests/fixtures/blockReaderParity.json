@@ -439,6 +439,49 @@
     ]
    },
    {
+    "markdown": "`[a]:` b\n&#32;x",
+    "reading": [
+     {
+      "t": "paragraph",
+      "c": [
+       {
+        "x": "[a]:",
+        "m": {
+         "code": {}
+        }
+       },
+       {
+        "x": " b\n x"
+       }
+      ]
+     }
+    ]
+   },
+   {
+    "markdown": "> `<b>`\n> &#32;x",
+    "reading": [
+     {
+      "t": "blockquote",
+      "c": [
+       {
+        "t": "paragraph",
+        "c": [
+         {
+          "x": "<b>",
+          "m": {
+           "code": {}
+          }
+         },
+         {
+          "x": "\n x"
+         }
+        ]
+       }
+      ]
+     }
+    ]
+   },
+   {
     "markdown": "a b",
     "reading": [
      {
