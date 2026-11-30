@@ -2010,6 +2010,15 @@ it.each([
   expect(serializeRichdocBody(document)).toBe(written);
 });
 
+it.each(["**a\\\\\nb**", "*a\\\\\nb*", "[a\\\\\nb](x)"])(
+  "keeps a backslash before a line break in %j",
+  (source) => {
+    const saved = serializeRichdocBody(parseRichdocMarkdown(source));
+    expect(saved).toContain("\\\\\n");
+    expect(serializeRichdocBody(parseRichdocMarkdown(saved))).toBe(saved);
+  },
+);
+
 it("keeps other escapes in a mark as escapes", () => {
   const document = parseRichdocMarkdown("**a\\$b**");
   expect(document.content?.[0]?.content?.[1]).toEqual({

@@ -544,7 +544,8 @@ class ContentTabLexer<ParserOutput = string, RendererOutput = string> extends Le
     for (const token of read) {
       if (!MARK_TOKENS.has(token.type) || !("tokens" in token)) continue;
       token.tokens?.forEach((child, at, children) => {
-        if (child.type === "dohcEscape" && child.raw === "\\\\") {
+        const breaks = children[at + 1]?.raw.startsWith("\n");
+        if (child.type === "dohcEscape" && child.raw === "\\\\" && !breaks) {
           children[at] = { type: "escape", raw: child.raw, text: "\\" };
         }
       });
