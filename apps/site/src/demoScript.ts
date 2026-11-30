@@ -101,7 +101,14 @@ export const DEMO_MOMENTS: ReadonlyArray<(state: DemoState) => DemoState | null>
   (state) => {
     const mei = recordWhere(state, GUESTS, "Name", "Mei");
     const thread = threadOpening(state, "Landing 9:40 on Saturday. Anyone else on that flight?");
-    if (!mei || mei.values[demoFieldId(GUESTS, "Room")] !== "Not booked" || !thread) return null;
+    // Skipped once the visitor has changed Mei's room or note.
+    if (
+      !mei ||
+      mei.values[demoFieldId(GUESTS, "Room")] !== "Not booked" ||
+      mei.values[demoFieldId(GUESTS, "Note")] !== "Joins for the weekend" ||
+      !thread
+    )
+      return null;
     const moved = edit(
       state,
       GUESTS,

@@ -262,7 +262,6 @@ function ProductDemoWindow() {
   const [pinnedApps, setPinnedApps] = useState<string[]>(() => DEMO_APPS.map((app) => app.root));
   const [saveState, setSaveState] = useState<SaveState>("saved");
   const [showSource, setShowSource] = useState(false);
-  const [sourceText, setSourceText] = useState("");
   const editorRef = useRef<MarkdownEditorHandle>(null);
   const saveTimer = useRef<number | null>(null);
   const sessionOnly = useRef<keyof typeof SESSION_ONLY_MESSAGES | null>(null);
@@ -816,7 +815,6 @@ function ProductDemoWindow() {
             DEMO_PAGES[0].path,
         );
         setShowSource(false);
-        setSourceText("");
       }
       setPinnedPages((current) => current.filter((entry) => !deleted(entry)));
       return () => {
@@ -856,12 +854,9 @@ function ProductDemoWindow() {
   );
 
   const toggleSource = useCallback(() => {
-    if (!showSource && pageOpen) {
-      flushActiveDraft();
-      setSourceText(getDemoState().pages[activePath] ?? "");
-    }
+    if (!showSource && pageOpen) flushActiveDraft();
     setShowSource((current) => !current);
-  }, [activePath, flushActiveDraft, pageOpen, showSource]);
+  }, [flushActiveDraft, pageOpen, showSource]);
 
   const selectActivity = useCallback(
     (next: DemoPanelId) => {
@@ -1074,7 +1069,7 @@ function ProductDemoWindow() {
         {showSource ? (
           <textarea
             className="demo-source"
-            value={sourceText}
+            value={activeFullText}
             readOnly
             spellCheck={false}
             aria-label="Read-only Markdown source"

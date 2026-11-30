@@ -214,10 +214,6 @@ export const EXPENSES = demoCollection(
 
 export const DEMO_COLLECTIONS: readonly DemoCollection[] = [GUESTS, BOOKINGS, EXPENSES];
 
-export const GUESTS_DATASET_PATH = GUESTS.path;
-export const GUESTS_DATASET = GUESTS.description;
-export const DEMO_GUESTS = GUESTS.seed;
-
 export type DemoRecord = {
   id: string;
   version: number;

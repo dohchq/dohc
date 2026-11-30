@@ -1,27 +1,22 @@
 import { describe, expect, it } from "vitest";
 import type { TransactionalInvoke } from "../../desktop/src/renderer/TransactionalCollectionPage";
-import {
-  DEMO_GUESTS,
-  GUESTS_DATASET,
-  runCollectionOperation,
-  type DemoRecord,
-} from "./demoCollection";
+import { GUESTS, runCollectionOperation, type DemoRecord } from "./demoCollection";
 
 const operation = (kind: string) =>
-  GUESTS_DATASET.operations.find((each) => each.kind === kind)!.operationId;
+  GUESTS.description.operations.find((each) => each.kind === kind)!.operationId;
 const field = (name: string) =>
-  GUESTS_DATASET.tables[0]!.fields.find((each) => each.name === name)!.fieldId;
+  GUESTS.description.tables[0]!.fields.find((each) => each.name === name)!.fieldId;
 const NAME = field("Name");
 const ROOM = field("Room");
-const MEI = DEMO_GUESTS[4]!.id;
+const MEI = GUESTS.seed[4]!.id;
 
 type Json = TransactionalInvoke["input"];
 
 function store() {
-  let records: readonly DemoRecord[] = DEMO_GUESTS;
+  let records: readonly DemoRecord[] = GUESTS.seed;
   const save = { count: 0 };
   const call = async (kind: string, input: Record<string, Json>) => {
-    const outcome = runCollectionOperation(GUESTS_DATASET, records, operation(kind), input);
+    const outcome = runCollectionOperation(GUESTS.description, records, operation(kind), input);
     if (outcome.change) save.count += 1;
     records = outcome.records;
     return outcome.result as Record<string, unknown>;
