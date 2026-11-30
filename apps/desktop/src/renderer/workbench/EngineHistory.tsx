@@ -1308,7 +1308,7 @@ function GroupRow(props: {
               {burstAuthor !== undefined ? (
                 <span className="min-w-0 truncate">{burstAuthor}</span>
               ) : null}
-              <span className="min-w-0 truncate text-ink">
+              <span className="shrink-0 text-ink">
                 {burstAuthor === undefined && resolvedAgentName === null
                   ? engineOriginLabel(group.moments[0]!.origin)
                   : "Edited"}
