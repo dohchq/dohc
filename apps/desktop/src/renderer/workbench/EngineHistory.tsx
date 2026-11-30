@@ -1133,7 +1133,7 @@ export function HistoryRow(props: {
         <WorkspaceMomentLine moment={moment} fileOnly={fold !== undefined && fold.count > 1} />
       ) : (
         <span className={LINE}>
-          <MomentName moment={moment} className="max-w-[45%] shrink-0" />
+          <MomentName moment={moment} style={LEAD_FLOOR} />
           <span className="flex min-w-0 flex-1 items-center gap-2">
             <FileMomentWhat moment={moment} />
             <ContentMark moment={moment} />
