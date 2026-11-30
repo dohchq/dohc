@@ -713,7 +713,7 @@ describe("VersionsPage", () => {
     expect(within(row("draft")).getByTestId("versions-page-details").firstElementChild).toBe(
       within(row("draft")).getByTestId("versions-page-conflicts"),
     );
-    expect(details("draft")).toMatch(/^2 to decide | Made from Main | /);
+    expect(details("draft").startsWith("2 to decide | Made from Main | ")).toBe(true);
     const actions = (versionId: string) =>
       within(row(versionId))
         .queryAllByRole("button")

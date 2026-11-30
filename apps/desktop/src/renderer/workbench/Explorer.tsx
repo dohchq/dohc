@@ -1059,13 +1059,10 @@ export const Explorer = memo(function Explorer(props: ExplorerProps) {
     walk(tree, 0, null);
     return out;
   }, [tree, expandedSet]);
-  const listShowsActive =
-    activeRow !== null &&
-    (home
-      ? activeRow === activeTab ||
-        props.collectionFolders.has(activeRow) ||
-        (props.appFolders?.has(activeRow) ?? false)
-      : filesExpanded && rows.some((row) => row.fullPath === activeRow));
+  const [homeShowsActive, setHomeShowsActive] = useState(false);
+  const listShowsActive = home
+    ? homeShowsActive
+    : activeRow !== null && filesExpanded && rows.some((row) => row.fullPath === activeRow);
   // Same mirror as selectionRef: rows already re-render when the tree changes
   // (their row objects are rebuilt), so nothing is lost by keeping them out of
   // the click callback's identity.
@@ -2940,6 +2937,7 @@ export const Explorer = memo(function Explorer(props: ExplorerProps) {
             fileByPath={fileByPath}
             folders={folderPathSet}
             activePath={activeTab}
+            onShowsActive={setHomeShowsActive}
             scrollerRef={fileTreeRef}
             aboveLayout={openEditorsLayout}
             editingPath={editing?.mode === "rename" ? editing.path : null}

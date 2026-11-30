@@ -11,7 +11,7 @@ import type {
 import type { ExplorerApps } from "./AppsSection";
 import { Explorer, type ExplorerProps } from "./Explorer";
 import { FILES_SHOWN } from "./explorerHomeModel";
-import { collectionTabPath, siteTabPath } from "./workbenchState";
+import { collectionTabPath, siteTabPath, transactionalCollectionTabPath } from "./workbenchState";
 
 const app = {
   root: "trip",
@@ -831,6 +831,8 @@ describe("Explorer Home", () => {
   });
 
   it("fills the current Open editors row only when the list beside it can't show that item", () => {
+    const guests = transactionalCollectionTabPath("guests/dataset.json", TABLE);
+    const trip = siteTabPath("trip");
     const groups = (activeTab: string) => [
       {
         id: "group-1",
@@ -839,6 +841,8 @@ describe("Explorer Home", () => {
           { path: "Plans/Spring.md" },
           { path: "tab://collection/c1" },
           { path: "tab://collection/tasks" },
+          { path: guests },
+          { path: trip },
         ],
         activeTab,
         size: 1,
@@ -864,6 +868,16 @@ describe("Explorer Home", () => {
     rerender(<Explorer {...explorerProps({ editorGroups: groups("tab://collection/tasks") })} />);
     expect(current().dataset.path).toBe("tab://collection/tasks");
     expect(current().className).not.toContain("bg-selected");
+
+    rerender(<Explorer {...explorerProps({ editorGroups: groups(guests) })} />);
+    expect(current().dataset.path).toBe(guests);
+    expect(current().className).not.toContain("bg-selected");
+
+    rerender(<Explorer {...explorerProps({ editorGroups: groups(trip) })} />);
+    expect(current().className).not.toContain("bg-selected");
+    fireEvent.click(screen.getByTestId("explorer-apps-toggle"));
+    expect(current().dataset.path).toBe(trip);
+    expect(current().className).toContain("bg-selected");
 
     rerender(<Explorer {...explorerProps({ mode: "files", editorGroups: groups("notes.md") })} />);
     expect(current().className).not.toContain("bg-selected");
