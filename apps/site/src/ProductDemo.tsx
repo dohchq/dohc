@@ -487,20 +487,17 @@ function ProductDemoWindow() {
     };
   }, []);
 
-  // An open page with no unsaved typing shows what another tab or a teammate saved.
   const shownBody = useRef({ path: activePath, body: activeBody });
   useEffect(() => {
     const was = shownBody.current;
     shownBody.current = { path: activePath, body: activeBody };
     if (!pageOpen || was.path !== activePath || was.body === activeBody) return;
     const editor = editorRef.current;
-    // Composed as a save would be, so this tab's own save is not replaced.
-    if (!editor || editorDirty.current || composeCurrentDocument() === activeFullText) return;
+    const showsSavedPage = composeCurrentDocument() === activeFullText;
+    if (!editor || editorDirty.current || showsSavedPage) return;
     editor.replaceMarkdown(activeBody);
   }, [activePath, activeBody, activeFullText, composeCurrentDocument, pageOpen]);
 
-  // The sample teammates' moments play while the demo is on screen and the
-  // visitor is not in the middle of a change.
   useEffect(() => {
     const root = windowRef.current;
     if (!root || typeof IntersectionObserver === "undefined") return;
@@ -515,8 +512,8 @@ function ProductDemoWindow() {
     };
     root.addEventListener("keydown", noteInput, true);
     root.addEventListener("pointerdown", noteInput, true);
-    // An app's frame keeps its typing to itself, so focus moving into one
-    // holds the moments a while.
+    // Key events inside a sandboxed app frame never reach this window, so
+    // focus entering the frame holds the moments instead.
     let appFocusAt = 0;
     const noteAppFocus = () => {
       appFocusAt = Date.now();

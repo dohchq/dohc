@@ -27,10 +27,6 @@ export type DemoCollection = {
   seed: readonly DemoRecord[];
 };
 
-/**
- * A Collection with the four operations dohc generates for a table. Ids are
- * fixed by its number, so an app's source can name its fields.
- */
 function demoCollection(
   n: number,
   name: string,
@@ -220,14 +216,12 @@ export type DemoRecord = {
   values: Record<string, AppBackendJson>;
 };
 
-/** A field's id in a Collection, by its name. */
 export function demoFieldId(collection: DemoCollection, name: string): string {
   const field = collection.description.tables[0]!.fields.find((each) => each.name === name);
   if (!field) throw new Error(`${collection.description.name} has no ${name} field.`);
   return field.fieldId;
 }
 
-/** An operation's id in a Collection, by its kind. */
 export function demoOperationId(
   collection: DemoCollection,
   kind: DatasetOperation["kind"],

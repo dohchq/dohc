@@ -103,7 +103,6 @@ icon: 🎒
 
 export const DEMO_PINNED_PAGES = ["Trip plan.md"];
 
-/** Each Collection's automations.yaml, as Explorer lists it. */
 export const DEMO_AUTOMATION_FILES: ReadonlyArray<{ path: string; text: string }> = [
   {
     path: "guests/automations.yaml",
@@ -135,10 +134,6 @@ automations:
   },
 ];
 
-/**
- * What DEMO_AUTOMATION_FILES say, for the demo to run. A test reads each file
- * with dohc's parser and checks it says the same.
- */
 export const DEMO_AUTOMATIONS = [
   {
     datasetPath: "guests/dataset.json",

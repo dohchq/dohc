@@ -46,8 +46,7 @@ export type DemoState = {
   // An app's write by its idempotency key, so a retried write answers again
   // without changing anything twice.
   receipts: Record<string, { request: string; reply: DemoReply }>;
-  // How many of the scripted teammate moments this browser has played.
-  played: number;
+  momentsPlayed: number;
 };
 
 const MINUTE = 60_000;
@@ -113,7 +112,7 @@ function seed(now = Date.now()): DemoState {
     chat: seedDemoChat(now),
     history: seedHistory(now),
     receipts: {},
-    played: 0,
+    momentsPlayed: 0,
   };
 }
 
@@ -309,10 +308,6 @@ function isRead(collection: DemoCollection, operationId: string): boolean {
   );
 }
 
-/**
- * Applies one Collection write to a state: its records, its History row, and
- * any automation post. It throws when the Collection refuses the write.
- */
 export function withCollectionWrite(
   latest: DemoState,
   datasetPath: string,
@@ -391,21 +386,16 @@ export function invokeDemoCollection(
   return reply!;
 }
 
-/**
- * Plays scripted moment `index` once: its changes and the count of moments
- * played land together. A moment that returns null, or one the workspace
- * refuses because the visitor changed its target first, is skipped.
- */
 export function playDemoMoment(index: number, play: (state: DemoState) => DemoState | null): void {
   commitDemo((latest) => {
-    if (latest.played !== index) return latest;
+    if (latest.momentsPlayed !== index) return latest;
     let next: DemoState | null = null;
     try {
       next = play(latest);
     } catch {
-      // The visitor got there first; the moment is skipped.
+      next = null;
     }
-    return { ...(next ?? latest), played: index + 1 };
+    return { ...(next ?? latest), momentsPlayed: index + 1 };
   });
 }
 

@@ -90,119 +90,116 @@ function say(
   return { ...state, chat: postDemoMessage(state.chat, to, author, body, Date.now()).chat };
 }
 
-/**
- * What the sample teammates do while a visitor watches, in order. Each moment
- * is an ordinary change by a named person, so it reaches History, Chats, the
- * Collections, any open app, and the Graph. One whose target the visitor
- * already changed returns null and is skipped.
- */
-export const DEMO_MOMENTS: ReadonlyArray<(state: DemoState) => DemoState | null> = [
-  // Mei books her train and takes the last bed in the flat.
-  (state) => {
-    const mei = recordWhere(state, GUESTS, "Name", "Mei");
-    const thread = threadOpening(state, "Landing 9:40 on Saturday. Anyone else on that flight?");
-    // Skipped once the visitor has changed Mei's room or note.
-    if (
-      !mei ||
-      mei.values[demoFieldId(GUESTS, "Room")] !== "Not booked" ||
-      mei.values[demoFieldId(GUESTS, "Note")] !== "Joins for the weekend" ||
-      !thread
-    )
-      return null;
-    const moved = edit(
-      state,
-      GUESTS,
-      mei,
-      { Room: "Alfama flat", Note: "Train in Sunday 8:15" },
-      "mei",
-    );
-    return say(
-      moved,
-      { threadId: thread },
-      "mei",
-      "Booked! Sunday train, in at 8:15. I've put myself in the flat.",
-    );
-  },
-  // Priya books the cottage, and the Bookings automation tells the trip.
-  (state) => {
-    const cottage = recordWhere(state, BOOKINGS, "What", "Sintra cottage, 1 night");
-    if (!cottage || cottage.values[demoFieldId(BOOKINGS, "Status")] !== "Idea") return null;
-    return edit(state, BOOKINGS, cottage, { Status: "Booked" }, "priya");
-  },
-  // Jonas adds the train tickets in Settle up.
-  (state) => {
-    if (recordWhere(state, EXPENSES, "What", TRAIN_EXPENSE)) return null;
-    return withCollectionWrite(
-      state,
-      EXPENSES.path,
-      demoOperationId(EXPENSES, "create"),
+function stillReads(record: DemoRecord, collection: DemoCollection, values: Record<string, Json>) {
+  return Object.entries(values).every(
+    ([name, value]) => record.values[demoFieldId(collection, name)] === value,
+  );
+}
+
+function meiBooksHerTrain(state: DemoState): DemoState | null {
+  const mei = recordWhere(state, GUESTS, "Name", "Mei");
+  const thread = threadOpening(state, "Landing 9:40 on Saturday. Anyone else on that flight?");
+  const seeded = { Room: "Not booked", Note: "Joins for the weekend" };
+  if (!mei || !stillReads(mei, GUESTS, seeded) || !thread) return null;
+  const moved = edit(
+    state,
+    GUESTS,
+    mei,
+    { Room: "Alfama flat", Note: "Train in Sunday 8:15" },
+    "mei",
+  );
+  return say(
+    moved,
+    { threadId: thread },
+    "mei",
+    "Booked! Sunday train, in at 8:15. I've put myself in the flat.",
+  );
+}
+
+function priyaBooksTheCottage(state: DemoState): DemoState | null {
+  const cottage = recordWhere(state, BOOKINGS, "What", "Sintra cottage, 1 night");
+  if (!cottage || !stillReads(cottage, BOOKINGS, { Status: "Idea" })) return null;
+  return edit(state, BOOKINGS, cottage, { Status: "Booked" }, "priya");
+}
+
+function jonasAddsTheTrainTickets(state: DemoState): DemoState | null {
+  if (recordWhere(state, EXPENSES, "What", TRAIN_EXPENSE)) return null;
+  return withCollectionWrite(
+    state,
+    EXPENSES.path,
+    demoOperationId(EXPENSES, "create"),
+    {
+      values: valuesByName(EXPENSES, {
+        What: TRAIN_EXPENSE,
+        Amount: 24,
+        "Paid by": "Jonas",
+        "Split between": ["You", "Sam", "Priya", "Jonas", "Mei"],
+      }),
+    },
+    { author: "jonas", app: "Settle up" },
+  ).state;
+}
+
+function samAsksForATrain(state: DemoState): DemoState {
+  return say(state, { channelId: TRIP_GROUP }, "sam", SAM_ASKS);
+}
+
+function samsAgentFindsTheTrain(state: DemoState): DemoState | null {
+  const thread = threadOpening(state, SAM_ASKS);
+  if (!thread || state.pages[TRAIN_PAGE] !== undefined) return null;
+  let next = withFileMoment(
+    { ...state, pages: { ...state.pages, [TRAIN_PAGE]: TRAIN_MARKDOWN } },
+    TRAIN_PAGE,
+    "write",
+    "sam-agent",
+    "Wrote down the Sintra trains",
+  );
+  const day2 = next.pages[DAY_2];
+  const day2PlansTheTrain = day2?.includes(DAY_2_TRAIN) === true;
+  if (day2PlansTheTrain) {
+    next = withFileMoment(
       {
-        values: valuesByName(EXPENSES, {
-          What: TRAIN_EXPENSE,
-          Amount: 24,
-          "Paid by": "Jonas",
-          "Split between": ["You", "Sam", "Priya", "Jonas", "Mei"],
-        }),
+        ...next,
+        pages: {
+          ...next.pages,
+          [DAY_2]: day2!.replace(DAY_2_TRAIN, `${DAY_2_TRAIN} Times are in [[Sintra train]].`),
+        },
       },
-      { author: "jonas", app: "Settle up" },
-    ).state;
-  },
-  (state) => say(state, { channelId: TRIP_GROUP }, "sam", SAM_ASKS),
-  // Sam's agent answers, writes the times down, and links them from Day 2.
-  (state) => {
-    const thread = threadOpening(state, SAM_ASKS);
-    if (!thread || state.pages[TRAIN_PAGE] !== undefined) return null;
-    let next = withFileMoment(
-      { ...state, pages: { ...state.pages, [TRAIN_PAGE]: TRAIN_MARKDOWN } },
-      TRAIN_PAGE,
+      DAY_2,
       "write",
       "sam-agent",
-      "Wrote down the Sintra trains",
+      "Linked the Sintra trains",
     );
-    // Day 2 gains the link only while it still plans the train.
-    const day2 = next.pages[DAY_2];
-    const linked = day2?.includes(DAY_2_TRAIN) === true;
-    if (linked) {
-      next = withFileMoment(
-        {
-          ...next,
-          pages: {
-            ...next.pages,
-            [DAY_2]: day2!.replace(DAY_2_TRAIN, `${DAY_2_TRAIN} Times are in [[Sintra train]].`),
-          },
-        },
-        DAY_2,
-        "write",
-        "sam-agent",
-        "Linked the Sintra trains",
-      );
-    }
-    return say(
-      next,
-      { threadId: thread },
-      "sam-agent",
-      `The 08:41 from Rossio gets in at 09:20, in time for the 10:00 Pena entry. The times are in @[${TRAIN_PAGE}]${linked ? ", linked from Day 2" : ""}.`,
-    );
-  },
+  }
+  return say(
+    next,
+    { threadId: thread },
+    "sam-agent",
+    `The 08:41 from Rossio gets in at 09:20, in time for the 10:00 Pena entry. The times are in @[${TRAIN_PAGE}]${day2PlansTheTrain ? ", linked from Day 2" : ""}.`,
+  );
+}
+
+export const DEMO_MOMENTS: ReadonlyArray<(state: DemoState) => DemoState | null> = [
+  meiBooksHerTrain,
+  priyaBooksTheCottage,
+  jonasAddsTheTrainTickets,
+  samAsksForATrain,
+  samsAgentFindsTheTrain,
 ];
 
 const FIRST_MS = 6_000;
 const GAP_MS = 9_000;
 const RETRY_MS = 1_500;
 
-/**
- * Plays the moments this browser has not seen, a few seconds apart, whenever
- * `ready` says the visitor is watching and not in the middle of a change.
- */
-export function startDemoMoments(ready: () => boolean): () => void {
+export function startDemoMoments(visitorIsWatching: () => boolean): () => void {
   let timer = 0;
   const next = (delay: number) => {
     timer = window.setTimeout(tick, delay);
   };
   const tick = () => {
-    const index = getDemoState().played;
+    const index = getDemoState().momentsPlayed;
     if (index >= DEMO_MOMENTS.length) return;
-    if (!ready()) return next(RETRY_MS);
+    if (!visitorIsWatching()) return next(RETRY_MS);
     playDemoMoment(index, DEMO_MOMENTS[index]!);
     next(GAP_MS);
   };

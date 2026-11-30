@@ -141,7 +141,7 @@ describe("demo store", () => {
       store.playDemoMoment(index, moment);
     }
     const state = store.getDemoState();
-    expect(state.played).toBe(DEMO_MOMENTS.length);
+    expect(state.momentsPlayed).toBe(DEMO_MOMENTS.length);
     expect(messages()).not.toContain("Sintra cottage, 1 night is booked.");
     expect(messages().filter((body) => body.startsWith("Booked! Sunday train"))).toHaveLength(1);
     expect(state.pages["Days/Sintra train.md"]).toContain("08:41");
