@@ -579,6 +579,16 @@ export function validateShareSelector(input: {
   return { ok: true, selector: { paths: deduped, versionId } };
 }
 
+const SHAREABLE_SELECTORS_KEPT = 1024;
+const shareableSelectors = new Set<string>();
+function shareablePathsOf(selectorJson: string, paths: readonly unknown[]): boolean {
+  if (shareableSelectors.has(selectorJson)) return true;
+  if (!isShareablePathList(paths)) return false;
+  if (shareableSelectors.size >= SHAREABLE_SELECTORS_KEPT) shareableSelectors.clear();
+  shareableSelectors.add(selectorJson);
+  return true;
+}
+
 export function parseStoredShareSelectorJson(selectorJson: string): StoredShareSelector | null {
   try {
     const parsed = JSON.parse(selectorJson) as unknown;
@@ -597,7 +607,7 @@ export function parseStoredShareSelectorJson(selectorJson: string): StoredShareS
     // damage the writer would never have issued: a stored row the desktop
     // refuses must not load here either, or the two ends disagree about what
     // a share grants.
-    if (!isShareablePathList(candidate.paths)) return null;
+    if (!shareablePathsOf(selectorJson, candidate.paths)) return null;
     // The same version rule as create and as every recipient reader. A
     // stored `""` is not a version this relay could have issued, and it is
     // not harmless: `pathVisibleThroughShare` reads any non-null version on a
