@@ -4071,7 +4071,7 @@ fn outside_markdown_allowlist(markdown: &str) -> Option<bool> {
                 }
                 if let Some(&(at, column)) = stack.last() {
                     if indent > at {
-                        if !matches!(indent - at, 2 | 4) || indent < column {
+                        if !(matches!(indent - at, 2 | 4) || indent == column) || indent < column {
                             return false;
                         }
                     } else {
