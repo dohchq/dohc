@@ -4241,6 +4241,40 @@ fn markdown_fence(line: &str, source: bool) -> Option<(u8, usize, &str)> {
     (width >= 3).then(|| (delimiter, width, &line[width..]))
 }
 
+fn possible_tag_span(
+    paragraph: &str,
+    code_spans: &[std::ops::Range<usize>],
+) -> Option<std::ops::Range<usize>> {
+    let bytes = paragraph.as_bytes();
+    let (mut start, mut end) = (None, None);
+    let mut code_spans = code_spans.iter().peekable();
+    let (mut at, mut line_start) = (0, true);
+    while at < bytes.len() {
+        if let Some(span) = code_spans.next_if(|span| span.start <= at) {
+            at = at.max(span.end);
+            line_start = false;
+            continue;
+        }
+        let opens_tag = bytes[at] == b'<'
+            && bytes.get(at + 1).is_some_and(|next| {
+                next.is_ascii_alphabetic() || matches!(next, b'/' | b'!' | b'?')
+            });
+        if opens_tag && line_start {
+            return Some(0..bytes.len());
+        }
+        if opens_tag && start.is_none() {
+            start = Some(at);
+        }
+        if bytes[at] == b'>' {
+            end = Some(at + 1);
+        }
+        line_start = bytes[at] == b'\n' || (line_start && bytes[at] == b' ');
+        at += 1;
+    }
+    let (start, end) = (start?, end?);
+    (start < end).then_some(start..end)
+}
+
 fn inline_code_spans(text: &str) -> Vec<std::ops::Range<usize>> {
     let bytes = text.as_bytes();
     let mut runs = HashMap::<usize, Vec<usize>>::new();
@@ -4568,15 +4602,15 @@ fn parse_markdown_blocks_at<'src>(
             continue;
         }
         let mut paragraph = para.join("\n");
+        let code_spans = inline_code_spans(&paragraph);
         if reading != MarkdownReading::Source
             && paragraph.contains("&#")
-            && !paragraph.as_bytes().windows(2).any(|pair| {
-                pair[0] == b'<'
-                    && (pair[1].is_ascii_alphabetic() || matches!(pair[1], b'/' | b'!' | b'?'))
-            })
-            && !paragraph.contains("]:")
+            && !paragraph
+                .match_indices("]:")
+                .any(|(at, _)| !code_spans.iter().any(|span| span.contains(&at)))
         {
-            let mut spans = inline_code_spans(&paragraph);
+            let tag = possible_tag_span(&paragraph, &code_spans);
+            let mut spans = code_spans;
             spans.extend(
                 empty_link_ranges(&paragraph)
                     .into_iter()
@@ -4596,7 +4630,7 @@ fn parse_markdown_blocks_at<'src>(
                     while let Some(span) = spans.next_if(|span| span.start <= index) {
                         covered = covered.max(span.end);
                     }
-                    if index < covered {
+                    if index < covered || tag.as_ref().is_some_and(|tag| tag.contains(&index)) {
                         return line.to_owned();
                     }
                     if let Some(rest) = line.strip_prefix("&#9;") {

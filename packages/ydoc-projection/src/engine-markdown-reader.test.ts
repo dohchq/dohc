@@ -197,6 +197,9 @@ it("positively proves body expiry while metadata-only staleness still refuses", 
 it.each([
   "A setext heading\n================\n\n* first\n* second\n",
   "---\nid: record\nstatus: open\n---\n\nRecord body",
+  "---\nid: record\n---\n\nUse `Vec<T>` here\n",
+  "---\nid: record\n---\n\nSee <https://example.com> for more\n",
+  "---\nid: record\n---\n\n- `Vec<T>`\n  - child\n",
 ])("proves frontmatter-only expiry without changing the body for %j", (source) => {
   const doc = markdownToYDoc(source);
   try {

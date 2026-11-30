@@ -335,6 +335,242 @@
       ]
      }
     ]
+   },
+   {
+    "markdown": "`<b>`\n&#32;x",
+    "reading": [
+     {
+      "t": "paragraph",
+      "c": [
+       {
+        "x": "<b>",
+        "m": {
+         "code": {}
+        }
+       },
+       {
+        "x": "\n x"
+       }
+      ]
+     }
+    ]
+   },
+   {
+    "markdown": "`[a]:`\n&#32;x",
+    "reading": [
+     {
+      "t": "paragraph",
+      "c": [
+       {
+        "x": "[a]:",
+        "m": {
+         "code": {}
+        }
+       },
+       {
+        "x": "\n x"
+       }
+      ]
+     }
+    ]
+   },
+   {
+    "markdown": "- `<b>`\n  &#32;x",
+    "reading": [
+     {
+      "t": "bulletList",
+      "c": [
+       {
+        "t": "listItem",
+        "c": [
+         {
+          "t": "paragraph",
+          "c": [
+           {
+            "x": "<b>",
+            "m": {
+             "code": {}
+            }
+           },
+           {
+            "x": "\n x"
+           }
+          ]
+         }
+        ]
+       }
+      ]
+     }
+    ]
+   },
+   {
+    "markdown": "a `<i>`\n&#32;x",
+    "reading": [
+     {
+      "t": "paragraph",
+      "c": [
+       {
+        "x": "a "
+       },
+       {
+        "x": "<i>",
+        "m": {
+         "code": {}
+        }
+       },
+       {
+        "x": "\n x"
+       }
+      ]
+     }
+    ]
+   },
+   {
+    "markdown": "&lt;b\n&#32;x&gt;",
+    "reading": [
+     {
+      "t": "paragraph",
+      "c": [
+       {
+        "x": "<b\n x>"
+       }
+      ]
+     }
+    ]
+   },
+   {
+    "markdown": "a b",
+    "reading": [
+     {
+      "t": "paragraph",
+      "c": [
+       {
+        "x": "a b"
+       }
+      ]
+     }
+    ]
+   },
+   {
+    "markdown": " a",
+    "reading": [
+     {
+      "t": "paragraph",
+      "c": [
+       {
+        "x": " a"
+       }
+      ]
+     }
+    ]
+   },
+   {
+    "markdown": "a ",
+    "reading": [
+     {
+      "t": "paragraph",
+      "c": [
+       {
+        "x": "a "
+       }
+      ]
+     }
+    ]
+   },
+   {
+    "markdown": "a　b",
+    "reading": [
+     {
+      "t": "paragraph",
+      "c": [
+       {
+        "x": "a　b"
+       }
+      ]
+     }
+    ]
+   },
+   {
+    "markdown": "　a",
+    "reading": [
+     {
+      "t": "paragraph",
+      "c": [
+       {
+        "x": "　a"
+       }
+      ]
+     }
+    ]
+   },
+   {
+    "markdown": "- a b",
+    "reading": [
+     {
+      "t": "bulletList",
+      "c": [
+       {
+        "t": "listItem",
+        "c": [
+         {
+          "t": "paragraph",
+          "c": [
+           {
+            "x": "a b"
+           }
+          ]
+         }
+        ]
+       }
+      ]
+     }
+    ]
+   },
+   {
+    "markdown": "-  a",
+    "reading": [
+     {
+      "t": "bulletList",
+      "c": [
+       {
+        "t": "listItem",
+        "c": [
+         {
+          "t": "paragraph",
+          "c": [
+           {
+            "x": " a"
+           }
+          ]
+         }
+        ]
+       }
+      ]
+     }
+    ]
+   },
+   {
+    "markdown": "- a　b",
+    "reading": [
+     {
+      "t": "bulletList",
+      "c": [
+       {
+        "t": "listItem",
+        "c": [
+         {
+          "t": "paragraph",
+          "c": [
+           {
+            "x": "a　b"
+           }
+          ]
+         }
+        ]
+       }
+      ]
+     }
+    ]
    }
   ]
  }
