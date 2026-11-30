@@ -1380,13 +1380,10 @@ describe("owner app publication", () => {
       );
       renderLocal({ reportError });
       await openLocal();
-      await waitFor(() =>
-        expect(reportError).toHaveBeenCalledWith(
-          "dohc could not prepare this app.",
-          expect.any(Error),
-          expect.any(Function),
-        ),
+      expect((await screen.findByRole("alert")).textContent).toContain(
+        "dohc could not prepare this app.",
       );
+      expect(reportError).not.toHaveBeenCalled();
       expect(actions("cancel")).toEqual([
         { action: "cancel", workspaceId: "ws-trip", approvalId: prepared.approvalId },
       ]);

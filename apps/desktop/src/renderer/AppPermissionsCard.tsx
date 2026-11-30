@@ -447,6 +447,7 @@ export function AppAccessSummary({
   approvedExternal = null,
   onServer = false,
   failed,
+  failure = null,
   onRetry,
 }: {
   capabilities: readonly AppCapability[] | null;
@@ -455,6 +456,7 @@ export function AppAccessSummary({
   approvedExternal?: readonly AppExternalOperation[] | null;
   onServer?: boolean;
   failed: boolean;
+  failure?: string | null;
   onRetry(): void;
 }) {
   const id = useId();
@@ -504,7 +506,11 @@ export function AppAccessSummary({
             </p>
           </>
         ) : failed ? (
-          <RetryRow testId="app-access-retry" onRetry={onRetry} />
+          <div role={failure ? "alert" : undefined}>
+            <RetryRow testId="app-access-retry" onRetry={onRetry}>
+              {failure}
+            </RetryRow>
+          </div>
         ) : (
           <SkeletonRows rows={3} label="Loading what this app can reach…" className="p-3" />
         )}

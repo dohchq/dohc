@@ -8,6 +8,7 @@ import {
   Search,
   SlidersHorizontal,
   X,
+  type LucideIcon,
 } from "lucide-react";
 import {
   useCallback,
@@ -47,7 +48,6 @@ import {
   GraphSettings,
   HUE_TEXT,
   STRUCTURAL_KIND_HUE,
-  ShapeMark,
   type GraphKind,
   type GraphSettingsValue,
 } from "./GraphSettings";
@@ -85,6 +85,11 @@ const SEARCH_RESULTS = 8;
 const sessionSettings = new Map<string, GraphSettingsValue>();
 const PANEL_SETTINGS: GraphSettingsValue = { ...DEFAULT_SETTINGS, records: true };
 
+const GLYPHS = Object.fromEntries(GRAPH_KINDS.map(({ kind, glyph }) => [kind, glyph])) as Record<
+  GraphKind,
+  LucideIcon
+>;
+
 export function graphKind(node: GraphNode): GraphKind {
   if (node.kind === "connection")
     return node.connection.kind === "document-collection" ? "collection" : node.connection.kind;
@@ -108,9 +113,6 @@ type GraphViewModel = {
   sources: GraphNode[];
   links: GraphLink[];
   index: Map<string, number>;
-  // Before the local graph narrows them, for the header's counts.
-  filteredNodeCount: number;
-  filteredLinkCount: number;
   kindCounts: Record<GraphKind, number>;
   local: boolean;
 };
@@ -195,8 +197,6 @@ function buildModel(
   });
   let paths = [...kept.keys()];
   if (!settings.orphans) paths = paths.filter((path) => degree.has(path) || path === localPath);
-  const filteredNodeCount = paths.length;
-  const filteredLinkCount = edges.length;
 
   const local = localPath !== null && kept.has(localPath);
   if (local) {
@@ -246,6 +246,7 @@ function buildModel(
     path: node.path,
     title: node.title,
     kind: KIND_NAMES[graphKind(node)],
+    glyph: GLYPHS[graphKind(node)],
     shape: SHAPES[graphKind(node)],
     degree: linkDegree[i]!,
     structural: node.kind === "connection",
@@ -254,7 +255,7 @@ function buildModel(
       node.connection.kind === "automation" &&
       !node.connection.enabled,
   }));
-  return { nodes, sources, links, index, filteredNodeCount, filteredLinkCount, kindCounts, local };
+  return { nodes, sources, links, index, kindCounts, local };
 }
 
 function groupsFor(model: GraphViewModel, groups: GraphSettingsValue["groups"]): Int16Array {
@@ -283,7 +284,7 @@ function coverageNotice(graph: GraphData): string | null {
   const notices: string[] = [];
   if (!graph.mountsCovered) notices.push("Shared folders excluded");
   if (graph.unchecked.length) notices.push(`${graph.unchecked.length.toLocaleString()} unchecked`);
-  return notices.length > 0 ? notices.join(" · ") : null;
+  return notices.length > 0 ? notices.join(", ") : null;
 }
 
 function nodeSubtitle(node: GraphNode): string {
@@ -312,6 +313,13 @@ function useDelayed(active: boolean): boolean {
 
 const markTone = (hue: number, active = false) =>
   hue >= 0 ? HUE_TEXT[GROUP_HUES[hue]!] : active ? "text-ink" : "text-subtle";
+
+function GraphGlyph(props: { kind: GraphKind; className: string }) {
+  const Glyph = GLYPHS[props.kind];
+  return (
+    <Glyph size={14} strokeWidth={1.9} aria-hidden className={`shrink-0 ${props.className}`} />
+  );
+}
 
 function useGraphFolders(model: GraphViewModel): ReadonlyMap<string, string> {
   return useMemo(
@@ -418,8 +426,8 @@ function GraphRows(props: {
                   : "text-muted hover:bg-hover hover:text-ink"
               }`}
             >
-              <ShapeMark
-                shape={SHAPES[graphKind(node)]}
+              <GraphGlyph
+                kind={graphKind(node)}
                 className={markTone(props.groups[index] ?? -1, active)}
               />
               <span className="min-w-0 flex-1 truncate">
@@ -544,8 +552,8 @@ function GraphSearch(props: {
                 activeMatch?.index === index ? "bg-selected text-ink" : "text-muted"
               }`}
             >
-              <ShapeMark
-                shape={node.shape}
+              <GraphGlyph
+                kind={graphKind(props.model.sources[index]!)}
                 className={markTone(props.groups[index] ?? -1, activeMatch?.index === index)}
               />
               <span className="min-w-0 flex-1 truncate">
@@ -983,15 +991,18 @@ export function GraphView(props: {
   const showLoading = useDelayed(loadingBlank);
   const gathering = (walking || chatWalking) && scopedState.graph !== null;
   const filtered =
-    model.filteredNodeCount < graph.nodes.length || model.filteredLinkCount < graph.edges.length;
+    !model.local &&
+    (model.nodes.length < graph.nodes.length || model.links.length < graph.edges.length);
   const more = walking && scopedState.graph !== null ? "+" : "";
-  const itemCount = filtered
-    ? `${model.filteredNodeCount.toLocaleString()} of ${plural(graph.nodes.length, "item")}`
-    : `${graph.nodes.length.toLocaleString()}${more} item${graph.nodes.length === 1 && !more ? "" : "s"}`;
-  const linkCount = filtered
-    ? `${model.filteredLinkCount.toLocaleString()} of ${plural(graph.edges.length, "link")}`
-    : `${graph.edges.length.toLocaleString()}${more} link${graph.edges.length === 1 && !more ? "" : "s"}`;
-  const counts = `${itemCount} · ${linkCount}`;
+  const count = (shown: number, total: number, word: string) =>
+    model.local
+      ? plural(shown, word)
+      : filtered
+        ? `${shown.toLocaleString()} of ${plural(total, word)}`
+        : `${total.toLocaleString()}${more} ${word}${total === 1 && !more ? "" : "s"}`;
+  const itemCount = count(model.nodes.length, graph.nodes.length, "item");
+  const linkCount = count(model.links.length, graph.edges.length, "link");
+  const counts = `${itemCount}, ${linkCount}`;
   const notice = coverageNotice(graph);
   const empty = !loadingBlank && graph.nodes.length === 0 && scopedState.status !== "error";
   useEffect(() => {
@@ -1040,7 +1051,7 @@ export function GraphView(props: {
         ) : model.local ? (
           <span
             data-testid="graph-local-badge"
-            className="shrink-0 rounded bg-line/70 px-1.5 py-0.5 text-[10px] leading-none text-muted"
+            className="shrink-0 text-[12px] font-medium text-ink"
           >
             Local
           </span>
@@ -1049,11 +1060,8 @@ export function GraphView(props: {
           title={counts}
           className="flex min-w-0 items-center gap-1.5 overflow-hidden text-[12px] tabular-nums text-muted"
         >
-          <output data-testid="graph-doc-count" className="shrink-0">
-            {itemCount}
-          </output>
-          <span aria-hidden className="text-subtle">
-            ·
+          <span className="shrink-0">
+            <output data-testid="graph-doc-count">{itemCount}</output>,
           </span>
           <output data-testid="graph-link-count" className="min-w-0 truncate">
             {linkCount}

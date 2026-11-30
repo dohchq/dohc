@@ -1,7 +1,20 @@
-import { ChevronRight, Plus, RotateCcw, X } from "lucide-react";
+import {
+  ChevronRight,
+  Database,
+  File,
+  FileText,
+  Heading,
+  PenTool,
+  Plus,
+  RotateCcw,
+  X,
+  Zap,
+  type LucideIcon,
+} from "lucide-react";
 import { useRef, useState, type ReactNode, type RefObject } from "react";
 import { SwitchControl } from "../settings/SettingRow";
 import { GhostButton, IconButton } from "../ui/controls";
+import { OBJECT_GLYPHS } from "../ui/KindGlyph";
 import { useDismiss } from "../ui/useDismiss";
 import { GROUP_HUES, DEFAULT_DISPLAY, type GraphDisplay, type GraphShape } from "./GraphCanvas";
 import { DEFAULT_FORCES, type GraphForces } from "./graphLayout";
@@ -17,17 +30,22 @@ export type GraphKind =
   | "app"
   | "automation"
   | "group";
-export const GRAPH_KINDS: readonly { kind: GraphKind; name: string; shape: GraphShape }[] = [
-  { kind: "page", name: "Page", shape: "circle" },
-  { kind: "drawing", name: "Sketch", shape: "diamond" },
-  { kind: "file", name: "File", shape: "ring" },
-  { kind: "chat", name: "Chat", shape: "bubble" },
-  { kind: "heading", name: "Heading", shape: "pill" },
-  { kind: "collection", name: "Collection", shape: "square" },
-  { kind: "dataset", name: "Dataset", shape: "square" },
-  { kind: "app", name: "App", shape: "hexagon" },
-  { kind: "automation", name: "Automation", shape: "triangle" },
-  { kind: "group", name: "Group", shape: "bubble" },
+export const GRAPH_KINDS: readonly {
+  kind: GraphKind;
+  name: string;
+  shape: GraphShape;
+  glyph: LucideIcon;
+}[] = [
+  { kind: "page", name: "Page", shape: "circle", glyph: FileText },
+  { kind: "drawing", name: "Sketch", shape: "diamond", glyph: PenTool },
+  { kind: "file", name: "File", shape: "ring", glyph: File },
+  { kind: "chat", name: "Chat", shape: "bubble", glyph: OBJECT_GLYPHS.chat },
+  { kind: "heading", name: "Heading", shape: "pill", glyph: Heading },
+  { kind: "collection", name: "Collection", shape: "square", glyph: OBJECT_GLYPHS.collection },
+  { kind: "dataset", name: "Dataset", shape: "square", glyph: Database },
+  { kind: "app", name: "App", shape: "hexagon", glyph: OBJECT_GLYPHS.app },
+  { kind: "automation", name: "Automation", shape: "triangle", glyph: Zap },
+  { kind: "group", name: "Group", shape: "bubble", glyph: OBJECT_GLYPHS.group },
 ];
 
 export type GraphGroup = { id: number; query: string; hue: number };
@@ -235,7 +253,7 @@ export function GraphSettings(props: {
             onChange={(depth) => onChange({ ...value, depth })}
           />
         ) : null}
-        {GRAPH_KINDS.map(({ kind, name, shape }) => {
+        {GRAPH_KINDS.map(({ kind, name, glyph: Glyph }) => {
           const shown = !value.hidden.includes(kind);
           const hue = !hasColorRules && shown ? STRUCTURAL_KIND_HUE[kind] : undefined;
           return (
@@ -243,10 +261,11 @@ export function GraphSettings(props: {
               key={kind}
               label={
                 <>
-                  <ShapeMark
-                    shape={shape}
-                    hollow={!shown && shape !== "ring"}
-                    className={hue !== undefined ? HUE_TEXT[GROUP_HUES[hue]!] : "text-subtle"}
+                  <Glyph
+                    size={12}
+                    strokeWidth={1.9}
+                    aria-hidden
+                    className={`shrink-0 ${hue !== undefined ? HUE_TEXT[GROUP_HUES[hue]!] : "text-subtle"}`}
                   />
                   <span className="truncate">{name}</span>
                   <span className="text-[12px] tabular-nums text-subtle">

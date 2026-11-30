@@ -954,6 +954,9 @@ describe("SitePreviewPage", () => {
 
     expect(await screen.findByTestId("app-view-review")).toBeTruthy();
     expect(await screen.findByText("Review this app to open it here.")).toBeTruthy();
+    expect(screen.getAllByRole("button", { name: /^Review/ })).toEqual([
+      screen.getByTestId("app-view-review"),
+    ]);
     expect(screen.queryByTestId("site-preview-frame")).toBeNull();
     expect(screen.queryByTestId("site-preview-options")).toBeNull();
     expect(appViewBridge.startSitePreview).not.toHaveBeenCalled();

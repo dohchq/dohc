@@ -205,7 +205,8 @@ describe("GraphView", () => {
     expect(screen.getAllByTestId("graph-file-row")[1]!.dataset.active).toBe("true");
     expect(screen.getByTestId("graph-canvas").dataset.nodeCount).toBe("3");
     expect(screen.getByTestId("graph-local-badge").textContent).toBe("Local");
-    expect(screen.getByTestId("graph-doc-count").textContent).toBe("5 items");
+    expect(screen.getByTestId("graph-doc-count").textContent).toBe("3 items");
+    expect(screen.getByTestId("graph-link-count").textContent).toBe("2 links");
 
     view.rerender(
       <GraphView workspaceId="ws" activePath="nowhere.md" refreshKey="0" onOpenPath={vi.fn()} />,
@@ -568,7 +569,9 @@ describe("GraphView", () => {
     await waitFor(() => expect(screen.getByTestId("graph-doc-count").textContent).toBe("3 items"));
     expect(screen.getByTestId("graph-link-count").textContent).toBe("1 link");
     // The counts truncate together in a narrow panel, so their tooltip holds both.
-    expect(screen.getByTestId("graph-doc-count").parentElement?.title).toBe("3 items · 1 link");
+    expect(screen.getByTestId("graph-doc-count").parentElement?.parentElement?.title).toBe(
+      "3 items, 1 link",
+    );
     const row = screen.getAllByTestId("graph-file-row").find((row) => row.dataset.path === "a.md")!;
     expect(row.textContent).toBe("a1");
     expect(screen.queryByText("Gathering linked mentions…")).toBeNull();

@@ -879,6 +879,10 @@ export function SitePreviewPage(props: {
               access={props.access}
               localApproval={needsPublication ? "tab" : declaresApp ? "browser" : null}
               testId={needsPublication ? "app-view-review" : "site-preview-review"}
+              hideTrigger={
+                needsPublication &&
+                (appView.state.status === "checking" || appView.state.status === "unapproved")
+              }
               disabled={versionPending}
               open={reviewOpen && !versionPending}
               forMembers={forMembers}

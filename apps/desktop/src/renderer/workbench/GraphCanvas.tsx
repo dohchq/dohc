@@ -1,4 +1,5 @@
-import { useEffect, useId, useRef } from "react";
+import { useEffect, useId, useMemo, useRef } from "react";
+import type { LucideIcon } from "lucide-react";
 import { cutText } from "@dohc/workspace-contracts/names";
 import { prefersReducedMotion } from "../reducedMotion";
 import {
@@ -30,6 +31,7 @@ export type CanvasNode = {
   title: string;
   // The kind's name, spoken because the shape only shows it.
   kind: string;
+  glyph?: LucideIcon;
   shape: GraphShape;
   degree: number;
   structural?: boolean;
@@ -101,6 +103,8 @@ const LABEL_LIMIT = 600;
 const DENSE_LINKS = 1000;
 const HAIRLINE = 0.99;
 const LABEL_HEIGHT = 15;
+const PILL_GLYPH = 16;
+const PILL_GAP = 6;
 // Labels claim space on a grid of cells this many pixels wide and high.
 const CELL = 6;
 const FADE_MS = 140;
@@ -279,6 +283,21 @@ export function createGraphRenderer(
     useCurved = false;
   let glowLayer: visuals.GlowLayer | null = null;
   const remembered = new Map<string, { x: number; y: number; label: number }>();
+  let glyphs = new Map<LucideIcon, string>();
+  const glyphImages = new Map<string, HTMLImageElement>();
+  function glyphImage(glyph: LucideIcon | undefined, color: string): HTMLImageElement | null {
+    const markup = glyph && glyphs.get(glyph);
+    if (!markup) return null;
+    const key = `${color} ${markup}`;
+    let image = glyphImages.get(key);
+    if (!image) {
+      image = new Image();
+      image.onload = () => wake();
+      image.src = `data:image/svg+xml,${encodeURIComponent(markup.replaceAll("currentColor", color))}`;
+      glyphImages.set(key, image);
+    }
+    return image.complete && image.naturalWidth > 0 ? image : null;
+  }
 
   let width = 0,
     height = 0,
@@ -1025,6 +1044,8 @@ export function createGraphRenderer(
       let fits = (shown || own || labelAlpha[i]! > 0) && drawn < LABEL_LIMIT && visibleNode(i);
       let drawPill = false,
         title = "",
+        kind = "",
+        kindW = 0,
         left = 0,
         top = 0,
         w = 0,
@@ -1036,15 +1057,20 @@ export function createGraphRenderer(
       if (fits) {
         title = shortTitle(model.nodes[i]!.title);
         w = labelWidth[i] || (labelWidth[i] = ctx.measureText(title).width);
+        if (isPill) {
+          kind = model.nodes[i]!.kind;
+          kindW = ctx.measureText(kind).width;
+        }
         const a0 = dotCol(i, -1),
           a1 = dotCol(i, 1),
           b0 = dotRow(i, -1),
           b1 = dotRow(i, 1);
         const tryTop = (candidate: number, clearDots: boolean, pill: boolean) => {
-          const pad = pill ? 4 : 0,
-            vPad = pill ? 1 : 0;
-          left = sx(i) - w / 2 - pad;
-          boxW = w + pad * 2;
+          const pad = pill ? 6 : 0,
+            vPad = pill ? 1 : 0,
+            inner = pill ? PILL_GLYPH + w + PILL_GAP + kindW : w;
+          left = sx(i) - inner / 2 - pad;
+          boxW = inner + pad * 2;
           top = candidate;
           if (
             left < 2 ||
@@ -1074,7 +1100,8 @@ export function createGraphRenderer(
             tryTop(above, true, true) ||
             tryTop(below, false, false) ||
             tryTop(above, false, false)
-          : tryTop(below, !own && i !== active, false);
+          : tryTop(below, !own && i !== active, false) ||
+            tryTop(above, !own && i !== active, false);
       }
       if (!fits) {
         labelAlpha[i] = 0;
@@ -1101,11 +1128,19 @@ export function createGraphRenderer(
         ctx.stroke();
         ctx.lineWidth = 3;
         ctx.strokeStyle = palette.bg;
+        const image = glyphImage(model.nodes[i]!.glyph, palette.label);
+        if (image) ctx.drawImage(image, left + 6, top + 1.5, 12, 12);
+        ctx.textAlign = "left";
+        ctx.fillStyle = palette.ink;
+        ctx.fillText(title, left + 6 + PILL_GLYPH, top + 1);
+        ctx.fillStyle = palette.label;
+        ctx.fillText(kind, left + 6 + PILL_GLYPH + w + PILL_GAP, top + 1);
+        ctx.textAlign = "center";
       } else {
         ctx.strokeText(title, sx(i), top + 1);
+        ctx.fillStyle = own || i === active ? palette.ink : palette.label;
+        ctx.fillText(title, sx(i), top + 1);
       }
-      ctx.fillStyle = drawPill || own || i === active ? palette.ink : palette.label;
-      ctx.fillText(title, sx(i), top + 1);
       drawn++;
     };
     if (highlight) label(lit);
@@ -1283,6 +1318,10 @@ export function createGraphRenderer(
     setApprovalSurge,
     resize,
     setVisible,
+    setGlyphs(next: Map<LucideIcon, string>) {
+      glyphs = next;
+      wake();
+    },
     setFocus(index: number) {
       focus = index;
       relight();
@@ -1372,6 +1411,11 @@ export function GraphCanvas(props: {
   const callbacks = useRef(props);
   callbacks.current = props;
   const describedId = useId();
+  const glyphsRef = useRef<HTMLSpanElement | null>(null);
+  const glyphIcons = useMemo(
+    () => [...new Set(props.nodes.flatMap((node) => (node.glyph ? [node.glyph] : [])))],
+    [props.nodes],
+  );
 
   useEffect(() => {
     const canvas = canvasRef.current;
@@ -1428,6 +1472,19 @@ export function GraphCanvas(props: {
   useEffect(() => {
     rendererRef.current?.setModel({ nodes: props.nodes, links: props.links });
   }, [props.nodes, props.links]);
+
+  useEffect(() => {
+    const marks = glyphsRef.current?.children ?? [];
+    const serializer = new XMLSerializer();
+    rendererRef.current?.setGlyphs(
+      new Map(
+        glyphIcons.map((icon, index) => [
+          icon,
+          marks[index] ? serializer.serializeToString(marks[index]) : "",
+        ]),
+      ),
+    );
+  }, [glyphIcons, props.surface]);
 
   useEffect(() => {
     rendererRef.current?.setApprovalSurge(props.approvalSurge ?? null);
@@ -1512,6 +1569,11 @@ export function GraphCanvas(props: {
         onBlur={() => props.focusIndex >= 0 && props.onFocusChange(-1)}
         className={`block touch-none select-none ${props.className}`}
       />
+      <span ref={glyphsRef} hidden>
+        {glyphIcons.map((Glyph, index) => (
+          <Glyph key={index} size={12} strokeWidth={1.9} />
+        ))}
+      </span>
       <p id={describedId} data-testid="graph-focused-node" aria-live="polite" className="sr-only">
         {describedNode ? nodeAnnouncement(describedNode) : ""}
       </p>
