@@ -585,6 +585,12 @@ export function demoUserSettings(archived: readonly string[]): DesktopUserSettin
   };
 }
 
+// The demo keeps no decisions, so a poll or question would lose its choices.
+function refuseAsk(payload: { needsDecision?: boolean; options?: string[] }): void {
+  if (payload.needsDecision || payload.options)
+    throw new Error("Polls and questions work in the dohc app. Send it as a message here.");
+}
+
 function changeChat<T>(change: (current: DemoChat) => { chat: DemoChat; value: T }): T {
   let value: T | undefined;
   commitDemo((latest) => {
@@ -819,11 +825,12 @@ const demoBridge = {
   onDirectChanged() {
     return () => {};
   },
-  async listChannelThreads(payload: { channelId: string }) {
+  async listChannelThreads(payload: { channelId: string; lane?: "posts" | "chat" }) {
     const current = chat();
+    const lane = payload.lane ?? "posts";
     return {
       threads: current.threads
-        .filter((thread) => thread.channelId === payload.channelId)
+        .filter((thread) => thread.channelId === payload.channelId && thread.lane === lane)
         .map((thread) => demoThreadRecord(current, thread)),
       viewerAuthorId,
     };
@@ -912,11 +919,12 @@ const demoBridge = {
   async createChatChannel(): Promise<never> {
     throw new Error("Groups are made in the dohc app. This page keeps the two it has.");
   },
-  async startChannelThread(payload: { channelId: string; body: string }) {
+  async startChannelThread(payload: Parameters<DohcDesktopBridge["startChannelThread"]>[0]) {
+    refuseAsk(payload);
     return changeChat((current) => {
       const posted = postDemoMessage(
         current,
-        { channelId: payload.channelId },
+        { channelId: payload.channelId, ...(payload.lane ? { lane: payload.lane } : {}) },
         "you",
         payload.body,
         Date.now(),
@@ -928,11 +936,15 @@ const demoBridge = {
       };
     });
   },
-  async sendChatMessage(payload: { threadId: string; body: string }) {
+  async sendChatMessage(payload: Parameters<DohcDesktopBridge["sendChatMessage"]>[0]) {
+    refuseAsk(payload);
     return changeChat((current) => {
       const posted = postDemoMessage(
         current,
-        { threadId: payload.threadId },
+        {
+          threadId: payload.threadId,
+          ...(payload.parentMessageId ? { parentMessageId: payload.parentMessageId } : {}),
+        },
         "you",
         payload.body,
         Date.now(),
@@ -1032,3 +1044,6 @@ export function configureDemoDesktopBridge(next: DemoBridgeContext): void {
   // method required while keeping the intentionally narrow boundary explicit.
   window.dohcDesktop = demoBridge as unknown as DohcDesktopBridge;
 }
+
+// Installed as the demo loads, so its first render reads the visitor's platform.
+if (typeof window !== "undefined") window.dohcDesktop = demoBridge as unknown as DohcDesktopBridge;

@@ -122,6 +122,14 @@ it("opens every view, a Group, the Graph tab, the Collection, and the app on the
   await waitFor(() => expect(bookingsRow()).toBeNull());
   fireEvent.click(await demo.findByRole("button", { name: "Undo" }));
   await waitFor(() => expect(bookingsRow()).toBeTruthy());
+  // lisbon-trip has posts and a Chat lane.
+  fireEvent.click(await demo.findByText("lisbon-trip"));
+  fireEvent.click(await demo.findByTestId("chats-group-lane-chat"));
+  await waitFor(() =>
+    expect(demo.getByTestId("chats-group-lane-chat").getAttribute("aria-selected")).toBe("true"),
+  );
+  show("Search");
+  show("Chats");
   fireEvent.click(await demo.findByText("bookings"));
   expect(await demo.findByPlaceholderText("What's happening in #bookings?")).toBeTruthy();
   show("Search");

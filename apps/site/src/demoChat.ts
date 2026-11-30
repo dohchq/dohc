@@ -19,17 +19,21 @@ type DemoMessage = {
   body: string;
   createdAtMs: number;
   mentions: string[];
+  // The comment this one answers, in a post's thread.
+  parentMessageId?: string;
 };
+type DemoLane = "posts" | "chat";
 type DemoThread = {
   id: string;
   channelId: string | null;
+  lane: DemoLane;
   path: string | null;
   createdAtMs: number;
   revision: number;
   read: number;
 };
 export type DemoChat = {
-  channels: Array<{ id: string; name: string; createdAtMs: number }>;
+  channels: Array<{ id: string; name: string; type: DemoLane | "both"; createdAtMs: number }>;
   threads: DemoThread[];
   messages: DemoMessage[];
   reactions: Array<{ threadId: string; messageId: string; emoji: string }>;
@@ -41,7 +45,7 @@ const MINUTE = 60_000;
 
 function seedThread(
   chat: DemoChat,
-  place: { channelId: string } | { path: string },
+  place: { channelId: string; lane?: DemoLane } | { path: string },
   posts: ReadonlyArray<[DemoPerson, string, number]>,
   now: number,
 ): void {
@@ -50,6 +54,7 @@ function seedThread(
   chat.threads.push({
     id,
     channelId: "channelId" in place ? place.channelId : null,
+    lane: ("lane" in place && place.lane) || "posts",
     path: "path" in place ? place.path : null,
     createdAtMs,
     revision: posts.length,
@@ -80,8 +85,18 @@ function message(
 export function seedDemoChat(now: number): DemoChat {
   const chat: DemoChat = {
     channels: [
-      { id: "channel-trip", name: "lisbon-trip", createdAtMs: now - 3 * 1440 * MINUTE },
-      { id: "channel-bookings", name: "bookings", createdAtMs: now - 3 * 1440 * MINUTE },
+      {
+        id: "channel-trip",
+        name: "lisbon-trip",
+        type: "both",
+        createdAtMs: now - 3 * 1440 * MINUTE,
+      },
+      {
+        id: "channel-bookings",
+        name: "bookings",
+        type: "posts",
+        createdAtMs: now - 3 * 1440 * MINUTE,
+      },
     ],
     threads: [],
     messages: [],
@@ -121,6 +136,16 @@ export function seedDemoChat(now: number): DemoChat {
     ],
     now,
   );
+  seedThread(
+    chat,
+    { channelId: "channel-trip", lane: "chat" },
+    [
+      ["jonas", "Landing 9:40 on Saturday. Anyone else on that flight?", 45],
+      ["priya", "Same one. Cottage key is under the blue pot.", 40],
+      ["mei", "Still looking at Sunday trains. Will shout once I've booked.", 20],
+    ],
+    now,
+  );
   seedThread(chat, { path: "Budget.md" }, [["sam", "Who still owes a deposit?", 120]], now);
   return chat;
 }
@@ -152,6 +177,7 @@ export function demoMessageRecord(entry: DemoMessage) {
     threadId: entry.threadId,
     body: entry.body,
     createdAtMs: entry.createdAtMs,
+    ...(entry.parentMessageId ? { parentMessageId: entry.parentMessageId } : {}),
     ...authorOf(entry.author),
   };
 }
@@ -223,6 +249,7 @@ export function demoChannelRecords(chat: DemoChat) {
       name: channel.name,
       slug: channel.name,
       kind: "channel" as const,
+      type: channel.type,
       createdAtMs: channel.createdAtMs,
       updatedAtMs: Math.max(
         channel.createdAtMs,
@@ -247,7 +274,7 @@ export function demoFeed(chat: DemoChat) {
     .flatMap((thread) => {
       const channel = chat.channels.find((each) => each.id === thread.channelId);
       const opening = threadMessages(chat, thread.id)[0];
-      if (!channel || !opening) return [];
+      if (!channel || !opening || thread.lane !== "posts") return [];
       const { id, title, createdAtMs, updatedAtMs } = demoThreadRecord(chat, thread);
       return [
         {
@@ -300,7 +327,7 @@ function touched(chat: DemoChat, threadId: string, change: (thread: DemoThread) 
 /** Adds a message to a thread, or to a new thread in a channel. */
 export function postDemoMessage(
   chat: DemoChat,
-  to: { threadId: string } | { channelId: string },
+  to: { threadId: string; parentMessageId?: string } | { channelId: string; lane?: DemoLane },
   author: DemoMessage["author"],
   body: string,
   now: number,
@@ -316,10 +343,19 @@ export function postDemoMessage(
     threadId = `thread-${now.toString(36)}-${chat.threads.length + 1}`;
     threads = [
       ...threads,
-      { id: threadId, channelId: to.channelId, path: null, createdAtMs: now, revision: 0, read: 0 },
+      {
+        id: threadId,
+        channelId: to.channelId,
+        lane: to.lane ?? "posts",
+        path: null,
+        createdAtMs: now,
+        revision: 0,
+        read: 0,
+      },
     ];
   }
   const posted = message(threadId, chat.messages.length, author, body, now);
+  if ("parentMessageId" in to && to.parentMessageId) posted.parentMessageId = to.parentMessageId;
   const count = threadMessages(chat, threadId).length + 1;
   const next = {
     ...chat,

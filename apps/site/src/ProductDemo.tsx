@@ -417,14 +417,31 @@ function ProductDemoWindow() {
     [activePath],
   );
 
-  // A changed page lands with its History moment.
-  const storeDraft = useCallback((path: string, markdown: string) => {
-    commitDemo((state) =>
-      state.pages[path] === markdown
-        ? state
-        : withFileMoment({ ...state, pages: { ...state.pages, [path]: markdown } }, path, "write"),
-    );
-  }, []);
+  // A changed page lands with its History moment. An edit to a page another
+  // tab moved or deleted is not saved, so it cannot bring the page back.
+  const storeDraft = useCallback(
+    (path: string, markdown: string, create = false) => {
+      let gone = false;
+      commitDemo((state) => {
+        if (!create && state.pages[path] === undefined) {
+          gone = true;
+          return state;
+        }
+        return state.pages[path] === markdown
+          ? state
+          : withFileMoment(
+              { ...state, pages: { ...state.pages, [path]: markdown } },
+              path,
+              "write",
+            );
+      });
+      if (gone)
+        reportFailureMessage(
+          `Couldn't save ${filename(path)}. It was moved or deleted in another tab.`,
+        );
+    },
+    [reportFailureMessage],
+  );
 
   const cancelPendingSave = useCallback(() => {
     if (saveTimer.current === null) return;
@@ -677,7 +694,7 @@ function ProductDemoWindow() {
         index += 1;
         path = `${prefix}Untitled ${index}.md`;
       }
-      storeDraft(path, newPageMarkdown(filenameStem(path)));
+      storeDraft(path, newPageMarkdown(filenameStem(path)), true);
       showDocument(path);
     },
     [emptyFolders, flushActiveDraft, showDocument, storeDraft],
@@ -685,7 +702,7 @@ function ProductDemoWindow() {
 
   const createDocumentAtPath = useCallback(
     (path: string) => {
-      storeDraft(path, newPageMarkdown(filenameStem(path)));
+      storeDraft(path, newPageMarkdown(filenameStem(path)), true);
       // Explorer calls onOpenFile immediately after the bridge resolves, before
       // React has published the new documents prop. Select it here so the new
       // file still opens in that same interaction.
@@ -767,10 +784,12 @@ function ProductDemoWindow() {
   const updateIdentity = useCallback(
     (nextFullText: string) => {
       cancelPendingSave();
-      const next = applyFrontmatter(
-        editorRef.current?.getMarkdown() ?? activeBody,
-        parseFrontmatter(nextFullText).meta,
-      );
+      // Untouched text comes from the store, which holds other tabs' edits.
+      const body = editorDirty.current
+        ? (editorRef.current?.getMarkdown() ?? activeBody)
+        : activeBody;
+      const next = applyFrontmatter(body, parseFrontmatter(nextFullText).meta);
+      editorDirty.current = false;
       storeDraft(activePath, next);
       setSaveState("saving");
       if (saveTimer.current !== null) window.clearTimeout(saveTimer.current);
@@ -1161,7 +1180,11 @@ function ProductDemoWindow() {
         workspaceStatus={<WorkspaceSyncStatus syncStatus={DEMO_SYNC_STATUS} failedSaves={0} />}
         primarySidebar={{ visible: sidebarVisible, onToggle: toggleSidebar }}
       />
-      <span className="demo-window-controls" aria-hidden>
+      <span
+        className="demo-window-controls"
+        data-mac={window.dohcDesktop?.platform === "darwin" || undefined}
+        aria-hidden
+      >
         <span className="demo-window-control" />
         <span className="demo-window-control" />
         <span className="demo-window-control" />

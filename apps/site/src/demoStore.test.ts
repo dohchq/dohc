@@ -75,4 +75,30 @@ describe("demo store", () => {
     next.invokeDemoCollection(GUESTS_DATASET_PATH, operation("read"), { limit: 5 });
     expect(listener).not.toHaveBeenCalled();
   });
+
+  it("keeps this tab's changes once the browser stops saving them", async () => {
+    const store = await freshStore();
+    store.getDemoState();
+    const setItem = vi.spyOn(Storage.prototype, "setItem").mockImplementation(() => {
+      throw new DOMException("Full", "QuotaExceededError");
+    });
+    try {
+      store.commitDemo((state) => ({ ...state, folders: ["Packing"] }));
+      store.commitDemo((state) => ({ ...state, folders: [...state.folders, "Tickets"] }));
+      window.dispatchEvent(new StorageEvent("storage", { key: "dohc-demo-workspace" }));
+      expect(store.demoStorePersists()).toBe(false);
+      expect(store.getDemoState().folders).toEqual(["Packing", "Tickets"]);
+    } finally {
+      setItem.mockRestore();
+    }
+  });
+
+  it("settles quick writes to one page into one History moment", async () => {
+    const store = await freshStore();
+    const before = store.getDemoState().history.length;
+    for (let keystroke = 0; keystroke < 3; keystroke += 1)
+      store.commitDemo((state) => store.withFileMoment(state, "Budget.md", "write"));
+    store.commitDemo((state) => store.withFileMoment(state, "Trip plan.md", "write"));
+    expect(store.getDemoState().history.length).toBe(before + 2);
+  });
 });

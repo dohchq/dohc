@@ -45,6 +45,35 @@
   pointer-events: none;
 }
 
+/* On a Mac, the traffic lights sit where the desktop leaves room for them. */
+.demo-window-controls[data-mac] {
+  right: auto;
+  left: 16px;
+  width: auto;
+  gap: 8px;
+}
+
+.demo-window-controls[data-mac] .demo-window-control {
+  width: 12px;
+  height: 12px;
+  border: 0;
+  border-radius: 9999px;
+  background: #ff5f57;
+}
+
+.demo-window-controls[data-mac] .demo-window-control:nth-child(2) {
+  background: #febc2e;
+}
+
+.demo-window-controls[data-mac] .demo-window-control:last-child {
+  background: #28c840;
+}
+
+.demo-window-controls[data-mac] .demo-window-control:last-child::before,
+.demo-window-controls[data-mac] .demo-window-control:last-child::after {
+  content: none;
+}
+
 .demo-window-control {
   width: 10px;
   height: 10px;
@@ -241,6 +270,11 @@
 
   [data-testid="titlebar"] > [aria-hidden]:last-child {
     width: 8px !important;
+  }
+
+  /* No window controls here, so no room is kept for a Mac's. */
+  [data-testid="titlebar"] {
+    padding-left: 12px !important;
   }
 
   [data-testid="collection-page"] form[role="search"] {

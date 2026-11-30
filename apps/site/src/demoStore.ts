@@ -49,6 +49,7 @@ export type DemoState = {
 };
 
 const MINUTE = 60_000;
+const SETTLE_MS = 10_000;
 
 function fileMoment(
   path: string,
@@ -176,11 +177,12 @@ export function demoStorePersists(): boolean {
 
 /**
  * Changes the workspace. It starts from what this browser saved last, so a
- * change in another tab is never overwritten. An update that returns its
- * state unchanged writes nothing.
+ * change in another tab is never overwritten. Once a save fails, this tab's
+ * own copy is the workspace. An update that returns its state unchanged
+ * writes nothing.
  */
 export function commitDemo(update: (state: DemoState) => DemoState): DemoState {
-  const latest = readSaved() ?? current();
+  const latest = (persists && readSaved()) || current();
   const next = update(latest);
   if (next === latest) return next;
   state = next;
@@ -191,7 +193,7 @@ export function commitDemo(update: (state: DemoState) => DemoState): DemoState {
 
 if (typeof window !== "undefined") {
   window.addEventListener("storage", (event) => {
-    if (event.key !== STORAGE_KEY && event.key !== null) return;
+    if (!persists || (event.key !== STORAGE_KEY && event.key !== null)) return;
     state = null;
     emit();
   });
@@ -205,12 +207,22 @@ export function withFileMoment(
   summary?: string,
 ): DemoState {
   const now = Date.now();
+  const moment = fileMoment(path, operation, author, now, next.history.length + 1, summary);
+  // Writes to one page in quick succession settle into one moment.
+  const last = next.history.at(-1);
+  const settles =
+    operation === "write" &&
+    last?.kind === "file" &&
+    last.moment.operation === "write" &&
+    last.moment.path === path &&
+    author === "you" &&
+    last.moment.personAuthorName === DEMO_PEOPLE.you.name &&
+    now - last.moment.recordedAtMs < SETTLE_MS;
   return {
     ...next,
-    history: [
-      ...next.history,
-      fileMoment(path, operation, author, now, next.history.length + 1, summary),
-    ].slice(-HISTORY_LIMIT),
+    history: settles
+      ? [...next.history.slice(0, -1), moment]
+      : [...next.history, moment].slice(-HISTORY_LIMIT),
   };
 }
 
