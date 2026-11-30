@@ -131,7 +131,7 @@ it("opens every view, a Group, the Graph tab, the Collection, and the app on the
   show("Search");
   show("Chats");
   fireEvent.click(await demo.findByText("bookings"));
-  expect(await demo.findByPlaceholderText("What's happening in #bookings?")).toBeTruthy();
+  expect(await demo.findByPlaceholderText("Post to #bookings")).toBeTruthy();
   show("Search");
   show("History");
   show("Graph");
