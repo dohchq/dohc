@@ -1344,7 +1344,7 @@ describe("Undo on an Explorer notice", () => {
     const user = userEvent.setup();
     renderShell(bridge);
     await deleteFromMenu("a.md");
-    await screen.findAllByText("Deleted a.md. It is in the system trash.");
+    await screen.findAllByText("Deleted a. It is in the system trash.");
     await user.click(screen.getByTestId("titlebar-primary-sidebar"));
     expect(screen.queryByTestId("file-tree")).toBeNull();
 
@@ -1355,7 +1355,7 @@ describe("Undo on an Explorer notice", () => {
         operationId: DELETED,
       }),
     );
-    expect(await screen.findAllByText("Restored a.md")).not.toHaveLength(0);
+    expect(await screen.findAllByText("Restored a")).not.toHaveLength(0);
   });
   it("never shows workspace A's late delete in workspace B", async () => {
     const bridge = undoBridge();
@@ -1373,7 +1373,7 @@ describe("Undo on an Explorer notice", () => {
     await act(async () =>
       deleted.resolve({ trashed: true, operationId: DELETED, undo: { available: true } }),
     );
-    expect(screen.queryByText("Deleted a.md. It is in the system trash.")).toBeNull();
+    expect(screen.queryByText("Deleted a. It is in the system trash.")).toBeNull();
   });
 
   it("never reports the answer to workspace A's Undo in workspace B", async () => {
@@ -1384,7 +1384,7 @@ describe("Undo on an Explorer notice", () => {
     const user = userEvent.setup();
     const view = render(shell(bridge, WORKSPACE));
     await deleteFromMenu("a.md");
-    await screen.findAllByText("Deleted a.md. It is in the system trash.");
+    await screen.findAllByText("Deleted a. It is in the system trash.");
     await undoFromNotices(user);
     await waitFor(() => expect(bridge.undoHistoryOperation).toHaveBeenCalledOnce());
     view.rerender(shell(bridge, OTHER_WORKSPACE));

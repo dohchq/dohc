@@ -1,3 +1,4 @@
+import { fileDisplayName } from "@dohc/workspace-contracts/kinds";
 import type { UndoHistoryOperationRefusal } from "../../ipc/bridgeContract";
 import { basenameOf, dirnameOf } from "../path";
 import type { PendingTreeChange, PendingTreeMove } from "./file-tree-optimistic";
@@ -25,12 +26,13 @@ function folderOf(path: string): string {
   return folder === "" ? TOP_LEVEL : basenameOf(folder);
 }
 
+const nameOf = (change: RecordedTreeChange["change"], path: string) =>
+  change.kind.endsWith("folder") ? basenameOf(path) : fileDisplayName(path);
+
 // Several items can mix files and folders, so they are items.
-function subject(
-  done: readonly RecordedTreeChange[],
-  path: (change: RecordedTreeChange["change"]) => string,
-): string {
-  return done.length === 1 ? basenameOf(path(done[0]!.change)) : `${done.length} items`;
+function subject(done: readonly RecordedTreeChange[]): string {
+  const change = done[0]!.change;
+  return done.length === 1 ? nameOf(change, pathOf(change)) : `${done.length} items`;
 }
 
 const pathOf = (change: RecordedTreeChange["change"]) =>
@@ -66,10 +68,10 @@ export function doneNotice(done: readonly RecordedTreeChange[]): {
   const word = operationWord(first);
   const message =
     "path" in first
-      ? `Deleted ${subject(done, pathOf)}`
+      ? `Deleted ${subject(done)}`
       : word === "rename" && done.length === 1
-        ? `Renamed ${basenameOf(first.fromPath)} to ${basenameOf(first.toPath)}`
-        : `Moved ${subject(done, pathOf)} to ${folderOf(first.toPath)}`;
+        ? `Renamed ${nameOf(first, first.fromPath)} to ${nameOf(first, first.toPath)}`
+        : `Moved ${subject(done)} to ${folderOf(first.toPath)}`;
   const refused = done.find((recorded) => !recorded.undoable);
   // Without Undo, main's reason already says where the rows are.
   if (!refused) {
@@ -89,12 +91,12 @@ export function undoRefusedNotice(
   const word = operationWord(change);
   const failed =
     word === "delete"
-      ? `dohc could not restore ${basenameOf(pathOf(change))}.`
+      ? `dohc could not restore ${nameOf(change, pathOf(change))}.`
       : word === "rename"
         ? "dohc could not undo the rename."
-        : `dohc could not move ${basenameOf(pathOf(change))} back.`;
+        : `dohc could not move ${nameOf(change, pathOf(change))} back.`;
   if (refusal.code === "unexplained") return failed;
-  const name = basenameOf(refusal.path);
+  const name = fileDisplayName(refusal.path);
   if (refusal.code === "live-page-owned") return `${failed} Stop live editing for ${name} first.`;
   return word === "move"
     ? `${failed} Move the ${name} in ${folderOf(refusal.path)} first.`
@@ -103,9 +105,9 @@ export function undoRefusedNotice(
 
 export function undoneNotice(done: readonly RecordedTreeChange[]): string {
   const first = done[0]!.change;
-  if ("path" in first) return `Restored ${subject(done, pathOf)}`;
+  if ("path" in first) return `Restored ${subject(done)}`;
   if (done.length > 1) return `Moved ${done.length} items back`;
   return operationWord(first) === "rename"
-    ? `Renamed ${basenameOf(first.toPath)} back to ${basenameOf(first.fromPath)}`
-    : `Moved ${basenameOf(first.fromPath)} back to ${folderOf(first.fromPath)}`;
+    ? `Renamed ${nameOf(first, first.toPath)} back to ${nameOf(first, first.fromPath)}`
+    : `Moved ${nameOf(first, first.fromPath)} back to ${folderOf(first.fromPath)}`;
 }

@@ -819,7 +819,7 @@ describe("Explorer Home", () => {
     );
     await waitFor(() =>
       expect(props.onNotice).toHaveBeenCalledWith(
-        "Deleted notes.md. It is in the system trash.",
+        "Deleted notes. It is in the system trash.",
         expect.any(Function),
       ),
     );

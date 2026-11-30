@@ -307,7 +307,7 @@ describe("the Explorer's menu", () => {
         relativePath: "notes.md",
       }),
     );
-    await noticeWithUndo(props, "Deleted notes.md. It is in the system trash.");
+    await noticeWithUndo(props, "Deleted notes. It is in the system trash.");
   });
 
   it("still asks in a share view, whose delete has no trash", async () => {
@@ -325,7 +325,7 @@ describe("Undo after a rename, a move or a delete", () => {
     const props = explorerProps();
     render(<Explorer {...props} />);
     await renameTo("notes.md", "ideas");
-    const undo = await noticeWithUndo(props, "Renamed notes.md to ideas.md");
+    const undo = await noticeWithUndo(props, "Renamed notes to ideas");
 
     vi.mocked(props.onPathsChanged).mockClear();
     act(() => undo());
@@ -336,7 +336,7 @@ describe("Undo after a rename, a move or a delete", () => {
       }),
     );
     await waitFor(() =>
-      expect(props.onNotice).toHaveBeenCalledWith("Renamed ideas.md back to notes.md"),
+      expect(props.onNotice).toHaveBeenCalledWith("Renamed ideas back to notes"),
     );
     expect(props.onPathsChanged).toHaveBeenCalledWith([
       expect.objectContaining({ kind: "file", fromPath: "ideas.md", toPath: "notes.md" }),
@@ -348,7 +348,7 @@ describe("Undo after a rename, a move or a delete", () => {
     render(<Explorer {...props} />);
     fireEvent.click(row("plan.md"));
     fireEvent.keyDown(row("plan.md"), { key: "Delete" });
-    const undo = await noticeWithUndo(props, "Deleted plan.md. It is in the system trash.");
+    const undo = await noticeWithUndo(props, "Deleted plan. It is in the system trash.");
     act(() => undo());
     await waitFor(() =>
       expect(bridge.undoHistoryOperation).toHaveBeenCalledWith({
@@ -356,7 +356,7 @@ describe("Undo after a rename, a move or a delete", () => {
         operationId: DELETED,
       }),
     );
-    await waitFor(() => expect(props.onNotice).toHaveBeenCalledWith("Restored plan.md"));
+    await waitFor(() => expect(props.onNotice).toHaveBeenCalledWith("Restored plan"));
   });
 
   it("shows what an immediate Undo put back once the next listing lands", async () => {
@@ -364,18 +364,18 @@ describe("Undo after a rename, a move or a delete", () => {
     const view = render(<Explorer {...props} />);
     fireEvent.click(row("plan.md"));
     fireEvent.keyDown(row("plan.md"), { key: "Delete" });
-    const undoDelete = await noticeWithUndo(props, "Deleted plan.md. It is in the system trash.");
+    const undoDelete = await noticeWithUndo(props, "Deleted plan. It is in the system trash.");
     expect(shownPaths()).not.toContain("plan.md");
     act(() => undoDelete());
-    await waitFor(() => expect(props.onNotice).toHaveBeenCalledWith("Restored plan.md"));
+    await waitFor(() => expect(props.onNotice).toHaveBeenCalledWith("Restored plan"));
     view.rerender(<Explorer {...props} files={[...props.files]} listingRequest={1} />);
     expect(shownPaths()).toContain("plan.md");
 
     await renameTo("notes.md", "ideas");
-    const undoRename = await noticeWithUndo(props, "Renamed notes.md to ideas.md");
+    const undoRename = await noticeWithUndo(props, "Renamed notes to ideas");
     act(() => undoRename());
     await waitFor(() =>
-      expect(props.onNotice).toHaveBeenCalledWith("Renamed ideas.md back to notes.md"),
+      expect(props.onNotice).toHaveBeenCalledWith("Renamed ideas back to notes"),
     );
     view.rerender(<Explorer {...props} files={[...props.files]} listingRequest={1} />);
     expect(shownPaths()).toContain("notes.md");
@@ -402,7 +402,7 @@ describe("Undo after a rename, a move or a delete", () => {
         toPath: "drafts/notes.md",
       }),
     );
-    const undo = await noticeWithUndo(props, "Moved notes.md to drafts");
+    const undo = await noticeWithUndo(props, "Moved notes to drafts");
     act(() => undo());
     await waitFor(() =>
       expect(bridge.undoHistoryOperation).toHaveBeenCalledWith({
@@ -411,7 +411,7 @@ describe("Undo after a rename, a move or a delete", () => {
       }),
     );
     await waitFor(() =>
-      expect(props.onNotice).toHaveBeenCalledWith("Moved notes.md back to Files"),
+      expect(props.onNotice).toHaveBeenCalledWith("Moved notes back to Files"),
     );
   });
 
@@ -425,7 +425,7 @@ describe("Undo after a rename, a move or a delete", () => {
     const props = explorerProps();
     render(<Explorer {...props} />);
     await renameTo("notes.md", "ideas");
-    const undo = await noticeWithUndo(props, "Renamed notes.md to ideas.md");
+    const undo = await noticeWithUndo(props, "Renamed notes to ideas");
     act(() => undo());
     await waitFor(() =>
       expect(props.onError).toHaveBeenCalledWith(
@@ -434,7 +434,7 @@ describe("Undo after a rename, a move or a delete", () => {
         expect.any(Function),
       ),
     );
-    expect(props.onNotice).not.toHaveBeenCalledWith("Renamed ideas.md back to notes.md");
+    expect(props.onNotice).not.toHaveBeenCalledWith("Renamed ideas back to notes");
 
     const retry = vi.mocked(props.onError).mock.calls[0]![2]!;
     act(() => retry());
@@ -444,7 +444,7 @@ describe("Undo after a rename, a move or a delete", () => {
       operationId: RENAMED,
     });
     await waitFor(() =>
-      expect(props.onNotice).toHaveBeenCalledWith("Renamed ideas.md back to notes.md"),
+      expect(props.onNotice).toHaveBeenCalledWith("Renamed ideas back to notes"),
     );
   });
 
@@ -465,7 +465,7 @@ describe("Undo after a rename, a move or a delete", () => {
     render(<Explorer {...props} />);
     fireEvent.click(row("plan.md"));
     fireEvent.keyDown(row("plan.md"), { key: "Delete" });
-    const undo = await noticeWithUndo(props, "Deleted plan.md. It is in the system trash.");
+    const undo = await noticeWithUndo(props, "Deleted plan. It is in the system trash.");
     act(() => undo());
     await waitFor(() =>
       expect(props.onError).toHaveBeenCalledWith(
@@ -487,11 +487,11 @@ describe("Undo after a rename, a move or a delete", () => {
     const props = explorerProps();
     render(<Explorer {...props} />);
     await renameTo("notes.md", "ideas");
-    const undo = await noticeWithUndo(props, "Renamed notes.md to ideas.md");
+    const undo = await noticeWithUndo(props, "Renamed notes to ideas");
     vi.mocked(props.onPathsChanged).mockClear();
     act(() => undo());
     await waitFor(() =>
-      expect(props.onNotice).toHaveBeenCalledWith("Renamed ideas.md back to notes.md"),
+      expect(props.onNotice).toHaveBeenCalledWith("Renamed ideas back to notes"),
     );
     expect(props.onPathsChanged).toHaveBeenCalledWith([
       expect.objectContaining({ kind: "file", fromPath: "ideas.md", toPath: "notes.md" }),
@@ -510,11 +510,11 @@ describe("Undo after a rename, a move or a delete", () => {
     const props = explorerProps();
     render(<Explorer {...props} />);
     await renameTo("notes.md", "ideas");
-    const undo = await noticeWithUndo(props, "Renamed notes.md to ideas.md");
+    const undo = await noticeWithUndo(props, "Renamed notes to ideas");
     vi.mocked(props.onPathsChanged).mockClear();
     act(() => undo());
     await waitFor(() => expect(props.onError).toHaveBeenCalledWith(reason, undefined, undefined));
-    expect(props.onNotice).not.toHaveBeenCalledWith("Renamed ideas.md back to notes.md");
+    expect(props.onNotice).not.toHaveBeenCalledWith("Renamed ideas back to notes");
     expect(props.onPathsChanged).not.toHaveBeenCalled();
   });
 
@@ -530,7 +530,7 @@ describe("Undo after a rename, a move or a delete", () => {
     const props = explorerProps();
     render(<Explorer {...props} />);
     await renameTo("notes.md", "ideas");
-    const undo = await noticeWithUndo(props, "Renamed notes.md to ideas.md");
+    const undo = await noticeWithUndo(props, "Renamed notes to ideas");
     act(() => undo());
     await waitFor(() =>
       expect(props.onError).toHaveBeenCalledWith(
@@ -560,7 +560,7 @@ describe("Undo after a rename, a move or a delete", () => {
       });
       render(<Explorer {...props} />);
       await renameTo("notes.md", "ideas");
-      const undo = await noticeWithUndo(props, "Renamed notes.md to ideas.md");
+      const undo = await noticeWithUndo(props, "Renamed notes to ideas");
       bridge.undoHistoryOperation.mockResolvedValueOnce({ ok: false, reason, refusal });
       settle.mockClear();
       act(() => undo());
@@ -585,7 +585,7 @@ describe("Undo after a rename, a move or a delete", () => {
     const props = explorerProps();
     render(<Explorer {...props} />);
     await renameTo("notes.md", "ideas");
-    const undo = await noticeWithUndo(props, "Renamed notes.md to ideas.md");
+    const undo = await noticeWithUndo(props, "Renamed notes to ideas");
     act(() => undo());
     await waitFor(() =>
       expect(props.onError).toHaveBeenCalledWith(
@@ -638,7 +638,7 @@ describe("a listing after main's answer", () => {
     const view = render(<Explorer {...props} />);
     fireEvent.click(row("plan.md"));
     fireEvent.keyDown(row("plan.md"), { key: "Delete" });
-    await noticeWithUndo(props, "Deleted plan.md. It is in the system trash.");
+    await noticeWithUndo(props, "Deleted plan. It is in the system trash.");
     expect(shownPaths()).not.toContain("plan.md");
     view.rerender(<Explorer {...props} listingRequest={2} />);
     expect(shownPaths()).toContain("plan.md");
@@ -648,7 +648,7 @@ describe("a listing after main's answer", () => {
     const props = settling();
     const view = render(<Explorer {...props} />);
     await renameTo("notes.md", "ideas");
-    await noticeWithUndo(props, "Renamed notes.md to ideas.md");
+    await noticeWithUndo(props, "Renamed notes to ideas");
     view.rerender(
       <Explorer
         {...props}
@@ -668,7 +668,7 @@ describe("a listing after main's answer", () => {
     const view = render(<Explorer {...props} />);
     fireEvent.click(row("plan.md"));
     fireEvent.keyDown(row("plan.md"), { key: "Delete" });
-    await noticeWithUndo(props, "Deleted plan.md. It is in the system trash.");
+    await noticeWithUndo(props, "Deleted plan. It is in the system trash.");
     view.rerender(<Explorer {...props} listingRequest={2} />);
     expect(shownPaths()).not.toContain("plan.md");
     view.rerender(

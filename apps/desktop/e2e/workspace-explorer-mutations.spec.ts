@@ -66,7 +66,7 @@ test("Explorer creates, renames, deletes from its menu, and undoes the delete", 
     await expect.poll(() => pathExists(join(temp.rootPath, "Research", "notes.md"))).toBe(false);
     await expect.poll(() => pathExists(join(temp.rootPath, "Research", "plan.md"))).toBe(true);
     const notice = page.getByTestId("workspace-shell-notice");
-    await expect(notice).toContainText("Renamed notes.md to plan.md");
+    await expect(notice).toContainText("Renamed notes to plan");
     await expect(notice.getByRole("button", { name: "Undo" })).toBeVisible();
 
     const menu = page.getByTestId("explorer-menu");
@@ -83,11 +83,11 @@ test("Explorer creates, renames, deletes from its menu, and undoes the delete", 
     await expect(page.getByTestId("delete-confirm")).toHaveCount(0);
     await expect(renamed).toHaveCount(0);
     await expect.poll(() => pathExists(join(temp.rootPath, "Research", "plan.md"))).toBe(false);
-    await expect(notice).toContainText("Deleted plan.md");
+    await expect(notice).toContainText("Deleted plan");
     await notice.getByRole("button", { name: "Undo" }).click();
     await expect(renamed).toBeVisible();
     await expect.poll(() => pathExists(join(temp.rootPath, "Research", "plan.md"))).toBe(true);
-    await expect(notice).toContainText("Restored plan.md");
+    await expect(notice).toContainText("Restored plan");
   } finally {
     await cleanupDesktopWorkspace(desktop, temp);
   }

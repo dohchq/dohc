@@ -14,7 +14,7 @@ export interface DataGridColumn {
   cell: string;
 }
 
-// Numbers read down a column: right-aligned, mono, tabular. The table sets
+// Numbers read down a column: right-aligned and tabular. The table sets
 // these per number column, and each cell reads its own column's values, so a
 // column that starts or stops holding numbers changes one table style and
 // renders no row again. An unset value inherits the table's.
@@ -25,8 +25,6 @@ function numberColumns(columns: readonly DataGridColumn[]): CSSProperties {
   columns.forEach(({ numeric }, column) => {
     if (!numeric) return;
     style[columnVar("align", column)] = "right";
-    style[columnVar("font", column)] = "var(--font-mono)";
-    style[columnVar("size", column)] = "12px";
     style[columnVar("figures", column)] = "tabular-nums";
   });
   return style;
@@ -41,8 +39,6 @@ const headerStyle = (column: number) =>
 const cellStyle = (column: number) =>
   (cellStyles[column] ??= {
     textAlign: `var(${columnVar("align", column)})` as CSSProperties["textAlign"],
-    fontFamily: `var(${columnVar("font", column)})`,
-    fontSize: `var(${columnVar("size", column)})`,
     fontVariantNumeric: `var(${columnVar("figures", column)})`,
   });
 
@@ -148,7 +144,7 @@ export function DataGridGutter({
   return (
     <td
       {...props}
-      className={`sticky left-0 z-[1] h-7 ${wide ? "w-10" : "w-8"} border-t border-line bg-bg py-0 pl-0 pr-2 text-right font-mono text-[11px] text-subtle transition-colors duration-75 group-hover/row:bg-[image:linear-gradient(var(--dohc-hover),var(--dohc-hover))] ${className ?? ""}`}
+      className={`sticky left-0 z-[1] h-7 ${wide ? "w-10" : "w-8"} border-t border-line bg-bg py-0 pl-0 pr-2 text-right text-[11px] tabular-nums text-subtle transition-colors duration-75 group-hover/row:bg-[image:linear-gradient(var(--dohc-hover),var(--dohc-hover))] ${className ?? ""}`}
     >
       {action ? (
         <span className="inline-grid items-center justify-items-end align-middle">
@@ -185,18 +181,16 @@ export function DataGridCell({
   );
 }
 
-// Measures a cell's text as the grid draws it: 12px mono for numbers, 13px
-// sans otherwise. Where no canvas can measure (a test DOM), it counts
-// characters.
+// Measures a cell's text as the grid draws it, in 13px sans. A number's
+// tabular figures are each as wide as a zero. Where no canvas can measure (a
+// test DOM), it counts characters.
 export function cellMeasure(numeric: boolean): (text: string) => number {
   const context =
     typeof OffscreenCanvas === "undefined" ? null : new OffscreenCanvas(1, 1).getContext("2d");
   if (!context) return (text) => text.length;
   const root = getComputedStyle(document.documentElement);
-  context.font = numeric
-    ? `12px ${root.getPropertyValue("--font-mono")}`
-    : `13px ${root.getPropertyValue("--font-sans")}`;
-  return (text) => context.measureText(text).width;
+  context.font = `13px ${root.getPropertyValue("--font-sans")}`;
+  return (text) => context.measureText(numeric ? text.replace(/\d/g, "0") : text).width;
 }
 
 // Sets each column's width from its text, at least 64px and at most 320px,
