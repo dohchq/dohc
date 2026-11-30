@@ -124,7 +124,8 @@ function transportLost(): Error {
     code: "transport-error",
   });
 }
-let captureErrors: string[] = [];
+let captureErrors: string[];
+let onCaptureError: (context: string) => void;
 let busyOutsideCapture: {
   path: string;
   text: string;
@@ -140,6 +141,7 @@ let sessions: EngineWorkspaceSessions;
 let capture: ReturnType<typeof createWorkspaceEngineCapture>;
 
 function daemonSessions(): EngineWorkspaceSessions {
+  const fixtureRoot = root;
   const client: EngineDaemonClient & EngineTransport = {
     close: () => undefined,
     get helloAck() {
@@ -152,6 +154,7 @@ function daemonSessions(): EngineWorkspaceSessions {
       return ydoc.onEvent(handler);
     },
     async sendRequest(request: Request): Promise<Response> {
+      if (root !== fixtureRoot) throw transportLost();
       requests.push(request);
       if (busyOutsideCapture && request.method === "watcher.status") {
         const ready = daemonCaptureLifecycleAnswer(request)!;
@@ -386,7 +389,9 @@ beforeEach(async () => {
   servedClaim = "owner-claim";
   resyncCount = 0;
   lostResyncs = new Set();
-  captureErrors = [];
+  const errors: string[] = [];
+  captureErrors = errors;
+  onCaptureError = (context) => errors.push(context);
   busyOutsideCapture = null;
   recordUpdateDelayMs = 0;
   versioned = new VersionedLoopbackEngine();
@@ -419,7 +424,7 @@ beforeEach(async () => {
     rootPath: root,
     attachmentId: ATTACHMENT_ID,
     rustEngineSessions: sessions,
-    onError: (context) => captureErrors.push(context),
+    onError: onCaptureError,
   });
 });
 
@@ -780,7 +785,7 @@ it("settles live edits into Markdown before stopping sync and permits local edit
         rootPath: root,
         attachmentId: ATTACHMENT_ID,
         rustEngineSessions: sessions,
-        onError: (context) => captureErrors.push(context),
+        onError: onCaptureError,
       });
     },
     collectionsWaiting: async () => false,
@@ -1060,7 +1065,7 @@ it("releases a verified synced document and reports changed-on-disk after a term
   ydoc.markSessionReplicated(ydoc.activeSessionIds()[0]!);
   states.length = 0;
   tokens.length = 0;
-  captureErrors = [];
+  captureErrors.length = 0;
   const outside = "# Solo\n\nEdited in another app.\n";
   await writeFile(join(root, PATH), outside, "utf8");
   // Daemon capture can move the durable head while the desktop lease is live.
@@ -1103,7 +1108,7 @@ async function captureKeepingDrafts(): Promise<string[]> {
     rootPath: root,
     attachmentId: ATTACHMENT_ID,
     rustEngineSessions: sessions,
-    onError: (context) => captureErrors.push(context),
+    onError: onCaptureError,
     preserveUnsentState: async ({ doc }) => {
       drafts.push(documentMarkdown(Y.encodeStateAsUpdate(doc)));
       return "draft";
@@ -1154,12 +1159,12 @@ it("still throws when an ordinary settle failure fails the close", async () => {
   typeIntoBody(editor, "Typed in dohc.");
   await session.settleNow();
   states.length = 0;
-  captureErrors = [];
+  captureErrors.length = 0;
 
   settleRefusal = wireRefusal("persist-failed", "INTERNAL");
   await expect(session.settleNow()).rejects.toThrow("persist-failed");
   states.length = 0;
-  captureErrors = [];
+  captureErrors.length = 0;
   await expect(session.close()).rejects.toThrow(/released, but its pre-close settle failed/);
 
   expect(states.at(-1)).toBe("error");
@@ -1181,7 +1186,7 @@ it("reports file-locked, not error, for a lock refusal", async () => {
   typeIntoBody(editor, "Typed in dohc.");
   await session.settleNow();
   states.length = 0;
-  captureErrors = [];
+  captureErrors.length = 0;
 
   settleRefusal = wireRefusal("file-locked", "OVERLOADED");
   await expect(session.settleNow()).rejects.toThrow("file-locked");
@@ -1225,7 +1230,7 @@ it("stays on settling for a busy engine store, because the retry is coming", asy
   typeIntoBody(editor, "Typed in dohc.");
   await session.settleNow();
   states.length = 0;
-  captureErrors = [];
+  captureErrors.length = 0;
 
   settleRefusal = wireRefusal("engine-store-busy", "OVERLOADED");
   await expectBusyBudgetFailure(() => session.settleNow());
@@ -1251,7 +1256,7 @@ it("keeps the close loud when the file still holds this document's bytes", async
   typeIntoBody(editor, "Typed in dohc.");
   await session.settleNow();
   states.length = 0;
-  captureErrors = [];
+  captureErrors.length = 0;
 
   typeIntoBody(editor, "More typing in dohc.");
   settleRefusal = wireRefusal("conflict-stale-target");
@@ -1259,7 +1264,7 @@ it("keeps the close loud when the file still holds this document's bytes", async
   expect(states.at(-1)).toBe("error");
   expect(onChangedOutside).not.toHaveBeenCalled();
   states.length = 0;
-  captureErrors = [];
+  captureErrors.length = 0;
   await expect(session.close()).rejects.toThrow(/released, but its pre-close settle failed/);
 
   expect(states).toEqual(["settling", "error"]);
@@ -1373,7 +1378,7 @@ it("duplicates the latest queued edit from a settled new page", async () => {
     rootPath: root,
     attachmentId: ATTACHMENT_ID,
     rustEngineSessions: sessions,
-    onError: (context) => captureErrors.push(context),
+    onError: onCaptureError,
     openRustYDocProviderSession: async (options) => {
       const provider = await openEngineYdocProviderSession(options);
       const apply = provider.applyLocalUpdate.bind(provider);
@@ -1700,7 +1705,7 @@ it("merges an agent's edit with typing the editor had not sent yet, through a re
     ensureCaptureFor: async () => undefined,
     isSharedView: () => false,
     resolveDocumentPath: async (_workspace, path) => path,
-    onError: (message) => captureErrors.push(message),
+    onError: onCaptureError,
   });
   const opened = await ipc.open(sender, {
     workspaceId: WORKSPACE_ID,
@@ -1942,7 +1947,7 @@ it.each([
         checkpointKeys.push(checkpoint.updates.map((update) => update.requestId));
       },
       retireTypingCheckpoint: retire,
-      onError: (context) => captureErrors.push(context),
+      onError: onCaptureError,
     });
     const session = await capture.openYDocSession({ path: PATH, onRemoteUpdate() {} });
     busyRecordAttempts = 3;
@@ -1984,7 +1989,7 @@ it("retires a busy refusal's typing checkpoint once the engine records the resen
       written.push(checkpoint.text);
     },
     retireTypingCheckpoint: retire,
-    onError: (context) => captureErrors.push(context),
+    onError: onCaptureError,
   });
   const session = await capture.openYDocSession({ path: PATH, onRemoteUpdate() {} });
   const editor = mirrorEditor(session);
@@ -2304,7 +2309,7 @@ it("quit eviction waits for the active typing checkpoint writer and its queued r
       retiring.resolve();
       await finishRetirement.promise;
     },
-    onError: (context) => captureErrors.push(context),
+    onError: onCaptureError,
   });
   const session = await capture.openYDocSession({ path: PATH, onRemoteUpdate() {} });
   const editor = mirrorEditor(session);
@@ -2418,7 +2423,7 @@ it("successful eviction stays closed when checkpoint retirement fails", async ()
       await finishWrite.promise;
     },
     retireTypingCheckpoint: retire,
-    onError: (context) => captureErrors.push(context),
+    onError: onCaptureError,
   });
   const session = await capture.openYDocSession({ path: PATH, onRemoteUpdate() {} });
   const editor = mirrorEditor(session);
@@ -2475,9 +2480,10 @@ it("pauses an open editor behind the typing it already handed over, then shows t
       ...(await openEngineYdocProviderSession(options)),
       ownerBound: false,
     }),
-    onError: (context) => captureErrors.push(context),
+    onError: onCaptureError,
   });
-  const replacements = vi.fn();
+  const replaced = deferred();
+  const replacements = vi.fn(replaced.resolve);
   const session = await capture.openYDocSession({
     path: PATH,
     onRemoteUpdate() {},
@@ -2494,7 +2500,8 @@ it("pauses an open editor behind the typing it already handed over, then shows t
       }),
     ).resolves.toBe("paused");
     expect(recordedAtPause[0]).toContain("Typed before the pause.");
-    await vi.waitFor(() => expect(replacements).toHaveBeenCalledOnce());
+    await replaced.promise;
+    expect(replacements).toHaveBeenCalledOnce();
     expect(documentMarkdown(Y.encodeStateAsUpdate(session.doc))).toContain(
       "Typed before the pause.",
     );
@@ -2516,7 +2523,7 @@ it("hands typing that reached it during the pause to late, with what it builds o
       ...(await openEngineYdocProviderSession(options)),
       ownerBound: false,
     }),
-    onError: (context) => captureErrors.push(context),
+    onError: onCaptureError,
   });
   const replacements = vi.fn();
   const session = await capture.openYDocSession({
@@ -2565,7 +2572,7 @@ it("hands typing during the pause to late when live editing ended but the answer
       ...(await openEngineYdocProviderSession(options)),
       ownerBound: false,
     }),
-    onError: (context) => captureErrors.push(context),
+    onError: onCaptureError,
   });
   const replacements = vi.fn();
   const session = await capture.openYDocSession({
