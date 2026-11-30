@@ -248,7 +248,7 @@ async function fixture(
     });
     const head = base.storage.db
       .prepare(
-        "SELECT publication_id FROM sync_relay_app_publications WHERE audience='owner' AND active=1 AND owner_state IN ('pending','current') ORDER BY owner_state='pending' DESC LIMIT 1",
+        "SELECT publication_id FROM sync_relay_app_publications WHERE audience='owner' AND active=1 AND owner_state IN ('pending','current') ORDER BY owner_state='pending' DESC, created_at_ms DESC, rowid DESC LIMIT 1",
       )
       .get();
     const result = base.storage.publishAppPublication({
@@ -2928,7 +2928,7 @@ it("lets every member read the sharing switch and only the Owner and Admins chan
   });
 });
 
-it("opens an Owner Publication only on its owner's phone, makes a version current only once its Collections are bound, and keeps a running launch through a replacement", async () => {
+it("binds Collections before an owner can review an update and retires the old launch on phone approval", async () => {
   const f = await memberFixture();
   const version = (operationIds: string[]) =>
     f.publishWith(
@@ -3004,11 +3004,16 @@ it("opens an Owner Publication only on its owner's phone, makes a version curren
   expect((await add(launch, app, "while-pending")).revision).toBeGreaterThan(0);
   f.host.bindPublication(desktop, { workspaceId: "w", publicationId: newest });
   expect(await catalog()).toContain(newest);
+  expect(await catalog()).toContain(app);
+  expect((await add(launch, app, "while-reviewable")).revision).toBeGreaterThan(0);
+  await expect(open(newest)).rejects.toMatchObject({ code: "conflict" });
+  await run("appApprove", { publicationId: newest, authorityRevision: 1 });
   expect(await catalog()).not.toContain(app);
   expect(() => f.host.bindPublication(desktop, { workspaceId: "w", publicationId: app })).toThrow(
     expect.objectContaining({ code: "conflict" }),
   );
-  expect((await add(launch, app, "still-open")).revision).toBeGreaterThan(0);
+  await expect(add(launch, app, "after-approval")).rejects.toMatchObject({ code: "not_found" });
+  expect((await add(await open(newest), newest, "updated")).revision).toBeGreaterThan(0);
   await expect(run("appReview", { publicationId: app })).rejects.toMatchObject({
     code: "not_found",
   });
@@ -3065,8 +3070,9 @@ it("keeps staged owner versions in order, keeps a running launch on a version se
   expect(() => version([id(5), id(6)], a)).toThrow(conflict);
   bind(c);
   expect(await catalog()).toContain(c);
-  expect(await catalog()).not.toContain(a);
+  expect(await catalog()).toContain(a);
   expect(version([id(5), id(6), id(7)], c)).toBe(a);
+  expect(await catalog()).not.toContain(c);
   const added = await f.host.invoke(launch, {
     workspaceId: "w",
     datasetId: memberRevision.datasetId,
@@ -3078,13 +3084,15 @@ it("keeps staged owner versions in order, keeps a running launch on a version se
     access: { kind: "app", appId: a },
   });
   expect(added.revision).toBeGreaterThan(0);
+  const pending = version([id(5)], a);
   f.storage.withdrawAppPublication({
     workspaceId: "w",
-    publicationId: c,
+    publicationId: pending,
     ownerUserId: "owner",
     expectedAuthorityRevision: 1,
   });
   expect(() => bind(a)).toThrow(expect.objectContaining({ code: "not_found" }));
+  expect(() => bind(pending)).toThrow(expect.objectContaining({ code: "not_found" }));
   expect(await catalog()).not.toContain(a);
 });
 

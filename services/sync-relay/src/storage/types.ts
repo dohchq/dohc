@@ -1304,7 +1304,7 @@ export interface SyncRelayStorage {
   ): ReturnType<typeof import("./publications").listLinkAppPublications>;
   withdrawAppPublication(
     input: import("./publications").WithdrawAppPublicationInput,
-  ): import("./publications").AppPublicationState;
+  ): ReturnType<typeof import("./publications").withdrawAppPublication>;
   disableAppPublication(
     input: import("./publications").DisableAppPublicationInput,
   ): import("./publications").AppPublicationTakedownResult;

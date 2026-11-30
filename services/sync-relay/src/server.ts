@@ -1466,6 +1466,7 @@ export function createSyncRelayHandler({
     storage,
     limits: appPublicationLimits,
     collectionsEnabled: appCollectionPolicy !== undefined,
+    endShareWebLaunches: endShareWebAppLaunches,
     nowMs,
   });
   const respondToMemberApps = datasetHost

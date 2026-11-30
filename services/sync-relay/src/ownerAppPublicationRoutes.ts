@@ -46,6 +46,7 @@ export function createOwnerAppPublicationRoutes(options: {
   storage: SyncRelayStorage;
   limits?: AppPublicationLimits;
   collectionsEnabled?: boolean;
+  endShareWebLaunches?(launchHashes: readonly string[]): void;
   nowMs(): number;
 }) {
   const limits = options.limits && { ...options.limits };
@@ -178,17 +179,20 @@ export function createOwnerAppPublicationRoutes(options: {
       }
       if (route.action === "reactivate" && storage.readAppPublication(lookup!).candidate.external)
         await desktopOnly(fromDesktop);
+      if (route.action === "withdraw") {
+        const { publication, launchHashes } = storage.withdrawAppPublication({
+          ...lookup!,
+          expectedAuthorityRevision: Number(input.expectedAuthorityRevision),
+        });
+        if (launchHashes.length) options.endShareWebLaunches?.(launchHashes);
+        return response(publication);
+      }
       return response(
-        route.action === "withdraw"
-          ? storage.withdrawAppPublication({
-              ...lookup!,
-              expectedAuthorityRevision: Number(input.expectedAuthorityRevision),
-            })
-          : storage.reactivateAppPublication({
-              ...lookup!,
-              expectedAuthorityRevision: Number(input.expectedAuthorityRevision),
-              agent,
-            }),
+        storage.reactivateAppPublication({
+          ...lookup!,
+          expectedAuthorityRevision: Number(input.expectedAuthorityRevision),
+          agent,
+        }),
       );
     }
     const audience =

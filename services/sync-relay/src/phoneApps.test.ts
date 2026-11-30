@@ -5,6 +5,8 @@ import type { AccountSessions } from "@dohc/workspace-auth/session";
 import type { AppBackendAuth } from "./appBackendAuthority";
 import type { RelayDatasetHost } from "./datasetHost";
 import type { StorageContext } from "./storage/context";
+import { activateOwnerPublication } from "./storage/publications";
+import { PHONE_APP_APPROVALS, phoneAppApproval } from "./storage/phoneApps";
 import { hasRelayWriteObservers } from "./relayWriteChanges";
 import {
   claimWorkspace,
@@ -54,7 +56,7 @@ interface Answer {
   result: {
     grant: string;
     approvalId: string;
-    apps: Array<{ approved: boolean }>;
+    apps: Array<{ publicationId: string; approved: boolean }>;
     [key: string]: unknown;
   };
 }
@@ -185,7 +187,12 @@ async function relay() {
   ) as unknown as RelayDatasetHost;
   const h = testHandler(storage, {
     nowMs: () => now,
-    resolvePhoneCapableAccountSession: resolveTestAccountSession,
+    resolvePhoneCapableAccountSession: async (request) => {
+      const session = await resolveTestAccountSession(request);
+      return session.clientKind === "phone" && session.userId === "ana-second"
+        ? { ...session, userId: "ana" }
+        : session;
+    },
     accountSessions: sessions,
     appPublicationLimits: limits,
     relayExchangeKey: EXCHANGE_KEY,
@@ -264,9 +271,9 @@ async function relay() {
   const grantFor = async (revision = 1, app = publicationId) =>
     (await op("phone:ana", "appLaunch", { publicationId: app, authorityRevision: revision })).body
       .result.grant;
-  const redeem = async (grantValue: string, app = publicationId) => {
+  const redeem = async (grantValue: string, app = publicationId, host = "a".repeat(48)) => {
     const response = await shareWeb("redeem", {
-      body: { grant: grantValue, launchHost: `${"a".repeat(48)}.apps.test` },
+      body: { grant: grantValue, launchHost: `${host}.apps.test` },
       app,
     });
     return response.ok ? ((await response.json()) as { launchId: string }).launchId : null;
@@ -277,6 +284,27 @@ async function relay() {
   };
   const descriptor = async (launchId: string, app = publicationId) =>
     (await shareWeb("descriptor", { launchId, app })).status;
+  const uploadOwner = (
+    sourceRevision: string,
+    expectedCurrentPublicationId: string | null = null,
+    capabilities: AppPublicationCandidate["capabilities"] = [],
+  ) =>
+    h(
+      request(
+        "ana",
+        "/sync/trip/app-publications",
+        jsonBody({
+          audience: "owner",
+          candidate: { ...candidate(capabilities), sourceRevision },
+          expectedCurrentPublicationId,
+        }),
+      ),
+    );
+  const publishOwner = async (...args: Parameters<typeof uploadOwner>) => {
+    const response = await uploadOwner(...args);
+    expect(response.status).toBe(200);
+    return ((await response.json()) as { publicationId: string }).publicationId;
+  };
   return {
     h,
     storage,
@@ -291,6 +319,24 @@ async function relay() {
     redeem,
     launch,
     descriptor,
+    uploadOwner,
+    publishOwner,
+    activateOwner(publicationId: string) {
+      const context = storage as StorageContext;
+      context.tx(() => activateOwnerPublication(context, publicationId, now));
+    },
+    ownerPage: async () =>
+      (await h(request("ana", "/sync/trip/app-publications?audience=owner"))).json(),
+    withdraw: (id: string) =>
+      h(
+        request(
+          "ana",
+          `/sync/trip/app-publications/${id}/withdraw`,
+          jsonBody({
+            expectedAuthorityRevision: 1,
+          }),
+        ),
+      ),
     revoked,
     ended,
     hostCalls,
@@ -316,6 +362,7 @@ it("lists, reviews and shows the source of the owner's published apps, and nothi
         publicationId: r.publicationId,
         audience: "link",
         authorityRevision: 1,
+        createdAtMs: 2_000,
         appRoot: "docs/app",
         sourceRevision: "1".repeat(64),
         approved: false,
@@ -384,6 +431,175 @@ it("lists, reviews and shows the source of the owner's published apps, and nothi
     expect((await r.op("phone:ana", operation, args)).status, operation).toBe(404);
 });
 
+it("keeps the approved private app running through rapid uploads, then retires it when its update is approved", async () => {
+  const r = await relay();
+  const first = await r.publishOwner("1".repeat(64), null, [capability]);
+  const review = (id: string) => r.op("phone:ana", "appReview", { publicationId: id });
+  const launch = (id: string) =>
+    r.op("phone:ana", "appLaunch", { publicationId: id, authorityRevision: 1 });
+  expect((await r.approve(1, first)).status).toBe(404);
+  r.activateOwner(first);
+  expect((await review(first)).body.result).not.toHaveProperty("capabilityChange");
+  expect((await launch(first)).status).toBe(409);
+  expect(
+    (await r.op("user:ana", "appApprove", { publicationId: first, authorityRevision: 1 })).status,
+  ).toBe(404);
+  const firstLaunch = await r.launch(first);
+  expect(await r.descriptor(firstLaunch, first)).toBe(200);
+  const unusedGrant = await r.grantFor(1, first);
+
+  const second = await r.publishOwner("2".repeat(64), first, [capability]);
+  expect(await r.ownerPage()).toMatchObject({
+    publications: expect.arrayContaining([
+      expect.objectContaining({ publicationId: first, ownerState: "current" }),
+      expect.objectContaining({ publicationId: second, ownerState: "pending" }),
+    ]),
+  });
+  r.activateOwner(second);
+  expect((await launch(first)).status).toBe(200);
+  expect((await review(second)).body.result.capabilityChange).toEqual({
+    unchanged: true,
+    previousPublicationId: first,
+    addedDatasetIds: [],
+    changedDatasetIds: [],
+    addedOperationNames: {},
+  });
+  const changed = { ...capability, revisionSha256: "f".repeat(64) };
+  const third = await r.publishOwner("3".repeat(64), second, [changed]);
+  r.activateOwner(third);
+  expect((await r.uploadOwner("4".repeat(64), first)).status).toBe(409);
+  expect((await review(second)).status).toBe(404);
+  expect((await launch(third)).status).toBe(409);
+  expect((await launch(first)).status).toBe(200);
+  expect(await r.descriptor(firstLaunch, first)).toBe(200);
+  expect(r.ended).toEqual([]);
+  expect(await r.ownerPage()).toMatchObject({
+    publications: [
+      expect.objectContaining({
+        publicationId: third,
+        ownerState: "current",
+        createdAtMs: 2_000,
+      }),
+    ],
+  });
+  expect((await r.op("phone:ana", "apps", {})).body.result.apps).toEqual(
+    expect.arrayContaining([
+      expect.objectContaining({
+        publicationId: first,
+        audience: "owner",
+        approved: true,
+        createdAtMs: 2_000,
+      }),
+      expect.objectContaining({
+        publicationId: third,
+        audience: "owner",
+        approved: false,
+        createdAtMs: 2_000,
+      }),
+    ]),
+  );
+  expect((await review(third)).body.result.capabilityChange).toEqual({
+    unchanged: false,
+    previousPublicationId: first,
+    addedDatasetIds: [],
+    changedDatasetIds: [capability.datasetId],
+    addedOperationNames: {},
+  });
+  expect((await review(r.publicationId)).body.result).not.toHaveProperty("capabilityChange");
+  expect(
+    (await r.op("phone:ana-second", "appApprove", { publicationId: first, authorityRevision: 1 }))
+      .status,
+  ).toBe(200);
+  expect((await r.approve(1, third)).status).toBe(200);
+  expect(r.ended).toEqual([digest(firstLaunch)]);
+  expect(await r.descriptor(firstLaunch, first)).toBe(404);
+  expect(await r.redeem(unusedGrant, first)).toBeNull();
+  expect(
+    phoneAppApproval(r.storage, { userId: "ana", workspaceId: "trip", publicationId: first }),
+  ).toBeNull();
+  expect(
+    (await r.op("phone:ana-second", "appApprove", { publicationId: first, authorityRevision: 1 }))
+      .status,
+  ).toBe(404);
+  expect(await r.descriptor(await r.launch(third), third)).toBe(200);
+});
+
+it("ends launches on copies replaced before the Relay upgraded when their successor is approved", async () => {
+  const r = await relay();
+  const { db } = r.storage as StorageContext;
+  const replaced = db.prepare(
+    "UPDATE sync_relay_app_publications SET owner_state='replaced' WHERE publication_id=?",
+  );
+  const first = await r.publishOwner("1".repeat(64));
+  const firstLaunch = await r.launch(first);
+  const second = await r.publishOwner("2".repeat(64), first);
+  replaced.run(first);
+  db.prepare(`INSERT INTO ${PHONE_APP_APPROVALS} VALUES (?, 'ana', 'trip', ?, 1, 2000)`).run(
+    "b".repeat(32),
+    second,
+  );
+  const secondLaunch = (await r.redeem(await r.grantFor(1, second), second, "b".repeat(48)))!;
+  const third = await r.publishOwner("3".repeat(64), second);
+  replaced.run(second);
+  const launches = [
+    [first, firstLaunch],
+    [second, secondLaunch],
+  ] as const;
+  for (const [publication, launch] of launches)
+    expect(await r.descriptor(launch, publication)).toBe(200);
+  const review = await r.op("phone:ana", "appReview", { publicationId: third });
+  expect(review.body.result).not.toHaveProperty("capabilityChange");
+  expect((await r.approve(1, third)).status).toBe(200);
+  for (const [publication, launch] of launches) {
+    expect(await r.descriptor(launch, publication)).toBe(404);
+    expect(
+      phoneAppApproval(r.storage, {
+        userId: "ana",
+        workspaceId: "trip",
+        publicationId: publication,
+      }),
+    ).toBeNull();
+  }
+  expect(r.ended.sort()).toEqual([digest(firstLaunch), digest(secondLaunch)].sort());
+});
+
+it.each(["revoke", "withdraw", "takedown"] as const)(
+  "ends an open retained copy on %s",
+  async (action) => {
+    const r = await relay();
+    const first = await r.publishOwner("1".repeat(64));
+    const launched = await r.launch(first);
+    const next = await r.publishOwner("2".repeat(64), first);
+    const pending = await r.publishOwner("3".repeat(64), next, [capability]);
+    expect(await r.descriptor(launched, first)).toBe(200);
+    if (action === "withdraw") {
+      expect((await r.withdraw(pending)).status).toBe(200);
+      expect((await r.withdraw(next)).status).toBe(200);
+    } else if (action === "revoke") {
+      expect(
+        (await r.op("phone:ana-second", "appRevoke", { publicationId: first })).body.result,
+      ).toEqual({ revoked: true });
+    } else {
+      r.storage.disableAppPublication({
+        publicationId: first,
+        reason: "Test takedown",
+        nowMs: r.tick(1),
+      });
+      expect((await r.uploadOwner("4".repeat(64), pending)).status).toBe(409);
+    }
+    expect(await r.descriptor(launched, first)).toBe(404);
+    expect((await r.approve(1, first)).status).toBe(404);
+    if (action !== "takedown") expect(r.ended).toEqual([digest(launched)]);
+    expect(
+      (await r.op("phone:ana", "apps", {})).body.result.apps.map((app) => app.publicationId),
+    ).toEqual((action === "withdraw" ? [r.publicationId] : [r.publicationId, next]).sort());
+    if (action === "withdraw") {
+      expect(await r.ownerPage()).toEqual({ publications: [], nextCursor: null });
+      expect((await r.approve(1, next)).status).toBe(404);
+    }
+  },
+);
+
 it("lists and launches an app that requests nothing in the workspace, and serves it only its files", async () => {
   const r = await relay();
   const app = r.publish([]);
@@ -393,6 +609,7 @@ it("lists and launches an app that requests nothing in the workspace, and serves
     publicationId: app,
     audience: "link",
     authorityRevision: 1,
+    createdAtMs: 2_000,
     appRoot: "docs/app",
     sourceRevision: "1".repeat(64),
     approved: false,

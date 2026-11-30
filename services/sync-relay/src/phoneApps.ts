@@ -1,5 +1,8 @@
 import { createHash, randomBytes } from "node:crypto";
-import type { AppPublicationLimits } from "@dohc/security-contract/app-publication";
+import {
+  diffAppCapabilities,
+  type AppPublicationLimits,
+} from "@dohc/security-contract/app-publication";
 import { readBoundedJson } from "@dohc/service-http";
 import type { AccountSession, AccountSessions } from "@dohc/workspace-auth/session";
 import { hiddenFile } from "./accountFeed";
@@ -17,6 +20,7 @@ import {
   workspaceAppPage,
 } from "./storage/memberApps";
 import {
+  approvedOwnerAppPredecessor,
   approvePhoneApp,
   endPhoneAppLaunches,
   issuePhoneAppGrant,
@@ -360,12 +364,14 @@ export function createPhoneApps(options: {
           publicationId: string;
           audience: "link" | "workspace" | "owner";
           authorityRevision: number;
+          createdAtMs: number;
           appRoot: string;
           sourceRevision: string;
         }) => ({
           publicationId: row.publicationId,
           audience: row.audience,
           authorityRevision: row.authorityRevision,
+          createdAtMs: row.createdAtMs,
           appRoot: row.appRoot,
           sourceRevision: row.sourceRevision,
           approved:
@@ -378,7 +384,7 @@ export function createPhoneApps(options: {
             apps: page.rows.flatMap(({ kind, publicationId }) => {
               if (kind !== "workspace") return [];
               try {
-                const { authorityRevision, candidate } = workspaceApp(
+                const { authorityRevision, candidate, createdAtMs } = workspaceApp(
                   userId,
                   workspaceId,
                   publicationId,
@@ -389,6 +395,7 @@ export function createPhoneApps(options: {
                     publicationId,
                     audience: "workspace",
                     authorityRevision,
+                    createdAtMs,
                     appRoot,
                     sourceRevision,
                   }),
@@ -461,11 +468,33 @@ export function createPhoneApps(options: {
       if (operation === "appReview") {
         const { candidate } = row;
         const provenance = "member" in row ? undefined : row.approvalProvenance;
+        const previousPublicationId =
+          !approved && "ownerState" in row && row.ownerState === "current"
+            ? approvedOwnerAppPredecessor(storage, { userId, workspaceId, publicationId: id })
+            : null;
+        let capabilityChange;
+        if (previousPublicationId && options.limits) {
+          try {
+            const previous = storage.readAppPublication({
+              workspaceId,
+              ownerUserId: userId,
+              publicationId: previousPublicationId,
+              limits: options.limits,
+            });
+            capabilityChange = {
+              previousPublicationId,
+              ...diffAppCapabilities(previous.candidate, candidate),
+            };
+          } catch (error) {
+            if (!(error instanceof RelayError)) throw error;
+          }
+        }
         return {
           publicationId: id,
           audience: "owner" in row ? publicationAudience(row.owner) : ("workspace" as const),
           authorityRevision: row.authorityRevision,
           createdAtMs: row.createdAtMs,
+          ...(capabilityChange ? { capabilityChange } : {}),
           appRoot: candidate.appRoot,
           entryPath: candidate.entryPath,
           sourceRevision: candidate.sourceRevision,
@@ -533,7 +562,7 @@ export function createPhoneApps(options: {
             : badRequest("Invalid app arguments.");
         if ("member" in row && row.member.consent !== "current")
           end({ userId, workspaceId, publicationId: id });
-        return context.tx(() => {
+        const { approval, launchHashes } = context.tx(() => {
           if ("member" in row)
             recordMemberAppConsent(context, {
               workspaceId,
@@ -555,6 +584,8 @@ export function createPhoneApps(options: {
             nowMs: options.nowMs(),
           });
         });
+        ended(launchHashes);
+        return approval;
       }
       if (!options.launchable || !options.sessions) throw notFound();
       if (!approval || !approved)

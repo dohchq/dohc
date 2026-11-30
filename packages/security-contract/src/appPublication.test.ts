@@ -1,7 +1,12 @@
 import { describe, expect, it } from "vitest";
-import { parseAppPublicationCandidate, type AppPublicationCandidate } from "./appPublication";
-import { APP_DATASET_MAX_BINDINGS, parseDatasetAlias } from "./dataset";
+import {
+  diffAppCapabilities,
+  parseAppPublicationCandidate,
+  type AppPublicationCandidate,
+} from "./appPublication";
+import { APP_DATASET_MAX_BINDINGS, parseDatasetAlias, type AppDatasetCapability } from "./dataset";
 import { parseAppBackendInvokeRequest, parseAppBackendUploadRequest } from "./appBackend";
+import type { AppExternalOperation } from "./appExternal";
 
 const limits = { maxFiles: 512, maxMetadataBytes: 256 * 1024, maxBundleBytes: 32 * 1024 * 1024 };
 const hash = "a".repeat(64);
@@ -24,6 +29,149 @@ function candidate(): AppPublicationCandidate {
     capabilities: [],
   };
 }
+
+describe("app capability diff", () => {
+  const datasetId = "00000000-0000-4000-8000-000000000001";
+  const operationId = "00000000-0000-4000-8000-000000000002";
+  const fieldId = "00000000-0000-4000-8000-000000000003";
+  const addedId = "00000000-0000-4000-8000-000000000004";
+  const operation = {
+    operationId,
+    name: "submit",
+    access: "owner" as const,
+    readOnly: false,
+    fields: [{ fieldId, name: "Name" }],
+    display: { kind: "create" as const, label: "Sign up", fields: ["Name"], table: "People" },
+  };
+  const capability: AppDatasetCapability = {
+    kind: "dataset",
+    datasetId,
+    revision: 1,
+    revisionSha256: hash,
+    name: "Orders",
+    alias: "orders",
+    operationIds: [operationId],
+    operations: [operation],
+    createFields: [{ operationId, fieldIds: [fieldId] }],
+  };
+  const previous = { capabilities: [capability] };
+  const unchanged = {
+    unchanged: true,
+    addedDatasetIds: [],
+    changedDatasetIds: [],
+    addedOperationNames: {},
+  };
+
+  it("compares Collections by identity and matches all their values independent of object key order", () => {
+    const copy = {
+      ...structuredClone(capability),
+      operations: [
+        {
+          ...operation,
+          display: {
+            fields: ["Name"],
+            table: "People",
+            label: "Sign up",
+            kind: "create" as const,
+          },
+        },
+      ],
+    };
+    const other = { ...capability, datasetId: addedId };
+    expect(
+      diffAppCapabilities({ capabilities: [capability, other] }, { capabilities: [other, copy] }),
+    ).toEqual(unchanged);
+    expect(diffAppCapabilities(previous, { capabilities: [] })).toEqual({
+      ...unchanged,
+      unchanged: false,
+    });
+  });
+
+  it.each([
+    ["revision digest", { revisionSha256: "b".repeat(64) }],
+    ["revision number", { revision: 2 }],
+    ["alias", { alias: "people" }],
+    ["Collection name", { name: "People" }],
+    ["create fields", { createFields: [{ operationId, fieldIds: [] }] }],
+    ["link reads", { linkReads: [{ operationId, fieldIds: [fieldId] }] }],
+    ["operation name", { operations: [{ ...operation, name: "signup" }] }],
+    ["read-only flag", { operations: [{ ...operation, readOnly: true }] }],
+    ["operation access", { operations: [{ ...operation, access: "helper" }] }],
+    ["operation fields", { operations: [{ ...operation, fields: [] }] }],
+    [
+      "operation display",
+      { operations: [{ ...operation, display: { ...operation.display, fields: [] } }] },
+    ],
+  ] satisfies Array<[string, Partial<AppDatasetCapability>]>)(
+    "counts a change in %s",
+    (_name, change) => {
+      expect(
+        diffAppCapabilities(previous, { capabilities: [{ ...capability, ...change }] }),
+      ).toEqual({
+        ...unchanged,
+        unchanged: false,
+        changedDatasetIds: [datasetId],
+      });
+    },
+  );
+
+  it("names newly added Collections and operations by their IDs", () => {
+    expect(
+      diffAppCapabilities(previous, {
+        capabilities: [
+          {
+            ...capability,
+            operationIds: [operationId, addedId],
+            operations: [
+              ...capability.operations,
+              { ...operation, operationId: addedId, name: "list" },
+            ],
+          },
+          { ...capability, datasetId: addedId },
+        ],
+      }),
+    ).toEqual({
+      unchanged: false,
+      addedDatasetIds: [addedId],
+      changedDatasetIds: [datasetId],
+      addedOperationNames: { [datasetId]: ["list"], [addedId]: ["submit"] },
+    });
+  });
+
+  it("compares the entire external request declaration", () => {
+    const external: AppExternalOperation = {
+      name: "notify",
+      method: "POST",
+      host: "example.com",
+      path: "/send",
+      query: {},
+      headers: {},
+      body: { message: "{{message}}", format: "text" },
+      params: { message: { type: "string", maxLength: 80 } },
+      secret: { name: "TOKEN", header: "authorization", prefix: "Bearer " },
+      response: { maxBytes: 1024 },
+      access: "owner",
+    };
+    const declared = { ...previous, external: [external] };
+    expect(
+      diffAppCapabilities(declared, {
+        ...previous,
+        external: [{ ...external, body: { format: "text", message: "{{message}}" } }],
+      }),
+    ).toEqual(unchanged);
+    expect(diffAppCapabilities(declared, previous).unchanged).toBe(false);
+    for (const change of [
+      { body: { format: "html" } },
+      { secret: { ...external.secret, name: "OTHER" } },
+      { response: { maxBytes: 2048 } },
+    ]) {
+      expect(
+        diffAppCapabilities(declared, { ...previous, external: [{ ...external, ...change }] })
+          .unchanged,
+      ).toBe(false);
+    }
+  });
+});
 
 describe("bundle files", () => {
   const page = { ...identity("page.json"), contentType: "application/json; charset=utf-8" };

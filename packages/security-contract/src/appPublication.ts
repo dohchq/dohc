@@ -66,6 +66,59 @@ export interface AppPublicationCandidate {
   capabilities: Array<AppCollectionCapability | AppDatasetCapability>;
   external?: AppExternalOperation[];
 }
+
+export interface AppCapabilityDiff {
+  unchanged: boolean;
+  addedDatasetIds: string[];
+  changedDatasetIds: string[];
+  addedOperationNames: Record<string, string[]>;
+}
+
+const exactCapabilityJson = (value: unknown) =>
+  JSON.stringify(value, (_key, entry: unknown) =>
+    entry && typeof entry === "object" && !Array.isArray(entry)
+      ? Object.fromEntries(Object.entries(entry).sort(([a], [b]) => compare(a, b)))
+      : entry,
+  );
+
+export function diffAppCapabilities(
+  previous: Pick<AppPublicationCandidate, "capabilities" | "external">,
+  next: Pick<AppPublicationCandidate, "capabilities" | "external">,
+): AppCapabilityDiff {
+  const previousDatasets = new Map(
+    previous.capabilities.flatMap((capability) =>
+      capability.kind === "dataset" ? [[capability.datasetId, capability] as const] : [],
+    ),
+  );
+  const addedDatasetIds: string[] = [];
+  const changedDatasetIds: string[] = [];
+  const addedOperations: Array<[string, string[]]> = [];
+  for (const capability of next.capabilities) {
+    if (capability.kind !== "dataset") continue;
+    const { datasetId, operations } = capability;
+    const before = previousDatasets.get(datasetId);
+    if (!before) addedDatasetIds.push(datasetId);
+    else if (exactCapabilityJson(before) !== exactCapabilityJson(capability))
+      changedDatasetIds.push(datasetId);
+    const added = operations
+      .filter((operation) => !before?.operationIds.includes(operation.operationId))
+      .map((operation) => operation.name);
+    if (added.length) addedOperations.push([datasetId, added]);
+  }
+  return {
+    unchanged:
+      previous.capabilities.length === next.capabilities.length &&
+      !addedDatasetIds.length &&
+      !changedDatasetIds.length &&
+      exactCapabilityJson(previous.capabilities.filter((cap) => cap.kind !== "dataset")) ===
+        exactCapabilityJson(next.capabilities.filter((cap) => cap.kind !== "dataset")) &&
+      exactCapabilityJson(previous.external ?? []) === exactCapabilityJson(next.external ?? []),
+    addedDatasetIds,
+    changedDatasetIds,
+    addedOperationNames: Object.fromEntries(addedOperations),
+  };
+}
+
 const encoder = new TextEncoder();
 const bytes = (text: string) => encoder.encode(text).byteLength;
 const compare = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0);
