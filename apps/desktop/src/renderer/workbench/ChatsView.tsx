@@ -4434,11 +4434,9 @@ export function ChatsView(props: {
               {threadJoined?.ended ? endedGroupNotice(threadJoined) : lockedLineFor(nav.channel)}
             </ComposerNotice>
           ) : (
-            <div
-              ref={threadComposerRef}
-              className="mx-auto w-full max-w-[640px] px-3 pb-4 pt-3 sm:px-4"
-            >
+            <div ref={threadComposerRef} className="mx-auto w-full max-w-[640px] pt-2">
               <MentionComposer
+                inset="thread"
                 above={
                   <>
                     {resolveTargetMessageId ? (
@@ -4910,8 +4908,9 @@ export function ChatsView(props: {
                   : lockedLineFor(nav.channel)}
               </ComposerNotice>
             ) : (
-              <div className="mx-auto w-full max-w-[640px] shrink-0 px-3 pb-4 pt-3 sm:px-4">
+              <div className="mx-auto w-full max-w-[640px] shrink-0 pt-2">
                 <MentionComposer
+                  inset="thread"
                   pinned
                   testIdPrefix="chats-new-thread"
                   composerId="chats-new-thread-composer"
