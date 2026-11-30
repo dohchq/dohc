@@ -1058,7 +1058,7 @@ export function GraphView(props: {
         ) : null}
         <span
           title={counts}
-          className="flex min-w-0 items-center gap-1.5 overflow-hidden text-[12px] tabular-nums text-muted"
+          className="flex min-w-0 items-center gap-1 overflow-hidden text-[12px] tabular-nums text-muted"
         >
           <span className="shrink-0">
             <output data-testid="graph-doc-count">{itemCount}</output>,

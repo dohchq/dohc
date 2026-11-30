@@ -493,6 +493,9 @@ test("@ui-audit capture baseline screenshots", async () => {
     await expect(graphPage.getByTestId("graph-canvas")).toHaveAttribute("data-settled", "true", {
       timeout: 20_000,
     });
+    await graphPage.getByTestId("graph-canvas").focus();
+    await page.keyboard.press("ArrowRight");
+    await expect(graphPage.getByTestId("graph-focused-node")).not.toHaveText("");
     await shoot(page, "36-graph-many");
 
     await page.keyboard.press("ControlOrMeta+p");
