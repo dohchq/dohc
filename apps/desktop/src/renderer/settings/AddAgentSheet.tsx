@@ -409,7 +409,7 @@ export function AddAgentSheet(props: {
                 </>
               ) : handle ? (
                 <>
-                  People mention it as <span className="font-mono text-ink">@{handle}</span>
+                  People mention it as <span className="text-ink">@{handle}</span>
                 </>
               ) : null}
             </p>

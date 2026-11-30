@@ -810,17 +810,26 @@ describe("RelayShareDialog", () => {
     const view = render(
       <RelayShareDialog
         workspaceId="ws-1"
-        target={{ kind: "paths", paths: ["docs/2026/quarterly-product-plan.md"] }}
+        target={{ kind: "paths", paths: ["docs/2026/quarterly-product-plan.csv"] }}
         onClose={() => {}}
       />,
     );
     const title = screen.getByRole("heading", { level: 2 });
-    expect(title.textContent).toBe("Share quarterly-product-plan.md");
-    expect(within(title).getByTitle("docs/2026/quarterly-product-plan.md").textContent).toBe(
-      "quarterly-product-plan.md",
+    expect(title.textContent).toBe("Share quarterly-product-plan.csv");
+    expect(within(title).getByTitle("docs/2026/quarterly-product-plan.csv").textContent).toBe(
+      "quarterly-product-plan.csv",
     );
-    expect(within(title).getByText(".md")).toBeTruthy();
+    expect(within(title).getByText(".csv")).toBeTruthy();
     expect(screen.getByRole("button", { name: "Close" })).toBeTruthy();
+
+    view.rerender(
+      <RelayShareDialog
+        workspaceId="ws-1"
+        target={{ kind: "paths", paths: ["Trip to Kyoto.md"] }}
+        onClose={() => {}}
+      />,
+    );
+    expect(screen.getByRole("heading", { level: 2 }).textContent).toBe("Share Trip to Kyoto");
 
     view.rerender(
       <RelayShareDialog

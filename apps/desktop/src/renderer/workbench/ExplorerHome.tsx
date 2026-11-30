@@ -57,6 +57,7 @@ export interface ExplorerHomeProps {
   fileByPath: ReadonlyMap<string, WorkspaceFileEntry>;
   folders: ReadonlySet<string>;
   activePath: string | null;
+  onShowsActive: (shows: boolean) => void;
   scrollerRef: RefObject<HTMLElement | null>;
   // Changes whenever the Open editors section above Home changes height, so
   // the Pages window is measured again.
@@ -431,6 +432,12 @@ export function ExplorerHome(props: ExplorerHomeProps) {
     }
     return { rows, items };
   }, [pinned, pages, sketches, collections, appRows, others, collapsed, sectionsKey]);
+
+  const showsActive =
+    activePath !== null &&
+    nav.rows.some((row) => nav.items.get(row.fullPath)?.row?.open === activePath);
+  const { onShowsActive } = props;
+  useLayoutEffect(() => onShowsActive(showsActive), [onShowsActive, showsActive]);
 
   // The workspace path of the row the active editor shows. An app or a
   // Collection opens a tab under another path, so Home looks its row up.

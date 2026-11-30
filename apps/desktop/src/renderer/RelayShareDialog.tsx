@@ -1,3 +1,4 @@
+import { fileDisplayName } from "@dohc/workspace-contracts/kinds";
 import { CloudOff, CloudUpload, LogIn, X, type LucideIcon } from "lucide-react";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { withErrorWords } from "../ipc/errorWords";
@@ -23,7 +24,6 @@ import type { ShareRemovalNotices } from "./shell/useShareRemovalNotices";
 import { IconButton, PrimaryButton, RetryRow, SectionLabel } from "./ui/controls";
 import { useCopy } from "./ui/CopyButton";
 import { NameLine } from "./ui/NameLine";
-import { splitPath } from "./ui/PathLine";
 import {
   rowMatchesTarget,
   shareScope,
@@ -420,7 +420,7 @@ function ShareTitle(props: { target: RelayShareTarget }) {
   }
   const [first, ...rest] = target.paths;
   const name =
-    target.label ?? (rest.length > 0 ? `${target.paths.length} items` : splitPath(first).name);
+    target.label ?? (rest.length > 0 ? `${target.paths.length} items` : fileDisplayName(first));
   return (
     <h2 className={className}>
       {"Share "}

@@ -412,6 +412,14 @@ function wholeRows(height: number): number {
   return Math.max(1, Math.floor(height / TREE_ROW_HEIGHT)) * TREE_ROW_HEIGHT;
 }
 
+function rowPathOfTab(tab: string | null): string | null {
+  if (tab === null) return null;
+  const parsed = parseTab(tab);
+  if (parsed.kind === "collection") return parsed.collectionPath;
+  if (parsed.kind === "site") return parsed.siteRoot;
+  return TAB_KINDS[parsed.kind].virtual ? null : tab;
+}
+
 function viewportOpenEditorsCap(): number {
   return Math.round(window.innerHeight * OPEN_EDITORS_VIEWPORT_FRACTION);
 }
@@ -801,6 +809,7 @@ export const Explorer = memo(function Explorer(props: ExplorerProps) {
   } = props;
   const activeTab =
     props.editorGroups.find((group) => group.id === props.activeEditorGroup)?.activeTab ?? null;
+  const activeRow = rowPathOfTab(activeTab);
   const openEditorCount = props.editorGroups.reduce((count, group) => count + group.tabs.length, 0);
   const [pending, setPending] = useState<AnsweredTreeChange[]>([]);
   const [openEditorsExpanded, setOpenEditorsExpanded] = useState(true);
@@ -1050,10 +1059,10 @@ export const Explorer = memo(function Explorer(props: ExplorerProps) {
     walk(tree, 0, null);
     return out;
   }, [tree, expandedSet]);
-  const listShowsActive =
-    activeTab !== null &&
-    !TAB_KINDS[parseTab(activeTab).kind].virtual &&
-    (home || (filesExpanded && rows.some((row) => row.fullPath === activeTab)));
+  const [homeShowsActive, setHomeShowsActive] = useState(false);
+  const listShowsActive = home
+    ? homeShowsActive
+    : activeRow !== null && filesExpanded && rows.some((row) => row.fullPath === activeRow);
   // Same mirror as selectionRef: rows already re-render when the tree changes
   // (their row objects are rebuilt), so nothing is lost by keeping them out of
   // the click callback's identity.
@@ -1806,15 +1815,15 @@ export const Explorer = memo(function Explorer(props: ExplorerProps) {
   // A selection that is only the open file goes when another editor becomes
   // active, so the tree marks nothing for a page it does not list. A
   // selection made on purpose, of other rows, stays.
-  const [selectionTab, setSelectionTab] = useState(activeTab);
-  if (selectionTab !== activeTab) {
-    setSelectionTab(activeTab);
+  const [selectionTab, setSelectionTab] = useState(activeRow);
+  if (selectionTab !== activeRow) {
+    setSelectionTab(activeRow);
     if (selectionTab !== null && selection.size === 1 && selection.has(selectionTab)) {
       setSelection(new Set());
     }
   }
   const selectionIsOpenFile =
-    activeTab !== null && selection.size === 1 && selection.has(activeTab);
+    activeRow !== null && selection.size === 1 && selection.has(activeRow);
 
   // Home's Show in Files asks for a reveal of its own; the shell's comes in
   // revealPaths. Either one switches to Files first.
@@ -2666,8 +2675,8 @@ export const Explorer = memo(function Explorer(props: ExplorerProps) {
           app={row.isFolder && (props.appFolders?.has(row.fullPath) ?? false)}
           selected={selection.has(row.fullPath)}
           picked={!selectionIsOpenFile && selection.has(row.fullPath)}
-          pickedElsewhere={activeTab === row.fullPath && !selectionIsOpenFile && selection.size > 0}
-          active={activeTab === row.fullPath}
+          pickedElsewhere={activeRow === row.fullPath && !selectionIsOpenFile && selection.size > 0}
+          active={activeRow === row.fullPath}
           tabbable={tabbablePath === row.fullPath}
           dropPreview={dropPreviewFor(row.fullPath)}
           registerRef={registerRef}
@@ -2928,6 +2937,7 @@ export const Explorer = memo(function Explorer(props: ExplorerProps) {
             fileByPath={fileByPath}
             folders={folderPathSet}
             activePath={activeTab}
+            onShowsActive={setHomeShowsActive}
             scrollerRef={fileTreeRef}
             aboveLayout={openEditorsLayout}
             editingPath={editing?.mode === "rename" ? editing.path : null}

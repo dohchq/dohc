@@ -214,7 +214,7 @@ export function PageRow(props: {
           {props.icon}
         </span>
       ) : null}
-      <span id={props.labelId} className="min-w-0 shrink text-[13px] text-ink">
+      <span id={props.labelId} className="shrink-0 text-[13px] text-ink">
         {props.label}
       </span>
       {props.children}
@@ -829,28 +829,12 @@ export function AgentPage(props: {
           {props.nameField ? null : (
             <p
               data-testid="agent-page-subtitle"
-              className="m-0 mt-0.5 flex flex-wrap items-center gap-1 text-[12px] text-muted"
+              className="m-0 mt-0.5 flex flex-wrap items-center gap-x-3 text-[12px] text-muted"
             >
-              {subtitle.map((part, index) => (
-                <span key={part} className="inline-flex items-center gap-1">
-                  {index > 0 ? (
-                    <span aria-hidden className="text-subtle">
-                      ·
-                    </span>
-                  ) : null}
-                  {index === 0 && handle ? <span className="font-mono">{part}</span> : part}
-                </span>
+              {subtitle.map((part) => (
+                <span key={part}>{part}</span>
               ))}
-              {!launched && !forwarded ? (
-                <>
-                  {subtitle.length > 0 ? (
-                    <span aria-hidden className="text-subtle">
-                      ·
-                    </span>
-                  ) : null}
-                  <span>Through MCP</span>
-                </>
-              ) : null}
+              {!launched && !forwarded ? <span>Through MCP</span> : null}
             </p>
           )}
         </div>
@@ -936,7 +920,7 @@ export function AgentPage(props: {
               <span className={VALUE}>
                 {handle ? (
                   <>
-                    Replies when you mention <span className="font-mono text-ink">@{handle}</span>
+                    Replies when you mention <span className="text-ink">@{handle}</span>
                   </>
                 ) : (
                   "Its name has no @handle"

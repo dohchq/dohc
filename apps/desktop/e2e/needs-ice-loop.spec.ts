@@ -163,7 +163,7 @@ for (const door of ["mcp", "cli"] as const) {
         await post.click();
         const opening = view.locator('article[data-testid="chats-message"]');
         await expect(opening.getByTestId("chats-message-body")).toHaveText(QUESTION);
-        await expect(opening.getByTestId("chats-attachment-chip")).toContainText("launch.md");
+        await expect(opening.getByTestId("chats-attachment-chip")).toHaveText("launch");
         await expect(opening.getByTestId("chats-message-decision-open")).toBeVisible();
         if (when === "after-run") {
           await expect.poll(async () => (await runLines(runs)).length).toBe(1);
