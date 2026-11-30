@@ -4420,7 +4420,7 @@ export function ChatsView(props: {
           />
           <div ref={threadEndRef} />
         </div>
-        <div className="shrink-0">
+        <div className="max-h-[60%] shrink-0 overflow-y-auto">
           <TypingIndicator
             names={presence.typingNames}
             className="mx-auto w-full max-w-[640px] px-3 sm:px-4"
@@ -4908,7 +4908,7 @@ export function ChatsView(props: {
                   : lockedLineFor(nav.channel)}
               </ComposerNotice>
             ) : (
-              <div className="mx-auto w-full max-w-[640px] shrink-0 px-2 pt-2">
+              <div className="mx-auto max-h-[60%] w-full max-w-[640px] shrink-0 overflow-y-auto px-2 pt-2">
                 <MentionComposer
                   inset="thread"
                   pinned

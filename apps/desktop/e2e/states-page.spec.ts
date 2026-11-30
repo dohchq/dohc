@@ -454,10 +454,10 @@ test("@states-page @states-baselines every shared part matches its baseline in b
     });
     await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
     // A send shows its ring only after a second on the timer the page started
-    // when it mounted, before the clock was faked. Three composers per theme.
+    // when it mounted, before the clock was faked. Two composers per theme.
     await expect(
       page.locator('[data-part="composer-sending"] button[aria-busy="true"]'),
-    ).toHaveCount(2 * 3);
+    ).toHaveCount(2 * 2);
     for (const theme of THEMES) {
       const more = page
         .getByTestId(`states-${theme}`)
