@@ -978,11 +978,24 @@ impl<'a> VersionedTextStore<'a> {
                     |row| row.get(0),
                 )
                 .map_err(DomainError::sql_corrupt)?;
-            if staged {
-                Ok(None)
+            let Some(mut moment) = (if staged {
+                None
             } else {
-                get_moment(conn, workspace_id, moment_id)
-            }
+                get_moment(conn, workspace_id, moment_id)?
+            }) else {
+                return Ok(None);
+            };
+            moment.author_json = conn
+                .query_row(
+                    &format!(
+                        "SELECT {} FROM moments m WHERE m.workspace_id=?1 AND m.moment_id=?2",
+                        history::credited_author("m", None)
+                    ),
+                    params![workspace_id, moment_id],
+                    |row| row.get(0),
+                )
+                .map_err(DomainError::sql_corrupt)?;
+            Ok(Some(moment))
         })
     }
 

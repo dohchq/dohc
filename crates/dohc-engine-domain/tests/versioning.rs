@@ -681,6 +681,8 @@ fn history_lists_a_relay_record_of_the_change_a_local_save_just_made_once_under_
             ("other-created", "other", "A\n", "user", 10),
             ("other-edited", "other", "B\n", "user", 15),
             ("other-stop", "other", "C\n", "ydoc", 20),
+            ("restored-created", "restored", "A\n", "user", 10),
+            ("restored-stop", "restored", "A\nC\n", "ydoc", 20),
         ] {
             let mut input = write("main", &format!("{object}.md"), text, moment_id, object, at);
             input.metadata_origin = origin.into();
@@ -690,9 +692,10 @@ fn history_lists_a_relay_record_of_the_change_a_local_save_just_made_once_under_
     }
     store
         .write_with(&NO_FAULTS, |tx| {
-            for (local, relay, before_from) in [
-                ("same-stop", "same-relay", "same-stop"),
-                ("other-stop", "other-relay", "other-created"),
+            for (local, relay, before_from, settled) in [
+                ("same-stop", "same-relay", "same-stop", true),
+                ("other-stop", "other-relay", "other-created", true),
+                ("restored-stop", "restored-elsewhere", "restored-stop", false),
             ] {
                 tx.execute_batch(&format!(
                     "CREATE TEMP TABLE copied AS SELECT * FROM moments WHERE moment_id='{local}';
@@ -705,6 +708,14 @@ fn history_lists_a_relay_record_of_the_change_a_local_save_just_made_once_under_
                      DROP TABLE copied;"
                 ))
                 .expect("copy");
+                if settled {
+                    tx.execute(
+                        "INSERT INTO live_settlement_publication_admissions(workspace_id,origin_id,origin_seq,moment_id,admission_json) \
+                         VALUES (?1,'host',(SELECT COUNT(*) FROM live_settlement_publication_admissions),?2,'{\"status\":\"accepted\",\"settlementId\":\"s\"}')",
+                        rusqlite::params![WS, relay],
+                    )
+                    .expect("admission");
+                }
             }
             Ok::<_, StorageError>(())
         })
@@ -731,6 +742,22 @@ fn history_lists_a_relay_record_of_the_change_a_local_save_just_made_once_under_
             .map(|(id, _)| id)
             .collect::<Vec<_>>(),
         ["other-stop", "other-relay", "other-edited", "other-created"]
+    );
+    assert_eq!(
+        listed(&mut vt, "restored"),
+        [
+            ("restored-stop".to_owned(), Some(unattributed.to_owned())),
+            ("restored-elsewhere".to_owned(), Some(credited.to_owned())),
+            ("restored-created".to_owned(), None),
+        ]
+    );
+    assert_eq!(
+        vt.get_moment(WS, "same-stop")
+            .expect("moment")
+            .expect("present")
+            .author_json
+            .as_deref(),
+        Some(credited)
     );
 }
 
