@@ -578,9 +578,9 @@ export function UnifiedDiffLines(props: { lines: UnifiedDiffLine[]; testId?: str
             data-kind={line.kind}
             className={`grid min-w-0 grid-cols-[40px_40px_10px_minmax(0,1fr)] pl-3.5 ${
               line.kind === "added"
-                ? "bg-success/8 text-ink shadow-[inset_2px_0_0_var(--color-success)]"
+                ? "bg-success/8 text-ink"
                 : line.kind === "removed"
-                  ? "bg-danger/8 text-ink shadow-[inset_2px_0_0_var(--color-danger)]"
+                  ? "bg-danger/8 text-ink"
                   : "text-muted"
             }`}
           >

@@ -92,7 +92,7 @@ test("an MCP move and delete each show one History row under the agent", async (
     // Every change here came through dohc, so no row is a neutral capture.
     const rows = page.locator('[data-testid="engine-moment-open"]');
     for (const label of [
-      "Local file edit",
+      "Edited outside dohc",
       "Changed while dohc was closed",
       "Added existing files",
       "Found changes in the folder",

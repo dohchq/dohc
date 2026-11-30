@@ -9,6 +9,8 @@ import type {
 import { bridge } from "../bridge";
 import { HistoryHiddenState, HistoryUntrackedState } from "./HistoryPolicyStates";
 import { momentDiffSides } from "./momentDiffSides";
+import { momentProperties, type PropertyChange } from "./momentProperties";
+import { fileDisplayName } from "@dohc/workspace-contracts/kinds";
 import { Menu, type MenuItem } from "../ui/Menu";
 import type { StopTarget } from "../StopAndRestoreDialog";
 import { CopyButton } from "../ui/CopyButton";
@@ -58,8 +60,35 @@ function MomentPath({ path }: { path: string }) {
   return (
     <>
       {slash >= 0 ? <span className="text-muted">{path.slice(0, slash + 1)}</span> : null}
-      <span className="font-semibold">{path.slice(slash + 1)}</span>
+      <span className="font-semibold">{fileDisplayName(path)}</span>
     </>
+  );
+}
+
+function PropertyChanges(props: { changes: PropertyChange[] }) {
+  return (
+    <dl
+      data-testid="engine-diff-properties"
+      className="m-0 grid grid-cols-[minmax(0,max-content)_minmax(0,1fr)] gap-x-6 gap-y-1 border-b border-line px-4 py-3 text-[13px] leading-5"
+    >
+      {props.changes.map((change) => (
+        <div key={change.key} className="contents">
+          <dt className="min-w-0 truncate text-muted">{change.key}</dt>
+          <dd className="m-0 flex min-w-0 flex-wrap items-baseline gap-x-2 text-ink">
+            {change.before !== null ? (
+              <del className="rounded-xs bg-danger/8 px-1 text-muted wrap-anywhere">
+                {change.before || " "}
+              </del>
+            ) : null}
+            {change.after !== null ? (
+              <ins className="rounded-xs bg-success/8 px-1 no-underline wrap-anywhere">
+                {change.after || " "}
+              </ins>
+            ) : null}
+          </dd>
+        </div>
+      ))}
+    </dl>
   );
 }
 
@@ -296,12 +325,44 @@ export function EngineMomentDiffPage({
   const prepared = useMemo(() => {
     if (!diffMoment) return null;
     const sides = momentDiffSides(diffMoment);
-    const diff = computeTextDiff(sides.before, sides.after, 800);
-    return { sides, diff, lines: buildUnifiedDiffLines(diff) };
+    // Properties show by name, and the text below them keeps its file's line numbers.
+    const properties = momentProperties(sides.before, sides.after);
+    const { before, after } = properties;
+    const textChanged = before.body !== after.body;
+    const diff = computeTextDiff(before.body, after.body, 800);
+    const lines = textChanged
+      ? buildUnifiedDiffLines(diff).map((line) => ({
+          ...line,
+          oldLineNumber: line.oldLineNumber === null ? null : line.oldLineNumber + before.lines,
+          newLineNumber: line.newLineNumber === null ? null : line.newLineNumber + after.lines,
+        }))
+      : [];
+    const changed = properties.changes.length;
+    const counts = {
+      added:
+        (textChanged ? (diff.counts?.added ?? 0) : 0) +
+        properties.changes.filter((change) => change.after !== null).length,
+      removed:
+        (textChanged ? (diff.counts?.removed ?? 0) : 0) +
+        properties.changes.filter((change) => change.before !== null).length,
+    };
+    return {
+      sides,
+      properties,
+      lines,
+      counts: diff.counts === null && changed === 0 ? null : counts,
+    };
   }, [diffMoment]);
   const restoreBusy = restoreState.status === "restoring" || restoreState.status === "undoing";
+  // A change a person cannot see, such as the record id dohc writes, has
+  // nothing to restore.
+  const unchanged = prepared?.properties.unchanged === true && moment?.operation === "write";
   const canRestore =
-    moment !== null && moment.operation !== "rename" && !moment.syncRecordOnly && !undoMomentId;
+    moment !== null &&
+    moment.operation !== "rename" &&
+    !moment.syncRecordOnly &&
+    !undoMomentId &&
+    !unchanged;
 
   // One restore through the engine. Restore returns the file to before this
   // change, and Undo to before the restore it recorded; each records a new
@@ -512,7 +573,7 @@ export function EngineMomentDiffPage({
     createdFile,
     byteLength: binaryByteLength,
   } = prepared.sides;
-  const counts = isProtected || bytesOnly ? null : prepared.diff.counts;
+  const counts = isProtected || bytesOnly || unchanged ? null : prepared.counts;
   // Restore returns the before state, so its wording follows that side.
   const restoreDetail = createdFile
     ? "This change created the file, so restoring removes it from the folder. It stays in History and you can undo."
@@ -539,6 +600,7 @@ export function EngineMomentDiffPage({
   };
   const recordedAt = formatChatTime(moment.recordedAtMs);
   // What the change did; the title already names the file.
+  // A bare "Edited" says nothing the page doesn't.
   const summary = createdFile && !moment.summary ? "Created" : fileMomentSummary(moment);
   // The rarer ways back, and the file itself, wait behind More. Restore
   // shared file is not offered: a restore that stops a note's last Edit
@@ -631,12 +693,14 @@ export function EngineMomentDiffPage({
             </time>
             {counts ? <DiffCounts counts={counts} testId="engine-diff-counts" /> : null}
           </div>
-          <p
-            data-testid="engine-diff-summary"
-            className="col-start-2 m-0 mt-1 truncate text-[12px] text-muted"
-          >
-            {summary}
-          </p>
+          {summary === "Edited" ? null : (
+            <p
+              data-testid="engine-diff-summary"
+              className="col-start-2 m-0 mt-1 truncate text-[12px] text-muted"
+            >
+              {summary}
+            </p>
+          )}
           {moment.syncRecordOnly ? (
             <p
               data-testid="engine-diff-record-only"
@@ -674,7 +738,7 @@ export function EngineMomentDiffPage({
               getText={() => keptTyping}
             />
           ) : null}
-          {readOnly ? null : undoMomentId ? (
+          {readOnly || (unchanged && !undoMomentId) ? null : undoMomentId ? (
             <SecondaryButton
               ref={actionRef}
               size="compact"
@@ -791,7 +855,25 @@ export function EngineMomentDiffPage({
                     } not shown in text diffs.`}
               </p>
             ) : null}
-            <UnifiedDiffLines lines={diffLines} testId="engine-diff-lines" />
+            {unchanged ? (
+              <p
+                data-testid="engine-diff-unchanged"
+                className="m-0 px-4 py-10 text-center text-[13px] text-muted"
+              >
+                {prepared.properties.onlyRecordId
+                  ? "dohc gave this record its id. Nothing you see changed."
+                  : "Nothing you see changed."}
+              </p>
+            ) : (
+              <>
+                {prepared.properties.changes.length > 0 ? (
+                  <PropertyChanges changes={prepared.properties.changes} />
+                ) : null}
+                {diffLines.length > 0 ? (
+                  <UnifiedDiffLines lines={diffLines} testId="engine-diff-lines" />
+                ) : null}
+              </>
+            )}
           </>
         )}
       </div>

@@ -50,7 +50,7 @@ test("dashboard-03: four MCP file writes show the agent in History", async () =>
     );
     await expect(rows.locator('[data-agent-mark="connected"]')).toHaveCount(4);
     for (const label of [
-      "Local file edit",
+      "Edited outside dohc",
       "Changed while dohc was closed",
       "Added existing files",
       "Found changes in the folder",

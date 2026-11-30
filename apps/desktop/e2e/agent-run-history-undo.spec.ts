@@ -142,7 +142,7 @@ test("groups a multi-file agent run in History and undoes only safe files after 
         .locator('[data-testid="engine-moment-open"][data-moment-path="notes/budget.md"]')
         .first()
         .getByTestId("engine-moment-source"),
-    ).toHaveText("Local file edit");
+    ).toHaveText("Edited outside dohc");
 
     // Expand Rover's grouped run and verify Undo run… appears.
     await roverGroup.getByTestId("engine-moment-group-toggle").click();

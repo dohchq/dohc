@@ -41,8 +41,10 @@ import { isPersonalAgentId } from "./chosenColors";
 
 interface EngineHistoryGroup {
   key: string;
-  // A run lists one agent's edits to one file; a pass lists the files it changed.
+  // A run lists one agent's edits to one file; a pass lists the files it
+  // changed; a burst lists one source's quick edits to several files.
   run: boolean;
+  burst?: true;
   summary: string;
   recordedAtMs: number;
   correlationId?: string;
@@ -166,7 +168,7 @@ function engineOperationLabel(moment: EngineMomentRecord): string {
 export function engineOriginLabel(origin: EngineMomentRecord["origin"]): string {
   switch (origin) {
     case "local-file":
-      return "Local file edit";
+      return "Edited outside dohc";
     case "restore":
       return "Restore";
     case "sync":
@@ -174,7 +176,7 @@ export function engineOriginLabel(origin: EngineMomentRecord["origin"]): string 
     case "api":
       return "dohc";
     case "ydoc":
-      return "Live edit";
+      return "Edited in dohc";
     // Text capture kept when its file changed outside dohc, in the words
     // of its notice. Dismissing or restoring it leaves the same change.
     case "capture-recovery":
@@ -341,6 +343,24 @@ function continuesRun(newer: EngineMomentRecord, older: EngineMomentRecord): boo
   );
 }
 
+const BURST_GAP_MS = 5 * 60_000;
+
+function burstEdit(moment: EngineMomentRecord): boolean {
+  return runEdit(moment) && !moment.summary && soleAgentRunId(moment) === undefined;
+}
+
+function continuesBurst(newer: EngineMomentRecord, older: EngineMomentRecord): boolean {
+  return (
+    burstEdit(newer) &&
+    burstEdit(older) &&
+    soleAuthorKey(newer) !== undefined &&
+    soleAuthorKey(newer) === soleAuthorKey(older) &&
+    engineMomentSourceLabel(newer) === engineMomentSourceLabel(older) &&
+    newer.recordedAtMs - older.recordedAtMs <= BURST_GAP_MS &&
+    dayKey(newer.recordedAtMs) === dayKey(older.recordedAtMs)
+  );
+}
+
 function continuesAgentRun(newer: EngineMomentRecord, older: EngineMomentRecord): boolean {
   const runId = soleAgentRunId(newer);
   const author = soleAuthorKey(newer);
@@ -381,7 +401,8 @@ function byOwnTime(entries: readonly TimelineEntry[]): TimelineEntry[] {
 // One agent's or person's consecutive edits to one file fold into a run,
 // keyed by its oldest edit so a new edit on top keeps the row. Each edit may
 // carry its own one-moment operation; a moment of a multi-file pass never
-// joins a run. Other moments stay single.
+// joins a run. One source's quick edits to other files fold into a burst.
+// Other moments stay single.
 export function groupTimeline(loaded: readonly TimelineEntry[]): TimelineItem[] {
   const items: TimelineItem[] = [];
   const entries = byOwnTime(loaded);
@@ -444,6 +465,20 @@ export function groupTimeline(loaded: readonly TimelineEntry[]): TimelineItem[] 
       previous.group.moments.push(moment);
       previous.group.run = false;
       previous.group.summary = "Agent run";
+      delete previous.group.correlationId;
+      previous.key = previous.group.key = moment.id;
+      continue;
+    }
+    if (
+      previous?.kind === "files" &&
+      (previous.group.burst === true ||
+        (previous.group.moments.length === 1 && previous.group.agentRunId === undefined)) &&
+      !startsPass &&
+      continuesBurst(previous.group.moments[previous.group.moments.length - 1]!, moment)
+    ) {
+      previous.group.moments.push(moment);
+      previous.group.burst = true;
+      previous.group.summary = "Edited";
       delete previous.group.correlationId;
       previous.key = previous.group.key = moment.id;
       continue;
@@ -617,9 +652,11 @@ export function missingSourcesWords(
 }
 
 export const MARK_BOX = "grid size-[18px] shrink-0 place-items-center";
-const TWO_LINES = `grid h-12 w-full min-w-0 grid-cols-[18px_minmax(0,1fr)] content-center gap-x-2 rounded-md px-2 text-left transition-colors duration-75 dohc-focus-row`;
-const WHEN = "col-span-2 min-w-0 truncate text-[13px] font-medium leading-5 tabular-nums text-ink";
-const LINE_TWO = "flex min-w-0 items-center gap-2 text-[12px] leading-4 text-muted";
+// A History entry is one line: who or what made it, what it changed, and
+// when, quiet at the end.
+const ROW = `flex h-8 w-full min-w-0 items-center gap-2 rounded-md px-2 text-left text-[13px] leading-5 transition-colors duration-75 dohc-focus-row`;
+const WHEN = "shrink-0 pl-2 text-[12px] tabular-nums text-subtle";
+const LINE = "flex min-w-0 flex-1 items-center gap-2 text-muted";
 const ONE_LINE = `flex h-7 w-full min-w-0 items-center gap-2 rounded-md px-2 text-left text-[13px] transition-colors duration-75 dohc-focus-row`;
 const rowTone = (selected: boolean) =>
   selected ? "bg-selected text-ink font-medium" : "text-muted hover:bg-hover hover:text-ink";
@@ -842,7 +879,7 @@ function ContentMark(props: { moment: EngineMomentRecord }) {
   ) : null;
 }
 
-// Origins whose label already says what happened, such as "Local file edit".
+// Origins whose label already says what happened, such as "Edited outside dohc".
 const ACTION_ORIGINS = new Set<EngineMomentRecord["origin"]>([
   "local-file",
   "ydoc",
@@ -936,7 +973,7 @@ function WorkspaceMomentLine(props: { moment: EngineMomentRecord; fileOnly?: boo
   return (
     <span
       data-testid="engine-moment-line"
-      className="flex h-4 min-w-0 flex-wrap content-start items-center gap-x-2 overflow-hidden text-[12px] leading-4 text-muted"
+      className="flex h-5 min-w-0 flex-1 flex-wrap content-start items-center gap-x-2 overflow-hidden text-muted"
     >
       <span className="flex min-w-0 items-center gap-2">
         <MomentName
@@ -1046,13 +1083,10 @@ export function HistoryRow(props: {
               </span>
             </span>
           ) : (
-            // An earlier edit in a run leads with its time, as its head
-            // does; the head already names who made them all.
+            // An earlier edit in a run says what it did and when; the head
+            // already names who made them all.
             <span className="flex min-w-0 flex-1 items-center gap-2">
-              {time("shrink-0 font-medium tabular-nums text-ink")}
-              <span className="min-w-0 truncate text-[12px] text-muted">
-                {fileMomentSummary(moment)}
-              </span>
+              <span className="min-w-0 truncate text-muted">{fileMomentSummary(moment)}</span>
             </span>
           )}
           <ContentMark moment={moment} />
@@ -1061,20 +1095,20 @@ export function HistoryRow(props: {
           {nested === "pass" && moment.operation !== "write" ? (
             <span className="shrink-0 text-[12px] text-subtle">{engineOperationLabel(moment)}</span>
           ) : null}
+          {nested === "run" ? time(WHEN) : null}
         </button>
         {description}
       </>
     );
   }
   const open = (
-    <button {...shared} className={`${TWO_LINES} ${fold ? "" : rowTone(selected)}`}>
-      {/* A run's count sits at the end of the time's line. */}
-      {time(`${WHEN} ${fold ? "pr-24" : ""}`)}
+    // A run's count sits at the end of the line, after the time.
+    <button {...shared} className={`${ROW} ${fold ? "pr-24" : rowTone(selected)}`}>
       <MomentAuthor moment={moment} fallback={<OriginMark moment={moment} />} />
       {props.context === "workspace" ? (
         <WorkspaceMomentLine moment={moment} fileOnly={fold !== undefined && fold.count > 1} />
       ) : (
-        <span className={LINE_TWO}>
+        <span className={LINE}>
           <MomentName moment={moment} className="max-w-[45%] shrink-0" />
           <span className="flex min-w-0 flex-1 items-center gap-2">
             <FileMomentWhat moment={moment} />
@@ -1082,6 +1116,7 @@ export function HistoryRow(props: {
           </span>
         </span>
       )}
+      {time(WHEN)}
     </button>
   );
   if (!fold)
@@ -1110,7 +1145,7 @@ export function HistoryRow(props: {
         aria-describedby={holdsOpen ? holdsOpenId : undefined}
         title={countWords}
         onClick={fold.onToggle}
-        className={`absolute right-1 top-[5px] flex h-5 items-center gap-1 rounded-md px-1 text-[12px] text-subtle hover:bg-hover hover:text-ink focus-visible:-outline-offset-2`}
+        className={`absolute right-1 top-1.5 flex h-5 items-center gap-1 rounded-md px-1 text-[12px] text-subtle hover:bg-hover hover:text-ink focus-visible:-outline-offset-2`}
       >
         <LoadedCount count={fold.count} more={fold.more} noun={noun} />
         <Chevron size={12} aria-hidden />
@@ -1215,11 +1250,17 @@ function GroupRow(props: {
       : null;
   const groupConnected =
     agentAuthorName !== undefined && group.moments.every((moment) => connectedAuthor(moment, 0));
-  const fileCount =
-    group.agentRunId !== undefined
-      ? new Set(group.moments.map((moment) => moment.path)).size
-      : group.moments.length;
-  const fileNoun = group.agentRunId !== undefined && fileCount === 1 ? "file" : "files";
+  const byPath = group.agentRunId !== undefined || group.burst === true;
+  const fileCount = byPath
+    ? new Set(group.moments.map((moment) => moment.path)).size
+    : group.moments.length;
+  const fileNoun = byPath && fileCount === 1 ? "file" : "files";
+  const burstAuthor =
+    group.burst && resolvedAgentName === null
+      ? engineMomentAuthorName(group.moments[0]!)
+      : undefined;
+  const folders = new Set(group.moments.map((moment) => dirnameOf(moment.path)));
+  const burstFolder = group.burst && folders.size === 1 ? [...folders][0] : "";
   const Chevron = expanded ? ChevronDown : ChevronRight;
   // A collapsed pass holding the open change says so, as a run does.
   const holdsOpen = !expanded && group.moments.some((moment) => moment.id === props.openMomentId);
@@ -1232,15 +1273,12 @@ function GroupRow(props: {
         aria-expanded={expanded}
         aria-describedby={holdsOpen ? holdsOpenId : undefined}
         onClick={props.onToggle}
-        className={`${TWO_LINES} ${rowTone(holdsOpen)}`}
+        className={`${ROW} ${rowTone(holdsOpen)}`}
       >
-        <time dateTime={recordedAt.iso} title={recordedAt.label} className={WHEN}>
-          {formatClock(group.recordedAtMs)}
-        </time>
         <span className={`${MARK_BOX} text-subtle`}>
           <Chevron size={14} aria-hidden />
         </span>
-        <span className={LINE_TWO}>
+        <span className={LINE}>
           {resolvedAgentName !== null ? (
             <span
               data-testid="engine-moment-group-source"
@@ -1255,11 +1293,30 @@ function GroupRow(props: {
               <span className="min-w-0 truncate">{resolvedAgentName}</span>
             </span>
           ) : null}
-          <span className="min-w-0 truncate">{group.summary}</span>
-          <span className="shrink-0 text-subtle">
-            <LoadedCount count={fileCount} more={props.more} noun={fileNoun} />
-          </span>
+          {group.burst ? (
+            <>
+              {burstAuthor !== undefined ? (
+                <span className="min-w-0 truncate">{burstAuthor}</span>
+              ) : null}
+              <span className="shrink-0 text-ink">
+                Edited <LoadedCount count={fileCount} more={props.more} noun={fileNoun} />
+              </span>
+              {burstFolder ? (
+                <span className="min-w-0 truncate text-subtle">{burstFolder}</span>
+              ) : null}
+            </>
+          ) : (
+            <>
+              <span className="min-w-0 truncate">{group.summary}</span>
+              <span className="shrink-0 text-subtle">
+                <LoadedCount count={fileCount} more={props.more} noun={fileNoun} />
+              </span>
+            </>
+          )}
         </span>
+        <time dateTime={recordedAt.iso} title={recordedAt.label} className={WHEN}>
+          {formatClock(group.recordedAtMs)}
+        </time>
       </button>
       {holdsOpen ? <HiddenWords id={holdsOpenId}>{HOLDS_OPEN}</HiddenWords> : null}
       {expanded ? (
@@ -1297,14 +1354,11 @@ function GroupRow(props: {
 function VersionMarkerRow(props: { version: VersionEntry["version"] }) {
   const createdAt = formatChatTime(props.version.createdAtMs);
   return (
-    <div className={TWO_LINES}>
-      <time dateTime={createdAt.iso} title={createdAt.label} className={WHEN}>
-        {formatClock(props.version.createdAtMs)}
-      </time>
+    <div className={ROW}>
       <span className={`${MARK_BOX} text-subtle`}>
         <Layers size={14} aria-hidden />
       </span>
-      <span className={LINE_TWO}>
+      <span className={LINE}>
         <span className="min-w-0 truncate">
           {props.version.kind === "main" ? (
             versionMarkerTitle(props.version)
@@ -1315,6 +1369,9 @@ function VersionMarkerRow(props: { version: VersionEntry["version"] }) {
           )}
         </span>
       </span>
+      <time dateTime={createdAt.iso} title={createdAt.label} className={WHEN}>
+        {formatClock(props.version.createdAtMs)}
+      </time>
     </div>
   );
 }
@@ -1344,23 +1401,14 @@ function CollectionChangeRow(props: {
     .join(", ");
   // An undated change sits under the Date unknown heading, so it is one
   // line with no time.
-  const frame = change.recordedAtMs === null ? ONE_LINE : TWO_LINES;
+  const frame = change.recordedAtMs === null ? ONE_LINE : ROW;
   const body = (
     <>
-      {change.recordedAtMs === null ? null : (
-        <time
-          dateTime={formatChatTime(change.recordedAtMs).iso}
-          title={formatChatTime(change.recordedAtMs).label}
-          className={WHEN}
-        >
-          {formatClock(change.recordedAtMs)}
-        </time>
-      )}
       <span className={`${MARK_BOX} text-subtle`}>
         <ObjectGlyph kind="collection" size={14} />
       </span>
       {/* An undated row is one line, and this takes all of it beside the mark. */}
-      <span data-testid="history-collection-line" className={`${LINE_TWO} flex-1 overflow-hidden`}>
+      <span data-testid="history-collection-line" className={`${LINE} overflow-hidden`}>
         <span
           data-testid="history-collection-title"
           className={`min-w-0 ${GIVES_THIRD} truncate`}
@@ -1404,6 +1452,15 @@ function CollectionChangeRow(props: {
           </span>
         )}
       </span>
+      {change.recordedAtMs === null ? null : (
+        <time
+          dateTime={formatChatTime(change.recordedAtMs).iso}
+          title={formatChatTime(change.recordedAtMs).label}
+          className={WHEN}
+        >
+          {formatClock(change.recordedAtMs)}
+        </time>
+      )}
     </>
   );
   return props.openHistory ? (
@@ -1716,7 +1773,7 @@ export function EngineHistoryView(props: {
           className="isolate m-0 min-h-0 flex-1 list-none p-0"
           data={rows}
           keyExtractor={(row) => row.key}
-          estimatedItemSize={48}
+          estimatedItemSize={32}
           getItemType={(row) => (row.day ? "day" : row.item.kind)}
           stickyHeaderIndices={stickyHeaderIndices}
           recycleItems={false}

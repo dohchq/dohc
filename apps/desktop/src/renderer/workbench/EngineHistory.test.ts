@@ -72,11 +72,11 @@ describe("engineMomentSummary", () => {
 
 describe("engineOriginLabel", () => {
   it("maps every origin to a product label", () => {
-    expect(engineOriginLabel("local-file")).toBe("Local file edit");
+    expect(engineOriginLabel("local-file")).toBe("Edited outside dohc");
     expect(engineOriginLabel("restore")).toBe("Restore");
     expect(engineOriginLabel("sync")).toBe("Sync");
     expect(engineOriginLabel("api")).toBe("dohc");
-    expect(engineOriginLabel("ydoc")).toBe("Live edit");
+    expect(engineOriginLabel("ydoc")).toBe("Edited in dohc");
     expect(engineOriginLabel("unknown")).toBe("Unknown source");
   });
 
@@ -151,7 +151,9 @@ describe("momentDescription", () => {
         moment({ id: "person", namedAuthor: { userId: "sam", label: "Sam Rivera" } }),
       ),
     ).toMatch(/^Edited plan, Sam Rivera, /);
-    expect(momentDescription(moment({ id: "local" }))).toMatch(/^Edited plan, Local file edit, /);
+    expect(momentDescription(moment({ id: "local" }))).toMatch(
+      /^Edited plan, Edited outside dohc, /,
+    );
   });
 });
 
@@ -284,7 +286,7 @@ describe("engineMomentSourceLabel", () => {
   });
 
   it("keeps unattributed moments on their actor-neutral origin label", () => {
-    expect(engineMomentSourceLabel(moment({ id: "m1" }))).toBe("Local file edit");
+    expect(engineMomentSourceLabel(moment({ id: "m1" }))).toBe("Edited outside dohc");
     expect(
       engineMomentSourceLabel(
         moment({
@@ -293,7 +295,7 @@ describe("engineMomentSourceLabel", () => {
           authors: [{ kind: "human", humanId: "local:installation" }],
         }),
       ),
-    ).toBe("Local file edit");
+    ).toBe("Edited outside dohc");
     expect(engineMomentSourceLabel(moment({ id: "m2", origin: "restore" }))).toBe("Restore");
   });
 
@@ -308,7 +310,7 @@ describe("engineMomentSourceLabel", () => {
       engineMomentSourceLabel(
         moment({ id: "edited", origin: "local-file", authors, personAuthorName: "Ice" }),
       ),
-    ).toBe("Local file edit");
+    ).toBe("Edited outside dohc");
   });
 });
 
@@ -633,6 +635,38 @@ describe("groupTimeline", () => {
     ];
     for (const [moments, sizes] of cases)
       expect(groupEngineMoments(moments).map((group) => group.moments.length)).toEqual(sizes);
+  });
+
+  it("folds one person's quick edits to several files into a burst, and keeps slow or mixed edits apart", () => {
+    const at = new Date(2026, 9, 16, 12).getTime();
+    const edit = (id: string, path: string, minutesAgo: number, humanId = "maya") =>
+      byPerson(id, { path, recordedAtMs: at - minutesAgo * 60_000 }, humanId);
+    const items = groupTimeline(
+      [
+        edit("m5", "trip/a.md", 0),
+        edit("m4", "trip/b.md", 1),
+        edit("m3", "trip/c.md", 4),
+        edit("m2", "trip/d.md", 20),
+        edit("m1", "trip/e.md", 21, "jun"),
+      ].map((entry) => ({ kind: "file" as const, moment: entry })),
+    );
+    expect(
+      items.map((item) =>
+        item.kind === "files"
+          ? [item.key, item.group.burst ?? false, item.group.moments.map((entry) => entry.id)]
+          : null,
+      ),
+    ).toEqual([
+      ["m3", true, ["m5", "m4", "m3"]],
+      ["m2", false, ["m2"]],
+      ["m1", false, ["m1"]],
+    ]);
+    expect(
+      groupEngineMoments([
+        edit("m2", "trip/a.md", 0),
+        byPerson("m1", { path: "trip/b.md", recordedAtMs: at, summary: "Moved b.md" }),
+      ]).map((group) => group.moments.length),
+    ).toEqual([1, 1]);
   });
 
   it("shows same-millisecond moments in the order it is given", () => {
