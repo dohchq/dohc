@@ -317,7 +317,7 @@ describe("BoardView", () => {
     );
     expect(screen.getAllByRole("list")[0]?.getAttribute("aria-label")).toBe("No Stage");
     const card = screen.getByRole("listitem", { name: "Write the spec" });
-    expect(within(card).getByText("Points")).toBeDefined();
+    expect(within(card).getByTitle("Points").textContent).toBe("3");
     expect(within(card).getByText("Shipped")).toBeDefined();
     expect(within(card).queryByText("estimate")).toBeNull();
     expect(within(card).queryByText("done")).toBeNull();
