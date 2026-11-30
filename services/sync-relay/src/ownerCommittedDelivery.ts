@@ -142,7 +142,8 @@ export class OwnerCommittedDelivery {
   }
   quiet(value: LiveDocumentKey, settles: boolean) {
     const drained = this.drained(value);
-    if (drained?.kind !== "done" || !settles) return drained !== undefined;
+    if (drained?.kind !== "done") return false;
+    if (!settles) return true;
     const settled = this.#adopted.get(JSON.stringify(parseLiveDocumentKey(value)))?.settled;
     return settled?.terminalCursor === (drained.terminalReceipt?.journalCursor ?? 0);
   }

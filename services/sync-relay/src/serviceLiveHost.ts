@@ -1133,9 +1133,13 @@ export async function startServiceLiveHost(options: {
         // Every drain applies through here, so a submission takes the engine's answer for its row.
         const sendLiveApplication: EngineClient["sendLiveApplication"] = async (...args) => {
           liveApplications++;
-          const response = await queued.sendLiveApplication(...args);
-          appliedAcks.record(response.result);
-          return response;
+          try {
+            const response = await queued.sendLiveApplication(...args);
+            appliedAcks.record(response.result);
+            return response;
+          } finally {
+            liveApplications++;
+          }
         };
         const client = new Proxy(queued, {
           get(target, property) {
