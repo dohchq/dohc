@@ -276,37 +276,53 @@ describe("teardown", () => {
     expect(apps.state().apps).toEqual([version(A)]);
   });
 
-  it("revokes every approved version of the person's own app, and only the Member app asked", async () => {
+  it("revokes every approved version of the person's own app a fresh catalog lists, and only the Member app asked", async () => {
     const C = "c".repeat(64);
     const D = "d".repeat(64);
     const E = "e".repeat(64);
-    const listed = [
-      version(A, false, "events/signup", "owner"),
-      version(B, true),
-      version(E, true, "events/signup", "workspace"),
-      version(C, true, "trip"),
-    ];
-    const revoked = async (publicationId: string) => {
+    const listed = (eApproved: boolean) =>
+      page([
+        version(A, false, "events/signup", "owner"),
+        version(B, true),
+        version(E, eApproved, "events/signup", "workspace"),
+        version(C, true, "trip"),
+      ]);
+    const revoked = async (publicationId: string, ...answers: Answer[]) => {
       const { server, apps } = setup();
-      server.on("POST", "/sync/ws-1/ops/apps", page(listed));
+      server.on("POST", "/sync/ws-1/ops/apps", listed(false), listed(true));
       server.on(
         "POST",
         "/sync/ws-1/ops/memberApps",
         memberPage([memberVersion(D, "current", true)]),
       );
       await apps.refresh();
-      server.on("POST", "/sync/ws-1/ops/appRevoke", {
-        status: 200,
-        body: { ok: true, result: { revoked: true } },
-      });
-      await apps.revoke(publicationId);
-      return server.calls
-        .filter((call) => call.path.endsWith("/appRevoke"))
-        .map((call) => (call.body as { publicationId: string }).publicationId);
+      server.on("POST", "/sync/ws-1/ops/appRevoke", ...answers);
+      const outcome = await apps.revoke(publicationId).then(
+        () => "revoked",
+        () => "failed",
+      );
+      const paths = server.calls.map((call) => call.path.split("/").at(-1));
+      return {
+        outcome,
+        sent: server.calls
+          .filter((call) => call.path.endsWith("/appRevoke"))
+          .map((call) => (call.body as { publicationId: string }).publicationId),
+        readAfter: paths.lastIndexOf("apps") > paths.lastIndexOf("appRevoke"),
+      };
     };
-    expect(await revoked(A)).toEqual([A, B, E]);
-    expect(await revoked(B)).toEqual([B, E]);
-    expect(await revoked(D)).toEqual([D]);
+    const done: Answer = { status: 200, body: { ok: true, result: { revoked: true } } };
+    expect(await revoked(A, done)).toEqual({
+      outcome: "revoked",
+      sent: [A, B, E],
+      readAfter: true,
+    });
+    expect((await revoked(B, done)).sent).toEqual([B, E]);
+    expect((await revoked(D, done)).sent).toEqual([D]);
+    expect(await revoked(A, done, { status: 503 })).toEqual({
+      outcome: "failed",
+      sent: [A, B],
+      readAfter: true,
+    });
   });
 
   it("ends the app only when a complete catalog no longer lists it approved", async () => {

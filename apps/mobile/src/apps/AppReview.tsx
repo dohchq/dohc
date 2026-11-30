@@ -130,7 +130,11 @@ function Review({
   const name = review ? appName(review) : listed ? appName(listed) : "";
 
   // One action at a time. Its failure's Try again repeats it; a changed app's reads the review again.
-  const act = async (failed: string, run: (app: AppReview) => Promise<unknown>, mutates = true) => {
+  const act = async (
+    failed: string | (() => string),
+    run: (app: AppReview) => Promise<unknown>,
+    mutates = true,
+  ) => {
     if (busy || !state.fresh || !review) return;
     setBusy(true);
     setFailure(null);
@@ -150,7 +154,7 @@ function Review({
                 },
               }
             : {
-                text: `${failed} ${problemText(problem)}`,
+                text: `${typeof failed === "string" ? failed : failed()} ${problemText(problem)}`,
                 retry: () => void actRef.current(failed, run, mutates),
               },
         );
@@ -169,11 +173,18 @@ function Review({
     if (!leaving.signal.aborted && apps.isLive()) router.push("/app-run");
     return opening;
   };
-  const approve = () =>
-    act(review?.member ? appWords.allowFailed : appWords.approveFailed, async (app) => {
-      await apps.approve(app);
-      if (canOpenApps) await launch(app);
-    });
+  const approve = () => {
+    let failed: string = appWords.approveFailed;
+    return act(
+      () => failed,
+      async (app) => {
+        failed = app.member ? appWords.allowFailed : appWords.approveFailed;
+        await apps.approve(app);
+        failed = appWords.openFailed;
+        if (canOpenApps) await launch(app);
+      },
+    );
+  };
   const open = () => act(appWords.openFailed, launch, false);
   // This app's web process died while it ran: the runner's screen has left, and Try again opens it again. The runner
   // forgets it when its sign-in or workspace ends.

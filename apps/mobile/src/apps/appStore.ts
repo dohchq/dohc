@@ -184,9 +184,9 @@ export interface WorkspaceApps {
       readonly scopeDigest?: string | null;
     },
   ): Promise<void>;
-  /** `publicationId`, and each other approved copy the catalog lists for its root folder unless it is a Member app. */
+  /** `publicationId`, and each other approved copy the last catalog lists for its root folder unless it is a Member app. */
   copiesToRevoke(publicationId: string): readonly string[];
-  /** Revokes every one of `copiesToRevoke(publicationId)`. */
+  /** Revokes `publicationId`, and each other approved copy a fresh catalog read lists for its root folder, as `copiesToRevoke`. */
   revoke(publicationId: string): Promise<void>;
   /**
    * Opens the app in the runner, unless this build can't run apps. Resolves whether it showed. Once `leaving` aborts,
@@ -222,9 +222,9 @@ export function createWorkspaceApps(options: {
     scope.signIn === signIn &&
     scope.workspaceId === workspaceId &&
     (publicationId === undefined || scope.publicationId === publicationId);
-  const copiesToRevoke = (publicationId: string) => {
-    const app = state.apps?.find((entry) => entry.publicationId === publicationId);
-    const siblings = (state.apps ?? []).filter(
+  const copiesToRevoke = (publicationId: string, catalog = state.apps ?? []) => {
+    const app = catalog.find((entry) => entry.publicationId === publicationId);
+    const siblings = catalog.filter(
       (entry) =>
         app &&
         !app.member &&
@@ -393,14 +393,18 @@ export function createWorkspaceApps(options: {
       clearReviews();
       if (isLive()) await refresh();
     },
-    copiesToRevoke,
+    copiesToRevoke: (publicationId) => copiesToRevoke(publicationId),
     async revoke(publicationId) {
-      const ids = copiesToRevoke(publicationId);
       clearReviews();
+      runner.end(mine(publicationId));
+      const ids = copiesToRevoke(publicationId, await operations.list());
       runner.end((scope) => ids.some((id) => mine(id)(scope)));
-      for (const id of ids) await operations.revoke(id);
-      clearReviews();
-      if (isLive()) await refresh();
+      try {
+        for (const id of ids) await operations.revoke(id);
+      } finally {
+        clearReviews();
+        if (isLive()) await refresh();
+      }
     },
     async open(app, leaving) {
       if (!options.canOpen || leaving.aborted || !isLive()) return false;
