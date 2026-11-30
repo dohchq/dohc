@@ -61,6 +61,7 @@ import { DemoAppFrame } from "./DemoAppFrame";
 import { DEMO_APPS, type DemoApp } from "./demoApps";
 import { demoChannelRecords } from "./demoChat";
 import { DEMO_COLLECTIONS, type DemoCollection } from "./demoCollection";
+import { startDemoMoments } from "./demoScript";
 import { DEMO_PANEL_IDS, isDemoPanelId, type DemoPanelId } from "./demoPanels";
 import {
   configureDemoDesktopBridge,
@@ -83,8 +84,7 @@ import {
   DEMO_PAGES,
   DEMO_PINNED_PAGES,
   DEMO_WORKSPACE_NAME,
-  GUESTS_AUTOMATIONS,
-  GUESTS_AUTOMATIONS_PATH,
+  DEMO_AUTOMATION_FILES,
 } from "./demoWorkspace";
 import {
   collectWorkspacePaths,
@@ -129,7 +129,7 @@ const TAB_LABELS: ReadonlyMap<string, string> = new Map([
 const FIXED_FILES: ReadonlyMap<string, string> = new Map([
   ...DEMO_APPS.flatMap((app) => Object.entries(app.files)),
   ...DEMO_COLLECTIONS.map((collection) => [collection.path, ""] as const),
-  [GUESTS_AUTOMATIONS_PATH, GUESTS_AUTOMATIONS],
+  ...DEMO_AUTOMATION_FILES.map((file) => [file.path, file.text] as const),
 ]);
 const FIXED_PATHS = [...FIXED_FILES.keys()];
 const PAGE_SETTLE_MS = 800;
@@ -262,7 +262,6 @@ function ProductDemoWindow() {
   const [pinnedApps, setPinnedApps] = useState<string[]>(() => DEMO_APPS.map((app) => app.root));
   const [saveState, setSaveState] = useState<SaveState>("saved");
   const [showSource, setShowSource] = useState(false);
-  const [sourceText, setSourceText] = useState("");
   const editorRef = useRef<MarkdownEditorHandle>(null);
   const saveTimer = useRef<number | null>(null);
   const sessionOnly = useRef<keyof typeof SESSION_ONLY_MESSAGES | null>(null);
@@ -485,6 +484,58 @@ function ProductDemoWindow() {
     return () => {
       window.removeEventListener("pagehide", flush);
       flush();
+    };
+  }, []);
+
+  const shownBody = useRef({ path: activePath, body: activeBody });
+  useEffect(() => {
+    const was = shownBody.current;
+    shownBody.current = { path: activePath, body: activeBody };
+    if (!pageOpen || was.path !== activePath || was.body === activeBody) return;
+    const editor = editorRef.current;
+    const showsSavedPage = composeCurrentDocument() === activeFullText;
+    if (!editor || editorDirty.current || showsSavedPage) return;
+    editor.replaceMarkdown(activeBody);
+  }, [activePath, activeBody, activeFullText, composeCurrentDocument, pageOpen]);
+
+  useEffect(() => {
+    const root = windowRef.current;
+    if (!root || typeof IntersectionObserver === "undefined") return;
+    let visible = false;
+    let lastInput = 0;
+    const observer = new IntersectionObserver(([entry]) => {
+      visible = entry?.isIntersecting ?? false;
+    });
+    observer.observe(root);
+    const noteInput = () => {
+      lastInput = Date.now();
+    };
+    root.addEventListener("keydown", noteInput, true);
+    root.addEventListener("pointerdown", noteInput, true);
+    // Key events inside a sandboxed app frame never reach this window, so
+    // focus entering the frame holds the moments instead.
+    let appFocusAt = 0;
+    const noteAppFocus = () => {
+      appFocusAt = Date.now();
+    };
+    window.addEventListener("blur", noteAppFocus);
+    const inApp = () =>
+      (root.getRootNode() as Document | ShadowRoot).activeElement?.tagName === "IFRAME" &&
+      Date.now() - appFocusAt < 15_000;
+    const stop = startDemoMoments(
+      () =>
+        visible &&
+        !document.hidden &&
+        !editorDirty.current &&
+        !inApp() &&
+        Date.now() - lastInput > 2_500,
+    );
+    return () => {
+      stop();
+      observer.disconnect();
+      root.removeEventListener("keydown", noteInput, true);
+      root.removeEventListener("pointerdown", noteInput, true);
+      window.removeEventListener("blur", noteAppFocus);
     };
   }, []);
 
@@ -762,7 +813,6 @@ function ProductDemoWindow() {
             DEMO_PAGES[0].path,
         );
         setShowSource(false);
-        setSourceText("");
       }
       setPinnedPages((current) => current.filter((entry) => !deleted(entry)));
       return () => {
@@ -802,12 +852,9 @@ function ProductDemoWindow() {
   );
 
   const toggleSource = useCallback(() => {
-    if (!showSource && pageOpen) {
-      flushActiveDraft();
-      setSourceText(getDemoState().pages[activePath] ?? "");
-    }
+    if (!showSource && pageOpen) flushActiveDraft();
     setShowSource((current) => !current);
-  }, [activePath, flushActiveDraft, pageOpen, showSource]);
+  }, [flushActiveDraft, pageOpen, showSource]);
 
   const selectActivity = useCallback(
     (next: DemoPanelId) => {
@@ -973,7 +1020,7 @@ function ProductDemoWindow() {
       reportShellFailure({
         tone: "warning",
         identity: "demo-new-collection",
-        message: "The demo has one Collection. Download dohc to make your own.",
+        message: "The demo's Collections are fixed. Download dohc to make your own.",
       }),
     [reportShellFailure],
   );
@@ -1020,7 +1067,7 @@ function ProductDemoWindow() {
         {showSource ? (
           <textarea
             className="demo-source"
-            value={sourceText}
+            value={activeFullText}
             readOnly
             spellCheck={false}
             aria-label="Read-only Markdown source"

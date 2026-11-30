@@ -21,7 +21,7 @@ type Json = TransactionalInvoke["input"];
 
 export const DEMO_WORKSPACE_ID = "marketing-demo";
 // Raise SEED when the seeded workspace changes, so returning visitors start over.
-const SEED = 2;
+const SEED = 3;
 const STORAGE_KEY = "dohc-demo-workspace";
 const OLD_STORAGE_KEYS = [
   "dohc-marketing-demo-pages-v3",
@@ -46,6 +46,7 @@ export type DemoState = {
   // An app's write by its idempotency key, so a retried write answers again
   // without changing anything twice.
   receipts: Record<string, { request: string; reply: DemoReply }>;
+  momentsPlayed: number;
 };
 
 const MINUTE = 60_000;
@@ -87,6 +88,7 @@ function seedHistory(now: number): TimelineEntry[] {
     ["Started the trip plan", "Trip plan.md", 1440, "you"],
     ["Split the costs", "Budget.md", 120, "sam"],
     ["Made the Trip planner app", "trip-planner/main.tsx", 60, "sam-agent"],
+    ["Made the Settle up app", "settle-up/main.tsx", 50, "sam-agent"],
     ["Added the Regaleira tickets", "Days/Day 2 - Sintra.md", 15, "priya"],
     ["Ticked off the Alfama flat", "Trip plan.md", 1, "you"],
   ];
@@ -110,6 +112,7 @@ function seed(now = Date.now()): DemoState {
     chat: seedDemoChat(now),
     history: seedHistory(now),
     receipts: {},
+    momentsPlayed: 0,
   };
 }
 
@@ -305,6 +308,36 @@ function isRead(collection: DemoCollection, operationId: string): boolean {
   );
 }
 
+export function withCollectionWrite(
+  latest: DemoState,
+  datasetPath: string,
+  operationId: string,
+  input: Json,
+  by: { author?: DemoPerson; app?: string } = {},
+): { state: DemoState; reply: DemoReply } {
+  const collection = demoCollectionAt(datasetPath);
+  const outcome = runCollectionOperation(
+    collection.description,
+    latest.records[datasetPath] ?? [],
+    operationId,
+    input,
+  );
+  const revision = (latest.revisions[datasetPath] ?? 1) + 1;
+  let next: DemoState = {
+    ...latest,
+    records: { ...latest.records, [datasetPath]: [...outcome.records] },
+    revisions: { ...latest.revisions, [datasetPath]: revision },
+  };
+  if (outcome.change) {
+    next.history = [
+      ...next.history,
+      collectionMoment(collection, outcome.change, revision, by.author ?? "you", by.app),
+    ].slice(-HISTORY_LIMIT);
+    next = runAutomations(next, collection, outcome.change);
+  }
+  return { state: next, reply: { result: outcome.result, revision, replayed: false } };
+}
+
 /**
  * Runs one Collection operation for the table or an app. A write lands with
  * its History row and any automation post in one change. A receipt key
@@ -341,26 +374,9 @@ export function invokeDemoCollection(
       reply = { ...kept.reply, replayed: true };
       return latest;
     }
-    const outcome = runCollectionOperation(
-      collection.description,
-      latest.records[datasetPath] ?? [],
-      operationId,
-      input,
-    );
-    const revision = (latest.revisions[datasetPath] ?? 1) + 1;
-    reply = { result: outcome.result, revision, replayed: false };
-    let next: DemoState = {
-      ...latest,
-      records: { ...latest.records, [datasetPath]: [...outcome.records] },
-      revisions: { ...latest.revisions, [datasetPath]: revision },
-    };
-    if (outcome.change) {
-      next.history = [
-        ...next.history,
-        collectionMoment(collection, outcome.change, revision, by.author ?? "you", by.app),
-      ].slice(-HISTORY_LIMIT);
-      next = runAutomations(next, collection, outcome.change);
-    }
+    const written = withCollectionWrite(latest, datasetPath, operationId, input, by);
+    reply = written.reply;
+    const next = written.state;
     if (by.receipt) {
       const receipts = Object.entries({ ...next.receipts, [by.receipt]: { request, reply } });
       next.receipts = Object.fromEntries(receipts.slice(-RECEIPT_LIMIT));
@@ -368,6 +384,19 @@ export function invokeDemoCollection(
     return next;
   });
   return reply!;
+}
+
+export function playDemoMoment(index: number, play: (state: DemoState) => DemoState | null): void {
+  commitDemo((latest) => {
+    if (latest.momentsPlayed !== index) return latest;
+    let next: DemoState | null = null;
+    try {
+      next = play(latest);
+    } catch {
+      next = null;
+    }
+    return { ...(next ?? latest), momentsPlayed: index + 1 };
+  });
 }
 
 /** History newest first, as the desktop's History reads it. */

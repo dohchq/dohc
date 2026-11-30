@@ -7,6 +7,9 @@ export function loadDemoAppBundle(root: string): Promise<DemoAppBundle> {
     case "trip-planner":
       // @ts-expect-error -- demoAppsPlugin.ts makes this module when the site builds.
       return import("virtual:demo-app/trip-planner") as Promise<DemoAppBundle>;
+    case "settle-up":
+      // @ts-expect-error -- demoAppsPlugin.ts makes this module when the site builds.
+      return import("virtual:demo-app/settle-up") as Promise<DemoAppBundle>;
     default:
       return Promise.reject(new Error(`No app is at ${root}.`));
   }

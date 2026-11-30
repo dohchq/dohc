@@ -14,111 +14,201 @@ type DatasetOperation = TransactionalDatasetDescription["operations"][number];
 
 const id = (n: number) => `0d0c0000-0000-4000-8000-${String(n).padStart(12, "0")}`;
 
-export const GUESTS_DATASET_PATH = "guests/dataset.json";
-export const GUESTS_TABLE_ID = id(2);
+const PEOPLE = ["You", "Sam", "Priya", "Jonas", "Mei"];
 
-const recordId = id(10);
-const name = id(11);
-const arrives = id(12);
-const room = id(13);
-const paid = id(14);
-const note = id(15);
+type FieldSpec = Omit<TransactionalField, "fieldId" | "unique" | "required"> & {
+  required?: boolean;
+};
 
-const read = id(20);
-const create = id(21);
-const edit = id(22);
-const remove = id(23);
+export type DemoCollection = {
+  path: string;
+  tableId: string;
+  description: TransactionalDatasetDescription;
+  seed: readonly DemoRecord[];
+};
 
-const FIELD_IDS = [recordId, name, arrives, room, paid, note];
-const WRITABLE = [name, arrives, room, paid, note];
-const ROOMS = ["Alfama flat", "Sintra cottage", "Not booked"];
-
-export const GUESTS_DATASET: TransactionalDatasetDescription = {
-  datasetId: id(1),
-  name: "Guests",
-  revision: 1,
-  revisionSha256: "d".repeat(64),
-  tables: [
-    {
-      tableId: GUESTS_TABLE_ID,
-      name: "Guests",
-      primaryKeyFieldId: recordId,
-      fields: [
+function demoCollection(
+  n: number,
+  name: string,
+  path: string,
+  specs: readonly FieldSpec[],
+  rows: ReadonlyArray<Record<string, AppBackendJson>>,
+): DemoCollection {
+  const base = n * 1000;
+  const tableId = id(base + 2);
+  const recordId = id(base + 10);
+  const fieldList: TransactionalField[] = specs.map((spec, index) => ({
+    unique: false,
+    required: false,
+    ...spec,
+    fieldId: id(base + 11 + index),
+  }));
+  const writable = fieldList.map((field) => field.fieldId);
+  const operation = (
+    offset: number,
+    kind: DatasetOperation["kind"],
+    label: string,
+  ): DatasetOperation => ({
+    operationId: id(base + 20 + offset),
+    name: kind === "read" ? "list" : kind,
+    label,
+    kind,
+    access: "owner" as const,
+    readOnly: kind === "read",
+    ...(kind === "edit" ? { reversible: true as const } : {}),
+    tableId,
+    fieldIds: kind === "read" ? [recordId, ...writable] : kind === "delete" ? [] : writable,
+  });
+  const byName = new Map(fieldList.map((field) => [field.name, field.fieldId]));
+  return {
+    path,
+    tableId,
+    description: {
+      datasetId: id(base + 1),
+      name,
+      revision: 1,
+      revisionSha256: String(n).repeat(64).slice(0, 64),
+      tables: [
         {
-          fieldId: recordId,
-          name: "Record ID",
-          type: "text",
-          required: true,
-          unique: true,
-          generated: "record-id",
+          tableId,
+          name,
+          primaryKeyFieldId: recordId,
+          fields: [
+            {
+              fieldId: recordId,
+              name: "Record ID",
+              type: "text",
+              required: true,
+              unique: true,
+              generated: "record-id",
+            },
+            ...fieldList,
+          ],
         },
-        { fieldId: name, name: "Name", type: "text", required: true, unique: false },
-        { fieldId: arrives, name: "Arrives", type: "date", required: false, unique: false },
-        {
-          fieldId: room,
-          name: "Room",
-          type: "select",
-          options: ROOMS,
-          required: true,
-          unique: false,
-          default: "Not booked",
-        },
-        {
-          fieldId: paid,
-          name: "Paid",
-          type: "checkbox",
-          required: false,
-          unique: false,
-          default: false,
-        },
-        { fieldId: note, name: "Note", type: "text", required: false, unique: false },
+      ],
+      operations: [
+        operation(0, "read", "Read"),
+        operation(1, "create", "Create"),
+        operation(2, "edit", "Edit"),
+        operation(3, "delete", "Delete"),
       ],
     },
+    seed: rows.map((row, index) => {
+      const key = id(base + 101 + index);
+      const values: Record<string, AppBackendJson> = { [recordId]: key };
+      for (const field of fieldList) values[field.fieldId] = initialValue(field);
+      for (const [field, value] of Object.entries(row)) values[byName.get(field)!] = value;
+      return { id: key, version: 1, values };
+    }),
+  };
+}
+
+export const GUESTS = demoCollection(
+  0,
+  "Guests",
+  "guests/dataset.json",
+  [
+    { name: "Name", type: "text", required: true },
+    { name: "Arrives", type: "date" },
+    {
+      name: "Room",
+      type: "select",
+      options: ["Alfama flat", "Sintra cottage", "Not booked"],
+      required: true,
+      default: "Not booked",
+    },
+    { name: "Paid", type: "checkbox", default: false },
+    { name: "Note", type: "text" },
   ],
-  operations: [
+  [
     {
-      operationId: read,
-      name: "list",
-      label: "Read",
-      kind: "read",
-      access: "owner",
-      readOnly: true,
-      tableId: GUESTS_TABLE_ID,
-      fieldIds: FIELD_IDS,
+      Name: "You",
+      Arrives: "2027-05-14",
+      Room: "Alfama flat",
+      Paid: true,
+      Note: "Booking the flat",
     },
     {
-      operationId: create,
-      name: "create",
-      label: "Create",
-      kind: "create",
-      access: "owner",
-      readOnly: false,
-      tableId: GUESTS_TABLE_ID,
-      fieldIds: WRITABLE,
+      Name: "Sam",
+      Arrives: "2027-05-14",
+      Room: "Alfama flat",
+      Paid: true,
+      Note: "Same flight as you",
     },
+    { Name: "Priya", Arrives: "2027-05-15", Room: "Sintra cottage", Note: "Lands at 9:40" },
     {
-      operationId: edit,
-      name: "edit",
-      label: "Edit",
-      kind: "edit",
-      access: "owner",
-      readOnly: false,
-      reversible: true,
-      tableId: GUESTS_TABLE_ID,
-      fieldIds: WRITABLE,
+      Name: "Jonas",
+      Arrives: "2027-05-15",
+      Room: "Sintra cottage",
+      Paid: true,
+      Note: "Vegetarian",
     },
+    { Name: "Mei", Arrives: "2027-05-16", Note: "Joins for the weekend" },
+  ],
+);
+
+export const BOOKINGS = demoCollection(
+  1,
+  "Bookings",
+  "bookings/dataset.json",
+  [
+    { name: "What", type: "text", required: true },
+    { name: "Day", type: "date" },
+    { name: "Cost", type: "number" },
+    { name: "Booked by", type: "select", options: PEOPLE },
     {
-      operationId: remove,
-      name: "delete",
-      label: "Delete",
-      kind: "delete",
-      access: "owner",
-      readOnly: false,
-      tableId: GUESTS_TABLE_ID,
-      fieldIds: [],
+      name: "Status",
+      type: "select",
+      options: ["Idea", "Booked", "Paid"],
+      required: true,
+      default: "Idea",
     },
   ],
-};
+  [
+    {
+      What: "Alfama flat, 3 nights",
+      Day: "2027-05-14",
+      Cost: 540,
+      "Booked by": "You",
+      Status: "Paid",
+    },
+    { What: "Dinner at Tasca do Chico", Day: "2027-05-14", "Booked by": "Sam", Status: "Booked" },
+    {
+      What: "Pena Palace, 10:00 entry",
+      Day: "2027-05-15",
+      Cost: 100,
+      "Booked by": "Jonas",
+      Status: "Booked",
+    },
+    { What: "Sintra cottage, 1 night", Day: "2027-05-15", Cost: 180, "Booked by": "Priya" },
+    { What: "Quinta da Regaleira", Day: "2027-05-15", Cost: 75 },
+    { What: "Sunset boat on the Tagus", Day: "2027-05-16", Cost: 90 },
+  ],
+);
+
+export const EXPENSES = demoCollection(
+  2,
+  "Expenses",
+  "expenses/dataset.json",
+  [
+    { name: "What", type: "text", required: true },
+    { name: "Amount", type: "number", required: true },
+    { name: "Paid by", type: "select", options: PEOPLE, required: true },
+    { name: "Split between", type: "multi-select", options: PEOPLE },
+  ],
+  [
+    { What: "Alfama flat deposit", Amount: 540, "Paid by": "You", "Split between": PEOPLE },
+    { What: "Pena Palace tickets", Amount: 100, "Paid by": "Jonas", "Split between": PEOPLE },
+    {
+      What: "Groceries for the flat",
+      Amount: 46,
+      "Paid by": "Sam",
+      "Split between": ["You", "Sam"],
+    },
+  ],
+);
+
+export const DEMO_COLLECTIONS: readonly DemoCollection[] = [GUESTS, BOOKINGS, EXPENSES];
 
 export type DemoRecord = {
   id: string;
@@ -126,36 +216,18 @@ export type DemoRecord = {
   values: Record<string, AppBackendJson>;
 };
 
-function guest(
-  n: number,
-  who: string,
-  date: string | null,
-  where: string,
-  deposit: boolean,
-  words: string,
-): DemoRecord {
-  const key = id(100 + n);
-  return {
-    id: key,
-    version: 1,
-    values: {
-      [recordId]: key,
-      [name]: who,
-      [arrives]: date,
-      [room]: where,
-      [paid]: deposit,
-      [note]: words,
-    },
-  };
+export function demoFieldId(collection: DemoCollection, name: string): string {
+  const field = collection.description.tables[0]!.fields.find((each) => each.name === name);
+  if (!field) throw new Error(`${collection.description.name} has no ${name} field.`);
+  return field.fieldId;
 }
 
-export const DEMO_GUESTS: readonly DemoRecord[] = [
-  guest(1, "You", "2027-05-14", "Alfama flat", true, "Booking the flat"),
-  guest(2, "Sam", "2027-05-14", "Alfama flat", true, "Same flight as you"),
-  guest(3, "Priya", "2027-05-15", "Sintra cottage", false, "Lands at 9:40"),
-  guest(4, "Jonas", "2027-05-15", "Sintra cottage", true, "Vegetarian"),
-  guest(5, "Mei", "2027-05-16", "Not booked", false, "Joins for the weekend"),
-];
+export function demoOperationId(
+  collection: DemoCollection,
+  kind: DatasetOperation["kind"],
+): string {
+  return collection.description.operations.find((each) => each.kind === kind)!.operationId;
+}
 
 function text(value: AppBackendJson | undefined): string {
   if (value === null || value === undefined) return "";
@@ -366,22 +438,6 @@ export function runCollectionOperation(
       throw new Error("This Collection doesn't take that request.");
   }
 }
-
-export type DemoCollection = {
-  path: string;
-  tableId: string;
-  description: TransactionalDatasetDescription;
-  seed: readonly DemoRecord[];
-};
-
-export const DEMO_COLLECTIONS: readonly DemoCollection[] = [
-  {
-    path: GUESTS_DATASET_PATH,
-    tableId: GUESTS_TABLE_ID,
-    description: GUESTS_DATASET,
-    seed: DEMO_GUESTS,
-  },
-];
 
 export function demoCollectionAt(path: string): DemoCollection {
   const collection = DEMO_COLLECTIONS.find((each) => each.path === path);
