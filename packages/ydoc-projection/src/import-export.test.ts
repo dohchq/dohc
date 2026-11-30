@@ -1908,6 +1908,33 @@ it("keeps a break spelled in code in a table cell as the code's text", () => {
   expect(serializeRichdocBody(document)).toContain("``x`&lt;br&gt;`` y<br>z");
 });
 
+it.each([
+  ["an empty link's address", "[](a&lt;br&gt;b)", "[](a&lt;br&gt;b)"],
+  ["code after a link with a backtick", "[y](a`b) `&lt;br&gt;`", "[y](a`b) `&lt;br&gt;`"],
+  ["code after an empty link with a backtick", "[](a`b) `&lt;br&gt;`", "[](a`b) `&lt;br&gt;`"],
+  [
+    "code after an autolink with a backtick",
+    "<http://a`b> `&lt;br&gt;`",
+    "[http://a&#96;b](http://a`b) `&lt;br&gt;`",
+  ],
+  [
+    "code after a tag with a backtick",
+    '<span title="`">a</span> `&lt;br&gt;`',
+    '<span title="`">a</span> `&lt;br&gt;`',
+  ],
+  ["a break after a literal link opener", "x ](`)` `&lt;br&gt;`", "x ](`)` `&lt;br&gt;`"],
+  ["code in a link address", "[x](a(`)&lt;br&gt;`)", "[x](a(`)&lt;br&gt;`)"],
+  [
+    "code in a tag's quoted title",
+    '<span title="`>&lt;br&gt;`">x</span>',
+    '<span title="`>&lt;br&gt;`">x</span>',
+  ],
+])("keeps %s in a table cell as written", (_name, cell, written) => {
+  const document = parseRichdocMarkdown(`| a |\n|---|\n| ${cell} |\n`);
+  expectSavedAsTheSameDocument(document);
+  expect(serializeRichdocBody(document).split("\n")[2]).toBe(`| ${written} |`);
+});
+
 it("keeps a typed break's spelling in a table cell as text", () => {
   const document = parseRichdocMarkdown("| a |\n|---|\n| a&amp;lt;br&amp;gt;b<br>c |\n");
   const cell = document.content?.[0]?.content?.[1]?.content?.[0];

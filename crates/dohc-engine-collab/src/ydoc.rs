@@ -8753,10 +8753,9 @@ fn render_table(children: &[MarkdownNode]) -> ProjectionResult<String> {
                 if index != 0 {
                     raw.push_str(GFM_TABLE_CELL_BLOCK_SEPARATOR)?;
                 }
-                let rendered = render_table_cell_block(child, tag, attrs, children, index)?;
-                // Per block, as Tiptap renders a cell, so a backtick in one
-                // block doesn't open a code span in the next.
-                raw.push_str(&write_table_cell_breaks(&rendered))?;
+                raw.push_str(&render_table_cell_block(
+                    child, tag, attrs, children, index,
+                )?)?;
             }
             let text = collapse_js_whitespace(&table_cell_line_breaks(
                 &prepare_rendered_table_cell(&raw.into_string())?,
@@ -8878,24 +8877,6 @@ fn render_table_cell_block(
             table_cell: true,
         },
     )
-}
-
-/// Writes a break spelled in a cell's text as `<br>`, as the TypeScript
-/// writer does. A code span keeps its text as written, so a break spelled
-/// there stays. Both writers find code spans by the same rule, which doesn't
-/// skip link addresses, autolinks or raw HTML: a backtick in one of them can
-/// pair with a later code span's.
-fn write_table_cell_breaks(markdown: &str) -> String {
-    let spelled = |text: &str| text.replace("&lt;br&gt;", GFM_TABLE_CELL_BLOCK_SEPARATOR);
-    let mut output = String::with_capacity(markdown.len());
-    let mut plain = 0;
-    for span in inline_code_spans(markdown) {
-        output.push_str(&spelled(&markdown[plain..span.start]));
-        output.push_str(&markdown[span.clone()]);
-        plain = span.end;
-    }
-    output.push_str(&spelled(&markdown[plain..]));
-    output
 }
 
 fn prepare_rendered_table_cell(markdown: &str) -> ProjectionResult<String> {
@@ -9758,7 +9739,7 @@ fn render_inline(
                 part_index += 1;
             }
             let text = text.into_string();
-            let encoded = encode_html_entities(&text)?;
+            let encoded = encode_html_entities(&text, table_cell)?;
             let escaped =
                 escape_markdown_block_syntax(&encoded, starts_line, definition && run_start == 0)?;
             let InlinePart::Text {
@@ -9870,6 +9851,7 @@ fn render_inline(
                         code_context,
                         escape_block_syntax,
                         formatted_beyond_code,
+                        table_cell,
                     )?
                     .chars()
                     .all(is_js_whitespace)
@@ -9966,6 +9948,7 @@ fn render_inline(
                     code_context,
                     escape_block_syntax,
                     formatted_beyond_code,
+                    table_cell,
                 )?;
                 if holds && text.contains(HELD) {
                     let mut written =
@@ -10025,6 +10008,7 @@ fn written_run_text(
     code_context: bool,
     escape_block_syntax: bool,
     hold: bool,
+    table_cell: bool,
 ) -> ProjectionResult<String> {
     let mut text =
         if hold && !literal_markdown && !code_context && !has_mark(&run.marks, MarkKind::Code) {
@@ -10036,7 +10020,7 @@ fn written_run_text(
         text = escape_highlight_equals(&text)?;
     }
     if !literal_markdown && !code_context && !has_mark(&run.marks, MarkKind::Code) {
-        text = encode_html_entities(&text)?;
+        text = encode_html_entities(&text, table_cell)?;
         if escape_block_syntax {
             text = encode_paragraph_whitespace(&text);
         }
@@ -10056,15 +10040,22 @@ fn escape_highlight_equals(value: &str) -> ProjectionResult<String> {
     Ok(output.into_string())
 }
 
-fn encode_html_entities(value: &str) -> ProjectionResult<String> {
+fn encode_html_entities(value: &str, table_cell: bool) -> ProjectionResult<String> {
     let mut output = ProjectionBuffer::new();
-    for character in value.chars() {
+    let mut rest = value;
+    while let Some(character) = rest.chars().next() {
+        if table_cell && rest.starts_with(GFM_TABLE_CELL_BLOCK_SEPARATOR) {
+            output.push_str(GFM_TABLE_CELL_BLOCK_SEPARATOR)?;
+            rest = &rest[GFM_TABLE_CELL_BLOCK_SEPARATOR.len()..];
+            continue;
+        }
         match character {
             '&' => output.push_str("&amp;")?,
             '<' => output.push_str("&lt;")?,
             '>' => output.push_str("&gt;")?,
             _ => output.push(character)?,
         }
+        rest = &rest[character.len_utf8()..];
     }
     Ok(output.into_string())
 }
@@ -11625,38 +11616,6 @@ mod projection_tests {
             Err(CollabError::ProjectionTooLarge { actual, max: MAX_PROJECTION_BYTES })
                 if actual == 17_500_001
         ));
-    }
-
-    #[test]
-    fn a_large_table_cell_writes_its_breaks_in_one_pass() {
-        let mut cell = String::from("&lt;br&gt;");
-        let mut width = 1;
-        while cell.len() < 1_900_000 {
-            cell.push_str(&"`".repeat(width));
-            cell.push('a');
-            width += 1;
-        }
-        let started = std::time::Instant::now();
-        let written = write_table_cell_breaks(&cell);
-        let elapsed = started.elapsed();
-        assert_eq!(
-            written,
-            cell.replacen("&lt;br&gt;", GFM_TABLE_CELL_BLOCK_SEPARATOR, 1)
-        );
-        assert!(
-            elapsed < std::time::Duration::from_secs(2),
-            "{} unmatched backtick runs in {} bytes took {elapsed:?}",
-            width - 1,
-            cell.len()
-        );
-    }
-
-    #[test]
-    fn a_table_cell_writes_a_typed_break_spelling_as_text() {
-        assert_eq!(
-            write_table_cell_breaks("a&amp;lt;br&amp;gt;b&lt;br&gt;c"),
-            "a&amp;lt;br&amp;gt;b<br>c"
-        );
     }
 
     #[test]
