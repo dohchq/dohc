@@ -15,7 +15,12 @@ const OUTER: Record<string, number> = {
 };
 export const outerRadius = (shape: string, r: number) => (OUTER[shape] ?? 1) * r;
 export const isCurvedEdge = (curved: boolean, style: number) =>
-  curved && (style === 1 || style === 2);
+  curved && (style === 1 || style === 2 || style === 4);
+export function curvesLinks(styles: Iterable<number>): boolean {
+  let curved = 0;
+  for (const style of styles) if (isCurvedEdge(true, style)) curved++;
+  return curved <= MAX_CURVED_LINKS;
+}
 
 export function withAlpha(color: string, alpha: number): string {
   const a = Math.max(0, Math.min(1, alpha)),

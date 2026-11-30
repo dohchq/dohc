@@ -41,7 +41,7 @@ import { EmptyState, IconButton, RetryRow } from "../ui/controls";
 import { sharedNameFolders } from "../path";
 import { GROUP_HUES, GraphCanvas, LINK_STYLE } from "./GraphCanvas";
 import type { ApprovalSurge, CanvasNode, GraphLink } from "./GraphCanvas";
-import { APPROVAL_SURGE_MS } from "./graphVisuals";
+import { APPROVAL_SURGE_MS, curvesLinks } from "./graphVisuals";
 import {
   DEFAULT_SETTINGS,
   GRAPH_KINDS,
@@ -143,17 +143,19 @@ export function searchMatches(
   return matches;
 }
 
-const linkStyle = (edge: GraphEdge) =>
+export const linkStyle = (edge: GraphEdge) =>
   edge.approval === "requested"
     ? LINK_STYLE.pending
     : edge.kind.startsWith("chat-")
       ? LINK_STYLE.mention
-      : edge.kind === "wikilink" ||
-          edge.kind === "markdown" ||
-          edge.kind === "heading-in-file" ||
-          edge.kind === "record-in-collection"
-        ? LINK_STYLE.prose
-        : LINK_STYLE.structural;
+      : edge.kind.startsWith("automation-")
+        ? LINK_STYLE.automation
+        : edge.kind === "wikilink" ||
+            edge.kind === "markdown" ||
+            edge.kind === "heading-in-file" ||
+            edge.kind === "record-in-collection"
+          ? LINK_STYLE.prose
+          : LINK_STYLE.structural;
 
 export const detectApprovedEdges = (
   prev: ReadonlySet<string>,
@@ -1185,6 +1187,7 @@ export function GraphView(props: {
             <GraphSettings
               value={settings}
               counts={model.kindCounts}
+              curved={curvesLinks(model.links.map(([, , kind = LINK_STYLE.prose]) => kind))}
               local={variant === "panel"}
               triggerRef={settingsTriggerRef}
               onChange={setSettings}

@@ -16,8 +16,16 @@ import { SwitchControl } from "../settings/SettingRow";
 import { GhostButton, IconButton } from "../ui/controls";
 import { OBJECT_GLYPHS } from "../ui/KindGlyph";
 import { useDismiss } from "../ui/useDismiss";
-import { GROUP_HUES, DEFAULT_DISPLAY, type GraphDisplay, type GraphShape } from "./GraphCanvas";
+import {
+  GROUP_HUES,
+  DEFAULT_DISPLAY,
+  LINK_DASH,
+  LINK_STYLE,
+  type GraphDisplay,
+  type GraphShape,
+} from "./GraphCanvas";
 import { DEFAULT_FORCES, type GraphForces } from "./graphLayout";
+import { isCurvedEdge } from "./graphVisuals";
 
 export type GraphKind =
   | "page"
@@ -151,6 +159,14 @@ function Section(props: {
   );
 }
 
+const LINK_KEY = [
+  { name: "Link", style: LINK_STYLE.prose, color: "text-subtle" },
+  { name: "Data", style: LINK_STYLE.structural, color: "text-subtle" },
+  { name: "Automation", style: LINK_STYLE.automation, color: "text-subtle" },
+  { name: "Chat", style: LINK_STYLE.mention, color: "text-subtle" },
+  { name: "Asks for access", style: LINK_STYLE.pending, color: "text-warning" },
+];
+
 function Row(props: { label: ReactNode; children: ReactNode }) {
   return (
     <div className="flex h-8 items-center gap-2 px-2 pl-6">
@@ -189,6 +205,7 @@ function Slider(props: {
 export function GraphSettings(props: {
   value: GraphSettingsValue;
   counts: Readonly<Record<GraphKind, number>>;
+  curved: boolean;
   local: boolean;
   triggerRef?: RefObject<HTMLButtonElement | null>;
   onChange: (value: GraphSettingsValue) => void;
@@ -362,6 +379,27 @@ export function GraphSettings(props: {
         </div>
       </Section>
       <Section title="Display" open={open.display} onToggle={() => toggle("display")}>
+        {LINK_KEY.map(({ name, style, color }) => (
+          <Row
+            key={name}
+            label={
+              <>
+                <svg aria-hidden viewBox="0 0 28 12" width={28} height={12} className={color}>
+                  <path
+                    d={isCurvedEdge(props.curved, style) ? "M1 10 Q14 1 27 10" : "M0 6 H28"}
+                    fill="none"
+                    stroke="currentColor"
+                    strokeWidth={1.5}
+                    strokeDasharray={LINK_DASH[style]!.join(" ")}
+                  />
+                </svg>
+                <span className="truncate">{name}</span>
+              </>
+            }
+          >
+            {null}
+          </Row>
+        ))}
         <Row label="Arrows">
           <SwitchControl
             label="Arrows"

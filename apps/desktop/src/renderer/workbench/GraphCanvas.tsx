@@ -20,9 +20,18 @@ export type GraphShape =
   | "pill"
   | "hexagon"
   | "triangle";
-export const LINK_STYLE = { prose: 0, structural: 1, pending: 2, mention: 3 } as const;
+export const LINK_STYLE = {
+  prose: 0,
+  structural: 1,
+  pending: 2,
+  mention: 3,
+  automation: 4,
+} as const;
 export type GraphLink = readonly [source: number, target: number, style?: number];
-const LINK_DASH: readonly (readonly number[])[] = [[], [], [5, 4], [1.5, 3]];
+export const LINK_DASH: readonly (readonly number[])[] = [[], [], [5, 4], [1.5, 3], [7, 3, 1.5, 3]];
+const HOVER_PACE = [1, 2, 0, 1, 4];
+const HOVER_MS = 2800,
+  HOVER_FRAME_MS = 28;
 
 export type ApprovalSurge = { nonce: number; edges: readonly (readonly [string, string])[] };
 
@@ -269,7 +278,8 @@ export function createGraphRenderer(
   let labelWidth = new Float32Array(0);
   // Each label's opacity; it eases to 1 when the label is shown and to 0 when hidden.
   let labelAlpha = new Float32Array(0);
-  let lastDraw = 0;
+  let lastDraw = 0,
+    hoverOnly = false;
   let taken = new Uint8Array(0);
   // How many nodes cover each label grid cell, so labels keep clear of dots.
   let dots = new Uint8Array(0);
@@ -390,20 +400,18 @@ export function createGraphRenderer(
     style = new Uint8Array(next.links.length);
     hasPending = new Uint8Array(count);
     pathIndex = new Map(next.nodes.map((node, i) => [node.path, i]));
-    let structuralNodes = 0,
-      curved = 0;
+    let structuralNodes = 0;
     for (let i = 0; i < count; i++) if (next.nodes[i]!.structural) structuralNodes++;
     next.links.forEach(([s, t, kind = LINK_STYLE.prose], l) => {
       source[l] = s;
       target[l] = t;
       style[l] = kind;
       if (kind === LINK_STYLE.pending) hasPending[s] = 1;
-      if (kind === LINK_STYLE.structural || kind === LINK_STYLE.pending) curved++;
       degree[s]!++;
       degree[t]!++;
     });
     useGlow = structuralNodes > 0 && structuralNodes <= visuals.MAX_GLOW_STRUCTURAL;
-    useCurved = curved <= visuals.MAX_CURVED_LINKS;
+    useCurved = visuals.curvesLinks(style);
     if (count === 0) surgeEdges = [];
     offsets = new Uint32Array(count + 1);
     for (let i = 0; i < count; i++) offsets[i + 1] = offsets[i]! + degree[i]!;
@@ -539,16 +547,20 @@ export function createGraphRenderer(
       lit = next;
       litPath = nextPath;
       hoverFlowEdges = new Set();
-      for (let l = 0; l < source.length && hoverFlowEdges.size < 24; l++) {
-        const s = source[l]!,
-          d = target[l]!;
-        if (s !== next && d !== next) continue;
-        if (
-          style[l] === LINK_STYLE.pending ||
-          (style[l] === LINK_STYLE.structural && !model.nodes[s]?.paused && !model.nodes[d]?.paused)
-        )
-          hoverFlowEdges.add(l);
-      }
+      const moving = new Set<number>();
+      for (const pass of [0, 1, 2])
+        for (let l = 0; l < source.length && hoverFlowEdges.size < 24; l++) {
+          const s = source[l]!,
+            d = target[l]!,
+            kind = style[l]!;
+          if ((s !== next && d !== next) || hoverFlowEdges.has(l)) continue;
+          if (pass === 0 ? moving.has(kind) : (kind === LINK_STYLE.prose) !== (pass === 2))
+            continue;
+          if (kind === LINK_STYLE.pending || (!model.nodes[s]?.paused && !model.nodes[d]?.paused)) {
+            hoverFlowEdges.add(l);
+            moving.add(kind);
+          }
+        }
       const hasMotion = !reduced && ctx !== null && hoverFlowEdges.size > 0;
       if (!sameNode || !hasMotion) {
         hoverFlowActive = sameNode ? false : hasMotion;
@@ -586,12 +598,17 @@ export function createGraphRenderer(
   }
 
   function wake(): void {
+    hoverOnly = false;
     if (frame === null && visible) frame = requestAnimationFrame(step);
   }
 
   function step(now: number): void {
     frame = null;
     if (!visible) return;
+    if (hoverOnly && !incoming && now - lastDraw < HOVER_FRAME_MS) {
+      frame = requestAnimationFrame(step);
+      return;
+    }
     if (incoming && !(reduced && held)) {
       // Hand the drawn buffer back; the worker fills it with the next tick.
       const drawn = positions;
@@ -629,7 +646,7 @@ export function createGraphRenderer(
         dt = Math.max(0, now - s);
       return dt >= ms ? [-1, -1] : [s, dt / ms];
     };
-    const [hs, hoverProgress] = tick(hoverFlowActive && lit >= 0, hoverFlowStart, 1400);
+    const [hs, hoverProgress] = tick(hoverFlowActive && lit >= 0, hoverFlowStart, HOVER_MS);
     hoverFlowStart = hs;
     if (hoverProgress < 0) hoverFlowActive = false;
     const [ss, surgeProgress] = tick(surgeEdges.length > 0, surgeStart, 950);
@@ -641,6 +658,7 @@ export function createGraphRenderer(
       canvas.dataset.settled = "true";
       callbacks.settled();
     }
+    hoverOnly = coreDone && layoutSettled && hoverFlowActive && surgeEdges.length === 0;
     if (!coreDone || hoverFlowActive || surgeEdges.length > 0) frame = requestAnimationFrame(step);
   }
 
@@ -747,7 +765,7 @@ export function createGraphRenderer(
         ctx.setLineDash(LINK_DASH[kind]!);
         ctx.lineDashOffset =
           litOnly && kind === LINK_STYLE.pending && hoverProgress >= 0 && hoverFlowEdges.has(l)
-            ? -hoverProgress * 36
+            ? -hoverProgress * 108
             : 0;
         ctx.globalAlpha = litOnly ? restA + (0.9 - restA) * mix : restA * linkRest;
         ctx.lineWidth = litOnly ? litW : lineWidth;
@@ -797,7 +815,7 @@ export function createGraphRenderer(
         ctx.setLineDash(LINK_DASH[pass]!);
         const splitPending = pass === LINK_STYLE.pending && hoverProgress >= 0;
         for (const animated of splitPending ? [false, true] : [false]) {
-          ctx.lineDashOffset = animated ? -hoverProgress * 36 : 0;
+          ctx.lineDashOffset = animated ? -hoverProgress * 108 : 0;
           ctx.beginPath();
           for (let l = 0; l < source.length; l++) {
             const s = source[l]!,
@@ -863,21 +881,28 @@ export function createGraphRenderer(
         }
       }
     }
-    const drawEdgeComet = (s: number, t: number, p: number, c: string) =>
+    const drawEdgeComet = (s: number, t: number, p: number, c: string, curved = useCurved) =>
       visuals.drawComet(
         ctx,
         [sx(s), sy(s), sx(t), sy(t)],
         p,
-        useCurved,
+        curved,
         c,
         palette.dark ? palette.ink : c,
       );
     if (hoverProgress >= 0 && lit >= 0) {
       for (const l of hoverFlowEdges) {
-        if (style[l] !== LINK_STYLE.structural) continue;
-        const s = source[l]!,
+        const kind = style[l]!,
+          s = source[l]!,
           t = target[l]!;
-        drawEdgeComet(s, t, hoverProgress, linkColor(s, LINK_STYLE.structural, palette.match));
+        if (kind === LINK_STYLE.pending) continue;
+        drawEdgeComet(
+          s,
+          t,
+          (hoverProgress * HOVER_PACE[kind]!) % 1,
+          visuals.isCurvedEdge(true, kind) ? linkColor(s, kind, palette.match) : palette.match,
+          visuals.isCurvedEdge(useCurved, kind),
+        );
       }
     }
     if (surgeProgress >= 0 && surgeEdges.length > 0) {
