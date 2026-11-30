@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { afterEach, expect, it } from "vitest";
+import { afterEach, expect, it, vi } from "vitest";
 import * as Y from "yjs";
 import { lift, wrapIn } from "@tiptap/pm/commands";
 import { liftListItem, wrapInList } from "@tiptap/pm/schema-list";
@@ -587,7 +587,7 @@ it("reads a column of a 10,000-row table aligned by someone else in time, as the
   console.log(report.join("\n"));
 });
 
-it("refuses deleting 25 lines whose letters were written apart, each a made bold, in time, naming the room's limit", () => {
+it("refuses deleting 25 lines whose letters were written apart, each a made bold, without collecting a letter, naming the room's limit", () => {
   const lines = 25;
   const pairs = 1_001;
   const apart = noteOf(({ sequence }) => {
@@ -613,8 +613,24 @@ it("refuses deleting 25 lines whose letters were written apart, each a made bold
   const reader = createBodyReader(schema, base.sequence, base.containers);
   const { doc } = reader.reading();
   const deleted = new Transform(doc).delete(0, doc.content.size - doc.lastChild!.nodeSize);
+  // The trial is fast while it collects none of the letters the note held. Each one collected is
+  // then merged with its deleted neighbour, which took seconds here. Count them rather than time
+  // the trial, which a busy runner slows; the time is only printed.
+  const held = Y.decodeStateVector(Y.encodeStateVector(base.sequence.doc!));
+  let collected = 0;
+  const gc = Y.Item.prototype.gc;
+  const spy = vi.spyOn(Y.Item.prototype, "gc").mockImplementation(function (this: Y.Item, ...args) {
+    const { content, id } = this;
+    if (content instanceof Y.ContentString && id.clock < (held.get(id.client) ?? 0)) collected++;
+    return gc.apply(this, args);
+  });
   const start = performance.now();
-  const how = howToWriteOrWhy({ sequence: base.sequence, reader }, [deleted]);
+  let how: ReturnType<typeof howToWriteOrWhy>;
+  try {
+    how = howToWriteOrWhy({ sequence: base.sequence, reader }, [deleted]);
+  } finally {
+    spy.mockRestore();
+  }
   const took = performance.now() - start;
   console.log(`25 lines whose letters were written apart, deleted: ${took.toFixed(0)} ms`);
   expect(how).toEqual({
@@ -622,5 +638,5 @@ it("refuses deleting 25 lines whose letters were written apart, each a made bold
     limit:
       "One change to a note holds at most 100,000 items, counting two more for each range it deletes, which can split one. This one holds 100,102.",
   });
-  expect(took).toBeLessThan(2_000);
+  expect(collected).toBe(0);
 });
