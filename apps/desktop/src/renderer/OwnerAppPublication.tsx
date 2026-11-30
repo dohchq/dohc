@@ -259,21 +259,32 @@ function useReviewStatus(props: ControlProps): ReviewStatus {
           listed.kind === "localListed"
             ? listed.publications.find((row) => row.appRoot === appRoot && row.approved)
             : undefined;
+        if (mine !== request) return;
+        const unread = () => null;
         const [source, staged] = await Promise.all([
           approval
-            ? api.publishOwnerApp({ action: "checkLocal", workspaceId, appRoot, versionId })
+            ? api
+                .publishOwnerApp({ action: "checkLocal", workspaceId, appRoot, versionId })
+                .catch(unread)
             : null,
           versionId === "main"
-            ? api.publishOwnerApp({ action: "listStaged", workspaceId, appRoot })
+            ? api.publishOwnerApp({ action: "listStaged", workspaceId, appRoot }).catch(unread)
             : null,
         ]);
         if (mine !== request) return;
-        const changed =
-          (source?.kind === "localChecked" &&
-            source.appRoot === appRoot &&
-            source.sourceRevision !== approval?.sourceRevision) ||
-          (staged?.kind === "stagedListed" && staged.stages.some((row) => row.appRoot === appRoot));
-        setStatus(changed ? "changed" : approval ? "approved" : null);
+        const revision =
+          source?.kind === "localChecked" && source.appRoot === appRoot
+            ? source.sourceRevision
+            : null;
+        const waiting =
+          staged?.kind === "stagedListed" && staged.stages.some((row) => row.appRoot === appRoot);
+        setStatus(
+          waiting || (revision && revision !== approval?.sourceRevision)
+            ? "changed"
+            : revision
+              ? "approved"
+              : null,
+        );
       } catch {
         if (mine === request) setStatus(null);
       }
@@ -563,7 +574,7 @@ function PublicationDialog(
   const selectedLink = links.find((link) => link.grantId === selected);
   const linkName = (grantId: string) => {
     const paths = links.find((link) => link.grantId === grantId)?.selector.paths;
-    return paths ? `Link to ${paths.join(", ") || "the workspace"}` : `Link ${grantId.slice(0, 8)}`;
+    return paths?.length ? `Link to ${paths.join(", ")}` : `Link ${grantId.slice(0, 8)}`;
   };
   const committing =
     busy === "approve" || busy === "withdraw" || busy === "revokeCollection" || responsesBusy;
@@ -754,21 +765,15 @@ function PublicationDialog(
     if (!props.localApproval || props.version) return;
     let current = true;
     void (async () => {
-      const [settings, status] = await Promise.all([
-        api.getUserSettings(),
-        api.getSyncStatus({ workspaceId: props.workspaceId }),
-      ]);
+      const settings = await api.getUserSettings();
+      if (!current) return;
+      if (!settings.settings.apps.sendToPhones) return setPhones({ kind: "off" });
+      const status = await api.getSyncStatus({ workspaceId: props.workspaceId });
       if (!current) return;
       const failure = status.appsNotSent?.find(
         (row) => row.appRoot === props.appRoot || row.appRoot === null,
       );
-      setPhones(
-        !settings.settings.apps.sendToPhones
-          ? { kind: "off" }
-          : failure
-            ? { kind: "failed", ...failure }
-            : null,
-      );
+      setPhones(failure ? { kind: "failed", ...failure } : null);
     })().catch(() => {
       if (current) setPhones(null);
     });
@@ -2370,7 +2375,9 @@ function PublicationDialog(
                 ),
               ].map((grantId) => (
                 <div key={grantId}>
-                  <p className="mb-2 mt-0 break-all text-[12px] text-muted">{linkName(grantId)}</p>
+                  <p className="mb-2 mt-0 break-all font-mono text-[12px] text-muted">
+                    Link {grantId}
+                  </p>
                   <OwnerAppResponses
                     workspaceId={props.workspaceId}
                     grantId={grantId}

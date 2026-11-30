@@ -1511,6 +1511,7 @@ describe("owner app publication", () => {
     it("shows on the trigger whether the approval is current, checking again on focus and when this workspace's apps change", async () => {
       let revision = checked.sourceRevision;
       let staged = false;
+      let checkFails = false;
       const listeners = new Set<(event: { workspaceId: string }) => void>();
       api.onLocalAppsChanged.mockImplementation((listener) => {
         listeners.add(listener);
@@ -1518,7 +1519,10 @@ describe("owner app publication", () => {
       });
       const answers = local([localRow]);
       api.publishOwnerApp.mockImplementation(async (request) => {
-        if (request.action === "checkLocal") return { ...checked, sourceRevision: revision };
+        if (request.action === "checkLocal") {
+          if (checkFails) throw new Error("app.publish.json is not valid JSON.");
+          return { ...checked, sourceRevision: revision };
+        }
         if (request.action === "listStaged")
           return {
             kind: "stagedListed",
@@ -1548,6 +1552,9 @@ describe("owner app publication", () => {
       await appsChanged("ws-trip");
       await waitFor(() => expect(trigger().getAttribute("data-status")).toBe("approved"));
 
+      checkFails = true;
+      act(() => void window.dispatchEvent(new Event("focus")));
+      await waitFor(() => expect(trigger().getAttribute("data-status")).toBe("review"));
       staged = true;
       act(() => void window.dispatchEvent(new Event("focus")));
       await waitFor(() => expect(trigger().getAttribute("data-status")).toBe("changed"));
