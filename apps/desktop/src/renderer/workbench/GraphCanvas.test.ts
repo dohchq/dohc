@@ -20,6 +20,7 @@ import {
   quadAt,
   quadControl,
   withAlpha,
+  curvesLinks,
 } from "./graphVisuals";
 
 // The Graph page draws on bg, the side panel on panel.
@@ -153,6 +154,18 @@ describe.each(["light", "dark"] as const)("bounded glow layer contrast in %s", (
 });
 
 describe("graphVisuals helpers", () => {
+  it("stops curving links past 120 data, automation and access links, as the key shows", () => {
+    const prose = Array<number>(500).fill(LINK_STYLE.prose);
+    expect(curvesLinks([...prose, ...Array<number>(120).fill(LINK_STYLE.automation)])).toBe(true);
+    expect(
+      curvesLinks([
+        ...prose,
+        ...Array<number>(120).fill(LINK_STYLE.automation),
+        LINK_STYLE.structural,
+      ]),
+    ).toBe(false);
+  });
+
   it("normalizes 6-hex, 3-hex, and rgb colors in withAlpha", () => {
     expect(withAlpha("#1a2b3c", 0.5)).toBe("rgba(26, 43, 60, 0.5)");
     expect(withAlpha("#888", 0.25)).toBe("rgba(136, 136, 136, 0.25)");
@@ -571,7 +584,9 @@ describe("createGraphRenderer visual behaviours", () => {
         c.state.strokeStyle === palette.dark.warning &&
         (c.state.lineDashOffset as number) !== 0,
     ).length;
-    expect(movedPendingPerFrame / firstSteps).toBeLessThanOrEqual(24);
+    const drawnFrames = calls.filter((c) => c.op === "fillRect" && c.args[2] === 600).length;
+    expect(drawnFrames).toBeGreaterThan(0);
+    expect(movedPendingPerFrame / drawnFrames).toBeLessThanOrEqual(24);
 
     calls.length = 0;
     renderer.setModel({ nodes: [...model.nodes], links: [...model.links] });
@@ -603,6 +618,60 @@ describe("createGraphRenderer visual behaviours", () => {
     calls.length = 0;
     renderer.setFocus(0);
     env.drain();
+    expect(
+      calls.some(
+        (c) =>
+          c.op === "stroke" &&
+          c.state.strokeStyle === palette.dark.warning &&
+          (c.state.lineDashOffset as number) !== 0,
+      ),
+    ).toBe(true);
+    renderer.destroy();
+  });
+
+  it("moves a lit access request even when plain links fill every motion slot", () => {
+    const env = setupRendererEnv();
+    const { canvas, calls } = env.makeCanvas();
+    const renderer = createGraphRenderer(canvas, "bg", { open: vi.fn(), settled: vi.fn() });
+    renderer.resize(600, 500);
+    const pages = Array.from({ length: 24 }, (_, i) => ({
+      path: `p${i}.md`,
+      title: `P${i}`,
+      kind: "Page",
+      shape: "circle" as const,
+      degree: 1,
+    }));
+    renderer.setModel({
+      nodes: [
+        {
+          path: "collection:hub",
+          title: "Hub",
+          kind: "Collection",
+          shape: "square",
+          degree: 25,
+          structural: true,
+        },
+        ...pages,
+        {
+          path: "app:asks",
+          title: "Asks",
+          kind: "App",
+          shape: "hexagon",
+          degree: 1,
+          structural: true,
+        },
+      ],
+      links: [
+        ...pages.map((_, i) => [i + 1, 0, LINK_STYLE.prose] as const),
+        [25, 0, LINK_STYLE.pending] as const,
+      ],
+    });
+    renderer.setGroups(Int16Array.from([0, ...pages.map(() => -1), 5]));
+    env.drain();
+
+    calls.length = 0;
+    renderer.setFocus(0);
+    env.drain(400);
     expect(
       calls.some(
         (c) =>

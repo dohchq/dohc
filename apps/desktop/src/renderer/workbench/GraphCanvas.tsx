@@ -381,20 +381,18 @@ export function createGraphRenderer(
     style = new Uint8Array(next.links.length);
     hasPending = new Uint8Array(count);
     pathIndex = new Map(next.nodes.map((node, i) => [node.path, i]));
-    let structuralNodes = 0,
-      curved = 0;
+    let structuralNodes = 0;
     for (let i = 0; i < count; i++) if (next.nodes[i]!.structural) structuralNodes++;
     next.links.forEach(([s, t, kind = LINK_STYLE.prose], l) => {
       source[l] = s;
       target[l] = t;
       style[l] = kind;
       if (kind === LINK_STYLE.pending) hasPending[s] = 1;
-      if (visuals.isCurvedEdge(true, kind)) curved++;
       degree[s]!++;
       degree[t]!++;
     });
     useGlow = structuralNodes > 0 && structuralNodes <= visuals.MAX_GLOW_STRUCTURAL;
-    useCurved = curved <= visuals.MAX_CURVED_LINKS;
+    useCurved = visuals.curvesLinks(style);
     if (count === 0) surgeEdges = [];
     offsets = new Uint32Array(count + 1);
     for (let i = 0; i < count; i++) offsets[i + 1] = offsets[i]! + degree[i]!;
@@ -530,13 +528,17 @@ export function createGraphRenderer(
       lit = next;
       litPath = nextPath;
       hoverFlowEdges = new Set();
-      for (let l = 0; l < source.length && hoverFlowEdges.size < 24; l++) {
-        const s = source[l]!,
-          d = target[l]!;
-        if (s !== next && d !== next) continue;
-        if (style[l] === LINK_STYLE.pending || (!model.nodes[s]?.paused && !model.nodes[d]?.paused))
-          hoverFlowEdges.add(l);
-      }
+      for (const prose of [false, true])
+        for (let l = 0; l < source.length && hoverFlowEdges.size < 24; l++) {
+          const s = source[l]!,
+            d = target[l]!;
+          if ((s !== next && d !== next) || (style[l] === LINK_STYLE.prose) !== prose) continue;
+          if (
+            style[l] === LINK_STYLE.pending ||
+            (!model.nodes[s]?.paused && !model.nodes[d]?.paused)
+          )
+            hoverFlowEdges.add(l);
+        }
       const hasMotion = !reduced && ctx !== null && hoverFlowEdges.size > 0;
       if (!sameNode || !hasMotion) {
         hoverFlowActive = sameNode ? false : hasMotion;

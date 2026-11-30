@@ -187,6 +187,7 @@ function Slider(props: {
 export function GraphSettings(props: {
   value: GraphSettingsValue;
   counts: Readonly<Record<GraphKind, number>>;
+  curved: boolean;
   local: boolean;
   triggerRef?: RefObject<HTMLButtonElement | null>;
   onChange: (value: GraphSettingsValue) => void;
@@ -366,7 +367,7 @@ export function GraphSettings(props: {
               <>
                 <svg aria-hidden viewBox="0 0 28 12" width={28} height={12} className={color}>
                   <path
-                    d={isCurvedEdge(true, style) ? "M1 10 Q14 1 27 10" : "M0 6 H28"}
+                    d={isCurvedEdge(props.curved, style) ? "M1 10 Q14 1 27 10" : "M0 6 H28"}
                     fill="none"
                     stroke="currentColor"
                     strokeWidth={1.5}

@@ -39,7 +39,7 @@ import { ipcErrorMessage } from "../ipcError";
 import { EmptyState, IconButton, RetryRow } from "../ui/controls";
 import { GROUP_HUES, GraphCanvas, LINK_STYLE } from "./GraphCanvas";
 import type { ApprovalSurge, CanvasNode, GraphLink } from "./GraphCanvas";
-import { APPROVAL_SURGE_MS } from "./graphVisuals";
+import { APPROVAL_SURGE_MS, curvesLinks } from "./graphVisuals";
 import {
   DEFAULT_SETTINGS,
   GRAPH_KINDS,
@@ -1150,6 +1150,7 @@ export function GraphView(props: {
             <GraphSettings
               value={settings}
               counts={model.kindCounts}
+              curved={curvesLinks(model.links.map(([, , kind = LINK_STYLE.prose]) => kind))}
               local={variant === "panel"}
               triggerRef={settingsTriggerRef}
               onChange={setSettings}
