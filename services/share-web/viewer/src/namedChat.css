@@ -85,7 +85,7 @@
   max-height: calc(var(--chat-height, 100dvh) * 0.4);
   field-sizing: content;
   border: 1px solid var(--viewer-line-strong);
-  border-radius: 8px;
+  border-radius: 6px;
   padding: 9px 10px;
   background: var(--viewer-field);
   color: var(--viewer-ink);

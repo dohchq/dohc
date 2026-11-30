@@ -1228,7 +1228,7 @@ export function WorkspaceErrorToast(props: {
         {(text) => (
           <>
             <div className={`min-w-0 flex-1${sentence ? " flex flex-wrap gap-x-2" : ""}`}>
-              <div className={`min-w-0 select-text${sentence ? " flex-[1_1_12rem]" : ""}`}>
+              <div className={`min-w-0 select-text${sentence ? " flex-auto" : ""}`}>
                 <div className="flex min-w-0">{text.title}</div>
                 {text.body}
                 {error.command ? (

@@ -40,6 +40,7 @@ it("rounds the pages' chrome on the desktop's scale, and every button and field 
     if (radius === undefined) continue;
     for (const corner of radius.split(/\s+/))
       expect(scale, `${selector}: ${radius}`).toContain(corner);
-    if (/button|input(?![a-z-])/.test(selector)) expect(radius, selector).toBe("6px");
+    if (/button|input(?![a-z-])|textarea/.test(selector) && !/border:\s*0/.test(body))
+      expect(radius, selector).toBe("6px");
   }
 });

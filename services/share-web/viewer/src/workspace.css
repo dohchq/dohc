@@ -59,7 +59,7 @@
 .unsent-edits[open] summary > .icon:last-child { transform: rotate(180deg); }
 .unsent-name { min-width: 0; flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .unsent-edits p { margin: 0 12px 8px; }
-.unsent-edits textarea { display: block; width: calc(100% - 24px); height: 160px; box-sizing: border-box; margin: 0 12px; resize: vertical; border: 1px solid var(--viewer-line); border-radius: 8px; padding: 8px; background: var(--viewer-panel-2); color: var(--viewer-ink); font: inherit; }
+.unsent-edits textarea { display: block; width: calc(100% - 24px); height: 160px; box-sizing: border-box; margin: 0 12px; resize: vertical; border: 1px solid var(--viewer-line); border-radius: 6px; padding: 8px; background: var(--viewer-panel-2); color: var(--viewer-ink); font: inherit; }
 .unsent-actions { display: flex; flex-wrap: wrap; gap: 8px; padding: 8px 12px 12px; }
 /* Full contrast: these are the person's way to keep their text, not secondary chrome. */
 .unsent-actions .handoff-button.secondary, .unsent-discarded .handoff-button.secondary { height: 28px; padding: 0 8px; color: var(--viewer-ink); font-size: 12px; }
