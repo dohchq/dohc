@@ -2,8 +2,8 @@ use std::cell::{OnceCell, RefCell};
 use std::collections::BTreeMap;
 
 use super::held_characters::{
-    escape_markers, resolved, write_held_characters, written_len, BOLD_CLOSE, BOLD_OPEN,
-    ITALIC_CLOSE, ITALIC_OPEN, OPAQUE_CLOSE, OPAQUE_OPEN, SCOPE_CLOSE, SCOPE_OPEN,
+    escape_markers, is_punctuation, resolved, write_held_characters, written_len, BOLD_CLOSE,
+    BOLD_OPEN, ITALIC_CLOSE, ITALIC_OPEN, OPAQUE_CLOSE, OPAQUE_OPEN, SCOPE_CLOSE, SCOPE_OPEN,
 };
 use super::{
     active_mark, checked_projection_len, contains_same_mark, is_js_whitespace, js_value_string,
@@ -137,6 +137,7 @@ fn closing(mark: &MarkdownMark, mode: Mode) -> String {
                 if title.is_empty() {
                     format!("]({href})")
                 } else {
+                    let href = if href.is_empty() { "<>".into() } else { href };
                     format!("]({href} \"{}\")", escape_markers(link_title(&title)))
                 }
             } else {
@@ -152,11 +153,7 @@ fn escape_backslashes(value: &str) -> String {
     let mut characters = value.chars().peekable();
     while let Some(character) = characters.next() {
         escaped.push(character);
-        if character == '\\'
-            && characters
-                .peek()
-                .is_none_or(|next| next.is_ascii_punctuation())
-        {
+        if character == '\\' && characters.peek().is_none_or(|&next| is_punctuation(next)) {
             escaped.push('\\');
         }
     }
@@ -168,10 +165,7 @@ fn nests_once(value: &str) -> bool {
     let mut characters = value.chars().peekable();
     while let Some(character) = characters.next() {
         match character {
-            '\\' if characters
-                .peek()
-                .is_some_and(|next| next.is_ascii_punctuation()) =>
-            {
+            '\\' => {
                 characters.next();
             }
             '(' => depth += 1,

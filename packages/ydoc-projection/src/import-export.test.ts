@@ -855,6 +855,12 @@ it.each([
   ["an address that starts with an angle bracket", "[x](\\<a) y", "[x](\\<a) y"],
   ["an address with a backslash before punctuation", "[x](a\\\\.b) y", "[x](a\\\\.b) y"],
   ["an address with a backslash before a letter", "[x](a\\b) y", "[x](a\\b) y"],
+  [
+    "an address with a backslash before other punctuation",
+    "[x](a\\\\。b\\\\€) y",
+    "[x](a\\\\。b\\\\€) y",
+  ],
+  ["no address and a title", '[x](<> "t") y', '[x](<> "t") y'],
   ["an address with spaces and angle brackets", "[x](<a \\<b\\>>) y", "[x](<a \\<b\\>>) y"],
   ["a title with a quote", '[x](u "a\\"b") y', '[x](u "a\\"b") y'],
   ["a title with a parenthesis", "[x](u 'a)b') y", '[x](u "a\\)b") y'],

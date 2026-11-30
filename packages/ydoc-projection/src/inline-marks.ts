@@ -81,22 +81,20 @@ function closing(mark: Mark, mode: OpeningMode, tokens: InlineTokens): string {
   if (mark.type === "link") {
     const href = linkDestination(`${mark.attrs?.href ?? ""}`);
     const title = mark.attrs?.title ?? "";
-    written = title ? `](${href} "${linkTitle(`${title}`)}")` : `](${href})`;
+    written = title ? `](${href || "<>"} "${linkTitle(`${title}`)}")` : `](${href})`;
   }
   if (written === "") return "";
   return tokens.opaque[0] + written + tokens.opaque[1] + tokens.scope[1];
 }
 
-const ESCAPABLE = /[!-/:-@[-`{-~]/u;
-
 function escapeBackslashes(value: string): string {
-  return value.replace(/\\(?=[!-/:-@[-`{-~]|$)/gu, "\\\\");
+  return value.replace(/\\(?=[\p{P}\p{S}]|$)/gu, "\\\\");
 }
 
 function nestsOnce(value: string): boolean {
   let depth = 0;
   for (let at = 0; at < value.length; at += 1) {
-    if (value[at] === "\\" && ESCAPABLE.test(value[at + 1] ?? "")) at += 1;
+    if (value[at] === "\\") at += 1;
     else if (value[at] === "(") depth += 1;
     else if (value[at] === ")") depth -= 1;
     if (depth < 0 || depth > 1) return false;

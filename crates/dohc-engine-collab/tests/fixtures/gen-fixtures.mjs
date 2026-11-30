@@ -569,6 +569,10 @@ const RICHDOC_PROJECTION_CASES = [
             ["spaced", { link: linkAttrs("a <b> c\\d") }],
             [" / "],
             ["nested", { link: linkAttrs("a((b))", "x (y) z") }],
+            [" / "],
+            ["unicode", { link: linkAttrs("a\\。b\\€", "c\\。") }],
+            [" / "],
+            ["empty", { link: linkAttrs("", "t") }],
           ]),
         ]),
         paragraph([
