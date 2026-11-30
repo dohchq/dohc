@@ -349,12 +349,19 @@ function burstEdit(moment: EngineMomentRecord): boolean {
   return runEdit(moment) && !moment.summary && soleAgentRunId(moment) === undefined;
 }
 
+function unclaimed(moment: EngineMomentRecord): boolean {
+  return (moment.authors ?? []).length === 0 && engineMomentAuthorName(moment) === undefined;
+}
+
 function continuesBurst(newer: EngineMomentRecord, older: EngineMomentRecord): boolean {
+  const author = soleAuthorKey(newer);
   return (
     burstEdit(newer) &&
     burstEdit(older) &&
-    soleAuthorKey(newer) !== undefined &&
-    soleAuthorKey(newer) === soleAuthorKey(older) &&
+    newer.path !== older.path &&
+    (author === undefined
+      ? unclaimed(newer) && unclaimed(older)
+      : author === soleAuthorKey(older)) &&
     engineMomentSourceLabel(newer) === engineMomentSourceLabel(older) &&
     newer.recordedAtMs - older.recordedAtMs <= BURST_GAP_MS &&
     dayKey(newer.recordedAtMs) === dayKey(older.recordedAtMs)
@@ -1298,8 +1305,13 @@ function GroupRow(props: {
               {burstAuthor !== undefined ? (
                 <span className="min-w-0 truncate">{burstAuthor}</span>
               ) : null}
-              <span className="shrink-0 text-ink">
-                Edited <LoadedCount count={fileCount} more={props.more} noun={fileNoun} />
+              <span className="min-w-0 truncate text-ink">
+                {burstAuthor === undefined && resolvedAgentName === null
+                  ? engineOriginLabel(group.moments[0]!.origin)
+                  : "Edited"}
+              </span>
+              <span className="shrink-0 text-subtle">
+                <LoadedCount count={fileCount} more={props.more} noun={fileNoun} />
               </span>
               {burstFolder ? (
                 <span className="min-w-0 truncate text-subtle">{burstFolder}</span>

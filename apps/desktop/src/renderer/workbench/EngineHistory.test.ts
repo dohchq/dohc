@@ -667,6 +667,16 @@ describe("groupTimeline", () => {
         byPerson("m1", { path: "trip/b.md", recordedAtMs: at, summary: "Moved b.md" }),
       ]).map((group) => group.moments.length),
     ).toEqual([1, 1]);
+    const unattributed = (id: string, path: string, overrides: Partial<EngineMomentRecord> = {}) =>
+      moment({ id, path, origin: "ydoc", recordedAtMs: at, ...overrides });
+    expect(
+      groupEngineMoments([
+        unattributed("m4", "Itinerary/a.md"),
+        unattributed("m3", "Itinerary/b.md"),
+        unattributed("m2", "Itinerary/c.md", { agentAuthorName: "Nova" }),
+        unattributed("m1", "Itinerary/d.md", { origin: "local-file" }),
+      ]).map((group) => group.moments.map((entry) => entry.id)),
+    ).toEqual([["m4", "m3"], ["m2"], ["m1"]]);
   });
 
   it("shows same-millisecond moments in the order it is given", () => {

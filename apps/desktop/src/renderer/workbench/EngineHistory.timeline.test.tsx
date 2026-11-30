@@ -517,6 +517,27 @@ describe("History timeline changes", () => {
     expect(calls.open).toHaveBeenLastCalledWith("m-1", "notes/plan.md");
   });
 
+  it("folds quick edits to several files into one row that says who or where, how many, and the folder", () => {
+    const record = (id: string, name: string, overrides: Partial<EngineMomentRecord> = {}) =>
+      file(id, { path: `Itinerary/${name}.md`, origin: "ydoc", recordedAtMs: DAY, ...overrides });
+    view({
+      entries: [record("m-3", "Todai-ji"), record("m-2", "Byodo-in"), record("m-1", "Gion")],
+    });
+    const toggle = screen.getByTestId("engine-moment-group-toggle");
+    expect(toggle.textContent).toMatch(/^Edited in dohc3 filesItinerary/);
+    expect(toggle.lastElementChild!.tagName).toBe("TIME");
+    cleanup();
+
+    const maya = {
+      authors: [{ kind: "named" as const, userId: "maya", grantId: "g", grantGeneration: 1 }],
+      namedAuthor: { userId: "maya", label: "Maya" },
+    };
+    view({ entries: [record("m-2", "Todai-ji", maya), record("m-1", "Byodo-in", maya)] });
+    expect(screen.getByTestId("engine-moment-group-toggle").textContent).toMatch(
+      /^MayaEdited2 filesItinerary/,
+    );
+  });
+
   it("counts the oldest loaded pass or run as a lower bound while earlier changes remain", () => {
     // Main sends changes newest first, so a pass listed after the run is older.
     const pass = (id: string, minutes = 0) =>
