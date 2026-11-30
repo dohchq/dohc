@@ -563,6 +563,26 @@ const RICHDOC_PROJECTION_CASES = [
               "quoted title",
               { link: linkAttrs("docs/page", 'say "hello"') },
             ],
+            [" / "],
+            ["escapes", { link: linkAttrs("<a\\.b(c\\", "t\\") }],
+            [" / "],
+            ["spaced", { link: linkAttrs("a <b> c\\d") }],
+            [" / "],
+            ["nested", { link: linkAttrs("a((b))", "x (y) z") }],
+          ]),
+        ]),
+        paragraph([
+          xmlRuns([
+            ["a", { bold: {} }],
+            ["b", { bold: {}, link: linkAttrs("x", "a)z**y") }],
+            ["c", { bold: {} }],
+          ]),
+        ]),
+        paragraph([
+          xmlRuns([
+            ["a", { strike: {} }],
+            ["b", { strike: {}, link: linkAttrs("x", "a(z~~y") }],
+            ["c", { strike: {} }],
           ]),
         ]),
       ]),

@@ -126,19 +126,18 @@ fn closing(mark: &MarkdownMark, mode: Mode) -> String {
         Mode::Markdown => {
             let written = if mark.kind == MarkKind::Link {
                 let attribute = |key: &str| {
-                    escape_markers(
-                        mark.attrs
-                            .as_object()
-                            .and_then(|attrs| attrs.get(key))
-                            .map(js_value_string)
-                            .unwrap_or_default(),
-                    )
+                    mark.attrs
+                        .as_object()
+                        .and_then(|attrs| attrs.get(key))
+                        .map(js_value_string)
+                        .unwrap_or_default()
                 };
                 let (href, title) = (attribute("href"), attribute("title"));
+                let href = escape_markers(link_destination(&href));
                 if title.is_empty() {
                     format!("]({href})")
                 } else {
-                    format!("]({href} \"{title}\")")
+                    format!("]({href} \"{}\")", escape_markers(link_title(&title)))
                 }
             } else {
                 delimiter(mark.kind).to_owned()
@@ -146,6 +145,78 @@ fn closing(mark: &MarkdownMark, mode: Mode) -> String {
             format!("{OPAQUE_OPEN}{written}{OPAQUE_CLOSE}{SCOPE_CLOSE}")
         }
     }
+}
+
+fn escape_backslashes(value: &str) -> String {
+    let mut escaped = String::with_capacity(value.len());
+    let mut characters = value.chars().peekable();
+    while let Some(character) = characters.next() {
+        escaped.push(character);
+        if character == '\\'
+            && characters
+                .peek()
+                .is_none_or(|next| next.is_ascii_punctuation())
+        {
+            escaped.push('\\');
+        }
+    }
+    escaped
+}
+
+fn nests_once(value: &str) -> bool {
+    let mut depth = 0i32;
+    let mut characters = value.chars().peekable();
+    while let Some(character) = characters.next() {
+        match character {
+            '\\' if characters
+                .peek()
+                .is_some_and(|next| next.is_ascii_punctuation()) =>
+            {
+                characters.next();
+            }
+            '(' => depth += 1,
+            ')' => depth -= 1,
+            _ => {}
+        }
+        if !(0..=1).contains(&depth) {
+            return false;
+        }
+    }
+    depth == 0
+}
+
+fn escape_characters(value: &str, escaped: &[char]) -> String {
+    let mut written = String::with_capacity(value.len());
+    for character in value.chars() {
+        if escaped.contains(&character) {
+            written.push('\\');
+        }
+        written.push(character);
+    }
+    written
+}
+
+fn escape_parentheses(value: String) -> String {
+    if nests_once(&value) {
+        value
+    } else {
+        escape_characters(&value, &['(', ')'])
+    }
+}
+
+fn link_destination(href: &str) -> String {
+    let escaped = escape_parentheses(escape_backslashes(href));
+    if escaped.chars().any(|character| character <= ' ') {
+        format!("<{}>", escape_characters(&escaped, &['<', '>']))
+    } else if escaped.starts_with('<') {
+        format!("\\{escaped}")
+    } else {
+        escaped
+    }
+}
+
+fn link_title(title: &str) -> String {
+    escape_parentheses(escape_characters(&escape_backslashes(title), &['"']))
 }
 
 fn marks_after(pieces: &[Piece], index: usize) -> Option<&[MarkdownMark]> {

@@ -34,7 +34,7 @@ it("flags every CommonMark example whose meaning an edit would change", () => {
     .filter((example) => !changed.includes(example) && isLossyMarkdown(example.markdown))
     .map((example) => example.example);
   expect(commonmark.examples).toHaveLength(646);
-  expect(changed).toHaveLength(125);
+  expect(changed).toHaveLength(117);
   expect(misses).toEqual([]);
   // Example 353, `` `foo`bar` ``, differs only in a code span marked reads
   // two ways. Flagging more would open ordinary notes read-only.

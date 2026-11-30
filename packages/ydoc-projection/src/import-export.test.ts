@@ -840,6 +840,50 @@ it.each([
   },
 );
 
+const linksOf = (document: JSONContent): unknown[] =>
+  (document.content ?? []).flatMap((block) =>
+    (block.content ?? []).flatMap((node) => node.marks?.filter((mark) => mark.type === "link")),
+  );
+
+it.each([
+  ["an address with a closing parenthesis", "[x](<a)>) y", "[x](a\\)) y"],
+  ["an address with a space", "[x](<a b>) y", "[x](<a b>) y"],
+  ["an address with an opening parenthesis", "[x](<a(b>) y", "[x](a\\(b) y"],
+  ["an address with an escaped parenthesis", "[x](a\\)b) y", "[x](a\\)b) y"],
+  ["an address with balanced parentheses", "[x](a_(b)) y", "[x](a_(b)) y"],
+  ["an address with nested parentheses", "[x](a((b))) y", "[x](a\\(\\(b\\)\\)) y"],
+  ["an address that starts with an angle bracket", "[x](\\<a) y", "[x](\\<a) y"],
+  ["an address with a backslash before punctuation", "[x](a\\\\.b) y", "[x](a\\\\.b) y"],
+  ["an address with a backslash before a letter", "[x](a\\b) y", "[x](a\\b) y"],
+  ["an address with spaces and angle brackets", "[x](<a \\<b\\>>) y", "[x](<a \\<b\\>>) y"],
+  ["a title with a quote", '[x](u "a\\"b") y', '[x](u "a\\"b") y'],
+  ["a title with a parenthesis", "[x](u 'a)b') y", '[x](u "a\\)b") y'],
+  ["a title with balanced parentheses", '[x](u "a (b) c") y', '[x](u "a (b) c") y'],
+  ["a title that ends in a backslash", '[x](u "a\\\\") y', '[x](u "a\\\\") y'],
+  [
+    "bold around a link whose title holds a parenthesis",
+    '**a**[**b**](x "a)z**y")**c**',
+    '**a[b](x "a\\)z**y")c**',
+  ],
+  [
+    "italics around a link whose title holds a parenthesis",
+    '*a*[*b*](x "a)z*y")*c*',
+    '*a[b](x "a\\)z*y")c*',
+  ],
+  [
+    "strikethrough around a link whose title holds a parenthesis",
+    '~~a~~[~~b~~](x "a(z~~y")~~c~~',
+    '~~a[b](x "a\\(z~~y")c~~',
+  ],
+])("saves a link with %s so it reads back", (_name, markdown, saved) => {
+  const document = parseRichdocMarkdown(markdown);
+  expect(serializeRichdocBody(document)).toBe(saved);
+  const reopened = parseRichdocMarkdown(saved);
+  expect(linksOf(reopened)).toEqual(linksOf(document));
+  expect(markedCharactersOf(reopened)).toEqual(markedCharactersOf(document));
+  expect(serializeRichdocBody(reopened)).toBe(saved);
+});
+
 it("writes a long paragraph that closes and reopens marks in one pass", { timeout: 60_000 }, () => {
   const content = [boldItalic("a"), bold("b"), boldItalic("c"), plain(" ")];
   for (let at = 0; at < 8_000; at += 1) content.push(bold("y"), plain(" z "));
