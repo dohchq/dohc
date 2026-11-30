@@ -1819,7 +1819,7 @@ export function CollectionPage({
         </div>
       ) : null}
       <div
-        className={`min-h-0 min-w-0 flex-1 overflow-auto transition-shadow ${
+        className={`relative min-h-0 min-w-0 flex-1 overflow-auto transition-shadow ${
           inboxDragOver ? "ring-2 ring-inset ring-accent/60" : ""
         }`}
         onDragOver={
@@ -1872,6 +1872,9 @@ export function CollectionPage({
             onOpenRecord={openRecord}
             openRecordId={openRecordId}
             onNewRecord={readOnly || writesPaused ? undefined : newRecordOnDay}
+            recordsPending={
+              state.status === "loading" || (state.nextCursor !== null && !drainCapped)
+            }
           />
         ) : kind === "calendar" ? (
           <CalendarNeedsDateField

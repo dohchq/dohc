@@ -1679,11 +1679,6 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
       row = now?.rows.get(record.id);
     if (now && row && !now.held) now.openRecord(row);
   }, []);
-  const newRecord = useCallback(() => {
-    const now = live.current;
-    if (now && !now.held)
-      now.openCreate(document.activeElement instanceof HTMLElement ? document.activeElement : null);
-  }, []);
   // The table's new row, where every field the create operation needs can be typed in a cell: a required field
   // the table does not show, or one with no cell editor, takes the new record to the panel instead.
   const shownIds = new Set(fields.map((field) => field.fieldId));
@@ -2710,7 +2705,7 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
         ) : null}
         {/* The table always shows its columns, so an empty Collection already says what a record holds. An offline copy pauses an open editor with what it holds. */}
         {!visual && page ? (
-          <div className="min-h-0 flex-1">
+          <div className="relative min-h-0 flex-1">
             <DataTable
               schema={schema}
               records={records}
@@ -2731,7 +2726,6 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
               renderButton={renderButton}
               onOpenRecord={openRecord}
               openRecordId={openKey}
-              onNewRecord={canCreate && needsPanel ? newRecord : undefined}
               newRecord={canCreate && !needsPanel ? tableNewRecord : undefined}
               emptyText={
                 page.rows.length > 0 || (!query.search && canCreate)

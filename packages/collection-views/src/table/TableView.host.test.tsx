@@ -523,16 +523,14 @@ describe("what the host allows and has not confirmed", () => {
     expect(title().getAttribute("aria-selected")).toBeNull();
   });
 
-  it("says what the host gives for a table with no records, beside its New record row", () => {
+  it("says what the host gives for a table with no records", () => {
     render(
       <TableView
         schema={schema}
         records={[]}
-        onNewRecord={vi.fn()}
         emptyText="No records match. Try a shorter search."
       />,
     );
     expect(screen.getByText("No records match. Try a shorter search.")).toBeDefined();
-    expect(screen.getByRole("button", { name: "New record" })).toBeDefined();
   });
 });

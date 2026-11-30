@@ -3,15 +3,7 @@ import { defaultRangeExtractor, useVirtualizer } from "@tanstack/react-virtual";
 import type { Range } from "@tanstack/react-virtual";
 import { DragDropProvider, DragOverlay, useDraggable, useDroppable } from "@dnd-kit/react";
 import type { DragEndEvent, DragStartEvent } from "@dnd-kit/react";
-import {
-  CalendarDays,
-  CheckSquare,
-  Link,
-  Maximize2,
-  MoreHorizontal,
-  Plus,
-  Square,
-} from "lucide-react";
+import { CheckSquare, Link, Maximize2, MoreHorizontal, Plus, Square } from "lucide-react";
 import type {
   CollectionIndexedValue,
   CollectionRecord,
@@ -26,7 +18,7 @@ import { OptionColorPicker } from "../colorPicker";
 import { recordLabel } from "../recordLabel";
 import { asText, FieldValue, fieldDisplayText } from "../table/cells";
 import type { CollectionCellChange } from "../table/TableView";
-import { OptionPill, optionColor, optionTone, shortDate } from "../values";
+import { groupedNumber, OptionPill, optionColor, optionTone, shortDate } from "../values";
 
 export interface BoardViewProps {
   schema: CollectionSchema;
@@ -135,7 +127,7 @@ function isFlagged(record: CollectionRecord): boolean {
   return record.values.some((entry) => entry.validation.status === "flagged");
 }
 
-/** One field on a card. Text takes its own lines; the rest sit in a row. */
+/** One field on a card: its value, with its name on hover. A checkbox names itself. */
 function CardProperty({
   field,
   label,
@@ -186,22 +178,21 @@ function CardProperty({
     indexed?.validation.status !== "flagged"
   ) {
     return (
-      <span className="inline-flex items-center gap-1 text-[12px] text-muted">
-        <CalendarDays size={13} strokeWidth={1.9} aria-hidden />
+      <span title={label} className="text-[12px] text-muted">
         {shortDate(value)}
       </span>
     );
   }
   if (field.type === "number") {
     return (
-      <span className="text-[12px] text-muted">
-        {label} <span className="tabular-nums text-ink">{asText(value)}</span>
+      <span title={label} className="text-[12px] tabular-nums text-muted">
+        {groupedNumber(value)}
       </span>
     );
   }
   if (field.type === "relation" || field.type === "url") {
     return (
-      <span className="inline-flex min-w-0 items-center gap-1 text-[12px] text-muted">
+      <span title={label} className="inline-flex min-w-0 items-center gap-1 text-[12px] text-muted">
         <Link size={12} strokeWidth={1.9} aria-hidden className="shrink-0" />
         <span className="truncate">{fieldDisplayText(field, indexed, personLabel)}</span>
       </span>
@@ -209,12 +200,16 @@ function CardProperty({
   }
   if (indexed?.validation.status === "flagged") {
     return (
-      <span className="truncate text-[12px] text-warning">
+      <span title={label} className="truncate text-[12px] text-warning">
         {fieldDisplayText(field, indexed, personLabel)}
       </span>
     );
   }
-  return <FieldValue field={field} indexed={indexed} personLabel={personLabel} />;
+  return (
+    <span title={label} className="inline-flex min-w-0">
+      <FieldValue field={field} indexed={indexed} personLabel={personLabel} />
+    </span>
+  );
 }
 
 interface BoardCardProps {
@@ -304,6 +299,7 @@ function BoardCardBody({
       {lines.map(({ field, indexed }) => (
         <p
           key={field.name}
+          title={fieldLabel?.(field.name) ?? field.name}
           className="m-0 line-clamp-2 break-words text-[12px] leading-4 text-muted"
         >
           {fieldDisplayText(field, indexed, personLabel)}

@@ -25,6 +25,7 @@ import {
   type CollectionChangeIcon,
   type CollectionChangeRow,
 } from "../../workspaces/collectionChange";
+import { shortcutText } from "../../shortcuts/shortcutRegistry";
 import { bridge } from "../bridge";
 import {
   discardCollectionChangeReview,
@@ -223,8 +224,9 @@ export function CollectionChangeReviewCard(props: {
           Review source change to {asked.proposal.name}
         </h2>
         <span className="ml-auto flex items-center gap-1.5 text-[12px] text-subtle">
-          <Kbd>↑</Kbd>
-          <Kbd>↓</Kbd> Move <Kbd>Enter</Kbd> Open the file's changes
+          <Kbd>{shortcutText("palette-move", window.dohcDesktop?.platform)}</Kbd> Move{" "}
+          <Kbd>{shortcutText("palette-accept", window.dohcDesktop?.platform)}</Kbd> Open the file's
+          changes
         </span>
       </div>
       <div className="mt-3 flex items-center gap-2.5 text-[12px] text-muted">

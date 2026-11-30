@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { ComponentType } from "react";
 import { ChevronLeft, ChevronRight, Plus } from "lucide-react";
 import { Calendar, dateFnsLocalizer } from "react-big-calendar";
@@ -7,18 +7,15 @@ import dragAndDrop from "react-big-calendar/lib/addons/dragAndDrop";
 import type { EventInteractionArgs } from "react-big-calendar/lib/addons/dragAndDrop";
 import { addDays } from "date-fns/addDays";
 import { addMonths } from "date-fns/addMonths";
-import { differenceInCalendarDays } from "date-fns/differenceInCalendarDays";
-import { endOfMonth } from "date-fns/endOfMonth";
-import { endOfWeek } from "date-fns/endOfWeek";
 import { format } from "date-fns/format";
 import { getDay } from "date-fns/getDay";
 import { isValid } from "date-fns/isValid";
 import { parse } from "date-fns/parse";
-import { startOfMonth } from "date-fns/startOfMonth";
 import { startOfWeek } from "date-fns/startOfWeek";
 import { enUS } from "date-fns/locale/en-US";
 import type { CollectionRecord, CollectionSchema } from "@dohc/workspace-contracts";
 import { deriveColumns } from "../columns";
+import { DATE_VALUE_FORMAT, day, nearestDay } from "./dates";
 import { recordLabel } from "../recordLabel";
 import { fieldDisplayText } from "../table/cells";
 import type { CollectionCellChange } from "../table/TableView";
@@ -26,9 +23,6 @@ import { optionColor, optionTone } from "../values";
 import "react-big-calendar/lib/css/react-big-calendar.css";
 import "react-big-calendar/lib/addons/dragAndDrop/styles.css";
 import "./calendar.css";
-
-/** The engine's date field value format (workspace-contracts validation). */
-const DATE_VALUE_FORMAT = "yyyy-MM-dd";
 
 export type CalendarViewMode = "month" | "week";
 
@@ -60,7 +54,7 @@ export interface CalendarViewProps {
   onNewRecord?: (date: string) => void;
   /** Maps a person field's user id to a display name. Falls back to the id. */
   personLabel?: (userId: string) => string | null;
-  /** The date whose month opens first. Defaults to today. */
+  /** The date whose month opens first. Absent, the calendar opens on today, or on the nearest record when this month has none. */
   defaultDate?: Date;
   /** A querying host controls the visible month and loads its full date range. */
   date?: Date;
@@ -73,6 +67,8 @@ export interface CalendarViewProps {
    * records before and after it. An empty month offers to go to the closer one.
    */
   nearbyDates?: readonly string[];
+  /** More records are on their way. The calendar picks its opening month once they arrive. */
+  recordsPending?: boolean;
 }
 
 export interface CalendarRecordEvent {
@@ -92,7 +88,8 @@ const localizer = dateFnsLocalizer({
 });
 
 const textButtonClass =
-  "rounded-lg border border-line bg-transparent px-3 py-1.5 text-xs text-muted transition-colors duration-75 hover:bg-hover hover:text-ink";
+  "rounded-md border border-line bg-transparent px-3 py-1.5 text-xs text-muted transition-colors duration-75 hover:bg-hover hover:text-ink";
+const DAY_FORMATS = { dateFormat: "d", dayFormat: "d eee" };
 const iconButtonClass =
   "grid size-6 place-items-center rounded-md text-subtle transition-colors duration-75 hover:bg-hover hover:text-ink";
 
@@ -105,32 +102,6 @@ function CalendarEventPill({ event }: EventProps<CalendarRecordEvent>) {
       <span className="truncate">{event.title}</span>
     </span>
   );
-}
-
-/** The day a record's date value names, or null when it names none. */
-function day(value: string): Date | null {
-  const parsed = parse(value, DATE_VALUE_FORMAT, new Date());
-  return isValid(parsed) ? parsed : null;
-}
-
-/** The record day closest to the month grid around `month`, the later one on a tie, or null when the grid shows one. */
-function nearestDay(month: Date, days: readonly Date[]): Date | null {
-  const first = startOfWeek(startOfMonth(month)),
-    last = endOfWeek(endOfMonth(month));
-  let nearest: Date | null = null,
-    distance = Infinity;
-  for (const candidate of days) {
-    if (candidate >= first && candidate <= last) return null;
-    const away =
-      candidate < first
-        ? differenceInCalendarDays(first, candidate)
-        : differenceInCalendarDays(candidate, last);
-    if (away < distance || (away === distance && nearest !== null && candidate > nearest)) {
-      nearest = candidate;
-      distance = away;
-    }
-  }
-  return nearest;
 }
 
 // The add-on is CommonJS. Vite 7 hands over its default export; Vite 8, which
@@ -158,6 +129,7 @@ export function CalendarView({
   viewMode,
   onViewModeChange,
   nearbyDates,
+  recordsPending = false,
 }: CalendarViewProps) {
   // The day's number, and before it the control that adds a record on that day. One component for the
   // calendar's life, so a host that builds its handler again draws no day again.
@@ -216,9 +188,11 @@ export function CalendarView({
     };
   }, [undatedOpen]);
   const [ownDate, setOwnDate] = useState(() => defaultDate ?? new Date());
+  const placed = useRef(date !== undefined || defaultDate !== undefined);
   const shown = date ?? ownDate;
   const navigate = useCallback(
     (next: Date) => {
+      placed.current = true;
       if (date === undefined) setOwnDate(next);
       onNavigate?.(next);
     },
@@ -291,6 +265,12 @@ export function CalendarView({
     [shown, events, nearbyDates],
   );
 
+  useLayoutEffect(() => {
+    if (placed.current || recordsPending || events.length === 0) return;
+    placed.current = true;
+    if (nearest) navigate(nearest);
+  }, [events, nearest, navigate, recordsPending]);
+
   if (records.length === 0 && !onNavigate && !onNewRecord) {
     return <div className="px-5 py-6 text-sm text-muted">No records in this Collection yet.</div>;
   }
@@ -340,7 +320,7 @@ export function CalendarView({
               className={textButtonClass}
               onClick={() => setUndatedOpen((open) => !open)}
             >
-              {`No date · ${undated.length}`}
+              {`${undated.length} without a date`}
             </button>
             {undatedOpen ? (
               <div
@@ -398,6 +378,7 @@ export function CalendarView({
           }}
           onNavigate={navigate}
           toolbar={false}
+          formats={DAY_FORMATS}
           defaultView="month"
           views={["month", "week"]}
           resizable={false}

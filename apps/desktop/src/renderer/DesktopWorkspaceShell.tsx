@@ -2801,6 +2801,7 @@ function WorkspaceShell(props: {
     collectionFolders,
     unclaimedDatasetFolders,
     refreshCollections,
+    adoptCollectionFolder,
     datasets,
     refreshDatasets,
     nextDataset,
@@ -10699,6 +10700,7 @@ function WorkspaceShell(props: {
                                   state,
                                 ),
                               );
+                              adoptCollectionFolder(path);
                               void refreshCollections();
                               void refreshFiles().catch((error) =>
                                 reportShellError("dohc could not refresh workspace files.", error),

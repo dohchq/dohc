@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import type { ReactElement } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { CollectionSchema, CollectionValue } from "@dohc/workspace-contracts";
 import {
@@ -75,9 +76,22 @@ function host(
     newRecord,
     saves,
     unsaved,
+    begin: () => table?.start(),
     start: () => act(() => table?.start()),
     shows: (recordId: string) => table?.shows(recordId),
   };
+}
+
+/** The host's own New record, as the Collection page puts it above the table. */
+function hosted(made: { begin(): void }, table: ReactElement) {
+  return (
+    <>
+      <button type="button" data-starts-new-record="" onClick={made.begin}>
+        New record
+      </button>
+      {table}
+    </>
+  );
 }
 
 function setup(
@@ -86,24 +100,23 @@ function setup(
   stops?: (values: Values) => Stop | undefined,
 ) {
   const made = host(extra, stops);
-  const onNewRecord = vi.fn();
   const onCellChange = vi.fn(() => 1);
   const all: TableViewProps = {
     schema,
     records: records(),
     onCellChange,
     onOpenRecord: vi.fn(),
-    onNewRecord,
     newRecord: made.newRecord,
     ...props,
   };
-  const view = render(<TableView {...all} />);
+  const page = (next: Partial<TableViewProps> = {}) =>
+    hosted(made, <TableView {...all} {...next} />);
+  const view = render(page());
   return {
     ...made,
     ...view,
-    onNewRecord,
     onCellChange,
-    again: (next: Partial<TableViewProps>) => view.rerender(<TableView {...all} {...next} />),
+    again: (next: Partial<TableViewProps>) => view.rerender(page(next)),
   };
 }
 
@@ -146,21 +159,19 @@ function pressOutside() {
 }
 
 describe("a new record's row", () => {
-  it("adds one empty row above the New record row, in view, with the cursor in its first field", () => {
-    const { onNewRecord, saves } = setup();
+  it("adds one empty row at the end, in view, with the cursor in its first field", () => {
+    const { saves } = setup();
     press(addRow());
 
     const rows = screen.getAllByRole("row");
-    expect(rows).toHaveLength(5);
+    expect(rows).toHaveLength(4);
     expect(rows[3]).toBe(newRow());
-    expect(within(rows[4]!).getByRole("button", { name: "New record" })).toBeDefined();
     expect(cells().map((cell) => cell.textContent)).toEqual(["", "", "", ""]);
     expect(selected()).toBe(cells()[0]);
     expect(document.activeElement).toBe(editorInput());
     // Below the two records, under the header: the grid scrolled to the row's end.
     expect(grid().scrollTop).toBe(2 * 32 + 32 + 32);
-    expect(grid().getAttribute("aria-rowcount")).toBe("5");
-    expect(onNewRecord).not.toHaveBeenCalled();
+    expect(grid().getAttribute("aria-rowcount")).toBe("4");
     expect(saves).toHaveLength(0);
     expect(screen.queryByRole("form")).toBeNull();
   });
@@ -445,7 +456,7 @@ describe("a new record's row", () => {
     again({ records: records() });
     again({ records: records(["b", "c", "a"]), sort: [{ field: "title", direction: "desc" }] });
 
-    expect(screen.getAllByRole("row").at(-2)).toBe(newRow());
+    expect(screen.getAllByRole("row").at(-1)).toBe(newRow());
     expect(cells()[0]!.textContent).toBe("Milk");
     expect(editorInput()).toBe(input);
     expect(input.value).toBe("58");
@@ -474,13 +485,16 @@ describe("a new record's row", () => {
   it("gives back a value whose field stops taking one, says so on the row, and keeps the rest", () => {
     const first = host();
     const view = render(
-      <TableView
-        schema={schema}
-        records={records()}
-        onCellChange={vi.fn(() => 1)}
-        onOpenRecord={vi.fn()}
-        newRecord={first.newRecord}
-      />,
+      hosted(
+        first,
+        <TableView
+          schema={schema}
+          records={records()}
+          onCellChange={vi.fn(() => 1)}
+          onOpenRecord={vi.fn()}
+          newRecord={first.newRecord}
+        />,
+      ),
     );
     press(addRow());
     type("Milk", "Tab");
@@ -489,13 +503,16 @@ describe("a new record's row", () => {
     const next = host({ canEdit: (field) => field.name !== "estimate" });
     next.unsaved.mockReturnValue("A new record no longer takes estimate. dohc kept 5 in a notice.");
     view.rerender(
-      <TableView
-        schema={schema}
-        records={records()}
-        onCellChange={vi.fn(() => 1)}
-        onOpenRecord={vi.fn()}
-        newRecord={next.newRecord}
-      />,
+      hosted(
+        next,
+        <TableView
+          schema={schema}
+          records={records()}
+          onCellChange={vi.fn(() => 1)}
+          onOpenRecord={vi.fn()}
+          newRecord={next.newRecord}
+        />,
+      ),
     );
     expect(next.unsaved.mock.calls).toEqual([[{ values: { estimate: 5 }, why: "field" }]]);
     expect(cells().map((cell) => cell.textContent)).toEqual(["Milk", "", "", ""]);
@@ -510,18 +527,21 @@ describe("a new record's row", () => {
   it("types only in the fields the host takes, and never in a button or a relation", () => {
     const made = host({ canEdit: (field) => field.name !== "title" });
     render(
-      <TableView
-        schema={makeSchema([
-          ...FIELDS,
-          { name: "blocks", type: "relation", collection: "tasks", many: true },
-          { name: "Run", type: "button" },
-        ])}
-        records={records()}
-        onCellChange={vi.fn(() => 1)}
-        relationExecutor={vi.fn()}
-        renderButton={() => <button type="button">Run</button>}
-        newRecord={made.newRecord}
-      />,
+      hosted(
+        made,
+        <TableView
+          schema={makeSchema([
+            ...FIELDS,
+            { name: "blocks", type: "relation", collection: "tasks", many: true },
+            { name: "Run", type: "button" },
+          ])}
+          records={records()}
+          onCellChange={vi.fn(() => 1)}
+          relationExecutor={vi.fn()}
+          renderButton={() => <button type="button">Run</button>}
+          newRecord={made.newRecord}
+        />,
+      ),
     );
     press(addRow());
     const fieldCells = within(newRow()).getAllByRole("gridcell");
@@ -538,11 +558,14 @@ describe("a new record's row", () => {
   it("has the host make the record at once where the table has no field to type in", () => {
     const made = host();
     render(
-      <TableView
-        schema={makeSchema([{ name: "Run", type: "button" }])}
-        records={[]}
-        newRecord={made.newRecord}
-      />,
+      hosted(
+        made,
+        <TableView
+          schema={makeSchema([{ name: "Run", type: "button" }])}
+          records={[]}
+          newRecord={made.newRecord}
+        />,
+      ),
     );
     fireEvent.click(addRow());
     expect(newRows()).toHaveLength(0);
@@ -553,13 +576,16 @@ describe("a new record's row", () => {
     const renderButton = vi.fn(() => <button type="button">Run</button>);
     const made = host();
     render(
-      <TableView
-        schema={makeSchema([...FIELDS, { name: "Run", type: "button" }])}
-        records={records()}
-        onCellChange={vi.fn(() => 1)}
-        renderButton={renderButton}
-        newRecord={made.newRecord}
-      />,
+      hosted(
+        made,
+        <TableView
+          schema={makeSchema([...FIELDS, { name: "Run", type: "button" }])}
+          records={records()}
+          onCellChange={vi.fn(() => 1)}
+          renderButton={renderButton}
+          newRecord={made.newRecord}
+        />,
+      ),
     );
     const row = screen.getByText("Task a").closest("[role='row']");
     const cell = screen.getByText("Task a").closest("button");
@@ -578,7 +604,7 @@ describe("a new record's row", () => {
     const { again, saves } = setup();
     press(addRow());
     type("Milk", "Tab");
-    again({ newRecord: undefined, onNewRecord: undefined });
+    again({ newRecord: undefined });
     expect(newRows()).toHaveLength(0);
     expect(saves).toEqual([{ title: "Milk" }]);
   });
@@ -603,7 +629,7 @@ describe("a new record's row", () => {
     fireEvent.keyDown(editorInput(), { key: "Tab" });
     key("a");
     fireEvent.change(editorInput(), { target: { value: "abc" } });
-    again({ newRecord: undefined, onNewRecord: undefined });
+    again({ newRecord: undefined });
     await Promise.resolve();
     expect(saves).toHaveLength(0);
     expect(unsaved.mock.calls).toEqual([

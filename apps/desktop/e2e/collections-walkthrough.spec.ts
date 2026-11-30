@@ -201,11 +201,7 @@ test("collections walkthrough: create, shape, edit, drag, and rekey without the 
     // needs.
     await newCollection.getByTestId("new-collection-create").click();
     await expect(page.getByTestId(CLIENTS_TAB)).toBeVisible({ timeout: 15_000 });
-    await expect(
-      page.getByRole("grid").getByRole("button", { name: "New record", exact: true }),
-    ).toBeVisible({
-      timeout: 30_000,
-    });
+    await expect(page.getByTestId("collection-new-record")).toBeVisible({ timeout: 30_000 });
 
     await newRecordNamed(page, "Acme");
     await expect(recordRows(page)).toHaveCount(1, { timeout: 30_000 });
@@ -231,11 +227,7 @@ test("collections walkthrough: create, shape, edit, drag, and rekey without the 
     await newCollection.getByLabel("Collection name").fill("projects");
     await newCollection.getByTestId("new-collection-create").click();
     await expect(page.getByTestId(PROJECTS_TAB)).toBeVisible({ timeout: 15_000 });
-    await expect(
-      page.getByRole("grid").getByRole("button", { name: "New record", exact: true }),
-    ).toBeVisible({
-      timeout: 30_000,
-    });
+    await expect(page.getByTestId("collection-new-record")).toBeVisible({ timeout: 30_000 });
 
     await newRecordNamed(page, "Web");
     await expect(recordRows(page)).toHaveCount(1, { timeout: 30_000 });

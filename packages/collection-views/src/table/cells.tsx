@@ -10,7 +10,7 @@ import type {
 import type { CollectionQueryExecutor } from "../store";
 import type { CarriedSelection } from "../useAcknowledgedSelection";
 import { RelationPicker } from "../relation/RelationPicker";
-import { OptionPill, optionColor, PersonChip, shortDate } from "../values";
+import { groupedNumber, OptionPill, optionColor, PersonChip, shortDate } from "../values";
 import {
   composing,
   DatePicker,
@@ -577,7 +577,7 @@ export function FieldValue({
     case "number":
       return (
         <span className={`${alignStart ? "" : "ml-auto "}truncate text-[13px] tabular-nums`}>
-          {asText(value)}
+          {groupedNumber(value)}
         </span>
       );
     case "relation": {

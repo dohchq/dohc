@@ -725,7 +725,7 @@ describe("a document record's panel", () => {
     expect(lookups(bridge)).toEqual([FIND_RECORD_PAGE]);
     grid().scrollTop = 2800;
     fireEvent.scroll(grid());
-    await waitFor(() => expect(grid().getAttribute("aria-rowcount")).toBe("152"));
+    await waitFor(() => expect(grid().getAttribute("aria-rowcount")).toBe("151"));
 
     records[120] = task("rec-120", "Task 120, done", "tasks/Task 120.md");
     act(() => bridge.changed());

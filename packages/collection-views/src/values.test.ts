@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { optionColor, shortDate } from "./values";
+import { groupedNumber, optionColor, shortDate } from "./values";
 
 describe("shortDate", () => {
   const today = new Date(2026, 10, 10);
@@ -24,5 +24,12 @@ describe("optionColor", () => {
     expect(optionColor(field, "a")).toBe("rose");
     expect(optionColor(field, "constructor")).not.toBe(undefined);
     expect(typeof optionColor(field, "constructor")).toBe("string");
+  });
+});
+
+describe("groupedNumber", () => {
+  it("keeps a number too small to group exactly as written", () => {
+    expect(groupedNumber(1e-21)).toBe("1e-21");
+    expect(groupedNumber(-1.5e-7)).toBe("-1.5e-7");
   });
 });
