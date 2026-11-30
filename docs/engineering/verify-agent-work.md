@@ -29,6 +29,14 @@ cargo install cargo-nextest --locked --version 0.9.143
 
 Results, logs, screenshots, and Playwright traces go to `.agent-artifacts/verification/<run>`. Read the failing assertion with its log. Traces can hold document text and credentials, so keep them private.
 
+## UI audit screenshots
+
+`pnpm --filter desktop capture:ui-audit` builds the committed worktree and runs the tour in [`ui-audit-screenshots.spec.ts`](../../apps/desktop/e2e/ui-audit-screenshots.spec.ts). It shoots each surface in the light theme and then the dark theme, as `<surface>-light.png` and `<surface>-dark.png`.
+
+The shots go to `.agent-artifacts/ui-audit/<12-character commit>/`, or to `UI_AUDIT_SHOT_DIR` relative to the repository root. The folder must be empty. `ui-audit-capture.json` in it lists every shot and the build it came from.
+
+Each other `@ui-audit` spec captures one feature. Run one with `UI_AUDIT_SHOT_DIR` set and `pnpm qa:e2e -- --grep <test-name>`.
+
 ## Editing together
 
 `pnpm test:together` puts several headless browsers on one share link, editing the same note. It starts a sync relay and the share page's server on your computer. Run `pnpm qa:prepare` first.
