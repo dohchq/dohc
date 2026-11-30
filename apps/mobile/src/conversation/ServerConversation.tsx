@@ -390,7 +390,7 @@ interface StreamReply {
 }
 
 const excerptOf = (message: Message) =>
-  [...(message.title ?? []), ...message.body].map(segmentWords).join("");
+  message.local?.body ?? message.body.map(segmentWords).join("");
 
 const EMPTY_QUESTIONS: ReadonlySet<string> = new Set();
 
@@ -839,7 +839,7 @@ function Stream({
   const listed = chats?.find((group) => group.id === groupId && group.kind === "agent");
   // A Group that only takes posts is a feed, as the desktop's posts lane is.
   const group = groupForStream(chats, groupId);
-  const feed = group?.type === "posts";
+  const feed = group?.kind === "group" && group.type === "posts";
   const unreadThreadIds = useMemo(
     () => (chats ? new Set(chats.flatMap((group) => group.unreadThreadIds)) : null),
     [chats],
@@ -1163,6 +1163,7 @@ function Conversation({
       <PostRow
         message={item.message}
         onOpen={openPost}
+        onOpenReplies={openReplies}
         onPrefetch={prefetchReplies}
         {...(actions ? { actions } : {})}
         {...(react ? { react } : {})}
@@ -1273,6 +1274,7 @@ function Conversation({
               <EmptyLine text={workspaceWords.noMessages} />
             ) : composer === undefined ? (
               <LegendList
+                key={feed ? "feed" : "chat"}
                 data={items}
                 extraData={wakeData}
                 keyExtractor={(item) => item.key}
@@ -1288,6 +1290,7 @@ function Conversation({
             ) : (
               // Where writes are on, the list rides the keyboard with the composer, and its end clears the composer.
               <KeyboardAwareLegendList
+                key={feed ? "feed" : "chat"}
                 ref={list}
                 data={items}
                 extraData={wakeData}

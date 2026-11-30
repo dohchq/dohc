@@ -79,7 +79,7 @@ interface Chosen {
 }
 
 const excerptOf = (message: Message) =>
-  [...(message.title ?? []), ...message.body].map(segmentWords).join("");
+  message.local?.body ?? message.body.map(segmentWords).join("");
 
 /** A reply under `message`, which the sample's thread `threadId` shows. */
 const replyingTo = (message: Message, threadId: string): Chosen => ({
@@ -438,6 +438,7 @@ export function SampleConversation() {
                 <PostRow
                   message={item.message}
                   onOpen={onOpenPost}
+                  onOpenReplies={onOpenReplies}
                   actions={actions}
                   react={react}
                   onReply={onReply}

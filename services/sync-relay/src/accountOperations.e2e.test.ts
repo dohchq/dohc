@@ -444,7 +444,7 @@ it.skipIf(engine.missing)(
         channel.channelId,
         {
           fileFolder: channel.kind === "dm" ? null : (channel.folderPath ?? ""),
-          type: channel.type,
+          ...(channel.kind === "channel" ? { type: channel.type } : {}),
         },
       ]),
     );

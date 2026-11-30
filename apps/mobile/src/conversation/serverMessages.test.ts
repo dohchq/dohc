@@ -308,12 +308,18 @@ describe("a posts Group's feed", () => {
     expect(linked.title).toEqual([{ mention: "Ice" }, { text: " see " }, { file: "plan.md" }]);
   });
 
-  it("puts this phone's posts first, then the server's newest first, each with its own byline", () => {
-    const items = feedItems([post("p1", "a", 0), post("p2", "b", 1)], [post("local", "c")]);
+  it("puts this phone's posts first, newest first with their waiting replies under them, then the server's", () => {
+    const { post: _post, ...reply } = post("r1", "Me too");
+    const items = feedItems(
+      [post("p1", "a", 0), post("p2", "b", 1)],
+      [post("l1", "c"), reply, post("l2", "d")],
+    );
     expect(
       items.map((item) => (item.type === "message" ? [item.key, item.continued] : [])),
     ).toEqual([
-      ["local", false],
+      ["l2", false],
+      ["l1", false],
+      ["r1", false],
       ["p2", false],
       ["p1", false],
     ]);

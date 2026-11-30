@@ -364,12 +364,19 @@ export function asPost(message: Message, title: string | undefined, nowMs: numbe
   };
 }
 
-/** A posts Group's feed: the posts only this phone has, in the order kept, then the server's, newest first. */
+/**
+ * A posts Group's feed, newest first: the posts only this phone has, each followed by the replies that wait for it,
+ * then the server's.
+ */
 export function feedItems(
   messages: readonly Message[],
   local: readonly Message[] = [],
 ): ConversationItem[] {
-  return [...local, ...[...messages].reverse()].map((message) => ({
+  const kept: Message[][] = [];
+  for (const message of local)
+    if (message.post || kept.length === 0) kept.push([message]);
+    else kept.at(-1)!.push(message);
+  return [...kept.reverse().flat(), ...[...messages].reverse()].map((message) => ({
     type: "message",
     key: message.id,
     message,

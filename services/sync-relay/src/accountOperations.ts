@@ -107,8 +107,8 @@ function phoneGroups(names: Map<string, string> | null, result: GroupsResult): P
 }
 
 /**
- * The owner's chats, each with its type and the folder a message's added files go into, by the desktop's rule: none in
- * a DM, and none in a Group whose shares don't cover its folder.
+ * The owner's chats, each Group with its type, as a member's has, and each chat with the folder a message's added files
+ * go into, by the desktop's rule: none in a DM, and none in a Group whose shares don't cover its folder.
  */
 async function withFileFolders(
   replica: AutomationReplica,
@@ -134,7 +134,11 @@ async function withFileFolders(
             channel.folderPath ?? null,
           )
         : null;
-      return { ...group, fileFolder, ...(channel ? { type: channel.type } : {}) };
+      return {
+        ...group,
+        fileFolder,
+        ...(channel && group.kind === "group" ? { type: channel.type } : {}),
+      };
     }),
   };
 }

@@ -4,6 +4,7 @@ import { MessageSquare, Reply, SmilePlus, X } from "lucide-react-native";
 import { memo, useContext, useEffect, useRef, useState, type ReactNode } from "react";
 import {
   AccessibilityInfo,
+  Platform,
   Pressable,
   ScrollView,
   StyleSheet,
@@ -207,6 +208,7 @@ export const MessageRow = memo(function MessageRow({
 export const PostRow = memo(function PostRow({
   message,
   onOpen,
+  onOpenReplies,
   onPrefetch,
   actions,
   react,
@@ -217,7 +219,10 @@ export const PostRow = memo(function PostRow({
   onRetryWake,
 }: {
   message: Message;
+  /** Opens its thread at the post. */
   onOpen?(message: Message): void;
+  /** Opens its thread at its latest reply. */
+  onOpenReplies?(message: Message): void;
   onPrefetch?(message: Message): void;
   actions?: LocalActions;
   react?: ReactActions;
@@ -232,17 +237,24 @@ export const PostRow = memo(function PostRow({
   const excerptLines = useLineClamp(4);
   const open =
     message.local === undefined && message.threadId && onOpen ? () => onOpen(message) : undefined;
+  const openReplies =
+    message.local === undefined && message.threadId && onOpenReplies
+      ? () => onOpenReplies(message)
+      : undefined;
   const prefetch = open && onPrefetch ? () => onPrefetch(message) : undefined;
-  const excerpt = message.body.some((segment) => !("text" in segment) || segment.text !== "");
+  const shows = (segments: readonly Segment[] | undefined) =>
+    segments?.some((segment) => !("text" in segment) || segment.text.trim() !== "") === true;
+  const heading = shows(message.title);
+  const excerpt = shows(message.body);
   const count = message.replies?.count ?? 0;
   const replies =
     count > 0 ? (
       <Pressable
         hitSlop={{ ...slopTo(26), left: 4, right: 4 }}
         android_ripple={ripple(theme)}
-        disabled={!open}
+        disabled={!openReplies}
         onPressIn={prefetch}
-        onPress={open}
+        onPress={openReplies}
         accessibilityRole="button"
         accessibilityLabel={workspaceWords.replies(count)}
         style={styles.replyCount}
@@ -260,7 +272,10 @@ export const PostRow = memo(function PostRow({
         onPress={open}
         android_ripple={open ? ripple(theme) : undefined}
         accessibilityRole={open ? "button" : undefined}
-        style={styles.postHead}
+        style={({ pressed }) => [
+          styles.postHead,
+          pressed && Platform.OS === "ios" ? styles.pressed : null,
+        ]}
       >
         <View accessibilityElementsHidden importantForAccessibility="no-hide-descendants">
           <Avatar author={message.author} theme={theme} size={36} />
@@ -276,21 +291,23 @@ export const PostRow = memo(function PostRow({
               <Text style={[styles.time, { color: theme.subtle }]}>{message.at}</Text>
             )}
           </View>
-          {message.title ? (
+          {heading && message.title ? (
             <Words
               segments={message.title}
               theme={theme}
               style={excerpt ? styles.postTitle : null}
-              numberOfLines={headingLines}
+              numberOfLines={open ? headingLines : undefined}
               interactive={false}
             />
           ) : null}
-          {excerpt ? (
+          {message.working ? (
+            <Working label={message.working} theme={theme} />
+          ) : excerpt ? (
             <Words
               segments={message.body}
               theme={theme}
               style={[styles.excerpt, { color: theme.muted }]}
-              numberOfLines={excerptLines}
+              numberOfLines={open ? excerptLines : undefined}
               interactive={false}
             />
           ) : null}
@@ -842,10 +859,13 @@ const styles = StyleSheet.create({
   replyCount: {
     flexDirection: "row",
     alignItems: "center",
+    justifyContent: "center",
     gap: 4,
     minHeight: 26,
+    minWidth: 36,
     paddingHorizontal: 4,
   },
+  pressed: { opacity: 0.6 },
   replyCountText: { fontSize: 13, fontVariant: ["tabular-nums"] },
   local: { gap: 6, marginTop: 6 },
   localText: { fontSize: 15, lineHeight: 20 },
