@@ -47,8 +47,9 @@ vi.hoisted(() => {
 
 beforeEach(() => {
   localStorage.clear();
-  vi.stubGlobal("matchMedia", () => ({
-    matches: true,
+  // A desktop-width window: every query matches but the phone's.
+  vi.stubGlobal("matchMedia", (query: string) => ({
+    matches: query !== "(max-width: 720px)",
     addEventListener: vi.fn(),
     removeEventListener: vi.fn(),
   }));
@@ -145,6 +146,37 @@ it("opens every view, a Group, the Graph tab, the Collection, and the app on the
   await waitFor(() => expect(container.querySelector("iframe[title='Trip planner']")).toBeTruthy());
 
   expect([...missing]).toEqual([]);
+  host.remove();
+});
+
+it("opens on the Graph at phone width, and a view from the bottom bar gives way to what it opens", async () => {
+  vi.stubGlobal("matchMedia", () => ({
+    matches: true,
+    addEventListener: vi.fn(),
+    removeEventListener: vi.fn(),
+  }));
+  const host = document.createElement("div");
+  document.body.append(host);
+  const shadow = host.attachShadow({ mode: "open" });
+  const container = document.createElement("div");
+  shadow.append(container);
+  render(<ProductDemo />, { container });
+  const demo = within(container);
+  expect(demo.queryByRole("navigation", { name: "Activity bar" })).toBeNull();
+  expect(demo.getByRole("tab", { name: /Graph/, selected: true })).toBeTruthy();
+
+  const bar = within(demo.getByRole("navigation", { name: "Views" }));
+  fireEvent.click(bar.getByRole("button", { name: "Explorer" }));
+  expect(bar.getByRole("button", { name: "Explorer" }).getAttribute("aria-current")).toBe("page");
+  fireEvent.click(await demo.findByRole("button", { name: "Bookings" }));
+  expect(demo.getByRole("tab", { name: /Bookings/, selected: true })).toBeTruthy();
+  expect(bar.getByRole("button", { name: "Explorer" }).getAttribute("aria-current")).toBeNull();
+
+  // The Graph button comes back to the Graph even with a panel open over it.
+  fireEvent.click(bar.getByRole("button", { name: "History" }));
+  fireEvent.click(bar.getByRole("button", { name: "Graph" }));
+  expect(demo.getByRole("tab", { name: /Graph/, selected: true })).toBeTruthy();
+  expect(bar.getByRole("button", { name: "Graph" }).getAttribute("aria-current")).toBe("page");
   host.remove();
 });
 

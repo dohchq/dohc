@@ -290,16 +290,31 @@
     position: relative;
   }
 
+  /* A side panel fills the screen above the bottom bar, as a phone's tabs do. */
   .demo-workbench > [data-testid="side-panel"] {
     position: absolute;
     z-index: 20;
-    top: 0;
-    bottom: 0;
-    left: 48px;
+    inset: 0;
     display: flex;
-    width: min(305px, calc(100% - 48px)) !important;
-    border-right: 1px solid var(--dohc-line);
-    box-shadow: 12px 0 24px color-mix(in srgb, var(--dohc-ink) 10%, transparent);
+    width: 100% !important;
+  }
+
+  /* Big enough for a finger. */
+  [aria-label="Graph zoom"] button {
+    width: 36px;
+    height: 36px;
+  }
+
+  /* Toasts and Notices sit above the bottom bar. */
+  .demo-window [data-testid="notice-toasts"] {
+    bottom: 60px;
+    max-width: calc(100% - 24px);
+  }
+
+  .demo-window [data-testid="notice-center"] {
+    bottom: 56px;
+    left: 8px;
+    max-width: calc(100% - 16px);
   }
 
   .dohc-page-identity,
