@@ -30,6 +30,8 @@ export const appWords = {
   sharedBy: (person: string) => `Made by ${person}`,
   sharedByMember: "Made by a workspace member",
   updated: "Updated, review changes",
+  /** Home's cue on an app whose newer version waits for a review. */
+  update: "Update",
   toReview: "Review",
   memberNote:
     "A workspace member made this app. It can only do what both of you can do, and only in these Collections.",

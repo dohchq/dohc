@@ -42,7 +42,7 @@ export function appState(
 ): string | null {
   if (app.approved) return null;
   return (app.member ? app.member.consent === "changed" : approvedBefore)
-    ? appWords.updated
+    ? appWords.update
     : appWords.toReview;
 }
 

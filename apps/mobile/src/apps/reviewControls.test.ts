@@ -67,13 +67,13 @@ describe("an app review's controls", () => {
 
   it("marks a Member app in the list until it's allowed, and a changed one as updated", () => {
     expect(appState(member("none"), true)).toBe(appWords.toReview);
-    expect(appState(member("changed"), false)).toBe(appWords.updated);
+    expect(appState(member("changed"), false)).toBe(appWords.update);
     expect(appState(member("current", true), false)).toBeNull();
   });
 
   it("marks the owner's app for review, as updated once another version was approved", () => {
     expect(appState({ approved: false, member: null }, false)).toBe(appWords.toReview);
-    expect(appState({ approved: false, member: null }, true)).toBe(appWords.updated);
+    expect(appState({ approved: false, member: null }, true)).toBe(appWords.update);
     expect(appState({ approved: true, member: null }, true)).toBeNull();
   });
 });
