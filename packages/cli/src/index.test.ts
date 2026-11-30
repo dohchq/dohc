@@ -2,6 +2,7 @@ import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { UPDATE_RESTART_ANSWER_MS } from "@dohc/workspace-contracts/desktop-update";
 import {
   CLI_PROTOCOL_VERSION,
   cliRequestSchema,
@@ -929,7 +930,7 @@ describe("executeCli", () => {
       updateRestart: {
         ok: false,
         cancelled: true,
-        reason: "A dohc window has unsaved work, and its person chose to go back. dohc stays open.",
+        reason: "A dohc window kept dohc open to protect unsaved work.",
         state,
       },
     };
@@ -954,8 +955,12 @@ describe("executeCli", () => {
     expect(transport).toHaveBeenLastCalledWith(expect.any(String), expect.any(String), 90_000);
     const restart = await run("restart");
     expect(restart.exitCode).toBe(1);
-    expect(restart.stderr).toContain("its person chose to go back");
-    expect(transport).toHaveBeenLastCalledWith(expect.any(String), expect.any(String), 150_000);
+    expect(restart.stderr).toContain("kept dohc open");
+    expect(transport).toHaveBeenLastCalledWith(
+      expect.any(String),
+      expect.any(String),
+      UPDATE_RESTART_ANSWER_MS + 30_000,
+    );
   });
 
   it("passes the ambient run id through every chat write request only", async () => {

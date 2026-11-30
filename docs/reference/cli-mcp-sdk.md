@@ -1255,7 +1255,7 @@ Returns `{ ok: true, state: { status, message, currentVersion?, channel?, canChe
 
 ### `dohc_restart_to_update`
 
-Restart dohc into the downloaded desktop update, as the update button's Restart does. Every dohc window must agree first, so unsaved work is never lost: a window with unsaved work asks its person, and `cancelled` is true when they went back. It waits up to 2 minutes for that answer, then says dohc is still waiting. Refused unless `status` is `ready`. On success dohc quits and opens the new version, and this MCP server's connection to it ends. Owner only.
+Restart dohc into the downloaded desktop update, as the update button's Restart does. Every dohc window must agree first, so unsaved work is never lost: a window with unsaved work asks its person, and `cancelled` is true when a window kept dohc open. It waits up to 45 seconds for that answer, then says dohc is still waiting. Refused unless `status` is `ready`. On success dohc quits and opens the new version, and this MCP server's connection to it ends. A window can still keep dohc open while it closes, so if dohc answers afterwards, it did not restart. Owner only.
 
 Changes the workspace, so a shared view does not offer it.
 
@@ -1432,7 +1432,7 @@ dohc update restart [options]
 
 Restart dohc into the downloaded update, as the update button's Restart does.
 
-Every dohc window must agree first. A window with unsaved work asks its person, who can go back; dohc then stays open and this prints why. It waits up to 2 minutes for that answer.
+Every dohc window must agree first. A window with unsaved work asks its person, who can go back; dohc then stays open and this prints why. A window can still keep dohc open while it closes, so if dohc answers afterwards, it did not restart. It waits up to 45 seconds for that answer.
 
 With `--json`, prints `{ schemaVersion, ok: true, state: { status, message, currentVersion?, channel?, canCheck?, canInstall?, version?, percent?, installCommand?, failure? } }`.
 

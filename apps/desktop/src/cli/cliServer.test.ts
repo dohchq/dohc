@@ -3241,8 +3241,7 @@ describe("CLI socket server", () => {
         result: {
           ok: false,
           cancelled: true,
-          reason:
-            "A dohc window has unsaved work, and its person chose to go back. dohc stays open.",
+          reason: "A dohc window kept dohc open to protect unsaved work.",
         },
       });
     });
@@ -3288,7 +3287,7 @@ describe("CLI socket server", () => {
       unreached();
     });
 
-    it("answers a restart still waiting on a window after two minutes", async () => {
+    it("answers a restart still waiting on a window after its wait", async () => {
       const decision = deferred<{ accepted: boolean; state: typeof ready }>();
       const asked = deferred<void>();
       updates.install.mockImplementationOnce(() => {

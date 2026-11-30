@@ -3349,7 +3349,7 @@ async function dispatchUpdate(
     return {
       ok: false as const,
       reason: result.cancelled
-        ? "A dohc window has unsaved work, and its person chose to go back. dohc stays open."
+        ? "A dohc window kept dohc open to protect unsaved work."
         : (result.reason ?? result.state.message),
       state: result.state,
       ...(result.cancelled ? { cancelled: true } : {}),

@@ -14,7 +14,7 @@ export const UPDATE_STATUSES = [
   "error",
 ] as const;
 
-export const UPDATE_RESTART_ANSWER_MS = 2 * 60_000;
+export const UPDATE_RESTART_ANSWER_MS = 45_000;
 
 const LINUX_PACKAGE_PATH_MAX_BYTES = 4096;
 const SHELL_QUOTED_CHARACTERS_PER_QUOTE = 4;
