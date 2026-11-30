@@ -672,7 +672,7 @@ export function MentionComposer(props: {
       // Matches the shared ChatComposer contract.
       if (isSendKey(event)) {
         event.preventDefault();
-        if (adding === 0) sendNow();
+        if (adding === 0 && !event.repeat) sendNow();
         return;
       }
       if (event.key === "Escape" && props.onEscape) {

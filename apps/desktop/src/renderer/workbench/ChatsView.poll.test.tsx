@@ -184,6 +184,8 @@ describe("ChatsView polls", () => {
       ),
     );
     expect(bridgeMock.sendChatMessage).not.toHaveBeenCalled();
+    fireEvent.keyDown(screen.getByTestId("chats-composer"), { key: "Enter", repeat: true });
+    expect(bridgeMock.sendChatMessage).not.toHaveBeenCalled();
     fireEvent.keyDown(screen.getByTestId("chats-composer"), { key: "Enter" });
     await waitFor(() =>
       expect(bridgeMock.sendChatMessage).toHaveBeenCalledWith({
