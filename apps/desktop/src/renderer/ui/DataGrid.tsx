@@ -14,10 +14,6 @@ export interface DataGridColumn {
   cell: string;
 }
 
-// Numbers read down a column: right-aligned and tabular. The table sets
-// these per number column, and each cell reads its own column's values, so a
-// column that starts or stops holding numbers changes one table style and
-// renders no row again. An unset value inherits the table's.
 const columnVar = (name: string, column: number) => `--data-grid-${name}-${column}`;
 
 function numberColumns(columns: readonly DataGridColumn[]): CSSProperties {
@@ -181,9 +177,6 @@ export function DataGridCell({
   );
 }
 
-// Measures a cell's text as the grid draws it, in 13px sans. A number's
-// tabular figures are each as wide as a zero. Where no canvas can measure (a
-// test DOM), it counts characters.
 export function cellMeasure(numeric: boolean): (text: string) => number {
   const context =
     typeof OffscreenCanvas === "undefined" ? null : new OffscreenCanvas(1, 1).getContext("2d");
