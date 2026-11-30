@@ -23,3 +23,13 @@ it.each(REMOTE_MCP_INVENTORY_CASES)(
     expect(await advertisedRemoteTools(condition)).toEqual(expected);
   },
 );
+
+it("never offers the owner's update tools on a share link", async () => {
+  for (const condition of REMOTE_MCP_INVENTORY_CASES) {
+    const names = (await advertisedRemoteTools(condition)).map((tool) => tool.name);
+    expect(
+      names.filter((name) => name.includes("update")),
+      condition.key,
+    ).toEqual([]);
+  }
+});

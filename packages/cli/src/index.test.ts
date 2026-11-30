@@ -915,6 +915,49 @@ describe("executeCli", () => {
     }
   });
 
+  it("prints the update's versions, waits for a restart's answer, and fails a refused restart", async () => {
+    const stateDir = await tempStateDir();
+    const state = {
+      status: "ready",
+      message: "Update 1.2.4 is ready. Restart dohc to install it.",
+      currentVersion: "1.2.3",
+      channel: "nightly",
+      version: "1.2.4",
+    };
+    const results: Record<string, unknown> = {
+      updateCheck: { ok: true, checked: true, state },
+      updateRestart: {
+        ok: false,
+        cancelled: true,
+        reason: "A dohc window has unsaved work, and its person chose to go back. dohc stays open.",
+        state,
+      },
+    };
+    const transport = vi.fn(async (_path: string, body: string, _timeoutMs?: number) => ({
+      protocolVersion: CLI_PROTOCOL_VERSION,
+      ok: true,
+      result: results[(JSON.parse(body) as { verb: string }).verb],
+    }));
+    const run = (verb: string) =>
+      executeCli({
+        argv: ["update", verb],
+        cwd: "/anywhere",
+        env: {},
+        client: { stateDir, transport, platform: "linux" },
+      });
+    expect(await run("check")).toEqual({
+      exitCode: 0,
+      stdout:
+        "This is dohc 1.2.3 on the nightly channel.\nUpdate 1.2.4 is ready. Restart dohc to install it.\n",
+      stderr: "",
+    });
+    expect(transport).toHaveBeenLastCalledWith(expect.any(String), expect.any(String), 90_000);
+    const restart = await run("restart");
+    expect(restart.exitCode).toBe(1);
+    expect(restart.stderr).toContain("its person chose to go back");
+    expect(transport).toHaveBeenLastCalledWith(expect.any(String), expect.any(String), 150_000);
+  });
+
   it("passes the ambient run id through every chat write request only", async () => {
     const requests: CliRequestWithoutToken[] = [];
     const request = async (value: CliRequestWithoutToken): Promise<unknown> => {

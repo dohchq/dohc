@@ -1,9 +1,9 @@
 import { readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import type { UpdateChannel } from "@dohc/workspace-contracts/desktop-update";
 import {
   initialUpdateState,
   transition,
-  type UpdateChannel,
   type UpdateEvent,
   type UpdateState,
 } from "./updateMachine";

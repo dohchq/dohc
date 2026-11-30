@@ -8,6 +8,7 @@ import { NOTE_FORMAT_WRITE_DECLARATIONS } from "./noteFormatWriteDeclarations";
 import { ENVELOPE_FIELDS } from "./operationDeclaration";
 import { PROTECTED_COPY_WRITE_DECLARATIONS } from "./protectedCopyWriteDeclarations";
 import { STOPPED_RUN_WRITE_DECLARATIONS } from "./stoppedRunWriteDeclarations";
+import { UPDATE_WRITE_DECLARATIONS } from "./updateWriteDeclarations";
 import { ADMISSION_RULES, type SocketAdmission, type WriteFamily } from "./writeDeclaration";
 
 // Every declared write family, listed once. The capability table, the CLI, the
@@ -23,6 +24,7 @@ export const WRITE_DECLARATION_FAMILIES = {
   drawing: DRAWING_WRITE_DECLARATIONS,
   agentSetup: AGENT_SETUP_WRITE_DECLARATIONS,
   noteFormat: NOTE_FORMAT_WRITE_DECLARATIONS,
+  update: UPDATE_WRITE_DECLARATIONS,
 } as const;
 
 // The type refuses these, but a cast can hide one from it.

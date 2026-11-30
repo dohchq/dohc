@@ -90,6 +90,7 @@ import {
   type CliServerOptions,
   type CliWorkspaceContext,
 } from "./cliServer";
+import { UPDATE_RESTART_ANSWER_MS } from "@dohc/workspace-contracts/desktop-update";
 import { agentWriteAuthor, workspaceRequesters } from "./desktopCliServer";
 import {
   AUTOMATION_SERVER_INSTALL_ID,
@@ -3177,6 +3178,152 @@ describe("CLI socket server", () => {
   // A joined workspace: the person's view of a whole workspace someone else
   // owns. Agents post in its Groups at Comment and Edit, as the person does,
   // and every other write refuses with one reason.
+  describe("device update verbs", () => {
+    const ready = {
+      status: "ready" as const,
+      message: "Update 1.2.4 is ready. Restart dohc to install it.",
+      currentVersion: "1.2.3",
+      channel: "nightly" as const,
+      version: "1.2.4",
+    };
+    let updates: {
+      [Key in keyof NonNullable<CliServerOptions["updates"]>]: ReturnType<
+        typeof vi.fn<NonNullable<CliServerOptions["updates"]>[Key]>
+      >;
+    };
+
+    beforeEach(() => {
+      callerRunSecret = undefined;
+      updates = {
+        anyAgentRun: vi.fn(() => false),
+        check: vi.fn(async () => ({ checked: true, state: ready })),
+        download: vi.fn(async () => ({ accepted: true, state: ready })),
+        install: vi.fn(async () => ({ accepted: true, state: ready })),
+      };
+      serverOptions.updates = updates;
+    });
+
+    const send = (verb: CliVerb, cwd = workspaceRoot) =>
+      rawRequest({
+        token,
+        protocolVersion: CLI_PROTOCOL_VERSION,
+        verb,
+        args: { cwd, actor: "agent" },
+        ...(callerRunSecret === undefined ? {} : { runSecret: callerRunSecret }),
+      });
+    const verbs = ["updateCheck", "updateDownload", "updateRestart"] as const;
+    const unreached = () => {
+      expect(updates.check).not.toHaveBeenCalled();
+      expect(updates.download).not.toHaveBeenCalled();
+      expect(updates.install).not.toHaveBeenCalled();
+    };
+
+    it("calls the update button's actions from any folder and answers each refusal", async () => {
+      expect(await send("updateCheck", tempRoot)).toMatchObject({
+        ok: true,
+        result: { ok: true, checked: true, state: ready },
+      });
+      expect(await send("updateDownload")).toMatchObject({ ok: true, result: { ok: true } });
+      expect(await send("updateRestart")).toMatchObject({ ok: true, result: { ok: true } });
+      expect(updates.check).toHaveBeenCalledOnce();
+      expect(updates.download).toHaveBeenCalledOnce();
+      expect(updates.install).toHaveBeenCalledOnce();
+
+      const idle = { status: "idle" as const, message: "dohc has not checked for updates yet." };
+      updates.download.mockResolvedValueOnce({ accepted: false, state: idle });
+      expect(await send("updateDownload")).toMatchObject({
+        ok: true,
+        result: { ok: false, reason: idle.message, state: idle },
+      });
+      updates.install.mockResolvedValueOnce({ accepted: false, cancelled: true, state: ready });
+      expect(await send("updateRestart")).toMatchObject({
+        ok: true,
+        result: {
+          ok: false,
+          cancelled: true,
+          reason:
+            "A dohc window has unsaved work, and its person chose to go back. dohc stays open.",
+        },
+      });
+    });
+
+    it("refuses a dohc agent run, a shared view, and a received share before any action", async () => {
+      const RUN = "Agent runs can't update dohc. Finish the active agent run first.";
+      callerRunSecret = RUN_SECRET;
+      for (const verb of verbs)
+        expect(await send(verb), verb).toMatchObject({
+          ok: true,
+          result: { ok: false, reason: RUN },
+        });
+      callerRunSecret = undefined;
+      updates.anyAgentRun.mockReturnValue(true);
+      for (const verb of verbs)
+        expect(await send(verb), verb).toMatchObject({
+          ok: true,
+          result: { ok: false, reason: RUN },
+        });
+      updates.anyAgentRun.mockReturnValue(false);
+
+      registryWorkspace = { ...registryWorkspace, readOnly: true };
+      for (const verb of verbs)
+        expect(await send(verb), verb).toMatchObject({
+          ok: true,
+          result: {
+            ok: false,
+            reason:
+              "Only the owner of this computer's dohc can update it. Run it from your own workspace's folder.",
+          },
+        });
+      registryWorkspace = { ...registryWorkspace, readOnly: false };
+
+      const inShare = join(workspaceRoot, "shared-with-me", "received");
+      await mkdir(inShare, { recursive: true });
+      for (const verb of verbs)
+        expect(await send(verb, inShare), verb).toEqual({
+          protocolVersion: CLI_PROTOCOL_VERSION,
+          ok: false,
+          error:
+            "dohc: This command isn't available in a folder others share with you. Run it from your own workspace's folder.",
+        });
+      unreached();
+    });
+
+    it("answers a restart still waiting on a window after two minutes", async () => {
+      const decision = deferred<{ accepted: boolean; state: typeof ready }>();
+      const asked = deferred<void>();
+      updates.install.mockImplementationOnce(() => {
+        asked.resolve();
+        return decision.promise;
+      });
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      try {
+        const line = handleCliRequestLine(
+          JSON.stringify({
+            token,
+            protocolVersion: CLI_PROTOCOL_VERSION,
+            verb: "updateRestart",
+            args: { cwd: workspaceRoot, actor: "agent" },
+          }),
+          token,
+          serverOptions,
+        );
+        await asked.promise;
+        await vi.advanceTimersByTimeAsync(UPDATE_RESTART_ANSWER_MS);
+        expect(JSON.parse(await line)).toMatchObject({
+          ok: true,
+          result: {
+            ok: false,
+            reason:
+              "dohc is still waiting for someone to choose in its window. It restarts if they choose Restart.",
+          },
+        });
+      } finally {
+        vi.useRealTimers();
+        decision.resolve({ accepted: true, state: ready });
+      }
+    });
+  });
+
   describe("in a joined workspace", () => {
     function joinAs(access: "view" | "comment" | "edit") {
       chatRow = {

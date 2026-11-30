@@ -1,7 +1,7 @@
 import {
   UpdateActionResult,
   UpdateCheckResult,
-  updateDownloadOperations,
+  updateOperations,
   type UpdateStateEvent,
 } from "./bridgeContract";
 import { CHANNELS } from "./channels";
@@ -34,6 +34,9 @@ export function createUpdateInstall<Participant = unknown>(dependencies: {
       });
     }
     if (staging) return staging;
+    if (currentUpdateState().status !== "ready") {
+      return UpdateActionResult.parse({ accepted: false, state: currentUpdateState() });
+    }
     // Ask every workspace window at the quit boundary: the requesting
     // renderer checked before it called, another window may hold drafts of
     // its own, and a reopen can set an edit aside in the gap. Only once
@@ -77,45 +80,56 @@ export function createUpdateInstall<Participant = unknown>(dependencies: {
   };
 }
 
-export function registerUpdatesIpcHandlers<Event, Operation>(dependencies: {
-  registerHandler(channel: string, handler: (event: Event) => unknown): void;
-  boundary: OperationBoundary<Event, Operation>;
-  assertTrustedSender(event: Event): void;
+export type UpdateActions = {
+  check(): Promise<UpdateCheckResult>;
+  download(): Promise<UpdateActionResult>;
+  install(): Promise<UpdateActionResult>;
+};
+
+export function createUpdateActions(dependencies: {
   currentUpdateState(): UpdateStateEvent;
   readonly autoUpdateController: Pick<
     AutoUpdateController,
     "checkForUpdates" | "downloadUpdate"
   > | null;
   installUpdate(): Promise<UpdateActionResult>;
+}): UpdateActions {
+  const { currentUpdateState } = dependencies;
+  return {
+    check: async () => {
+      const controller = dependencies.autoUpdateController;
+      if (!controller)
+        return UpdateCheckResult.parse({ checked: false, state: currentUpdateState() });
+      return UpdateCheckResult.parse(await controller.checkForUpdates(true));
+    },
+    download: async () =>
+      UpdateActionResult.parse(
+        dependencies.autoUpdateController?.downloadUpdate() ?? {
+          accepted: false,
+          state: currentUpdateState(),
+        },
+      ),
+    install: () => dependencies.installUpdate(),
+  };
+}
+
+export function registerUpdatesIpcHandlers<Event, Operation>(dependencies: {
+  registerHandler(channel: string, handler: (event: Event) => unknown): void;
+  boundary: OperationBoundary<Event, Operation>;
+  assertTrustedSender(event: Event): void;
+  currentUpdateState(): UpdateStateEvent;
+  actions: UpdateActions;
 }): void {
-  const { registerHandler, assertTrustedSender, currentUpdateState, installUpdate } = dependencies;
+  const { registerHandler, assertTrustedSender, currentUpdateState, actions } = dependencies;
 
   registerHandler(CHANNELS.getUpdateState, (event) => {
     assertTrustedSender(event);
     return currentUpdateState();
   });
 
-  registerHandler(CHANNELS.checkForUpdates, async (event) => {
-    assertTrustedSender(event);
-    if (!dependencies.autoUpdateController) {
-      return UpdateCheckResult.parse({
-        checked: false,
-        state: currentUpdateState(),
-      });
-    }
-    return UpdateCheckResult.parse(await dependencies.autoUpdateController.checkForUpdates(true));
-  });
-
-  registerOperations(dependencies.boundary, updateDownloadOperations, {
-    downloadUpdate: () =>
-      dependencies.autoUpdateController?.downloadUpdate() ?? {
-        accepted: false,
-        state: currentUpdateState(),
-      },
-  });
-
-  registerHandler(CHANNELS.installUpdate, async (event) => {
-    assertTrustedSender(event);
-    return await installUpdate();
+  registerOperations(dependencies.boundary, updateOperations, {
+    checkForUpdates: () => actions.check(),
+    downloadUpdate: () => actions.download(),
+    installUpdate: () => actions.install(),
   });
 }

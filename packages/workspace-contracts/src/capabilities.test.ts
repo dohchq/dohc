@@ -77,3 +77,17 @@ it("keeps Access refresh on IPC and CLI without advertising an MCP tool", () => 
   });
   expect(CAPABILITIES["access.refresh"].mcp.reason).toContain("dohc access refresh");
 });
+
+it("offers updating dohc to the owner's own MCP level only", () => {
+  for (const [id, tool] of [
+    ["device.update.check", "dohc_check_for_update"],
+    ["device.update.download", "dohc_download_update"],
+    ["device.update.install", "dohc_restart_to_update"],
+  ] as const)
+    expect(CAPABILITIES[id].mcp, id).toMatchObject({
+      owner: [tool],
+      view: [],
+      comment: [],
+      edit: [],
+    });
+});

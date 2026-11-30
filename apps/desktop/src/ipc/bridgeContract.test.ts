@@ -98,7 +98,7 @@ import {
   MENU_COMMANDS,
   WORKBENCH_MENU_COMMANDS,
 } from "./channels";
-import { UPDATE_STATUSES } from "../updates/updateMachine";
+import { UPDATE_STATUSES } from "@dohc/workspace-contracts/desktop-update";
 import {
   ListChatChannelsResult,
   ListPersonalChatFeedResult,

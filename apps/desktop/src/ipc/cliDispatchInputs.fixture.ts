@@ -216,6 +216,9 @@ export const CLI_DISPATCH_ARGUMENTS: Readonly<Record<string, readonly string[]>>
   "webhook update": ["whk_0123456789abcdef", "--pause"],
   "webhook rotate": ["whk_0123456789abcdef"],
   "webhook delete": ["whk_0123456789abcdef"],
+  "update check": [],
+  "update download": [],
+  "update restart": [],
   // JSON verb parsers declare their socket dispatch after validating these request fields.
   ...Object.fromEntries(
     Object.entries(CLI_COMMANDS).flatMap(([group, command]) =>

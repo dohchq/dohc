@@ -2,8 +2,7 @@
 // events arrive as plain UpdateEvent values (electronUpdater.ts owns that
 // wiring), so this module and its tests never touch Electron.
 
-export const UPDATE_CHANNELS = ["latest", "nightly"] as const;
-export type UpdateChannel = (typeof UPDATE_CHANNELS)[number];
+import { UPDATE_STATUSES, type UpdateChannel } from "@dohc/workspace-contracts/desktop-update";
 
 // Main hands the build's channel to every preload as a process argument, so
 // the renderer reads it as a constant, like the platform.
@@ -29,18 +28,8 @@ export type UpdateState =
   | { status: "offline"; message: string }
   | { status: "error"; message: string };
 
-// The closed status set the IPC contract admits. `satisfies` proves every
-// member is a real status; the check below proves every status is a member.
-export const UPDATE_STATUSES = [
-  "idle",
-  "checking",
-  "up-to-date",
-  "available",
-  "downloading",
-  "ready",
-  "offline",
-  "error",
-] as const satisfies readonly UpdateState["status"][];
+const _listedStatusesAreStates: readonly UpdateState["status"][] = UPDATE_STATUSES;
+void _listedStatusesAreStates;
 const _everyStatusListed: (typeof UPDATE_STATUSES)[number] =
   null as unknown as UpdateState["status"];
 void _everyStatusListed;

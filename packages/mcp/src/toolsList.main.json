@@ -120,6 +120,25 @@
       }
     },
     {
+      "name": "dohc_check_for_update",
+      "description": "Check for a dohc desktop update, as the title bar's update button does. `state` names this dohc's `currentVersion` and `channel`, the `status`, the update's `version`, and a download's `percent`. `checked` is false when dohc did not ask the feed, because a check or download is already running, an update is ready, or this build does not update itself; `state` still says where it is. Call it again to follow a download, only while `status` is `downloading`. Owner only.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {},
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "idempotentHint": false,
+        "openWorldHint": true
+      },
+      "execution": {
+        "taskSupport": "forbidden"
+      }
+    },
+    {
       "name": "dohc_compare_version",
       "description": "Read one page of files that differ between a version and Main. Name the version by its name or id from dohc_list_versions. currentText is Main's text and incomingText the version's; binary files carry no text. Files History does not track and secret files are left out. Continue with afterPath set to nextAfterPath until it is null. Owner workspace only.",
       "inputSchema": {
@@ -2857,6 +2876,25 @@
         "destructiveHint": true,
         "idempotentHint": false,
         "openWorldHint": true
+      }
+    },
+    {
+      "name": "dohc_download_update",
+      "description": "Start downloading the dohc desktop update the last check found, as the update button's Download does. It returns once the download starts; follow it with dohc_check_for_update until `status` is `ready`. Refused when no update is available. Owner only.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {},
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "idempotentHint": false,
+        "openWorldHint": true
+      },
+      "execution": {
+        "taskSupport": "forbidden"
       }
     },
     {
@@ -6330,6 +6368,25 @@
         "destructiveHint": true,
         "idempotentHint": false,
         "openWorldHint": false
+      }
+    },
+    {
+      "name": "dohc_restart_to_update",
+      "description": "Restart dohc into the downloaded desktop update, as the update button's Restart does. Every dohc window must agree first, so unsaved work is never lost: a window with unsaved work asks its person, and `cancelled` is true when they went back. It waits up to 2 minutes for that answer, then says dohc is still waiting. Refused unless `status` is `ready`. On success dohc quits and opens the new version, and this MCP server's connection to it ends. Owner only.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {},
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": true,
+        "idempotentHint": false,
+        "openWorldHint": false
+      },
+      "execution": {
+        "taskSupport": "forbidden"
       }
     },
     {

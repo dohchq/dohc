@@ -50,6 +50,7 @@
     "./live-documents": "./src/liveDocuments.ts",
     "./live-note": "./src/liveNote.ts",
     "./note-format": "./src/noteFormat.ts",
+    "./desktop-update": "./src/desktopUpdate.ts",
     "./path-floor": "./src/pathFloor.ts",
     "./relay": "./src/relay.ts",
     "./relay-values": "./src/relayValues.ts",

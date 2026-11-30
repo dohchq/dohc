@@ -417,6 +417,15 @@
     ],
     "webhookDelete": [
       "workspace.webhooks.delete"
+    ],
+    "updateCheck": [
+      "device.update.check"
+    ],
+    "updateDownload": [
+      "device.update.download"
+    ],
+    "updateRestart": [
+      "device.update.install"
     ]
   },
   "public": {
@@ -594,6 +603,9 @@
     "notes convert": "workspace.notes.convert",
     "webhook update": "workspace.webhooks.update",
     "webhook rotate": "workspace.webhooks.rotate",
-    "webhook delete": "workspace.webhooks.delete"
+    "webhook delete": "workspace.webhooks.delete",
+    "update check": "device.update.check",
+    "update download": "device.update.download",
+    "update restart": "device.update.install"
   }
 }

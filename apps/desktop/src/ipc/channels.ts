@@ -339,8 +339,6 @@ export const CHANNELS = {
   oldWindowStateChanged: "desktop:old-window-state-changed",
   updateState: "desktop:update-state",
   getUpdateState: "desktop:get-update-state",
-  checkForUpdates: "desktop:check-for-updates",
-  installUpdate: "desktop:install-update",
   // Exit rounds: before a quit or an update install, main asks every
   // workspace renderer whether set-aside drafts would be lost. The request
   // carries a round id; each renderer answers clear, hold, or cancel with it.
