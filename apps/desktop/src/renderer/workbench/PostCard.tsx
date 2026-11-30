@@ -6,7 +6,6 @@ import type { ReactNode } from "react";
 import type {
   ChannelThreadRecord,
   ChatBookmarkRecord,
-  ChatDecisionRecord,
   ChatReactionRecord,
 } from "../../ipc/bridgeContract";
 import { stripMarkdown } from "../markdown/stripMarkdown";
@@ -36,8 +35,6 @@ export interface PostData {
   openingMessage: PostOpeningMessage | null;
   reactions: ChatReactionRecord[];
   viewerAuthorId: string;
-  // The opening message's open poll, when it has choices.
-  poll?: ChatDecisionRecord;
 }
 
 // The engine's chat_thread_display_title (chats.rs): an untitled post's title

@@ -220,7 +220,12 @@ describe("ChatsView polls", () => {
     bridgeMock.listChatThreadDecisions.mockRejectedValue(failure);
     const { onError } = renderView();
     await user.click(await screen.findByTestId("chats-channel"));
-    await waitFor(() => expect(onError).toHaveBeenCalledWith(expect.any(String), failure));
+    await waitFor(() =>
+      expect(onError).toHaveBeenCalledWith(expect.any(String), failure, expect.any(Function)),
+    );
+    bridgeMock.listChatThreadDecisions.mockResolvedValue({ decisions: [decision] });
+    (onError.mock.lastCall?.[2] as () => void)();
+    expect(await screen.findAllByTestId("chats-post-poll-option")).toHaveLength(2);
   });
 });
 

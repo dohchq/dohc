@@ -1465,24 +1465,7 @@ export function ChatsView(props: {
   const loadChannelSnapshot = useCallback(
     async (channelId: string): Promise<ChannelSnapshot> => {
       const ticket = reactions.ticket();
-      const openingPoll = async (thread: ChannelThreadRecord) => {
-        const opening = thread.openingMessage;
-        if (!opening || opening.deletedAtMs !== undefined || !thread.openDecisionCount) return null;
-        const listed = await bridge().listChatThreadDecisions({
-          workspaceId,
-          threadId: thread.id,
-        });
-        return (
-          listed.decisions.find(
-            (decision) =>
-              decision.messageId === opening.id &&
-              decision.state === "open" &&
-              (decision.options?.length ?? 0) > 0,
-          ) ?? null
-        );
-      };
       const result = await bridge().listChannelThreads({ workspaceId, channelId });
-      const polls = await Promise.all(result.threads.map((thread) => openingPoll(thread)));
       // Each preview answers for its opening message only.
       reactions.ingest(
         result.threads.flatMap((thread) =>
@@ -1502,7 +1485,7 @@ export function ChatsView(props: {
       return {
         threads: result.threads,
         feedPosts: Object.fromEntries(
-          result.threads.map((thread, index) => {
+          result.threads.map((thread) => {
             const preview = thread.openingMessage;
             return [
               thread.id,
@@ -1526,7 +1509,6 @@ export function ChatsView(props: {
                   : null,
                 reactions: preview?.reactions ?? [],
                 viewerAuthorId: result.viewerAuthorId ?? "",
-                ...(polls[index] ? { poll: polls[index] } : {}),
               },
             ] as const;
           }),
@@ -1919,6 +1901,46 @@ export function ChatsView(props: {
         : current,
     );
   }, [freshThread]);
+  const askingPosts = channelThreads.flatMap((thread) => {
+    const opening = thread.openingMessage;
+    return opening && opening.deletedAtMs === undefined && thread.openDecisionCount
+      ? [{ threadId: thread.id, messageId: opening.id, open: thread.openDecisionCount }]
+      : [];
+  });
+  const postPolls = useWorkspaceQuery(useWorkspaceSession(), {
+    key: `chats-post-polls:${workspaceId}:${askingPosts
+      .map((post) => `${post.threadId}/${post.messageId}/${post.open}`)
+      .join(",")}`,
+    manual: askingPosts.length === 0,
+    load: async () =>
+      Object.fromEntries(
+        await Promise.all(
+          askingPosts.map(async (post) => {
+            const listed = await bridge().listChatThreadDecisions({
+              workspaceId,
+              threadId: post.threadId,
+            });
+            const poll = listed.decisions.find(
+              (decision) =>
+                decision.messageId === post.messageId &&
+                decision.state === "open" &&
+                (decision.options?.length ?? 0) > 0,
+            );
+            return [post.threadId, poll] as const;
+          }),
+        ),
+      ),
+  });
+  const postPollsError = postPolls.error;
+  const retryPostPolls = postPolls.retry;
+  useEffect(() => {
+    if (!postPollsError) return;
+    reportError.current(
+      ipcErrorMessage(postPollsError, "dohc could not load this Group's polls."),
+      postPollsError,
+      () => void retryPostPolls(),
+    );
+  }, [postPollsError, retryPostPolls]);
   const latestRefresh = useRef(refreshForActivity);
   latestRefresh.current = refreshForActivity;
   // False once this view unmounts, so its notices' Try again reloads nothing.
@@ -4890,6 +4912,7 @@ export function ChatsView(props: {
               }
               renderItem={(thread) => {
                 const post = feedPosts[thread.id] ?? NO_POST;
+                const postPoll = postPolls.value?.[thread.id];
                 // A preview covers its opening message only.
                 const postView = reactions.view(thread.id, post.openingMessage?.id ?? "");
                 const bookmark = bookmarkFor("thread", thread.id);
@@ -4910,9 +4933,9 @@ export function ChatsView(props: {
                       openConversation({ level: "thread", channel: nav.channel, thread })
                     }
                     poll={
-                      post.poll ? (
+                      postPoll ? (
                         <PollOptions
-                          decision={post.poll}
+                          decision={postPoll}
                           testIdPrefix="chats-post"
                           {...(channelLocked
                             ? {}
