@@ -1856,9 +1856,13 @@ describe("owner app publication", () => {
 
     it("reads the links once the workspace's server connects", async () => {
       api.publishOwnerApp.mockImplementation(local([localRow]));
+      api.getUserSettings.mockResolvedValue(phoneSettings(false));
       const view = renderLocal({ access: accessFor(false) });
       await openLocal();
       await screen.findByTestId("app-links-signed-out");
+      expect((await screen.findByTestId("app-publish-phones-state")).textContent).toBe(
+        "Off in Settings",
+      );
       expect(actions("list")).toEqual([]);
       view.rerender(
         <OwnerAppPublication

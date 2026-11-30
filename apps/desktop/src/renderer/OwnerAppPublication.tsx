@@ -1669,6 +1669,20 @@ function PublicationDialog(
       rowButton("Publish", () => publishForMembers([])),
     );
   };
+  const phonesRow = phones ? (
+    <AudienceRow
+      icon={Smartphone}
+      testId="app-publish-phones"
+      label="Your phones"
+      {...(phones.kind === "off"
+        ? rowState("Off in Settings", null, null)
+        : rowState(
+            phones.reason,
+            false,
+            rowButton("Try again", () => void retryPhones(phones.appRoot)),
+          ))}
+    />
+  ) : null;
   const connect = props.access?.context.connect;
   const server = props.access?.server ?? null;
   const status = (
@@ -1970,20 +1984,7 @@ function PublicationDialog(
                             label={MEMBERS_LABEL}
                             {...membersRowState()}
                           />
-                          {phones ? (
-                            <AudienceRow
-                              icon={Smartphone}
-                              testId="app-publish-phones"
-                              label="Your phones"
-                              {...(phones.kind === "off"
-                                ? rowState("Off in Settings", null, null)
-                                : rowState(
-                                    phones.reason,
-                                    false,
-                                    rowButton("Try again", () => void retryPhones(phones.appRoot)),
-                                  ))}
-                            />
-                          ) : null}
+                          {phonesRow}
                         </>
                       )}
                       <li className="flex items-center justify-end px-1.5 py-1">
@@ -1993,6 +1994,11 @@ function PublicationDialog(
                       </li>
                     </ul>
                   )}
+                  {phonesRow && ((linksSignedOut && connect) || linksFailed) ? (
+                    <ul className="m-0 mt-2 list-none rounded-lg border border-line bg-bg p-0">
+                      {phonesRow}
+                    </ul>
+                  ) : null}
                 </section>
               ) : null}
               {busy === "prepare" ? (
