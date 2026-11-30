@@ -288,7 +288,7 @@ export function createGraphRenderer(
   function glyphImage(glyph: LucideIcon | undefined, color: string): HTMLImageElement | null {
     const markup = glyph && glyphs.get(glyph);
     if (!markup) return null;
-    const key = `${color} ${markup}`;
+    const key = `${color}\0${markup}`;
     let image = glyphImages.get(key);
     if (!image) {
       image = new Image();
@@ -1068,7 +1068,7 @@ export function createGraphRenderer(
         const tryTop = (candidate: number, clearDots: boolean, pill: boolean) => {
           const pad = pill ? 6 : 0,
             vPad = pill ? 1 : 0,
-            inner = pill ? PILL_GLYPH + w + PILL_GAP + kindW : w;
+            inner = isPill ? PILL_GLYPH + w + PILL_GAP + kindW : w;
           left = sx(i) - inner / 2 - pad;
           boxW = inner + pad * 2;
           top = candidate;
@@ -1118,23 +1118,28 @@ export function createGraphRenderer(
       if (alpha < 0.03) return;
       for (let r = r0; r <= r1; r++) taken.fill(1, r * cols + c0, r * cols + c1 + 1);
       ctx.globalAlpha = alpha;
-      if (drawPill) {
-        ctx.fillStyle = palette.bg;
-        ctx.beginPath();
-        ctx.roundRect(left, top - 1, boxW, LABEL_HEIGHT + 2, 5);
-        ctx.fill();
-        ctx.strokeStyle = palette.line;
-        ctx.lineWidth = 1;
-        ctx.stroke();
-        ctx.lineWidth = 3;
-        ctx.strokeStyle = palette.bg;
+      if (isPill) {
+        if (drawPill) {
+          ctx.fillStyle = palette.bg;
+          ctx.beginPath();
+          ctx.roundRect(left, top - 1, boxW, LABEL_HEIGHT + 2, 5);
+          ctx.fill();
+          ctx.strokeStyle = palette.line;
+          ctx.lineWidth = 1;
+          ctx.stroke();
+          ctx.lineWidth = 3;
+          ctx.strokeStyle = palette.bg;
+        }
+        const x = left + (drawPill ? 6 : 0);
         const image = glyphImage(model.nodes[i]!.glyph, palette.label);
-        if (image) ctx.drawImage(image, left + 6, top + 1.5, 12, 12);
+        if (image) ctx.drawImage(image, x, top + 1.5, 12, 12);
         ctx.textAlign = "left";
+        if (!drawPill) ctx.strokeText(title, x + PILL_GLYPH, top + 1);
         ctx.fillStyle = palette.ink;
-        ctx.fillText(title, left + 6 + PILL_GLYPH, top + 1);
+        ctx.fillText(title, x + PILL_GLYPH, top + 1);
+        if (!drawPill) ctx.strokeText(kind, x + PILL_GLYPH + w + PILL_GAP, top + 1);
         ctx.fillStyle = palette.label;
-        ctx.fillText(kind, left + 6 + PILL_GLYPH + w + PILL_GAP, top + 1);
+        ctx.fillText(kind, x + PILL_GLYPH + w + PILL_GAP, top + 1);
         ctx.textAlign = "center";
       } else {
         ctx.strokeText(title, sx(i), top + 1);

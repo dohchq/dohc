@@ -676,7 +676,7 @@ describe("createGraphRenderer visual behaviours", () => {
     renderer.destroy();
   });
 
-  it("draws Group bubble clockwise, skips glowLayer for prose-only graphs, and falls back to non-pill title when hemmed in above and below", () => {
+  it("draws Group bubble clockwise, skips glowLayer for prose-only graphs, and drops the pill box but keeps the title and kind when hemmed in above and below", () => {
     const env = setupRendererEnv();
     const { canvas, calls, fire } = env.makeCanvas();
     const renderer = createGraphRenderer(canvas, "bg", { open: vi.fn(), settled: vi.fn() });
@@ -761,6 +761,7 @@ describe("createGraphRenderer visual behaviours", () => {
       false,
     );
     expect(calls.some((c) => c.op === "fillText" && c.args[0] === "Ops")).toBe(true);
+    expect(calls.some((c) => c.op === "fillText" && c.args[0] === "Group")).toBe(true);
     renderer.destroy();
   });
 
