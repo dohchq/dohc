@@ -1,7 +1,9 @@
 import { describe, expect, it } from "vitest";
 import type { ChatMessage } from "../server/workspaceReads";
 import {
+  asPost,
   conversationItems,
+  feedItems,
   localMessage,
   bodyBlocks,
   bodySegments,
@@ -258,5 +260,62 @@ describe("localAuthor", () => {
     expect(localAuthor("  Ice   de  Vera ", fills).name).toBe("Ice de Vera");
     expect(localAuthor(null, fills).name).toBe("Unnamed");
     expect(localAuthor(undefined, fills).name).toBe("You");
+  });
+});
+
+describe("a posts Group's feed", () => {
+  const post = (id: string, body: string, minutes = 0) => ({
+    ...serverMessage({ ...entry(id, "human", "Maya", minutes), body }, null, ["#000000"]),
+    post: true as const,
+  });
+  const words = (message: ReturnType<typeof asPost>) => ({
+    title: message.title,
+    body: message.body,
+  });
+
+  it("heads a post with its title, and with its first line when the title is derived or unknown", () => {
+    const body = "Flights are booked\nWe land at 10:40.";
+    expect(words(asPost(post("p", body), "Travel", at))).toEqual({
+      title: [{ text: "Travel" }],
+      body: [{ text: body }],
+    });
+    for (const title of ["Flights are booked", "", undefined])
+      expect(words(asPost(post("p", body), title, at)), String(title)).toEqual({
+        title: [{ text: "Flights are booked" }],
+        body: [{ text: "We land at 10:40." }],
+      });
+    expect(words(asPost(post("p", "One line"), undefined, at))).toEqual({
+      title: [{ text: "One line" }],
+      body: [{ text: "" }],
+    });
+  });
+
+  it("times a post by the clock today and by its day before that", () => {
+    expect(asPost(post("p", "Hi"), undefined, at).at).toBe(
+      serverMessage(entry("p", "human", "Maya", 0), null, []).at,
+    );
+    expect(asPost(post("p", "Hi", -2 * 24 * 60), undefined, at).at).toBe(
+      new Intl.DateTimeFormat(undefined, { month: "short", day: "numeric" }).format(
+        at - 2 * 86_400_000,
+      ),
+    );
+  });
+
+  it("draws mentions and files in a post's heading as in its text", () => {
+    const linked = withLinks(asPost(post("p", "@Ice see @[plan.md]\nThanks"), undefined, at), [
+      { id: "ice", kind: "user", handle: "Ice", label: "Ice", connected: false },
+    ]);
+    expect(linked.title).toEqual([{ mention: "Ice" }, { text: " see " }, { file: "plan.md" }]);
+  });
+
+  it("puts this phone's posts first, then the server's newest first, each with its own byline", () => {
+    const items = feedItems([post("p1", "a", 0), post("p2", "b", 1)], [post("local", "c")]);
+    expect(
+      items.map((item) => (item.type === "message" ? [item.key, item.continued] : [])),
+    ).toEqual([
+      ["local", false],
+      ["p2", false],
+      ["p1", false],
+    ]);
   });
 });

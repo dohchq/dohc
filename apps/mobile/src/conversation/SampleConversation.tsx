@@ -25,7 +25,7 @@ import {
   answerWrite,
   decisionOf,
 } from "./decisionAnswers";
-import { MessageRow } from "./MessageRow";
+import { MessageRow, PostRow } from "./MessageRow";
 import { ComposerBar, RevealAboveComposer, useRevealAboveComposer } from "./revealAboveComposer";
 import { streamRows, threadRows } from "./outboxMessages";
 import { reactionRecords, withReactions } from "./reactions";
@@ -35,6 +35,7 @@ import {
   createSampleWakes,
   sampleAsks,
   sampleConversation,
+  sampleFeed,
   sampleLanes,
   sampleMessagesFor,
   sampleScope,
@@ -42,7 +43,7 @@ import {
   sampleYou,
 } from "./sample";
 import { confirmTryElsewhere } from "./wakeRetryAlert";
-import { localMessage, segmentWords } from "./serverMessages";
+import { asPost, feedItems, localMessage, segmentWords } from "./serverMessages";
 import type { Message } from "./types";
 import { useShowing, useVisible } from "./useVisible";
 import {
@@ -64,6 +65,9 @@ type Item =
   | { type: "day"; key: string; label: string }
   | { type: "message"; key: string; message: Message; continued: boolean; afterExtras: boolean };
 
+/** #announcements only takes posts. */
+const FEED_LANES: Lanes = { post: true, send: false };
+
 const always = () => true;
 /** A thread takes replies, and never a post. */
 const REPLY_LANES: Lanes = { post: false, send: true };
@@ -74,7 +78,8 @@ interface Chosen {
   readonly to: ReplyTo;
 }
 
-const excerptOf = (message: Message) => message.body.map(segmentWords).join("");
+const excerptOf = (message: Message) =>
+  [...(message.title ?? []), ...message.body].map(segmentWords).join("");
 
 /** A reply under `message`, which the sample's thread `threadId` shows. */
 const replyingTo = (message: Message, threadId: string): Chosen => ({
@@ -98,6 +103,7 @@ export function SampleConversation() {
     answer?: string;
   }>();
   const inThread = thread === "1";
+  const feed = !inThread && id === sampleFeed;
   const title = name ?? sampleConversation.name;
   // "#" only for a chat known to be a group; one this sample doesn't know goes by its name.
   const chat = sampleChat(id) ?? { kind: "comment" as const };
@@ -204,6 +210,12 @@ export function SampleConversation() {
         : streamRows(state, sampleScope, id, new Set(), questions)
       : [];
     const local = rows.map((row) => localMessage(row, sampleYou));
+    if (feed) {
+      const now = Date.now();
+      const posted = (message: Message) =>
+        message.post ? asPost(message, message.title?.map(segmentWords).join(""), now) : message;
+      return feedItems(shownMessages.map(posted), local.map(posted));
+    }
     return [
       { type: "day", key: "today", label: "Today" },
       ...shownMessages.map((message, index) => {
@@ -225,7 +237,15 @@ export function SampleConversation() {
         afterExtras: false,
       })),
     ];
-  }, [id, inThread, messages, state, decisionFor]);
+  }, [id, inThread, feed, messages, state, decisionFor]);
+  // A post this phone adds goes at the feed's top, so the feed shows it there.
+  const localCount = items.filter((item) => item.type === "message" && item.message.local).length;
+  const shownLocal = useRef(localCount);
+  useEffect(() => {
+    if (feed && localCount > shownLocal.current)
+      void list.current?.scrollToOffset({ offset: 0, animated: true });
+    shownLocal.current = localCount;
+  }, [feed, localCount]);
 
   // A poll's choice answers at once. Answer on a question opens its thread to answer there, or names it in a thread.
   const answers = useMemo<AnswerActions>(
@@ -289,6 +309,16 @@ export function SampleConversation() {
         });
     },
     [inThread, id, router],
+  );
+  const onOpenPost = useCallback(
+    (message: Message) => {
+      if (message.threadId)
+        router.push({
+          pathname: "/chat/[id]",
+          params: { id: message.threadId, thread: "1", message: message.id },
+        });
+    },
+    [router],
   );
   const onOpenReplies = useCallback(
     (message: Message) => {
@@ -394,15 +424,27 @@ export function SampleConversation() {
             // Wakes and their Try again states change apart from the messages: their rows draw again.
             extraData={wakeData}
             keyExtractor={(item) => item.key}
-            getItemType={(item) => item.type}
+            getItemType={(item) =>
+              feed && item.type === "message" && item.message.post ? "post" : item.type
+            }
             estimatedItemSize={64}
-            alignItemsAtEnd
-            initialScrollAtEnd
-            maintainScrollAtEnd
+            {...(feed
+              ? {}
+              : { alignItemsAtEnd: true, initialScrollAtEnd: true, maintainScrollAtEnd: true })}
             keyboardDismissMode="interactive"
             contentContainerStyle={{ paddingBottom: composerHeight + 16 }}
             renderItem={({ item }) =>
-              item.type === "day" ? (
+              feed && item.type === "message" && item.message.post ? (
+                <PostRow
+                  message={item.message}
+                  onOpen={onOpenPost}
+                  actions={actions}
+                  react={react}
+                  onReply={onReply}
+                  answers={answers}
+                  {...wakesFor(item.message)}
+                />
+              ) : item.type === "day" ? (
                 <View style={styles.dayRow}>
                   <Text style={[styles.day, { color: theme.muted, backgroundColor: theme.panel2 }]}>
                     {item.label}
@@ -425,7 +467,7 @@ export function SampleConversation() {
           />
           <Composer
             placeholder={inThread ? chatWords.reply : chatWords.messageTo(shown)}
-            lanes={inThread ? REPLY_LANES : sampleLanes(chat.kind)}
+            lanes={inThread ? REPLY_LANES : feed ? FEED_LANES : sampleLanes(chat.kind)}
             blocked={blocked}
             problem={null}
             replies={inThread || chosen !== null}

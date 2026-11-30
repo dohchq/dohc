@@ -4,6 +4,7 @@ import { chatWords } from "@dohc/interface-words/notices";
 import { accountDisplayNameOf } from "@dohc/security-contract/share-discussion";
 import { fileKindForPath } from "@dohc/workspace-contracts/kinds";
 import { accountAuthorName } from "@dohc/workspace-contracts/names";
+import { postText } from "@dohc/workspace-contracts/post-text";
 import type { ChatMessage } from "../server/workspaceReads";
 import { decisionOf } from "./decisionAnswers";
 import type { PhoneMention } from "./mentionDraft";
@@ -108,7 +109,8 @@ export function localMessage(row: LocalRow, you: Author): Message {
     author: you,
     at: "",
     minute: 0,
-    ...(row.title ? { title: row.title } : {}),
+    ...(row.title ? { title: [{ text: row.title }] } : {}),
+    ...(row.lane === "posts" ? { post: true as const } : {}),
     body: [{ text: row.mark.body }],
     local: row.mark,
     ...(row.replyable
@@ -160,10 +162,18 @@ export function bodySegments(body: string, candidates: readonly PhoneMention[]):
 
 /** The message with its mentions of `candidates` and its files drawn, or the same message when its text has none. */
 export function withLinks(message: Message, candidates: readonly PhoneMention[]): Message {
-  const [only] = message.body;
-  if (message.body.length !== 1 || only === undefined || !("text" in only)) return message;
-  const body = bodySegments(only.text, candidates);
-  return body.some((segment) => !("text" in segment)) ? { ...message, body } : message;
+  const body = linked(message.body, candidates);
+  const title = message.title && linked(message.title, candidates);
+  return body === message.body && title === message.title
+    ? message
+    : { ...message, body, ...(title ? { title } : {}) };
+}
+
+function linked(segments: readonly Segment[], candidates: readonly PhoneMention[]) {
+  const [only] = segments;
+  if (segments.length !== 1 || only === undefined || !("text" in only)) return segments;
+  const drawn = bodySegments(only.text, candidates);
+  return drawn.some((segment) => !("text" in segment)) ? drawn : segments;
 }
 
 export const segmentWords = (segment: Segment): string =>
@@ -324,4 +334,46 @@ export function conversationItems(
     });
   }
   return items;
+}
+
+const words = (segments: readonly Segment[]) => segments.map(segmentWords).join("");
+
+/**
+ * A post as a posts Group's feed draws it, as the desktop's card does (`postText`): its title heads it, or its first
+ * line when the title is the one derived from that line or none is known, and the rest of its text follows. Its time is
+ * the clock today and the day before that.
+ */
+export function asPost(message: Message, title: string | undefined, nowMs: number): Message {
+  const body = words(message.body);
+  const newline = body.indexOf("\n");
+  const { heading, excerpt } = title
+    ? postText(title, body)
+    : {
+        heading: (newline === -1 ? body : body.slice(0, newline)).trim(),
+        excerpt: newline === -1 ? "" : body.slice(newline + 1).trim(),
+      };
+  const atMs = message.minute * 60_000;
+  ensureFormats();
+  return {
+    ...message,
+    title: [{ text: heading }],
+    body: [{ text: excerpt }],
+    ...(message.local
+      ? {}
+      : { at: dayKey(atMs) === dayKey(nowMs) ? timeOf(atMs) : dayFormat.format(atMs) }),
+  };
+}
+
+/** A posts Group's feed: the posts only this phone has, in the order kept, then the server's, newest first. */
+export function feedItems(
+  messages: readonly Message[],
+  local: readonly Message[] = [],
+): ConversationItem[] {
+  return [...local, ...[...messages].reverse()].map((message) => ({
+    type: "message",
+    key: message.id,
+    message,
+    continued: false,
+    afterExtras: false,
+  }));
 }

@@ -49,7 +49,8 @@ import {
   usePersonalAgentNames,
   type ChatReactionControls,
 } from "./chatMessages";
-import { SaveAsFileActions, titleRepeatsFirstLine } from "./PostCard";
+import { titleRepeatsFirstLine } from "@dohc/workspace-contracts/post-text";
+import { SaveAsFileActions } from "./PostCard";
 import { WorkLinkText } from "./workReferences";
 import type { ChatsNav } from "./ChatsView";
 import { threadHeading } from "../shell/chatsNav";

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { postText, titleRepeatsFirstLine } from "./PostCard";
+import { postText, titleRepeatsFirstLine } from "./postText";
 
 describe("post text", () => {
   const line =

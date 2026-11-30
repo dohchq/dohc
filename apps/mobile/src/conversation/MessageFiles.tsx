@@ -45,14 +45,27 @@ function useOpenFile(path: string) {
   };
 }
 
-export function FileChip({ file, theme }: { file: LinkedFile; theme: Theme }) {
+/** A file in a message's text. Inside a control that opens something else, it's only its name. */
+export function FileChip({
+  file,
+  theme,
+  interactive = true,
+}: {
+  file: LinkedFile;
+  theme: Theme;
+  interactive?: boolean;
+}) {
   const open = useOpenFile(file.path);
   const name = nameOf(file.path);
   return (
     <Text
-      onPress={open}
-      accessibilityRole="link"
-      accessibilityLabel={workspaceWords.openFile(name)}
+      {...(interactive
+        ? {
+            onPress: open,
+            accessibilityRole: "link" as const,
+            accessibilityLabel: workspaceWords.openFile(name),
+          }
+        : {})}
       style={[styles.chip, { backgroundColor: theme.panel2, color: theme.ink }]}
     >
       {" "}

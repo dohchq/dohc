@@ -70,7 +70,7 @@ import {
   type ReplyTarget,
 } from "./conversationWrites";
 import { PicturesProvider } from "./MessageFiles";
-import { MessageRow } from "./MessageRow";
+import { MessageRow, PostRow } from "./MessageRow";
 import { useChatFiles } from "./useChatFiles";
 import { ComposerBar, RevealAboveComposer, useRevealAboveComposer } from "./revealAboveComposer";
 import { streamRows, threadRows } from "./outboxMessages";
@@ -78,7 +78,9 @@ import { confirmedReactions, reactionRecords, withReactions } from "./reactions"
 import { markShown, markShownPosts, shownMessages } from "./readMarks";
 import { UNSHOWN_MESSAGE, UNSHOWN_QUESTION, type ReplyTo } from "./ReplyContext";
 import {
+  asPost,
   conversationItems,
+  feedItems,
   localMessage,
   localAuthor,
   type ConversationItem,
@@ -387,7 +389,8 @@ interface StreamReply {
   readonly to: ReplyTo;
 }
 
-const excerptOf = (message: Message) => message.body.map(segmentWords).join("");
+const excerptOf = (message: Message) =>
+  [...(message.title ?? []), ...message.body].map(segmentWords).join("");
 
 const EMPTY_QUESTIONS: ReadonlySet<string> = new Set();
 
@@ -834,6 +837,9 @@ function Stream({
   const chats = useView(views.chats).state.value;
   // An agent's chat is named as the chat list names it, after the agent, never by its stored name.
   const listed = chats?.find((group) => group.id === groupId && group.kind === "agent");
+  // A Group that only takes posts is a feed, as the desktop's posts lane is.
+  const group = groupForStream(chats, groupId);
+  const feed = group?.type === "posts";
   const unreadThreadIds = useMemo(
     () => (chats ? new Set(chats.flatMap((group) => group.unreadThreadIds)) : null),
     [chats],
@@ -846,20 +852,21 @@ function Stream({
   }, [data, stream, unreadThreadIds, visible]);
   const bases = useMemo(
     () =>
-      stream?.items.map((item) =>
-        serverMessage(
+      stream?.items.map((item) => {
+        const base = serverMessage(
           item.message,
           item.replyCount > 0
             ? { count: item.replyCount, lastMs: item.lastReplyAtMs ?? item.message.createdAtMs }
             : null,
           workspaceMarkFills,
-        ),
-      ) ?? null,
+        );
+        return item.lane === "posts" ? { ...base, post: true as const } : base;
+      }) ?? null,
     [stream],
   );
   const byId = useMemo(() => byIdOf(stream?.items.map((item) => item.message) ?? []), [stream]);
   const decorate = writes?.message;
-  const messages = useMemo(
+  const decorated = useMemo(
     () =>
       bases && stream && decorate
         ? bases.map((base, index) => {
@@ -869,14 +876,30 @@ function Stream({
         : bases,
     [bases, stream, decorate, byId],
   );
+  const titles = group?.postTitles;
+  const messages = useMemo(() => {
+    if (!feed || !decorated) return decorated;
+    const now = Date.now();
+    return decorated.map((entry) =>
+      entry.post && entry.threadId
+        ? asPost(
+            entry,
+            titles && Object.hasOwn(titles, entry.threadId) ? titles[entry.threadId] : undefined,
+            now,
+          )
+        : entry,
+    );
+  }, [feed, decorated, titles]);
   const localOf = writes?.local;
-  const local = useMemo(
-    () =>
-      localOf && stream
-        ? localOf(new Set(byId.keys()), questionsIn([...byId.values()]))
-        : undefined,
-    [localOf, stream, byId],
-  );
+  const local = useMemo(() => {
+    if (!localOf || !stream) return undefined;
+    const rows = localOf(new Set(byId.keys()), questionsIn([...byId.values()]));
+    if (!feed) return rows;
+    const now = Date.now();
+    return rows.map((entry) =>
+      entry.post ? asPost(entry, entry.title?.map(segmentWords).join(""), now) : entry,
+    );
+  }, [localOf, stream, byId, feed]);
   const posts = useMemo(
     () =>
       new Set(stream?.items.filter((item) => item.lane === "posts").map((item) => item.message.id)),
@@ -912,6 +935,7 @@ function Stream({
       state={state}
       messages={messages}
       retry={retry}
+      feed={feed}
       wakes={wakes.view}
       retryWakes={wakes.retry}
       wakeRetries={wakes.retries}
@@ -1024,6 +1048,7 @@ function Conversation({
   state,
   messages,
   retry,
+  feed = false,
   wakes,
   retryWakes,
   wakeRetries,
@@ -1041,6 +1066,8 @@ function Conversation({
   state: ViewState<GroupStream | ChatThread | MissingChat>;
   messages: readonly Message[] | null;
   retry(): void;
+  /** A posts Group's feed: newest first, from the top, each post drawn as one. */
+  feed?: boolean;
   /** The wakes of the messages its read shows, as last read, or null before a read. */
   wakes: WakeView | null;
   retryWakes(): void;
@@ -1075,8 +1102,18 @@ function Conversation({
     if (!messages) return [];
     const candidates = mentions?.length ? phoneMentions(mentions) : [];
     const drawn = (list: readonly Message[]) => list.map((entry) => withLinks(entry, candidates));
-    return conversationItems(drawn(messages), Date.now(), local && drawn(local));
-  }, [messages, local, mentions]);
+    return feed
+      ? feedItems(drawn(messages), local && drawn(local))
+      : conversationItems(drawn(messages), Date.now(), local && drawn(local));
+  }, [messages, local, mentions, feed]);
+  // A post this phone adds goes at the feed's top, so the feed shows it there.
+  const localCount = local?.length ?? 0;
+  const shownLocal = useRef(localCount);
+  useEffect(() => {
+    if (feed && localCount > shownLocal.current)
+      void list.current?.scrollToOffset({ offset: 0, animated: true });
+    shownLocal.current = localCount;
+  }, [feed, localCount]);
   // Where the list opens: at the anchored message when this read has it, else at the end.
   const anchorIndex =
     anchor === null
@@ -1086,6 +1123,13 @@ function Conversation({
   const openReplies = useCallback(
     (entry: Message) => {
       if (entry.threadId) openThread(router, workspaceId, entry.threadId);
+    },
+    [router, workspaceId],
+  );
+  // A post opens its thread at the post.
+  const openPost = useCallback(
+    (entry: Message) => {
+      if (entry.threadId) openThread(router, workspaceId, entry.threadId, { message: entry.id });
     },
     [router, workspaceId],
   );
@@ -1115,7 +1159,18 @@ function Conversation({
   // Wakes and their Try again states change apart from the messages: their rows draw again.
   const wakeData = useMemo(() => ({ wakes, wakeRetries, retryOn }), [wakes, wakeRetries, retryOn]);
   const renderItem = (item: ConversationItem) =>
-    item.type === "day" ? (
+    feed && item.type === "message" && item.message.post ? (
+      <PostRow
+        message={item.message}
+        onOpen={openPost}
+        onPrefetch={prefetchReplies}
+        {...(actions ? { actions } : {})}
+        {...(react ? { react } : {})}
+        {...(onReply ? { onReply } : {})}
+        {...(answers ? { answers } : {})}
+        {...wakesOf(item.message)}
+      />
+    ) : item.type === "day" ? (
       <View style={styles.dayRow}>
         <Text style={[styles.day, { color: theme.muted, backgroundColor: theme.panel2 }]}>
           {item.label}
@@ -1135,6 +1190,17 @@ function Conversation({
         {...wakesOf(item.message)}
       />
     );
+  const itemType = (item: ConversationItem) =>
+    feed && item.type === "message" && item.message.post ? "post" : item.type;
+  // A chat opens at its end, or at the anchored message, and holds to its end. A feed opens at its top.
+  const ends = feed
+    ? {}
+    : {
+        alignItemsAtEnd: true,
+        initialScrollAtEnd: anchorIndex < 0,
+        ...(anchorIndex < 0 ? {} : { initialScrollIndex: anchorIndex }),
+        maintainScrollAtEnd: true,
+      };
   const gap = useWorkspaceGap();
   const header = (
     <Stack.Screen
@@ -1210,12 +1276,9 @@ function Conversation({
                 data={items}
                 extraData={wakeData}
                 keyExtractor={(item) => item.key}
-                getItemType={(item) => item.type}
+                getItemType={itemType}
                 estimatedItemSize={64}
-                alignItemsAtEnd
-                initialScrollAtEnd={anchorIndex < 0}
-                {...(anchorIndex < 0 ? {} : { initialScrollIndex: anchorIndex })}
-                maintainScrollAtEnd
+                {...ends}
                 {...(onViewableItemsChanged
                   ? { onViewableItemsChanged, viewabilityConfig: onScreenConfig }
                   : {})}
@@ -1229,12 +1292,9 @@ function Conversation({
                 data={items}
                 extraData={wakeData}
                 keyExtractor={(item) => item.key}
-                getItemType={(item) => item.type}
+                getItemType={itemType}
                 estimatedItemSize={64}
-                alignItemsAtEnd
-                initialScrollAtEnd={anchorIndex < 0}
-                {...(anchorIndex < 0 ? {} : { initialScrollIndex: anchorIndex })}
-                maintainScrollAtEnd
+                {...ends}
                 keyboardDismissMode="interactive"
                 {...(onViewableItemsChanged
                   ? { onViewableItemsChanged, viewabilityConfig: onScreenConfig }

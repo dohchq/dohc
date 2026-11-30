@@ -36,6 +36,7 @@
     "./chat-mentions": "./src/chatMentions.ts",
     "./chat-wakes": "./src/chatWakes.ts",
     "./chat-order": "./src/chatOrder.ts",
+    "./post-text": "./src/postText.ts",
     "./collection": "./src/collection.ts",
     "./collection-data": "./src/collectionData.ts",
     "./collection-values": "./src/collectionValues.ts",

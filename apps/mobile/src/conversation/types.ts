@@ -102,7 +102,9 @@ export interface Message {
   /** Minutes since the epoch, or since a sample conversation's first message, for grouping. */
   readonly minute: number;
   /** A post's title, drawn above its body. */
-  readonly title?: string;
+  readonly title?: readonly Segment[];
+  /** A post, which a posts Group's feed draws as one. */
+  readonly post?: true;
   readonly body: readonly Segment[];
   readonly reactions?: readonly Reaction[];
   readonly reactionMarks?: readonly ReactionMark[];

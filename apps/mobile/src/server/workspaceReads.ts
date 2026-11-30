@@ -101,6 +101,8 @@ export interface ChatGroup {
   readonly threadIds: readonly string[];
   /** The threads in its posts lane, each a post's own, whose answers go at its top. Absent when it has none. */
   readonly postThreadIds?: readonly string[];
+  /** Each post's title, by its thread. Absent when it has no posts. */
+  readonly postTitles?: Readonly<Record<string, string>>;
   /** The account's unread messages across its threads. */
   readonly unreadCount: number;
   readonly unreadThreadIds: readonly string[];
@@ -135,8 +137,14 @@ export function readChats(
           isFields(thread) &&
           text(thread.id, 256) &&
           count(thread.unreadCount) &&
-          (thread.lane === undefined || isLane(thread.lane))
-            ? { id: thread.id, unreadCount: thread.unreadCount, post: thread.lane === "posts" }
+          (thread.lane === undefined || isLane(thread.lane)) &&
+          string(thread.title, 4096)
+            ? {
+                id: thread.id,
+                unreadCount: thread.unreadCount,
+                post: thread.lane === "posts",
+                title: thread.title,
+              }
             : null,
         );
         if (threads === null) return null;
@@ -163,7 +171,16 @@ export function readChats(
               ...(access ? { access } : {}),
               ...(fileFolder === undefined ? {} : { fileFolder }),
               threadIds: threads.map((thread) => thread.id),
-              ...(postThreadIds.length > 0 ? { postThreadIds } : {}),
+              ...(postThreadIds.length > 0
+                ? {
+                    postThreadIds,
+                    postTitles: Object.fromEntries(
+                      threads
+                        .filter((thread) => thread.post)
+                        .map((thread) => [thread.id, thread.title]),
+                    ),
+                  }
+                : {}),
               unreadCount,
               unreadThreadIds: threads
                 .filter((thread) => thread.unreadCount > 0)
