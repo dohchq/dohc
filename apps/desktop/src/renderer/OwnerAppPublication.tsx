@@ -16,7 +16,6 @@ import {
   type LucideIcon,
 } from "lucide-react";
 import type { AppDatasetCapability } from "@dohc/security-contract/dataset";
-import { appTitleFromRoot } from "@dohc/workspace-core/app-source";
 import { secretPrefixLabel } from "@dohc/security-contract/secret-prefix";
 import type { RelayShareLinkRow, SyncStatusResult } from "../ipc/bridgeContract";
 import {
@@ -128,6 +127,11 @@ function verifiedPrepared(result: OwnerAppPublicationResult): Prepared {
 
 type Checked = Extract<OwnerAppPublicationResult, { kind: "localChecked" }>;
 const checkFailed = "dohc could not check whether this app is approved on this device.";
+const nameWords = (name: string) =>
+  name
+    .toLowerCase()
+    .replace(/[^\p{L}\p{N}]+/gu, " ")
+    .trim();
 const sourceCheckFailed =
   "dohc could not check whether this app's source changed since you approved it.";
 
@@ -1563,7 +1567,7 @@ function PublicationDialog(
               <X size={14} aria-hidden />
             </IconButton>
             <div className="col-span-2 col-start-2 mt-1 flex min-w-0 items-center gap-3 text-[12px] text-muted empty:hidden">
-              {title !== folder && title !== appTitleFromRoot(props.appRoot) ? (
+              {nameWords(title) !== nameWords(folder) ? (
                 <span className="min-w-0 truncate" title={props.appRoot}>
                   {folder}
                 </span>

@@ -1117,9 +1117,9 @@ describe("owner app publication", () => {
         "trip",
       );
       unmount();
-      renderLocal({ title: "Trip" });
+      renderLocal({ appRoot: "trip.notes", title: "Trip Notes" });
       await openLocal();
-      expect(within(dialog()!.querySelector("header")!).queryByTitle("trip")).toBeNull();
+      expect(within(dialog()!.querySelector("header")!).queryByTitle("trip.notes")).toBeNull();
     });
 
     it("asks for a first approval, shows what the app reaches, and approves and opens it", async () => {
