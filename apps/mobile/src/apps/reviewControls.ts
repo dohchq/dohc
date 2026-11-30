@@ -7,9 +7,15 @@ import type { AppReview, PhoneApp } from "../server/phoneApps";
  * another review: an approval holds on every phone of the account, and an allowing on every device.
  */
 export function reviewControls(
-  review: Pick<AppReview, "approved" | "revocable" | "member">,
+  review: Pick<AppReview, "approved" | "revocable" | "member" | "capabilityChange">,
   build: { readonly phoneWrites: boolean; readonly canOpen: boolean },
 ) {
+  const change = review.capabilityChange;
+  const [andOpen, alone] = !change
+    ? [appWords.approveAndOpen, appWords.approve]
+    : change.unchanged
+      ? [appWords.updateAndOpen, appWords.update]
+      : [appWords.approveChangesAndOpen, appWords.approveChanges];
   return {
     open: review.approved && build.canOpen,
     approve:
@@ -18,8 +24,8 @@ export function reviewControls(
         : review.member
           ? appWords.allowAndOpen
           : build.canOpen
-            ? appWords.approveAndOpen
-            : appWords.approve,
+            ? andOpen
+            : alone,
     revoke: review.revocable,
   };
 }

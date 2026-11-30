@@ -32,6 +32,8 @@ export interface PhoneApp {
   readonly audience: AppAudience;
   /** Null for the owner's own published app. */
   readonly member: MemberApp | null;
+  /** When it was published. Older servers leave it out. */
+  readonly createdAtMs?: number;
 }
 
 export type AppAudience = "owner" | "workspace" | "link";
@@ -42,8 +44,22 @@ export interface AppOperation {
   readonly fields: readonly string[];
 }
 
+/**
+ * How a newer copy of the owner's app differs, by the server's exact comparison, from the copy the phones approved:
+ * Collections it newly reaches or reaches differently, and the operations it adds in each.
+ */
+export interface AppCapabilityChange {
+  readonly previousPublicationId: string;
+  readonly unchanged: boolean;
+  readonly addedDatasetIds: readonly string[];
+  readonly changedDatasetIds: readonly string[];
+  readonly addedOperationNames: Readonly<Record<string, readonly string[]>>;
+}
+
 export interface AppReview extends PhoneApp {
   readonly createdAtMs: number;
+  /** Null unless it is a newer copy of an app the phones approved. */
+  readonly capabilityChange: AppCapabilityChange | null;
   /** Null when no agent published it; an agent's label, or null when it gave none. */
   readonly agent: { readonly label: string | null } | null;
   /** Each Collection it can use. A Member app lists only what both its author and the viewer can do, at their lower level. */
@@ -111,6 +127,7 @@ function readVersion(item: unknown, member: boolean): PhoneApp | null {
   const author = readAuthor(item.author);
   const consent = CONSENT.find((value) => value === item.consent);
   if (member && (!text(item.name, 64) || author === undefined || !consent)) return null;
+  if (item.createdAtMs !== undefined && !revision(item.createdAtMs)) return null;
   return {
     publicationId: item.publicationId,
     authorityRevision: item.authorityRevision,
@@ -119,6 +136,7 @@ function readVersion(item: unknown, member: boolean): PhoneApp | null {
     approved: item.approved,
     audience: audience(item.audience),
     member: member ? { name: item.name as string, author: author!, consent: consent! } : null,
+    ...(item.createdAtMs === undefined ? {} : { createdAtMs: item.createdAtMs }),
   };
 }
 const readApp = (item: unknown) => readVersion(item, false);
@@ -133,6 +151,31 @@ function readOperation(item: unknown): AppOperation | null {
           isFields(field) && text(field.name, 256) ? field.name : null,
         );
   return fields && { name: item.name, readOnly: item.readOnly, fields };
+}
+
+const ids = (value: unknown, max: number) => each(value, (id) => (text(id, max) ? id : null));
+
+function readCapabilityChange(value: unknown): AppCapabilityChange | null | undefined {
+  if (value === undefined) return null;
+  if (!isFields(value) || !isPublication(value.previousPublicationId)) return undefined;
+  const addedDatasetIds = ids(value.addedDatasetIds, 128);
+  const changedDatasetIds = ids(value.changedDatasetIds, 128);
+  const operations = isFields(value.addedOperationNames)
+    ? each(Object.entries(value.addedOperationNames), (entry) => {
+        const [datasetId, names] = entry as [string, unknown];
+        const added = text(datasetId, 128) && ids(names, 256);
+        return added ? ([datasetId, added] as const) : null;
+      })
+    : null;
+  return typeof value.unchanged === "boolean" && addedDatasetIds && changedDatasetIds && operations
+    ? {
+        previousPublicationId: value.previousPublicationId,
+        unchanged: value.unchanged,
+        addedDatasetIds,
+        changedDatasetIds,
+        addedOperationNames: Object.fromEntries(operations),
+      }
+    : undefined;
 }
 
 function readReview(result: unknown, publicationId: string): AppReview | null {
@@ -186,7 +229,8 @@ function readReview(result: unknown, publicationId: string): AppReview | null {
   const sources = each(result.sources, (item) =>
     isFields(item) && text(item.path) ? item.path : null,
   );
-  return reach && sources && agent !== undefined
+  const capabilityChange = readCapabilityChange(result.capabilityChange);
+  return reach && sources && agent !== undefined && capabilityChange !== undefined
     ? {
         publicationId,
         authorityRevision: result.authorityRevision,
@@ -196,6 +240,7 @@ function readReview(result: unknown, publicationId: string): AppReview | null {
         audience: audience(result.audience),
         member,
         createdAtMs: result.createdAtMs,
+        capabilityChange,
         agent,
         reach,
         sources,

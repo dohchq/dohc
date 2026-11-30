@@ -2,7 +2,13 @@ import { appWords } from "@dohc/interface-words/apps";
 import { sharingWords } from "@dohc/interface-words/sharing";
 import type { ServerProblemKind } from "@dohc/interface-words/account";
 import { Stack, useLocalSearchParams, useRouter } from "expo-router";
-import { ChevronRight, FileCode, ShieldCheck, ShieldQuestion } from "lucide-react-native";
+import {
+  ChevronRight,
+  FileCode,
+  ShieldAlert,
+  ShieldCheck,
+  ShieldQuestion,
+} from "lucide-react-native";
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { Platform, Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
 import { useAccount } from "../account/AccountProvider";
@@ -21,7 +27,9 @@ import { canOpenApps } from "./canOpenApps";
 import { reviewControls, reviewStatus } from "./reviewControls";
 
 // An app's review, from Home: when it was published, who published or made it, what it can reach, its version and
-// declared source under Details, and Approve, Open and Revoke. Approve and Allow open the app too, where this build can.
+// declared source under Details, and Approve, Open and Revoke. A newer copy of the person's approved app says whether
+// its permissions changed, by the server's exact comparison, and marks each Collection and operation it newly or
+// differently reaches. Approve and Allow open the app too, where this build can.
 // Revoke on the person's own app revokes every approved version of it (appStore.ts), and shows while any one stands. A
 // Member app lists only what both its author and the person can do, and Allow and open allows exactly that. Approve,
 // Allow and Open need phone writes (canOpenApps.ts). Revoke shows on every phone, as an account-wide approval's way
@@ -220,10 +228,31 @@ function Review({
         <HoldRow />
       </>
     );
-  const Mark = review.approved ? ShieldCheck : ShieldQuestion;
+  const { member } = review;
+  const change = review.approved || member ? null : review.capabilityChange;
+  const status = !change
+    ? {
+        Mark: review.approved ? ShieldCheck : ShieldQuestion,
+        color: review.approved ? theme.accent : theme.muted,
+        text: reviewStatus(review, phoneWrites),
+      }
+    : change.unchanged
+      ? { Mark: ShieldCheck, color: theme.success, text: appWords.permissionsUnchanged }
+      : { Mark: ShieldAlert, color: theme.warning, text: appWords.permissionsChanged };
+  const mark = (datasetId: string, operation?: string) => {
+    if (!change) return null;
+    const added = change.addedDatasetIds.includes(datasetId);
+    if (operation)
+      return !added && change.addedOperationNames[datasetId]?.includes(operation)
+        ? appWords.newMark
+        : null;
+    if (added) return appWords.newMark;
+    return change.changedDatasetIds.includes(datasetId) ? appWords.changedMark : null;
+  };
+  const tag = (text: string | null) =>
+    text ? <Text style={[styles.mark, { color: theme.warning }]}> {text}</Text> : null;
   const controls = reviewControls(review, { phoneWrites, canOpen: canOpenApps });
   const revocable = controls.revoke || apps.copiesToRevoke(review).length > 1;
-  const { member } = review;
   return (
     <ScrollView
       contentInsetAdjustmentBehavior="automatic"
@@ -238,9 +267,14 @@ function Review({
         />
       ) : null}
       <View style={styles.status}>
-        <Mark size={20} color={review.approved ? theme.accent : theme.muted} strokeWidth={1.9} />
-        <Text style={[styles.body, { color: theme.ink }]}>{reviewStatus(review, phoneWrites)}</Text>
+        <status.Mark size={20} color={status.color} strokeWidth={1.9} />
+        <Text style={[styles.body, { color: theme.ink }]}>{status.text}</Text>
       </View>
+      {change ? (
+        <Text style={[styles.note, { color: theme.muted }]}>
+          {change.unchanged ? appWords.sameReach : appWords.changedReach}
+        </Text>
+      ) : null}
       {member ? (
         <Text style={[styles.note, { color: theme.muted }]}>
           {member.author ? appWords.sharedBy(member.author) : appWords.sharedByMember}
@@ -295,6 +329,7 @@ function Review({
             {collection.alias ? (
               <Text style={[styles.alias, { color: theme.muted }]}> {collection.alias}</Text>
             ) : null}
+            {tag(mark(collection.datasetId))}
           </Text>
           {collection.access ? (
             <Text style={[styles.note, { color: theme.muted }]}>
@@ -303,7 +338,10 @@ function Review({
           ) : null}
           {collection.operations.map((operation) => (
             <View key={operation.name} accessible>
-              <Text style={[styles.body, { color: theme.ink }]}>{operation.name}</Text>
+              <Text style={[styles.body, { color: theme.ink }]}>
+                {operation.name}
+                {tag(mark(collection.datasetId, operation.name))}
+              </Text>
               <Text style={[styles.note, { color: theme.muted }]}>
                 {operation.readOnly ? appWords.readsRecords : appWords.changesRecords}
               </Text>
@@ -400,6 +438,7 @@ const styles = StyleSheet.create({
   group: { gap: 6 },
   body: { flexShrink: 1, fontSize: 17, lineHeight: 22 },
   strong: { fontWeight: "600" },
+  mark: { fontSize: 15, fontWeight: "400" },
   note: { fontSize: 15, lineHeight: 20 },
   file: { flexDirection: "row", alignItems: "center", gap: 8, minHeight: 44 },
   path: { flex: 1, fontSize: 17 },

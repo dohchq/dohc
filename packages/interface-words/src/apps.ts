@@ -30,8 +30,20 @@ export const appWords = {
   sharedBy: (person: string) => `Made by ${person}`,
   sharedByMember: "Made by a workspace member",
   updated: "Updated, review changes",
-  /** Home's cue on an app whose newer version waits for a review. */
+  /** Home's cue on an app whose newer version waits for a review, and its review's button where it can't open. */
   update: "Update",
+  /** Home's button beside an approved app, which opens its newer version's review. */
+  updateThis: (app: string) => `Update ${app}`,
+  updateAndOpen: "Update and open",
+  approveChanges: "Approve changes",
+  approveChangesAndOpen: "Approve changes and open",
+  // A newer version of the owner's app, by the server's exact comparison with the version the phones approved.
+  permissionsUnchanged: "Permissions unchanged",
+  sameReach: "This update can reach the same things as the version you approved.",
+  permissionsChanged: "Permissions changed",
+  changedReach: "This update changes what the app can reach.",
+  newMark: "New",
+  changedMark: "Changed",
   toReview: "Review",
   memberNote:
     "A workspace member made this app. It can only do what both of you can do, and only in these Collections.",
