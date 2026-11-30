@@ -21,7 +21,7 @@ type Json = TransactionalInvoke["input"];
 
 export const DEMO_WORKSPACE_ID = "marketing-demo";
 // Raise SEED when the seeded workspace changes, so returning visitors start over.
-const SEED = 1;
+const SEED = 2;
 const STORAGE_KEY = "dohc-demo-workspace";
 const OLD_STORAGE_KEYS = [
   "dohc-marketing-demo-pages-v3",
@@ -186,7 +186,8 @@ export function commitDemo(update: (state: DemoState) => DemoState): DemoState {
   const next = update(latest);
   if (next === latest) return next;
   state = next;
-  save(next);
+  // A tab that stopped saving never writes over what other tabs saved since.
+  if (persists) save(next);
   emit();
   return next;
 }

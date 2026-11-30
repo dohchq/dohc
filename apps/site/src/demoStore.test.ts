@@ -91,6 +91,11 @@ describe("demo store", () => {
     } finally {
       setItem.mockRestore();
     }
+    // Another tab saves; this tab's next change leaves that save alone.
+    localStorage.setItem("dohc-demo-workspace", "another tab's workspace");
+    store.commitDemo((state) => ({ ...state, folders: [...state.folders, "Maps"] }));
+    expect(localStorage.getItem("dohc-demo-workspace")).toBe("another tab's workspace");
+    expect(store.getDemoState().folders).toEqual(["Packing", "Tickets", "Maps"]);
   });
 
   it("settles quick writes to one page into one History moment", async () => {
