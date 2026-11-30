@@ -317,14 +317,12 @@ export function RelayShareDialog(props: {
           />
           {held ? null : <NotSent target={props.target} notSent={props.notSentWhileOpen ?? []} />}
 
-          <div
-            inert={held || undefined}
-            className={held ? "flex flex-col gap-6 opacity-50" : "flex flex-col gap-6"}
-          >
+          <div inert={held || undefined} className="flex flex-col gap-6">
             <EmailShareForm
               key={scope}
               workspaceId={props.workspaceId}
               target={props.target}
+              held={held}
               retiredGrantIds={local.retired}
               onCreated={({ browserInvitation, ...person }) => {
                 local.keep({ ...person, email: person.name, generation: 1 });

@@ -50,7 +50,8 @@ import { ipcErrorMessage } from "../ipcError";
 import { relativeTime } from "../relativeTime";
 import { RestrictedAgentsBand } from "../RestrictedMode";
 import type { ErrorDetailField } from "../shell/copyDetails";
-import { IconButton, RetryRow, SecondaryButton } from "../ui/controls";
+import { EmptyState, IconButton, RetryRow, SecondaryButton } from "../ui/controls";
+import { AgentGlyph } from "../ui/KindGlyph";
 import { isComposingKey } from "../ui/keys";
 import { SkeletonRows } from "../ui/SkeletonRows";
 import { useAgentsListening } from "../useAgentsListening";
@@ -1340,12 +1341,9 @@ export function AgentList(props: {
         ) : null}
         {rows.length === 0 && entries.length === 0 ? (
           personalKnown ? (
-            <p
-              data-testid="agents-empty"
-              className="m-0 rounded-lg border border-dashed border-line px-4 py-6 text-center text-[13px] text-muted"
-            >
-              No agents yet.
-            </p>
+            <div className="py-12">
+              <EmptyState data-testid="agents-empty" icon={AgentGlyph} title="No agents yet." />
+            </div>
           ) : (
             personalLoading
           )

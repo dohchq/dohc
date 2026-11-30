@@ -819,7 +819,7 @@ describe("Explorer Home", () => {
     );
     await waitFor(() =>
       expect(props.onNotice).toHaveBeenCalledWith(
-        "Deleted notes.md. It's in the system trash.",
+        "Deleted notes.md. It is in the system trash.",
         expect.any(Function),
       ),
     );
@@ -1095,7 +1095,7 @@ describe("selecting several rows in Home", () => {
     expect(screen.queryByTestId("delete-confirm")).toBeNull();
     await waitFor(() =>
       expect(props.onNotice).toHaveBeenCalledWith(
-        "Deleted 3 items. They're in the system trash.",
+        "Deleted 3 items. They are in the system trash.",
         expect.any(Function),
       ),
     );
@@ -1162,7 +1162,7 @@ describe("selecting several rows in Home", () => {
 
     await waitFor(() =>
       expect(props.onNotice).toHaveBeenCalledWith(
-        "Deleted 2 items. They're in the system trash.",
+        "Deleted 2 items. They are in the system trash.",
         expect.any(Function),
       ),
     );
@@ -1244,7 +1244,7 @@ describe("selecting several rows in Home", () => {
     expect(deleted.filter((path) => path.startsWith("Plans/"))).toEqual([]);
     await waitFor(() =>
       expect(props.onNotice).toHaveBeenCalledWith(
-        `Deleted ${deleted.length} items. They're in the system trash.`,
+        `Deleted ${deleted.length} items. They are in the system trash.`,
         expect.any(Function),
       ),
     );
@@ -1296,7 +1296,7 @@ describe("selecting several rows in Home", () => {
     expect(screen.queryByTestId("delete-confirm")).toBeNull();
     await waitFor(() =>
       expect(props.onNotice).toHaveBeenCalledWith(
-        "Deleted 2 items. They're in the system trash.",
+        "Deleted 2 items. They are in the system trash.",
         expect.any(Function),
       ),
     );

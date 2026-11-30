@@ -408,7 +408,7 @@ export function SwitchControl(props: {
           if (!props.disabled) props.onChange(!props.checked);
         }}
         className={`relative h-5 w-9 shrink-0 rounded-full border transition-colors disabled:cursor-not-allowed disabled:opacity-50 aria-busy:cursor-progress ${
-          props.checked ? "border-accent bg-accent" : "border-line bg-line"
+          props.checked ? "border-accent bg-accent" : "border-subtle enabled:hover:bg-hover"
         }`}
       >
         {/* Anchored at the track's left edge: without left-0.5 the thumb
@@ -416,7 +416,7 @@ export function SwitchControl(props: {
         <span
           aria-hidden
           className={`absolute left-0.5 top-0.5 size-3.5 rounded-full transition-transform ${
-            props.checked ? "translate-x-4 bg-bg" : "translate-x-0 bg-muted"
+            props.checked ? "translate-x-4 bg-bg" : "translate-x-0 bg-subtle"
           }`}
         />
       </button>

@@ -22,7 +22,8 @@ import {
 } from "../previewModes";
 import { SegmentedControl } from "../ui/SegmentedControl";
 import { SkeletonRows } from "../ui/SkeletonRows";
-import { RetryRow, SecondaryButton } from "../ui/controls";
+import { EmptyState, RetryRow, SecondaryButton } from "../ui/controls";
+import { OBJECT_GLYPHS } from "../ui/KindGlyph";
 import { useAsyncResponseEffect } from "../useAsyncResponseEffect";
 import { AppMarks } from "../workbench/AppsSection";
 import { SettingRow, SettingsSection, SwitchControl } from "./SettingRow";
@@ -239,12 +240,13 @@ export function AppsSettings(props: {
               dohc could not list this workspace's apps.
             </RetryRow>
           ) : apps.length === 0 ? (
-            <p
-              data-testid="settings-apps-empty"
-              className="m-0 rounded-lg border border-dashed border-line px-4 py-6 text-center text-[13px] text-muted"
-            >
-              No apps in this workspace yet.
-            </p>
+            <div className="py-12">
+              <EmptyState
+                data-testid="settings-apps-empty"
+                icon={OBJECT_GLYPHS.app}
+                title="No apps in this workspace yet."
+              />
+            </div>
           ) : (
             <div className="rounded-lg border border-line bg-panel">
               {apps.map((app) => {

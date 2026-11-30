@@ -50,9 +50,9 @@ function deletedPlace(done: readonly RecordedTreeChange[]): string | undefined {
   const workspace = done.filter((recorded) => recorded.trashed === false).length;
   if (system + workspace !== done.length) return undefined;
   if (workspace === 0)
-    return done.length === 1 ? "It's in the system trash." : "They're in the system trash.";
+    return done.length === 1 ? "It is in the system trash." : "They are in the system trash.";
   if (system === 0)
-    return done.length === 1 ? `It's in ${WORKSPACE_TRASH}.` : `They're in ${WORKSPACE_TRASH}.`;
+    return done.length === 1 ? `It is in ${WORKSPACE_TRASH}.` : `They are in ${WORKSPACE_TRASH}.`;
   const are = (count: number) => `${count} ${count === 1 ? "is" : "are"}`;
   return `${are(system)} in the system trash, and ${are(workspace)} in ${WORKSPACE_TRASH}.`;
 }

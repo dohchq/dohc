@@ -143,7 +143,7 @@ export function SettingsNav(props: {
           <div
             data-testid="settings-row-current-workspace"
             title={props.workspacePath}
-            className="mt-4 flex h-6 shrink-0 items-center gap-2 px-2 text-[12px] font-medium text-subtle first:mt-0"
+            className="mt-4 flex h-6 shrink-0 items-center gap-2 px-2 text-[12px] font-medium text-muted first:mt-0"
           >
             <Folder size={12} strokeWidth={1.9} aria-hidden className="shrink-0" />
             <span className="min-w-0 truncate">

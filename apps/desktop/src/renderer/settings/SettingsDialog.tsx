@@ -5,9 +5,9 @@ import { useRequestSequence } from "../useRequestSequence";
 import { CopyField } from "../ui/CopyButton";
 import { ConfirmDialog } from "../ui/ConfirmDialog";
 import { SkeletonRows } from "../ui/SkeletonRows";
-import { PrimaryButton, SecondaryButton } from "../ui/controls";
+import { EmptyState, PrimaryButton, SecondaryButton } from "../ui/controls";
 import { StateMark } from "../ui/StateMark";
-import { AlertTriangle, RotateCcw, X } from "lucide-react";
+import { AlertTriangle, RotateCcw, Search, X } from "lucide-react";
 import { useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
 import {
   DEFAULT_SIDEBAR_SETTINGS,
@@ -673,11 +673,12 @@ export function SettingsDialog(props: {
     if (query.trim() && filteredSections.length === 0) {
       if (sharingResults.length > 0) return null;
       return (
-        <div
-          data-testid={desktopPins.settingsEmptySearch}
-          className="flex h-40 items-center justify-center rounded-lg border border-dashed border-line text-sm text-muted"
-        >
-          {`No settings match "${query}".`}
+        <div className="py-12">
+          <EmptyState
+            data-testid={desktopPins.settingsEmptySearch}
+            icon={Search}
+            title={`No settings match "${query}".`}
+          />
         </div>
       );
     }
@@ -1307,7 +1308,7 @@ export function SettingsDialog(props: {
                   updateState?.currentVersion ? (
                     <span
                       data-testid="desktop-updates-version"
-                      className="text-[12px] tabular-nums text-subtle"
+                      className="select-text text-[12px] tabular-nums text-muted"
                     >
                       <span className="sr-only">Version </span>
                       {updateState.currentVersion}

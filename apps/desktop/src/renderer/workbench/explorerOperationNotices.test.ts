@@ -65,7 +65,7 @@ describe("what a finished tree change says", () => {
 
   it("says a delete went to the system trash, beside Undo", () => {
     expect(doneNotice([trashed("notes/report.md", true)])).toEqual({
-      message: "Deleted report.md. It's in the system trash.",
+      message: "Deleted report.md. It is in the system trash.",
       undoable: true,
     });
     expect(
@@ -74,15 +74,15 @@ describe("what a finished tree change says", () => {
         trashed("b", true, "delete-folder"),
         trashed("c.md", true),
       ]).message,
-    ).toBe("Deleted 3 items. They're in the system trash.");
+    ).toBe("Deleted 3 items. They are in the system trash.");
   });
 
   it("names the workspace's own trash when the system trash refused", () => {
     expect(doneNotice([trashed("Photos", false, "delete-folder")]).message).toBe(
-      "Deleted Photos. It's in .dohc/local/trash in this workspace.",
+      "Deleted Photos. It is in .dohc/local/trash in this workspace.",
     );
     expect(doneNotice([trashed("a.md", false), trashed("b.md", false)]).message).toBe(
-      "Deleted 2 items. They're in .dohc/local/trash in this workspace.",
+      "Deleted 2 items. They are in .dohc/local/trash in this workspace.",
     );
   });
 

@@ -586,7 +586,7 @@ function MembersLoadState(props: Parameters<typeof MembersLoadView>[0]) {
           icon={ShieldOff}
           action={{ label: "Sync and sharing", run: props.onOpenSync }}
         >
-          This account isn't in this workspace anymore, or can't see who is in it.
+          This account is not in this workspace anymore, or cannot see who is in it.
         </GateState>
       );
     case "left":
@@ -1037,7 +1037,7 @@ export function MembersPage(props: {
           <SettingRow
             title="End membership"
             testId="settings-members-end"
-            description="Everyone except you loses access, and this can't be undone. Your workspace stays on this computer."
+            description="Everyone except you loses access, and this cannot be undone. Your workspace stays on this computer."
           >
             <SecondaryButton
               data-testid="settings-members-end-open"
