@@ -273,6 +273,9 @@ const DECLARED_WRITE_ANNOTATIONS: Record<keyof typeof DECLARED_WRITE_TOOLS, Tool
   dohc_rotate_incoming_webhook: CHANGE_SERVER,
   dohc_delete_incoming_webhook: CHANGE_SERVER,
   dohc_convert_notes: CHANGE_SERVER,
+  dohc_check_for_update: ADD_SERVER,
+  dohc_download_update: ADD_SERVER,
+  dohc_restart_to_update: CHANGE,
 };
 
 export const MCP_INSTRUCTIONS = [

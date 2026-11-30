@@ -2625,6 +2625,24 @@ export const CLI_COMMANDS: Readonly<Record<string, CliCommandSpec>> = withDeclar
       }),
     },
   },
+  update: {
+    summary: "Check for, download, and restart into a dohc update.",
+    notes: ["It works from any folder and updates the dohc app on this computer."],
+    verbs: {
+      check: declaredWrite("updateCheck", ({ operands }) => {
+        noExtraArgs(operands, "update check");
+        return {};
+      }),
+      download: declaredWrite("updateDownload", ({ operands }) => {
+        noExtraArgs(operands, "update download");
+        return {};
+      }),
+      restart: declaredWrite("updateRestart", ({ operands }) => {
+        noExtraArgs(operands, "update restart");
+        return {};
+      }),
+    },
+  },
   notices: {
     summary: "Read this workspace's Notices.",
     notes: ["Listing does not change whether rows are read."],

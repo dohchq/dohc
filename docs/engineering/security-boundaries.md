@@ -792,6 +792,16 @@ and turn each delivery into a quarantined Markdown record inside a private Colle
   doesn't stop another process running as the same OS user from calling the CLI. That
   includes a runner still exiting after its slot is released, a process a run left behind,
   and a runner of a workspace that is being forgotten.
+- **Update doors.** The owner's local agents can check for, download, and restart into a dohc
+  update through the CLI and MCP, by the same functions as the title bar's update button. The
+  device owns the update, so no workspace opens. The MCP tools are owner-level only. The socket
+  refuses a received share's folder, a shared view's folder, a request that carries a run
+  secret, and any request while a dohc agent run holds a workspace's slot. Restart is refused
+  unless an update is ready, then goes through the same exit round as the button: every window
+  answers, and a window with unsaved work asks its person, who can go back. Apps and share links
+  have no door to these operations. As for agent setup, the boundary is the OS account: the run
+  refusal reads dohc's own run state and doesn't stop another process running as the same OS
+  user.
 - **Public ingress defenses.** `POST /sync/hooks/:token` rejects non-`POST` methods with
   `405` and self-loop headers (`X-Dohc-Chain-Depth >= 4`) with `422`. Token lookup runs
   before rate limiting: unknown, malformed, paused, deleted, or fenced endpoints return an

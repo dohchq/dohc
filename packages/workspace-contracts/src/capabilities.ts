@@ -1893,8 +1893,14 @@ const LISTED_CAPABILITIES = {
   "device.motion.read": capability("Read this computer's reduced-motion preference.", {
     ipc: ["getSystemReducedMotion"],
   }),
+  "device.update.check": capability("Check for a dohc update.", {
+    ipc: ["checkForUpdates"],
+  }),
   "device.update.download": capability("Download the dohc update the last check found.", {
     ipc: ["downloadUpdate"],
+  }),
+  "device.update.install": capability("Restart dohc into the downloaded update.", {
+    ipc: ["installUpdate"],
   }),
   "device.privacy.open": capability("Open macOS privacy settings at Files & Folders.", {
     ipc: ["openSystemPrivacySettings"],

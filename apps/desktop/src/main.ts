@@ -130,7 +130,11 @@ import {
   detectCloudSyncFolder,
   matchesRegisteredWorkspaceRoot,
 } from "./workspaces/cloudSyncFolder";
-import { createUpdateInstall, registerUpdatesIpcHandlers } from "./ipc/updatesIpc";
+import {
+  createUpdateActions,
+  createUpdateInstall,
+  registerUpdatesIpcHandlers,
+} from "./ipc/updatesIpc";
 import { registerSystemMotionIpc } from "./ipc/systemMotionIpc";
 import { registerWorkspaceFolderNameIpc } from "./ipc/workspaceFolderNameIpc";
 import { registerSystemPrivacySettingsIpc } from "./ipc/systemPrivacySettingsIpc";
@@ -8523,6 +8527,14 @@ const hasAnyWorkspaceWindowFor = (workspaceId: string) =>
         workspaceAuthorities,
       ),
     );
+const anyAgentRun = () =>
+  workspaceAuthorities
+    .workspaceIds()
+    .some((workspaceId) =>
+      withWorkspaceActivityState(workspaceId, (lease) =>
+        workspaceActivity.hasAgentRun(lease.state.activity),
+      ),
+    );
 const { startDesktopCliServer } = createDesktopCliServer({
   accountReadOwner: async (workspace, store, threadId) => {
     await warmCredentialCache();
@@ -8536,14 +8548,7 @@ const { startDesktopCliServer } = createDesktopCliServer({
   notices: async (workspaceId) =>
     agentNotices((await noticeStore().list()).notices, workspaceSummaries(), workspaceId),
   agentSetup: {
-    anyAgentRun: () =>
-      workspaceAuthorities
-        .workspaceIds()
-        .some((workspaceId) =>
-          withWorkspaceActivityState(workspaceId, (lease) =>
-            workspaceActivity.hasAgentRun(lease.state.activity),
-          ),
-        ),
+    anyAgentRun,
     readHost: (workspaceId) => scheduleHostState(workspaceId),
     useServer: (workspaceId, generation) =>
       scheduleHostState(workspaceId, {
@@ -8564,6 +8569,12 @@ const { startDesktopCliServer } = createDesktopCliServer({
   beforeMove: moveAcceptedEdits.beforeMove,
   noteConversion: {
     convert: (workspaceId) => withPhysicalWorkspaceOperation(workspaceId, convertNotesForOperation),
+  },
+  updates: {
+    anyAgentRun,
+    check: () => updateActions.check(),
+    download: () => updateActions.download(),
+    install: () => updateActions.install(),
   },
   ownerLiveRecovery: {
     keptEdits: (workspaceId) => desktopEngine.ownerLiveQuarantines(workspaceId),
@@ -10515,6 +10526,14 @@ const installUpdate = createUpdateInstall<BrowserWindow>({
   currentUpdateState,
   exitRounds,
   quitGuard,
+  get autoUpdateController() {
+    return autoUpdateController;
+  },
+});
+
+const updateActions = createUpdateActions({
+  currentUpdateState,
+  installUpdate,
   get autoUpdateController() {
     return autoUpdateController;
   },
@@ -13729,10 +13748,7 @@ function registerIpcHandlers(): void {
     boundary: operationBoundary,
     assertTrustedSender,
     currentUpdateState,
-    installUpdate,
-    get autoUpdateController() {
-      return autoUpdateController;
-    },
+    actions: updateActions,
   });
 
   windowIpc.registerQuitAndMarks();

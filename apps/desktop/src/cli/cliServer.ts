@@ -1,5 +1,10 @@
 import type { ConvertNotesResult } from "@dohc/workspace-contracts/note-format";
 import {
+  UPDATE_RESTART_ANSWER_MS,
+  type UpdateActionResult,
+  type UpdateCheckResult,
+} from "@dohc/workspace-contracts/desktop-update";
+import {
   MESSAGE_DELETE_FAILED,
   type GroupRuleLevel,
 } from "@dohc/security-contract/workspace-members";
@@ -754,6 +759,12 @@ export interface CliServerOptions {
     deleteWebhook(workspaceId: string, webhookId: string): Promise<boolean>;
   };
   noteConversion?: { convert(workspaceId: string): Promise<ConvertNotesResult> };
+  updates?: {
+    anyAgentRun(): boolean;
+    check(): Promise<UpdateCheckResult>;
+    download(): Promise<UpdateActionResult>;
+    install(): Promise<UpdateActionResult>;
+  };
   // The app's reader for each declared verb. A verb without one is unavailable.
   reads?: Partial<DeclaredReaders<CliRegistryWorkspace>>;
   // Messages, reactions, and decisions go through the same module renderer
@@ -3271,7 +3282,11 @@ async function dataCollectionTable(
   return { datasetId: described.dataset.datasetId, tableId: table.tableId };
 }
 
-type DeclaredWriteRequest = Extract<CliRequest, { verb: DeclaredWriteVerb }>;
+const UPDATE_VERBS = ["updateCheck", "updateDownload", "updateRestart"] as const;
+type UpdateVerb = (typeof UPDATE_VERBS)[number];
+type UpdateRequest = Extract<CliRequest, { verb: UpdateVerb }>;
+type WorkspaceWriteVerb = Exclude<DeclaredWriteVerb, UpdateVerb>;
+type DeclaredWriteRequest = Extract<CliRequest, { verb: WorkspaceWriteVerb }>;
 
 // The relay decides each Member app change by the signed-in account's role.
 async function memberAppWrite<Result extends Record<string, unknown>>(
@@ -3289,14 +3304,82 @@ async function memberAppWrite<Result extends Record<string, unknown>>(
 }
 
 function isDeclaredWriteRequest(request: CliRequest): request is DeclaredWriteRequest {
-  return isDeclaredWriteVerb(request.verb);
+  return isDeclaredWriteVerb(request.verb) && !isUpdateRequest(request);
+}
+
+function isUpdateRequest(request: CliRequest): request is UpdateRequest {
+  return (UPDATE_VERBS as readonly string[]).includes(request.verb);
+}
+
+async function dispatchUpdate(
+  request: UpdateRequest,
+  options: CliServerOptions,
+  runSecret: string | undefined,
+): Promise<unknown> {
+  const updates = options.updates;
+  if (!updates) return { ok: false as const, reason: "Updating dohc is unavailable here." };
+  if (runSecret !== undefined || updates.anyAgentRun())
+    return {
+      ok: false as const,
+      reason: "Agent runs can't update dohc. Finish the active agent run first.",
+    };
+  const workspace = await resolveCliWorkspace(request.args.cwd, options.listWorkspaces());
+  if (workspace?.readOnly)
+    return {
+      ok: false as const,
+      reason:
+        "Only the owner of this computer's dohc can update it. Run it from your own workspace's folder.",
+    };
+  try {
+    if (request.verb === "updateCheck") {
+      const { checked, state } = await updates.check();
+      return { ok: true as const, checked, state };
+    }
+    const result =
+      request.verb === "updateDownload"
+        ? await updates.download()
+        : await answerWithin(updates.install(), UPDATE_RESTART_ANSWER_MS);
+    if (!result)
+      return {
+        ok: false as const,
+        reason:
+          "dohc is still waiting for someone to choose in its window. It restarts if they choose Restart.",
+      };
+    if (result.accepted) return { ok: true as const, state: result.state };
+    return {
+      ok: false as const,
+      reason: result.cancelled
+        ? "A dohc window kept dohc open to protect unsaved work."
+        : [result.reason ?? result.state.message, result.state.installCommand]
+            .filter(Boolean)
+            .join(" "),
+      state: result.state,
+      ...(result.cancelled ? { cancelled: true } : {}),
+    };
+  } catch (error) {
+    return mcpFailure(error, "dohc could not update.");
+  }
+}
+
+async function answerWithin<Result>(work: Promise<Result>, ms: number): Promise<Result | null> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      work,
+      new Promise<null>((resolve) => {
+        timer = setTimeout(() => resolve(null), ms);
+      }),
+    ]);
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 // The socket handler of each declared write. The type requires one for each
 // verb. The received-share, read-only, run, and caller-folder rules have
 // already run; a handler keeps the checks only it can make.
 const DECLARED_WRITERS: {
-  readonly [Verb in DeclaredWriteVerb]: (
+  readonly [Verb in WorkspaceWriteVerb]: (
     request: Extract<CliRequest, { verb: Verb }>,
     context: CliWorkspaceContext,
     options: CliServerOptions,
@@ -6030,14 +6113,16 @@ export async function handleCliRequestLine(
         ? await watchMessages(request, options, runSecret, signal)
         : request.verb === "accountDeletePreview" || request.verb === "accountDelete"
           ? await dispatchAccount(request, options)
-          : isDeclaredRequest(request)
-            ? await dispatchDeclaredRead(request, options, runSecret)
-            : await dispatch(
-                request,
-                await workspaceContextForRequest(request, options, runSecret),
-                options,
-                completion,
-              );
+          : isUpdateRequest(request)
+            ? await dispatchUpdate(request, options, runSecret)
+            : isDeclaredRequest(request)
+              ? await dispatchDeclaredRead(request, options, runSecret)
+              : await dispatch(
+                  request,
+                  await workspaceContextForRequest(request, options, runSecret),
+                  options,
+                  completion,
+                );
     const result = parseCliResult(parsed.data.verb, unvalidated);
     const response = cliTransportResponseSchema.parse({
       protocolVersion: CLI_PROTOCOL_VERSION,

@@ -607,6 +607,21 @@ export function renderCliResult<Verb extends keyof CliResultByVerb>(
         ? "The server runs this workspace's automations now."
         : "The server already runs this workspace's automations.";
     }
+    case "updateCheck":
+    case "updateDownload":
+    case "updateRestart": {
+      const { state } = result as Extract<CliResultByVerb["updateCheck"], { ok: true }>;
+      const channel = state.channel ? ` on the ${state.channel} channel` : "";
+      return [
+        ...(state.currentVersion
+          ? [`This is dohc ${lineSafe(state.currentVersion)}${channel}.`]
+          : []),
+        verb === "updateRestart"
+          ? `dohc is restarting into ${lineSafe(state.version ?? "the update")}.`
+          : lineSafe(state.message),
+        ...(state.installCommand ? [lineSafe(state.installCommand)] : []),
+      ].join("\n");
+    }
     case "notesConvert": {
       const run = result as Extract<CliResultByVerb["notesConvert"], { ok: true }>;
       if (run.stopped)

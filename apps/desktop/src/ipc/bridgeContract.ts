@@ -171,7 +171,17 @@ import {
   SEARCH_EVENT_MAX_PREVIEW_CHARS,
   WORKBENCH_MENU_COMMANDS,
 } from "./channels";
-import { UPDATE_CHANNELS, UPDATE_STATUSES, type UpdateChannel } from "../updates/updateMachine";
+import {
+  UpdateActionResult,
+  UpdateCheckResult,
+  type UpdateChannel,
+  type UpdateStateEvent,
+} from "@dohc/workspace-contracts/desktop-update";
+export {
+  UpdateActionResult,
+  UpdateCheckResult,
+  UpdateStateEvent,
+} from "@dohc/workspace-contracts/desktop-update";
 import type { chatOperations } from "./chatOperations";
 import type { settingsOperations } from "./settingsOperations";
 import type {
@@ -7367,48 +7377,6 @@ export type StepWindowZoomPayload = z.infer<typeof StepWindowZoomPayload>;
 export const MenuCommand = z.enum(MENU_COMMANDS);
 export type MenuCommand = z.infer<typeof MenuCommand>;
 
-// Main→renderer auto-update event. Only public status/action metadata crosses
-// the boundary; feed URLs and updater configuration stay main-process-only.
-export const UpdateStateEvent = z.object({
-  status: z.enum(UPDATE_STATUSES),
-  message: z.string().min(1).max(500),
-  currentVersion: z.string().min(1).max(200).optional(),
-  channel: z.enum(UPDATE_CHANNELS).optional(),
-  canCheck: z.boolean().optional(),
-  canInstall: z.boolean().optional(),
-  version: z.string().min(1).max(200).optional(),
-  percent: z.number().finite().min(0).max(100).optional(),
-  // A Linux .deb or .rpm that did not install: the terminal command that installs it. Its
-  // path is at most 4,096 bytes, and shell quoting turns each ' into four characters.
-  installCommand: z
-    .string()
-    .min(1)
-    .max("sudo apt install ''".length + 4 * 4096)
-    .optional(),
-  // The step that failed, while its state stands; `message` says why. A new
-  // id is a new failure to report. `notInstalled` is the version of an update
-  // a person chose that dohc opened without.
-  failure: z
-    .object({
-      step: z.enum(["check", "download", "install"]),
-      id: z.number().int().positive(),
-      notInstalled: z.string().min(1).max(200).optional(),
-    })
-    .optional(),
-});
-export type UpdateStateEvent = z.infer<typeof UpdateStateEvent>;
-
-export const UpdateActionResult = z.object({
-  accepted: z.boolean(),
-  // True when the exit round was cancelled: a window's recovery dialog
-  // went back. A decision, not an install failure.
-  cancelled: z.boolean().optional(),
-  // Why an install did not go ahead, when the updater said.
-  reason: z.string().min(1).max(500).optional(),
-  state: UpdateStateEvent,
-});
-export type UpdateActionResult = z.infer<typeof UpdateActionResult>;
-
 // One exit round message from main. `request` asks this window whether a
 // quit or update may lose its set-aside drafts; `proceed` and `cancelled`
 // close the round.
@@ -7460,20 +7428,28 @@ export const VersionRoundAnswerPayload = z.discriminatedUnion("ready", [
 ]);
 export type VersionRoundAnswerPayload = z.infer<typeof VersionRoundAnswerPayload>;
 
-export const UpdateCheckResult = z.object({
-  checked: z.boolean(),
-  state: UpdateStateEvent,
-});
-export type UpdateCheckResult = z.infer<typeof UpdateCheckResult>;
-
-// Starts the download a person chose. Progress and the result arrive as
-// update state.
-export const updateDownloadOperations = {
+export const updateOperations = {
+  checkForUpdates: {
+    capabilityId: "device.update.check",
+    scope: "device",
+    channel: "desktop:check-for-updates",
+    payload: z.void(),
+    result: UpdateCheckResult,
+    guard: "trusted-sender",
+  },
   downloadUpdate: {
     capabilityId: "device.update.download",
     scope: "device",
     channel: "desktop:download-update",
     payload: z.object({}),
+    result: UpdateActionResult,
+    guard: "trusted-sender",
+  },
+  installUpdate: {
+    capabilityId: "device.update.install",
+    scope: "device",
+    channel: "desktop:install-update",
+    payload: z.void(),
     result: UpdateActionResult,
     guard: "trusted-sender",
   },
@@ -9554,7 +9530,7 @@ export interface DohcDesktopBridge
     OperationBridge<typeof heldChangeOperations>,
     OperationBridge<typeof workspaceFolderNameOperations>,
     OperationBridge<typeof systemMotionOperations>,
-    OperationBridge<typeof updateDownloadOperations>,
+    OperationBridge<typeof updateOperations>,
     OperationBridge<typeof systemPrivacySettingsOperations>,
     OperationBridge<typeof serverAccountOperations>,
     OperationBridge<typeof connectServerOperations>,
@@ -9911,11 +9887,7 @@ export interface DohcDesktopBridge
   // Auto-update state pushes from main, validated against UpdateStateEvent in
   // the preload before they reach renderer code. Returns an unsubscribe function.
   onUpdateState(listener: (state: UpdateStateEvent) => void): () => void;
-  // Explicit update actions. The renderer can ask main to check or install;
-  // it cannot set feed URLs or mutate update channels.
   getUpdateState(): Promise<UpdateStateEvent>;
-  checkForUpdates(): Promise<UpdateCheckResult>;
-  installUpdate(): Promise<UpdateActionResult>;
   // Exit rounds: before a quit proceeds or an update installs, main asks
   // every workspace window whether set-aside drafts would be lost.
   // electron-updater's quitAndInstall is one-shot, so the decision comes

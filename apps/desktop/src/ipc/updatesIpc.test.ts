@@ -1,7 +1,7 @@
 import { EventEmitter } from "node:events";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { createUpdateInstall, registerUpdatesIpcHandlers } from "./updatesIpc";
-import { updateDownloadOperations } from "./bridgeContract";
+import { createUpdateActions, createUpdateInstall, registerUpdatesIpcHandlers } from "./updatesIpc";
+import { updateOperations } from "./bridgeContract";
 import { CHANNELS } from "./channels";
 import { createExitRounds, createQuitGuard, type ExitRoundMessage } from "../quitGuard";
 import {
@@ -23,13 +23,10 @@ class Updater extends EventEmitter {
 }
 
 type Event = { trusted: boolean };
-const DOWNLOAD = updateDownloadOperations.downloadUpdate.channel;
-const channels = [
-  CHANNELS.getUpdateState,
-  CHANNELS.checkForUpdates,
-  DOWNLOAD,
-  CHANNELS.installUpdate,
-];
+const CHECK = updateOperations.checkForUpdates.channel;
+const DOWNLOAD = updateOperations.downloadUpdate.channel;
+const INSTALL = updateOperations.installUpdate.channel;
+const channels = [CHANNELS.getUpdateState, CHECK, DOWNLOAD, INSTALL];
 const cleanup: Array<() => Promise<void>> = [];
 
 function harness() {
@@ -101,10 +98,13 @@ function harness() {
     },
     assertTrustedSender,
     currentUpdateState,
-    installUpdate,
-    get autoUpdateController() {
-      return readController();
-    },
+    actions: createUpdateActions({
+      currentUpdateState,
+      installUpdate,
+      get autoUpdateController() {
+        return readController();
+      },
+    }),
   });
   const invoke = (channel: string, payload?: unknown, trusted = true) => {
     const handler = handlers.get(channel);
@@ -144,7 +144,13 @@ function harness() {
     const exit = (exitCode: number) => {
       for (const handler of quitHandlers) handler(exitCode);
     };
-    return { updater, controller: started, quit, exit };
+    const ready = () => {
+      updater.emit("checking-for-update");
+      updater.emit("update-available", { version: "1.2.4" });
+      started.downloadUpdate();
+      updater.emit("update-downloaded", { version: "1.2.4" });
+    };
+    return { updater, controller: started, quit, exit, ready };
   };
   const canQuit = () => {
     const result = quitGuard.beforeQuit({ preventDefault: vi.fn() });
@@ -225,11 +231,11 @@ describe("registered updater IPC", () => {
 
   it("returns unavailable actions without a controller or a recovery request", async () => {
     const h = harness();
-    await expect(h.invoke(CHANNELS.checkForUpdates, null)).resolves.toEqual({
+    await expect(h.invoke(CHECK)).resolves.toEqual({
       checked: false,
       state: h.fallback,
     });
-    await expect(h.invoke(CHANNELS.installUpdate, { ignored: true })).resolves.toEqual({
+    await expect(h.invoke(INSTALL)).resolves.toEqual({
       accepted: false,
       state: h.fallback,
     });
@@ -245,7 +251,7 @@ describe("registered updater IPC", () => {
       updater.emit("checking-for-update");
       updater.emit("update-not-available");
     });
-    await expect(h.invoke(CHANNELS.checkForUpdates)).resolves.toMatchObject({
+    await expect(h.invoke(CHECK)).resolves.toMatchObject({
       checked: true,
       state: { status: "up-to-date" },
     });
@@ -255,7 +261,7 @@ describe("registered updater IPC", () => {
       canCheck: true,
     });
     h.setController(null);
-    await expect(h.invoke(CHANNELS.checkForUpdates)).resolves.toEqual({
+    await expect(h.invoke(CHECK)).resolves.toEqual({
       checked: false,
       state: h.fallback,
     });
@@ -272,10 +278,10 @@ describe("registered updater IPC", () => {
       await release.promise;
       updater.emit("update-not-available");
     });
-    const first = h.invoke(CHANNELS.checkForUpdates);
+    const first = h.invoke(CHECK);
     try {
       await reached.promise;
-      await expect(h.invoke(CHANNELS.checkForUpdates)).resolves.toMatchObject({
+      await expect(h.invoke(CHECK)).resolves.toMatchObject({
         checked: false,
         state: { status: "checking", canCheck: false },
       });
@@ -302,7 +308,7 @@ describe("registered updater IPC", () => {
     updater.quitAndInstall.mockImplementation(() => {
       expect(h.canQuit()).toBe(true);
     });
-    const result = h.invoke(CHANNELS.installUpdate);
+    const result = h.invoke(INSTALL);
     try {
       const requestId = await h.requested.promise;
       expect(h.approve).not.toHaveBeenCalled();
@@ -328,7 +334,7 @@ describe("registered updater IPC", () => {
     h.invoke(DOWNLOAD, {});
     updater.emit("update-downloaded", { version: "1.2.4" });
     h.setDecision(null);
-    const result = h.invoke(CHANNELS.installUpdate);
+    const result = h.invoke(INSTALL);
     const requestId = await h.requested.promise;
     h.exitRounds.answer(1, requestId, "hold");
     h.exitRounds.answer(1, requestId, "cancel");
@@ -351,8 +357,8 @@ describe("registered updater IPC", () => {
     h.invoke(DOWNLOAD, {});
     updater.emit("update-downloaded", { version: "1.2.4" });
     h.setDecision(null);
-    const first = h.invoke(CHANNELS.installUpdate);
-    const second = h.invoke(CHANNELS.installUpdate);
+    const first = h.invoke(INSTALL);
+    const second = h.invoke(INSTALL);
     const requestId = await h.requested.promise;
     h.answer(requestId, false);
     await expect(first).resolves.toMatchObject({ accepted: true });
@@ -368,7 +374,7 @@ describe("registered updater IPC", () => {
     h.invoke(DOWNLOAD, {});
     first.updater.emit("update-downloaded", { version: "1.2.4" });
     h.setDecision(null);
-    const result = h.invoke(CHANNELS.installUpdate);
+    const result = h.invoke(INSTALL);
     try {
       const requestId = await h.requested.promise;
       // A controller swapped in mid-round is a different update: the round
@@ -388,12 +394,31 @@ describe("registered updater IPC", () => {
     }
   });
 
+  it("refuses before asking any window unless an update is ready", async () => {
+    const h = harness();
+    const { updater, controller } = await h.start();
+    const install = vi.spyOn(controller, "installUpdate");
+    await expect(h.invoke(INSTALL)).resolves.toEqual({
+      accepted: false,
+      state: controller.publicState(),
+    });
+    expect(h.requests).toEqual([]);
+    expect(h.approve).not.toHaveBeenCalled();
+    expect(install).not.toHaveBeenCalled();
+    expect(updater.quitAndInstall).not.toHaveBeenCalled();
+  });
+
   it("revokes approval and retracts the round when the real controller refuses an install", async () => {
     const h = harness();
-    const { updater } = await h.start();
-    await expect(h.invoke(CHANNELS.installUpdate)).resolves.toMatchObject({
+    const { updater, controller, ready } = await h.start();
+    ready();
+    vi.spyOn(controller, "installUpdate").mockResolvedValueOnce({
       accepted: false,
-      state: { status: "idle" },
+      state: controller.publicState(),
+    });
+    await expect(h.invoke(INSTALL)).resolves.toMatchObject({
+      accepted: false,
+      state: { status: "ready" },
     });
     expect(h.approve).toHaveBeenCalledOnce();
     expect(h.revoke).toHaveBeenCalledOnce();
@@ -405,9 +430,14 @@ describe("registered updater IPC", () => {
 
   it("retracts a refused staging to a window that enrolled after the round began", async () => {
     const h = harness();
-    await h.start();
+    const { controller, ready } = await h.start();
+    ready();
+    vi.spyOn(controller, "installUpdate").mockResolvedValueOnce({
+      accepted: false,
+      state: controller.publicState(),
+    });
     h.setDecision(null);
-    const result = h.invoke(CHANNELS.installUpdate);
+    const result = h.invoke(INSTALL);
     const requestId = await h.requested.promise;
     const late = { id: 2 };
     h.exitRounds.enroll(late);
@@ -426,17 +456,17 @@ describe("registered updater IPC", () => {
 
   it("keeps approval until an awaited install refusal arrives", async () => {
     const h = harness();
-    const { controller } = await h.start();
+    const { controller, ready } = await h.start();
+    ready();
     const reached = deferred(),
       release = deferred();
-    const install = controller.installUpdate;
     vi.spyOn(controller, "installUpdate").mockImplementationOnce(async () => {
-      const result = await install();
+      const result = { accepted: false, state: controller.publicState() };
       reached.resolve();
       await release.promise;
       return result;
     });
-    const result = h.invoke(CHANNELS.installUpdate);
+    const result = h.invoke(INSTALL);
     try {
       await reached.promise;
       expect(h.approve).toHaveBeenCalledOnce();
@@ -461,12 +491,12 @@ describe("registered updater IPC", () => {
     updater.quitAndInstall.mockImplementationOnce(() => {
       throw new Error("restart failed");
     });
-    await expect(h.invoke(CHANNELS.installUpdate)).resolves.toMatchObject({
+    await expect(h.invoke(INSTALL)).resolves.toMatchObject({
       accepted: false,
       state: { status: "ready" },
     });
     expect(h.canQuit()).toBe(false);
-    await expect(h.invoke(CHANNELS.installUpdate)).resolves.toMatchObject({ accepted: true });
+    await expect(h.invoke(INSTALL)).resolves.toMatchObject({ accepted: true });
     expect(updater.quitAndInstall).toHaveBeenCalledTimes(2);
     expect(h.canQuit()).toBe(true);
   });
@@ -478,9 +508,9 @@ describe("registered updater IPC", () => {
     updater.emit("update-available", { version: "1.2.4" });
     h.invoke(DOWNLOAD, {});
     updater.emit("update-downloaded", { version: "1.2.4" });
-    await h.invoke(CHANNELS.installUpdate);
+    await h.invoke(INSTALL);
     h.quitGuard.hold();
-    await expect(h.invoke(CHANNELS.installUpdate)).resolves.toMatchObject({ accepted: true });
+    await expect(h.invoke(INSTALL)).resolves.toMatchObject({ accepted: true });
     expect(updater.quitAndInstall).toHaveBeenCalledOnce();
     expect(quit).toHaveBeenCalledOnce();
     expect(h.canQuit()).toBe(true);
@@ -494,7 +524,7 @@ describe("registered updater IPC", () => {
       updater.emit("update-available", { version: "1.2.4" });
       h.invoke(DOWNLOAD, {});
       updater.emit("update-downloaded", { version: "1.2.4" });
-      await expect(h.invoke(CHANNELS.installUpdate)).resolves.toMatchObject({ accepted: true });
+      await expect(h.invoke(INSTALL)).resolves.toMatchObject({ accepted: true });
       expect(quit).toHaveBeenCalledOnce();
       expect(updater.quitAndInstall).not.toHaveBeenCalled();
       expect(h.canQuit()).toBe(true);
@@ -507,14 +537,13 @@ describe("registered updater IPC", () => {
 
   it("propagates a failed round start before approving quit", async () => {
     const h = harness();
-    const { updater } = await h.start();
+    const { updater, ready } = await h.start();
+    ready();
     const error = new Error("round failed");
     vi.spyOn(h.exitRounds, "begin").mockImplementationOnce(() => {
       throw error;
     });
-    await expect(Promise.resolve().then(() => h.invoke(CHANNELS.installUpdate))).rejects.toBe(
-      error,
-    );
+    await expect(Promise.resolve().then(() => h.invoke(INSTALL))).rejects.toBe(error);
     expect(h.approve).not.toHaveBeenCalled();
     expect(updater.quitAndInstall).not.toHaveBeenCalled();
   });
@@ -526,14 +555,15 @@ describe("registered updater IPC", () => {
       checked: true,
       state: { ...controller.publicState(), message: "" },
     });
-    await expect(h.invoke(CHANNELS.checkForUpdates)).rejects.toThrow();
+    await expect(h.invoke(CHECK)).rejects.toThrow();
   });
 
   it.each(["rejection", "malformed result"])(
     "revokes and retracts after an install %s",
     async (mode) => {
       const h = harness();
-      const { controller } = await h.start();
+      const { controller, ready } = await h.start();
+      ready();
       const install = vi.spyOn(controller, "installUpdate");
       if (mode === "rejection") install.mockRejectedValueOnce(new Error("install failed"));
       else
@@ -541,7 +571,7 @@ describe("registered updater IPC", () => {
           accepted: false,
           state: { ...controller.publicState(), message: "" },
         });
-      await expect(h.invoke(CHANNELS.installUpdate)).rejects.toThrow();
+      await expect(h.invoke(INSTALL)).rejects.toThrow();
       expect(h.approve).toHaveBeenCalledOnce();
       expect(h.revoke).toHaveBeenCalledOnce();
       expect(h.canQuit()).toBe(false);

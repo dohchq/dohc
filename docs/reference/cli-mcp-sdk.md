@@ -41,6 +41,7 @@ When an agent connects, the server sends short instructions and serves the skill
 | **Versions and History** | [`dohc_list_versions`](#dohc_list_versions), [`dohc_create_version`](#dohc_create_version), [`dohc_switch_version`](#dohc_switch_version), [`dohc_compare_version`](#dohc_compare_version), [`dohc_merge_version`](#dohc_merge_version), [`dohc_update_version`](#dohc_update_version), [`dohc_archive_version`](#dohc_archive_version), [`dohc_list_version_conflicts`](#dohc_list_version_conflicts), [`dohc_resolve_version_conflict`](#dohc_resolve_version_conflict), [`dohc_list_changes`](#dohc_list_changes), [`dohc_read_change`](#dohc_read_change), [`dohc_read_operation`](#dohc_read_operation), [`dohc_undo_operation`](#dohc_undo_operation), [`dohc_plan_agent_run_undo`](#dohc_plan_agent_run_undo) |
 | **Sharing and connected agents** | [`dohc_read_share_copy`](#dohc_read_share_copy), [`dohc_list_link_agents`](#dohc_list_link_agents), [`dohc_disconnect_link_agent`](#dohc_disconnect_link_agent), [`dohc_members`](#dohc_members), [`dohc_collection_access`](#dohc_collection_access), [`dohc_list_member_apps`](#dohc_list_member_apps), [`dohc_inspect_member_app`](#dohc_inspect_member_app), [`dohc_read_member_app_source`](#dohc_read_member_app_source), [`dohc_share_member_app`](#dohc_share_member_app), [`dohc_fork_member_app`](#dohc_fork_member_app), [`dohc_promote_member_app`](#dohc_promote_member_app), [`dohc_withdraw_member_app`](#dohc_withdraw_member_app), [`dohc_set_member_app_sharing`](#dohc_set_member_app_sharing) |
 | **Internal sync, live-document, and recovery** | [`dohc_stop_workspace_sync`](#dohc_stop_workspace_sync), [`dohc_list_live_documents`](#dohc_list_live_documents), [`dohc_stop_live_editing`](#dohc_stop_live_editing), [`dohc_resume_live_editing`](#dohc_resume_live_editing), [`dohc_convert_notes`](#dohc_convert_notes), [`dohc_read_held_change`](#dohc_read_held_change), [`dohc_held_note_change`](#dohc_held_note_change), [`dohc_save_recovery_copy`](#dohc_save_recovery_copy), [`dohc_retry_kept_edits`](#dohc_retry_kept_edits), [`dohc_stop_again`](#dohc_stop_again), [`dohc_list_outside_changes`](#dohc_list_outside_changes), [`dohc_keep_outside_change`](#dohc_keep_outside_change), [`dohc_list_kept_copies`](#dohc_list_kept_copies), [`dohc_save_kept_copy`](#dohc_save_kept_copy), [`dohc_restore_protected_copy`](#dohc_restore_protected_copy), [`dohc_discard_protected_copy`](#dohc_discard_protected_copy), [`dohc_list_retained_copies`](#dohc_list_retained_copies), [`dohc_delete_retained_copies`](#dohc_delete_retained_copies) |
+| **dohc app updates** | [`dohc_check_for_update`](#dohc_check_for_update), [`dohc_download_update`](#dohc_download_update), [`dohc_restart_to_update`](#dohc_restart_to_update) |
 
 ---
 
@@ -1228,6 +1229,40 @@ Changes the workspace, so a shared view does not offer it.
 
 Returns `{ ok: true, deleted, skipped, failed, remaining: { count, bytes } } | { ok: false, reason }`.
 
+---
+
+**dohc app updates.** Check for, download, and restart into a dohc desktop update on the owner's computer, as the title bar's update button does.
+
+### `dohc_check_for_update`
+
+Check for a dohc desktop update, as the title bar's update button does. `state` names this dohc's `currentVersion` and `channel`, the `status`, the update's `version`, and a download's `percent`. `checked` is false when dohc did not ask the feed, because a check or download is already running, an update is ready, or this build does not update itself; `state` still says where it is. Call it again to follow a download, only while `status` is `downloading`. Owner only.
+
+Updates the dohc app on this computer. Shared profiles do not offer this tool.
+
+No arguments.
+
+Returns `{ ok: true, checked, state: { status, message, currentVersion?, channel?, canCheck?, canInstall?, version?, percent?, installCommand?, failure? } } | { ok: false, reason, state?: { status, message, currentVersion?, channel?, canCheck?, canInstall?, version?, percent?, installCommand?, failure? } }`.
+
+### `dohc_download_update`
+
+Start downloading the dohc desktop update the last check found, as the update button's Download does. It returns once the download starts; follow it with dohc_check_for_update until `status` is `ready`. Refused when no update is available. Owner only.
+
+Updates the dohc app on this computer. Shared profiles do not offer this tool.
+
+No arguments.
+
+Returns `{ ok: true, state: { status, message, currentVersion?, channel?, canCheck?, canInstall?, version?, percent?, installCommand?, failure? } } | { ok: false, reason, state?: { status, message, currentVersion?, channel?, canCheck?, canInstall?, version?, percent?, installCommand?, failure? } }`.
+
+### `dohc_restart_to_update`
+
+Restart dohc into the downloaded desktop update, as the update button's Restart does. Every dohc window must agree first, so unsaved work is never lost: a window with unsaved work asks its person, and `cancelled` is true when a window kept dohc open. It waits up to 45 seconds for that answer, then says dohc is still waiting. Refused unless `status` is `ready`. On success dohc quits and opens the new version, and this MCP server's connection to it ends. A window can still keep dohc open while it closes, so if dohc answers afterwards, it did not restart. Owner only.
+
+Updates the dohc app on this computer. Shared profiles do not offer this tool.
+
+No arguments.
+
+Returns `{ ok: true, state: { status, message, currentVersion?, channel?, canCheck?, canInstall?, version?, percent?, installCommand?, failure? } } | { ok: false, reason, state?: { status, message, currentVersion?, channel?, canCheck?, canInstall?, version?, percent?, installCommand?, failure? }, cancelled? }`.
+
 ## CLI
 
 ```sh
@@ -1358,6 +1393,48 @@ Convert this workspace's notes to the new format, as Convert notes does in Setti
 Prints how many notes it converted, then the paths it left as they were and why. Run it again to convert notes that were open or busy. Every computer and phone must run a dohc that reads the new format first. It cannot be undone.
 
 With `--json`, prints `{ schemaVersion, ok: true, converted, unchanged, skipped: { path, reason }[], doesNotFit: { path }[], failed: { path, reason }[], sent, stopped? }`.
+
+### `dohc update`
+
+Check for, download, and restart into a dohc update.
+
+It works from any folder and updates the dohc app on this computer.
+
+#### `dohc update check`
+
+```sh
+dohc update check [options]
+```
+
+Check for a dohc update, as the title bar's update button does.
+
+Prints this dohc's version and channel, and the update it found. While a check or download is running, it prints how far it got without checking again.
+
+With `--json`, prints `{ schemaVersion, ok: true, checked, state: { status, message, currentVersion?, channel?, canCheck?, canInstall?, version?, percent?, installCommand?, failure? } }`.
+
+#### `dohc update download`
+
+```sh
+dohc update download [options]
+```
+
+Download the dohc update the last check found.
+
+It starts the download and returns. Run dohc update check to follow it, then dohc update restart once it is ready.
+
+With `--json`, prints `{ schemaVersion, ok: true, state: { status, message, currentVersion?, channel?, canCheck?, canInstall?, version?, percent?, installCommand?, failure? } }`.
+
+#### `dohc update restart`
+
+```sh
+dohc update restart [options]
+```
+
+Restart dohc into the downloaded update, as the update button's Restart does.
+
+Every dohc window must agree first. A window with unsaved work asks its person, who can go back; dohc then stays open and this prints why. A window can still keep dohc open while it closes, so if dohc answers afterwards, it did not restart. It waits up to 45 seconds for that answer.
+
+With `--json`, prints `{ schemaVersion, ok: true, state: { status, message, currentVersion?, channel?, canCheck?, canInstall?, version?, percent?, installCommand?, failure? } }`.
 
 ### `dohc notices`
 

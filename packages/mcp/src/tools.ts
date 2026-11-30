@@ -1,5 +1,6 @@
 import { HistoryOperationId } from "@dohc/workspace-contracts/history-operation";
 import { NOTE_CONVERSION_DEADLINE_MS } from "@dohc/workspace-contracts/note-format";
+import { UPDATE_RESTART_ANSWER_MS } from "@dohc/workspace-contracts/desktop-update";
 import {
   WorkspaceSyncPause,
   workspaceSyncPauseStatus,
@@ -2183,7 +2184,10 @@ async function requestCli<Verb extends CliVerb>(
       stateDir: ctx.home,
       ...(signal ? { signal } : {}),
       ...(verb === "watch" ? { timeoutMs: 30_000 } : {}),
-      ...(verb === "dataset" || verb === "appPublication" ? { timeoutMs: 90_000 } : {}),
+      ...(verb === "dataset" || verb === "appPublication" || verb === "updateCheck"
+        ? { timeoutMs: 90_000 }
+        : {}),
+      ...(verb === "updateRestart" ? { timeoutMs: UPDATE_RESTART_ANSWER_MS + 30_000 } : {}),
       ...(verb === "notesConvert" ? { timeoutMs: NOTE_CONVERSION_DEADLINE_MS } : {}),
     });
   } catch (error) {
