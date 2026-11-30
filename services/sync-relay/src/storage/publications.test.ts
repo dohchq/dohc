@@ -158,16 +158,19 @@ it("stores complete bytes atomically, persists withdrawal, and retains immutable
   expect(() =>
     f.storage.withdrawAppPublication({ ...read, expectedAuthorityRevision: 2 }),
   ).toThrow();
-  const withdrawn = f.storage.withdrawAppPublication({ ...read, expectedAuthorityRevision: 1 });
+  const { publication: withdrawn } = f.storage.withdrawAppPublication({
+    ...read,
+    expectedAuthorityRevision: 1,
+  });
   expect(withdrawn.active).toBe(false);
   expect(withdrawn.authorityRevision).toBe(2);
   expect(f.storage.publishAppPublication(request())).toEqual({
     ...withdrawn,
     candidate: published.candidate,
   });
-  expect(f.storage.withdrawAppPublication({ ...read, expectedAuthorityRevision: 2 })).toEqual(
-    withdrawn,
-  );
+  expect(
+    f.storage.withdrawAppPublication({ ...read, expectedAuthorityRevision: 2 }).publication,
+  ).toEqual(withdrawn);
   await f.storage.collectUnreferencedBlobs("w", { nowMs: 1000 });
   expect(f.storage.getBlob("w", digest(script))).toEqual(script);
   f.restart();
@@ -746,6 +749,7 @@ it("retains damaged owner rows for withdrawal and refuses their manifests generi
   expect(damaged).toEqual({
     approvalProvenance: f.published.approvalProvenance,
     publicationId: f.published.publicationId,
+    createdAtMs: f.published.createdAtMs,
     authorityRevision: 1,
     audience: "link",
     shareId: "s",
@@ -772,7 +776,7 @@ it("retains damaged owner rows for withdrawal and refuses their manifests generi
       publicationId: damaged.publicationId,
       ownerUserId: "owner",
       expectedAuthorityRevision: damaged.authorityRevision,
-    }).active,
+    }).publication.active,
   ).toBe(false);
 });
 
@@ -1260,7 +1264,7 @@ it("keeps every publication, Member app and consent when the owner audience migr
   expect(f.storage.readAppPublication(ownRead(own.publicationId)).linkCurrent).toBe(true);
 });
 
-it("replaces an owner's earlier version of an app, and deletes each once no launch runs it", async () => {
+it("reclaims superseded updates and the earlier approved copy after its replacement is approved", async () => {
   const f = fixture();
   const publish = (input: ReturnType<typeof ownRequest>) =>
     f.storage.publishAppPublication(input).publicationId;
@@ -1272,11 +1276,15 @@ it("replaces an owner's earlier version of an app, and deletes each once no laun
   expect(listed(f, "owner")).toEqual([second]);
   expect(f.storage.readAppPublication(ownRead(first))).toMatchObject({
     active: true,
-    ownerState: "replaced",
+    ownerState: "current",
   });
   const third = publish(ownRequest("3".repeat(64), 30, second));
   expect(rowExists(f, second)).toBe(false);
   expect(rowExists(f, first)).toBe(true);
+  await f.storage.collectUnreferencedBlobs("w", { nowMs: 1000 });
+  expect(rowExists(f, first)).toBe(true);
+  phone(f, third, "b".repeat(32));
+  expect(f.storage.readAppPublication(ownRead(first)).ownerState).toBe("replaced");
   const manifestOf = (id: string) =>
     String(
       f.raw
@@ -1291,7 +1299,7 @@ it("replaces an owner's earlier version of an app, and deletes each once no laun
   const again = f.storage.publishAppPublication(ownRequest("1".repeat(64), 1000, third));
   expect(again).toMatchObject({ publicationId: first, active: true, authorityRevision: 1 });
   expect(listed(f, "owner")).toEqual([first]);
-  expect(rowExists(f, third)).toBe(false);
+  expect(f.storage.readAppPublication(ownRead(third)).ownerState).toBe("current");
   f.storage.withdrawAppPublication({ ...ownRead(first), expectedAuthorityRevision: 1 });
   expect(listed(f, "owner")).toEqual([]);
   expect(() =>
@@ -1301,13 +1309,16 @@ it("replaces an owner's earlier version of an app, and deletes each once no laun
   expect(rowExists(f, first)).toBe(false);
 });
 
-it("refuses an unused grant for a version replaced before it was redeemed, and keeps the launch already running it", () => {
+it("refuses an unused grant for a version already replaced before upgrading the relay, and keeps its open launch", () => {
   const f = fixture();
   const first = f.storage.publishAppPublication(ownRequest()).publicationId;
   const grant = phone(f, first, "a".repeat(32));
   expect(grant("running")()).not.toBeNull();
   const unused = grant("unused");
   f.storage.publishAppPublication(ownRequest("2".repeat(64), 20, first));
+  f.raw
+    .prepare("UPDATE sync_relay_app_publications SET owner_state='replaced' WHERE publication_id=?")
+    .run(first);
   expect(unused()).toBeNull();
   expect(phoneAppLaunch(f.storage, digest("launch-unused"), 30)).toBeNull();
   expect(phoneAppLaunch(f.storage, digest("launch-running"), 30)).toMatchObject({
@@ -1327,6 +1338,7 @@ it("refuses a delayed retry of an earlier version, before and after it is reclai
   expect(() => publish(ownRequest("1".repeat(64), 30, first))).toThrow(conflict);
   expect(publish(ownRequest("2".repeat(64), 30, first))).toBe(second);
   expect(listed(f, "owner")).toEqual([second]);
+  phone(f, second, "b".repeat(32));
   await f.storage.collectUnreferencedBlobs("w", { nowMs: 1000 });
   expect(rowExists(f, first)).toBe(false);
   expect(() => publish(ownRequest("1".repeat(64), 1000))).toThrow(conflict);
@@ -1410,6 +1422,9 @@ it("keeps an owner whose publishing is held from making an earlier version curre
   const first = f.storage.publishAppPublication(ownRequest()).publicationId;
   expect(phone(f, first, "a".repeat(32))("running")()).not.toBeNull();
   const second = f.storage.publishAppPublication(ownRequest("2".repeat(64), 20, first));
+  f.raw
+    .prepare("UPDATE sync_relay_app_publications SET owner_state='replaced' WHERE publication_id=?")
+    .run(first);
   f.storage.disableAppPublication({
     publicationId: second.publicationId,
     reason: "Malware",
@@ -1421,23 +1436,22 @@ it("keeps an owner whose publishing is held from making an earlier version curre
   expect(f.storage.readAppPublication(ownRead(first)).ownerState).toBe("replaced");
 });
 
-it("withdraws a replaced version without withdrawing a newer staged one", () => {
+it("withdraws the whole owner app even when targeted by a replaced version", () => {
   const f = fixture();
   const first = f.storage.publishAppPublication(ownRequest()).publicationId;
   expect(phone(f, first, "a".repeat(32))("running")()).not.toBeNull();
-  const second = f.storage.publishAppPublication(ownRequest("2".repeat(64), 20, first));
-  const third = f.storage.publishAppPublication(
-    ownRequest("3".repeat(64), 30, second.publicationId),
-  );
-  const state = f.raw.prepare(
-    "UPDATE sync_relay_app_publications SET owner_state=? WHERE publication_id=?",
-  );
-  state.run("current", second.publicationId);
-  state.run("pending", third.publicationId);
-  f.storage.withdrawAppPublication({ ...ownRead(first), expectedAuthorityRevision: 1 });
-  expect(f.storage.readAppPublication(ownRead(third.publicationId))).toMatchObject({
-    active: true,
-    ownerState: "pending",
+  f.raw
+    .prepare("UPDATE sync_relay_app_publications SET owner_state='replaced' WHERE publication_id=?")
+    .run(first);
+  const second = f.storage.publishAppPublication(ownRequest("2".repeat(64), 20));
+  const withdrawn = f.storage.withdrawAppPublication({
+    ...ownRead(first),
+    expectedAuthorityRevision: 1,
+  });
+  expect(withdrawn.launchHashes).toEqual([digest("launch-running")]);
+  expect(f.storage.readAppPublication(ownRead(second.publicationId))).toMatchObject({
+    active: false,
+    ownerState: "current",
   });
 });
 

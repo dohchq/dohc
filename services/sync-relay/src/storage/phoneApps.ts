@@ -1,5 +1,6 @@
 import type { StorageContext } from "./context";
 import type { SqliteDb, SyncRelayStorage } from "./types";
+import { notFound } from "../errors";
 
 const MARKER = "phone-app-launches-v1";
 export const PHONE_APP_APPROVALS = "sync_relay_phone_app_approvals";
@@ -60,6 +61,8 @@ export type PhoneAppLaunchScope =
 const db = (storage: SyncRelayStorage) => (storage as StorageContext).db;
 const context = (storage: SyncRelayStorage) => storage as StorageContext;
 
+type PhoneAppTarget = { userId: string; workspaceId: string; publicationId: string };
+
 function binding(row: Record<string, unknown>): PhoneAppBinding {
   return {
     userId: String(row.user_id),
@@ -74,7 +77,7 @@ function binding(row: Record<string, unknown>): PhoneAppBinding {
 /** The account's approval of a publication, at whichever revision it was given. */
 export function phoneAppApproval(
   storage: SyncRelayStorage,
-  input: { userId: string; workspaceId: string; publicationId: string },
+  input: PhoneAppTarget,
 ): { approvalId: string; authorityRevision: number; approvedAtMs: number } | null {
   const row = db(storage)
     .prepare(
@@ -91,6 +94,38 @@ export function phoneAppApproval(
     : null;
 }
 
+export function approvedOwnerAppPredecessor(storage: SyncRelayStorage, input: PhoneAppTarget) {
+  return approvedOwnerAppPredecessors(storage, input, false)[0] ?? null;
+}
+
+function approvedOwnerAppPredecessors(
+  storage: SyncRelayStorage,
+  input: PhoneAppTarget,
+  includeReplaced: boolean,
+): string[] {
+  return db(storage)
+    .prepare(`SELECT p.publication_id FROM sync_relay_app_publications next
+      JOIN sync_relay_app_publications p USING (workspace_id, owner_user_id, app_root, audience)
+      JOIN ${PHONE_APP_APPROVALS} a ON a.publication_id=p.publication_id AND a.workspace_id=p.workspace_id
+        AND a.user_id=p.owner_user_id AND a.authority_revision=p.authority_revision
+      WHERE next.publication_id=? AND next.workspace_id=? AND next.owner_user_id=? AND next.audience='owner'
+      AND next.active=1 AND next.owner_state='current' AND p.active=1
+      AND (p.owner_state='current' AND (p.created_at_ms,p.rowid)<(next.created_at_ms,next.rowid)
+        OR ? AND p.owner_state='replaced')`)
+    .all(input.publicationId, input.workspaceId, input.userId, includeReplaced ? 1 : 0)
+    .map((row) => String(row.publication_id));
+}
+
+function deletePhoneAppApproval(storage: SyncRelayStorage, input: PhoneAppTarget): boolean {
+  return (
+    db(storage)
+      .prepare(
+        `DELETE FROM ${PHONE_APP_APPROVALS} WHERE user_id=? AND workspace_id=? AND publication_id=?`,
+      )
+      .run(input.userId, input.workspaceId, input.publicationId).changes > 0
+  );
+}
+
 /**
  * Approves a publication at one revision, inside the caller's transaction. A
  * retry at the same revision returns the same approval; approving a new
@@ -98,22 +133,34 @@ export function phoneAppApproval(
  */
 export function approvePhoneApp(
   storage: SyncRelayStorage,
-  input: {
-    userId: string;
-    workspaceId: string;
-    publicationId: string;
+  input: PhoneAppTarget & {
     authorityRevision: number;
     newApprovalId: string;
     nowMs: number;
   },
-): { approvalId: string; authorityRevision: number; approvedAtMs: number } {
+) {
+  if (
+    !db(storage)
+      .prepare(`SELECT 1 FROM sync_relay_app_publications WHERE publication_id=? AND workspace_id=?
+      AND active=1 AND authority_revision=? AND (owner_state IS NULL OR owner_state='current' AND owner_user_id=?)`)
+      .get(input.publicationId, input.workspaceId, input.authorityRevision, input.userId)
+  )
+    throw notFound();
   const current = phoneAppApproval(storage, input);
-  if (current?.authorityRevision === input.authorityRevision) return current;
-  db(storage)
-    .prepare(
-      `DELETE FROM ${PHONE_APP_APPROVALS} WHERE user_id = ? AND workspace_id = ? AND publication_id = ?`,
-    )
-    .run(input.userId, input.workspaceId, input.publicationId);
+  if (current?.authorityRevision === input.authorityRevision)
+    return { approval: current, launchHashes: [] };
+  const launchHashes = current ? deletePhoneAppLaunches(storage, input) : [];
+  if (current) deletePhoneAppApproval(storage, input);
+  for (const publicationId of approvedOwnerAppPredecessors(storage, input, true)) {
+    const previous = { ...input, publicationId };
+    launchHashes.push(...deletePhoneAppLaunches(storage, previous));
+    deletePhoneAppApproval(storage, previous);
+    db(storage)
+      .prepare(
+        "UPDATE sync_relay_app_publications SET owner_state='replaced' WHERE publication_id=? AND owner_state='current'",
+      )
+      .run(publicationId);
+  }
   db(storage)
     .prepare(`INSERT INTO ${PHONE_APP_APPROVALS} VALUES (?, ?, ?, ?, ?, ?)`)
     .run(
@@ -125,9 +172,12 @@ export function approvePhoneApp(
       input.nowMs,
     );
   return {
-    approvalId: input.newApprovalId,
-    authorityRevision: input.authorityRevision,
-    approvedAtMs: input.nowMs,
+    approval: {
+      approvalId: input.newApprovalId,
+      authorityRevision: input.authorityRevision,
+      approvedAtMs: input.nowMs,
+    },
+    launchHashes,
   };
 }
 
@@ -137,26 +187,27 @@ export function approvePhoneApp(
  */
 export function revokePhoneApp(
   storage: SyncRelayStorage,
-  input: { userId: string; workspaceId: string; publicationId: string },
+  input: PhoneAppTarget,
 ): { revoked: boolean; launchHashes: string[] } {
   return context(storage).tx(() => {
-    const ended = launchHashes(
+    const ended = deletePhoneAppLaunches(storage, input);
+    const revoked = deletePhoneAppApproval(storage, input);
+    if (revoked)
       db(storage)
-        .prepare(
-          `DELETE FROM ${PHONE_APP_LAUNCHES} WHERE user_id = ? AND workspace_id = ? AND publication_id = ?
-           RETURNING token_hash, launch_host`,
-        )
-        .all(input.userId, input.workspaceId, input.publicationId),
-    );
-    const revoked = [
-      `DELETE FROM ${PHONE_APP_APPROVALS} WHERE user_id = ? AND workspace_id = ? AND publication_id = ?`,
-      `DELETE FROM sync_relay_app_viewer_consents WHERE viewer_user_id = ? AND workspace_id = ? AND publication_id = ?`,
-    ].map(
-      (sql) =>
-        db(storage).prepare(sql).run(input.userId, input.workspaceId, input.publicationId).changes >
-        0,
-    );
-    return { revoked: revoked.some(Boolean), launchHashes: ended };
+        .prepare(`UPDATE sync_relay_app_publications AS p SET owner_state='replaced'
+          WHERE p.publication_id=? AND p.workspace_id=? AND p.owner_user_id=? AND p.audience='owner'
+          AND p.active=1 AND p.owner_state='current' AND EXISTS (
+            SELECT 1 FROM sync_relay_app_publications next WHERE next.workspace_id=p.workspace_id
+            AND next.owner_user_id=p.owner_user_id AND next.app_root=p.app_root AND next.audience='owner'
+            AND next.active=1 AND next.owner_state='current' AND (p.created_at_ms,p.rowid)<(next.created_at_ms,next.rowid)
+          )`)
+        .run(input.publicationId, input.workspaceId, input.userId);
+    const consent = db(storage)
+      .prepare(
+        `DELETE FROM sync_relay_app_viewer_consents WHERE viewer_user_id=? AND workspace_id=? AND publication_id=?`,
+      )
+      .run(input.userId, input.workspaceId, input.publicationId);
+    return { revoked: revoked || consent.changes > 0, launchHashes: ended };
   });
 }
 

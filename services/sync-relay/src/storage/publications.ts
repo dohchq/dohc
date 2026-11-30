@@ -32,6 +32,7 @@ import { readLinkEnrollment } from "./linkEnrollment";
 import { readCurrentShareGrant } from "./currentShareGrant";
 import { readWorkspaceSecretForExecution } from "./workspaceSecrets";
 import { workspaceSecretApprovalBinding } from "@dohc/workspace-contracts/http-step-approvals";
+import { deletePhoneAppLaunches, PHONE_APP_APPROVALS } from "./phoneApps";
 
 export interface LinkPublicationOwner {
   workspaceId: string;
@@ -392,24 +393,44 @@ export function publishAppPublication(
     }
     const state = candidate.capabilities.length ? "pending" : "current";
     let head: string | null = null;
+    let newestCreatedAtMs = -1;
     if (own) {
       reclaimOwnerPublications(storage, owner.workspaceId, now);
       const row = storage.db
-        .prepare(`SELECT publication_id FROM sync_relay_app_publications WHERE workspace_id=? AND owner_user_id=?
+        .prepare(`SELECT publication_id,MAX(created_at_ms) OVER () AS newest_created_at_ms
+        FROM sync_relay_app_publications WHERE workspace_id=? AND owner_user_id=?
         AND audience='owner' AND app_root=? AND active=1 AND owner_state IN ('pending','current')
-        ORDER BY owner_state='pending' DESC LIMIT 1`)
+        ORDER BY owner_state='pending' DESC, created_at_ms DESC, rowid DESC LIMIT 1`)
         .get(owner.workspaceId, owner.ownerUserId, candidate.appRoot);
       head = row ? String(row.publication_id) : null;
+      if (row) newestCreatedAtMs = Number(row.newest_created_at_ms);
       if (head !== publicationId && head !== input.expectedCurrentPublicationId)
         throw relayError("conflict", "Another version of this app reached your phones first.");
     }
     const existing = storage.db
-      .prepare("SELECT active FROM sync_relay_app_publications WHERE publication_id=?")
+      .prepare("SELECT active,owner_state FROM sync_relay_app_publications WHERE publication_id=?")
       .get(publicationId);
     if (existing) {
       if (own && existing.active === 1 && head !== publicationId) {
         assertPublishingNotHeld(storage, owner.ownerUserId);
-        placeOwnerPublication(storage, owner, candidate.appRoot, publicationId, state, now);
+        if (existing.owner_state === "replaced") {
+          storage.db
+            .prepare(`DELETE FROM ${PHONE_APP_APPROVALS} WHERE publication_id=?`)
+            .run(publicationId);
+          storage.db
+            .prepare(
+              "UPDATE sync_relay_app_publications SET created_at_ms=? WHERE publication_id=?",
+            )
+            .run(Math.max(now, newestCreatedAtMs + 1), publicationId);
+        }
+        placeOwnerPublication(
+          storage,
+          owner,
+          candidate.appRoot,
+          publicationId,
+          existing.owner_state === "current" ? "current" : state,
+          now,
+        );
       }
       return withOperatorTakedown(
         storage,
@@ -417,6 +438,7 @@ export function publishAppPublication(
       ); // A retry never reactivates a withdrawn publication.
     }
     assertPublishingNotHeld(storage, owner.ownerUserId);
+    const createdAtMs = Math.max(now, newestCreatedAtMs);
     putPublicationBlob(storage, owner.workspaceId, manifestHash, bytes, now);
     storage.db
       .prepare(`INSERT INTO sync_relay_app_publications(publication_id,workspace_id,share_id,grant_id,grant_generation,owner_user_id,manifest_sha256,created_at_ms,active,authority_revision,audience,app_root,owner_state)
@@ -429,7 +451,7 @@ export function publishAppPublication(
         "grantId" in owner ? owner.generation : null,
         owner.ownerUserId,
         manifestHash,
-        now,
+        createdAtMs,
         publicationAudience(owner),
         own ? candidate.appRoot : null,
         own ? state : null,
@@ -457,7 +479,7 @@ export function publishAppPublication(
       active: true,
       ...(own ? { ownerState: state } : {}),
       authorityRevision: 1,
-      createdAtMs: now,
+      createdAtMs,
       approvalProvenance,
     };
   });
@@ -471,9 +493,12 @@ function placeOwnerPublication(
   nowMs: number,
 ): void {
   storage.db
-    .prepare(`UPDATE sync_relay_app_publications SET owner_state=CASE WHEN publication_id=?1 THEN ?2 ELSE 'replaced' END
+    .prepare(`UPDATE sync_relay_app_publications AS p SET owner_state=CASE WHEN publication_id=?1 THEN ?2 ELSE 'replaced' END
     WHERE workspace_id=?3 AND owner_user_id=?4 AND audience='owner' AND app_root=?5 AND active=1
-    AND (?2='current' OR owner_state<>'current')`)
+    AND (publication_id=?1 OR owner_state='pending' OR (?2='current' AND owner_state='current' AND NOT EXISTS (
+      SELECT 1 FROM ${PHONE_APP_APPROVALS} a WHERE a.publication_id=p.publication_id
+      AND a.workspace_id=p.workspace_id AND a.user_id=p.owner_user_id AND a.authority_revision=p.authority_revision
+    )))`)
     .run(publicationId, state, owner.workspaceId, owner.ownerUserId, appRoot);
   reclaimOwnerPublications(storage, owner.workspaceId, nowMs);
 }
@@ -562,6 +587,7 @@ export type AppPublicationListRow = {
   approvalProvenance?: AppPublicationApproval;
   publicationId: string;
   authorityRevision: number;
+  createdAtMs: number;
   audience: "link" | "workspace" | "owner";
   shareId: string | null;
   grantId: string | null;
@@ -603,6 +629,12 @@ export function listAppPublications(storage: StorageContext, input: ListAppPubli
       LEFT JOIN sync_relay_app_collection_approvals a ON a.publication_id=p.publication_id AND a.workspace_id=p.workspace_id AND a.active=1
       WHERE p.workspace_id=?1 AND p.owner_user_id=?2 AND p.publication_id>?3
       AND (p.audience<>'owner' OR p.active=1 AND (p.owner_state='current' OR p.owner_state='pending' AND ?5=1))
+      AND (?5=0 OR p.owner_state<>'current' OR NOT EXISTS (
+        SELECT 1 FROM sync_relay_app_publications newer WHERE newer.workspace_id=p.workspace_id
+        AND newer.owner_user_id=p.owner_user_id AND newer.app_root=p.app_root AND newer.audience='owner'
+        AND newer.active=1 AND newer.owner_state='current'
+        AND (newer.created_at_ms,newer.rowid)>(p.created_at_ms,p.rowid)
+      ))
       AND (?4=1 OR (p.audience='owner')=?5) ORDER BY p.publication_id LIMIT 26`)
       .all(
         input.workspaceId,
@@ -638,6 +670,7 @@ export function listAppPublications(storage: StorageContext, input: ListAppPubli
               : {}),
             approvalProvenance: publication.approvalProvenance,
             authorityRevision: publication.authorityRevision,
+            createdAtMs: publication.createdAtMs,
             manifestUnavailable: false,
             ...listedOwner(publication),
             appRoot: publication.candidate.appRoot,
@@ -662,6 +695,7 @@ export function listAppPublications(storage: StorageContext, input: ListAppPubli
             ...(state.operatorTakedown ? { operatorTakedown: state.operatorTakedown } : {}),
             approvalProvenance: state.approvalProvenance,
             authorityRevision: state.authorityRevision,
+            createdAtMs: state.createdAtMs,
             manifestUnavailable: true,
             ...listedOwner(state),
             active: state.active,
@@ -678,12 +712,15 @@ export function listAppPublications(storage: StorageContext, input: ListAppPubli
 export function withdrawAppPublication(
   storage: StorageContext,
   input: WithdrawAppPublicationInput,
-): AppPublicationState {
+) {
   return storage.tx(() => {
-    const current = withOperatorTakedown(
+    const { row, state } = header(
       storage,
-      header(storage, input.publicationId, input.workspaceId, input.ownerUserId).state,
+      input.publicationId,
+      input.workspaceId,
+      input.ownerUserId,
     );
+    const current = withOperatorTakedown(storage, state);
     const share = "shareId" in current.owner ? storage.getShare(current.owner.shareId) : null;
     if (
       "shareId" in current.owner &&
@@ -692,23 +729,36 @@ export function withdrawAppPublication(
         share.granterUserId !== input.ownerUserId)
     )
       throw notFound();
+    if (
+      row.audience === "owner" &&
+      !current.active &&
+      current.authorityRevision === input.expectedAuthorityRevision + 1
+    )
+      return { publication: current, launchHashes: [] };
     if (current.authorityRevision !== input.expectedAuthorityRevision)
       throw relayError("conflict", "Publication authority changed.");
-    if (!current.active) return current;
+    if (!current.active) return { publication: current, launchHashes: [] };
     if (current.authorityRevision >= Number.MAX_SAFE_INTEGER)
       throw relayError("conflict", "Publication authority is exhausted.");
-    storage.db
-      .prepare(
-        "UPDATE sync_relay_app_publications SET active=0,authority_revision=authority_revision+1 WHERE publication_id=?",
-      )
-      .run(input.publicationId);
-    if (current.ownerState === "current")
-      storage.db
-        .prepare(`UPDATE sync_relay_app_publications SET active=0,authority_revision=authority_revision+1
-        WHERE audience='owner' AND owner_state='pending' AND active=1 AND workspace_id=? AND owner_user_id=?
-        AND app_root=(SELECT app_root FROM sync_relay_app_publications WHERE publication_id=?)`)
-        .run(input.workspaceId, input.ownerUserId, input.publicationId);
-    return { ...current, active: false, authorityRevision: current.authorityRevision + 1 };
+    const withdrawn = storage.db
+      .prepare(`UPDATE sync_relay_app_publications SET active=0,authority_revision=authority_revision+1
+        WHERE active=1 AND workspace_id=? AND owner_user_id=? AND
+        (publication_id=? OR (audience='owner' AND app_root=?)) RETURNING publication_id`)
+      .all(input.workspaceId, input.ownerUserId, input.publicationId, row.app_root ?? null);
+    const launchHashes =
+      row.audience === "owner"
+        ? withdrawn.flatMap(({ publication_id }) =>
+            deletePhoneAppLaunches(storage, {
+              userId: input.ownerUserId,
+              workspaceId: input.workspaceId,
+              publicationId: String(publication_id),
+            }),
+          )
+        : [];
+    return {
+      publication: { ...current, active: false, authorityRevision: current.authorityRevision + 1 },
+      launchHashes,
+    };
   });
 }
 
