@@ -431,8 +431,10 @@ describe("a joined workspace", () => {
     const note = await screen.findByTestId("chats-readonly-note");
     expect(note.textContent).toBe("Only admins and the owner post in Launch team.");
     expect(screen.queryByTestId("chats-new-thread-composer")).toBeNull();
-    // The line sits above the posts, where the composer would be.
-    expect(note.closest('[data-testid="chats-feed-column"]')).not.toBeNull();
+    // The line sits below the posts, where the composer would be.
+    const feed = screen.getByTestId("chats-feed-column");
+    expect(note.closest('[data-testid="chats-feed-column"]')).toBeNull();
+    expect(feed.compareDocumentPosition(note) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   });
 
   it("offers New group to an admin once the relay names the role", async () => {
