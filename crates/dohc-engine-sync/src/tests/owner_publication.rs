@@ -997,7 +997,35 @@ fn current_checkpoint_echo_requires_exact_binding_and_retained_blob_integrity() 
 }
 
 #[test]
-fn reused_accepted_state_charges_a_fresh_read_and_drops_refused_bytes() {
+fn an_operation_pays_for_its_accepted_read_once_and_the_next_operation_pays_again() {
+    let (_dir, store, _observed, checkpoint) = fixture();
+    let doc = Ydoc::wire();
+    doc.apply(&checkpoint).unwrap();
+    let accepted = dohc_engine_storage::hex_sha256(
+        doc.project(ContentKind::Richdoc)
+            .unwrap()
+            .content
+            .as_bytes(),
+    );
+    let moment = envelope(
+        "local",
+        0,
+        "moment.append",
+        json!({"versionId":"main","objectId":"owner","path":"owner.md","payloadAfterBlobSha256":accepted,"payloadBeforeBlobSha256":accepted}),
+    );
+    let prefix = owner_publication_prefix(
+        &store,
+        "ws",
+        &[moment.clone(), moment],
+        checkpoint.len() * 2 - 1,
+    )
+    .unwrap();
+    assert_eq!(prefix.allowed_ops, 1);
+    assert!(prefix.budget_exhausted);
+}
+
+#[test]
+fn reused_accepted_state_is_paid_once_per_operation_and_drops_refused_bytes() {
     use dohc_engine_collab::owner_outbox::publication::{
         PublicationContentKind, PublicationProof, PublicationReader, contains_in,
     };
@@ -1017,16 +1045,20 @@ fn reused_accepted_state_charges_a_fresh_read_and_drops_refused_bytes() {
         .read_with(|conn| {
             let tx = conn.unchecked_transaction().map_err(SyncError::persist)?;
             let mut reader = PublicationReader::new(&tx);
-            let mut read = |digest: &str| {
+            let read = |reader: &mut PublicationReader, digest: &str| {
                 let mut remaining = 1_000_000;
                 let proof = reader
                     .contains(&key, "owner.md", lineage, ydoc, digest, &mut remaining)
                     .unwrap();
                 (proof, 1_000_000 - remaining)
             };
-            let first = read(&observed.checkpoint_digest);
+            let first = read(&mut reader, &observed.checkpoint_digest);
             assert_eq!(first.0, PublicationProof::Contained);
-            let reused = read(&observed.checkpoint_digest);
+            let reused = read(&mut reader, &observed.checkpoint_digest);
+            assert_eq!(reused, (PublicationProof::Contained, checkpoint.len()));
+            assert!(first.1 > reused.1);
+            reader.next_operation();
+            let next = read(&mut reader, &observed.checkpoint_digest);
             let mut remaining = 1_000_000;
             let fresh = contains_in(
                 &tx,
@@ -1038,14 +1070,13 @@ fn reused_accepted_state_charges_a_fresh_read_and_drops_refused_bytes() {
                 &mut remaining,
             )
             .unwrap();
-            assert_eq!([reused, (fresh, 1_000_000 - remaining)], [first, first]);
+            assert_eq!([next, (fresh, 1_000_000 - remaining)], [first, first]);
             // A refused proof applies the private bytes to the state it read.
             let digest = private.payload["updateBlobSha256"].as_str().unwrap();
             for _ in 0..2 {
-                assert_eq!(read(digest).0, PublicationProof::NotContained);
+                assert_eq!(read(&mut reader, digest).0, PublicationProof::NotContained);
             }
-            // The next proof reads afresh and charges what the first one did.
-            assert_eq!(read(&observed.checkpoint_digest), first);
+            assert_eq!(read(&mut reader, &observed.checkpoint_digest), first);
             Ok::<_, SyncError>(())
         })
         .unwrap();
