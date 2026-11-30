@@ -264,8 +264,6 @@ function ProductDemoWindow() {
   const [showSource, setShowSource] = useState(false);
   const [sourceText, setSourceText] = useState("");
   const editorRef = useRef<MarkdownEditorHandle>(null);
-  // The body this tab saved last, which its open editor already shows.
-  const ownSave = useRef<string | null>(null);
   const saveTimer = useRef<number | null>(null);
   const sessionOnly = useRef<keyof typeof SESSION_ONLY_MESSAGES | null>(null);
 
@@ -424,7 +422,6 @@ function ProductDemoWindow() {
   const storeDraft = useCallback(
     (path: string, markdown: string, create = false) => {
       let gone = false;
-      ownSave.current = parseFrontmatter(markdown).body;
       commitDemo((state) => {
         if (!create && state.pages[path] === undefined) {
           gone = true;
@@ -497,8 +494,9 @@ function ProductDemoWindow() {
     const was = shownBody.current;
     shownBody.current = { path: activePath, body: activeBody };
     if (!pageOpen || was.path !== activePath || was.body === activeBody) return;
-    if (editorDirty.current || activeBody === ownSave.current) return;
-    editorRef.current?.replaceMarkdown(activeBody);
+    const editor = editorRef.current;
+    if (!editor || editorDirty.current || editor.getMarkdown() === activeBody) return;
+    editor.replaceMarkdown(activeBody);
   }, [activePath, activeBody, pageOpen]);
 
   // The sample teammates' moments play while the demo is on screen and the
@@ -517,14 +515,30 @@ function ProductDemoWindow() {
     };
     root.addEventListener("keydown", noteInput, true);
     root.addEventListener("pointerdown", noteInput, true);
+    // An app's frame keeps its typing to itself, so focus moving into one
+    // holds the moments a while.
+    let appFocusAt = 0;
+    const noteAppFocus = () => {
+      appFocusAt = Date.now();
+    };
+    window.addEventListener("blur", noteAppFocus);
+    const inApp = () =>
+      (root.getRootNode() as Document | ShadowRoot).activeElement?.tagName === "IFRAME" &&
+      Date.now() - appFocusAt < 15_000;
     const stop = startDemoMoments(
-      () => visible && !document.hidden && !editorDirty.current && Date.now() - lastInput > 2_500,
+      () =>
+        visible &&
+        !document.hidden &&
+        !editorDirty.current &&
+        !inApp() &&
+        Date.now() - lastInput > 2_500,
     );
     return () => {
       stop();
       observer.disconnect();
       root.removeEventListener("keydown", noteInput, true);
       root.removeEventListener("pointerdown", noteInput, true);
+      window.removeEventListener("blur", noteAppFocus);
     };
   }, []);
 

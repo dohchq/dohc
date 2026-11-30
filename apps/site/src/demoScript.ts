@@ -152,13 +152,18 @@ export const DEMO_MOMENTS: ReadonlyArray<(state: DemoState) => DemoState | null>
       "sam-agent",
       "Wrote down the Sintra trains",
     );
+    // Day 2 gains the link only while it still plans the train.
     const day2 = next.pages[DAY_2];
-    if (day2 !== undefined) {
-      const linked = day2.includes(DAY_2_TRAIN)
-        ? day2.replace(DAY_2_TRAIN, `${DAY_2_TRAIN} Times are in [[Sintra train]].`)
-        : `${day2.trimEnd()}\n\nTimes are in [[Sintra train]].\n`;
+    const linked = day2?.includes(DAY_2_TRAIN) === true;
+    if (linked) {
       next = withFileMoment(
-        { ...next, pages: { ...next.pages, [DAY_2]: linked } },
+        {
+          ...next,
+          pages: {
+            ...next.pages,
+            [DAY_2]: day2!.replace(DAY_2_TRAIN, `${DAY_2_TRAIN} Times are in [[Sintra train]].`),
+          },
+        },
         DAY_2,
         "write",
         "sam-agent",
@@ -169,7 +174,7 @@ export const DEMO_MOMENTS: ReadonlyArray<(state: DemoState) => DemoState | null>
       next,
       { threadId: thread },
       "sam-agent",
-      `The 08:41 from Rossio gets in at 09:20, in time for the 10:00 Pena entry. The times are in @[${TRAIN_PAGE}], linked from Day 2.`,
+      `The 08:41 from Rossio gets in at 09:20, in time for the 10:00 Pena entry. The times are in @[${TRAIN_PAGE}]${linked ? ", linked from Day 2" : ""}.`,
     );
   },
 ];

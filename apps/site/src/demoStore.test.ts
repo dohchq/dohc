@@ -149,6 +149,27 @@ describe("demo store", () => {
     expect(messages().at(-1)).toContain("@[Days/Sintra train.md]");
   });
 
+  it("leaves a Day 2 that no longer plans the train alone", async () => {
+    const store = await freshStore();
+    const { DEMO_MOMENTS } = await import("./demoScript");
+    const DAY_2 = "Days/Day 2 - Sintra.md";
+    store.commitDemo((state) => ({
+      ...state,
+      pages: {
+        ...state.pages,
+        [DAY_2]: state.pages[DAY_2]!.replace(
+          "Train from Rossio, 40 minutes.",
+          "We are driving to Sintra.",
+        ),
+      },
+    }));
+    const driving = store.getDemoState().pages[DAY_2];
+    for (const [index, moment] of DEMO_MOMENTS.entries()) store.playDemoMoment(index, moment);
+    const state = store.getDemoState();
+    expect(state.pages[DAY_2]).toBe(driving);
+    expect(state.chat.messages.at(-1)!.body).not.toContain("linked from Day 2");
+  });
+
   it("settles quick writes to one page into one History moment", async () => {
     const store = await freshStore();
     const before = store.getDemoState().history.length;

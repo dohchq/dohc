@@ -1,6 +1,6 @@
 import { useState, type FormEvent } from "react";
 import { createRoot } from "react-dom/client";
-import { AppProvider, useDatasetMutation, useDatasetQuery } from "dohc/app";
+import { AppProvider, useDatasetMutation, useDatasetPages } from "dohc/app";
 import "./style.css";
 
 // Expenses' field ids, as `dohc dataset types` lists them.
@@ -13,35 +13,39 @@ const PEOPLE = ["You", "Sam", "Priya", "Jonas", "Mei"];
 type Expense = { id: string; values: Record<string, unknown> };
 type Page = { rows: Expense[]; nextCursor: unknown };
 
-const euros = (amount: number) =>
-  amount.toLocaleString("en-GB", { style: "currency", currency: "EUR" });
+// Amounts are kept in whole cents, so the payments add up to what was spent.
+const euros = (cents: number) =>
+  (cents / 100).toLocaleString("en-GB", { style: "currency", currency: "EUR" });
+const cents = (expense: Expense) => Math.round((Number(expense.values[AMOUNT]) || 0) * 100);
 
-// Each person's balance: what they paid less their share of everything.
+// Each person's balance in cents: what they paid less their share of
+// everything. A share's leftover cents go to the first people in the split.
 function balances(expenses: readonly Expense[]): Map<string, number> {
   const balance = new Map(PEOPLE.map((person) => [person, 0]));
   for (const expense of expenses) {
-    const amount = Number(expense.values[AMOUNT]) || 0;
+    const amount = cents(expense);
     const payer = String(expense.values[PAID_BY]);
     const split = Array.isArray(expense.values[SPLIT]) ? (expense.values[SPLIT] as string[]) : [];
     const sharers = split.length > 0 ? split : PEOPLE;
     balance.set(payer, (balance.get(payer) ?? 0) + amount);
-    for (const person of sharers)
-      balance.set(person, (balance.get(person) ?? 0) - amount / sharers.length);
+    const share = Math.floor(amount / sharers.length);
+    sharers.forEach((person, index) => {
+      const owes = share + (index < amount - share * sharers.length ? 1 : 0);
+      balance.set(person, (balance.get(person) ?? 0) - owes);
+    });
   }
   return balance;
 }
 
 // The fewest payments that bring every balance to zero, largest first.
 function payments(balance: Map<string, number>) {
-  const owe = [...balance]
-    .filter(([, value]) => value < -0.005)
-    .map(([who, v]) => ({ who, v: -v }));
-  const owed = [...balance].filter(([, value]) => value > 0.005).map(([who, v]) => ({ who, v }));
+  const owe = [...balance].filter(([, value]) => value < 0).map(([who, v]) => ({ who, v: -v }));
+  const owed = [...balance].filter(([, value]) => value > 0).map(([who, v]) => ({ who, v }));
   const result: Array<{ from: string; to: string; amount: number }> = [];
   for (const debtor of owe.sort((a, b) => b.v - a.v)) {
     for (const creditor of owed.sort((a, b) => b.v - a.v)) {
       const amount = Math.min(debtor.v, creditor.v);
-      if (amount < 0.005) continue;
+      if (amount === 0) continue;
       result.push({ from: debtor.who, to: creditor.who, amount });
       debtor.v -= amount;
       creditor.v -= amount;
@@ -51,11 +55,11 @@ function payments(balance: Map<string, number>) {
 }
 
 function SettleUp() {
-  const expenses = useDatasetQuery<Page>("list", { limit: 50 });
+  const expenses = useDatasetPages<Page>("list", { limit: 50 });
   const create = useDatasetMutation<{ values: object }>("create");
   const [split, setSplit] = useState<string[]>(PEOPLE);
-  const rows = expenses.data?.rows ?? [];
-  const total = rows.reduce((sum, row) => sum + (Number(row.values[AMOUNT]) || 0), 0);
+  const rows = (expenses.data ?? []).flatMap((page) => page.rows);
+  const total = rows.reduce((sum, row) => sum + cents(row), 0);
   const owed = payments(balances(rows));
 
   const add = (event: FormEvent<HTMLFormElement>) => {
