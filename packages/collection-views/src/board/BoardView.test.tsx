@@ -167,6 +167,7 @@ function layOutBoard(): void {
 async function waitForLift(card: HTMLElement, lifted: boolean) {
   await waitFor(() => {
     expect(card.className.includes("opacity-50")).toBe(lifted);
+    if (!lifted) expect(card.ownerDocument.querySelector("[data-drag-overlay]")).toBeNull();
   });
 }
 
