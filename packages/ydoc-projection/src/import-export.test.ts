@@ -2870,6 +2870,16 @@ describe("Y.Doc markdown import/export", () => {
     },
   );
 
+  it.each([
+    ["> a\n    &#32;b", "<blockquote><paragraph>a\n&#32;b</paragraph></blockquote>"],
+    [
+      "- > &#32;x",
+      "<bulletlist><listitem><paragraph></paragraph><blockquote><paragraph> x</paragraph></blockquote></listitem></bulletlist>",
+    ],
+  ])("reads a reference after the markers its line holds: %j", (markdown, body) => {
+    expect(getDohcYDocBodyFragment(markdownToYDoc(markdown)).toJSON()).toBe(body);
+  });
+
   it("keeps comment-only frontmatter as an empty map and as the text written", () => {
     const input = ["---", "# metadata", "", "---", "# Body", ""].join("\n");
     const doc = markdownToYDoc(input);
