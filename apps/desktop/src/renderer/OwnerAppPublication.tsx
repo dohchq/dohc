@@ -127,6 +127,12 @@ function verifiedPrepared(result: OwnerAppPublicationResult): Prepared {
 
 type Checked = Extract<OwnerAppPublicationResult, { kind: "localChecked" }>;
 const checkFailed = "dohc could not check whether this app is approved on this device.";
+const nameWords = (name: string) =>
+  name
+    .toLowerCase()
+    .replace(/^@/, "")
+    .replace(/[-_.\s]+/g, " ")
+    .trim();
 const sourceCheckFailed =
   "dohc could not check whether this app's source changed since you approved it.";
 
@@ -186,6 +192,7 @@ type ControlProps = PublicationProps & {
   onOpenChange: (open: boolean) => void;
   testId: string;
   disabled?: boolean;
+  hideTrigger?: boolean;
 };
 
 /** Lists app source files that hold a likely secret token. It never blocks the review. */
@@ -227,14 +234,16 @@ export function OwnerAppPublication(props: ControlProps) {
 function PublicationControl(props: ControlProps) {
   return (
     <>
-      <SecondaryButton
-        size="compact"
-        data-testid={props.testId}
-        disabled={props.disabled}
-        onClick={() => props.onOpenChange(true)}
-      >
-        Review app
-      </SecondaryButton>
+      {props.hideTrigger ? null : (
+        <SecondaryButton
+          size="compact"
+          data-testid={props.testId}
+          disabled={props.disabled}
+          onClick={() => props.onOpenChange(true)}
+        >
+          Review app
+        </SecondaryButton>
+      )}
       {props.open && !props.disabled ? (
         <PublicationDialog
           {...props}
@@ -439,6 +448,20 @@ function PublicationDialog(
   // The candidate the person approves here. It stays on screen while a replacement prepares.
   const [localCandidate, setLocalCandidate] = useState<Prepared | null>(null);
   const [candidateState, setCandidateState] = useState<"idle" | "loading" | "failed">("idle");
+  const [localFailure, setLocalFailure] = useState<string | null>(null);
+  const localNotice = useRef<{ fallback: string; cause: unknown } | null>(null);
+  const failLocal = (
+    fallback: string,
+    cause: unknown,
+    shown = ipcErrorMessage(cause, fallback),
+  ) => {
+    localNotice.current = { fallback, cause };
+    setLocalFailure(shown);
+  };
+  const clearLocal = () => {
+    localNotice.current = null;
+    setLocalFailure(null);
+  };
   const [approveFailed, setApproveFailed] = useState<string | null>(null);
   // Opening an approved app in the browser failed. It shows here while the dialog is open, and goes to Notices when it closes.
   const [openFailed, setOpenFailed] = useState<string | null>(null);
@@ -465,11 +488,14 @@ function PublicationDialog(
     props.reportError ?? ((fallback, cause) => setError(ipcErrorMessage(cause, fallback)));
   const report = useRef(reportError);
   report.current = reportError;
+  const reopen = useRef(props.onReopen);
+  reopen.current = props.onReopen;
   const localChanged = () => {
     setLocalReload((value) => value + 1);
     props.onLocalChange?.();
   };
-  const title = props.title || props.appRoot.split("/").pop() || props.appRoot;
+  const folder = props.appRoot.split("/").pop() || props.appRoot;
+  const title = props.title || folder;
 
   useEffect(() => {
     (prepared ? reviewHeading.current : heading.current)?.focus();
@@ -495,6 +521,8 @@ function PublicationDialog(
       cancel(localCandidateRef.current);
       const failure = openFailure.current;
       if (failure) openAgain.current(failure.publicationId, failure.cause);
+      const notice = localNotice.current;
+      if (notice) report.current(notice.fallback, notice.cause, reopen.current);
     };
   }, []);
 
@@ -641,6 +669,7 @@ function PublicationDialog(
     if (!props.localApproval) return;
     let current = true;
     setLocalReview({ status: "loading" });
+    clearLocal();
     setCandidateState((value) => (value === "failed" ? "idle" : value));
     void (async () => {
       const page = await api.publishOwnerApp({
@@ -668,11 +697,7 @@ function PublicationDialog(
         source = checked;
       } catch (error) {
         if (!current) return;
-        if (approval)
-          report.current(sourceCheckFailed, error, () => {
-            if (alive.current) setLocalReload((value) => value + 1);
-            else props.onReopen();
-          });
+        if (approval) failLocal(sourceCheckFailed, error);
       }
       const listed =
         versionId === "main"
@@ -691,10 +716,7 @@ function PublicationDialog(
     })().catch((error) => {
       if (!current) return;
       setLocalReview({ status: "failed" });
-      report.current(checkFailed, error, () => {
-        if (alive.current) setLocalReload((value) => value + 1);
-        else props.onReopen();
-      });
+      failLocal(checkFailed, error);
     });
     return () => {
       current = false;
@@ -748,11 +770,12 @@ function PublicationDialog(
       localCandidateRef.current = null;
       setLocalCandidate(null);
       setCandidateState("failed");
-      // After the dialog closes, Try again reopens it so the owner can prepare the app again.
-      reportError("dohc could not prepare this app.", new Error(ipcErrorMessage(cause, "")), () => {
-        if (alive.current) retryPreparation();
-        else props.onReopen();
-      });
+      const words = ipcErrorMessage(cause, "");
+      failLocal(
+        "dohc could not prepare this app.",
+        new Error(words),
+        `dohc could not prepare this app.${words ? ` ${words}` : ""}`,
+      );
     } finally {
       // Another action took over, so a later render prepares again if the review still needs it.
       if (alive.current && mine !== request.current && preparing.current === mine)
@@ -771,8 +794,10 @@ function PublicationDialog(
       void prepareLocalCandidate();
   });
   // A retry waits in this effect for any running action, so it never takes over an approval or a removal.
-  const retryPreparation = () =>
+  const retryPreparation = () => {
+    clearLocal();
     setCandidateState((value) => (value === "failed" ? "idle" : value));
+  };
 
   // Once the dialog has closed, Try again in Notices opens the app itself, as the person asked.
   const openFailedNotice = (publicationId: string, cause: unknown) =>
@@ -1563,13 +1588,14 @@ function PublicationDialog(
             <IconButton aria-label="Close" disabled={committing} onClick={props.onClose}>
               <X size={14} aria-hidden />
             </IconButton>
-            <div className="col-span-2 col-start-2 mt-1 flex min-w-0 items-center gap-2 text-[12px] text-muted">
-              <span className="min-w-0 truncate" title={props.appRoot}>
-                {props.appRoot.split("/").pop() || props.appRoot}
-              </span>
+            <div className="col-span-2 col-start-2 mt-1 flex min-w-0 items-center gap-3 text-[12px] text-muted empty:hidden">
+              {nameWords(title) !== nameWords(folder) ? (
+                <span className="min-w-0 truncate" title={props.appRoot}>
+                  {folder}
+                </span>
+              ) : null}
               {props.version ? (
                 <>
-                  <span aria-hidden>·</span>
                   <span
                     data-testid="app-publication-version"
                     className="min-w-0 truncate"
@@ -1577,30 +1603,26 @@ function PublicationDialog(
                   >
                     {props.version.name}
                   </span>
-                  <span aria-hidden>·</span>
                   <span data-testid="app-publication-read-only" className="shrink-0">
                     Read-only preview
                   </span>
                 </>
               ) : null}
               {paths ? (
-                <>
-                  <span aria-hidden>·</span>
-                  <button
-                    type="button"
-                    aria-expanded={filesOpen}
-                    aria-controls={filesId}
-                    onClick={() => setFilesOpen((value) => !value)}
-                    className="inline-flex shrink-0 items-center gap-1 rounded text-muted hover:text-ink"
-                  >
-                    {paths.length === 1 ? "1 file" : `${paths.length} files`}
-                    {filesOpen ? (
-                      <ChevronDown size={12} aria-hidden />
-                    ) : (
-                      <ChevronRight size={12} aria-hidden />
-                    )}
-                  </button>
-                </>
+                <button
+                  type="button"
+                  aria-expanded={filesOpen}
+                  aria-controls={filesId}
+                  onClick={() => setFilesOpen((value) => !value)}
+                  className="inline-flex shrink-0 items-center gap-1 rounded text-muted hover:text-ink"
+                >
+                  {paths.length === 1 ? "1 file" : `${paths.length} files`}
+                  {filesOpen ? (
+                    <ChevronDown size={12} aria-hidden />
+                  ) : (
+                    <ChevronRight size={12} aria-hidden />
+                  )}
+                </button>
               ) : null}
             </div>
             {paths && filesOpen ? (
@@ -1734,10 +1756,11 @@ function PublicationDialog(
                 approvedExternal={changed && approval ? (approval.external ?? null) : null}
                 onServer={synced === true}
                 failed={localReview.status === "failed" || candidateState === "failed"}
+                failure={localFailure}
                 onRetry={() =>
-                  localReview.status === "failed"
-                    ? setLocalReload((value) => value + 1)
-                    : retryPreparation()
+                  candidateState === "failed"
+                    ? retryPreparation()
+                    : setLocalReload((value) => value + 1)
                 }
               />
               {showLinks ? (

@@ -6,7 +6,7 @@ import { KEYBOARD_NAV_ATTRIBUTE } from "./keyboardNavigation";
 import { openLinkExternally } from "./linkActivation";
 import { hasBlockingModal } from "./modalFocus";
 import { localLaunchUrl, openLocalApp } from "./OwnerAppPublication";
-import { PrimaryButton, RetryRow } from "./ui/controls";
+import { EmptyState, PrimaryButton, RetryRow } from "./ui/controls";
 import { readColorScheme, useColorScheme } from "./useColorScheme";
 
 type Api = ReturnType<typeof bridge>;
@@ -472,18 +472,19 @@ export function AppViewBody(props: { view: AppView; onReview: () => void }) {
   }
   if (state.status === "unapproved") {
     return (
-      <div
+      <EmptyState
         data-testid="app-view-unapproved"
-        className="flex flex-1 flex-col items-center justify-center gap-3 px-6 text-center"
-      >
-        <AppWindow size={24} aria-hidden className="text-subtle" />
-        <p className="m-0 max-w-sm text-sm text-muted">
-          {state.ended
+        icon={AppWindow}
+        title={
+          state.ended
             ? "This app's approval ended. Review it to open again."
-            : "Review this app to open it here."}
-        </p>
-        <PrimaryButton onClick={props.onReview}>Review and open app</PrimaryButton>
-      </div>
+            : "Review this app to open it here."
+        }
+      >
+        <PrimaryButton data-testid="app-view-review" onClick={props.onReview}>
+          Review and open app
+        </PrimaryButton>
+      </EmptyState>
     );
   }
   return (

@@ -1088,6 +1088,67 @@ describe("owner app publication", () => {
       await ready();
     });
 
+    it("shows a failed source check of an approved app in place, and Try again checks again", async () => {
+      const reportError = vi.fn();
+      const answers = local([localRow]);
+      let fail = true;
+      api.publishOwnerApp.mockImplementation(async (request) => {
+        if (request.action === "checkLocal" && fail) throw new Error();
+        return answers(request);
+      });
+      renderLocal({ reportError });
+      await openLocal();
+      const alert = await screen.findByRole("alert");
+      expect(alert.textContent).toContain(
+        "dohc could not check whether this app's source changed since you approved it.",
+      );
+      expect(reportError).not.toHaveBeenCalled();
+      fail = false;
+      await userEvent.setup().click(within(alert).getByRole("button", { name: "Try again" }));
+      await waitFor(() => expect(screen.queryByRole("alert")).toBeNull());
+      expect(actions("checkLocal")).toHaveLength(2);
+    });
+
+    it("sends a review failure still showing to Notices when the dialog closes, and Try again reopens it", async () => {
+      const reportError =
+        vi.fn<(fallback: string, error: unknown, retry: (() => void) | null) => void>();
+      const answers = local([localRow]);
+      api.publishOwnerApp.mockImplementation(async (request) => {
+        if (request.action === "checkLocal") throw new Error();
+        return answers(request);
+      });
+      renderLocal({ reportError });
+      await openLocal();
+      await screen.findByRole("alert");
+      expect(reportError).not.toHaveBeenCalled();
+      await userEvent.setup().click(screen.getAllByRole("button", { name: "Close" })[0]!);
+      expect(dialog()).toBeNull();
+      expect(reportError).toHaveBeenCalledExactlyOnceWith(
+        "dohc could not check whether this app's source changed since you approved it.",
+        expect.any(Error),
+        expect.any(Function),
+      );
+      await act(async () => reportError.mock.calls[0]![2]!());
+      expect(dialog()).not.toBeNull();
+    });
+
+    it("names the folder under a title of its own, and not under the title its folder gives", async () => {
+      api.publishOwnerApp.mockImplementation(local());
+      let { unmount } = renderLocal();
+      await openLocal();
+      expect(within(dialog()!.querySelector("header")!).getByTitle("trip").textContent).toBe(
+        "trip",
+      );
+      unmount();
+      ({ unmount } = renderLocal({ appRoot: "trip.notes", title: "Trip Notes" }));
+      await openLocal();
+      expect(within(dialog()!.querySelector("header")!).queryByTitle("trip.notes")).toBeNull();
+      unmount();
+      renderLocal({ appRoot: "c", title: "C++" });
+      await openLocal();
+      expect(within(dialog()!.querySelector("header")!).getByTitle("c").textContent).toBe("c");
+    });
+
     it("asks for a first approval, shows what the app reaches, and approves and opens it", async () => {
       const onLocalChange = vi.fn();
       api.publishOwnerApp.mockImplementation(local());
@@ -1380,13 +1441,10 @@ describe("owner app publication", () => {
       );
       renderLocal({ reportError });
       await openLocal();
-      await waitFor(() =>
-        expect(reportError).toHaveBeenCalledWith(
-          "dohc could not prepare this app.",
-          expect.any(Error),
-          expect.any(Function),
-        ),
+      expect((await screen.findByRole("alert")).textContent).toContain(
+        "dohc could not prepare this app.",
       );
+      expect(reportError).not.toHaveBeenCalled();
       expect(actions("cancel")).toEqual([
         { action: "cancel", workspaceId: "ws-trip", approvalId: prepared.approvalId },
       ]);

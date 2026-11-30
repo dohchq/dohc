@@ -676,7 +676,7 @@ describe("createGraphRenderer visual behaviours", () => {
     renderer.destroy();
   });
 
-  it("draws Group bubble clockwise, skips glowLayer for prose-only graphs, and falls back to non-pill title when hemmed in above and below", () => {
+  it("draws Group bubble clockwise, skips glowLayer for prose-only graphs, and drops the pill box but keeps the title and kind when hemmed in above and below", () => {
     const env = setupRendererEnv();
     const { canvas, calls, fire } = env.makeCanvas();
     const renderer = createGraphRenderer(canvas, "bg", { open: vi.fn(), settled: vi.fn() });
@@ -761,6 +761,57 @@ describe("createGraphRenderer visual behaviours", () => {
       false,
     );
     expect(calls.some((c) => c.op === "fillText" && c.args[0] === "Ops")).toBe(true);
+    expect(calls.some((c) => c.op === "fillText" && c.args[0] === "Group")).toBe(true);
+    renderer.destroy();
+  });
+
+  it("keeps a focused node's pill inside the canvas when the node sits near its edge", () => {
+    const env = setupRendererEnv();
+    const { canvas, calls, fire } = env.makeCanvas();
+    const renderer = createGraphRenderer(canvas, "bg", { open: vi.fn(), settled: vi.fn() });
+    renderer.resize(400, 300);
+    renderer.setModel({
+      nodes: [{ path: "a.md", title: "Alpha", kind: "Page", shape: "circle", degree: 0 }],
+      links: [],
+    });
+    env.drain();
+    renderer.setFocus(0);
+    env.drain();
+    const centred = calls.find(
+      (c) => c.op === "roundRect" && c.state.fillStyle === palette.dark.bg,
+    )!;
+    const nodeX = (centred.args[0] as number) + (centred.args[2] as number) / 2;
+    renderer.setFocus(-1);
+    fire("pointerdown", { button: 0, pointerId: 1, clientX: nodeX + 120, clientY: 20 });
+    fire("pointermove", { pointerId: 1, clientX: 150, clientY: 20 });
+    fire("pointerup", { pointerId: 1 });
+    env.drain();
+
+    calls.length = 0;
+    renderer.setFocus(0);
+    env.drain();
+    const pill = calls.find((c) => c.op === "roundRect" && c.state.fillStyle === palette.dark.bg);
+    expect(pill).toBeDefined();
+    expect(pill!.args[0] as number).toBeGreaterThanOrEqual(2);
+    expect(calls.some((c) => c.op === "fillText" && c.args[0] === "Page")).toBe(true);
+    renderer.destroy();
+  });
+
+  it("keeps a focused node's title when the canvas is too narrow for its glyph and kind", () => {
+    const env = setupRendererEnv();
+    const { canvas, calls } = env.makeCanvas();
+    const renderer = createGraphRenderer(canvas, "bg", { open: vi.fn(), settled: vi.fn() });
+    renderer.resize(60, 300);
+    renderer.setModel({
+      nodes: [{ path: "a.md", title: "Alpha", kind: "Page", shape: "circle", degree: 0 }],
+      links: [],
+    });
+    env.drain();
+    calls.length = 0;
+    renderer.setFocus(0);
+    env.drain();
+    expect(calls.some((c) => c.op === "fillText" && c.args[0] === "Alpha")).toBe(true);
+    expect(calls.some((c) => c.op === "fillText" && c.args[0] === "Page")).toBe(false);
     renderer.destroy();
   });
 

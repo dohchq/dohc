@@ -411,8 +411,7 @@ export function CommandPalette(props: {
                       }}
                       onClick={() => runCommand(command)}
                       className={`flex h-8 w-full items-center gap-2 rounded-md px-2 text-left text-[13px] transition-colors duration-75 focus-visible:outline-none ${MENU_ACTIVE_OPTION} ${
-                        // Keyboard selection stays stronger than hover.
-                        index === selected ? "text-ink" : "text-muted hover:bg-hover hover:text-ink"
+                        index === selected ? "text-ink" : "text-muted"
                       }`}
                     >
                       {isRich ? (

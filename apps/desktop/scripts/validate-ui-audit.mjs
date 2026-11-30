@@ -48,6 +48,11 @@ export const uiAuditSurfaces = [
   "31-app-review",
   "32-settings-agents",
   "33-settings-sync",
+  "34-app-review-failed",
+  "35-graph-one",
+  "36-graph-many",
+  "37-quick-open-long",
+  "38-command-palette-pointer",
 ];
 
 export const expectedUiAuditShots = uiAuditSurfaces.flatMap((surface) => [
