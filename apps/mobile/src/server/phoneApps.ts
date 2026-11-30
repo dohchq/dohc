@@ -28,10 +28,13 @@ export interface PhoneApp {
   readonly appRoot: string;
   readonly sourceRevision: string;
   readonly approved: boolean;
-  readonly owner: boolean;
+  /** Who it was published to: the owner's phones alone, the workspace's members, or anyone with its link. */
+  readonly audience: AppAudience;
   /** Null for the owner's own published app. */
   readonly member: MemberApp | null;
 }
+
+export type AppAudience = "owner" | "workspace" | "link";
 
 export interface AppOperation {
   readonly name: string;
@@ -72,6 +75,8 @@ type Version = Pick<PhoneApp, "publicationId" | "authorityRevision">;
 const ACCESS = ["view", "comment", "edit"] as const;
 const CONSENT: readonly MemberConsent[] = ["none", "current", "changed"];
 const AUDIENCE: readonly unknown[] = [undefined, "link", "workspace", "owner"];
+const audience = (value: unknown): AppAudience =>
+  value === "owner" || value === "workspace" ? value : "link";
 
 const PUBLICATION = /^[0-9a-f]{64}$/;
 const SECRET = /^[A-Za-z0-9_-]{43}$/;
@@ -85,7 +90,7 @@ const CATALOG_PAGES = 200;
 /** An app's name: a Member app's as its author shared it, otherwise the last folder of its root. */
 export const appName = (app: Pick<PhoneApp, "appRoot" | "member">) =>
   app.member?.name ?? app.appRoot.split("/").filter(Boolean).at(-1) ?? app.appRoot;
-/** A version as a person tells it apart: its source revision's first characters. */
+/** A version's source revision, by its first characters. */
 export const shortVersion = (app: { readonly sourceRevision: string }) =>
   app.sourceRevision.slice(0, 7);
 
@@ -112,7 +117,7 @@ function readVersion(item: unknown, member: boolean): PhoneApp | null {
     appRoot: item.appRoot,
     sourceRevision: item.sourceRevision,
     approved: item.approved,
-    owner: item.audience === "owner",
+    audience: audience(item.audience),
     member: member ? { name: item.name as string, author: author!, consent: consent! } : null,
   };
 }
@@ -188,7 +193,7 @@ function readReview(result: unknown, publicationId: string): AppReview | null {
         appRoot: result.appRoot,
         sourceRevision: result.sourceRevision,
         approved: result.approval !== null,
-        owner: result.audience === "owner",
+        audience: audience(result.audience),
         member,
         createdAtMs: result.createdAtMs,
         agent,

@@ -29,7 +29,7 @@ describe("the phone's app operations", () => {
   it("lists every catalog page, the owner's apps then the Member apps", async () => {
     const { server, ops } = setup();
     const C = "c".repeat(64);
-    const phoneOnly = version(B, false, "events/signup", true);
+    const phoneOnly = version(B, false, "events/signup", "owner");
     server.on("POST", "/sync/ws-1/ops/apps", page([version(A, true)], A), page([phoneOnly]));
     server.on("POST", "/sync/ws-1/ops/memberApps", memberPage([memberVersion(C, "changed")]));
     expect(await ops.list()).toEqual([version(A, true), phoneOnly, memberVersion(C, "changed")]);

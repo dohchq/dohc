@@ -1,7 +1,7 @@
 import { appWords } from "@dohc/interface-words/apps";
 import { describe, expect, it } from "vitest";
 import type { MemberConsent } from "../server/phoneApps";
-import { appState, reviewControls, reviewStatus } from "./reviewControls";
+import { appState, opensFromHome, reviewControls, reviewStatus } from "./reviewControls";
 
 const owner = { approved: false, revocable: false, member: null };
 const member = (consent: MemberConsent, approved = false, revocable = false) => ({
@@ -13,12 +13,15 @@ const writes = { phoneWrites: true, canOpen: true };
 const readOnly = { phoneWrites: false, canOpen: false };
 
 describe("an app review's controls", () => {
-  it("offers Approve for the owner's app and Allow and open for a Member app, only with phone writes", () => {
+  it("offers Approve and open for the owner's app and Allow and open for a Member app, only with phone writes", () => {
     expect(reviewControls(owner, writes)).toEqual({
       open: false,
-      approve: appWords.approve,
+      approve: appWords.approveAndOpen,
       revoke: false,
     });
+    expect(reviewControls(owner, { phoneWrites: true, canOpen: false }).approve).toBe(
+      appWords.approve,
+    );
     expect(reviewControls(member("none"), writes)).toEqual({
       open: false,
       approve: appWords.allowAndOpen,
@@ -72,5 +75,13 @@ describe("an app review's controls", () => {
     expect(appState({ approved: false, member: null }, false)).toBe(appWords.toReview);
     expect(appState({ approved: false, member: null }, true)).toBe(appWords.updated);
     expect(appState({ approved: true, member: null }, true)).toBeNull();
+  });
+});
+
+describe("Home's tap on an app", () => {
+  it("opens an approved app where the build can, and otherwise its review", () => {
+    expect(opensFromHome({ approved: true }, true)).toBe(true);
+    expect(opensFromHome({ approved: false }, true)).toBe(false);
+    expect(opensFromHome({ approved: true }, false)).toBe(false);
   });
 });

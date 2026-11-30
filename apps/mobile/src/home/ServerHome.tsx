@@ -16,11 +16,9 @@ import {
   PenTool,
   Plus,
   Search,
-  ShieldCheck,
   Table2,
 } from "lucide-react-native";
 import {
-  Fragment,
   memo,
   useCallback,
   useEffect,
@@ -47,7 +45,9 @@ import { NewDocumentCollectionSheet } from "../collections/DocumentCollectionScr
 import { SectionHeader } from "../chats/SectionHeader";
 import { useWorkspaces } from "../chats/Workspaces";
 import { choose } from "../confirm";
-import { appState } from "../apps/reviewControls";
+import { canOpenApps } from "../apps/canOpenApps";
+import { appState, opensFromHome } from "../apps/reviewControls";
+import { useOpenApp } from "../apps/useOpenApp";
 import { defaultInboxCaptureTitle } from "@dohc/workspace-contracts/inbox";
 import { useShowToast } from "../notices/Toast";
 import {
@@ -65,7 +65,7 @@ import {
   isLifecycleManagedPath,
   newFileRequestId,
 } from "../server/fileWrites";
-import { appName, shortVersion, type PhoneApp } from "../server/phoneApps";
+import { appName, type PhoneApp } from "../server/phoneApps";
 import { createSketch } from "../server/phoneSketches";
 import { writesIn } from "../server/phoneWrites";
 import { views, type ReadProblem } from "../server/workspaceData";
@@ -84,11 +84,11 @@ const NO_APPS: AppsState = { apps: null, problem: null, failures: 0 };
 const NO_COLLECTIONS: CollectionsState = { collections: null, problem: null, failures: 0 };
 const nothing = () => () => undefined;
 
-// Home in a signed-in build, in the desktop Home's order: the open workspace's apps, one per root folder, preferring the
-// version sent to the owner's phones, with its versions under it only when it lists several; then its pages, in the
-// folders that hold them, then its sketches, its transactional Collections, and last its other files.
-// A page opens to read; a folder opens in place; an app or its version opens its review; a Collection opens its
-// records; other files open in the binary viewer.
+// Home in a signed-in build, in the desktop Home's order: the open workspace's apps, one row per root folder or Member
+// app (homeModel.ts); then its pages, in the folders that hold them, then its sketches, its transactional Collections,
+// and last its other files.
+// A page opens to read; a folder opens in place; an approved app opens, and one that waits for a review opens its
+// review (useOpenApp.ts); a Collection opens its records; other files open in the binary viewer.
 // The list reads again when the feed reports a file change.
 export function ServerHome() {
   const theme = useTheme();
@@ -370,7 +370,8 @@ function Files({
   });
   const createAbort = useRef<AbortController | null>(null);
   const createAttempt = useRef<{ path: string; requestId: string } | null>(null);
-  const { data, apps, collections, captureQueue } = useAccount();
+  const { data, apps, collections, captureQueue, runner } = useAccount();
+  const openApp = useOpenApp(apps, runner);
   const captureState = useSyncExternalStore(captureQueue.subscribe, captureQueue.state);
   const signIn = useSignIn();
   const workspaceCaptures = useMemo(
@@ -656,40 +657,16 @@ function Files({
       ) : !groupedApps || groupedApps.length === 0 ? (
         <EmptyLine text={appWords.noApps} />
       ) : (
-        groupedApps.map(({ key, versions, approvedBefore }) => {
-          const name = appName(versions[0]!);
-          if (versions.length === 1)
-            return (
-              <AppRow
-                key={key}
-                app={versions[0]!}
-                name={name}
-                depth={0}
-                approvedBefore={approvedBefore}
-                onPressIn={prefetchApp}
-              />
-            );
-          return (
-            <Fragment key={key}>
-              <View style={[styles.row, styles.app]} accessible accessibilityRole="header">
-                <AppWindow size={18} color={theme.ink} strokeWidth={1.9} />
-                <Text style={[styles.name, { color: theme.ink }]} numberOfLines={1}>
-                  {name}
-                </Text>
-              </View>
-              {versions.map((app) => (
-                <AppRow
-                  key={app.publicationId}
-                  app={app}
-                  name={name}
-                  depth={1}
-                  approvedBefore={approvedBefore}
-                  onPressIn={prefetchApp}
-                />
-              ))}
-            </Fragment>
-          );
-        })
+        groupedApps.map(({ key, app, approvedBefore }) => (
+          <AppRow
+            key={key}
+            app={app}
+            name={appName(app)}
+            approvedBefore={approvedBefore}
+            onPressIn={prefetchApp}
+            actions={openApp}
+          />
+        ))
       )}
       <SectionHeader
         title={workspaceWords.pages}
@@ -839,56 +816,43 @@ function Files({
 }
 
 /**
- * One version of an app, which opens its review. Alone, it shows its app's name; under its app, its version and
- * whether it is private to the owner or published. Each shows whether it waits for a review, and a Member app who made
- * it.
+ * An app, which opens once approved, with its review on a button of its own, and otherwise opens its review and says
+ * that it waits for one. A Member app shows who made it.
  */
 const AppRow = memo(function AppRow(props: {
   app: PhoneApp;
   name: string;
-  depth: number;
   approvedBefore: boolean;
   onPressIn(publicationId: string): void;
+  actions: ReturnType<typeof useOpenApp>;
 }) {
-  const { app, name, depth, approvedBefore, onPressIn } = props;
+  const { app, name, approvedBefore, onPressIn, actions } = props;
   const theme = useTheme();
-  const router = useRouter();
-  const version = appWords.version(shortVersion(app));
-  const label = depth === 0 ? name : version;
   const state = appState(app, approvedBefore);
+  const opens = opensFromHome(app, canOpenApps);
   const made = app.member
     ? app.member.author
       ? appWords.sharedBy(app.member.author)
       : appWords.sharedByMember
-    : depth
-      ? app.owner
-        ? appWords.privateCopy
-        : appWords.publishedCopy
-      : null;
-  const detail = state ?? "";
-  return (
+    : null;
+  const main = (
     <Pressable
-      onPressIn={() => onPressIn(app.publicationId)}
-      onPress={() => router.push({ pathname: "/app-review", params: { id: app.publicationId } })}
-      android_ripple={{ color: theme.panel2 }}
+      onPressIn={opens ? undefined : () => onPressIn(app.publicationId)}
+      onPress={() => void actions.open(app, name)}
+      android_ripple={ripple(theme)}
       style={({ pressed }) => [
         styles.row,
         styles.app,
-        { paddingLeft: styles.app.paddingLeft + depth * 26 },
+        opens ? styles.appOpens : null,
         pressed ? { backgroundColor: theme.panel2 } : null,
       ]}
       accessibilityRole="button"
-      accessibilityLabel={[
-        name,
-        ...(depth ? [version] : []),
-        ...(made ? [made] : []),
-        ...(state ? [state] : app.approved ? [appWords.approved] : []),
-      ].join(", ")}
+      accessibilityLabel={[name, ...(made ? [made] : []), ...(state ? [state] : [])].join(", ")}
     >
-      {depth === 0 ? <AppWindow size={18} color={theme.ink} strokeWidth={1.9} /> : null}
+      <AppWindow size={18} color={theme.ink} strokeWidth={1.9} />
       <View style={styles.names}>
         <Text style={[styles.name, { color: theme.ink }]} numberOfLines={1}>
-          {label}
+          {name}
         </Text>
         {made ? (
           <Text style={[styles.made, { color: theme.subtle }]} numberOfLines={1}>
@@ -896,17 +860,32 @@ const AppRow = memo(function AppRow(props: {
           </Text>
         ) : null}
       </View>
-      <Text
-        style={[
-          made ? styles.state : styles.detail,
-          { color: state ? theme.accent : theme.subtle },
-        ]}
-        numberOfLines={made ? 2 : 1}
-      >
-        {detail}
-      </Text>
-      {app.approved ? <ShieldCheck size={16} color={theme.accent} strokeWidth={2} /> : null}
+      {state ? (
+        <Text
+          style={[made ? styles.state : styles.detail, { color: theme.accent }]}
+          numberOfLines={made ? 2 : 1}
+        >
+          {state}
+        </Text>
+      ) : null}
     </Pressable>
+  );
+  return opens ? (
+    <View style={styles.rowWrap}>
+      {main}
+      <Pressable
+        onPressIn={() => onPressIn(app.publicationId)}
+        onPress={() => actions.review(app.publicationId)}
+        android_ripple={ripple(theme, true)}
+        style={styles.rowMenu}
+        accessibilityRole="button"
+        accessibilityLabel={appWords.reviewThis(name)}
+      >
+        <Ellipsis size={18} color={theme.muted} strokeWidth={2} />
+      </Pressable>
+    </View>
+  ) : (
+    main
   );
 });
 
@@ -1029,6 +1008,7 @@ const styles = StyleSheet.create({
   state: { maxWidth: "45%", fontSize: 15, textAlign: "right" },
   made: { fontSize: 15 },
   app: { paddingLeft: 32 },
+  appOpens: { flex: 1, paddingRight: 4 },
   captureRow: {
     flexDirection: "row",
     alignItems: "center",

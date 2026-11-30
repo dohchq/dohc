@@ -20,11 +20,13 @@ import type { AppRunner, WorkspaceApps } from "./appStore";
 import { canOpenApps } from "./canOpenApps";
 import { reviewControls, reviewStatus } from "./reviewControls";
 
-// An app's review, from Home: its version, who published or made it, what it can reach, its declared source, and
-// Approve, Open and Revoke. A Member app lists only what both its author and the person can do, and Allow and open
-// allows exactly that. Approve, Allow and Open need phone writes (canOpenApps.ts). Revoke shows on every phone, as
-// an account-wide approval's way back. Answers land only while their request is the latest and their sign-in and
-// workspace are still open. Errors show in place, as on any screen outside the tabs.
+// An app's review, from Home: when it was published, who published or made it, what it can reach, its version and
+// declared source under Details, and Approve, Open and Revoke. Approve and Allow open the app too, where this build can.
+// Revoke on the person's own app revokes every approved version of it (appStore.ts), and shows while any one stands. A
+// Member app lists only what both its author and the person can do, and Allow and open allows exactly that. Approve,
+// Allow and Open need phone writes (canOpenApps.ts). Revoke shows on every phone, as an account-wide approval's way
+// back. Answers land only while their request is the latest and their sign-in and workspace are still open. Errors
+// show in place, as on any screen outside the tabs.
 
 let publishedOffset = Number.NaN;
 let publishedDate: Intl.DateTimeFormat;
@@ -168,12 +170,10 @@ function Review({
     return opening;
   };
   const approve = () =>
-    review?.member
-      ? act(appWords.allowFailed, async (app) => {
-          await apps.approve(app);
-          if (canOpenApps) await launch(app);
-        })
-      : act(appWords.approveFailed, (app) => apps.approve(app));
+    act(review?.member ? appWords.allowFailed : appWords.approveFailed, async (app) => {
+      await apps.approve(app);
+      if (canOpenApps) await launch(app);
+    });
   const open = () => act(appWords.openFailed, launch, false);
   // This app's web process died while it ran: the runner's screen has left, and Try again opens it again. The runner
   // forgets it when its sign-in or workspace ends.
@@ -207,6 +207,7 @@ function Review({
     );
   const Mark = review.approved ? ShieldCheck : ShieldQuestion;
   const controls = reviewControls(review, { phoneWrites, canOpen: canOpenApps });
+  const revocable = controls.revoke || apps.copiesToRevoke(publicationId).length > 1;
   const { member } = review;
   return (
     <ScrollView
@@ -231,7 +232,7 @@ function Review({
         </Text>
       ) : null}
       <Text style={[styles.note, { color: theme.muted }]}>
-        {appWords.published(shortVersion(review), publishedOn(review.createdAtMs))}
+        {appWords.published(publishedOn(review.createdAtMs))}
       </Text>
       {review.agent ? (
         <Text style={[styles.note, { color: theme.muted }]}>
@@ -247,7 +248,7 @@ function Review({
       {controls.approve ? (
         <Button label={controls.approve} onPress={approve} disabled={waiting} />
       ) : null}
-      {controls.revoke ? (
+      {revocable ? (
         <View style={styles.row}>
           <ActionPill
             label={appWords.revoke}
@@ -303,7 +304,10 @@ function Review({
       <Text style={[styles.note, { color: theme.muted }]}>{appWords.sendsElsewhere}</Text>
 
       <Text style={[styles.heading, { color: theme.ink }]} accessibilityRole="header">
-        {appWords.source}
+        {appWords.details}
+      </Text>
+      <Text style={[styles.note, { color: theme.muted }]}>
+        {appWords.sourceRevision(shortVersion(review))}
       </Text>
       <Text style={[styles.note, { color: theme.muted }]}>{appWords.sourceNote}</Text>
       {review.sources.map((path) => (

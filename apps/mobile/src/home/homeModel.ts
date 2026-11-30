@@ -57,20 +57,25 @@ type Folder = {
   readonly pages: WorkspaceFile[];
 };
 
+const LANES = ["owner", "workspace", "link"] as const;
+const lane = (app: PhoneApp) => LANES.indexOf(app.audience);
+
+/**
+ * Home's apps, one row each: a Member app by its publication, and the person's other apps by root folder. A root
+ * folder's row is its copy for the owner's phones, else its workspace copy, else its link copy. `approvedBefore` says
+ * whether any of its copies was approved.
+ */
 export function appGroups(apps: readonly PhoneApp[]) {
   const groups = new Map<string, PhoneApp[]>();
   for (const app of apps) {
     const key = app.member ? `member:${app.publicationId}` : app.appRoot;
     groups.set(key, [...(groups.get(key) ?? []), app]);
   }
-  return [...groups].map(([key, all]) => {
-    const owner = all.filter((app) => app.owner);
-    return {
-      key,
-      versions: owner.length ? [...owner, ...all.filter((app) => !app.owner && app.approved)] : all,
-      approvedBefore: all.some((app) => app.approved),
-    };
-  });
+  return [...groups].map(([key, all]) => ({
+    key,
+    app: all.reduce((best, app) => (lane(app) < lane(best) ? app : best)),
+    approvedBefore: all.some((app) => app.approved),
+  }));
 }
 
 export function revealedPages(rows: readonly HomeRow[], passed: Set<string>): string[] {

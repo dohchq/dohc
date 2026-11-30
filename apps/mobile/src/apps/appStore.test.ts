@@ -8,6 +8,8 @@ import {
   B,
   grantAnswer,
   HANDOFF,
+  memberPage,
+  memberVersion,
   page,
   signedIn,
   version,
@@ -274,13 +276,46 @@ describe("teardown", () => {
     expect(apps.state().apps).toEqual([version(A)]);
   });
 
+  it("revokes every approved version of the person's own app, and only the Member app asked", async () => {
+    const C = "c".repeat(64);
+    const D = "d".repeat(64);
+    const E = "e".repeat(64);
+    const listed = [
+      version(A, false, "events/signup", "owner"),
+      version(B, true),
+      version(E, true, "events/signup", "workspace"),
+      version(C, true, "trip"),
+    ];
+    const revoked = async (publicationId: string) => {
+      const { server, apps } = setup();
+      server.on("POST", "/sync/ws-1/ops/apps", page(listed));
+      server.on(
+        "POST",
+        "/sync/ws-1/ops/memberApps",
+        memberPage([memberVersion(D, "current", true)]),
+      );
+      await apps.refresh();
+      server.on("POST", "/sync/ws-1/ops/appRevoke", {
+        status: 200,
+        body: { ok: true, result: { revoked: true } },
+      });
+      await apps.revoke(publicationId);
+      return server.calls
+        .filter((call) => call.path.endsWith("/appRevoke"))
+        .map((call) => (call.body as { publicationId: string }).publicationId);
+    };
+    expect(await revoked(A)).toEqual([A, B, E]);
+    expect(await revoked(B)).toEqual([B, E]);
+    expect(await revoked(D)).toEqual([D]);
+  });
+
   it("ends the app only when a complete catalog no longer lists it approved", async () => {
     const cases: [string, Answer[], boolean][] = [
       ["withdrawn", [page([version(B, true, "trip")])], true],
       ["revoked elsewhere", [page([version(A)])], true],
       [
         "a link version beside a newer one",
-        [page([version(B, false, "events/signup", true)])],
+        [page([version(B, false, "events/signup", "owner")])],
         true,
       ],
       ["revoked beside a newer version", [page([version(A), version(B, true)])], true],
@@ -297,10 +332,10 @@ describe("teardown", () => {
   });
 
   it("keeps the owner's app running when a newer version of it replaces it", async () => {
-    const owned = { ...version(A, true, "events/signup", true), name: "signup" };
+    const owned = { ...version(A, true, "events/signup", "owner"), name: "signup" };
     const cases: [string, Answer[], boolean][] = [
-      ["replaced by a newer version", [page([version(B, false, "events/signup", true)])], false],
-      ["another app's version", [page([version(B, false, "trip", true)])], true],
+      ["replaced by a newer version", [page([version(B, false, "events/signup", "owner")])], false],
+      ["another app's version", [page([version(B, false, "trip", "owner")])], true],
       ["withdrawn with no replacement", [page([])], true],
     ];
     for (const [name, answers, ends] of cases) {
@@ -312,12 +347,12 @@ describe("teardown", () => {
   });
 
   it("closes a replaced owner app once it has run for the launch's lifetime", async () => {
-    const owned = { ...version(A, true, "events/signup", true), name: "signup" };
+    const owned = { ...version(A, true, "events/signup", "owner"), name: "signup" };
     const { server, runner, apps } = await running(owned);
     const started = runner.state()?.startedAtMs ?? 0;
     const now = vi.spyOn(Date, "now").mockReturnValue(started + REPLACED_KEPT_MS);
     try {
-      server.on("POST", "/sync/ws-1/ops/apps", page([version(B, false, "events/signup", true)]));
+      server.on("POST", "/sync/ws-1/ops/apps", page([version(B, false, "events/signup", "owner")]));
       await apps.refresh();
       expect(runner.state()).toBeNull();
     } finally {

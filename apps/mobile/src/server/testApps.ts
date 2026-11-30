@@ -1,5 +1,5 @@
 import { createServerClient } from "./client";
-import type { MemberConsent, PhoneApp } from "./phoneApps";
+import type { AppAudience, MemberConsent, PhoneApp } from "./phoneApps";
 import { testServer, type Answer } from "./testServer";
 
 // Tests only: published apps, a launch's grant and bootstrap, and a sign-in to a test server.
@@ -17,14 +17,14 @@ export const version = (
   publicationId: string,
   approved = false,
   appRoot = "events/signup",
-  owner = false,
+  audience: AppAudience = "link",
 ) => ({
   publicationId,
   authorityRevision: 1,
   appRoot,
   sourceRevision: "1".repeat(64),
   approved,
-  owner,
+  audience,
   member: null as PhoneApp["member"],
 });
 
@@ -37,7 +37,7 @@ export const memberVersion = (
   ...version(publicationId, approved, "app"),
   member: { name: "tracker", author: "Ana", consent },
 });
-const listed = ({ owner, ...app }: ReturnType<typeof version>) =>
+const listed = (app: ReturnType<typeof version>) =>
   app.member
     ? {
         ...app,
@@ -46,7 +46,7 @@ const listed = ({ owner, ...app }: ReturnType<typeof version>) =>
         author: { name: app.member.author },
         consent: app.member.consent,
       }
-    : { ...app, member: undefined, ...(owner ? { audience: "owner" } : {}) };
+    : { ...app, member: undefined };
 
 export const page = (
   apps: ReturnType<typeof version>[],
