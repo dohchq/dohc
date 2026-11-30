@@ -1465,16 +1465,15 @@ export function ChatsView(props: {
   const loadChannelSnapshot = useCallback(
     async (channelId: string): Promise<ChannelSnapshot> => {
       const ticket = reactions.ticket();
-      // A post asking a poll shows its choices. Without them it shows that
-      // it is unanswered, and the post itself lists them.
       const openingPoll = async (thread: ChannelThreadRecord) => {
         const opening = thread.openingMessage;
         if (!opening || opening.deletedAtMs !== undefined || !thread.openDecisionCount) return null;
-        const listed = await bridge()
-          .listChatThreadDecisions({ workspaceId, threadId: thread.id })
-          .catch(() => null);
+        const listed = await bridge().listChatThreadDecisions({
+          workspaceId,
+          threadId: thread.id,
+        });
         return (
-          listed?.decisions.find(
+          listed.decisions.find(
             (decision) =>
               decision.messageId === opening.id &&
               decision.state === "open" &&

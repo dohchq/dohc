@@ -197,6 +197,31 @@ describe("ChatsView polls", () => {
       }),
     );
   });
+
+  it("reports a Group whose post's poll choices could not be read", async () => {
+    const user = userEvent.setup();
+    bridgeMock.listChannelThreads.mockResolvedValue({
+      threads: [
+        thread({
+          openDecisionCount: 1,
+          openingMessage: {
+            id: "message-1",
+            presentation: { group: "fixture", hue: null, self: false },
+            authorKind: "human",
+            authorDisplayName: "Ada",
+            createdAtMs: 1,
+            bodySnippet: "Lunch?",
+            reactions: [],
+          },
+        }),
+      ],
+    });
+    const failure = new Error("decisions unavailable");
+    bridgeMock.listChatThreadDecisions.mockRejectedValue(failure);
+    const { onError } = renderView();
+    await user.click(await screen.findByTestId("chats-channel"));
+    await waitFor(() => expect(onError).toHaveBeenCalledWith(expect.any(String), failure));
+  });
 });
 
 describe("ChatsView sends that saved before a later step failed", () => {
