@@ -116,6 +116,7 @@ const publication = {
     .optional(),
   publicationId: hash,
   authorityRevision: z.number().int().positive(),
+  createdAtMs: z.number().int().positive().optional(),
   audience: z.enum(["link", "workspace"]),
   shareId: id,
   grantId: id.nullable(),

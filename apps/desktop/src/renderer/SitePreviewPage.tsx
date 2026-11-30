@@ -854,16 +854,13 @@ export function SitePreviewPage(props: {
               <FolderCode size={13} aria-hidden />
             </IconButton>
           ) : null}
-          {canShare ? (
+          {canShare && !needsPublication ? (
             <IconButton
               data-testid="site-preview-share"
               aria-label="Share app"
               title="Share app"
               disabled={runningMode !== null || versionPending}
-              onClick={() => {
-                if (needsPublication) setReviewOpen(true);
-                else void prepareShare();
-              }}
+              onClick={() => void prepareShare()}
               className="size-7"
             >
               <Share2 size={13} aria-hidden />
@@ -883,6 +880,7 @@ export function SitePreviewPage(props: {
                 needsPublication &&
                 (appView.state.status === "checking" || appView.state.status === "unapproved")
               }
+              showStatus={needsPublication && (props.visible ?? true)}
               disabled={versionPending}
               open={reviewOpen && !versionPending}
               forMembers={forMembers}

@@ -24,6 +24,7 @@ import type {
 } from "../ipc/ownerAppPublicationContract";
 import { deferred } from "../testing/deferred";
 import { OwnerAppPublication as Control, appLinkUrl } from "./OwnerAppPublication";
+import { formatDayClock } from "./time";
 import { WorkspaceSessionProvider } from "./workspace/workspaceSession";
 
 function Session({ children }: { children: ReactNode }) {
@@ -124,6 +125,7 @@ async function answer(request: OwnerAppPublicationRequest): Promise<OwnerAppPubl
     return { kind: "withdrawn", publicationId: published.publicationId, authorityRevision: 2 };
   return { kind: "cancelled" };
 }
+const phoneSettings = (sendToPhones: boolean) => ({ settings: { apps: { sendToPhones } } });
 const datasetAnswer = async (_request?: { action?: string }): Promise<unknown> => ({
   kind: "list",
   datasets: [
@@ -145,6 +147,9 @@ const api = {
     workspaceSynced: true,
   })),
   getSyncStatus: vi.fn(async (): Promise<SyncStatusResult> => syncedStatus),
+  getUserSettings: vi.fn(async () => phoneSettings(true)),
+  retryPhoneApp: vi.fn(async () => undefined),
+  onLocalAppsChanged: vi.fn((_listener: (event: { workspaceId: string }) => void) => () => {}),
 };
 const actions = (action: OwnerAppPublicationRequest["action"]) =>
   api.publishOwnerApp.mock.calls.map(([input]) => input).filter((input) => input.action === action);
@@ -197,6 +202,8 @@ describe("owner app publication", () => {
     api.publishOwnerApp.mockImplementation(answer);
     api.cloudStatus.mockResolvedValue({ connected: true, workspaceSynced: true });
     api.getSyncStatus.mockResolvedValue(syncedStatus);
+    api.getUserSettings.mockResolvedValue(phoneSettings(true));
+    api.onLocalAppsChanged.mockImplementation(() => () => {});
     api.dataset.mockImplementation(datasetAnswer);
   });
 
@@ -1501,6 +1508,67 @@ describe("owner app publication", () => {
       },
     });
 
+    it("shows on the trigger whether the approval is current, checking again on focus and when this workspace's apps change", async () => {
+      let revision = checked.sourceRevision;
+      let staged = false;
+      let checkFails = false;
+      const listeners = new Set<(event: { workspaceId: string }) => void>();
+      api.onLocalAppsChanged.mockImplementation((listener) => {
+        listeners.add(listener);
+        return () => listeners.delete(listener);
+      });
+      const answers = local([localRow]);
+      api.publishOwnerApp.mockImplementation(async (request) => {
+        if (request.action === "checkLocal") {
+          if (checkFails) throw new Error("app.publish.json is not valid JSON.");
+          return { ...checked, sourceRevision: revision };
+        }
+        if (request.action === "listStaged")
+          return {
+            kind: "stagedListed",
+            stages: staged ? [{ appRoot: "trip" }] : [],
+          } as unknown as OwnerAppPublicationResult;
+        return answers(request);
+      });
+      const appsChanged = (workspaceId: string) =>
+        act(() => listeners.forEach((listener) => listener({ workspaceId })));
+      const trigger = () => screen.getByTestId("app-view-review");
+
+      renderLocal({ showStatus: true });
+      await waitFor(() => expect(trigger().getAttribute("data-status")).toBe("approved"));
+      expect(screen.getByRole("button", { name: "Approved" }).getAttribute("title")).toBe(
+        "Review app",
+      );
+      expect(actions("checkLocal")).toHaveLength(1);
+
+      revision = "e".repeat(64);
+      act(() => void window.dispatchEvent(new Event("focus")));
+      await waitFor(() => expect(trigger().getAttribute("data-status")).toBe("changed"));
+      expect(screen.getByRole("button", { name: "Changes ready" })).toBe(trigger());
+
+      revision = checked.sourceRevision;
+      await appsChanged("ws-other");
+      expect(actions("checkLocal")).toHaveLength(2);
+      await appsChanged("ws-trip");
+      await waitFor(() => expect(trigger().getAttribute("data-status")).toBe("approved"));
+
+      checkFails = true;
+      act(() => void window.dispatchEvent(new Event("focus")));
+      await waitFor(() => expect(trigger().getAttribute("data-status")).toBe("review"));
+      staged = true;
+      act(() => void window.dispatchEvent(new Event("focus")));
+      await waitFor(() => expect(trigger().getAttribute("data-status")).toBe("changed"));
+    });
+
+    it("checks nothing for the trigger without showStatus", async () => {
+      api.publishOwnerApp.mockImplementation(local([localRow]));
+      renderLocal();
+      act(() => void window.dispatchEvent(new Event("focus")));
+      expect(api.publishOwnerApp).not.toHaveBeenCalled();
+      expect(api.onLocalAppsChanged).not.toHaveBeenCalled();
+      expect(screen.getByRole("button", { name: "Review app" })).toBeTruthy();
+    });
+
     describe("Publish box", () => {
       const inFolder = { ...checked, sourcePaths: ["trip/app.publish.json", "trip/main.tsx"] };
       const created = {
@@ -1543,6 +1611,67 @@ describe("owner app publication", () => {
         });
       }
       const linkRow = () => screen.getByTestId("app-publish-link");
+
+      it("shows Your phones only for a verified fact: off in Settings, or this app's failure with Try again", async () => {
+        api.getUserSettings.mockResolvedValue(phoneSettings(false));
+        publishBox();
+        const first = renderLocal();
+        await openLocal();
+        await screen.findByTestId("app-publish-members");
+        expect((await screen.findByTestId("app-publish-phones-state")).textContent).toBe(
+          "Off in Settings",
+        );
+        first.unmount();
+
+        api.getUserSettings.mockResolvedValue(phoneSettings(true));
+        api.getSyncStatus.mockResolvedValueOnce({
+          ...syncedStatus,
+          appsNotSent: [
+            { appRoot: "other", reason: "Another app failed." },
+            { appRoot: "trip", reason: "The server refused this app." },
+          ],
+        });
+        renderLocal();
+        await openLocal();
+        const phones = await screen.findByTestId("app-publish-phones");
+        expect(within(phones).getByText("Your phones")).toBeTruthy();
+        expect(screen.getByTestId("app-publish-phones-state").textContent).toBe(
+          "The server refused this app.",
+        );
+        const retry = within(phones).getByRole("button", { name: "Try again" });
+        await waitFor(() => expect((retry as HTMLButtonElement).disabled).toBe(false));
+        await userEvent.setup().click(retry);
+        expect(api.retryPhoneApp).toHaveBeenCalledWith({ workspaceId: "ws-trip", appRoot: "trip" });
+        await waitFor(() => expect(screen.queryByTestId("app-publish-phones")).toBeNull());
+        expect(screen.getByTestId("app-publish-members")).toBeTruthy();
+      });
+
+      it("names each publication's link and when it was published in Manage publications", async () => {
+        const createdAtMs = Date.UTC(2026, 10, 28, 6, 30);
+        publishBox({
+          links: [{ ...row, shareId: created.shareId, grantId: created.grantId }],
+          listed: () => [
+            { ...linkPublication(checked.sourceRevision), createdAtMs },
+            { ...linkPublication("e".repeat(64), "f".repeat(64)), grantId: "grant-gone" },
+          ],
+        });
+        renderLocal();
+        await openLocal();
+        await userEvent
+          .setup()
+          .click(await screen.findByRole("button", { name: "Manage publications" }));
+        const [current, older] = within(
+          await screen
+            .findByRole("heading", { name: "Publications" })
+            .then((h) => h.parentElement!.parentElement!),
+        ).getAllByRole("listitem");
+        expect(current!.textContent).toContain("Link to trip · Published");
+        expect(current!.textContent).toContain(
+          `Published ${formatDayClock(createdAtMs)}${checked.sourceRevision.slice(0, 12)}`,
+        );
+        expect(older!.textContent).toContain("Link grant-go · Published");
+        expect(older!.textContent).toContain(`Source${"e".repeat(12)}`);
+      });
 
       it("makes a view link to the app folder, reviews the app on it, and offers the app link", async () => {
         let live = false;
@@ -1727,9 +1856,13 @@ describe("owner app publication", () => {
 
     it("reads the links once the workspace's server connects", async () => {
       api.publishOwnerApp.mockImplementation(local([localRow]));
+      api.getUserSettings.mockResolvedValue(phoneSettings(false));
       const view = renderLocal({ access: accessFor(false) });
       await openLocal();
       await screen.findByTestId("app-links-signed-out");
+      expect((await screen.findByTestId("app-publish-phones-state")).textContent).toBe(
+        "Off in Settings",
+      );
       expect(actions("list")).toEqual([]);
       view.rerender(
         <OwnerAppPublication
@@ -1781,6 +1914,7 @@ describe("owner app publication", () => {
       await waitFor(() => expect(actions("list")).toHaveLength(1));
       view.rerender(<Control {...props} {...next} />);
       expect(await screen.findByRole("button", { name: "Manage publications" })).toBeTruthy();
+      const statusReads = api.getSyncStatus.mock.calls.length;
       await act(async () =>
         stale.reject(
           new Error(
@@ -1790,7 +1924,7 @@ describe("owner app publication", () => {
       );
       expect(screen.queryByText("The server did not return this app's links.")).toBeNull();
       expect(screen.getByRole("button", { name: "Manage publications" })).toBeTruthy();
-      expect(api.getSyncStatus).not.toHaveBeenCalled();
+      expect(api.getSyncStatus).toHaveBeenCalledTimes(statusReads);
     });
 
     it("shows a failed Open in browser in place, and sends it to Notices only once the dialog closes", async () => {
