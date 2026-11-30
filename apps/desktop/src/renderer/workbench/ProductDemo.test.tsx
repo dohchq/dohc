@@ -113,6 +113,15 @@ it("opens every view, a Group, the Graph tab, the Collection, and the app on the
 
   // Chats lists its posts in a virtual list, which jsdom gives no room to.
   show("Chats");
+  // Archive a Group from its menu, then put it back with the notice's Undo.
+  const bookingsRow = () =>
+    demo.queryByText("bookings")?.closest("[data-testid='chats-channel']") ?? null;
+  await waitFor(() => expect(bookingsRow()).toBeTruthy());
+  fireEvent.contextMenu(bookingsRow()!, { clientX: 40, clientY: 60 });
+  fireEvent.click(await demo.findByTestId("chat-row-menu-archive"));
+  await waitFor(() => expect(bookingsRow()).toBeNull());
+  fireEvent.click(await demo.findByRole("button", { name: "Undo" }));
+  await waitFor(() => expect(bookingsRow()).toBeTruthy());
   fireEvent.click(await demo.findByText("bookings"));
   expect(await demo.findByPlaceholderText("What's happening in #bookings?")).toBeTruthy();
   show("Search");

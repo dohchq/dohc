@@ -66,6 +66,7 @@ import {
   configureDemoDesktopBridge,
   DEMO_ASSET_PERSISTENCE_EVENT,
   demoWorkspaceAssetsPersistAcrossSessions,
+  demoUserSettings,
   resolveDemoWorkspaceAssetUrl,
 } from "./demoDesktopBridge";
 import {
@@ -157,7 +158,10 @@ function demoTab(path: string): DemoTab | null {
   if (tab.kind !== "file") return null;
   const text = FIXED_FILES.get(path);
   if (text !== undefined) return { kind: "source", text };
-  return path.toLowerCase().endsWith(".md") ? { kind: "page" } : null;
+  if (path.toLowerCase().endsWith(".md")) return { kind: "page" };
+  // A page renamed off .md keeps its text, which the demo shows read-only.
+  const stored = getDemoState().pages[path];
+  return stored === undefined ? null : { kind: "source", text: stored };
 }
 
 // Changes the workspace's empty folders.
@@ -240,6 +244,7 @@ function ProductDemoWindow() {
   );
   const [theme, setTheme] = useState<"light" | "dark">(currentTheme);
   const demo = useSyncExternalStore(subscribeDemo, getDemoState);
+  const userSettings = useMemo(() => demoUserSettings(demo.chat.archived), [demo.chat.archived]);
   const drafts = demo.pages;
   const emptyFolders = demo.folders;
   const [activePath, setActivePath] = useState(() => Object.keys(drafts)[0] ?? DEMO_PAGES[0].path);
@@ -427,21 +432,28 @@ function ProductDemoWindow() {
     saveTimer.current = null;
   }, []);
 
-  // Stores the open editor's text before it closes or another document
+  // Whether the open editor holds typing not yet stored. Only typing is
+  // stored, so an untouched page never overwrites another tab's edit.
+  const editorDirty = useRef(false);
+
+  // Stores the open editor's typing before it closes or another document
   // replaces it, so no edit waits on a frame that never comes.
   const flushActiveDraft = useCallback(() => {
     cancelPendingSave();
-    if (pageOpen) storeDraft(activePath, composeCurrentDocument());
+    if (pageOpen && editorDirty.current) storeDraft(activePath, composeCurrentDocument());
+    editorDirty.current = false;
     setSaveState("saved");
   }, [activePath, cancelPendingSave, composeCurrentDocument, pageOpen, storeDraft]);
 
   // Typing settles into one saved change once it pauses.
   const scheduleSave = useCallback(() => {
+    editorDirty.current = true;
     setSaveState("saving");
     cancelPendingSave();
     const path = activePath;
     saveTimer.current = window.setTimeout(() => {
       saveTimer.current = null;
+      editorDirty.current = false;
       storeDraft(path, composeCurrentDocument(path));
       setSaveState("saved");
     }, PAGE_SETTLE_MS);
@@ -772,13 +784,11 @@ function ProductDemoWindow() {
 
   const toggleSource = useCallback(() => {
     if (!showSource && pageOpen) {
-      cancelPendingSave();
-      const next = composeCurrentDocument();
-      storeDraft(activePath, next);
-      setSourceText(next);
+      flushActiveDraft();
+      setSourceText(getDemoState().pages[activePath] ?? "");
     }
     setShowSource((current) => !current);
-  }, [activePath, cancelPendingSave, composeCurrentDocument, pageOpen, showSource, storeDraft]);
+  }, [activePath, flushActiveDraft, pageOpen, showSource]);
 
   const selectActivity = useCallback(
     (next: DemoPanelId) => {
@@ -1225,6 +1235,7 @@ function ProductDemoWindow() {
           onRevealed={clearExplorerReveal}
           onViewError={viewError}
           chatsNav={chatsNav}
+          userSettings={userSettings}
           onOpenChatThread={openChatThread}
           onOpenGraphTab={openGraphTab}
           graphKey={graphKey(demo)}

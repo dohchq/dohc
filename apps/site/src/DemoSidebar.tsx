@@ -6,6 +6,7 @@ import type {
   WorkspaceFileEntry,
 } from "../../desktop/src/ipc/bridgeContract";
 import type { ChatsNav } from "../../desktop/src/renderer/workbench/ChatsView";
+import type { DesktopUserSettings } from "../../desktop/src/settings/userSettings";
 import type { HistoryCollections } from "../../desktop/src/renderer/workbench/EngineHistory";
 import type { GraphNode } from "../../desktop/src/renderer/workbench/graphData";
 import type { ExplorerApps } from "../../desktop/src/renderer/workbench/AppsSection";
@@ -119,6 +120,7 @@ export function DemoSidebar(props: {
   onViewError: (message: string, cause?: unknown, retry?: (() => void) | null) => void;
   // Where Chats opens; a new `key` opens it there again.
   chatsNav: { key: number; nav: ChatsNav } | null;
+  userSettings: DesktopUserSettings;
   onOpenChatThread: (node: GraphNode) => void;
   onOpenGraphTab: () => void;
   graphKey: string;
@@ -328,6 +330,8 @@ export function DemoSidebar(props: {
             onOpenFileChat={(thread) => thread.path && props.onOpenDocument(thread.path)}
             onOpenPath={props.onOpenDocument}
             onError={props.onViewError}
+            onNotice={props.onNotice}
+            userSettings={props.userSettings}
             mentionCandidates={MENTION_CANDIDATES}
           />
         </ReactionStoreProvider>

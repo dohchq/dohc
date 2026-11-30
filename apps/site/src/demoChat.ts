@@ -33,6 +33,8 @@ export type DemoChat = {
   threads: DemoThread[];
   messages: DemoMessage[];
   reactions: Array<{ threadId: string; messageId: string; emoji: string }>;
+  // The Groups the visitor moved to Archived.
+  archived: string[];
 };
 
 const MINUTE = 60_000;
@@ -84,6 +86,7 @@ export function seedDemoChat(now: number): DemoChat {
     threads: [],
     messages: [],
     reactions: [],
+    archived: [],
   };
   seedThread(
     chat,

@@ -8,6 +8,11 @@ import type {
   SearchResultsEventEntry,
   WorkspaceActivityEvent,
 } from "../../desktop/src/ipc/bridgeContract";
+import {
+  DEFAULT_SIDEBAR_SETTINGS,
+  DEFAULT_USER_SETTINGS,
+  type DesktopUserSettings,
+} from "../../desktop/src/settings/userSettings";
 import { explorerMenuEntries } from "../../desktop/src/workspaces/explorerMenu";
 import type { LinksConnectionsResult } from "../../../packages/workspace-contracts/src/links";
 import { DEMO_APPS, demoAppDatasets } from "./demoApps";
@@ -304,6 +309,7 @@ type DemoDesktopBridge = Pick<
   | "startChannelThread"
   | "sendChatMessage"
   | "setChatReaction"
+  | "setChatArchived"
   | "stopAgentRun"
   | "resumeThreadDispatch"
   | "openExternalUrl"
@@ -568,6 +574,17 @@ const DEMO_PLATFORM = /Mac|iP(hone|[oa]d)/.test(navigator.platform)
 
 const viewerAuthorId = "demo-user";
 const chat = () => getDemoState().chat;
+/** The desktop settings ChatsView reads: which Groups sit in Archived. */
+export function demoUserSettings(archived: readonly string[]): DesktopUserSettings {
+  return {
+    ...DEFAULT_USER_SETTINGS,
+    sidebar: {
+      ...DEFAULT_SIDEBAR_SETTINGS,
+      archivedChats: archived.length > 0 ? { [DEMO_WORKSPACE_ID]: [...archived] } : {},
+    },
+  };
+}
+
 function changeChat<T>(change: (current: DemoChat) => { chat: DemoChat; value: T }): T {
   let value: T | undefined;
   commitDemo((latest) => {
@@ -921,6 +938,17 @@ const demoBridge = {
         Date.now(),
       );
       return { chat: posted.chat, value: { message: demoMessageRecord(posted.message) } };
+    });
+  },
+  async setChatArchived(payload: Parameters<DohcDesktopBridge["setChatArchived"]>[0]) {
+    return changeChat((current) => {
+      const others = current.archived.filter((id) => id !== payload.channelId);
+      const archived = payload.state === "archived" ? [...others, payload.channelId] : others;
+      const chat = archived.join() === current.archived.join() ? current : { ...current, archived };
+      return {
+        chat,
+        value: { settings: demoUserSettings(chat.archived), source: "stored" as const },
+      };
     });
   },
   async setChatReaction(payload: Parameters<DohcDesktopBridge["setChatReaction"]>[0]) {
