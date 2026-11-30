@@ -59,6 +59,7 @@ vi.mock("@dohc/collection-views", () => ({
       data-testid="calendar"
       data-open-record={props.openRecordId ?? ""}
       data-view-mode={props.viewMode ?? ""}
+      data-month={props.date ? `${props.date.getFullYear()}-${props.date.getMonth() + 1}` : ""}
     >
       <button onClick={() => props.onViewModeChange?.("week")}>Week</button>
       <button onClick={() => props.onNavigate?.(new Date(2027, 0, 1))}>January</button>
@@ -724,7 +725,7 @@ it("loads the visible calendar range and changes range on navigation", async () 
   await viewIdle("calendar");
   expect(screen.getByTestId("calendar").getAttribute("data-view-mode")).toBe("week");
 });
-it("reads the nearest record on each side of an empty month for the calendar to offer", async () => {
+it("opens on the nearest record's month, then offers the nearest record from an empty month", async () => {
   const invoke = vi.fn(
     async (request: TransactionalInvoke): Promise<{ result: AppBackendJson }> => {
       const input = request.input as Record<string, AppBackendJson>,
@@ -743,11 +744,14 @@ it("reads the nearest record on each side of an empty month for the calendar to 
     },
   );
   setup(invoke, calendar);
+  await waitFor(() => expect(screen.getByTestId("calendar").dataset.month).toBe("2027-3"));
+  fireEvent.click(screen.getByRole("button", { name: "January" }));
   await screen.findByText("Nearby 2027-03-04");
+  expect(screen.getByTestId("calendar").dataset.month).toBe("2027-1");
   const outside = invoke.mock.calls
     .map(([request]) => request.input as Record<string, AppBackendJson>)
     .filter((input) => input.limit === 1);
-  expect(outside.map((input) => [input.range, input.sort])).toEqual([
+  expect(outside.slice(0, 2).map((input) => [input.range, input.sort])).toEqual([
     [
       { fieldId: "date", start: "0001-01-01", end: expect.any(String) },
       { fieldId: "date", direction: "desc" },

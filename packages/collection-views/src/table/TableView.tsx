@@ -225,7 +225,7 @@ export interface TableViewProps {
   cellStatuses?: TableCellStatuses;
   /** Cells the host draws, by field key. Built once by the host, as the marks are. */
   hostCells?: ReadonlyMap<string, TableHostCell>;
-  /** What a table with no records says. Absent, it says so only when it has no New record row. */
+  /** What a table with no records says. */
   emptyText?: string;
   /** Highest saved edit id reflected in this record's queried field value. */
   acknowledgedWriteId?: (record: CollectionRecord, field: string) => number;
@@ -290,12 +290,7 @@ export interface TableViewProps {
    * already in flight.
    */
   onNearEnd?: () => void;
-  /** Adds a record. The table then ends with a New record row, so even an empty one shows how to start. */
-  onNewRecord?: () => void;
-  /**
-   * Adds a record in place. New record then starts an empty row above the
-   * New record row, and `onNewRecord` is not called.
-   */
+  /** Adds a record in place: the host's New record starts an empty row at the end of the table. */
   newRecord?: TableNewRecord;
   /** Opens the host's add-field affordance from the trailing `+` column header. */
   onAddField?: () => void;
@@ -308,7 +303,6 @@ const MIN_COLUMN_WIDTH = 72;
 const MAX_COLUMN_WIDTH = 640;
 /** The gutter left of the fields that holds each row's Open control. */
 const OPEN_COLUMN_WIDTH = 36;
-const ADD_FIELD_COLUMN_WIDTH = 36;
 const ROW_HEIGHT = 32;
 const HEADER_HEIGHT = 32;
 /** How close to the end of the loaded rows `onNearEnd` starts firing. */
@@ -392,38 +386,6 @@ const ARROWS: Readonly<Record<string, readonly [number, number]>> = {
 };
 
 const clamp = (index: number, count: number) => Math.max(0, Math.min(index, count - 1));
-
-function NewRecordRow(props: {
-  disabled: boolean;
-  openColumn: boolean;
-  width: number;
-  onClick: () => void;
-}) {
-  return (
-    <div role="row" className="flex shrink-0">
-      {props.openColumn ? (
-        <div
-          role="gridcell"
-          className="sticky left-0 z-10 shrink-0 border-b border-line bg-bg"
-          style={{ width: OPEN_COLUMN_WIDTH }}
-        />
-      ) : null}
-      <div role="gridcell" className="shrink-0 border-b border-line" style={{ width: props.width }}>
-        <button
-          type="button"
-          disabled={props.disabled}
-          // With a new row open, the press moves the cursor to it and does not leave it.
-          data-starts-new-record=""
-          onClick={props.onClick}
-          className="flex h-8 w-full items-center gap-2 px-2 text-left text-[13px] text-muted transition-colors duration-75 hover:bg-hover hover:text-ink dohc-focus-row disabled:cursor-not-allowed disabled:opacity-50"
-        >
-          <Plus size={14} strokeWidth={1.9} aria-hidden />
-          New record
-        </button>
-      </div>
-    </div>
-  );
-}
 
 /** The new row's key among the records' ids. No record has it. */
 const NEW_RECORD_ROW = "\u0000new-record";
@@ -845,6 +807,7 @@ function FieldHeader(props: {
 }) {
   const { mark, sorted, stickyLeft } = props;
   const tooltip = useTooltip();
+  const end = props.type === "number" ? " justify-end" : "";
   const stickyClass = stickyLeft !== null ? "sticky z-30 bg-bg" : "relative";
   const style =
     stickyLeft !== null ? { width: props.width, left: stickyLeft } : { width: props.width };
@@ -860,7 +823,7 @@ function FieldHeader(props: {
     return (
       <div
         role="columnheader"
-        className={`${stickyClass} flex h-8 shrink-0 items-center gap-2 border-b border-r border-line px-2 text-[12px] text-muted last:border-r-0`}
+        className={`${stickyClass} flex h-8 shrink-0 items-center gap-2 border-b border-r border-line px-2 text-[12px] text-muted last:border-r-0${end}`}
         style={style}
         {...(mark ? tooltip.hoverProps : {})}
       >
@@ -894,7 +857,7 @@ function FieldHeader(props: {
     >
       <button
         type="button"
-        className="flex h-full w-full items-center gap-2 px-2 text-left text-[12px] text-muted transition-colors duration-75 hover:bg-hover hover:text-ink"
+        className={`flex h-full w-full items-center gap-2 px-2 text-left text-[12px] text-muted transition-colors duration-75 hover:bg-hover hover:text-ink${end}`}
         onClick={props.onSort}
         {...(mark ? tooltip.focusProps : {})}
       >
@@ -906,7 +869,10 @@ function FieldHeader(props: {
           </span>
         ) : null}
         {sorted ? (
-          <span aria-hidden="true" className="ml-auto inline-flex shrink-0 text-accent">
+          <span
+            aria-hidden="true"
+            className={`inline-flex shrink-0 text-accent ${end ? "order-first mr-auto" : "ml-auto"}`}
+          >
             {sorted === "asc" ? (
               <ArrowUp size={13} strokeWidth={2} />
             ) : (
@@ -950,7 +916,6 @@ export function TableView({
   fieldMarks,
   renderButton,
   onNearEnd,
-  onNewRecord,
   newRecord,
   onAddField,
 }: TableViewProps) {
@@ -967,8 +932,6 @@ export function TableView({
     for (let i = 0; i < index && i < widths.length; i += 1) left += widths[i]!;
     return left;
   };
-  const rowWidth =
-    widths.reduce((total, width) => total + width, 0) + (onAddField ? ADD_FIELD_COLUMN_WIDTH : 0);
 
   const [selected, setSelected] = useState<TableCell | null>(null);
   const [editing, setEditing] = useState<EditingCell | null>(null);
@@ -1114,6 +1077,26 @@ export function TableView({
     carriedSelections(JSON.stringify([cell.recordId, cell.field]));
 
   const scrollRef = useRef<HTMLDivElement>(null);
+  // Where the right edge fades while columns lie past it: the scrollbar's width, or null when none do.
+  const [clippedAt, setClippedAt] = useState<number | null>(null);
+  const measureEdge = useCallback(() => {
+    const grid = scrollRef.current;
+    if (!grid) return;
+    const next =
+      grid.scrollLeft + grid.clientWidth < grid.scrollWidth - 1
+        ? grid.offsetWidth - grid.clientWidth
+        : null;
+    setClippedAt((current) => (current === next ? current : next));
+  }, []);
+  useLayoutEffect(() => {
+    measureEdge();
+    const grid = scrollRef.current;
+    if (!grid || typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(measureEdge);
+    observer.observe(grid);
+    if (grid.firstElementChild) observer.observe(grid.firstElementChild);
+    return () => observer.disconnect();
+  }, [measureEdge]);
   const editorRef = useRef<HTMLFieldSetElement>(null);
   // Escape on the grid cancelled the open edit, so what it held is not kept.
   const cancelled = useRef(false);
@@ -1665,7 +1648,6 @@ export function TableView({
       ? draftNote
       : null;
   const newRowNoteId = useId();
-  const adds = onNewRecord !== undefined || newRecord !== undefined;
 
   const openColumn = Boolean(onOpenRecord);
   const newRowLead = hasDraft ? (
@@ -1676,11 +1658,12 @@ export function TableView({
       onKeyDown={onDiscardKeyDown}
     />
   ) : null;
-  return (
+  const grid = (
     <div
       ref={scrollRef}
       role="grid"
-      aria-rowcount={records.length + (adds ? 2 : 1) + (hasDraft ? 1 : 0)}
+      onScroll={measureEdge}
+      aria-rowcount={records.length + 1 + (hasDraft ? 1 : 0)}
       aria-activedescendant={at ? selectedCellId : undefined}
       // One Tab stop for every cell: arrow keys move inside the grid.
       tabIndex={rowCount > 0 && fields.length > 0 ? 0 : undefined}
@@ -1754,7 +1737,7 @@ export function TableView({
             </div>
           ) : null}
         </div>
-        {records.length === 0 && (emptyText !== undefined || !adds) ? (
+        {records.length === 0 && !hasDraft ? (
           <div
             className="py-4 pr-2 text-sm text-muted"
             style={{ paddingLeft: (openColumn ? OPEN_COLUMN_WIDTH : 0) + 8 }}
@@ -2285,15 +2268,20 @@ export function TableView({
               : null}
           </div>
         ) : null}
-        {adds ? (
-          <NewRecordRow
-            disabled={editingDisabled}
-            openColumn={openColumn}
-            width={rowWidth}
-            onClick={newRecord ? startNewRow : () => onNewRecord?.()}
-          />
-        ) : null}
       </div>
     </div>
+  );
+  return (
+    <>
+      {grid}
+      {clippedAt !== null ? (
+        <div
+          aria-hidden="true"
+          data-table-fade=""
+          className="pointer-events-none absolute top-0 z-30 w-6 bg-linear-to-l from-bg to-transparent"
+          style={{ right: clippedAt, bottom: clippedAt }}
+        />
+      ) : null}
+    </>
   );
 }

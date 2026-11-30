@@ -163,6 +163,11 @@ export function useCollectionFolders(
       // plain folder behavior. Nothing to repaint, nothing to report.
     }
   }, [workspaceId]);
+  /** Marks a folder just made a Collection, so the Explorer never shows it as a plain folder. A read in flight from before is dropped. */
+  const adoptCollectionFolder = useCallback((path: string) => {
+    collectionsRequest.current++;
+    setCollectionFolders((current) => new Set(current).add(path));
+  }, []);
   useEffect(() => {
     return () => {
       collectionsRequest.current++;
@@ -187,6 +192,7 @@ export function useCollectionFolders(
     collectionFolders,
     unclaimedDatasetFolders,
     refreshCollections,
+    adoptCollectionFolder,
     datasets,
     refreshDatasets,
     nextDataset,

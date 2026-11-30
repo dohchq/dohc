@@ -237,7 +237,7 @@ const newRow = () => document.querySelector<HTMLElement>("[data-new-record]");
 const newRowCells = () => within(newRow()!).getAllByRole("gridcell").slice(1);
 const newRowNote = () => document.querySelector<HTMLElement>("[data-new-record-status]");
 function typeRows(names: readonly string[]): void {
-  fireEvent.click(within(grid()).getByRole("button", { name: "New record" }));
+  fireEvent.click(screen.getByTestId("collection-new-record"));
   for (const text of names) {
     fireEvent.change(cellEditor(), { target: { value: text } });
     fireEvent.keyDown(cellEditor(), { key: "Enter" });
@@ -274,9 +274,7 @@ function typeNewRow(
   leave: "Enter" | "Tab" = "Enter",
   root: HTMLElement = document.body,
 ): void {
-  fireEvent.click(
-    within(within(root).getByRole("grid")).getByRole("button", { name: "New record" }),
-  );
+  fireEvent.click(within(root).getByTestId("collection-new-record"));
   fireEvent.change(cellEditor(root), { target: { value: text } });
   fireEvent.keyDown(cellEditor(root), { key: leave });
 }
@@ -2369,7 +2367,7 @@ describe("a Data Collection's record panel and forms", () => {
   it("opens a new record in the panel again with what was typed when its page closes and opens again, even when it closed before its records loaded", async () => {
     const first = setup({ dataset: needingPanel(dataset()) });
     await screen.findByText("Alice");
-    fireEvent.click(within(grid()).getByRole("button", { name: "New record" }));
+    fireEvent.click(screen.getByTestId("collection-new-record"));
     typeDraft("Name", "Bob");
     first.unmount();
     render(
@@ -2390,7 +2388,7 @@ describe("a Data Collection's record panel and forms", () => {
     ) => {
       const view = render(<TransactionalCollectionPage {...props} />);
       await screen.findByText("Alice");
-      fireEvent.click(within(grid()).getByRole("button", { name: "New record" }));
+      fireEvent.click(screen.getByTestId("collection-new-record"));
       if (typed !== null) typeDraft("Name", typed);
       if (cancel) fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
       view.unmount();
@@ -2423,7 +2421,7 @@ describe("a Data Collection's record panel and forms", () => {
   it("keeps text left in an open editor of the new record when its page closes, with text its field cannot take", async () => {
     const first = setup({ dataset: needingPanel(dataset()) });
     await screen.findByText("Alice");
-    fireEvent.click(within(grid()).getByRole("button", { name: "New record" }));
+    fireEvent.click(screen.getByTestId("collection-new-record"));
     fireEvent.click(within(draftField("Name")).getAllByRole("button")[0]!);
     fireEvent.change(cellEditor(draftField("Name")), { target: { value: "Bob" } });
     first.unmount();
@@ -2749,7 +2747,7 @@ describe("a Data Collection's record panel and forms", () => {
         .map((header) => header.textContent),
     ).toEqual(["", "Name", "Amount", "Status"]);
     expect(screen.queryByText(/on this page/)).toBeNull();
-    const add = within(table).getByRole("button", { name: "New record" });
+    const add = screen.getByTestId("collection-new-record");
     add.focus();
     fireEvent.click(add);
     expect(newRow()).not.toBeNull();
@@ -2814,7 +2812,7 @@ describe("a Data Collection's record panel and forms", () => {
         operation.fieldIds.push(done);
     const { invoke } = setup({ dataset: description });
     await screen.findByText("Alice");
-    fireEvent.click(within(grid()).getByRole("button", { name: "New record" }));
+    fireEvent.click(screen.getByTestId("collection-new-record"));
     expect(newRowCells()[2]!.textContent).toBe("New");
     expect(within(newRowCells()[3]!).getByRole<HTMLInputElement>("checkbox").checked).toBe(true);
     fireEvent.keyDown(cellEditor(), { key: "Escape" });
@@ -2850,7 +2848,7 @@ describe("a Data Collection's record panel and forms", () => {
   it("sends a cleared default from the panel as an explicit empty value too", async () => {
     setup({ dataset: needingPanel(dataset()) });
     await screen.findByText("Alice");
-    fireEvent.click(within(grid()).getByRole("button", { name: "New record" }));
+    fireEvent.click(screen.getByTestId("collection-new-record"));
     typeDraft("Name", "Bob");
     typeDraft("Badge", "A1");
     expect(draftValue("Status")).toBe("New");
@@ -2978,7 +2976,7 @@ describe("a Data Collection's record panel and forms", () => {
   it("opens a new record in the panel where its create needs a field the table cannot show, and sends one create from Create record", async () => {
     const { invoke } = setup({ dataset: needingPanel(dataset()) });
     await screen.findByText("Alice");
-    const add = within(grid()).getByRole("button", { name: "New record" });
+    const add = screen.getByTestId("collection-new-record");
     add.focus();
     fireEvent.click(add);
     expect(newRow()).toBeNull();
@@ -3049,7 +3047,7 @@ describe("a Data Collection's record panel and forms", () => {
     );
     const result = setup({ invoke, dataset: needingPanel(dataset()) });
     await screen.findByText("Alice");
-    fireEvent.click(within(grid()).getByRole("button", { name: "New record" }));
+    fireEvent.click(screen.getByTestId("collection-new-record"));
     typeDraft("Name", "Bob");
     typeDraft("Badge", "A1");
     fireEvent.click(screen.getByRole("button", { name: "Create record" }));
@@ -3525,8 +3523,7 @@ describe("when the Collection's fields change", () => {
   const reads = (invoke: Invoke) => sent(invoke, read);
   const CHANGED =
     "This field changed, so dohc cannot save this value. Copy it if you need it, then clear it.";
-  const newRecord = () =>
-    fireEvent.click(within(grid()).getByRole("button", { name: "New record" }));
+  const newRecord = () => fireEvent.click(screen.getByTestId("collection-new-record"));
 
   it("keeps the table, its search and its page, and reads the same records again in place", async () => {
     const current = deferred<{ result: AppBackendJson }>();
@@ -5287,7 +5284,7 @@ describe("what a change that did not save leaves for the person", () => {
     const invoke = refusedCreate();
     setup({ invoke, dataset: needingPanel(dataset()) });
     await screen.findByText("Alice");
-    fireEvent.click(within(grid()).getByRole("button", { name: "New record" }));
+    fireEvent.click(screen.getByTestId("collection-new-record"));
     typeDraft("Name", "Bob");
     typeDraft("Badge", "A1");
     fireEvent.click(screen.getByRole("button", { name: "Create record" }));
@@ -5336,7 +5333,7 @@ describe("what a change that did not save leaves for the person", () => {
   it("keeps a new row a required field stops in the list of unsaved changes when its table closes after the window showed another workspace", async () => {
     const view = setup();
     await screen.findByText("Alice");
-    fireEvent.click(within(grid()).getByRole("button", { name: "New record" }));
+    fireEvent.click(screen.getByTestId("collection-new-record"));
     fireEvent.keyDown(cellEditor(), { key: "Tab" });
     fireEvent.keyDown(grid(), { key: "7" });
     fireEvent.change(cellEditor(), { target: { value: "7" } });

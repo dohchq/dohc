@@ -5,6 +5,7 @@ import {
   type CalendarViewMode,
   type CollectionCellChange,
 } from "@dohc/collection-views";
+import { nearestRecordDay } from "@dohc/collection-views/calendar-dates";
 import type { AppBackendJson } from "@dohc/security-contract/app-backend";
 import type { CollectionRecordGroup } from "@dohc/workspace-contracts";
 import type { CollectionTableView } from "./collectionTableViews";
@@ -72,6 +73,7 @@ const beginning = (): Position => ({ after: null, history: [] });
 /** A board requests each visible group; a calendar requests its visible date range. Neither reuses a table page. */
 export function TransactionalCollectionViews(props: Props) {
   const [month, setMonth] = useState(() => new Date());
+  const placed = useRef(false);
   const [calendarMode, setCalendarMode] = useState<CalendarViewMode>("month");
   const [offset, setOffset] = useState(0),
     [groupAfter, setGroupAfter] = useState<GroupCursor | null>(null);
@@ -249,6 +251,13 @@ export function TransactionalCollectionViews(props: Props) {
       .then((next) => {
         // A record open in the panel, beside a view that opens afresh after a change to its fields, takes its new values.
         if (request === current.current && !abort.signal.aborted) {
+          const opening =
+            next.calendar && !placed.current ? nearestRecordDay(month, next.nearby) : null;
+          if (next.calendar) placed.current = true;
+          if (opening) {
+            setMonth(opening);
+            return;
+          }
           setLoaded(next);
           latest.current.onLoaded();
           latest.current.onReadInPlace(

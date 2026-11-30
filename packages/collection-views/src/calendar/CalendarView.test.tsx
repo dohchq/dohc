@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { format } from "date-fns/format";
 
 // jsdom cannot lay out react-big-calendar's month grid, so a real pointer
 // drag has nothing to hit-test against. The addon mock renders the real
@@ -177,6 +178,52 @@ describe("CalendarView", () => {
     fireEvent.click(screen.getByRole("button", { name: "Go to October 2026" }));
     expect(screen.getByText("October trip")).toBeDefined();
     expect(screen.queryByRole("button", { name: /^Go to/ })).toBeNull();
+  });
+
+  it("opens on the nearest record's month when this month has none, and stays where a person goes", () => {
+    const today = new Date();
+    const later = new Date(today.getFullYear() + 1, today.getMonth(), 15);
+    const month = format(later, "MMMM yyyy");
+    const records = [
+      makeRecord("rec-later", [
+        indexedValue("title", "Next year"),
+        indexedValue("due", format(later, "yyyy-MM-dd")),
+      ]),
+    ];
+    const { rerender } = render(
+      <CalendarView
+        schema={makeSchema()}
+        records={[]}
+        dateField="due"
+        onNewRecord={() => undefined}
+      />,
+    );
+    expect(screen.getByText(format(today, "MMMM yyyy"))).toBeDefined();
+    rerender(<CalendarView schema={makeSchema()} records={records} dateField="due" />);
+    expect(screen.getByText(month)).toBeDefined();
+    expect(screen.getByText("Next year")).toBeDefined();
+    fireEvent.click(screen.getByRole("button", { name: "Today" }));
+    rerender(<CalendarView schema={makeSchema()} records={[...records]} dateField="due" />);
+    expect(screen.getByRole("button", { name: `Go to ${month}` })).toBeDefined();
+  });
+
+  it("opens on today's month when it has a record", () => {
+    const today = new Date();
+    render(
+      <CalendarView
+        schema={makeSchema()}
+        records={[
+          makeRecord("rec-now", [
+            indexedValue("title", "Now"),
+            indexedValue("due", format(today, "yyyy-MM-dd")),
+          ]),
+          makeRecord("rec-old", [indexedValue("title", "Old"), indexedValue("due", "2001-01-01")]),
+        ]}
+        dateField="due"
+      />,
+    );
+    expect(screen.getByText(format(today, "MMMM yyyy"))).toBeDefined();
+    expect(screen.getByText("Now")).toBeDefined();
   });
 
   it("makes no offer when the month grid already shows a record", () => {

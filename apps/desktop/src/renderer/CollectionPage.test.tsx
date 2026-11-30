@@ -578,7 +578,7 @@ describe("CollectionPage", () => {
     expect(onActiveViewChange).toHaveBeenCalledExactlyOnceWith("All");
   });
 
-  it("shows the columns and a New record row for an empty collection", async () => {
+  it("shows the columns for an empty collection, and New record starts a row under them", async () => {
     const bridge = makeBridge([]);
     const onNewRecord = vi.fn();
     renderPage(bridge, onNewRecord);
@@ -604,7 +604,6 @@ describe("CollectionPage", () => {
     expect(screen.queryByRole("menu")).toBeNull();
     expect(screen.getByTestId("collection-record-count").textContent).toBe("0 records");
 
-    fireEvent.click(within(grid).getByRole("button", { name: "New record" }));
     fireEvent.click(screen.getByTestId("collection-new-record"));
     expect(document.querySelectorAll("[data-new-record]")).toHaveLength(1);
     expect(onNewRecord).not.toHaveBeenCalled();
@@ -2031,7 +2030,7 @@ describe("pagination", () => {
       return result([record("last", "Last record")], null);
     });
     const { container } = renderPage(bridge);
-    await waitFor(() => expect(screen.getByRole("grid").getAttribute("aria-rowcount")).toBe("102"));
+    await waitFor(() => expect(screen.getByRole("grid").getAttribute("aria-rowcount")).toBe("101"));
     const scroller = container.querySelector<HTMLElement>("[role=grid]")!;
     scroller.scrollTop = 2800;
     fireEvent.scroll(scroller);
@@ -2046,7 +2045,7 @@ describe("pagination", () => {
       second.resolve(result([record("stale", "Stale record")], null));
       await second.promise;
     });
-    await waitFor(() => expect(screen.getByRole("grid").getAttribute("aria-rowcount")).toBe("103"));
+    await waitFor(() => expect(screen.getByRole("grid").getAttribute("aria-rowcount")).toBe("102"));
     expect(screen.queryByText("Stale record")).toBeNull();
   });
 
@@ -2876,7 +2875,7 @@ describe("a new record in the table", () => {
     const onNewRecord = vi.fn<CollectionPageProps["onNewRecord"]>();
     renderPage(bridge, onNewRecord);
     await screen.findByRole("grid");
-    fireEvent.click(within(grid()).getByRole("button", { name: "New record" }));
+    fireEvent.click(screen.getByTestId("collection-new-record"));
     fireEvent.keyDown(editorInput(), { key: "Tab" });
     fireEvent.keyDown(grid(), { key: "F2" });
     fireEvent.click(

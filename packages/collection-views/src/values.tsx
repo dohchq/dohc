@@ -44,18 +44,28 @@ export function optionTone(color: OptionColor) {
   return TONES[color];
 }
 
-/**
- * The color an option shows: the one the schema chose, else one picked from
- * its name, so it holds when options are reordered.
- */
+/** The color an option shows: the one the schema chose, else gray, which shows as plain words. */
 export function optionColor(field: FieldDefinition, option: string): OptionColor {
   const chosen =
     field.type === "select" || field.type === "multi-select"
       ? chosenOptionColor(field.colors, option)
       : undefined;
-  return chosen ?? ACTOR_HUES[actorHueSlot(option)]!;
+  return chosen ?? "gray";
 }
 
+const GROUPED = new Intl.NumberFormat(undefined, { maximumFractionDigits: 20 });
+
+/** A number as a column shows it: grouped, so digits line up and read at a glance. */
+export function groupedNumber(value: unknown): string {
+  return typeof value === "number" && Number.isFinite(value)
+    ? GROUPED.format(value)
+    : String(value ?? "");
+}
+
+/**
+ * An option's value. A select reads as a state: a dot in its color beside the
+ * words, or plain words when it is gray. A multi-select tag is a fill. Never both.
+ */
 export function OptionPill({
   label,
   color,
@@ -64,7 +74,7 @@ export function OptionPill({
 }: {
   label: string;
   color: OptionColor;
-  /** A select shows a dot before its label; a multi-select tag does not. */
+  /** A select's state form. Absent, a multi-select tag's fill. */
   dot?: boolean;
   /** Makes the pill a chip a person can remove, as in the tags picker. */
   onRemove?: () => void;
@@ -73,9 +83,13 @@ export function OptionPill({
   return (
     <span
       data-option-color={color}
-      className={`inline-flex h-5 min-w-0 shrink-0 items-center gap-1.5 rounded px-1.5 text-[12px] font-medium leading-none ${tone.pill}`}
+      className={`inline-flex h-5 min-w-0 shrink-0 items-center text-[12px] leading-none ${
+        dot ? "gap-2 text-muted" : `gap-1 rounded px-1.5 ${tone.pill}`
+      }`}
     >
-      {dot ? <span aria-hidden className={`size-1.5 shrink-0 rounded-full ${tone.dot}`} /> : null}
+      {dot && color !== "gray" ? (
+        <span aria-hidden className={`size-1.5 shrink-0 rounded-full ${tone.dot}`} />
+      ) : null}
       <span className="truncate">{label}</span>
       {onRemove ? (
         <button

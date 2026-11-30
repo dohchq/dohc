@@ -170,3 +170,15 @@ it("reports no failure for a list read a newer one replaced, so the newer list s
   });
   expect(result.current.datasets).toEqual(page.datasets);
 });
+
+it("marks a folder just made a Collection at once, and drops an older list that lacks it", async () => {
+  const older = deferred<{ collections: { path: string }[]; unclaimedDatasetFolders: string[] }>();
+  const listCollections = vi.fn(() => older.promise);
+  vi.stubGlobal("dohcDesktop", { listCollections });
+  const { result } = renderHook(() => useCollectionFolders("own", true, false));
+  expect(listCollections).toHaveBeenCalledTimes(1);
+  act(() => result.current.adoptCollectionFolder("trips"));
+  expect(result.current.collectionFolders.has("trips")).toBe(true);
+  await act(async () => older.resolve({ collections: [], unclaimedDatasetFolders: [] }));
+  expect(result.current.collectionFolders.has("trips")).toBe(true);
+});
