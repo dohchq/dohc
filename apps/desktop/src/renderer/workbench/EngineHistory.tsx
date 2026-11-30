@@ -679,7 +679,7 @@ export const MARK_BOX = "grid size-[18px] shrink-0 place-items-center";
 // A History entry is one line: who or what made it, what it changed, and
 // when, quiet at the end.
 const ROW = `flex h-8 w-full min-w-0 items-center gap-2 rounded-md px-2 text-left text-[13px] leading-5 transition-colors duration-75 dohc-focus-row`;
-const WHEN = "shrink-0 pl-2 text-[12px] tabular-nums text-subtle";
+const WHEN = "shrink-0 pl-2 text-[12px] tabular-nums text-subtle @max-[17.5rem]:sr-only";
 const LINE = "flex min-w-0 flex-1 items-center gap-2 text-muted";
 const ONE_LINE = `flex h-7 w-full min-w-0 items-center gap-2 rounded-md px-2 text-left text-[13px] transition-colors duration-75 dohc-focus-row`;
 const rowTone = (selected: boolean) =>
@@ -1799,7 +1799,7 @@ export function EngineHistoryView(props: {
           data-testid="engine-history-list"
           // `isolate` keeps the sticky day headings' z-index inside History,
           // under any overlay.
-          className="isolate m-0 min-h-0 flex-1 list-none p-0"
+          className="@container isolate m-0 min-h-0 flex-1 list-none p-0"
           data={rows}
           keyExtractor={(row) => row.key}
           estimatedItemSize={32}
