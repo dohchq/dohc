@@ -1069,8 +1069,9 @@ export function createGraphRenderer(
           const pad = pill ? 6 : 0,
             vPad = pill ? 1 : 0,
             inner = isPill ? PILL_GLYPH + w + PILL_GAP + kindW : w;
-          left = sx(i) - inner / 2 - pad;
           boxW = inner + pad * 2;
+          left = sx(i) - boxW / 2;
+          if (isPill) left = Math.max(2, Math.min(width - 2 - boxW, left));
           top = candidate;
           if (
             left < 2 ||

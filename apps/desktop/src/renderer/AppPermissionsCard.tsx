@@ -504,6 +504,13 @@ export function AppAccessSummary({
                   : "It can send what it receives to other websites."}
               </span>
             </p>
+            {failure ? (
+              <div role="alert" className="border-t border-line px-1">
+                <RetryRow testId="app-access-retry" onRetry={onRetry}>
+                  {failure}
+                </RetryRow>
+              </div>
+            ) : null}
           </>
         ) : failed ? (
           <div role={failure ? "alert" : undefined}>

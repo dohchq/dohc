@@ -16,6 +16,7 @@ import {
   type LucideIcon,
 } from "lucide-react";
 import type { AppDatasetCapability } from "@dohc/security-contract/dataset";
+import { appTitleFromRoot } from "@dohc/workspace-core/app-source";
 import { secretPrefixLabel } from "@dohc/security-contract/secret-prefix";
 import type { RelayShareLinkRow, SyncStatusResult } from "../ipc/bridgeContract";
 import {
@@ -473,7 +474,8 @@ function PublicationDialog(
     setLocalReload((value) => value + 1);
     props.onLocalChange?.();
   };
-  const title = props.title || props.appRoot.split("/").pop() || props.appRoot;
+  const folder = props.appRoot.split("/").pop() || props.appRoot;
+  const title = props.title || folder;
 
   useEffect(() => {
     (prepared ? reviewHeading.current : heading.current)?.focus();
@@ -673,11 +675,7 @@ function PublicationDialog(
         source = checked;
       } catch (error) {
         if (!current) return;
-        if (approval)
-          report.current(sourceCheckFailed, error, () => {
-            if (alive.current) setLocalReload((value) => value + 1);
-            else props.onReopen();
-          });
+        if (approval) setLocalFailure(ipcErrorMessage(error, sourceCheckFailed));
       }
       const listed =
         versionId === "main"
@@ -1565,6 +1563,11 @@ function PublicationDialog(
               <X size={14} aria-hidden />
             </IconButton>
             <div className="col-span-2 col-start-2 mt-1 flex min-w-0 items-center gap-3 text-[12px] text-muted empty:hidden">
+              {title !== folder && title !== appTitleFromRoot(props.appRoot) ? (
+                <span className="min-w-0 truncate" title={props.appRoot}>
+                  {folder}
+                </span>
+              ) : null}
               {props.version ? (
                 <>
                   <span
@@ -1729,9 +1732,9 @@ function PublicationDialog(
                 failed={localReview.status === "failed" || candidateState === "failed"}
                 failure={localFailure}
                 onRetry={() =>
-                  localReview.status === "failed"
-                    ? setLocalReload((value) => value + 1)
-                    : retryPreparation()
+                  candidateState === "failed"
+                    ? retryPreparation()
+                    : setLocalReload((value) => value + 1)
                 }
               />
               {showLinks ? (

@@ -120,7 +120,7 @@ test("an app folder an earlier build named New app opens once renamed", async ()
     await appRow(page, "New app").click();
     await page.getByTestId("app-view-review").filter({ visible: true }).click();
     const review = page.getByTestId("app-publication-dialog");
-    await expect(page.getByTestId("notice-toasts")).toContainText(
+    await expect(review.getByRole("alert")).toContainText(
       "Rename the folder New app without spaces or symbols, such as new-app",
       { timeout: 60_000 },
     );
