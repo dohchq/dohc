@@ -1,6 +1,13 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, within } from "@testing-library/react";
+import { cleanup, fireEvent, render, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { LinksConnectionsResult } from "../../../../../packages/workspace-contracts/src/links";
+import { parseAutomationsFile } from "../../../../../packages/workspace-contracts/src/automations";
+import { DEMO_APPS, demoAppDatasets } from "../../../../site/src/demoApps";
+import { demoCollectionAt } from "../../../../site/src/demoCollection";
+import { seedDemoChat } from "../../../../site/src/demoChat";
+import { demoConnections } from "../../../../site/src/demoDesktopBridge";
+import { DEMO_AUTOMATIONS, GUESTS_AUTOMATIONS } from "../../../../site/src/demoWorkspace";
 import { ProductDemo } from "../../../../site/src/ProductDemo";
 
 // jsdom has no IndexedDB, so the demo would warn that this browser cannot
@@ -10,6 +17,33 @@ vi.hoisted(() => {
 });
 
 vi.mock("../editor/MarkdownEditor", () => ({ MarkdownEditor: () => null }));
+// The site's build bundles each demo app; this test only needs the frame.
+vi.mock("../../../../site/src/demoAppBundles", () => ({
+  loadDemoAppBundle: async () => ({ script: "", style: "" }),
+}));
+
+// Records each bridge method a view asks for that the demo bridge lacks. One
+// proxy per bridge, since views key their stores by the bridge they read.
+const missing = new Set<string>();
+vi.hoisted(() => {
+  let proxy: object | undefined;
+  Object.defineProperty(window, "dohcDesktop", {
+    configurable: true,
+    set: (bridge: object | undefined) => {
+      proxy =
+        bridge &&
+        new Proxy(bridge, {
+          get(target, key) {
+            if (typeof key === "string" && !(key in target))
+              (globalThis as { demoMissing?: Set<string> }).demoMissing?.add(key);
+            return Reflect.get(target, key);
+          },
+        });
+    },
+    get: () => proxy,
+  });
+});
+(globalThis as { demoMissing?: Set<string> }).demoMissing = missing;
 
 beforeEach(() => {
   localStorage.clear();
@@ -62,4 +96,59 @@ it("keeps a demo Explorer collision in Notices after the toast closes", async ()
   expect(demo.queryByText("A folder already exists at Budget.md")).toBeNull();
   expect(demo.getByRole("button", { name: "Notices" })).toBeTruthy();
   host.remove();
+});
+
+it("opens every view, a Group, the Graph tab, the Collection, and the app on the demo bridge", async () => {
+  missing.clear();
+  const host = document.createElement("div");
+  document.body.append(host);
+  const shadow = host.attachShadow({ mode: "open" });
+  const container = document.createElement("div");
+  shadow.append(container);
+  render(<ProductDemo />, { container });
+  const demo = within(container);
+  const rail = within(demo.getByRole("navigation", { name: "Activity bar" }));
+  const show = (name: string) =>
+    fireEvent.click(rail.getByRole("button", { name: new RegExp(`^${name}`) }));
+
+  // Chats lists its posts in a virtual list, which jsdom gives no room to.
+  show("Chats");
+  fireEvent.click(await demo.findByText("bookings"));
+  expect(await demo.findByPlaceholderText("What's happening in #bookings?")).toBeTruthy();
+  show("Search");
+  show("History");
+  show("Graph");
+  fireEvent.click(await demo.findByTestId("graph-open-tab"));
+  await waitFor(() =>
+    expect(demo.getAllByRole("tab", { name: /Graph/ }).length).toBeGreaterThan(0),
+  );
+  fireEvent.pointerDown(demo.getByRole("tab", { name: /Guests/ }), { button: 0 });
+  expect((await demo.findAllByText("Arrives")).length).toBeGreaterThan(0);
+  fireEvent.pointerDown(demo.getByRole("tab", { name: /Trip planner/ }), { button: 0 });
+  await waitFor(() => expect(container.querySelector("iframe[title='Trip planner']")).toBeTruthy());
+
+  expect([...missing]).toEqual([]);
+  host.remove();
+});
+
+it("writes its automations, app bindings, and Graph connections as dohc reads them", () => {
+  const parsed = parseAutomationsFile(GUESTS_AUTOMATIONS);
+  expect(parsed.status).toBe("read");
+  const entries = parsed.status === "read" ? parsed.entries : [];
+  expect(entries.map((entry) => entry.status)).toEqual(DEMO_AUTOMATIONS.map(() => "valid"));
+  for (const [index, automation] of DEMO_AUTOMATIONS.entries()) {
+    const entry = entries[index]!;
+    expect(entry.status === "valid" && entry.automation).toMatchObject({
+      id: automation.id,
+      name: automation.name,
+      when: { kind: "field-changed", field: automation.field },
+      do: [{ kind: "post", text: automation.post, group: automation.group }],
+    });
+  }
+  for (const app of DEMO_APPS)
+    for (const use of demoAppDatasets(app)) {
+      const names = demoCollectionAt(use.datasetPath).description.operations.map((op) => op.name);
+      expect(names).toEqual(expect.arrayContaining(use.operations));
+    }
+  expect(() => LinksConnectionsResult.parse(demoConnections(seedDemoChat(0)))).not.toThrow();
 });

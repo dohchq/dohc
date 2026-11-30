@@ -9,6 +9,32 @@ import type {
   WorkspaceActivityEvent,
 } from "../../desktop/src/ipc/bridgeContract";
 import { explorerMenuEntries } from "../../desktop/src/workspaces/explorerMenu";
+import type { LinksConnectionsResult } from "../../../packages/workspace-contracts/src/links";
+import { DEMO_APPS, demoAppDatasets } from "./demoApps";
+import {
+  demoChannelRecords,
+  demoFeed,
+  demoFileThreadRecords,
+  demoMentions,
+  demoMessageRecord,
+  demoReactionRecord,
+  demoThreadMessages,
+  demoThreadRecord,
+  findDemoThread,
+  postDemoMessage,
+  reactDemoMessage,
+  readDemoThread,
+  type DemoChat,
+} from "./demoChat";
+import { DEMO_COLLECTIONS, demoCollectionAt } from "./demoCollection";
+import {
+  commitDemo,
+  DEMO_ASSET_DATABASE,
+  DEMO_WORKSPACE_ID,
+  getDemoState,
+  subscribeDemo,
+} from "./demoStore";
+import { DEMO_AUTOMATIONS } from "./demoWorkspace";
 import {
   collectWorkspacePaths,
   resolveDemoWikilink,
@@ -50,10 +76,9 @@ const deleteUndos = new Map<string, () => Promise<UndoResult>>();
 const searchListeners = new Set<(batch: SearchResultsEvent) => void>();
 const activityListeners = new Set<(event: WorkspaceActivityEvent) => void>();
 const assetUrls = new Map<string, string>();
-const ASSET_DB_NAME = "dohc-marketing-demo";
+const ASSET_DB_NAME = DEMO_ASSET_DATABASE;
 const ASSET_STORE_NAME = "workspace-assets";
 export const DEMO_ASSET_PERSISTENCE_EVENT = "dohc-demo-asset-persistence-unavailable";
-const now = Date.now();
 let assetPersistenceAvailable = typeof window !== "undefined" && "indexedDB" in window;
 
 type StoredDemoAsset = {
@@ -287,6 +312,10 @@ type DemoDesktopBridge = Pick<
   | "leaveSharedChannel"
   | "revokeRelayShare"
   | "exportDocumentFile"
+  | "releaseChannel"
+  | "listChatBookmarks"
+  | "saveChatBookmark"
+  | "chatFileMentionsPage"
 > & {
   deleteWorkspacePath: (
     payload: Parameters<DohcDesktopBridge["deleteWorkspacePath"]>[0],
@@ -365,128 +394,6 @@ export function searchDemoDocuments(
   return entries;
 }
 
-type DemoAuthor = "you" | "sam" | "priya" | "agent";
-
-const AUTHORS: Record<DemoAuthor, { name: string; kind: "human" | "agent" }> = {
-  you: { name: "You", kind: "human" },
-  sam: { name: "Sam", kind: "human" },
-  priya: { name: "Priya", kind: "human" },
-  agent: { name: "Your agent", kind: "agent" },
-};
-
-type DemoPost = { author: DemoAuthor; body: string; ageMs: number };
-
-const THREADS: Record<string, DemoPost[]> = {
-  "channel-trip": [
-    {
-      author: "sam",
-      body: "Who's sorting the Sintra cottage? It goes fast on weekends.",
-      ageMs: 5_400_000,
-    },
-    {
-      author: "priya",
-      body: "I'll book it tonight. Jonas and I are in it, so I put us both in Guests.",
-      ageMs: 4_800_000,
-    },
-    {
-      author: "you",
-      body: "Thanks! Mei still needs a room. I left her as Not booked.",
-      ageMs: 600_000,
-    },
-  ],
-  "channel-bookings": [
-    {
-      author: "you",
-      body: "Flat's booked for the 14th to the 17th. Deposit is in Budget.",
-      ageMs: 86_400_000,
-    },
-    { author: "sam", body: "Paid my share. Ticked it in Guests.", ageMs: 80_000_000 },
-  ],
-  "channel-agent": [
-    {
-      author: "you",
-      body: "Make us a small app with each day's times from the Days pages, and a way to split costs.",
-      ageMs: 3_900_000,
-    },
-    {
-      author: "agent",
-      body: "Done. It's in trip-planner/index.html, so it shows as Trip planner under Apps. It has the three days from the Days pages and a cost splitter for five people.",
-      ageMs: 3_600_000,
-    },
-  ],
-  "file-budget": [{ author: "sam", body: "Who still owes a deposit?", ageMs: 7_200_000 }],
-};
-
-function channel(id: string, name: string, kind: "channel" | "agent" = "channel") {
-  return {
-    id,
-    name,
-    slug: name.toLocaleLowerCase().replace(/\s+/g, "-"),
-    kind,
-    createdAtMs: now - 86_400_000,
-    updatedAtMs: now - 120_000,
-    threadCount: 1,
-    unreadCount: kind === "agent" ? 1 : 0,
-  } as const;
-}
-
-function presentation(author: DemoAuthor) {
-  return { group: `demo-${author}`, hue: null, self: author === "you" };
-}
-
-function thread(channelId: string, posts: readonly DemoPost[]) {
-  const opening = posts[0] ?? { author: "you" as const, body: "", ageMs: 0 };
-  const last = posts.at(-1) ?? opening;
-  return {
-    id: `thread-${channelId}`,
-    title: opening.body,
-    createdAtMs: now - opening.ageMs,
-    updatedAtMs: now - last.ageMs,
-    channelId,
-    messageCount: posts.length,
-    lastReadSequence: channelId === "channel-agent" ? posts.length - 1 : posts.length,
-    unreadCount: channelId === "channel-agent" ? 1 : 0,
-    openDecisionCount: 0,
-    openingMessage: {
-      presentation: presentation(opening.author),
-      id: `message-${channelId}-0`,
-      authorKind: AUTHORS[opening.author].kind,
-      authorDisplayName: AUTHORS[opening.author].name,
-      bodySnippet: opening.body,
-      createdAtMs: now - opening.ageMs,
-      reactions: [],
-    },
-  };
-}
-
-function message(threadId: string, id: string, post: DemoPost) {
-  return {
-    presentation: presentation(post.author),
-    id,
-    threadId,
-    authorKind: AUTHORS[post.author].kind,
-    authorDisplayName: AUTHORS[post.author].name,
-    body: post.body,
-    createdAtMs: now - post.ageMs,
-  };
-}
-
-function feedItem(key: string, listed: ReturnType<typeof channel>) {
-  const posts = THREADS[key] ?? [];
-  const { id, title, createdAtMs, updatedAtMs } = thread(key, posts);
-  return {
-    message: message(id, `message-${key}-0`, posts[0] ?? yourPost(title)),
-    thread: { id, title, createdAtMs, updatedAtMs },
-    channel: { id: listed.id, name: listed.name, slug: listed.slug, kind: listed.kind },
-    reactions: [],
-    matchedBy: [],
-  };
-}
-
-function yourPost(body: string): DemoPost {
-  return { author: "you", body, ageMs: 0 };
-}
-
 const WIKILINK = /\[\[([^[\]|#\n]+)(?:[#|][^[\]\n]*)?\]\]/g;
 
 export function demoLinkEdges(documents: readonly DemoBridgeDocument[]) {
@@ -501,6 +408,56 @@ export function demoLinkEdges(documents: readonly DemoBridgeDocument[]) {
     }
   }
   return entries;
+}
+
+/** The workspace's Collections, apps, automations, and Groups, as the desktop's Graph reads them. */
+export function demoConnections(chat: DemoChat): LinksConnectionsResult {
+  const nodes: LinksConnectionsResult["nodes"] = DEMO_COLLECTIONS.map((collection) => ({
+    id: `dataset:${collection.path}`,
+    kind: "dataset",
+    path: collection.path,
+    datasetId: collection.description.datasetId,
+    title: collection.description.name,
+    firstTableId: collection.tableId,
+  }));
+  const edges: LinksConnectionsResult["edges"] = [];
+  for (const automation of DEMO_AUTOMATIONS) {
+    const datasetId = demoCollectionAt(automation.datasetPath).description.datasetId;
+    // collectionAutomationId in packages/automation-executor.
+    const automationId = `collection:${datasetId}#${automation.id}`;
+    const id = `automation:${automationId}`;
+    nodes.push({
+      id,
+      kind: "automation",
+      path: automation.path,
+      automationId,
+      title: automation.name,
+      enabled: true,
+    });
+    edges.push({
+      source: `dataset:${automation.datasetPath}`,
+      target: id,
+      kind: "automation-trigger",
+    });
+    const channel = chat.channels.find((each) => each.name === automation.group);
+    if (!channel) continue;
+    const group = `group:${channel.id}`;
+    if (!nodes.some((node) => node.id === group))
+      nodes.push({ id: group, kind: "group", channelId: channel.id, title: channel.name });
+    edges.push({ source: id, target: group, kind: "automation-action" });
+  }
+  for (const app of DEMO_APPS) {
+    const id = `app:${app.root}`;
+    nodes.push({ id, kind: "app", path: app.root, title: app.title, entryPath: app.entryPath });
+    for (const use of demoAppDatasets(app))
+      edges.push({
+        source: id,
+        target: `dataset:${use.datasetPath}`,
+        kind: "app-uses-data",
+        approval: "approved",
+      });
+  }
+  return { scope: "workspace", nodes, edges, records: [], complete: true, mountsCovered: true };
 }
 
 function holdsFixed(fixedPaths: readonly string[], path: string): boolean {
@@ -609,8 +566,26 @@ const DEMO_PLATFORM = /Mac|iP(hone|[oa]d)/.test(navigator.platform)
     ? "win32"
     : "linux";
 
+const viewerAuthorId = "demo-user";
+const chat = () => getDemoState().chat;
+function changeChat<T>(change: (current: DemoChat) => { chat: DemoChat; value: T }): T {
+  let value: T | undefined;
+  commitDemo((latest) => {
+    const changed = change(latest.chat);
+    value = changed.value;
+    return changed.chat === latest.chat ? latest : { ...latest, chat: changed.chat };
+  });
+  return value as T;
+}
+
+// Every change to the workspace reaches the desktop's views as activity.
+subscribeDemo(() => {
+  for (const listener of activityListeners) listener({ workspaceId: DEMO_WORKSPACE_ID });
+});
+
 const demoBridge = {
   platform: DEMO_PLATFORM,
+  releaseChannel: "latest" as const,
   onLocalAppsChanged() {
     return () => undefined;
   },
@@ -636,14 +611,7 @@ const demoBridge = {
   },
   async cancelWorkspaceSearch() {},
   async linksConnections() {
-    return {
-      scope: "workspace" as const,
-      nodes: [],
-      edges: [],
-      records: [],
-      complete: true,
-      mountsCovered: true,
-    };
+    return demoConnections(chat());
   },
   async linksEdges() {
     // Explicit sample data for the demo, independent of the engine index.
@@ -681,8 +649,6 @@ const demoBridge = {
       ...context.documents,
       { path: payload.relativePath, title: payload.relativePath, body: "" },
     ];
-    // The demo is single-workspace; the payload-free global ping suffices.
-    activityListeners.forEach((listener) => listener({}));
     return { path: payload.relativePath };
   },
   async createWorkspaceFolder(payload: { relativePath: string }) {
@@ -811,22 +777,7 @@ const demoBridge = {
     return () => {};
   },
   async listChatChannels() {
-    return {
-      channels: [
-        channel("channel-agent", "Your agent", "agent"),
-        channel("channel-trip", "lisbon-trip"),
-        channel("channel-bookings", "bookings"),
-      ],
-      fileThreads: [
-        {
-          id: "thread-file-budget",
-          title: "Who still owes a deposit?",
-          createdAtMs: now - 7_200_000,
-          updatedAtMs: now - 7_200_000,
-          path: "Budget.md",
-        },
-      ],
-    };
+    return { channels: demoChannelRecords(chat()), fileThreads: demoFileThreadRecords(chat()) };
   },
   async listChatChannelShares(payload: { channelWireIds: readonly string[] }) {
     return {
@@ -846,41 +797,81 @@ const demoBridge = {
     return { status: "refused" as const };
   },
   async listPersonalChatFeed() {
-    return {
-      items: [
-        feedItem("channel-trip", channel("channel-trip", "lisbon-trip")),
-        feedItem("channel-bookings", channel("channel-bookings", "bookings")),
-      ],
-    };
+    return { items: demoFeed(chat()) };
   },
   onDirectChanged() {
     return () => {};
   },
   async listChannelThreads(payload: { channelId: string }) {
+    const current = chat();
     return {
-      threads: [thread(payload.channelId, THREADS[payload.channelId] ?? [])],
-      viewerAuthorId: "demo-user",
+      threads: current.threads
+        .filter((thread) => thread.channelId === payload.channelId)
+        .map((thread) => demoThreadRecord(current, thread)),
+      viewerAuthorId,
     };
   },
-  async getChatThreadRevision() {
-    return { revision: 1 };
+  async getChatThreadRevision(payload: { threadId: string }) {
+    return { revision: findDemoThread(chat(), payload.threadId).revision };
   },
   async listChatMessages(payload: { threadId: string }) {
-    const posts = THREADS[payload.threadId.replace(/^thread-/, "")] ?? [];
-    return {
-      messages: posts.map((post, index) =>
-        message(payload.threadId, `message-${payload.threadId.slice(7)}-${index}`, post),
-      ),
-    };
+    return { messages: demoThreadMessages(chat(), payload.threadId).map(demoMessageRecord) };
   },
-  async listChatReactions() {
-    return { reactions: [], viewerAuthorId: "demo-user" };
+  async listChatReactions(payload: { threadId: string }) {
+    return {
+      reactions: chat()
+        .reactions.filter((each) => each.threadId === payload.threadId)
+        .map((each) => demoReactionRecord(each.threadId, each.messageId, each.emoji, "added")),
+      viewerAuthorId,
+    };
   },
   async listChatThreadDecisions() {
     return { decisions: [] };
   },
-  async listChatThreadAttachments() {
-    return { attachments: [] };
+  async listChatThreadAttachments(payload: { threadId: string }) {
+    return { attachments: demoMentions(chat(), payload.threadId).map((each) => each.attachment) };
+  },
+  async chatFileMentionsPage() {
+    const current = chat();
+    return {
+      versionId: "main",
+      subject: null,
+      entries: demoMentions(current).map(({ entry, attachment }) => {
+        const thread = findDemoThread(current, entry.threadId);
+        const channel = current.channels.find((each) => each.id === thread.channelId);
+        const { id, title, createdAtMs, updatedAtMs } = demoThreadRecord(current, thread);
+        return {
+          attachment,
+          message: {
+            id: entry.id,
+            authorDisplayName: demoMessageRecord(entry).authorDisplayName,
+            preview: entry.body.slice(0, 960),
+            createdAtMs: entry.createdAtMs,
+          },
+          thread: { id, title, createdAtMs, updatedAtMs },
+          ...(channel
+            ? {
+                channelId: channel.id,
+                channelName: channel.name,
+                channelSlug: channel.name,
+                channelKind: "channel" as const,
+              }
+            : {}),
+        };
+      }),
+      unchecked: [],
+      complete: true,
+      indexBuilding: false,
+      mountsCovered: true,
+      sharedChannelRowsUncovered: 0,
+      nextCursor: null,
+    };
+  },
+  async listChatBookmarks() {
+    return { bookmarks: [] };
+  },
+  async saveChatBookmark(): Promise<never> {
+    throw new Error("Bookmarks are kept in the dohc app. This page doesn't save them.");
   },
   async chatRunRecordsForThread() {
     return { runs: {} };
@@ -894,40 +885,63 @@ const demoBridge = {
   onChatDispatchPaused() {
     return () => {};
   },
-  async markChatThreadRead() {
-    return { lastReadSequence: 2, revision: 1 };
+  async markChatThreadRead(payload: { threadId: string }) {
+    return changeChat((current) => {
+      const next = readDemoThread(current, payload.threadId);
+      const thread = findDemoThread(next, payload.threadId);
+      return { chat: next, value: { lastReadSequence: thread.read, revision: thread.revision } };
+    });
   },
-  async createChatChannel(payload: { name: string }) {
-    return { channel: channel(`channel-${Date.now()}`, payload.name) };
+  async createChatChannel(): Promise<never> {
+    throw new Error("Groups are made in the dohc app. This page keeps the two it has.");
   },
   async startChannelThread(payload: { channelId: string; body: string }) {
-    const post = yourPost(payload.body);
-    const nextThread = { ...thread(payload.channelId, [post]), id: `thread-new-${Date.now()}` };
-    return {
-      thread: nextThread,
-      message: message(nextThread.id, `message-${Date.now()}`, post),
-      viewerAuthorId: "demo-user",
-    };
+    return changeChat((current) => {
+      const posted = postDemoMessage(
+        current,
+        { channelId: payload.channelId },
+        "you",
+        payload.body,
+        Date.now(),
+      );
+      const thread = demoThreadRecord(posted.chat, findDemoThread(posted.chat, posted.threadId));
+      return {
+        chat: posted.chat,
+        value: { thread, message: demoMessageRecord(posted.message), viewerAuthorId },
+      };
+    });
   },
   async sendChatMessage(payload: { threadId: string; body: string }) {
-    return {
-      message: message(payload.threadId, `message-${Date.now()}`, yourPost(payload.body)),
-    };
+    return changeChat((current) => {
+      const posted = postDemoMessage(
+        current,
+        { threadId: payload.threadId },
+        "you",
+        payload.body,
+        Date.now(),
+      );
+      return { chat: posted.chat, value: { message: demoMessageRecord(posted.message) } };
+    });
   },
   async setChatReaction(payload: Parameters<DohcDesktopBridge["setChatReaction"]>[0]) {
-    return {
-      viewerAuthorId: "demo-user",
-      reaction: {
-        threadId: payload.threadId,
-        authorKind: "human" as const,
-        authorDisplayName: "You",
-        reactionId: `reaction-${payload.messageId}-${payload.emoji}`,
-        messageId: payload.messageId,
-        emoji: payload.emoji,
-        authorId: "demo-user",
-        state: payload.state,
+    return changeChat((current) => ({
+      chat: reactDemoMessage(
+        current,
+        payload.threadId,
+        payload.messageId,
+        payload.emoji,
+        payload.state === "added",
+      ),
+      value: {
+        viewerAuthorId,
+        reaction: demoReactionRecord(
+          payload.threadId,
+          payload.messageId,
+          payload.emoji,
+          payload.state,
+        ),
       },
-    };
+    }));
   },
   async stopAgentRun() {},
   async resumeThreadDispatch() {},

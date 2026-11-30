@@ -10,6 +10,7 @@ import {
   renderAllGeneratedPages,
   renderGeneratedPage,
 } from "./pages.ts";
+import { demoAppsPlugin } from "./demoAppsPlugin.ts";
 import { prefersMarkdown } from "./src/worker.ts";
 
 const REPO_ROOT = resolve(import.meta.dirname, "../..");
@@ -98,7 +99,12 @@ function dohcPagesPlugin(): Plugin {
 }
 
 export default defineConfig({
-  plugins: [react(), tailwindcss(), dohcPagesPlugin()],
+  plugins: [
+    react(),
+    tailwindcss(),
+    dohcPagesPlugin(),
+    demoAppsPlugin(import.meta.dirname, REPO_ROOT),
+  ],
   css: { postcss: { plugins: [shadowHostTokens] } },
   build: {
     rolldownOptions: {
