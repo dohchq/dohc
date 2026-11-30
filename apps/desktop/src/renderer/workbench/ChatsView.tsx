@@ -4434,7 +4434,7 @@ export function ChatsView(props: {
               {threadJoined?.ended ? endedGroupNotice(threadJoined) : lockedLineFor(nav.channel)}
             </ComposerNotice>
           ) : (
-            <div ref={threadComposerRef} className="mx-auto w-full max-w-[640px] pt-2">
+            <div ref={threadComposerRef} className="mx-auto w-full max-w-[640px] px-2 pt-2">
               <MentionComposer
                 inset="thread"
                 above={
@@ -4908,7 +4908,7 @@ export function ChatsView(props: {
                   : lockedLineFor(nav.channel)}
               </ComposerNotice>
             ) : (
-              <div className="mx-auto w-full max-w-[640px] shrink-0 pt-2">
+              <div className="mx-auto w-full max-w-[640px] shrink-0 px-2 pt-2">
                 <MentionComposer
                   inset="thread"
                   pinned
