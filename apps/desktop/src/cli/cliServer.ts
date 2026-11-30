@@ -3350,7 +3350,9 @@ async function dispatchUpdate(
       ok: false as const,
       reason: result.cancelled
         ? "A dohc window kept dohc open to protect unsaved work."
-        : (result.reason ?? result.state.message),
+        : [result.reason ?? result.state.message, result.state.installCommand]
+            .filter(Boolean)
+            .join(" "),
       state: result.state,
       ...(result.cancelled ? { cancelled: true } : {}),
     };

@@ -3175,9 +3175,6 @@ describe("CLI socket server", () => {
     ).toHaveLength(1);
   });
 
-  // A joined workspace: the person's view of a whole workspace someone else
-  // owns. Agents post in its Groups at Comment and Edit, as the person does,
-  // and every other write refuses with one reason.
   describe("device update verbs", () => {
     const ready = {
       status: "ready" as const,
@@ -3242,6 +3239,19 @@ describe("CLI socket server", () => {
           ok: false,
           cancelled: true,
           reason: "A dohc window kept dohc open to protect unsaved work.",
+        },
+      });
+      const installCommand = "sudo apt install '/tmp/dohc.deb'";
+      updates.install.mockResolvedValueOnce({
+        accepted: false,
+        reason: "Run this command in a terminal to install it.",
+        state: { ...ready, status: "error", installCommand },
+      });
+      expect(await send("updateRestart")).toMatchObject({
+        ok: true,
+        result: {
+          ok: false,
+          reason: `Run this command in a terminal to install it. ${installCommand}`,
         },
       });
     });
@@ -3323,6 +3333,9 @@ describe("CLI socket server", () => {
     });
   });
 
+  // A joined workspace: the person's view of a whole workspace someone else
+  // owns. Agents post in its Groups at Comment and Edit, as the person does,
+  // and every other write refuses with one reason.
   describe("in a joined workspace", () => {
     function joinAs(access: "view" | "comment" | "edit") {
       chatRow = {

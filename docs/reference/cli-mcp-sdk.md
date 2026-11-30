@@ -1237,7 +1237,7 @@ Returns `{ ok: true, deleted, skipped, failed, remaining: { count, bytes } } | {
 
 Check for a dohc desktop update, as the title bar's update button does. `state` names this dohc's `currentVersion` and `channel`, the `status`, the update's `version`, and a download's `percent`. `checked` is false when dohc did not ask the feed, because a check or download is already running, an update is ready, or this build does not update itself; `state` still says where it is. Call it again to follow a download, only while `status` is `downloading`. Owner only.
 
-Changes the workspace, so a shared view does not offer it.
+Updates the dohc app on this computer. Shared profiles do not offer this tool.
 
 No arguments.
 
@@ -1247,7 +1247,7 @@ Returns `{ ok: true, checked, state: { status, message, currentVersion?, channel
 
 Start downloading the dohc desktop update the last check found, as the update button's Download does. It returns once the download starts; follow it with dohc_check_for_update until `status` is `ready`. Refused when no update is available. Owner only.
 
-Changes the workspace, so a shared view does not offer it.
+Updates the dohc app on this computer. Shared profiles do not offer this tool.
 
 No arguments.
 
@@ -1257,7 +1257,7 @@ Returns `{ ok: true, state: { status, message, currentVersion?, channel?, canChe
 
 Restart dohc into the downloaded desktop update, as the update button's Restart does. Every dohc window must agree first, so unsaved work is never lost: a window with unsaved work asks its person, and `cancelled` is true when a window kept dohc open. It waits up to 45 seconds for that answer, then says dohc is still waiting. Refused unless `status` is `ready`. On success dohc quits and opens the new version, and this MCP server's connection to it ends. A window can still keep dohc open while it closes, so if dohc answers afterwards, it did not restart. Owner only.
 
-Changes the workspace, so a shared view does not offer it.
+Updates the dohc app on this computer. Shared profiles do not offer this tool.
 
 No arguments.
 

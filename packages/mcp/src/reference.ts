@@ -684,6 +684,12 @@ export async function mcpToolNames(shareAccess?: ShareAccess): Promise<string[]>
 // Why a shared view does not offer a tool that reads. Every other tool it
 // does not offer changes the workspace.
 const NOT_SHARED_READS: Record<string, string> = {
+  dohc_check_for_update:
+    "Updates the dohc app on this computer. Shared profiles do not offer this tool.",
+  dohc_download_update:
+    "Updates the dohc app on this computer. Shared profiles do not offer this tool.",
+  dohc_restart_to_update:
+    "Updates the dohc app on this computer. Shared profiles do not offer this tool.",
   dohc_wait_for_messages:
     "The agent inbox belongs to the owning workspace. Shared profiles do not offer this read.",
   dohc_read_operation:
