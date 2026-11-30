@@ -81,7 +81,7 @@ export const FolderChip = forwardRef<
       aria-describedby={props.errorId}
       disabled={props.disabled}
       onClick={props.onClick}
-      className={`group flex h-9 w-full items-center gap-2.5 rounded-md border bg-bg px-3 text-left transition-colors disabled:opacity-50 ${
+      className={`group flex h-9 w-full items-center gap-2 rounded-md border bg-bg px-3 text-left transition-colors disabled:opacity-50 ${
         props.errorId ? "border-danger" : "border-line hover:border-ink"
       }`}
     >

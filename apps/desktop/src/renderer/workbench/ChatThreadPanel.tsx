@@ -170,9 +170,7 @@ function RepliesLine(props: {
           />
         ))}
       </span>
-      <span className="shrink-0 font-semibold text-hue-blue">
-        {repliesLabel(props.replies.length)}
-      </span>
+      <span className="shrink-0 font-semibold text-ink">{repliesLabel(props.replies.length)}</span>
       <span className="truncate text-[12px] text-subtle">Last reply {when}</span>
     </button>
   );

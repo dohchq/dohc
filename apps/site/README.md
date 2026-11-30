@@ -56,8 +56,8 @@ workflow pins.
 
 ## Design
 
-Brand tokens mirror `packages/brand/src/tokens.css` (warm paper +
-graphite, almost monochrome). Fonts are bundled from Fontsource packages,
+The site keeps its own warm paper and graphite neutrals and shares the
+app's accent, which `apps/desktop/src/renderer/tokens.test.ts` checks. Fonts are bundled from Fontsource packages,
 with no external font requests. `styles.css` embeds `Inter`,
 `Source Serif 4`, and the handwriting face `Homemade Apple`. The demo
 loads `Inter` and `IBM Plex Mono` in `src/main.tsx` when it mounts.

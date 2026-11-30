@@ -68,7 +68,7 @@ type Place = { left: number; maxHeight: number; top?: number; bottom?: number; a
 export const MENU_FRAME =
   "dohc-popover overflow-y-auto overscroll-contain rounded-lg border border-line bg-panel p-1";
 /**
- * One row. The list-row ladder: hover 7%, and 14% for the current or checked
+ * One row. The list-row ladder: hover 5%, and 14% for the current or checked
  * row whatever has focus. A disabled row dims its icon and label, not the
  * row, so its fill and any second line keep their strength.
  */

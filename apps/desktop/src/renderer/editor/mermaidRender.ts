@@ -4,6 +4,7 @@ import {
   normalizeLanguage,
   stopEditorMouseEvent,
 } from "./pmHelpers";
+import { CSS_TOKEN_NAMES, palette, type ThemeTokens } from "../tokens";
 import { throughEdit } from "./widgetOwnership";
 
 import type { Node as ProseMirrorNode } from "@tiptap/pm/model";
@@ -296,21 +297,21 @@ function currentThemeName(): "light" | "dark" {
 
 /** Map dohc's warm-paper/graphite CSS tokens onto mermaid's `base` theme
  *  variables so diagrams read as part of the document instead of a
- *  default-mermaid insert. Falls back to the light-mode literals if a
+ *  default-mermaid insert. Falls back to the light palette if a
  *  custom property isn't resolvable (e.g. in a detached test DOM). */
 function readThemeVariables(): Record<string, string> {
   const styles = getComputedStyle(document.documentElement);
-  const token = (name: string, fallback: string) =>
-    styles.getPropertyValue(name).trim() || fallback;
+  const token = (key: keyof ThemeTokens) =>
+    styles.getPropertyValue(CSS_TOKEN_NAMES[key]).trim() || palette.light[key];
   return {
-    background: token("--dohc-bg", "#faf9f5"),
-    primaryColor: token("--dohc-panel-2", "#ebe8e0"),
-    primaryTextColor: token("--dohc-ink", "#1c1b18"),
-    primaryBorderColor: token("--dohc-line", "#e4e1d8"),
-    secondaryColor: token("--dohc-panel", "#f3f1ea"),
-    tertiaryColor: token("--dohc-panel", "#f3f1ea"),
-    lineColor: token("--dohc-muted", "#55524a"),
-    textColor: token("--dohc-ink", "#1c1b18"),
+    background: token("bg"),
+    primaryColor: token("panel2"),
+    primaryTextColor: token("ink"),
+    primaryBorderColor: token("line"),
+    secondaryColor: token("panel"),
+    tertiaryColor: token("panel"),
+    lineColor: token("muted"),
+    textColor: token("ink"),
   };
 }
 

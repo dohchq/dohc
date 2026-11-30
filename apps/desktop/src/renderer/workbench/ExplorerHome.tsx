@@ -739,6 +739,11 @@ export function ExplorerHome(props: ExplorerHomeProps) {
     const common = {
       row,
       picked: !selectionIsOpenRow && row.menu !== null && props.selection.has(row.menu.path),
+      pickedElsewhere:
+        row.open !== null &&
+        row.open === activePath &&
+        !selectionIsOpenRow &&
+        props.selection.size > 0,
       selectedNoteId,
       active: row.open !== null && row.open === activePath,
       tabbable: tabbableKey === row.key,
@@ -954,6 +959,8 @@ const HomeRow = memo(function HomeRow(props: {
   row: HomeRowModel;
   // In a selection an action would act on that is not just the open row.
   picked: boolean;
+  // Other rows are picked, so the open row gives the fill up to them.
+  pickedElsewhere: boolean;
   // The hidden "Selected" that describes a picked row.
   selectedNoteId: string;
   active: boolean;
@@ -985,9 +992,11 @@ const HomeRow = memo(function HomeRow(props: {
         ? "bg-success/16 text-ink"
         : "bg-line/35 text-ink"
     : picked
-      ? `bg-(--dohc-selection) text-ink${active ? " font-medium" : ""}`
+      ? `bg-selected text-ink${active ? " font-medium" : ""}`
       : active
-        ? "bg-selected font-medium text-ink"
+        ? props.pickedElsewhere
+          ? "font-medium text-ink hover:bg-hover"
+          : "bg-selected font-medium text-ink"
         : notVersioned
           ? "text-subtle hover:bg-hover hover:text-muted"
           : "text-muted hover:bg-hover hover:text-ink";
@@ -1013,7 +1022,7 @@ const HomeRow = memo(function HomeRow(props: {
         onPointerEnter={reached ? undefined : () => setReached(true)}
         className={`group relative flex items-center rounded-md transition-colors duration-75 ${cause ? "" : "h-7"} ${fill}`}
       >
-        {!props.dropKind && picked && active ? (
+        {!props.dropKind && props.pickedElsewhere && active ? (
           <span
             aria-hidden
             data-testid="home-row-open-edge"

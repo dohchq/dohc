@@ -110,6 +110,32 @@ Don't add a new place.
 - Keep the global focus halo and `dohc-focus-row`. Draw no focus ring of your own.
 - Body text needs 4.5:1 contrast. Decorative text and focus marks need 3:1.
 
+## Not generated
+
+A screen looks generated when common defaults arrive together, or when it disagrees with the screen beside it. This list is a floor. Meeting it does not make a screen designed.
+
+dohc's own tells, from its visual audit:
+
+- Hover and selected that look alike. Blue on rows or links. Blue marks find matches only.
+- A file's name with `.md` in some places and not others. Two icons for one kind of thing.
+- Sparkles or any other decoration on agent things.
+- A dashed empty box, or the logo used as filler.
+- A colored stripe down the left edge of a box.
+- Two shortcut formats. Command names such as `View: Explorer`.
+- Engine output shown as the person's work: raw YAML, `id:` lines, `Live edit`, the same bold time on every row.
+- Serif or italics in chrome. Uppercase or letter-spaced labels. `·` strings of facts.
+- Color on a normal state. A dot and a fill on the same mark. A pill for every fact.
+
+Before a screen ships, capture it in both themes and check:
+
+1. At 25% zoom, the screen's one job still stands out, and the chrome is quieter than the work.
+2. Beside its neighbors, its radii, gaps, row heights, and type sizes agree.
+3. It groups with space and type, not boxes. No card sits in a card.
+4. Every part comes from `controls.md`, `ui/controls.tsx`, or `ui/recipes.tsx`.
+5. Numbers in a column are grouped, tabular, and right-aligned.
+6. Its empty, loading, and error states look like the rest of the screen.
+7. Nothing on it would look the same in any other app.
+
 ## Redesigns
 
 - Finish one section before you redesign the rest.

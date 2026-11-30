@@ -14,9 +14,6 @@
     },
     "apps/desktop/src/renderer/editor/mathRender.ts": {
       "raw-hex": 1
-    },
-    "apps/desktop/src/renderer/editor/mermaidRender.ts": {
-      "raw-hex": 8
     }
   }
 }

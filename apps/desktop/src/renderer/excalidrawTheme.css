@@ -37,7 +37,7 @@
   --color-surface-lowest: var(--dohc-bg);
   --color-surface-low: var(--dohc-panel-2);
   --color-surface-mid: var(--dohc-panel-2);
-  --color-surface-high: color-mix(in srgb, var(--dohc-ink) 7%, var(--dohc-panel));
+  --color-surface-high: color-mix(in srgb, var(--dohc-ink) 5%, var(--dohc-panel));
   --color-on-surface: var(--dohc-ink);
   --button-hover-bg: var(--dohc-hover);
   --border-radius-lg: 8px;

@@ -50,13 +50,13 @@ describe("the surface ladder", () => {
 });
 
 describe("state fills", () => {
-  it("are 7% hover and 14% selected in both themes, and a 40% or 65% scrim", () => {
+  it("are 5% hover and 14% selected in both themes, and a warm scrim", () => {
     for (const mode of ["light", "dark"] as const) {
-      expect(inkAlpha(palette[mode].hover, "hover")).toBe(0.07);
+      expect(inkAlpha(palette[mode].hover, "hover")).toBe(0.05);
       expect(inkAlpha(palette[mode].selected, "selected")).toBe(0.14);
     }
-    expect(palette.light.scrim).toBe("rgba(0, 0, 0, 0.40)");
-    expect(palette.dark.scrim).toBe("rgba(0, 0, 0, 0.65)");
+    expect(palette.light.scrim).toBe("rgba(28, 27, 24, 0.32)");
+    expect(palette.dark.scrim).toBe("rgba(10, 9, 8, 0.56)");
   });
 
   // A skeleton bar is not a selection, so it keeps 11% when the selected fill moves.
@@ -81,7 +81,7 @@ describe("state fills", () => {
         expect(
           contrast(hover, palette[mode][surface]),
           `hover on ${surface} (${mode})`,
-        ).toBeGreaterThanOrEqual(1.1);
+        ).toBeGreaterThanOrEqual(1.09);
         expect(
           contrast(selected, palette[mode][surface]),
           `selected on ${surface} (${mode})`,
@@ -89,7 +89,7 @@ describe("state fills", () => {
         expect(
           contrast(selected, hover),
           `selected vs hover on ${surface} (${mode})`,
-        ).toBeGreaterThanOrEqual(1.06);
+        ).toBeGreaterThanOrEqual(1.19);
       }
     }
   });
@@ -161,8 +161,9 @@ describe("WCAG AA contrast, both modes", () => {
     { fg: "match", bg: "bg", min: 3.0 },
     { fg: "match", bg: "panel", min: 3.0 },
     { fg: "match", bg: "panel2", min: 3.0 },
-    // A link in a document is body text in the match blue, on paper.
-    { fg: "match", bg: "bg", min: 4.5 },
+    // A link is body text in the accent, on paper and in chat's panel.
+    { fg: "accent", bg: "bg", min: 4.5 },
+    { fg: "accent", bg: "panel", min: 4.5 },
     // Paper-colored text sits ON the mark, at AA like any other text.
     { fg: "bg", bg: "match", min: 4.5 },
     // A primary button's label uses the paper color. The danger confirm has
@@ -181,18 +182,13 @@ describe("WCAG AA contrast, both modes", () => {
       }
     });
 
-    it(`${mode} text on the match tints is AA`, () => {
+    it(`${mode} text on the find match tint is AA`, () => {
       for (const surface of SURFACES) {
-        for (const [label, amount] of [
-          ["find match", 0.22],
-          ["atom", 0.1],
-        ] as const) {
-          const tint = mix(palette[mode].match, palette[mode][surface], amount);
-          expect(
-            contrast(palette[mode].ink, tint),
-            `ink on ${label}/${surface} (${mode})`,
-          ).toBeGreaterThanOrEqual(4.5);
-        }
+        const tint = mix(palette[mode].match, palette[mode][surface], 0.22);
+        expect(
+          contrast(palette[mode].ink, tint),
+          `ink on find match/${surface} (${mode})`,
+        ).toBeGreaterThanOrEqual(4.5);
       }
     });
 
@@ -214,6 +210,14 @@ describe("WCAG AA contrast, both modes", () => {
             `match on ${state}/${surface} (${mode})`,
           ).toBeGreaterThanOrEqual(3);
         }
+      }
+    });
+
+    it(`${mode} a status fill on paper keeps its words at AA (ui/recipes.tsx)`, () => {
+      for (const tone of ["success", "warning", "danger", "agent"] as const) {
+        const fill = mix(palette[mode][tone], palette[mode].bg, 0.08);
+        const ratio = contrast(palette[mode][tone], fill);
+        expect(ratio, `${tone} on its fill (${mode})`).toBeGreaterThanOrEqual(4.5);
       }
     });
 
@@ -390,6 +394,26 @@ describe("renderer rows use the full state fills", () => {
   });
 });
 
+it("marks only find matches in blue", () => {
+  const renderer = fileURLToPath(new URL(".", import.meta.url));
+  const blue = /--dohc-match|\b(?:bg|text|border|decoration)-match\b|bg-\(--dohc-selection\)/;
+  const allowed = new Set(["styles.css", join("workbench", "SearchView.tsx")]);
+  const offenders = (readdirSync(renderer, { recursive: true }) as string[]).filter(
+    (file) =>
+      /\.(tsx?|css)$/.test(file) &&
+      !/\.test\.tsx?$/.test(file) &&
+      !allowed.has(file) &&
+      file !== "tokens.ts" &&
+      blue.test(readFileSync(join(renderer, file), "utf8")),
+  );
+  expect(offenders).toEqual([]);
+  const css = readFileSync(join(renderer, "styles.css"), "utf8");
+  const otherRules = [...css.matchAll(/([^{}]+)\{[^}]*var\(--dohc-match\)[^}]*\}/g)]
+    .map(([, selector]) => selector!.trim())
+    .filter((selector) => !selector.includes("@theme") && !selector.includes("find-match"));
+  expect(otherRules).toEqual([]);
+});
+
 // The light-only document export carries a copy of the palette. The names it
 // spells are the tokens.ts keys, so a changed value must land in both. The
 // marketing demo's shadow root (apps/site) uses styles.css itself: its build
@@ -406,6 +430,112 @@ describe("copies of the palette mirror tokens.ts", () => {
   it("the site demo keeps no copy that could drift", () => {
     const css = readFileSync(new URL("../../../site/src/demo.css", import.meta.url), "utf8");
     expect(declarations(css).filter(([name]) => name in keyOf)).toEqual([]);
+  });
+
+  const firstBlock = (css: string, from: number) => css.slice(from, css.indexOf("}", from));
+  const COPIES = [
+    {
+      file: "../../../../packages/app-kit/src/tokens.css",
+      prefix: "--kit-",
+      dark: /@media \(prefers-color-scheme: dark\)/,
+      own: [
+        "panel",
+        "panel-2",
+        "line",
+        "subtle",
+        "focus",
+        "success",
+        "warning",
+        "danger",
+        "danger-fill",
+      ],
+      shared: ["bg", "ink", "muted", "accent", "scrim", "on-danger"],
+      lightOnly: ["hover", "selected", "skeleton"],
+    },
+    {
+      file: "../../../../services/share-web/viewer/src/styles.css",
+      prefix: "--viewer-",
+      dark: /@media \(prefers-color-scheme: dark\)/,
+      own: ["subtle"],
+      shared: [
+        "panel",
+        "panel-2",
+        "selected",
+        "hover",
+        "line",
+        "ink",
+        "muted",
+        "accent",
+        "agent",
+        "warning",
+        "danger",
+        "danger-tint",
+        "danger-fill",
+        "on-danger",
+        "skeleton",
+        "scrim",
+      ],
+      aliases: ["--viewer-link: var(--viewer-accent);"],
+    },
+    {
+      file: "../../../site/styles.css",
+      prefix: "--",
+      dark: /\[data-theme='dark'\] \{/,
+      own: ["bg", "panel", "panel-2", "line", "ink", "muted", "subtle"],
+      shared: ["accent"],
+    },
+    {
+      file: "../workspaces/datasetFormStyles.ts",
+      prefix: "--",
+      dark: /@media \(prefers-color-scheme: dark\)/,
+      own: [],
+      shared: ["bg", "panel", "ink", "muted", "line", "accent", "danger"],
+    },
+  ];
+
+  for (const copy of COPIES) {
+    it(copy.file.replace(/^(\.\.\/)+/, ""), () => {
+      const css = readFileSync(new URL(copy.file, import.meta.url), "utf8");
+      const darkAt = css.search(copy.dark);
+      expect(darkAt).toBeGreaterThan(0);
+      const checked = { light: [] as string[], dark: [] as string[] };
+      const blocks = {
+        light: firstBlock(css, css.indexOf(":root")),
+        dark: firstBlock(css, darkAt),
+      };
+      for (const [mode, block] of Object.entries(blocks) as ["light" | "dark", string][]) {
+        for (const [, name, value] of block.matchAll(/(--[a-z0-9-]+):\s*([^;]+);/g)) {
+          const role = name!.slice(copy.prefix.length);
+          const key = keyOf[`--dohc-${role}`];
+          if (!name!.startsWith(copy.prefix) || !key || copy.own.includes(role)) continue;
+          expect(
+            value!.trim().replaceAll(`var(${copy.prefix}`, "var(--dohc-"),
+            `${name} (${mode})`,
+          ).toBe(palette[mode][key]);
+          checked[mode].push(role);
+        }
+      }
+      expect(checked.light.toSorted()).toEqual(
+        [...copy.shared, ...(copy.lightOnly ?? [])].toSorted(),
+      );
+      expect(checked.dark.toSorted()).toEqual(copy.shared.toSorted());
+      for (const alias of copy.aliases ?? []) {
+        expect(blocks.light).toContain(alias);
+        expect(blocks.dark).toContain(alias);
+      }
+    });
+  }
+
+  it("the boot page", () => {
+    const html = readFileSync(new URL("./index.html", import.meta.url), "utf8");
+    const darkAt = html.indexOf("prefers-color-scheme: dark");
+    for (const [mode, part] of [
+      ["light", html.slice(0, darkAt)],
+      ["dark", html.slice(darkAt)],
+    ] as const) {
+      expect(part).toContain(`background: ${palette[mode].bg};`);
+      expect(part).toContain(`color: ${palette[mode].ink};`);
+    }
   });
 
   it("the document export", () => {
