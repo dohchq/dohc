@@ -144,7 +144,7 @@ test("general channel, composer-first chats, relaunch persistence, unread, searc
       .locator('[data-testid="search-result-group"]')
       .filter({ hasText: "The zeppelin-cadence report is ready." });
     await expect(chatGroup).toBeVisible({ timeout: 20_000 });
-    await expect(chatGroup.getByText("Chat", { exact: true })).toBeVisible();
+    await expect(chatGroup.getByTestId("search-group-toggle")).toContainText(", chat");
     await expect(chatGroup.getByTestId("search-result-row").first()).toBeVisible();
     for (const preview of await chatGroup.getByTestId("search-result-row").allTextContents()) {
       expect(preview).not.toMatch(/^#/);
