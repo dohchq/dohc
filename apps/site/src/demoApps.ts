@@ -1,3 +1,6 @@
+import settleUpManifest from "./demo-apps/settle-up/app.publish.json?raw";
+import settleUpSource from "./demo-apps/settle-up/main.tsx?raw";
+import settleUpStyle from "./demo-apps/settle-up/style.css?raw";
 import tripPlannerManifest from "./demo-apps/trip-planner/app.publish.json?raw";
 import tripPlannerSource from "./demo-apps/trip-planner/main.tsx?raw";
 import tripPlannerStyle from "./demo-apps/trip-planner/style.css?raw";
@@ -42,6 +45,11 @@ export const DEMO_APPS: readonly DemoApp[] = [
     "app.publish.json": tripPlannerManifest,
     "main.tsx": tripPlannerSource,
     "style.css": tripPlannerStyle,
+  }),
+  demoApp("settle-up", "Settle up", {
+    "app.publish.json": settleUpManifest,
+    "main.tsx": settleUpSource,
+    "style.css": settleUpStyle,
   }),
 ];
 

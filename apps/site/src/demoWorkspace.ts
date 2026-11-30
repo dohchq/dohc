@@ -9,7 +9,7 @@ export const DEMO_PAGES: readonly DemoPage[] = [
 title: Trip plan
 icon: 🧳
 ---
-Five of us, four days in Portugal, May 14 to 17. Who is coming and where they sleep is in Guests. Sam's agent made the Trip planner app from it.
+Five of us, four days in Portugal, May 14 to 17. Who is coming is in Guests, what we've booked is in Bookings, and shared costs are in Expenses. Sam's agent made the Trip planner and Settle up apps from them.
 
 ## Days
 
@@ -80,15 +80,11 @@ A slow day by the river before Mei arrives.
 title: Budget
 icon: 💶
 ---
-Shared costs, split evenly. The [[Trip plan]] has the bookings.
+Add each shared cost to Expenses as you pay it. Settle up works out who owes whom, so nobody keeps a spreadsheet.
 
-| Item | Cost | Paid by |
-| --- | --- | --- |
-| Alfama flat, 3 nights | €540 | You |
-| Sintra cottage, 1 night | €180 | Priya |
-| Pena Palace tickets | €100 | Jonas |
-
-Each person's share is €164.
+- Rooms and tickets are split between everyone who uses them.
+- Groceries are split between whoever is in the flat that night.
+- We settle up on the last evening. The [[Trip plan]] has the bookings.
 `,
   },
   {
@@ -107,8 +103,11 @@ icon: 🎒
 
 export const DEMO_PINNED_PAGES = ["Trip plan.md"];
 
-export const GUESTS_AUTOMATIONS_PATH = "guests/automations.yaml";
-export const GUESTS_AUTOMATIONS = `version: 1
+/** Each Collection's automations.yaml, as Explorer lists it. */
+export const DEMO_AUTOMATION_FILES: ReadonlyArray<{ path: string; text: string }> = [
+  {
+    path: "guests/automations.yaml",
+    text: `version: 1
 automations:
   - id: deposit-paid
     name: Tell bookings about a deposit
@@ -118,21 +117,47 @@ automations:
     do:
       - post: "{record.Name} paid the deposit."
         group: bookings
-`;
+`,
+  },
+  {
+    path: "bookings/automations.yaml",
+    text: `version: 1
+automations:
+  - id: booked
+    name: Tell the trip about a booking
+    when:
+      field-changed: Status
+      to: Booked
+    do:
+      - post: "{record.What} is booked."
+        group: lisbon-trip
+`,
+  },
+];
 
 /**
- * What GUESTS_AUTOMATIONS says, for the demo to run. A test reads the file
+ * What DEMO_AUTOMATION_FILES say, for the demo to run. A test reads each file
  * with dohc's parser and checks it says the same.
  */
 export const DEMO_AUTOMATIONS = [
   {
     datasetPath: "guests/dataset.json",
-    path: GUESTS_AUTOMATIONS_PATH,
+    path: "guests/automations.yaml",
     id: "deposit-paid",
     name: "Tell bookings about a deposit",
     field: "Paid",
     to: true,
     post: "{record.Name} paid the deposit.",
     group: "bookings",
+  },
+  {
+    datasetPath: "bookings/dataset.json",
+    path: "bookings/automations.yaml",
+    id: "booked",
+    name: "Tell the trip about a booking",
+    field: "Status",
+    to: "Booked",
+    post: "{record.What} is booked.",
+    group: "lisbon-trip",
   },
 ] as const;

@@ -1,0 +1,9 @@
+{
+  "version": 1,
+  "entryPath": "main.tsx",
+  "dataset": {
+    "kind": "dataset",
+    "datasetPath": "expenses/dataset.json",
+    "operations": ["list", "create"]
+  }
+}

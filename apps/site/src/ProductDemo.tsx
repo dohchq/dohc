@@ -61,6 +61,7 @@ import { DemoAppFrame } from "./DemoAppFrame";
 import { DEMO_APPS, type DemoApp } from "./demoApps";
 import { demoChannelRecords } from "./demoChat";
 import { DEMO_COLLECTIONS, type DemoCollection } from "./demoCollection";
+import { startDemoMoments } from "./demoScript";
 import { DEMO_PANEL_IDS, isDemoPanelId, type DemoPanelId } from "./demoPanels";
 import {
   configureDemoDesktopBridge,
@@ -83,8 +84,7 @@ import {
   DEMO_PAGES,
   DEMO_PINNED_PAGES,
   DEMO_WORKSPACE_NAME,
-  GUESTS_AUTOMATIONS,
-  GUESTS_AUTOMATIONS_PATH,
+  DEMO_AUTOMATION_FILES,
 } from "./demoWorkspace";
 import {
   collectWorkspacePaths,
@@ -129,7 +129,7 @@ const TAB_LABELS: ReadonlyMap<string, string> = new Map([
 const FIXED_FILES: ReadonlyMap<string, string> = new Map([
   ...DEMO_APPS.flatMap((app) => Object.entries(app.files)),
   ...DEMO_COLLECTIONS.map((collection) => [collection.path, ""] as const),
-  [GUESTS_AUTOMATIONS_PATH, GUESTS_AUTOMATIONS],
+  ...DEMO_AUTOMATION_FILES.map((file) => [file.path, file.text] as const),
 ]);
 const FIXED_PATHS = [...FIXED_FILES.keys()];
 const PAGE_SETTLE_MS = 800;
@@ -264,6 +264,8 @@ function ProductDemoWindow() {
   const [showSource, setShowSource] = useState(false);
   const [sourceText, setSourceText] = useState("");
   const editorRef = useRef<MarkdownEditorHandle>(null);
+  // The body this tab saved last, which its open editor already shows.
+  const ownSave = useRef<string | null>(null);
   const saveTimer = useRef<number | null>(null);
   const sessionOnly = useRef<keyof typeof SESSION_ONLY_MESSAGES | null>(null);
 
@@ -422,6 +424,7 @@ function ProductDemoWindow() {
   const storeDraft = useCallback(
     (path: string, markdown: string, create = false) => {
       let gone = false;
+      ownSave.current = parseFrontmatter(markdown).body;
       commitDemo((state) => {
         if (!create && state.pages[path] === undefined) {
           gone = true;
@@ -485,6 +488,43 @@ function ProductDemoWindow() {
     return () => {
       window.removeEventListener("pagehide", flush);
       flush();
+    };
+  }, []);
+
+  // An open page with no unsaved typing shows what another tab or a teammate saved.
+  const shownBody = useRef({ path: activePath, body: activeBody });
+  useEffect(() => {
+    const was = shownBody.current;
+    shownBody.current = { path: activePath, body: activeBody };
+    if (!pageOpen || was.path !== activePath || was.body === activeBody) return;
+    if (editorDirty.current || activeBody === ownSave.current) return;
+    editorRef.current?.replaceMarkdown(activeBody);
+  }, [activePath, activeBody, pageOpen]);
+
+  // The sample teammates' moments play while the demo is on screen and the
+  // visitor is not in the middle of a change.
+  useEffect(() => {
+    const root = windowRef.current;
+    if (!root || typeof IntersectionObserver === "undefined") return;
+    let visible = false;
+    let lastInput = 0;
+    const observer = new IntersectionObserver(([entry]) => {
+      visible = entry?.isIntersecting ?? false;
+    });
+    observer.observe(root);
+    const noteInput = () => {
+      lastInput = Date.now();
+    };
+    root.addEventListener("keydown", noteInput, true);
+    root.addEventListener("pointerdown", noteInput, true);
+    const stop = startDemoMoments(
+      () => visible && !document.hidden && !editorDirty.current && Date.now() - lastInput > 2_500,
+    );
+    return () => {
+      stop();
+      observer.disconnect();
+      root.removeEventListener("keydown", noteInput, true);
+      root.removeEventListener("pointerdown", noteInput, true);
     };
   }, []);
 

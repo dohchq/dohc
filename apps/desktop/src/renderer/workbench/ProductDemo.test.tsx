@@ -7,7 +7,7 @@ import { DEMO_APPS, demoAppDatasets } from "../../../../site/src/demoApps";
 import { demoCollectionAt } from "../../../../site/src/demoCollection";
 import { seedDemoChat } from "../../../../site/src/demoChat";
 import { demoConnections } from "../../../../site/src/demoDesktopBridge";
-import { DEMO_AUTOMATIONS, GUESTS_AUTOMATIONS } from "../../../../site/src/demoWorkspace";
+import { DEMO_AUTOMATIONS, DEMO_AUTOMATION_FILES } from "../../../../site/src/demoWorkspace";
 import { ProductDemo } from "../../../../site/src/ProductDemo";
 
 // jsdom has no IndexedDB, so the demo would warn that this browser cannot
@@ -149,12 +149,15 @@ it("opens every view, a Group, the Graph tab, the Collection, and the app on the
 });
 
 it("writes its automations, app bindings, and Graph connections as dohc reads them", () => {
-  const parsed = parseAutomationsFile(GUESTS_AUTOMATIONS);
-  expect(parsed.status).toBe("read");
-  const entries = parsed.status === "read" ? parsed.entries : [];
+  const entries = DEMO_AUTOMATION_FILES.flatMap((file) => {
+    const parsed = parseAutomationsFile(file.text);
+    expect(parsed.status).toBe("read");
+    return parsed.status === "read" ? parsed.entries : [];
+  });
   expect(entries.map((entry) => entry.status)).toEqual(DEMO_AUTOMATIONS.map(() => "valid"));
   for (const [index, automation] of DEMO_AUTOMATIONS.entries()) {
     const entry = entries[index]!;
+    expect(DEMO_AUTOMATION_FILES.find((file) => file.path === automation.path)).toBeTruthy();
     expect(entry.status === "valid" && entry.automation).toMatchObject({
       id: automation.id,
       name: automation.name,

@@ -98,6 +98,57 @@ describe("demo store", () => {
     expect(store.getDemoState().folders).toEqual(["Packing", "Tickets", "Maps"]);
   });
 
+  it("tells lisbon-trip when a booking moves to Booked", async () => {
+    const store = await freshStore();
+    const { BOOKINGS, demoFieldId, demoOperationId } = await import("./demoCollection");
+    const regaleira = store
+      .getDemoState()
+      .records[BOOKINGS.path]!.find(
+        (record) => record.values[demoFieldId(BOOKINGS, "What")] === "Quinta da Regaleira",
+      )!;
+    store.invokeDemoCollection(BOOKINGS.path, demoOperationId(BOOKINGS, "edit"), {
+      id: regaleira.id,
+      expectedVersion: regaleira.version,
+      values: { [demoFieldId(BOOKINGS, "Status")]: "Booked" },
+    });
+    const { chat } = store.getDemoState();
+    const posted = chat.messages.at(-1)!;
+    expect(posted.body).toBe("Quinta da Regaleira is booked.");
+    const thread = chat.threads.find((each) => each.id === posted.threadId)!;
+    expect(chat.channels.find((each) => each.id === thread.channelId)!.name).toBe("lisbon-trip");
+  });
+
+  it("plays each teammate moment once, and skips one the visitor got to first", async () => {
+    const store = await freshStore();
+    const { DEMO_MOMENTS } = await import("./demoScript");
+    const { BOOKINGS, demoFieldId } = await import("./demoCollection");
+    const STATUS = demoFieldId(BOOKINGS, "Status");
+    // The visitor books the cottage before Priya does.
+    store.commitDemo((state) => ({
+      ...state,
+      records: {
+        ...state.records,
+        [BOOKINGS.path]: state.records[BOOKINGS.path]!.map((record) =>
+          record.values[demoFieldId(BOOKINGS, "What")] === "Sintra cottage, 1 night"
+            ? { ...record, values: { ...record.values, [STATUS]: "Paid" } }
+            : record,
+        ),
+      },
+    }));
+    const messages = () => store.getDemoState().chat.messages.map((each) => each.body);
+    for (const [index, moment] of DEMO_MOMENTS.entries()) {
+      store.playDemoMoment(index, moment);
+      store.playDemoMoment(index, moment);
+    }
+    const state = store.getDemoState();
+    expect(state.played).toBe(DEMO_MOMENTS.length);
+    expect(messages()).not.toContain("Sintra cottage, 1 night is booked.");
+    expect(messages().filter((body) => body.startsWith("Booked! Sunday train"))).toHaveLength(1);
+    expect(state.pages["Days/Sintra train.md"]).toContain("08:41");
+    expect(state.pages["Days/Day 2 - Sintra.md"]).toContain("[[Sintra train]]");
+    expect(messages().at(-1)).toContain("@[Days/Sintra train.md]");
+  });
+
   it("settles quick writes to one page into one History moment", async () => {
     const store = await freshStore();
     const before = store.getDemoState().history.length;
