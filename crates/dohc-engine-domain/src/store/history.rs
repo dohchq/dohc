@@ -288,7 +288,7 @@ fn text_query(cursor: &HistoryCursor, limit: usize) -> (String, Vec<Box<dyn rusq
 
 fn relay_copy(local: &str, relay: &str) -> String {
     format!(
-        "{local}.metadata_origin='ydoc' AND COALESCE({local}.sync_record_only,0)=0 \
+        "CASE WHEN {local}.metadata_origin='ydoc' AND COALESCE({local}.sync_record_only,0)=0 \
          AND {local}.operation='write' \
          AND instr(COALESCE({local}.author_json,''),'\"kind\":\"unattributed\"')>0 \
          AND {relay}.sync_record_only=1 AND {relay}.operation='write' \
@@ -298,9 +298,9 @@ fn relay_copy(local: &str, relay: &str) -> String {
          AND {relay}.path={local}.path AND {relay}.before_present={local}.before_present \
          AND {relay}.payload_before_blob_sha256 IS {local}.payload_before_blob_sha256 \
          AND {relay}.payload_after_blob_sha256={local}.payload_after_blob_sha256 \
-         AND EXISTS (SELECT 1 FROM live_settlement_publication_admissions a \
+         THEN EXISTS (SELECT 1 FROM live_settlement_publication_admissions a \
              WHERE a.workspace_id={relay}.workspace_id AND a.moment_id={relay}.moment_id \
-             AND json_extract(a.admission_json,'$.status')='accepted')"
+             AND json_extract(a.admission_json,'$.status')='accepted') ELSE 0 END"
     )
 }
 
