@@ -439,7 +439,7 @@ describe("a History diff the rules hide", () => {
     const page = renderPage(read, restore);
     page.update({ tabPath: momentDiffTabPath("m-0") });
     await waitFor(() =>
-      expect(screen.getByTestId("engine-diff-title-open-file").textContent).toBe("notes/other.md"),
+      expect(screen.getByTestId("engine-diff-title-open-file").textContent).toBe("notes/other"),
     );
 
     page.update({ tabPath: momentDiffTabPath("m-1"), restoreRequested: true });

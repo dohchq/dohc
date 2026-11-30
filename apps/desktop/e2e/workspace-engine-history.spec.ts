@@ -49,10 +49,14 @@ test("a workspace shows engine moments and restores a file end-to-end", async ()
     await writeWorkspaceFiles(temp, [{ path: "notes/plan.md", contents: "second draft\n" }]);
     await expect(momentRow).toHaveCount(2);
 
-    await momentRow.first().click();
     const diffPage = page.getByTestId("engine-moment-diff-page");
+    await expect(async () => {
+      await momentRow.first().click();
+      await expect(page.getByTestId("engine-diff-lines")).toContainText("second draft", {
+        timeout: 1_000,
+      });
+    }).toPass({ timeout: 20_000 });
     await expect(diffPage).toBeVisible();
-    await expect(page.getByTestId("engine-diff-lines")).toContainText("second draft");
     const lines = page.getByTestId("engine-diff-lines");
     await expect(lines.locator("del")).toHaveText("first");
     await expect(lines.locator("ins")).toHaveText("second");

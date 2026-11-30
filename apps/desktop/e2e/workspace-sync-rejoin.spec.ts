@@ -415,7 +415,11 @@ test("join flow: paste the sync code, pick a folder, and the workspace arrives w
       `[data-testid="engine-moment-open"][data-moment-path="${historyPath}"]`,
     );
     await openHistoryView(page);
-    await expect(momentRow.first()).toBeVisible();
+    await expect(async () => {
+      for (const toggle of await page.getByTestId("engine-moment-group-toggle").all())
+        if ((await toggle.getAttribute("aria-expanded")) === "false") await toggle.click();
+      await expect(momentRow.first()).toBeVisible({ timeout: 1_000 });
+    }).toPass({ timeout: 20_000 });
     if (bulkCount === 0) {
       expect(await momentRow.count()).toBeGreaterThanOrEqual(2);
     }

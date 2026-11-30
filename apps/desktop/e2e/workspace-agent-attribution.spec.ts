@@ -112,7 +112,7 @@ test("a run's edits show under its agent's name in History; later edits are neut
     );
     await expect(localRow.first()).toBeVisible();
     await expect(localRow.first().getByTestId("engine-moment-source")).toHaveText(
-      "Local file edit",
+      "Edited outside dohc",
     );
   } finally {
     await cleanupDesktopWorkspace(desktop, temp);

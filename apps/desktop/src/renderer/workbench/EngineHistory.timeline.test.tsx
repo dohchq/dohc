@@ -412,16 +412,19 @@ describe("History timeline changes", () => {
       authorPresentations: [{ group: "nova", hue: null, self: false }],
     });
 
-  it("draws each change on two lines: who and when, then the file and its folder", () => {
+  it("draws each change on one line: who, the file and its folder, then when", () => {
     view({ entries: [agentEdit("m-2", 0), file("m-1", { recordedAtMs: DAY - 3_600_000 })] });
     const [agent, local] = screen.getAllByTestId("engine-moment-open");
     expect(agent!.querySelector('[title="Nova"]')?.className).toContain("rounded");
     expect(agent!.querySelector('[title="Nova"]')?.className).not.toContain("rounded-full");
     expect(screen.getAllByTestId("engine-moment-source")[0]!.textContent).toBe("Nova");
-    expect(local!.querySelector('[title="Local file edit"] .lucide-file-pen')).not.toBeNull();
+    expect(local!.querySelector('[title="Edited outside dohc"] .lucide-file-pen')).not.toBeNull();
     expect(local!.textContent).toContain("plannotes");
-    expect(local!.textContent).not.toContain("Edited");
-    expect(screen.getAllByTestId("engine-moment-source")[1]!.textContent).toBe("Local file edit");
+    expect(within(local!).queryByTestId("engine-moment-summary")).toBeNull();
+    expect(screen.getAllByTestId("engine-moment-source")[1]!.textContent).toBe(
+      "Edited outside dohc",
+    );
+    expect(local!.lastElementChild!.tagName).toBe("TIME");
   });
 
   // jsdom has no layout, so this checks the parts that set who gives way:
@@ -444,7 +447,7 @@ describe("History timeline changes", () => {
     expect(open.getAttribute("title")).toBe("Open diff for work/clients/product-planning-notes.md");
     const line = within(open).getByTestId("engine-moment-line");
     expect(line.className.split(" ")).toEqual(
-      expect.arrayContaining(["flex-wrap", "h-4", "overflow-hidden"]),
+      expect.arrayContaining(["flex-wrap", "h-5", "overflow-hidden"]),
     );
     const actor = within(open).getByTestId("engine-moment-source");
     expect(actor.getAttribute("title")).toBe("Margaret Okonkwo-Fitzgerald");
@@ -497,8 +500,8 @@ describe("History timeline changes", () => {
     });
     expect(screen.getAllByTestId("engine-moment-open")).toHaveLength(1);
     const head = screen.getByTestId("engine-moment-open");
-    expect(head.firstElementChild!.tagName).toBe("TIME");
-    expect(head.textContent).toMatch(/Nova.*plannotes$/);
+    expect(head.lastElementChild!.tagName).toBe("TIME");
+    expect(head.textContent).toMatch(/Nova.*plannotes/);
     const toggle = screen.getByTestId("engine-moment-run-toggle");
     expect(toggle.textContent).toBe("3 changes");
     expect(toggle.getAttribute("aria-label")).toBe("3 changes");
@@ -512,6 +515,31 @@ describe("History timeline changes", () => {
     expect(rows.map((row) => row.dataset.momentId)).toEqual(["m-3", "m-2", "m-1"]);
     fireEvent.click(rows[2]!);
     expect(calls.open).toHaveBeenLastCalledWith("m-1", "notes/plan.md");
+  });
+
+  it("folds quick edits to several files into one row that says who or where, how many, and the folder", () => {
+    const record = (id: string, name: string, overrides: Partial<EngineMomentRecord> = {}) =>
+      file(id, { path: `Itinerary/${name}.md`, origin: "ydoc", recordedAtMs: DAY, ...overrides });
+    view({
+      entries: [record("m-3", "Todai-ji"), record("m-2", "Byodo-in"), record("m-1", "Gion")],
+    });
+    const toggle = screen.getByTestId("engine-moment-group-toggle");
+    expect(toggle.textContent).toMatch(/^Edited in dohc3 filesItinerary/);
+    expect(toggle.lastElementChild!.tagName).toBe("TIME");
+    fireEvent.click(toggle);
+    expect(
+      screen.getAllByTestId("engine-moment-open").map((row) => row.querySelector("time") !== null),
+    ).toEqual([true, true, true]);
+    cleanup();
+
+    const maya = {
+      authors: [{ kind: "named" as const, userId: "maya", grantId: "g", grantGeneration: 1 }],
+      namedAuthor: { userId: "maya", label: "Maya" },
+    };
+    view({ entries: [record("m-2", "Todai-ji", maya), record("m-1", "Byodo-in", maya)] });
+    expect(screen.getByTestId("engine-moment-group-toggle").textContent).toMatch(
+      /^MayaEdited2 filesItinerary/,
+    );
   });
 
   it("counts the oldest loaded pass or run as a lower bound while earlier changes remain", () => {
@@ -646,14 +674,15 @@ describe("History timeline changes", () => {
       cleanup();
       const moment = (file("m-1", overrides) as Extract<TimelineEntry, { kind: "file" }>).moment;
       render(<HistoryRow moment={moment} context="file" onOpen={() => {}} />);
-      return screen.getByTestId("engine-moment-open").textContent;
+      const open = screen.getByTestId("engine-moment-open");
+      return open.textContent!.slice(0, -open.querySelector("time")!.textContent!.length);
     };
-    expect(row({})).toMatch(/Local file edit$/);
-    expect(row({ origin: "ydoc" })).toMatch(/Live edit$/);
+    expect(row({})).toMatch(/Edited outside dohc$/);
+    expect(row({ origin: "ydoc" })).toMatch(/Edited in dohc$/);
     expect(row({ summary: "Added the Sintra day trip" })).toMatch(
-      /Local file editAdded the Sintra day trip$/,
+      /Edited outside dohcAdded the Sintra day trip$/,
     );
-    expect(row({ operation: "delete" })).toMatch(/Local file editDeleted$/);
+    expect(row({ operation: "delete" })).toMatch(/Edited outside dohcDeleted$/);
     expect(row({ origin: "sync" })).toMatch(/SyncEdited$/);
     expect(row({ origin: "ydoc", liveAuthorName: "Jun Park" })).toMatch(/Jun ParkEdited$/);
   });
