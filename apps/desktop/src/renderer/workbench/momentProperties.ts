@@ -1,4 +1,4 @@
-import { leadingFrontmatter } from "@dohc/ydoc-projection/frontmatter";
+import { frontmatterValueFlowYaml, leadingFrontmatter } from "@dohc/ydoc-projection/frontmatter";
 import { isRecordId } from "@dohc/workspace-contracts/collection-values";
 import { frontmatterEntries } from "../markdown/frontmatter";
 import { splitDiffLines } from "./unifiedDiff";
@@ -15,7 +15,8 @@ type Side = {
 };
 
 function readSide(path: string, text: string | undefined): Side {
-  const block = text === undefined || !/\.md$/i.test(path) ? undefined : leadingFrontmatter(text);
+  const block =
+    text === undefined || !/\.(md|markdown)$/i.test(path) ? undefined : leadingFrontmatter(text);
   if (text === undefined || !block?.readable)
     return { properties: new Map(), body: text, lines: 0, recordId: null };
   const properties = new Map<string, Property>();
@@ -27,7 +28,7 @@ function readSide(path: string, text: string | undefined): Side {
     }
     properties.set(entry.key, {
       shown: entry.value,
-      typed: JSON.stringify(entry.rawValue) ?? entry.value,
+      typed: frontmatterValueFlowYaml(entry.rawValue),
     });
   }
   const rest = text.slice(block.text.length);

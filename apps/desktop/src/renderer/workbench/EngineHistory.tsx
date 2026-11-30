@@ -404,6 +404,19 @@ function byOwnTime(entries: readonly TimelineEntry[]): TimelineEntry[] {
   });
 }
 
+// Whether the file moment at `index` and the one after it are files of one pass.
+function startsPassAt(entries: readonly TimelineEntry[], index: number): boolean {
+  const entry = entries[index];
+  const next = entries[index + 1];
+  return (
+    entry?.kind === "file" &&
+    entry.moment.correlationId !== undefined &&
+    next?.kind === "file" &&
+    next.moment.correlationId === entry.moment.correlationId &&
+    soleAgentRunId(next.moment) === soleAgentRunId(entry.moment)
+  );
+}
+
 // Orders entries by their own time, then groups consecutive file moments that
 // share a correlationId (one pass records its per-file moments contiguously on the
 // capture chain). A version or Collection row between them ends the group.
@@ -446,11 +459,7 @@ export function groupTimeline(loaded: readonly TimelineEntry[]): TimelineItem[] 
       continue;
     }
     const next = entries[index + 1];
-    const startsPass =
-      moment.correlationId !== undefined &&
-      next?.kind === "file" &&
-      next.moment.correlationId === moment.correlationId &&
-      soleAgentRunId(next.moment) === runId;
+    const startsPass = startsPassAt(entries, index);
     if (
       previous?.kind === "files" &&
       (previous.group.run || previous.group.moments.length === 1) &&
@@ -483,7 +492,11 @@ export function groupTimeline(loaded: readonly TimelineEntry[]): TimelineItem[] 
       (previous.group.burst === true ||
         (previous.group.moments.length === 1 && previous.group.agentRunId === undefined)) &&
       !startsPass &&
-      !(next?.kind === "file" && continuesRun(moment, next.moment)) &&
+      !(
+        next?.kind === "file" &&
+        !startsPassAt(entries, index + 1) &&
+        continuesRun(moment, next.moment)
+      ) &&
       previous.group.moments[0]!.recordedAtMs - moment.recordedAtMs <= BURST_GAP_MS &&
       continuesBurst(previous.group.moments[previous.group.moments.length - 1]!, moment)
     ) {

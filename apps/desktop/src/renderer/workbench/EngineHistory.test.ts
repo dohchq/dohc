@@ -698,6 +698,19 @@ describe("groupTimeline", () => {
       [false, ["m3"]],
       [true, ["m2", "m1"]],
     ]);
+    const inPass = (id: string, path: string) =>
+      byPerson(id, { path, correlationId: "import", recordedAtMs: at - 3 * 60_000 });
+    expect(
+      groupEngineMoments([
+        edit("m4", "trip/a.md", 0),
+        edit("m3", "trip/b.md", 1),
+        inPass("m2", "trip/b.md"),
+        inPass("m1", "trip/c.md"),
+      ]).map((group) => group.moments.map((entry) => entry.id)),
+    ).toEqual([
+      ["m4", "m3"],
+      ["m2", "m1"],
+    ]);
   });
 
   it("shows same-millisecond moments in the order it is given", () => {
