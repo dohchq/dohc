@@ -1,0 +1,109 @@
+// @vitest-environment jsdom
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import { GUESTS_DATASET, GUESTS_DATASET_PATH } from "./demoCollection";
+
+const operation = (kind: string) =>
+  GUESTS_DATASET.operations.find((each) => each.kind === kind)!.operationId;
+const field = (name: string) =>
+  GUESTS_DATASET.tables[0]!.fields.find((each) => each.name === name)!.fieldId;
+const PAID = field("Paid");
+
+// Each test loads the store fresh, as a new visit does.
+async function freshStore() {
+  vi.resetModules();
+  return import("./demoStore");
+}
+
+beforeEach(() => localStorage.clear());
+
+describe("demo store", () => {
+  it("lands a paid deposit with its History row and the automation's post in bookings", async () => {
+    const store = await freshStore();
+    const priya = store
+      .getDemoState()
+      .records[GUESTS_DATASET_PATH]!.find((record) => record.values[field("Name")] === "Priya")!;
+    const reply = store.invokeDemoCollection(
+      GUESTS_DATASET_PATH,
+      operation("edit"),
+      { id: priya.id, expectedVersion: priya.version, values: { [PAID]: true } },
+      { app: "Trip planner", receipt: "trip-planner:key-1" },
+    );
+    expect(reply).toMatchObject({ revision: 2, replayed: false });
+    const state = store.getDemoState();
+    const bookings = state.chat.channels.find((channel) => channel.name === "bookings")!;
+    const posted = state.chat.messages.at(-1)!;
+    expect(posted.body).toBe("Priya paid the deposit.");
+    expect(state.chat.threads.find((thread) => thread.id === posted.threadId)!.channelId).toBe(
+      bookings.id,
+    );
+    expect(state.history.at(-1)).toMatchObject({
+      kind: "collection",
+      change: { revision: 2, by: { kind: "person", app: "Trip planner" } },
+    });
+  });
+
+  it("answers a retried write from its receipt and changes nothing twice", async () => {
+    const store = await freshStore();
+    const mei = store.getDemoState().records[GUESTS_DATASET_PATH]!.at(-1)!;
+    const input = { id: mei.id, expectedVersion: mei.version, values: { [PAID]: true } };
+    const first = store.invokeDemoCollection(GUESTS_DATASET_PATH, operation("edit"), input, {
+      receipt: "app:key",
+    });
+    const messages = store.getDemoState().chat.messages.length;
+    const again = store.invokeDemoCollection(GUESTS_DATASET_PATH, operation("edit"), input, {
+      receipt: "app:key",
+    });
+    expect(again).toEqual({ ...first, replayed: true });
+    expect(store.getDemoState().chat.messages.length).toBe(messages);
+    expect(() =>
+      store.invokeDemoCollection(
+        GUESTS_DATASET_PATH,
+        operation("edit"),
+        { ...input, values: { [PAID]: false } },
+        { receipt: "app:key" },
+      ),
+    ).toThrow("This app used one write key for two different writes.");
+  });
+
+  it("keeps the workspace for the next visit, and a read writes nothing", async () => {
+    const store = await freshStore();
+    store.commitDemo((state) => ({ ...state, folders: ["Packing"] }));
+    const listener = vi.fn();
+    const next = await freshStore();
+    next.subscribeDemo(listener);
+    expect(next.getDemoState().folders).toEqual(["Packing"]);
+    next.invokeDemoCollection(GUESTS_DATASET_PATH, operation("read"), { limit: 5 });
+    expect(listener).not.toHaveBeenCalled();
+  });
+
+  it("keeps this tab's changes once the browser stops saving them", async () => {
+    const store = await freshStore();
+    store.getDemoState();
+    const setItem = vi.spyOn(Storage.prototype, "setItem").mockImplementation(() => {
+      throw new DOMException("Full", "QuotaExceededError");
+    });
+    try {
+      store.commitDemo((state) => ({ ...state, folders: ["Packing"] }));
+      store.commitDemo((state) => ({ ...state, folders: [...state.folders, "Tickets"] }));
+      window.dispatchEvent(new StorageEvent("storage", { key: "dohc-demo-workspace" }));
+      expect(store.demoStorePersists()).toBe(false);
+      expect(store.getDemoState().folders).toEqual(["Packing", "Tickets"]);
+    } finally {
+      setItem.mockRestore();
+    }
+    // Another tab saves; this tab's next change leaves that save alone.
+    localStorage.setItem("dohc-demo-workspace", "another tab's workspace");
+    store.commitDemo((state) => ({ ...state, folders: [...state.folders, "Maps"] }));
+    expect(localStorage.getItem("dohc-demo-workspace")).toBe("another tab's workspace");
+    expect(store.getDemoState().folders).toEqual(["Packing", "Tickets", "Maps"]);
+  });
+
+  it("settles quick writes to one page into one History moment", async () => {
+    const store = await freshStore();
+    const before = store.getDemoState().history.length;
+    for (let keystroke = 0; keystroke < 3; keystroke += 1)
+      store.commitDemo((state) => store.withFileMoment(state, "Budget.md", "write"));
+    store.commitDemo((state) => store.withFileMoment(state, "Trip plan.md", "write"));
+    expect(store.getDemoState().history.length).toBe(before + 2);
+  });
+});

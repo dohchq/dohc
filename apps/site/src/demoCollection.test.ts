@@ -1,6 +1,11 @@
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it } from "vitest";
 import type { TransactionalInvoke } from "../../desktop/src/renderer/TransactionalCollectionPage";
-import { DEMO_GUESTS, GUESTS_DATASET, demoCollectionStore } from "./demoCollection";
+import {
+  DEMO_GUESTS,
+  GUESTS_DATASET,
+  runCollectionOperation,
+  type DemoRecord,
+} from "./demoCollection";
 
 const operation = (kind: string) =>
   GUESTS_DATASET.operations.find((each) => each.kind === kind)!.operationId;
@@ -13,20 +18,14 @@ const MEI = DEMO_GUESTS[4]!.id;
 type Json = TransactionalInvoke["input"];
 
 function store() {
-  const save = vi.fn();
-  const { invoke } = demoCollectionStore(DEMO_GUESTS, save);
-  const call = async (kind: string, input: Record<string, Json>) =>
-    (
-      await invoke({
-        workspaceId: "marketing-demo",
-        datasetId: GUESTS_DATASET.datasetId,
-        revision: GUESTS_DATASET.revision,
-        revisionSha256: GUESTS_DATASET.revisionSha256,
-        operationId: operation(kind),
-        input,
-        idempotencyKey: crypto.randomUUID(),
-      })
-    ).result as Record<string, unknown>;
+  let records: readonly DemoRecord[] = DEMO_GUESTS;
+  const save = { count: 0 };
+  const call = async (kind: string, input: Record<string, Json>) => {
+    const outcome = runCollectionOperation(GUESTS_DATASET, records, operation(kind), input);
+    if (outcome.change) save.count += 1;
+    records = outcome.records;
+    return outcome.result as Record<string, unknown>;
+  };
   const names = async (input: Record<string, Json> = {}) =>
     (
       (await call("read", { limit: 50, ...input })).rows as { values: Record<string, unknown> }[]
@@ -34,7 +33,7 @@ function store() {
   return { save, call, names };
 }
 
-describe("demoCollectionStore", () => {
+describe("runCollectionOperation", () => {
   it("edits a record, returning exactly the changed fields' earlier values so the page can undo", async () => {
     const { save, call, names } = store();
     const edited = await call("edit", {
@@ -43,7 +42,7 @@ describe("demoCollectionStore", () => {
       values: { [ROOM]: "Alfama flat" },
     });
     expect(edited).toEqual({ id: MEI, version: 2, priorValues: { [ROOM]: "Not booked" } });
-    expect(save).toHaveBeenCalledOnce();
+    expect(save.count).toBe(1);
     expect(await names({ filters: [{ fieldId: ROOM, value: "Alfama flat" }] })).toEqual([
       "You",
       "Sam",
@@ -57,7 +56,7 @@ describe("demoCollectionStore", () => {
     await expect(
       call("edit", { id: MEI, expectedVersion: 1, values: { [ROOM]: "Alfama flat" } }),
     ).rejects.toThrow("Someone changed this record first.");
-    expect(save).toHaveBeenCalledOnce();
+    expect(save.count).toBe(1);
   });
 
   it("creates with the field defaults, then searches, sorts, and deletes", async () => {
@@ -121,8 +120,6 @@ describe("demoCollectionStore", () => {
 
   it("refuses a guest with no name", async () => {
     const { call } = store();
-    await expect(call("create", { values: { [NAME]: " " } })).rejects.toThrow(
-      "A guest needs a name.",
-    );
+    await expect(call("create", { values: { [NAME]: " " } })).rejects.toThrow("Enter Name.");
   });
 });

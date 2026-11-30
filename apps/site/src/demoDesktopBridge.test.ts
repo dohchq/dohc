@@ -236,8 +236,61 @@ describe("Chats Home", () => {
     const { items } = await bridge.listPersonalChatFeed({ workspaceId });
     expect(items.map((item) => [item.channel?.name ?? null, item.message.body])).toEqual([
       ["lisbon-trip", "Who's sorting the Sintra cottage? It goes fast on weekends."],
-      ["bookings", "Flat's booked for the 14th to the 17th. Deposit is in Budget."],
+      ["lisbon-trip", "Asked my agent for a page that shows who lands when."],
+      ["bookings", "Flat's booked for the 14th to the 17th."],
     ]);
+    // A post in a Group reaches Home and its thread.
+    const channel = (await bridge.listChatChannels({ workspaceId })).channels.find(
+      (each) => each.name === "bookings",
+    )!;
+    const started = await bridge.startChannelThread({
+      workspaceId,
+      channelId: channel.id,
+      body: "Train tickets are in.",
+    });
+    if (!("thread" in started)) throw new Error("The post did not start a thread.");
+    const { thread } = started;
+    const feed = await bridge.listPersonalChatFeed({ workspaceId });
+    expect(feed.items.map((item) => item.message.body)).toContain("Train tickets are in.");
+    const { messages } = await bridge.listChatMessages({ workspaceId, threadId: thread.id });
+    expect(messages.map((message) => message.body)).toEqual(["Train tickets are in."]);
+    // A reply keeps the comment it answers.
+    const reply = await bridge.sendChatMessage({
+      workspaceId,
+      threadId: thread.id,
+      parentMessageId: messages[0]!.id,
+      body: "Thanks!",
+    });
+    if (!("message" in reply)) throw new Error("The reply did not post.");
+    const listed = await bridge.listChatMessages({ workspaceId, threadId: thread.id });
+    expect(listed.messages.find((each) => each.id === reply.message.id)).toMatchObject({
+      parentMessageId: messages[0]!.id,
+    });
+    // A poll is refused rather than posted without its choices.
+    await expect(
+      bridge.startChannelThread({
+        workspaceId,
+        channelId: channel.id,
+        body: "Dinner?",
+        needsDecision: true,
+        options: ["Alfama", "Sintra"],
+      }),
+    ).rejects.toThrow("Polls and questions work in the dohc app.");
+    // lisbon-trip has a Chat lane apart from its posts.
+    const trip = (await bridge.listChatChannels({ workspaceId })).channels.find(
+      (each) => each.name === "lisbon-trip",
+    )!;
+    expect(trip.type).toBe("both");
+    const chatLane = await bridge.listChannelThreads({
+      workspaceId,
+      channelId: trip.id,
+      lane: "chat",
+    });
+    const posts = await bridge.listChannelThreads({ workspaceId, channelId: trip.id });
+    expect(chatLane.threads.map((each) => each.title)).toEqual([
+      "Landing 9:40 on Saturday. Anyone else on that flight?",
+    ]);
+    expect(posts.threads).toHaveLength(2);
     await expect(
       bridge.workspaceMembers({ workspaceId, request: { action: "list" } }),
     ).resolves.toEqual({

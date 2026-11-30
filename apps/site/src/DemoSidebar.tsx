@@ -1,9 +1,14 @@
+import { Maximize2 } from "lucide-react";
 import { useCallback, useMemo, useState } from "react";
 import type {
-  EngineMomentRecord,
   SitePackageInfo,
+  TimelineEntry,
   WorkspaceFileEntry,
 } from "../../desktop/src/ipc/bridgeContract";
+import type { ChatsNav } from "../../desktop/src/renderer/workbench/ChatsView";
+import type { DesktopUserSettings } from "../../desktop/src/settings/userSettings";
+import type { HistoryCollections } from "../../desktop/src/renderer/workbench/EngineHistory";
+import type { GraphNode } from "../../desktop/src/renderer/workbench/graphData";
 import type { ExplorerApps } from "../../desktop/src/renderer/workbench/AppsSection";
 import { ChatsView } from "../../desktop/src/renderer/workbench/ChatsView";
 import { ReactionStoreProvider } from "../../desktop/src/renderer/workbench/reactionStore";
@@ -21,30 +26,25 @@ import {
   projectTreePath,
   type PendingTreeChange,
 } from "../../desktop/src/renderer/workbench/file-tree-optimistic";
-import { GUESTS_DATASET, GUESTS_DATASET_PATH, GUESTS_TABLE_ID } from "./demoCollection";
+import { DEMO_APPS } from "./demoApps";
+import { DEMO_COLLECTIONS } from "./demoCollection";
 import type { DemoPanelId } from "./demoPanels";
-import { APP_ENTRY, APP_ROOT, APP_TITLE } from "./demoWorkspace";
+import { DEMO_PEOPLE } from "./demoChat";
 
 const noCollectionFolders: ReadonlySet<string> = new Set();
-const APP_FOLDERS: ReadonlySet<string> = new Set([APP_ROOT]);
-const FIXED_FILES: readonly WorkspaceFileEntry[] = [
-  { path: APP_ENTRY, kind: "file" },
-  { path: GUESTS_DATASET_PATH, kind: "file" },
-];
-const DATA_COLLECTIONS = [
-  {
-    datasetId: GUESTS_DATASET.datasetId,
-    datasetPath: GUESTS_DATASET_PATH,
-    tableId: GUESTS_TABLE_ID,
-    name: GUESTS_DATASET.name,
-  },
-];
-const TRIP_PLANNER: SitePackageInfo = {
-  root: APP_ROOT,
-  title: APP_TITLE,
+const APP_FOLDERS: ReadonlySet<string> = new Set(DEMO_APPS.map((app) => app.root));
+const DATA_COLLECTIONS = DEMO_COLLECTIONS.map((collection) => ({
+  datasetId: collection.description.datasetId,
+  datasetPath: collection.path,
+  tableId: collection.tableId,
+  name: collection.description.name,
+}));
+const APPS: SitePackageInfo[] = DEMO_APPS.map((app) => ({
+  root: app.root,
+  title: app.title,
   kind: "static",
   confidence: "high",
-  entryPath: APP_ENTRY,
+  entryPath: app.entryPath,
   configPath: null,
   packagePath: null,
   packageManager: null,
@@ -53,11 +53,18 @@ const TRIP_PLANNER: SitePackageInfo = {
   configuredPreviewMode: null,
   configuredBuildOutput: null,
   buildOutputs: [],
-  sourceFiles: [APP_ENTRY],
+  sourceFiles: Object.keys(app.files),
   shareManifest: { ok: false, reason: "no-runnable-artifact" },
   diagnostics: [],
   authority: { kind: "workspace" },
-};
+}));
+const MENTION_CANDIDATES = (["sam", "priya", "jonas", "mei", "sam-agent"] as const).map((id) => ({
+  id: `${DEMO_PEOPLE[id].kind === "agent" ? "agent" : "user"}:${id}`,
+  kind: DEMO_PEOPLE[id].kind === "agent" ? ("agent" as const) : ("user" as const),
+  handle: id,
+  label: DEMO_PEOPLE[id].name,
+  description: DEMO_PEOPLE[id].name,
+}));
 const noop = () => {};
 
 // The demo has no editing pipeline, so no path ever holds a set-aside draft.
@@ -85,46 +92,12 @@ function parentFolders(paths: string[]): string[] {
   return [...folders].sort();
 }
 
-type DemoMomentAuthor =
-  | { personAuthorName: string }
-  | { liveAuthorName: string }
-  | { agentAuthorName: string };
-
-function demoMoments(documents: DemoWorkspaceDocument[]): EngineMomentRecord[] {
-  const events: Array<[string, string, number, DemoMomentAuthor]> = [
-    ["Ticked off the Alfama flat", "Trip plan.md", 50_000, { personAuthorName: "You" }],
-    ["Added the Regaleira tickets", "Days/Day 2 - Sintra.md", 900_000, { liveAuthorName: "Priya" }],
-    ["Built the trip planner app", APP_ENTRY, 3_600_000, { agentAuthorName: "Your agent" }],
-    ["Split the costs", "Budget.md", 7_200_000, { liveAuthorName: "Sam" }],
-    ["Started the trip plan", "Trip plan.md", 86_400_000, { personAuthorName: "You" }],
-  ];
-  const paths = new Set([APP_ENTRY, ...documents.map((document) => document.path)]);
-  return events
-    .filter(([, path]) => paths.has(path))
-    .map(([summary, path, age, author], index) => ({
-      id: `demo-moment-${index}`,
-      versionId: "main",
-      path,
-      recordedAtMs: Date.now() - age,
-      operation: "write" as const,
-      origin:
-        "agentAuthorName" in author
-          ? ("api" as const)
-          : "liveAuthorName" in author
-            ? ("ydoc" as const)
-            : ("local-file" as const),
-      ...author,
-      summary,
-      momentOrder: events.length - index,
-      contentKind: "text" as const,
-      byteLength: documents.find((document) => document.path === path)?.body.length ?? 0,
-    }));
-}
-
 export function DemoSidebar(props: {
   activePanel: DemoPanelId;
   visible: boolean;
   documents: DemoWorkspaceDocument[];
+  // Files the visitor reads but does not edit: app source, Collection files.
+  fixedFiles: readonly string[];
   folders?: string[];
   activePath: string | null;
   openTabs: readonly string[];
@@ -144,6 +117,15 @@ export function DemoSidebar(props: {
   onNotice: (message: string, undo?: () => void) => void;
   revealPaths: readonly string[] | null;
   onRevealed: () => void;
+  onViewError: (message: string, cause?: unknown, retry?: (() => void) | null) => void;
+  // Where Chats opens; a new `key` opens it there again.
+  chatsNav: { key: number; nav: ChatsNav } | null;
+  userSettings: DesktopUserSettings;
+  onOpenChatThread: (node: GraphNode) => void;
+  onOpenGraphTab: () => void;
+  graphKey: string;
+  history: TimelineEntry[];
+  historyCollections: HistoryCollections;
 }) {
   const [width, setWidth] = useState(305);
   const [openEditorsHeight, setOpenEditorsHeight] = useState(180);
@@ -179,13 +161,13 @@ export function DemoSidebar(props: {
         kind: "file" as const,
         ...(document.icon ? { icon: document.icon } : {}),
       })),
-      ...FIXED_FILES,
+      ...props.fixedFiles.map((path) => ({ path, kind: "file" as const })),
     ],
-    [props.documents],
+    [props.documents, props.fixedFiles],
   );
   const apps = useMemo<ExplorerApps>(
     () => ({
-      state: { status: "ready", workspaceId: "marketing-demo", apps: [TRIP_PLANNER] },
+      state: { status: "ready", workspaceId: "marketing-demo", apps: APPS },
       retry: noop,
       pinnedApps: props.pinnedApps,
       onSetPinned: props.onSetAppPinned,
@@ -201,17 +183,6 @@ export function DemoSidebar(props: {
       ].sort(),
     [files, props.folders],
   );
-  const moments = useMemo(() => demoMoments(props.documents), [props.documents]);
-  const historyEntries = useMemo(
-    () => moments.map((moment) => ({ kind: "file" as const, moment })),
-    [moments],
-  );
-  const refreshKey = props.documents
-    .map(
-      (document) => `${document.path}:${document.body.match(/\[\[[^\]\n]*\]\]/g)?.join("") ?? ""}`,
-    )
-    .join("|");
-
   function reprojectPaths(changes: PendingTreeChange[]) {
     const project = (paths: string[]) => [
       ...new Set(
@@ -235,6 +206,20 @@ export function DemoSidebar(props: {
           <ExplorerModeSwitch mode={explorerMode} onChange={setExplorerMode} />
         ) : undefined
       }
+      actions={
+        props.activePanel === "graph" ? (
+          <button
+            type="button"
+            data-testid="graph-open-tab"
+            aria-label="Open Graph in tab"
+            title="Open Graph in tab"
+            onClick={props.onOpenGraphTab}
+            className="grid size-6 place-items-center rounded text-subtle hover:bg-hover hover:text-ink"
+          >
+            <Maximize2 size={13} aria-hidden />
+          </button>
+        ) : undefined
+      }
       width={width}
       onWidthChange={setWidth}
     >
@@ -254,7 +239,7 @@ export function DemoSidebar(props: {
           appFolders={APP_FOLDERS}
           apps={apps}
           dataCollections={DATA_COLLECTIONS}
-          onOpenDataCollection={() => props.onOpenDocument(GUESTS_DATASET_PATH)}
+          onOpenDataCollection={(datasetPath) => props.onOpenDocument(datasetPath)}
           editorGroups={[
             {
               id: DEMO_EDITOR_GROUP_ID,
@@ -339,45 +324,41 @@ export function DemoSidebar(props: {
       ) : props.activePanel === "chats" ? (
         <ReactionStoreProvider workspaceId="marketing-demo">
           <ChatsView
+            key={props.chatsNav?.key ?? 0}
             workspaceId="marketing-demo"
+            {...(props.chatsNav ? { initialNav: props.chatsNav.nav } : {})}
             onOpenFileChat={(thread) => thread.path && props.onOpenDocument(thread.path)}
             onOpenPath={props.onOpenDocument}
-            onError={() => undefined}
-            mentionCandidates={[
-              {
-                id: "agent:default",
-                kind: "agent",
-                handle: "agent",
-                label: "Your agent",
-                description: "your agent",
-              },
-              { id: "user:sam", kind: "user", handle: "sam", label: "Sam", description: "Sam" },
-              {
-                id: "user:priya",
-                kind: "user",
-                handle: "priya",
-                label: "Priya",
-                description: "Priya",
-              },
-            ]}
+            onError={props.onViewError}
+            onNotice={props.onNotice}
+            userSettings={props.userSettings}
+            mentionCandidates={MENTION_CANDIDATES}
           />
         </ReactionStoreProvider>
       ) : props.activePanel === "graph" ? (
         <GraphView
           workspaceId="marketing-demo"
           activePath={props.activePath}
-          refreshKey={refreshKey}
+          refreshKey={props.graphKey}
           onOpenPath={props.onOpenDocument}
+          onOpenChatThread={props.onOpenChatThread}
+          chatMentionsAvailable
+          onError={props.onViewError}
         />
       ) : props.activePanel === "history" ? (
         <EngineHistoryView
-          entries={historyEntries}
+          entries={props.history}
           hasMore={false}
           loadingMore={false}
           onLoadMore={() => undefined}
-          onOpenMoment={(momentId) => {
-            const path = moments.find((moment) => moment.id === momentId)?.path;
-            if (path) props.onOpenDocument(path);
+          collections={props.historyCollections}
+          onOpenMoment={(_momentId, path) => {
+            // A moment of a deleted file opens nothing.
+            if (
+              props.documents.some((document) => document.path === path) ||
+              props.fixedFiles.includes(path)
+            )
+              props.onOpenDocument(path);
           }}
         />
       ) : (

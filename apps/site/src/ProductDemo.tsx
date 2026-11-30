@@ -1,5 +1,13 @@
 import { Layers } from "lucide-react";
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from "react";
 import type { SyncStatusResult, WorkspaceSummary } from "../../desktop/src/ipc/bridgeContract";
 import {
   admitCollectionChanges,
@@ -24,11 +32,19 @@ import {
   parseFrontmatter,
 } from "../../desktop/src/renderer/markdown/frontmatter";
 import { ActivityBar } from "../../desktop/src/renderer/workbench/ActivityBar";
+import type { ChatsNav } from "../../desktop/src/renderer/workbench/ChatsView";
 import { EditorTabs } from "../../desktop/src/renderer/workbench/EditorTabs";
+import type { HistoryCollections } from "../../desktop/src/renderer/workbench/EngineHistory";
+import type { GraphNode } from "../../desktop/src/renderer/workbench/graphData";
+import { GraphView } from "../../desktop/src/renderer/workbench/GraphView";
+import { graphChatOpenTarget } from "../../desktop/src/renderer/shell/chatOpenTarget";
 import { EmptyEditorGroup } from "../../desktop/src/renderer/workbench/EmptyEditorGroup";
 import { NoticeCenter } from "../../desktop/src/renderer/workbench/NoticeCenter";
 import { EditorGroupFrame } from "../../desktop/src/renderer/workbench/tabRowActions";
 import {
+  GRAPH_TAB_PATH,
+  parseAppViewId,
+  parseTab,
   siteTabPath,
   transactionalCollectionTabPath,
 } from "../../desktop/src/renderer/workbench/workbenchState";
@@ -41,31 +57,34 @@ import {
 import { WorkspaceSessionProvider } from "../../desktop/src/renderer/workspace/workspaceSession";
 import { matchShellShortcut } from "../../desktop/src/shortcuts/shortcutRegistry";
 import { DEMO_EDITOR_GROUP_ID, DemoSidebar, type DemoWorkspaceDocument } from "./DemoSidebar";
-import {
-  DEMO_GUESTS,
-  demoCollectionStore,
-  GUESTS_DATASET,
-  GUESTS_DATASET_PATH,
-  GUESTS_TABLE_ID,
-  isDemoRecordList,
-  type DemoRecord,
-} from "./demoCollection";
+import { DemoAppFrame } from "./DemoAppFrame";
+import { DEMO_APPS, type DemoApp } from "./demoApps";
+import { demoChannelRecords } from "./demoChat";
+import { DEMO_COLLECTIONS, type DemoCollection } from "./demoCollection";
 import { DEMO_PANEL_IDS, isDemoPanelId, type DemoPanelId } from "./demoPanels";
 import {
   configureDemoDesktopBridge,
   DEMO_ASSET_PERSISTENCE_EVENT,
   demoWorkspaceAssetsPersistAcrossSessions,
+  demoUserSettings,
   resolveDemoWorkspaceAssetUrl,
 } from "./demoDesktopBridge";
 import {
-  APP_ENTRY,
-  APP_ROOT,
-  APP_SOURCE,
-  APP_TITLE,
-  appDocument,
+  commitDemo,
+  demoStorePersists,
+  demoTimeline,
+  getDemoState,
+  invokeDemoCollection,
+  subscribeDemo,
+  withFileMoment,
+  type DemoState,
+} from "./demoStore";
+import {
   DEMO_PAGES,
   DEMO_PINNED_PAGES,
   DEMO_WORKSPACE_NAME,
+  GUESTS_AUTOMATIONS,
+  GUESTS_AUTOMATIONS_PATH,
 } from "./demoWorkspace";
 import {
   collectWorkspacePaths,
@@ -76,9 +95,6 @@ import {
 
 type SaveState = "saved" | "saving";
 
-const STORAGE_KEY = "dohc-marketing-demo-pages-v3";
-const FOLDERS_STORAGE_KEY = "dohc-marketing-demo-folders-v2";
-const GUESTS_STORAGE_KEY = "dohc-marketing-demo-guests-v1";
 const WORKSPACE_ID = "marketing-demo";
 
 const DEMO_WORKSPACE: WorkspaceSummary = {
@@ -98,20 +114,74 @@ const DEMO_SYNC_STATUS: SyncStatusResult = {
   liveSessionsGeneration: 0,
 };
 
-export const APP_TAB = siteTabPath(APP_ROOT);
-export const COLLECTION_TAB = transactionalCollectionTabPath(GUESTS_DATASET_PATH, GUESTS_TABLE_ID);
+const appTab = (app: DemoApp) => siteTabPath(app.root);
+const collectionTab = (collection: DemoCollection) =>
+  transactionalCollectionTabPath(collection.path, collection.tableId);
 const TAB_LABELS: ReadonlyMap<string, string> = new Map([
-  [APP_TAB, APP_TITLE],
-  [COLLECTION_TAB, GUESTS_DATASET.name],
+  ...DEMO_APPS.map((app) => [appTab(app), app.title] as const),
+  ...DEMO_COLLECTIONS.map(
+    (collection) => [collectionTab(collection), collection.description.name] as const,
+  ),
+  [GRAPH_TAB_PATH, "Graph"],
 ]);
+// Files the visitor reads but does not edit, with their text. A Collection's
+// dataset.json opens as the Collection.
+const FIXED_FILES: ReadonlyMap<string, string> = new Map([
+  ...DEMO_APPS.flatMap((app) => Object.entries(app.files)),
+  ...DEMO_COLLECTIONS.map((collection) => [collection.path, ""] as const),
+  [GUESTS_AUTOMATIONS_PATH, GUESTS_AUTOMATIONS],
+]);
+const FIXED_PATHS = [...FIXED_FILES.keys()];
+const PAGE_SETTLE_MS = 800;
 
-type TabKind = "page" | "app" | "collection" | "app-source";
+type DemoTab =
+  | { kind: "page" }
+  | { kind: "source"; text: string }
+  | { kind: "app"; app: DemoApp }
+  | { kind: "collection"; collection: DemoCollection }
+  | { kind: "graph" };
 
-function tabKind(path: string): TabKind {
-  if (path === APP_TAB) return "app";
-  if (path === COLLECTION_TAB) return "collection";
-  if (path === APP_ENTRY) return "app-source";
-  return "page";
+// What a tab shows, or null for one the demo cannot open.
+function demoTab(path: string): DemoTab | null {
+  const tab = parseTab(path);
+  if (tab.kind === "graph") return { kind: "graph" };
+  if (tab.kind === "site") {
+    const app = DEMO_APPS.find((each) => each.root === tab.siteRoot);
+    return app ? { kind: "app", app } : null;
+  }
+  if (tab.kind === "transactionalCollection") {
+    const collection = DEMO_COLLECTIONS.find(
+      (each) => each.path === tab.datasetPath && each.tableId === tab.tableId,
+    );
+    return collection ? { kind: "collection", collection } : null;
+  }
+  if (tab.kind !== "file") return null;
+  const text = FIXED_FILES.get(path);
+  if (text !== undefined) return { kind: "source", text };
+  if (path.toLowerCase().endsWith(".md")) return { kind: "page" };
+  // A page renamed off .md keeps its text, which the demo shows read-only.
+  const stored = getDemoState().pages[path];
+  return stored === undefined ? null : { kind: "source", text: stored };
+}
+
+// Changes the workspace's empty folders.
+function setEmptyFolders(update: (folders: string[]) => string[]): void {
+  commitDemo((state) => {
+    const folders = update(state.folders);
+    return folders === state.folders ? state : { ...state, folders };
+  });
+}
+
+// Graph reads again when a file, Collection, or chat changes.
+function graphKey(state: DemoState): string {
+  const last = state.history.at(-1);
+  const moment =
+    last?.kind === "file"
+      ? last.moment.id
+      : last?.kind === "collection"
+        ? `${last.datasetId}-${last.change.revision}`
+        : "";
+  return `${state.history.length}:${moment}:${state.chat.messages.length}`;
 }
 
 function filename(path: string): string {
@@ -120,61 +190,6 @@ function filename(path: string): string {
 
 function filenameStem(path: string): string {
   return filename(path).replace(/\.md$/i, "");
-}
-
-function readStored(key: string): unknown {
-  try {
-    const stored = localStorage.getItem(key);
-    return stored === null ? undefined : (JSON.parse(stored) as unknown);
-  } catch {
-    // A blocked or malformed localStorage entry should never stop the demo.
-    return undefined;
-  }
-}
-
-function writeStored(key: string, value: unknown): boolean {
-  try {
-    localStorage.setItem(key, JSON.stringify(value));
-    return true;
-  } catch {
-    return false;
-  }
-}
-
-function initialDrafts(): Record<string, string> {
-  const defaults = Object.fromEntries(DEMO_PAGES.map((page) => [page.path, page.markdown]));
-  const parsed = readStored(STORAGE_KEY);
-  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return defaults;
-  const restored: Record<string, string> = {};
-  for (const [path, markdown] of Object.entries(parsed)) {
-    if (typeof markdown === "string" && path.endsWith(".md") && !path.split("/").includes("..")) {
-      restored[path] = markdown;
-    }
-  }
-  return Object.keys(restored).length > 0 ? restored : defaults;
-}
-
-function initialFolders(): string[] {
-  const parsed = readStored(FOLDERS_STORAGE_KEY);
-  return Array.isArray(parsed)
-    ? parsed.filter((folder): folder is string => typeof folder === "string")
-    : [];
-}
-
-function initialGuests(): readonly DemoRecord[] {
-  const parsed = readStored(GUESTS_STORAGE_KEY);
-  return isDemoRecordList(parsed) ? parsed : DEMO_GUESTS;
-}
-
-function localStorageIsAvailable(): boolean {
-  const key = "dohc-marketing-demo-storage-check";
-  try {
-    localStorage.setItem(key, key);
-    localStorage.removeItem(key);
-    return true;
-  } catch {
-    return false;
-  }
 }
 
 function currentTheme(): "light" | "dark" {
@@ -187,27 +202,6 @@ function initialSidebarVisible(): boolean {
 
 function sidebarCoversEditor(): boolean {
   return window.matchMedia("(max-width: 720px)").matches;
-}
-
-function DemoAppFrame(props: { theme: "light" | "dark"; hidden: boolean }) {
-  const frame = useRef<HTMLIFrameElement>(null);
-  const [srcDoc] = useState(() => appDocument(props.theme));
-  const sendTheme = useCallback(
-    () => frame.current?.contentWindow?.postMessage({ dohcTheme: props.theme }, "*"),
-    [props.theme],
-  );
-  useEffect(sendTheme, [sendTheme]);
-  return (
-    <iframe
-      ref={frame}
-      title={APP_TITLE}
-      hidden={props.hidden}
-      sandbox="allow-scripts allow-forms"
-      srcDoc={srcDoc}
-      onLoad={sendTheme}
-      className="demo-app min-h-0 flex-1 border-0 bg-bg"
-    />
-  );
 }
 
 // The demo records no versions, so it names Main without the picker's menu.
@@ -249,38 +243,29 @@ function ProductDemoWindow() {
     [reportShellFailure],
   );
   const [theme, setTheme] = useState<"light" | "dark">(currentTheme);
-  const [drafts, setDrafts] = useState<Record<string, string>>(initialDrafts);
+  const demo = useSyncExternalStore(subscribeDemo, getDemoState);
+  const userSettings = useMemo(() => demoUserSettings(demo.chat.archived), [demo.chat.archived]);
+  const drafts = demo.pages;
+  const emptyFolders = demo.folders;
   const [activePath, setActivePath] = useState(() => Object.keys(drafts)[0] ?? DEMO_PAGES[0].path);
   const [openTabs, setOpenTabs] = useState(() => [
     ...Object.keys(drafts).slice(0, 1),
-    APP_TAB,
-    COLLECTION_TAB,
+    appTab(DEMO_APPS[0]!),
+    collectionTab(DEMO_COLLECTIONS[0]!),
   ]);
+  const [chatsNav, setChatsNav] = useState<{ key: number; nav: ChatsNav } | null>(null);
   const [recentPaths, setRecentPaths] = useState<string[]>([]);
   const [palette, setPalette] = useState<"commands" | "quick-open" | null>(null);
   const [activeActivity, setActiveActivity] = useState<DemoPanelId>("explorer");
   const [sidebarVisible, setSidebarVisible] = useState(initialSidebarVisible);
-  const [emptyFolders, setEmptyFolders] = useState<string[]>(initialFolders);
   const [pinnedPages, setPinnedPages] = useState<string[]>(DEMO_PINNED_PAGES);
-  const [pinnedApps, setPinnedApps] = useState<string[]>([APP_ROOT]);
+  const [pinnedApps, setPinnedApps] = useState<string[]>(() => DEMO_APPS.map((app) => app.root));
   const [saveState, setSaveState] = useState<SaveState>("saved");
   const [showSource, setShowSource] = useState(false);
   const [sourceText, setSourceText] = useState("");
   const editorRef = useRef<MarkdownEditorHandle>(null);
-  const saveFrame = useRef<number | null>(null);
   const saveTimer = useRef<number | null>(null);
-  const draftsRef = useRef(drafts);
   const sessionOnly = useRef<keyof typeof SESSION_ONLY_MESSAGES | null>(null);
-
-  const updateDrafts = useCallback(
-    (update: (current: Record<string, string>) => Record<string, string>) => {
-      const next = update(draftsRef.current);
-      draftsRef.current = next;
-      setDrafts(next);
-      return next;
-    },
-    [],
-  );
 
   // One notice says how long this browser keeps the demo. Losing files
   // outranks losing images, so a later image notice never replaces it.
@@ -297,13 +282,9 @@ function ProductDemoWindow() {
     [reportShellFailure],
   );
 
-  const [guests] = useState(() =>
-    demoCollectionStore(initialGuests(), (records) => {
-      if (!writeStored(GUESTS_STORAGE_KEY, records)) reportSessionOnly("workspace");
-    }),
-  );
   const [deletion, setDeletion] = useState<{
     recordId: string | number;
+    collectionName: string;
     answer(confirmed: boolean): void;
   } | null>(null);
 
@@ -340,8 +321,8 @@ function ProductDemoWindow() {
   }, []);
 
   const activeTab = openTabs.includes(activePath) ? activePath : null;
-  const activeKind = activeTab === null ? null : tabKind(activeTab);
-  const pageOpen = activeKind === "page";
+  const activeView = activeTab === null ? null : demoTab(activeTab);
+  const pageOpen = activeView?.kind === "page";
   const activeFullText = drafts[activePath] ?? "";
   const activeBody = parseFrontmatter(activeFullText).body;
   const documents = useMemo<DemoWorkspaceDocument[]>(
@@ -364,7 +345,7 @@ function ProductDemoWindow() {
     [documents],
   );
   const workspaceFiles = useMemo(
-    () => [...documents, { path: APP_ENTRY }, { path: GUESTS_DATASET_PATH }],
+    () => [...documents, ...FIXED_PATHS.map((path) => ({ path, icon: undefined }))],
     [documents],
   );
   const fileEntries = useMemo(
@@ -392,11 +373,18 @@ function ProductDemoWindow() {
   }, []);
 
   useEffect(() => {
-    if (!localStorageIsAvailable()) reportSessionOnly("workspace");
+    const checkWorkspace = () => {
+      if (!demoStorePersists()) reportSessionOnly("workspace");
+    };
+    checkWorkspace();
+    const stop = subscribeDemo(checkWorkspace);
     if (!demoWorkspaceAssetsPersistAcrossSessions()) reportSessionOnly("assets");
     const markSessionOnly = () => reportSessionOnly("assets");
     window.addEventListener(DEMO_ASSET_PERSISTENCE_EVENT, markSessionOnly);
-    return () => window.removeEventListener(DEMO_ASSET_PERSISTENCE_EVENT, markSessionOnly);
+    return () => {
+      stop();
+      window.removeEventListener(DEMO_ASSET_PERSISTENCE_EVENT, markSessionOnly);
+    };
   }, [reportSessionOnly]);
 
   useEffect(() => {
@@ -420,67 +408,85 @@ function ProductDemoWindow() {
     };
   }, [clearIdentity, reportShellFailure]);
 
-  useEffect(
-    () => () => {
-      if (saveFrame.current !== null) cancelAnimationFrame(saveFrame.current);
-      if (saveTimer.current !== null) window.clearTimeout(saveTimer.current);
-    },
-    [],
-  );
-
-  useEffect(() => {
-    if (!writeStored(STORAGE_KEY, drafts)) reportSessionOnly("workspace");
-  }, [drafts, reportSessionOnly]);
-
-  useEffect(() => {
-    if (!writeStored(FOLDERS_STORAGE_KEY, emptyFolders)) reportSessionOnly("workspace");
-  }, [emptyFolders, reportSessionOnly]);
-
   const composeCurrentDocument = useCallback(
-    (path = activePath, fallback = drafts[path] ?? "") => {
+    (path = activePath, fallback = getDemoState().pages[path] ?? "") => {
       const editorMarkdown = path === activePath ? editorRef.current?.getMarkdown() : null;
       const body = editorMarkdown ?? parseFrontmatter(fallback).body;
       return applyFrontmatter(body, parseFrontmatter(fallback).meta);
     },
-    [activePath, drafts],
+    [activePath],
   );
 
+  // A changed page lands with its History moment. An edit to a page another
+  // tab moved or deleted is not saved, so it cannot bring the page back.
   const storeDraft = useCallback(
-    (path: string, markdown: string) => {
-      updateDrafts((current) => ({ ...current, [path]: markdown }));
+    (path: string, markdown: string, create = false) => {
+      let gone = false;
+      commitDemo((state) => {
+        if (!create && state.pages[path] === undefined) {
+          gone = true;
+          return state;
+        }
+        return state.pages[path] === markdown
+          ? state
+          : withFileMoment(
+              { ...state, pages: { ...state.pages, [path]: markdown } },
+              path,
+              "write",
+            );
+      });
+      if (gone)
+        reportFailureMessage(
+          `Couldn't save ${filename(path)}. It was moved or deleted in another tab.`,
+        );
     },
-    [updateDrafts],
+    [reportFailureMessage],
   );
 
   const cancelPendingSave = useCallback(() => {
-    if (saveFrame.current === null) return;
-    cancelAnimationFrame(saveFrame.current);
-    saveFrame.current = null;
+    if (saveTimer.current === null) return;
+    window.clearTimeout(saveTimer.current);
+    saveTimer.current = null;
   }, []);
 
-  // Stores the open editor's text before it closes or another document
+  // Whether the open editor holds typing not yet stored. Only typing is
+  // stored, so an untouched page never overwrites another tab's edit.
+  const editorDirty = useRef(false);
+
+  // Stores the open editor's typing before it closes or another document
   // replaces it, so no edit waits on a frame that never comes.
   const flushActiveDraft = useCallback(() => {
     cancelPendingSave();
-    if (pageOpen) storeDraft(activePath, composeCurrentDocument());
+    if (pageOpen && editorDirty.current) storeDraft(activePath, composeCurrentDocument());
+    editorDirty.current = false;
     setSaveState("saved");
   }, [activePath, cancelPendingSave, composeCurrentDocument, pageOpen, storeDraft]);
 
+  // Typing settles into one saved change once it pauses.
   const scheduleSave = useCallback(() => {
+    editorDirty.current = true;
     setSaveState("saving");
-    if (saveFrame.current !== null) cancelAnimationFrame(saveFrame.current);
+    cancelPendingSave();
     const path = activePath;
-    const markdown = composeCurrentDocument(path);
-    saveFrame.current = requestAnimationFrame(() => {
-      saveFrame.current = null;
-      storeDraft(path, markdown);
-    });
-    if (saveTimer.current !== null) window.clearTimeout(saveTimer.current);
     saveTimer.current = window.setTimeout(() => {
-      setSaveState("saved");
       saveTimer.current = null;
-    }, 650);
-  }, [activePath, composeCurrentDocument, storeDraft]);
+      editorDirty.current = false;
+      storeDraft(path, composeCurrentDocument(path));
+      setSaveState("saved");
+    }, PAGE_SETTLE_MS);
+  }, [activePath, cancelPendingSave, composeCurrentDocument, storeDraft]);
+
+  // Leaving the page or closing the demo keeps the last words typed.
+  const flushRef = useRef(flushActiveDraft);
+  flushRef.current = flushActiveDraft;
+  useEffect(() => {
+    const flush = () => flushRef.current();
+    window.addEventListener("pagehide", flush);
+    return () => {
+      window.removeEventListener("pagehide", flush);
+      flush();
+    };
+  }, []);
 
   const showDocument = useCallback((path: string) => {
     setOpenTabs((current) => (current.includes(path) ? current : [...current, path]));
@@ -490,14 +496,75 @@ function ProductDemoWindow() {
     setSaveState("saved");
   }, []);
 
+  const showChats = useCallback((nav: ChatsNav | null) => {
+    if (nav) setChatsNav((current) => ({ key: (current?.key ?? 0) + 1, nav }));
+    setActiveActivity("chats");
+    setSidebarVisible(true);
+  }, []);
+
+  const refuseOpen = useCallback(
+    () =>
+      reportShellFailure({
+        tone: "warning",
+        identity: "demo-open",
+        message: "The demo can't open that. Download dohc to open it.",
+      }),
+    [reportShellFailure],
+  );
+
   const openDocument = useCallback(
     (path: string) => {
-      const target = path === GUESTS_DATASET_PATH ? COLLECTION_TAB : path;
+      const collection = DEMO_COLLECTIONS.find((each) => each.path === path);
+      const target = collection ? collectionTab(collection) : path;
+      const tab = parseTab(target);
+      if (tab.kind === "chat" && tab.target.kind === "channel") {
+        const id = tab.target.id;
+        const channel = demoChannelRecords(getDemoState().chat).find((each) => each.id === id);
+        if (channel) showChats({ level: "channel", channel });
+        else refuseOpen();
+        return;
+      }
+      if (!demoTab(target)) return refuseOpen();
       if (target === activePath && activeTab !== null) return;
       flushActiveDraft();
       showDocument(target);
     },
-    [activePath, activeTab, flushActiveDraft, showDocument],
+    [activePath, activeTab, flushActiveDraft, refuseOpen, showChats, showDocument],
+  );
+
+  const openChatThread = useCallback(
+    (node: GraphNode) => {
+      const target = graphChatOpenTarget(node);
+      if (target.surface === "channel") return showChats(target.nav);
+      const path =
+        target.surface === "file"
+          ? getDemoState().chat.threads.find((thread) => thread.id === target.thread.id)?.path
+          : null;
+      if (path) openDocument(path);
+      else showChats(null);
+    },
+    [openDocument, showChats],
+  );
+
+  const viewError = useCallback(
+    (message: string, cause?: unknown, retry?: (() => void) | null) =>
+      reportShellFailure({ message, cause, retry: retry ?? null }),
+    [reportShellFailure],
+  );
+
+  const history = useMemo(() => demoTimeline(demo.history), [demo.history]);
+  const historyCollections = useMemo<HistoryCollections>(
+    () =>
+      new Map(
+        DEMO_COLLECTIONS.map((collection) => [
+          collection.description.datasetId,
+          {
+            name: collection.description.name,
+            openHistory: () => openDocument(collectionTab(collection)),
+          },
+        ]),
+      ),
+    [openDocument],
   );
 
   // Closing the active tab shows its neighbour, as the desktop does; closing
@@ -562,9 +629,14 @@ function ProductDemoWindow() {
     at: { x: number; y: number };
   } | null>(null);
   const tabMenuItems = (path: string): MenuEntry[] => {
-    const kind = tabKind(path);
-    const filePath = kind === "page" || kind === "app-source" ? path : null;
-    const explorerPath = kind === "app" ? APP_ROOT : filePath;
+    const tab = demoTab(path);
+    const filePath = tab?.kind === "page" || tab?.kind === "source" ? path : null;
+    const explorerPath =
+      tab?.kind === "app"
+        ? tab.app.root
+        : tab?.kind === "collection"
+          ? tab.collection.path
+          : filePath;
     const item = (id: string, label: string, run: () => void): MenuEntry => ({
       id,
       label,
@@ -613,7 +685,7 @@ function ProductDemoWindow() {
     (folder = "") => {
       flushActiveDraft();
       const workspacePaths = new Set(
-        collectWorkspacePaths([...Object.keys(draftsRef.current), ...emptyFolders]),
+        collectWorkspacePaths([...Object.keys(getDemoState().pages), ...emptyFolders]),
       );
       const prefix = folder ? `${folder}/` : "";
       let index = 1;
@@ -622,7 +694,7 @@ function ProductDemoWindow() {
         index += 1;
         path = `${prefix}Untitled ${index}.md`;
       }
-      storeDraft(path, newPageMarkdown(filenameStem(path)));
+      storeDraft(path, newPageMarkdown(filenameStem(path)), true);
       showDocument(path);
     },
     [emptyFolders, flushActiveDraft, showDocument, storeDraft],
@@ -630,7 +702,7 @@ function ProductDemoWindow() {
 
   const createDocumentAtPath = useCallback(
     (path: string) => {
-      storeDraft(path, newPageMarkdown(filenameStem(path)));
+      storeDraft(path, newPageMarkdown(filenameStem(path)), true);
       // Explorer calls onOpenFile immediately after the bridge resolves, before
       // React has published the new documents prop. Select it here so the new
       // file still opens in that same interaction.
@@ -639,39 +711,48 @@ function ProductDemoWindow() {
     [showDocument, storeDraft],
   );
 
-  const moveDraftPath = useCallback(
-    (fromPath: string, toPath: string) => {
-      updateDrafts((current) =>
-        Object.fromEntries(
-          Object.entries(current).map(([path, markdown]) => [
+  const moveDraftPath = useCallback((fromPath: string, toPath: string) => {
+    commitDemo((state) => {
+      let next: DemoState = {
+        ...state,
+        pages: Object.fromEntries(
+          Object.entries(state.pages).map(([path, markdown]) => [
             rewritePathPrefix(path, fromPath, toPath),
             markdown,
           ]),
         ),
-      );
-      setActivePath((current) => rewritePathPrefix(current, fromPath, toPath));
-      setEmptyFolders((current) =>
-        current.map((path) => rewritePathPrefix(path, fromPath, toPath)),
-      );
-      setPinnedPages((current) => current.map((path) => rewritePathPrefix(path, fromPath, toPath)));
-    },
-    [updateDrafts],
-  );
+        folders: state.folders.map((path) => rewritePathPrefix(path, fromPath, toPath)),
+      };
+      for (const path of Object.keys(state.pages))
+        if (isPathAtOrBelow(path, fromPath))
+          next = withFileMoment(next, rewritePathPrefix(path, fromPath, toPath), "rename");
+      return next;
+    });
+    setActivePath((current) => rewritePathPrefix(current, fromPath, toPath));
+    setPinnedPages((current) => current.map((path) => rewritePathPrefix(path, fromPath, toPath)));
+  }, []);
 
   const deleteDraftPath = useCallback(
     (path: string) => {
       const deleted = (entry: string) => isPathAtOrBelow(entry, path);
-      const deletedDrafts = Object.entries(draftsRef.current).filter(([entry]) => deleted(entry));
-      const deletedFolders = emptyFolders.filter(deleted);
+      const before = getDemoState();
+      const deletedDrafts = Object.entries(before.pages).filter(([entry]) => deleted(entry));
+      const deletedFolders = before.folders.filter(deleted);
       const deletedPins = pinnedPages.filter(deleted);
-      const next = updateDrafts((current) =>
-        Object.fromEntries(
-          Object.entries(current).filter(([entry]) => !isPathAtOrBelow(entry, path)),
-        ),
-      );
-      const remainingTabs = openTabs.filter((tab) => !isPathAtOrBelow(tab, path));
+      const next = commitDemo((state) => {
+        let next: DemoState = {
+          ...state,
+          pages: Object.fromEntries(
+            Object.entries(state.pages).filter(([entry]) => !deleted(entry)),
+          ),
+          folders: state.folders.filter((entry) => !deleted(entry)),
+        };
+        for (const [entry] of deletedDrafts) next = withFileMoment(next, entry, "delete");
+        return next;
+      }).pages;
+      const remainingTabs = openTabs.filter((tab) => !deleted(tab));
       setOpenTabs(remainingTabs);
-      if (isPathAtOrBelow(activePath, path)) {
+      if (deleted(activePath)) {
         // The next open tab takes over, as when the tab closes; with none left
         // the editor group is empty.
         const index = Math.max(0, openTabs.indexOf(activePath));
@@ -683,26 +764,32 @@ function ProductDemoWindow() {
         setShowSource(false);
         setSourceText("");
       }
-      setEmptyFolders((current) =>
-        current.filter((entry) => entry !== path && !entry.startsWith(`${path}/`)),
-      );
-      setPinnedPages((current) => current.filter((entry) => !isPathAtOrBelow(entry, path)));
+      setPinnedPages((current) => current.filter((entry) => !deleted(entry)));
       return () => {
-        updateDrafts((current) => ({ ...current, ...Object.fromEntries(deletedDrafts) }));
-        setEmptyFolders((current) => [...new Set([...current, ...deletedFolders])]);
+        commitDemo((state) => {
+          let restored: DemoState = {
+            ...state,
+            pages: { ...state.pages, ...Object.fromEntries(deletedDrafts) },
+            folders: [...new Set([...state.folders, ...deletedFolders])],
+          };
+          for (const [entry] of deletedDrafts) restored = withFileMoment(restored, entry, "write");
+          return restored;
+        });
         setPinnedPages((current) => [...new Set([...current, ...deletedPins])]);
       };
     },
-    [activePath, emptyFolders, openTabs, pinnedPages, updateDrafts],
+    [activePath, openTabs, pinnedPages],
   );
 
   const updateIdentity = useCallback(
     (nextFullText: string) => {
       cancelPendingSave();
-      const next = applyFrontmatter(
-        editorRef.current?.getMarkdown() ?? activeBody,
-        parseFrontmatter(nextFullText).meta,
-      );
+      // Untouched text comes from the store, which holds other tabs' edits.
+      const body = editorDirty.current
+        ? (editorRef.current?.getMarkdown() ?? activeBody)
+        : activeBody;
+      const next = applyFrontmatter(body, parseFrontmatter(nextFullText).meta);
+      editorDirty.current = false;
       storeDraft(activePath, next);
       setSaveState("saving");
       if (saveTimer.current !== null) window.clearTimeout(saveTimer.current);
@@ -716,13 +803,11 @@ function ProductDemoWindow() {
 
   const toggleSource = useCallback(() => {
     if (!showSource && pageOpen) {
-      cancelPendingSave();
-      const next = composeCurrentDocument();
-      storeDraft(activePath, next);
-      setSourceText(next);
+      flushActiveDraft();
+      setSourceText(getDemoState().pages[activePath] ?? "");
     }
     setShowSource((current) => !current);
-  }, [activePath, cancelPendingSave, composeCurrentDocument, pageOpen, showSource, storeDraft]);
+  }, [activePath, flushActiveDraft, pageOpen, showSource]);
 
   const selectActivity = useCallback(
     (next: DemoPanelId) => {
@@ -865,6 +950,8 @@ function ProductDemoWindow() {
     setEmptyFolders((current) => (current.includes(path) ? current : [...current, path]));
   }, []);
 
+  const openGraphTab = useCallback(() => openDocument(GRAPH_TAB_PATH), [openDocument]);
+
   const togglePinnedPage = useCallback((path: string) => {
     setPinnedPages((current) =>
       current.includes(path) ? current.filter((entry) => entry !== path) : [...current, path],
@@ -895,7 +982,7 @@ function ProductDemoWindow() {
     configureDemoDesktopBridge({
       documents,
       folders: emptyFolders,
-      fixedPaths: [APP_ENTRY, GUESTS_DATASET_PATH],
+      fixedPaths: FIXED_PATHS,
       createFile: createDocumentAtPath,
       createFolder,
       movePath: moveDraftPath,
@@ -910,7 +997,7 @@ function ProductDemoWindow() {
   });
 
   let view: React.ReactNode;
-  if (activeKind === "page") {
+  if (activeView?.kind === "page") {
     view = (
       <>
         <ViewActions
@@ -972,7 +1059,8 @@ function ProductDemoWindow() {
         </div>
       </>
     );
-  } else if (activeKind === "app") {
+  } else if (activeView?.kind === "app") {
+    const app = activeView.app;
     view = (
       <>
         <ViewActions
@@ -986,33 +1074,45 @@ function ProductDemoWindow() {
         {showSource && (
           <textarea
             className="demo-source"
-            value={APP_SOURCE}
+            value={app.files[app.entryPath] ?? ""}
             readOnly
             spellCheck={false}
-            aria-label={`Read-only source of ${APP_ENTRY}`}
+            aria-label={`Read-only source of ${app.entryPath}`}
           />
         )}
-        <DemoAppFrame theme={theme} hidden={showSource} />
+        <DemoAppFrame
+          app={app}
+          theme={theme}
+          hidden={showSource}
+          onError={(message, cause, retry) =>
+            reportShellFailure({ message, cause, retry, identity: `demo-app-${app.root}` })
+          }
+        />
       </>
     );
-  } else if (activeKind === "app-source") {
+  } else if (activeView?.kind === "source") {
     view = (
       <textarea
         className="demo-source"
-        value={APP_SOURCE}
+        value={activeView.text}
         readOnly
         spellCheck={false}
-        aria-label={`Read-only source of ${APP_ENTRY}`}
+        aria-label={`Read-only source of ${activePath}`}
       />
     );
-  } else if (activeKind === "collection") {
+  } else if (activeView?.kind === "collection") {
+    const collection = activeView.collection;
     view = (
       <div className="flex min-h-0 flex-1 flex-col">
         <TransactionalCollectionPage
+          key={collection.path}
           workspaceId={WORKSPACE_ID}
-          dataset={GUESTS_DATASET}
-          tableId={GUESTS_TABLE_ID}
-          invoke={guests.invoke}
+          dataset={collection.description}
+          tableId={collection.tableId}
+          invoke={async (request) =>
+            invokeDemoCollection(collection.path, request.operationId, request.input)
+          }
+          recordsChanged={demo.revisions[collection.path] ?? 1}
           onError={(fallback, error, retry, identity) =>
             reportShellFailure({
               message: fallback,
@@ -1024,8 +1124,29 @@ function ProductDemoWindow() {
           onSettled={clearIdentity}
           onNotice={(message) => reportShellFailure({ tone: "success", message })}
           confirmDelete={(row) =>
-            new Promise((answer) => setDeletion({ recordId: row.id, answer }))
+            new Promise((answer) =>
+              setDeletion({
+                recordId: row.id,
+                collectionName: collection.description.name,
+                answer,
+              }),
+            )
           }
+        />
+      </div>
+    );
+  } else if (activeView?.kind === "graph") {
+    view = (
+      <div className="flex min-h-0 flex-1 flex-col">
+        <GraphView
+          workspaceId={WORKSPACE_ID}
+          activePath={null}
+          refreshKey={graphKey(demo)}
+          onOpenPath={openDocument}
+          onOpenChatThread={openChatThread}
+          chatMentionsAvailable
+          onError={viewError}
+          variant="page"
         />
       </div>
     );
@@ -1059,7 +1180,11 @@ function ProductDemoWindow() {
         workspaceStatus={<WorkspaceSyncStatus syncStatus={DEMO_SYNC_STATUS} failedSaves={0} />}
         primarySidebar={{ visible: sidebarVisible, onToggle: toggleSidebar }}
       />
-      <span className="demo-window-controls" aria-hidden>
+      <span
+        className="demo-window-controls"
+        data-mac={window.dohcDesktop?.platform === "darwin" || undefined}
+        aria-hidden
+      >
         <span className="demo-window-control" />
         <span className="demo-window-control" />
         <span className="demo-window-control" />
@@ -1072,8 +1197,14 @@ function ProductDemoWindow() {
           sidebarVisible={sidebarVisible}
           hasConflict={false}
           showSharing={false}
+          pinnedApps={pinnedApps.flatMap((root) => {
+            const app = DEMO_APPS.find((each) => each.root === root);
+            return app ? [{ root, label: app.title, missing: false }] : [];
+          })}
           onSelectView={(view) => {
-            if (isDemoPanelId(view)) selectActivity(view);
+            const appRoot = parseAppViewId(view);
+            if (appRoot !== null) openDocument(siteTabPath(appRoot));
+            else if (isDemoPanelId(view)) selectActivity(view);
           }}
           onOpenSettings={openSettings}
           notices={
@@ -1105,6 +1236,7 @@ function ProductDemoWindow() {
           activePanel={activeActivity}
           visible={sidebarVisible}
           documents={documents}
+          fixedFiles={FIXED_PATHS}
           folders={emptyFolders}
           activePath={activeTab}
           openTabs={openTabs}
@@ -1124,6 +1256,14 @@ function ProductDemoWindow() {
           onNotice={showSuccessNotice}
           revealPaths={explorerReveal}
           onRevealed={clearExplorerReveal}
+          onViewError={viewError}
+          chatsNav={chatsNav}
+          userSettings={userSettings}
+          onOpenChatThread={openChatThread}
+          onOpenGraphTab={openGraphTab}
+          graphKey={graphKey(demo)}
+          history={history}
+          historyCollections={historyCollections}
         />
 
         <main
@@ -1179,7 +1319,7 @@ function ProductDemoWindow() {
       {deletion ? (
         <div className="demo-overlay">
           <DeleteCollectionRecordDialog
-            collectionName={GUESTS_DATASET.name}
+            collectionName={deletion.collectionName}
             recordId={deletion.recordId}
             onCancel={() => {
               deletion.answer(false);

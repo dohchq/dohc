@@ -2,8 +2,15 @@ import type {
   TransactionalDatasetDescription,
   TransactionalInvoke,
 } from "../../desktop/src/renderer/TransactionalCollectionPage";
+import {
+  initialValue,
+  inputProblem,
+  isGeneratedRecordIdField,
+  type TransactionalField,
+} from "../../desktop/src/renderer/transactionalCollectionModel";
 
 type AppBackendJson = TransactionalInvoke["input"];
+type DatasetOperation = TransactionalDatasetDescription["operations"][number];
 
 const id = (n: number) => `0d0c0000-0000-4000-8000-${String(n).padStart(12, "0")}`;
 
@@ -167,19 +174,6 @@ function matches(value: AppBackendJson | undefined, wanted: AppBackendJson): boo
   return value === wanted;
 }
 
-function input(request: TransactionalInvoke): Record<string, AppBackendJson> {
-  const value = request.input;
-  if (value === null || typeof value !== "object" || Array.isArray(value)) {
-    throw new Error("The demo Collection got a request it doesn't take.");
-  }
-  return value;
-}
-
-function writable(values: AppBackendJson | undefined): Record<string, AppBackendJson> {
-  if (values === null || typeof values !== "object" || Array.isArray(values)) return {};
-  return Object.fromEntries(Object.entries(values).filter(([field]) => WRITABLE.includes(field)));
-}
-
 function fields(value: AppBackendJson | undefined): Record<string, AppBackendJson> | null {
   return value !== null && typeof value === "object" && !Array.isArray(value) ? value : null;
 }
@@ -190,12 +184,13 @@ const same = (left: AppBackendJson | undefined, right: AppBackendJson | undefine
 function readPage(
   records: readonly DemoRecord[],
   body: Record<string, AppBackendJson>,
+  searchable: readonly string[],
 ): AppBackendJson {
   let rows = records;
   const search = typeof body.search === "string" ? body.search.trim().toLowerCase() : "";
   if (search) {
     rows = rows.filter((record) =>
-      WRITABLE.some((field) => text(record.values[field]).toLowerCase().includes(search)),
+      searchable.some((field) => text(record.values[field]).toLowerCase().includes(search)),
     );
   }
   for (const filter of Array.isArray(body.filters) ? body.filters : []) {
@@ -259,87 +254,137 @@ function readPage(
   };
 }
 
-export function demoCollectionStore(
-  initial: readonly DemoRecord[],
-  save: (records: readonly DemoRecord[]) => void,
-) {
-  let records = initial.map((record) => ({ ...record, values: { ...record.values } }));
-  const find = (key: AppBackendJson | undefined) => {
-    const found = records.find((record) => record.id === key);
-    if (!found) throw new Error("This record is no longer in this Collection.");
-    return found;
-  };
-  const checkVersion = (record: DemoRecord, expected: AppBackendJson | undefined) => {
-    if (expected !== record.version) {
-      throw new Error("Someone changed this record first. Refresh to see it.");
-    }
-  };
+export type DemoRecordChange = {
+  operation: DatasetOperation;
+  before: DemoRecord | null;
+  after: DemoRecord | null;
+};
 
-  async function invoke(request: TransactionalInvoke): Promise<{ result: AppBackendJson }> {
-    const body = input(request);
-    switch (request.operationId) {
-      case read:
-        return { result: readPage(records, body) };
-      case create: {
-        const key = crypto.randomUUID();
-        const values: Record<string, AppBackendJson> = {
-          [recordId]: key,
-          [arrives]: null,
-          [room]: "Not booked",
-          [paid]: false,
-          [note]: "",
-          ...writable(body.values),
-        };
-        if (!text(values[name]).trim()) throw new Error("A guest needs a name.");
-        records = [...records, { id: key, version: 1, values }];
-        save(records);
-        return { result: { id: key, version: 1 } };
-      }
-      case edit: {
-        const record = find(body.id);
-        checkVersion(record, body.expectedVersion);
-        const changes = writable(body.values);
-        if (Object.hasOwn(changes, name) && !text(changes[name]).trim()) {
-          throw new Error("A guest needs a name.");
-        }
-        const priorValues = Object.fromEntries(
-          Object.keys(changes).map((field) => [field, record.values[field] ?? null]),
-        );
-        const next = {
-          id: record.id,
-          version: record.version + 1,
-          values: { ...record.values, ...changes },
-        };
-        records = records.map((each) => (each.id === record.id ? next : each));
-        save(records);
-        return { result: { id: next.id, version: next.version, priorValues } };
-      }
-      case remove: {
-        const record = find(body.id);
-        checkVersion(record, body.expectedVersion);
-        records = records.filter((each) => each.id !== record.id);
-        save(records);
-        return { result: { id: record.id } };
-      }
-      default:
-        throw new Error("The demo Collection got a request it doesn't take.");
-    }
-  }
+export type DemoOperationOutcome = {
+  records: readonly DemoRecord[];
+  result: AppBackendJson;
+  change: DemoRecordChange | null;
+};
 
-  return { invoke, records: () => records };
+// Blank text counts as empty, as the table's own input does.
+function problem(field: TransactionalField, value: AppBackendJson): string | null {
+  return inputProblem(field, typeof value === "string" && !value.trim() ? "" : value);
 }
 
-export function isDemoRecordList(value: unknown): value is DemoRecord[] {
-  return (
-    Array.isArray(value) &&
-    value.every(
-      (record) =>
-        record !== null &&
-        typeof record === "object" &&
-        typeof record.id === "string" &&
-        Number.isSafeInteger(record.version) &&
-        record.values !== null &&
-        typeof record.values === "object",
-    )
+/**
+ * Runs one of a Collection's generated operations over its records, the way
+ * the engine does for the table and for apps. It changes nothing itself: the
+ * caller saves the records it returns.
+ */
+export function runCollectionOperation(
+  description: TransactionalDatasetDescription,
+  records: readonly DemoRecord[],
+  operationId: string,
+  input: AppBackendJson,
+): DemoOperationOutcome {
+  const operation = description.operations.find((each) => each.operationId === operationId);
+  const table = description.tables.find((each) => each.tableId === operation?.tableId);
+  const body = fields(input);
+  if (!operation || !table || !body) throw new Error("This Collection doesn't take that request.");
+  const writable = table.fields.filter(
+    (field) => !isGeneratedRecordIdField(field) && operation.fieldIds.includes(field.fieldId),
   );
+  const take = (values: AppBackendJson | undefined) => {
+    const given = fields(values) ?? {};
+    const taken: Record<string, AppBackendJson> = {};
+    for (const field of writable) {
+      if (!Object.hasOwn(given, field.fieldId)) continue;
+      const value = given[field.fieldId] ?? null;
+      const wrong = problem(field, value);
+      if (wrong) throw new Error(wrong);
+      taken[field.fieldId] = value;
+    }
+    return taken;
+  };
+  const find = () => {
+    const found = records.find((record) => record.id === body.id);
+    if (!found) throw new Error("This record is no longer in this Collection.");
+    if (body.expectedVersion !== found.version)
+      throw new Error("Someone changed this record first. Refresh to see it.");
+    return found;
+  };
+  switch (operation.kind) {
+    case "read":
+      return {
+        records,
+        result: readPage(
+          records,
+          body,
+          table.fields.filter((field) => !isGeneratedRecordIdField(field)).map((f) => f.fieldId),
+        ),
+        change: null,
+      };
+    case "create": {
+      const key = crypto.randomUUID();
+      const values: Record<string, AppBackendJson> = Object.fromEntries(
+        writable.map((field) => [field.fieldId, initialValue(field)]),
+      );
+      Object.assign(values, take(body.values));
+      for (const field of writable) {
+        const wrong = problem(field, values[field.fieldId] ?? null);
+        if (wrong) throw new Error(wrong);
+      }
+      if (table.primaryKeyFieldId) values[table.primaryKeyFieldId] = key;
+      const after = { id: key, version: 1, values };
+      return {
+        records: [...records, after],
+        result: { id: key, version: 1 },
+        change: { operation, before: null, after },
+      };
+    }
+    case "edit": {
+      const before = find();
+      const changes = take(body.values);
+      const priorValues = Object.fromEntries(
+        Object.keys(changes).map((field) => [field, before.values[field] ?? null]),
+      );
+      const after = {
+        id: before.id,
+        version: before.version + 1,
+        values: { ...before.values, ...changes },
+      };
+      return {
+        records: records.map((each) => (each.id === before.id ? after : each)),
+        result: { id: after.id, version: after.version, priorValues },
+        change: { operation, before, after },
+      };
+    }
+    case "delete": {
+      const before = find();
+      return {
+        records: records.filter((each) => each.id !== before.id),
+        result: { id: before.id },
+        change: { operation, before, after: null },
+      };
+    }
+    default:
+      throw new Error("This Collection doesn't take that request.");
+  }
+}
+
+export type DemoCollection = {
+  path: string;
+  tableId: string;
+  description: TransactionalDatasetDescription;
+  seed: readonly DemoRecord[];
+};
+
+export const DEMO_COLLECTIONS: readonly DemoCollection[] = [
+  {
+    path: GUESTS_DATASET_PATH,
+    tableId: GUESTS_TABLE_ID,
+    description: GUESTS_DATASET,
+    seed: DEMO_GUESTS,
+  },
+];
+
+export function demoCollectionAt(path: string): DemoCollection {
+  const collection = DEMO_COLLECTIONS.find((each) => each.path === path);
+  if (!collection) throw new Error(`No Collection is at ${path}.`);
+  return collection;
 }
