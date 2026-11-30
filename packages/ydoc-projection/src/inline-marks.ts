@@ -79,12 +79,41 @@ function closing(mark: Mark, mode: OpeningMode, tokens: InlineTokens): string {
   if (STARRED.has(mark.type)) return tag + DELIMITERS[mark.type]!;
   let written = DELIMITERS[mark.type] ?? "";
   if (mark.type === "link") {
-    const href = mark.attrs?.href ?? "";
+    const href = linkDestination(`${mark.attrs?.href ?? ""}`);
     const title = mark.attrs?.title ?? "";
-    written = title ? `](${href} "${title}")` : `](${href})`;
+    written = title ? `](${href || "<>"} "${linkTitle(`${title}`)}")` : `](${href})`;
   }
   if (written === "") return "";
   return tokens.opaque[0] + written + tokens.opaque[1] + tokens.scope[1];
+}
+
+function escapeBackslashes(value: string): string {
+  return value.replace(/\\(?=[\p{P}\p{S}]|$)/gu, "\\\\");
+}
+
+function nestsOnce(value: string): boolean {
+  let depth = 0;
+  for (let at = 0; at < value.length; at += 1) {
+    if (value[at] === "\\") at += 1;
+    else if (value[at] === "(") depth += 1;
+    else if (value[at] === ")") depth -= 1;
+    if (depth < 0 || depth > 1) return false;
+  }
+  return depth === 0;
+}
+
+function escapeParentheses(value: string): string {
+  return nestsOnce(value) ? value : value.replace(/[()]/gu, "\\$&");
+}
+
+function linkDestination(href: string): string {
+  const escaped = escapeParentheses(escapeBackslashes(href));
+  if (/[\0- ]/u.test(escaped)) return `<${escaped.replace(/[<>]/gu, "\\$&")}>`;
+  return escaped.startsWith("<") ? `\\${escaped}` : escaped;
+}
+
+function linkTitle(title: string): string {
+  return escapeParentheses(escapeBackslashes(title).replace(/"/gu, '\\"'));
 }
 
 const carries = (marks: Mark[] | undefined, mark: Mark): boolean =>
