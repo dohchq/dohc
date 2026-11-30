@@ -988,6 +988,14 @@ describe("table number columns", () => {
     editor.destroy();
   });
 
+  it("reads two paragraphs in a cell as two values", () => {
+    const editor = createEditor(
+      "<table><tr><th>Cost</th></tr><tr><td><p>1</p><p>234</p></td></tr><tr><td>56</td></tr></table>",
+    );
+    expect(editor.view.dom.querySelector("td")?.style.textAlign).toBe("");
+    editor.destroy();
+  });
+
   it("keeps the alignment as numbers change and drops it when text arrives", () => {
     const editor = createEditor(
       "<table><tr><th>Cost</th></tr><tr><td>12</td></tr><tr><td>34</td></tr></table>",

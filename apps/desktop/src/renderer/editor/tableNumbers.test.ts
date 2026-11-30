@@ -15,6 +15,9 @@ describe("isNumberText", () => {
     "1.234.567,5",
     ".5",
     "1,200.75",
+    "-$5",
+    "$-5",
+    "(-12%)",
   ])("reads %j as a number", (text) => {
     expect(isNumberText(text)).toBe(true);
   });
@@ -33,6 +36,9 @@ describe("isNumberText", () => {
     "12:30",
     "1.234.5",
     "1,234,5",
+    "13)",
+    "(12",
+    "--12",
     OBJECT,
   ])("does not read %j as a number", (text) => {
     expect(isNumberText(text)).toBe(false);

@@ -1736,7 +1736,7 @@ function numberCells(node: PMNode, pos: number): Span[] {
       cells.set(rowOffset + 1 + cellOffset, {
         row,
         node: cellNode,
-        text: cellNode.textBetween(0, cellNode.content.size, " ", () => OBJECT),
+        text: cellNode.textBetween(0, cellNode.content.size, "\n", () => OBJECT),
       });
     });
   });
