@@ -299,17 +299,21 @@ describe("the account's unread state", () => {
     }
   });
 
-  it("keeps which threads are posts, by the lane each names", async () => {
+  it("keeps which threads are posts, by the lane each names, with each post's title", async () => {
     const { client } = serveOps(
       "groupsFull",
       listed(
-        { ...listedThread("thread-1", 0), lane: "posts" },
-        { ...listedThread("thread-2", 0), lane: "chat" },
+        { ...listedThread("thread-1", 0), lane: "posts", title: "Kickoff" },
+        { ...listedThread("thread-2", 0), lane: "chat", title: "Chat" },
         listedThread("thread-3", 0),
       ),
     );
     expect((await readChats(client, "ws-a", signal)).value).toMatchObject([
-      { threadIds: ["thread-1", "thread-2", "thread-3"], postThreadIds: ["thread-1"] },
+      {
+        threadIds: ["thread-1", "thread-2", "thread-3"],
+        postThreadIds: ["thread-1"],
+        postTitles: { "thread-1": "Kickoff" },
+      },
     ]);
     const bad = serveOps("groupsFull", listed({ ...listedThread("thread-1", 0), lane: "feed" }));
     await expect(readChats(bad.client, "ws-a", signal)).rejects.toMatchObject({

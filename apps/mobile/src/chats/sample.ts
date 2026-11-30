@@ -11,6 +11,7 @@ const lisbonSections: readonly ChatSection[] = [
       { id: "g-planning", kind: "group", name: "planning", unread: true, count: 2 },
       { id: "g-food", kind: "group", name: "food", unread: true },
       { id: "g-general", kind: "group", name: "general", unread: false },
+      { id: "g-announcements", kind: "group", name: "announcements", unread: false },
       { id: "g-photos", kind: "group", name: "photos", unread: false, muted: true },
     ],
   },

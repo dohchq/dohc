@@ -1,15 +1,18 @@
 import { SymbolView } from "expo-symbols";
 import { useRouter } from "expo-router";
-import { Reply, SmilePlus, X } from "lucide-react-native";
-import { memo, useContext, useEffect, useRef, useState } from "react";
+import { MessageSquare, Reply, SmilePlus, X } from "lucide-react-native";
+import { memo, useContext, useEffect, useRef, useState, type ReactNode } from "react";
 import {
   AccessibilityInfo,
+  Platform,
   Pressable,
   ScrollView,
   StyleSheet,
   Text,
   View,
   type ScrollViewInstance,
+  type StyleProp,
+  type TextStyle,
   type ViewInstance,
 } from "react-native";
 import Animated, {
@@ -37,6 +40,7 @@ import type { AnswerActions, LocalActions, ReactActions } from "./useOutbox";
 import type { WakeRetry } from "./chatWakeState";
 import { WakeState } from "./WakeState";
 import { symbolFallback } from "../symbolFallback";
+import { useLineClamp } from "../textScale";
 import { useBackCloses } from "../backCloses";
 import { ripple, slopTo } from "../touch";
 
@@ -112,7 +116,7 @@ export const MessageRow = memo(function MessageRow({
           </View>
         )}
         {message.title ? (
-          <Text style={[styles.postTitle, { color: theme.ink }]}>{message.title}</Text>
+          <Words segments={message.title} theme={theme} style={styles.postTitle} />
         ) : null}
         {message.working ? (
           <Working label={message.working} theme={theme} />
@@ -191,6 +195,164 @@ export const MessageRow = memo(function MessageRow({
         ) : null}
       </View>
       {agent ? <AgentTarget author={message.author} top={paddingTop} name={name} /> : null}
+    </View>
+  );
+});
+
+/**
+ * A post in a posts Group's feed, as the desktop's card draws it: its author and time, its heading and the start of its
+ * text, which together open its thread at the post. Under them, each its own control: its question or poll, its wakes,
+ * its outbox state, its reactions and the count of its replies, which opens the thread too. One only this phone has
+ * offers Reply while a reply can wait for it.
+ */
+export const PostRow = memo(function PostRow({
+  message,
+  onOpen,
+  onOpenReplies,
+  onPrefetch,
+  actions,
+  react,
+  onReply,
+  answers,
+  wakes,
+  wakeRetries,
+  onRetryWake,
+}: {
+  message: Message;
+  /** Opens its thread at the post. */
+  onOpen?(message: Message): void;
+  /** Opens its thread at its latest reply. */
+  onOpenReplies?(message: Message): void;
+  onPrefetch?(message: Message): void;
+  actions?: LocalActions;
+  react?: ReactActions;
+  onReply?(message: Message): void;
+  answers?: AnswerActions;
+  wakes?: readonly PhoneChatWake[];
+  wakeRetries?: ReadonlyMap<string, WakeRetry>;
+  onRetryWake?(wake: PhoneChatWake): void;
+}) {
+  const theme = useTheme();
+  const headingLines = useLineClamp(3);
+  const excerptLines = useLineClamp(4);
+  const open =
+    message.local === undefined && message.threadId && onOpen ? () => onOpen(message) : undefined;
+  const openReplies =
+    message.local === undefined && message.threadId && onOpenReplies
+      ? () => onOpenReplies(message)
+      : undefined;
+  const prefetch = open && onPrefetch ? () => onPrefetch(message) : undefined;
+  const shows = (segments: readonly Segment[] | undefined) =>
+    segments?.some((segment) => !("text" in segment) || segment.text.trim() !== "") === true;
+  const heading = shows(message.title);
+  const excerpt = shows(message.body);
+  const count = message.replies?.count ?? 0;
+  const replies =
+    count > 0 ? (
+      <Pressable
+        hitSlop={{ ...slopTo(26), left: 4, right: 4 }}
+        android_ripple={ripple(theme)}
+        disabled={!openReplies}
+        onPressIn={prefetch}
+        onPress={openReplies}
+        accessibilityRole="button"
+        accessibilityLabel={workspaceWords.replies(count)}
+        style={styles.replyCount}
+      >
+        <MessageSquare size={14} color={theme.muted} strokeWidth={2} />
+        <Text style={[styles.replyCountText, { color: theme.muted }]}>{count}</Text>
+      </Pressable>
+    ) : null;
+  const replyable = onReply && message.local && message.replyable;
+  return (
+    <View style={[styles.post, { borderBottomColor: theme.line }]}>
+      <Pressable
+        disabled={!open}
+        onPressIn={prefetch}
+        onPress={open}
+        android_ripple={open ? ripple(theme) : undefined}
+        accessibilityRole={open ? "button" : undefined}
+        style={({ pressed }) => [
+          styles.postHead,
+          pressed && Platform.OS === "ios" ? styles.pressed : null,
+        ]}
+      >
+        <View accessibilityElementsHidden importantForAccessibility="no-hide-descendants">
+          <Avatar author={message.author} theme={theme} size={36} />
+        </View>
+        <View style={styles.main}>
+          <View style={styles.byline}>
+            <Text style={[styles.author, styles.shrink, { color: theme.ink }]} numberOfLines={1}>
+              {message.author.name}
+            </Text>
+            {message.local ? (
+              <LocalStateText mark={message.local} theme={theme} />
+            ) : (
+              <Text style={[styles.time, { color: theme.subtle }]}>{message.at}</Text>
+            )}
+          </View>
+          {heading && message.title ? (
+            <Words
+              segments={message.title}
+              theme={theme}
+              style={excerpt ? styles.postTitle : null}
+              numberOfLines={open ? headingLines : undefined}
+              interactive={false}
+            />
+          ) : null}
+          {message.working ? (
+            <Working label={message.working} theme={theme} />
+          ) : excerpt ? (
+            <Words
+              segments={message.body}
+              theme={theme}
+              style={[styles.excerpt, { color: theme.muted }]}
+              numberOfLines={open ? excerptLines : undefined}
+              interactive={false}
+            />
+          ) : null}
+        </View>
+      </Pressable>
+      <View style={styles.postFoot}>
+        {message.local && actions ? (
+          <LocalFooter mark={message.local} actions={actions} theme={theme} />
+        ) : null}
+        {message.decision ? (
+          <DecisionCard
+            message={message}
+            decision={message.decision}
+            {...(answers ? { answers } : {})}
+          />
+        ) : null}
+        {wakes && message.local === undefined ? (
+          <WakeState
+            wakes={wakes}
+            failed={false}
+            {...(wakeRetries ? { retries: wakeRetries } : {})}
+            {...(onRetryWake ? { onRetryWake } : {})}
+          />
+        ) : null}
+        {message.local === undefined && message.threadId && react ? (
+          <MessageActions
+            message={message}
+            react={react}
+            blocked={actions?.blocked ?? false}
+            trailing={replies}
+            theme={theme}
+          />
+        ) : message.reactions?.length || replies || replyable ? (
+          <View style={styles.reactions}>
+            {(message.reactions ?? []).map((reaction) => (
+              <ReactionChip key={reaction.emoji} reaction={reaction} theme={theme} />
+            ))}
+            {replies}
+            {replyable ? <ReplyButton onPress={() => onReply(message)} theme={theme} /> : null}
+          </View>
+        ) : null}
+        {message.reactionMarks?.length && actions ? (
+          <ReactionFooter marks={message.reactionMarks} actions={actions} theme={theme} />
+        ) : null}
+      </View>
     </View>
   );
 });
@@ -356,12 +518,15 @@ function MessageActions({
   react,
   blocked,
   onReply,
+  trailing,
   theme,
 }: {
   message: Message;
   react: ReactActions;
   blocked: boolean;
   onReply?(message: Message): void;
+  /** Drawn at the end of its row. */
+  trailing?: ReactNode;
   theme: Theme;
 }) {
   const [picking, setPicking] = useState(false);
@@ -419,6 +584,7 @@ function MessageActions({
             theme={theme}
           />
         ) : null}
+        {trailing}
       </View>
       {picking ? (
         <ScrollView
@@ -591,9 +757,21 @@ function Body({ segments, theme }: { segments: readonly Segment[]; theme: Theme 
   );
 }
 
-function Words({ segments, theme }: { segments: readonly Segment[]; theme: Theme }) {
+function Words({
+  segments,
+  theme,
+  style,
+  numberOfLines,
+  interactive,
+}: {
+  segments: readonly Segment[];
+  theme: Theme;
+  style?: StyleProp<TextStyle>;
+  numberOfLines?: number | undefined;
+  interactive?: boolean;
+}) {
   return (
-    <Text style={[styles.body, { color: theme.ink }]}>
+    <Text style={[styles.body, { color: theme.ink }, style]} numberOfLines={numberOfLines}>
       {segments.map((segment, index) =>
         "mention" in segment ? (
           <Text
@@ -613,6 +791,7 @@ function Words({ segments, theme }: { segments: readonly Segment[]; theme: Theme
             key={index}
             file={{ path: segment.file, heading: segment.heading }}
             theme={theme}
+            {...(interactive === false ? { interactive } : {})}
           />
         ) : (
           segment.text
@@ -672,6 +851,22 @@ const styles = StyleSheet.create({
   time: { fontSize: 12 },
   body: { fontSize: 16, lineHeight: 22 },
   postTitle: { fontSize: 16, lineHeight: 22, fontWeight: "600" },
+  post: { paddingHorizontal: 16, paddingVertical: 14, borderBottomWidth: StyleSheet.hairlineWidth },
+  postHead: { flexDirection: "row", gap: 10 },
+  postFoot: { marginLeft: 46 },
+  shrink: { flexShrink: 1 },
+  excerpt: { fontSize: 15, lineHeight: 21, marginTop: 2 },
+  replyCount: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "center",
+    gap: 4,
+    minHeight: 26,
+    minWidth: 36,
+    paddingHorizontal: 4,
+  },
+  pressed: { opacity: 0.6 },
+  replyCountText: { fontSize: 13, fontVariant: ["tabular-nums"] },
   local: { gap: 6, marginTop: 6 },
   localText: { fontSize: 15, lineHeight: 20 },
   localActions: { flexDirection: "row", flexWrap: "wrap", gap: 8 },

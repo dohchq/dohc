@@ -259,6 +259,7 @@ describe("replies on this phone", () => {
       ["posts", "Plans"],
       ["reply", "Count me in"],
     ]);
+    expect(rows[1]?.waitsFor).toBe(rows[0]?.messageId);
   });
 
   it("move to their thread once the outbox gives them one", () => {

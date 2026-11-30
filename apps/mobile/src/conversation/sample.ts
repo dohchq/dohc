@@ -482,11 +482,61 @@ export const sampleAsks: ReadonlyMap<string, Asked> = new Map([
   ["d2", asked("d2", {})],
 ]);
 
+/** #announcements takes only posts, so it's a feed. */
+export const sampleFeed = "g-announcements";
+
+/** Minutes since the epoch, `ago` minutes back, so the feed's times read as today's and yesterday's. */
+const minutesAgo = (ago: number) => Math.floor(Date.now() / 60_000) - ago;
+const clock = new Intl.DateTimeFormat(undefined, { hour: "numeric", minute: "2-digit" });
+
+const announcementPost = (
+  id: string,
+  author: Author,
+  ago: number,
+  text: string,
+  extras: Partial<Message> = {},
+): Message => ({
+  id,
+  threadId: `thread-${id}`,
+  author,
+  at: clock.format(minutesAgo(ago) * 60_000),
+  minute: minutesAgo(ago),
+  body: [{ text }],
+  post: true,
+  ...extras,
+});
+
+/** #announcements' posts, oldest first, as a stream's read gives them. */
+const announcementPosts: readonly Message[] = [
+  announcementPost(
+    "p1",
+    nova,
+    26 * 60,
+    "I totaled flights, the Alfama flat and the train passes. We're at €1,840 each, €60 under what we agreed.\nThe breakdown by day is in the budget page.",
+    {
+      title: [{ text: "Trip budget is ready" }],
+      reactions: [{ emoji: "👍", count: 3 }],
+      replies: { count: 2, last: "", people: [] },
+    },
+  ),
+  announcementPost(
+    "p2",
+    maya,
+    95,
+    "Flights are booked for the 12th\nWe land at 10:40, so the first afternoon is free. Bring a light jacket for the evenings by the river.",
+    { reactions: [{ emoji: "🎉", count: 2, mine: true }] },
+  ),
+  announcementPost("p3", sam, 12, "Who wants the room with the balcony?", {
+    replies: { count: 4, last: "", people: [] },
+  }),
+];
+
 /**
- * The sample messages for a chat: the agents' direct chats have their own; every other chat shows #planning's, with
- * the open decisions when `demo` is `talk-decisions`.
+ * The sample messages for a chat: the agents' direct chats and #announcements have their own; every other chat shows
+ * #planning's, with the open decisions when `demo` is `talk-decisions`.
  */
 export function sampleMessagesFor(chatId: string, demo: string | null = null): readonly Message[] {
+  if (chatId === sampleFeed) return announcementPosts;
   if (chatId === "a-nova") return novaMessages;
   if (chatId === "a-scout") return scoutMessages;
   return planningFor(demo);
@@ -528,8 +578,13 @@ const portoMessages: readonly Message[] = [
   },
 ];
 
-/** A thread's messages: the Porto thread's, and #planning's for its chat, which is one thread. */
+/** A thread's messages: the Porto thread's, a post's own, and #planning's for its chat, which is one thread. */
 export function sampleThreadFor(threadId: string, demo: string | null = null): readonly Message[] {
+  const post = announcementPosts.find((each) => each.threadId === threadId);
+  if (post) {
+    const { replies: _replies, ...opening } = post;
+    return [opening];
+  }
   return threadId === PORTO_THREAD ? portoMessages : planningFor(demo);
 }
 

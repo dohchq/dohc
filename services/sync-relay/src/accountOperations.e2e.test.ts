@@ -439,10 +439,13 @@ it.skipIf(engine.missing)(
       await listGroupThreads(ownerChats, { group: "planning", reader: null }),
     );
     const groups = await listGroupsWithThreads(ownerChats);
-    const folders = new Map(
+    const channels = new Map(
       (await chats.listChannels({ workspaceId: WORKSPACE })).map((channel) => [
         channel.channelId,
-        channel.kind === "dm" ? null : (channel.folderPath ?? ""),
+        {
+          fileFolder: channel.kind === "dm" ? null : (channel.folderPath ?? ""),
+          ...(channel.kind === "channel" ? { type: channel.type } : {}),
+        },
       ]),
     );
     await same(
@@ -453,7 +456,7 @@ it.skipIf(engine.missing)(
             ...groups,
             groups: groups.groups.map((group) => ({
               ...group,
-              fileFolder: folders.get(group.id) ?? null,
+              ...channels.get(group.id),
             })),
           }
         : groups,

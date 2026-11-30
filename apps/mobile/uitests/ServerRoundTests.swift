@@ -65,13 +65,13 @@ final class ServerRoundTests: XCTestCase {
     plan.tap()
   }
 
-  /// Chats, the group Planning, then the replies under its post, which open the thread Kickoff.
+  /// Chats, the group Planning, a feed of posts, then the count of replies under its post, which opens the thread Kickoff.
   private func openKickoff(_ app: XCUIApplication) {
     tab(app, "Chats")
     let planning = app.buttons["Planning"]
     XCTAssertTrue(planning.waitForExistence(timeout: 30), "Chats should show the group Planning")
     planning.tap()
-    let replies = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "replies, last at")).firstMatch
+    let replies = app.buttons.matching(NSPredicate(format: "label MATCHES %@", "[0-9]+ repl(y|ies)")).firstMatch
     XCTAssertTrue(replies.waitForExistence(timeout: 30), "Planning should offer the Kickoff post's replies")
     replies.tap()
     XCTAssertTrue(app.navigationBars.staticTexts["Kickoff"].waitForExistence(timeout: 30), "The replies should open the thread Kickoff")
@@ -136,7 +136,7 @@ final class ServerRoundTests: XCTestCase {
     groups.tap()
     XCTAssertTrue(planning.waitForExistence(timeout: 10), "Unfolding Groups should show Planning again")
     planning.tap()
-    let replies = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "replies, last at")).firstMatch
+    let replies = app.buttons.matching(NSPredicate(format: "label MATCHES %@", "[0-9]+ repl(y|ies)")).firstMatch
     XCTAssertTrue(replies.waitForExistence(timeout: 30), "Planning should open")
     back(app)
     XCTAssertTrue(planning.waitForExistence(timeout: 30), "Back should return to Chats")
@@ -335,12 +335,13 @@ final class ServerRoundTests: XCTestCase {
     let body = "Can @\(handle) \(tail)"
     XCTAssertEqual(field.value as? String, body, "Typing should go on after the mention")
     app.buttons.matching(NSPredicate(format: "label IN %@", ["Send message", "Post"])).firstMatch.tap()
-    let sent = app.staticTexts.matching(NSPredicate(format: "label == %@", body)).firstMatch
-    XCTAssertTrue(sent.waitForExistence(timeout: 60), "Planning should show the message exactly as sent: \(body)")
-    // Only the server's copy of a message has Add reaction, right under its text; a copy still on the phone, waiting,
+    // Planning is a feed: a post's author, time and text are one element, its heading the whole one-line post.
+    let sent = app.descendants(matching: .any).matching(NSPredicate(format: "label ENDSWITH %@", ", \(body)")).firstMatch
+    XCTAssertTrue(sent.waitForExistence(timeout: 60), "Planning should show the post exactly as sent: \(body)")
+    // Only the server's copy of a post has Add reaction, right under its text; a copy still on the phone, waiting,
     // withheld or refused, has none. The round then checks the server has the line printed below.
     let reactable = NSPredicate { _, _ in
-      guard sent.exists, sent.label == body else { return false }
+      guard sent.exists, sent.label.hasSuffix(", \(body)") else { return false }
       let text = sent.frame
       return app.buttons.matching(NSPredicate(format: "label == %@", "Add reaction")).allElementsBoundByIndex.contains {
         $0.frame.minY >= text.maxY && $0.frame.minY - text.maxY < 120
