@@ -421,9 +421,14 @@ describe("chat editor tabs", () => {
     expect(generalEditor.nav).toBe(thread);
     expect(generalEditor.drafts).toBe(draft);
     expect(result.current.get(chatEditorPath(dm)).drafts).toBeUndefined();
-    expect(result.current.titles.get(chatEditorPath(general))).toBe("General");
+    expect(result.current.titles.get(chatEditorPath(general))).toBe("Discussion");
+    expect(result.current.glyphs.get(chatEditorPath(general))).toBe("chat");
     expect(result.current.titles.get(chatEditorPath(agent))).toBe("Your agent");
+    expect(result.current.glyphs.get(chatEditorPath(agent))).toBe("agent");
     expect(result.current.titles.get(chatEditorPath(dm))).toBe("Alice");
+    act(() => generalEditor.onNavChange(general));
+    expect(result.current.titles.get(chatEditorPath(general))).toBe("General");
+    expect(result.current.glyphs.has(chatEditorPath(general))).toBe(false);
   });
 
   it("repeats a message jump without discarding that conversation's draft", () => {

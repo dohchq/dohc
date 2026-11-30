@@ -19,7 +19,6 @@ export function ComposerPoll(props: {
   testIdPrefix: string;
   choices: PollDraft;
   disabled: boolean;
-  surface: "stream" | "post";
   onChange: (choices: PollDraft) => void;
   // Removes the whole poll. The composer keeps its choices for when a poll
   // is opened again.
@@ -61,7 +60,7 @@ export function ComposerPoll(props: {
       data-testid={`${props.testIdPrefix}-poll`}
       aria-label="Poll"
       disabled={props.disabled}
-      className={`flex min-w-0 flex-col gap-1 ${props.surface === "post" ? "mt-2" : "mt-1 px-3"}`}
+      className="mt-1 flex min-w-0 flex-col gap-1 px-3"
     >
       {props.choices.map((choice, index) => {
         const isRepeat = repeated.has(index);

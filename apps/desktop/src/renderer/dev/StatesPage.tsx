@@ -1961,7 +1961,6 @@ function agentOffer(state: AgentOfferState): AgentAddressedOffer {
 
 function AgentOfferComposer(props: {
   state: AgentOfferState;
-  surface: "post" | "stream";
   id: string;
   width?: string;
   replying?: boolean;
@@ -1972,11 +1971,8 @@ function AgentOfferComposer(props: {
       composerId={props.id}
       value={AGENT_DRAFT}
       sending={false}
-      surface={props.surface}
-      authorName="Ada"
-      authorPresentation={SAMPLE_ADA}
-      placeholder={props.surface === "post" ? "What's happening in #general?" : "Message #general"}
-      sendLabel={props.surface === "post" ? "Start post" : "Send message"}
+      placeholder="Message #general"
+      sendLabel="Send message"
       candidates={[]}
       onChange={noop}
       onSend={noop}
@@ -1995,11 +1991,7 @@ function AgentOfferComposer(props: {
       }
     />
   );
-  return props.surface === "post" ? (
-    <div id={`${props.id}-specimen`} className={props.width ?? "w-[560px]"}>
-      {composer}
-    </div>
-  ) : (
+  return (
     <div
       id={`${props.id}-specimen`}
       className={`${props.width ?? "w-[400px]"} rounded-lg border border-line bg-panel pt-2`}
@@ -5474,24 +5466,6 @@ function Pane(props: { theme: "light" | "dark" }) {
             />
           </div>
         </Specimen>
-        <Specimen label="sending, after a second: a new post">
-          <div className="w-[560px]">
-            <MentionComposer
-              testIdPrefix={`states-composer-post-${theme}`}
-              composerId={`states-composer-post-${theme}`}
-              value={COMPOSER_DRAFT}
-              sending
-              surface="post"
-              authorName="Ada"
-              authorPresentation={SAMPLE_ADA}
-              placeholder="What's happening in #general?"
-              sendLabel="Start post"
-              candidates={[]}
-              onChange={noop}
-              onSend={noop}
-            />
-          </div>
-        </Specimen>
         <Specimen label="sending, after a second: a file's chats in About">
           <AboutPanelSpecimen>
             <ChatComposer
@@ -5760,25 +5734,12 @@ function Pane(props: { theme: "light" | "dark" }) {
             <UrlOfferSpecimen chosen />
           </div>
         </Specimen>
-        <Specimen label="the agent picked in a new post: runs, working, paused, dispatch off, no runner, unknown">
+        <Specimen label="the agent picked in a message or comment: runs, working, paused, dispatch off, no runner, unknown, before Send">
           <div className="flex flex-col gap-3">
             {AGENT_OFFER_STATES.map((state) => (
               <AgentOfferComposer
                 key={state}
                 state={state}
-                surface="post"
-                id={`states-agent-post-${state}-${theme}`}
-              />
-            ))}
-          </div>
-        </Specimen>
-        <Specimen label="the agent picked in a message or comment: the same states, before Send">
-          <div className="flex flex-col gap-3">
-            {AGENT_OFFER_STATES.map((state) => (
-              <AgentOfferComposer
-                key={state}
-                state={state}
-                surface="stream"
                 id={`states-agent-stream-${state}-${theme}`}
               />
             ))}
@@ -5788,19 +5749,11 @@ function Pane(props: { theme: "light" | "dark" }) {
           <div className="flex flex-col gap-3">
             <AgentOfferComposer
               state="runs"
-              surface="stream"
               id={`states-agent-stream-replying-${theme}`}
               replying
             />
             <AgentOfferComposer
-              state="runs"
-              surface="post"
-              id={`states-agent-post-narrow-${theme}`}
-              width="w-[300px]"
-            />
-            <AgentOfferComposer
               state="paused"
-              surface="stream"
               id={`states-agent-stream-narrow-${theme}`}
               width="w-[300px]"
             />
@@ -6388,24 +6341,18 @@ function Pane(props: { theme: "light" | "dark" }) {
       {/* The catalog is a listbox the textarea controls, not a menu, so it
           is drawn open here under its composer instead of being opened. */}
       <Section part="composer-poll" title="Composer catalog and poll" menusAtRest>
-        <Specimen label="/ in a new post: Poll active">
-          <ComposerCatalogSpecimen theme={theme} surface="post" />
+        <Specimen label="/ in a group's chat: Poll active">
+          <ComposerCatalogSpecimen theme={theme} />
         </Specimen>
-        <Specimen label="/ in a group's chat">
-          <ComposerCatalogSpecimen theme={theme} surface="stream" />
-        </Specimen>
-        <Specimen label="a new post with a poll; the second choice repeats the first">
-          <div className="w-[560px]">
+        <Specimen label="a message with a poll; the second choice repeats the first">
+          <div className="w-[400px] rounded-lg border border-line bg-panel pt-2">
             <MentionComposer
-              testIdPrefix={`states-poll-post-${theme}`}
-              composerId={`states-poll-post-${theme}`}
+              testIdPrefix={`states-poll-message-${theme}`}
+              composerId={`states-poll-message-${theme}`}
               value={POLL_QUESTION}
               sending={false}
-              surface="post"
-              authorName="Ada"
-              authorPresentation={SAMPLE_ADA}
-              placeholder="What's happening in #general?"
-              sendLabel="Start post"
+              placeholder="Message #general"
+              sendLabel="Send message"
               candidates={[]}
               fileCandidates={STATES_FILES}
               onChange={noop}
@@ -6415,18 +6362,15 @@ function Pane(props: { theme: "light" | "dark" }) {
             />
           </div>
         </Specimen>
-        <Specimen label="a narrow new post with a poll: Poll keeps its label">
-          <div className="w-[400px]">
+        <Specimen label="a narrow message with a poll">
+          <div className="w-[300px] rounded-lg border border-line bg-panel pt-2">
             <MentionComposer
               testIdPrefix={`states-poll-narrow-${theme}`}
               composerId={`states-poll-narrow-${theme}`}
               value={POLL_QUESTION}
               sending={false}
-              surface="post"
-              authorName="Ada"
-              authorPresentation={SAMPLE_ADA}
-              placeholder="What's happening in #general?"
-              sendLabel="Start post"
+              placeholder="Message #general"
+              sendLabel="Send message"
               candidates={[]}
               fileCandidates={STATES_FILES}
               onChange={noop}
@@ -6443,7 +6387,7 @@ function Pane(props: { theme: "light" | "dark" }) {
               composerId={`states-poll-stream-${theme}`}
               value={`@Nova ${POLL_QUESTION.toLowerCase()}`}
               sending={false}
-              placeholder="Write a comment…  @ to mention"
+              placeholder="Write a comment"
               sendLabel="Send message"
               candidates={[]}
               fileCandidates={STATES_FILES}
@@ -6646,17 +6590,14 @@ function Pane(props: { theme: "light" | "dark" }) {
 const POLL_QUESTION = "Where should we hold the offsite?";
 const STATES_FILES = [{ path: "Plans/offsite.md", label: "offsite" }];
 
-function ComposerCatalogSpecimen(props: { theme: "light" | "dark"; surface: "post" | "stream" }) {
-  const id = `states-catalog-${props.surface}-${props.theme}`;
+function ComposerCatalogSpecimen(props: { theme: "light" | "dark" }) {
+  const id = `states-catalog-stream-${props.theme}`;
   const composer = (
     <MentionComposer
       testIdPrefix={id}
       composerId={id}
       value={`${POLL_QUESTION} /`}
       sending={false}
-      surface={props.surface}
-      authorName="Ada"
-      authorPresentation={SAMPLE_ADA}
       placeholder="Message #general"
       sendLabel="Send message"
       candidates={[]}
@@ -6668,14 +6609,8 @@ function ComposerCatalogSpecimen(props: { theme: "light" | "dark"; surface: "pos
     />
   );
   return (
-    <div
-      className={`flex flex-col gap-1.5 pb-10 ${props.surface === "post" ? "w-[560px]" : "w-[400px]"}`}
-    >
-      {props.surface === "post" ? (
-        composer
-      ) : (
-        <div className="flex flex-col rounded-lg border border-line bg-panel">{composer}</div>
-      )}
+    <div className="flex w-[400px] flex-col gap-1.5 pb-10">
+      <div className="flex flex-col rounded-lg border border-line bg-panel">{composer}</div>
       <ul role="listbox" aria-label="Add to message" className={`${MENU_FRAME} w-64`}>
         <ComposerCatalogOptions
           listboxId={`${id}-mentions`}

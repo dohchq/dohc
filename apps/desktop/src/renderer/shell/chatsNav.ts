@@ -31,15 +31,23 @@ export function chatsNavigationRequiresRemount(current: ChatsNav | null, next: C
   return next.level === "direct-new" && next.memberId !== undefined;
 }
 
-// Thread navigation stays within its channel, so the tab keeps that name.
+// When a Group post's first message is deleted, the engine titles the post
+// "New chat" unless someone named it. The post is then named for its Group.
+export function threadHeading(nav: Extract<ChatsNav, { level: "thread" }>): string {
+  return nav.channel.kind === "channel" &&
+    nav.thread.openingMessage?.deletedAtMs !== undefined &&
+    nav.thread.title === "New chat"
+    ? `Post in #${nav.channel.name}`
+    : nav.thread.title;
+}
+
 // An agent's chat takes its own agent's name. A group's tab draws its "#",
-// so the name goes without one.
+// so the name goes without one. An open post names the tab.
 export function chatEditorTitle(nav: ChatsNav | null, agents: readonly SettingsAgent[]): string {
   if (!nav || nav.level === "feed") return "Home";
   if (nav.level === "channel" || nav.level === "thread") {
-    return nav.channel.kind === "agent"
-      ? agentChatIdentity(nav.channel, agents).label
-      : nav.channel.name;
+    if (nav.channel.kind === "agent") return agentChatIdentity(nav.channel, agents).label;
+    return nav.level === "thread" ? threadHeading(nav) : nav.channel.name;
   }
   if (nav.level === "direct") return nav.title ?? "Direct message";
   return nav.level === "direct-new" ? "New message" : "Chats";

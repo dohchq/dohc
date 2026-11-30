@@ -630,13 +630,12 @@ function ConversationForAccount(props: ConversationProps) {
     <ChatHeader
       label={name}
       testId="chats-dm"
-      large={props.variant === "page"}
       onBack={props.onBack}
       icon={
         person ? (
           <DirectAvatar person={person} viewerId={viewerId} />
         ) : (
-          <User size={15} strokeWidth={1.9} aria-hidden className="shrink-0 text-muted" />
+          <User size={14} strokeWidth={1.9} aria-hidden className="shrink-0 text-muted" />
         )
       }
       action={
@@ -1264,9 +1263,8 @@ function NewMessageForAccount(props: NewMessageProps) {
       <ChatHeader
         label="New message"
         testId="chats-dm-new"
-        large={props.variant === "page"}
         onBack={props.onBack}
-        icon={<PenSquare size={13} aria-hidden className="shrink-0 text-subtle" />}
+        icon={<PenSquare size={14} aria-hidden className="shrink-0 text-subtle" />}
       />
       <div
         className={`flex min-h-0 flex-1 flex-col ${props.variant === "page" ? "mx-auto w-full max-w-[640px]" : ""}`}

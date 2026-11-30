@@ -1463,7 +1463,6 @@ export function ChatComposer(props: {
             label={props.sendLabel}
             sending={props.sending}
             disabled={props.value.trim().length === 0}
-            shape="box"
           />
         </div>
       </div>

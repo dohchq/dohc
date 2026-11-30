@@ -2,6 +2,7 @@ import { Archive, ArrowLeft, Eye, EyeOff, Lock, PowerOff, TriangleAlert, X } fro
 import type * as React from "react";
 import type { JoinedSharedChannelRow } from "../../ipc/bridgeContract";
 import type { AgentPresenceActivity } from "../../collab/agentPresence";
+import { PanelHeader } from "../ui/recipes";
 import { WorkLinkText } from "./workReferences";
 
 // Why a committed share read carried no rows. "unreachable" covers both a
@@ -144,42 +145,50 @@ export function ChatHeader(props: {
   action?: React.ReactNode;
   // Right after the title, such as a Group's access mark.
   titleMark?: React.ReactNode;
-  large?: boolean;
 }) {
   return (
-    <div
-      className={`flex shrink-0 items-center border-b border-line ${props.large ? "h-12 gap-2 pl-5 pr-4" : "h-9 gap-1.5 px-2"}`}
-    >
-      {props.onBack ? (
-        <button
-          type="button"
-          data-testid={`${props.testId}-back`}
-          aria-label="Back"
-          title="Back"
-          onClick={props.onBack}
-          className="grid size-6 shrink-0 cursor-pointer place-items-center rounded text-subtle hover:bg-hover hover:text-ink"
-        >
-          <ArrowLeft size={13} aria-hidden />
-        </button>
-      ) : null}
-      {props.icon}
-      <span className="flex min-w-0 flex-1 items-baseline gap-2">
-        <span
-          data-testid={`${props.testId}-title`}
-          className={`min-w-0 truncate text-ink ${props.large ? "text-[15px] font-semibold" : "text-[13px] font-medium"}`}
-        >
-          <WorkLinkText text={props.label} interactive testId={`${props.testId}-title`} />
-        </span>
-        {props.titleMark}
-        {props.description ? (
-          <span className="min-w-0 flex-1 truncate text-[12px] text-muted">
-            {props.description}
+    <PanelHeader
+      leading={
+        props.onBack || props.icon ? (
+          <>
+            {props.onBack ? (
+              <button
+                type="button"
+                data-testid={`${props.testId}-back`}
+                aria-label="Back"
+                title="Back"
+                onClick={props.onBack}
+                className="-ml-1 grid size-6 shrink-0 cursor-pointer place-items-center rounded-md text-muted hover:bg-hover hover:text-ink"
+              >
+                <ArrowLeft size={14} aria-hidden />
+              </button>
+            ) : null}
+            {props.icon}
+          </>
+        ) : undefined
+      }
+      title={
+        <span className="flex min-w-0 items-baseline gap-2">
+          <span data-testid={`${props.testId}-title`} className="min-w-0 truncate">
+            <WorkLinkText text={props.label} interactive testId={`${props.testId}-title`} />
           </span>
-        ) : null}
-      </span>
-      {props.action}
-      {props.trailing}
-    </div>
+          {props.titleMark}
+          {props.description ? (
+            <span className="min-w-0 flex-1 truncate text-[12px] font-normal text-muted">
+              {props.description}
+            </span>
+          ) : null}
+        </span>
+      }
+      actions={
+        props.action || props.trailing ? (
+          <>
+            {props.action}
+            {props.trailing}
+          </>
+        ) : undefined
+      }
+    />
   );
 }
 

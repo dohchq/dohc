@@ -203,11 +203,14 @@ test("a panel click opens the conversation in the Chats tab and the panel keeps 
     const column = pageThreadView.getByTestId("chats-thread-column");
     const composerBox = await pageThreadView.getByTestId("chats-composer").boundingBox();
     const columnBox = await column.boundingBox();
+    const viewBox = await pageThreadView.boundingBox();
     expect(composerBox).not.toBeNull();
     expect(columnBox).not.toBeNull();
-    const composerGap = composerBox!.y - (columnBox!.y + columnBox!.height);
-    expect(composerGap).toBeGreaterThanOrEqual(0);
-    expect(composerGap).toBeLessThan(60);
+    expect(viewBox).not.toBeNull();
+    expect(composerBox!.y).toBeGreaterThanOrEqual(columnBox!.y + columnBox!.height);
+    const composerFloor = viewBox!.y + viewBox!.height - (composerBox!.y + composerBox!.height);
+    expect(composerFloor).toBeGreaterThanOrEqual(0);
+    expect(composerFloor).toBeLessThan(100);
     for (const theme of ["light", "dark"] as const) {
       await page.evaluate(
         (value) => document.documentElement.setAttribute("data-theme", value),

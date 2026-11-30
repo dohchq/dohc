@@ -35,14 +35,10 @@ import {
   type AgentAddressedOffer,
   type AgentRosterPick,
 } from "../offers/agentAddressed";
-import {
-  CHAT_FILE_REFERENCES_MAX,
-  type ActorPresentation,
-  type WorkspaceHeadingRecord,
-} from "../../ipc/bridgeContract";
+import { CHAT_FILE_REFERENCES_MAX, type WorkspaceHeadingRecord } from "../../ipc/bridgeContract";
 import { AgentOffer } from "./AgentOffer";
 import { ChatAvatar } from "./ChatAvatar";
-import { neutralPresentation, ownPresentation, ownAgentPresentation } from "./actorPresentation";
+import { neutralPresentation, ownAgentPresentation } from "./actorPresentation";
 import { ComposerSendButton } from "./ComposerSendButton";
 import { ComposerPoll } from "./ComposerPoll";
 import {
@@ -228,14 +224,6 @@ export function MentionComposer(props: {
   // Decision resolution is the one composer mode where an empty submit is a
   // meaningful action: the caller records the literal fallback "Resolved ✓".
   allowEmptySend?: boolean;
-  // Channel feeds place the start-post composer inside a card instead of on a
-  // full-width divider. Defaults preserve DMs and Linked Chats exactly.
-  surface?: "stream" | "post";
-  // The post surface starts as one line and opens on focus or content. The
-  // textarea is always mounted so its pinned test id and drivers keep working.
-  authorName?: string;
-  authorKind?: "human" | "agent";
-  authorPresentation?: ActorPresentation;
   // A poll drafted in this message; the message is its question. A removed
   // poll stays closed with its choices. Only a surface that shows a posted
   // poll's choices passes onPollChange.
@@ -243,10 +231,8 @@ export function MentionComposer(props: {
   onPollChange?: (poll: ComposerPollDraft | null) => void;
   handle?: Ref<MentionComposerHandle>;
 }) {
-  const [focused, setFocused] = useState(false);
   const pollDraft = props.onPollChange ? (props.poll ?? null) : null;
   const poll = openPollChoices(pollDraft);
-  const expanded = props.surface !== "post" || focused || props.value.length > 0 || poll !== null;
   const draft = useMemo(() => splitComposerDraft(props.value), [props.value]);
   const text = draft.text;
   const changeText = useCallback(
@@ -791,7 +777,6 @@ export function MentionComposer(props: {
     setDropping(true);
   };
 
-  const isPost = props.surface === "post";
   useToastsAbove(formRef, props.pinned === true);
   const locked = props.sending || props.disabled === true;
   const empty = !props.allowEmptySend && props.value.trim().length === 0;
@@ -806,7 +791,6 @@ export function MentionComposer(props: {
         testIdPrefix={props.testIdPrefix}
         choices={poll}
         disabled={locked}
-        surface={isPost ? "post" : "stream"}
         onChange={(choices) => props.onPollChange?.({ choices, open: true })}
         onRemove={() => {
           props.onPollChange?.({ choices: poll, open: false });
@@ -858,43 +842,11 @@ export function MentionComposer(props: {
         ]
       : []),
   ];
-  const pollButton = offersPoll ? (
-    <button
-      type="button"
-      data-testid={`${props.testIdPrefix}-poll-toggle`}
-      aria-label="Poll"
-      aria-pressed={poll !== null}
-      title={poll ? "Remove poll" : "Add a poll"}
-      tabIndex={-1}
-      disabled={locked}
-      onMouseDown={(event) => {
-        event.preventDefault();
-        togglePoll(text);
-      }}
-      className="flex h-7 items-center gap-1.5 rounded-md px-2 text-[12px] text-muted hover:bg-hover hover:text-ink disabled:opacity-40 aria-pressed:bg-selected aria-pressed:text-ink"
-    >
-      <ListChecks size={14} strokeWidth={1.9} aria-hidden />
-      {/* An open poll keeps its word, so the choices are never unexplained. */}
-      <span className={poll ? undefined : "@max-[29rem]/composer:hidden"}>Poll</span>
-    </button>
-  ) : null;
   const form = (
     <form
       ref={formRef}
-      data-expanded={isPost ? expanded : undefined}
-      className={
-        isPost
-          ? `@container/composer relative flex shrink-0 flex-col rounded-xl border bg-panel transition-colors duration-75 data-dropping:border-accent! ${
-              expanded
-                ? "border-line px-4 pb-2 pt-3"
-                : "border-line px-3 py-2 hover:border-muted/50"
-            }`
-          : `relative flex shrink-0 flex-col overflow-hidden rounded-[10px] border border-line bg-bg transition-colors duration-75 focus-within:border-ink/45 data-dropping:border-accent! ${COMPOSER_INSET[props.inset ?? "stream"]}`
-      }
+      className={`relative flex shrink-0 flex-col overflow-hidden rounded-[10px] border border-line bg-bg transition-colors duration-75 focus-within:border-ink/45 data-dropping:border-accent! ${COMPOSER_INSET[props.inset ?? "stream"]}`}
       data-dropping={dropping || undefined}
-      onBlur={(event) => {
-        if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setFocused(false);
-      }}
       onSubmit={(event) => {
         event.preventDefault();
         if (adding === 0) sendNow();
@@ -912,34 +864,7 @@ export function MentionComposer(props: {
         addFiles(files);
       }}
     >
-      {!isPost && props.above ? <div ref={aboveRef}>{props.above}</div> : null}
-      {isPost && props.authorName ? (
-        <div className={`flex items-center gap-2.5 ${expanded ? "mb-2" : ""}`}>
-          <ChatAvatar
-            presentation={
-              props.authorPresentation ??
-              (props.authorKind === "agent" ? ownAgentPresentation : ownPresentation)
-            }
-            name={props.authorName}
-            kind={props.authorKind ?? "human"}
-          />
-          {expanded ? (
-            <span className="text-[14px] font-semibold text-ink">{props.authorName}</span>
-          ) : (
-            // The collapsed prompt stays on one line; clicking focuses the textarea.
-            <button
-              type="button"
-              data-testid={`${props.testIdPrefix}-open`}
-              aria-label="Write a post"
-              title={props.placeholder}
-              onClick={() => textareaRef.current?.focus()}
-              className="flex h-9 min-w-0 flex-1 items-center rounded-full border border-line bg-bg px-4 text-left text-[13px] text-subtle hover:border-muted/50 hover:text-muted"
-            >
-              <span className="min-w-0 truncate">{props.placeholder}</span>
-            </button>
-          )}
-        </div>
-      ) : null}
+      {props.above ? <div ref={aboveRef}>{props.above}</div> : null}
       {showMenu ? (
         <ul
           ref={menuRef}
@@ -1145,7 +1070,7 @@ export function MentionComposer(props: {
               ),
             )
           }
-          className={isPost ? "pb-2" : "px-3 pt-2.5"}
+          className="px-3 pt-2.5"
         />
       ) : null}
       <label className="sr-only" htmlFor={props.composerId}>
@@ -1157,7 +1082,7 @@ export function MentionComposer(props: {
         data-testid={`${props.testIdPrefix}-composer`}
         value={text}
         disabled={locked}
-        rows={isPost ? (poll ? 1 : 2) : 1}
+        rows={1}
         // While a poll is open the message is its question.
         placeholder={poll ? "Ask a question" : props.placeholder}
         role="combobox"
@@ -1207,169 +1132,75 @@ export function MentionComposer(props: {
           const node = textareaRef.current;
           setMenuOpen(node ? menuQueryAt(node.value, node.selectionStart ?? 0) : false);
         }}
-        onFocus={() => setFocused(true)}
         onBlur={() => {
           fileRequest.current += 1;
           setMenuOpen(false);
           setFileStage(null);
         }}
-        className={
-          isPost
-            ? `w-full resize-none bg-transparent text-[15px] leading-relaxed text-ink placeholder:text-subtle dohc-focus-input ${
-                // Over a poll the question is one line that grows with its text,
-                // so the choices sit right under it.
-                !expanded
-                  ? "pointer-events-none absolute inset-0 h-full opacity-0"
-                  : poll
-                    ? "field-sizing-content px-0 py-0"
-                    : "min-h-16 px-0 py-0"
-              }`
-            : "field-sizing-content block max-h-60 min-h-[34px] w-full resize-none bg-transparent px-3 pb-0.5 pt-2.5 text-[14px] leading-[22px] text-ink outline-none placeholder:text-subtle focus:shadow-none!"
-        }
+        className="field-sizing-content block max-h-60 min-h-[34px] w-full resize-none bg-transparent px-3 pb-0.5 pt-2.5 text-[14px] leading-[22px] text-ink outline-none placeholder:text-subtle focus:shadow-none!"
       />
       {adding > 0 ? (
         <div
           role="status"
           data-testid={`${props.testIdPrefix}-adding-files`}
-          className={`flex items-center gap-1.5 text-[12px] text-muted ${isPost ? "pt-1" : "px-3 pt-1"}`}
+          className="flex items-center gap-1.5 px-3 pt-1 text-[12px] text-muted"
         >
           <LoaderCircle size={12} aria-hidden className="motion-safe:animate-spin" />
           Adding files
         </div>
       ) : null}
-      {!isPost || expanded ? pollBlock : null}
-      {isPost ? (
-        expanded ? (
-          <div className="mt-2 flex items-center gap-1 border-t border-line pt-2">
-            <button
-              type="button"
-              aria-label="Mention"
-              title="Mention a person or agent"
-              tabIndex={-1}
-              disabled={locked}
-              onMouseDown={(event) => {
-                event.preventDefault();
-                insertAtCaret("@");
-              }}
-              className="flex h-7 items-center gap-1.5 rounded-md px-2 text-[12px] text-muted hover:bg-hover hover:text-ink disabled:opacity-40"
-            >
-              <AtSign size={14} strokeWidth={1.9} aria-hidden />
-              {/* A narrow post keeps the room for its words. */}
-              <span className="@max-[29rem]/composer:hidden">Mention</span>
-            </button>
-            {props.fileCandidates?.length ? (
+      {pollBlock}
+      <div className="flex items-center gap-0.5 px-1.5 pb-1.5 pt-1">
+        {addItems.length ? (
+          <Menu
+            label="Add"
+            open={addOpen}
+            onOpenChange={setAddOpen}
+            width={176}
+            align="start"
+            items={addItems}
+            trigger={(trigger) => (
               <button
+                {...trigger}
                 type="button"
-                aria-label="Attach file"
-                title="Attach file"
-                tabIndex={-1}
+                data-testid={`${props.testIdPrefix}-add`}
+                aria-label="Add"
+                title="Add"
                 disabled={locked}
-                onMouseDown={(event) => {
-                  event.preventDefault();
-                  highlightFileOnOpen.current = true;
-                  insertAtCaret("@");
-                }}
-                className="flex h-7 items-center gap-1.5 rounded-md px-2 text-[12px] text-muted hover:bg-hover hover:text-ink disabled:opacity-40"
+                className={BAR_BUTTON}
               >
-                <FileText size={14} strokeWidth={1.9} aria-hidden />
-                <span className="@max-[29rem]/composer:hidden">File</span>
+                <Plus size={16} strokeWidth={1.9} aria-hidden />
               </button>
-            ) : null}
-            {props.onAddFiles ? (
-              <button
-                type="button"
-                data-testid={`${props.testIdPrefix}-add-files`}
-                aria-label="Add files"
-                title="Add files"
-                onMouseDown={(event) => event.preventDefault()}
-                onClick={() => addFiles()}
-                className="flex h-7 items-center gap-1.5 rounded-md px-2 text-[12px] text-muted hover:bg-hover hover:text-ink disabled:opacity-40"
-              >
-                <Paperclip size={14} strokeWidth={1.9} aria-hidden />
-              </button>
-            ) : null}
-            {pollButton}
-            {props.agentOffer ? (
-              <AgentOffer offer={props.agentOffer} />
-            ) : (
-              <span className="flex-1" />
             )}
-            <ComposerSendButton
-              testId={`${props.testIdPrefix}-send`}
-              label={props.sendLabel}
-              sending={props.sending}
-              disabled={sendDisabled}
-              shape="post"
-            />
-          </div>
-        ) : (
-          // Collapsed: the pinned send target still exists for drivers that
-          // fill the textarea and submit without focusing it first.
-          <button
-            type="submit"
-            data-testid={`${props.testIdPrefix}-send`}
-            aria-label={props.sendLabel}
-            className="sr-only"
-            disabled={locked || props.value.trim().length === 0}
-          >
-            Post
-          </button>
-        )
-      ) : (
-        <div className="flex items-center gap-0.5 px-1.5 pb-1.5 pt-1">
-          {addItems.length ? (
-            <Menu
-              label="Add"
-              open={addOpen}
-              onOpenChange={setAddOpen}
-              width={176}
-              align="start"
-              items={addItems}
-              trigger={(trigger) => (
-                <button
-                  {...trigger}
-                  type="button"
-                  data-testid={`${props.testIdPrefix}-add`}
-                  aria-label="Add"
-                  title="Add"
-                  disabled={locked}
-                  className={BAR_BUTTON}
-                >
-                  <Plus size={16} strokeWidth={1.9} aria-hidden />
-                </button>
-              )}
-            />
-          ) : null}
-          {props.noMentions ? null : (
-            <button
-              type="button"
-              aria-label="Mention"
-              title="Mention a person or agent"
-              tabIndex={-1}
-              disabled={locked}
-              onMouseDown={(event) => {
-                // Insert "@" and open the roster without stealing textarea focus.
-                event.preventDefault();
-                insertAtCaret("@");
-              }}
-              className={BAR_BUTTON}
-            >
-              <AtSign size={16} strokeWidth={1.9} aria-hidden />
-            </button>
-          )}
-          {props.agentOffer ? <AgentOffer offer={props.agentOffer} /> : <span className="flex-1" />}
-          <ComposerSendButton
-            testId={`${props.testIdPrefix}-send`}
-            label={props.sendLabel}
-            sending={props.sending}
-            disabled={sendDisabled}
-            shape="box"
           />
-        </div>
-      )}
+        ) : null}
+        {props.noMentions ? null : (
+          <button
+            type="button"
+            aria-label="Mention"
+            title="Mention a person or agent"
+            tabIndex={-1}
+            disabled={locked}
+            onMouseDown={(event) => {
+              // Insert "@" and open the roster without stealing textarea focus.
+              event.preventDefault();
+              insertAtCaret("@");
+            }}
+            className={BAR_BUTTON}
+          >
+            <AtSign size={16} strokeWidth={1.9} aria-hidden />
+          </button>
+        )}
+        {props.agentOffer ? <AgentOffer offer={props.agentOffer} /> : <span className="flex-1" />}
+        <ComposerSendButton
+          testId={`${props.testIdPrefix}-send`}
+          label={props.sendLabel}
+          sending={props.sending}
+          disabled={sendDisabled}
+        />
+      </div>
     </form>
   );
-  if (isPost) return form;
   return (
     <div ref={stackRef} className="@container/composer relative shrink-0">
       {form}
