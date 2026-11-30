@@ -18,29 +18,42 @@ const MIN_HEIGHT = 700;
 
 export const uiAuditCaptureManifestName = "ui-audit-capture.json";
 
-export const expectedUiAuditShots = [
-  "01-first-run-dark.png",
-  "01-first-run-light.png",
-  "02-shell-explorer-light.png",
-  "03-editor-doc-light.png",
-  "04-editor-doc-dark.png",
-  "05-editor-bubble-menu-light.png",
-  "06-editor-slash-menu-light.png",
-  "07-search-light.png",
-  "08-chats-dark.png",
-  "08-chats-light.png",
-  "09-graph-light.png",
-  "10-history-light.png",
-  "13-command-palette-light.png",
-  "14-quick-open-light.png",
-  "15-settings-dark.png",
-  "15-settings-light.png",
-  "16-csv-light.png",
-  "17-shell-dark.png",
-  "18-new-page-light.png",
-  "19-settings-appearance-light.png",
-  "20-properties-panel-light.png",
+export const uiAuditSurfaces = [
+  "01-first-run",
+  "02-shell-explorer",
+  "03-editor-doc",
+  "05-editor-bubble-menu",
+  "06-editor-slash-menu",
+  "07-search",
+  "08-chats",
+  "09-graph",
+  "10-history",
+  "13-command-palette",
+  "14-quick-open",
+  "15-settings",
+  "16-csv",
+  "18-new-page",
+  "19-settings-appearance",
+  "20-properties-panel",
+  "21-collection-table",
+  "22-collection-board",
+  "23-collection-calendar-opened",
+  "24-collection-calendar-records",
+  "25-explorer-menu",
+  "26-share-dialog",
+  "27-toast",
+  "28-notices",
+  "29-history-diff",
+  "30-versions",
+  "31-app-review",
+  "32-settings-agents",
+  "33-settings-sync",
 ];
+
+export const expectedUiAuditShots = uiAuditSurfaces.flatMap((surface) => [
+  `${surface}-light.png`,
+  `${surface}-dark.png`,
+]);
 
 export function readPngDimensions(bytes) {
   if (bytes.length < 24 || !bytes.subarray(0, 8).equals(PNG_SIGNATURE)) {

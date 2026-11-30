@@ -4,7 +4,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "nod
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import test from "node:test";
-import { checkUiRules, isRendererSource, scanSource } from "./check-ui-rules.mjs";
+import { checkUiRules, isRendererSource, isUiSource, scanSource } from "./check-ui-rules.mjs";
 
 const root = join(import.meta.dirname, "..");
 const renderer = "apps/desktop/src/renderer/";
@@ -129,6 +129,50 @@ test("blur classes and CSS properties fail in TSX and embedded CSS", () => {
     assert.equal(scanSource(path, source).length, 1, source);
   }
   assert.deepEqual(scanSource(path, 'const classes = "blur-sm backdrop-brightness-50";'), []);
+});
+
+test("transition-all, uppercase, fractional text, and shadows without a token fail", () => {
+  const rules = (source) => scanSource(path, source).map((finding) => finding.rule);
+  for (const [value, rule] of [
+    ["transition-all", "transition-all"],
+    ["hover:transition-all", "transition-all"],
+    ["uppercase", "uppercase"],
+    ["sm:uppercase", "uppercase"],
+    ["md:!uppercase", "uppercase"],
+    ["text-[12.5px]", "fractional-text"],
+    ["md:text-[13.25px]", "fractional-text"],
+    ["md:text-[length:12.5px]", "fractional-text"],
+    ["text-[.5px]", "fractional-text"],
+    ["shadow-[0_8px_30px_rgba(0,0,0,0.12)]", "raw-shadow"],
+    ["focus:inset-shadow-[0_1px_2px_black]", "raw-shadow"],
+    ["drop-shadow-[0_1px_1px_rgb(0_0_0/0.2)]", "raw-shadow"],
+  ]) {
+    assert.deepEqual(rules(`const classes = "${value} text-ink";`), [rule], value);
+  }
+  for (const value of [
+    "transition-colors transition-[opacity,color]",
+    "normal-case uppercased group/uppercase",
+    "text-[12px] text-[2em] leading-[1.15]",
+    "shadow-sm shadow-[inset_0_-1px_0_var(--dohc-danger)]",
+  ]) {
+    assert.deepEqual(rules(`const classes = "${value}";`), [], value);
+  }
+  assert.deepEqual(rules("const caps = /^uppercase$/u.test(mode) || /uppercase/u.test(mode);"), []);
+  assert.deepEqual(rules("const hint = <p>Type uppercase letters</p>;"), []);
+  assert.deepEqual(
+    rules('const hint = "Names use 1 to 64 uppercase letters, digits, and underscores.";'),
+    [],
+  );
+  assert.deepEqual(
+    rules(
+      "const chip = `${base} uppercase`; const label = <b className={`${tone} transition-all`} />;",
+    ),
+    ["uppercase", "transition-all"],
+  );
+  assert.deepEqual(rules('const b = <button aria-label="Convert to uppercase" />;'), []);
+  assert.deepEqual(rules('const dialog = "w-[420px]! max-w-none! p-0! text-[12.5px]";'), [
+    "fractional-text",
+  ]);
 });
 
 test("icon import, re-export, require, and dynamic import use lucide-react", () => {
@@ -277,6 +321,27 @@ test("renderer TS and TSX are scanned, including untracked files; tests are exem
   assert.deepEqual(checkUiRules(directory, empty()).failures, []);
   put(`${renderer}Sample.ts`, 'const color = "#fff";');
   assert.match(checkUiRules(directory, empty()).failures.join("\n"), /Sample\.ts:1: raw-hex/u);
+});
+
+test("collection views are scanned; their tests and test support are exempt", (t) => {
+  const { directory, put } = fixture(t);
+  const views = "packages/collection-views/src/";
+  for (const excluded of [`${views}board/Board.test.tsx`, `${views}testSupport.ts`]) {
+    assert.equal(isUiSource(excluded), false, excluded);
+    put(excluded, 'const classes = "uppercase";');
+  }
+  assert.deepEqual(checkUiRules(directory, empty()).failures, []);
+  put(`${views}board/Board.tsx`, 'const classes = "uppercase";');
+  assert.match(
+    checkUiRules(directory, empty()).failures.join("\n"),
+    /board\/Board\.tsx:1: uppercase: uppercase \(count exceeds 0\)\. Use sentence case\./u,
+  );
+  const allowlist = empty();
+  allowlist.violations[`${views}board/Board.tsx`] = { uppercase: 1 };
+  assert.match(
+    checkUiRules(directory, allowlist).failures.join("\n"),
+    /invalid entry packages\/collection-views\/src\/board\/Board\.tsx \(uppercase\)/u,
+  );
 });
 
 test("allowlist rejects growth, new paths, lower counts, and deleted entries", (t) => {

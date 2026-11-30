@@ -250,7 +250,7 @@ function CodeBlock(props: ExtraProps) {
         <span className="truncate text-[12px] text-muted">{language}</span>
         <CopyButton iconOnly label="Copy code" getText={() => code} />
       </div>
-      <pre className="m-0 overflow-x-auto whitespace-pre px-3 py-2.5 font-mono text-[12.5px] leading-5 text-ink">
+      <pre className="m-0 overflow-x-auto whitespace-pre px-3 py-2.5 font-mono text-[12px] leading-5 text-ink">
         <code className="dohc-code-syntax">{highlighted}</code>
       </pre>
     </div>
@@ -301,7 +301,7 @@ const COMPONENTS = {
   ),
   hr: () => <hr className={`${BLOCK} h-0 border-0 border-t border-line`} />,
   code: (props: Children) => (
-    <code className="rounded bg-panel-2 px-[5px] py-px font-mono text-[12.5px]">
+    <code className="rounded bg-panel-2 px-[5px] py-px font-mono text-[12px]">
       {props.children}
     </code>
   ),
