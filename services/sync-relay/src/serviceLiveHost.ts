@@ -466,6 +466,7 @@ interface HostedAttachment {
    */
   seen?: string;
   probeAt: number;
+  pushedAt?: number;
   /** Whether the relay was written since a pull or pass last read this workspace's relay state. */
   check: boolean;
   /**
@@ -806,7 +807,9 @@ export async function startServiceLiveHost(options: {
     probeCredits = 0,
     // Moves as a request that could add to an owner queue is sent and again as it ends, so a drain that ran while one
     // was in flight sees it moved.
-    ownerQueueChanges = 0;
+    ownerQueueChanges = 0,
+    liveApplications = 0;
+  const engineWork = () => sentRequests - idleRequests + ownerQueueChanges + liveApplications;
   const appliedAcks = createAppliedAcks();
   const nextRequestId = () => {
     if (requestId === Number.MAX_SAFE_INTEGER)
@@ -1129,9 +1132,14 @@ export async function startServiceLiveHost(options: {
         };
         // Every drain applies through here, so a submission takes the engine's answer for its row.
         const sendLiveApplication: EngineClient["sendLiveApplication"] = async (...args) => {
-          const response = await queued.sendLiveApplication(...args);
-          appliedAcks.record(response.result);
-          return response;
+          liveApplications++;
+          try {
+            const response = await queued.sendLiveApplication(...args);
+            appliedAcks.record(response.result);
+            return response;
+          } finally {
+            liveApplications++;
+          }
         };
         const client = new Proxy(queued, {
           get(target, property) {
@@ -3240,8 +3248,9 @@ export async function startServiceLiveHost(options: {
                   });
                 }
               }
-              // Every ready workspace pushes, then pulls unless its replica is quiet and its relay state unchanged, until the
-              // recovery probe. One with no documents still pulls while its replica has departures to finish. One held back
+              // Every ready workspace pushes while its last push left work or the engine was asked for anything since, so
+              // a quiet one pushes on the pass after a pull. It then pulls unless its replica is quiet and its relay state
+              // unchanged, until the recovery probe. One with no documents still pulls while its replica has departures to finish. One held back
               // only by documents waiting out a backoff pushes and pulls the same way.
               // Any other unready workspace pulls once a pass unless an activation above caught it up, so its held lists page
               // on and an ended hold is freed, however long another document holds readiness back. It does not push. One
@@ -3249,10 +3258,13 @@ export async function startServiceLiveHost(options: {
               for (const [workspaceId, attached] of [...attachments]) {
                 if (!attached.hosted.checked) continue;
                 const push = async () => {
+                  const work = engineWork();
+                  if (attached.hosted.pushedAll && attached.pushedAt === work) return;
                   const timed = passWorkspace(workspaceId),
                     startedAt = now();
                   try {
                     await attached.hosted.push(passSignal);
+                    attached.pushedAt = work;
                   } finally {
                     if (timed) timed.pushMs = Math.round(now() - startedAt);
                   }
