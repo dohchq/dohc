@@ -454,6 +454,8 @@ export function createGraphRenderer(
     if (gesture) {
       if (canvas.hasPointerCapture?.(gesture.pointerId))
         canvas.releasePointerCapture(gesture.pointerId);
+      // Its finger may now lift off the canvas, where no pointerup reaches it.
+      touches.delete(gesture.pointerId);
       gesture = null;
       canvas.style.cursor = "";
     }
