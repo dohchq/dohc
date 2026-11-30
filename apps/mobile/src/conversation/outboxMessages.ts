@@ -26,6 +26,8 @@ export interface LocalRow {
   readonly replyable: boolean;
   /** The thread a saved write's result names, where a reply to it goes, or null while none is known. */
   readonly threadId: string | null;
+  /** A reply that waits for a post or send still here: the message that one makes. */
+  readonly waitsFor?: string;
 }
 
 const owned = (record: OutboxRecord, scope: OutboxScope) =>
@@ -129,7 +131,7 @@ export function streamRows(
   shown: ReadonlySet<string>,
   questions: ReadonlySet<string> = new Set(),
 ): LocalRow[] {
-  const parents = new Set<string>();
+  const parents = new Map<string, string | null>();
   return state.records.flatMap((record): LocalRow[] => {
     if (!here(record, scope)) return [];
     const { write } = record;
@@ -137,7 +139,7 @@ export function streamRows(
       (write.operation === "send" && write.args.streamId === streamId) ||
       (write.operation === "post" && write.args.groupId === streamId)
     ) {
-      parents.add(record.operationId);
+      parents.set(record.operationId, messageOf(record));
       const local = row(record, write.operation === "send" ? "chat" : "posts", shown);
       return local ? [local] : [];
     }
@@ -149,7 +151,8 @@ export function streamRows(
       parents.has(record.dependsOn)
     ) {
       const local = row(record, "reply", shown);
-      return local ? [local] : [];
+      const waitsFor = parents.get(record.dependsOn);
+      return local ? [waitsFor ? { ...local, waitsFor } : local] : [];
     }
     if (
       write.operation === "reply" &&

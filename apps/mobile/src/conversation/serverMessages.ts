@@ -111,6 +111,7 @@ export function localMessage(row: LocalRow, you: Author): Message {
     minute: 0,
     ...(row.title ? { title: [{ text: row.title }] } : {}),
     ...(row.lane === "posts" ? { post: true as const } : {}),
+    ...(row.waitsFor ? { waitsFor: row.waitsFor } : {}),
     body: [{ text: row.mark.body }],
     local: row.mark,
     ...(row.replyable
@@ -366,17 +367,20 @@ export function asPost(message: Message, title: string | undefined, nowMs: numbe
 
 /**
  * A posts Group's feed, newest first: the posts only this phone has, each followed by the replies that wait for it,
- * then the server's.
+ * then its other messages, as answers, then the server's.
  */
 export function feedItems(
   messages: readonly Message[],
   local: readonly Message[] = [],
 ): ConversationItem[] {
-  const kept: Message[][] = [];
-  for (const message of local)
-    if (message.post || kept.length === 0) kept.push([message]);
-    else kept.at(-1)!.push(message);
-  return [...kept.reverse().flat(), ...[...messages].reverse()].map((message) => ({
+  const posts = local.filter((message) => message.post).reverse();
+  const ids = new Set(posts.map((post) => post.id));
+  const replies = local.filter((message) => !message.post);
+  return [
+    ...posts.flatMap((post) => [post, ...replies.filter((reply) => reply.waitsFor === post.id)]),
+    ...replies.filter((reply) => reply.waitsFor === undefined || !ids.has(reply.waitsFor)),
+    ...[...messages].reverse(),
+  ].map((message) => ({
     type: "message",
     key: message.id,
     message,
