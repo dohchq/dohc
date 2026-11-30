@@ -10,9 +10,8 @@ const demoRules = readFileSync(join(import.meta.dirname, "demo.css"), "utf8").re
   "",
 );
 
-// The demo mounts the toasts and the Notices panel in its activity bar. Above
-// 720px the demo window places them. At 720px or less the workbench places
-// them, and it is as wide as the window.
+// The demo mounts the toasts and the Notices panel in its activity bar, or on a
+// phone in the bottom bar below the workbench. The demo window places them.
 beforeAll(() => {
   const style = document.createElement("style");
   style.textContent = demoRules;

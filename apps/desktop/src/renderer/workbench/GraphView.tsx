@@ -1030,6 +1030,7 @@ export function GraphView(props: {
       local={model.local}
       label={model.local ? "Links to and from the open page" : "Workspace graph"}
       className={variant === "page" ? "h-full w-full" : "h-72 w-full shrink-0"}
+      controls={variant === "page"}
       onOpen={openIndex}
       onFocusChange={setFocusIndex}
     />

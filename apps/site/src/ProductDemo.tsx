@@ -58,6 +58,7 @@ import { WorkspaceSessionProvider } from "../../desktop/src/renderer/workspace/w
 import { matchShellShortcut } from "../../desktop/src/shortcuts/shortcutRegistry";
 import { DEMO_EDITOR_GROUP_ID, DemoSidebar, type DemoWorkspaceDocument } from "./DemoSidebar";
 import { DemoAppFrame } from "./DemoAppFrame";
+import { DemoPhoneBar } from "./DemoPhoneBar";
 import { DEMO_APPS, type DemoApp } from "./demoApps";
 import { demoChannelRecords } from "./demoChat";
 import { DEMO_COLLECTIONS, type DemoCollection } from "./demoCollection";
@@ -196,12 +197,17 @@ function currentTheme(): "light" | "dark" {
   return document.documentElement.dataset.theme === "dark" ? "dark" : "light";
 }
 
-function initialSidebarVisible(): boolean {
-  return window.matchMedia("(min-width: 721px)").matches;
+const PHONE_WIDTH = "(max-width: 720px)";
+
+// At phone width the side panel covers the editor and a bottom bar replaces the rail.
+function phoneWidth(): boolean {
+  return window.matchMedia(PHONE_WIDTH).matches;
 }
 
-function sidebarCoversEditor(): boolean {
-  return window.matchMedia("(max-width: 720px)").matches;
+function subscribePhoneWidth(change: () => void): () => void {
+  const query = window.matchMedia(PHONE_WIDTH);
+  query.addEventListener("change", change);
+  return () => query.removeEventListener("change", change);
 }
 
 // The demo records no versions, so it names Main without the picker's menu.
@@ -247,8 +253,13 @@ function ProductDemoWindow() {
   const userSettings = useMemo(() => demoUserSettings(demo.chat.archived), [demo.chat.archived]);
   const drafts = demo.pages;
   const emptyFolders = demo.folders;
-  const [activePath, setActivePath] = useState(() => Object.keys(drafts)[0] ?? DEMO_PAGES[0].path);
+  const phone = useSyncExternalStore(subscribePhoneWidth, phoneWidth);
+  // A phone opens on the Graph.
+  const [activePath, setActivePath] = useState(() =>
+    phoneWidth() ? GRAPH_TAB_PATH : (Object.keys(drafts)[0] ?? DEMO_PAGES[0].path),
+  );
   const [openTabs, setOpenTabs] = useState(() => [
+    ...(phoneWidth() ? [GRAPH_TAB_PATH] : []),
     ...Object.keys(drafts).slice(0, 1),
     appTab(DEMO_APPS[0]!),
     collectionTab(DEMO_COLLECTIONS[0]!),
@@ -257,7 +268,7 @@ function ProductDemoWindow() {
   const [recentPaths, setRecentPaths] = useState<string[]>([]);
   const [palette, setPalette] = useState<"commands" | "quick-open" | null>(null);
   const [activeActivity, setActiveActivity] = useState<DemoPanelId>("explorer");
-  const [sidebarVisible, setSidebarVisible] = useState(initialSidebarVisible);
+  const [sidebarVisible, setSidebarVisible] = useState(() => !phoneWidth());
   const [pinnedPages, setPinnedPages] = useState<string[]>(DEMO_PINNED_PAGES);
   const [pinnedApps, setPinnedApps] = useState<string[]>(() => DEMO_APPS.map((app) => app.root));
   const [saveState, setSaveState] = useState<SaveState>("saved");
@@ -545,6 +556,8 @@ function ProductDemoWindow() {
     setShowSource(false);
     setActivePath(path);
     setSaveState("saved");
+    // On a phone the side panel covers what just opened.
+    if (phoneWidth()) setSidebarVisible(false);
   }, []);
 
   const showChats = useCallback((nav: ChatsNav | null) => {
@@ -576,7 +589,10 @@ function ProductDemoWindow() {
         return;
       }
       if (!demoTab(target)) return refuseOpen();
-      if (target === activePath && activeTab !== null) return;
+      if (target === activePath && activeTab !== null) {
+        if (phoneWidth()) setSidebarVisible(false);
+        return;
+      }
       flushActiveDraft();
       showDocument(target);
     },
@@ -870,20 +886,13 @@ function ProductDemoWindow() {
 
   const toggleSidebar = useCallback(() => setSidebarVisible((current) => !current), []);
 
-  const openFromSidebar = useCallback(
-    (path: string) => {
-      openDocument(path);
-      if (sidebarCoversEditor()) setSidebarVisible(false);
+  // The Graph tab, or a side panel, from the phone's bottom bar.
+  const selectPhoneView = useCallback(
+    (view: DemoPanelId) => {
+      if (view === "graph") openDocument(GRAPH_TAB_PATH);
+      else selectActivity(view);
     },
-    [openDocument],
-  );
-
-  const createFromSidebar = useCallback(
-    (folder: string) => {
-      createDocument(folder);
-      if (sidebarCoversEditor()) setSidebarVisible(false);
-    },
-    [createDocument],
+    [openDocument, selectActivity],
   );
 
   const showNeighbourTab = useCallback(
@@ -1209,6 +1218,30 @@ function ProductDemoWindow() {
     );
   }
 
+  const notices = (
+    <NoticeCenter
+      workspaceId={WORKSPACE_ID}
+      syncStatus={null}
+      agentActive={false}
+      conflictSummaries={[]}
+      onOpenHistory={() => selectActivity("history")}
+      onOpenSettings={openSettings}
+      onOpenConflicts={() => undefined}
+      onRefreshShareView={() => undefined}
+      onRebuildEngineStore={() => undefined}
+      workspaceErrors={shellErrors.map((error) => ({
+        ...error,
+        copy: { report: error.message },
+        canRetry: error.retry !== null,
+        ...(error.action ? { actionLabel: error.action.label } : {}),
+      }))}
+      onRetryWorkspaceError={retryShellError}
+      onWorkspaceErrorAction={runShellErrorAction}
+      onHideWorkspaceError={hideShellError}
+      onDismissWorkspaceError={dismissShellError}
+    />
+  );
+
   return (
     <div
       ref={windowRef}
@@ -1238,46 +1271,26 @@ function ProductDemoWindow() {
       </span>
 
       <div className="demo-workbench">
-        <ActivityBar
-          views={DEMO_PANEL_IDS}
-          activeView={activeActivity}
-          sidebarVisible={sidebarVisible}
-          hasConflict={false}
-          showSharing={false}
-          pinnedApps={pinnedApps.flatMap((root) => {
-            const app = DEMO_APPS.find((each) => each.root === root);
-            return app ? [{ root, label: app.title, missing: false }] : [];
-          })}
-          onSelectView={(view) => {
-            const appRoot = parseAppViewId(view);
-            if (appRoot !== null) openDocument(siteTabPath(appRoot));
-            else if (isDemoPanelId(view)) selectActivity(view);
-          }}
-          onOpenSettings={openSettings}
-          notices={
-            <NoticeCenter
-              workspaceId={WORKSPACE_ID}
-              syncStatus={null}
-              agentActive={false}
-              conflictSummaries={[]}
-              onOpenHistory={() => selectActivity("history")}
-              onOpenSettings={openSettings}
-              onOpenConflicts={() => undefined}
-              onRefreshShareView={() => undefined}
-              onRebuildEngineStore={() => undefined}
-              workspaceErrors={shellErrors.map((error) => ({
-                ...error,
-                copy: { report: error.message },
-                canRetry: error.retry !== null,
-                ...(error.action ? { actionLabel: error.action.label } : {}),
-              }))}
-              onRetryWorkspaceError={retryShellError}
-              onWorkspaceErrorAction={runShellErrorAction}
-              onHideWorkspaceError={hideShellError}
-              onDismissWorkspaceError={dismissShellError}
-            />
-          }
-        />
+        {phone ? null : (
+          <ActivityBar
+            views={DEMO_PANEL_IDS}
+            activeView={activeActivity}
+            sidebarVisible={sidebarVisible}
+            hasConflict={false}
+            showSharing={false}
+            pinnedApps={pinnedApps.flatMap((root) => {
+              const app = DEMO_APPS.find((each) => each.root === root);
+              return app ? [{ root, label: app.title, missing: false }] : [];
+            })}
+            onSelectView={(view) => {
+              const appRoot = parseAppViewId(view);
+              if (appRoot !== null) openDocument(siteTabPath(appRoot));
+              else if (isDemoPanelId(view)) selectActivity(view);
+            }}
+            onOpenSettings={openSettings}
+            notices={notices}
+          />
+        )}
 
         <DemoSidebar
           activePanel={activeActivity}
@@ -1293,11 +1306,11 @@ function ProductDemoWindow() {
           onTogglePinnedPage={togglePinnedPage}
           onSetAppPinned={setAppPinned}
           onNewCollection={newCollection}
-          onOpenDocument={openFromSidebar}
+          onOpenDocument={openDocument}
           onCloseTab={closeTab}
           onCloseAllTabs={closeAllTabs}
           onOpenTabsChange={setOpenTabs}
-          onCreateDocument={createFromSidebar}
+          onCreateDocument={createDocument}
           onBeforeChanges={async () => flushActiveDraft()}
           onError={reportFailureMessage}
           onNotice={showSuccessNotice}
@@ -1314,6 +1327,8 @@ function ProductDemoWindow() {
         />
 
         <main
+          // On a phone the side panel covers the editor, so nothing behind it takes focus.
+          inert={phone && sidebarVisible}
           className="flex min-w-0 flex-1 flex-col bg-bg"
           onContextMenuCapture={(event) => {
             tabMenuPoint.current = { x: event.clientX, y: event.clientY };
@@ -1363,6 +1378,13 @@ function ProductDemoWindow() {
           ) : null}
         </main>
       </div>
+      {phone ? (
+        <DemoPhoneBar
+          active={sidebarVisible ? activeActivity : activeTab === GRAPH_TAB_PATH ? "graph" : null}
+          onSelect={selectPhoneView}
+          notices={notices}
+        />
+      ) : null}
       {deletion ? (
         <div className="demo-overlay">
           <DeleteCollectionRecordDialog

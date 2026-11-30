@@ -362,8 +362,9 @@ body {
 }
 
 @media (max-width: 720px) {
+  /* Shorter than the screen, so a swipe above or below the demo still scrolls the page. */
   .demo-stage {
-    height: 720px;
+    height: min(720px, calc(100svh - 96px));
     min-height: 0;
     border-radius: 8px;
   }

@@ -1,7 +1,8 @@
 import { useEffect, useId, useMemo, useRef } from "react";
-import type { LucideIcon } from "lucide-react";
+import { Maximize2, Minus, Plus, type LucideIcon } from "lucide-react";
 import { cutText } from "@dohc/workspace-contracts/names";
 import { prefersReducedMotion } from "../reducedMotion";
+import { IconButton } from "../ui/controls";
 import {
   DEFAULT_FORCES,
   placeNodes,
@@ -348,6 +349,9 @@ export function createGraphRenderer(
       }
     | { kind: "pan"; pointerId: number; startX: number; startY: number; tx: number; ty: number };
   let gesture: Gesture | null = null;
+  // Fingers on a touch screen. Two of them pinch to zoom and move to pan.
+  const touches = new Map<number, { x: number; y: number }>();
+  let pinch: { distance: number; x: number; y: number } | null = null;
   // Where a dragged node is held, in graph space.
   let held: { index: number; x: number; y: number } | null = null;
 
@@ -450,6 +454,8 @@ export function createGraphRenderer(
     if (gesture) {
       if (canvas.hasPointerCapture?.(gesture.pointerId))
         canvas.releasePointerCapture(gesture.pointerId);
+      // Its finger may now lift off the canvas, where no pointerup reaches it.
+      touches.delete(gesture.pointerId);
       gesture = null;
       canvas.style.cursor = "";
     }
@@ -1184,14 +1190,15 @@ export function createGraphRenderer(
     return labelsFading;
   }
 
-  function hitTest(x: number, y: number): number {
+  // A finger gets more slack than a mouse pointer.
+  function hitTest(x: number, y: number, slack = 4): number {
     let best = -1,
       bestDistance = Infinity;
     for (let i = 0; i < model.nodes.length; i++) {
       const dx = px(i) * k + tx - x,
         dy = py(i) * k + ty - y;
       const distance = Math.hypot(dx, dy);
-      const reach = Math.max(options.local ? 2.5 : 1.25, radius[i]! * k) + 4;
+      const reach = Math.max(options.local ? 2.5 : 1.25, radius[i]! * k) + slack;
       if (distance <= reach && distance < bestDistance) {
         best = i;
         bestDistance = distance;
@@ -1212,10 +1219,27 @@ export function createGraphRenderer(
     relight();
   }
 
+  function pinchAt(): { distance: number; x: number; y: number } {
+    const [a, b] = [...touches.values()] as [{ x: number; y: number }, { x: number; y: number }];
+    return {
+      distance: Math.hypot(a.x - b.x, a.y - b.y) || 1,
+      x: (a.x + b.x) / 2,
+      y: (a.y + b.y) / 2,
+    };
+  }
+
   function onPointerDown(event: PointerEvent): void {
-    if (event.button !== 0 || gesture) return;
     const point = local(event);
-    const index = hitTest(point.x, point.y);
+    if (event.pointerType === "touch") touches.set(event.pointerId, point);
+    if (touches.size === 2 && !pinch) {
+      // A second finger turns a pan, tap or drag into a pinch.
+      if (gesture) endGesture(gesture, true);
+      pinch = pinchAt();
+      canvas.setPointerCapture?.(event.pointerId);
+      return;
+    }
+    if (event.button !== 0 || gesture || pinch) return;
+    const index = hitTest(point.x, point.y, event.pointerType === "touch" ? 12 : 4);
     gesture =
       index >= 0
         ? {
@@ -1232,6 +1256,16 @@ export function createGraphRenderer(
 
   function onPointerMove(event: PointerEvent): void {
     const point = local(event);
+    if (touches.has(event.pointerId)) touches.set(event.pointerId, point);
+    if (pinch) {
+      if (touches.size < 2) return;
+      const next = pinchAt();
+      tx += next.x - pinch.x;
+      ty += next.y - pinch.y;
+      zoomAt(next.x, next.y, next.distance / pinch.distance);
+      pinch = next;
+      return;
+    }
     if (!gesture) {
       setHover(hitTest(point.x, point.y));
       return;
@@ -1264,10 +1298,15 @@ export function createGraphRenderer(
   }
 
   function onPointerUp(event: PointerEvent, cancelled = false): void {
+    touches.delete(event.pointerId);
+    if (pinch && touches.size < 2) pinch = null;
     if (!gesture || event.pointerId !== gesture.pointerId) return;
-    const ended = gesture;
-    gesture = null;
     if (canvas.hasPointerCapture?.(event.pointerId)) canvas.releasePointerCapture(event.pointerId);
+    endGesture(gesture, cancelled);
+  }
+
+  function endGesture(ended: Gesture, cancelled: boolean): void {
+    gesture = null;
     canvas.style.cursor = hover >= 0 ? "pointer" : "";
     if (ended.kind === "pan") return;
     if (ended.moved) {
@@ -1436,6 +1475,8 @@ export function GraphCanvas(props: {
   local: boolean;
   label: string;
   className: string;
+  // Buttons for the keyboard's zoom and fit, for a mouse or a phone.
+  controls?: boolean;
   onOpen: (index: number) => void;
   onFocusChange: (index: number) => void;
 }) {
@@ -1610,6 +1651,35 @@ export function GraphCanvas(props: {
       <p id={describedId} data-testid="graph-focused-node" aria-live="polite" className="sr-only">
         {describedNode ? nodeAnnouncement(describedNode) : ""}
       </p>
+      {props.controls ? (
+        <div
+          role="group"
+          aria-label="Graph zoom"
+          className="absolute bottom-2 right-2 flex items-center gap-0.5 rounded-md border border-line bg-panel p-0.5"
+        >
+          <IconButton
+            aria-label="Zoom out"
+            title="Zoom out (-)"
+            onClick={() => rendererRef.current?.zoomBy(0.8)}
+          >
+            <Minus size={13} aria-hidden />
+          </IconButton>
+          <IconButton
+            aria-label="Fit to view"
+            title="Fit to view (0)"
+            onClick={() => rendererRef.current?.fit()}
+          >
+            <Maximize2 size={13} aria-hidden />
+          </IconButton>
+          <IconButton
+            aria-label="Zoom in"
+            title="Zoom in (+)"
+            onClick={() => rendererRef.current?.zoomBy(1.25)}
+          >
+            <Plus size={13} aria-hidden />
+          </IconButton>
+        </div>
+      ) : null}
     </>
   );
 }

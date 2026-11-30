@@ -545,6 +545,86 @@ describe("createGraphRenderer visual behaviours", () => {
     renderer.destroy();
   });
 
+  it("zooms around two fingers, keeping what is under them there, and opens nothing", () => {
+    const env = setupRendererEnv();
+    const { canvas, calls, fire } = env.makeCanvas();
+    const open = vi.fn();
+    const renderer = createGraphRenderer(canvas, "bg", { open, settled: vi.fn() });
+    renderer.resize(400, 300);
+    renderer.setModel({
+      nodes: [
+        { path: "a.md", title: "A", kind: "Page", shape: "circle", degree: 1 },
+        { path: "b.md", title: "B", kind: "Page", shape: "circle", degree: 1 },
+      ],
+      links: [[0, 1, LINK_STYLE.prose]],
+    });
+    // The active node's ring marks where a node is drawn.
+    const centre = (index: number) => {
+      calls.length = 0;
+      renderer.setActive(index);
+      env.drain();
+      const ring = calls.findLast(
+        (c) =>
+          c.op === "arc" && c.state.strokeStyle === palette.dark.ink && c.state.lineWidth === 1.5,
+      );
+      return { x: ring!.args[0] as number, y: ring!.args[1] as number };
+    };
+    env.drain();
+    const b = centre(1);
+    const a = centre(0);
+    const touch = (type: string, pointerId: number, x: number, y: number) =>
+      fire(type, { button: 0, pointerId, pointerType: "touch", clientX: x, clientY: y });
+
+    // One finger rests on A, as a tap would start; the other spreads to three times the gap.
+    touch("pointerdown", 1, a.x, a.y);
+    touch("pointerdown", 2, a.x + 40, a.y);
+    touch("pointermove", 2, a.x + 120, a.y);
+    touch("pointerup", 2, a.x + 120, a.y);
+    touch("pointerup", 1, a.x, a.y);
+
+    expect(open).not.toHaveBeenCalled();
+    const zoomedA = centre(0);
+    expect(zoomedA.x).toBeCloseTo(a.x);
+    expect(zoomedA.y).toBeCloseTo(a.y);
+    const zoomedB = centre(1);
+    expect(zoomedB.x - a.x).toBeCloseTo((b.x - a.x) * 3);
+    expect(zoomedB.y - a.y).toBeCloseTo((b.y - a.y) * 3);
+    renderer.destroy();
+  });
+
+  it("forgets a finger a refresh let go of, so the next tap opens its node", () => {
+    const env = setupRendererEnv();
+    const { canvas, calls, fire } = env.makeCanvas();
+    const open = vi.fn();
+    const renderer = createGraphRenderer(canvas, "bg", { open, settled: vi.fn() });
+    renderer.resize(400, 300);
+    const model = {
+      nodes: [{ path: "a.md", title: "A", kind: "Page", shape: "circle", degree: 0 } as const],
+      links: [],
+    };
+    renderer.setModel(model);
+    env.drain();
+    calls.length = 0;
+    renderer.setActive(0);
+    env.drain();
+    const ring = calls.findLast(
+      (c) =>
+        c.op === "arc" && c.state.strokeStyle === palette.dark.ink && c.state.lineWidth === 1.5,
+    );
+    const [x, y] = [ring!.args[0] as number, ring!.args[1] as number];
+    const touch = (type: string, pointerId: number) =>
+      fire(type, { button: 0, pointerId, pointerType: "touch", clientX: x, clientY: y });
+
+    // The refresh releases the first finger, which then lifts off the canvas unseen.
+    touch("pointerdown", 1);
+    renderer.setModel(model);
+    touch("pointerdown", 2);
+    touch("pointerup", 2);
+
+    expect(open).toHaveBeenCalledWith(0);
+    renderer.destroy();
+  });
+
   it("preserves finished hover flow across model refreshes, caps animated pending edges at 24, and keeps warning hue past the curve cutoff", () => {
     const env = setupRendererEnv();
     const { canvas, calls } = env.makeCanvas();
