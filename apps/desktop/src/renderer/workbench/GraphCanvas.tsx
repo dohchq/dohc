@@ -528,16 +528,19 @@ export function createGraphRenderer(
       lit = next;
       litPath = nextPath;
       hoverFlowEdges = new Set();
-      for (const prose of [false, true])
+      const moving = new Set<number>();
+      for (const pass of [0, 1, 2])
         for (let l = 0; l < source.length && hoverFlowEdges.size < 24; l++) {
           const s = source[l]!,
-            d = target[l]!;
-          if ((s !== next && d !== next) || (style[l] === LINK_STYLE.prose) !== prose) continue;
-          if (
-            style[l] === LINK_STYLE.pending ||
-            (!model.nodes[s]?.paused && !model.nodes[d]?.paused)
-          )
+            d = target[l]!,
+            kind = style[l]!;
+          if ((s !== next && d !== next) || hoverFlowEdges.has(l)) continue;
+          if (pass === 0 ? moving.has(kind) : (kind === LINK_STYLE.prose) !== (pass === 2))
+            continue;
+          if (kind === LINK_STYLE.pending || (!model.nodes[s]?.paused && !model.nodes[d]?.paused)) {
             hoverFlowEdges.add(l);
+            moving.add(kind);
+          }
         }
       const hasMotion = !reduced && ctx !== null && hoverFlowEdges.size > 0;
       if (!sameNode || !hasMotion) {

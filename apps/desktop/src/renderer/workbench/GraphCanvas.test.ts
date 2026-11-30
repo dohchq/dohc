@@ -629,7 +629,10 @@ describe("createGraphRenderer visual behaviours", () => {
     renderer.destroy();
   });
 
-  it("moves a lit access request even when plain links fill every motion slot", () => {
+  it.each([
+    ["plain", LINK_STYLE.prose],
+    ["chat", LINK_STYLE.mention],
+  ] as const)("moves a lit access request even when %s links fill every motion slot", (_, kind) => {
     const env = setupRendererEnv();
     const { canvas, calls } = env.makeCanvas();
     const renderer = createGraphRenderer(canvas, "bg", { open: vi.fn(), settled: vi.fn() });
@@ -662,7 +665,7 @@ describe("createGraphRenderer visual behaviours", () => {
         },
       ],
       links: [
-        ...pages.map((_, i) => [i + 1, 0, LINK_STYLE.prose] as const),
+        ...pages.map((_, i) => [i + 1, 0, kind] as const),
         [25, 0, LINK_STYLE.pending] as const,
       ],
     });
