@@ -4241,6 +4241,30 @@ fn markdown_fence(line: &str, source: bool) -> Option<(u8, usize, &str)> {
     (width >= 3).then(|| (delimiter, width, &line[width..]))
 }
 
+fn may_seal_a_reference(paragraph: &str, code_spans: &[std::ops::Range<usize>]) -> bool {
+    let bytes = paragraph.as_bytes();
+    let opens_tag = |at: usize| {
+        bytes[at] == b'<'
+            && bytes.get(at + 1).is_some_and(|next| {
+                next.is_ascii_alphabetic() || matches!(next, b'/' | b'!' | b'?')
+            })
+    };
+    let defines_link = paragraph.contains("]:");
+    let mut line_starts = std::iter::once(0)
+        .chain(paragraph.match_indices('\n').map(|(at, _)| at + 1))
+        .map(|start| paragraph.len() - paragraph[start..].trim_start_matches(' ').len())
+        .filter(|&at| at < bytes.len());
+    if line_starts.any(|at| opens_tag(at) || (defines_link && bytes[at] == b'[')) {
+        return true;
+    }
+    let mut code_spans = code_spans.iter().peekable();
+    (0..bytes.len()).any(|at| {
+        while code_spans.next_if(|span| span.end <= at).is_some() {}
+        !code_spans.peek().is_some_and(|span| span.contains(&at))
+            && (opens_tag(at) || bytes[at..].starts_with(b"]:"))
+    })
+}
+
 fn inline_code_spans(text: &str) -> Vec<std::ops::Range<usize>> {
     let bytes = text.as_bytes();
     let mut runs = HashMap::<usize, Vec<usize>>::new();
@@ -4568,15 +4592,20 @@ fn parse_markdown_blocks_at<'src>(
             continue;
         }
         let mut paragraph = para.join("\n");
+        let code_spans = inline_code_spans(&paragraph);
+        let trusted_spans: &[std::ops::Range<usize>] = if ["](", "[[", "{{", "$"]
+            .iter()
+            .any(|mark| paragraph.contains(mark))
+        {
+            &[]
+        } else {
+            &code_spans
+        };
         if reading != MarkdownReading::Source
             && paragraph.contains("&#")
-            && !paragraph.as_bytes().windows(2).any(|pair| {
-                pair[0] == b'<'
-                    && (pair[1].is_ascii_alphabetic() || matches!(pair[1], b'/' | b'!' | b'?'))
-            })
-            && !paragraph.contains("]:")
+            && !may_seal_a_reference(&paragraph, trusted_spans)
         {
-            let mut spans = inline_code_spans(&paragraph);
+            let mut spans = code_spans;
             spans.extend(
                 empty_link_ranges(&paragraph)
                     .into_iter()
