@@ -1175,6 +1175,8 @@ mod tests {
             "Title\n=\n[x`]: /url \"close`\n&#32;x\"",
             "[x](a`b) <i title=\"`\n&#32;x\">",
             "[x](a`b \"]:\") `\n&#32;x`",
+            "{{atom:x `}} <span title=\"`\n&#32;x\">",
+            "*a <b>x</b>\n&#32;x*",
         ] {
             let folded = Ydoc::wire();
             folded
