@@ -128,26 +128,36 @@ describe("Home's apps", () => {
   const D = "d".repeat(64);
   const E = "e".repeat(64);
 
-  it("show the owner's phone version over its link versions, keeping approved ones to revoke", () => {
-    const groups = appGroups([
-      version(A, true),
-      version(E, false),
-      version(B, false, "events/signup", true),
-      version(C, true, "trip"),
-      memberVersion(D),
+  const rows = (groups: ReturnType<typeof appGroups>) =>
+    groups.map(({ key, app, approvedBefore }) => [key, app.publicationId, approvedBefore]);
+
+  it("show one row per root folder, the copy for the owner's phones over its published ones", () => {
+    expect(
+      rows(
+        appGroups([
+          version(A, true, "events/signup", "workspace"),
+          version(E, true),
+          version(B, false, "events/signup", "owner"),
+          version(C, true, "trip"),
+        ]),
+      ),
+    ).toEqual([
+      ["events/signup", B, true],
+      ["trip", C, true],
     ]);
-    const ids = groups.map(({ key, versions }) => [key, versions.map((app) => app.publicationId)]);
-    expect(ids).toEqual([
-      ["events/signup", [B, A]],
-      ["trip", [C]],
-      [`member:${D}`, [D]],
-    ]);
-    expect(groups.map((group) => group.approvedBefore)).toEqual([true, true, false]);
   });
 
-  it("keep every version of an app with no phone version", () => {
-    const [group] = appGroups([version(A), version(B)]);
-    expect(group?.versions.map((app) => app.publicationId)).toEqual([A, B]);
-    expect(group?.approvedBefore).toBe(false);
+  it("show the workspace copy over a link copy when no copy is for the owner's phones", () => {
+    expect(
+      rows(appGroups([version(A, true), version(B, false, "events/signup", "workspace")])),
+    ).toEqual([["events/signup", B, true]]);
+    expect(rows(appGroups([version(A), version(B)]))).toEqual([["events/signup", A, false]]);
+  });
+
+  it("keep Member apps apart, even at the same folder", () => {
+    expect(rows(appGroups([memberVersion(D), memberVersion(E, "current", true)]))).toEqual([
+      [`member:${D}`, D, false],
+      [`member:${E}`, E, true],
+    ]);
   });
 });

@@ -3,7 +3,7 @@ import type { AppReview, PhoneApp } from "../server/phoneApps";
 
 /**
  * Which of an app review's controls show in this build. Approve, Allow and Open write through the server, so they wait
- * for phone writes (canOpenApps.ts). Revoke shows wherever an approval or an allowing stands, even when the app needs
+ * for phone writes (canOpenApps.ts). Approving opens the app too, where this build can. Revoke shows wherever an approval or an allowing stands, even when the app needs
  * another review: an approval holds on every phone of the account, and an allowing on every device.
  */
 export function reviewControls(
@@ -17,7 +17,9 @@ export function reviewControls(
         ? null
         : review.member
           ? appWords.allowAndOpen
-          : appWords.approve,
+          : build.canOpen
+            ? appWords.approveAndOpen
+            : appWords.approve,
     revoke: review.revocable,
   };
 }
@@ -40,6 +42,10 @@ export function appState(
 ): string | null {
   if (app.approved) return null;
   return (app.member ? app.member.consent === "changed" : approvedBefore)
-    ? appWords.updated
+    ? appWords.update
     : appWords.toReview;
 }
+
+/** Whether tapping the app on Home opens it, rather than its review: once it is approved, where this build can. */
+export const opensFromHome = (app: Pick<PhoneApp, "approved">, canOpen: boolean) =>
+  app.approved && canOpen;

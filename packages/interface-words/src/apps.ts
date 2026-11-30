@@ -5,14 +5,11 @@ export const appWords = {
   apps: "Apps",
   noApps: "No published apps yet.",
   appsFailed: (workspace: string) => `dohc could not read the apps in ${workspace}.`,
-  approved: "Approved",
-  /** A version, by its source revision's first characters. */
-  version: (version: string) => `Version ${version}`,
-  privateCopy: "Private to you",
-  publishedCopy: "Published",
-  published: (version: string, when: string) => `Version ${version}, published ${when}`,
+  published: (when: string) => `Published ${when}`,
 
   review: "Review app",
+  /** The button beside an approved app on Home, which opens its review rather than the app. */
+  reviewThis: (app: string) => `Review ${app}`,
   reviewFailed: "dohc could not read this app.",
   // OwnerAppPublication.tsx says "Approved on this device"; a phone's approval holds on every phone of the account.
   approvedOnPhones: "Approved on your phones",
@@ -20,10 +17,12 @@ export const appWords = {
   notApproved: "Not approved",
   cantOpenHere: "This app can't be opened on this phone yet.",
   approve: "Approve",
+  approveAndOpen: "Approve and open",
   open: "Open",
   revoke: "Revoke",
   revokeTitle: (app: string) => `Revoke ${app}?`,
-  revokeBody: "It closes on every phone, and needs approval again to open.",
+  revokeBody:
+    "Every approved version of it closes on every phone, and needs approval again to open.",
   publishedBy: (agent: string) => `Published by ${agent}`,
   publishedByAgent: "Published by an agent",
 
@@ -31,6 +30,8 @@ export const appWords = {
   sharedBy: (person: string) => `Made by ${person}`,
   sharedByMember: "Made by a workspace member",
   updated: "Updated, review changes",
+  /** Home's cue on an app whose newer version waits for a review. */
+  update: "Update",
   toReview: "Review",
   memberNote:
     "A workspace member made this app. It can only do what both of you can do, and only in these Collections.",
@@ -51,7 +52,9 @@ export const appWords = {
   fields: (names: string) => `Fields: ${names}`,
   sendsElsewhere: "An app can send what it reads, and what you enter in it, to other websites.",
 
-  source: "Source",
+  details: "Details",
+  /** A version, by its source revision's first characters. */
+  sourceRevision: (revision: string) => `Source ${revision}`,
   sourceNote: "The source this version was published from. It doesn't prove what runs.",
   sourceUnavailable: "This version's source isn't available.",
   sourceFailed: "dohc could not read this file.",

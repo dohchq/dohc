@@ -75,6 +75,47 @@ export function useProblemText(): (problem: ReadProblem) => string {
   return useCallback((problem: ReadProblem) => accountWords.problem(problem, server), [server]);
 }
 
+/** Shows one failure as a toast and a row in Notices under `id`, both with Try again when given; `clear` takes both back. */
+export function useFailureReport() {
+  const showToast = useShowToast();
+  const hideToast = useHideToast();
+  const { add, dismiss } = useNotices();
+  const report = useCallback(
+    (id: string, title: string, body: string | undefined, retry?: () => void) => {
+      showToast({
+        id,
+        tone: "failure",
+        title,
+        body,
+        ...(retry ? { action: { label: noticesWords.tryAgain, onPress: retry } } : {}),
+      });
+      add({
+        id,
+        senderKind: null,
+        senderLabel: "",
+        title,
+        body,
+        minutesAgo: 0,
+        atMs: Date.now(),
+        read: false,
+        retry: retry !== undefined,
+        onRetry: retry,
+        dismissible: true,
+        failed: true,
+      });
+    },
+    [showToast, add],
+  );
+  const clear = useCallback(
+    (id: string) => {
+      hideToast(id);
+      dismiss(id);
+    },
+    [hideToast, dismiss],
+  );
+  return { report, clear };
+}
+
 /**
  * Reports each failure, of a view's read or of the feed, on a tab as a toast and as a row in Notices, both with Try
  * again. A repeat replaces the row; a later success takes back both. The count is the open store's, so a new store's
@@ -91,9 +132,7 @@ export function useFailureNotice(
   },
   retry?: (() => void) | null,
 ) {
-  const showToast = useShowToast();
-  const hideToast = useHideToast();
-  const { add, dismiss } = useNotices();
+  const { report, clear } = useFailureReport();
   const problemText = useProblemText();
   const instance = useAccount().data?.instance ?? 0;
   const reported = useRef<Reported>({ instance, failures: 0 });
@@ -102,41 +141,15 @@ export function useFailureNotice(
   useEffect(() => {
     const step = failureStep(reported.current, instance, state);
     reported.current = step.reported;
-    if (step.takeBack) {
-      hideToast(id);
-      dismiss(id);
-    }
+    if (step.takeBack) clear(id);
     if (!step.show || state.problem === null) return;
-    const body = state.body ?? problemText(state.problem);
     const retries = latest.current.retry !== null && latest.current.retry !== undefined;
-    const again = () => latest.current.retry?.();
-    showToast({
+    report(
       id,
-      tone: "failure",
-      title: latest.current.title,
-      body,
-      ...(retries ? { action: { label: noticesWords.tryAgain, onPress: again } } : {}),
-    });
-    add({
-      id,
-      senderKind: null,
-      senderLabel: "",
-      title: latest.current.title,
-      body,
-      minutesAgo: 0,
-      atMs: Date.now(),
-      read: false,
-      retry: retries,
-      onRetry: retries ? again : undefined,
-      dismissible: true,
-      failed: true,
-    });
-  }, [id, instance, state, problemText, showToast, hideToast, add, dismiss]);
-  useEffect(
-    () => () => {
-      hideToast(id);
-      dismiss(id);
-    },
-    [id, hideToast, dismiss],
-  );
+      latest.current.title,
+      state.body ?? problemText(state.problem),
+      retries ? () => latest.current.retry?.() : undefined,
+    );
+  }, [id, instance, state, problemText, report, clear]);
+  useEffect(() => () => clear(id), [id, clear]);
 }

@@ -159,6 +159,8 @@ export interface AppsState {
   readonly failures: number;
 }
 
+type RevokedApp = Pick<PhoneApp, "publicationId" | "appRoot" | "member">;
+
 export interface WorkspaceApps {
   readonly workspaceId: string;
   /** Reads for this store's sign-in and workspace. They end when it stops. */
@@ -184,7 +186,10 @@ export interface WorkspaceApps {
       readonly scopeDigest?: string | null;
     },
   ): Promise<void>;
-  revoke(publicationId: string): Promise<void>;
+  /** The app, and each other approved copy the last catalog lists for its root folder unless it is a Member app. */
+  copiesToRevoke(app: RevokedApp): readonly string[];
+  /** Revokes the app, then each other approved copy a fresh catalog read lists for its root folder, as `copiesToRevoke`. */
+  revoke(app: RevokedApp): Promise<void>;
   /**
    * Opens the app in the runner, unless this build can't run apps. Resolves whether it showed. Once `leaving` aborts,
    * the launch ends and never shows.
@@ -219,6 +224,19 @@ export function createWorkspaceApps(options: {
     scope.signIn === signIn &&
     scope.workspaceId === workspaceId &&
     (publicationId === undefined || scope.publicationId === publicationId);
+  const copiesToRevoke = (app: RevokedApp, catalog: readonly PhoneApp[]) => [
+    app.publicationId,
+    ...catalog
+      .filter(
+        (entry) =>
+          !app.member &&
+          !entry.member &&
+          entry.approved &&
+          entry.appRoot === app.appRoot &&
+          entry.publicationId !== app.publicationId,
+      )
+      .map((entry) => entry.publicationId),
+  ];
   const set = (next: AppsState) => {
     state = next;
     for (const listener of listeners) listener();
@@ -292,7 +310,7 @@ export function createWorkspaceApps(options: {
         const replaced =
           running !== null &&
           Date.now() - running.startedAtMs < REPLACED_KEPT_MS &&
-          apps.some((app) => app.owner && app.appRoot === running.appRoot);
+          apps.some((app) => app.audience === "owner" && app.appRoot === running.appRoot);
         if (running && mine()(running) && (listed ? !listed.approved : !replaced))
           runner.end((scope) => scope === running);
         set({ apps, problem: null, failures: state.failures });
@@ -377,12 +395,20 @@ export function createWorkspaceApps(options: {
       clearReviews();
       if (isLive()) await refresh();
     },
-    async revoke(publicationId) {
+    copiesToRevoke: (app) => copiesToRevoke(app, state.apps ?? []),
+    async revoke(app) {
       clearReviews();
-      runner.end(mine(publicationId));
-      await operations.revoke(publicationId);
-      clearReviews();
-      if (isLive()) await refresh();
+      runner.end(mine(app.publicationId));
+      try {
+        await operations.revoke(app.publicationId);
+        if (app.member) return;
+        const siblings = copiesToRevoke(app, await operations.list()).slice(1);
+        runner.end((scope) => siblings.some((id) => mine(id)(scope)));
+        for (const id of siblings) await operations.revoke(id);
+      } finally {
+        clearReviews();
+        if (isLive()) await refresh();
+      }
     },
     async open(app, leaving) {
       if (!options.canOpen || leaving.aborted || !isLive()) return false;
@@ -394,7 +420,7 @@ export function createWorkspaceApps(options: {
         workspaceId,
         publicationId: app.publicationId,
         name: app.name,
-        appRoot: app.owner ? app.appRoot : null,
+        appRoot: app.audience === "owner" ? app.appRoot : null,
       };
       try {
         const shown = await runner.start(scope, (ended) => {
