@@ -3996,13 +3996,6 @@ it("resumes a document that moved away and back while another document took its 
       guard() {},
     }),
   ).toMatchObject({ enabled: true });
-  const pushes = () =>
-    o
-      .client()
-      .sendRequest.mock.calls.filter(
-        (call) => ((call as unknown[])[0] as { method: string }).method === "sync.push",
-      ).length;
-  const pushed = pushes();
   await o.host.update({ workspaces: [o.workspace], documents: [o.sibling, sibling], ...stay });
   await vi.waitFor(() =>
     expect(
@@ -4010,11 +4003,22 @@ it("resumes a document that moved away and back while another document took its 
       "The returned document must activate with its own text.",
     ).toBe(true),
   );
+  const { sendRequest, captureOwnerActivation } = o.client();
+  const captured = captureOwnerActivation.mock.invocationCallOrder.at(-1)!;
+  const lastPush = () =>
+    Math.max(
+      0,
+      ...sendRequest.mock.calls.flatMap((call, index) =>
+        ((call as unknown[])[0] as { method: string }).method === "sync.push"
+          ? [sendRequest.mock.invocationCallOrder[index]!]
+          : [],
+      ),
+    );
   await vi.waitFor(() =>
     expect(
-      pushes(),
+      lastPush(),
       "The workspace must publish after the returned document activates.",
-    ).toBeGreaterThan(pushed),
+    ).toBeGreaterThan(captured),
   );
 });
 
