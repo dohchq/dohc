@@ -494,9 +494,10 @@ function ProductDemoWindow() {
     shownBody.current = { path: activePath, body: activeBody };
     if (!pageOpen || was.path !== activePath || was.body === activeBody) return;
     const editor = editorRef.current;
-    if (!editor || editorDirty.current || editor.getMarkdown() === activeBody) return;
+    // Composed as a save would be, so this tab's own save is not replaced.
+    if (!editor || editorDirty.current || composeCurrentDocument() === activeFullText) return;
     editor.replaceMarkdown(activeBody);
-  }, [activePath, activeBody, pageOpen]);
+  }, [activePath, activeBody, activeFullText, composeCurrentDocument, pageOpen]);
 
   // The sample teammates' moments play while the demo is on screen and the
   // visitor is not in the middle of a change.
@@ -1022,7 +1023,7 @@ function ProductDemoWindow() {
       reportShellFailure({
         tone: "warning",
         identity: "demo-new-collection",
-        message: "The demo has one Collection. Download dohc to make your own.",
+        message: "The demo's Collections are fixed. Download dohc to make your own.",
       }),
     [reportShellFailure],
   );

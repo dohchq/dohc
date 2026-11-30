@@ -472,7 +472,7 @@ function holdsFixed(fixedPaths: readonly string[], path: string): boolean {
 
 function refuseFixed(path: string): void {
   if (holdsFixed(context.fixedPaths, path)) {
-    throw new Error("The demo keeps its app and Collection where they are.");
+    throw new Error("The demo keeps its apps and Collections where they are.");
   }
 }
 
