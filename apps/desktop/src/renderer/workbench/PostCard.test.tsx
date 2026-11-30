@@ -101,6 +101,7 @@ describe("PostCard for another person's agent", () => {
 describe("PostCard as a feed row", () => {
   const at = new Date(2026, 6, 8, 14, 43).getTime();
   const sam = {
+    presentation: { group: "fixture", hue: null, self: false },
     id: "message-sam",
     authorKind: "human" as const,
     authorDisplayName: "Sam",
