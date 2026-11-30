@@ -718,11 +718,19 @@ export function canonicalLiveSelector(
     return false;
   return (
     new Set(selector.paths).size === selector.paths.length &&
-    selector.paths.every((path) => {
-      const checked = validateUserWritePath(path);
-      return checked.ok && checked.normalized === path;
-    })
+    selector.paths.every(canonicalWritePath)
   );
+}
+
+const CANONICAL_WRITE_PATHS_KEPT = 4096;
+const canonicalWritePaths = new Set<string>();
+function canonicalWritePath(path: string): boolean {
+  if (canonicalWritePaths.has(path)) return true;
+  const checked = validateUserWritePath(path);
+  if (!checked.ok || checked.normalized !== path) return false;
+  if (canonicalWritePaths.size >= CANONICAL_WRITE_PATHS_KEPT) canonicalWritePaths.clear();
+  canonicalWritePaths.add(path);
+  return true;
 }
 
 export function resolveCurrentLiveDocumentBinding(
