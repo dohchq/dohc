@@ -1007,16 +1007,18 @@ fn an_operation_pays_for_its_accepted_read_once_and_the_next_operation_pays_agai
             .content
             .as_bytes(),
     );
-    let moment = envelope(
-        "local",
-        0,
-        "moment.append",
-        json!({"versionId":"main","objectId":"owner","path":"owner.md","payloadAfterBlobSha256":accepted,"payloadBeforeBlobSha256":accepted}),
-    );
+    let moment = |seq| {
+        envelope(
+            "local",
+            seq,
+            "moment.append",
+            json!({"versionId":"main","objectId":"owner","path":"owner.md","payloadAfterBlobSha256":accepted,"payloadBeforeBlobSha256":accepted}),
+        )
+    };
     let prefix = owner_publication_prefix(
         &store,
         "ws",
-        &[moment.clone(), moment],
+        &[moment(0), moment(1)],
         checkpoint.len() * 2 - 1,
     )
     .unwrap();
