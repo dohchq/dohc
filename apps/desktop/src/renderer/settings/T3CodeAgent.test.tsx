@@ -476,28 +476,33 @@ it("loads the next page of a project's threads, and another project's from its f
 it("lists an agent with a thread by its tool, on or off, and never as Through MCP", async () => {
   const { rerender } = renderList(WITH_CHIEF);
   const state = () =>
-    within(screen.getByRole("button", { name: "Chief of Staff" })).getByTestId("agent-state")
-      .textContent;
-  expect(state()).toBe("T3 Code·On");
+    Array.from(
+      within(screen.getByRole("button", { name: "Chief of Staff" })).getByTestId("agent-state")
+        .children,
+      (part) => part.textContent,
+    ).join(" | ");
+  expect(state()).toBe("T3 Code | On");
   rerender({
     ...WITH_CHIEF,
     agents: { ...SETTINGS.agents, "t3-code": { ...CHIEF, enabled: false } },
   });
-  expect(state()).toBe("T3 Code·Off");
+  expect(state()).toBe("T3 Code | Off");
   rerender({
     ...WITH_CHIEF,
     agents: { ...SETTINGS.agents, "t3-code": { ...CHIEF, workspaces: ["ws-2"] } },
   });
-  expect(state()).toBe("T3 Code·Not in this workspace");
+  expect(state()).toBe("T3 Code | Not in this workspace");
 });
 
 it("saves the forwarding switch, what a message does while the thread works, and the note", async () => {
   const { onSave, rerender } = renderList(WITH_CHIEF);
   await userEvent.click(screen.getByRole("button", { name: "Chief of Staff" }));
   const page = within(screen.getByTestId("agent-page"));
-  expect(page.getByTestId("agent-page-subtitle").textContent).toBe(
-    "@ChiefofStaff·Thread in T3 Code",
-  );
+  expect(
+    Array.from(page.getByTestId("agent-page-subtitle").children, (part) => part.textContent).join(
+      " | ",
+    ),
+  ).toBe("@ChiefofStaff | Thread in T3 Code");
   expect(page.queryByTestId("agent-connect")).toBeNull();
   expect(page.queryByText("Through MCP")).toBeNull();
   expect((await page.findByText(/^Allowed until /)).textContent).toMatch(/2099/);

@@ -79,7 +79,6 @@ type Palette = {
   node: string;
   edge: string;
   label: string;
-  match: string;
   warning: string;
   line: string;
   dark: boolean;
@@ -132,7 +131,6 @@ function readPalette(canvas: HTMLCanvasElement, surface: "bg" | "panel"): Palett
     node: token(NODE_TOKEN[theme]),
     edge: token("ink"),
     label: token("muted"),
-    match: token("match"),
     warning: token("warning"),
     line: token("line"),
     dark: theme === "dark",
@@ -751,7 +749,7 @@ export function createGraphRenderer(
         )
           continue;
         const restA = palette.edgeAlpha * (kind === LINK_STYLE.pending ? 2.4 : 2.2);
-        ctx.strokeStyle = linkColor(s, kind, litOnly ? palette.match : palette.edge);
+        ctx.strokeStyle = linkColor(s, kind, litOnly ? palette.ink : palette.edge);
         ctx.beginPath();
         ctx.moveTo(x1, y1);
         ctx.quadraticCurveTo(cx, cy, x2, y2);
@@ -811,7 +809,7 @@ export function createGraphRenderer(
       ctx.lineWidth = strokeWidth(offsets[lit + 1]! - offsets[lit]!, lineWidth * (1 + 0.4 * mix));
       for (let pass = 0; pass < LINK_DASH.length; pass++) {
         if (visuals.isCurvedEdge(useCurved, pass)) continue;
-        ctx.strokeStyle = pass === LINK_STYLE.pending ? palette.warning : palette.match;
+        ctx.strokeStyle = pass === LINK_STYLE.pending ? palette.warning : palette.ink;
         ctx.setLineDash(LINK_DASH[pass]!);
         const splitPending = pass === LINK_STYLE.pending && hoverProgress >= 0;
         for (const animated of splitPending ? [false, true] : [false]) {
@@ -900,7 +898,7 @@ export function createGraphRenderer(
           s,
           t,
           (hoverProgress * HOVER_PACE[kind]!) % 1,
-          visuals.isCurvedEdge(true, kind) ? linkColor(s, kind, palette.match) : palette.match,
+          visuals.isCurvedEdge(true, kind) ? linkColor(s, kind, palette.ink) : palette.ink,
           visuals.isCurvedEdge(useCurved, kind),
         );
       }
@@ -915,7 +913,7 @@ export function createGraphRenderer(
         const s = pathIndex.get(srcPath),
           t = pathIndex.get(dstPath);
         if (s === undefined || t === undefined) continue;
-        const color = linkColor(s, LINK_STYLE.structural, palette.match);
+        const color = linkColor(s, LINK_STYLE.structural, palette.ink);
         drawEdgeComet(s, t, surgeProgress, color);
         ring(s, p0, color);
         ring(t, p1, palette.groups[group(t)] ?? color);
@@ -996,7 +994,7 @@ export function createGraphRenderer(
     if (highlight && lit !== active) {
       ctx.globalAlpha = 1;
       const coloredStructural = model.nodes[lit]!.structural && group(lit) >= 0;
-      ctx.fillStyle = coloredStructural ? palette.groups[group(lit)]! : palette.match;
+      ctx.fillStyle = coloredStructural ? palette.groups[group(lit)]! : palette.ink;
       ctx.beginPath();
       const shape = model.nodes[lit]!.shape;
       addShape(

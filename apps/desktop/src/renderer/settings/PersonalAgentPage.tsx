@@ -484,32 +484,15 @@ export function PersonalAgentPage(props: {
           {props.nameField ? null : (
             <p
               data-testid="agent-page-subtitle"
-              className="m-0 mt-0.5 flex flex-wrap items-center gap-1 text-[12px] text-muted"
+              className="m-0 mt-0.5 flex flex-wrap items-center gap-x-3 text-[12px] text-muted"
             >
-              {handle ? (
-                <>
-                  <span className="font-mono">@{handle}</span>
-                  <span aria-hidden className="text-subtle">
-                    ·
-                  </span>
-                </>
-              ) : null}
+              {handle ? <span>@{handle}</span> : null}
               <span className="inline-flex items-center gap-1">
                 <Link size={12} aria-hidden />
                 Through agent link
               </span>
-              <span aria-hidden className="text-subtle">
-                ·
-              </span>
               <span className="min-w-0 truncate">{account.host}</span>
-              {signedOut ? (
-                <>
-                  <span aria-hidden className="text-subtle">
-                    ·
-                  </span>
-                  <span>Signed out</span>
-                </>
-              ) : null}
+              {signedOut ? <span>Signed out</span> : null}
             </p>
           )}
         </div>

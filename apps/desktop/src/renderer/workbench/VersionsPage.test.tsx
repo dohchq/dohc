@@ -174,7 +174,12 @@ function row(versionId: string): HTMLElement {
 }
 
 const details = (versionId: string) =>
-  within(row(versionId)).getByTestId("versions-page-details").textContent;
+  Array.from(
+    within(row(versionId))
+      .getByTestId("versions-page-details")
+      .querySelectorAll("[data-testid=versions-page-conflicts], .truncate > span"),
+    (part) => part.textContent,
+  ).join(" | ");
 
 function filedRetry(onError: { mock: { calls: unknown[][] } }, call = 0): () => void {
   const retry = onError.mock.calls[call]?.[2];
@@ -243,10 +248,10 @@ describe("VersionsPage", () => {
     );
     expect(details("main")).toBe("Changed 3h ago");
     expect(details("draft")).toBe(
-      "Made from Main · 3 files differ from Main · Changed 1h ago by Ice",
+      "Made from Main | 3 files differ from Main | Changed 1h ago by Ice",
     );
-    expect(details("nested")).toBe("Made from Draft · 1 file differs from Main · Changed 4h ago");
-    expect(details("fresh")).toBe("Made from Main 5h ago · Same as Main");
+    expect(details("nested")).toBe("Made from Draft | 1 file differs from Main | Changed 4h ago");
+    expect(details("fresh")).toBe("Made from Main 5h ago | Same as Main");
     expect(
       bridgeMock.countWorkspaceVersionChanges.mock.calls.map(([payload]) => payload.versionId),
     ).toEqual(["draft", "nested", "fresh"]);
@@ -708,7 +713,7 @@ describe("VersionsPage", () => {
     expect(within(row("draft")).getByTestId("versions-page-details").firstElementChild).toBe(
       within(row("draft")).getByTestId("versions-page-conflicts"),
     );
-    expect(details("draft")).toMatch(/^2 to decide · Made from Main · /);
+    expect(details("draft")).toMatch(/^2 to decide | Made from Main | /);
     const actions = (versionId: string) =>
       within(row(versionId))
         .queryAllByRole("button")
@@ -1013,7 +1018,7 @@ describe("VersionsPage", () => {
       ),
     );
     // Not known, so no made time that would say it has no change of its own.
-    await waitFor(() => expect(details("fresh")).toBe("Made from Main · Same as Main"));
+    await waitFor(() => expect(details("fresh")).toBe("Made from Main | Same as Main"));
     const again = Promise.reject(new Error("history failed"));
     again.catch(() => undefined);
     bridgeMock.listVersionLastChanges.mockReturnValueOnce(again);
@@ -1072,7 +1077,7 @@ describe("VersionsPage", () => {
     act(filedRetry(onError));
     await waitFor(() =>
       expect(details("draft")).toBe(
-        "Made from Main · 2 files differ from Main · Changed 1h ago by Ice",
+        "Made from Main | 2 files differ from Main | Changed 1h ago by Ice",
       ),
     );
     await waitFor(() => expect(details("fresh")).toContain("2 files differ from Main"));
@@ -1131,7 +1136,7 @@ describe("VersionsPage", () => {
     bridgeMock.countWorkspaceVersionConflicts.mockReturnValueOnce(conflicts.promise);
     const onError = vi.fn<OnError>();
     render(<Page onError={onError} />);
-    await waitFor(() => expect(details("fresh")).toBe("Made from Main · Same as Main"));
+    await waitFor(() => expect(details("fresh")).toBe("Made from Main | Same as Main"));
     expect(onError).not.toHaveBeenCalled();
     await act(async () => {
       conflicts.reject(new Error("conflicts failed"));

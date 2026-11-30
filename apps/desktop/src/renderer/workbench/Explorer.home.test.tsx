@@ -834,7 +834,12 @@ describe("Explorer Home", () => {
     const groups = (activeTab: string) => [
       {
         id: "group-1",
-        tabs: [{ path: "notes.md" }, { path: "Plans/Spring.md" }, { path: "tab://collection/c1" }],
+        tabs: [
+          { path: "notes.md" },
+          { path: "Plans/Spring.md" },
+          { path: "tab://collection/c1" },
+          { path: "tab://collection/tasks" },
+        ],
         activeTab,
         size: 1,
       },
@@ -855,6 +860,10 @@ describe("Explorer Home", () => {
     rerender(<Explorer {...explorerProps({ editorGroups: groups("tab://collection/c1") })} />);
     expect(current().dataset.path).toBe("tab://collection/c1");
     expect(current().className).toContain("bg-selected");
+
+    rerender(<Explorer {...explorerProps({ editorGroups: groups("tab://collection/tasks") })} />);
+    expect(current().dataset.path).toBe("tab://collection/tasks");
+    expect(current().className).not.toContain("bg-selected");
 
     rerender(<Explorer {...explorerProps({ mode: "files", editorGroups: groups("notes.md") })} />);
     expect(current().className).not.toContain("bg-selected");

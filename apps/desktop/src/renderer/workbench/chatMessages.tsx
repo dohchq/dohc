@@ -1183,9 +1183,7 @@ export const ChatMessageList = memo(function ChatMessageList(props: {
             <div
               // A new author's row stands 4px off the run before it, outside its fill.
               className={`group relative grid rounded-md ${sizes.row} ${continues ? "py-0.5" : "mt-1 py-1"} ${
-                open
-                  ? "bg-hue-blue/10 shadow-[inset_2px_0_0_var(--dohc-hue-blue)]"
-                  : "hover:bg-hover keyboard:focus-within:bg-hover"
+                open ? "bg-selected" : "hover:bg-hover keyboard:focus-within:bg-hover"
               }`}
             >
               {/* A continued message's time sits in the face's column, ending at

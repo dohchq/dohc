@@ -178,7 +178,7 @@ function presentationFor(hue: AgentHue | undefined): ActorPresentation {
 
 const ROW = "border-b border-line last:border-b-0";
 const ROW_LINE = "flex items-center gap-3 px-4 py-3";
-const STATE = "m-0 mt-0.5 flex items-center gap-1 text-[12px]";
+const STATE = "m-0 mt-0.5 flex items-center text-[12px]";
 
 // Why an agent in the settings file can't take this name, or null when it
 // can. `takenElsewhere` names your personal agents, which answer to the same @.
@@ -264,7 +264,7 @@ function AgentNameField(props: {
         <p
           id={`agent-name-error-${props.agentId}`}
           role="alert"
-          className={`${STATE} mt-1.5 text-danger`}
+          className={`${STATE} mt-1.5 gap-1 text-danger`}
         >
           <CircleAlert size={12} aria-hidden />
           {error}
@@ -379,18 +379,13 @@ function AgentRow(props: {
           {props.forAutomations ? <AutomationChip hue={agent.hue} /> : null}
         </span>
         {props.nameClash ? (
-          <span data-testid="agent-problem" className={`${STATE} text-warning`}>
+          <span data-testid="agent-problem" className={`${STATE} gap-1 text-warning`}>
             <TriangleAlert size={12} aria-hidden className="shrink-0" />
             {NAME_TAKEN}
           </span>
         ) : (
-          <span data-testid="agent-state" className={STATE}>
+          <span data-testid="agent-state" className={`${STATE} gap-3`}>
             {tool ? <span className="text-muted">{tool}</span> : null}
-            {tool ? (
-              <span aria-hidden className="text-subtle">
-                ·
-              </span>
-            ) : null}
             {status}
           </span>
         )}
@@ -427,18 +422,12 @@ function PersonalAgentRow(props: { entry: PersonalEntry; onOpen: () => void }) {
         <span className="block min-w-0 truncate text-[13px] font-medium text-ink">
           {agent.name}
         </span>
-        <span data-testid="agent-state" className={`${STATE} min-w-0 text-muted`}>
+        <span data-testid="agent-state" className={`${STATE} min-w-0 gap-3 text-muted`}>
           <span className="inline-flex shrink-0 items-center gap-1">
             <Link size={12} aria-hidden />
             Through agent link
           </span>
-          <span aria-hidden className="text-subtle">
-            ·
-          </span>
           <span className="min-w-0 truncate">{account.host}</span>
-          <span aria-hidden className="text-subtle">
-            ·
-          </span>
           <span className="shrink-0">
             {signedOut
               ? "Signed out"
@@ -602,7 +591,7 @@ function BrokenAgentRow(props: { problem: AgentProblem; onOpenSettingsFile: () =
       <ChatAvatar name={name} kind="agent" presentation={presentationFor(problem.hue)} size="row" />
       <div className="min-w-0 flex-1">
         <p className="m-0 truncate text-[13px] font-medium text-ink">{name}</p>
-        <p data-testid="agent-problem" className={`${STATE} text-warning`}>
+        <p data-testid="agent-problem" className={`${STATE} gap-1 text-warning`}>
           <TriangleAlert size={12} aria-hidden className="shrink-0" />
           <span className="min-w-0">
             <ProblemText text={problem.problem} />

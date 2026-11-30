@@ -607,7 +607,7 @@ function VersionRow(props: {
             after the count to decide, which it never cuts. */}
         <div
           data-testid="versions-page-details"
-          className="flex min-h-4 text-[12px] leading-4 text-muted"
+          className="flex min-h-4 gap-3 text-[12px] leading-4 text-muted"
         >
           {toDecide ? (
             <span
@@ -620,12 +620,7 @@ function VersionRow(props: {
           ) : null}
           <span className="min-w-0 truncate">
             {parts.map(([key, part], index) => (
-              <span key={key}>
-                {index > 0 || toDecide ? (
-                  <span aria-hidden className="whitespace-pre">
-                    {" · "}
-                  </span>
-                ) : null}
+              <span key={key} className={index > 0 ? "ml-3" : undefined}>
                 {part}
               </span>
             ))}

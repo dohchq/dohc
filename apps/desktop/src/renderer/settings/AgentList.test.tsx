@@ -186,7 +186,9 @@ const row = (name: string) => {
   return found;
 };
 const page = () => within(screen.getByTestId("agent-page"));
-const state = (name: string) => within(row(name)).getByTestId("agent-state").textContent;
+const parts = (element: HTMLElement) =>
+  Array.from(element.children, (part) => part.textContent).join(" | ");
+const state = (name: string) => parts(within(row(name)).getByTestId("agent-state"));
 
 async function openAgent(name: string) {
   const open = screen.queryByTestId("agent-page");
@@ -288,9 +290,9 @@ it("pauses every agent dohc starts that is on, and leaves the rest as they are",
   expect(screen.getByTestId("agents-paused").textContent).toBe(
     "Paused until you resume or quit dohc.",
   );
-  expect(state("Claude Code")).toBe("Your command·Paused");
-  expect(state("Codex")).toBe("Codex·Paused");
-  expect(state("Codex off")).toBe("Your command·Off");
+  expect(state("Claude Code")).toBe("Your command | Paused");
+  expect(state("Codex")).toBe("Codex | Paused");
+  expect(state("Codex off")).toBe("Your command | Off");
   expect(state("Claude in Terminal")).toBe("Through MCP");
   const codex = await openAgent("Codex");
   expect(checkButton().disabled).toBe(true);
@@ -1023,8 +1025,8 @@ it("signs an agent out after asking, and its page dims with no reach", async () 
     }),
   );
   expect(screen.getByTestId("agent-page").dataset.status).toBe("signed_out");
-  expect(page().getByTestId("agent-page-subtitle").textContent).toBe(
-    "@GrokBot·Through agent link·relay.test·Signed out",
+  expect(parts(page().getByTestId("agent-page-subtitle"))).toBe(
+    "@GrokBot | Through agent link | relay.test | Signed out",
   );
   expect(page().getByTestId("agent-page-subtitle").parentElement!.getAttribute("class")).toContain(
     "opacity-50",
@@ -1058,7 +1060,7 @@ it("removes a signed-out agent, and Undo brings it back signed out", async () =>
     }),
   );
   act(() => personalListener!({ accounts: [account([GROK, NOVA])] }));
-  expect(state("Nova")).toBe("Through agent link·relay.test·Signed out");
+  expect(state("Nova")).toBe("Through agent link | relay.test | Signed out");
 });
 
 it("opens the agent a notice names on a page of its own, with that agent's reach", async () => {

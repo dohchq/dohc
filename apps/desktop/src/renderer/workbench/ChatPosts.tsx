@@ -198,9 +198,7 @@ export function DecisionStatus(props: {
   testIdPrefix: string;
 }) {
   const hasOptions = (props.decision.options?.length ?? 0) > 0;
-  const frame = hasOptions
-    ? "flex w-full max-w-md flex-col gap-1 rounded-lg border border-line bg-panel p-3"
-    : "flex min-w-0 flex-1 flex-col";
+  const frame = hasOptions ? "flex w-full max-w-md flex-col gap-1" : "flex min-w-0 flex-1 flex-col";
   if (props.decision.state === "resolved") {
     return (
       <span className={frame}>

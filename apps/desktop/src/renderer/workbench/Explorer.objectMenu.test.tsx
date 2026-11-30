@@ -335,9 +335,7 @@ describe("Undo after a rename, a move or a delete", () => {
         operationId: RENAMED,
       }),
     );
-    await waitFor(() =>
-      expect(props.onNotice).toHaveBeenCalledWith("Renamed ideas back to notes"),
-    );
+    await waitFor(() => expect(props.onNotice).toHaveBeenCalledWith("Renamed ideas back to notes"));
     expect(props.onPathsChanged).toHaveBeenCalledWith([
       expect.objectContaining({ kind: "file", fromPath: "ideas.md", toPath: "notes.md" }),
     ]);
@@ -374,9 +372,7 @@ describe("Undo after a rename, a move or a delete", () => {
     await renameTo("notes.md", "ideas");
     const undoRename = await noticeWithUndo(props, "Renamed notes to ideas");
     act(() => undoRename());
-    await waitFor(() =>
-      expect(props.onNotice).toHaveBeenCalledWith("Renamed ideas back to notes"),
-    );
+    await waitFor(() => expect(props.onNotice).toHaveBeenCalledWith("Renamed ideas back to notes"));
     view.rerender(<Explorer {...props} files={[...props.files]} listingRequest={1} />);
     expect(shownPaths()).toContain("notes.md");
     expect(shownPaths()).not.toContain("ideas.md");
@@ -410,9 +406,7 @@ describe("Undo after a rename, a move or a delete", () => {
         operationId: RENAMED,
       }),
     );
-    await waitFor(() =>
-      expect(props.onNotice).toHaveBeenCalledWith("Moved notes back to Files"),
-    );
+    await waitFor(() => expect(props.onNotice).toHaveBeenCalledWith("Moved notes back to Files"));
   });
 
   it("files a refused Undo with Try again, which asks main again", async () => {
@@ -443,9 +437,7 @@ describe("Undo after a rename, a move or a delete", () => {
       workspaceId: "workspace-a",
       operationId: RENAMED,
     });
-    await waitFor(() =>
-      expect(props.onNotice).toHaveBeenCalledWith("Renamed ideas back to notes"),
-    );
+    await waitFor(() => expect(props.onNotice).toHaveBeenCalledWith("Renamed ideas back to notes"));
   });
 
   it("files a part-finished Undo with main's words, and Try again only where it can help", async () => {
@@ -490,9 +482,7 @@ describe("Undo after a rename, a move or a delete", () => {
     const undo = await noticeWithUndo(props, "Renamed notes to ideas");
     vi.mocked(props.onPathsChanged).mockClear();
     act(() => undo());
-    await waitFor(() =>
-      expect(props.onNotice).toHaveBeenCalledWith("Renamed ideas back to notes"),
-    );
+    await waitFor(() => expect(props.onNotice).toHaveBeenCalledWith("Renamed ideas back to notes"));
     expect(props.onPathsChanged).toHaveBeenCalledWith([
       expect.objectContaining({ kind: "file", fromPath: "ideas.md", toPath: "notes.md" }),
     ]);
