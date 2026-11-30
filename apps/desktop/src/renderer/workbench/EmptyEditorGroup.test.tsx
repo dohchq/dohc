@@ -49,7 +49,7 @@ describe("start surface tiles", () => {
     },
   );
 
-  it("shows only the kinds the workspace can make, in order", () => {
+  it("shows only the kinds the workspace can make, a page first", () => {
     renderStart({ create: { drawing: vi.fn(), markdown: vi.fn() } });
     expect(screen.getAllByRole("button").map((tile) => tile.textContent)).toEqual([
       `${DOCUMENT}Ctrl+N`,
@@ -89,11 +89,11 @@ describe("start surface tiles", () => {
     const { create } = renderStart();
 
     await user.tab();
-    expect(document.activeElement).toBe(screen.getByRole("button", { name: LABELS.app }));
-    await user.tab();
     expect(document.activeElement).toBe(screen.getByRole("button", { name: DOCUMENT }));
     await user.keyboard("{Enter}");
     expect(create.markdown).toHaveBeenCalledOnce();
+    await user.tab();
+    expect(document.activeElement).toBe(screen.getByRole("button", { name: LABELS.app }));
 
     await user.tab();
     expect(document.activeElement).toBe(screen.getByRole("button", { name: "Collection" }));
@@ -166,17 +166,18 @@ describe("start surface recent", () => {
 describe("start surface drop zone", () => {
   const dropped = new File(["# Notes"], "notes.md");
 
-  it("takes dropped files into an empty workspace", () => {
+  it("takes files dropped anywhere on the surface into an empty workspace", () => {
     const onDropFiles = vi.fn();
     renderStart({ files: [], onDropFiles });
-    const zone = screen.getByTestId("start-drop");
-    expect(zone.textContent).toBe("Drop files here to add them");
+    expect(screen.getByTestId("start-drop").textContent).toBe("Drop files here to add them");
+    const zone = screen.getByTestId("start-surface");
 
     const over = createEvent.dragOver(zone, {
       dataTransfer: { types: ["Files"], dropEffect: "none" },
     });
     fireEvent(zone, over);
     expect(over.defaultPrevented).toBe(true);
+    expect(screen.getByTestId("start-drop").textContent).toBe("Drop to add files");
 
     fireEvent.drop(zone, { dataTransfer: { files: [dropped], types: ["Files"] } });
     expect(onDropFiles).toHaveBeenCalledExactlyOnceWith([dropped]);
@@ -184,7 +185,7 @@ describe("start surface drop zone", () => {
 
   it("leaves a drag without files alone", () => {
     renderStart({ files: [], onDropFiles: vi.fn() });
-    const zone = screen.getByTestId("start-drop");
+    const zone = screen.getByTestId("start-surface");
     const over = createEvent.dragOver(zone, { dataTransfer: { types: ["text/plain"] } });
     fireEvent(zone, over);
     expect(over.defaultPrevented).toBe(false);

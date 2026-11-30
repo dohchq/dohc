@@ -23,9 +23,10 @@ const KIND_TONE: Record<StartKind, string> = {
   drawing: "text-hue-plum",
 };
 
-// What a person can make, in tile order. A drawing takes its name from the
-// kind registry. A Markdown file is a Page, as the Explorer's Home calls it.
-// The registry names no Collection, so that label lives only here.
+// What a person can make, the first one offered leading. A drawing takes its
+// name from the kind registry. A Markdown file is a Page, as the Explorer's
+// Home calls it. The registry names no Collection, so that label lives only
+// here.
 const START_KINDS: readonly {
   kind: StartKind;
   label: string;
@@ -33,15 +34,15 @@ const START_KINDS: readonly {
   shortcut?: "new-file";
 }[] = [
   {
-    kind: "app",
-    label: "App",
-    glyph: <ObjectGlyph kind="app" size={16} className={KIND_TONE.app} />,
-  },
-  {
     kind: "markdown",
     label: "Page",
     shortcut: "new-file",
     glyph: <KindGlyph kind={FILE_KIND_RECORDS.markdown} size={16} className={KIND_TONE.markdown} />,
+  },
+  {
+    kind: "app",
+    label: "App",
+    glyph: <ObjectGlyph kind="app" size={16} className={KIND_TONE.app} />,
   },
   {
     kind: "collection",
@@ -56,6 +57,9 @@ const START_KINDS: readonly {
 ];
 
 const RECENT_LIMIT = 5;
+
+const QUIET_ACTION =
+  "-mx-2 flex h-8 items-center gap-2 rounded-md px-2 text-[13px] text-muted transition-colors duration-75 hover:bg-hover hover:text-ink";
 
 function recentFiles(recent: readonly string[], files: readonly ListedFile[]): ListedFile[] {
   if (recent.length === 0) return [];
@@ -94,6 +98,7 @@ export function EmptyEditorGroup(props: {
   // A press while an action runs does nothing, so a double click creates once.
   const running = useRef(false);
   const [busyKind, setBusyKind] = useState<StartKind | null>(null);
+  const [over, setOver] = useState(false);
   const recent = useMemo(
     () => (props.files ? recentFiles(props.recent, props.files) : []),
     [props.recent, props.files],
@@ -102,12 +107,18 @@ export function EmptyEditorGroup(props: {
     const create = props.create[tile.kind];
     return create ? [{ ...tile, create }] : [];
   });
+  const [lead, ...rest] = tiles;
   const onDropFiles = props.files?.length === 0 ? props.onDropFiles : undefined;
   const onImportFiles = props.files?.length === 0 ? props.onImportFiles : undefined;
   const onConnectAgent = props.files?.length === 0 ? props.onConnectAgent : undefined;
 
   if (tiles.length === 0 && recent.length === 0 && !onDropFiles && !onConnectAgent) {
     return <EmptyState data-testid="start-surface" title="Select a file" />;
+  }
+
+  function busyTone(kind: StartKind): string {
+    if (busyKind === null) return "";
+    return busyKind === kind ? "cursor-wait opacity-75" : "opacity-50";
   }
 
   function run(kind: StartKind, create: CreateAction) {
@@ -123,72 +134,106 @@ export function EmptyEditorGroup(props: {
     void pending.then(release, release);
   }
 
+  const dropProps = onDropFiles
+    ? {
+        onDragOver: (event: DragEvent) => {
+          if (!hasFiles(event)) return;
+          event.preventDefault();
+          event.dataTransfer.dropEffect = "copy";
+          setOver(true);
+        },
+        onDragLeave: (event: DragEvent) => {
+          if (
+            !(
+              event.relatedTarget instanceof Node &&
+              event.currentTarget.contains(event.relatedTarget)
+            )
+          )
+            setOver(false);
+        },
+        onDrop: (event: DragEvent) => {
+          event.preventDefault();
+          setOver(false);
+          const files = [...event.dataTransfer.files];
+          if (files.length > 0) onDropFiles(files);
+        },
+      }
+    : {};
+
   return (
     <div
       data-testid="start-surface"
+      {...dropProps}
       className="@container flex min-h-0 flex-1 flex-col overflow-y-auto"
     >
       {/* The cards sit at a share of the group's height, so what lands later
           grows below them and never moves them. */}
       <div aria-hidden className="max-h-64 min-h-8 shrink-0 basis-[22%]" />
-      <div className="mx-auto flex w-full max-w-176 flex-col gap-8 px-8 pb-8">
-        {/* One row where every label fits whole, else a column. */}
-        {tiles.length > 0 ? (
-          <div
-            className={`grid grid-cols-1 gap-4 ${tiles.length === 4 ? "@sm:grid-cols-2 @xl:grid-cols-4" : "@sm:grid-cols-3"}`}
-          >
-            {tiles.map((tile) => (
-              <button
-                key={tile.kind}
-                type="button"
-                aria-busy={busyKind === tile.kind || undefined}
-                aria-keyshortcuts={
-                  tile.shortcut ? shortcutAria(tile.shortcut, props.platform) : undefined
-                }
-                onClick={() => run(tile.kind, tile.create)}
-                className={`group flex min-w-0 flex-col gap-2 rounded-lg text-left transition-[transform,opacity] duration-75 active:scale-[0.99] ${
-                  busyKind !== null
-                    ? busyKind === tile.kind
-                      ? "cursor-wait opacity-75"
-                      : "opacity-50"
-                    : ""
-                }`}
+      <div className="mx-auto flex w-full max-w-md flex-col gap-8 px-8 pb-8">
+        {lead ? (
+          <div className="flex flex-col gap-3">
+            <button
+              type="button"
+              aria-busy={busyKind === lead.kind || undefined}
+              aria-keyshortcuts={
+                lead.shortcut ? shortcutAria(lead.shortcut, props.platform) : undefined
+              }
+              onClick={() => run(lead.kind, lead.create)}
+              className={`group flex min-w-0 flex-col gap-2 rounded-lg text-left transition-[transform,opacity] duration-75 active:scale-[0.99] ${busyTone(lead.kind)}`}
+            >
+              <span
+                aria-hidden
+                className="relative block h-36 overflow-hidden rounded-lg border border-line bg-panel transition-colors duration-100 group-hover:border-ink/30 group-hover:bg-panel-2 group-active:bg-selected"
               >
-                <span
-                  aria-hidden
-                  className="relative block h-28 overflow-hidden rounded-lg border border-line bg-panel transition-colors duration-100 group-hover:border-ink/30 group-hover:bg-panel-2 group-active:bg-selected"
-                >
-                  {START_TILE_ART[tile.kind]}
-                </span>
-                <span className="flex min-w-0 items-center gap-2 text-sm font-medium text-ink">
-                  {tile.glyph}
-                  <span className="truncate">{tile.label}</span>
-                  {/* The chord shows only where it leaves the name whole. */}
-                  {tile.shortcut ? (
-                    <span
-                      aria-hidden
-                      className="ml-auto hidden shrink-0 text-[12px] font-normal text-subtle @2xl:block"
-                    >
-                      {shortcutText(tile.shortcut, props.platform)}
-                    </span>
-                  ) : null}
-                </span>
-              </button>
-            ))}
+                {START_TILE_ART[lead.kind]}
+              </span>
+              <span className="flex min-w-0 items-center gap-2 text-sm font-medium text-ink">
+                {lead.glyph}
+                <span className="truncate">{lead.label}</span>
+                {lead.shortcut ? (
+                  <span
+                    aria-hidden
+                    className="ml-auto shrink-0 text-[12px] font-normal text-subtle"
+                  >
+                    {shortcutText(lead.shortcut, props.platform)}
+                  </span>
+                ) : null}
+              </span>
+            </button>
+            {rest.length > 0 ? (
+              <div className="grid grid-cols-1 gap-2 @sm:grid-cols-3">
+                {rest.map((tile) => (
+                  <button
+                    key={tile.kind}
+                    type="button"
+                    aria-busy={busyKind === tile.kind || undefined}
+                    onClick={() => run(tile.kind, tile.create)}
+                    className={`flex h-9 min-w-0 items-center gap-2 rounded-md border border-line px-3 text-[13px] text-ink transition-[background-color,border-color,opacity] duration-75 hover:border-ink/30 hover:bg-hover ${busyTone(tile.kind)}`}
+                  >
+                    {tile.glyph}
+                    <span className="truncate">{tile.label}</span>
+                  </button>
+                ))}
+              </div>
+            ) : null}
           </div>
         ) : null}
-        {onConnectAgent ? (
-          <button
-            type="button"
-            data-testid="start-connect-agent"
-            onClick={onConnectAgent}
-            className="flex h-11 w-full items-center justify-center gap-2 rounded-lg border border-line text-[13px] text-muted transition-colors duration-100 hover:border-ink/30 hover:bg-hover hover:text-ink"
-          >
-            <ObjectGlyph kind="agent" size={16} />
-            Connect an agent
-          </button>
+        {onDropFiles || onConnectAgent ? (
+          <div className="flex flex-wrap gap-x-4 gap-y-1">
+            {onDropFiles ? <DropTarget over={over} onImportFiles={onImportFiles} /> : null}
+            {onConnectAgent ? (
+              <button
+                type="button"
+                data-testid="start-connect-agent"
+                onClick={onConnectAgent}
+                className={QUIET_ACTION}
+              >
+                <ObjectGlyph kind="agent" size={16} />
+                Connect an agent
+              </button>
+            ) : null}
+          </div>
         ) : null}
-        {onDropFiles ? <DropZone onDrop={onDropFiles} onImportFiles={onImportFiles} /> : null}
         {recent.length > 0 ? (
           <section aria-labelledby={recentId}>
             <h2 id={recentId} className="pb-2 text-[12px] font-medium text-subtle">
@@ -233,52 +278,22 @@ function hasFiles(event: DragEvent): boolean {
   return Array.from(event.dataTransfer.types).includes("Files");
 }
 
-// Files dropped here land at the workspace root, as on the Explorer's empty space.
-function DropZone(props: { onDrop: (files: File[]) => void; onImportFiles?: () => void }) {
-  const [over, setOver] = useState(false);
-  const dragProps = {
-    "data-testid": "start-drop",
-    onDragOver: (event: DragEvent) => {
-      if (!hasFiles(event)) return;
-      event.preventDefault();
-      event.dataTransfer.dropEffect = "copy";
-      setOver(true);
-    },
-    onDragLeave: (event: DragEvent) => {
-      if (
-        !(event.relatedTarget instanceof Node && event.currentTarget.contains(event.relatedTarget))
-      )
-        setOver(false);
-    },
-    onDrop: (event: DragEvent) => {
-      event.preventDefault();
-      setOver(false);
-      const files = [...event.dataTransfer.files];
-      if (files.length > 0) props.onDrop(files);
-    },
-  };
-  const className = `flex h-11 w-full items-center justify-center gap-2 rounded-lg border border-dashed text-[13px] transition-colors duration-100 ${
-    over
-      ? "border-accent bg-hover text-ink"
-      : "border-[color-mix(in_srgb,var(--dohc-line),var(--dohc-muted)_60%)] text-subtle"
-  }`;
+// Files dropped anywhere on the start surface land at the workspace root, as
+// on the Explorer's empty space.
+function DropTarget(props: { over: boolean; onImportFiles?: () => void }) {
+  const tone = `${QUIET_ACTION} ${props.over ? "bg-hover text-ink" : ""}`;
   if (props.onImportFiles) {
     return (
-      <button
-        type="button"
-        {...dragProps}
-        onClick={props.onImportFiles}
-        className={`${className} cursor-pointer hover:border-ink/40 hover:bg-hover hover:text-ink`}
-      >
+      <button type="button" data-testid="start-drop" onClick={props.onImportFiles} className={tone}>
         <Upload size={16} aria-hidden />
-        Drop files here or click to add them
+        {props.over ? "Drop to add files" : "Add files"}
       </button>
     );
   }
   return (
-    <div {...dragProps} className={className}>
+    <div data-testid="start-drop" className={tone}>
       <Upload size={16} aria-hidden />
-      Drop files here to add them
+      {props.over ? "Drop to add files" : "Drop files here to add them"}
     </div>
   );
 }

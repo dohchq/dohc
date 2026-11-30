@@ -7,10 +7,8 @@ import {
   groupVisibleEntries,
   idleSearchModel,
   moveSearchSelection,
-  PREVIEW_LEAD_CONTEXT_CHARS,
-  PREVIEW_LEAD_TRIM_THRESHOLD,
   visibleFlatEntries,
-  windowPreviewForRow,
+  previewForRow,
 } from "./search-model";
 
 function entry(path: string, line = 1): SearchResultsEventEntry {
@@ -128,41 +126,52 @@ describe("visibleFlatEntries", () => {
   });
 });
 
-describe("windowPreviewForRow (lead-trim so the match survives end-truncation)", () => {
-  it("leaves shallow matches untouched", () => {
-    const shallow = { preview: "hello needle world", matchStart: 6, matchEnd: 12 };
-    expect(windowPreviewForRow(shallow)).toEqual({
-      text: "hello needle world",
-      matchStart: 6,
-      matchEnd: 12,
-      leadTrimmed: false,
+describe("previewForRow", () => {
+  it("drops a leading Markdown block marker before the match", () => {
+    const cases = [
+      ["## Budget notes", "Budget"],
+      ["  - [x] Book the ryokan", "Book"],
+      ["> Joy: if it rains", "Joy"],
+      ["12. Ask Ana", "Ask"],
+    ] as const;
+    for (const [preview, word] of cases) {
+      const at = preview.indexOf(word);
+      const entry = { path: "notes.md", preview, matchStart: at, matchEnd: at + word.length };
+      expect(previewForRow(entry)).toEqual({
+        lead: "",
+        match: word,
+        tail: preview.slice(at + word.length),
+      });
+    }
+  });
+
+  it("keeps a marker the match covers", () => {
+    const entry = { path: "notes.md", preview: "## Budget", matchStart: 0, matchEnd: 2 };
+    expect(previewForRow(entry)).toEqual({
+      lead: "",
+      match: "##",
+      tail: " Budget",
     });
-    const at = {
-      preview: `${"x".repeat(PREVIEW_LEAD_TRIM_THRESHOLD)}needle tail`,
-      matchStart: PREVIEW_LEAD_TRIM_THRESHOLD,
-      matchEnd: PREVIEW_LEAD_TRIM_THRESHOLD + 6,
-    };
-    expect(windowPreviewForRow(at).leadTrimmed).toBe(false);
   });
 
-  it("trims the lead of a deep-column match so the rendered window contains the match", () => {
-    // Regression: a match past the visible row width
-    // was clipped to invisibility by CSS end-truncation — e.g. the
-    // 'jumptargettoken' E2E row rendered as 'line number 5 carries the …'.
-    const preview = "line number 5 carries the jumptargettoken here";
-    const windowed = windowPreviewForRow({ preview, matchStart: 26, matchEnd: 41 });
-    expect(windowed.leadTrimmed).toBe(true);
-    expect(windowed.matchStart).toBe(PREVIEW_LEAD_CONTEXT_CHARS);
-    expect(windowed.text.slice(windowed.matchStart, windowed.matchEnd)).toBe("jumptargettoken");
-    expect(windowed.text).toBe("ies the jumptargettoken here");
+  it("shows other files as written", () => {
+    const preview = "> 10 units";
+    expect(previewForRow({ path: "stock.txt", preview, matchStart: 5, matchEnd: 10 })).toEqual({
+      lead: "> 10 ",
+      match: "units",
+      tail: "",
+    });
   });
 
-  it("keeps offsets honest for very deep matches (offset math only, no regex)", () => {
-    const preview = `${"a".repeat(200)}NEEDLE${"b".repeat(20)}`;
-    const windowed = windowPreviewForRow({ preview, matchStart: 200, matchEnd: 206 });
-    expect(windowed.text.slice(windowed.matchStart, windowed.matchEnd)).toBe("NEEDLE");
-    expect(windowed.matchStart).toBe(PREVIEW_LEAD_CONTEXT_CHARS);
-    expect(windowed.matchEnd - windowed.matchStart).toBe(6);
+  it("splits a line around its match", () => {
+    const preview = "- line number 5 carries the jumptargettoken here";
+    expect(
+      previewForRow({ path: "chat/t1", surface: "chat", preview, matchStart: 28, matchEnd: 43 }),
+    ).toEqual({
+      lead: "line number 5 carries the ",
+      match: "jumptargettoken",
+      tail: " here",
+    });
   });
 });
 

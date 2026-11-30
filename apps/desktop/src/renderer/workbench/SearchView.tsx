@@ -25,7 +25,7 @@ import {
   groupVisibleEntries,
   moveSearchSelection,
   visibleFlatEntries,
-  windowPreviewForRow,
+  previewForRow,
   type SearchGroup,
 } from "./search-model";
 import type { SearchCriteria, SearchRunOptions, WorkspaceSearchApi } from "./useWorkspaceSearch";
@@ -40,26 +40,39 @@ const DEBOUNCE_MS = 150;
 // copy; the authoritative cap lives in the main-process engine.
 const RESULT_CAP = 2000;
 
+function counted(count: number, noun: string): string {
+  return `${count} ${noun}${count === 1 ? "" : "s"}`;
+}
+
+function placesLabel(groups: readonly SearchGroup[]): string {
+  const threads = groups.filter((group) => group.entries[0]?.surface === "chat").length;
+  const files = groups.length - threads;
+  if (threads === 0) return counted(files, "file");
+  if (files === 0) return counted(threads, "thread");
+  return `${counted(files, "file")} and ${counted(threads, "thread")}`;
+}
+
 function isBlankSearchQuery(value: string): boolean {
   return value.trim().length === 0;
 }
 
-// Offset-based match highlighting: slice the preview at matchStart/matchEnd.
-// The row END-truncates, so deep-column matches are lead-trimmed first
-// (windowPreviewForRow) — the match must always be visible in its own row.
-// The mark is the OPAQUE --dohc-match blue with paper text (3:1+ vs every
-// surface and the selected row in both themes, AA for the text; one hue
-// means "your match" here and in the editor).
+// The lead gives way first, cut at its start, so the match stays in view at
+// any panel width. The mark is the OPAQUE --dohc-match blue with paper text
+// (3:1+ vs every surface and the selected row in both themes, AA for the
+// text; one hue means "your match" here and in the editor).
 function HighlightedPreview({ entry }: { entry: SearchResultsEventEntry }) {
-  const windowed = windowPreviewForRow(entry);
+  const { lead, match, tail } = previewForRow(entry);
   return (
-    <span className="block truncate font-mono text-[12px] leading-5 text-muted">
-      {windowed.leadTrimmed ? <span aria-hidden>…</span> : null}
-      {windowed.text.slice(0, windowed.matchStart)}
-      <mark className="rounded-[2px] bg-match px-px font-semibold text-bg">
-        {windowed.text.slice(windowed.matchStart, windowed.matchEnd)}
-      </mark>
-      {windowed.text.slice(windowed.matchEnd)}
+    <span className="flex min-w-0 text-[13px] leading-5 text-muted">
+      {lead ? (
+        <span className="min-w-[1em] shrink-[1000] truncate [direction:rtl]">
+          <bdi>{lead.replace(/ $/, " ")}</bdi>
+        </span>
+      ) : null}
+      <span className="min-w-0 truncate">
+        <mark className="rounded-[2px] bg-match px-px font-semibold text-bg">{match}</mark>
+        {tail}
+      </span>
     </span>
   );
 }
@@ -106,13 +119,11 @@ const FileGroup = memo(function FileGroup(props: {
         )}
         {chatEntry ? (
           <>
-            <span className="inline-flex shrink-0 items-center gap-1 rounded bg-line px-1.5 text-[11px] font-medium leading-4 text-muted">
-              <MessageSquare size={10} aria-hidden />
-              Chat
-            </span>
+            <MessageSquare size={13} aria-hidden className="shrink-0 text-subtle" />
             <span className="min-w-0 truncate font-medium">
               {chatEntry.title ?? fileDisplayName(group.path)}
             </span>
+            <span className="sr-only">, chat</span>
           </>
         ) : (
           <>
@@ -154,11 +165,6 @@ const FileGroup = memo(function FileGroup(props: {
                     : "hover:bg-hover"
                 }`}
               >
-                {entry.surface !== "chat" && entry.line > 0 ? (
-                  <span aria-hidden className="shrink-0 text-[12px] tabular-nums text-subtle">
-                    {entry.line}
-                  </span>
-                ) : null}
                 <span className="min-w-0 flex-1">
                   <HighlightedPreview entry={entry} />
                 </span>
@@ -376,7 +382,7 @@ export function SearchView(props: {
     }
   }
 
-  const fileCount = model.groups.length;
+  const groupCount = model.groups.length;
   const hasGlobs = includeGlob.trim() !== "" || excludeGlob.trim() !== "";
   const narrowed = caseSensitive || wholeWord || regex || includeGlob !== "" || excludeGlob !== "";
   const allCollapsed =
@@ -495,11 +501,11 @@ export function SearchView(props: {
               <span data-testid="search-summary">
                 {model.totalMatches === 0
                   ? "No results"
-                  : `${model.totalMatches} result${model.totalMatches === 1 ? "" : "s"} in ${fileCount} file${fileCount === 1 ? "" : "s"}`}
+                  : `${model.totalMatches} result${model.totalMatches === 1 ? "" : "s"} in ${placesLabel(model.groups)}`}
               </span>
             )}
           </div>
-          {fileCount > 1 ? (
+          {groupCount > 1 ? (
             <button
               type="button"
               data-testid="search-collapse-all"
@@ -606,7 +612,7 @@ export function SearchView(props: {
                 onClick={() => setGroupWindow((current) => current + GROUP_WINDOW_STEP)}
                 className="dohc-focus-row flex h-7 w-full items-center rounded-md px-1.5 text-left text-[12px] text-subtle transition-colors hover:bg-hover hover:text-ink"
               >
-                Show {hiddenGroupCount} more file{hiddenGroupCount === 1 ? "" : "s"}
+                Show {hiddenGroupCount} more
               </button>
             </li>
           ) : null}

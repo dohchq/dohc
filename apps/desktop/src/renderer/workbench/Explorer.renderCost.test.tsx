@@ -365,7 +365,7 @@ describe("Explorer render cost", () => {
         pointerId: 1,
       });
 
-      expect(openEditorsList.style.maxHeight).toBe("600px");
+      expect(openEditorsList.style.maxHeight).toBe("588px");
       expect(document.body.contains(rowButton("file-0080.md"))).toBe(true);
     } finally {
       Object.defineProperty(window, "innerHeight", {

@@ -1106,9 +1106,15 @@ export const EditorTabs = memo(function EditorTabs(props: {
       {/* The fades at the strip's edges, shown by styles.css at an edge it
           can still scroll past. The strip starts at the frame's left edge;
           the right fade hangs from a zero-width item at its right edge. */}
-      <span aria-hidden data-strip-fade="left" className={`${STRIP_FADE} left-0 bg-linear-to-r`} />
+      <span
+        aria-hidden
+        data-strip-fade="left"
+        className={`${STRIP_FADE} left-0 bg-linear-to-r shadow-[inset_6px_0_6px_-6px_color-mix(in_srgb,var(--dohc-ink)_14%,transparent)]`}
+      />
       <span aria-hidden data-strip-fade="right" className="relative w-0 shrink-0">
-        <span className={`${STRIP_FADE} right-0 bg-linear-to-l`} />
+        <span
+          className={`${STRIP_FADE} right-0 bg-linear-to-l shadow-[inset_-6px_0_6px_-6px_color-mix(in_srgb,var(--dohc-ink)_14%,transparent)]`}
+        />
       </span>
       {/* The open document's actions, after the tabs in the keyboard order
           as they were after the tab row. Empty for a tab with none. When
@@ -1272,7 +1278,7 @@ export const EditorTabs = memo(function EditorTabs(props: {
                   ) : null}
                 </>
               ),
-              title: tab.path,
+              title: tabTitle(tab.path, props.tabLabels?.get(tab.path)),
               // Ink on the current row's selected fill and subtle elsewhere,
               // as Explorer's open editors tone the same glyph.
               icon: (

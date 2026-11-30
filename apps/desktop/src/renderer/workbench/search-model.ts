@@ -143,47 +143,33 @@ export function visibleFlatEntries(
   return flat;
 }
 
-// --- Preview lead-trim (the rendered row truncates at its END) ---
-//
-// Result rows render in a ~210px panel that fits roughly 28 monospace
-// characters before CSS end-truncation. A match starting deeper than that
-// would be entirely invisible in its own result row — the engine's preview
-// windowing only kicks in past 250 chars and deliberately leaves ~83 chars
-// of lead-in. So the RENDERER windows again: when the match starts past the
-// threshold, trim the lead to a few context chars, prepend a literal
-// ellipsis, and shift the offsets by the trim (still offset-based — the
-// pattern never re-executes here).
+// A Markdown or chat row shows the line as text: a leading block marker
+// (heading, list, to-do, quote) and indentation are dropped when the match
+// lies past them. Other files show the line as written. The row splits the rest around the match, so it can shrink the lead
+// first and keep the match in view at any width.
 
-export const PREVIEW_LEAD_TRIM_THRESHOLD = 24;
-export const PREVIEW_LEAD_CONTEXT_CHARS = 8;
+const BLOCK_MARKER = /^\s*(?:#{1,6}\s+|>\s?|(?:[-*+]|\d+[.)])\s+(?:\[[ xX]\]\s+)?)?/;
 
-interface WindowedPreview {
-  text: string;
-  matchStart: number;
-  matchEnd: number;
-  // True when the lead was trimmed (the renderer prepends an ellipsis).
-  leadTrimmed: boolean;
-}
+const MARKDOWN_PATH = /\.(?:md|markdown)$/i;
 
-export function windowPreviewForRow(entry: {
+export function previewForRow(entry: {
+  path: string;
+  surface?: "file" | "chat";
   preview: string;
   matchStart: number;
   matchEnd: number;
-}): WindowedPreview {
-  if (entry.matchStart <= PREVIEW_LEAD_TRIM_THRESHOLD) {
-    return {
-      text: entry.preview,
-      matchStart: entry.matchStart,
-      matchEnd: entry.matchEnd,
-      leadTrimmed: false,
-    };
-  }
-  const trim = entry.matchStart - PREVIEW_LEAD_CONTEXT_CHARS;
+}): {
+  lead: string;
+  match: string;
+  tail: string;
+} {
+  const markdown = entry.surface === "chat" || MARKDOWN_PATH.test(entry.path);
+  const marker = markdown ? (BLOCK_MARKER.exec(entry.preview)?.[0].length ?? 0) : 0;
+  const cut = marker <= entry.matchStart ? marker : 0;
   return {
-    text: entry.preview.slice(trim),
-    matchStart: PREVIEW_LEAD_CONTEXT_CHARS,
-    matchEnd: entry.matchEnd - trim,
-    leadTrimmed: true,
+    lead: entry.preview.slice(cut, entry.matchStart),
+    match: entry.preview.slice(entry.matchStart, entry.matchEnd),
+    tail: entry.preview.slice(entry.matchEnd),
   };
 }
 

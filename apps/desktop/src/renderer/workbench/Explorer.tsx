@@ -364,6 +364,11 @@ export function editorTitle(path: string, label?: string): string {
   return TAB_KINDS[tab.kind].explorerTitle(tab, label);
 }
 
+function editorTooltip(path: string, label?: string): string {
+  const tab = parseTab(path);
+  return TAB_KINDS[tab.kind].tooltip(tab, label);
+}
+
 function SectionActionButton(props: {
   label: string;
   onClick: () => void;
@@ -402,6 +407,10 @@ const TREE_ROW_HEIGHT = 28;
 const TREE_VIRTUALIZATION_THRESHOLD = 200;
 const TREE_VIRTUAL_OVERSCAN = 12;
 const TREE_INITIAL_WINDOW_SIZE = 64;
+
+function wholeRows(height: number): number {
+  return Math.max(1, Math.floor(height / TREE_ROW_HEIGHT)) * TREE_ROW_HEIGHT;
+}
 
 function viewportOpenEditorsCap(): number {
   return Math.round(window.innerHeight * OPEN_EDITORS_VIEWPORT_FRACTION);
@@ -1041,6 +1050,10 @@ export const Explorer = memo(function Explorer(props: ExplorerProps) {
     walk(tree, 0, null);
     return out;
   }, [tree, expandedSet]);
+  const listShowsActive =
+    activeTab !== null &&
+    !TAB_KINDS[parseTab(activeTab).kind].virtual &&
+    (home || (filesExpanded && rows.some((row) => row.fullPath === activeTab)));
   // Same mirror as selectionRef: rows already re-render when the tree changes
   // (their row objects are rebuilt), so nothing is lost by keeping them out of
   // the click callback's identity.
@@ -2761,7 +2774,7 @@ export const Explorer = memo(function Explorer(props: ExplorerProps) {
                 // Editors pane). The cap is workbench state: the section's
                 // bottom-edge handle resizes it and the value persists — the
                 // render additionally bounds it to the viewport cap.
-                style={{ maxHeight: openEditorsHeight }}
+                style={{ maxHeight: wholeRows(openEditorsHeight) }}
                 className="m-0 list-none overflow-y-auto overscroll-contain p-0"
               >
                 {props.editorGroups.map((group, groupIndex) => (
@@ -2802,20 +2815,21 @@ export const Explorer = memo(function Explorer(props: ExplorerProps) {
                             // The open button spans the row, so its keyboard
                             // focus follows the row's rounded fill; the close
                             // button sits on top at the right.
-                            className={`group relative mx-1 flex h-7 items-center rounded-md transition-colors duration-75 ${
+                            className={`group relative mx-1 flex h-7 items-center rounded-md transition-colors duration-75 hover:bg-hover ${
                               active
-                                ? "bg-selected text-ink font-medium"
-                                : "text-muted hover:bg-hover hover:text-ink"
+                                ? `text-ink font-medium${listShowsActive ? "" : " bg-selected"}`
+                                : "text-muted hover:text-ink"
                             }`}
                           >
                             <button
                               type="button"
-                              title={tab.path}
+                              title={editorTooltip(tab.path, props.tabLabels?.get(tab.path))}
                               // The whole title, read once, though
                               // MiddleCutName draws it in two parts.
                               aria-label={dirty ? `${named}, unsaved changes` : named}
+                              aria-current={active || undefined}
                               onClick={() => props.onActivateTab(group.id, tab.path)}
-                              className={`dohc-focus-row flex h-full min-w-0 flex-1 items-center gap-2 rounded-md py-0 pl-2 pr-9 text-left text-[13px] ${active ? "bg-transparent" : ""}`}
+                              className="dohc-focus-row flex h-full min-w-0 flex-1 items-center gap-2 rounded-md py-0 pl-2 pr-9 text-left text-[13px]"
                             >
                               <TabGlyph
                                 {...tabMark(tab.path, fileByPath, props.tabGlyphs?.get(tab.path))}
