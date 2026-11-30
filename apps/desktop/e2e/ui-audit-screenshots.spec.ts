@@ -509,6 +509,7 @@ test("@ui-audit capture baseline screenshots", async () => {
     const box = await third.boundingBox();
     if (!box) throw new Error("the third command has no box");
     await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2, { steps: 4 });
+    await expect(third).toHaveAttribute("aria-selected", "true");
     await page.keyboard.press("ArrowUp");
     await page.keyboard.press("ArrowUp");
     await expect(page.getByTestId("command-palette").getByRole("option").first()).toHaveAttribute(
