@@ -437,7 +437,7 @@ export function ExplorerHome(props: ExplorerHomeProps) {
     activePath !== null &&
     nav.rows.some((row) => nav.items.get(row.fullPath)?.row?.open === activePath);
   const { onShowsActive } = props;
-  useEffect(() => onShowsActive(showsActive), [onShowsActive, showsActive]);
+  useLayoutEffect(() => onShowsActive(showsActive), [onShowsActive, showsActive]);
 
   // The workspace path of the row the active editor shows. An app or a
   // Collection opens a tab under another path, so Home looks its row up.
