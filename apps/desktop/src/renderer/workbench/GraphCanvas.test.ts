@@ -815,6 +815,9 @@ describe("createGraphRenderer visual behaviours", () => {
     const proseSteps = env.drain(400);
     expect(proseSteps).toBeGreaterThan(150);
     expect(proseSteps).toBeLessThan(200);
+    const frames = calls.filter((c) => c.op === "fillRect" && c.args[2] === 400).length;
+    expect(frames).toBeGreaterThan(70);
+    expect(frames).toBeLessThan(proseSteps * 0.6);
     expect(env.pending()).toBe(0);
     expect(calls.some((c) => c.op === "arc" && c.args[2] === 2.2)).toBe(true);
 

@@ -29,7 +29,8 @@ export const LINK_STYLE = {
 export type GraphLink = readonly [source: number, target: number, style?: number];
 export const LINK_DASH: readonly (readonly number[])[] = [[], [], [5, 4], [1.5, 3], [7, 3, 1.5, 3]];
 const HOVER_PACE = [1, 2, 0, 1, 4];
-const HOVER_MS = 2800;
+const HOVER_MS = 2800,
+  HOVER_FRAME_MS = 28;
 
 export type ApprovalSurge = { nonce: number; edges: readonly (readonly [string, string])[] };
 
@@ -273,7 +274,8 @@ export function createGraphRenderer(
   let labelWidth = new Float32Array(0);
   // Each label's opacity; it eases to 1 when the label is shown and to 0 when hidden.
   let labelAlpha = new Float32Array(0);
-  let lastDraw = 0;
+  let lastDraw = 0,
+    hoverOnly = false;
   let taken = new Uint8Array(0);
   // How many nodes cover each label grid cell, so labels keep clear of dots.
   let dots = new Uint8Array(0);
@@ -572,12 +574,17 @@ export function createGraphRenderer(
   }
 
   function wake(): void {
+    hoverOnly = false;
     if (frame === null && visible) frame = requestAnimationFrame(step);
   }
 
   function step(now: number): void {
     frame = null;
     if (!visible) return;
+    if (hoverOnly && !incoming && now - lastDraw < HOVER_FRAME_MS) {
+      frame = requestAnimationFrame(step);
+      return;
+    }
     if (incoming && !(reduced && held)) {
       // Hand the drawn buffer back; the worker fills it with the next tick.
       const drawn = positions;
@@ -627,6 +634,7 @@ export function createGraphRenderer(
       canvas.dataset.settled = "true";
       callbacks.settled();
     }
+    hoverOnly = coreDone && layoutSettled && hoverFlowActive && surgeEdges.length === 0;
     if (!coreDone || hoverFlowActive || surgeEdges.length > 0) frame = requestAnimationFrame(step);
   }
 

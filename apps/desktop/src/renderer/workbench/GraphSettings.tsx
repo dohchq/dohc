@@ -364,9 +364,9 @@ export function GraphSettings(props: {
             key={name}
             label={
               <>
-                <svg aria-hidden viewBox="0 0 16 12" width={16} height={12} className={color}>
+                <svg aria-hidden viewBox="0 0 28 12" width={28} height={12} className={color}>
                   <path
-                    d={isCurvedEdge(true, style) ? "M1 9 Q8 1 15 9" : "M0 6 H16"}
+                    d={isCurvedEdge(true, style) ? "M1 10 Q14 1 27 10" : "M0 6 H28"}
                     fill="none"
                     stroke="currentColor"
                     strokeWidth={1.5}
