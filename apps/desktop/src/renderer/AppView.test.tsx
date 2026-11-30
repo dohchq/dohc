@@ -160,6 +160,7 @@ const api = {
     };
   }),
   publishOwnerApp,
+  onLocalAppsChanged: vi.fn(() => () => undefined),
   listRelayShareLinks: vi.fn(async () => ({
     supportedLinkAccess: ["view"],
     links: [],
