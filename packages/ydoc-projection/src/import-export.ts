@@ -721,6 +721,9 @@ export function parseRichdocMarkdown(
   // tab. Any other reference reads so only inside a tag the text holds.
   const tagReferences = new Set<string>();
   const markerWhitespaceEntities = new Map<string, MarkerWhitespace>();
+  let lineStart = 0;
+  let scanned = 0;
+  let markerRun = { line: -1, end: -1 };
   const prepared = markdown.replace(
     PARSE_REFERENCE_RE,
     (entity, code: string | undefined, offset: number, source: string) => {
@@ -728,18 +731,24 @@ export function parseRichdocMarkdown(
       const sentinel = sentinelFor(entity);
       const leading =
         (code === "9" || code === "32") && (offset === 0 || source[offset - 1] === "\n");
-      const prefix = source.slice(source.lastIndexOf("\n", offset - 1) + 1, offset);
-      if (
-        (code === "9" || code === "32") &&
-        source[offset - 1] === " " &&
-        /^ *(?:(?:>|(?:[-+*]|\d{1,9}[.)]) (?:\[[ xX]\] )?) *)*$/u.test(prefix)
-      ) {
-        const quotes = prefix.split(">").length - 1;
-        const rest = prefix.slice(prefix.lastIndexOf(">") + 1);
-        markerWhitespaceEntities.set(sentinel, {
-          quotes,
-          bare: (quotes > 0 ? rest.replace(/^ /u, "") : rest) === "",
-        });
+      if ((code === "9" || code === "32") && source[offset - 1] === " ") {
+        for (; scanned < offset; scanned += 1) {
+          if (source[scanned] === "\n") lineStart = scanned + 1;
+        }
+        if (markerRun.line !== lineStart) {
+          MARKER_RUN_RE.lastIndex = lineStart;
+          MARKER_RUN_RE.exec(source);
+          markerRun = { line: lineStart, end: MARKER_RUN_RE.lastIndex };
+        }
+        if (markerRun.end === offset) {
+          const prefix = source.slice(lineStart, offset);
+          const quotes = prefix.split(">").length - 1;
+          const rest = prefix.slice(prefix.lastIndexOf(">") + 1);
+          markerWhitespaceEntities.set(sentinel, {
+            quotes,
+            bare: (quotes > 0 ? rest.replace(/^ /u, "") : rest) === "",
+          });
+        }
       }
       if (code && !BLOCK_ESCAPE_CODES.has(Number(code)) && !leading) {
         tagReferences.add(sentinel);
@@ -864,6 +873,7 @@ type ParseReferences = {
 type TextSpan = { start: number; end: number; from: number };
 
 const MARKER_PARAGRAPH_OWNERS = new Set(["listItem", "taskItem", "blockquote", "callout"]);
+const MARKER_RUN_RE = / *(?:(?:>|(?:[-+*]|\d{1,9}[.)]) (?:\[[ xX]\] )?) *)*/uy;
 
 interface MarkerWhitespace {
   quotes: number;
