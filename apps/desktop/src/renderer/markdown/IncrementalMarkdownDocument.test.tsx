@@ -4,6 +4,7 @@ import { Profiler } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import Markdown, { type Components } from "react-markdown";
 import { bridge } from "../bridge";
+import { MARKDOWN_COMPONENTS } from "./markdownComponents";
 import {
   createMarkdownChunkRenderer,
   IncrementalMarkdownDocument,
@@ -450,5 +451,29 @@ describe("IncrementalMarkdownDocument", () => {
     renderChunk(long, components);
     renderChunk("aaaa", components);
     expect(parses).toHaveBeenCalledTimes(7);
+  });
+});
+
+describe("table number columns", () => {
+  it("right-aligns a column of numbers and keeps an alignment the table sets", () => {
+    const view = render(
+      <IncrementalMarkdownDocument
+        body={[
+          "| Item | Cost | Nights | Note |",
+          "| --- | --- | :-: | --- |",
+          "| Hotel | ¥42,000 | 3 | booked |",
+          "| Train | ¥14,170 | 1 | 2026-12-01 |",
+        ].join("\n")}
+        components={MARKDOWN_COMPONENTS}
+      />,
+    );
+    const rows = Array.from(view.container.querySelectorAll("tr"), (row) =>
+      Array.from(row.children, (cell) => (cell as HTMLElement).style.textAlign),
+    );
+    expect(rows).toEqual([
+      ["", "right", "center", ""],
+      ["", "right", "center", ""],
+      ["", "right", "center", ""],
+    ]);
   });
 });

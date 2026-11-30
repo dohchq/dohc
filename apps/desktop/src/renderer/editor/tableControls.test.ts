@@ -923,3 +923,26 @@ describe("table controls grips", () => {
     });
   });
 });
+
+describe("table number columns", () => {
+  it("right-aligns a column of numbers and leaves text and chosen alignment alone", () => {
+    const editor = createEditor(
+      [
+        "<table>",
+        "<tr><th>Item</th><th>Cost</th><th>Nights</th><th>Note</th></tr>",
+        '<tr><td>Hotel</td><td>¥42,000</td><td style="text-align: center">3</td><td>booked</td></tr>',
+        "<tr><td>Train</td><td>¥14,170</td><td>1</td><td>2026-12-01</td></tr>",
+        "</table>",
+      ].join(""),
+    );
+    const rows = Array.from(editor.view.dom.querySelectorAll("tr"), (row) =>
+      Array.from(row.children, (cell) => (cell as HTMLElement).style.textAlign),
+    );
+    expect(rows).toEqual([
+      ["", "right", "", ""],
+      ["", "right", "center", ""],
+      ["", "right", "", ""],
+    ]);
+    editor.destroy();
+  });
+});

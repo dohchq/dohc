@@ -1,4 +1,5 @@
 import { documentChange, stopEditorMouseEvent, ownerWindow, shadowHost } from "./pmHelpers";
+import { numberColumns } from "./tableNumbers";
 import {
   MENU_ACTIVE_OPTION,
   MENU_ENTER,
@@ -1706,6 +1707,33 @@ function updateTableControlDecorations(
   return decorations.add(doc, added);
 }
 
+function pushNumberColumns(
+  decorations: Decoration[],
+  node: PMNode,
+  tableStart: number,
+  map: TableMap,
+): void {
+  const at = (row: number, column: number) => map.map[row * map.width + column]!;
+  const cell = (row: number, column: number) => node.nodeAt(at(row, column));
+  const rows = Array.from({ length: map.height }, (_, row) =>
+    Array.from({ length: map.width }, (_, column) => cell(row, column)?.textContent ?? ""),
+  );
+  const aligned = (column: number) =>
+    Array.from({ length: map.height }, (_, row) => cell(row, column)).some(
+      (found) => found?.attrs.align != null,
+    );
+  for (const column of numberColumns(rows, aligned)) {
+    for (let row = 0; row < map.height; row += 1) {
+      const from = tableStart + at(row, column);
+      const found = node.nodeAt(at(row, column));
+      if (found)
+        decorations.push(
+          Decoration.node(from, from + found.nodeSize, { style: "text-align: right" }),
+        );
+    }
+  }
+}
+
 function pushTableControls(
   decorations: Decoration[],
   node: PMNode,
@@ -1720,6 +1748,7 @@ function pushTableControls(
     return;
   }
   const map = TableMap.get(node);
+  pushNumberColumns(decorations, node, tableStart, map);
 
   // Column grips: one per column, anchored inside that column's row-0
   // cell. Dedup guards against pasted-in colspan cells (the editor never
