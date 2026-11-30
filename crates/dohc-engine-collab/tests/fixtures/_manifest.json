@@ -88,6 +88,7 @@
   "richdocProjection-empty-lists.json",
   "richdocProjection-empty-list-in-table-cell.json",
   "richdocProjection-mixed-formatting.json",
+  "richdocProjection-backslash-in-marks.json",
   "richdocProjection-pairing-budget.json",
   "richdocProjection-multi-block-table-cell-containers.json",
   "richdocProjection-multi-block-table-cell-context.json",

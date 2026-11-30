@@ -1,0 +1,29 @@
+{
+ "seed": -140,
+ "contentKind": "richdoc",
+ "kind": "richdocProjection-backslash-in-marks",
+ "updates": [
+  "ASPIrLz5AwAHAQRib2R5AwlwYXJhZ3JhcGgHAMisvPkDAAYGAMisvPkDAQRib2xkAnt9hMisvPkDAgJhXIbIrLz5AwQEYm9sZARudWxsh8isvPkDAAMJcGFyYWdyYXBoBwDIrLz5AwYGBgDIrLz5AwcGaXRhbGljAnt9hMisvPkDCAJhXIbIrLz5AwoGaXRhbGljBG51bGyHyKy8+QMGAwlwYXJhZ3JhcGgHAMisvPkDDAYGAMisvPkDDQZzdHJpa2UCe32EyKy8+QMOAmFchsisvPkDEAZzdHJpa2UEbnVsbIfIrLz5AwwDCXBhcmFncmFwaAcAyKy8+QMSBgYAyKy8+QMTCWhpZ2hsaWdodAJ7fYTIrLz5AxQCYVyGyKy8+QMWCWhpZ2hsaWdodARudWxsh8isvPkDEgMJcGFyYWdyYXBoBwDIrLz5AxgGBgDIrLz5AxkJdW5kZXJsaW5lAnt9hMisvPkDGgJhXIbIrLz5AxwJdW5kZXJsaW5lBG51bGyHyKy8+QMYAwlwYXJhZ3JhcGgHAMisvPkDHgYGAMisvPkDHwRib2xkAnt9hMisvPkDIANhXCGGyKy8+QMjBGJvbGQEbnVsbIfIrLz5Ax4DCXBhcmFncmFwaAcAyKy8+QMlBgYAyKy8+QMmBGxpbmtdeyJocmVmIjoieCIsInRhcmdldCI6Il9ibGFuayIsInJlbCI6Im5vb3BlbmVyIG5vcmVmZXJyZXIgbm9mb2xsb3ciLCJjbGFzcyI6bnVsbCwidGl0bGUiOm51bGx9hMisvPkDJwJhXIbIrLz5AykEbGluawRudWxsAA==",
+  "AQHIrLz5AysoAQRtZXRhEXByb2plY3Rpb25GaXh0dXJlAXcSYmFja3NsYXNoLWluLW1hcmtzAA=="
+ ],
+ "mergedUpdateB64": "ASTIrLz5AwAHAQRib2R5AwlwYXJhZ3JhcGgHAMisvPkDAAYGAMisvPkDAQRib2xkAnt9hMisvPkDAgJhXIbIrLz5AwQEYm9sZARudWxsh8isvPkDAAMJcGFyYWdyYXBoBwDIrLz5AwYGBgDIrLz5AwcGaXRhbGljAnt9hMisvPkDCAJhXIbIrLz5AwoGaXRhbGljBG51bGyHyKy8+QMGAwlwYXJhZ3JhcGgHAMisvPkDDAYGAMisvPkDDQZzdHJpa2UCe32EyKy8+QMOAmFchsisvPkDEAZzdHJpa2UEbnVsbIfIrLz5AwwDCXBhcmFncmFwaAcAyKy8+QMSBgYAyKy8+QMTCWhpZ2hsaWdodAJ7fYTIrLz5AxQCYVyGyKy8+QMWCWhpZ2hsaWdodARudWxsh8isvPkDEgMJcGFyYWdyYXBoBwDIrLz5AxgGBgDIrLz5AxkJdW5kZXJsaW5lAnt9hMisvPkDGgJhXIbIrLz5AxwJdW5kZXJsaW5lBG51bGyHyKy8+QMYAwlwYXJhZ3JhcGgHAMisvPkDHgYGAMisvPkDHwRib2xkAnt9hMisvPkDIANhXCGGyKy8+QMjBGJvbGQEbnVsbIfIrLz5Ax4DCXBhcmFncmFwaAcAyKy8+QMlBgYAyKy8+QMmBGxpbmtdeyJocmVmIjoieCIsInRhcmdldCI6Il9ibGFuayIsInJlbCI6Im5vb3BlbmVyIG5vcmVmZXJyZXIgbm9mb2xsb3ciLCJjbGFzcyI6bnVsbCwidGl0bGUiOm51bGx9hMisvPkDJwJhXIbIrLz5AykEbGluawRudWxsKAEEbWV0YRFwcm9qZWN0aW9uRml4dHVyZQF3EmJhY2tzbGFzaC1pbi1tYXJrcwA=",
+ "stateVectorB64": "AcisvPkDLA==",
+ "coverage": {
+  "nodes": [
+   "doc",
+   "paragraph",
+   "text"
+  ],
+  "marks": [
+   "bold",
+   "highlight",
+   "italic",
+   "link",
+   "strike",
+   "underline"
+  ]
+ },
+ "expected": {
+  "markdown": "**a\\\\**\n\n*a\\\\*\n\n~~a\\\\~~\n\n==a\\\\==\n\n++a\\++\n\n**a\\\\!**\n\n[a\\\\](x)\n"
+ }
+}
