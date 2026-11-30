@@ -4002,6 +4002,7 @@ it("resumes a document that moved away and back while another document took its 
       .sendRequest.mock.calls.filter(
         (call) => ((call as unknown[])[0] as { method: string }).method === "sync.push",
       ).length;
+  const pushed = pushes();
   await o.host.update({ workspaces: [o.workspace], documents: [o.sibling, sibling], ...stay });
   await vi.waitFor(() =>
     expect(
@@ -4009,7 +4010,6 @@ it("resumes a document that moved away and back while another document took its 
       "The returned document must activate with its own text.",
     ).toBe(true),
   );
-  const pushed = pushes();
   await vi.waitFor(() =>
     expect(
       pushes(),
@@ -7152,8 +7152,8 @@ it.each(
     console.info(
       `Idle host, ${notes} notes, idle interval ${idlePollIntervalMs} ms: ${passes} passes in 60 s, engine requests ${JSON.stringify(requests)}`,
     );
-    // Each pass asks for the waiting edits of up to eight notes, once each, and pushes once.
-    expect(requests["sync.push"]).toBe(passes);
+    // Each pass asks for the waiting edits of up to eight notes, once each. Only the pass after each probe pushes.
+    expect(requests["sync.push"]).toBe(2);
     expect(requests["liveApplication.ownerState"]).toBe(Math.min(notes, 8) * passes);
     // Only the recovery probe pulled, once every 30 s.
     expect(host.hostedPulls("workspace").total - pulls).toBe(2);
@@ -7172,7 +7172,9 @@ it.each(
 // was visited once in three of them.
 // Proves: while the same notes stay awake, an idle host visits each within its idle interval. An edit queued for
 // the note the host visited last, which no notice, nudge or wake announces, meets its visit within that interval.
-// The activation here is a stand-in that marks the visit; the one-note tests drain through the real delivery.
+// The activation here is a stand-in that marks the visit and is never quiet. A real note whose last visit found
+// nothing waits for a request that could queue it an edit, at the latest the recovery probe's pull, as the one-note
+// tests show through the real delivery.
 it("visits a note with an edit no signal announced within the idle interval on an idle host of twenty-four notes", async () => {
   const paced = pacedPasses(),
     h = await readyHostedHost(["workspace"], {
@@ -7318,8 +7320,8 @@ async function idleNote(options: { supervised?: boolean } = {}) {
 
 // With the real activation and delivery of one note against the test engine.
 // Measures: the passes and engine requests of one simulated minute, at idle intervals of 250 ms and 2,000 ms.
-// Proves: an idle pass sends the engine only the note's one waiting-edit read and its workspace's push. The settle
-// after the drain does not read the waiting edits again.
+// Proves: an idle pass sends the engine nothing. The pass after each recovery probe reads the note's waiting edits
+// once and pushes once, since the probe's pull could have queued some.
 it.each([250, 2_000])(
   "runs one hosted, ready note for a minute at an idle interval of %i ms",
   async (ceiling) => {
@@ -7340,8 +7342,8 @@ it.each([250, 2_000])(
     console.info(
       `Idle host, 1 hosted note, idle interval ${ceiling} ms: ${passes} passes in 60 s, engine requests ${JSON.stringify(requests)}, pulls ${JSON.stringify(o.host.hostedPulls("workspace"))}`,
     );
-    expect(requests["sync.push"]).toBe(passes);
-    expect(requests["liveApplication.ownerState"]).toBe(passes);
+    expect(requests["sync.push"]).toBe(2);
+    expect(requests["liveApplication.ownerState"]).toBe(2);
     expect(Object.keys(requests).sort()).toEqual([
       "liveApplication.ownerState",
       "sync.commitCursor",
@@ -7468,8 +7470,8 @@ it("lets the pause grow to its idle interval while an idle desktop reconnects ev
     connections++;
     next += 2_000;
   }
-  // Each pass visited the note beside an open connection, whose feed read after it.
-  expect(engine.readNextLiveApplied.mock.calls.length).toBeGreaterThan(connections);
+  // Each connection read its feed as it opened.
+  expect(engine.readNextLiveApplied.mock.calls.length).toBeGreaterThanOrEqual(connections);
   console.info(
     `Idle desktop reconnecting every 2 s: the pauses between passes were ${pauses.join(", ")} ms`,
   );
@@ -7692,6 +7694,26 @@ it("settles and publishes an editor's edit on an idle host at once, with the fix
     ),
   );
   expect(held()).toBe(true);
+});
+
+// Proves: a pass still settles a note whose last settlement had not reached its file, after an open's drain read
+// the note's owner queue empty and recorded it quiet.
+it("settles an idle note again after an open's drain when its last settlement had not reached the file", async () => {
+  const { o, paced } = await idleNote();
+  o.settlement.materialized = false;
+  const edit = o.acceptEdit("typed");
+  await expect(o.host.drain(o.document)).resolves.toMatchObject({ kind: "done" });
+  await vi.waitFor(() =>
+    expect(engineParams(o, "liveApplication.settle").at(-1)).toMatchObject({
+      terminalReceipt: edit,
+    }),
+  );
+  await expect(o.host.drain(o.document)).resolves.toMatchObject({ kind: "done" });
+  const settles = engineParams(o, "liveApplication.settle").length;
+  o.settlement.materialized = true;
+  await paced.step(o.f);
+  await paced.step(o.f);
+  expect(engineParams(o, "liveApplication.settle").length).toBeGreaterThan(settles);
 });
 
 // An open drains its note at each step: the ticket, its redemption, the upgrade and the first sync.

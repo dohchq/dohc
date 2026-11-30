@@ -140,6 +140,12 @@ export class OwnerCommittedDelivery {
       return undefined;
     }
   }
+  quiet(value: LiveDocumentKey, settles: boolean) {
+    const drained = this.drained(value);
+    if (drained?.kind !== "done" || !settles) return drained !== undefined;
+    const settled = this.#adopted.get(JSON.stringify(parseLiveDocumentKey(value)))?.settled;
+    return settled?.terminalCursor === (drained.terminalReceipt?.journalCursor ?? 0);
+  }
   /** Ends the document's registration after the host unloaded it. */
   release(document: LiveDocumentKey) {
     const parsed = parseLiveDocumentKey(document);

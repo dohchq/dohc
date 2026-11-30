@@ -466,6 +466,7 @@ interface HostedAttachment {
    */
   seen?: string;
   probeAt: number;
+  pushedAt?: number;
   /** Whether the relay was written since a pull or pass last read this workspace's relay state. */
   check: boolean;
   /**
@@ -806,7 +807,9 @@ export async function startServiceLiveHost(options: {
     probeCredits = 0,
     // Moves as a request that could add to an owner queue is sent and again as it ends, so a drain that ran while one
     // was in flight sees it moved.
-    ownerQueueChanges = 0;
+    ownerQueueChanges = 0,
+    liveApplications = 0;
+  const engineWork = () => sentRequests - idleRequests + ownerQueueChanges + liveApplications;
   const appliedAcks = createAppliedAcks();
   const nextRequestId = () => {
     if (requestId === Number.MAX_SAFE_INTEGER)
@@ -1129,6 +1132,7 @@ export async function startServiceLiveHost(options: {
         };
         // Every drain applies through here, so a submission takes the engine's answer for its row.
         const sendLiveApplication: EngineClient["sendLiveApplication"] = async (...args) => {
+          liveApplications++;
           const response = await queued.sendLiveApplication(...args);
           appliedAcks.record(response.result);
           return response;
@@ -3249,6 +3253,8 @@ export async function startServiceLiveHost(options: {
               for (const [workspaceId, attached] of [...attachments]) {
                 if (!attached.hosted.checked) continue;
                 const push = async () => {
+                  if (attached.hosted.pushedAll && attached.pushedAt === engineWork()) return;
+                  attached.pushedAt = engineWork();
                   const timed = passWorkspace(workspaceId),
                     startedAt = now();
                   try {

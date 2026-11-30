@@ -1405,6 +1405,8 @@ export class ServiceActivationDriver {
       this.#yielded.add(key);
       return applying;
     }
+    if (held.completed && held.consumer.quiet(document!, settle !== undefined))
+      return { kind: "done" as const, document: document! };
     return o.runDocument(document!, signal, async () => {
       // The document's binding can change while this pass waits for the document
       // or for the engine. Readiness waits until the exact binding opens again;
