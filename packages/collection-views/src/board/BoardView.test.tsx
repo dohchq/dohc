@@ -21,7 +21,14 @@ vi.hoisted(() => {
 });
 
 import { BoardView } from "./BoardView";
-import { flaggedValue, indexedValue, makeGroup, makeRecord, makeSchema } from "../testSupport";
+import {
+  flaggedValue,
+  indexedValue,
+  makeGroup,
+  makeRecord,
+  makeSchema,
+  V1_FIELDS,
+} from "../testSupport";
 
 Element.prototype.scrollIntoView = () => {};
 Document.prototype.getAnimations = () => [];
@@ -296,28 +303,35 @@ describe("BoardView", () => {
   });
 
   it("names fields through fieldLabel when the host keys them by id", () => {
-    const names: Record<string, string> = { status: "Stage", estimate: "Points", done: "Shipped" };
+    const names: Record<string, string> = {
+      status: "Stage",
+      estimate: "Points",
+      done: "Shipped",
+      notes: "Notes",
+    };
     const groups = [
       makeGroup(null, [
         makeRecord("rec-1", [
           indexedValue("title", "Write the spec"),
           indexedValue("estimate", 3),
           indexedValue("done", false),
+          indexedValue("notes", "Call ahead"),
         ]),
       ]),
     ];
     render(
       <BoardView
-        schema={makeSchema()}
+        schema={makeSchema([...V1_FIELDS, { name: "notes", type: "text" }])}
         groups={groups}
         groupBy="status"
-        visibleFields={["title", "estimate", "done"]}
+        visibleFields={["title", "estimate", "done", "notes"]}
         fieldLabel={(field) => names[field] ?? field}
       />,
     );
     expect(screen.getAllByRole("list")[0]?.getAttribute("aria-label")).toBe("No Stage");
     const card = screen.getByRole("listitem", { name: "Write the spec" });
     expect(within(card).getByTitle("Points").textContent).toBe("3");
+    expect(within(card).getByTitle("Notes").textContent).toBe("Call ahead");
     expect(within(card).getByText("Shipped")).toBeDefined();
     expect(within(card).queryByText("estimate")).toBeNull();
     expect(within(card).queryByText("done")).toBeNull();

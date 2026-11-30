@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { addMonths } from "date-fns/addMonths";
 import { format } from "date-fns/format";
 
 // jsdom cannot lay out react-big-calendar's month grid, so a real pointer
@@ -226,6 +227,39 @@ describe("CalendarView", () => {
     expect(screen.getByText("Now")).toBeDefined();
   });
 
+  it("waits for every page before it picks a month, and never overrides a month a person chose", () => {
+    const today = new Date();
+    const older = makeRecord("rec-old", [
+      indexedValue("title", "Old"),
+      indexedValue("due", "2001-01-01"),
+    ]);
+    const now = makeRecord("rec-now", [
+      indexedValue("title", "Now"),
+      indexedValue("due", format(today, "yyyy-MM-dd")),
+    ]);
+    const view = (records: ReturnType<typeof makeRecord>[], recordsPending: boolean) => (
+      <CalendarView
+        schema={makeSchema()}
+        records={records}
+        dateField="due"
+        recordsPending={recordsPending}
+      />
+    );
+    const { rerender, unmount } = render(view([older], true));
+    expect(screen.getByText(format(today, "MMMM yyyy"))).toBeDefined();
+    rerender(view([older, now], false));
+    expect(screen.getByText(format(today, "MMMM yyyy"))).toBeDefined();
+    expect(screen.getByText("Now")).toBeDefined();
+    unmount();
+
+    const undated = makeRecord("rec-undated", [indexedValue("title", "Someday")]);
+    const later = render(view([undated], false));
+    fireEvent.click(screen.getByRole("button", { name: "Next month" }));
+    const chosen = format(addMonths(today, 1), "MMMM yyyy");
+    later.rerender(view([undated, older], false));
+    expect(screen.getByText(chosen)).toBeDefined();
+  });
+
   it("makes no offer when the month grid already shows a record", () => {
     // 1 August 2026 is a Saturday, so the August grid starts on 26 July.
     const records = [
@@ -381,5 +415,6 @@ describe("CalendarView", () => {
     );
     expect(screen.getByRole("radio", { name: "Week" }).getAttribute("aria-checked")).toBe("true");
     expect(screen.getByRole("button", { name: "Next week" })).toBeDefined();
+    expect(screen.getByText("9 Sun")).toBeDefined();
   });
 });

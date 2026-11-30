@@ -299,6 +299,7 @@ function BoardCardBody({
       {lines.map(({ field, indexed }) => (
         <p
           key={field.name}
+          title={fieldLabel?.(field.name) ?? field.name}
           className="m-0 line-clamp-2 break-words text-[12px] leading-4 text-muted"
         >
           {fieldDisplayText(field, indexed, personLabel)}

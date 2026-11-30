@@ -67,6 +67,8 @@ export interface CalendarViewProps {
    * records before and after it. An empty month offers to go to the closer one.
    */
   nearbyDates?: readonly string[];
+  /** More records are on their way. The calendar picks its opening month once they arrive. */
+  recordsPending?: boolean;
 }
 
 export interface CalendarRecordEvent {
@@ -87,7 +89,7 @@ const localizer = dateFnsLocalizer({
 
 const textButtonClass =
   "rounded-md border border-line bg-transparent px-3 py-1.5 text-xs text-muted transition-colors duration-75 hover:bg-hover hover:text-ink";
-const DAY_FORMATS = { dateFormat: "d" };
+const DAY_FORMATS = { dateFormat: "d", dayFormat: "d eee" };
 const iconButtonClass =
   "grid size-6 place-items-center rounded-md text-subtle transition-colors duration-75 hover:bg-hover hover:text-ink";
 
@@ -127,6 +129,7 @@ export function CalendarView({
   viewMode,
   onViewModeChange,
   nearbyDates,
+  recordsPending = false,
 }: CalendarViewProps) {
   // The day's number, and before it the control that adds a record on that day. One component for the
   // calendar's life, so a host that builds its handler again draws no day again.
@@ -185,9 +188,11 @@ export function CalendarView({
     };
   }, [undatedOpen]);
   const [ownDate, setOwnDate] = useState(() => defaultDate ?? new Date());
+  const placed = useRef(date !== undefined || defaultDate !== undefined);
   const shown = date ?? ownDate;
   const navigate = useCallback(
     (next: Date) => {
+      placed.current = true;
       if (date === undefined) setOwnDate(next);
       onNavigate?.(next);
     },
@@ -260,12 +265,11 @@ export function CalendarView({
     [shown, events, nearbyDates],
   );
 
-  const placed = useRef(date !== undefined || defaultDate !== undefined);
   useLayoutEffect(() => {
-    if (placed.current || events.length === 0) return;
+    if (placed.current || recordsPending || events.length === 0) return;
     placed.current = true;
     if (nearest) navigate(nearest);
-  }, [events, nearest, navigate]);
+  }, [events, nearest, navigate, recordsPending]);
 
   if (records.length === 0 && !onNavigate && !onNewRecord) {
     return <div className="px-5 py-6 text-sm text-muted">No records in this Collection yet.</div>;

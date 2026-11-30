@@ -121,7 +121,7 @@ test("@ui-audit a Collection empty, with one record, with many, and with long na
             "Ask for the counter seats, bring cash, and arrive ten minutes early",
         },
       ),
-      record("Long", "Short", { Day: "2025-04-04", Status: "Done", Cost: 12 }),
+      record("Long", "Short", { Day: "2025-04-04", Status: "Done", Cost: 1e-21 }),
     ]);
     desktop = await launchDesktopApp({ workspace: temp });
     const page = desktop.page;
@@ -157,6 +157,10 @@ test("@ui-audit a Collection empty, with one record, with many, and with long na
       page.locator(".dohc-collection-calendar .rbc-event").filter({ hasText: "Tea ceremony" }),
     ).toBeVisible();
     await shoot(page, "collection-one-calendar");
+    await page.getByRole("radio", { name: "Week", exact: true }).click();
+    await page.getByRole("button", { name: "Next week", exact: true }).click();
+    await expect(page.getByText("13 Sun", { exact: true })).toBeVisible();
+    await shoot(page, "collection-one-week");
 
     await open("Many");
     await expect(page.getByRole("button", { name: "Open Stop 01" })).toBeVisible({
@@ -172,6 +176,7 @@ test("@ui-audit a Collection empty, with one record, with many, and with long na
       timeout: 20_000,
     });
     await expect(page.locator("[data-table-fade]")).toBeVisible();
+    await expect(page.getByRole("grid").getByText("1e-21", { exact: true })).toBeVisible();
     await shoot(page, "collection-long-table");
     await page.getByRole("grid").evaluate((grid) => {
       grid.scrollLeft = grid.scrollWidth;

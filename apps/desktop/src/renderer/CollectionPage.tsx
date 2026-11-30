@@ -1872,6 +1872,9 @@ export function CollectionPage({
             onOpenRecord={openRecord}
             openRecordId={openRecordId}
             onNewRecord={readOnly || writesPaused ? undefined : newRecordOnDay}
+            recordsPending={
+              state.status === "loading" || (state.nextCursor !== null && !drainCapped)
+            }
           />
         ) : kind === "calendar" ? (
           <CalendarNeedsDateField

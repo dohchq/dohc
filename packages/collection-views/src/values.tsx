@@ -55,11 +55,14 @@ export function optionColor(field: FieldDefinition, option: string): OptionColor
 
 const GROUPED = new Intl.NumberFormat(undefined, { maximumFractionDigits: 20 });
 
-/** A number as a column shows it: grouped, so digits line up and read at a glance. */
+/**
+ * A number as a column shows it: grouped, so digits line up and read at a
+ * glance. A number too small to group keeps its exact form.
+ */
 export function groupedNumber(value: unknown): string {
-  return typeof value === "number" && Number.isFinite(value)
-    ? GROUPED.format(value)
-    : String(value ?? "");
+  if (typeof value !== "number" || !Number.isFinite(value)) return String(value ?? "");
+  const exact = String(value);
+  return exact.includes("e-") ? exact : GROUPED.format(value);
 }
 
 /**
