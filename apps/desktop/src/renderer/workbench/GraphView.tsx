@@ -138,17 +138,19 @@ export function searchMatches(
   return matches;
 }
 
-const linkStyle = (edge: GraphEdge) =>
+export const linkStyle = (edge: GraphEdge) =>
   edge.approval === "requested"
     ? LINK_STYLE.pending
     : edge.kind.startsWith("chat-")
       ? LINK_STYLE.mention
-      : edge.kind === "wikilink" ||
-          edge.kind === "markdown" ||
-          edge.kind === "heading-in-file" ||
-          edge.kind === "record-in-collection"
-        ? LINK_STYLE.prose
-        : LINK_STYLE.structural;
+      : edge.kind.startsWith("automation-")
+        ? LINK_STYLE.automation
+        : edge.kind === "wikilink" ||
+            edge.kind === "markdown" ||
+            edge.kind === "heading-in-file" ||
+            edge.kind === "record-in-collection"
+          ? LINK_STYLE.prose
+          : LINK_STYLE.structural;
 
 export const detectApprovedEdges = (
   prev: ReadonlySet<string>,

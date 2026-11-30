@@ -764,7 +764,7 @@ describe("createGraphRenderer visual behaviours", () => {
     renderer.destroy();
   });
 
-  it("bounds hover flow to finite frames, keeps prose & paused automations calm, and settles immediately", () => {
+  it("moves each lit link for a few seconds, keeps paused automations calm, and settles immediately", () => {
     const env = setupRendererEnv();
     const { canvas, calls } = env.makeCanvas();
     const settled = vi.fn();
@@ -812,10 +812,11 @@ describe("createGraphRenderer visual behaviours", () => {
 
     calls.length = 0;
     renderer.setFocus(0);
-    const proseSteps = env.drain();
-    expect(proseSteps).toBeLessThan(20);
+    const proseSteps = env.drain(400);
+    expect(proseSteps).toBeGreaterThan(150);
+    expect(proseSteps).toBeLessThan(200);
     expect(env.pending()).toBe(0);
-    expect(calls.some((c) => c.op === "arc" && c.args[2] === 2.2)).toBe(false);
+    expect(calls.some((c) => c.op === "arc" && c.args[2] === 2.2)).toBe(true);
 
     calls.length = 0;
     renderer.setFocus(2);
@@ -826,9 +827,9 @@ describe("createGraphRenderer visual behaviours", () => {
 
     calls.length = 0;
     renderer.setFocus(4);
-    const liveSteps = env.drain();
-    expect(liveSteps).toBeGreaterThan(70);
-    expect(liveSteps).toBeLessThan(120);
+    const liveSteps = env.drain(400);
+    expect(liveSteps).toBeGreaterThan(150);
+    expect(liveSteps).toBeLessThan(200);
     expect(env.pending()).toBe(0);
     expect(calls.some((c) => c.op === "arc" && c.args[2] === 2.2)).toBe(true);
     renderer.destroy();

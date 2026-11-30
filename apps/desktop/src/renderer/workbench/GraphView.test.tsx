@@ -17,7 +17,8 @@ import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import type { ChatFileMentionRecord } from "../../ipc/bridgeContract";
 import { SHARE_OMITTED_CONNECTIONS, type LinksEdgesResult } from "@dohc/workspace-contracts/links";
 import { WorkspaceSessionProvider } from "../workspace/workspaceSession";
-import { GraphView, detectApprovedEdges, searchMatches } from "./GraphView";
+import { GraphView, detectApprovedEdges, linkStyle, searchMatches } from "./GraphView";
+import { LINK_STYLE } from "./GraphCanvas";
 import type { GraphNode } from "./graphData";
 import { collectionTabPath, siteTabPath } from "./workbenchState";
 import { deferred } from "../../testing/deferred";
@@ -97,6 +98,20 @@ function stubPages(
 afterEach(() => {
   cleanup();
   vi.unstubAllGlobals();
+});
+
+describe("linkStyle", () => {
+  it("draws automations apart from the data links they sit beside", () => {
+    const edge = (kind: string, approval?: "requested" | "approved") =>
+      linkStyle({ source: "a", target: "b", kind, approval } as Parameters<typeof linkStyle>[0]);
+    expect(edge("automation-trigger")).toBe(LINK_STYLE.automation);
+    expect(edge("automation-action")).toBe(LINK_STYLE.automation);
+    expect(edge("automation-runs-file")).toBe(LINK_STYLE.automation);
+    expect(edge("relation")).toBe(LINK_STYLE.structural);
+    expect(edge("app-uses-data", "approved")).toBe(LINK_STYLE.structural);
+    expect(edge("app-uses-data", "requested")).toBe(LINK_STYLE.pending);
+    expect(edge("wikilink")).toBe(LINK_STYLE.prose);
+  });
 });
 
 describe("GraphView", () => {

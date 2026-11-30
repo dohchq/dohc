@@ -3,7 +3,14 @@ import { useRef, useState, type ReactNode, type RefObject } from "react";
 import { SwitchControl } from "../settings/SettingRow";
 import { GhostButton, IconButton } from "../ui/controls";
 import { useDismiss } from "../ui/useDismiss";
-import { GROUP_HUES, DEFAULT_DISPLAY, type GraphDisplay, type GraphShape } from "./GraphCanvas";
+import {
+  GROUP_HUES,
+  DEFAULT_DISPLAY,
+  LINK_DASH,
+  LINK_STYLE,
+  type GraphDisplay,
+  type GraphShape,
+} from "./GraphCanvas";
 import { DEFAULT_FORCES, type GraphForces } from "./graphLayout";
 
 export type GraphKind =
@@ -132,6 +139,14 @@ function Section(props: {
     </section>
   );
 }
+
+const LINK_KEY = [
+  { name: "Link", style: LINK_STYLE.prose, color: "text-subtle" },
+  { name: "Data", style: LINK_STYLE.structural, color: "text-hue-teal" },
+  { name: "Automation", style: LINK_STYLE.automation, color: "text-hue-amber" },
+  { name: "Chat", style: LINK_STYLE.mention, color: "text-subtle" },
+  { name: "Asks for access", style: LINK_STYLE.pending, color: "text-warning" },
+];
 
 function Row(props: { label: ReactNode; children: ReactNode }) {
   return (
@@ -343,6 +358,26 @@ export function GraphSettings(props: {
         </div>
       </Section>
       <Section title="Display" open={open.display} onToggle={() => toggle("display")}>
+        {LINK_KEY.map(({ name, style, color }) => (
+          <Row
+            key={name}
+            label={
+              <>
+                <svg aria-hidden viewBox="0 0 16 12" width={16} height={12} className={color}>
+                  <path
+                    d="M0 6 H16"
+                    stroke="currentColor"
+                    strokeWidth={1.5}
+                    strokeDasharray={LINK_DASH[style]!.join(" ")}
+                  />
+                </svg>
+                <span className="truncate">{name}</span>
+              </>
+            }
+          >
+            {null}
+          </Row>
+        ))}
         <Row label="Arrows">
           <SwitchControl
             label="Arrows"

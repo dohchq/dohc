@@ -19,9 +19,17 @@ export type GraphShape =
   | "pill"
   | "hexagon"
   | "triangle";
-export const LINK_STYLE = { prose: 0, structural: 1, pending: 2, mention: 3 } as const;
+export const LINK_STYLE = {
+  prose: 0,
+  structural: 1,
+  pending: 2,
+  mention: 3,
+  automation: 4,
+} as const;
 export type GraphLink = readonly [source: number, target: number, style?: number];
-const LINK_DASH: readonly (readonly number[])[] = [[], [], [5, 4], [1.5, 3]];
+export const LINK_DASH: readonly (readonly number[])[] = [[], [], [5, 4], [1.5, 3], [7, 3, 1.5, 3]];
+const HOVER_PACE = [1, 2, 0, 1, 4];
+const HOVER_MS = 2800;
 
 export type ApprovalSurge = { nonce: number; edges: readonly (readonly [string, string])[] };
 
@@ -379,7 +387,7 @@ export function createGraphRenderer(
       target[l] = t;
       style[l] = kind;
       if (kind === LINK_STYLE.pending) hasPending[s] = 1;
-      if (kind === LINK_STYLE.structural || kind === LINK_STYLE.pending) curved++;
+      if (visuals.isCurvedEdge(true, kind)) curved++;
       degree[s]!++;
       degree[t]!++;
     });
@@ -524,10 +532,7 @@ export function createGraphRenderer(
         const s = source[l]!,
           d = target[l]!;
         if (s !== next && d !== next) continue;
-        if (
-          style[l] === LINK_STYLE.pending ||
-          (style[l] === LINK_STYLE.structural && !model.nodes[s]?.paused && !model.nodes[d]?.paused)
-        )
+        if (style[l] === LINK_STYLE.pending || (!model.nodes[s]?.paused && !model.nodes[d]?.paused))
           hoverFlowEdges.add(l);
       }
       const hasMotion = !reduced && ctx !== null && hoverFlowEdges.size > 0;
@@ -610,7 +615,7 @@ export function createGraphRenderer(
         dt = Math.max(0, now - s);
       return dt >= ms ? [-1, -1] : [s, dt / ms];
     };
-    const [hs, hoverProgress] = tick(hoverFlowActive && lit >= 0, hoverFlowStart, 1400);
+    const [hs, hoverProgress] = tick(hoverFlowActive && lit >= 0, hoverFlowStart, HOVER_MS);
     hoverFlowStart = hs;
     if (hoverProgress < 0) hoverFlowActive = false;
     const [ss, surgeProgress] = tick(surgeEdges.length > 0, surgeStart, 950);
@@ -728,7 +733,7 @@ export function createGraphRenderer(
         ctx.setLineDash(LINK_DASH[kind]!);
         ctx.lineDashOffset =
           litOnly && kind === LINK_STYLE.pending && hoverProgress >= 0 && hoverFlowEdges.has(l)
-            ? -hoverProgress * 36
+            ? -hoverProgress * 108
             : 0;
         ctx.globalAlpha = litOnly ? restA + (0.9 - restA) * mix : restA * linkRest;
         ctx.lineWidth = litOnly ? litW : lineWidth;
@@ -778,7 +783,7 @@ export function createGraphRenderer(
         ctx.setLineDash(LINK_DASH[pass]!);
         const splitPending = pass === LINK_STYLE.pending && hoverProgress >= 0;
         for (const animated of splitPending ? [false, true] : [false]) {
-          ctx.lineDashOffset = animated ? -hoverProgress * 36 : 0;
+          ctx.lineDashOffset = animated ? -hoverProgress * 108 : 0;
           ctx.beginPath();
           for (let l = 0; l < source.length; l++) {
             const s = source[l]!,
@@ -844,21 +849,28 @@ export function createGraphRenderer(
         }
       }
     }
-    const drawEdgeComet = (s: number, t: number, p: number, c: string) =>
+    const drawEdgeComet = (s: number, t: number, p: number, c: string, curved = useCurved) =>
       visuals.drawComet(
         ctx,
         [sx(s), sy(s), sx(t), sy(t)],
         p,
-        useCurved,
+        curved,
         c,
         palette.dark ? palette.ink : c,
       );
     if (hoverProgress >= 0 && lit >= 0) {
       for (const l of hoverFlowEdges) {
-        if (style[l] !== LINK_STYLE.structural) continue;
-        const s = source[l]!,
+        const kind = style[l]!,
+          s = source[l]!,
           t = target[l]!;
-        drawEdgeComet(s, t, hoverProgress, linkColor(s, LINK_STYLE.structural, palette.match));
+        if (kind === LINK_STYLE.pending) continue;
+        drawEdgeComet(
+          s,
+          t,
+          (hoverProgress * HOVER_PACE[kind]!) % 1,
+          visuals.isCurvedEdge(true, kind) ? linkColor(s, kind, palette.match) : palette.match,
+          visuals.isCurvedEdge(useCurved, kind),
+        );
       }
     }
     if (surgeProgress >= 0 && surgeEdges.length > 0) {
