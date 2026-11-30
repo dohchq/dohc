@@ -2,6 +2,7 @@ import { AgentBadge } from "./AgentBadge";
 import { AutomationBadge } from "./AutomationBadge";
 import { Bookmark, CircleHelp, FileText, MessageSquare } from "lucide-react";
 import { extractChatWorkReferenceTokens } from "@dohc/workspace-contracts/chat-mentions";
+import type { ReactNode } from "react";
 import type {
   ChannelThreadRecord,
   ChatBookmarkRecord,
@@ -213,6 +214,8 @@ export function PostCard(props: {
   onToggleBookmark?: (mode: "live" | "snapshot") => void;
   onOpenBookmark?: () => void;
   onOpenPath?: (path: string) => void;
+  // The post's poll choices, under its words.
+  poll?: ReactNode;
 }) {
   const message = props.data.openingMessage;
   const isAgent = message ? isAgentAuthor(message) : false;
@@ -229,7 +232,7 @@ export function PostCard(props: {
   const heading = stripPostMarkdown(rawText.heading) || rawText.heading;
   const excerpt = stripPostMarkdown(rawText.excerpt);
   const plain = message !== null && !deleted && excerpt === "";
-  const openDecision = (props.thread.openDecisionCount ?? 0) > 0;
+  const openDecision = (props.thread.openDecisionCount ?? 0) > 0 && !props.poll;
   const work = props.thread.work;
 
   const reactions =
@@ -362,6 +365,15 @@ export function PostCard(props: {
                 >
                   <WorkLinkText text={excerpt} interactive={false} testId="chats-post-excerpt" />
                 </span>
+              ) : null}
+              {props.poll ? (
+                <div
+                  data-testid="chats-post-poll"
+                  className="mt-2 max-w-md"
+                  onClick={(event) => event.stopPropagation()}
+                >
+                  {props.poll}
+                </div>
               ) : null}
             </>
           )}

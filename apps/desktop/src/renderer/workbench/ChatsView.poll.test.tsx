@@ -147,6 +147,86 @@ describe("ChatsView polls", () => {
     ).toEqual(["Soup", "Salad"]);
     expect(screen.queryByTestId("chats-poll")).toBeNull();
   });
+
+  it("shows a post's poll choices in its Group, and a choice opens the post ready to send it", async () => {
+    const user = userEvent.setup();
+    const asking = thread({
+      openDecisionCount: 1,
+      openingMessage: {
+        id: "message-1",
+        presentation: { group: "fixture", hue: null, self: false },
+        authorKind: "human",
+        authorDisplayName: "Ada",
+        createdAtMs: 1,
+        bodySnippet: "Lunch?",
+        reactions: [],
+      },
+    });
+    bridgeMock.listChannelThreads.mockResolvedValue({ threads: [asking] });
+    bridgeMock.listChatMessages.mockResolvedValue({
+      messages: [message({ authorDisplayName: "Ada", body: "Lunch?" })],
+    });
+    bridgeMock.listChatThreadDecisions.mockResolvedValue({ decisions: [decision] });
+    bridgeMock.sendChatMessage.mockResolvedValue({
+      message: message({ id: "message-2", body: "Salad" }),
+    });
+    renderView();
+    await user.click(await screen.findByTestId("chats-channel"));
+    const choices = await screen.findAllByTestId("chats-post-poll-option");
+    expect(choices.map((choice) => choice.textContent)).toEqual(["Soup", "Salad"]);
+    expect(screen.queryByTestId("chats-post-decision-open")).toBeNull();
+
+    await user.click(choices[1]!);
+    await screen.findByTestId("chats-thread-view");
+    await waitFor(() =>
+      expect(screen.getByTestId("chats-resolving-mode").textContent).toBe(
+        "Answering Ada's question · Salad",
+      ),
+    );
+    expect(bridgeMock.sendChatMessage).not.toHaveBeenCalled();
+    fireEvent.keyDown(screen.getByTestId("chats-composer"), { key: "Enter", repeat: true });
+    expect(bridgeMock.sendChatMessage).not.toHaveBeenCalled();
+    fireEvent.keyDown(screen.getByTestId("chats-composer"), { key: "Enter" });
+    await waitFor(() =>
+      expect(bridgeMock.sendChatMessage).toHaveBeenCalledWith({
+        workspaceId: "workspace-a",
+        threadId: "thread-1",
+        parentMessageId: "message-1",
+        body: "Salad",
+        resolves: { messageId: "message-1", chosenOption: "Salad" },
+      }),
+    );
+  });
+
+  it("reports a Group whose post's poll choices could not be read", async () => {
+    const user = userEvent.setup();
+    bridgeMock.listChannelThreads.mockResolvedValue({
+      threads: [
+        thread({
+          openDecisionCount: 1,
+          openingMessage: {
+            id: "message-1",
+            presentation: { group: "fixture", hue: null, self: false },
+            authorKind: "human",
+            authorDisplayName: "Ada",
+            createdAtMs: 1,
+            bodySnippet: "Lunch?",
+            reactions: [],
+          },
+        }),
+      ],
+    });
+    const failure = new Error("decisions unavailable");
+    bridgeMock.listChatThreadDecisions.mockRejectedValue(failure);
+    const { onError } = renderView();
+    await user.click(await screen.findByTestId("chats-channel"));
+    await waitFor(() =>
+      expect(onError).toHaveBeenCalledWith(expect.any(String), failure, expect.any(Function)),
+    );
+    bridgeMock.listChatThreadDecisions.mockResolvedValue({ decisions: [decision] });
+    (onError.mock.lastCall?.[2] as () => void)();
+    expect(await screen.findAllByTestId("chats-post-poll-option")).toHaveLength(2);
+  });
 });
 
 describe("ChatsView sends that saved before a later step failed", () => {

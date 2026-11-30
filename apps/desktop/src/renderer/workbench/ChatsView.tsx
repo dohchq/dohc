@@ -6,7 +6,7 @@ import { WorkLinkText } from "./workReferences";
 import { chatEditorPath, chatEditorTitle, threadHeading } from "../shell/chatsNav";
 import { parseTab } from "./workbenchState";
 import { PostFeedList } from "./PostFeedList";
-import { BookmarkAction, ThreadMessages } from "./ChatPosts";
+import { BookmarkAction, PollOptions, ThreadMessages } from "./ChatPosts";
 import { useMessageDelete } from "./messageDelete";
 import {
   ActionButton,
@@ -233,11 +233,13 @@ export type ChatsNav =
   // A channel, or with `lane` its chat lane, at a message when one is named.
   // An agent DM is always its chat lane.
   | { level: "channel"; channel: ChatChannelRecord; lane?: "chat"; focusMessageId?: string }
+  // With `answer`, the post opens with that choice of its poll ready to send.
   | {
       level: "thread";
       channel: ChatChannelRecord;
       thread: ChannelThreadRecord;
       focusMessageId?: string;
+      answer?: string;
     }
   // A direct conversation on the account's server. `title` is its people's
   // names once known, for the tab.
@@ -1899,6 +1901,46 @@ export function ChatsView(props: {
         : current,
     );
   }, [freshThread]);
+  const askingPosts = channelThreads.flatMap((thread) => {
+    const opening = thread.openingMessage;
+    return opening && opening.deletedAtMs === undefined && thread.openDecisionCount
+      ? [{ threadId: thread.id, messageId: opening.id, open: thread.openDecisionCount }]
+      : [];
+  });
+  const postPolls = useWorkspaceQuery(useWorkspaceSession(), {
+    key: `chats-post-polls:${workspaceId}:${askingPosts
+      .map((post) => `${post.threadId}/${post.messageId}/${post.open}`)
+      .join(",")}`,
+    manual: askingPosts.length === 0,
+    load: async () =>
+      Object.fromEntries(
+        await Promise.all(
+          askingPosts.map(async (post) => {
+            const listed = await bridge().listChatThreadDecisions({
+              workspaceId,
+              threadId: post.threadId,
+            });
+            const poll = listed.decisions.find(
+              (decision) =>
+                decision.messageId === post.messageId &&
+                decision.state === "open" &&
+                (decision.options?.length ?? 0) > 0,
+            );
+            return [post.threadId, poll] as const;
+          }),
+        ),
+      ),
+  });
+  const postPollsError = postPolls.error;
+  const retryPostPolls = postPolls.retry;
+  useEffect(() => {
+    if (!postPollsError) return;
+    reportError.current(
+      ipcErrorMessage(postPollsError, "dohc could not load this Group's polls."),
+      postPollsError,
+      () => void retryPostPolls(),
+    );
+  }, [postPollsError, retryPostPolls]);
   const latestRefresh = useRef(refreshForActivity);
   latestRefresh.current = refreshForActivity;
   // False once this view unmounts, so its notices' Try again reloads nothing.
@@ -2354,6 +2396,14 @@ export function ChatsView(props: {
     if (nav.level === "feed") void loadPersonalFeed();
   }, [loadPersonalFeed, nav.level]);
 
+  const answerPost = useCallback((thread: ChannelThreadRecord, option: string) => {
+    const opening = thread.openingMessage;
+    if (!opening) return;
+    setResolveTargetMessageId(opening.id);
+    setResolveChosenOption(option);
+    setReplyTarget({ messageId: opening.id, authorLabel: chatAuthorLabel(opening) });
+  }, []);
+
   const openConversation = useCallback(
     (
       target: Extract<ChatsNav, { level: "channel" | "thread" | "direct" | "direct-new" | "feed" }>,
@@ -2375,9 +2425,11 @@ export function ChatsView(props: {
         void openChannel(target.channel, target.lane, target.focusMessageId);
       else if (target.level === "thread") {
         void openThread(target.channel, target.thread, target.focusMessageId);
+        if (target.answer) answerPost(target.thread, target.answer);
       } else openDirect(target);
     },
     [
+      answerPost,
       openChannel,
       openDirect,
       openFeed,
@@ -2474,7 +2526,9 @@ export function ChatsView(props: {
       setPoll(drafts.poll);
       setNewThreadPoll(drafts.newThreadPoll);
     }
+    if (seed?.level === "thread" && seed.answer) answerPost(seed.thread, seed.answer);
   }, [
+    answerPost,
     openChannel,
     directPage,
     openDirect,
@@ -4858,6 +4912,7 @@ export function ChatsView(props: {
               }
               renderItem={(thread) => {
                 const post = feedPosts[thread.id] ?? NO_POST;
+                const postPoll = postPolls.value?.[thread.id];
                 // A preview covers its opening message only.
                 const postView = reactions.view(thread.id, post.openingMessage?.id ?? "");
                 const bookmark = bookmarkFor("thread", thread.id);
@@ -4876,6 +4931,25 @@ export function ChatsView(props: {
                     }}
                     onOpen={() =>
                       openConversation({ level: "thread", channel: nav.channel, thread })
+                    }
+                    poll={
+                      postPoll ? (
+                        <PollOptions
+                          decision={postPoll}
+                          testIdPrefix="chats-post"
+                          {...(channelLocked
+                            ? {}
+                            : {
+                                onChoose: (option: string) =>
+                                  openConversation({
+                                    level: "thread",
+                                    channel: nav.channel,
+                                    thread,
+                                    answer: option,
+                                  }),
+                              })}
+                        />
+                      ) : undefined
                     }
                     bookmark={bookmark}
                     bookmarkBusy={bookmarkBusy.has(bookmarkKey)}

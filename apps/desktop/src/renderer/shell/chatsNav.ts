@@ -26,7 +26,7 @@ export function chatsNavigationRequiresRemount(current: ChatsNav | null, next: C
   // the same backlink twice remains useful after the user has scrolled away).
   // Naming a channel's chat lane is a command too.
   if (next.level === "channel") return Boolean(next.focusMessageId || next.lane);
-  if (next.level === "thread") return Boolean(next.focusMessageId);
+  if (next.level === "thread") return Boolean(next.focusMessageId || next.answer);
   // New message from a member's row names who to message.
   return next.level === "direct-new" && next.memberId !== undefined;
 }
