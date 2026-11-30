@@ -1091,7 +1091,7 @@ export function App() {
                 aria-controls="link-agent"
                 onClick={toggle("agent")}
               >
-                <Icon name="sparkles" />
+                <Icon name="bot" />
               </button>
               <button
                 className={
@@ -1293,7 +1293,7 @@ export function App() {
             >
               {narrow ? (
                 <button className="menu-item" type="button" onClick={() => setSurface("agent")}>
-                  <Icon name="sparkles" />
+                  <Icon name="bot" />
                   Use with an agent
                 </button>
               ) : null}

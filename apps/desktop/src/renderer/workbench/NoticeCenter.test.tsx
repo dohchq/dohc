@@ -895,8 +895,8 @@ describe("notice center", () => {
   // A server that can't be reached for live editing, or doesn't host it, can be a moment's answer, so it waits as a
   // retry with no reason does. Once it lasts, its row says why.
   it.each([
-    ["server-unreachable", "dohc can't reach the server's live editing."],
-    ["live-hosting-unavailable", "This server doesn't host live editing for this workspace"],
+    ["server-unreachable", "dohc could not reach the server's live editing."],
+    ["live-hosting-unavailable", "This server does not host live editing for this workspace"],
   ] as const)("names a lasting %s retry only after 15 s", (reason, words) => {
     vi.useFakeTimers();
     const { rerender } = renderNotices({ syncStatus: liveDeliveryStatus("retrying", reason) });
@@ -921,7 +921,7 @@ describe("notice center", () => {
     expect(screen.queryByTestId("owner-live-delivery-toast")).toBeNull();
     act(() => vi.advanceTimersByTime(1));
     expect(screen.getByTestId("owner-live-delivery-toast").textContent).toContain(
-      "This server doesn't host live editing for this workspace",
+      "This server does not host live editing for this workspace",
     );
   });
 

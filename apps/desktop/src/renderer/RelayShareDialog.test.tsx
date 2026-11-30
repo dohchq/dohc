@@ -8832,7 +8832,10 @@ describe("sharing that cannot work yet", () => {
     expect(setup.dataset.reason).toBe(held.reason);
     expect([...setup.querySelectorAll("p")].map((line) => line.textContent)).toEqual(held.words);
     expect(setup.closest("[inert]")).toBeNull();
-    for (const control of formControls()) expect(control.closest("[inert]")).not.toBeNull();
+    for (const control of formControls()) {
+      expect(control.closest("[inert]")).not.toBeNull();
+      expect(control).toHaveProperty("disabled", true);
+    }
 
     await user.click(within(setup).getByRole("button", { name: held.action }));
     expect(context[held.runs]).toHaveBeenCalledOnce();
@@ -8892,6 +8895,8 @@ describe("sharing that cannot work yet", () => {
     );
     expect(screen.queryByTestId("share-setup")).toBeNull();
     for (const control of formControls()) expect(control.closest("[inert]")).toBeNull();
+    expect(screen.getByTestId("share-email")).toHaveProperty("disabled", false);
+    expect(screen.getByTestId("share-access")).toHaveProperty("disabled", false);
   });
 
   it("says which new notes the server has no file for yet, and how to send them", () => {

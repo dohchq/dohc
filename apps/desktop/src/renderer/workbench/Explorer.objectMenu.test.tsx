@@ -307,7 +307,7 @@ describe("the Explorer's menu", () => {
         relativePath: "notes.md",
       }),
     );
-    await noticeWithUndo(props, "Deleted notes.md. It's in the system trash.");
+    await noticeWithUndo(props, "Deleted notes.md. It is in the system trash.");
   });
 
   it("still asks in a share view, whose delete has no trash", async () => {
@@ -348,7 +348,7 @@ describe("Undo after a rename, a move or a delete", () => {
     render(<Explorer {...props} />);
     fireEvent.click(row("plan.md"));
     fireEvent.keyDown(row("plan.md"), { key: "Delete" });
-    const undo = await noticeWithUndo(props, "Deleted plan.md. It's in the system trash.");
+    const undo = await noticeWithUndo(props, "Deleted plan.md. It is in the system trash.");
     act(() => undo());
     await waitFor(() =>
       expect(bridge.undoHistoryOperation).toHaveBeenCalledWith({
@@ -364,7 +364,7 @@ describe("Undo after a rename, a move or a delete", () => {
     const view = render(<Explorer {...props} />);
     fireEvent.click(row("plan.md"));
     fireEvent.keyDown(row("plan.md"), { key: "Delete" });
-    const undoDelete = await noticeWithUndo(props, "Deleted plan.md. It's in the system trash.");
+    const undoDelete = await noticeWithUndo(props, "Deleted plan.md. It is in the system trash.");
     expect(shownPaths()).not.toContain("plan.md");
     act(() => undoDelete());
     await waitFor(() => expect(props.onNotice).toHaveBeenCalledWith("Restored plan.md"));
@@ -465,7 +465,7 @@ describe("Undo after a rename, a move or a delete", () => {
     render(<Explorer {...props} />);
     fireEvent.click(row("plan.md"));
     fireEvent.keyDown(row("plan.md"), { key: "Delete" });
-    const undo = await noticeWithUndo(props, "Deleted plan.md. It's in the system trash.");
+    const undo = await noticeWithUndo(props, "Deleted plan.md. It is in the system trash.");
     act(() => undo());
     await waitFor(() =>
       expect(props.onError).toHaveBeenCalledWith(
@@ -638,7 +638,7 @@ describe("a listing after main's answer", () => {
     const view = render(<Explorer {...props} />);
     fireEvent.click(row("plan.md"));
     fireEvent.keyDown(row("plan.md"), { key: "Delete" });
-    await noticeWithUndo(props, "Deleted plan.md. It's in the system trash.");
+    await noticeWithUndo(props, "Deleted plan.md. It is in the system trash.");
     expect(shownPaths()).not.toContain("plan.md");
     view.rerender(<Explorer {...props} listingRequest={2} />);
     expect(shownPaths()).toContain("plan.md");
@@ -668,7 +668,7 @@ describe("a listing after main's answer", () => {
     const view = render(<Explorer {...props} />);
     fireEvent.click(row("plan.md"));
     fireEvent.keyDown(row("plan.md"), { key: "Delete" });
-    await noticeWithUndo(props, "Deleted plan.md. It's in the system trash.");
+    await noticeWithUndo(props, "Deleted plan.md. It is in the system trash.");
     view.rerender(<Explorer {...props} listingRequest={2} />);
     expect(shownPaths()).not.toContain("plan.md");
     view.rerender(

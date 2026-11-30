@@ -916,7 +916,7 @@ function liveDeliveryCopy(
   if (reason === "live-hosting-unavailable") {
     return {
       title: "Live editing unavailable",
-      body: "This server doesn't host live editing for this workspace, so others can't edit its files live. Your edits are saved on this computer and keep syncing.",
+      body: "This server does not host live editing for this workspace, so others cannot edit its files live. Your edits are saved on this computer and keep syncing.",
       recovery: "retry",
       Icon: AlertTriangle,
     };
@@ -924,7 +924,7 @@ function liveDeliveryCopy(
   if (reason === "server-unreachable") {
     return {
       title: "Live editing retrying",
-      body: "dohc can't reach the server's live editing. Your edits are saved on this computer, and dohc keeps trying.",
+      body: "dohc could not reach the server's live editing. Your edits are saved on this computer, and dohc keeps trying.",
       recovery: "retry",
       Icon: RefreshCw,
     };
@@ -1110,8 +1110,10 @@ const PANEL_POSITION_CLASS: Record<NoticeHostPlacement, string> = {
 };
 
 // A toast's worded actions sit in a row under its text, as on its row in
-// Notices, so the text keeps the toast's width. Copy and close stay top right.
+// Notices, so the text keeps the toast's width. A toast that is one sentence
+// keeps them beside it while both fit. Copy and close stay top right.
 const TOAST_ACTIONS_CLASS = "mt-1.5 flex flex-wrap gap-1";
+const TOAST_INLINE_ACTIONS_CLASS = "flex shrink-0 flex-wrap gap-1";
 const TOAST_ACTION_CLASS = `${ACTION_CLASS} disabled:opacity-50`;
 
 function toneClass(tone: Notice["tone"]): string {
@@ -1173,6 +1175,13 @@ export function WorkspaceErrorToast(props: {
   const steps =
     Boolean(props.onAction && (error.actionLabel || error.additionalActionLabels?.length)) ||
     retry !== null;
+  const sentence =
+    !error.title &&
+    !error.lead &&
+    !error.rows?.length &&
+    !error.paths?.length &&
+    !error.lastLine &&
+    !error.command;
   useEffect(() => {
     if (!fades || held || !onHide) return;
     const timer = setTimeout(() => onHide(error.id), FADING_TOAST_MS);
@@ -1218,8 +1227,8 @@ export function WorkspaceErrorToast(props: {
       >
         {(text) => (
           <>
-            <div className="min-w-0 flex-1">
-              <div className="min-w-0 select-text">
+            <div className={`min-w-0 flex-1${sentence ? " flex flex-wrap gap-x-2" : ""}`}>
+              <div className={`min-w-0 select-text${sentence ? " flex-[1_1_12rem]" : ""}`}>
                 <div className="flex min-w-0">{text.title}</div>
                 {text.body}
                 {error.command ? (
@@ -1241,7 +1250,10 @@ export function WorkspaceErrorToast(props: {
                 ) : null}
               </div>
               {steps || text.copy.action ? (
-                <div data-toast-actions="" className={TOAST_ACTIONS_CLASS}>
+                <div
+                  data-toast-actions=""
+                  className={sentence ? TOAST_INLINE_ACTIONS_CLASS : TOAST_ACTIONS_CLASS}
+                >
                   {error.actionAfterRetry ? retry : null}
                   {error.actionLabel && props.onAction ? (
                     <button
@@ -1274,17 +1286,19 @@ export function WorkspaceErrorToast(props: {
                   {text.copy.action}
                 </div>
               ) : null}
-              {/* A disabled control says why, where the keyboard can't miss it. */}
-              {retry && error.retryBlocked !== undefined ? (
-                <p
-                  id={reasonId}
-                  data-testid="workspace-shell-error-retry-reason"
-                  className="m-0 mt-0.5 select-text text-[12px] leading-snug text-muted"
-                >
-                  {error.retryBlocked}
-                </p>
-              ) : null}
-              {text.copy.block}
+              <div className="basis-full">
+                {/* A disabled control says why, where the keyboard can't miss it. */}
+                {retry && error.retryBlocked !== undefined ? (
+                  <p
+                    id={reasonId}
+                    data-testid="workspace-shell-error-retry-reason"
+                    className="m-0 mt-0.5 select-text text-[12px] leading-snug text-muted"
+                  >
+                    {error.retryBlocked}
+                  </p>
+                ) : null}
+                {text.copy.block}
+              </div>
             </div>
             {text.copy.icon}
           </>

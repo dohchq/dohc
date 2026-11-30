@@ -31,7 +31,7 @@
 .chat-message { min-width: 0; }
 .chat-meta { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 8px; margin: 0 0 2px; }
 .chat-author { font-weight: 600; overflow-wrap: anywhere; }
-.chat-agent-mark { align-self: center; width: 10px; height: 10px; border-radius: 3px; background: var(--viewer-agent); }
+.chat-agent-mark { align-self: center; width: 10px; height: 10px; border-radius: 4px; background: var(--viewer-agent); }
 .chat-link-mark { align-self: center; width: 12px; height: 12px; color: var(--viewer-subtle); }
 .chat-meta time { color: var(--viewer-subtle); font-size: 12px; line-height: 1.5; font-variant-numeric: tabular-nums; }
 /* Whose agent posted is a fact to read, not a hint, so it takes body contrast. */
@@ -133,7 +133,7 @@
 .link-channel > h2 { flex: none; padding: 20px 20px 8px; }
 .link-channel > .chat-state { padding-inline: 20px; }
 .link-channel-name { display: grid; gap: 4px; margin-bottom: 8px; font-size: 12px; }
-.link-channel-name input { border: 1px solid var(--viewer-line-strong); border-radius: 8px; padding: 6px 10px; background: var(--viewer-field); color: var(--viewer-ink); font: inherit; }
+.link-channel-name input { border: 1px solid var(--viewer-line-strong); border-radius: 6px; padding: 6px 10px; background: var(--viewer-field); color: var(--viewer-ink); font: inherit; }
 .link-channel-name p { margin: 0; color: var(--viewer-muted); }
 
 @media (pointer: coarse), (max-width: 720px) {

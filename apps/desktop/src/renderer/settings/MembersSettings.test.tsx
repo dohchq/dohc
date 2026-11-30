@@ -1173,7 +1173,7 @@ describe("Members page", () => {
     const { props } = renderMembers();
     const refused = await screen.findByTestId("settings-members-refused");
     expect(refused.textContent).toContain(
-      "This account isn't in this workspace anymore, or can't see who is in it.",
+      "This account is not in this workspace anymore, or cannot see who is in it.",
     );
     await userEvent.click(within(refused).getByRole("button", { name: "Sync and sharing" }));
     expect(props.onOpenSync).toHaveBeenCalled();

@@ -39,6 +39,8 @@ function whyNoEmail(
 export function EmailShareForm(props: {
   workspaceId: string;
   target: RelayShareTarget;
+  // Sharing cannot work yet, so every control shows disabled.
+  held?: boolean;
   // People whose invitation this form no longer offers to copy: their access
   // was removed here, or it ended.
   retiredGrantIds?: readonly string[];
@@ -79,7 +81,8 @@ export function EmailShareForm(props: {
   }, [made]);
 
   const busy = phase !== "idle";
-  const canSubmit = useMemo(() => email.trim().length > 2 && !busy, [busy, email]);
+  const held = props.held === true;
+  const canSubmit = useMemo(() => email.trim().length > 2 && !busy && !held, [busy, email, held]);
   const share = { recipientEmail: email.trim(), access };
   const note = automations.noteFor(share);
   const invitedNote = invited ? automations.noteFor(invited.share) : null;
@@ -142,7 +145,10 @@ export function EmailShareForm(props: {
   return (
     <div ref={form} className="flex flex-col">
       <div className="flex flex-col gap-1">
-        <label htmlFor={emailId} className="text-[12px] font-medium text-muted">
+        <label
+          htmlFor={emailId}
+          className={`text-[12px] font-medium ${held ? "text-subtle" : "text-muted"}`}
+        >
           Invite by email
         </label>
         <div className="flex items-center gap-2">
@@ -152,7 +158,7 @@ export function EmailShareForm(props: {
             data-testid="share-email"
             type="email"
             value={email}
-            disabled={phase === "creating"}
+            disabled={held || phase === "creating"}
             onChange={(event) => {
               const next = event.currentTarget.value;
               edit(() => setEmail(next));
@@ -160,15 +166,15 @@ export function EmailShareForm(props: {
             onKeyDown={(event) => {
               if (event.key === "Enter" && !isComposingKey(event)) void createShare();
             }}
-            placeholder="name@example.com"
+            placeholder={held ? undefined : "name@example.com"}
             spellCheck={false}
-            className="h-8 min-w-0 flex-1 rounded-lg border border-line bg-bg px-3 text-[13px] text-ink placeholder:text-subtle focus:border-ink"
+            className={`h-8 min-w-0 flex-1 rounded-md border border-line px-3 text-[13px] text-ink placeholder:text-subtle focus:border-ink ${held ? "bg-transparent" : "bg-bg"}`}
           />
           <ShareAccessMenu
             label="Access"
             access={access}
             options={options}
-            disabled={phase === "creating"}
+            disabled={held || phase === "creating"}
             testId="share-access"
             width={288}
             align="end"
