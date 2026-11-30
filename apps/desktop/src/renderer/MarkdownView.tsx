@@ -1,4 +1,5 @@
-import { hasPrimaryModifier, shortcutTitle } from "../shortcuts/shortcutRegistry";
+import { hasPrimaryModifier, shortcutText } from "../shortcuts/shortcutRegistry";
+import { COMMAND_ROWS } from "./commands/commandRows";
 import {
   PENDING_SHARE,
   SAVED_HERE,
@@ -2438,7 +2439,7 @@ export function MarkdownView(props: {
                 label: showSource ? "Editor" : "Source",
                 testId: "markdown-source-toggle",
                 pressed: showSource,
-                title: `Toggle Markdown source (${shortcutTitle("toggle-markdown-source", window.dohcDesktop?.platform)})`,
+                title: `${COMMAND_ROWS["toggle-markdown-source"].label} (${shortcutText("toggle-markdown-source", window.dohcDesktop?.platform)})`,
                 onClick: toggleSourceView,
               }}
               menu={{

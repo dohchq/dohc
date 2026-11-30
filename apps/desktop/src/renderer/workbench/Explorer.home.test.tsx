@@ -239,9 +239,7 @@ describe("Explorer Files", () => {
       <Explorer {...explorerProps({ mode: "files", files: [file("notes.md")], folders: [] })} />,
     );
 
-    expect(
-      within(screen.getByRole("tree")).getByRole("treeitem", { name: "notes.md" }),
-    ).toBeTruthy();
+    expect(within(screen.getByRole("tree")).getByRole("treeitem", { name: "notes" })).toBeTruthy();
     expect(screen.queryByText("No files yet.")).toBeNull();
     expect(screen.queryByRole("button", { name: "Create your first file" })).toBeNull();
   });
@@ -328,7 +326,7 @@ describe("Explorer Home", () => {
       "Files",
     ]);
     expect(screen.queryByTestId("explorer-home")).toBeNull();
-    expect(within(section("Open editors")).getByRole("button", { name: "notes.md" })).toBeTruthy();
+    expect(within(section("Open editors")).getByRole("button", { name: "notes" })).toBeTruthy();
   });
 
   it("draws no Pinned section with nothing in it, and always draws Open editors and Pages with its +", async () => {

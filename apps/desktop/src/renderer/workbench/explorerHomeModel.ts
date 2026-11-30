@@ -1,4 +1,4 @@
-import { fileKindForPath } from "@dohc/workspace-contracts/kinds";
+import { fileDisplayName, fileKindForPath } from "@dohc/workspace-contracts/kinds";
 import type { WorkspaceFileEntry } from "../../ipc/bridgeContract";
 import { basenameOf, dirnameOf } from "../path";
 import { tabMark, type TabMark } from "./tabGlyph";
@@ -56,10 +56,6 @@ export type DataCollection = {
 };
 
 const collator = new Intl.Collator(undefined, { numeric: true, sensitivity: "base" });
-
-export function pageTitle(path: string): string {
-  return basenameOf(path).replace(/\.(md|markdown)$/i, "");
-}
 
 // Folders whose contents belong to something else: a Collection's documents
 // are its records, and an app's files are its source.
@@ -176,7 +172,7 @@ export function pageRows(tree: PageFolder, expanded: ReadonlySet<string>): HomeR
       if (open) walk(child, depth + 1, key);
     }
     const pages = folder.pages
-      .map((page) => ({ page, title: pageTitle(page.path) }))
+      .map((page) => ({ page, title: fileDisplayName(page.path) }))
       .sort(
         (a, b) => collator.compare(a.title, b.title) || collator.compare(a.page.path, b.page.path),
       );
@@ -210,7 +206,7 @@ export function fileRows(
     section,
     parentKey: section,
     depth: 1,
-    label: basenameOf(file.path),
+    label: fileDisplayName(file.path),
     glyph: tabMark(file.path, lookup),
     open: file.path,
     menu: { path: file.path, kind: "file" },
@@ -293,10 +289,9 @@ function pinnedRow(path: string, lookup: HomeLookup): HomeRowModel | null {
   }
   const file = lookup.files.get(path);
   if (!file) return null;
-  const page = file.kind === "file" && fileKindForPath(path).displayKind === "markdown";
   return {
     ...base,
-    label: page ? pageTitle(path) : basenameOf(path),
+    label: fileDisplayName(path),
     glyph: tabMark(path, lookup.files),
     open: path,
     menu: { path, kind: "file" },

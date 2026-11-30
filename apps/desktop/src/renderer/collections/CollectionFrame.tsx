@@ -14,13 +14,12 @@ import {
   CalendarDays,
   ChevronDown,
   Copy,
-  Database,
   Pencil,
   Plus,
   Search,
   SlidersHorizontal,
   SquareKanban,
-  Table2,
+  Table,
   Trash2,
   X,
   Zap,
@@ -34,6 +33,7 @@ import {
 } from "../ui/controls";
 import { MENU_EDGE_PX, MENU_GAP_PX, Menu, type MenuEntry, type MenuItem } from "../ui/Menu";
 import { useDismiss } from "../ui/useDismiss";
+import { ObjectGlyph } from "../ui/KindGlyph";
 import { inputClass, selectClass } from "./FieldForm";
 
 // The page both kinds of Collection draw in: the name and its status, the
@@ -46,8 +46,8 @@ import { inputClass, selectClass } from "./FieldForm";
 
 export type CollectionViewKind = "table" | "board" | "calendar";
 
-const VIEW_KINDS: ReadonlyArray<{ kind: CollectionViewKind; name: string; icon: typeof Table2 }> = [
-  { kind: "table", name: "Table", icon: Table2 },
+const VIEW_KINDS: ReadonlyArray<{ kind: CollectionViewKind; name: string; icon: typeof Table }> = [
+  { kind: "table", name: "Table", icon: Table },
   { kind: "board", name: "Board", icon: SquareKanban },
   { kind: "calendar", name: "Calendar", icon: CalendarDays },
 ];
@@ -208,7 +208,7 @@ export function CollectionFrame({
             aria-hidden
             className="grid size-6 shrink-0 place-items-center rounded-md bg-panel-2 text-muted"
           >
-            <Database size={14} strokeWidth={1.9} />
+            <ObjectGlyph kind="collection" size={14} />
           </span>
           <span className="truncate">{name}</span>
         </h1>

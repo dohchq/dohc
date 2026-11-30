@@ -1,10 +1,10 @@
 import { formatChatDay, formatChatTime, formatClock, formatDayClock } from "../time";
 import { basenameOf, dirnameOf } from "../path";
+import { fileDisplayName } from "@dohc/workspace-contracts/kinds";
 import {
   ChevronDown,
   ChevronRight,
   Cloud,
-  Database,
   FileArchive,
   FilePen,
   Info,
@@ -24,6 +24,7 @@ import {
 import { EmptyState, SecondaryButton } from "../ui/controls";
 import { EMPTY_ART } from "./EmptyArt";
 import { NameLine } from "../ui/NameLine";
+import { ObjectGlyph } from "../ui/KindGlyph";
 import { useCallback, useId, useMemo, useState, type CSSProperties, type ReactNode } from "react";
 import { LegendList } from "@legendapp/list/react";
 import { isCaptureRecoveryOrigin } from "@dohc/workspace-contracts/engine";
@@ -111,6 +112,28 @@ export function HistoryPaused(props: { testId: string; className?: string }) {
   );
 }
 
+function writtenName(summary: string, path: string): { at: number; written: string } | null {
+  for (const written of [path, basenameOf(path)]) {
+    const at = summary.lastIndexOf(written);
+    const end = at + written.length;
+    if (
+      at >= 0 &&
+      (at === 0 || /[\s/]/u.test(summary[at - 1]!)) &&
+      (end === summary.length || /[\s,;:)!?]/u.test(summary[end]!))
+    ) {
+      return { at, written };
+    }
+  }
+  return null;
+}
+
+function writtenSummary(summary: string, path: string): string {
+  const found = writtenName(summary, path);
+  if (found === null) return summary;
+  const folder = dirnameOf(found.written);
+  return `${summary.slice(0, found.at)}${folder ? `${folder}/` : ""}${fileDisplayName(path)}${summary.slice(found.at + found.written.length)}`;
+}
+
 // The list label for one moment: its real engine summary when it has one,
 // else calm product copy derived from the operation.
 export function engineMomentSummary(
@@ -123,13 +146,13 @@ export function engineMomentSummary(
   if (moment.origin === "restore" && moment.correlationId?.startsWith("restore-agent-run-")) {
     return "Undid agent run";
   }
-  if (moment.summary) return moment.summary;
-  if (moment.operation === "rename") return `Renamed to ${basenameOf(moment.path)}`;
-  if (moment.operation === "delete") return `Deleted ${basenameOf(moment.path)}`;
+  if (moment.summary) return writtenSummary(moment.summary, moment.path);
+  if (moment.operation === "rename") return `Renamed to ${fileDisplayName(moment.path)}`;
+  if (moment.operation === "delete") return `Deleted ${fileDisplayName(moment.path)}`;
   if (moment.contentKind === "binary") {
-    return `Updated ${basenameOf(moment.path)} (${moment.byteLength ?? 0} bytes)`;
+    return `Updated ${fileDisplayName(moment.path)} (${moment.byteLength ?? 0} bytes)`;
   }
-  return `Edited ${basenameOf(moment.path)}`;
+  return `Edited ${fileDisplayName(moment.path)}`;
 }
 
 function engineOperationLabel(moment: EngineMomentRecord): string {
@@ -711,8 +734,8 @@ export function OriginMark(props: { moment: CreditedMoment }) {
 export function fileMomentSummary(
   moment: Pick<EngineMomentRecord, "summary" | "operation" | "path">,
 ): string {
-  if (moment.summary) return moment.summary;
-  if (moment.operation === "rename") return `Renamed to ${basenameOf(moment.path)}`;
+  if (moment.summary) return writtenSummary(moment.summary, moment.path);
+  if (moment.operation === "rename") return `Renamed to ${fileDisplayName(moment.path)}`;
   return moment.operation === "delete" ? "Deleted" : "Edited";
 }
 
@@ -898,12 +921,17 @@ function NamedSummary(props: { summary: string; name: string }) {
 // clips. The row's tooltip keeps the path.
 function WorkspaceMomentLine(props: { moment: EngineMomentRecord; fileOnly?: boolean }) {
   const { moment } = props;
-  const name = basenameOf(moment.path);
+  const name = fileDisplayName(moment.path);
   const summary =
     props.fileOnly || (!moment.summary && moment.operation === "write")
       ? null
       : engineMomentSummary(moment);
-  const namesFile = summary !== null && summary.includes(name);
+  const named =
+    summary !== null &&
+    summary.includes(name) &&
+    (!moment.summary || writtenName(moment.summary, moment.path) !== null)
+      ? name
+      : null;
   const folder = summary === null ? dirnameOf(moment.path) : "";
   return (
     <span
@@ -917,12 +945,12 @@ function WorkspaceMomentLine(props: { moment: EngineMomentRecord; fileOnly?: boo
           style={ACTOR_FLOOR}
           className={GIVES_THIRD}
         />
-        {namesFile ? (
-          <NamedSummary summary={summary} name={name} />
+        {named !== null && summary !== null ? (
+          <NamedSummary summary={summary} name={named} />
         ) : (
           <NameLine name={name} className="text-ink" />
         )}
-        {summary !== null && !namesFile ? (
+        {summary !== null && named === null ? (
           <span data-testid="engine-moment-summary" className={`min-w-0 ${GIVES_SECOND} truncate`}>
             {summary}
           </span>
@@ -1011,7 +1039,7 @@ export function HistoryRow(props: {
           {nested === "pass" ? (
             <span className="flex min-w-0 flex-1 items-center gap-2">
               <span className="min-w-0 max-w-[70%] shrink-0 truncate text-ink">
-                {basenameOf(moment.path)}
+                {fileDisplayName(moment.path)}
               </span>
               <span className="min-w-0 truncate text-[12px] text-subtle">
                 {dirnameOf(moment.path)}
@@ -1329,7 +1357,7 @@ function CollectionChangeRow(props: {
         </time>
       )}
       <span className={`${MARK_BOX} text-subtle`}>
-        <Database size={14} aria-hidden />
+        <ObjectGlyph kind="collection" size={14} />
       </span>
       {/* An undated row is one line, and this takes all of it beside the mark. */}
       <span data-testid="history-collection-line" className={`${LINE_TWO} flex-1 overflow-hidden`}>

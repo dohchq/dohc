@@ -9,7 +9,7 @@
 import { useEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from "react";
 import type { Editor } from "@tiptap/core";
 import { ChevronDown, ChevronUp, Replace, X } from "lucide-react";
-import { matchesShortcut, shortcutTitle } from "../../shortcuts/shortcutRegistry";
+import { matchesShortcut, shortcutText } from "../../shortcuts/shortcutRegistry";
 import { isComposingKey } from "../ui/keys";
 import { scrollToPlace } from "./scrollToPlace";
 import {
@@ -136,7 +136,7 @@ export function FindReplaceBar({ editor }: { editor: Editor | null }) {
             type="button"
             className="dohc-find-replace__icon-btn"
             aria-label="previous match"
-            title={`previous match (${shortcutTitle("find-previous", platform)})`}
+            title={`previous match (${shortcutText("find-previous", platform)})`}
             disabled={total === 0}
             onClick={() => dispatch({ type: "prev" })}
           >
@@ -146,7 +146,7 @@ export function FindReplaceBar({ editor }: { editor: Editor | null }) {
             type="button"
             className="dohc-find-replace__icon-btn"
             aria-label="next match"
-            title={`next match (${shortcutTitle("find-next", platform)})`}
+            title={`next match (${shortcutText("find-next", platform)})`}
             disabled={total === 0}
             onClick={() => dispatch({ type: "next" })}
           >
@@ -178,7 +178,7 @@ export function FindReplaceBar({ editor }: { editor: Editor | null }) {
             type="button"
             className="dohc-find-replace__icon-btn"
             aria-label="close find"
-            title={`close (${shortcutTitle("find-close", platform)})`}
+            title={`close (${shortcutText("find-close", platform)})`}
             onClick={close}
           >
             <X size={13} aria-hidden />

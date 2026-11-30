@@ -42,12 +42,12 @@ import {
   MENU_ROW_TONE,
   MENU_SECTION,
   MENU_SHORTCUT,
-  deleteShortcut,
   menuEnterFrom,
   movedPointer,
   moveInMenu,
   revealMenuRow,
 } from "../ui/Menu";
+import { shortcutHint } from "../../shortcuts/shortcutRegistry";
 import { useDismiss } from "../ui/useDismiss";
 import {
   FLOATING_MENU_MAX_HEIGHT,
@@ -809,7 +809,7 @@ export function BlockMenu({
 
   if (!state.open) return null;
 
-  const shortcut = deleteShortcut();
+  const shortcut = shortcutHint("menu-delete", window.dohcDesktop?.platform);
   const labels = BLOCK_MENU_ENTRIES.map((entry) => entry.label);
   // Focus goes back to the handle first, as the Menu part does, and the
   // action then moves it into the document when it edits one.

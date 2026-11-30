@@ -87,8 +87,8 @@ describe("EditorGroupLayout", () => {
         active="left"
       />,
     );
-    const left = screen.getByRole("tab", { name: "left.md" });
-    const right = screen.getByRole("tab", { name: "right.md" });
+    const left = screen.getByRole("tab", { name: "left" });
+    const right = screen.getByRole("tab", { name: "right" });
     const leftGlyph = left.querySelector("svg:not(.lucide-x)");
     const rightGlyph = right.querySelector("svg:not(.lucide-x)");
     const nameTone = "[[data-split]_[data-editor-group-id]:not([data-active])_&]:text-muted";

@@ -4,10 +4,10 @@
 // are unit-tested without Electron. `dirty` is runtime-only (derived from the
 // editor's save state) and never lives here or on disk.
 
-import { basenameOf } from "../path";
+import { basenameOf, sharedNameFolders } from "../path";
 import { parseDatasetPath } from "@dohc/security-contract/dataset";
 import { isDirectId } from "@dohc/security-contract/direct-messages";
-import type { FileDisplayKind } from "@dohc/workspace-contracts/kinds";
+import { fileDisplayName, type FileDisplayKind } from "@dohc/workspace-contracts/kinds";
 import type { WorkspaceUiState } from "../../ipc/bridgeContract";
 import type { SidebarSettings } from "../../settings/userSettings";
 import type { ObjectKind } from "../ui/KindGlyph";
@@ -303,10 +303,18 @@ type TabRules = {
   explorerTitle: TabTitle;
   glyph: TabGlyphRule;
 };
+// The folder a file tab shows when another tab in its list shows the same name.
+export function sameNameTabFolders(paths: readonly string[]): ReadonlyMap<string, string> {
+  return sharedNameFolders(
+    paths.flatMap((path) =>
+      parseTab(path).kind === "file" ? [{ path, name: fileDisplayName(path) }] : [],
+    ),
+  );
+}
 const fileTitles = {
-  title: (tab: ParsedTab) => basenameOf(tab.path),
+  title: (tab: ParsedTab) => fileDisplayName(tab.path),
   tooltip: (tab: ParsedTab) => tab.path,
-  explorerTitle: (tab: ParsedTab) => basenameOf(tab.path),
+  explorerTitle: (tab: ParsedTab) => fileDisplayName(tab.path),
 };
 const chatGlyph: TabGlyphRule = (tab) =>
   tab.kind === "chat" && tab.target.kind === "channel" ? "group" : "chat";
@@ -316,7 +324,7 @@ const chatTitle: TabTitle = (tab, label) => {
   return tab.target.kind === "home" ? "Home" : tab.target.kind === "new" ? "New message" : "Chat";
 };
 const diffTitle: TabTitle = (_tab, label) => {
-  const name = label === undefined ? undefined : basenameOf(label);
+  const name = label === undefined ? undefined : fileDisplayName(label);
   return name ? `Diff: ${name}` : "History change";
 };
 const collectionTitle: TabTitle = (_tab, label) => label ?? "Collection";

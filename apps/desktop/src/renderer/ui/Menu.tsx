@@ -115,20 +115,6 @@ export function movedPointer(event: { movementX: number; movementY: number }): b
 export const MENU_SHORTCUT = "shrink-0 font-sans text-[12px] text-subtle";
 
 /**
- * The key that runs a menu's destructive row, labelled as the keyboard in
- * front of the person labels it: ⌫ on macOS, where that key is Backspace,
- * and Del elsewhere. `keys` is the row's aria-keyshortcuts.
- */
-export function deleteShortcut(platform = window.dohcDesktop?.platform): {
-  label: string;
-  keys: string;
-} {
-  return platform === "darwin"
-    ? { label: "⌫", keys: "Backspace" }
-    : { label: "Del", keys: "Delete" };
-}
-
-/**
  * Scrolls a menu's list just enough to show a row, as block "nearest" would,
  * keeping the list's own padding around it. Only the list scrolls:
  * scrollIntoView would also scroll the editor's pane or the window. `start`

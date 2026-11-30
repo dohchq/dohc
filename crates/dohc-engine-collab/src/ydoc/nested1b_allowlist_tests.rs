@@ -205,13 +205,13 @@ fn generated_sources() -> Vec<String> {
     let mut sources = Vec::new();
     for parent in ["-", "*", "+", "1.", "3)", "- [ ]", "* [x]", "+ [X]"] {
         for child in ["-", "*", "+", "1.", "0)", "- [ ]", "* [x]", "+ [X]"] {
-            for indent in [2, 4] {
+            for indent in [2, 3, 4] {
                 let width = if parent.as_bytes()[0].is_ascii_digit() {
                     3
                 } else {
                     2
                 };
-                if indent < width {
+                if indent < width || (indent == 3 && width != 3) {
                     continue;
                 }
                 for loose in [false, true] {

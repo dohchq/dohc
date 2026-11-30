@@ -16,7 +16,6 @@ import {
   Info,
   MessageSquare,
   RefreshCw,
-  Sparkles,
   User,
   X,
   Zap,
@@ -52,6 +51,7 @@ import { DismissDraftControls, RecoveryList } from "../RecoveryList";
 import { errorDetails } from "../shell/copyDetails";
 import { CopyButton } from "../ui/CopyButton";
 import { PathLine } from "../ui/PathLine";
+import { AgentGlyph } from "../ui/KindGlyph";
 import type { AutomationHoldNotice, AutomationStopNotice } from "../shell/useAutomationHolds";
 import { AUTOMATION_NOTICE_KINDS, type NoticeTarget } from "../../notices/noticeTarget";
 import { cornerTime } from "../relativeTime";
@@ -304,7 +304,7 @@ function SenderMark(props: {
             : `rounded-md ${agentTint ?? "border-agent/50 bg-bg text-agent"}`
         }`}
       >
-        {person ? <User size={10} aria-hidden /> : <Sparkles size={10} aria-hidden />}
+        {person ? <User size={10} aria-hidden /> : <AgentGlyph size={10} aria-hidden />}
       </span>
       <span className="sr-only">{SENDER_NAME[kind]}</span>
     </span>
@@ -2252,7 +2252,7 @@ export function NoticeCenter(props: {
         body: "Workspace changes from this run are recorded in History.",
         actions: [{ label: "Open History", onClick: props.onOpenHistory }],
         target: { to: "history" },
-        Icon: Sparkles,
+        Icon: AgentGlyph,
       });
     }
 

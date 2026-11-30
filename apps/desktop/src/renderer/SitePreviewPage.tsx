@@ -28,6 +28,7 @@ import {
   type WorkspaceSettingsResult,
 } from "../ipc/bridgeContract";
 import { bridge } from "./bridge";
+import { matchesShortcut, shortcutText } from "../shortcuts/shortcutRegistry";
 import { openLinkExternally } from "./linkActivation";
 import { isLoopbackOrigin } from "../security/loopback";
 import { APP_CHECK_FALLBACK_MESSAGE } from "./appCopy";
@@ -705,7 +706,7 @@ export function SitePreviewPage(props: {
   useEffect(() => {
     if (!isOwnerLocalApp || !(props.visible ?? true) || !(props.focused ?? false)) return;
     const onKeyDown = (event: KeyboardEvent) => {
-      if ((event.ctrlKey || event.metaKey) && event.shiftKey && event.key.toLowerCase() === "i") {
+      if (matchesShortcut(event, "app-inspect", bridge().platform)) {
         event.preventDefault();
         toggleInspector();
       }
@@ -894,11 +895,7 @@ export function SitePreviewPage(props: {
               data-testid="app-view-inspector-toggle"
               aria-label="Inspect data"
               aria-pressed={inspectorOpen}
-              title={
-                bridge().platform === "darwin"
-                  ? "Inspect data (⇧⌘I)"
-                  : "Inspect data (Ctrl+Shift+I)"
-              }
+              title={`Inspect data (${shortcutText("app-inspect", bridge().platform)})`}
               onClick={toggleInspector}
               className={`size-7 ${inspectorOpen ? "bg-selected text-ink" : ""}`}
             >

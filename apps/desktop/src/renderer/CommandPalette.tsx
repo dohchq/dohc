@@ -26,9 +26,7 @@ import {
   Search,
   Settings,
   Share2,
-  Sparkles,
   SunMoon,
-  Table2,
   Upload,
   Workflow,
   X,
@@ -41,13 +39,14 @@ import { rendererMarks } from "../performance/rendererMarks";
 import type { CommandIconId } from "./commands/commandRows";
 import { Overlay } from "./Overlay";
 import { MENU_ACTIVE_OPTION, movedPointer } from "./ui/Menu";
+import { OBJECT_GLYPHS } from "./ui/KindGlyph";
 
 const COMMAND_ICONS: Record<CommandIconId, LucideIcon> = {
   "file-plus": FilePlus2,
   "pen-tool": PenTool,
   "folder-plus": FolderPlus,
   inbox: Inbox,
-  table: Table2,
+  collection: OBJECT_GLYPHS.collection,
   search: Search,
   "folder-open": FolderOpen,
   upload: Upload,
@@ -69,7 +68,7 @@ const COMMAND_ICONS: Record<CommandIconId, LucideIcon> = {
   cloud: Cloud,
   settings: Settings,
   palette: Palette,
-  sparkles: Sparkles,
+  agent: OBJECT_GLYPHS.agent,
   refresh: RefreshCw,
   gift: Gift,
   "sun-moon": SunMoon,

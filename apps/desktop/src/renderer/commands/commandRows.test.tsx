@@ -161,7 +161,7 @@ describe("command availability", () => {
       ).toEqual(
         pinnedApps.map((app) => ({
           id: `show-${appViewId(app.root)}`,
-          label: `View: ${app.label}`,
+          label: `Show ${app.label}`,
         })),
       );
       for (const app of pinnedApps)
@@ -196,7 +196,7 @@ describe("command inventory", () => {
   it("keeps each built-in view label and order aligned with the rail", () => {
     const rows = paletteCommandRows(context).filter((row) => row.id.startsWith("show-"));
     expect(rows.map(({ id, label }) => ({ id, label }))).toEqual(
-      VIEW_IDS.map((view) => ({ id: `show-${view}`, label: `View: ${VIEW_IDENTITY[view].label}` })),
+      VIEW_IDS.map((view) => ({ id: `show-${view}`, label: `Show ${VIEW_IDENTITY[view].label}` })),
     );
   });
 

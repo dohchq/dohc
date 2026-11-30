@@ -4,6 +4,7 @@ import type {
   LinksConnectionsResult,
   LinksEdgesResult,
 } from "@dohc/workspace-contracts/links";
+import { fileDisplayName } from "@dohc/workspace-contracts/kinds";
 import type { ChatFileMentionRecord } from "../../ipc/bridgeContract";
 import {
   chatTabPath,
@@ -51,7 +52,13 @@ export function connectionTabPath(node: LinksConnectionNode): string {
 type NodeBase = { path: string; title: string; incoming: number; outgoing: number };
 export type GraphNode = NodeBase &
   (
-    | { kind: "file"; filePath: string; headingAnchor?: never; objectId?: string }
+    | {
+        kind: "file";
+        filePath: string;
+        headingAnchor?: never;
+        objectId?: string;
+        indexTitle?: string;
+      }
     | { kind: "heading"; filePath: string; headingAnchor: string }
     | {
         kind: "chat-thread";
@@ -98,7 +105,7 @@ const fileNode = (path: string): GraphNode => ({
   path,
   filePath: path,
   kind: "file",
-  title: path.split("/").at(-1) ?? path,
+  title: fileDisplayName(path),
   incoming: 0,
   outgoing: 0,
 });
@@ -134,7 +141,8 @@ export function graphWalk() {
   };
   return {
     append(page: LinksEdgesResult) {
-      for (const file of page.files) Object.assign(ensure(file.path), file);
+      for (const file of page.files)
+        Object.assign(ensure(file.path), { objectId: file.objectId, indexTitle: file.title });
       for (const { source, target, kind } of page.entries) {
         const key = JSON.stringify([source, target, kind]);
         if (edges.has(key)) continue;

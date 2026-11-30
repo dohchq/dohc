@@ -11,3 +11,20 @@ export function extensionOf(path: string): string {
   const dot = path.lastIndexOf(".");
   return dot === -1 ? "" : path.slice(dot + 1).toLowerCase();
 }
+
+// The folder each listed file shows beside its name when another file in the
+// list shows the same name.
+export function sharedNameFolders(
+  files: Iterable<{ path: string; name: string }>,
+): ReadonlyMap<string, string> {
+  const byName = new Map<string, string[]>();
+  for (const { path, name } of files) {
+    const paths = byName.get(name);
+    if (paths) paths.push(path);
+    else byName.set(name, [path]);
+  }
+  const folders = new Map<string, string>();
+  for (const paths of byName.values())
+    if (paths.length > 1) for (const path of paths) folders.set(path, dirnameOf(path));
+  return folders;
+}

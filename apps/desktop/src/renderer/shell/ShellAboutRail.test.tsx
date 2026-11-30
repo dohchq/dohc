@@ -180,7 +180,7 @@ describe("About rail (right side)", () => {
     await user.click(screen.getByTestId("titlebar-about-sidebar"));
     await user.click(screen.getByTestId("titlebar-about-sidebar"));
     const reopened = await screen.findByTestId("about-rail");
-    expect((await within(reopened).findByTestId("about-header")).textContent).toBe("b.md");
+    expect((await within(reopened).findByTestId("about-header")).textContent).toBe("b");
     expect(within(reopened).queryByTestId("linked-chat-thread")).toBeNull();
   });
 

@@ -41,7 +41,7 @@ import {
   Strikethrough,
   Underline as UnderlineIcon,
 } from "lucide-react";
-import { shortcutTitle, type ShortcutId } from "../../shortcuts/shortcutRegistry";
+import { shortcutText, type ShortcutId } from "../../shortcuts/shortcutRegistry";
 import type * as Y from "yjs";
 import type { Awareness } from "y-protocols/awareness";
 import { caretSelectionRender, resolveCaretUser } from "../collab/caretPresence";
@@ -337,7 +337,7 @@ function BubbleButton(props: {
   children: ReactNode;
 }) {
   const title = props.shortcut
-    ? `${props.label} (${shortcutTitle(props.shortcut, window.dohcDesktop?.platform)})`
+    ? `${props.label} (${shortcutText(props.shortcut, window.dohcDesktop?.platform)})`
     : props.label;
   return (
     <button

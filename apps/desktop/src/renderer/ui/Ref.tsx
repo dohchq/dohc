@@ -1,4 +1,8 @@
-import { fileKindForPath, type FileKindRecord } from "@dohc/workspace-contracts/kinds";
+import {
+  fileDisplayName,
+  fileKindForPath,
+  type FileKindRecord,
+} from "@dohc/workspace-contracts/kinds";
 import { basenameOf, dirnameOf } from "../path";
 import { KindGlyph, ObjectGlyph, type ObjectKind } from "./KindGlyph";
 
@@ -28,7 +32,7 @@ export function Ref(props: {
   testId?: string;
   onOpen?: () => void;
 }) {
-  const base = basenameOf(props.path);
+  const base = fileDisplayName(props.path);
   const name = props.title || base;
   const dir = dirnameOf(props.path);
   const heading = props.heading ? `#${props.heading}` : "";
@@ -40,7 +44,7 @@ export function Ref(props: {
   const spelled =
     props.onOpen !== undefined ||
     !props.path ||
-    (props.title === undefined && (dir === "" || props.folder));
+    (props.title === undefined && base === basenameOf(props.path) && (dir === "" || props.folder));
   const className = `${CHIP} ${props.missing ? "border-dashed border-subtle/50" : "border-line"} ${
     props.selected ? SELECTED : ""
   }`;

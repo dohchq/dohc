@@ -17,7 +17,7 @@ import { EVENT_ALIAS, EVENT_DOCUMENT, EVENT_POP, EVENT_SCALAR, parseEvents } fro
 import { Code, Lock, Plus, X } from "lucide-react";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type * as Y from "yjs";
-import { shortcutTitle } from "../shortcuts/shortcutRegistry";
+import { shortcutText } from "../shortcuts/shortcutRegistry";
 import { AutomationFieldMark } from "./collections/collectionFieldMarks";
 import {
   applyFrontmatter,
@@ -710,7 +710,7 @@ export function PropertiesPanel(props: PropertiesPanelProps) {
             type="button"
             data-testid="properties-source"
             aria-label="Show all properties in Source"
-            title={`Show all properties in Source (${shortcutTitle("toggle-markdown-source", window.dohcDesktop?.platform)})`}
+            title={`Show all properties in Source (${shortcutText("toggle-markdown-source", window.dohcDesktop?.platform)})`}
             disabled={opening}
             onClick={showSource}
             className="grid size-6 shrink-0 place-items-center rounded-full text-subtle transition-colors duration-100 hover:bg-hover hover:text-ink disabled:pointer-events-none"

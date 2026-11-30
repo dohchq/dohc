@@ -7,6 +7,7 @@ import {
   engineOriginLabel,
   momentDescription,
   fileMomentSteps,
+  fileMomentSummary,
   groupAgentAuthorName,
   groupTimeline,
   collectionListPhrase,
@@ -37,15 +38,35 @@ describe("engineMomentSummary", () => {
     ).toBe("Changed while dohc was closed");
   });
 
+  it("names the file a stored summary ends with by the display rule, in both Histories", () => {
+    const restored = moment({ id: "m1", summary: "Restored notes/plan.md" });
+    expect(engineMomentSummary(restored)).toBe("Restored notes/plan");
+    expect(fileMomentSummary(restored)).toBe("Restored notes/plan");
+    const shown = (path: string, summary: string) =>
+      engineMomentSummary(moment({ id: "m2", path, summary }));
+    expect(shown("notes/plan.md", "Updated plan.md")).toBe("Updated plan");
+    expect(shown("plan.md", "Moved plan.md to the archive")).toBe("Moved plan to the archive");
+    expect(shown("notes/trip plan.md", "Restored notes/trip plan.md")).toBe(
+      "Restored notes/trip plan",
+    );
+    expect(shown("notes/plan.md backup.txt", "Restored notes/plan.md backup.txt")).toBe(
+      "Restored notes/plan.md backup.txt",
+    );
+    expect(shown("guide.md", "Updated links to guide.md.notes.md")).toBe(
+      "Updated links to guide.md.notes.md",
+    );
+    expect(shown("plan.md", "Restored myplan.md")).toBe("Restored myplan.md");
+  });
+
   it("names only the admitted after path for a rename", () => {
     expect(
       engineMomentSummary(moment({ id: "rename", operation: "rename", path: "notes/b.md" })),
-    ).toBe("Renamed to b.md");
+    ).toBe("Renamed to b");
   });
 
   it("falls back to calm product copy from the operation", () => {
-    expect(engineMomentSummary(moment({ id: "m1" }))).toBe("Edited plan.md");
-    expect(engineMomentSummary(moment({ id: "m2", operation: "delete" }))).toBe("Deleted plan.md");
+    expect(engineMomentSummary(moment({ id: "m1" }))).toBe("Edited plan");
+    expect(engineMomentSummary(moment({ id: "m2", operation: "delete" }))).toBe("Deleted plan");
   });
 });
 
@@ -91,7 +112,7 @@ describe("momentDescription", () => {
       }),
     );
     expect(description).toMatch(
-      /^Edited plan\.md, Sam Rivera, Agent Nova, Automation Stamp in Tasks, /,
+      /^Edited plan, Sam Rivera, Agent Nova, Automation Stamp in Tasks, /,
     );
   });
 
@@ -104,7 +125,7 @@ describe("momentDescription", () => {
           authors: [{ kind: "agent", agentId: "nova" }],
         }),
       ),
-    ).toMatch(/^Edited plan\.md, Agent Nova, /);
+    ).toMatch(/^Edited plan, Agent Nova, /);
     expect(
       momentDescription(
         moment({
@@ -113,7 +134,7 @@ describe("momentDescription", () => {
           authors: [{ kind: "agent", agentId: "a" }],
         }),
       ),
-    ).toMatch(/^Edited plan\.md, Agent, /);
+    ).toMatch(/^Edited plan, Agent, /);
     const connected = { group: "g-connected", hue: null, self: true, connected: true } as const;
     expect(
       momentDescription(
@@ -124,15 +145,13 @@ describe("momentDescription", () => {
           authorPresentations: [connected],
         }),
       ),
-    ).toMatch(/^Edited plan\.md, Connected agent Claude, /);
+    ).toMatch(/^Edited plan, Connected agent Claude, /);
     expect(
       momentDescription(
         moment({ id: "person", namedAuthor: { userId: "sam", label: "Sam Rivera" } }),
       ),
-    ).toMatch(/^Edited plan\.md, Sam Rivera, /);
-    expect(momentDescription(moment({ id: "local" }))).toMatch(
-      /^Edited plan\.md, Local file edit, /,
-    );
+    ).toMatch(/^Edited plan, Sam Rivera, /);
+    expect(momentDescription(moment({ id: "local" }))).toMatch(/^Edited plan, Local file edit, /);
   });
 });
 

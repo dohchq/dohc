@@ -11,9 +11,9 @@ import {
   matchShellShortcutChord,
   shortcutAccelerators,
   shortcutChords,
+  shortcutHint,
   shortcutKeys,
   shortcutText,
-  shortcutTitle,
   type ShortcutId,
 } from "./shortcutRegistry";
 
@@ -144,7 +144,7 @@ describe("shortcut menu contract", () => {
                     ? "Command palette"
                     : id === "settings"
                       ? settingsLabel
-                      : COMMAND_ROWS[id].label.replace(/^View: /, ""),
+                      : COMMAND_ROWS[id].label,
                 ],
               ],
         ),
@@ -164,11 +164,11 @@ describe("shortcut menu contract", () => {
         "previous-tab": "Show previous tab",
         "command-palette": "Command palette",
         "quick-open": "Go to",
-        "new-editor-group-right": "New editor group right",
-        "toggle-sidebar": "Toggle sidebar",
-        "toggle-about": "Toggle About",
-        "show-chats": "Chats",
-        "toggle-theme": "Toggle light or dark theme",
+        "new-editor-group-right": "Split right",
+        "toggle-sidebar": "Show or hide sidebar",
+        "toggle-about": "Show or hide About",
+        "show-chats": "Show Chats",
+        "toggle-theme": "Switch between light and dark",
         "zoom-reset": "Reset zoom",
         "zoom-in": "Zoom in",
         "zoom-out": "Zoom out",
@@ -221,6 +221,7 @@ describe("shortcut menu contract", () => {
         "close-window",
         "quit",
         "command-palette",
+        "app-inspect",
         "dev-panel",
         "find-close",
         "find-next",
@@ -230,6 +231,9 @@ describe("shortcut menu contract", () => {
         "palette-accept",
         "palette-dismiss",
         "palette-move",
+        "explorer-delete",
+        "explorer-rename",
+        "menu-delete",
       ].sort(),
     );
     expect(shortcutAccelerators("show-chats", "darwin")).toEqual([]);
@@ -237,9 +241,22 @@ describe("shortcut menu contract", () => {
 });
 
 describe("shortcut display", () => {
+  it("labels the delete keys as the keyboard does", () => {
+    expect(shortcutHint("menu-delete", "darwin")).toEqual({ label: "⌫", keys: "Backspace" });
+    expect(shortcutHint("explorer-delete", "darwin")).toEqual({
+      label: "⌘⌫",
+      keys: "Meta+Backspace",
+    });
+    for (const platform of ["win32", "linux"]) {
+      expect(shortcutHint("menu-delete", platform)).toEqual({ label: "Del", keys: "Delete" });
+      expect(shortcutHint("explorer-delete", platform)).toEqual({ label: "Del", keys: "Delete" });
+      expect(shortcutHint("explorer-rename", platform)).toEqual({ label: "F2", keys: "F2" });
+    }
+  });
+
   it.each(["win32", "darwin", "linux"])("keeps the exact %s text", (platform) => {
     const mac = platform === "darwin";
-    expect(shortcutText("quick-open", platform)).toBe(mac ? "⌘P" : "Ctrl P");
+    expect(shortcutText("quick-open", platform)).toBe(mac ? "⌘P" : "Ctrl+P");
     for (const [id, key] of [
       ["zoom-in", "="],
       ["zoom-out", "-"],
@@ -247,25 +264,20 @@ describe("shortcut display", () => {
     ] as const) {
       expect(shortcutKeys(id, platform)).toEqual([mac ? "⌘" : "Ctrl", key]);
     }
-    expect(shortcutText("dev-panel", platform)).toBe(mac ? "⇧⌘D" : "Ctrl Shift D");
-    expect(shortcutText("command-palette", platform)).toBe(mac ? "⇧⌘P" : "Ctrl Shift P");
-    expect(shortcutText("toggle-about", platform)).toBe(mac ? "⌥⌘B" : "Ctrl Alt B");
-    expect(shortcutText("editor-replace", platform)).toBe(mac ? "⌥⌘F" : "Ctrl H");
+    expect(shortcutText("dev-panel", platform)).toBe(mac ? "⇧⌘D" : "Ctrl+Shift+D");
+    expect(shortcutText("command-palette", platform)).toBe(mac ? "⇧⌘P" : "Ctrl+Shift+P");
+    expect(shortcutText("toggle-about", platform)).toBe(mac ? "⌥⌘B" : "Ctrl+Alt+B");
+    expect(shortcutText("editor-replace", platform)).toBe(mac ? "⌥⌘F" : "Ctrl+H");
     expect(
       ["palette-move", "palette-accept", "palette-dismiss"].map((id) =>
         shortcutText(id as ShortcutId, platform),
       ),
-    ).toEqual(["↑↓", mac ? "↩" : "↵", "esc"]);
-  });
-
-  it.each(["win32", "darwin", "linux"])("writes %s chords for tooltips", (platform) => {
-    const mac = platform === "darwin";
-    expect(shortcutTitle("toggle-markdown-source", platform)).toBe(mac ? "⌘/" : "Ctrl+/");
-    expect(shortcutTitle("editor-link", platform)).toBe(mac ? "⌘K" : "Ctrl+K");
-    expect(shortcutTitle("dev-panel", platform)).toBe(mac ? "⇧⌘D" : "Ctrl+Shift+D");
+    ).toEqual(["↑↓", mac ? "↩" : "Enter", mac ? "esc" : "Esc"]);
+    expect(shortcutText("toggle-markdown-source", platform)).toBe(mac ? "⌘/" : "Ctrl+/");
+    expect(shortcutText("editor-link", platform)).toBe(mac ? "⌘K" : "Ctrl+K");
     expect(
       ["find-previous", "find-next", "find-close"].map((id) =>
-        shortcutTitle(id as ShortcutId, platform),
+        shortcutText(id as ShortcutId, platform),
       ),
     ).toEqual(mac ? ["⇧↩", "↩", "esc"] : ["Shift+Enter", "Enter", "Esc"]);
   });

@@ -52,13 +52,13 @@ describe("start surface tiles", () => {
   it("shows only the kinds the workspace can make, a page first", () => {
     renderStart({ create: { drawing: vi.fn(), markdown: vi.fn() } });
     expect(screen.getAllByRole("button").map((tile) => tile.textContent)).toEqual([
-      `${DOCUMENT}Ctrl N`,
+      `${DOCUMENT}Ctrl+N`,
       LABELS.drawing,
     ]);
   });
 
   it.each([
-    ["win32", "Ctrl N", "Control+N"],
+    ["win32", "Ctrl+N", "Control+N"],
     ["darwin", "⌘N", "Meta+N"],
   ])(
     "labels the document tile with the registry's new-file chord on %s",
@@ -77,7 +77,7 @@ describe("start surface tiles", () => {
     try {
       renderStart();
       const tile = screen.getByRole("button", { name: DOCUMENT });
-      expect(tile.textContent).toBe(`${DOCUMENT}Ctrl Shift M`);
+      expect(tile.textContent).toBe(`${DOCUMENT}Ctrl+Shift+M`);
       expect(tile.getAttribute("aria-keyshortcuts")).toBe("Control+Shift+M");
     } finally {
       Reflect.set(accelerators, "0", original);
