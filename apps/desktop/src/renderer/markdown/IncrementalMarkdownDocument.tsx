@@ -26,6 +26,7 @@ import {
   resolveWorkspaceImageSrc,
   type ImageSrcContext,
 } from "../editor/imageSrc";
+import { numberColumns, OBJECT } from "../editor/tableNumbers";
 import { MARKDOWN_COMPONENTS } from "./markdownComponents";
 import { initialChunkCount, splitMarkdownBlocks } from "./splitMarkdownBlocks";
 
@@ -161,13 +162,39 @@ function remarkHtmlBlocksAsText() {
   };
 }
 
+function mdastText(node: Nodes): string {
+  if (node.type === "text" || node.type === "inlineCode") return node.value;
+  return "children" in node ? node.children.map(mdastText).join("") : OBJECT;
+}
+
+function alignNumberColumns(node: Nodes): void {
+  if (node.type === "table") {
+    const align = node.align ?? [];
+    const rows = node.children.map((row) => row.children.map(mdastText));
+    for (const column of numberColumns(rows, (index) => (align[index] ?? null) !== null))
+      align[column] = "right";
+    node.align = align;
+    return;
+  }
+  if ("children" in node) for (const child of node.children) alignNumberColumns(child);
+}
+
+function remarkNumberColumns() {
+  return (tree: Root) => alignNumberColumns(tree);
+}
+
 // GFM is what people actually write in a README: tables, strikethrough, bare
 // URLs, task lists. Chunk boundaries sit at blank lines, and no GFM block
 // carries one, so every chunk parses the same extensions the whole document
 // would. Still no raw HTML — remark-gfm adds syntax, not an HTML escape,
 // remarkTableRowHeights takes only numbers from one kind of comment, and the
 // HTML blocks left after it become text.
-const REMARK_PLUGINS = [remarkGfm, remarkTableRowHeights, remarkHtmlBlocksAsText];
+const REMARK_PLUGINS = [
+  remarkGfm,
+  remarkTableRowHeights,
+  remarkNumberColumns,
+  remarkHtmlBlocksAsText,
+];
 
 // Links reach the document that mounted them through context, so a chunk's
 // rendered elements hold nothing of the document and can be reused.

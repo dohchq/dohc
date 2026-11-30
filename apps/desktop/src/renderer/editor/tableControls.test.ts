@@ -923,3 +923,92 @@ describe("table controls grips", () => {
     });
   });
 });
+
+describe("table number columns", () => {
+  it("right-aligns a column of numbers and leaves text and chosen alignment alone", () => {
+    const editor = createEditor(
+      [
+        "<table>",
+        "<tr><th>Item</th><th>Cost</th><th>Nights</th><th>Note</th></tr>",
+        '<tr><td>Hotel</td><td>¥42,000</td><td style="text-align: center">3</td><td>booked</td></tr>',
+        "<tr><td>Train</td><td>¥14,170</td><td>1</td><td>2026-12-01</td></tr>",
+        "</table>",
+      ].join(""),
+    );
+    const rows = Array.from(editor.view.dom.querySelectorAll("tr"), (row) =>
+      Array.from(row.children, (cell) => (cell as HTMLElement).style.textAlign),
+    );
+    expect(rows).toEqual([
+      ["", "right", "", ""],
+      ["", "right", "center", ""],
+      ["", "right", "", ""],
+    ]);
+    editor.destroy();
+  });
+
+  it("leaves a header that spans the body rows alone", () => {
+    const editor = createEditor(
+      [
+        "<table>",
+        '<tr><th rowspan="2">2026</th><th>Status</th></tr>',
+        "<tr><td>Pending</td></tr>",
+        "</table>",
+      ].join(""),
+    );
+    const aligns = Array.from(
+      editor.view.dom.querySelectorAll("th, td"),
+      (cell) => (cell as HTMLElement).style.textAlign,
+    );
+    expect(aligns).toEqual(["", "", ""]);
+    editor.destroy();
+  });
+
+  it("leaves a header that spans a number column and a text column alone", () => {
+    const editor = createEditor(
+      [
+        "<table>",
+        '<tr><th colspan="2">Booking</th></tr>',
+        "<tr><td>12</td><td>Pending</td></tr>",
+        "</table>",
+      ].join(""),
+    );
+    const aligns = Array.from(
+      editor.view.dom.querySelectorAll("th, td"),
+      (cell) => (cell as HTMLElement).style.textAlign,
+    );
+    expect(aligns).toEqual(["", "right", ""]);
+    editor.destroy();
+  });
+
+  it("counts a cell holding something other than text as not a number", () => {
+    const editor = createEditor(
+      "<table><tr><th>Cost</th></tr><tr><td>12</td></tr><tr><td><p><br></p></td></tr></table>",
+    );
+    expect(editor.view.dom.querySelector("td")?.style.textAlign).toBe("");
+    editor.destroy();
+  });
+
+  it("reads two paragraphs in a cell as two values", () => {
+    const editor = createEditor(
+      "<table><tr><th>Cost</th></tr><tr><td><p>1</p><p>234</p></td></tr><tr><td>56</td></tr></table>",
+    );
+    expect(editor.view.dom.querySelector("td")?.style.textAlign).toBe("");
+    editor.destroy();
+  });
+
+  it("keeps the alignment as numbers change and drops it when text arrives", () => {
+    const editor = createEditor(
+      "<table><tr><th>Cost</th></tr><tr><td>12</td></tr><tr><td>34</td></tr></table>",
+    );
+    let at = 0;
+    editor.state.doc.descendants((node, pos) => {
+      if (!at && node.isText && node.text === "12") at = pos;
+    });
+    const alignOf = () => editor.view.dom.querySelector("td")?.style.textAlign;
+    editor.view.dispatch(editor.state.tr.insertText("4", at));
+    expect(alignOf()).toBe("right");
+    editor.view.dispatch(editor.state.tr.insertText("TBD ", at));
+    expect(alignOf()).toBe("");
+    editor.destroy();
+  });
+});

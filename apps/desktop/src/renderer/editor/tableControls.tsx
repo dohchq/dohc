@@ -1,4 +1,5 @@
 import { documentChange, stopEditorMouseEvent, ownerWindow, shadowHost } from "./pmHelpers";
+import { numberColumns, OBJECT } from "./tableNumbers";
 import {
   MENU_ACTIVE_OPTION,
   MENU_ENTER,
@@ -1677,6 +1678,7 @@ function buildTableControlDecorations(
   const decorations: Decoration[] = [];
   tablesBetween(doc, 0, doc.content.size, (node, pos) => {
     pushTableControls(decorations, node, pos, runtime, rowResizeEnabled);
+    for (const cell of numberCells(node, pos)) decorations.push(numberCellDecoration(cell));
   });
   return DecorationSet.create(doc, decorations);
 }
@@ -1696,14 +1698,71 @@ function updateTableControlDecorations(
   const added: Decoration[] = [];
   tablesBetween(doc, range.from, range.to, (node, pos) => {
     const end = pos + node.nodeSize;
+    const stale = decorations
+      .find(pos, end)
+      .filter((decoration) => decoration.from >= pos && decoration.to <= end);
+    const cells = numberCells(node, pos);
+    const spans = new Set(cells.map((cell) => `${cell.from}:${cell.to}`));
+    const kept = stale.filter((decoration) => decoration.spec.numberCell === true);
+    const same =
+      kept.length === cells.length &&
+      kept.every((decoration) => spans.has(`${decoration.from}:${decoration.to}`));
     decorations = decorations.remove(
-      decorations
-        .find(pos, end)
-        .filter((decoration) => decoration.from >= pos && decoration.to <= end),
+      same ? stale.filter((decoration) => decoration.spec.numberCell !== true) : stale,
     );
     pushTableControls(added, node, pos, runtime, rowResizeEnabled);
+    if (!same) for (const cell of cells) added.push(numberCellDecoration(cell));
   });
   return decorations.add(doc, added);
+}
+
+type Span = { from: number; to: number };
+
+const NUMBER_CELL = { style: "text-align: right" };
+
+function numberCellDecoration(cell: Span): Decoration {
+  return Decoration.node(cell.from, cell.to, NUMBER_CELL, { numberCell: true });
+}
+
+function numberCells(node: PMNode, pos: number): Span[] {
+  if (isUnevenTable(node)) return [];
+  const map = TableMap.get(node);
+  const cells = new Map<number, { row: number; node: PMNode; text: string }>();
+  node.forEach((rowNode, rowOffset, row) => {
+    rowNode.forEach((cellNode, cellOffset) => {
+      cells.set(rowOffset + 1 + cellOffset, {
+        row,
+        node: cellNode,
+        text: cellNode.textBetween(0, cellNode.content.size, "\n", () => OBJECT),
+      });
+    });
+  });
+  const at = (row: number, column: number) => map.map[row * map.width + column]!;
+  const rows = Array.from({ length: map.height }, (_, row) =>
+    Array.from({ length: map.width }, (_, column) => {
+      const found = cells.get(at(row, column));
+      return found?.row === row ? found.text : "";
+    }),
+  );
+  const aligned = (column: number) =>
+    Array.from({ length: map.height }, (_, row) => cells.get(at(row, column))).some(
+      (found) => found !== undefined && found.node.attrs.align != null,
+    );
+  const numeric = numberColumns(rows, aligned);
+  if (numeric.size === 0) return [];
+  const covered = new Map<number, boolean>();
+  for (let row = 0; row < map.height; row += 1)
+    for (let column = 0; column < map.width; column += 1) {
+      const offset = at(row, column);
+      covered.set(offset, (covered.get(offset) ?? true) && numeric.has(column));
+    }
+  const spans: Span[] = [];
+  for (const [offset, numbers] of covered) {
+    const found = cells.get(offset);
+    const from = pos + 1 + offset;
+    if (numbers && found) spans.push({ from, to: from + found.node.nodeSize });
+  }
+  return spans;
 }
 
 function pushTableControls(
