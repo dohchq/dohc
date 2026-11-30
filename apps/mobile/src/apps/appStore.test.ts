@@ -271,7 +271,7 @@ describe("teardown", () => {
       return { status: 200, body: { ok: true, result: { revoked: true } } };
     });
     server.on("POST", "/sync/ws-1/ops/apps", page([version(A)]));
-    await apps.revoke(A);
+    await apps.revoke(version(A));
     expect(atRevoke).toBeNull();
     expect(apps.state().apps).toEqual([version(A)]);
   });
@@ -287,7 +287,7 @@ describe("teardown", () => {
         version(E, eApproved, "events/signup", "workspace"),
         version(C, true, "trip"),
       ]);
-    const revoked = async (publicationId: string, ...answers: Answer[]) => {
+    const revoked = async (app: ReturnType<typeof version>, ...answers: Answer[]) => {
       const { server, apps } = setup();
       server.on("POST", "/sync/ws-1/ops/apps", listed(false), listed(true));
       server.on(
@@ -297,7 +297,7 @@ describe("teardown", () => {
       );
       await apps.refresh();
       server.on("POST", "/sync/ws-1/ops/appRevoke", ...answers);
-      const outcome = await apps.revoke(publicationId).then(
+      const outcome = await apps.revoke(app).then(
         () => "revoked",
         () => "failed",
       );
@@ -311,14 +311,18 @@ describe("teardown", () => {
       };
     };
     const done: Answer = { status: 200, body: { ok: true, result: { revoked: true } } };
-    expect(await revoked(A, done)).toEqual({
+    const owned = version(A, false, "events/signup", "owner");
+    expect(await revoked(owned, done)).toEqual({
       outcome: "revoked",
       sent: [A, B, E],
       readAfter: true,
     });
-    expect((await revoked(B, done)).sent).toEqual([B, E]);
-    expect((await revoked(D, done)).sent).toEqual([D]);
-    expect(await revoked(A, done, { status: 503 })).toEqual({
+    expect((await revoked(version(B), done)).sent).toEqual([B, E]);
+    expect((await revoked(version(C, false, "events/signup"), done)).sent).toEqual([C, B, E]);
+    const member = await revoked(memberVersion(D, "current", true), done);
+    expect(member.sent).toEqual([D]);
+    expect(member.readAfter).toBe(true);
+    expect(await revoked(owned, done, { status: 503 })).toEqual({
       outcome: "failed",
       sent: [A, B],
       readAfter: true,

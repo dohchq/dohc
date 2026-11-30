@@ -174,12 +174,16 @@ function Review({
     return opening;
   };
   const approve = () => {
+    let approved = false;
     let failed: string = appWords.approveFailed;
     return act(
       () => failed,
       async (app) => {
-        failed = app.member ? appWords.allowFailed : appWords.approveFailed;
-        await apps.approve(app);
+        if (!approved) {
+          failed = app.member ? appWords.allowFailed : appWords.approveFailed;
+          await apps.approve(app);
+          approved = true;
+        }
         failed = appWords.openFailed;
         if (canOpenApps) await launch(app);
       },
@@ -200,7 +204,7 @@ function Review({
         destructive: true,
       })
     )
-      void act(appWords.revokeFailed, (app) => apps.revoke(app.publicationId));
+      void act(appWords.revokeFailed, (app) => apps.revoke(app));
   };
 
   if (!review)
@@ -218,7 +222,7 @@ function Review({
     );
   const Mark = review.approved ? ShieldCheck : ShieldQuestion;
   const controls = reviewControls(review, { phoneWrites, canOpen: canOpenApps });
-  const revocable = controls.revoke || apps.copiesToRevoke(publicationId).length > 1;
+  const revocable = controls.revoke || apps.copiesToRevoke(review).length > 1;
   const { member } = review;
   return (
     <ScrollView

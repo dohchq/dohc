@@ -159,6 +159,8 @@ export interface AppsState {
   readonly failures: number;
 }
 
+type RevokedApp = Pick<PhoneApp, "publicationId" | "appRoot" | "member">;
+
 export interface WorkspaceApps {
   readonly workspaceId: string;
   /** Reads for this store's sign-in and workspace. They end when it stops. */
@@ -184,10 +186,10 @@ export interface WorkspaceApps {
       readonly scopeDigest?: string | null;
     },
   ): Promise<void>;
-  /** `publicationId`, and each other approved copy the last catalog lists for its root folder unless it is a Member app. */
-  copiesToRevoke(publicationId: string): readonly string[];
-  /** Revokes `publicationId`, and each other approved copy a fresh catalog read lists for its root folder, as `copiesToRevoke`. */
-  revoke(publicationId: string): Promise<void>;
+  /** The app, and each other approved copy the last catalog lists for its root folder unless it is a Member app. */
+  copiesToRevoke(app: RevokedApp): readonly string[];
+  /** Revokes the app, and each other approved copy a fresh catalog read lists for its root folder, as `copiesToRevoke`. */
+  revoke(app: RevokedApp): Promise<void>;
   /**
    * Opens the app in the runner, unless this build can't run apps. Resolves whether it showed. Once `leaving` aborts,
    * the launch ends and never shows.
@@ -222,19 +224,19 @@ export function createWorkspaceApps(options: {
     scope.signIn === signIn &&
     scope.workspaceId === workspaceId &&
     (publicationId === undefined || scope.publicationId === publicationId);
-  const copiesToRevoke = (publicationId: string, catalog = state.apps ?? []) => {
-    const app = catalog.find((entry) => entry.publicationId === publicationId);
-    const siblings = catalog.filter(
-      (entry) =>
-        app &&
-        !app.member &&
-        !entry.member &&
-        entry.approved &&
-        entry.appRoot === app.appRoot &&
-        entry.publicationId !== publicationId,
-    );
-    return [publicationId, ...siblings.map((entry) => entry.publicationId)];
-  };
+  const copiesToRevoke = (app: RevokedApp, catalog: readonly PhoneApp[]) => [
+    app.publicationId,
+    ...catalog
+      .filter(
+        (entry) =>
+          !app.member &&
+          !entry.member &&
+          entry.approved &&
+          entry.appRoot === app.appRoot &&
+          entry.publicationId !== app.publicationId,
+      )
+      .map((entry) => entry.publicationId),
+  ];
   const set = (next: AppsState) => {
     state = next;
     for (const listener of listeners) listener();
@@ -393,11 +395,11 @@ export function createWorkspaceApps(options: {
       clearReviews();
       if (isLive()) await refresh();
     },
-    copiesToRevoke: (publicationId) => copiesToRevoke(publicationId),
-    async revoke(publicationId) {
+    copiesToRevoke: (app) => copiesToRevoke(app, state.apps ?? []),
+    async revoke(app) {
       clearReviews();
-      runner.end(mine(publicationId));
-      const ids = copiesToRevoke(publicationId, await operations.list());
+      runner.end(mine(app.publicationId));
+      const ids = copiesToRevoke(app, app.member ? [] : await operations.list());
       runner.end((scope) => ids.some((id) => mine(id)(scope)));
       try {
         for (const id of ids) await operations.revoke(id);
