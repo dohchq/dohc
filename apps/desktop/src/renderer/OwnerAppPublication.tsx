@@ -449,6 +449,19 @@ function PublicationDialog(
   const [localCandidate, setLocalCandidate] = useState<Prepared | null>(null);
   const [candidateState, setCandidateState] = useState<"idle" | "loading" | "failed">("idle");
   const [localFailure, setLocalFailure] = useState<string | null>(null);
+  const localNotice = useRef<{ fallback: string; cause: unknown } | null>(null);
+  const failLocal = (
+    fallback: string,
+    cause: unknown,
+    shown = ipcErrorMessage(cause, fallback),
+  ) => {
+    localNotice.current = { fallback, cause };
+    setLocalFailure(shown);
+  };
+  const clearLocal = () => {
+    localNotice.current = null;
+    setLocalFailure(null);
+  };
   const [approveFailed, setApproveFailed] = useState<string | null>(null);
   // Opening an approved app in the browser failed. It shows here while the dialog is open, and goes to Notices when it closes.
   const [openFailed, setOpenFailed] = useState<string | null>(null);
@@ -475,6 +488,8 @@ function PublicationDialog(
     props.reportError ?? ((fallback, cause) => setError(ipcErrorMessage(cause, fallback)));
   const report = useRef(reportError);
   report.current = reportError;
+  const reopen = useRef(props.onReopen);
+  reopen.current = props.onReopen;
   const localChanged = () => {
     setLocalReload((value) => value + 1);
     props.onLocalChange?.();
@@ -506,6 +521,8 @@ function PublicationDialog(
       cancel(localCandidateRef.current);
       const failure = openFailure.current;
       if (failure) openAgain.current(failure.publicationId, failure.cause);
+      const notice = localNotice.current;
+      if (notice) report.current(notice.fallback, notice.cause, reopen.current);
     };
   }, []);
 
@@ -652,7 +669,7 @@ function PublicationDialog(
     if (!props.localApproval) return;
     let current = true;
     setLocalReview({ status: "loading" });
-    setLocalFailure(null);
+    clearLocal();
     setCandidateState((value) => (value === "failed" ? "idle" : value));
     void (async () => {
       const page = await api.publishOwnerApp({
@@ -680,7 +697,7 @@ function PublicationDialog(
         source = checked;
       } catch (error) {
         if (!current) return;
-        if (approval) setLocalFailure(ipcErrorMessage(error, sourceCheckFailed));
+        if (approval) failLocal(sourceCheckFailed, error);
       }
       const listed =
         versionId === "main"
@@ -699,7 +716,7 @@ function PublicationDialog(
     })().catch((error) => {
       if (!current) return;
       setLocalReview({ status: "failed" });
-      setLocalFailure(ipcErrorMessage(error, checkFailed));
+      failLocal(checkFailed, error);
     });
     return () => {
       current = false;
@@ -754,7 +771,11 @@ function PublicationDialog(
       setLocalCandidate(null);
       setCandidateState("failed");
       const words = ipcErrorMessage(cause, "");
-      setLocalFailure(`dohc could not prepare this app.${words ? ` ${words}` : ""}`);
+      failLocal(
+        "dohc could not prepare this app.",
+        new Error(words),
+        `dohc could not prepare this app.${words ? ` ${words}` : ""}`,
+      );
     } finally {
       // Another action took over, so a later render prepares again if the review still needs it.
       if (alive.current && mine !== request.current && preparing.current === mine)
@@ -774,7 +795,7 @@ function PublicationDialog(
   });
   // A retry waits in this effect for any running action, so it never takes over an approval or a removal.
   const retryPreparation = () => {
-    setLocalFailure(null);
+    clearLocal();
     setCandidateState((value) => (value === "failed" ? "idle" : value));
   };
 

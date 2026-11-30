@@ -797,6 +797,24 @@ describe("createGraphRenderer visual behaviours", () => {
     renderer.destroy();
   });
 
+  it("keeps a focused node's title when the canvas is too narrow for its glyph and kind", () => {
+    const env = setupRendererEnv();
+    const { canvas, calls } = env.makeCanvas();
+    const renderer = createGraphRenderer(canvas, "bg", { open: vi.fn(), settled: vi.fn() });
+    renderer.resize(60, 300);
+    renderer.setModel({
+      nodes: [{ path: "a.md", title: "Alpha", kind: "Page", shape: "circle", degree: 0 }],
+      links: [],
+    });
+    env.drain();
+    calls.length = 0;
+    renderer.setFocus(0);
+    env.drain();
+    expect(calls.some((c) => c.op === "fillText" && c.args[0] === "Alpha")).toBe(true);
+    expect(calls.some((c) => c.op === "fillText" && c.args[0] === "Page")).toBe(false);
+    renderer.destroy();
+  });
+
   it("bounds hover flow to finite frames, keeps prose & paused automations calm, and settles immediately", () => {
     const env = setupRendererEnv();
     const { canvas, calls } = env.makeCanvas();

@@ -1109,6 +1109,29 @@ describe("owner app publication", () => {
       expect(actions("checkLocal")).toHaveLength(2);
     });
 
+    it("sends a review failure still showing to Notices when the dialog closes, and Try again reopens it", async () => {
+      const reportError =
+        vi.fn<(fallback: string, error: unknown, retry: (() => void) | null) => void>();
+      const answers = local([localRow]);
+      api.publishOwnerApp.mockImplementation(async (request) => {
+        if (request.action === "checkLocal") throw new Error();
+        return answers(request);
+      });
+      renderLocal({ reportError });
+      await openLocal();
+      await screen.findByRole("alert");
+      expect(reportError).not.toHaveBeenCalled();
+      await userEvent.setup().click(screen.getAllByRole("button", { name: "Close" })[0]!);
+      expect(dialog()).toBeNull();
+      expect(reportError).toHaveBeenCalledExactlyOnceWith(
+        "dohc could not check whether this app's source changed since you approved it.",
+        expect.any(Error),
+        expect.any(Function),
+      );
+      await act(async () => reportError.mock.calls[0]![2]!());
+      expect(dialog()).not.toBeNull();
+    });
+
     it("names the folder under a title of its own, and not under the title its folder gives", async () => {
       api.publishOwnerApp.mockImplementation(local());
       let { unmount } = renderLocal();

@@ -1043,6 +1043,7 @@ export function createGraphRenderer(
       const shown = (i === active && options.local) || k * Math.sqrt(radius[i]! / 4) >= fadeAt;
       let fits = (shown || own || labelAlpha[i]! > 0) && drawn < LABEL_LIMIT && visibleNode(i);
       let drawPill = false,
+        drawRich = false,
         title = "",
         kind = "",
         kindW = 0,
@@ -1065,13 +1066,13 @@ export function createGraphRenderer(
           a1 = dotCol(i, 1),
           b0 = dotRow(i, -1),
           b1 = dotRow(i, 1);
-        const tryTop = (candidate: number, clearDots: boolean, pill: boolean) => {
+        const tryTop = (candidate: number, clearDots: boolean, pill: boolean, rich = isPill) => {
           const pad = pill ? 6 : 0,
             vPad = pill ? 1 : 0,
-            inner = isPill ? PILL_GLYPH + w + PILL_GAP + kindW : w;
+            inner = rich ? PILL_GLYPH + w + PILL_GAP + kindW : w;
           boxW = inner + pad * 2;
           left = sx(i) - boxW / 2;
-          if (isPill) left = Math.max(2, Math.min(width - 2 - boxW, left));
+          if (rich) left = Math.max(2, Math.min(width - 2 - boxW, left));
           top = candidate;
           if (
             left < 2 ||
@@ -1091,6 +1092,7 @@ export function createGraphRenderer(
             }
           }
           drawPill = pill;
+          drawRich = rich;
           return true;
         };
         const below =
@@ -1100,7 +1102,9 @@ export function createGraphRenderer(
           ? tryTop(below, true, true) ||
             tryTop(above, true, true) ||
             tryTop(below, false, false) ||
-            tryTop(above, false, false)
+            tryTop(above, false, false) ||
+            tryTop(below, false, false, false) ||
+            tryTop(above, false, false, false)
           : tryTop(below, !own && i !== active, false) ||
             tryTop(above, !own && i !== active, false);
       }
@@ -1119,7 +1123,7 @@ export function createGraphRenderer(
       if (alpha < 0.03) return;
       for (let r = r0; r <= r1; r++) taken.fill(1, r * cols + c0, r * cols + c1 + 1);
       ctx.globalAlpha = alpha;
-      if (isPill) {
+      if (drawRich) {
         if (drawPill) {
           ctx.fillStyle = palette.bg;
           ctx.beginPath();
