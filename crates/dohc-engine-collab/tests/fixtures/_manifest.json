@@ -94,6 +94,7 @@
   "richdocProjection-typed-tildes-equals-and-pluses.json",
   "richdocProjection-mixed-mark-pairing.json",
   "richdocProjection-link-address-delimiters.json",
+  "richdocProjection-backslash-in-marks.json",
   "offsetProbe.json",
   "surrogateProbe.json",
   "nestedFrontmatter.json",

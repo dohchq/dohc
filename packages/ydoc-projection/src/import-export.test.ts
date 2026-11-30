@@ -1995,6 +1995,38 @@ it("keeps a typed break's spelling in a table cell as text", () => {
   expect(serializeRichdocBody(document)).toContain("| a&amp;lt;br&amp;gt;b<br>c |");
 });
 
+it.each([
+  ["bold", "**a\\\\**", "a\\", { type: "bold" }],
+  ["bold before punctuation", "**a\\\\!**", "a\\!", { type: "bold" }],
+  ["italic", "*a\\\\*", "a\\", { type: "italic" }],
+  ["strikethrough", "~~a\\\\~~", "a\\", { type: "strike" }],
+  ["highlight", "==a\\\\==", "a\\", { type: "highlight" }],
+  ["underline", "++a\\\\++", "a\\", { type: "underline" }, "++a\\++"],
+  ["a link", "[a\\\\](x)", "a\\", { type: "link", attrs: { href: "x", title: null } }],
+])("keeps a backslash in %s inside the mark", (_name, source, text, mark, written = source) => {
+  const document = parseRichdocMarkdown(source);
+  expect(document.content?.[0]?.content).toEqual([{ type: "text", text, marks: [mark] }]);
+  expectSavedAsTheSameDocument(document);
+  expect(serializeRichdocBody(document)).toBe(written);
+});
+
+it.each(["**a\\\\\nb**", "*a\\\\\nb*", "[a\\\\\nb](x)"])(
+  "keeps a backslash before a line break in %j",
+  (source) => {
+    const saved = serializeRichdocBody(parseRichdocMarkdown(source));
+    expect(saved).toContain("\\\\\n");
+    expect(serializeRichdocBody(parseRichdocMarkdown(saved))).toBe(saved);
+  },
+);
+
+it("keeps other escapes in a mark as escapes", () => {
+  const document = parseRichdocMarkdown("**a\\$b**");
+  expect(document.content?.[0]?.content?.[1]).toEqual({
+    type: "escapedPunctuation",
+    attrs: { value: "$" },
+  });
+});
+
 it("keeps a definition and the table after it apart", () => {
   const source = '[x]: u "a\n| b |"\n| c |\n| - |\n| d |';
   const document = parseRichdocMarkdown(source);

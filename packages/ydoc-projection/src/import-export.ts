@@ -529,6 +529,8 @@ const markdownParser = new Marked({
   },
 });
 
+const MARK_TOKENS = new Set(["strong", "em", "del", "link", "highlight", "underline"]);
+
 // Block lexing must protect content tabs from list indentation expansion, but
 // inline lexing must see whitespace when it decides emphasis boundaries.
 class ContentTabLexer<ParserOutput = string, RendererOutput = string> extends Lexer<
@@ -539,6 +541,15 @@ class ContentTabLexer<ParserOutput = string, RendererOutput = string> extends Le
     const source = parseTabs.size ? restoreParseSentinels(src, parseTabs) : src;
     const read = readInline(this, tokens, source, () => super.inlineTokens(source, tokens));
     inlineRuns.add(read);
+    for (const token of read) {
+      if (!MARK_TOKENS.has(token.type) || !("tokens" in token)) continue;
+      token.tokens?.forEach((child, at, children) => {
+        const breaks = children[at + 1]?.raw.startsWith("\n");
+        if (child.type === "dohcEscape" && child.raw === "\\\\" && !breaks) {
+          children[at] = { type: "escape", raw: child.raw, text: "\\" };
+        }
+      });
+    }
     return read;
   }
 

@@ -1445,6 +1445,18 @@ const RICHDOC_PROJECTION_CASES = [
         ]),
       ]),
   },
+  {
+    // #4897: a backslash at the end of a mark reads back inside the mark.
+    name: "backslash-in-marks",
+    makeDoc: () =>
+      directRichdoc([
+        ...[{ bold: {} }, { italic: {} }, { strike: {} }, { highlight: {} }, { underline: {} }].map(
+          (marks) => paragraph([xmlRuns([["a\\", marks]])]),
+        ),
+        paragraph([xmlRuns([["a\\!", { bold: {} }]])]),
+        paragraph([xmlRuns([["a\\", { link: linkAttrs("x") }]])]),
+      ]),
+  },
 ];
 
 function makeRichdocProjection(index, fixture) {
