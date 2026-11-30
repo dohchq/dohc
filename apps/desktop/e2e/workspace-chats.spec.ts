@@ -129,7 +129,7 @@ test("general channel, composer-first chats, relaunch persistence, unread, searc
     await expect(agentThreadRow.getByTestId("chats-thread-unread")).toHaveText("1");
 
     await expect(panel.getByTestId("chats-channel-unread")).toHaveText("1 unread");
-    await expect(panel.getByTestId("chats-channel-name")).toHaveClass(/font-medium/);
+    await expect(panel.getByTestId("chats-channel-name")).toHaveClass(/font-semibold/);
 
     await panel.getByTestId("chats-channel").click();
     await agentThreadRow.click();
@@ -144,7 +144,7 @@ test("general channel, composer-first chats, relaunch persistence, unread, searc
       .locator('[data-testid="search-result-group"]')
       .filter({ hasText: "The zeppelin-cadence report is ready." });
     await expect(chatGroup).toBeVisible({ timeout: 20_000 });
-    await expect(chatGroup.getByText("Chat", { exact: true })).toBeVisible();
+    await expect(chatGroup.getByTestId("search-group-toggle")).toContainText(", chat");
     await expect(chatGroup.getByTestId("search-result-row").first()).toBeVisible();
     for (const preview of await chatGroup.getByTestId("search-result-row").allTextContents()) {
       expect(preview).not.toMatch(/^#/);
@@ -203,11 +203,14 @@ test("a panel click opens the conversation in the Chats tab and the panel keeps 
     const column = pageThreadView.getByTestId("chats-thread-column");
     const composerBox = await pageThreadView.getByTestId("chats-composer").boundingBox();
     const columnBox = await column.boundingBox();
+    const viewBox = await pageThreadView.boundingBox();
     expect(composerBox).not.toBeNull();
     expect(columnBox).not.toBeNull();
-    const composerGap = composerBox!.y - (columnBox!.y + columnBox!.height);
-    expect(composerGap).toBeGreaterThanOrEqual(0);
-    expect(composerGap).toBeLessThan(60);
+    expect(viewBox).not.toBeNull();
+    expect(composerBox!.y).toBeGreaterThanOrEqual(columnBox!.y + columnBox!.height);
+    const composerFloor = viewBox!.y + viewBox!.height - (composerBox!.y + composerBox!.height);
+    expect(composerFloor).toBeGreaterThanOrEqual(0);
+    expect(composerFloor).toBeLessThan(100);
     for (const theme of ["light", "dark"] as const) {
       await page.evaluate(
         (value) => document.documentElement.setAttribute("data-theme", value),
@@ -232,7 +235,7 @@ test("a panel click opens the conversation in the Chats tab and the panel keeps 
     await panel.getByTestId("chats-feed-link").click();
     const homeTab = page.getByTestId(editorTabTestId("tab://chats"));
     await expect(homeTab).toContainText("Home");
-    await expect(chatsTab).toContainText("general");
+    await expect(chatsTab).toContainText("Expand me into a tab.");
     await expect(page.getByTestId("chats-personal-feed")).toBeVisible();
     await expect(page.getByTestId("chats-feed-back")).toHaveCount(0);
     await expect(page.locator('main [data-testid="chats-view"]')).toHaveCount(0);

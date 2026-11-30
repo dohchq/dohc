@@ -3,10 +3,10 @@ import { GENERAL_CHANNEL_WIRE_ID, isWorkspaceGroup } from "@dohc/security-contra
 import { ShareSender } from "../ShareSender";
 import { DeletedMessageLine, MessageReactions } from "./chatMessages";
 import { WorkLinkText } from "./workReferences";
-import { chatEditorPath, chatEditorTitle } from "../shell/chatsNav";
+import { chatEditorPath, chatEditorTitle, threadHeading } from "../shell/chatsNav";
 import { parseTab } from "./workbenchState";
 import { PostFeedList } from "./PostFeedList";
-import { BookmarkAction, ThreadMessages, threadHeading } from "./ChatPosts";
+import { BookmarkAction, ThreadMessages } from "./ChatPosts";
 import { useMessageDelete } from "./messageDelete";
 import {
   ActionButton,
@@ -712,6 +712,7 @@ export function ChatsView(props: {
   // when the activated pill was the viewer's only row and unmounts.
   const homeLikeTriggers = useRef(new Map<string, HTMLButtonElement>());
   const threadComposerRef = useRef<HTMLDivElement | null>(null);
+  const threadEndRef = useRef<HTMLDivElement | null>(null);
   // A failed run's ask-again readies the comment box; it never sends.
   const commentComposer = useRef<MentionComposerHandle>(null);
   const askAgainInComment = useCallback((agentId: string, mention: boolean) => {
@@ -2199,7 +2200,7 @@ export function ChatsView(props: {
       // A message that saved leaves the composer, and a reply whose answer
       // failed leaves the mode, so retrying cannot silently post either twice.
       clearMatchingComposer();
-      threadComposerRef.current?.scrollIntoView({ block: "end" });
+      threadEndRef.current?.scrollIntoView({ block: "end" });
       if (resolvingMessageId !== null && result.resolveFailure) {
         if ("failure" in result) refreshForActivity();
         reportStillOpen(
@@ -3934,8 +3935,7 @@ export function ChatsView(props: {
           label="Home"
           testId="chats-feed"
           onBack={variant === "panel" ? goBack : undefined}
-          icon={<House size={12} aria-hidden className="shrink-0 text-subtle" />}
-          description="Posts and comments from your Groups and files, newest first"
+          icon={<House size={14} aria-hidden className="shrink-0 text-subtle" />}
         />
         <PostFeedList
           key={`${workspaceId}:home`}
@@ -4413,14 +4413,17 @@ export function ChatsView(props: {
             />
             {threadDelete.dialog}
           </div>
-          <TypingIndicator
-            names={presence.typingNames}
-            className="mx-auto w-full max-w-[640px] px-3 sm:px-4"
-          />
           <AgentThreadLines
             workspaceId={workspaceId}
             chatThreadIds={postChatThreadIds}
             className="mx-auto w-full max-w-[640px] px-3 pt-2 sm:px-4"
+          />
+          <div ref={threadEndRef} />
+        </div>
+        <div className="max-h-[60%] shrink-0 overflow-y-auto">
+          <TypingIndicator
+            names={presence.typingNames}
+            className="mx-auto w-full max-w-[640px] px-3 sm:px-4"
           />
           {threadLocked ? (
             // With no composer, the note lines up with the posts above, which sit 8px further in.
@@ -4431,11 +4434,9 @@ export function ChatsView(props: {
               {threadJoined?.ended ? endedGroupNotice(threadJoined) : lockedLineFor(nav.channel)}
             </ComposerNotice>
           ) : (
-            <div
-              ref={threadComposerRef}
-              className="mx-auto w-full max-w-[640px] px-3 pb-4 pt-3 sm:px-4"
-            >
+            <div ref={threadComposerRef} className="mx-auto w-full max-w-[640px] px-2 pt-2">
               <MentionComposer
+                inset="thread"
                 above={
                   <>
                     {resolveTargetMessageId ? (
@@ -4473,7 +4474,8 @@ export function ChatsView(props: {
                 value={composer}
                 sending={sending}
                 allowEmptySend={resolveTargetMessageId !== null}
-                placeholder="Write a comment…  @ to mention"
+                pinned
+                placeholder="Write a comment"
                 sendLabel="Send message"
                 candidates={mentionCandidates}
                 fileCandidates={channelFiles}
@@ -4622,18 +4624,13 @@ export function ChatsView(props: {
         <ChatHeader
           label={channelAgent ? channelAgent.label : nav.channel.name}
           testId="chats-channel"
-          large={variant === "page"}
-          titleMark={groupAccessMark(nav.channel, variant === "page" ? 14 : 12)}
+          titleMark={groupAccessMark(nav.channel, 14)}
           onBack={variant === "panel" ? goBack : undefined}
           icon={
             channelAgent ? (
               <AgentMark presentation={channelAgent.presentation} name={channelAgent.label} />
             ) : (
-              <Hash
-                size={variant === "page" ? 16 : 12}
-                aria-hidden
-                className="shrink-0 text-subtle"
-              />
+              <Hash size={14} aria-hidden className="shrink-0 text-subtle" />
             )
           }
           description={
@@ -4838,109 +4835,106 @@ export function ChatsView(props: {
               : {})}
           />
         ) : (
-          <PostFeedList
-            key={`${workspaceId}:${nav.channel.id}`}
-            testId="chats-feed-column"
-            items={threadsLoading ? [] : channelThreads}
-            itemKey={(thread) => thread.id}
-            columnClassName="mx-auto w-full max-w-[640px]"
-            bottomPadding={64}
-            topPadding={0}
-            header={
-              <>
-                {!channelLocked && !agentDm ? (
-                  // Padding, not margin: a top margin would collapse through the
-                  // list's full-height content and make an empty page scroll.
-                  <div className="py-4">
-                    <MentionComposer
-                      testIdPrefix="chats-new-thread"
-                      composerId="chats-new-thread-composer"
-                      value={newThreadBody}
-                      sending={startingThread}
-                      surface="post"
-                      authorName={viewerLabel}
-                      placeholder={`What's happening in #${nav.channel.name}?`}
-                      sendLabel="Start post"
-                      candidates={mentionCandidates}
-                      fileCandidates={channelFiles}
-                      loadFileHeadings={loadFileHeadings}
-                      onAddFiles={addMessageFiles}
-                      onChange={setNewThreadBody}
-                      poll={newThreadPoll}
-                      onPollChange={(next) =>
-                        setNewThreadPoll(next && { ...next, channelId: nav.channel.id })
-                      }
-                      onSend={() => void startThread()}
-                      onRosterPick={agentOffer.onRosterPick}
-                      rosterScope={agentOffer.scope}
-                      agentOffer={agentOffer.offer}
+          <>
+            <PostFeedList
+              key={`${workspaceId}:${nav.channel.id}`}
+              testId="chats-feed-column"
+              items={threadsLoading ? [] : channelThreads}
+              itemKey={(thread) => thread.id}
+              columnClassName="mx-auto w-full max-w-[640px]"
+              bottomPadding={12}
+              empty={
+                threadsLoading ? (
+                  <SkeletonRows label="Loading…" className="pt-4" />
+                ) : (
+                  <div className="flex flex-1 py-12">
+                    <EmptyState
+                      data-testid="chats-channel-empty"
+                      picture={EMPTY_ART.posts}
+                      title={agentDm ? "No posts." : `No posts in #${nav.channel.name} yet.`}
                     />
                   </div>
-                ) : channelLocked ? (
-                  // Where the composer would be, so the reason is the first thing above the posts.
-                  <div className="py-4">
-                    <ComposerNotice testId="chats-readonly-note">
-                      {channelJoined?.ended
-                        ? endedGroupNotice(channelJoined)
-                        : lockedLineFor(nav.channel)}
-                    </ComposerNotice>
-                  </div>
-                ) : null}
-              </>
-            }
-            empty={
-              threadsLoading ? (
-                <SkeletonRows label="Loading…" className="pt-4" />
-              ) : (
-                <div className="flex flex-1 py-12">
-                  <EmptyState
-                    data-testid="chats-channel-empty"
-                    picture={EMPTY_ART.posts}
-                    title={agentDm ? "No posts." : `No posts in #${nav.channel.name} yet.`}
+                )
+              }
+              renderItem={(thread) => {
+                const post = feedPosts[thread.id] ?? NO_POST;
+                // A preview covers its opening message only.
+                const postView = reactions.view(thread.id, post.openingMessage?.id ?? "");
+                const bookmark = bookmarkFor("thread", thread.id);
+                const bookmarkKey = `thread:${thread.id}`;
+                return (
+                  <PostCard
+                    key={thread.id}
+                    thread={thread}
+                    data={{ ...post, ...postView }}
+                    reactionControls={{
+                      reactions: postView.reactions,
+                      viewerAuthorId: postView.viewerAuthorId,
+                      onToggle: (input) =>
+                        toggleFeedReaction(thread.id, postView.viewerAuthorId, input),
+                      readOnly: channelLocked,
+                    }}
+                    onOpen={() =>
+                      openConversation({ level: "thread", channel: nav.channel, thread })
+                    }
+                    bookmark={bookmark}
+                    bookmarkBusy={bookmarkBusy.has(bookmarkKey)}
+                    onToggleBookmark={
+                      channelLocked
+                        ? undefined
+                        : (mode) =>
+                            void toggleBookmark({
+                              target: { kind: "thread", threadId: thread.id },
+                              mode,
+                            })
+                    }
+                    onOpenPath={props.onOpenPath}
+                    onOpenBookmark={
+                      bookmark && props.onOpenPath
+                        ? () => props.onOpenPath?.(bookmark.destinationPath)
+                        : undefined
+                    }
                   />
-                </div>
-              )
-            }
-            renderItem={(thread) => {
-              const post = feedPosts[thread.id] ?? NO_POST;
-              // A preview covers its opening message only.
-              const postView = reactions.view(thread.id, post.openingMessage?.id ?? "");
-              const bookmark = bookmarkFor("thread", thread.id);
-              const bookmarkKey = `thread:${thread.id}`;
-              return (
-                <PostCard
-                  key={thread.id}
-                  thread={thread}
-                  data={{ ...post, ...postView }}
-                  reactionControls={{
-                    reactions: postView.reactions,
-                    viewerAuthorId: postView.viewerAuthorId,
-                    onToggle: (input) =>
-                      toggleFeedReaction(thread.id, postView.viewerAuthorId, input),
-                    readOnly: channelLocked,
-                  }}
-                  onOpen={() => openConversation({ level: "thread", channel: nav.channel, thread })}
-                  bookmark={bookmark}
-                  bookmarkBusy={bookmarkBusy.has(bookmarkKey)}
-                  onToggleBookmark={
-                    channelLocked
-                      ? undefined
-                      : (mode) =>
-                          void toggleBookmark({
-                            target: { kind: "thread", threadId: thread.id },
-                            mode,
-                          })
+                );
+              }}
+            />
+            {channelLocked ? (
+              <ComposerNotice
+                testId="chats-readonly-note"
+                className="mx-auto w-full max-w-[640px] px-5 pb-4 pt-3 sm:px-6"
+              >
+                {channelJoined?.ended
+                  ? endedGroupNotice(channelJoined)
+                  : lockedLineFor(nav.channel)}
+              </ComposerNotice>
+            ) : (
+              <div className="mx-auto max-h-[60%] w-full max-w-[640px] shrink-0 overflow-y-auto px-2 pt-2">
+                <MentionComposer
+                  inset="thread"
+                  pinned
+                  testIdPrefix="chats-new-thread"
+                  composerId="chats-new-thread-composer"
+                  value={newThreadBody}
+                  sending={startingThread}
+                  placeholder={`Post to #${nav.channel.name}`}
+                  sendLabel="Start post"
+                  candidates={mentionCandidates}
+                  fileCandidates={channelFiles}
+                  loadFileHeadings={loadFileHeadings}
+                  onAddFiles={addMessageFiles}
+                  onChange={setNewThreadBody}
+                  poll={newThreadPoll}
+                  onPollChange={(next) =>
+                    setNewThreadPoll(next && { ...next, channelId: nav.channel.id })
                   }
-                  onOpenPath={props.onOpenPath}
-                  onOpenBookmark={
-                    bookmark && props.onOpenPath
-                      ? () => props.onOpenPath?.(bookmark.destinationPath)
-                      : undefined
-                  }
+                  onSend={() => void startThread()}
+                  onRosterPick={agentOffer.onRosterPick}
+                  rosterScope={agentOffer.scope}
+                  agentOffer={agentOffer.offer}
                 />
-              );
-            }}
-          />
+              </div>
+            )}
+          </>
         )}
       </div>
     );

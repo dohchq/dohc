@@ -370,13 +370,18 @@ export function useChatEditorTabs(input: {
       ),
     [revision, input.agents, input.workspaceId, savedDirectName],
   );
-  // An agent's chat tab draws the agent glyph, as the sidebar does.
+  // An agent's chat tab draws the agent glyph, as the sidebar does. A tab
+  // showing a Group's post draws the post's glyph.
   const glyphs = useMemo(
     () =>
       new Map(
-        [...store.current.entries]
-          .filter(([, entry]) => isAgentNav(entry.nav))
-          .map(([path]) => [path, "agent" as const]),
+        [...store.current.entries].flatMap(([path, entry]): [string, "agent" | "chat"][] =>
+          isAgentNav(entry.nav)
+            ? [[path, "agent"]]
+            : entry.nav?.level === "thread"
+              ? [[path, "chat"]]
+              : [],
+        ),
       ),
     [revision, input.workspaceId],
   );

@@ -25,13 +25,11 @@ function Harness(props: {
   onRosterPick?: (pick: import("../offers/agentAddressed").AgentRosterPick | null) => void;
   onEscape?: () => void;
   loadFileHeadings?: (path: string) => Promise<readonly WorkspaceHeadingRecord[]>;
-  surface?: "post";
   above?: ReactNode;
 }) {
   const [value, setValue] = useState("");
   return (
     <MentionComposer
-      {...(props.surface ? { surface: props.surface, authorName: "You" } : {})}
       testIdPrefix="chats"
       composerId="chats-composer"
       value={value}
@@ -247,21 +245,6 @@ describe("MentionComposer autocomplete", () => {
     listHeight.mockRestore();
   });
 
-  it("floats a post's roster off the card, not the author row inside it", async () => {
-    const listHeight = vi.spyOn(HTMLElement.prototype, "scrollHeight", "get").mockReturnValue(100);
-    render(<Harness surface="post" />);
-    const composer = screen.getByTestId("chats-composer");
-    const frame = composer.closest("form")!;
-    vi.spyOn(frame, "getBoundingClientRect").mockReturnValue(new DOMRect(40, 500, 300, 120));
-    vi.spyOn(frame.firstElementChild!, "getBoundingClientRect").mockReturnValue(
-      new DOMRect(53, 513, 274, 20),
-    );
-    await userEvent.type(composer, "@");
-    const menu = await screen.findByTestId("chats-mention-menu");
-    expect(menu.style.bottom).toBe("272px");
-    listHeight.mockRestore();
-  });
-
   it("moves the roster above once a query leaves it room there", async () => {
     // Each row is 38px tall. Over the frame there are 104px to fill.
     const listHeight = vi
@@ -341,19 +324,6 @@ describe("MentionComposer autocomplete", () => {
     expect(screen.queryByTestId("chats-file-mention-heading")).toBeNull();
   });
 
-  it("offers the file choices from the File button", async () => {
-    render(<Harness surface="post" />);
-    const composer = screen.getByTestId("chats-composer");
-    await userEvent.click(screen.getByTestId("chats-open"));
-    await userEvent.click(await screen.findByRole("button", { name: "Attach file" }));
-    const fileOption = await screen.findByTestId("chats-file-mention-option");
-    expect(composer.getAttribute("aria-activedescendant")).toBe(fileOption.id);
-    expect(fileOption.getAttribute("aria-selected")).toBe("true");
-    await userEvent.click(screen.getByTestId("chats-file-mention-option"));
-    await userEvent.click(await screen.findByTestId("chats-file-mention-whole"));
-    expect((composer as HTMLTextAreaElement).value).toContain("@[docs/plan.md]");
-  });
-
   it("links a joined Group's file by the Group's path and reads headings from this workspace's copy", async () => {
     const load = vi.fn(() =>
       Promise.resolve([{ text: "Scope", anchor: "scope", line: 3, level: 2, occurrence: 0 }]),
@@ -393,18 +363,6 @@ describe("MentionComposer autocomplete", () => {
     await userEvent.click(screen.getByTestId("chats-attach-page"));
     expect((composer as HTMLTextAreaElement).value).toBe("See this @");
     await screen.findByTestId("chats-file-mention-option");
-  });
-
-  it("keeps the collapsed prompt on one line inside its pill", async () => {
-    render(<Harness surface="post" />);
-    const pill = screen.getByTestId("chats-open");
-    // A narrow channel column must not wrap this prompt past the pill's fixed
-    // height. It shortens inside the border and the tooltip carries it.
-    expect(within(pill).getByText("Write a message…").className).toContain("truncate");
-    expect(pill.getAttribute("title")).toBe("Write a message…");
-    expect(pill.getAttribute("aria-label")).toBe("Write a post");
-    await userEvent.click(pill);
-    expect(document.activeElement).toBe(screen.getByTestId("chats-composer"));
   });
 });
 

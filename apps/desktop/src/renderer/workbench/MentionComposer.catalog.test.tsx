@@ -29,7 +29,6 @@ function Harness(props: {
   offersPoll?: boolean;
   initialValue?: string;
   initialPoll?: PollDraft | null;
-  surface?: "post";
   onSend?: () => void;
   onEscape?: () => void;
 }) {
@@ -40,7 +39,6 @@ function Harness(props: {
   return (
     <>
       <MentionComposer
-        {...(props.surface ? { surface: props.surface, authorName: "You" } : {})}
         testIdPrefix="chats"
         composerId="chats-composer"
         value={value}
@@ -229,17 +227,6 @@ describe("the / catalog", () => {
 });
 
 describe("the poll block", () => {
-  it("the post's Poll button opens and closes it", () => {
-    render(<Harness surface="post" initialValue="Lunch?" />);
-    const toggle = screen.getByTestId("chats-poll-toggle");
-    expect(toggle.getAttribute("aria-pressed")).toBe("false");
-    fireEvent.mouseDown(toggle);
-    expect(pollState()).toEqual(["", ""]);
-    expect(toggle.getAttribute("aria-pressed")).toBe("true");
-    fireEvent.mouseDown(toggle);
-    expect(pollState()).toBeNull();
-  });
-
   it("the chat's + starts a poll and removes it", () => {
     render(<Harness initialValue="Lunch?" />);
     fireEvent.click(screen.getByTestId("chats-add"));
@@ -252,24 +239,13 @@ describe("the poll block", () => {
     expect(pollState()).toBeNull();
   });
 
-  it.each(["stream", "post"] as const)(
-    "puts a %s poll's choices under its question, in the box",
-    (surface) => {
-      render(
-        <Harness
-          surface={surface === "post" ? surface : undefined}
-          initialValue="Lunch?"
-          initialPoll={["Soup", "Salad"]}
-        />,
-      );
-      const question = screen.getByTestId("chats-composer");
-      const poll = screen.getByTestId("chats-poll");
-      expect(question.closest("form")!.contains(poll)).toBe(true);
-      expect(
-        question.compareDocumentPosition(poll) & Node.DOCUMENT_POSITION_FOLLOWING,
-      ).toBeTruthy();
-    },
-  );
+  it("puts a poll's choices under its question, in the box", () => {
+    render(<Harness initialValue="Lunch?" initialPoll={["Soup", "Salad"]} />);
+    const question = screen.getByTestId("chats-composer");
+    const poll = screen.getByTestId("chats-poll");
+    expect(question.closest("form")!.contains(poll)).toBe(true);
+    expect(question.compareDocumentPosition(poll) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  });
 
   it("Enter moves to the next choice and adds one at the end", async () => {
     const onSend = vi.fn();
@@ -285,14 +261,7 @@ describe("the poll block", () => {
 
   it("Enter in a choice never posts, even with a poll ready to send", async () => {
     const onSend = vi.fn();
-    render(
-      <Harness
-        surface="post"
-        initialValue="Lunch?"
-        initialPoll={["Soup", "Salad"]}
-        onSend={onSend}
-      />,
-    );
+    render(<Harness initialValue="Lunch?" initialPoll={["Soup", "Salad"]} onSend={onSend} />);
     expect(send().disabled).toBe(false);
     choices()[1]!.focus();
     await userEvent.keyboard("{Enter}");
@@ -426,12 +395,14 @@ describe("the poll block", () => {
   });
 
   it("brings back a removed poll's choices when a poll is opened again, by either door", () => {
-    render(<Harness surface="post" initialValue="Lunch?" initialPoll={["Soup", "Salad"]} />);
+    render(<Harness initialValue="Lunch?" initialPoll={["Soup", "Salad"]} />);
     fireEvent.click(screen.getByRole("button", { name: "Remove poll" }));
     expect(pollState()).toBeNull();
-    fireEvent.mouseDown(screen.getByTestId("chats-poll-toggle"));
+    fireEvent.click(screen.getByTestId("chats-add"));
+    fireEvent.click(screen.getByTestId("chats-poll-toggle"));
     expect(choices().map((input) => input.value)).toEqual(["Soup", "Salad"]);
-    fireEvent.mouseDown(screen.getByTestId("chats-poll-toggle"));
+    fireEvent.click(screen.getByTestId("chats-add"));
+    fireEvent.click(screen.getByTestId("chats-poll-toggle"));
     expect(pollState()).toBeNull();
     fireEvent.change(composer(), {
       target: { value: "Lunch? /poll", selectionStart: 12, selectionEnd: 12 },
@@ -447,16 +418,6 @@ describe("the poll block", () => {
     fireEvent.click(screen.getByTestId("chats-poll-toggle"));
     expect(composer().placeholder).toBe("Ask a question");
     expect(screen.getByLabelText("Message")).toBe(composer());
-  });
-
-  it("makes a new post's question one line that grows while a poll is open", () => {
-    render(<Harness surface="post" initialValue="Lunch?" />);
-    expect(composer().rows).toBe(2);
-    expect(composer().className).toContain("min-h-16");
-    fireEvent.mouseDown(screen.getByTestId("chats-poll-toggle"));
-    expect(composer().rows).toBe(1);
-    expect(composer().className).toContain("field-sizing-content");
-    expect(composer().className).not.toContain("min-h-16");
   });
 
   it("stops a choice at the engine's 200 characters", () => {

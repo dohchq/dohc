@@ -52,6 +52,7 @@ import {
 import { SaveAsFileActions, titleRepeatsFirstLine } from "./PostCard";
 import { WorkLinkText } from "./workReferences";
 import type { ChatsNav } from "./ChatsView";
+import { threadHeading } from "../shell/chatsNav";
 import { buildThreadCommentTree, type ThreadCommentNode } from "./threadCommentTree";
 import { FailedRunLine, failedRunEnd, WaitingLine } from "./ChatThreadPanel";
 import { AS_REPORTED, reportedProduct } from "./reportedAgent";
@@ -494,16 +495,6 @@ export function RunDetails(props: { run: ChatRunRecord; reported?: ChatReportedA
       </span>
     </>
   );
-}
-
-// When a Group post's first message is deleted, the engine titles the post
-// "New chat" unless someone named it. The post is then named for its Group.
-export function threadHeading(nav: Extract<ChatsNav, { level: "thread" }>): string {
-  return nav.channel.kind === "channel" &&
-    nav.thread.openingMessage?.deletedAtMs !== undefined &&
-    nav.thread.title === "New chat"
-    ? `Post in #${nav.channel.name}`
-    : nav.thread.title;
 }
 
 export function BookmarkAction(props: {

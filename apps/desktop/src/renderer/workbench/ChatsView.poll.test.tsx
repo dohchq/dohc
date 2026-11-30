@@ -15,10 +15,6 @@ const decision = {
 };
 
 function openPoll(prefix: string) {
-  if (prefix === "chats-new-thread") {
-    fireEvent.mouseDown(screen.getByTestId(`${prefix}-poll-toggle`));
-    return;
-  }
   fireEvent.click(screen.getByTestId(`${prefix}-add`));
   fireEvent.click(screen.getByTestId(`${prefix}-poll-toggle`));
 }

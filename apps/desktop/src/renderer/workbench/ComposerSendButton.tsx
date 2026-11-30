@@ -29,9 +29,6 @@ export function ComposerSendButton(props: {
   label: string;
   sending: boolean;
   disabled: boolean;
-  // A chat's box sends from a 28px square; a new post sends from a worded
-  // button.
-  shape: "post" | "box";
 }) {
   const slow = useSlowSend(props.sending);
   const hidden = slow ? "invisible" : undefined;
@@ -46,17 +43,9 @@ export function ComposerSendButton(props: {
         aria-busy={slow || undefined}
         data-look={look}
         disabled={props.sending || props.disabled}
-        className={`relative shrink-0 rounded-md border ${LOOK[look]} ${
-          props.shape === "box"
-            ? "grid size-7 place-items-center"
-            : "h-7 px-3 text-[12px] font-medium"
-        }`}
+        className={`relative grid size-7 shrink-0 place-items-center rounded-md border ${LOOK[look]}`}
       >
-        {props.shape === "box" ? (
-          <ArrowUp size={15} strokeWidth={2} aria-hidden className={hidden} />
-        ) : (
-          <span className={hidden}>Post</span>
-        )}
+        <ArrowUp size={15} strokeWidth={2} aria-hidden className={hidden} />
         {slow ? (
           <LoaderCircle
             data-testid={`${props.testId}-pending`}

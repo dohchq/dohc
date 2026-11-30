@@ -10,7 +10,6 @@ function Harness(props: {
   composerId?: string;
   initial?: string;
   composerKey?: string;
-  surface?: "post";
   onSend?: () => void;
 }) {
   const [value, setValue] = useState(props.initial ?? "");
@@ -19,7 +18,6 @@ function Harness(props: {
       <output data-testid="draft">{value}</output>
       <MentionComposer
         key={props.composerKey}
-        surface={props.surface}
         testIdPrefix="chats"
         composerId={props.composerId ?? "chats-composer"}
         value={value}
@@ -158,16 +156,6 @@ describe("MentionComposer files", () => {
 
     expect(onAddFiles).toHaveBeenCalledWith(expect.any(Function), undefined);
     expect(added()).toEqual(["notes.txt"]);
-  });
-
-  it("opens the picker from a new post's paperclip with the keyboard", async () => {
-    const onAddFiles = vi.fn<AddMessageFiles>(async () => {});
-    render(<Harness surface="post" onAddFiles={onAddFiles} />);
-    await userEvent.click(screen.getByTestId("chats-composer"));
-    await userEvent.tab();
-    expect(document.activeElement).toBe(screen.getByTestId("chats-add-files"));
-    await userEvent.keyboard("{Enter}");
-    expect(onAddFiles).toHaveBeenCalledWith(expect.any(Function), undefined);
   });
 
   it("links nothing from a retry that ends after the message was sent", async () => {
