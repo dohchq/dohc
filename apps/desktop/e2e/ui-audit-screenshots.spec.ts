@@ -158,6 +158,23 @@ Created doc,860,0.18
 Invited agent,340,0.07
 `;
 
+const LONG_FOLDER = "Kyoto spring trip working notes and drafts from every planning call";
+const DAY_TITLES = Array.from(
+  { length: 40 },
+  (_, day) =>
+    `Day ${day + 1} Arashiyama bamboo grove, Tenryu-ji garden and the slow river walk back to the station`,
+);
+const LONG_NAMED_PAGES = [
+  {
+    path: `${LONG_FOLDER}/Every day of the Kyoto trip, with bookings, tickets and the open questions.md`,
+    contents: `# Every day\n\n${DAY_TITLES.map((title) => `- [[${title}]]`).join("\n")}\n`,
+  },
+  ...DAY_TITLES.map((title, day) => ({
+    path: `${LONG_FOLDER}/${title}.md`,
+    contents: `# ${title}\n\n${day > 0 ? `After [[${DAY_TITLES[day - 1]}]].` : "The first day."}\n`,
+  })),
+];
+
 async function shot(page: Page, fileName: string): Promise<void> {
   if (!activeCapture) throw new Error("UI audit capture is not active");
   if (activeCapture.shots.some((shot) => shot.name === fileName)) {
@@ -439,6 +456,64 @@ test("@ui-audit capture baseline screenshots", async () => {
     const review = page.getByTestId("app-publication-dialog");
     await expect(review.getByTestId("app-publication-approve")).toBeEnabled({ timeout: 20_000 });
     await shoot(page, "31-app-review");
+    await page.keyboard.press("Escape");
+    await expect(review).toHaveCount(0);
+
+    await writeWorkspaceFiles(temp, [
+      {
+        path: "Broken app/app.publish.json",
+        contents: `${JSON.stringify({ version: 1, entryPath: "src/App.tsx" })}\n`,
+      },
+      { path: "Broken app/src/App.tsx", contents: "export {};\n" },
+    ]);
+    const brokenApp = page.locator('[data-testid="sites-row"][data-root="Broken app"]');
+    await expect(brokenApp).toBeVisible({ timeout: 20_000 });
+    await brokenApp.click();
+    await page.locator('[data-testid="app-view-review"]:visible').click({ timeout: 20_000 });
+    await expect(review.getByTestId("app-access-retry")).toBeVisible({ timeout: 20_000 });
+    await shoot(page, "34-app-review-failed");
+    await page.keyboard.press("Escape");
+    await expect(review).toHaveCount(0);
+
+    await revealExplorerPath(page, "README.md");
+    await explorerRow(page, "README.md").click();
+    await page.getByTestId(activityPin("graph")).click();
+    await expect(page.getByTestId("graph-file-row")).toHaveCount(1, { timeout: 10_000 });
+    await expect(page.getByTestId("graph-canvas")).toHaveAttribute("data-settled", "true", {
+      timeout: 10_000,
+    });
+    await shoot(page, "35-graph-one");
+
+    await writeWorkspaceFiles(temp, LONG_NAMED_PAGES);
+    await page.getByTestId("graph-open-tab").click();
+    const graphPage = page.locator('[data-testid="graph-view"][data-variant="page"]');
+    await expect(graphPage.getByTestId("graph-doc-count")).toContainText(/^[4-9]\d items/, {
+      timeout: 20_000,
+    });
+    await expect(graphPage.getByTestId("graph-canvas")).toHaveAttribute("data-settled", "true", {
+      timeout: 20_000,
+    });
+    await shoot(page, "36-graph-many");
+
+    await page.keyboard.press("ControlOrMeta+p");
+    await page.keyboard.type("arashiyama");
+    await expect(page.getByTestId("quick-open").getByRole("option").first()).toBeVisible();
+    await shoot(page, "37-quick-open-long");
+    await page.keyboard.press("Escape");
+
+    await page.keyboard.press("ControlOrMeta+k");
+    const third = page.getByTestId("command-palette").getByRole("option").nth(2);
+    const box = await third.boundingBox();
+    if (!box) throw new Error("the third command has no box");
+    await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2, { steps: 4 });
+    await page.keyboard.press("ArrowUp");
+    await page.keyboard.press("ArrowUp");
+    await expect(page.getByTestId("command-palette").getByRole("option").first()).toHaveAttribute(
+      "aria-selected",
+      "true",
+    );
+    await shoot(page, "38-command-palette-pointer");
+    await page.keyboard.press("Escape");
     if (git(["rev-parse", "HEAD"]) !== captureCommit || git(["status", "--porcelain"]) !== "") {
       throw new Error("the worktree changed during the UI audit capture");
     }
