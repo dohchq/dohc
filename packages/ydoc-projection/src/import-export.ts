@@ -1265,6 +1265,14 @@ export function serializeRichdocBody(root: JSONContent): string {
     return opaque[0] + kept + opaque[1];
   };
 
+  let cellBreak: string | undefined;
+  const markCellBreaks = (node: JSONContent): JSONContent => {
+    if (!node.text?.includes(GFM_TABLE_CELL_BLOCK_SEPARATOR)) return node;
+    if (node.marks?.some((mark) => mark.type === "code")) return node;
+    cellBreak ??= reserveToken("BREAK");
+    return { ...node, text: node.text.replaceAll(GFM_TABLE_CELL_BLOCK_SEPARATOR, cellBreak) };
+  };
+
   function visit(node: JSONContent, insideTableCell = false, parentType = ""): JSONContent {
     if (node.type === "table" && node.content?.length) {
       return {
@@ -1334,6 +1342,7 @@ export function serializeRichdocBody(root: JSONContent): string {
           ];
         }
       }
+      if (insideTableCell) content = content.map(markCellBreaks);
       if (formatted) content = holdTypedSyntax(content);
       content = renderInlineCodeRuns(
         content,
@@ -1391,6 +1400,7 @@ export function serializeRichdocBody(root: JSONContent): string {
       ([whitespace, sentinel]) => [sentinel, whitespace === " " ? "&#32;" : "&#9;"] as const,
     ),
     ...heldCharacters,
+    ...(cellBreak ? [[cellBreak, GFM_TABLE_CELL_BLOCK_SEPARATOR] as const] : []),
     ...[...opaque, ...scope, ...starred.bold, ...starred.italic].map(
       (marker) => [marker, ""] as const,
     ),
