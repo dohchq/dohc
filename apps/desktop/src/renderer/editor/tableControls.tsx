@@ -1684,8 +1684,7 @@ function buildTableControlDecorations(
 }
 
 // Only the tables an edit changed get their controls again. The others keep
-// theirs, moved by the edit's mapping. An edited table keeps its number cells'
-// alignment while the same cells still hold numbers.
+// theirs, moved by the edit's mapping.
 function updateTableControlDecorations(
   old: DecorationSet,
   before: PMNode,
@@ -1725,8 +1724,6 @@ function numberCellDecoration(cell: Span): Decoration {
   return Decoration.node(cell.from, cell.to, NUMBER_CELL, { numberCell: true });
 }
 
-/** The cells of a table's number columns. A cell that spans columns counts
- * only when every column it spans holds numbers. */
 function numberCells(node: PMNode, pos: number): Span[] {
   if (isUnevenTable(node)) return [];
   const map = TableMap.get(node);
