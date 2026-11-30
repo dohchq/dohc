@@ -677,6 +677,27 @@ describe("groupTimeline", () => {
         unattributed("m1", "Itinerary/d.md", { origin: "local-file" }),
       ]).map((group) => group.moments.map((entry) => entry.id)),
     ).toEqual([["m4", "m3"], ["m2"], ["m1"]]);
+    expect(
+      groupEngineMoments([
+        edit("m3", "trip/a.md", 0),
+        edit("m2", "trip/b.md", 3),
+        edit("m1", "trip/c.md", 6),
+      ]).map((group) => group.moments.map((entry) => entry.id)),
+    ).toEqual([["m3", "m2"], ["m1"]]);
+    expect(
+      groupTimeline(
+        [edit("m3", "trip/a.md", 0), edit("m2", "trip/b.md", 1), edit("m1", "trip/b.md", 2)].map(
+          (entry) => ({ kind: "file" as const, moment: entry }),
+        ),
+      ).map((item) =>
+        item.kind === "files"
+          ? [item.group.run ?? false, item.group.moments.map((entry) => entry.id)]
+          : null,
+      ),
+    ).toEqual([
+      [false, ["m3"]],
+      [true, ["m2", "m1"]],
+    ]);
   });
 
   it("shows same-millisecond moments in the order it is given", () => {

@@ -526,6 +526,10 @@ describe("History timeline changes", () => {
     const toggle = screen.getByTestId("engine-moment-group-toggle");
     expect(toggle.textContent).toMatch(/^Edited in dohc3 filesItinerary/);
     expect(toggle.lastElementChild!.tagName).toBe("TIME");
+    fireEvent.click(toggle);
+    expect(
+      screen.getAllByTestId("engine-moment-open").map((row) => row.querySelector("time") !== null),
+    ).toEqual([true, true, true]);
     cleanup();
 
     const maya = {

@@ -326,7 +326,7 @@ export function EngineMomentDiffPage({
     if (!diffMoment) return null;
     const sides = momentDiffSides(diffMoment);
     // Properties show by name, and the text below them keeps its file's line numbers.
-    const properties = momentProperties(sides.before, sides.after);
+    const properties = momentProperties(diffMoment.path, sides.before, sides.after);
     const { before, after } = properties;
     const textChanged = before.body !== after.body;
     const diff = computeTextDiff(before.body, after.body, 800);

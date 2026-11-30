@@ -366,7 +366,6 @@ function continuesBurst(newer: EngineMomentRecord, older: EngineMomentRecord): b
       ? unclaimed(newer) && unclaimed(older)
       : author === soleAuthorKey(older)) &&
     engineMomentSourceLabel(newer) === engineMomentSourceLabel(older) &&
-    newer.recordedAtMs - older.recordedAtMs <= BURST_GAP_MS &&
     dayKey(newer.recordedAtMs) === dayKey(older.recordedAtMs)
   );
 }
@@ -484,6 +483,8 @@ export function groupTimeline(loaded: readonly TimelineEntry[]): TimelineItem[] 
       (previous.group.burst === true ||
         (previous.group.moments.length === 1 && previous.group.agentRunId === undefined)) &&
       !startsPass &&
+      !(next?.kind === "file" && continuesRun(moment, next.moment)) &&
+      previous.group.moments[0]!.recordedAtMs - moment.recordedAtMs <= BURST_GAP_MS &&
       continuesBurst(previous.group.moments[previous.group.moments.length - 1]!, moment)
     ) {
       previous.group.moments.push(moment);
@@ -1036,8 +1037,8 @@ export function HistoryRow(props: {
   moment: EngineMomentRecord;
   // One file's History leaves the file's name out and dates each row.
   context: "workspace" | "file";
-  // A file in a multi-file pass, or an earlier edit in a run.
-  nested?: "pass" | "run";
+  // A file in a multi-file pass or a burst, or an earlier edit in a run.
+  nested?: "pass" | "burst" | "run";
   selected?: boolean;
   fold?: {
     count: number;
@@ -1083,7 +1084,7 @@ export function HistoryRow(props: {
     return (
       <>
         <button {...shared} className={`${ONE_LINE} ${rowTone(selected)}`}>
-          {nested === "pass" ? (
+          {nested !== "run" ? (
             <span className="flex min-w-0 flex-1 items-center gap-2">
               <span className="min-w-0 max-w-[70%] shrink-0 truncate text-ink">
                 {fileDisplayName(moment.path)}
@@ -1102,10 +1103,10 @@ export function HistoryRow(props: {
           <ContentMark moment={moment} />
           {/* A pass's files share their group's time. Most passes change
               files, so only a rename or a delete says what it did. */}
-          {nested === "pass" && moment.operation !== "write" ? (
+          {nested !== "run" && moment.operation !== "write" ? (
             <span className="shrink-0 text-[12px] text-subtle">{engineOperationLabel(moment)}</span>
           ) : null}
-          {nested === "run" ? time(WHEN) : null}
+          {nested === "pass" ? null : time(WHEN)}
         </button>
         {description}
       </>
@@ -1353,7 +1354,7 @@ function GroupRow(props: {
               key={moment.id}
               moment={moment}
               context="workspace"
-              nested="pass"
+              nested={group.burst ? "burst" : "pass"}
               selected={moment.id === props.openMomentId}
               onOpen={props.onOpenMoment}
             />
