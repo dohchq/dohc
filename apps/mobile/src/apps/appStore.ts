@@ -188,7 +188,7 @@ export interface WorkspaceApps {
   ): Promise<void>;
   /** The app, and each other approved copy the last catalog lists for its root folder unless it is a Member app. */
   copiesToRevoke(app: RevokedApp): readonly string[];
-  /** Revokes the app, and each other approved copy a fresh catalog read lists for its root folder, as `copiesToRevoke`. */
+  /** Revokes the app, then each other approved copy a fresh catalog read lists for its root folder, as `copiesToRevoke`. */
   revoke(app: RevokedApp): Promise<void>;
   /**
    * Opens the app in the runner, unless this build can't run apps. Resolves whether it showed. Once `leaving` aborts,
@@ -399,10 +399,12 @@ export function createWorkspaceApps(options: {
     async revoke(app) {
       clearReviews();
       runner.end(mine(app.publicationId));
-      const ids = copiesToRevoke(app, app.member ? [] : await operations.list());
-      runner.end((scope) => ids.some((id) => mine(id)(scope)));
       try {
-        for (const id of ids) await operations.revoke(id);
+        await operations.revoke(app.publicationId);
+        if (app.member) return;
+        const siblings = copiesToRevoke(app, await operations.list()).slice(1);
+        runner.end((scope) => siblings.some((id) => mine(id)(scope)));
+        for (const id of siblings) await operations.revoke(id);
       } finally {
         clearReviews();
         if (isLive()) await refresh();

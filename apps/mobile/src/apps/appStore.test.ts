@@ -322,6 +322,11 @@ describe("teardown", () => {
     const member = await revoked(memberVersion(D, "current", true), done);
     expect(member.sent).toEqual([D]);
     expect(member.readAfter).toBe(true);
+    const unread = setup();
+    unread.server.on("POST", "/sync/ws-1/ops/apps", { status: 503 });
+    unread.server.on("POST", "/sync/ws-1/ops/appRevoke", done);
+    await expect(unread.apps.revoke(owned)).rejects.toThrow();
+    expect(unread.server.paths()).toContain("POST /sync/ws-1/ops/appRevoke");
     expect(await revoked(owned, done, { status: 503 })).toEqual({
       outcome: "failed",
       sent: [A, B],
