@@ -37,6 +37,9 @@ describe("momentProperties", () => {
       changes: [{ key: "amount", before: "-0.0", after: "0" }],
       unchanged: false,
     });
+    expect(
+      momentProperties("Books/Ledger.md", amount('"42\u2003"'), amount("42")).changes,
+    ).toHaveLength(1);
   });
 
   it("reads properties in .markdown files too", () => {

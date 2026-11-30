@@ -1,11 +1,15 @@
-import { frontmatterValueFlowYaml, leadingFrontmatter } from "@dohc/ydoc-projection/frontmatter";
+import {
+  frontmatterValueFlowYaml,
+  frontmatterValueYaml,
+  leadingFrontmatter,
+} from "@dohc/ydoc-projection/frontmatter";
 import { isRecordId } from "@dohc/workspace-contracts/collection-values";
 import { frontmatterEntries } from "../markdown/frontmatter";
 import { splitDiffLines } from "./unifiedDiff";
 
 export type PropertyChange = { key: string; before: string | null; after: string | null };
 
-type Property = { shown: string; typed: string };
+type Property = { shown: string; typed: string; exact: string };
 
 type Side = {
   properties: Map<string, Property>;
@@ -29,6 +33,7 @@ function readSide(path: string, text: string | undefined): Side {
     properties.set(entry.key, {
       shown: entry.value,
       typed: frontmatterValueFlowYaml(entry.rawValue),
+      exact: frontmatterValueYaml(entry.rawValue),
     });
   }
   const rest = text.slice(block.text.length);
@@ -42,7 +47,7 @@ function readSide(path: string, text: string | undefined): Side {
 }
 
 function changeOf(key: string, from: Property | undefined, to: Property | undefined) {
-  if (from?.typed === to?.typed) return null;
+  if (from?.exact === to?.exact) return null;
   const sameWords = from !== undefined && to !== undefined && from.shown === to.shown;
   return {
     key,
