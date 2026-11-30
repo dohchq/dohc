@@ -43,7 +43,7 @@ test("a workspace shows engine moments and restores a file end-to-end", async ()
       '[data-testid="engine-moment-open"][data-moment-path="notes/plan.md"]',
     );
     await expect(momentRow.first()).toBeVisible();
-    await expect(momentRow.first()).toContainText("plan.mdnotes");
+    await expect(momentRow.first()).toContainText("plannotes");
     await expect(page.getByTestId("history-list")).toHaveCount(0);
 
     await writeWorkspaceFiles(temp, [{ path: "notes/plan.md", contents: "second draft\n" }]);
@@ -73,7 +73,7 @@ test("a workspace shows engine moments and restores a file end-to-end", async ()
     await expect(
       page
         .locator('[data-testid="engine-moment-open"]')
-        .filter({ hasText: "Restored notes/plan.md" })
+        .filter({ hasText: "Restored notes/plan" })
         .first(),
     ).toBeVisible();
 
@@ -144,7 +144,7 @@ test("History lists the first document of a new workspace while it is open", asy
     await openHistoryView(page);
     await expect(
       page.locator('[data-testid="engine-moment-open"][data-moment-path="Plan.md"]').first(),
-    ).toContainText("Plan.md");
+    ).toContainText("Plan");
     await expect(editor).toBeVisible();
   } finally {
     await cleanupDesktopWorkspace(desktop, temp);

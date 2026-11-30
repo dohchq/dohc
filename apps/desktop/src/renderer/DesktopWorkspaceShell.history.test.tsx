@@ -365,7 +365,7 @@ describe("history page", () => {
     await user.click(await screen.findByTestId("engine-diff-restore-file"));
     const toast = await screen.findByTestId("workspace-shell-error");
     const tab = screen.getByTestId("tab-dohc://moment-diff/m-1");
-    expect(tab.textContent).toContain("Diff: plan.md");
+    expect(tab.textContent).toContain("Diff: plan");
 
     broken = true;
     act(() => {
@@ -655,7 +655,7 @@ describe("history page", () => {
     renderShell(bridge);
 
     const treeRows = await screen.findAllByTestId("tree-row");
-    await user.click(treeRows.find((row) => row.textContent?.includes("a.md"))!);
+    await user.click(treeRows.find((row) => row.dataset.path === "a.md")!);
     await screen.findByTestId("tab-a.md");
     await user.click(screen.getByTestId("activity-history"));
     expect(await screen.findByText("Wrote the plan")).toBeTruthy();

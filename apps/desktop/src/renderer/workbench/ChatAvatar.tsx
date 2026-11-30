@@ -1,5 +1,6 @@
 import { useSyncExternalStore, type ReactNode } from "react";
-import { Link2, Plug, Sparkles, Zap } from "lucide-react";
+import { Link2, Plug, Zap } from "lucide-react";
+import { AgentGlyph } from "../ui/KindGlyph";
 import type { ActorPresentation } from "../../ipc/bridgeContract";
 import { agentTextClass, presentationClasses, subscribePresentation } from "./actorPresentation";
 
@@ -99,7 +100,7 @@ export function ChatAvatar(props: {
           props.className ?? ""
         }`}
       >
-        <Sparkles size={ICON[size]} strokeWidth={1.9} aria-hidden />
+        <AgentGlyph size={ICON[size]} strokeWidth={1.9} aria-hidden />
       </span>
     );
   }
@@ -133,7 +134,7 @@ export function ChatAvatar(props: {
   const agent = kind === "agent";
   // A share's agent post is "unknown": it takes the plug as well.
   const plug = agent ? props.presentation.connected : undefined;
-  const Mark = plug ? Plug : Sparkles;
+  const Mark = plug ? Plug : AgentGlyph;
   return (
     <span
       aria-hidden

@@ -96,9 +96,9 @@ describe("application menu template", () => {
       ["File", "Close tab", "CommandOrControl+W"],
       ["View", "Command palette", "CommandOrControl+Shift+P"],
       ["View", "Go to", "CommandOrControl+P"],
-      ["View", "New editor group right", "CommandOrControl+\\"],
-      ["View", "Toggle sidebar", "CommandOrControl+B"],
-      ["View", "Toggle About", "CommandOrControl+Alt+B"],
+      ["View", "Split right", "CommandOrControl+\\"],
+      ["View", "Show or hide sidebar", "CommandOrControl+B"],
+      ["View", "Show or hide About", "CommandOrControl+Alt+B"],
       ["Go", "Settings", "CommandOrControl+,"],
     ] as const) {
       const item = items(template, menu).find((i) => i.label === label);
@@ -107,19 +107,17 @@ describe("application menu template", () => {
     }
   });
 
-  it("routes New editor group right through the native application menu", () => {
+  it("routes Split right through the native application menu", () => {
     const { template, sendCommand } = build(false, "darwin");
     const fakeWindow = { id: 8 };
-    const moveToGroup = items(template, "View").find(
-      (entry) => entry.label === "New editor group right",
-    );
+    const moveToGroup = items(template, "View").find((entry) => entry.label === "Split right");
     (moveToGroup?.click as (a: unknown, b: unknown) => void)(undefined, fakeWindow);
     expect(sendCommand).toHaveBeenCalledWith(fakeWindow, "new-editor-group-right");
   });
 
   it.each([
-    ["Toggle About", "toggle-about", "CommandOrControl+Alt+B"],
-    ["Chats", "show-chats", undefined],
+    ["Show or hide About", "toggle-about", "CommandOrControl+Alt+B"],
+    ["Show Chats", "show-chats", undefined],
   ] as const)("routes %s through the native application menu", (label, id, accelerator) => {
     const { template, sendCommand } = build(false, "darwin");
     const fakeWindow = { id: 6 };

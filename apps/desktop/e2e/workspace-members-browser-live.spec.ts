@@ -174,7 +174,7 @@ test("@members-browser-live a member at Edit types in a page in the browser and 
     }
     await joined.getByRole("link").first().click({ timeout: 30_000 });
     const files = sam.getByRole("navigation", { name: "Workspace files" });
-    await files.getByRole("treeitem", { name: "plan.md" }).click();
+    await files.getByRole("treeitem", { name: "plan" }).click();
     const browserEditor = sam.getByRole("textbox", { name: "Shared file editor", exact: true });
     await expect(browserEditor).toHaveAttribute("contenteditable", "true", { timeout: 180_000 });
     await expect(browserEditor).toContainText("The member writes here.");

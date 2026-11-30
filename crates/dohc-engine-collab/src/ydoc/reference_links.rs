@@ -17,7 +17,7 @@ impl Ydoc {
         {
             return false;
         }
-        let normalized = body_source.replace("\r\n", "\n");
+        let normalized = with_line_feeds(body_source);
         let mut definitions = BTreeMap::new();
         let mut reference_paragraphs = Vec::new();
         for block in normalized.split("\n\n") {

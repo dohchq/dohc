@@ -20,7 +20,7 @@ export function observeDocumentOpen({ name, marker, timeoutMs = 120000 }) {
         activationMs = event.timeStamp;
       if (
         clickMs === null &&
-        event.target.closest('[role="treeitem"]')?.textContent?.includes(name)
+        event.target.closest('[role="treeitem"]')?.getAttribute("data-path") === name
       ) {
         clickMs = event.timeStamp;
         if (!event.isTrusted) finish(Error("Untrusted document-open trigger"));
@@ -260,7 +260,7 @@ export async function measurePackagedDocument({
     });
     const observe = page.evaluate(observeDocumentOpen, { name, marker: "Measured text" });
     void observe.catch(() => {});
-    await page.getByTestId("file-tree").getByRole("treeitem", { name, exact: true }).click();
+    await page.getByTestId("file-tree").locator(`[role="treeitem"][data-path="${name}"]`).click();
     // Match the ordinary editor's explicit read -> edit transition.
     await page.waitForFunction(
       () =>

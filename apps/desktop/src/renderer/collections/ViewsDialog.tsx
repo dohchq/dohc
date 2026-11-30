@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { CalendarDays, SquareKanban, Table2, X } from "lucide-react";
+import { CalendarDays, SquareKanban, Table, X } from "lucide-react";
 import { isComposingKey } from "../ui/keys";
 import type { CollectionSchema, ViewDefinition, ViewKind } from "@dohc/workspace-contracts";
 import { Overlay } from "../Overlay";
@@ -31,8 +31,8 @@ const VIEW_KIND_LABELS: Record<ViewKind, string> = {
   board: "Board",
   calendar: "Calendar",
 };
-const VIEW_KIND_ICONS: Record<ViewKind, typeof Table2> = {
-  table: Table2,
+const VIEW_KIND_ICONS: Record<ViewKind, typeof Table> = {
+  table: Table,
   board: SquareKanban,
   calendar: CalendarDays,
 };

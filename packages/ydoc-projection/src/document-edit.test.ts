@@ -243,6 +243,17 @@ describe("documentCreateUpdate", () => {
       expect(() => documentCreateUpdate(state(new Y.Doc()), markdown, open)).not.toThrow();
     },
   );
+
+  test.each(["a\r&#32;b", "- a\r\tb"])(
+    "reads a lone carriage return as a file import does: %j",
+    (markdown) => {
+      const doc = new Y.Doc();
+      Y.applyUpdate(doc, documentCreateUpdate(state(doc), markdown, open)!);
+      expect(getDohcYDocBodyFragment(doc).toJSON()).toEqual(
+        getDohcYDocBodyFragment(markdownToYDoc(markdown)).toJSON(),
+      );
+    },
+  );
 });
 
 describe("an edit merged with a person typing", () => {

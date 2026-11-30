@@ -2137,9 +2137,8 @@ impl Ydoc {
                     Some(prefix) => frontmatter_yaml::source(prefix, &frontmatter, uses_crlf)?,
                     None => None,
                 };
-                let normalized_body = uses_crlf.then(|| body.replace("\r\n", "\n"));
-                let normalized_body =
-                    normalize_list_tabs(normalized_body.as_deref().unwrap_or(body), reading);
+                let line_fed = with_line_feeds(body);
+                let normalized_body = normalize_list_tabs(&line_fed, reading);
                 let (blocks, refused) = parse_markdown_blocks_checked(&normalized_body, reading);
                 let format_one_fold = sequence_roots.is_none() && fold == FileFold::Strict;
                 if refused || (format_one_fold && refused_fold_item_bodies(&blocks)) {
@@ -3029,7 +3028,7 @@ enum MarkdownReading {
 fn markdown_reads_alike(source: &str, projection: &str, reading: MarkdownReading) -> bool {
     let normalize = |markdown: &str, reading| {
         let (_, _, body) = split_markdown_frontmatter(markdown);
-        let body = body.replace("\r\n", "\n");
+        let body = with_line_feeds(body).into_owned();
         if reading == MarkdownReading::ProjectedSource || !body.contains('\t') {
             body
         } else {
@@ -3632,6 +3631,14 @@ fn split_markdown_frontmatter(
     }
 }
 
+fn with_line_feeds(body: &str) -> std::borrow::Cow<'_, str> {
+    if body.contains('\r') {
+        body.replace("\r\n", "\n").replace('\r', "\n").into()
+    } else {
+        body.into()
+    }
+}
+
 #[cfg(test)]
 fn parse_markdown_blocks(body: &str, reading: MarkdownReading) -> Vec<MdBlock<'_>> {
     parse_markdown_blocks_checked(body, reading).0
@@ -4064,7 +4071,7 @@ fn outside_markdown_allowlist(markdown: &str) -> Option<bool> {
                 }
                 if let Some(&(at, column)) = stack.last() {
                     if indent > at {
-                        if !matches!(indent - at, 2 | 4) || indent < column {
+                        if !(matches!(indent - at, 2 | 4) || indent == column) || indent < column {
                             return false;
                         }
                     } else {
@@ -4118,7 +4125,7 @@ fn outside_markdown_allowlist(markdown: &str) -> Option<bool> {
     }
 
     let (_, _, body) = split_markdown_frontmatter(markdown);
-    let body = body.replace("\r\n", "\n");
+    let body = with_line_feeds(body);
     let normalized = normalize_list_tabs(&body, MarkdownReading::Source);
     let (blocks, mut refused) = parse_markdown_blocks_checked(&normalized, MarkdownReading::Source);
     let mut item_blocks = refused_fold_item_bodies(&blocks);
@@ -4399,8 +4406,6 @@ fn parse_markdown_blocks_at<'src>(
                 }
                 index += 1;
             }
-            // marked also ends a line at a lone carriage return.
-            *refused |= lines[start..index].iter().any(|line| line.contains('\r'));
             let mut content = lines[start..index]
                 .iter()
                 .map(|line| {

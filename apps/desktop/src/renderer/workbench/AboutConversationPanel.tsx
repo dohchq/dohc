@@ -1,5 +1,5 @@
 import type { ChatLinksPage } from "@dohc/workspace-contracts/chat-links";
-import { fileKindForPath } from "@dohc/workspace-contracts/kinds";
+import { fileDisplayName, fileKindForPath } from "@dohc/workspace-contracts/kinds";
 import { Link2Off } from "lucide-react";
 import {
   Fragment,
@@ -12,7 +12,7 @@ import {
   type RefObject,
 } from "react";
 import { withErrorWords } from "../../ipc/errorWords";
-import { basenameOf, dirnameOf } from "../path";
+import { dirnameOf } from "../path";
 import { RetryRow } from "../ui/controls";
 import { KindGlyph } from "../ui/KindGlyph";
 import { SkeletonLines } from "../ui/SkeletonRows";
@@ -313,7 +313,7 @@ const MentionedFileList = memo(function MentionedFileList(props: {
 // named as one in words, as a sentence elsewhere says "Paused by agent".
 function MentionedFileRow(props: { file: MentionedFile; onOpen: () => void }) {
   const { file } = props;
-  const name = basenameOf(file.path);
+  const name = fileDisplayName(file.path);
   const dir = dirnameOf(file.path);
   return (
     <button

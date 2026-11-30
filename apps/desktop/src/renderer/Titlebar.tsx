@@ -1,4 +1,5 @@
 import { shortcutText } from "../shortcuts/shortcutRegistry";
+import { COMMAND_ROWS } from "./commands/commandRows";
 import { desktopPins } from "../testPins";
 import { DohcMark } from "@dohc/brand";
 import {
@@ -450,7 +451,7 @@ export function Titlebar(props: {
               {props.primarySidebar ? (
                 <LayoutToggle
                   testId="titlebar-primary-sidebar"
-                  label="Toggle sidebar"
+                  label={COMMAND_ROWS["toggle-sidebar"].label}
                   pressed={props.primarySidebar.visible}
                   onClick={props.primarySidebar.onToggle}
                   Icon={PanelLeft}
@@ -459,7 +460,7 @@ export function Titlebar(props: {
               {props.aboutSidebar ? (
                 <LayoutToggle
                   testId={desktopPins.titlebarAboutSidebar}
-                  label="Toggle About"
+                  label={COMMAND_ROWS["toggle-about"].label}
                   pressed={props.aboutSidebar.visible}
                   onClick={props.aboutSidebar.onToggle}
                   Icon={PanelRight}

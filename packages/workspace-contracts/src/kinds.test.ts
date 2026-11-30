@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { FILE_KIND_RECORDS, fileKindForPath } from "./kinds";
+import { FILE_KIND_RECORDS, fileDisplayName, fileKindForPath } from "./kinds";
 
 describe("file kind records", () => {
   it("gives each extension one display owner", () => {
@@ -19,7 +19,7 @@ describe("file kind records", () => {
   it("provides opening, action and reference metadata for every file kind", () => {
     for (const [kind, record] of Object.entries(FILE_KIND_RECORDS)) {
       expect(record.displayKind).toBe(kind);
-      expect(record.displayNameRule).toBe("basename");
+      expect(record.displayNameRule).toBe(kind === "markdown" ? "stem" : "basename");
       expect(record.opens.surface).toBe("tab");
       expect(record.reference.shape).toBe("workspace-path");
       expect(record.actions).toContain("open");
@@ -124,4 +124,16 @@ describe("file kind records", () => {
       });
     },
   );
+});
+
+describe("fileDisplayName", () => {
+  it("drops a Document's extension and keeps every other file's whole name", () => {
+    expect(fileDisplayName("Trip/Plan.md")).toBe("Plan");
+    expect(fileDisplayName("Notes.MARKDOWN")).toBe("Notes");
+    expect(fileDisplayName("v1.2 notes.md")).toBe("v1.2 notes");
+    expect(fileDisplayName(".md")).toBe(".md");
+    expect(fileDisplayName("Trip/Budget.csv")).toBe("Budget.csv");
+    expect(fileDisplayName("Sketch.excalidraw")).toBe("Sketch.excalidraw");
+    expect(fileDisplayName("Trip/Photos")).toBe("Photos");
+  });
 });

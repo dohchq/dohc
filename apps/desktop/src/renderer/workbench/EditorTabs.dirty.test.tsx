@@ -35,7 +35,7 @@ function strip(
 
 const tabOf = (path: string) => screen.getByTestId(editorTabTestId(path));
 const closeOf = (path: string) =>
-  within(tabOf(path)).getByRole("button", { name: `Close ${path}` });
+  within(tabOf(path)).getByRole("button", { name: `Close ${path.replace(/\.md$/u, "")}` });
 const classes = (el: Element) => el.className.split(/\s+/);
 
 describe("EditorTabs unsaved dot", () => {

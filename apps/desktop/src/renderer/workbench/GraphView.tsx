@@ -37,6 +37,7 @@ import { bridge } from "../bridge";
 import { isChatMentionPageChanged, refusalCode } from "../../ipc/errorWords";
 import { ipcErrorMessage } from "../ipcError";
 import { EmptyState, IconButton, RetryRow } from "../ui/controls";
+import { sharedNameFolders } from "../path";
 import { GROUP_HUES, GraphCanvas, LINK_STYLE } from "./GraphCanvas";
 import type { ApprovalSurge, CanvasNode, GraphLink } from "./GraphCanvas";
 import { APPROVAL_SURGE_MS } from "./graphVisuals";
@@ -116,7 +117,9 @@ type GraphViewModel = {
 
 function matchesSearch(node: GraphNode, query: string): boolean {
   return (
-    node.title.toLocaleLowerCase().includes(query) || node.path.toLocaleLowerCase().includes(query)
+    node.title.toLocaleLowerCase().includes(query) ||
+    node.path.toLocaleLowerCase().includes(query) ||
+    (node.kind === "file" && !!node.indexTitle?.toLocaleLowerCase().includes(query))
   );
 }
 
@@ -266,11 +269,7 @@ function groupsFor(model: GraphViewModel, groups: GraphSettingsValue["groups"]):
     return result;
   }
   model.sources.forEach((node, i) => {
-    const title = node.title.toLocaleLowerCase(),
-      path = node.path.toLocaleLowerCase();
-    const match = queries.find(
-      (group) => title.includes(group.query) || path.includes(group.query),
-    );
+    const match = queries.find((group) => matchesSearch(node, group.query));
     if (match) result[i] = match.hue;
   });
   return result;
@@ -314,6 +313,18 @@ function useDelayed(active: boolean): boolean {
 const markTone = (hue: number, active = false) =>
   hue >= 0 ? HUE_TEXT[GROUP_HUES[hue]!] : active ? "text-ink" : "text-subtle";
 
+function useGraphFolders(model: GraphViewModel): ReadonlyMap<string, string> {
+  return useMemo(
+    () =>
+      sharedNameFolders(
+        model.sources.flatMap((node) =>
+          node.kind === "file" ? [{ path: node.path, name: node.title }] : [],
+        ),
+      ),
+    [model],
+  );
+}
+
 function GraphRows(props: {
   model: GraphViewModel;
   groups: Int16Array;
@@ -322,6 +333,7 @@ function GraphRows(props: {
   onFocusNode: (index: number) => void;
   onPointNode: (index: number) => void;
 }) {
+  const folders = useGraphFolders(props.model);
   // Rows keep their places: sorted by title, never by which page is open.
   const order = useMemo(
     () =>
@@ -410,7 +422,15 @@ function GraphRows(props: {
                 shape={SHAPES[graphKind(node)]}
                 className={markTone(props.groups[index] ?? -1, active)}
               />
-              <span className="min-w-0 flex-1 truncate">{node.title}</span>
+              <span className="min-w-0 flex-1 truncate">
+                {node.title}
+                {folders.get(node.path) ? (
+                  <>
+                    {" "}
+                    <span className="ml-1 text-[12px] text-subtle">{folders.get(node.path)}</span>
+                  </>
+                ) : null}
+              </span>
               <span className="text-[12px] tabular-nums text-subtle">
                 {props.model.nodes[index]!.degree.toLocaleString()}
               </span>
@@ -430,6 +450,7 @@ function GraphSearch(props: {
   onOpen: (node: GraphNode) => void;
   onPointNode: (index: number) => void;
 }) {
+  const folders = useGraphFolders(props.model);
   const [open, setOpen] = useState(false);
   const [active, setActive] = useState(0);
   const matches = useMemo(
@@ -527,7 +548,15 @@ function GraphSearch(props: {
                 shape={node.shape}
                 className={markTone(props.groups[index] ?? -1, activeMatch?.index === index)}
               />
-              <span className="min-w-0 flex-1 truncate">{node.title}</span>
+              <span className="min-w-0 flex-1 truncate">
+                {node.title}
+                {folders.get(node.path) ? (
+                  <>
+                    {" "}
+                    <span className="ml-1 text-[12px] text-subtle">{folders.get(node.path)}</span>
+                  </>
+                ) : null}
+              </span>
               <span className="text-[12px] tabular-nums text-subtle">
                 {node.degree.toLocaleString()}
               </span>

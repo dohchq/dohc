@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
-import { CalendarDays, SquareKanban, Table2, X } from "lucide-react";
+import { CalendarDays, SquareKanban, Table, X } from "lucide-react";
 import { datasetColumnFields, type DatasetDescription } from "@dohc/security-contract/dataset";
 import { Overlay } from "./Overlay";
 import { FieldError, IconButton, PrimaryButton, SecondaryButton } from "./ui/controls";
@@ -113,8 +113,8 @@ export interface CollectionTableViewsState {
 
 const VIEW_LIMIT = 50;
 const NOT_READ = "dohc could not read this Collection's views. Try again.";
-const VIEW_ICONS: Record<CollectionTableView["kind"], typeof Table2> = {
-  table: Table2,
+const VIEW_ICONS: Record<CollectionTableView["kind"], typeof Table> = {
+  table: Table,
   board: SquareKanban,
   calendar: CalendarDays,
 };

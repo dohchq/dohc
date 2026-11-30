@@ -1,4 +1,4 @@
-import { hasPrimaryModifier, shortcutText, shortcutTitle } from "../shortcuts/shortcutRegistry";
+import { hasPrimaryModifier, shortcutText } from "../shortcuts/shortcutRegistry";
 import { Bug, X } from "lucide-react";
 import { useEffect, useState } from "react";
 import type { ReactNode } from "react";
@@ -177,7 +177,7 @@ export function DevPanel(props: { workspaceId?: string }) {
       <button
         type="button"
         aria-label="Dev tools"
-        title={`Dev tools (${shortcutTitle("dev-panel", window.dohcDesktop?.platform)})`}
+        title={`Dev tools (${shortcutText("dev-panel", window.dohcDesktop?.platform)})`}
         onClick={() => setOpen((current) => !current)}
         className={`fixed bottom-9 right-3 z-50 grid size-7 place-items-center rounded-full border border-line transition-colors ${
           open ? "bg-ink text-bg" : "bg-panel text-subtle hover:text-ink"

@@ -60,7 +60,7 @@ describe("workspaceName", () => {
 describe("Titlebar", () => {
   it("describes agent activity without nesting the status inside the About button", () => {
     render(<Titlebar agentActive aboutSidebar={{ visible: true, onToggle: vi.fn() }} />);
-    const toggle = screen.getByRole("button", { name: "Toggle About" });
+    const toggle = screen.getByRole("button", { name: "Show or hide About" });
     const status = screen.getByRole("status", { name: "Agent running" });
     expect(toggle.contains(status)).toBe(false);
     expect(toggle.getAttribute("aria-describedby")).toBe(status.id);
@@ -117,14 +117,14 @@ describe("Titlebar", () => {
     act(() => sendFullScreen(false));
   });
 
-  it("shows Ctrl P quick-open shortcut off macOS", () => {
+  it("shows Ctrl+P quick-open shortcut off macOS", () => {
     vi.stubGlobal("dohcDesktop", { platform: "win32" });
 
     render(
       <Titlebar workspace={workspace} workspaces={[workspace]} onQuickOpen={() => undefined} />,
     );
 
-    expect(screen.getByTestId("titlebar-quick-open").textContent).toContain("Ctrl P");
+    expect(screen.getByTestId("titlebar-quick-open").textContent).toContain("Ctrl+P");
   });
 
   it("toggles the primary sidebar and the About rail from VS Code-style layout controls", () => {
@@ -140,8 +140,8 @@ describe("Titlebar", () => {
       />,
     );
 
-    const primary = screen.getByRole("button", { name: "Toggle sidebar" });
-    const about = screen.getByRole("button", { name: "Toggle About" });
+    const primary = screen.getByRole("button", { name: "Show or hide sidebar" });
+    const about = screen.getByRole("button", { name: "Show or hide About" });
     expect(primary.getAttribute("aria-pressed")).toBe("true");
     expect(about.getAttribute("aria-pressed")).toBe("false");
 

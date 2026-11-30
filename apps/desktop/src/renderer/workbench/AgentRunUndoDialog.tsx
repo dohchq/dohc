@@ -1,5 +1,6 @@
 import { useMemo, useRef, useState } from "react";
-import { Database, Info, Lock, RotateCcw, Trash2, TriangleAlert, X } from "lucide-react";
+import { Info, Lock, RotateCcw, Trash2, TriangleAlert, X } from "lucide-react";
+import { ObjectGlyph } from "../ui/KindGlyph";
 import {
   AGENT_RUN_SCAN_MAX_PAGES,
   type AgentRunUndoPlanItem,
@@ -69,9 +70,7 @@ function SkipIcon(props: { reason: AgentRunUndoSkippedItem["reason"] }) {
     return <Lock size={14} strokeWidth={1.9} aria-hidden className="mt-0.5 shrink-0 text-subtle" />;
   }
   if (props.reason === "collection") {
-    return (
-      <Database size={14} strokeWidth={1.9} aria-hidden className="mt-0.5 shrink-0 text-subtle" />
-    );
+    return <ObjectGlyph kind="collection" size={14} className="mt-0.5 text-subtle" />;
   }
   if (
     props.reason === "untracked" ||

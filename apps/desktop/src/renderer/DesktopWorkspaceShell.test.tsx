@@ -691,7 +691,7 @@ describe("collection folders", () => {
     const palette = await screen.findByTestId("command-palette");
     // The palette renders and lists something, so the misses below are the
     // gate working, not the palette failing to open.
-    await within(palette).findByText("New editor group right");
+    await within(palette).findByText("Split right");
     for (const label of [
       "New page",
       "New file…",

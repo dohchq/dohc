@@ -125,6 +125,7 @@ it("compares production successor and relation seed trees and witnesses with des
   const sources = [
     "- parent\n  - child\n    - grandchild",
     "3) parent\n    0) child\n        - grandchild",
+    "1. parent\n   - child\n     - grandchild",
     "- [ ] parent\n\n  * [x] child\n    - grandchild\n\n  second paragraph",
   ];
   for (const source of sources) {
