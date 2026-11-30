@@ -1327,6 +1327,8 @@ function ProductDemoWindow() {
         />
 
         <main
+          // On a phone the side panel covers the editor, so nothing behind it takes focus.
+          inert={phone && sidebarVisible}
           className="flex min-w-0 flex-1 flex-col bg-bg"
           onContextMenuCapture={(event) => {
             tabMenuPoint.current = { x: event.clientX, y: event.clientY };

@@ -15,7 +15,7 @@ export function DemoPhoneBar(props: {
   return (
     <nav
       aria-label="Views"
-      className="demo-phone-bar flex h-12 shrink-0 items-stretch border-t border-line bg-panel"
+      className="flex h-12 shrink-0 items-stretch border-t border-line bg-panel"
     >
       {PHONE_VIEWS.map((view) => {
         const { label, Icon } = VIEW_IDENTITY[view];

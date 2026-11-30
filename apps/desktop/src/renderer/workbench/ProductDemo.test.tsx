@@ -166,11 +166,15 @@ it("opens on the Graph at phone width, and a view from the bottom bar gives way 
   expect(demo.getByRole("tab", { name: /Graph/, selected: true })).toBeTruthy();
 
   const bar = within(demo.getByRole("navigation", { name: "Views" }));
+  const editor = container.querySelector("main")!;
+  expect(editor.hasAttribute("inert")).toBe(false);
   fireEvent.click(bar.getByRole("button", { name: "Explorer" }));
   expect(bar.getByRole("button", { name: "Explorer" }).getAttribute("aria-current")).toBe("page");
+  expect(editor.hasAttribute("inert")).toBe(true);
   fireEvent.click(await demo.findByRole("button", { name: "Bookings" }));
   expect(demo.getByRole("tab", { name: /Bookings/, selected: true })).toBeTruthy();
   expect(bar.getByRole("button", { name: "Explorer" }).getAttribute("aria-current")).toBeNull();
+  expect(editor.hasAttribute("inert")).toBe(false);
 
   // The Graph button comes back to the Graph even with a panel open over it.
   fireEvent.click(bar.getByRole("button", { name: "History" }));
