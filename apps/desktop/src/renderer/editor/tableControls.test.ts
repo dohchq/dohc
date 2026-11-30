@@ -945,4 +945,21 @@ describe("table number columns", () => {
     ]);
     editor.destroy();
   });
+
+  it("leaves a header that spans the body rows alone", () => {
+    const editor = createEditor(
+      [
+        "<table>",
+        '<tr><th rowspan="2">2026</th><th>Status</th></tr>',
+        "<tr><td>Pending</td></tr>",
+        "</table>",
+      ].join(""),
+    );
+    const aligns = Array.from(
+      editor.view.dom.querySelectorAll("th, td"),
+      (cell) => (cell as HTMLElement).style.textAlign,
+    );
+    expect(aligns).toEqual(["", "", ""]);
+    editor.destroy();
+  });
 });

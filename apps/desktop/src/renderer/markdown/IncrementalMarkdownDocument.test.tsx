@@ -476,4 +476,24 @@ describe("table number columns", () => {
       ["", "right", "center", ""],
     ]);
   });
+
+  it("adds no column for a body row wider than the header", () => {
+    const view = render(
+      <IncrementalMarkdownDocument
+        body={["| Total |", "| --- |", "| 12 | 34 |"].join("\n")}
+        components={MARKDOWN_COMPONENTS}
+      />,
+    );
+    expect(view.container.querySelectorAll("th")).toHaveLength(1);
+  });
+
+  it("counts an image in a cell as something other than a number", () => {
+    const view = render(
+      <IncrementalMarkdownDocument
+        body={["| Cost |", "| --- |", "| 12 |", "| ![receipt](receipt.png) |"].join("\n")}
+        components={MARKDOWN_COMPONENTS}
+      />,
+    );
+    expect(view.container.querySelector("td")?.style.textAlign).toBe("");
+  });
 });

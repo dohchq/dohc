@@ -26,7 +26,7 @@ import {
   resolveWorkspaceImageSrc,
   type ImageSrcContext,
 } from "../editor/imageSrc";
-import { numberColumns } from "../editor/tableNumbers";
+import { numberColumns, OBJECT } from "../editor/tableNumbers";
 import { MARKDOWN_COMPONENTS } from "./markdownComponents";
 import { initialChunkCount, splitMarkdownBlocks } from "./splitMarkdownBlocks";
 
@@ -163,8 +163,8 @@ function remarkHtmlBlocksAsText() {
 }
 
 function mdastText(node: Nodes): string {
-  if ("value" in node) return node.value;
-  return "children" in node ? node.children.map(mdastText).join("") : "";
+  if (node.type === "text" || node.type === "inlineCode") return node.value;
+  return "children" in node ? node.children.map(mdastText).join("") : OBJECT;
 }
 
 function alignNumberColumns(node: Nodes): void {

@@ -1,5 +1,5 @@
 import { documentChange, stopEditorMouseEvent, ownerWindow, shadowHost } from "./pmHelpers";
-import { numberColumns } from "./tableNumbers";
+import { numberColumns, OBJECT } from "./tableNumbers";
 import {
   MENU_ACTIVE_OPTION,
   MENU_ENTER,
@@ -1713,22 +1713,34 @@ function pushNumberColumns(
   tableStart: number,
   map: TableMap,
 ): void {
+  const cells = new Map<number, { row: number; node: PMNode; text: string }>();
+  node.forEach((rowNode, rowOffset, row) => {
+    rowNode.forEach((cellNode, cellOffset) => {
+      cells.set(rowOffset + 1 + cellOffset, {
+        row,
+        node: cellNode,
+        text: cellNode.textBetween(0, cellNode.content.size, " ", () => OBJECT),
+      });
+    });
+  });
   const at = (row: number, column: number) => map.map[row * map.width + column]!;
-  const cell = (row: number, column: number) => node.nodeAt(at(row, column));
   const rows = Array.from({ length: map.height }, (_, row) =>
-    Array.from({ length: map.width }, (_, column) => cell(row, column)?.textContent ?? ""),
+    Array.from({ length: map.width }, (_, column) => {
+      const found = cells.get(at(row, column));
+      return found?.row === row ? found.text : "";
+    }),
   );
   const aligned = (column: number) =>
-    Array.from({ length: map.height }, (_, row) => cell(row, column)).some(
-      (found) => found?.attrs.align != null,
+    Array.from({ length: map.height }, (_, row) => cells.get(at(row, column))).some(
+      (found) => found !== undefined && found.node.attrs.align != null,
     );
   for (const column of numberColumns(rows, aligned)) {
-    for (let row = 0; row < map.height; row += 1) {
-      const from = tableStart + at(row, column);
-      const found = node.nodeAt(at(row, column));
+    for (const offset of new Set(Array.from({ length: map.height }, (_, row) => at(row, column)))) {
+      const found = cells.get(offset);
+      const from = tableStart + offset;
       if (found)
         decorations.push(
-          Decoration.node(from, from + found.nodeSize, { style: "text-align: right" }),
+          Decoration.node(from, from + found.node.nodeSize, { style: "text-align: right" }),
         );
     }
   }
