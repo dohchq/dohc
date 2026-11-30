@@ -129,7 +129,7 @@ test("general channel, composer-first chats, relaunch persistence, unread, searc
     await expect(agentThreadRow.getByTestId("chats-thread-unread")).toHaveText("1");
 
     await expect(panel.getByTestId("chats-channel-unread")).toHaveText("1 unread");
-    await expect(panel.getByTestId("chats-channel-name")).toHaveClass(/font-medium/);
+    await expect(panel.getByTestId("chats-channel-name")).toHaveClass(/font-semibold/);
 
     await panel.getByTestId("chats-channel").click();
     await agentThreadRow.click();
@@ -235,7 +235,7 @@ test("a panel click opens the conversation in the Chats tab and the panel keeps 
     await panel.getByTestId("chats-feed-link").click();
     const homeTab = page.getByTestId(editorTabTestId("tab://chats"));
     await expect(homeTab).toContainText("Home");
-    await expect(chatsTab).toContainText("general");
+    await expect(chatsTab).toContainText("Expand me into a tab.");
     await expect(page.getByTestId("chats-personal-feed")).toBeVisible();
     await expect(page.getByTestId("chats-feed-back")).toHaveCount(0);
     await expect(page.locator('main [data-testid="chats-view"]')).toHaveCount(0);
