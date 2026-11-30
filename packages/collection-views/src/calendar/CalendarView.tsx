@@ -87,6 +87,7 @@ const localizer = dateFnsLocalizer({
 
 const textButtonClass =
   "rounded-md border border-line bg-transparent px-3 py-1.5 text-xs text-muted transition-colors duration-75 hover:bg-hover hover:text-ink";
+const DAY_FORMATS = { dateFormat: "d" };
 const iconButtonClass =
   "grid size-6 place-items-center rounded-md text-subtle transition-colors duration-75 hover:bg-hover hover:text-ink";
 
@@ -373,6 +374,7 @@ export function CalendarView({
           }}
           onNavigate={navigate}
           toolbar={false}
+          formats={DAY_FORMATS}
           defaultView="month"
           views={["month", "week"]}
           resizable={false}
