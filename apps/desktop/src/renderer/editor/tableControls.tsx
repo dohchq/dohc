@@ -1678,12 +1678,14 @@ function buildTableControlDecorations(
   const decorations: Decoration[] = [];
   tablesBetween(doc, 0, doc.content.size, (node, pos) => {
     pushTableControls(decorations, node, pos, runtime, rowResizeEnabled);
+    for (const cell of numberCells(node, pos)) decorations.push(numberCellDecoration(cell));
   });
   return DecorationSet.create(doc, decorations);
 }
 
 // Only the tables an edit changed get their controls again. The others keep
-// theirs, moved by the edit's mapping.
+// theirs, moved by the edit's mapping. An edited table keeps its number cells'
+// alignment while the same cells still hold numbers.
 function updateTableControlDecorations(
   old: DecorationSet,
   before: PMNode,
@@ -1697,22 +1699,37 @@ function updateTableControlDecorations(
   const added: Decoration[] = [];
   tablesBetween(doc, range.from, range.to, (node, pos) => {
     const end = pos + node.nodeSize;
+    const stale = decorations
+      .find(pos, end)
+      .filter((decoration) => decoration.from >= pos && decoration.to <= end);
+    const cells = numberCells(node, pos);
+    const spans = new Set(cells.map((cell) => `${cell.from}:${cell.to}`));
+    const kept = stale.filter((decoration) => decoration.spec.numberCell === true);
+    const same =
+      kept.length === cells.length &&
+      kept.every((decoration) => spans.has(`${decoration.from}:${decoration.to}`));
     decorations = decorations.remove(
-      decorations
-        .find(pos, end)
-        .filter((decoration) => decoration.from >= pos && decoration.to <= end),
+      same ? stale.filter((decoration) => decoration.spec.numberCell !== true) : stale,
     );
     pushTableControls(added, node, pos, runtime, rowResizeEnabled);
+    if (!same) for (const cell of cells) added.push(numberCellDecoration(cell));
   });
   return decorations.add(doc, added);
 }
 
-function pushNumberColumns(
-  decorations: Decoration[],
-  node: PMNode,
-  tableStart: number,
-  map: TableMap,
-): void {
+type Span = { from: number; to: number };
+
+const NUMBER_CELL = { style: "text-align: right" };
+
+function numberCellDecoration(cell: Span): Decoration {
+  return Decoration.node(cell.from, cell.to, NUMBER_CELL, { numberCell: true });
+}
+
+/** The cells of a table's number columns. A cell that spans columns counts
+ * only when every column it spans holds numbers. */
+function numberCells(node: PMNode, pos: number): Span[] {
+  if (isUnevenTable(node)) return [];
+  const map = TableMap.get(node);
   const cells = new Map<number, { row: number; node: PMNode; text: string }>();
   node.forEach((rowNode, rowOffset, row) => {
     rowNode.forEach((cellNode, cellOffset) => {
@@ -1734,16 +1751,21 @@ function pushNumberColumns(
     Array.from({ length: map.height }, (_, row) => cells.get(at(row, column))).some(
       (found) => found !== undefined && found.node.attrs.align != null,
     );
-  for (const column of numberColumns(rows, aligned)) {
-    for (const offset of new Set(Array.from({ length: map.height }, (_, row) => at(row, column)))) {
-      const found = cells.get(offset);
-      const from = tableStart + offset;
-      if (found)
-        decorations.push(
-          Decoration.node(from, from + found.node.nodeSize, { style: "text-align: right" }),
-        );
+  const numeric = numberColumns(rows, aligned);
+  if (numeric.size === 0) return [];
+  const covered = new Map<number, boolean>();
+  for (let row = 0; row < map.height; row += 1)
+    for (let column = 0; column < map.width; column += 1) {
+      const offset = at(row, column);
+      covered.set(offset, (covered.get(offset) ?? true) && numeric.has(column));
     }
+  const spans: Span[] = [];
+  for (const [offset, numbers] of covered) {
+    const found = cells.get(offset);
+    const from = pos + 1 + offset;
+    if (numbers && found) spans.push({ from, to: from + found.node.nodeSize });
   }
+  return spans;
 }
 
 function pushTableControls(
@@ -1760,7 +1782,6 @@ function pushTableControls(
     return;
   }
   const map = TableMap.get(node);
-  pushNumberColumns(decorations, node, tableStart, map);
 
   // Column grips: one per column, anchored inside that column's row-0
   // cell. Dedup guards against pasted-in colspan cells (the editor never

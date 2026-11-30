@@ -1,4 +1,4 @@
-const DIGITS = String.raw`(?:\d{1,3}([,.   ])\d{3}(?:\1\d{3})*|\d+)(?:[.,]\d+)?|[.,]\d+`;
+const DIGITS = String.raw`\d{1,3}([,.   ])\d{3}(?:\1\d{3})*(?:(?!\1)[.,]\d+)?|\d+(?:[.,]\d+)?|[.,]\d+`;
 const NUMBER = new RegExp(
   String.raw`^[-+−]?\(?[-+−]?[$€£¥₩₹]?\s?(?:${DIGITS})(?:%|[kKmMbB])?\)?$`,
   "u",

@@ -31,6 +31,8 @@ describe("isNumberText", () => {
     "2026.11.30",
     "+44 20 7946 0958",
     "12:30",
+    "1.234.5",
+    "1,234,5",
     OBJECT,
   ])("does not read %j as a number", (text) => {
     expect(isNumberText(text)).toBe(false);
