@@ -31,7 +31,10 @@ it("draws every viewer color from one token set with a dark value for each", () 
 
 it("rounds the pages' chrome on the desktop's scale, and every button and field at 6px", () => {
   const scale = new Set(["0", "4px", "6px", "8px", "12px", "999px", "50%"]);
-  const css = ["./styles.css", ...PAGES].map(read).join("\n");
+  const css = ["./styles.css", ...PAGES]
+    .map(read)
+    .join("\n")
+    .replace(/\/\*[\s\S]*?\*\//g, "");
   const rules = [...css.matchAll(/([^{}]+)\{([^{}]*)\}/g)]
     .map(([, selector, body]) => ({ selector: selector!.trim(), body: body! }))
     .filter(({ selector }) => !/\.markdown|\.ProseMirror/.test(selector));
@@ -40,7 +43,7 @@ it("rounds the pages' chrome on the desktop's scale, and every button and field 
     if (radius === undefined) continue;
     for (const corner of radius.split(/\s+/))
       expect(scale, `${selector}: ${radius}`).toContain(corner);
-    if (/button|input(?![a-z-])|textarea/.test(selector) && !/border:\s*0/.test(body))
+    if (/button|input(?![a-z-])|textarea/.test(selector) && selector !== ".chat-read-only textarea")
       expect(radius, selector).toBe("6px");
   }
 });
