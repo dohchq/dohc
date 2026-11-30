@@ -12,6 +12,7 @@ import {
   type GraphShape,
 } from "./GraphCanvas";
 import { DEFAULT_FORCES, type GraphForces } from "./graphLayout";
+import { isCurvedEdge } from "./graphVisuals";
 
 export type GraphKind =
   | "page"
@@ -142,8 +143,8 @@ function Section(props: {
 
 const LINK_KEY = [
   { name: "Link", style: LINK_STYLE.prose, color: "text-subtle" },
-  { name: "Data", style: LINK_STYLE.structural, color: "text-hue-teal" },
-  { name: "Automation", style: LINK_STYLE.automation, color: "text-hue-amber" },
+  { name: "Data", style: LINK_STYLE.structural, color: "text-subtle" },
+  { name: "Automation", style: LINK_STYLE.automation, color: "text-subtle" },
   { name: "Chat", style: LINK_STYLE.mention, color: "text-subtle" },
   { name: "Asks for access", style: LINK_STYLE.pending, color: "text-warning" },
 ];
@@ -365,7 +366,8 @@ export function GraphSettings(props: {
               <>
                 <svg aria-hidden viewBox="0 0 16 12" width={16} height={12} className={color}>
                   <path
-                    d="M0 6 H16"
+                    d={isCurvedEdge(true, style) ? "M1 9 Q8 1 15 9" : "M0 6 H16"}
+                    fill="none"
                     stroke="currentColor"
                     strokeWidth={1.5}
                     strokeDasharray={LINK_DASH[style]!.join(" ")}
