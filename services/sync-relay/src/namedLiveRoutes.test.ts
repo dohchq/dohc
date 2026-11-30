@@ -1105,23 +1105,37 @@ describe("an owner's phone", () => {
   it("keeps an idle phone open past idleTimeoutMs while it answers pings, and closes one whose pongs stop", async () => {
     const routeLimits = { ...limits, idleTimeoutMs: 600 };
     const f = await fixture(routeLimits, false, undefined, true);
-    const phone = f.connect((await mintPhone(f)).token, "", phoneHeaders);
-    expect(await phone.status).toBe(101);
-    expect(await waitForPings(phone.ws, 5)).toBe(5);
-    expect(phone.ws.readyState).toBe(WebSocket.OPEN);
-    const silent = f.connect((await mintPhone(f)).token, "", phoneHeaders, "", undefined, false);
-    expect(await silent.status).toBe(101);
-    const opened = performance.now();
-    const spoof = setInterval(() => {
-      if (silent.ws.readyState === WebSocket.OPEN) silent.ws.pong(Buffer.alloc(8, 7));
-    }, 100);
+    const tokens = [(await mintPhone(f)).token, (await mintPhone(f)).token];
+    // The test moves the relay's ping and idle clocks, so a busy test process can't hold a pong back past them.
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval"] });
     try {
-      await silent.closed;
+      const phone = f.connect(tokens[0], "", phoneHeaders);
+      expect(await phone.status).toBe(101);
+      const silent = f.connect(tokens[1], "", phoneHeaders, "", undefined, false);
+      expect(await silent.status).toBe(101);
+      // The silent phone answers the relay's first ping, then stops.
+      let answered = false;
+      silent.ws.on("ping", (nonce) => {
+        silent.ws.pong(answered ? Buffer.alloc(8, 7) : nonce);
+        answered = true;
+      });
+      const half = routeLimits.idleTimeoutMs / 2;
+      const tick = async (...sockets: (typeof phone)[]) => {
+        const pinged = sockets.map((s) => Promise.race([once(s.ws, "ping"), s.closed]));
+        await vi.advanceTimersByTimeAsync(half);
+        await Promise.all(pinged);
+        // Each phone sent its pong before it reported the ping, so the relay has read that pong
+        // by the time it answers this probe.
+        for (const s of sockets) expect(await pingOutcome(s)).toBe("pong");
+      };
+      await tick(phone, silent);
+      await tick(phone, silent);
+      await tick(phone);
+      expect(await pingOutcome(silent)).toBe("closed");
+      await tick(phone);
     } finally {
-      clearInterval(spoof);
+      vi.useRealTimers();
     }
-    expect(performance.now() - opened).toBeLessThan(2 * routeLimits.idleTimeoutMs);
-    expect(phone.ws.readyState).toBe(WebSocket.OPEN);
   });
 
   it("opens once per ticket, selects only the live protocol, and keeps its own capture with owner rooms on", async () => {
