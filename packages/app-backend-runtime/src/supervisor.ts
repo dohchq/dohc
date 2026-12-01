@@ -252,6 +252,7 @@ const waitedTooLong = () =>
     "This Collection stayed busy too long, so dohc stopped waiting. Try again.",
   );
 const tooMuchWork = (message: string) => new PersistentRuntimeError("queue_full", message);
+const deleted = () => new DatasetChangedError("This Collection was permanently deleted.");
 const inactive = () =>
   new DatasetChangedError(
     "This host stopped accepting changes to this Collection. Its owner can publish its app again to finish moving it, or finish restoring it from its recovery file.",
@@ -1933,7 +1934,7 @@ export async function createDatasetSupervisor(options: DatasetSupervisorOptions)
         key = JSON.stringify(scope),
         lane = lanes.get(key);
       reopenWaits.delete(key);
-      if (lane) lane.lifecycle.abort(new Error("This Collection was permanently deleted."));
+      if (lane) lane.lifecycle.abort(deleted());
       await cancelMaintenance(scope);
       if (!lane) {
         await retireMigrationCandidates(scope);
@@ -1948,7 +1949,7 @@ export async function createDatasetSupervisor(options: DatasetSupervisorOptions)
         queuedBytes -= job.bytes;
         clearTimeout(job.timeout);
         job.signal?.removeEventListener("abort", job.abort);
-        job.reject(new Error("This Collection was permanently deleted."));
+        job.reject(deleted());
       }
       if (lane.active && lane.worker)
         await lane.worker.runtime.abort("This Collection was permanently deleted.").catch(() => {});

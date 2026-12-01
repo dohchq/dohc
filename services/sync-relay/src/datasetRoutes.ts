@@ -261,6 +261,8 @@ export async function response(run: () => unknown): Promise<Response> {
           },
         },
       );
+    if (error instanceof DOMException && error.name === "TimeoutError")
+      throw relayError("server_busy");
     if (error instanceof JournalError)
       throw relayError(error.code === "invalid" ? "bad_request" : "conflict");
     if (

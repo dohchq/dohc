@@ -261,7 +261,10 @@ it("retires active and queued operations after permanent deletion without revivi
   const firstCheck = expect(first).rejects.toThrow();
   await running;
   const queued = f.invoke({ id: "queued", value: "private" }, { idempotencyKey: "queued" });
-  const queuedCheck = expect(queued).rejects.toThrow("deleted");
+  const queuedCheck = expect(queued).rejects.toMatchObject({
+    name: "DatasetChangedError",
+    message: "This Collection was permanently deleted.",
+  });
   f.journal.destroy({
     expected: f.journal.head(f.scope, f.authorize).cursor,
     authorize: f.authorize,
