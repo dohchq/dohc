@@ -16,6 +16,13 @@ pub struct OwnerAdmissionPending {
     pub version_id: String,
     pub object_id: String,
     pub path: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub history_held: Option<HistoryHeld>,
+}
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HistoryHeld {
+    pub limit_bytes: usize,
 }
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct OwnerPublicationPrefix {
@@ -204,19 +211,15 @@ pub fn owner_publication_prefix(
                     .map_err(|_| {
                         crate::error::local_corruption("queued owner publication proof is invalid")
                     })?;
-                if allowed == PublicationProof::BudgetExhausted {
-                    if allowed_ops == 0 {
-                        return Err(SyncError::InvalidInput {
-                            reason: "owner publication proof exceeds configured read budget",
-                        });
-                    }
+                let held = allowed == PublicationProof::BudgetExhausted;
+                if held && allowed_ops > 0 {
                     return Ok(OwnerPublicationPrefix {
                         allowed_ops,
                         pending: None,
                         budget_exhausted: true,
                     });
                 }
-                if allowed == PublicationProof::NotContained {
+                if held || allowed == PublicationProof::NotContained {
                     return Ok(OwnerPublicationPrefix {
                         allowed_ops,
                         budget_exhausted: false,
@@ -227,6 +230,9 @@ pub fn owner_publication_prefix(
                             version_id: reference.version,
                             object_id: reference.object,
                             path: reference.path,
+                            history_held: held.then_some(HistoryHeld {
+                                limit_bytes: max_read_bytes,
+                            }),
                         }),
                     });
                 }

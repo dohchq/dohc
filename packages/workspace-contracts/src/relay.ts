@@ -55,6 +55,7 @@ export interface OwnerAdmissionPending {
   versionId: string;
   objectId: string;
   path: string;
+  historyHeld?: { limitBytes: number };
 }
 
 export interface PushWorkspaceToRelayResult {

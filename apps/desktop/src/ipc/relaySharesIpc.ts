@@ -100,6 +100,7 @@ const rawLiveDocuments = z
       status: z.string(),
       reason: z.string().optional(),
       failure: z.unknown().optional(),
+      historyHeld: z.unknown().optional(),
       record: z.unknown().optional(),
       actions: z.unknown().optional(),
       movedTo: z.unknown().optional(),
@@ -114,7 +115,7 @@ function knownLiveDocuments<Row extends z.ZodType>(
     const parsed = schema.safeParse(row);
     if (parsed.success) return [parsed.data];
     // A reason or record this build doesn't know, from a newer server, leaves the row by its status alone, so the row never disappears.
-    const { reason, failure, record, actions, movedTo, ...generic } = row;
+    const { reason, failure, historyHeld, record, actions, movedTo, ...generic } = row;
     const known = schema.safeParse(generic);
     return known.success ? [known.data] : [];
   });

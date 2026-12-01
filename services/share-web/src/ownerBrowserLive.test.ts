@@ -268,6 +268,7 @@ async function owner() {
       unavailable: false,
       blocked: () => undefined,
       holdReason: () => undefined,
+      historyHeld: () => undefined,
       failing: () => undefined,
       diverged: () => false,
       reconcile() {},

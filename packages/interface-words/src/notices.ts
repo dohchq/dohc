@@ -66,6 +66,13 @@ export const noticeStorageWords = {
   },
 } as const;
 
+/** A live note the server keeps but has not yet added to its History. History catches up on its own. */
+export const historyHeldWords = {
+  title: "History is behind on a note in this workspace",
+  body: "Your edits are kept. History catches up on its own.",
+  row: "History behind",
+} as const;
+
 export const syncStatusWords = {
   serverUnreachable: "Server unreachable",
   syncFailed: "Sync failed",

@@ -467,6 +467,7 @@ interface HostedAttachment {
   seen?: string;
   probeAt: number;
   pushedAt?: number;
+  heldShownAt?: number;
   /** Whether the relay was written since a pull or pass last read this workspace's relay state. */
   check: boolean;
   /**
@@ -3261,12 +3262,24 @@ export async function startServiceLiveHost(options: {
                   const work = engineWork();
                   if (attached.hosted.pushedAll && attached.pushedAt === work) return;
                   const timed = passWorkspace(workspaceId),
-                    startedAt = now();
+                    startedAt = now(),
+                    before = attached.hosted.historyHeld;
                   try {
                     await attached.hosted.push(passSignal);
                     attached.pushedAt = work;
                   } finally {
                     if (timed) timed.pushMs = Math.round(now() - startedAt);
+                  }
+                  const held = attached.hosted.historyHeld;
+                  if (held?.objectId !== before?.objectId) changes?.notifyHost([workspaceId]);
+                  if (!held || now() - (attached.heldShownAt ?? -Infinity) < 60_000) return;
+                  attached.heldShownAt = now();
+                  try {
+                    console.error(
+                      `History is behind. workspace ${workspaceId} object ${held.objectId} is over the ${held.limitBytes}-byte read limit`,
+                    );
+                  } catch {
+                    /* Reporting must not stop activation. */
                   }
                 };
                 const ready = activation!.workspaceReady(workspaceId);
@@ -3649,6 +3662,11 @@ export async function startServiceLiveHost(options: {
           holdReason(document: { workspaceId: string; objectId: string }) {
             const key = hostedKey(document);
             return key === undefined ? undefined : activation!.holdReason(hosted.get(key)!.target);
+          },
+          /** Since when the hosted document's History save is held over the read budget, with that budget. */
+          historyHeld(document: { workspaceId: string; objectId: string }) {
+            const held = attachments.get(document.workspaceId)?.hosted.historyHeld;
+            return held?.objectId === document.objectId ? held : undefined;
           },
           /** Why the hosted document's activation keeps failing, once its owner sees it. Passes keep trying it. */
           failing(document: { workspaceId: string; objectId: string }) {

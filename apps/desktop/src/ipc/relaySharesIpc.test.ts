@@ -459,6 +459,15 @@ describe("owner live document enrollment", () => {
                 status: "ready",
                 document: { shareId: "secret" },
               },
+              {
+                path: "big.md",
+                objectId: "big",
+                status: "ready",
+                historyHeld: {
+                  since: "2026-11-13T01:00:00.000Z",
+                  limitBytes: 10,
+                },
+              },
               { path: "paused.md", objectId: "paused", status: "paused" },
               {
                 path: "moved.md",
@@ -528,6 +537,14 @@ describe("owner live document enrollment", () => {
       documents: [
         { path: "old.md", objectId: "object", status: "retired", canResume: true },
         { path: "live.md", objectId: "live", status: "ready", canResume: false },
+        // A held History save stays live, and its row says so.
+        {
+          path: "big.md",
+          objectId: "big",
+          status: "ready",
+          historyHeld: { since: "2026-11-13T01:00:00.000Z", limitBytes: 10 },
+          canResume: false,
+        },
         { path: "paused.md", objectId: "paused", status: "paused", canResume: true },
         {
           path: "moved.md",

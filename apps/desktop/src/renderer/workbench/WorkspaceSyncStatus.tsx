@@ -1,4 +1,5 @@
 import { CloudOff, TriangleAlert } from "lucide-react";
+import { historyHeldWords } from "@dohc/interface-words/notices";
 import type { SyncStatusResult } from "../../ipc/bridgeContract";
 
 // A pass in flight is syncing, never saving: the files are already on disk.
@@ -92,6 +93,7 @@ function liveDeliveryLabel(
 ): string {
   if (delivery === "preparing") return "Starting live editing";
   if (delivery === "active") return "Live editing active";
+  if (reason === "live-history-held") return historyHeldWords.row;
   // A named reason is a state that stays until someone acts on it; an
   // unnamed one is a connection dohc is still dialling.
   if (

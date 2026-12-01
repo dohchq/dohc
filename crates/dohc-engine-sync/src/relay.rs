@@ -2406,6 +2406,7 @@ impl<T: RelayTransport> RelaySyncClient<T> {
                 let blocked = prefix.pending.is_some() || prefix.budget_exhausted;
                 let ops = &page.ops[..count];
                 if let Some(pending) = &prefix.pending {
+                    resume_needed |= pending.history_held.is_some();
                     owner_admission_pending.push(pending.clone());
                 }
                 if ops.is_empty() {

@@ -356,6 +356,12 @@ export function createRelaySyncEngine(options: CloudSyncEngineOptions): CloudSyn
       }, delay);
   }
 
+  async function pushOnce() {
+    const result = await pushWithIdentity({ push: () => operations.push(), claim });
+    const held = result.ownerAdmissionPending.some((pending) => pending.historyHeld);
+    return held ? { ...result, hasMore: false } : result;
+  }
+
   // Shares the ordinary pass chain; this pass only pushes, so it stays off the
   // capture chain like every push.
   function runWatchedUpload(): void {
@@ -368,10 +374,7 @@ export function createRelaySyncEngine(options: CloudSyncEngineOptions): CloudSyn
         try {
           watchedDirty = false;
           lastWatchedStart = Date.now();
-          const pushed = await pushWithIdentity({
-            push: () => operations.push(),
-            claim,
-          });
+          const pushed = await pushOnce();
           countOwnAppends(pushed.pushed);
           watchedDirty ||= pushed.pushed > 0 && pushed.hasMore;
           watchedPushPaused = pushed.pushed === 0 && !watchedDirty;
@@ -565,7 +568,7 @@ export function createRelaySyncEngine(options: CloudSyncEngineOptions): CloudSyn
         retryClaim = false;
         await claim();
       }
-      const result = await pushWithIdentity({ push: () => operations.push(), claim });
+      const result = await pushOnce();
       passSharingDeclined.push(...result.sharingDeclined);
       passOwnerPending = result.ownerAdmissionPending;
       pushHasMore = result.hasMore;

@@ -21,6 +21,7 @@ import { SkeletonLines } from "./ui/SkeletonRows";
 import { useRequestSequence } from "./useRequestSequence";
 import { keptEditsLabel } from "./liveQueueState";
 import { formatShortTime } from "./time";
+import { historyHeldWords } from "@dohc/interface-words/notices";
 
 export type LiveDocumentRow = {
   path: string;
@@ -39,6 +40,8 @@ export type LiveDocumentRow = {
     | "note-format-off";
   /** The server's word for why the row isn't live, and since when, as an ISO time. A live-start-failing row has it. */
   failure?: { word: string; since: string };
+  /** A live row whose History save the server holds over its read budget, since when as an ISO time. */
+  historyHeld?: { since: string; limitBytes: number };
   canResume: boolean;
   /** A retired row's: its owner's Pause or Stop retired it, not the server. */
   stopped?: boolean;
@@ -263,7 +266,7 @@ function statusLabel(row: LiveDocumentRow): string {
   if (row.reason === "note-format-off") return "Note format off on the server";
   switch (row.status) {
     case "ready":
-      return "Live";
+      return row.historyHeld ? historyHeldWords.row : "Live";
     case "preparing":
       return "Starting";
     case "paused":
@@ -283,7 +286,7 @@ function failureLine(failure: NonNullable<LiveDocumentRow["failure"]>): string {
 
 function statusTone(row: LiveDocumentRow): string {
   if (row.quarantine !== undefined && row.quarantine !== "retrying") return "text-warning";
-  if (row.status === "ready") return "text-success";
+  if (row.status === "ready") return row.historyHeld ? "text-warning" : "text-success";
   if (row.status === "unavailable") return "text-warning";
   return "text-muted";
 }

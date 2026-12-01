@@ -45,6 +45,7 @@ import {
   type SyncStatusResult,
 } from "../../ipc/bridgeContract";
 import { RELAY_API_VERSION_CAUSE, type NoticeKind } from "@dohc/workspace-contracts/relay";
+import { historyHeldWords } from "@dohc/interface-words/notices";
 import { DangerButton, SecondaryButton, SectionLabel } from "../ui/controls";
 import { useAllOrphanedDrafts } from "../orphanedDrafts";
 import { DismissDraftControls, RecoveryList } from "../RecoveryList";
@@ -894,6 +895,14 @@ function liveDeliveryCopy(
       body: "A document in this workspace has too much edit history for the server to check, so live editing cannot start. Your edits are saved and keep syncing. Open Live documents to try again.",
       recovery: "live-documents",
       Icon: AlertTriangle,
+    };
+  }
+  if (reason === "live-history-held") {
+    return {
+      title: historyHeldWords.title,
+      body: historyHeldWords.body,
+      recovery: "live-documents",
+      Icon: RefreshCw,
     };
   }
   // The server keeps trying it, so it shows the retry mark. Resume in Live documents tries now.
@@ -2160,11 +2169,14 @@ export function NoticeCenter(props: {
     }
 
     for (const pending of props.syncStatus?.ownerAdmissionPending ?? []) {
+      if (pending.historyHeld && liveDeliveryReason === "live-history-held") continue;
       next.push({
         id: `owner-admission-pending-${pending.originId}-${pending.originSeq}`,
         tone: "warning",
-        title: "Saved locally · Pending share",
-        body: `Your edits to "${pending.path}" are saved on this computer. The shared file update is pending.`,
+        title: pending.historyHeld ? historyHeldWords.title : "Saved locally · Pending share",
+        body: pending.historyHeld
+          ? historyHeldWords.body
+          : `Your edits to "${pending.path}" are saved on this computer. The shared file update is pending.`,
         target: { to: "file", path: pending.path },
         Icon: CloudOff,
       });

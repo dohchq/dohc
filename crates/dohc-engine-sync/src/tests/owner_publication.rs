@@ -802,15 +802,98 @@ fn a_shorter_page_after_a_lost_answer_resends_the_rest_for_their_refusals() {
 }
 
 #[test]
-fn first_accepted_operation_over_budget_returns_configuration_error() {
+fn first_accepted_operation_over_budget_is_held_with_its_limit() {
     let (_dir, mut store, observed, checkpoint) = fixture();
     let op = candidate(&mut store, &observed, &checkpoint, 0);
+    let limit = checkpoint.len() * 2 - 1;
+    let prefix = owner_publication_prefix(&store, "ws", std::slice::from_ref(&op), limit).unwrap();
+    assert_eq!(prefix.allowed_ops, 0);
+    assert!(!prefix.budget_exhausted);
+    let pending = prefix.pending.expect("the held save is reported");
+    assert_eq!(
+        (pending.origin_seq, pending.object_id.as_str()),
+        (op.origin_seq, "owner")
+    );
+    let held = pending
+        .history_held
+        .expect("the report says History is held");
+    assert_eq!(held.limit_bytes, limit);
+}
+
+#[test]
+fn workspace_push_keeps_a_held_first_save_outstanding() {
+    let (_dir, mut store, observed, checkpoint) = fixture();
+    let client = RelaySyncClient::new(FakeRelay::default());
+    client
+        .push_workspace(
+            &mut store,
+            "ws",
+            &NoFaults,
+            &crate::NoLiveLeases,
+            11,
+            1 << 20,
+        )
+        .unwrap();
+    let before = read_pushed_seq(&store, "ws", "local").unwrap();
+    let op = candidate(&mut store, &observed, &checkpoint, 0);
+    journal_local_replication_op(
+        &mut store,
+        "ws",
+        "local",
+        "epoch-1",
+        "stream-1",
+        "ydoc.update",
+        &op.payload,
+        10,
+        &NoFaults,
+    )
+    .unwrap();
+    let limit = checkpoint.len() * 2 - 1;
+    for now in [12, 13] {
+        let SyncPassOutcome::Complete {
+            has_more,
+            owner_admission_pending,
+            ..
+        } = client
+            .push_workspace(
+                &mut store,
+                "ws",
+                &NoFaults,
+                &crate::NoLiveLeases,
+                now,
+                limit,
+            )
+            .unwrap()
+        else {
+            panic!("push did not complete");
+        };
+        assert!(has_more, "a held save is outstanding work");
+        assert_eq!(owner_admission_pending.len(), 1);
+        assert_eq!(
+            owner_admission_pending[0]
+                .history_held
+                .as_ref()
+                .map(|held| held.limit_bytes),
+            Some(limit)
+        );
+        assert_eq!(read_pushed_seq(&store, "ws", "local").unwrap(), before);
+    }
+    let outcome = client
+        .push_workspace(
+            &mut store,
+            "ws",
+            &NoFaults,
+            &crate::NoLiveLeases,
+            14,
+            checkpoint.len() * 2,
+        )
+        .unwrap();
     assert!(matches!(
-        owner_publication_prefix(&store, "ws", &[op], checkpoint.len() * 2 - 1),
-        Err(SyncError::InvalidInput {
-            reason: "owner publication proof exceeds configured read budget"
-        })
+        outcome,
+        SyncPassOutcome::Complete { has_more: false, ref owner_admission_pending, .. }
+            if owner_admission_pending.is_empty()
     ));
+    assert_eq!(read_pushed_seq(&store, "ws", "local").unwrap(), before + 1);
 }
 
 #[test]

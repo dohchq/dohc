@@ -180,6 +180,7 @@ type OwnerLiveDeliveryReason =
   | "conflict-parent-withheld"
   | "live-history-over-budget"
   | "live-start-failing"
+  | "live-history-held"
   | "note-format-off"
   | "restart-required"
   | "unsent-edits-limit"
@@ -1220,6 +1221,7 @@ export function createDesktopEngine<State extends EngineAuthorityState>(
                         status: string;
                         reason?: unknown;
                         objectId?: unknown;
+                        historyHeld?: unknown;
                       }[];
                       diverged?: unknown;
                     };
@@ -1296,6 +1298,9 @@ export function createDesktopEngine<State extends EngineAuthorityState>(
                       diverged === true || rows.some((row) => row.status === "unavailable");
                     const unavailableFor = (reason: OwnerLiveDeliveryReason) =>
                       rows.some((row) => row.status === "unavailable" && row.reason === reason);
+                    const historyHeld = rows.some(
+                      (row) => row.status === "ready" && "historyHeld" in row,
+                    );
                     const reason =
                       diverged === true || unavailableFor("session-host-diverged")
                         ? "session-host-diverged"
@@ -1349,8 +1354,12 @@ export function createDesktopEngine<State extends EngineAuthorityState>(
                       if (unpaused) notifyRenderer({ workspaceId });
                       setOwnerDeliveryStatus(
                         workspaceId,
-                        unavailable ? "retrying" : preparing ? "preparing" : undefined,
-                        reason,
+                        unavailable || historyHeld
+                          ? "retrying"
+                          : preparing
+                            ? "preparing"
+                            : undefined,
+                        reason ?? (historyHeld ? "live-history-held" : undefined),
                       );
                       return { documentCount: 0, acknowledged: false };
                     }
@@ -1452,7 +1461,7 @@ export function createDesktopEngine<State extends EngineAuthorityState>(
                     } else if (unpaused) notifyRenderer({ workspaceId });
                     setOwnerDeliveryStatus(
                       workspaceId,
-                      failures.size || paused.size || unavailable
+                      failures.size || paused.size || unavailable || historyHeld
                         ? "retrying"
                         : preparing
                           ? "preparing"
@@ -1461,7 +1470,8 @@ export function createDesktopEngine<State extends EngineAuthorityState>(
                         ? "document-unavailable"
                         : paused.size && !reason
                           ? "unsent-edits-limit"
-                          : reason,
+                          : (reason ??
+                            (historyHeld && !failures.size ? "live-history-held" : undefined)),
                       unavailable
                         ? "the server lists a document it can't host now"
                         : "a document's delivery asks to retry",
@@ -2603,7 +2613,9 @@ export function createDesktopEngine<State extends EngineAuthorityState>(
       )
         return;
       pausedOwnerDocuments.set(workspaceId, paused.add(path));
-      const reason = ownerDeliveryReason.get(workspaceId) ?? "unsent-edits-limit";
+      const current = ownerDeliveryReason.get(workspaceId);
+      const reason =
+        current === undefined || current === "live-history-held" ? "unsent-edits-limit" : current;
       if (
         ownerDeliveryStatus.get(workspaceId) === "retrying" &&
         ownerDeliveryReason.get(workspaceId) === reason

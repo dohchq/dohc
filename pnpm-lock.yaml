@@ -237,6 +237,9 @@ importers:
       '@dohc/excalidraw-scene':
         specifier: workspace:*
         version: link:../../packages/excalidraw-scene
+      '@dohc/interface-words':
+        specifier: workspace:*
+        version: link:../../packages/interface-words
       '@dohc/mcp':
         specifier: workspace:*
         version: link:../../packages/mcp

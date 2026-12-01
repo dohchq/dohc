@@ -2524,6 +2524,13 @@ const liveDocumentsResultSchema = z.discriminatedUnion("ok", [
               .object({ word: z.string().regex(/^[a-z0-9-]{1,64}$/u), since: z.iso.datetime() })
               .strict()
               .optional(),
+            historyHeld: z
+              .object({
+                since: z.iso.datetime(),
+                limitBytes: z.number().int().nonnegative(),
+              })
+              .strict()
+              .optional(),
             canResume: z.boolean(),
             record: LiveNoteRecord.optional(),
             movedTo: z.string().min(1).optional(),

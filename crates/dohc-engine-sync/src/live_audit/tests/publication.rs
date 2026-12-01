@@ -97,7 +97,10 @@ fn a_save_outside_the_accepted_history_stays_held() {
     let moment = last(&f, "moment.append");
     assert!(published(&f, &update) && published(&f, &moment));
     assert!(
-        crate::owner_publication_prefix(&f.store, "ws", std::slice::from_ref(&update), 0).is_err()
+        crate::owner_publication_prefix(&f.store, "ws", std::slice::from_ref(&update), 0)
+            .unwrap()
+            .pending
+            .is_some_and(|pending| pending.history_held.is_some())
     );
 
     let draft = dohc_engine_collab::Ydoc::wire();
