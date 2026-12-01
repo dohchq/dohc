@@ -1639,7 +1639,6 @@ function tablePosAt(doc: PMNode, pos: number | null): number | null {
 
 function tablePosAround(doc: PMNode, pos: number): number | null {
   const $pos = doc.resolve(pos);
-  // Return the outermost table to match tablesBetween, which stops at top tables.
   for (let depth = 1; depth <= $pos.depth; depth += 1) {
     if (isTableNode($pos.node(depth))) return $pos.before(depth);
   }
@@ -1671,13 +1670,9 @@ function sameTablePositions(a: readonly number[], b: readonly number[]): boolean
 }
 
 type TableControlsState = {
-  /** The table under the pointer (or pinned by an active menu/drag/resize), by its pos. */
   hover: number | null;
-  /** The table holding the selection's anchor, by its pos. */
   caret: number | null;
-  /** Unique sorted table positions whose interactive chrome is currently mounted (at most two). */
   mounted: readonly number[];
-  /** Number-column alignment across all tables plus interactive chrome for `mounted` only. */
   decorations: DecorationSet;
 };
 
@@ -1775,8 +1770,6 @@ function syncMountedTableControls(
   return added.length > 0 ? next.add(doc, added) : next;
 }
 
-// Only the tables an edit changed get their number alignment and active
-// controls rebuilt. Unmounted tables keep no interactive widgets at all.
 function updateTableControlsState(
   old: TableControlsState,
   before: PMNode,
@@ -1809,8 +1802,6 @@ function updateTableControlsState(
 
   let decorations = old.decorations.map(mapping, doc);
   if (range) {
-    // Drop any orphaned table controls collapsed inside the changed range
-    // (for example when a mounted table is deleted outright).
     const orphaned = decorations
       .find(range.from, range.to, isTableControlSpec)
       .filter((dec) => dec.from >= range.from && dec.to <= range.to);
@@ -2058,9 +2049,6 @@ function sizeAppendStrips(tables: Iterable<HTMLElement>): void {
   layouts.forEach(applyAppendStrips);
 }
 
-// Size only the 0–2 tables whose controls are mounted (hovered or holding the
-// caret), so opening a long note or entering the editor never forces layout of
-// off-screen tables.
 function sizeMountedAppendStrips(view: EditorView): void {
   const state = tableControlsKey.getState(view.state) as TableControlsState | undefined;
   if (!state || state.mounted.length === 0) return;

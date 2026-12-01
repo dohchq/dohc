@@ -91,8 +91,6 @@ describe("makeTableControlsPlugin — edits", () => {
       doc: doc(paragraph("lead"), ...Array.from({ length: 1000 }, () => table(2, 2))),
       plugins: [plugin],
     });
-    // Caret starts in the lead paragraph, so no table controls are mounted yet
-    // (number-column alignment decorations stay in place across all tables).
     const controlsOnly = (s: EditorState) =>
       (plugin.getState(s) as { decorations: DecorationSet }).decorations
         .find()
@@ -104,12 +102,10 @@ describe("makeTableControlsPlugin — edits", () => {
     const widget = vi.spyOn(Decoration, "widget");
     const node = vi.spyOn(Decoration, "node");
     try {
-      // Typing in the lead paragraph creates zero table control decorations.
       state = state.apply(state.tr.insertText("x", 2));
       expect(widget).not.toHaveBeenCalled();
       expect(node).not.toHaveBeenCalled();
 
-      // Moving the caret into one table and editing mounts only that table's controls.
       const shiftedCell = cell + 1;
       state = state.apply(
         state.tr.setSelection(TextSelection.near(state.doc.resolve(shiftedCell + 1))),

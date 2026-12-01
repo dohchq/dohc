@@ -236,19 +236,15 @@ describe("codeBlockChrome — Tab indent/outdent and word wrap", () => {
       '<p>lead</p><pre><code class="language-mermaid">graph TD\n  A --&gt; B</code></pre><p>tail</p>',
     );
     try {
-      // Caret starts in the lead paragraph, outside the mermaid fence.
       expect(editor.view.dom.querySelectorAll(".dohc-code-block-toolbar")).toHaveLength(0);
 
-      // Moving the caret into the mermaid fence mounts its toolbar.
       const mermaidPos = editor.state.doc.child(0).nodeSize;
       editor.commands.setTextSelection(mermaidPos + 2);
       expect(editor.view.dom.querySelectorAll(".dohc-code-block-toolbar")).toHaveLength(1);
 
-      // Leaving the fence removes the toolbar again.
       editor.commands.setTextSelection(1);
       expect(editor.view.dom.querySelectorAll(".dohc-code-block-toolbar")).toHaveLength(0);
 
-      // Changing a mermaid fence's language while expanded keeps the toolbar mounted.
       editor.commands.setTextSelection(mermaidPos + 2);
       const select = editor.view.dom.querySelector<HTMLSelectElement>(
         ".dohc-code-language-select",
@@ -332,9 +328,25 @@ describe("codeBlockChrome — Tab indent/outdent and word wrap", () => {
       expect(remountedWrapBtn.getAttribute("aria-pressed")).toBe("true");
       expect(remountedToolbar.classList.contains("is-wrapped")).toBe(true);
 
-      remountedWrapBtn.click();
-      expect(remountedWrapBtn.getAttribute("aria-pressed")).toBe("false");
-      expect(remountedToolbar.classList.contains("is-wrapped")).toBe(false);
+      editor.commands.setTextSelection(1);
+      const updatedDoc = editor.state.tr
+        .insertText("remote ", 1)
+        .insertText(" synced", editor.state.doc.content.size - 1 + "remote ".length).doc;
+      editor.view.dispatch(
+        editor.state.tr.replaceWith(0, editor.state.doc.content.size, updatedDoc.content),
+      );
+      const remoteMermaidPos = editor.state.doc.child(0).nodeSize;
+      editor.commands.setTextSelection(remoteMermaidPos + 2);
+      const remoteToolbar = editor.view.dom.querySelector<HTMLElement>(".dohc-code-block-toolbar")!;
+      const remoteWrapBtn = remoteToolbar.querySelector<HTMLButtonElement>(
+        'button[aria-label="Wrap lines"]',
+      )!;
+      expect(remoteWrapBtn.getAttribute("aria-pressed")).toBe("true");
+      expect(remoteToolbar.classList.contains("is-wrapped")).toBe(true);
+
+      remoteWrapBtn.click();
+      expect(remoteWrapBtn.getAttribute("aria-pressed")).toBe("false");
+      expect(remoteToolbar.classList.contains("is-wrapped")).toBe(false);
       expect(
         editor.view.dom.querySelector<HTMLElement>("pre")!.classList.contains("dohc-code-wrapped"),
       ).toBe(false);

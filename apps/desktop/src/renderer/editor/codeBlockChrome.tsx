@@ -176,8 +176,6 @@ function isMermaidCodeBlock(node: ProseMirrorNode | null | undefined): node is P
   return !!node && isCodeBlockNode(node) && normalizeLanguage(node.attrs.language) === "mermaid";
 }
 
-// Matches mermaidRender.ts's collapse boundary (`pos <= selection.from <= end`)
-// so a collapsed mermaid fence omits its in-flow toolbar until the caret enters it.
 function expandedMermaidPositions(state: EditorState): readonly number[] {
   const { $from } = state.selection;
   for (let depth = $from.depth; depth > 0; depth -= 1) {
@@ -496,13 +494,47 @@ export function makeCodeBlockChromePlugin(report: ErrorReporter = () => null) {
         let mappedCollapsedOwners: ReadonlyMap<number, string> = EMPTY_MERMAID_OWNERS;
         if (old.collapsedMermaidOwners.size > 0) {
           const nextMap = new Map<number, string>();
+          const unplacedRemote: Array<{ beforeNode: ProseMirrorNode; ownerKey: string }> = [];
           for (const [pos, ownerKey] of old.collapsedMermaidOwners) {
             if (!wrappedOwners.has(ownerKey)) continue;
             const mapped = stepMapping.mapResult(pos, 1);
-            if (mapped.deleted) continue;
-            const node = tr.doc.nodeAt(mapped.pos);
-            if (!node || !isCodeBlockNode(node)) continue;
-            nextMap.set(mapped.pos, ownerKey);
+            if (!mapped.deleted) {
+              const node = tr.doc.nodeAt(mapped.pos);
+              if (node && isCodeBlockNode(node)) nextMap.set(mapped.pos, ownerKey);
+            } else if (remote) {
+              const beforeNode = tr.before.nodeAt(pos);
+              if (beforeNode && isCodeBlockNode(beforeNode)) {
+                unplacedRemote.push({ beforeNode, ownerKey });
+              }
+            }
+          }
+          if (unplacedRemote.length > 0 && changed) {
+            const candidates: Array<{ node: ProseMirrorNode; pos: number }> = [];
+            tr.doc.nodesBetween(
+              changed.from,
+              Math.min(changed.to + 1, tr.doc.content.size),
+              (node, pos) => {
+                if (!isCodeBlockNode(node)) return !node.isTextblock;
+                if (pos >= changed.from && !nextMap.has(pos)) candidates.push({ node, pos });
+                return false;
+              },
+            );
+            const used = new Set<number>();
+            for (const { beforeNode, ownerKey } of unplacedRemote) {
+              const exact = candidates.find(
+                (candidate) => !used.has(candidate.pos) && candidate.node.eq(beforeNode),
+              );
+              const match =
+                exact ??
+                candidates.find(
+                  (candidate) =>
+                    !used.has(candidate.pos) && candidate.node.content.eq(beforeNode.content),
+                );
+              if (match) {
+                used.add(match.pos);
+                nextMap.set(match.pos, ownerKey);
+              }
+            }
           }
           if (nextMap.size > 0) mappedCollapsedOwners = nextMap;
         }
