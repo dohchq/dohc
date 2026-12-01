@@ -31,7 +31,14 @@ import {
 import { basenameOf } from "../path";
 import { Ref } from "../ui/Ref";
 import { SkeletonRows } from "../ui/SkeletonRows";
-import { EmptyState, SecondaryButton } from "../ui/controls";
+import {
+  EmptyState,
+  FieldError,
+  GhostButton,
+  PrimaryButton,
+  SecondaryButton,
+} from "../ui/controls";
+import { isComposingKey, isSendKey } from "../ui/keys";
 import { EMPTY_ART } from "./EmptyArt";
 import { formatChatTime, formatClockDigits, formatRunDuration, formatShortTime } from "../time";
 import { CopyButton } from "../ui/CopyButton";
@@ -107,10 +114,79 @@ function RunLine(props: {
   );
 }
 
+export function PollChoiceRow(props: {
+  label: string;
+  detail?: string;
+  selected: boolean;
+  disabled?: boolean;
+  muted?: boolean;
+  shortcut?: string;
+  testId?: string;
+  labelId?: string;
+  detailId?: string;
+  detailTestId?: string;
+  className?: string;
+  onClick?: () => void;
+}) {
+  return (
+    <button
+      type="button"
+      data-testid={props.testId}
+      data-chosen={props.selected ? "true" : "false"}
+      disabled={props.disabled}
+      aria-pressed={props.selected}
+      aria-keyshortcuts={props.shortcut}
+      aria-labelledby={props.detail ? props.labelId : undefined}
+      aria-describedby={props.detail ? props.detailId : undefined}
+      onClick={props.onClick}
+      className={`dohc-focus-row flex w-full items-start gap-2 rounded-md px-2 py-1 text-left text-[13px] leading-5 transition-colors duration-75 ${
+        props.selected
+          ? "font-medium text-ink"
+          : props.disabled
+            ? "text-muted"
+            : props.muted
+              ? "cursor-pointer text-muted hover:bg-hover hover:text-ink"
+              : "cursor-pointer text-ink hover:bg-hover"
+      } ${props.className ?? ""}`}
+    >
+      <span aria-hidden className="flex h-5 shrink-0 items-center">
+        <span
+          className={`grid size-4 place-items-center rounded-full border ${
+            props.selected ? "border-accent bg-accent" : "border-subtle bg-bg"
+          }`}
+        >
+          {props.selected ? <span className="size-1.5 rounded-full bg-bg" /> : null}
+        </span>
+      </span>
+      <span className="flex min-w-0 flex-1 flex-col [overflow-wrap:anywhere]">
+        <span id={props.labelId}>{props.label}</span>
+        {props.detail ? (
+          <span
+            id={props.detailId}
+            data-testid={props.detailTestId}
+            className="text-[12px] font-normal text-muted"
+          >
+            {props.detail}
+          </span>
+        ) : null}
+      </span>
+      {props.shortcut ? (
+        <kbd
+          aria-hidden
+          data-key={props.shortcut}
+          className="mt-0.5 shrink-0 rounded border border-line bg-bg px-1 font-sans text-[11px] leading-4 text-subtle tabular-nums before:content-[attr(data-key)]"
+        />
+      ) : null}
+    </button>
+  );
+}
+
 // A poll's choices, stacked. Picking one is the answer. An answered poll
-// keeps its choices and marks the one taken.
+// keeps its choices and marks the one taken. `selectedOption` marks a staged
+// choice before send.
 export function PollOptions(props: {
   decision: ChatDecisionRecord;
+  selectedOption?: string;
   onChoose?: (option: string) => void;
   testIdPrefix: string;
 }) {
@@ -118,87 +194,68 @@ export function PollOptions(props: {
   const options = props.decision.options ?? [];
   if (options.length === 0) return null;
   const details = props.decision.optionDetails;
-  const chosen = props.decision.chosenOption;
+  const chosen = props.selectedOption ?? props.decision.chosenOption;
   const choose = props.onChoose;
   return (
     <ol
       data-testid={`${props.testIdPrefix}-poll-options`}
       className="m-0 -mx-2 flex list-none flex-col p-0"
       onKeyDown={(event) => {
-        if (!choose || event.metaKey || event.ctrlKey || event.altKey) return;
+        if (!choose || isComposingKey(event) || event.metaKey || event.ctrlKey || event.altKey)
+          return;
         const option = /^[1-9]$/.test(event.key) ? options[Number(event.key) - 1] : undefined;
         if (option === undefined) return;
         event.preventDefault();
         choose(option);
       }}
     >
-      {options.map((option, index) => {
-        const taken = chosen === option;
-        const key = choose && index < 9 ? String(index + 1) : undefined;
-        const detail = details?.[index];
-        return (
-          <li key={option}>
-            <button
-              type="button"
-              data-testid={`${props.testIdPrefix}-poll-option`}
-              data-chosen={taken ? "true" : "false"}
-              disabled={!choose}
-              aria-pressed={taken}
-              aria-keyshortcuts={key}
-              aria-labelledby={detail ? `${id}-label-${index}` : undefined}
-              aria-describedby={detail ? `${id}-about-${index}` : undefined}
-              onClick={() => choose?.(option)}
-              className={`dohc-focus-row flex w-full items-start gap-2 rounded-md px-2 py-1 text-left text-[13px] leading-5 transition-colors duration-75 ${
-                taken
-                  ? "font-medium text-ink"
-                  : choose
-                    ? "cursor-pointer text-ink hover:bg-hover"
-                    : "text-muted"
-              }`}
-            >
-              <span aria-hidden className="flex h-5 shrink-0 items-center">
-                <span
-                  className={`grid size-4 place-items-center rounded-full border ${
-                    taken ? "border-accent bg-accent" : "border-subtle bg-bg"
-                  }`}
-                >
-                  {taken ? <span className="size-1.5 rounded-full bg-bg" /> : null}
-                </span>
-              </span>
-              <span className="flex min-w-0 flex-1 flex-col [overflow-wrap:anywhere]">
-                <span id={`${id}-label-${index}`}>{option}</span>
-                {detail ? (
-                  <span
-                    id={`${id}-about-${index}`}
-                    data-testid={`${props.testIdPrefix}-poll-option-detail`}
-                    className="text-[12px] font-normal text-muted"
-                  >
-                    {detail}
-                  </span>
-                ) : null}
-              </span>
-              {key ? (
-                <kbd
-                  aria-hidden
-                  data-key={key}
-                  className="mt-0.5 shrink-0 rounded border border-line bg-bg px-1 font-sans text-[11px] leading-4 text-subtle tabular-nums before:content-[attr(data-key)]"
-                />
-              ) : null}
-            </button>
-          </li>
-        );
-      })}
+      {options.map((option, index) => (
+        <li key={option}>
+          <PollChoiceRow
+            label={option}
+            detail={details?.[index]}
+            selected={chosen === option}
+            disabled={!choose}
+            shortcut={choose && index < 9 ? String(index + 1) : undefined}
+            testId={`${props.testIdPrefix}-poll-option`}
+            labelId={`${id}-label-${index}`}
+            detailId={`${id}-about-${index}`}
+            detailTestId={`${props.testIdPrefix}-poll-option-detail`}
+            onClick={() => choose?.(option)}
+          />
+        </li>
+      ))}
     </ol>
   );
 }
 
 export function DecisionStatus(props: {
   decision: ChatDecisionRecord;
+  selectedOption?: string;
+  sending?: boolean;
   onResolve?: (option?: string) => void;
+  onFreeForm?: (body: string) => Promise<boolean> | void;
+  onDecline?: () => void;
   testIdPrefix: string;
 }) {
+  const [otherOpen, setOtherOpen] = useState(false);
+  const [otherText, setOtherText] = useState("");
+  const [otherError, setOtherError] = useState<string | null>(null);
+  const otherInputRef = useRef<HTMLTextAreaElement | null>(null);
+  const otherErrorId = useId();
+  const sending = props.sending === true;
   const hasOptions = (props.decision.options?.length ?? 0) > 0;
   const frame = hasOptions ? "flex w-full max-w-md flex-col gap-1" : "flex min-w-0 flex-1 flex-col";
+  useEffect(() => {
+    if (props.decision.state !== "open" || !props.onFreeForm) {
+      setOtherOpen(false);
+      setOtherText("");
+      setOtherError(null);
+    }
+  }, [props.decision.state, props.onFreeForm]);
+  useEffect(() => {
+    if (otherOpen) otherInputRef.current?.focus();
+  }, [otherOpen]);
   if (props.decision.state === "resolved") {
     return (
       <span className={frame}>
@@ -213,6 +270,21 @@ export function DecisionStatus(props: {
       </span>
     );
   }
+  const sendOther = async () => {
+    if (sending) return;
+    const trimmed = otherText.trim();
+    if (!trimmed) {
+      setOtherError("Write an answer before sending.");
+      otherInputRef.current?.focus();
+      return;
+    }
+    setOtherError(null);
+    const sent = await props.onFreeForm?.(trimmed);
+    if (sent !== false) {
+      setOtherText("");
+      setOtherOpen(false);
+    }
+  };
   return (
     <span className={frame}>
       <span className="inline-flex flex-wrap items-center gap-1.5">
@@ -235,9 +307,96 @@ export function DecisionStatus(props: {
       </span>
       <PollOptions
         decision={props.decision}
+        selectedOption={props.selectedOption}
         testIdPrefix={props.testIdPrefix}
         {...(props.onResolve ? { onChoose: props.onResolve } : {})}
       />
+      {hasOptions && (props.onFreeForm || props.onDecline) ? (
+        <div data-chat-escape-local="true" className="-mx-2 flex flex-col gap-2">
+          {otherOpen && props.onFreeForm ? (
+            <div className="flex flex-col gap-2 px-2 pt-1">
+              <textarea
+                ref={otherInputRef}
+                rows={1}
+                disabled={sending}
+                data-testid={`${props.testIdPrefix}-poll-other-input`}
+                aria-label="Your own answer"
+                aria-invalid={otherError !== null || undefined}
+                aria-describedby={otherError ? otherErrorId : undefined}
+                placeholder="Write your own answer"
+                value={otherText}
+                onChange={(event) => {
+                  setOtherText(event.target.value);
+                  if (otherError) setOtherError(null);
+                }}
+                onKeyDown={(event) => {
+                  if (isComposingKey(event)) return;
+                  if (event.key === "Escape") {
+                    event.preventDefault();
+                    event.stopPropagation();
+                    setOtherOpen(false);
+                    setOtherError(null);
+                    return;
+                  }
+                  if (isSendKey(event) && !event.repeat) {
+                    event.preventDefault();
+                    void sendOther();
+                  }
+                }}
+                className="field-sizing-content max-h-28 min-h-8 w-full resize-none rounded-md border border-line bg-bg px-2.5 py-1.5 text-[13px] leading-5 text-ink placeholder:text-subtle dohc-focus-input"
+              />
+              {otherError ? (
+                <FieldError id={otherErrorId} testId={`${props.testIdPrefix}-poll-other-error`}>
+                  {otherError}
+                </FieldError>
+              ) : null}
+              <div className="flex items-center justify-end gap-2">
+                <GhostButton
+                  disabled={sending}
+                  data-testid={`${props.testIdPrefix}-poll-other-cancel`}
+                  onClick={() => {
+                    setOtherOpen(false);
+                    setOtherError(null);
+                  }}
+                >
+                  Cancel
+                </GhostButton>
+                <PrimaryButton
+                  size="compact"
+                  disabled={sending}
+                  data-testid={`${props.testIdPrefix}-poll-other-send`}
+                  onClick={() => void sendOther()}
+                >
+                  {sending ? "Sending…" : "Send answer"}
+                </PrimaryButton>
+              </div>
+            </div>
+          ) : (
+            <div className="flex items-center gap-1">
+              {props.onFreeForm ? (
+                <PollChoiceRow
+                  label="Your own answer"
+                  selected={false}
+                  disabled={sending}
+                  muted
+                  testId={`${props.testIdPrefix}-poll-other`}
+                  className="flex-1"
+                  onClick={() => setOtherOpen(true)}
+                />
+              ) : null}
+              {props.onDecline ? (
+                <GhostButton
+                  disabled={sending}
+                  data-testid={`${props.testIdPrefix}-poll-decline`}
+                  onClick={props.onDecline}
+                >
+                  Decline
+                </GhostButton>
+              ) : null}
+            </div>
+          )}
+        </div>
+      ) : null}
     </span>
   );
 }

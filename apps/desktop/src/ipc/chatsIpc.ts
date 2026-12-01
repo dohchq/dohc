@@ -49,9 +49,9 @@ import {
   type ChatRelayIdentityTarget,
   type ResolvedChatRelayIdentity,
 } from "../workspaces/chatRelayIdentity";
-import type { ChatWrites, PersonWriter } from "../workspaces/chatWrites";
+import type { ChatSavedNotice, ChatWrites, PersonWriter } from "../workspaces/chatWrites";
 import {
-  answerDecision,
+  answerDecisions,
   answerWithReply,
   postToGroup,
   reactToMessage,
@@ -545,20 +545,27 @@ export function registerChatsIpcHandlers<
   // The operation's own last check fails only once the window's workspace
   // changed or closed. Its refusal is then the whole answer beside the ids,
   // whatever an earlier step said.
-  type Saved = { message: { id: string; threadId: string }; resolveFailure?: string };
+  type Saved = {
+    message: { id: string; threadId: string };
+    resolveFailures?: { messageId: string; failure: string }[];
+  };
   async function sendOnce<Result>(
     event: Event,
     workspaceId: string,
-    send: (
-      operation: Operation,
-      onSaved: (saved: { message: ChatMessage; failure?: unknown }) => void,
-    ) => Promise<Result>,
+    send: (operation: Operation, onSaved: (saved: ChatSavedNotice) => void) => Promise<Result>,
   ): Promise<Result | (Saved & { failure: string })> {
     const landed: { current?: Saved } = {};
-    const onSaved = ({ message, ...answer }: { message: ChatMessage; failure?: unknown }) => {
+    const onSaved = ({ message, resolveFailures }: ChatSavedNotice) => {
       landed.current = {
         message: { id: message.id, threadId: message.threadId },
-        ...("failure" in answer ? { resolveFailure: String(ipcWireError(answer.failure)) } : {}),
+        ...(resolveFailures && resolveFailures.length > 0
+          ? {
+              resolveFailures: resolveFailures.map(({ messageId, failure }) => ({
+                messageId,
+                failure: String(ipcWireError(failure)),
+              })),
+            }
+          : {}),
       };
     };
     try {
@@ -599,9 +606,24 @@ export function registerChatsIpcHandlers<
         ...(input.options !== undefined ? { options: input.options } : {}),
       };
       const sent = input.resolves
-        ? await answerDecision(host, { ...reply, resolves: input.resolves })
+        ? await answerDecisions(host, { ...reply, resolves: input.resolves })
         : { message: await replyInThread(host, reply) };
       const { message } = sent;
+      const resolved =
+        "results" in sent
+          ? sent.results
+              .filter((entry) => entry.state !== "failed")
+              .map((entry) => chatDecisionForIpc(entry.decision))
+          : [];
+      const resolveFailures =
+        "results" in sent
+          ? sent.results
+              .filter((entry) => entry.state === "failed")
+              .map((entry) => ({
+                messageId: entry.messageId,
+                failure: String(ipcWireError(entry.failure)),
+              }))
+          : [];
       const presentation = await presentationRequest(
         scope.workspace,
         scope.store,
@@ -618,8 +640,8 @@ export function registerChatsIpcHandlers<
         ),
         ...(await askedDecision(scope.store, scope.workspace.workspaceId, input, message)),
         // A question another reply answered first comes back as it left it.
-        ...("decision" in sent ? { resolved: chatDecisionForIpc(sent.decision) } : {}),
-        ...("failure" in sent ? { resolveFailure: String(ipcWireError(sent.failure)) } : {}),
+        ...(resolved.length > 0 ? { resolved } : {}),
+        ...(resolveFailures.length > 0 ? { resolveFailures } : {}),
         ...(await waitsForTrust(scope.workspace.workspaceId, message.id)),
       });
     });

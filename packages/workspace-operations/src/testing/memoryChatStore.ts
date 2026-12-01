@@ -414,6 +414,18 @@ export function memoryWriteHost(store: MemoryChatStore, options: { findMessage?:
         resolve,
       });
     },
+    async answerMany(command, checkTargets, use) {
+      store.log.push("admit");
+      await checkTargets();
+      return await use({
+        reply: async () => {
+          store.log.push("reply");
+          commands.push({ reply: command });
+          return write(command);
+        },
+        resolve,
+      });
+    },
     async answerWith(command, use) {
       store.log.push("admit");
       return await use({

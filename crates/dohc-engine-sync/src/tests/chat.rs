@@ -469,6 +469,35 @@ fn a_poll_keeps_its_explanations_whichever_snapshot_arrives_first() {
             "an answer from a build without explanations must not erase them"
         );
     }
+
+    let free_form = envelope(
+        "responder",
+        0,
+        "chat.decision.set",
+        json!({
+            "threadId": "thread-poll",
+            "messageId": "poll-free-form",
+            "state": "resolved",
+            "resolvedByMessageId": "answer-message",
+            "atMs": 30,
+            "options": ["Friday", "Monday"]
+        }),
+    );
+    let (_scratch, _path, mut engine) = open_store();
+    apply_chat_envelope(&mut engine, &free_form, &NoFaults)
+        .expect("resolved poll without preset chosenOption must apply");
+    let row: (String, Option<String>) = engine
+        .read_with(|conn| {
+            conn.query_row(
+                "SELECT state, chosen_option FROM chat_decisions \
+                 WHERE workspace_id = 'ws' AND message_id = 'poll-free-form'",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .map_err(dohc_engine_storage::StorageError::corrupt_public)
+        })
+        .expect("free-form decision row");
+    assert_eq!(row, ("resolved".to_owned(), None));
 }
 
 fn assert_imported_thread_rejected(payload: serde_json::Value) {

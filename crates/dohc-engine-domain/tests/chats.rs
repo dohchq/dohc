@@ -408,10 +408,6 @@ fn a_poll_carries_its_choices_and_the_answer_names_one() {
         request_id: request.to_owned(),
     };
     let err = chats
-        .resolve_decision(&resolve(None, "r-none"), &NO_FAULTS)
-        .expect_err("a poll needs a choice");
-    assert_eq!(err.code(), "invalid-poll-choice");
-    let err = chats
         .resolve_decision(&resolve(Some("noon"), "r-noon"), &NO_FAULTS)
         .expect_err("not a choice");
     assert_eq!(err.code(), "invalid-poll-choice");
@@ -422,6 +418,29 @@ fn a_poll_carries_its_choices_and_the_answer_names_one() {
     assert_eq!(resolved.chosen_option.as_deref(), Some("7am direct"));
     assert_eq!(resolved.options, vec!["7am direct", "2pm with a stop"]);
     assert_eq!(resolved.option_details, open[0].option_details);
+
+    let mut free_form_poll = send_msg("poll-1", "poll-free-form", None, "Which hotel?", 35);
+    free_form_poll.options = vec!["Alpha".to_owned(), "Beta".to_owned()];
+    chats
+        .send_message(&free_form_poll, &NO_FAULTS)
+        .expect("second poll");
+    let free_form_resolved = chats
+        .resolve_decision(
+            &ResolveDecision {
+                workspace_id: WS.to_owned(),
+                thread_id: "poll-1".to_owned(),
+                message_id: "poll-free-form".to_owned(),
+                resolved_by_message_id: "answer-msg".to_owned(),
+                chosen_option: None,
+                now_ms: 36,
+                request_id: "r-free-form".to_owned(),
+            },
+            &NO_FAULTS,
+        )
+        .expect("a poll may resolve without a preset choice for free-form or decline");
+    assert_eq!(free_form_resolved.state, ChatDecisionState::Resolved);
+    assert_eq!(free_form_resolved.chosen_option, None);
+    assert_eq!(free_form_resolved.options, vec!["Alpha", "Beta"]);
 
     let payloads: Vec<String> = store
         .read_with(|conn| {
@@ -439,8 +458,7 @@ fn a_poll_carries_its_choices_and_the_answer_names_one() {
                 .map_err(StorageError::corrupt_public)
         })
         .expect("journaled decisions");
-    let last: serde_json::Value =
-        serde_json::from_str(payloads.last().expect("one")).expect("json");
+    let last: serde_json::Value = serde_json::from_str(&payloads[1]).expect("json");
     assert_eq!(last["state"], "resolved");
     assert_eq!(
         last["options"],

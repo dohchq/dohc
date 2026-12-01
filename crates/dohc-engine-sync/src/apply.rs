@@ -2224,15 +2224,7 @@ fn apply_decision(
         normalize_poll_option_details(&options, p.option_details.as_deref().unwrap_or(&[]))
             .map_err(|error| map_chat_rule(error, "chat decision options are invalid"))?;
     let chosen_option = match p.chosen_option.as_deref() {
-        None => {
-            // A resolved poll names its answer; a bare question has none.
-            if p.state == "resolved" && !options.is_empty() {
-                return Err(SyncError::InvalidInput {
-                    reason: "chat decision choice is invalid",
-                });
-            }
-            None
-        }
+        None => None,
         Some(chosen) => {
             if p.state != "resolved" || !options.iter().any(|option| option == chosen) {
                 return Err(SyncError::InvalidInput {

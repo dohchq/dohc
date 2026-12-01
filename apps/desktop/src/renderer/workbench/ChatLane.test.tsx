@@ -396,7 +396,9 @@ describe("ChatLane", () => {
     bridgeMock.listChatThreadDecisions.mockResolvedValue({ decisions: [decision] });
     bridgeMock.sendChatMessage.mockResolvedValue({
       message: message({ id: "answer", body: "Monday" }),
-      resolveFailure: "Error: Your server session changed. Try again.",
+      resolveFailures: [
+        { messageId: "message-1", failure: "Error: Your server session changed. Try again." },
+      ],
     });
     const refusal = new Error("Your server session changed. Try again.");
     bridgeMock.resolveChatDecision
@@ -860,7 +862,7 @@ describe("ChatLane", () => {
       };
       bridgeMock.listChatMessages.mockResolvedValue({ messages: [asks, reply] });
       bridgeMock.listChatThreadDecisions.mockResolvedValue({ decisions: [resolved] });
-      return { message: reply, resolved };
+      return { message: reply, resolved: [resolved] };
     });
     render(lane("agent-dm", "workspace-a", "agent"));
     fireEvent.click(await screen.findByTestId("chats-lane-change-review-button"));
@@ -870,7 +872,7 @@ describe("ChatLane", () => {
     fireEvent.click(apply);
     await waitFor(() => expect(bridgeMock.sendChatMessage).toHaveBeenCalledOnce());
     const sent = bridgeMock.sendChatMessage.mock.calls[0]![0];
-    expect(sent.resolves).toEqual({ messageId: "asks" });
+    expect(sent.resolves).toEqual([{ messageId: "asks" }]);
     const recorded = sent.fileReferences?.[0]?.path ?? "";
     expect(recorded).toMatch(COLLECTION_CHANGE_FILE);
     expect(recorded).not.toBe(proposalPath);
@@ -901,7 +903,9 @@ describe("ChatLane", () => {
     bridgeMock.listChatThreadDecisions.mockResolvedValue({ decisions: [decision] });
     bridgeMock.sendChatMessage.mockResolvedValue({
       message: message({ id: "answer", body: "notes.md", parentMessageId: "question" }),
-      resolveFailure: "Error: Your server session changed. Try again.",
+      resolveFailures: [
+        { messageId: "question", failure: "Error: Your server session changed. Try again." },
+      ],
     });
     const refusal = new Error("Your server session changed. Try again.");
     bridgeMock.resolveChatDecision
@@ -992,7 +996,7 @@ describe("ChatLane", () => {
         threadId: "thread-1",
         body: "notes.md",
         parentMessageId: "ask",
-        resolves: { messageId: "question" },
+        resolves: [{ messageId: "question" }],
       }),
     );
   });
@@ -1030,7 +1034,7 @@ describe("ChatLane", () => {
         threadId: "thread-1",
         body: "notes.md",
         parentMessageId: "ask",
-        resolves: { messageId: "question" },
+        resolves: [{ messageId: "question" }],
       }),
     );
     await waitFor(() => expect((reply as HTMLTextAreaElement).value).toBe(""));
@@ -1044,5 +1048,292 @@ describe("ChatLane", () => {
         parentMessageId: "ask",
       }),
     );
+  });
+
+  describe("multi-poll batch box, free-form answers, and decline", () => {
+    function threePolls() {
+      const q1 = message({
+        id: "q1",
+        body: "1. How much of Wallet should Money match?",
+        authorKind: "agent",
+        authorDisplayName: "Nova",
+        createdAtMs: 10,
+      });
+      const q2 = message({
+        id: "q2",
+        body: "2. How should Money look?",
+        authorKind: "agent",
+        authorDisplayName: "Nova",
+        createdAtMs: 20,
+      });
+      const q3 = message({
+        id: "q3",
+        body: "3. Where should your real money data live?\nAlso, what feels unpleasant?",
+        authorKind: "agent",
+        authorDisplayName: "Nova",
+        createdAtMs: 30,
+      });
+      const decisions = [
+        {
+          threadId: "thread-1",
+          messageId: "q1",
+          state: "open" as const,
+          atMs: 10,
+          options: ["A", "B"],
+        },
+        {
+          threadId: "thread-1",
+          messageId: "q2",
+          state: "open" as const,
+          atMs: 20,
+          options: ["Wallet", "Fresh"],
+        },
+        {
+          threadId: "thread-1",
+          messageId: "q3",
+          state: "open" as const,
+          atMs: 30,
+          options: ["Synced", "Local"],
+        },
+      ];
+      return { messages: [q1, q2, q3], decisions };
+    }
+
+    it("stages inline and docked picks across multiple polls and submits one message resolving all of them", async () => {
+      const { messages, decisions } = threePolls();
+      bridgeMock.listChatMessages.mockResolvedValue({ messages });
+      bridgeMock.listChatThreadDecisions.mockResolvedValue({ decisions });
+      const resolved = [
+        {
+          ...decisions[0]!,
+          state: "resolved" as const,
+          resolvedByMessageId: "ans",
+          chosenOption: "A",
+        },
+        { ...decisions[1]!, state: "resolved" as const, resolvedByMessageId: "ans" },
+        {
+          ...decisions[2]!,
+          state: "resolved" as const,
+          resolvedByMessageId: "ans",
+          chosenOption: "Synced",
+        },
+      ];
+      bridgeMock.sendChatMessage.mockImplementation(async (input: SendChatMessagePayload) => {
+        const reply = message({ id: "ans", body: input.body, createdAtMs: 40 });
+        bridgeMock.listChatMessages.mockResolvedValue({ messages: [...messages, reply] });
+        bridgeMock.listChatThreadDecisions.mockResolvedValue({ decisions: resolved });
+        return { message: reply, resolved };
+      });
+
+      render(lane("agent-dm", "workspace-a", "agent"));
+      const dock = await screen.findByTestId("chats-lane-multi-poll");
+      expect(within(dock).getByTestId("chats-lane-multi-poll-step").textContent).toBe("1 of 3");
+
+      // Clicking an inline option on poll 1 stages it without instant-sending and advances the dock.
+      const q1Row = document.querySelector('[data-message-id="q1"]') as HTMLElement;
+      fireEvent.click(within(q1Row).getByRole("button", { name: "A" }));
+      expect(bridgeMock.sendChatMessage).not.toHaveBeenCalled();
+      expect(within(q1Row).getByRole("button", { name: "A" }).dataset.chosen).toBe("true");
+      expect(within(dock).getByTestId("chats-lane-multi-poll-step").textContent).toBe("2 of 3");
+
+      // Answer Q2 with a free-form custom answer, then advance to Q3.
+      fireEvent.click(within(dock).getByTestId("chats-lane-multi-poll-other"));
+      fireEvent.change(within(dock).getByTestId("chats-lane-multi-poll-note"), {
+        target: { value: "Warm paper theme" },
+      });
+      fireEvent.click(within(dock).getByTestId("chats-lane-multi-poll-next"));
+      expect(within(dock).getByTestId("chats-lane-multi-poll-step").textContent).toBe("3 of 3");
+
+      // Answer Q3 with preset choice + feedback note, then submit all 3 at once.
+      fireEvent.click(within(dock).getByRole("button", { name: "Synced" }));
+      fireEvent.change(within(dock).getByTestId("chats-lane-multi-poll-note"), {
+        target: { value: "Tab switching lags" },
+      });
+      fireEvent.click(within(dock).getByTestId("chats-lane-multi-poll-submit"));
+
+      await waitFor(() => expect(bridgeMock.sendChatMessage).toHaveBeenCalledOnce());
+      expect(bridgeMock.sendChatMessage).toHaveBeenCalledWith({
+        workspaceId: "workspace-a",
+        threadId: "thread-1",
+        body: "1. A\n\n2. Warm paper theme\n\n3. Synced\n   Tab switching lags",
+        resolves: [
+          { messageId: "q1", chosenOption: "A" },
+          { messageId: "q2" },
+          { messageId: "q3", chosenOption: "Synced" },
+        ],
+      });
+      await waitFor(() => expect(screen.queryByTestId("chats-lane-multi-poll")).toBeNull());
+      expect(screen.getAllByTestId("chats-lane-decision-resolved")).toHaveLength(3);
+    });
+
+    it("declines all open polls in the batch with one message", async () => {
+      const { messages, decisions } = threePolls();
+      bridgeMock.listChatMessages.mockResolvedValue({ messages });
+      bridgeMock.listChatThreadDecisions.mockResolvedValue({ decisions });
+      const resolved = decisions.map((decision) => ({
+        ...decision,
+        state: "resolved" as const,
+        resolvedByMessageId: "declined",
+      }));
+      bridgeMock.sendChatMessage.mockImplementation(async (input: SendChatMessagePayload) => {
+        const reply = message({ id: "declined", body: input.body, createdAtMs: 40 });
+        bridgeMock.listChatMessages.mockResolvedValue({ messages: [...messages, reply] });
+        bridgeMock.listChatThreadDecisions.mockResolvedValue({ decisions: resolved });
+        return { message: reply, resolved };
+      });
+
+      render(lane("agent-dm", "workspace-a", "agent"));
+      const dock = await screen.findByTestId("chats-lane-multi-poll");
+      fireEvent.click(within(dock).getByTestId("chats-lane-multi-poll-decline"));
+
+      await waitFor(() => expect(bridgeMock.sendChatMessage).toHaveBeenCalledOnce());
+      expect(bridgeMock.sendChatMessage).toHaveBeenCalledWith({
+        workspaceId: "workspace-a",
+        threadId: "thread-1",
+        body: "Declined.",
+        resolves: [{ messageId: "q1" }, { messageId: "q2" }, { messageId: "q3" }],
+      });
+      await waitFor(() => expect(screen.queryByTestId("chats-lane-multi-poll")).toBeNull());
+    });
+
+    it("keeps the dock open if external resolution drops open polls from two to one mid-draft", async () => {
+      const { messages, decisions } = threePolls();
+      bridgeMock.listChatMessages.mockResolvedValue({ messages: messages.slice(0, 2) });
+      bridgeMock.listChatThreadDecisions.mockResolvedValue({ decisions: decisions.slice(0, 2) });
+
+      render(lane("agent-dm", "workspace-a", "agent"));
+      const dock = await screen.findByTestId("chats-lane-multi-poll");
+      expect(within(dock).getByTestId("chats-lane-multi-poll-step").textContent).toBe("1 of 2");
+
+      // Poll 1 resolves externally; dock stays open on poll 2 instead of reverting to instant-send.
+      bridgeMock.getChatThreadRevision.mockResolvedValue({ revision: 2 });
+      bridgeMock.listChatThreadDecisions.mockResolvedValue({
+        decisions: [
+          { ...decisions[0]!, state: "resolved", resolvedByMessageId: "other", chosenOption: "A" },
+          decisions[1]!,
+        ],
+      });
+      await act(async () => activity({ workspaceId: "workspace-a" }));
+      await waitFor(() =>
+        expect(within(dock).getByTestId("chats-lane-multi-poll-prompt").textContent).toBe(
+          "2. How should Money look?",
+        ),
+      );
+      const q2Row = document.querySelector('[data-message-id="q2"]') as HTMLElement;
+      fireEvent.click(within(q2Row).getByRole("button", { name: "Fresh" }));
+      expect(bridgeMock.sendChatMessage).not.toHaveBeenCalled();
+    });
+
+    it("retries only failed targets against the saved reply ID on partial batch failure", async () => {
+      const { messages, decisions } = threePolls();
+      bridgeMock.listChatMessages.mockResolvedValue({ messages: messages.slice(0, 2) });
+      bridgeMock.listChatThreadDecisions.mockResolvedValue({ decisions: decisions.slice(0, 2) });
+      const resolvedQ1 = {
+        ...decisions[0]!,
+        state: "resolved" as const,
+        resolvedByMessageId: "ans",
+        chosenOption: "A",
+      };
+      const resolvedQ2 = {
+        ...decisions[1]!,
+        state: "resolved" as const,
+        resolvedByMessageId: "ans",
+        chosenOption: "Wallet",
+      };
+      bridgeMock.sendChatMessage.mockResolvedValue({
+        message: message({ id: "ans", body: "1. A\n2. Wallet", createdAtMs: 40 }),
+        resolved: [resolvedQ1],
+        resolveFailures: [{ messageId: "q2", failure: "Error: Transient lock" }],
+      });
+      bridgeMock.resolveChatDecision.mockImplementationOnce(async () => {
+        bridgeMock.listChatThreadDecisions.mockResolvedValue({
+          decisions: [resolvedQ1, resolvedQ2],
+        });
+        return { resolved: resolvedQ2 };
+      });
+
+      render(lane("agent-dm", "workspace-a", "agent"));
+      const dock = await screen.findByTestId("chats-lane-multi-poll");
+      fireEvent.click(within(dock).getByRole("button", { name: "A" }));
+      fireEvent.click(within(dock).getByRole("button", { name: "Wallet" }));
+      fireEvent.click(within(dock).getByTestId("chats-lane-multi-poll-submit"));
+
+      await waitFor(() => expect(onError).toHaveBeenCalledOnce());
+      const retry = onError.mock.calls[0]?.[2] as (() => void) | undefined;
+      expect(retry).toEqual(expect.any(Function));
+      await act(async () => retry?.());
+
+      expect(bridgeMock.sendChatMessage).toHaveBeenCalledOnce();
+      expect(bridgeMock.resolveChatDecision).toHaveBeenCalledExactlyOnceWith({
+        workspaceId: "workspace-a",
+        threadId: "thread-1",
+        messageId: "q2",
+        resolvedByMessageId: "ans",
+        chosenOption: "Wallet",
+      });
+    });
+
+    it("supports free-form answers and decline on a single open poll", async () => {
+      const q = message({
+        id: "q1",
+        body: "Which day?",
+        authorKind: "agent",
+        authorDisplayName: "Nova",
+        createdAtMs: 10,
+      });
+      const decision = {
+        threadId: "thread-1",
+        messageId: "q1",
+        state: "open" as const,
+        atMs: 10,
+        options: ["Friday", "Monday"],
+      };
+      bridgeMock.listChatMessages.mockResolvedValue({ messages: [q] });
+      bridgeMock.listChatThreadDecisions.mockResolvedValue({ decisions: [decision] });
+      bridgeMock.sendChatMessage.mockRejectedValueOnce(new Error("Offline")).mockResolvedValueOnce({
+        message: message({ id: "ans", body: "Wednesday works better", createdAtMs: 20 }),
+        resolved: [{ ...decision, state: "resolved", resolvedByMessageId: "ans" }],
+      });
+
+      const view = render(lane("agent-dm", "workspace-a", "agent"));
+      expect(screen.queryByTestId("chats-lane-multi-poll")).toBeNull();
+      fireEvent.click(await screen.findByTestId("chats-lane-poll-other"));
+      fireEvent.change(screen.getByTestId("chats-lane-poll-other-input"), {
+        target: { value: "Wednesday works better" },
+      });
+      fireEvent.click(screen.getByTestId("chats-lane-poll-other-send"));
+      await waitFor(() => expect(onError).toHaveBeenCalledOnce());
+      expect((screen.getByTestId("chats-lane-poll-other-input") as HTMLTextAreaElement).value).toBe(
+        "Wednesday works better",
+      );
+
+      fireEvent.click(screen.getByTestId("chats-lane-poll-other-send"));
+      await waitFor(() =>
+        expect(bridgeMock.sendChatMessage).toHaveBeenLastCalledWith({
+          workspaceId: "workspace-a",
+          threadId: "thread-1",
+          body: "Wednesday works better",
+          resolves: [{ messageId: "q1" }],
+        }),
+      );
+
+      view.unmount();
+      bridgeMock.sendChatMessage.mockClear();
+      bridgeMock.listChatThreadDecisions.mockResolvedValue({ decisions: [decision] });
+      bridgeMock.sendChatMessage.mockResolvedValue({
+        message: message({ id: "dec", body: "Declined.", createdAtMs: 21 }),
+        resolved: [{ ...decision, state: "resolved", resolvedByMessageId: "dec" }],
+      });
+      render(lane("agent-dm", "workspace-a", "agent"));
+      fireEvent.click(await screen.findByTestId("chats-lane-poll-decline"));
+      await waitFor(() =>
+        expect(bridgeMock.sendChatMessage).toHaveBeenCalledWith({
+          workspaceId: "workspace-a",
+          threadId: "thread-1",
+          body: "Declined.",
+          resolves: [{ messageId: "q1" }],
+        }),
+      );
+    });
   });
 });

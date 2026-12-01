@@ -1,0 +1,598 @@
+import { ChevronDown, ChevronLeft, ChevronRight, CircleHelp } from "lucide-react";
+import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
+import type {
+  ChatDecisionRecord,
+  ChatMessageRecord,
+  ChatResolveTarget,
+} from "../../ipc/bridgeContract";
+import {
+  FieldError,
+  GhostButton,
+  IconButton,
+  PrimaryButton,
+  SecondaryButton,
+} from "../ui/controls";
+import { isComposingKey } from "../ui/keys";
+import { PollChoiceRow, PollOptions } from "./ChatPosts";
+import { useToastsAbove } from "./toastClearance";
+
+export interface BatchPollItem {
+  message: ChatMessageRecord;
+  decision: ChatDecisionRecord;
+}
+
+export interface BatchPollDraft {
+  mode: "option" | "other";
+  option?: string;
+  text: string;
+}
+
+export interface FormattedBatchPollReply {
+  body: string;
+  resolves: ChatResolveTarget[];
+  userNotesText: string;
+}
+
+export const DECLINE_POLL_BODY = "Declined.";
+
+const DOCK_INSET = {
+  stream: "mx-5 mb-2 mt-1",
+  thread: "mx-4 mb-2 mt-1",
+  narrow: "mx-3 mb-2 mt-1",
+} as const;
+
+export const isBatchDraftAnswered = (draft: BatchPollDraft | undefined): boolean =>
+  draft !== undefined &&
+  (draft.mode === "option" ? draft.option !== undefined : draft.text.trim().length > 0);
+
+export const isBatchDraftIncompleteOther = (draft: BatchPollDraft | undefined): boolean =>
+  draft?.mode === "other" && draft.text.trim().length === 0;
+
+export function eligibleBatchPolls(
+  messages: readonly ChatMessageRecord[],
+  decisionsByMessage: ReadonlyMap<string, ChatDecisionRecord>,
+  isExcluded: (message: ChatMessageRecord) => boolean = () => false,
+): BatchPollItem[] {
+  const open: Array<{ index: number; item: BatchPollItem }> = [];
+  for (let index = 0; index < messages.length; index += 1) {
+    const message = messages[index]!;
+    if (message.parentMessageId || message.deletedAtMs !== undefined || isExcluded(message))
+      continue;
+    const decision = decisionsByMessage.get(message.id);
+    if (!decision || decision.state !== "open" || (decision.options?.length ?? 0) === 0) continue;
+    open.push({ index, item: { message, decision } });
+  }
+  const threadId = open.at(-1)?.item.message.threadId;
+  if (!threadId) return [];
+  let lastHuman = -1;
+  for (let index = messages.length - 1; index >= 0; index -= 1) {
+    const m = messages[index]!;
+    if (
+      m.threadId === threadId &&
+      !m.parentMessageId &&
+      m.deletedAtMs === undefined &&
+      m.authorKind === "human"
+    ) {
+      lastHuman = index;
+      break;
+    }
+  }
+  return open
+    .filter(({ index, item }) => item.message.threadId === threadId && index > lastHuman)
+    .map(({ item }) => item);
+}
+
+export function nextUnansweredPollId(
+  polls: readonly BatchPollItem[],
+  drafts: ReadonlyMap<string, BatchPollDraft>,
+  currentId: string,
+): string | null {
+  const start = polls.findIndex((poll) => poll.message.id === currentId);
+  if (start === -1) return null;
+  for (let offset = 1; offset < polls.length; offset += 1) {
+    const candidate = polls[(start + offset) % polls.length]!;
+    if (!isBatchDraftAnswered(drafts.get(candidate.message.id))) return candidate.message.id;
+  }
+  return null;
+}
+
+const indentLines = (text: string) =>
+  text
+    .split("\n")
+    .map((line) => (line.length > 0 ? `   ${line}` : ""))
+    .join("\n");
+
+export function formatBatchPollReply(
+  polls: readonly BatchPollItem[],
+  drafts: ReadonlyMap<string, BatchPollDraft>,
+): FormattedBatchPollReply | null {
+  const entries: string[] = [];
+  const resolves: ChatResolveTarget[] = [];
+  const userNotes: string[] = [];
+  let hasMultiLine = false;
+  const single = polls.length === 1;
+
+  for (let index = 0; index < polls.length; index += 1) {
+    const poll = polls[index]!;
+    const draft = drafts.get(poll.message.id);
+    if (!isBatchDraftAnswered(draft) || !draft) continue;
+    const note = draft.text.trim();
+    const prefix = single ? "" : `${index + 1}. `;
+    if (draft.mode === "option" && draft.option) {
+      resolves.push({ messageId: poll.message.id, chosenOption: draft.option });
+      if (note) {
+        userNotes.push(note);
+        hasMultiLine = true;
+        entries.push(
+          single ? `${draft.option}\n\n${note}` : `${prefix}${draft.option}\n${indentLines(note)}`,
+        );
+      } else {
+        entries.push(`${prefix}${draft.option}`);
+      }
+    } else if (note) {
+      resolves.push({ messageId: poll.message.id });
+      userNotes.push(note);
+      if (note.includes("\n")) hasMultiLine = true;
+      const [first, ...rest] = note.split("\n");
+      entries.push(
+        single
+          ? note
+          : rest.length > 0
+            ? `${prefix}${first}\n${indentLines(rest.join("\n"))}`
+            : `${prefix}${first}`,
+      );
+    }
+  }
+  if (resolves.length === 0) return null;
+  return {
+    body: entries.join(hasMultiLine ? "\n\n" : "\n"),
+    resolves,
+    userNotesText: userNotes.join("\n"),
+  };
+}
+
+export function useBatchPolls(input: {
+  resetKey: string;
+  locked?: boolean;
+  messages: readonly ChatMessageRecord[];
+  decisionsByMessage: ReadonlyMap<string, ChatDecisionRecord>;
+  isExcluded: (message: ChatMessageRecord) => boolean;
+}) {
+  const { resetKey, locked, messages, decisionsByMessage, isExcluded } = input;
+  const [sticky, setSticky] = useState(false);
+  const [drafts, setDrafts] = useState<ReadonlyMap<string, BatchPollDraft>>(new Map());
+  const draftsRef = useRef(drafts);
+  draftsRef.current = drafts;
+  const [activeId, setActiveId] = useState<string | null>(null);
+  const [collapsed, setCollapsed] = useState(false);
+  const prevIdsRef = useRef<readonly string[]>([]);
+
+  const polls = useMemo(
+    () => (locked ? [] : eligibleBatchPolls(messages, decisionsByMessage, isExcluded)),
+    [decisionsByMessage, isExcluded, locked, messages],
+  );
+  const active = polls.length >= 2 || (sticky && polls.length > 0);
+  const pollIds = useMemo(
+    () => new Set(active ? polls.map((poll) => poll.message.id) : []),
+    [active, polls],
+  );
+
+  useEffect(() => {
+    setSticky(false);
+    setDrafts(new Map());
+    setActiveId(null);
+    setCollapsed(false);
+    prevIdsRef.current = [];
+  }, [resetKey]);
+
+  useEffect(() => {
+    const ids = polls.map((poll) => poll.message.id);
+    if (ids.length >= 2) setSticky(true);
+    if (ids.length === 0) {
+      setSticky(false);
+      setDrafts((existing) => (existing.size === 0 ? existing : new Map()));
+      setActiveId(null);
+      setCollapsed(false);
+      prevIdsRef.current = [];
+      return;
+    }
+    const idSet = new Set(ids);
+    setDrafts((existing) => {
+      let changed = false;
+      for (const key of existing.keys()) {
+        if (!idSet.has(key)) {
+          changed = true;
+          break;
+        }
+      }
+      if (!changed) return existing;
+      const next = new Map<string, BatchPollDraft>();
+      for (const [key, value] of existing) {
+        if (idSet.has(key)) next.set(key, value);
+      }
+      return next;
+    });
+    const prevIds = prevIdsRef.current;
+    setActiveId((current) => {
+      if (current && idSet.has(current)) return current;
+      const previousIndex = current ? prevIds.indexOf(current) : -1;
+      return previousIndex >= 0
+        ? (ids[Math.min(previousIndex, ids.length - 1)] ?? ids[0] ?? null)
+        : (ids[0] ?? null);
+    });
+    prevIdsRef.current = ids;
+  }, [polls]);
+
+  const pickOption = useCallback(
+    (messageId: string, option: string) => {
+      const existing = draftsRef.current;
+      const previous = existing.get(messageId);
+      const wasAnswered = isBatchDraftAnswered(previous);
+      const next = new Map(existing).set(messageId, {
+        mode: "option",
+        option,
+        text: previous?.text ?? "",
+      });
+      setDrafts(next);
+      setCollapsed(false);
+      setActiveId(
+        !wasAnswered ? (nextUnansweredPollId(polls, next, messageId) ?? messageId) : messageId,
+      );
+    },
+    [polls],
+  );
+
+  const selectOther = useCallback((messageId: string) => {
+    setDrafts((existing) =>
+      new Map(existing).set(messageId, {
+        mode: "other",
+        text: existing.get(messageId)?.text ?? "",
+      }),
+    );
+    setCollapsed(false);
+    setActiveId(messageId);
+  }, []);
+
+  const changeText = useCallback((messageId: string, text: string) => {
+    setDrafts((existing) => {
+      const previous = existing.get(messageId);
+      return new Map(existing).set(
+        messageId,
+        previous ? { ...previous, text } : { mode: "other", text },
+      );
+    });
+  }, []);
+
+  const clear = useCallback((resolvedIds: ReadonlySet<string>) => {
+    setDrafts((existing) => {
+      const next = new Map<string, BatchPollDraft>();
+      for (const [key, value] of existing) {
+        if (!resolvedIds.has(key)) next.set(key, value);
+      }
+      return next;
+    });
+    setSticky(false);
+    setCollapsed(false);
+    setActiveId(null);
+  }, []);
+
+  const format = useCallback(() => formatBatchPollReply(polls, draftsRef.current), [polls]);
+
+  return {
+    polls,
+    active,
+    pollIds,
+    drafts,
+    activeId: activeId ?? polls[0]?.message.id ?? "",
+    collapsed,
+    setActiveId,
+    setCollapsed,
+    pickOption,
+    selectOther,
+    changeText,
+    clear,
+    format,
+  };
+}
+
+export function MultiPollDock(props: {
+  testIdPrefix: string;
+  inset: "stream" | "thread" | "narrow";
+  polls: readonly BatchPollItem[];
+  drafts: ReadonlyMap<string, BatchPollDraft>;
+  activeMessageId: string;
+  collapsed: boolean;
+  sending: boolean;
+  onSelectPage: (messageId: string) => void;
+  onCollapsedChange: (collapsed: boolean) => void;
+  onPickOption: (messageId: string, option: string) => void;
+  onSelectOther: (messageId: string) => void;
+  onTextChange: (messageId: string, text: string) => void;
+  onSubmit: () => void;
+  onDecline: () => void;
+}) {
+  const { testIdPrefix: prefix, polls, drafts, collapsed, sending } = props;
+  const [error, setError] = useState<{ id: string; text: string } | null>(null);
+  const dockRef = useRef<HTMLDivElement | null>(null);
+  const noteRef = useRef<HTMLTextAreaElement | null>(null);
+  const focusNoteOnPage = useRef<string | null>(null);
+  const errorId = useId();
+  useToastsAbove(dockRef, polls.length > 0);
+
+  const rawIndex = polls.findIndex((poll) => poll.message.id === props.activeMessageId);
+  const activeIndex = rawIndex >= 0 ? rawIndex : 0;
+  const current = polls[activeIndex];
+  const currentId = current?.message.id ?? "";
+  const currentDraft = current ? drafts.get(currentId) : undefined;
+  const otherSelected = currentDraft?.mode === "other";
+
+  useEffect(() => {
+    if (focusNoteOnPage.current !== currentId) return;
+    focusNoteOnPage.current = null;
+    noteRef.current?.focus();
+  }, [currentId, otherSelected, collapsed]);
+
+  useEffect(() => {
+    if (!error) return;
+    if (isBatchDraftAnswered(drafts.get(error.id))) setError(null);
+  }, [drafts, error]);
+
+  if (!current) return null;
+
+  const answeredCount = polls.filter((poll) =>
+    isBatchDraftAnswered(drafts.get(poll.message.id)),
+  ).length;
+  const incompleteOther = polls.find((poll) =>
+    isBatchDraftIncompleteOther(drafts.get(poll.message.id)),
+  );
+  const options = current.decision.options ?? [];
+  const otherKey = !sending && options.length < 9 ? String(options.length + 1) : undefined;
+  const showNext = activeIndex < polls.length - 1 && answeredCount < polls.length;
+  const currentError = error?.id === currentId ? error.text : null;
+  const insetClass = DOCK_INSET[props.inset];
+
+  const selectOther = () => {
+    focusNoteOnPage.current = currentId;
+    props.onSelectOther(currentId);
+    noteRef.current?.focus();
+  };
+
+  const handleSubmit = () => {
+    if (sending) return;
+    if (incompleteOther) {
+      const targetId = incompleteOther.message.id;
+      setError({ id: targetId, text: "Write an answer or pick a choice." });
+      focusNoteOnPage.current = targetId;
+      if (targetId !== currentId) props.onSelectPage(targetId);
+      else noteRef.current?.focus();
+      return;
+    }
+    if (answeredCount === 0) {
+      setError({ id: currentId, text: "Pick a choice or write an answer." });
+      noteRef.current?.focus();
+      return;
+    }
+    setError(null);
+    props.onSubmit();
+  };
+
+  if (collapsed) {
+    return (
+      <div
+        ref={dockRef}
+        data-testid={`${prefix}-multi-poll-collapsed`}
+        data-chat-escape-local="true"
+        role="region"
+        aria-label="Unanswered questions"
+        className={`flex shrink-0 items-center gap-2 rounded-[10px] border border-line bg-bg px-3 py-2 ${insetClass}`}
+      >
+        <CircleHelp size={14} strokeWidth={2} aria-hidden className="shrink-0 text-warning" />
+        <span className="min-w-0 flex-1 truncate text-[13px] tabular-nums text-ink">
+          {answeredCount > 0
+            ? `${answeredCount} of ${polls.length} answered`
+            : `${polls.length} unanswered ${polls.length === 1 ? "question" : "questions"}`}
+        </span>
+        <GhostButton
+          data-testid={`${prefix}-multi-poll-decline`}
+          disabled={sending}
+          onClick={props.onDecline}
+        >
+          Decline
+        </GhostButton>
+        <SecondaryButton
+          size="row"
+          data-testid={`${prefix}-multi-poll-expand`}
+          disabled={sending}
+          onClick={() => props.onCollapsedChange(false)}
+        >
+          {answeredCount > 0 ? "Continue" : "Answer"}
+        </SecondaryButton>
+      </div>
+    );
+  }
+
+  return (
+    <div
+      ref={dockRef}
+      data-testid={`${prefix}-multi-poll`}
+      data-chat-escape-local="true"
+      role="region"
+      aria-label="Questions"
+      className={`flex shrink-0 flex-col overflow-hidden rounded-[10px] border border-line bg-bg ${insetClass}`}
+      onKeyDown={(event) => {
+        if (event.defaultPrevented || isComposingKey(event)) return;
+        if (event.key === "Escape") {
+          event.preventDefault();
+          event.stopPropagation();
+          props.onCollapsedChange(true);
+          return;
+        }
+        if ((event.metaKey || event.ctrlKey) && event.key === "Enter" && !event.repeat) {
+          event.preventDefault();
+          handleSubmit();
+          return;
+        }
+        const tag = (event.target as HTMLElement | null)?.tagName;
+        if (tag === "TEXTAREA" || tag === "INPUT" || event.metaKey || event.ctrlKey || event.altKey)
+          return;
+        if (event.key === "ArrowLeft" && activeIndex > 0) {
+          event.preventDefault();
+          props.onSelectPage(polls[activeIndex - 1]!.message.id);
+        } else if (event.key === "ArrowRight" && activeIndex < polls.length - 1) {
+          event.preventDefault();
+          props.onSelectPage(polls[activeIndex + 1]!.message.id);
+        } else if (!sending && /^[1-9]$/.test(event.key)) {
+          const picked = Number(event.key) - 1;
+          if (picked < options.length) {
+            event.preventDefault();
+            props.onPickOption(currentId, options[picked]!);
+          } else if (picked === options.length) {
+            event.preventDefault();
+            selectOther();
+          }
+        }
+      }}
+    >
+      <div className="flex items-center gap-1 border-b border-line px-2 py-1.5">
+        {polls.length > 1 ? (
+          <>
+            <IconButton
+              data-testid={`${prefix}-multi-poll-prev`}
+              aria-label="Previous question"
+              title="Previous question"
+              disabled={sending || activeIndex <= 0}
+              onClick={() => props.onSelectPage(polls[activeIndex - 1]!.message.id)}
+            >
+              <ChevronLeft size={14} aria-hidden />
+            </IconButton>
+            <span
+              data-testid={`${prefix}-multi-poll-step`}
+              className="px-1 text-[12px] font-medium tabular-nums text-ink"
+            >
+              {activeIndex + 1} of {polls.length}
+            </span>
+            <IconButton
+              data-testid={`${prefix}-multi-poll-next-page`}
+              aria-label="Next question"
+              title="Next question"
+              disabled={sending || activeIndex >= polls.length - 1}
+              onClick={() => props.onSelectPage(polls[activeIndex + 1]!.message.id)}
+            >
+              <ChevronRight size={14} aria-hidden />
+            </IconButton>
+          </>
+        ) : (
+          <span className="px-1 text-[12px] font-medium text-ink">Question</span>
+        )}
+        <span
+          data-testid={`${prefix}-multi-poll-progress`}
+          className="min-w-0 flex-1 truncate px-1 text-[12px] tabular-nums text-subtle"
+        >
+          {answeredCount} of {polls.length} answered
+        </span>
+        <IconButton
+          data-testid={`${prefix}-multi-poll-collapse`}
+          aria-label="Collapse questions"
+          title="Collapse questions"
+          disabled={sending}
+          onClick={() => props.onCollapsedChange(true)}
+        >
+          <ChevronDown size={14} aria-hidden />
+        </IconButton>
+      </div>
+      <div className="flex max-h-[38vh] flex-col gap-2 overflow-y-auto px-3 py-2">
+        <div
+          data-testid={`${prefix}-multi-poll-prompt`}
+          className="max-h-28 overflow-y-auto whitespace-pre-wrap wrap-anywhere text-[13px] leading-5 text-ink"
+        >
+          {current.message.body}
+        </div>
+        <div className="flex flex-col">
+          <PollOptions
+            decision={current.decision}
+            selectedOption={currentDraft?.mode === "option" ? currentDraft.option : undefined}
+            onChoose={sending ? undefined : (option) => props.onPickOption(currentId, option)}
+            testIdPrefix={`${prefix}-multi`}
+          />
+          <div className="-mx-2">
+            <PollChoiceRow
+              label="Your own answer"
+              selected={otherSelected}
+              disabled={sending}
+              muted
+              shortcut={otherKey}
+              testId={`${prefix}-multi-poll-other`}
+              onClick={selectOther}
+            />
+          </div>
+        </div>
+        <textarea
+          ref={noteRef}
+          rows={1}
+          data-testid={`${prefix}-multi-poll-note`}
+          disabled={sending}
+          aria-label={currentDraft?.mode === "option" ? "Add a note (optional)" : "Your own answer"}
+          aria-invalid={currentError !== null || undefined}
+          aria-describedby={currentError ? errorId : undefined}
+          placeholder={
+            currentDraft?.mode === "option" ? "Add a note (optional)" : "Write your own answer"
+          }
+          value={currentDraft?.text ?? ""}
+          onChange={(event) => props.onTextChange(currentId, event.target.value)}
+          className="field-sizing-content max-h-24 min-h-8 w-full resize-none rounded-md border border-line bg-bg px-2.5 py-1.5 text-[13px] leading-5 text-ink placeholder:text-subtle dohc-focus-input"
+        />
+        {currentError ? (
+          <FieldError id={errorId} testId={`${prefix}-multi-poll-error`}>
+            {currentError}
+          </FieldError>
+        ) : null}
+      </div>
+      <div className="flex items-center justify-between gap-2 border-t border-line px-3 py-2">
+        <GhostButton
+          data-testid={`${prefix}-multi-poll-decline`}
+          disabled={sending}
+          onClick={props.onDecline}
+        >
+          Decline
+        </GhostButton>
+        <div className="flex items-center gap-2">
+          {activeIndex > 0 ? (
+            <SecondaryButton
+              size="compact"
+              data-testid={`${prefix}-multi-poll-back`}
+              disabled={sending}
+              onClick={() => props.onSelectPage(polls[activeIndex - 1]!.message.id)}
+            >
+              Back
+            </SecondaryButton>
+          ) : null}
+          {showNext ? (
+            <PrimaryButton
+              size="compact"
+              data-testid={`${prefix}-multi-poll-next`}
+              disabled={sending}
+              onClick={() => props.onSelectPage(polls[activeIndex + 1]!.message.id)}
+            >
+              Next
+            </PrimaryButton>
+          ) : (
+            <PrimaryButton
+              size="compact"
+              data-testid={`${prefix}-multi-poll-submit`}
+              disabled={sending}
+              onClick={handleSubmit}
+            >
+              {sending
+                ? "Sending…"
+                : answeredCount === 1
+                  ? "Send answer"
+                  : answeredCount > 1
+                    ? `Send ${answeredCount} answers`
+                    : "Send answers"}
+            </PrimaryButton>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+}

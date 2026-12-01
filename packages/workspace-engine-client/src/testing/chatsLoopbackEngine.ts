@@ -2446,8 +2446,10 @@ export class ChatsLoopbackEngine implements EngineTransport {
     if (decision.state === "resolved") return jsonResult(decision);
     const chosen = optionalString(params, "chosenOption")?.trim();
     if (decision.options && decision.options.length > 0) {
-      if (!chosen || !decision.options.includes(chosen)) throw new Error("invalid-poll-choice");
-      decision.chosenOption = chosen;
+      if (chosen) {
+        if (!decision.options.includes(chosen)) throw new Error("invalid-poll-choice");
+        decision.chosenOption = chosen;
+      }
     } else if (chosen) {
       throw new Error("invalid-poll-choice");
     }

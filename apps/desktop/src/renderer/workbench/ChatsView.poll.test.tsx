@@ -193,7 +193,7 @@ describe("ChatsView polls", () => {
         threadId: "thread-1",
         parentMessageId: "message-1",
         body: "Salad",
-        resolves: { messageId: "message-1", chosenOption: "Salad" },
+        resolves: [{ messageId: "message-1", chosenOption: "Salad" }],
       }),
     );
   });

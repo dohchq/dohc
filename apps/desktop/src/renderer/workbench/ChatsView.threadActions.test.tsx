@@ -79,7 +79,9 @@ describe("ChatsView decisions", () => {
         parentMessageId: opening.id,
         body: "Resolved ✓",
       }),
-      resolveFailure: "Error: Your server session changed. Try again.",
+      resolveFailures: [
+        { messageId: opening.id, failure: "Error: Your server session changed. Try again." },
+      ],
     });
     const refusal = new Error("Your server session changed. Try again.");
     bridgeMock.resolveChatDecision
@@ -159,13 +161,15 @@ describe("ChatsView decisions", () => {
       bridgeMock.listChatThreadDecisions.mockResolvedValue({ decisions: [poll] });
       bridgeMock.sendChatMessage.mockResolvedValue({
         message: message({ id: "answer", parentMessageId: opening.id, body: "Monday" }),
-        resolved: {
-          ...poll,
-          state: "resolved",
-          resolvedByMessageId: "answer",
-          chosenOption: "Monday",
-          atMs: NOW + 1,
-        },
+        resolved: [
+          {
+            ...poll,
+            state: "resolved",
+            resolvedByMessageId: "answer",
+            chosenOption: "Monday",
+            atMs: NOW + 1,
+          },
+        ],
       });
       renderView();
 
@@ -196,7 +200,7 @@ describe("ChatsView decisions", () => {
           threadId: "thread-1",
           parentMessageId: "message-1",
           body: "Monday",
-          resolves: { messageId: "message-1", chosenOption: "Monday" },
+          resolves: [{ messageId: "message-1", chosenOption: "Monday" }],
         }),
       );
       expect(await screen.findByTestId("chats-message-decision-resolved")).toBeTruthy();

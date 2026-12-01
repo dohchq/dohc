@@ -19,6 +19,7 @@ import {
 } from "./chatWrites";
 import {
   answerDecision,
+  answerDecisions,
   answerWithReply,
   reactToMessage,
   replyInThread,
@@ -1498,6 +1499,77 @@ describe("chat writes", () => {
     expect(test.warmCredentials).toHaveBeenCalled();
     expect(test.attachments).not.toHaveBeenCalled();
     expectNothingWritten(test);
+  });
+
+  it("answers multiple polls in one reply inside one dispatch scan and reports per-target failures to onSaved", async () => {
+    const test = fixture();
+    test.store.listThreadDecisions.mockResolvedValue([
+      {
+        workspaceId: "workspace",
+        threadId: "thread",
+        messageId: "q1",
+        state: "open",
+        atMs: 1,
+        options: ["Monday", "Tuesday"],
+      },
+      {
+        workspaceId: "workspace",
+        threadId: "thread",
+        messageId: "q2",
+        state: "open",
+        atMs: 2,
+        options: ["Home", "Office"],
+      },
+    ]);
+    const failure = new Error("Store busy");
+    test.store.resolveChatDecision
+      .mockImplementationOnce(async (input) => {
+        test.events.push(`resolve:${input.messageId}`);
+        return {
+          ...input,
+          state: "resolved",
+          atMs: 2,
+        };
+      })
+      .mockImplementationOnce(async (input) => {
+        test.events.push(`resolve-fail:${input.messageId}`);
+        throw failure;
+      });
+    const onSaved = vi.fn();
+    const answered = await answerDecisions(
+      test.writes.host(test.place, {
+        writer: PERSON,
+        resolveAttachments: test.attachments,
+        onSaved,
+      }),
+      {
+        threadId: "thread",
+        body: "1. Monday\n2. Custom place",
+        resolves: [{ messageId: "q1", chosenOption: "Monday" }, { messageId: "q2" }],
+      },
+    );
+    expect(test.store.sendMessage).toHaveBeenCalledOnce();
+    expect(test.store.resolveChatDecision).toHaveBeenCalledTimes(2);
+    expect(test.events).toEqual([
+      "warm",
+      "channel",
+      "wire",
+      "attachments",
+      "hold",
+      "write",
+      "resolve:q1",
+      "resolve-fail:q2",
+      "release",
+    ]);
+    expect(test.effects.scanChatDispatch).toHaveBeenCalledOnce();
+    expect(answered.results).toMatchObject([
+      { state: "resolved", messageId: "q1", decision: { chosenOption: "Monday" } },
+      { state: "failed", messageId: "q2", failure },
+    ]);
+    expect(onSaved).toHaveBeenCalledExactlyOnceWith({
+      message: answered.message,
+      resolveFailures: [{ messageId: "q2", failure }],
+    });
   });
 
   // The engine refuses a missing parent, so the desktop reads none first.

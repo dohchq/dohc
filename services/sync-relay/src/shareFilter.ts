@@ -1749,8 +1749,6 @@ function decisionPollFieldsValid(payload: unknown): boolean {
     if (typeof chosen !== "string" || record.state !== "resolved" || normalized.length === 0)
       return false;
     if (!normalized.includes(chosen)) return false;
-  } else if (record.state === "resolved" && normalized.length > 0) {
-    return false;
   }
   return true;
 }
