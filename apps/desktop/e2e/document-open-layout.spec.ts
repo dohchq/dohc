@@ -256,18 +256,22 @@ test("an opening document draws each block where the ready editor draws it", asy
   }
 });
 
-/** The first second-level heading at or below the top of the pane, and how far below. */
-async function headingAtTop(page: Page, body: string): Promise<{ text: string; below: number }> {
+async function blockAtTop(page: Page, body: string): Promise<{ index: number; below: number }> {
   return page.evaluate((selector) => {
     const pane = document.querySelector('[data-testid="view-markdown"]');
     const root = pane?.querySelector(selector);
     if (!pane || !root) throw new Error("document body not drawn");
     const top = pane.getBoundingClientRect().top;
-    for (const heading of root.querySelectorAll("h2")) {
-      const below = heading.getBoundingClientRect().top - top;
-      if (below >= -1) return { text: heading.textContent ?? "", below: Math.round(below) };
+    const blocks = Array.from(root.children).filter(
+      (child) =>
+        !child.classList.contains("ProseMirror-widget") &&
+        !child.classList.contains("dohc-code-block-toolbar"),
+    );
+    for (const [index, block] of blocks.entries()) {
+      const rect = block.getBoundingClientRect();
+      if (rect.bottom > top) return { index, below: Math.round(rect.top - top) };
     }
-    throw new Error("no heading below the top of the pane");
+    throw new Error("no block below the top of the pane");
   }, body);
 }
 
@@ -296,32 +300,32 @@ test("the editor opens at the place the read view was scrolled to", async () => 
     const read = ".dohc-notion-editor";
     // The wheel's scroll runs on, and the blocks it brings near then take
     // their heights: the place is the one that has stayed for a second.
-    let reading = await headingAtTop(page, read);
+    let reading = await blockAtTop(page, read);
     let stayed = 0;
     await expect
       .poll(
         async () => {
           const last = reading;
-          reading = await headingAtTop(page, read);
-          stayed = reading.text === last.text && reading.below === last.below ? stayed + 1 : 0;
+          reading = await blockAtTop(page, read);
+          stayed = reading.index === last.index && reading.below === last.below ? stayed + 1 : 0;
           return stayed;
         },
         { intervals: [200] },
       )
       .toBeGreaterThanOrEqual(5);
-    expect(reading.text).not.toBe("Heading 0");
+    expect(reading.index).toBeGreaterThan(100);
 
     await releaseDocumentOpens(desktop);
     await expect(page.getByTestId("markdown-editor")).toBeVisible({ timeout: 60_000 });
     const editing = async () => {
-      const at = await headingAtTop(page, '[data-testid="markdown-editor"]');
-      return { text: at.text, moved: Math.abs(at.below - reading.below) > 2 };
+      const at = await blockAtTop(page, '[data-testid="markdown-editor"]');
+      return { index: at.index, moved: Math.abs(at.below - reading.below) > 2 };
     };
-    await expect.poll(editing).toEqual({ text: reading.text, moved: false });
+    await expect.poll(editing).toEqual({ index: reading.index, moved: false });
     // The blocks drawn around the place take their heights over the next
     // frames, and a diagram among them a little later. The place stays.
     await page.waitForTimeout(1_000);
-    expect(await editing()).toEqual({ text: reading.text, moved: false });
+    expect(await editing()).toEqual({ index: reading.index, moved: false });
   } finally {
     await cleanupDesktopWorkspace(desktop, temp);
   }
@@ -332,9 +336,7 @@ test("the editor opens at the place the read view was scrolled to", async () => 
 // nesting that reaches a top-level block's edge. `LAID_OUT` draws them as a
 // note with no skipping does, and nothing may sit anywhere else.
 const LAID_OUT =
-  ".dohc-notion-editor > * { content-visibility: visible !important; contain-intrinsic-size: none !important; }" +
-  // The code toolbar's width in a list, as it is against the document.
-  ".dohc-notion-editor > :is(ul, ol) .dohc-code-block-toolbar { width: calc(min(var(--dohc-editor-measure), 100% - 2 * var(--dohc-editor-gutter)) + 2 * var(--dohc-editor-block-inset)) !important; }";
+  ".dohc-notion-editor > * { content-visibility: visible !important; contain-intrinsic-size: none !important; }";
 
 const FENCE = "```";
 const NESTINGS: Record<string, string> = {

@@ -1,6 +1,11 @@
 import { hasPrimaryModifier } from "../../shortcuts/shortcutRegistry";
 import { mapWidgetOwners, ownersByPlace, replacesDocument, withSteps } from "./widgetOwnership";
-import { documentChange, stopEditorMouseEvent, isCodeBlockNode } from "./pmHelpers";
+import {
+  documentChange,
+  isCodeBlockNode,
+  normalizeLanguage,
+  stopEditorMouseEvent,
+} from "./pmHelpers";
 import { CODE_LANGUAGE_OPTIONS, cleanCodeLanguage } from "./codeLanguages";
 import type { Node as ProseMirrorNode } from "@tiptap/pm/model";
 import { Plugin, PluginKey, TextSelection, type EditorState } from "@tiptap/pm/state";
@@ -55,7 +60,7 @@ function copyIcon(feedback: CopyFeedback | null): SVGSVGElement {
 // What each toolbar's copy needs when ProseMirror destroys the toolbar.
 const disposeToolbar = new WeakMap<Node, () => void>();
 
-const codeLanguageKey = new PluginKey("dohc-code-language");
+const codeLanguageKey = new PluginKey<CodeBlockChromeState>("dohc-code-language");
 const codeBlockContinuationKey = new PluginKey("dohc-code-block-continuation");
 const emptyListItemFocusKey = new PluginKey("dohc-empty-list-item-focus");
 
@@ -165,8 +170,31 @@ function isSelectionAtEndOfCodeBlock(state: EditorState): boolean {
   return state.selection.$from.parentOffset >= block.node.textContent.length;
 }
 
+const NO_MERMAID: readonly number[] = [];
+
+function isMermaidCodeBlock(node: ProseMirrorNode | null | undefined): node is ProseMirrorNode {
+  return !!node && isCodeBlockNode(node) && normalizeLanguage(node.attrs.language) === "mermaid";
+}
+
+function expandedMermaidPositions(state: EditorState): readonly number[] {
+  const { $from } = state.selection;
+  for (let depth = $from.depth; depth > 0; depth -= 1) {
+    if (isMermaidCodeBlock($from.node(depth))) return [$from.before(depth)];
+  }
+  const before = isMermaidCodeBlock($from.nodeBefore) ? $from.pos - $from.nodeBefore.nodeSize : -1;
+  const after = isMermaidCodeBlock($from.nodeAfter) ? $from.pos : -1;
+  if (before === -1 && after === -1) return NO_MERMAID;
+  if (before !== -1 && after !== -1) return [before, after];
+  return [before !== -1 ? before : after];
+}
+
+function samePositions(a: readonly number[], b: readonly number[]): boolean {
+  return a.length === b.length && a.every((pos, index) => pos === b[index]);
+}
+
 function buildCodeLanguageDecorations(
   doc: ProseMirrorNode,
+  expandedMermaid: readonly number[],
   owners: Map<number, string>,
   nextOwnerKey: () => string,
   report: ErrorReporter,
@@ -176,12 +204,67 @@ function buildCodeLanguageDecorations(
   // A textblock holds only inline content, so the walk never enters one.
   doc.descendants((node, pos) => {
     if (!isCodeBlockNode(node)) return !node.isTextblock;
+    if (isMermaidCodeBlock(node) && !expandedMermaid.includes(pos)) return false;
     decorations.push(
       codeBlockToolbar(node, pos, owners.get(pos) ?? nextOwnerKey(), report, wrappedOwners),
     );
     return false;
   });
   return DecorationSet.create(doc, decorations);
+}
+
+type CodeBlockChromeState = {
+  decorations: DecorationSet;
+  collapsedMermaidOwners: ReadonlyMap<number, string>;
+};
+
+const EMPTY_MERMAID_OWNERS: ReadonlyMap<number, string> = new Map();
+
+function syncMermaidToolbars(
+  decorations: DecorationSet,
+  collapsedMermaidOwners: ReadonlyMap<number, string>,
+  doc: ProseMirrorNode,
+  prevExpanded: readonly number[],
+  nextExpanded: readonly number[],
+  nextOwnerKey: () => string,
+  report: ErrorReporter,
+  wrappedOwners: Set<string>,
+): CodeBlockChromeState {
+  let next = decorations;
+  let nextCollapsed: Map<number, string> | null = null;
+  const mutableCollapsed = () => {
+    if (!nextCollapsed) nextCollapsed = new Map(collapsedMermaidOwners);
+    return nextCollapsed;
+  };
+  const stale: Decoration[] = [];
+  for (const pos of prevExpanded) {
+    if (nextExpanded.includes(pos)) continue;
+    if (!isMermaidCodeBlock(doc.nodeAt(pos))) continue;
+    const removed = next.find(pos, pos);
+    for (const dec of removed) {
+      const ownerKey = dec.spec.ownerKey;
+      if (typeof ownerKey === "string" && wrappedOwners.has(ownerKey)) {
+        mutableCollapsed().set(pos, ownerKey);
+      } else if (collapsedMermaidOwners.has(pos)) {
+        mutableCollapsed().delete(pos);
+      }
+      stale.push(dec);
+    }
+  }
+  if (stale.length > 0) next = next.remove(stale);
+  const added: Decoration[] = [];
+  for (const pos of nextExpanded) {
+    if (next.find(pos, pos).length > 0) continue;
+    const node = doc.nodeAt(pos);
+    if (!isMermaidCodeBlock(node)) continue;
+    const preserved = (nextCollapsed ?? collapsedMermaidOwners).get(pos);
+    if (preserved !== undefined) mutableCollapsed().delete(pos);
+    added.push(codeBlockToolbar(node, pos, preserved ?? nextOwnerKey(), report, wrappedOwners));
+  }
+  return {
+    decorations: added.length > 0 ? next.add(doc, added) : next,
+    collapsedMermaidOwners: nextCollapsed ?? collapsedMermaidOwners,
+  };
 }
 
 function codeBlockToolbar(
@@ -348,7 +431,7 @@ function codeBlockToolbar(
       return toolbar;
     },
     {
-      side: -1,
+      side: 1,
       // Prose edits before this block preserve its toolbar and live getPos.
       key: `code-lang-${ownerKey}-${language}`,
       ownerKey,
@@ -364,28 +447,115 @@ export function makeCodeBlockChromePlugin(report: ErrorReporter = () => null) {
   let nextId = 0;
   const nextOwnerKey = () => String(nextId++);
   const wrappedOwners = new Set<string>();
-  return new Plugin({
+  return new Plugin<CodeBlockChromeState>({
     key: codeLanguageKey,
     state: {
       init(_, instance) {
-        return buildCodeLanguageDecorations(
-          instance.doc,
-          new Map(),
-          nextOwnerKey,
-          report,
-          wrappedOwners,
-        );
+        return {
+          decorations: buildCodeLanguageDecorations(
+            instance.doc,
+            expandedMermaidPositions(instance),
+            new Map(),
+            nextOwnerKey,
+            report,
+            wrappedOwners,
+          ),
+          collapsedMermaidOwners: EMPTY_MERMAID_OWNERS,
+        };
       },
       // Only the code blocks that start inside the changed range get their
       // toolbar again; the rest move with the edit and keep their DOM.
-      apply(tr, old) {
-        if (!tr.docChanged) return old;
+      apply(tr, old, oldState, newState) {
+        const prevExpanded = expandedMermaidPositions(oldState);
+        const nextExpanded = expandedMermaidPositions(newState);
+        if (!tr.docChanged) {
+          if (samePositions(prevExpanded, nextExpanded)) return old;
+          return syncMermaidToolbars(
+            old.decorations,
+            old.collapsedMermaidOwners,
+            newState.doc,
+            prevExpanded,
+            nextExpanded,
+            nextOwnerKey,
+            report,
+            wrappedOwners,
+          );
+        }
         const { range: changed, mapping } = documentChange(tr.before, tr.doc);
-        const decorations = old.map(mapping, tr.doc);
-        if (!changed) return decorations;
+        const remote = replacesDocument(tr);
+        const stepMapping = remote ? mapping : tr.mapping;
+        const mappedPrevExpanded =
+          prevExpanded.length === 0
+            ? NO_MERMAID
+            : prevExpanded.flatMap((pos) => {
+                const mapped = stepMapping.mapResult(pos, 1);
+                return mapped.deleted ? [] : [mapped.pos];
+              });
+        let mappedCollapsedOwners: ReadonlyMap<number, string> = EMPTY_MERMAID_OWNERS;
+        if (old.collapsedMermaidOwners.size > 0) {
+          const nextMap = new Map<number, string>();
+          const unplacedRemote: Array<{ beforeNode: ProseMirrorNode; ownerKey: string }> = [];
+          for (const [pos, ownerKey] of old.collapsedMermaidOwners) {
+            if (!wrappedOwners.has(ownerKey)) continue;
+            const mapped = stepMapping.mapResult(pos, 1);
+            if (!mapped.deleted) {
+              const node = tr.doc.nodeAt(mapped.pos);
+              if (node && isCodeBlockNode(node)) nextMap.set(mapped.pos, ownerKey);
+            } else if (remote) {
+              const beforeNode = tr.before.nodeAt(pos);
+              if (beforeNode && isCodeBlockNode(beforeNode)) {
+                unplacedRemote.push({ beforeNode, ownerKey });
+              }
+            }
+          }
+          if (unplacedRemote.length > 0 && changed) {
+            const candidates: Array<{ node: ProseMirrorNode; pos: number }> = [];
+            tr.doc.nodesBetween(
+              changed.from,
+              Math.min(changed.to + 1, tr.doc.content.size),
+              (node, pos) => {
+                if (!isCodeBlockNode(node)) return !node.isTextblock;
+                if (pos >= changed.from && !nextMap.has(pos)) candidates.push({ node, pos });
+                return false;
+              },
+            );
+            const used = new Set<number>();
+            for (const { beforeNode, ownerKey } of unplacedRemote) {
+              const exact = candidates.find(
+                (candidate) => !used.has(candidate.pos) && candidate.node.eq(beforeNode),
+              );
+              const match =
+                exact ??
+                candidates.find(
+                  (candidate) =>
+                    !used.has(candidate.pos) && candidate.node.content.eq(beforeNode.content),
+                );
+              if (match) {
+                used.add(match.pos);
+                nextMap.set(match.pos, ownerKey);
+              }
+            }
+          }
+          if (nextMap.size > 0) mappedCollapsedOwners = nextMap;
+        }
+        let decorations = old.decorations.map(mapping, tr.doc);
+        if (!changed) {
+          if (samePositions(mappedPrevExpanded, nextExpanded)) {
+            return { decorations, collapsedMermaidOwners: mappedCollapsedOwners };
+          }
+          return syncMermaidToolbars(
+            decorations,
+            mappedCollapsedOwners,
+            tr.doc,
+            mappedPrevExpanded,
+            nextExpanded,
+            nextOwnerKey,
+            report,
+            wrappedOwners,
+          );
+        }
         // A remote update places nothing by its steps, so its toolbars keep
         // their owners by place, as callout headers do.
-        const remote = replacesDocument(tr);
         const range = remote ? changed : withSteps(changed, tr);
         // A toolbar sits before its block, so content inserted at a block's
         // start leaves its toolbar at the start of the range.
@@ -395,11 +565,13 @@ export function makeCodeBlockChromePlugin(report: ErrorReporter = () => null) {
           Math.min(range.to + 1, tr.doc.content.size),
           (node, pos) => {
             if (!isCodeBlockNode(node)) return !node.isTextblock;
-            if (pos >= range.from) blocks.push({ node, pos });
+            if (pos >= range.from && (!isMermaidCodeBlock(node) || nextExpanded.includes(pos))) {
+              blocks.push({ node, pos });
+            }
             return false;
           },
         );
-        const previous = old.find(range.from, range.toBefore);
+        const previous = old.decorations.find(range.from, range.toBefore);
         const owners = remote
           ? ownersByPlace(
               previous,
@@ -428,10 +600,33 @@ export function makeCodeBlockChromePlugin(report: ErrorReporter = () => null) {
             }
           }
         }
-        const toolbars = blocks.map(({ node, pos }) =>
-          codeBlockToolbar(node, pos, owners.get(pos) ?? nextOwnerKey(), report, wrappedOwners),
+        let nextCollapsedOwners = mappedCollapsedOwners;
+        const toolbars = blocks.map(({ node, pos }) => {
+          let ownerKey = owners.get(pos);
+          if (ownerKey === undefined && nextCollapsedOwners.has(pos)) {
+            ownerKey = nextCollapsedOwners.get(pos)!;
+            const updated = new Map(nextCollapsedOwners);
+            updated.delete(pos);
+            nextCollapsedOwners = updated;
+          }
+          return codeBlockToolbar(node, pos, ownerKey ?? nextOwnerKey(), report, wrappedOwners);
+        });
+        decorations = decorations
+          .remove(decorations.find(range.from, range.to))
+          .add(tr.doc, toolbars);
+        if (mappedPrevExpanded.length === 0 && nextExpanded.length === 0) {
+          return { decorations, collapsedMermaidOwners: nextCollapsedOwners };
+        }
+        return syncMermaidToolbars(
+          decorations,
+          nextCollapsedOwners,
+          tr.doc,
+          mappedPrevExpanded,
+          nextExpanded,
+          nextOwnerKey,
+          report,
+          wrappedOwners,
         );
-        return decorations.remove(decorations.find(range.from, range.to)).add(tr.doc, toolbars);
       },
     },
     view(view) {
@@ -450,7 +645,7 @@ export function makeCodeBlockChromePlugin(report: ErrorReporter = () => null) {
     },
     props: {
       decorations(state) {
-        return codeLanguageKey.getState(state) as DecorationSet | undefined;
+        return codeLanguageKey.getState(state)?.decorations;
       },
     },
   });

@@ -31,15 +31,15 @@ function table(rows: number, cols: number, label = ""): PMNode {
 }
 
 function shown(state: EditorState, plugin: Plugin) {
-  return (plugin.getState(state) as DecorationSet)
+  return (plugin.getState(state) as { decorations: DecorationSet }).decorations
     .find()
     .map(({ from, to, spec }) => ({ from, to, key: String(spec.key ?? "table") }))
     .sort((a, b) => a.from - b.from || a.to - b.to || a.key.localeCompare(b.key));
 }
 
-function expected(document: PMNode) {
+function expected(document: PMNode, selection?: EditorState["selection"]) {
   const plugin = makeTableControlsPlugin();
-  return shown(EditorState.create({ doc: document, plugins: [plugin] }), plugin);
+  return shown(EditorState.create({ doc: document, selection, plugins: [plugin] }), plugin);
 }
 
 function cellPositions(document: PMNode): number[] {
@@ -81,21 +81,38 @@ describe("makeTableControlsPlugin — edits", () => {
       } else {
         state = state.apply(randomEdit(state, random, ["a", " ", "\n", "|"]));
       }
-      expect(shown(state, plugin), `step ${step}`).toEqual(expected(state.doc));
+      expect(shown(state, plugin), `step ${step}`).toEqual(expected(state.doc, state.selection));
     }
   });
 
-  it("makes only the edited table's controls again when typing in a note with 1,000 tables", () => {
+  it("mounts controls only for the active table in a note with 1,000 tables", () => {
     const plugin = makeTableControlsPlugin();
     let state = EditorState.create({
-      doc: doc(...Array.from({ length: 1000 }, () => table(2, 2))),
+      doc: doc(paragraph("lead"), ...Array.from({ length: 1000 }, () => table(2, 2))),
       plugins: [plugin],
     });
-    const cell = cellPositions(state.doc)[2000]!;
+    const controlsOnly = (s: EditorState) =>
+      (plugin.getState(s) as { decorations: DecorationSet }).decorations
+        .find()
+        .filter((decoration) => decoration.spec.tableControl === true);
+    expect(controlsOnly(state)).toEqual([]);
+
+    const cells = cellPositions(state.doc);
+    const cell = cells[2000]!;
     const widget = vi.spyOn(Decoration, "widget");
     const node = vi.spyOn(Decoration, "node");
     try {
-      state = state.apply(state.tr.insertText("x", cell + 2));
+      state = state.apply(state.tr.insertText("x", 2));
+      expect(widget).not.toHaveBeenCalled();
+      expect(node).not.toHaveBeenCalled();
+
+      const shiftedCell = cell + 1;
+      state = state.apply(
+        state.tr.setSelection(TextSelection.near(state.doc.resolve(shiftedCell + 1))),
+      );
+      widget.mockClear();
+      node.mockClear();
+      state = state.apply(state.tr.insertText("x", shiftedCell + 2));
       // One table: two column grips, the menu, two append buttons, and a
       // grip and a resize handle for each of its two rows.
       expect(widget).toHaveBeenCalledTimes(9);
@@ -104,7 +121,7 @@ describe("makeTableControlsPlugin — edits", () => {
       widget.mockRestore();
       node.mockRestore();
     }
-    expect(shown(state, plugin)).toEqual(expected(state.doc));
+    expect(shown(state, plugin)).toEqual(expected(state.doc, state.selection));
   });
 
   it("draws only the table menu on a table whose rows differ in length, and every control once they match", () => {
@@ -116,12 +133,18 @@ describe("makeTableControlsPlugin — edits", () => {
       new Slice(Fragment.from(short.copy(Fragment.from(short.firstChild!))), 0, 0),
     );
     const plugin = makeTableControlsPlugin();
-    let state = EditorState.create({ doc: doc(paragraph("lead"), uneven), plugins: [plugin] });
+    const document = doc(paragraph("lead"), uneven);
+    const firstCell = cellPositions(document)[0]!;
+    let state = EditorState.create({
+      doc: document,
+      selection: TextSelection.near(document.resolve(firstCell + 1)),
+      plugins: [plugin],
+    });
     expect(shown(state, plugin).map(({ key }) => key)).toEqual(["table", "dohc-table-menu"]);
     const end = state.doc.content.size - 2;
     state = state.apply(state.tr.insert(end, short.lastChild!));
     expect(state.doc.child(1).eq(even)).toBe(true);
-    expect(shown(state, plugin)).toEqual(expected(state.doc));
+    expect(shown(state, plugin)).toEqual(expected(state.doc, state.selection));
     expect(shown(state, plugin).length).toBeGreaterThan(1);
   });
 });

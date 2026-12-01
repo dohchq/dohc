@@ -174,32 +174,43 @@ async function measureClusters(page: import("@playwright/test").Page) {
     const pre = editor.querySelector(":scope > pre");
     const callout = editor.querySelector(":scope > .dohc-callout");
     const table = editor.querySelector(":scope > .tableWrapper");
-    const tableChrome = [
-      ...(table?.querySelectorAll(".dohc-table-grip--row, .dohc-table-menu-btn") ?? []),
-    ];
     const ordered = editor.querySelector(":scope > ol:not([start])");
     const twoDigits = editor.querySelector(":scope > ol[start='10']");
     const threeDigits = editor.querySelector(":scope > ol[start='100']");
+    const bulletCluster = cluster(
+      editor.querySelector(":scope > ul:not(:has(> li[data-checked]))"),
+    );
+    const orderedCluster = cluster(ordered);
+    const twoDigitsCluster = cluster(twoDigits);
+    const threeDigitsCluster = cluster(threeDigits);
+    const taskCluster = cluster(tasks);
+    const quoteCluster = cluster(quote);
+    const codeCluster = cluster(pre);
+    const calloutCluster = cluster(callout);
+    const tableCluster = cluster(table);
+    const tableChrome = [
+      ...(table?.querySelectorAll(".dohc-table-grip--row, .dohc-table-menu-btn") ?? []),
+    ];
     return {
       editorLeft: editor.getBoundingClientRect().left,
-      bullet: cluster(editor.querySelector(":scope > ul:not(:has(> li[data-checked]))")),
-      ordered: cluster(ordered),
+      bullet: bulletCluster,
+      ordered: orderedCluster,
       orderedLeft: numberMark(ordered),
-      twoDigits: cluster(twoDigits),
+      twoDigits: twoDigitsCluster,
       twoDigitsLeft: numberMark(twoDigits),
-      threeDigits: cluster(threeDigits),
+      threeDigits: threeDigitsCluster,
       threeDigitsLeft: numberMark(threeDigits),
-      task: cluster(tasks),
+      task: taskCluster,
       checkboxLeft: left(tasks?.querySelector("input[type='checkbox']")),
-      quote: cluster(quote),
+      quote: quoteCluster,
       barLeft: quote
         ? quote.getBoundingClientRect().left + parseFloat(getComputedStyle(quote, "::before").left)
         : null,
-      code: cluster(pre),
+      code: codeCluster,
       codeLeft: left(pre),
-      callout: cluster(callout),
+      callout: calloutCluster,
       calloutLeft: left(callout),
-      table: cluster(table),
+      table: tableCluster,
       tableChromeLeft: tableChrome.length
         ? Math.min(...tableChrome.map((el) => el.getBoundingClientRect().left))
         : null,

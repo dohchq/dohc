@@ -172,73 +172,77 @@ function buildCalloutHeader(
   typeMenu.setAttribute("aria-label", "Callout type");
   typeMenu.hidden = true;
 
-  const setTypeMenuOpen = (open: boolean) => {
-    typeMenu.hidden = !open;
-    typeTrigger.setAttribute("aria-expanded", String(open));
-    typePicker.classList.toggle("is-open", open);
-  };
-
   const typeButtons: HTMLButtonElement[] = [];
   const focusTypeButton = (index: number) => {
     if (!typeButtons.length) return;
     typeButtons[(index + typeButtons.length) % typeButtons.length]?.focus();
   };
 
-  for (const [index, option] of typeOptions.entries()) {
-    const optionButton = document.createElement("button");
-    optionButton.type = "button";
-    optionButton.className = "dohc-callout-type-option";
-    optionButton.setAttribute("role", "option");
-    optionButton.setAttribute("aria-selected", String(option.value === attrs.type));
-    optionButton.dataset.calloutType = option.value;
-    const optionIcon = makeCalloutSvg(
-      calloutIconPath(option.value),
-      "dohc-callout-type-option-icon",
-    );
-    const optionLabel = document.createElement("span");
-    optionLabel.textContent = option.label;
-    optionButton.append(optionIcon, optionLabel);
-    optionButton.addEventListener("mousedown", (event) => event.stopPropagation());
-    optionButton.addEventListener("click", (event) => {
-      event.preventDefault();
-      event.stopPropagation();
-      setTypeMenuOpen(false);
-      commitFocusedTitle();
-      const liveCallout = resolveCallout(view, getPos);
-      const liveType = liveCallout ? String(liveCallout.attrs.calloutType ?? "note") : null;
-      if (liveType !== null && option.value !== liveType) {
-        updateCalloutAttr(view, getPos, { calloutType: option.value });
-      } else {
-        typeTrigger.focus();
-      }
-    });
-    optionButton.addEventListener("keydown", (event) => {
-      if (event.key === "Escape") {
+  const ensureTypeMenuOptions = () => {
+    if (typeButtons.length > 0) return;
+    for (const [index, option] of typeOptions.entries()) {
+      const optionButton = document.createElement("button");
+      optionButton.type = "button";
+      optionButton.className = "dohc-callout-type-option";
+      optionButton.setAttribute("role", "option");
+      optionButton.setAttribute("aria-selected", String(option.value === attrs.type));
+      optionButton.dataset.calloutType = option.value;
+      const optionIcon = makeCalloutSvg(
+        calloutIconPath(option.value),
+        "dohc-callout-type-option-icon",
+      );
+      const optionLabel = document.createElement("span");
+      optionLabel.textContent = option.label;
+      optionButton.append(optionIcon, optionLabel);
+      optionButton.addEventListener("mousedown", (event) => event.stopPropagation());
+      optionButton.addEventListener("click", (event) => {
         event.preventDefault();
         event.stopPropagation();
         setTypeMenuOpen(false);
-        typeTrigger.focus();
-      } else if (event.key === "ArrowDown") {
-        event.preventDefault();
-        event.stopPropagation();
-        focusTypeButton(index + 1);
-      } else if (event.key === "ArrowUp") {
-        event.preventDefault();
-        event.stopPropagation();
-        focusTypeButton(index - 1);
-      } else if (event.key === "Home") {
-        event.preventDefault();
-        event.stopPropagation();
-        focusTypeButton(0);
-      } else if (event.key === "End") {
-        event.preventDefault();
-        event.stopPropagation();
-        focusTypeButton(typeButtons.length - 1);
-      }
-    });
-    typeButtons.push(optionButton);
-    typeMenu.appendChild(optionButton);
-  }
+        commitFocusedTitle();
+        const liveCallout = resolveCallout(view, getPos);
+        const liveType = liveCallout ? String(liveCallout.attrs.calloutType ?? "note") : null;
+        if (liveType !== null && option.value !== liveType) {
+          updateCalloutAttr(view, getPos, { calloutType: option.value });
+        } else {
+          typeTrigger.focus();
+        }
+      });
+      optionButton.addEventListener("keydown", (event) => {
+        if (event.key === "Escape") {
+          event.preventDefault();
+          event.stopPropagation();
+          setTypeMenuOpen(false);
+          typeTrigger.focus();
+        } else if (event.key === "ArrowDown") {
+          event.preventDefault();
+          event.stopPropagation();
+          focusTypeButton(index + 1);
+        } else if (event.key === "ArrowUp") {
+          event.preventDefault();
+          event.stopPropagation();
+          focusTypeButton(index - 1);
+        } else if (event.key === "Home") {
+          event.preventDefault();
+          event.stopPropagation();
+          focusTypeButton(0);
+        } else if (event.key === "End") {
+          event.preventDefault();
+          event.stopPropagation();
+          focusTypeButton(typeButtons.length - 1);
+        }
+      });
+      typeButtons.push(optionButton);
+      typeMenu.appendChild(optionButton);
+    }
+  };
+
+  const setTypeMenuOpen = (open: boolean) => {
+    if (open) ensureTypeMenuOptions();
+    typeMenu.hidden = !open;
+    typeTrigger.setAttribute("aria-expanded", String(open));
+    typePicker.classList.toggle("is-open", open);
+  };
 
   typeTrigger.addEventListener("mousedown", (event) => event.stopPropagation());
   typeTrigger.addEventListener("click", (event) => {

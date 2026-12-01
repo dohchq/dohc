@@ -322,7 +322,14 @@ describe("table gestures while the note changes", () => {
     { band: "column", origin: "synced" },
   ];
 
+  function hoverTable(target: Editor): void {
+    target.view.dom
+      .querySelector("table")
+      ?.dispatchEvent(new MouseEvent("mousemove", { bubbles: true }));
+  }
+
   function startGripDrag(editor: Editor, band: string) {
+    hoverTable(editor);
     const selector = `.dohc-table-grip--${band === "column" ? "col" : "row"}`;
     const grips = editor.view.dom.querySelectorAll(selector);
     const source = grips[0]!;
@@ -474,6 +481,7 @@ describe("table gestures while the note changes", () => {
   );
 
   function startRowResize(editor: Editor) {
+    hoverTable(editor);
     const row = editor.view.dom.querySelector("tr")!;
     const handle = editor.view.dom.querySelector(".dohc-table-row-resize")!;
     vi.spyOn(row, "getBoundingClientRect").mockReturnValue(new DOMRect(0, 0, 300, 40));
@@ -834,6 +842,9 @@ describe("table controls grips", () => {
     });
 
     function control(target: Editor, selector: string, index = 0): HTMLElement {
+      target.view.dom
+        .querySelector("table")
+        ?.dispatchEvent(new MouseEvent("mousemove", { bubbles: true }));
       const element = target.view.dom.querySelectorAll(selector)[index];
       if (!(element instanceof HTMLElement)) throw new Error(`${selector} ${index} missing`);
       return element;
@@ -1010,5 +1021,89 @@ describe("table number columns", () => {
     editor.view.dispatch(editor.state.tr.insertText("TBD ", at));
     expect(alignOf()).toBe("");
     editor.destroy();
+  });
+});
+
+describe("lazy table controls", () => {
+  it("mounts controls for at most the hovered and caret tables and keeps them while a menu is open", () => {
+    const editor = createEditor(
+      "<p>Lead</p>" +
+        "<table><tr><th>A</th></tr><tr><td>1</td></tr></table>" +
+        "<p>Middle</p>" +
+        "<table><tr><th>B</th></tr><tr><td>2</td></tr></table>" +
+        "<p>Tail</p>" +
+        "<table><tr><th>C</th></tr><tr><td>3</td></tr></table>",
+    );
+    try {
+      const dom = editor.view.dom;
+      const tables = dom.querySelectorAll("table");
+      expect(tables).toHaveLength(3);
+      expect(dom.querySelectorAll(".dohc-table-node")).toHaveLength(0);
+
+      tables[1]!.dispatchEvent(new MouseEvent("mousemove", { bubbles: true }));
+      expect(dom.querySelectorAll(".dohc-table-node")).toHaveLength(1);
+      expect(tables[1]!.closest(".dohc-table-node")).not.toBeNull();
+
+      let firstCellPos = 0;
+      editor.state.doc.descendants((node, pos) => {
+        if (!firstCellPos && node.isText && node.text === "A") firstCellPos = pos;
+      });
+      editor.commands.setTextSelection(firstCellPos);
+      expect(dom.querySelectorAll(".dohc-table-node")).toHaveLength(2);
+
+      const secondMenu = tables[1]!.querySelector<HTMLElement>(".dohc-table-menu-btn")!;
+      click(secondMenu);
+      expect(document.body.querySelector(".dohc-table-menu")).not.toBeNull();
+      dom.dispatchEvent(new MouseEvent("mouseleave", { bubbles: true }));
+      expect(tables[1]!.closest(".dohc-table-node")).not.toBeNull();
+
+      window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+      expect(document.body.querySelector(".dohc-table-menu")).toBeNull();
+      editor.commands.setTextSelection(1);
+      dom.dispatchEvent(new MouseEvent("mouseleave", { bubbles: true }));
+      expect(dom.querySelectorAll(".dohc-table-node")).toHaveLength(0);
+    } finally {
+      document.body.querySelector(".dohc-table-menu")?.remove();
+      editor.destroy();
+    }
+  });
+
+  it("pins a table with a focused control while the pointer hovers another table until focus leaves", () => {
+    const editor = createEditor(
+      "<p>Lead</p>" +
+        "<table><tr><th>A</th></tr><tr><td>1</td></tr></table>" +
+        "<p>Middle</p>" +
+        "<table><tr><th>B</th></tr><tr><td>2</td></tr></table>",
+    );
+    const dom = editor.view.dom;
+    document.body.appendChild(dom);
+    try {
+      const tables = dom.querySelectorAll("table");
+      tables[0]!.dispatchEvent(new MouseEvent("mousemove", { bubbles: true }));
+      const menuBtn = tables[0]!.querySelector<HTMLButtonElement>(".dohc-table-menu-btn")!;
+      menuBtn.focus();
+      expect(document.activeElement).toBe(menuBtn);
+
+      tables[1]!.querySelector("td")!.dispatchEvent(new MouseEvent("mousemove", { bubbles: true }));
+      expect(document.activeElement).toBe(menuBtn);
+      expect(menuBtn.isConnected).toBe(true);
+      expect(tables[0]!.closest(".dohc-table-node")).not.toBeNull();
+
+      const outside = document.createElement("button");
+      document.body.appendChild(outside);
+      try {
+        menuBtn.dispatchEvent(
+          new FocusEvent("focusout", { bubbles: true, relatedTarget: outside }),
+        );
+        outside.focus();
+        expect(tables[0]!.closest(".dohc-table-node")).toBeNull();
+        expect(tables[1]!.closest(".dohc-table-node")).not.toBeNull();
+      } finally {
+        outside.remove();
+      }
+    } finally {
+      dom.remove();
+      editor.destroy();
+    }
   });
 });

@@ -131,15 +131,33 @@ export function updateMermaidEntries(
 } {
   const { range, mapping } = documentChange(before, doc);
   if (!range) return { entries: previous, changed: false, redrawn: null, mapping };
-  // A preview sits at its fence's end, so a fence that ends at the edit is
-  // read again too.
-  const head = previous.filter((entry) => entry.end < range.from);
-  const tail = previous.filter((entry) => entry.pos >= range.toBefore);
-  const touched = previous.filter((entry) => entry.end >= range.from && entry.pos < range.toBefore);
+  const head: MermaidWidgetEntry[] = [];
+  const touched: MermaidWidgetEntry[] = [];
+  const tail: MermaidWidgetEntry[] = [];
+  for (const entry of previous) {
+    if (entry.end < range.from) head.push(entry);
+    else if (entry.pos >= range.toBefore) tail.push(entry);
+    else touched.push(entry);
+  }
   const blocks = mermaidBlocksBetween(doc, Math.max(0, range.from - 1), range.to).filter(
     (block) => block.end >= range.from,
   );
   const shift = range.to - range.toBefore;
+  const changed = touched.length > 0 || blocks.length > 0;
+  if (!changed) {
+    if (shift === 0 || tail.length === 0) {
+      return { entries: previous, changed: false, redrawn: null, mapping };
+    }
+    return {
+      entries: [
+        ...head,
+        ...tail.map((entry) => ({ ...entry, pos: entry.pos + shift, end: entry.end + shift })),
+      ],
+      changed: false,
+      redrawn: null,
+      mapping,
+    };
+  }
   const edit = steps ? throughEdit(steps, mapping) : mapping;
   const read = reconcileMermaidEntries(
     touched,
@@ -150,29 +168,22 @@ export function updateMermaidEntries(
     },
     nextId,
   );
-  const changed = touched.length > 0 || blocks.length > 0;
   return {
     entries: [
       ...head,
       ...read,
       ...tail.map((entry) => ({ ...entry, pos: entry.pos + shift, end: entry.end + shift })),
     ],
-    changed,
-    redrawn: changed
-      ? {
-          ids: new Set([...touched, ...read].map(({ id }) => id)),
-          from: Math.min(
-            range.from,
-            ...touched.map(({ pos }) => pos),
-            ...read.map(({ pos }) => pos),
-          ),
-          to: Math.max(
-            range.to,
-            ...touched.map(({ end }) => mapping.map(end)),
-            ...read.map(({ end }) => end),
-          ),
-        }
-      : null,
+    changed: true,
+    redrawn: {
+      ids: new Set([...touched, ...read].map(({ id }) => id)),
+      from: Math.min(range.from, ...touched.map(({ pos }) => pos), ...read.map(({ pos }) => pos)),
+      to: Math.max(
+        range.to,
+        ...touched.map(({ end }) => mapping.map(end)),
+        ...read.map(({ end }) => end),
+      ),
+    },
     mapping,
   };
 }
@@ -490,15 +501,28 @@ function applyMermaidResult(container: HTMLElement, result: MermaidRenderResult)
 type MermaidPluginState = {
   /** Monotonic counter for minting fresh widget ids across the plugin's life. */
   seq: number;
+  syncVersion: number;
   entries: readonly MermaidWidgetEntry[];
-  collapsed: ReadonlySet<string>;
+  expanded: readonly string[];
   set: DecorationSet;
 };
 
-function collapsedIds(entries: readonly MermaidWidgetEntry[], cursorPos: number): Set<string> {
-  return new Set(
-    entries.filter((entry) => isMermaidBlockCollapsed(entry, cursorPos)).map(({ id }) => id),
-  );
+const NO_EXPANDED: readonly string[] = [];
+
+function expandedIds(entries: readonly MermaidWidgetEntry[], cursorPos: number): readonly string[] {
+  let found: string[] | null = null;
+  for (const entry of entries) {
+    if (cursorPos < entry.pos) break;
+    if (cursorPos <= entry.end) {
+      if (!found) found = [entry.id];
+      else found.push(entry.id);
+    }
+  }
+  return found ?? NO_EXPANDED;
+}
+
+function sameIds(a: readonly string[], b: readonly string[]): boolean {
+  return a.length === b.length && a.every((id, index) => id === b[index]);
 }
 
 const mermaidPreviewKey = new PluginKey<MermaidPluginState>("dohc-mermaid-preview");
@@ -518,19 +542,15 @@ export function makeMermaidPreviewPlugin(render: MermaidRenderFn = renderMermaid
         const cursorPos = instance.selection.from;
         return {
           seq,
+          syncVersion: 0,
           entries,
-          collapsed: collapsedIds(entries, cursorPos),
+          expanded: expandedIds(entries, cursorPos),
           set: buildMermaidDecorationSet(instance.doc, entries, cursorPos),
         };
       },
       apply(tr, old, _oldState, newState) {
-        // Redraw on doc changes (source edited) OR selection changes (the
-        // cursor moved into/out of a block — toggle collapse), same trigger
-        // pair as wikilinkPlugin's source/preview toggle.
         if (!tr.docChanged && !tr.selectionSet) return old;
         let seq = old.seq;
-        // A fence shifted by an edit above it keeps its stable id (and painted
-        // widget) rather than being reminted under a new position-derived key.
         const update = tr.docChanged
           ? updateMermaidEntries(
               old.entries,
@@ -541,19 +561,23 @@ export function makeMermaidPreviewPlugin(render: MermaidRenderFn = renderMermaid
             )
           : null;
         const entries = update?.entries ?? old.entries;
+        const syncVersion = update?.changed ? old.syncVersion + 1 : old.syncVersion;
         const cursorPos = newState.selection.from;
-        const collapsed = collapsedIds(entries, cursorPos);
+        const expanded = expandedIds(entries, cursorPos);
         const redrawn = update?.redrawn ?? null;
-        const toggled = new Set([
-          ...[...collapsed].filter((id) => !old.collapsed.has(id)),
-          ...[...old.collapsed].filter((id) => !collapsed.has(id)),
-        ]);
-        if (!redrawn && toggled.size === 0) {
+        if (!redrawn && sameIds(old.expanded, expanded)) {
           if (!update) return old;
-          return { seq, entries, collapsed, set: old.set.map(update.mapping, newState.doc) };
+          return {
+            seq,
+            syncVersion,
+            entries,
+            expanded,
+            set: old.set.map(update.mapping, newState.doc),
+          };
         }
-        // Only the fences the edit read again, and those the cursor moved
-        // into or out of, get their decorations again.
+        const toggled = new Set<string>();
+        for (const id of expanded) if (!old.expanded.includes(id)) toggled.add(id);
+        for (const id of old.expanded) if (!expanded.includes(id)) toggled.add(id);
         const set = update ? old.set.map(update.mapping, newState.doc) : old.set;
         const ofFence = (ids: ReadonlySet<string>) => (spec: { mermaidId?: string }) =>
           spec.mermaidId !== undefined && ids.has(spec.mermaidId);
@@ -567,7 +591,13 @@ export function makeMermaidPreviewPlugin(render: MermaidRenderFn = renderMermaid
             added.push(...mermaidDecorations(entry, cursorPos));
           }
         }
-        return { seq, entries, collapsed, set: set.remove(stale).add(newState.doc, added) };
+        return {
+          seq,
+          syncVersion,
+          entries,
+          expanded,
+          set: set.remove(stale).add(newState.doc, added),
+        };
       },
     },
     props: {
@@ -608,8 +638,12 @@ export function makeMermaidPreviewPlugin(render: MermaidRenderFn = renderMermaid
               { rootMargin: "100% 0px", scrollMargin: "100% 0px" } as IntersectionObserverInit,
             );
 
+      let syncedVersion = -1;
+
       function syncBlocks(view: EditorView, options: { force?: boolean } = {}): void {
-        const entries = mermaidPreviewKey.getState(view.state)?.entries ?? [];
+        const pluginState = mermaidPreviewKey.getState(view.state);
+        if (pluginState) syncedVersion = pluginState.syncVersion;
+        const entries = pluginState?.entries ?? [];
         const activeIds = new Set<string>();
         for (const entry of entries) {
           activeIds.add(entry.id);
@@ -651,7 +685,10 @@ export function makeMermaidPreviewPlugin(render: MermaidRenderFn = renderMermaid
       syncBlocks(editorView);
 
       return {
-        update: (view) => syncBlocks(view),
+        update(view) {
+          const nextVersion = mermaidPreviewKey.getState(view.state)?.syncVersion;
+          if (nextVersion !== syncedVersion) syncBlocks(view);
+        },
         destroy() {
           observer.disconnect();
           watch?.disconnect();

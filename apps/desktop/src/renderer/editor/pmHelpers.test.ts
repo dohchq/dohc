@@ -119,4 +119,19 @@ describe("documentChange", () => {
     expect(change.mapping.map(1)).toBe(1);
     expect(change.mapping.map(4)).toBe(5);
   });
+
+  it("reuses the cached diff across callers inspecting the same transition", () => {
+    const state = longState();
+    const pos = positionOfChild(state, 500);
+    const tr = state.tr.insertText("x", pos + 2);
+    const first = documentChange(tr.before, tr.doc);
+    const child = vi.spyOn(Fragment.prototype, "child");
+    try {
+      const second = documentChange(tr.before, tr.doc);
+      expect(second).toBe(first);
+      expect(child).not.toHaveBeenCalled();
+    } finally {
+      child.mockRestore();
+    }
+  });
 });

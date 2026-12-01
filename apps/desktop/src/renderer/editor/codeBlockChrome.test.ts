@@ -6,10 +6,13 @@ import type { Node as PMNode } from "@tiptap/pm/model";
 import { EditorState, type Plugin } from "@tiptap/pm/state";
 import { Decoration, type DecorationSet } from "@tiptap/pm/view";
 import { makeCodeBlockChromePlugin, makeCodeBlockContinuationPlugin } from "./codeBlockChrome";
+import { makeMermaidPreviewPlugin } from "./mermaidRender";
 import { codeBlock, doc, paragraph, randomEdit, schema, seededRandom } from "./testDocs";
 
 function toolbars(state: EditorState, plugin: Plugin) {
-  return (plugin.getState(state) as DecorationSet)
+  const pluginState = plugin.getState(state) as DecorationSet | { decorations: DecorationSet };
+  const set = "decorations" in pluginState ? pluginState.decorations : pluginState;
+  return set
     .find()
     .map((toolbar) => ({
       pos: toolbar.from,
@@ -223,6 +226,130 @@ describe("codeBlockChrome — Tab indent/outdent and word wrap", () => {
       ) as HTMLButtonElement;
       expect(rebuiltWrapBtn.getAttribute("aria-pressed")).toBe("true");
       expect(rebuiltToolbar.classList.contains("is-wrapped")).toBe(true);
+    } finally {
+      editor.destroy();
+    }
+  });
+
+  it("omits the toolbar on a collapsed mermaid fence until the caret enters it", () => {
+    const editor = makeCodeEditor(
+      '<p>lead</p><pre><code class="language-mermaid">graph TD\n  A --&gt; B</code></pre><p>tail</p>',
+    );
+    try {
+      expect(editor.view.dom.querySelectorAll(".dohc-code-block-toolbar")).toHaveLength(0);
+
+      const mermaidPos = editor.state.doc.child(0).nodeSize;
+      editor.commands.setTextSelection(mermaidPos + 2);
+      expect(editor.view.dom.querySelectorAll(".dohc-code-block-toolbar")).toHaveLength(1);
+
+      editor.commands.setTextSelection(1);
+      expect(editor.view.dom.querySelectorAll(".dohc-code-block-toolbar")).toHaveLength(0);
+
+      editor.commands.setTextSelection(mermaidPos + 2);
+      const select = editor.view.dom.querySelector<HTMLSelectElement>(
+        ".dohc-code-language-select",
+      )!;
+      select.value = "typescript";
+      select.dispatchEvent(new Event("change", { bubbles: true }));
+      editor.commands.setTextSelection(1);
+      expect(editor.view.dom.querySelectorAll(".dohc-code-block-toolbar")).toHaveLength(1);
+    } finally {
+      editor.destroy();
+    }
+  });
+
+  it("places a following code block's toolbar after an adjacent mermaid preview", () => {
+    const editor = new Editor({
+      extensions: [
+        StarterKit,
+        Extension.create({
+          name: "testAdjacentMermaidAndCode",
+          addProseMirrorPlugins() {
+            return [
+              makeCodeBlockChromePlugin(),
+              makeMermaidPreviewPlugin(async () => ({ svg: "<svg></svg>" })),
+            ];
+          },
+        }),
+      ],
+      content:
+        '<p>lead</p><pre><code class="language-mermaid">graph TD\n  A --&gt; B</code></pre>' +
+        '<pre><code class="language-typescript">const x = 1;</code></pre>',
+    });
+    try {
+      const preview = editor.view.dom.querySelector<HTMLElement>(".dohc-mermaid-preview");
+      const toolbar = editor.view.dom.querySelector<HTMLElement>(".dohc-code-block-toolbar");
+      const pres = editor.view.dom.querySelectorAll<HTMLElement>("pre");
+      expect(preview).not.toBeNull();
+      expect(toolbar).not.toBeNull();
+      expect(pres).toHaveLength(2);
+      expect(preview!.nextElementSibling).toBe(toolbar);
+      expect(toolbar!.nextElementSibling).toBe(pres[1]);
+
+      const wrapBtn = toolbar!.querySelector<HTMLButtonElement>('button[aria-label="Wrap lines"]')!;
+      wrapBtn.click();
+      expect(pres[1]!.classList.contains("dohc-code-wrapped")).toBe(true);
+    } finally {
+      editor.destroy();
+    }
+  });
+
+  it("preserves Wrap lines state on a mermaid fence across collapse and re-expand", () => {
+    const editor = makeCodeEditor(
+      '<p>lead</p><pre><code class="language-mermaid">graph TD\n  A --&gt; B</code></pre><p>tail</p>',
+    );
+    try {
+      const mermaidPos = editor.state.doc.child(0).nodeSize;
+      editor.commands.setTextSelection(mermaidPos + 2);
+      const wrapBtn = editor.view.dom.querySelector<HTMLButtonElement>(
+        'button[aria-label="Wrap lines"]',
+      )!;
+      const pre = editor.view.dom.querySelector<HTMLElement>("pre")!;
+      wrapBtn.click();
+      expect(wrapBtn.getAttribute("aria-pressed")).toBe("true");
+      expect(pre.classList.contains("dohc-code-wrapped")).toBe(true);
+
+      editor.commands.setTextSelection(1);
+      expect(editor.view.dom.querySelectorAll(".dohc-code-block-toolbar")).toHaveLength(0);
+      const tailEnd =
+        editor.state.doc.child(0).nodeSize + editor.state.doc.child(1).nodeSize + 1 + "tail".length;
+      const replaceBothSides = editor.state.tr.insertText("more ", 1);
+      replaceBothSides.insertText(" end", replaceBothSides.mapping.map(tailEnd));
+      editor.view.dispatch(replaceBothSides);
+
+      const shiftedMermaidPos = editor.state.doc.child(0).nodeSize;
+      editor.commands.setTextSelection(shiftedMermaidPos + 2);
+      const remountedToolbar = editor.view.dom.querySelector<HTMLElement>(
+        ".dohc-code-block-toolbar",
+      )!;
+      const remountedWrapBtn = remountedToolbar.querySelector<HTMLButtonElement>(
+        'button[aria-label="Wrap lines"]',
+      )!;
+      expect(remountedWrapBtn.getAttribute("aria-pressed")).toBe("true");
+      expect(remountedToolbar.classList.contains("is-wrapped")).toBe(true);
+
+      editor.commands.setTextSelection(1);
+      const updatedDoc = editor.state.tr
+        .insertText("remote ", 1)
+        .insertText(" synced", editor.state.doc.content.size - 1 + "remote ".length).doc;
+      editor.view.dispatch(
+        editor.state.tr.replaceWith(0, editor.state.doc.content.size, updatedDoc.content),
+      );
+      const remoteMermaidPos = editor.state.doc.child(0).nodeSize;
+      editor.commands.setTextSelection(remoteMermaidPos + 2);
+      const remoteToolbar = editor.view.dom.querySelector<HTMLElement>(".dohc-code-block-toolbar")!;
+      const remoteWrapBtn = remoteToolbar.querySelector<HTMLButtonElement>(
+        'button[aria-label="Wrap lines"]',
+      )!;
+      expect(remoteWrapBtn.getAttribute("aria-pressed")).toBe("true");
+      expect(remoteToolbar.classList.contains("is-wrapped")).toBe(true);
+
+      remoteWrapBtn.click();
+      expect(remoteWrapBtn.getAttribute("aria-pressed")).toBe("false");
+      expect(remoteToolbar.classList.contains("is-wrapped")).toBe(false);
+      expect(
+        editor.view.dom.querySelector<HTMLElement>("pre")!.classList.contains("dohc-code-wrapped"),
+      ).toBe(false);
     } finally {
       editor.destroy();
     }

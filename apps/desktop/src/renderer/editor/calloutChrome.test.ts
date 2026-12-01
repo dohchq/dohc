@@ -197,6 +197,17 @@ describe("callout header fold control", () => {
 });
 
 describe("callout type menu", () => {
+  it("defers building type menu options until the picker opens", () => {
+    const editor = makeEditor("> [!note] Original\n> body");
+    const trigger = editor.view.dom.querySelector<HTMLButtonElement>(".dohc-callout-type-trigger");
+    const menu = editor.view.dom.querySelector<HTMLElement>(".dohc-callout-type-menu");
+    if (!trigger || !menu) throw new Error("callout type menu not rendered");
+
+    expect(menu.querySelectorAll(".dohc-callout-type-option")).toHaveLength(0);
+    click(trigger);
+    expect(menu.querySelectorAll(".dohc-callout-type-option")).toHaveLength(6);
+  });
+
   it("opens a consistent menu with every supported callout type", () => {
     const editor = makeEditor("> [!note] Original\n> body");
     const trigger = editor.view.dom.querySelector<HTMLButtonElement>(".dohc-callout-type-trigger");
@@ -229,7 +240,9 @@ describe("callout type menu", () => {
     const nextTrigger = editor.view.dom.querySelector<HTMLButtonElement>(
       ".dohc-callout-type-trigger",
     );
-    expect(nextTrigger?.textContent).toBe("Tip");
+    if (!nextTrigger) throw new Error("updated callout type trigger not rendered");
+    expect(nextTrigger.textContent).toBe("Tip");
+    click(nextTrigger);
     expect(
       editor.view.dom.querySelector(".dohc-callout-type-option[aria-selected='true']")?.textContent,
     ).toBe("Tip");
@@ -238,12 +251,13 @@ describe("callout type menu", () => {
   it("supports keyboard navigation and Escape from the type options", () => {
     const editor = makeEditor("> [!note] Original\n> body");
     const trigger = editor.view.dom.querySelector<HTMLButtonElement>(".dohc-callout-type-trigger");
+    if (!trigger) throw new Error("callout type trigger not rendered");
+
+    trigger.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true }));
     const options = Array.from(
       editor.view.dom.querySelectorAll<HTMLButtonElement>(".dohc-callout-type-option"),
     );
-    if (!trigger || options.length === 0) throw new Error("callout type menu not rendered");
-
-    trigger.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true }));
+    if (options.length === 0) throw new Error("callout type options not rendered");
     expect(document.activeElement).toBe(options[0]);
     options[0]?.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true }));
     expect(document.activeElement).toBe(options[1]);
@@ -282,12 +296,13 @@ describe("callout type menu", () => {
     const editor = makeEditor("> [!note] Original\n> body");
     const trigger = editor.view.dom.querySelector<HTMLButtonElement>(".dohc-callout-type-trigger");
     const menu = editor.view.dom.querySelector<HTMLElement>(".dohc-callout-type-menu");
+    if (!trigger || !menu) throw new Error("callout type menu not rendered");
+    trigger.focus();
+    click(trigger);
     const tip = editor.view.dom.querySelector<HTMLButtonElement>(
       ".dohc-callout-type-option[data-callout-type='tip']",
     );
-    if (!trigger || !menu || !tip) throw new Error("callout type menu not rendered");
-    trigger.focus();
-    click(trigger);
+    if (!tip) throw new Error("tip option not rendered");
 
     const active = vi.spyOn(document, "activeElement", "get").mockReturnValue(document.body);
     trigger.dispatchEvent(new FocusEvent("focusout", { bubbles: true, relatedTarget: tip }));

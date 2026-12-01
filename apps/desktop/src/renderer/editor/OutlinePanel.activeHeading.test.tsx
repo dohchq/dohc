@@ -588,6 +588,19 @@ describe("OutlinePanel active heading", () => {
     expect(harness.activeText()).toBe("Review");
   });
 
+  it("skips posAtCoords on an edit when the active heading still brackets the reading line", () => {
+    const harness = renderActiveHeadingHarness([0, 200, 400]);
+    harness.scrollTo(250);
+    expect(harness.activeText()).toBe("Plan");
+    harness.posAtCoords.mockClear();
+
+    harness.emitDocumentTransaction();
+    harness.emitUpdate();
+
+    expect(harness.posAtCoords).not.toHaveBeenCalled();
+    expect(harness.activeText()).toBe("Plan");
+  });
+
   it("recomputes after a document update before resolving the active heading", () => {
     const harness = renderActiveHeadingHarness([0, 200, 400]);
     harness.scrollTo(350);
