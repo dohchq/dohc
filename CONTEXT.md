@@ -158,7 +158,7 @@ An agent dohc does not start, which reaches dohc through the CLI or MCP.
 _Avoid_: outside agent, external agent
 
 **Agent thread**:
-An agent's own continuing conversation in its tool, where it keeps what it has done. An agent has one in each workspace it serves, whether dohc starts the agent or not. One agent thread can serve several workspaces when its owner turns that on. Write "agent thread" and "chat thread" in full where both appear. Built for a T3 Code thread that serves one workspace; the rest is planned.
+An agent's own continuing conversation in its tool, where it keeps what it has done. An agent has one in each workspace it serves, whether dohc starts the agent or not. One agent thread can serve several workspaces when its owner turns that on. Write "agent thread" and "chat thread" in full where both appear. Built for a T3 Code thread, and for a Claude Code or Codex conversation that dohc continues in one workspace; the rest is planned.
 _Avoid_: session (the tools' own word; see Agent run), native session
 
 **Forwarding**:

@@ -900,7 +900,14 @@ const LISTED_CAPABILITIES = {
   ),
   "agent.thread.connect": capability(
     "Connect one of your agents to its own thread in another tool.",
-    { ipc: ["readyAgentThread", "changeAgentThread", "setAgentThreadWorkspace"] },
+    {
+      ipc: [
+        "readyAgentThread",
+        "changeAgentThread",
+        "setAgentThreadWorkspace",
+        "chooseAgentToolThread",
+      ],
+    },
   ),
   "agent.thread.lines.read": capability(
     "Read what your agents' threads are doing with the messages dohc forwarded.",
@@ -918,7 +925,7 @@ const LISTED_CAPABILITIES = {
     { ipc: ["readAgentThreadQuestion"] },
   ),
   "agent.thread.read": capability("Read which thread one of your agents is connected to.", {
-    ipc: ["readAgentThread"],
+    ipc: ["readAgentThread", "readAgentToolThread"],
   }),
   "agent.thread.t3code.allow": capability("Allow dohc in T3 Code on this computer.", {
     ipc: ["allowDohcInT3Code", "cancelAllowDohcInT3Code"],
@@ -929,6 +936,10 @@ const LISTED_CAPABILITIES = {
   "agent.thread.t3code.start": capability("Start a thread in T3 Code for an agent you add.", {
     ipc: ["startT3CodeThread"],
   }),
+  "agent.thread.tool.list": capability(
+    "List your conversations in Claude Code or Codex in a workspace's folder.",
+    { ipc: ["listAgentToolThreads"] },
+  ),
   "agent.thread.t3code.read": capability(
     "Read whether dohc is allowed in T3 Code on this computer.",
     { ipc: ["readT3CodeConnection"] },

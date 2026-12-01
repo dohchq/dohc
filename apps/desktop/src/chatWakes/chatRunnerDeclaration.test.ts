@@ -30,7 +30,7 @@ describe("a computer's runner declaration", () => {
     expect(JSON.stringify(answer)).not.toContain("secret-flag");
   });
 
-  it("says which Claude Code or Codex agent remembers, and no other", () => {
+  it("says every Claude Code or Codex agent remembers, and no other", () => {
     const memory = "0b7f9c1e-3c55-4b8e-9a51-2f0d8f3b6a10";
     const profile = { tool: "codex" as const, executable: "/usr/local/bin/codex" };
     const answer = chatRunnerDeclaration({
@@ -45,7 +45,7 @@ describe("a computer's runner declaration", () => {
     expect(answer.ok && answer.declaration.runners).toEqual([
       { agentId: "nova", displayName: "Nova", enabled: true, memory: true },
       { agentId: "own", displayName: "Own", enabled: true },
-      { agentId: "fresh", displayName: "Fresh", enabled: true },
+      { agentId: "fresh", displayName: "Fresh", enabled: true, memory: true },
     ]);
   });
 

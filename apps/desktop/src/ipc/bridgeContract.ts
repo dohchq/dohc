@@ -8570,6 +8570,13 @@ export const T3CodeThreadPage = z.strictObject({
   nextCursor: z.number().nullable(),
 });
 export type T3CodeThreadPage = z.infer<typeof T3CodeThreadPage>;
+export const AgentToolThreadTool = z.enum(["claude", "codex"]);
+export const AgentToolThreadEntry = z.strictObject({
+  id: z.uuid(),
+  title: z.string(),
+  updatedAt: z.string(),
+});
+export type AgentToolThreadEntry = z.infer<typeof AgentToolThreadEntry>;
 // What an agent thread is doing with the last message dohc forwarded to it
 // from one chat thread, for the line at the foot of that chat.
 export const AgentThreadLine = z.strictObject({
@@ -8820,6 +8827,54 @@ export const agentThreadOperations = {
     }),
     guard: "active-workspace",
     inactiveMessage: "Nothing was changed because this window changed workspaces.",
+  },
+  // The conversations a person started in Claude Code or Codex in this
+  // workspace's folder, newest first. Main reads the folder from the workspace.
+  listAgentToolThreads: {
+    capabilityId: "agent.thread.tool.list",
+    scope: "workspace",
+    channel: "desktop:list-agent-tool-threads",
+    payload: z.strictObject({
+      workspaceId: z.string().min(1),
+      tool: AgentToolThreadTool,
+      titleContains: z.string().max(200).optional(),
+    }),
+    result: z.strictObject({ threads: z.array(AgentToolThreadEntry) }),
+    guard: "active-workspace",
+    inactiveMessage: "The conversations were not listed because this window changed workspaces.",
+  },
+  // The Claude Code or Codex conversation an agent continues in this
+  // workspace: none until its next message starts one, or why dohc can't find it.
+  readAgentToolThread: {
+    capabilityId: "agent.thread.read",
+    scope: "workspace",
+    channel: "desktop:read-agent-tool-thread",
+    payload: z.strictObject({ workspaceId: z.string().min(1), agentId: AgentId }),
+    result: z.union([
+      z.strictObject({ threadId: z.null() }),
+      z.strictObject({ threadId: z.uuid(), title: z.string() }),
+      z.strictObject({ threadId: z.uuid(), problem: z.string().min(1) }),
+    ]),
+    guard: "active-workspace",
+    inactiveMessage: "The thread was not read because this window changed workspaces.",
+  },
+  // Gives an agent a Claude Code or Codex conversation to continue in this
+  // workspace, or with null none, so its next message starts one. Add agent
+  // calls it before it saves the agent, with the tool and memory id it will
+  // save. For a saved agent, main reads both from its settings.
+  chooseAgentToolThread: {
+    capabilityId: "agent.thread.connect",
+    scope: "workspace",
+    channel: "desktop:choose-agent-tool-thread",
+    payload: z.strictObject({
+      workspaceId: z.string().min(1),
+      agentId: AgentId,
+      tool: AgentToolThreadTool,
+      memory: z.uuid().optional(),
+      threadId: z.uuid().nullable(),
+    }),
+    guard: "active-workspace",
+    inactiveMessage: "The thread was not changed because this window changed workspaces.",
   },
 } as const satisfies OperationTable;
 

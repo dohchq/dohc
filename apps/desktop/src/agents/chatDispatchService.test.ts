@@ -1279,7 +1279,7 @@ describe("chatDispatchService", () => {
           (await fixture.service.dispatchStateForThread(WORKSPACE_ID, second.asked.threadId))
             .failedRun?.words,
         ).toBe(
-          "Nova did not reply. Its memory of this workspace was gone, so it starts fresh. Try again.",
+          "Nova did not reply. Its thread in this workspace was gone, so it starts a new one. Try again.",
         ),
       );
       const third = await answer(fixture, "Book the hotel.", false);
@@ -1357,7 +1357,7 @@ describe("chatDispatchService", () => {
           (await fixture.service.dispatchStateForThread(WORKSPACE_ID, resumed.asked.threadId))
             .failedRun?.words,
         ).toBe(
-          "Nova did not reply. Its memory of this workspace was gone, so it starts fresh. Try again.",
+          "Nova did not reply. Its thread in this workspace was gone, so it starts a new one. Try again.",
         ),
       );
       await expect(

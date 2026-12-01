@@ -558,7 +558,26 @@ export function T3CodeAllowAgain(props: { access: T3CodeAccess }) {
 
 export type T3CodeThreadChoice = { id: string; title: string };
 
-const THREAD_ROW =
+/** The arrows move a thread list's choice and the focus together, as in any radiogroup. */
+export function moveInRadioGroup(event: KeyboardEvent<HTMLDivElement>, list: HTMLElement | null) {
+  const step =
+    event.key === "ArrowDown" || event.key === "ArrowRight"
+      ? 1
+      : event.key === "ArrowUp" || event.key === "ArrowLeft"
+        ? -1
+        : 0;
+  if (step === 0) return;
+  const rows = [...(list?.querySelectorAll<HTMLButtonElement>('[role="radio"]') ?? [])];
+  const at = rows.indexOf(event.target as HTMLButtonElement);
+  // The arrows on Show more or Try again are not the list's.
+  if (at < 0) return;
+  event.preventDefault();
+  const next = rows[(at + step + rows.length) % rows.length]!;
+  next.click();
+  next.focus();
+}
+
+export const THREAD_ROW =
   "dohc-focus-row flex h-8 w-full shrink-0 items-center gap-2 rounded-md px-2 text-left text-[13px] transition-colors duration-75";
 
 // One page of a project's threads, newest first. Each page owns its read, so
@@ -786,25 +805,6 @@ export function T3CodeThreadPicker(props: {
   const cursors = more.list === listKey ? more.cursors : [];
   const pages: Array<number | null> = [null, ...cursors];
 
-  // The arrows move the choice and the focus together, as in any radiogroup.
-  const onKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
-    const step =
-      event.key === "ArrowDown" || event.key === "ArrowRight"
-        ? 1
-        : event.key === "ArrowUp" || event.key === "ArrowLeft"
-          ? -1
-          : 0;
-    if (step === 0) return;
-    const rows = [...(list.current?.querySelectorAll<HTMLButtonElement>('[role="radio"]') ?? [])];
-    const at = rows.indexOf(event.target as HTMLButtonElement);
-    // The arrows on Show more or Try again are not the list's.
-    if (at < 0) return;
-    event.preventDefault();
-    const next = rows[(at + step + rows.length) % rows.length]!;
-    next.click();
-    next.focus();
-  };
-
   return (
     <>
       <div className="flex flex-col gap-1.5">
@@ -865,7 +865,7 @@ export function T3CodeThreadPicker(props: {
           // The list is about to be replaced by what the field now says. A
           // thread picked from it in that moment would be dropped with it.
           inert={typed.trim() !== query}
-          onKeyDown={onKeyDown}
+          onKeyDown={(event) => moveInRadioGroup(event, list.current)}
           className="flex max-h-44 flex-col overflow-y-auto rounded-lg border border-line bg-bg p-1"
         >
           {props.newThread ? (

@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { mkdir, readFile, rename } from "node:fs/promises";
 import { dirname } from "node:path";
 import { z } from "zod";
@@ -11,8 +11,27 @@ const Memory = z.object({
   sessionId: z.uuid(),
   given: z.array(z.string()),
   busy: z.string().optional(),
+  // The person picked this session in Settings, so its first message resumes it.
+  adopted: z.literal(true).optional(),
 });
 type Memory = z.infer<typeof Memory>;
+
+/**
+ * The id an agent's thread in one workspace is kept under. Codex keeps a
+ * thread's folders from its first run, so another folder or launch arguments
+ * start a new thread. An agent saved before Add agent named its memory has "".
+ */
+export function agentMemoryId(
+  memory: string | undefined,
+  profile: { tool: "claude" | "codex"; arguments?: readonly string[] },
+  rootPath: string,
+): string {
+  return profile.tool === "codex"
+    ? `${memory ?? ""} ${createHash("sha256")
+        .update(JSON.stringify([rootPath, profile.arguments ?? []]))
+        .digest("hex")}`
+    : (memory ?? "");
+}
 
 export interface MemoryTurn {
   sessionId: string;
@@ -45,6 +64,25 @@ export interface AgentMemory {
   ): Promise<void>;
   /** Drops the session, so the next run starts a new one. */
   forget(workspaceId: string, agentId: string, sessionId: string): Promise<void>;
+  /** The session this agent holds in the workspace, and whether a run of this dohc has it now. */
+  held(
+    workspaceId: string,
+    agentId: string,
+    memoryId: string,
+  ): Promise<{ sessionId: string; started: boolean; running: boolean } | null>;
+  /** Every session an agent holds, with that agent. */
+  holders(): Promise<Map<string, string>>;
+  /**
+   * Gives the agent this workspace's session: one the person picked, or with
+   * null none, so the next message starts one. Refused while a run has the
+   * agent's session here, and for a session another agent holds.
+   */
+  choose(input: {
+    workspaceId: string;
+    agentId: string;
+    memoryId: string;
+    sessionId: string | null;
+  }): Promise<void>;
 }
 
 export function createAgentMemory(
@@ -111,7 +149,10 @@ export function createAgentMemory(
         };
         return [
           [...others(memories, workspaceId, agentId), next],
-          { sessionId: memory.sessionId, resume: memory.given.length > 0 },
+          {
+            sessionId: memory.sessionId,
+            resume: memory.adopted === true || memory.given.length > 0,
+          },
         ];
       }),
     finish: (workspaceId, agentId, sessionId, named) =>
@@ -124,6 +165,47 @@ export function createAgentMemory(
       ]),
     forget: (workspaceId, agentId, sessionId) =>
       withSession(workspaceId, agentId, sessionId, () => []),
+    held: (workspaceId, agentId, memoryId) =>
+      change((memories) => {
+        const found = memories.find(
+          (each) =>
+            each.workspaceId === workspaceId &&
+            each.agentId === agentId &&
+            each.memoryId === memoryId,
+        );
+        return [
+          null,
+          found
+            ? {
+                sessionId: found.sessionId,
+                started: found.adopted === true || found.given.length > 0,
+                running: found.busy === instance,
+              }
+            : null,
+        ];
+      }),
+    holders: () =>
+      change((memories) => [null, new Map(memories.map((each) => [each.sessionId, each.agentId]))]),
+    choose: ({ workspaceId, agentId, memoryId, sessionId }) =>
+      change((memories) => {
+        const mine = memories.find(
+          (each) => each.workspaceId === workspaceId && each.agentId === agentId,
+        );
+        if (mine?.busy === instance)
+          throw new Error("This agent is working in this workspace. Try again when it finishes.");
+        if (
+          sessionId !== null &&
+          memories.some((each) => each.sessionId === sessionId && each.agentId !== agentId)
+        )
+          throw new Error("Another agent already continues this conversation.");
+        const rest = others(memories, workspaceId, agentId);
+        return [
+          sessionId === null
+            ? rest
+            : [...rest, { workspaceId, agentId, memoryId, sessionId, given: [], adopted: true }],
+          undefined,
+        ];
+      }),
   };
 }
 

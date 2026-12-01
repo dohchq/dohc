@@ -128,8 +128,8 @@ export const AgentSettings = z
     workspaces: z.array(SettingsWorkspaceId).max(MAX_AGENT_WORKSPACES).optional(),
     changesFiles: z.boolean().default(true),
     allowShell: z.boolean().optional(),
-    // Claude Code or Codex keeps chat runs' memory per workspace on this computer
-    // (agents/agentMemory.ts). A new id starts fresh.
+    // Names the conversation a Claude Code or Codex agent continues in each
+    // workspace on this computer (agents/agentMemory.ts). Add agent makes it.
     memory: z.uuid().optional(),
     // Pause and Resume. dohc starts, and forwards to, only an enabled agent.
     enabled: z.boolean(),

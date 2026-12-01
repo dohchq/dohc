@@ -21,6 +21,7 @@ import {
 } from "../../settings/userSettings";
 import { testAgent } from "../../testing/agentSettings";
 import { deferred } from "../../testing/deferred";
+import { WorkspaceSessionProvider } from "../workspace/workspaceSession";
 import { AgentList } from "./AgentList";
 import { PERSONAL_AGENT_JOINED_NOTE as JOINED_NOTE } from "@dohc/security-contract/workspace-members";
 import { agentLinkCloudWarning, isPrivateServerHost } from "./AddAgentSheet";
@@ -98,6 +99,13 @@ const bridgeMock = {
       detail: "Runner self-test passed.",
     }),
   ),
+  listAgentToolThreads: vi.fn(async (_payload: { workspaceId: string; tool: string }) => ({
+    threads: [] as { id: string; title: string; updatedAt: string }[],
+  })),
+  readAgentToolThread: vi.fn(async (_payload: { workspaceId: string; agentId: string }) => ({
+    threadId: null,
+  })),
+  chooseAgentToolThread: vi.fn(async (_payload: Record<string, unknown>) => undefined),
   detectAgentTools: vi.fn(async (_payload: { workspaceId: string }): Promise<AgentToolsResult> => ({
     workingDirectory: "C:\\Work",
     tools: [
@@ -151,20 +159,22 @@ function renderList(fields: Partial<Parameters<typeof AgentList>[0]> = {}) {
   const onOrder = vi.fn(async (_order: readonly string[]) => true);
   const onNotice = vi.fn((_message: string, _undo?: () => void) => undefined);
   const list = (more: Partial<Parameters<typeof AgentList>[0]> = {}) => (
-    <AgentList
-      workspaceId="ws-1"
-      workspaceName="Trip"
-      settings={SETTINGS}
-      config={null}
-      sessionRecorderOn
-      onSave={onSave}
-      onOrder={onOrder}
-      onError={onError}
-      onNotice={onNotice}
-      onOpenSettingsFile={onOpenSettingsFile}
-      {...fields}
-      {...more}
-    />
+    <WorkspaceSessionProvider workspaceId={more.workspaceId ?? fields.workspaceId ?? "ws-1"}>
+      <AgentList
+        workspaceId="ws-1"
+        workspaceName="Trip"
+        settings={SETTINGS}
+        config={null}
+        sessionRecorderOn
+        onSave={onSave}
+        onOrder={onOrder}
+        onError={onError}
+        onNotice={onNotice}
+        onOpenSettingsFile={onOpenSettingsFile}
+        {...fields}
+        {...more}
+      />
+    </WorkspaceSessionProvider>
   );
   const { rerender, unmount } = render(list());
   return {
@@ -230,6 +240,7 @@ async function addAgent(id: "codex" | "mcp") {
   await openAdd();
   if (id === "codex") await within(runsWith("codex")).findByText("Ready");
   await userEvent.click(runsWith(id));
+  if (id === "codex") await userEvent.click(sheet().getByRole("button", { name: "Next" }));
   await userEvent.click(screen.getByTestId("agent-add-confirm"));
 }
 
@@ -352,11 +363,56 @@ it("names a new agent, picks its color, and keeps a typed name when the choice c
   await userEvent.click(runsWith("codex"));
   expect(name.value).toBe("Cursor");
   await userEvent.click(sheet().getByRole("radio", { name: "Teal" }));
+  await userEvent.click(sheet().getByRole("button", { name: "Next" }));
   await userEvent.click(screen.getByTestId("agent-add-confirm"));
   expect(onSave.mock.calls[0]![0].agents["codex-2"]).toMatchObject({
     name: "Cursor",
     hue: "teal",
     enabled: true,
+    memory: expect.stringMatching(/^[0-9a-f-]{36}$/),
+  });
+  expect(bridgeMock.chooseAgentToolThread).not.toHaveBeenCalled();
+});
+
+it("gives a new Codex agent the conversation picked on its setup page before saving it", async () => {
+  const thread = "6f1c2b9e-1d2a-4c3b-8e4f-5a6b7c8d9e0f";
+  bridgeMock.listAgentToolThreads.mockImplementation(async ({ tool }) => ({
+    threads:
+      tool === "codex"
+        ? [{ id: thread, title: "Plan the trip budget", updatedAt: "2026-11-30T02:00:00.000Z" }]
+        : [],
+  }));
+  const order: string[] = [];
+  bridgeMock.chooseAgentToolThread.mockImplementationOnce(async () => {
+    order.push("choose");
+    return undefined;
+  });
+  const { onSave } = renderList();
+  onSave.mockImplementationOnce(async (settings) => {
+    order.push("save");
+    return { settings, source: "stored" };
+  });
+  await openAdd();
+  await within(runsWith("codex")).findByText("Ready");
+  await userEvent.click(runsWith("codex"));
+  await userEvent.click(sheet().getByRole("button", { name: "Next" }));
+  expect(bridgeMock.listAgentToolThreads).toHaveBeenCalledWith({
+    workspaceId: "ws-1",
+    tool: "codex",
+  });
+  await userEvent.click(await sheet().findByRole("radio", { name: /Plan the trip budget/ }));
+  await userEvent.click(screen.getByTestId("agent-add-confirm"));
+  await waitFor(() => expect(order).toEqual(["choose", "save"]));
+  const [agentId, saved] = Object.entries(onSave.mock.calls[0]![0].agents).find(
+    ([id]) => !(id in SETTINGS.agents),
+  )!;
+  expect(saved.name).toBe("Plan the trip budget");
+  expect(bridgeMock.chooseAgentToolThread).toHaveBeenCalledWith({
+    workspaceId: "ws-1",
+    agentId,
+    tool: "codex",
+    memory: saved.memory,
+    threadId: thread,
   });
 });
 

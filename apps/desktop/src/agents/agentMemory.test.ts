@@ -81,4 +81,67 @@ describe("agent memory", () => {
     });
     await expect(readFile(`${path}.damaged`, "utf8")).resolves.toBe("{not json");
   });
+
+  it("continues a picked conversation from the first message, and New thread starts one", async () => {
+    const path = join(await createTestScratch("dohc-agent-memory-"), "agent-memory.json");
+    const memory = createAgentMemory(() => path);
+    const picked = "6f1c2b9e-1d2a-4c3b-8e4f-5a6b7c8d9e0f";
+    await memory.choose({
+      workspaceId: "trip",
+      agentId: "default",
+      memoryId: "memory-1",
+      sessionId: picked,
+    });
+    await expect(memory.held("trip", "default", "memory-1")).resolves.toEqual({
+      sessionId: picked,
+      started: true,
+      running: false,
+    });
+    await expect(createAgentMemory(() => path).take(turn("message-1"))).resolves.toEqual({
+      sessionId: picked,
+      resume: true,
+    });
+    const restarted = createAgentMemory(() => path);
+    await restarted.choose({
+      workspaceId: "trip",
+      agentId: "default",
+      memoryId: "memory-1",
+      sessionId: null,
+    });
+    await expect(restarted.held("trip", "default", "memory-1")).resolves.toBeNull();
+    const fresh = await restarted.take(turn("message-2"));
+    expect(fresh).toEqual({ sessionId: expect.any(String), resume: false });
+    expect(fresh!.sessionId).not.toBe(picked);
+  });
+
+  it("refuses a conversation another agent continues, and a change while its own run works", async () => {
+    const path = join(await createTestScratch("dohc-agent-memory-"), "agent-memory.json");
+    const memory = createAgentMemory(() => path);
+    const running = await memory.take(turn("message-1"));
+    await expect(
+      memory.choose({
+        workspaceId: "trip",
+        agentId: "nova",
+        memoryId: "memory-1",
+        sessionId: running!.sessionId,
+      }),
+    ).rejects.toThrow("Another agent already continues this conversation.");
+    await expect(
+      memory.choose({
+        workspaceId: "trip",
+        agentId: "default",
+        memoryId: "memory-1",
+        sessionId: null,
+      }),
+    ).rejects.toThrow("This agent is working in this workspace. Try again when it finishes.");
+    await expect(memory.holders()).resolves.toEqual(new Map([[running!.sessionId, "default"]]));
+    await memory.finish("trip", "default", running!.sessionId);
+    await memory.choose({
+      workspaceId: "trip",
+      agentId: "default",
+      memoryId: "memory-1",
+      sessionId: null,
+    });
+    await expect(memory.holders()).resolves.toEqual(new Map());
+  });
 });

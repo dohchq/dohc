@@ -20,6 +20,7 @@ import {
 import {
   AGENT_TOOLS,
   AGENTS_RESTRICTED_MESSAGE,
+  launchProfile,
   supportsAgentProfile,
   type AgentToolsResult,
 } from "../../agents/agentToolCatalog";
@@ -1004,8 +1005,27 @@ export function AgentList(props: {
       hue: fields.hue,
       enabled: fields.enabled,
       ...(fields.launch ? { launch: fields.launch } : {}),
+      ...(fields.memory ? { memory: fields.memory } : {}),
       ...(thread ? { thread, workspaces: [workspaceId] } : {}),
     };
+    const tool = fields.launch ? launchProfile(fields.launch)?.tool : undefined;
+    if (tool && fields.toolThread) {
+      // The conversation is the agent's before the agent is saved, so its first message continues it.
+      try {
+        await bridge().chooseAgentToolThread({
+          workspaceId,
+          agentId: id,
+          tool,
+          ...(fields.memory ? { memory: fields.memory } : {}),
+          threadId: fields.toolThread,
+        });
+      } catch (cause) {
+        setAdding(false);
+        if (requests.isCurrent(token))
+          setAddError(ipcErrorMessage(cause, `dohc could not give ${fields.name} this thread.`));
+        return;
+      }
+    }
     if (thread) {
       // The thread gets dohc's introduction first. When T3 Code refuses it,
       // nothing is saved for a thread dohc cannot message.
@@ -1434,6 +1454,7 @@ export function AgentList(props: {
       </div>
       {sheetOpen ? (
         <AddAgentSheet
+          workspaceId={workspaceId}
           agents={settings.agents}
           toolState={(tool) => toolTileState(tool, tools)}
           detectionFailed={detection === "failed"}
