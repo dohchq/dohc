@@ -580,9 +580,11 @@ describe("createPhoneAppSender", () => {
     test.state.reportSkips = 1;
     await test.sender.run("ws");
     expect(test.reports).toHaveLength(1);
-    test.state.reportSkips = 0;
     await vi.advanceTimersByTimeAsync(10_000);
     expect(test.reports).toHaveLength(2);
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(test.reports).toHaveLength(2);
+    test.state.reportSkips = 0;
     test.owner.set("apps/trip", row("from-another-computer", "r0"));
     test.sender.filesChanged("ws", ["apps/trip/index.html"]);
     await vi.advanceTimersByTimeAsync(10_000);
@@ -616,6 +618,25 @@ describe("createPhoneAppSender", () => {
     await held;
     await test.sender.run("ws");
     expect(test.reports.map((report) => report.apps.length)).toEqual([1, 1]);
+  });
+
+  it("drops a pending clear when sending turns back on, even if the next pass can't run", async () => {
+    vi.useFakeTimers();
+    const test = harness({ files: html("apps/trip"), revisions: { "apps/trip": "r1" } });
+    prepare.mockRejectedValueOnce(new Error("index.html has a syntax error."));
+    await test.sender.run("ws");
+    test.sender.pulled("ws", true);
+    test.state.reportFails = true;
+    test.sender.settingChanged(false);
+    test.state.onMain = false;
+    test.sender.settingChanged(true);
+    test.state.reportFails = false;
+    await vi.advanceTimersByTimeAsync(10_000);
+    test.sender.pulled("ws", false);
+    await vi.advanceTimersByTimeAsync(0);
+    test.sender.pulled("ws", false);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(test.reports.map((report) => report.apps.length)).toEqual([1]);
   });
 
   it("reports nothing from a pass that scheduled another", async () => {

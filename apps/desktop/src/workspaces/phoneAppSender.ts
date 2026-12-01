@@ -77,6 +77,7 @@ type Watch = {
   rescheduled?: boolean;
   clearing?: boolean;
   reporting?: boolean;
+  skipped?: string;
   forgotten: number;
   roots: string[];
   inputs: Set<string>;
@@ -211,10 +212,13 @@ export function createPhoneAppSender<Workspace extends { workspaceId: string }>(
       .catch(() => null);
     signal.throwIfAborted();
     if (entry.forgotten !== forgotten) return;
+    const key = JSON.stringify(apps);
     const skipped = answer?.kind === "success" && !!(answer.body as { skipped?: unknown }).skipped;
     if (answer?.kind === "unavailable") entry.reported = "unsupported";
-    else if (skipped) later(workspaceId);
-    else if (answer) entry.reported = { key: JSON.stringify(apps), atMs: Date.now() };
+    else if (skipped && entry.skipped !== key) {
+      entry.skipped = key;
+      later(workspaceId);
+    } else if (answer) entry.reported = { key, atMs: Date.now() };
     if (answer && clearing) entry.clearing = false;
   };
   const reportOnly = (workspaceId: string) => {
@@ -223,7 +227,6 @@ export function createPhoneAppSender<Workspace extends { workspaceId: string }>(
     entry.reporting = true;
     running = running.then(() => {
       entry.reporting = false;
-      if (entry.clearing && sending) return void (entry.clearing = false);
       return deps
         .open(
           workspaceId,
@@ -459,6 +462,10 @@ export function createPhoneAppSender<Workspace extends { workspaceId: string }>(
       if (enabled === sending) return;
       sending = enabled;
       for (const [workspaceId, entry] of watches) {
+        if (enabled && entry.clearing) {
+          entry.clearing = false;
+          entry.unsent = undefined;
+        }
         if (enabled && entry.pulled) later(workspaceId);
         if (enabled) continue;
         const clear = entry.reported !== "unsupported";
