@@ -703,8 +703,22 @@ export function createChatRunnerProcess(
       await checkCodexServers(executable, runArguments, env, input.rootPath);
     }
     if (readOnly && openCode) {
-      const others = await openCodeServers(executable, env, input.rootPath);
+      const others = Object.keys(await openCodeServers(executable, env, input.rootPath)).filter(
+        (name) => name !== OPENCODE_RUN_NAME,
+      );
       env = { ...env, ...openCodeRunEnvironment({ ...server, shell, others }) };
+      // An organization's settings load after dohc's and can turn a server back on.
+      const on = others.length
+        ? Object.entries(await openCodeServers(executable, env, input.rootPath)).find(
+            ([name, entry]) =>
+              name !== OPENCODE_RUN_NAME &&
+              (entry as { enabled?: unknown } | null)?.enabled !== false,
+          )
+        : undefined;
+      if (on)
+        throw new Error(
+          `OpenCode would also start \`${on[0]}\`, so dohc did not start it. Your organization's OpenCode settings keep it on.`,
+        );
     }
     try {
       const runtime: ReplyRuntimeAvailability =
@@ -775,7 +789,7 @@ export function createChatRunnerProcess(
     executable: string,
     env: NodeJS.ProcessEnv,
     rootPath: string,
-  ): Promise<string[]> {
+  ): Promise<Record<string, unknown>> {
     const check = resolveSpawnCommand(executable, ["debug", "config"], {
       env,
       platform,
@@ -800,7 +814,7 @@ export function createChatRunnerProcess(
     }
     if (typeof servers !== "object" || servers === null)
       throw new Error("OpenCode did not list its MCP servers, so dohc did not start it.");
-    return Object.keys(servers).filter((name) => name !== OPENCODE_RUN_NAME);
+    return servers as Record<string, unknown>;
   }
 
   function signalOwnedProcess(processHandle: RunnerProcess, signal: NodeJS.Signals): void {

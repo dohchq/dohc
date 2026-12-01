@@ -963,13 +963,21 @@ describe("OpenCode runs", () => {
     const { calls, root, spawn } = await runnerFixture("linux", false, "x64", {
       runCodexCheck: async (command, args, options) => {
         checks.push({ command, args, cwd: options.cwd, env: options.env });
-        return JSON.stringify({ mcp: { github: {}, dohc: {}, "dohc-run": {} }, agent: {} });
+        // OpenCode merges the run's settings over the person's.
+        const run = config(options.env).mcp;
+        return JSON.stringify({
+          mcp: { github: { ...run.github }, dohc: { ...run.dohc }, "dohc-run": {} },
+          agent: {},
+        });
       },
     });
     await spawn("", () => undefined, { ...opencode, arguments: ["--model", "x/y"] }, "reply");
+    // The second check confirms the servers are off in the settings the run reads.
     expect(checks.map((check) => [check.command, check.args, check.cwd])).toEqual([
       [process.execPath, ["debug", "config"], root],
+      [process.execPath, ["debug", "config"], root],
     ]);
+    expect(config(checks[1]!.env).mcp.github).toEqual({ enabled: false });
     // The check reads the settings the run reads, without the person's plugins.
     expect(checks[0]!.env).toMatchObject({
       OPENCODE_PURE: "1",
@@ -1002,6 +1010,11 @@ describe("OpenCode runs", () => {
       "its settings list no servers as an object",
       JSON.stringify({ mcp: "x" }),
       "OpenCode did not list its MCP servers, so dohc did not start it.",
+    ],
+    [
+      "settings loaded after dohc's keep another server on",
+      JSON.stringify({ mcp: { github: { enabled: true }, "dohc-run": {} } }),
+      "OpenCode would also start `github`, so dohc did not start it. Your organization's OpenCode settings keep it on.",
     ],
   ])(
     "starts no reply-only OpenCode run when %s, and says why in the run's log",

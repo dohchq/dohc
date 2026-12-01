@@ -572,6 +572,32 @@ it("adds an OpenCode agent that continues a conversation picked on its setup pag
   expect(screen.getByTestId("allow-shell-dialog")).toBeTruthy();
 });
 
+it("won't save an OpenCode agent's command with a flag dohc sets itself", async () => {
+  const ada = testAgent({
+    name: "Ada",
+    launch: { tool: "opencode", executable: "C:\\Tools\\opencode.exe" },
+  });
+  const { onSave } = renderList({ settings: { ...SETTINGS, agents: { ada } } });
+  const details = await openAgent("Ada");
+  await userEvent.click(details.getByRole("button", { name: "Use your own command" }));
+  const field = details.getByRole<HTMLInputElement>("textbox", { name: "Command that starts Ada" });
+  await userEvent.type(field, " --agent build{Enter}", {
+    initialSelectionStart: field.value.length,
+    initialSelectionEnd: field.value.length,
+  });
+  expect(onSave).not.toHaveBeenCalled();
+  expect(
+    details.getByText("Its flags can only be --model, --variant, and --thinking."),
+  ).toBeTruthy();
+  await userEvent.clear(field);
+  await userEvent.type(field, "C:\\Tools\\opencode.exe --model openai/gpt-5{Enter}");
+  expect(onSave.mock.calls.at(-1)![0].agents.ada?.launch).toEqual({
+    tool: "opencode",
+    executable: "C:\\Tools\\opencode.exe",
+    arguments: ["--model", "openai/gpt-5"],
+  });
+});
+
 it("keeps a tool's profile when its command is saved as shown, and adds your own flags to it", async () => {
   const { onSave } = renderList();
   const details = await openAgent("Codex");

@@ -117,6 +117,19 @@ export function launchFromCommand(
   return profile.success ? profile.data : { command: trimmed };
 }
 
+/** Why a typed command that starts the tool's own program can't keep its profile, or null. */
+export function commandFlagsProblem(command: string, current?: AgentLaunchProfile): string | null {
+  if (!current) return null;
+  try {
+    const [executable, ...flags] = tokenizeRunnerCommand(command.trim());
+    return executable === current.executable
+      ? ownFlagsProblem({ tool: current.tool, arguments: flags })
+      : null;
+  } catch {
+    return null;
+  }
+}
+
 const OWN_FLAGS_HINT = "Flags you add apply only to runs you start, and can change what dohc adds.";
 
 /** The line under a command field: what dohc adds when it starts the command. */

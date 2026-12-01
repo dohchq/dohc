@@ -24,6 +24,7 @@ import {
 } from "lucide-react";
 import {
   AGENT_TOOLS,
+  commandFlagsProblem,
   launchCommand,
   launchCommandHint,
   launchFromCommand,
@@ -1139,6 +1140,7 @@ export function AgentPage(props: {
                   initial={launchCommand(agent.launch)}
                   className="w-full font-mono"
                   hint={(draft) => launchCommandHint(launchFromCommand(draft, profile))}
+                  problem={(draft) => commandFlagsProblem(draft, profile)}
                   onDone={() => setEditing(null)}
                   onCommit={saveCommand}
                 />
