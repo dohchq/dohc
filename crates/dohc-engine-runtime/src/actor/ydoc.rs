@@ -4822,6 +4822,8 @@ pub(crate) fn convert_notes_on_store(
         here,
         &OpenElsewhere(elsewhere),
         &|store, key, path| materialized_seed_proof(store, key, path, root_dir),
+        cache.relay_vouches_format_two
+            && dohc_engine_collab::new_note_schema_version(ContentKind::Richdoc) == 2,
         &NoFaults,
         now_ms,
     );

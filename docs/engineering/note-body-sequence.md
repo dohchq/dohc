@@ -13,7 +13,7 @@ The reader is `packages/ydoc-projection/src/bodySequenceGrammar.ts`, read from Y
 - `meta.schemaVersion` is written when the note is made or converted, by the engine only. No page changes or deletes it.
 - A note marked 2 is read from `sequence` when `sequence` holds any item, live or deleted, of any kind. When `sequence` has never held one and an item, live or deleted, is stored under `body`, it is read from `body` as today's format: such a copy was half-changed by a page before the checks refused that, and its text is under `body`. One stray item under `body` therefore never hides a note's lines, and an empty `sequence` never hides text that is under `body`.
 - An editor declares `sequence` as Y.Text and `containers` as Y.Map before applying an update. A late declaration leaves Yjs's formatting flags unset for editing.
-- A new note's format is chosen where the note is made. Two settings turn the format on: `DOHC_ENGINE_NEW_NOTE_BODY_SEQUENCE` in the engine for the format of new notes, which also tells a client that seeds a note which format to write (section 5), and `DOHC_RELAY_BODY_SEQUENCE_NOTES` in the relay to admit format-2 notes. Both are off unless set.
+- A new note's format is chosen where the note is made. Two settings turn the format on: `DOHC_ENGINE_NEW_NOTE_BODY_SEQUENCE` in the engine for the format of new notes, which also tells a client that seeds a note which format to write (section 5), and `DOHC_RELAY_BODY_SEQUENCE_NOTES` in the relay to admit format-2 notes. A desktop starts its engine with `DOHC_ENGINE_NEW_NOTE_BODY_SEQUENCE=1` when the variable is not set. On a server, both settings are off unless set.
 
 ## 2. What is stored
 

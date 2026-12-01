@@ -10,6 +10,7 @@ import {
   createNoteConversion,
   noteConversionOffered,
   noteConversionReach,
+  engineNewNoteBodySequence,
   engineNoteBodySequence,
   idleNoteHosting,
   stopsOnceSyncChanges,
@@ -1113,6 +1114,12 @@ describe("who converts a workspace's notes", () => {
     expect(engineNoteBodySequence({})).toBe("1");
     expect(engineNoteBodySequence({ DOHC_ENGINE_NOTE_BODY_SEQUENCE: "0" })).toBe("0");
     expect(engineNoteBodySequence({ DOHC_ENGINE_NOTE_BODY_SEQUENCE: "" })).toBe("");
+  });
+
+  it("writes new notes in the new format unless the setting turns it off", () => {
+    expect(engineNewNoteBodySequence({})).toBe("1");
+    expect(engineNewNoteBodySequence({ DOHC_ENGINE_NEW_NOTE_BODY_SEQUENCE: "0" })).toBe("0");
+    expect(engineNewNoteBodySequence({ DOHC_ENGINE_NEW_NOTE_BODY_SEQUENCE: "" })).toBe("");
   });
 
   it("offers conversion only to the owner, and only while the engine reads the new format", () => {

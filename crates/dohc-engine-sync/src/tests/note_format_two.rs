@@ -1251,6 +1251,7 @@ fn convert_all_elsewhere(
             here,
             elsewhere,
             &|_, _, _| Ok(None),
+            dohc_engine_collab::new_note_schema_version(ContentKind::Richdoc) == 2,
             &NoFaults,
             21,
         )
@@ -1289,6 +1290,7 @@ fn the_pass_converts_within_its_budget_and_resumes_where_it_stopped() {
         &NoLiveLeases,
         &NoLiveLeases,
         &|_, _, _| Ok(None),
+        dohc_engine_collab::new_note_schema_version(ContentKind::Richdoc) == 2,
         &NoFaults,
         21,
     )
@@ -1344,6 +1346,7 @@ fn the_pass_converts_only_the_note_it_names() {
             &NoLiveLeases,
             &NoLiveLeases,
             &|_, _, _| Ok(None),
+            dohc_engine_collab::new_note_schema_version(ContentKind::Richdoc) == 2,
             &NoFaults,
             21,
         )
@@ -1574,6 +1577,7 @@ fn a_local_note_with_an_unsettled_edit_keeps_it_whatever_the_file_proof() {
             &NoLiveLeases,
             &NoLiveLeases,
             &|_, _, _| Ok(Some(settled.clone())),
+            dohc_engine_collab::new_note_schema_version(ContentKind::Richdoc) == 2,
             &NoFaults,
             21,
         )
@@ -1687,6 +1691,7 @@ fn a_local_only_note_waits_while_new_notes_are_written_in_format_one() {
             &NoLiveLeases,
             &NoLiveLeases,
             &|_, _, _| Ok(None),
+            dohc_engine_collab::new_note_schema_version(ContentKind::Richdoc) == 2,
             &NoFaults,
             21,
         )
@@ -1727,6 +1732,7 @@ fn a_local_only_note_in_format_two_is_not_listed_while_new_notes_are_format_one(
             &NoLiveLeases,
             &NoLiveLeases,
             &|_, _, _| Ok(None),
+            dohc_engine_collab::new_note_schema_version(ContentKind::Richdoc) == 2,
             &NoFaults,
             21,
         )
@@ -1762,6 +1768,7 @@ fn a_pristine_local_seed_is_dropped_only_with_the_callers_file_proof() {
             &NoLiveLeases,
             &NoLiveLeases,
             &file_proof,
+            dohc_engine_collab::new_note_schema_version(ContentKind::Richdoc) == 2,
             &NoFaults,
             21,
         )
@@ -1785,6 +1792,7 @@ fn a_zero_budget_is_refused_and_converts_nothing() {
             &NoLiveLeases,
             &NoLiveLeases,
             &|_, _, _| Ok(None),
+            dohc_engine_collab::new_note_schema_version(ContentKind::Richdoc) == 2,
             &NoFaults,
             21,
         )
@@ -1992,6 +2000,7 @@ fn a_damaged_unsent_edit_stops_the_pass_instead_of_failing_a_note() {
             &NoLiveLeases,
             &NoLiveLeases,
             &|_, _, _| Ok(None),
+            dohc_engine_collab::new_note_schema_version(ContentKind::Richdoc) == 2,
             &NoFaults,
             21,
         )
@@ -2060,6 +2069,7 @@ fn a_storage_failure_reading_the_file_proof_stops_the_pass() {
             &NoLiveLeases,
             &NoLiveLeases,
             &file_proof,
+            dohc_engine_collab::new_note_schema_version(ContentKind::Richdoc) == 2,
             &NoFaults,
             21,
         )

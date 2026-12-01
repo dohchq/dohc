@@ -83,6 +83,7 @@ fn converting_a_note_forgets_only_its_writer_cache_entry() {
     );
     assert!(cache.contains_for_test(&converted));
     assert!(cache.contains_for_test(&open));
+    cache.relay_vouches_format_two = true;
     let here = LeaseRegistry::new().scoped(scratch.path());
     let _editor = here.acquire(&open).unwrap();
     let pass = writing_new_notes_in_format_two_here(|| {
@@ -109,6 +110,43 @@ fn converting_a_note_forgets_only_its_writer_cache_entry() {
     );
     assert!(!cache.contains_for_test(&converted));
     assert!(cache.contains_for_test(&open));
+}
+
+#[test]
+fn a_local_note_keeps_its_format_until_new_notes_here_are_written_in_format_two() {
+    let scratch = ScratchDir::new().unwrap();
+    let mut store = EngineStore::open(&scratch.path().join("engine.db"), 0).unwrap();
+    let mut cache = WriterDocCache::new();
+    let key = settled_local_note(&mut store, &mut cache, ("object-a", "a.md"), "A note.\n");
+    let here = LeaseRegistry::new().scoped(scratch.path());
+    let mut convert = |cache: &mut WriterDocCache| {
+        writing_new_notes_in_format_two_here(|| {
+            reading_body_sequence_here(|| {
+                convert_notes_on_store(
+                    &mut store,
+                    cache,
+                    "ws",
+                    None,
+                    None,
+                    10,
+                    &here,
+                    Some(&HashSet::new()),
+                    scratch.path(),
+                    21,
+                )
+            })
+        })
+        .unwrap()
+    };
+    let waiting = convert(&mut cache);
+    assert_eq!(waiting.converted, Vec::new());
+    assert_eq!(
+        waiting.skipped,
+        vec![(key.clone(), "a.md".to_owned(), "local-new-notes-format-one")]
+    );
+    assert!(cache.contains_for_test(&key));
+    cache.relay_vouches_format_two = true;
+    assert_eq!(convert(&mut cache).converted, vec![key]);
 }
 
 #[test]

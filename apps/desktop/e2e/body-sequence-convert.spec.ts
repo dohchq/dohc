@@ -23,7 +23,7 @@ const WORKSPACE_ID = "body-sequence-convert";
 const PATH = "plan.md";
 const env = {
   DOHC_ENGINE_NOTE_BODY_SEQUENCE: undefined,
-  DOHC_ENGINE_NEW_NOTE_BODY_SEQUENCE: undefined,
+  DOHC_ENGINE_NEW_NOTE_BODY_SEQUENCE: "0",
   DOHC_TEST_SYNC_DEBOUNCE_MS: "150",
   DOHC_TEST_SYNC_BACKOFF_MS: "250",
 };
@@ -51,7 +51,7 @@ async function typeAndSync(page: Page, rootPath: string, after: string, typed: s
   });
 }
 
-test("an owner converts a synced note to the new format through a relay that requires version 2, with no setting turned on @body-sequence-convert", async () => {
+test("an owner converts a synced note to the new format through a relay that requires version 2, with the reader on by default @body-sequence-convert", async () => {
   test.setTimeout(300_000);
   const temp = await createTempWorkspace();
   let relay: SyncRelayHandle | null = null;

@@ -771,14 +771,18 @@ describe("desktop engine construction", () => {
     ["0", "0"],
     ["", ""],
   ])(
-    "starts the engine reading the new note format from %j as %j and leaves dohc's own setting alone",
+    "starts the engine reading and writing new notes in the new format from %j as %j and leaves dohc's own settings alone",
     async (given, launched) => {
       const f = fixture();
-      const env = given === undefined ? {} : { DOHC_ENGINE_NOTE_BODY_SEQUENCE: given };
+      const env =
+        given === undefined
+          ? {}
+          : { DOHC_ENGINE_NOTE_BODY_SEQUENCE: given, DOHC_ENGINE_NEW_NOTE_BODY_SEQUENCE: given };
       f.dependencies.process.env = { ...env };
       try {
         await f.engine.start();
         expect(f.spawns[0]!.env?.DOHC_ENGINE_NOTE_BODY_SEQUENCE).toBe(launched);
+        expect(f.spawns[0]!.env?.DOHC_ENGINE_NEW_NOTE_BODY_SEQUENCE).toBe(launched);
         expect(f.dependencies.process.env).toEqual(env);
       } finally {
         await f.close();
