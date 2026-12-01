@@ -294,8 +294,12 @@ describe("a work link in a chat message", () => {
           resolvePage = resolve;
         }),
     );
+    const listCollections = vi.fn(async () => ({ collections: [], unclaimedDatasetFolders: [] }));
+    const getCollection = vi.fn();
     vi.mocked(bridge).mockReturnValue({
       readWorkspaceText,
+      listCollections,
+      getCollection,
     } as unknown as ReturnType<typeof bridge>);
     const pageView: WorkReferenceView = {
       reference: ref("P"),
@@ -333,6 +337,7 @@ describe("a work link in a chat message", () => {
     await waitFor(() => expect(card.textContent).toContain("Flights leave Friday morning."));
     expect(card.textContent).toContain("Kyoto Trip");
     expect(card.textContent).toContain("plans");
+    expect(getCollection).not.toHaveBeenCalled();
 
     // Workspace switch retires in-flight peeks and never leaks workspace A data into B.
     fireEvent.blur(chip);
@@ -415,6 +420,73 @@ describe("a work link in a chat message", () => {
     expect(card.textContent).toContain("Trip tasks");
     expect(card.textContent).toContain("Doing");
     expect(card.textContent).not.toContain("usr_secret_123");
+  });
+
+  it("peeks a file link inside a Document Collection folder as a record with Collection name and fields", async () => {
+    const readWorkspaceText = vi.fn(async () => ({
+      text: "---\nid: rec_2\nName: Reserve ryokan\nstatus: Doing\n---\n\nCheck late check-in.",
+      truncated: false,
+    }));
+    const listCollections = vi.fn(async () => ({
+      collections: [
+        {
+          path: "Tasks",
+          objectId: "col-tasks",
+          name: "Trip tasks",
+          status: "valid" as const,
+          reasons: [],
+        },
+      ],
+      unclaimedDatasetFolders: [],
+    }));
+    const getCollection = vi.fn(async () => ({
+      path: "Tasks",
+      objectId: "col-tasks",
+      status: "valid",
+      reasons: [],
+      recordCount: 2,
+      schema: {
+        name: "Trip tasks",
+        description: null,
+        fields: [
+          { name: "Name", type: "text" },
+          { name: "status", type: "select", options: ["Todo", "Doing"] },
+        ],
+        views: [],
+      },
+    }));
+    vi.mocked(bridge).mockReturnValue({
+      readWorkspaceText,
+      listCollections,
+      getCollection,
+    } as unknown as ReturnType<typeof bridge>);
+    const fileInCollection: WorkReferenceView = {
+      reference: ref("C"),
+      kind: "file",
+      label: "Tasks/Reserve ryokan.md",
+      open: { to: "file", path: "Tasks/Reserve ryokan.md" },
+    };
+    const links = createWorkReferenceLinks("ws", handlers(), async () => [fileInCollection]);
+    const view = render(
+      <WorkspaceSessionProvider workspaceId="ws">
+        <WorkReferences.Provider value={links}>
+          <ChatMarkdown
+            body={`See @[work:${ref("C")}]`}
+            candidates={[]}
+            testId="body"
+            onOpenPath={vi.fn()}
+          />
+        </WorkReferences.Provider>
+      </WorkspaceSessionProvider>,
+    );
+    const chip = await waitFor(() => view.getByRole("button", { name: "Open Reserve ryokan.md" }));
+    fireEvent.focus(chip);
+    const card = await waitFor(() => view.getByTestId("work-ref-peek-card"));
+    await waitFor(() => expect(card.textContent).toContain("Check late check-in."));
+    expect(card.textContent).toContain("Reserve ryokan");
+    expect(card.textContent).toContain("Trip tasks");
+    expect(card.textContent).toContain("Doing");
+    expect(getCollection).toHaveBeenCalledWith({ workspaceId: "ws", collectionPath: "Tasks" });
   });
 
   it("peeks an App with title and origin, and shows Unavailable when access is revoked or app root mismatches", async () => {

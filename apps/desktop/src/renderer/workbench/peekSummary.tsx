@@ -22,9 +22,17 @@ export const collectionDisplayName = (
   collectionPath: string,
 ) => schema?.name?.trim() || basenameOf(collectionPath) || collectionPath;
 
+export function frontmatterTitle(meta: Record<string, unknown>, fallback: string): string {
+  for (const key of ["title", "Title", "name", "Name"]) {
+    const value = displayFrontmatterValue(meta[key]).trim();
+    if (value) return value;
+  }
+  return fallback;
+}
+
 export function extractMarkdownPeek(rawText: string, fallbackName: string) {
   const { meta, body } = parseFrontmatter(rawText);
-  const title = displayFrontmatterValue(meta.title).trim() || fallbackName;
+  const title = displayFrontmatterValue(meta.title ?? meta.Title).trim() || fallbackName;
   const lines = stripMarkdown(body)
     .text.split(/\r?\n/u)
     .map((line) => line.replace(/\s+/gu, " ").trim())

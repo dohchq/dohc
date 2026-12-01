@@ -11,7 +11,6 @@ import { extractChatWorkReferenceTokens } from "@dohc/workspace-contracts/chat-m
 import { fileDisplayName, fileKindForPath } from "@dohc/workspace-contracts/kinds";
 import type { WorkReferenceOpen, WorkReferenceView } from "../../ipc/bridgeContract";
 import { bridge } from "../bridge";
-import { displayFrontmatterValue } from "../markdown/frontmatter";
 import { basenameOf, dirnameOf } from "../path";
 import { KindGlyph, ObjectGlyph, type ObjectKind } from "../ui/KindGlyph";
 import { PeekCard } from "../ui/PeekCard";
@@ -21,6 +20,7 @@ import { useShownWorkspaceId, useWorkspaceSession } from "../workspace/workspace
 import {
   collectionDisplayName,
   extractMarkdownPeek,
+  frontmatterTitle,
   frontmatterValueMap,
   PeekLoading,
   PeekRecordContent,
@@ -214,41 +214,48 @@ function WorkRefPeekBody(props: {
       if (signal.aborted || !fresh || fresh.kind === null || !fresh.open) {
         return { status: "unavailable" };
       }
-      if (fresh.kind === "file") {
-        const path = fresh.label;
-        const fileKind = fileKindForPath(path);
-        const fallback = fileDisplayName(path);
-        const subtitle = dirnameOf(path) || fileKind.name;
-        if (fileKind.displayKind !== "markdown") {
-          return { status: "file", title: fallback, subtitle, excerpt: "", path };
-        }
-        const read = await bridge()
-          .readWorkspaceText({ workspaceId, relativePath: path })
-          .catch(() => null);
-        if (signal.aborted || !read) return { status: "unavailable" };
-        const { title, excerpt } = extractMarkdownPeek(read.text, fallback);
-        return { status: "file", title, subtitle, excerpt, path };
-      }
-      if (fresh.kind === "record") {
+      if (fresh.kind === "file" || fresh.kind === "record") {
         const path = fresh.label;
         const folder = dirnameOf(path);
+        const fileKind = fileKindForPath(path);
         const fallback = fileDisplayName(path);
-        const [read, collection] = await Promise.all([
+        const subtitle = folder || fileKind.name;
+        if (fresh.kind === "file" && fileKind.displayKind !== "markdown") {
+          return { status: "file", title: fallback, subtitle, excerpt: "", path };
+        }
+        const [read, listed, directCollection] = await Promise.all([
           bridge()
             .readWorkspaceText({ workspaceId, relativePath: path })
             .catch(() => null),
-          folder
+          fresh.kind === "file" && folder
+            ? bridge()
+                .listCollections({ workspaceId })
+                .catch(() => null)
+            : Promise.resolve(null),
+          fresh.kind === "record" && folder
             ? bridge()
                 .getCollection({ workspaceId, collectionPath: folder })
                 .catch(() => null)
             : Promise.resolve(null),
         ]);
         if (signal.aborted || !read) return { status: "unavailable" };
-        const { excerpt, meta } = extractMarkdownPeek(read.text, fallback);
-        const name =
-          displayFrontmatterValue(meta.title).trim() ||
-          displayFrontmatterValue(meta.name).trim() ||
-          fallback;
+        const { title, excerpt, meta } = extractMarkdownPeek(read.text, fallback);
+        const inCollection = Boolean(
+          folder && listed?.collections.some((entry) => entry.path === folder),
+        );
+        if (fresh.kind === "file" && !inCollection) {
+          return { status: "file", title, subtitle, excerpt, path };
+        }
+        const collection =
+          fresh.kind === "record"
+            ? directCollection
+            : folder
+              ? await bridge()
+                  .getCollection({ workspaceId, collectionPath: folder })
+                  .catch(() => null)
+              : null;
+        if (signal.aborted) return { status: "unavailable" };
+        const name = frontmatterTitle(meta, fallback);
         const collectionName = collection
           ? collectionDisplayName(collection.schema, folder)
           : basenameOf(folder) || "Collection";

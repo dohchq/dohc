@@ -9,7 +9,6 @@ import {
   cleanupDesktopWorkspace,
   createTempWorkspace,
   explorerRow,
-  openExplorerHome,
   openWorkspaceFromFirstRun,
   seedWorkspaceManifest,
   trustOpenWorkspace,
@@ -137,11 +136,25 @@ test("relation chips peek in place, open related records with Back navigation, a
     desktop = await launchDesktopApp({ workspace: temp });
     const page = desktop.page;
     await openWorkspaceFromFirstRun(page, temp);
-    await openExplorerHome(page);
-    await explorerRow(page, "Tasks").click();
+    const tasksRow = explorerRow(page, "Tasks");
+    await expect(tasksRow).toHaveAttribute("data-collection", "true", { timeout: 20_000 });
+    await tasksRow.click();
 
     const row = page.locator('[role="row"][data-index]').filter({ hasText: "Ship login" });
     await expect(row).toBeVisible({ timeout: 30_000 });
+
+    // Hovering a relation chip in the table shows a compact peek without opening the record.
+    const tableProjectChip = row.getByRole("link", { name: "Q4 Launch" });
+    await expect(tableProjectChip).toBeVisible({ timeout: 20_000 });
+    await tableProjectChip.hover();
+    const peek = page.getByTestId("relation-peek-card");
+    await expect(peek).toBeVisible({ timeout: 10_000 });
+    await expect(peek).toContainText("Q4 Launch");
+    await expect(peek).toContainText("Projects");
+    await expect(peek).toContainText("Active");
+    await page.keyboard.press("Escape");
+    await expect(peek).toBeHidden();
+
     await row.hover();
     await row.getByRole("button", { name: "Open Ship login" }).click();
 
@@ -152,7 +165,6 @@ test("relation chips peek in place, open related records with Back navigation, a
     const projectChip = panel.getByRole("link", { name: "Q4 Launch" });
     await expect(projectChip).toBeVisible({ timeout: 30_000 });
     await projectChip.hover();
-    const peek = page.getByTestId("relation-peek-card");
     await expect(peek).toBeVisible({ timeout: 10_000 });
     await expect(peek).toContainText("Q4 Launch");
     await expect(peek).toContainText("Projects");
@@ -255,6 +267,9 @@ test("interactive chat WorkRef chips show contextual peeks for Pages, records, a
     const page = desktop.page;
     const main = page.locator("main");
     await openWorkspaceFromFirstRun(page, temp);
+    await expect(explorerRow(page, "Tasks")).toHaveAttribute("data-collection", "true", {
+      timeout: 20_000,
+    });
     await trustOpenWorkspace(desktop);
     await waitForCliEndpoint(temp.homeDir);
 
