@@ -22,13 +22,19 @@ export function nextKeptPinnedApps(
 ): KeptPinnedApps {
   const { versionId, shown, pinned, keptTabs, notApps } = input;
   const sameVersion = kept.versionId === versionId;
-  const held =
+  const heldCandidate =
     sameVersion &&
     input.hold &&
     input.hold !== shown &&
     pinned.includes(input.hold) &&
     kept.leastRecentFirst.includes(input.hold)
       ? input.hold
+      : null;
+  const shownViews = shown !== null && !notApps.has(shown) ? 1 : 0;
+  const held =
+    heldCandidate !== null &&
+    (notApps.has(heldCandidate) || keptTabs + shownViews + 1 <= APP_VIEWS_PER_WINDOW)
+      ? heldCandidate
       : null;
   const recent = (sameVersion ? kept.leastRecentFirst : []).filter(
     (root) => root !== shown && root !== held && pinned.includes(root) && !notApps.has(root),
