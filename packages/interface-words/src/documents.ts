@@ -79,6 +79,12 @@ export const documentWords = {
     },
     /** Phone: the server refused an edit, which stays on screen to copy. */
     readOnlySetAside: { label: "Read-only", explanation: setAsideReadOnly },
+    /** The server refused an edit because the file is full. */
+    readOnlyFull: {
+      label: "Read-only",
+      explanation:
+        "This file is full, or your edit is too large for it. To keep editing, continue in a new file copied from this one.",
+    },
     /** Phone: the desktop's sentence names a trash the phone doesn't have. */
     deleted: {
       label: "Deleted",

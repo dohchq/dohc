@@ -336,6 +336,7 @@ export function liveMark(state: PageLiveState): MarkKey {
         ? "readOnlyRefused"
         : "readOnlyOffline";
     case "refused":
+      if (state.reason === "capacity-refused") return "readOnlyFull";
       return state.unsent
         ? "readOnlySetAside"
         : state.reason === "live-document-without-lineage"

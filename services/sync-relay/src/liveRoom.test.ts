@@ -4,6 +4,7 @@ import * as Y from "yjs";
 import { parseHostEpoch } from "@dohc/live-session-contract/host-control";
 import type { LiveAuthorSnapshot } from "@dohc/live-session-contract/live-authorship";
 import type { LiveUpdateRefusal } from "@dohc/live-session-contract/live-update-admission";
+import { LIVE_MARKDOWN_MAX_BYTES } from "@dohc/live-session-contract/limits";
 import {
   createLiveMarkdownJournalValidator,
   WORKER_LIVE_VALIDATION_POLICY,
@@ -99,6 +100,8 @@ interface Engine {
   unopened?: boolean;
   /** How many times opening one failed. */
   tries?: number;
+  /** How many times the room ran the save's check in the validation worker. */
+  checks?: number;
 }
 
 /**
@@ -203,13 +206,17 @@ function rooms(
   } = {},
   engine: Engine = {},
 ) {
+  const check = createLiveMarkdownJournalValidator(limits.policy ?? policy);
   const created = createLiveRooms({
     storage: f.storage,
     maxUpdateBytes: limits.maxUpdateBytes ?? 1 << 20,
     maxNoteBytes: limits.maxNoteBytes ?? 1 << 22,
     maxAppliedBytes: 1 << 20,
     policy: limits.policy ?? policy,
-    validate: createLiveMarkdownJournalValidator(limits.policy ?? policy),
+    validate: (input) => {
+      engine.checks = (engine.checks ?? 0) + 1;
+      return check(input);
+    },
     // Tests save by leaving unless they set the timer.
     saveEveryMs: limits.saveEveryMs ?? 3_600_000,
     ...(limits.saveTimeoutMs ? { saveTimeoutMs: limits.saveTimeoutMs } : {}),
@@ -1589,6 +1596,122 @@ it("counts a stopped relay's taken edits against a new edit, and saves them with
   expect(unsaved(f)).toEqual([]);
   expect(pauses(f)).toEqual([]);
   expect(savedAuthors(f)).toEqual([ana]);
+});
+
+/** `count` properties set in one edit, each its own struct. */
+function properties(doc: Y.Doc, prefix: string, count: number) {
+  const before = Y.encodeStateVector(doc);
+  doc.transact(() => {
+    for (let index = 0; index < count; index++)
+      doc.getMap("frontmatter").set(`${prefix}${index}`, index);
+  });
+  return Y.encodeStateAsUpdate(doc, before);
+}
+
+it("refuses an edit that would put the note past the structs it can hold, without a pause", async () => {
+  const small = { ...policy, maxStructVisits: 400 };
+  const f = registered({ deployment: true, journalPolicy: small });
+  open.push(f);
+  const room = rooms(f, { policy: small, saveEveryMs: 10 });
+  const a = editor(f, room, ana),
+    b = editor(f, room, ben);
+  await a.open();
+  await b.open();
+  expect((await a.submit(properties(a.doc, "a", 60))).result).toBe("success");
+  await vi.waitFor(() => expect(unsaved(f)).toEqual([]));
+  expect(await a.submit(properties(a.doc, "b", 60))).toEqual({
+    result: "refused",
+    reason: "capacity-refused",
+  });
+  expect((await b.submit(b.change("title", "Lisbon"))).result).toBe("success");
+  await vi.waitFor(() => expect(unsaved(f)).toEqual([]));
+  expect(pauses(f)).toEqual([]);
+  expect(savedAuthors(f)).toEqual([ana, ben]);
+});
+
+/** A room on a note of one paragraph of `letters` letters, with an editor who appends to it. */
+async function paragraph(letters: number) {
+  const seed = markdownToYDoc("x".repeat(letters));
+  const f = note(Y.encodeStateAsUpdate(seed));
+  seed.destroy();
+  const engine: Engine = {};
+  const room = rooms(f, { policy: WORKER_LIVE_VALIDATION_POLICY, maxNoteBytes: 16 << 20 }, engine);
+  const a = editor(f, room, ana);
+  await a.open();
+  const text = (a.doc.getXmlFragment("body").get(0) as Y.XmlElement).get(0) as Y.XmlText;
+  const append = (words: string) => {
+    const before = Y.encodeStateVector(a.doc);
+    text.insert(text.length, words);
+    return a.submit(Y.encodeStateAsUpdate(a.doc, before));
+  };
+  return { f, room, engine, append };
+}
+
+// Proves the room's quick count leaves out no save's Markdown: a few letters can pass its limit.
+it("refuses an edit that would put the note's Markdown past its limit, without a pause", async () => {
+  const { f, room, append } = await paragraph(LIVE_MARKDOWN_MAX_BYTES - 16);
+  expect((await append("yyyy")).result).toBe("success");
+  expect(await append(" plus a few words")).toEqual({
+    result: "refused",
+    reason: "capacity-refused",
+  });
+  await room.close();
+  expect(pauses(f)).toEqual([]);
+  expect(f.journalRows().journal).toHaveLength(1);
+}, 120_000);
+
+// Proves the room takes an edit to a large note at once while its saved Markdown is at most half
+// the limit.
+it("takes an edit to a note stored in more than 64 KiB with little Markdown without the worker", async () => {
+  const { f, room, engine, append } = await paragraph(200_000);
+  expect((await append("yyyy")).result).toBe("success");
+  expect(engine.checks).toBeUndefined();
+  await room.close();
+  expect(pauses(f)).toEqual([]);
+  expect(f.journalRows().journal).toHaveLength(1);
+}, 120_000);
+
+// Proves the room checks an edit in the worker once a large note's Markdown is past half the limit.
+it("checks an edit to a note whose Markdown is past half the limit in the worker", async () => {
+  const { f, room, engine, append } = await paragraph(LIVE_MARKDOWN_MAX_BYTES / 2 + 1);
+  expect((await append("yyyy")).result).toBe("success");
+  expect(engine.checks).toBe(1);
+  await room.close();
+  expect(pauses(f)).toEqual([]);
+  expect(f.journalRows().journal).toHaveLength(1);
+}, 120_000);
+
+// Proves the room counts what its save reads of each row saved since the latest checkpoint.
+it("counts the rows saved since the checkpoint against a new edit, without a pause", async () => {
+  const small = { ...WORKER_LIVE_VALIDATION_POLICY, maxStructClientGroupVisits: 12 };
+  const f = registered({ deployment: true, journalPolicy: small });
+  open.push(f);
+  const room = rooms(f, { policy: small, saveEveryMs: 10 });
+  const a = editor(f, room, ana);
+  await a.open();
+  const answers = [];
+  for (let index = 0; index < 4; index++) {
+    answers.push((await a.submit(a.change(`slot${index}`, "word"))).result);
+    await vi.waitFor(() => expect(unsaved(f)).toEqual([]));
+  }
+  expect(answers).toEqual(["success", "success", "success", "refused"]);
+  expect(pauses(f)).toEqual([]);
+  expect(f.journalRows().journal).toHaveLength(3);
+});
+
+// Proves the room's check near a limit checks the save it will make, of one sender's edits merged.
+it("near a limit, takes an edit its save takes merged with the sender's others", async () => {
+  const small = { ...WORKER_LIVE_VALIDATION_POLICY, maxStructClientGroupVisits: 8 };
+  const f = registered({ deployment: true, journalPolicy: small });
+  open.push(f);
+  const room = rooms(f, { policy: small });
+  const a = editor(f, room, ana);
+  await a.open();
+  expect((await a.submit(a.change("first", "one"))).result).toBe("success");
+  expect((await a.submit(a.change("second", "two"))).result).toBe("success");
+  await room.close();
+  expect(pauses(f)).toEqual([]);
+  expect(f.journalRows().journal).toHaveLength(1);
 });
 
 // Proves: the room checks each edit on its copy of the note, which holds the owner's changes too.

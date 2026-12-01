@@ -5,10 +5,11 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import * as Y from "yjs";
 import { markdownToYDoc, yDocToMarkdown } from "@dohc/ydoc-projection";
+import { documentWords } from "@dohc/interface-words/documents";
 import { setFrontmatterValue } from "@dohc/ydoc-projection/frontmatter-map";
 import type { NamedLiveBrowserState } from "@dohc/ydoc-projection/named-live-browser-transport";
 import type { RemovedText, UnsentText } from "@dohc/ydoc-projection/removed-text";
-import { DraftReview, FILE_FULL, NamedDocumentEditor } from "./NamedDocumentEditor";
+import { DraftReview, NamedDocumentEditor } from "./NamedDocumentEditor";
 
 let container: HTMLDivElement, root: Root;
 function session(
@@ -400,7 +401,9 @@ it("keeps a file the server refused an edit to for capacity open to read, and sa
       ),
     );
     await act(async () => live.report({ status: "quarantined", reason: "capacity-refused" }));
-    expect(container.querySelector('[role="status"]')?.textContent).toBe(FILE_FULL);
+    expect(container.querySelector('[role="status"]')?.textContent).toBe(
+      documentWords.mark.readOnlyFull.explanation,
+    );
     expect(textbox()?.textContent).toBe("Body");
     expect(textbox()?.getAttribute("contenteditable")).toBe("false");
   }

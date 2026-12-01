@@ -1,4 +1,4 @@
-import { utf8ByteLength } from "@dohc/live-session-contract/limits";
+import { LIVE_MARKDOWN_MAX_BYTES, utf8ByteLength } from "@dohc/live-session-contract/limits";
 import {
   exceedsLiveMarkdownLimit,
   parseLiveDocumentKey,
@@ -1056,16 +1056,20 @@ const SAVE_COUNTERS = [
  * Whether the next save of `note` surely fits `policy`, is refused because the note itself is too
  * dense, or is "near" a limit, where only the save's own check can tell. The save reads each thing
  * the note holds four times, a mark's values and bytes seven times, and each change it saves twice
- * more. `changes` are the reads of the changes not saved yet; one undefined was not read. Index
- * operations and the note's Markdown are not counted.
+ * more. `changes` are the reads of the rows and changes the save reads apart from the note; one
+ * undefined was not read. Index operations are not counted. The note's Markdown is written only
+ * for a note stored in at most `ROOM_MARKDOWN_NOTE_MAX_BYTES`. A larger one fits while
+ * `savedMarkdownBytes`, its Markdown as last saved, is at most half the limit.
  */
 export function liveSaveFit(
   note: Y.Doc,
   changes: readonly (OrderedLiveUpdateCutUsage | undefined)[],
   policy: OrderedLiveUpdateCutPolicy = WORKER_LIVE_VALIDATION_POLICY,
+  savedMarkdownBytes?: number,
 ): "fits" | "full" | "near" {
   if (!withinLiveNoteCapacity(note, policy)) return "full";
-  const read = readLiveUpdateAsTheCutDoes(Y.encodeStateAsUpdate(note), policy);
+  const state = Y.encodeStateAsUpdate(note);
+  const read = readLiveUpdateAsTheCutDoes(state, policy);
   if (read.kind !== "read" || changes.includes(undefined)) return "near";
   let marks = 0;
   for (const list of note.store.clients.values())
@@ -1083,7 +1087,23 @@ export function liveSaveFit(
       SAVE_VISITS_OUTSIDE_A_MARK * read.usage[counter] + inMarks * marks + saved <= policy[limit]
     );
   });
-  return fits ? "fits" : "near";
+  return fits && markdownFits(note, state, savedMarkdownBytes) ? "fits" : "near";
+}
+
+/**
+ * The most bytes a note may be stored in for the room to write its Markdown on each change: about
+ * 4 milliseconds for 200 list items with marks. No cheap count bounds the Markdown, since one
+ * change can indent every line under it or renumber a whole list.
+ */
+const ROOM_MARKDOWN_NOTE_MAX_BYTES = 64 * 1024;
+function markdownFits(note: Y.Doc, state: Uint8Array, saved: number | undefined): boolean {
+  if (state.byteLength > ROOM_MARKDOWN_NOTE_MAX_BYTES)
+    return (saved ?? Infinity) <= LIVE_MARKDOWN_MAX_BYTES / 2;
+  try {
+    return !exceedsLiveMarkdownLimit(yDocToMarkdown(note));
+  } catch {
+    return false;
+  }
 }
 
 /**

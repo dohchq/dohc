@@ -46,9 +46,8 @@ import {
   createLiveMarkdownRegistrationValidator,
   liveEditFitsCopy,
   liveEditRefusal,
-  liveSaveFit,
 } from "./liveDocumentValidation.js";
-import { WORKER_LIVE_VALIDATION_POLICY } from "./liveValidationPolicy.js";
+import { WORKER_LIVE_VALIDATION_POLICY, withinLiveNoteCapacity } from "./liveValidationPolicy.js";
 import {
   readLiveUpdateAsTheCutDoes,
   validateOrderedLiveUpdateCut,
@@ -1966,7 +1965,7 @@ describe("the room's check of one change, by itself", () => {
     120_000,
   );
 
-  it("one line of 100,000 letters and 49,999 of them deleted one by one is at the limit for one change, but fills the note it lands in, so the room refuses it as the save does", () => {
+  it("one line of 100,000 letters and 49,999 of them deleted one by one is at the limit for one change, and puts the note past the structs it can hold, so the save refuses it", () => {
     const bytes = lineWithDeletes("a".repeat(100_000), 49_999, 1, 2);
     const { refusal, work } = checked(bytes);
     expect(refusal).toBeUndefined();
@@ -1975,7 +1974,7 @@ describe("the room's check of one change, by itself", () => {
     Y.applyUpdate(after, note);
     Y.applyUpdate(after, bytes);
     expect(after.store.clients.get(77)).toHaveLength(2 * 49_999);
-    expect(liveSaveFit(after, [], POLICY)).toBe("full");
+    expect(withinLiveNoteCapacity(after, POLICY)).toBe(false);
     after.destroy();
     expect(saved(bytes)).toBe("refused: capacity-refused (final)");
   }, 120_000);
