@@ -54,17 +54,11 @@ const publishedOn = (ms: number) => {
   return publishedDate.format(ms);
 };
 export function AppReviewScreen() {
-  const { id, root } = useLocalSearchParams<{ id?: string; root?: string }>();
+  const { id } = useLocalSearchParams<{ id?: string }>();
   const { apps, runner } = useAccount();
   if (!apps || !id) return <ScreenFailure text={appWords.reviewFailed} />;
   return (
-    <Review
-      key={`${apps.workspaceId}:${id}`}
-      apps={apps}
-      runner={runner}
-      publicationId={id}
-      root={root}
-    />
+    <Review key={`${apps.workspaceId}:${id}`} apps={apps} runner={runner} publicationId={id} />
   );
 }
 
@@ -122,12 +116,10 @@ function Review({
   apps,
   runner,
   publicationId,
-  root,
 }: {
   apps: WorkspaceApps;
   runner: AppRunner;
   publicationId: string;
-  root?: string;
 }) {
   const theme = useTheme();
   const router = useRouter();
@@ -144,6 +136,7 @@ function Review({
   const catalog = useSyncExternalStore(apps.subscribe, apps.state);
   const listed = catalog.apps?.find((app) => app.publicationId === publicationId);
   const review = state.value;
+  const { root } = useLocalSearchParams<{ root?: string }>();
   const shown = useRef(
     review ??
       listed ??
