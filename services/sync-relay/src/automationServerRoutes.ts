@@ -177,7 +177,7 @@ export function createAutomationServerRoutes(
             ...(await server.apply(scope, {
               ...claimOf(body),
               recordId: line(body.recordId, 256, "recordId"),
-              field: line(body.field, 1_024, "field"),
+              field: fieldName(body.field),
             })),
           },
           200,
@@ -284,6 +284,12 @@ function definitionHash(value: unknown): string {
 
 function line(value: unknown, maxChars: number, name: string): string {
   if (!isNoticeLine(value, maxChars)) throw badRequest(`${name} is invalid`);
+  return value;
+}
+
+function fieldName(value: unknown): string {
+  if (typeof value !== "string" || value.length === 0 || value.length > 1_024)
+    throw badRequest("field is invalid");
   return value;
 }
 

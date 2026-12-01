@@ -1603,8 +1603,10 @@ describe("Collection automations", () => {
   describe("Apply saved change", () => {
     const definition =
       "  - id: finish\n    name: Finish\n    when: {field-changed: Status, to: Done}\n    do: [{set: {Note: saved}}]\n";
-    const refusedRun = async () => {
-      const w = await world({ automations: { Tasks: definition } });
+    const refusedRun = async (options: { definition?: string; before?: string[] } = {}) => {
+      const w = await world({ automations: { Tasks: options.definition ?? definition } });
+      const before = options.before ?? ["draft"];
+      let calls = 0;
       const record = w.addRecord("Tasks", "one", { Status: "Done", Note: "draft" });
       const claim = w.claim("collection:Tasks#finish", record);
       const refused = {
@@ -1622,7 +1624,7 @@ describe("Collection automations", () => {
         },
       };
       w.engine.sharedFileUpdateStates = async (writes) =>
-        writes.map((write) => (write.appendKey === "write/Note" ? "not-accepted" : "settled"));
+        writes.map((write) => (write.appendKey.startsWith("write/") ? "not-accepted" : "settled"));
       const input = {
         automationId: claim.automationId,
         claimId: claim.claimId,
@@ -1638,11 +1640,19 @@ describe("Collection automations", () => {
           const executor = w.makeExecutor({
             withRecordWrites: async (_signal, work) =>
               work({
-                setFields: async () => ({
-                  replaced: { Note: "draft" },
-                  kept: {},
-                  sharedFileUpdates: { Note: refused },
-                }),
+                setFields: async () => {
+                  const call = calls++;
+                  return {
+                    replaced: { Note: before[Math.min(call, before.length - 1)] },
+                    kept: {},
+                    sharedFileUpdates: {
+                      Note: {
+                        ...refused,
+                        appendKey: call === 0 ? "write/Note" : `write/Note/${call}`,
+                      },
+                    },
+                  };
+                },
                 create: async () => {
                   throw new Error("No added record");
                 },
@@ -1742,6 +1752,52 @@ describe("Collection automations", () => {
       expect(await executor.listedRun(claim.automationId, claim.claimId)).toMatchObject({
         sharedSettlementNotAccepted: true,
       });
+    });
+
+    it("leaves a field whose value only looks like the run's first starting value", async () => {
+      const {
+        w,
+        record,
+        claim,
+        input,
+        executor: make,
+      } = await refusedRun({
+        definition:
+          "  - id: finish\n    name: Finish\n    when: {field-changed: Status, to: Done}\n    do: [{set: {Note: first}}, {set: {Note: saved}}]\n",
+        before: ["A", "B"],
+      });
+      const executor = make();
+      await executor.open();
+      await w.settledClaim(claim);
+      expect(await executor.listedRun(claim.automationId, claim.claimId)).toMatchObject({
+        writes: [
+          { field: "Note", before: "A", after: "first" },
+          { field: "Note", before: "B", after: "saved" },
+        ],
+      });
+      record.doc.getMap("frontmatter").set("Note", "A");
+
+      expect(await executor.applySharedChange(input)).toEqual({
+        status: "refused",
+        reason: "Note on one.md changed after this run. dohc left it as it is.",
+      });
+      expect(w.fieldsOf(record)).toMatchObject({ Note: "A" });
+    });
+
+    it("refuses with the reason when dohc cannot read the record's shared file", async () => {
+      const { w, record, claim, input, executor: make } = await refusedRun();
+      const executor = make();
+      await executor.open();
+      await w.settledClaim(claim);
+      w.engine.getCollectionRecord = async () => {
+        throw new Error("The shared file is unavailable. Restore access, then try again.");
+      };
+
+      expect(await executor.applySharedChange(input)).toEqual({
+        status: "refused",
+        reason: "The shared file is unavailable. Restore access, then try again.",
+      });
+      expect(w.fieldsOf(record)).toMatchObject({ Note: "draft" });
     });
 
     it("refuses a change the shared file accepted, and one the run did not make", async () => {

@@ -1354,6 +1354,9 @@ describe("the owner's routes to the server's runs", () => {
       body: { ok: true, status: "applied", field: "Paid", shared: "pending" },
     });
     expect(await call(OWNER, "apply", { ...change, field: "" })).toMatchObject({ status: 400 });
+    expect(await call(OWNER, "apply", { ...change, field: " Paid " })).toMatchObject({
+      status: 200,
+    });
     const definitions = [
       { collectionPath: "Budget", id: "pay", definitionHash: "0123456789abcdef" },
     ];
@@ -1384,6 +1387,9 @@ describe("the owner's routes to the server's runs", () => {
       "sync",
       "sync",
       ["apply", change],
+      "sync",
+      "sync",
+      ["apply", { ...change, field: " Paid " }],
       "sync",
       "sync",
       ["restore", definitions, false],

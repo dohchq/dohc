@@ -1429,7 +1429,11 @@ describe("an automation's runs", () => {
     };
     const refused = run({
       sharedSettlementNotAccepted: true,
-      writes: [change, { ...change, field: "Done", sharedFileUpdateState: "settled" as const }],
+      writes: [
+        { ...change, after: "first" },
+        change,
+        { ...change, field: "Done", sharedFileUpdateState: "settled" as const },
+      ],
     });
     const { bridge } = makeBridge(read([summary(stamp)]), [refused], { serverRuns: [refused] });
     const applyAutomationChange = vi
@@ -1459,10 +1463,10 @@ describe("an automation's runs", () => {
     );
 
     const local = await screen.findByTestId("automation-run-atc_1");
-    await user.click(within(local).getByRole("button", { name: "Show 2 changes" }));
+    await user.click(within(local).getByRole("button", { name: "Show 3 changes" }));
     expect(within(local).queryByRole("button", { name: "Apply saved change" })).toBeNull();
     const row = screen.getByTestId("automation-run-server-atc_1");
-    await user.click(within(row).getByRole("button", { name: "Show 2 changes" }));
+    await user.click(within(row).getByRole("button", { name: "Show 3 changes" }));
     expect(within(row).getAllByRole("button", { name: "Apply saved change" })).toHaveLength(1);
     expect(row.textContent).toContain("Done: a → b · Accepted by the shared host");
 
@@ -1481,7 +1485,7 @@ describe("an automation's runs", () => {
           ...refused,
           sharedSettlementNotAccepted: false,
           sharedSettlementPending: true,
-          writes: [{ ...change, applied: "pending" }, refused.writes[1]!],
+          writes: [refused.writes[0]!, { ...change, applied: "pending" }, refused.writes[2]!],
         },
       ],
       next: null,

@@ -348,6 +348,13 @@ function RunRow(props: {
   useEffect(() => {
     if (props.opened) row.current?.scrollIntoView({ block: "nearest" });
   }, [props.opened]);
+  const lastChange = new Map(
+    run.writes.flatMap((write, index) =>
+      write.kind === "field"
+        ? [[JSON.stringify([write.recordId, write.field]), index] as const]
+        : [],
+    ),
+  );
   const canRetry =
     run.undoUnfinished ||
     (run.state === "failed" && !run.neverStarted && !run.undone && !run.unsentChangesLost);
@@ -447,13 +454,15 @@ function RunRow(props: {
       {open ? (
         <ul className="m-0 mt-1.5 list-none space-y-0.5 pl-5">
           {run.writes.map((write, index) => {
+            const change =
+              write.kind === "field" ? JSON.stringify([write.recordId, write.field]) : null;
             const applicable =
               props.onServer &&
               !run.undone &&
               write.kind === "field" &&
+              change !== null &&
+              lastChange.get(change) === index &&
               (write.applied ?? write.sharedFileUpdateState) === "not-accepted";
-            const change =
-              write.kind === "field" ? JSON.stringify([write.recordId, write.field]) : null;
             return (
               <li key={index} className="break-words text-[12px] leading-snug text-muted">
                 {writeText(write)}

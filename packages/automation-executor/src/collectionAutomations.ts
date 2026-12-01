@@ -1374,6 +1374,18 @@ const CLAIM_PAGE_LIMIT = 100;
 /** A held webhook step can't be allowed until its secrets are fixed in Settings; the message says how. */
 export class HttpStepSecretProblemError extends Error {}
 
+function settlementDraftsOf(run: StoredRun): SharedFileUpdate[] {
+  return [
+    ...run.applied.flatMap((step) =>
+      step.writes.flatMap((write) =>
+        write.kind === "field" && write.sharedFileUpdate ? [write.sharedFileUpdate] : [],
+      ),
+    ),
+    ...(run.undoWrites ?? []).map((write) => write.draft),
+    ...(run.appliedWrites ?? []).flatMap((write) => (write.draft ? [write.draft] : [])),
+  ];
+}
+
 export class CollectionAutomations {
   async makeWritesDurable(claimId?: string): Promise<void> {
     const result = await this.withLiveEngine(async (engine) => {
@@ -3519,16 +3531,7 @@ export class CollectionAutomations {
       for (const run of stored) {
         for (const status of run.sharedSettlements ?? [])
           known.set(key(status.draft), status.state);
-        for (const draft of [
-          ...run.applied.flatMap((step) =>
-            step.writes.flatMap((write) =>
-              write.kind === "field" && write.sharedFileUpdate ? [write.sharedFileUpdate] : [],
-            ),
-          ),
-          ...(run.undoWrites ?? []).map((write) => write.draft),
-          ...(run.appliedWrites ?? []).flatMap((write) => (write.draft ? [write.draft] : [])),
-        ])
-          wanted.set(key(draft), draft);
+        for (const draft of settlementDraftsOf(run)) wanted.set(key(draft), draft);
       }
     for (const id of known.keys()) wanted.delete(id);
     if (wanted.size > 0) {
@@ -3549,15 +3552,7 @@ export class CollectionAutomations {
         const terminal = new Map(
           (run.sharedSettlements ?? []).map((status) => [key(status.draft), status]),
         );
-        const drafts = [
-          ...run.applied.flatMap((step) =>
-            step.writes.flatMap((write) =>
-              write.kind === "field" && write.sharedFileUpdate ? [write.sharedFileUpdate] : [],
-            ),
-          ),
-          ...(run.undoWrites ?? []).map((write) => write.draft),
-          ...(run.appliedWrites ?? []).flatMap((write) => (write.draft ? [write.draft] : [])),
-        ];
+        const drafts = settlementDraftsOf(run);
         for (const draft of drafts) {
           const state = known.get(key(draft));
           if (state === "settled" || state === "not-accepted" || state === "absent")
@@ -5150,8 +5145,12 @@ export class CollectionAutomations {
       if ((last.applied ?? last.sharedFileUpdateState) !== "not-accepted")
         return refused("A shared file accepted this change, so there is nothing to apply.");
       let earliest = last;
-      for (const write of fieldWrites.toReversed()) {
-        if (write.sharedFileUpdateState !== "not-accepted") break;
+      for (const write of fieldWrites.toReversed().slice(1)) {
+        if (
+          write.sharedFileUpdateState !== "not-accepted" ||
+          !isDeepStrictEqual(write.after, earliest.before)
+        )
+          break;
         earliest = write;
       }
       for (const run of stored)
@@ -5163,11 +5162,16 @@ export class CollectionAutomations {
         .findLast(
           (write) => write.recordId === input.recordId && write.field === input.field,
         )!.path;
-      const found = await locateRecord(
-        { withReads: (work) => this.withLiveEngine(work) },
-        path,
-        input.recordId,
-      );
+      let found: Awaited<ReturnType<typeof locateRecord>>;
+      try {
+        found = await locateRecord(
+          { withReads: (work) => this.withLiveEngine(work) },
+          path,
+          input.recordId,
+        );
+      } catch (error) {
+        return refused(errorText(error));
+      }
       if (found === null) return refused("This record is no longer in its Collection.");
       if (found.conflicted) return refused(new RecordConflictError(found.path).message);
       const name = posix.basename(found.path);
