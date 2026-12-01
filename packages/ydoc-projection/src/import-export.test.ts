@@ -656,6 +656,11 @@ it.each([
   ],
   ["before an email address", [bold("a!"), plain("bob@example.com")], "**a!**bob@example.com"],
   ["before a www address", [bold("a!"), plain("www.example.com")], "**a!**www.example.com"],
+  [
+    "after an email address and before a mention",
+    [plain("me@example.com"), bold("!"), plain("@foo")],
+    "me@example.com**!**@foo",
+  ],
   ["before a typed underscore", [bold("a!"), plain("b_c_")], "**a!**b_c_"],
   ["after a typed underscore", [plain("_c_b"), bold("!")], "_c_b**!**"],
   ["before a typed strike", [bold("a!"), plain("b~~!c~~")], "**a!**b~~!c~~"],

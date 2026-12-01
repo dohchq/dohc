@@ -753,8 +753,8 @@ function linked(units: Unit[], first: number, last: number): boolean {
       .map((unit) => unit.written)
       .join("") +
     firstUnits(/^\S*/u.exec(after)![0]);
-  const at = word.lastIndexOf("@");
-  return word.includes("://") || /www\./iu.test(word) || (at > 0 && word.includes(".", at));
+  const at = word.indexOf("@", 1);
+  return word.includes("://") || /www\./iu.test(word) || (at !== -1 && word.includes(".", at));
 }
 
 function codeSpan(unit: Unit): boolean {

@@ -1539,6 +1539,8 @@ const RICHDOC_PROJECTION_CASES = [
           [["a!", { bold: {} }], ["b"], ["https://example.com", { code: {} }]],
           [["a!", { bold: {} }], ["www.example.com"]],
           [["\u{1F642}@" + "a".repeat(2045) + ".x"], ["!", { bold: {} }]],
+          [["me@example.com"], ["!", { bold: {} }], ["@foo"]],
+          [["\u{1F642}@a.x"], ["!", { bold: {} }]],
         ].map((runs) => paragraph([xmlRuns(runs)])),
       ),
   },

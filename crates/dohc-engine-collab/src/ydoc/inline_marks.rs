@@ -1148,8 +1148,10 @@ fn linked(units: &[Unit], first: usize, last: usize) -> bool {
     lowered.contains("://")
         || lowered.contains("www.")
         || word
-            .rfind('@')
-            .is_some_and(|at| at > 0 && word[at..].contains('.'))
+            .char_indices()
+            .skip(1)
+            .find(|(_, character)| *character == '@')
+            .is_some_and(|(at, _)| word[at..].contains('.'))
 }
 
 fn utf16_suffix(text: &str) -> &str {
