@@ -381,7 +381,7 @@ function heldResponse(body: unknown, release: () => void, signal: AbortSignal): 
 /** What readiness reads of the self-hosted live host. */
 export type ServiceHostReadinessHost = Pick<
   Awaited<ReturnType<typeof startSelfHostedLiveHost>>,
-  "ready" | "unavailable" | "blocked" | "holdReason" | "failing" | "diverged"
+  "ready" | "unavailable" | "blocked" | "holdReason" | "failing" | "diverged" | "historyHeld"
 >;
 /**
  * One enrolled document's readiness, as its owner's list and an agent's open answer it. `failure` is on a
@@ -400,6 +400,7 @@ export type ServiceHostDocumentState =
       objectId: string;
       status: "ready";
       document: { binding: LiveObjectBinding; relayDatabaseNamespace: string };
+      historyHeld?: { since: string; limitBytes: number; observedBytes: number };
     };
 /**
  * Each enrolled document's readiness, from its row, the host, and the metadata
@@ -505,11 +506,19 @@ export function serviceHostReadiness(options: {
       actor: { kind: "owner", userId: row.ownerUserId },
     });
     if (current.kind !== "current" || !host.ready(document)) return starting();
+    const held = host.historyHeld(row);
     return {
       ...base,
       path: current.binding.currentPath,
       status: "ready",
       document: { binding: current.binding, relayDatabaseNamespace: history.namespace },
+      ...(held && {
+        historyHeld: {
+          since: new Date(held.since).toISOString(),
+          limitBytes: held.limitBytes,
+          observedBytes: held.observedBytes,
+        },
+      }),
     };
   }
   return { changed, diverged, state };

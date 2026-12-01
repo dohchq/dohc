@@ -34,7 +34,7 @@ pub use owner_private::replay_retained_owner_private;
 mod owner_publication;
 mod settlement_publication;
 pub use owner_publication::{
-    OwnerAdmissionPending, OwnerPublicationPrefix, owner_publication_prefix,
+    HistoryHeld, OwnerAdmissionPending, OwnerPublicationPrefix, owner_publication_prefix,
 };
 pub use settlement_publication::rollback_waits_for_publication_in_tx;
 mod path_policy;

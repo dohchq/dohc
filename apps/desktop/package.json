@@ -42,6 +42,7 @@
     "@dohc/brand": "workspace:*",
     "@dohc/collection-views": "workspace:*",
     "@dohc/excalidraw-scene": "workspace:*",
+    "@dohc/interface-words": "workspace:*",
     "@dohc/mcp": "workspace:*",
     "@electron/asar": "^4.2.1",
     "@electron/fuses": "^2.1.3",

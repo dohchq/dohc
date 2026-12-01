@@ -48,6 +48,12 @@ export function parseServiceHostedReplicationConfig(
 type HostedPass = HostedSyncMethodResultMap["sync.pullHosted"];
 export type ServiceHostedHold = HostedPass["held"][number];
 export type ServiceHostedNewlyHeld = HostedPass["newlyHeld"][number];
+export interface ServiceHistoryHeld {
+  objectId: string;
+  since: number;
+  limitBytes: number;
+  observedBytes: number;
+}
 export interface ServiceHostedPullPage {
   /** False when the pass adopted a new scope, or the scope moved before its commit: none of it committed. */
   readonly committed: boolean;
@@ -113,6 +119,7 @@ export class ServiceHostedReplication {
   // Whether a pass ran whose page never reached activation, as when its reply or its commit's was lost.
   #unheard = false;
   #pushedAll = false;
+  #historyHeld: ServiceHistoryHeld | undefined;
   constructor(
     readonly connection: {
       client: Pick<EngineClient, "sendRequest">;
@@ -146,6 +153,10 @@ export class ServiceHostedReplication {
   /** Whether the next pass lists held and departed documents from the first, and activation heard every page. */
   get listsWrapped(): boolean {
     return this.#heldAfter === undefined && this.#departedAfter === undefined && !this.#unheard;
+  }
+  /** The document whose History save the last push held over the read budget, and since when. */
+  get historyHeld(): ServiceHistoryHeld | undefined {
+    return this.#historyHeld;
   }
   /** Whether the last push or publication pushed nothing, with nothing more to push and none waiting for owner admission. */
   get pushedAll(): boolean {
@@ -338,13 +349,18 @@ export class ServiceHostedReplication {
       "sync.push",
       await this.#request("sync.push", {}, signal),
     );
-    const admissionPending = result.ownerAdmissionPending.length > 0;
-    this.#pushedAll = result.pushed === 0 && !result.hasMore && !admissionPending;
+    const [pending] = result.ownerAdmissionPending;
+    const held = pending?.historyHeld && { objectId: pending.objectId, ...pending.historyHeld };
+    this.#historyHeld = held && {
+      ...held,
+      since: this.#historyHeld?.objectId === held.objectId ? this.#historyHeld.since : Date.now(),
+    };
+    this.#pushedAll = result.pushed === 0 && !result.hasMore && !pending;
     return {
       pushed: result.pushed,
       hasMore: result.hasMore,
       sharingDeclined: result.sharingDeclined,
-      admissionPending,
+      admissionPending: pending !== undefined && !held,
     };
   }
   async push(callerSignal?: AbortSignal) {
@@ -367,7 +383,7 @@ export class ServiceHostedReplication {
         const page = await this.#push(signal);
         pushed += page.pushed;
         hasMore = page.hasMore;
-        if (page.pushed === 0 || page.admissionPending) break;
+        if (page.pushed === 0 || page.admissionPending || this.#historyHeld) break;
       }
       return { pushed, hasMore };
     });

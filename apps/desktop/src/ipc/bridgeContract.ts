@@ -681,6 +681,14 @@ export const OwnerLiveDocument = z
       .strict()
       .optional(),
     canResume: z.boolean(),
+    historyHeld: z
+      .object({
+        since: z.iso.datetime(),
+        limitBytes: z.number().int().nonnegative(),
+        observedBytes: z.number().int().nonnegative(),
+      })
+      .strict()
+      .optional(),
     record: LiveNoteRecord.optional(),
     movedTo: SAFE_RELATIVE_PATH.optional(),
     // A retired row's: its owner's Pause or Stop retired it. One the server released without either goes live again when its owner opens it.
@@ -1808,6 +1816,7 @@ const SYNC_STATUS_BASE_FIELDS = {
       "conflict-parent-withheld",
       "live-history-over-budget",
       "live-start-failing",
+      "live-history-held",
       "note-format-off",
       "restart-required",
       "unsent-edits-limit",
@@ -1890,6 +1899,12 @@ const SYNC_STATUS_BASE_FIELDS = {
         versionId: z.string(),
         objectId: z.string(),
         path: PATH_STRING,
+        historyHeld: z
+          .object({
+            limitBytes: z.number().int().nonnegative(),
+            observedBytes: z.number().int().nonnegative(),
+          })
+          .optional(),
       }),
     )
     .optional(),

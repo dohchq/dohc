@@ -180,6 +180,7 @@ type OwnerLiveDeliveryReason =
   | "conflict-parent-withheld"
   | "live-history-over-budget"
   | "live-start-failing"
+  | "live-history-held"
   | "note-format-off"
   | "restart-required"
   | "unsent-edits-limit"
@@ -1220,6 +1221,7 @@ export function createDesktopEngine<State extends EngineAuthorityState>(
                         status: string;
                         reason?: unknown;
                         objectId?: unknown;
+                        historyHeld?: unknown;
                       }[];
                       diverged?: unknown;
                     };
@@ -1296,6 +1298,9 @@ export function createDesktopEngine<State extends EngineAuthorityState>(
                       diverged === true || rows.some((row) => row.status === "unavailable");
                     const unavailableFor = (reason: OwnerLiveDeliveryReason) =>
                       rows.some((row) => row.status === "unavailable" && row.reason === reason);
+                    const historyHeld = rows.some(
+                      (row) => row.status === "ready" && "historyHeld" in row,
+                    );
                     const reason =
                       diverged === true || unavailableFor("session-host-diverged")
                         ? "session-host-diverged"
@@ -1317,7 +1322,9 @@ export function createDesktopEngine<State extends EngineAuthorityState>(
                                         ? "workspace-changed"
                                         : unavailableFor("document-unavailable")
                                           ? "document-unavailable"
-                                          : undefined;
+                                          : historyHeld
+                                            ? "live-history-held"
+                                            : undefined;
                     const ownerMustAct =
                       reason === "session-host-diverged" ||
                       reason === "note-format-off" ||
@@ -1349,7 +1356,11 @@ export function createDesktopEngine<State extends EngineAuthorityState>(
                       if (unpaused) notifyRenderer({ workspaceId });
                       setOwnerDeliveryStatus(
                         workspaceId,
-                        unavailable ? "retrying" : preparing ? "preparing" : undefined,
+                        unavailable || historyHeld
+                          ? "retrying"
+                          : preparing
+                            ? "preparing"
+                            : undefined,
                         reason,
                       );
                       return { documentCount: 0, acknowledged: false };
@@ -1452,7 +1463,7 @@ export function createDesktopEngine<State extends EngineAuthorityState>(
                     } else if (unpaused) notifyRenderer({ workspaceId });
                     setOwnerDeliveryStatus(
                       workspaceId,
-                      failures.size || paused.size || unavailable
+                      failures.size || paused.size || unavailable || historyHeld
                         ? "retrying"
                         : preparing
                           ? "preparing"
