@@ -1,6 +1,6 @@
 import { SymbolView } from "expo-symbols";
 import { useRouter } from "expo-router";
-import { MessageSquare, Reply, SmilePlus, X } from "lucide-react-native";
+import { Check, Copy, MessageSquare, Reply, SmilePlus, X } from "lucide-react-native";
 import { memo, useContext, useEffect, useRef, useState, type ReactNode } from "react";
 import {
   AccessibilityInfo,
@@ -23,17 +23,19 @@ import Animated, {
   withTiming,
 } from "react-native-reanimated";
 import { confirmWords } from "@dohc/interface-words/confirmations";
+import { documentWords } from "@dohc/interface-words/documents";
 import { chatWords } from "@dohc/interface-words/notices";
 import { workspaceWords } from "@dohc/interface-words/workspace";
 import type { PhoneChatWake } from "@dohc/workspace-contracts/chat-wakes";
 import { AgentMark } from "../AgentMark";
+import { copyText, useCopiedMark } from "../copy";
 import { ActionPill } from "../notices/ActionPill";
 import { sampleBuild } from "../sampleBuild";
 import { useTheme, type Theme } from "../theme";
 import { DecisionCard } from "./DecisionCard";
 import { FileButtons, FileChip, FilePicture } from "./MessageFiles";
 import { RevealAboveComposer } from "./revealAboveComposer";
-import { bodyBlocks } from "./serverMessages";
+import { bodyBlocks, segmentWords } from "./serverMessages";
 import { localOffers } from "./outboxMessages";
 import type { Author, LocalMark, Message, Reaction, ReactionMark, Segment } from "./types";
 import type { AnswerActions, LocalActions, ReactActions } from "./useOutbox";
@@ -45,6 +47,7 @@ import { useBackCloses } from "../backCloses";
 import { ripple, slopTo } from "../touch";
 
 // One message, as in Slack: an author line starts a group; follow-ups from the same author within a few minutes don't repeat it.
+// Its words are selectable, and Copy under it copies them, unless its outbox footer offers Copy message.
 // Where writes are on, a message the server has offers its reactions, Add reaction and Reply; one only this phone has
 // offers Reply when a reply can wait for it. A message that asks a question or a poll shows its card, which takes
 // answers where writes are on. A message the server has shows where each agent it woke stands, and, where writes are
@@ -92,6 +95,10 @@ export const MessageRow = memo(function MessageRow({
   // An agent's mark and name open its card, which only the sample has yet.
   const agent = sampleBuild && !continued && message.author.kind === "agent";
   const [name, setName] = useState<Box | null>(null);
+  const copy =
+    message.working || (message.local && localOffers(message.local, quiet).copy) ? null : (
+      <CopyButton message={message} theme={theme} />
+    );
   return (
     <View style={[styles.row, { paddingTop }]}>
       <View style={styles.gutter}>
@@ -148,9 +155,11 @@ export const MessageRow = memo(function MessageRow({
             react={react}
             blocked={actions?.blocked ?? false}
             {...(onReply ? { onReply } : {})}
+            trailing={copy}
             theme={theme}
           />
         ) : message.reactions ||
+          copy ||
           (onReply && (message.replyable || (message.local === undefined && message.threadId))) ? (
           <View style={styles.reactions}>
             {(message.reactions ?? []).map((reaction) => (
@@ -159,6 +168,7 @@ export const MessageRow = memo(function MessageRow({
             {onReply && (message.replyable || (message.local === undefined && message.threadId)) ? (
               <ReplyButton onPress={() => onReply(message)} theme={theme} />
             ) : null}
+            {copy}
           </View>
         ) : null}
         {message.reactionMarks?.length && actions ? (
@@ -508,6 +518,47 @@ function ReplyButton({ onPress, theme }: { onPress(): void; theme: Theme }) {
   );
 }
 
+const quiet = { sendable: true, discardsPending: false };
+
+function CopyButton({ message, theme }: { message: Message; theme: Theme }) {
+  const [copied, markCopied] = useCopiedMark();
+  const text = [message.title, message.body]
+    .map((segments) => segments?.map(segmentWords).join("") ?? "")
+    .filter((part) => part.trim() !== "")
+    .join("\n");
+  return (
+    <Pressable
+      hitSlop={{ ...slopTo(26), left: 4, right: 4 }}
+      android_ripple={ripple(theme)}
+      onPress={() => {
+        copyText(text);
+        markCopied();
+      }}
+      accessibilityRole="button"
+      accessibilityLabel={copied ? documentWords.copied : chatWords.copyText}
+      style={[styles.reaction, styles.tool, { borderColor: theme.reactionLine }]}
+    >
+      {copied ? (
+        <SymbolView
+          name="checkmark"
+          size={13}
+          weight="semibold"
+          tintColor={theme.muted}
+          fallback={<Check size={15} color={theme.muted} strokeWidth={2} />}
+        />
+      ) : (
+        <SymbolView
+          name="doc.on.doc"
+          size={14}
+          weight="medium"
+          tintColor={theme.muted}
+          fallback={<Copy size={15} color={theme.muted} strokeWidth={2} />}
+        />
+      )}
+    </Pressable>
+  );
+}
+
 /**
  * Under a message the server has: its reactions, Add reaction and Reply. Add reaction opens the choices under it, and
  * a choice or Cancel closes them and puts focus back on Add reaction. While a reaction of this phone's to the message
@@ -771,7 +822,11 @@ function Words({
   interactive?: boolean;
 }) {
   return (
-    <Text style={[styles.body, { color: theme.ink }, style]} numberOfLines={numberOfLines}>
+    <Text
+      style={[styles.body, { color: theme.ink }, style]}
+      numberOfLines={numberOfLines}
+      selectable={interactive !== false}
+    >
       {segments.map((segment, index) =>
         "mention" in segment ? (
           <Text

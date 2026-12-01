@@ -62,6 +62,7 @@ export function FileChip({
       {...(interactive
         ? {
             onPress: open,
+            onLongPress: () => {},
             accessibilityRole: "link" as const,
             accessibilityLabel: workspaceWords.openFile(name),
           }

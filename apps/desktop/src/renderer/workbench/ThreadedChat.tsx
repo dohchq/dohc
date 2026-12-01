@@ -17,6 +17,7 @@ import type {
 import type { MentionCandidate } from "@dohc/workspace-contracts/chat-mentions";
 import { CopyButton } from "../ui/CopyButton";
 import { Menu } from "../ui/Menu";
+import { chatWords } from "@dohc/interface-words/notices";
 import { CopyMessageLink } from "./messageLinks";
 import {
   ChatMessageList,
@@ -390,7 +391,7 @@ export function ThreadedChat(props: {
         </button>
         <CopyButton
           iconOnly
-          label="Copy text"
+          label={chatWords.copyText}
           getText={() => message.body}
           testId={`${prefix}-copy-text`}
           className="size-7"
@@ -407,7 +408,7 @@ export function ThreadedChat(props: {
       <>
         <CopyButton
           iconOnly
-          label="Copy text"
+          label={chatWords.copyText}
           getText={() => message.body}
           testId={`${prefix}-thread-copy-text`}
           className="size-7"
