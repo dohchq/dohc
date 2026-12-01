@@ -90,6 +90,8 @@ const ERROR_CLASSES: ReadonlySet<string> = new Set([
   "RelayError",
   "DatabaseError",
   "LiveValidatorFailure",
+  "PersistentRuntimeError",
+  "JournalError",
 ]);
 
 /** The class of a failure for the server log: a known class name, else `Error`. */

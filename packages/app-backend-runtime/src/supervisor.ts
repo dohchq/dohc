@@ -39,6 +39,7 @@ import {
 } from "./persistent.js";
 export type { OperationMetrics, PersistentSqlParam, PersistentSqlResult } from "./persistent.js";
 import { acquireSupervisorOwnership, type SupervisorOwnership } from "./worker-ownership.js";
+import { DatasetChangedError } from "@dohc/app-backend-runtime/dataset-error";
 import {
   readMigrationPreviewReportPage,
   type MigrationPreviewReportPage,
@@ -239,12 +240,27 @@ const WORKER_FAILURES = new Set([
   "worker_stalled",
   "worker_deadline",
   "worker_stopped",
+  "worker_closed",
   "replay_not_saved",
   "reopen_failed",
+  "queue_full",
+  "queue_deadline",
 ]);
+const waitedTooLong = () =>
+  new PersistentRuntimeError(
+    "queue_deadline",
+    "This Collection stayed busy too long, so dohc stopped waiting. Try again.",
+  );
+const tooMuchWork = (message: string) => new PersistentRuntimeError("queue_full", message);
+const deleted = () => new DatasetChangedError("This Collection was permanently deleted.");
+const inactive = () =>
+  new DatasetChangedError(
+    "This host stopped accepting changes to this Collection. Its owner can publish its app again to finish moving it, or finish restoring it from its recovery file.",
+  );
 /**
- * A dataset worker failure the caller can retry. `retryAfterMs` is set when the failure made the dataset wait before it
- * reopens. Public package entrypoints can contain separate bundled copies of the error class.
+ * A dataset worker failure, or a refusal while dohc is busy, that the caller can retry. `retryAfterMs` is set when the
+ * failure made the dataset wait before it reopens. Public package entrypoints can contain separate bundled copies of
+ * the error class.
  */
 export function isDatasetWorkerFailure(
   error: unknown,
@@ -745,8 +761,7 @@ export async function createDatasetSupervisor(options: DatasetSupervisorOptions)
     standing(input);
     lane.lifecycle.signal.throwIfAborted();
     const remaining = lane.admission!.deadline - performance.now();
-    if (remaining <= 0)
-      throw new Error("This Collection stayed busy too long, so dohc stopped waiting. Try again.");
+    if (remaining <= 0) throw waitedTooLong();
     let timer: ReturnType<typeof setTimeout> | undefined;
     let abort: () => void = () => {};
     try {
@@ -756,15 +771,7 @@ export async function createDatasetSupervisor(options: DatasetSupervisorOptions)
         input.signal?.addEventListener("abort", abort, { once: true });
         lane.lifecycle.signal.addEventListener("abort", abort, { once: true });
         if (input.signal?.aborted || lane.lifecycle.signal.aborted) abort();
-        timer = setTimeout(
-          () =>
-            reject(
-              new Error(
-                "This Collection stayed busy too long, so dohc stopped waiting. Try again.",
-              ),
-            ),
-          remaining,
-        );
+        timer = setTimeout(() => reject(waitedTooLong()), remaining);
         // A different dataset's cleanup error does not determine this request's authority.
         void Promise.race(pending.map((promise) => promise.catch(() => {}))).then(resolve);
       });
@@ -775,12 +782,8 @@ export async function createDatasetSupervisor(options: DatasetSupervisorOptions)
     }
     standing(input);
     lane.lifecycle.signal.throwIfAborted();
-    if (performance.now() >= lane.admission!.deadline)
-      throw new Error("This Collection stayed busy too long, so dohc stopped waiting. Try again.");
-    if (!head(input).active)
-      throw new Error(
-        "This host stopped accepting changes to this Collection. Its owner can publish its app again to finish moving it, or finish restoring it from its recovery file.",
-      );
+    if (performance.now() >= lane.admission!.deadline) throw waitedTooLong();
+    if (!head(input).active) throw inactive();
   }
   async function openWorker(
     lane: Lane,
@@ -800,7 +803,7 @@ export async function createDatasetSupervisor(options: DatasetSupervisorOptions)
         queuedCount + capacityWaiters >= 128 ||
         queuedBytes + capacityWaitBytes + bytes > 16 * 1024 * 1024
       )
-        throw new Error("dohc has too much Collection work waiting. Try again in a moment.");
+        throw tooMuchWork("dohc has too much Collection work waiting. Try again in a moment.");
       waiting = true;
       capacityWaiters++;
       capacityWaitBytes += bytes;
@@ -831,17 +834,14 @@ export async function createDatasetSupervisor(options: DatasetSupervisorOptions)
                   : [],
             );
           if (!pending.length)
-            throw new Error("dohc is busy with other Collections. Try again in a moment.");
+            throw tooMuchWork("dohc is busy with other Collections. Try again in a moment.");
           admitWait();
           await waitForCapacity(lane, input, pending);
         }
       }
       standing(input);
       lane.lifecycle.signal.throwIfAborted();
-      if (!head(input).active)
-        throw new Error(
-          "This host stopped accepting changes to this Collection. Its owner can publish its app again to finish moving it, or finish restoring it from its recovery file.",
-        );
+      if (!head(input).active) throw inactive();
       // Reserve before asynchronous opening so different datasets cannot exceed the pool.
       workerCount++;
       reopen.admitted = true;
@@ -858,10 +858,7 @@ export async function createDatasetSupervisor(options: DatasetSupervisorOptions)
       : lane.lifecycle.signal;
     try {
       const current = head(input);
-      if (!current.active)
-        throw new Error(
-          "This host stopped accepting changes to this Collection. Its owner can publish its app again to finish moving it, or finish restoring it from its recovery file.",
-        );
+      if (!current.active) throw inactive();
       const canonical = options.journal.captureExport({
         scope: input.scope,
         authorize: () => standing(input),
@@ -960,10 +957,7 @@ export async function createDatasetSupervisor(options: DatasetSupervisorOptions)
   }
   async function recover(lane: Lane, input: DatasetAccess): Promise<Worker> {
     const current = head(input);
-    if (!current.active)
-      throw new Error(
-        "This host stopped accepting changes to this Collection. Its owner can publish its app again to finish moving it, or finish restoring it from its recovery file.",
-      );
+    if (!current.active) throw inactive();
     if (
       lane.worker &&
       (!sameAuthority(lane.worker.cursor, current.cursor) ||
@@ -1020,7 +1014,9 @@ export async function createDatasetSupervisor(options: DatasetSupervisorOptions)
       if (!page.events.length) throw new Error("This Collection's history is incomplete.");
       for (const event of page.events) {
         if (event.cursor.revision > target.revision)
-          throw new Error("The Collection changed while dohc reopened it. Try again.");
+          throw new DatasetChangedError(
+            "The Collection changed while dohc reopened it. Try again.",
+          );
       }
       const applied = await worker.runtime.applyBatch(
         page.events.map((event) => ({
@@ -1062,10 +1058,7 @@ export async function createDatasetSupervisor(options: DatasetSupervisorOptions)
   }
   async function execute(lane: Lane, input: DatasetInvocation): Promise<DatasetInvocationResult> {
     const captured = head(input);
-    if (!captured.active)
-      throw new Error(
-        "This host stopped accepting changes to this Collection. Its owner can publish its app again to finish moving it, or finish restoring it from its recovery file.",
-      );
+    if (!captured.active) throw inactive();
     let worker: Worker | undefined;
     const abort = () => {
       void worker?.runtime
@@ -1077,7 +1070,9 @@ export async function createDatasetSupervisor(options: DatasetSupervisorOptions)
     const currentAuthority = () => {
       const current = head(input);
       if (!current.active || !sameAuthority(captured.cursor, current.cursor))
-        throw new Error("The Collection's rules changed. Reload the Collection. Then try again.");
+        throw new DatasetChangedError(
+          "The Collection's rules changed. Reload the Collection. Then try again.",
+        );
     };
     try {
       worker = await recover(
@@ -1123,7 +1118,7 @@ export async function createDatasetSupervisor(options: DatasetSupervisorOptions)
       if (input.readOnly) {
         const after = head(input);
         if (!sameCursor(after.cursor, worker.cursor))
-          throw new Error("The Collection changed while dohc read it. Try again.");
+          throw new DatasetChangedError("The Collection changed while dohc read it. Try again.");
         return {
           ...(input.profile === "bulk" ? { profile: input.profile } : {}),
           result: prepared.result,
@@ -1209,10 +1204,7 @@ export async function createDatasetSupervisor(options: DatasetSupervisorOptions)
 
   async function runSql(lane: Lane, input: DatasetSqlQuery): Promise<PersistentSqlResult> {
     const captured = head(input);
-    if (!captured.active)
-      throw new Error(
-        "This host stopped accepting changes to this Collection. Its owner can publish its app again to finish moving it, or finish restoring it from its recovery file.",
-      );
+    if (!captured.active) throw inactive();
     let worker: Worker | undefined;
     const abort = () => {
       void worker?.runtime.abort("This SQL query stopped before it finished.").catch(() => {});
@@ -1220,7 +1212,9 @@ export async function createDatasetSupervisor(options: DatasetSupervisorOptions)
     const currentAuthority = () => {
       const current = head(input);
       if (!current.active || !sameAuthority(captured.cursor, current.cursor))
-        throw new Error("The Collection's rules changed. Reload the Collection. Then try again.");
+        throw new DatasetChangedError(
+          "The Collection's rules changed. Reload the Collection. Then try again.",
+        );
     };
     try {
       worker = await recover(lane, input);
@@ -1236,7 +1230,7 @@ export async function createDatasetSupervisor(options: DatasetSupervisorOptions)
       currentAuthority();
       const after = head(input);
       if (!sameCursor(after.cursor, worker.cursor))
-        throw new Error("The Collection changed while dohc read it. Try again.");
+        throw new DatasetChangedError("The Collection changed while dohc read it. Try again.");
       return result;
     } catch (error) {
       if (
@@ -1618,7 +1612,7 @@ export async function createDatasetSupervisor(options: DatasetSupervisorOptions)
       queuedCount + capacityWaiters >= 128 ||
       queuedBytes + capacityWaitBytes + bytes > 16 * 1024 * 1024
     )
-      throw new Error("dohc has too much Collection work waiting. Try again in a moment.");
+      throw tooMuchWork("dohc has too much Collection work waiting. Try again in a moment.");
     const key = JSON.stringify(input.scope);
     let lane = lanes.get(key);
     if (!lane) {
@@ -1626,14 +1620,14 @@ export async function createDatasetSupervisor(options: DatasetSupervisorOptions)
       lanes.set(key, lane);
     }
     if (lane.queue.length + Number(lane.active) >= 64)
-      throw new Error("This Collection has too much work waiting. Try again in a moment.");
+      throw tooMuchWork("This Collection has too much work waiting. Try again in a moment.");
     if (lane.idle) {
       clearTimeout(lane.idle);
       lane.idle = undefined;
     }
     const target = lane;
     return new Promise<T>((resolve, reject) => {
-      const expire = () => {
+      const leave = (error: unknown) => {
         const index = target.queue.indexOf(job);
         if (index < 0) return;
         target.queue.splice(index, 1);
@@ -1641,16 +1635,14 @@ export async function createDatasetSupervisor(options: DatasetSupervisorOptions)
         queuedBytes -= job.bytes;
         clearTimeout(job.timeout);
         input.signal?.removeEventListener("abort", job.abort);
-        reject(
-          new Error("This Collection stayed busy too long, so dohc stopped waiting. Try again."),
-        );
+        reject(error);
       };
       const job: Job = {
         bytes,
         deadline: performance.now() + queueMs,
         signal: input.signal,
-        abort: expire,
-        timeout: setTimeout(expire, queueMs),
+        abort: () => leave(input.signal!.reason),
+        timeout: setTimeout(() => leave(waitedTooLong()), queueMs),
         resolve: (result) => resolve(result as T),
         reject,
         work: async () => {
@@ -1658,7 +1650,7 @@ export async function createDatasetSupervisor(options: DatasetSupervisorOptions)
           return work(target);
         },
       };
-      input.signal?.addEventListener("abort", expire, { once: true });
+      input.signal?.addEventListener("abort", job.abort, { once: true });
       target.queue.push(job);
       queuedCount++;
       queuedBytes += bytes;
@@ -1942,7 +1934,7 @@ export async function createDatasetSupervisor(options: DatasetSupervisorOptions)
         key = JSON.stringify(scope),
         lane = lanes.get(key);
       reopenWaits.delete(key);
-      if (lane) lane.lifecycle.abort(new Error("This Collection was permanently deleted."));
+      if (lane) lane.lifecycle.abort(deleted());
       await cancelMaintenance(scope);
       if (!lane) {
         await retireMigrationCandidates(scope);
@@ -1957,7 +1949,7 @@ export async function createDatasetSupervisor(options: DatasetSupervisorOptions)
         queuedBytes -= job.bytes;
         clearTimeout(job.timeout);
         job.signal?.removeEventListener("abort", job.abort);
-        job.reject(new Error("This Collection was permanently deleted."));
+        job.reject(deleted());
       }
       if (lane.active && lane.worker)
         await lane.worker.runtime.abort("This Collection was permanently deleted.").catch(() => {});

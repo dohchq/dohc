@@ -25,6 +25,11 @@ import { createSyncRelayHandler, maxRequestBodyBytes, streamsRequestBody } from 
 import { hashLinkBearer } from "./linkSecurity";
 import { createDatasetJournal } from "@dohc/app-backend-runtime/journal";
 import { encodeRecoveryManifest } from "@dohc/app-backend-runtime/recovery";
+import type { AppRuntimeLauncher } from "@dohc/app-backend-runtime";
+import { DatasetChangedError } from "@dohc/app-backend-runtime/dataset-error";
+import { PersistentRuntimeError } from "@dohc/app-backend-runtime/persistent";
+import { spawn } from "node:child_process";
+import { response } from "./datasetRoutes";
 
 import { ClientClosedRequest, serveFetchHandler, TokenBucketLimiter } from "@dohc/service-http";
 import { guardRelayResponses } from "./relayResponseStanding";
@@ -299,6 +304,7 @@ async function httpFixture(
   hostLimits: AppPublicationLimits = limits,
   appDefinition = definition,
   handlerOptions: Partial<Parameters<typeof createSyncRelayHandler>[0]> = {},
+  runtime?: { launch: AppRuntimeLauncher },
 ) {
   const revision = describeDatasetRevision({
     definition: appDefinition,
@@ -319,6 +325,7 @@ async function httpFixture(
     limits: hostLimits,
     maxParticipantsPerGrant,
     nowMs: () => now,
+    runtime,
     onShutdownError(error) {
       throw error;
     },
@@ -1132,6 +1139,128 @@ it("answers a dataset read its client closed as closed, without an error line, a
   } finally {
     errors.mockRestore();
   }
+});
+
+/** Runs dataset workers as the host does, holding the first operation inside its worker until released. */
+function holdFirstOperation() {
+  let entered!: () => void, held: (() => void) | undefined;
+  const preparing = new Promise<void>((resolve) => (entered = resolve));
+  const launch: AppRuntimeLauncher = (options) => {
+    const child = spawn(
+      process.execPath,
+      ["--disable-warning=ExperimentalWarning", options.entryPath],
+      {
+        cwd: options.cwd,
+        env: options.env,
+        stdio: ["ignore", "ignore", "ignore", "ipc"],
+        serialization: "advanced",
+        windowsHide: true,
+      },
+    );
+    child.on("error", options.onError);
+    child.on("close", options.onExit);
+    child.on("message", options.onMessage);
+    return {
+      postMessage(message) {
+        const send = () => child.send(message as object);
+        if ((message as { command?: { kind?: string } }).command?.kind === "prepare" && !held) {
+          held = send;
+          entered();
+        } else send();
+      },
+      kill() {
+        child.kill("SIGKILL");
+      },
+    };
+  };
+  return { launch, preparing, release: () => held!() };
+}
+
+it("answers a published app call its client closed while it ran or waited as closed, without an error line", async () => {
+  const worker = holdFirstOperation();
+  const f = await httpFixture(undefined, true, limits, definition, {}, { launch: worker.launch });
+  expect((await f.activate()).status).toBe(200);
+  const publicationId = f.publish();
+  expect((await f.http(`${f.path}/binding`, { publicationId, enabled: true })).status).toBe(200);
+  let queued!: () => void;
+  const waiting = new Promise<void>((resolve) => (queued = resolve));
+  const watched = createSyncRelayHandler({
+    storage: f.storage,
+    datasetHost: {
+      ...f.host,
+      invoke(...args: Parameters<typeof f.host.invoke>) {
+        const result = f.host.invoke(...args);
+        queued();
+        return result;
+      },
+    },
+    appPublicationLimits: limits,
+    linkKey: "dataset-http-test-key",
+    nowMs: () => 10,
+    resolveActor() {
+      throw new UnauthorizedError();
+    },
+  });
+  const call = (handler: typeof f.handler, idempotencyKey: string, signal: AbortSignal) =>
+    handler(
+      new Request(`https://relay/sync/link/app-publications/${publicationId}/backend/invoke`, {
+        method: "POST",
+        headers: { "content-type": "application/json", ...f.publicHeaders },
+        body: JSON.stringify({
+          authorityRevision: 1,
+          operation: "submit",
+          input: { name: "Friend" },
+          idempotencyKey,
+        }),
+        signal,
+      }),
+    );
+  const errors = vi.spyOn(console, "error").mockImplementation(() => {});
+  try {
+    const running = new AbortController(),
+      queuedBehind = new AbortController();
+    const first = call(f.handler, "running", running.signal);
+    await worker.preparing;
+    const second = call(watched, "queued", queuedBehind.signal);
+    await waiting;
+    queuedBehind.abort(new ClientClosedRequest());
+    expect((await second).status).toBe(499);
+    running.abort(new ClientClosedRequest());
+    expect((await first).status).toBe(499);
+    expect(errors).not.toHaveBeenCalled();
+  } finally {
+    errors.mockRestore();
+  }
+});
+
+it("answers a busy Collection as busy and one that changed under a call as a conflict", async () => {
+  for (const code of ["queue_full", "queue_deadline", "worker_closed"]) {
+    const busy = await response(() => {
+      throw new PersistentRuntimeError(code, "dohc is busy. Try again in a moment.");
+    });
+    expect(busy.status).toBe(503);
+    expect(await busy.json()).toEqual({ code, message: "dohc is busy. Try again in a moment." });
+  }
+  const deadline = AbortSignal.timeout(0);
+  await new Promise((resolve) => deadline.addEventListener("abort", resolve, { once: true }));
+  await expect(
+    response(() => {
+      throw deadline.reason;
+    }, deadline),
+  ).rejects.toMatchObject({ code: "server_busy", statusCode: 503 });
+  await expect(
+    response(() => {
+      throw deadline.reason;
+    }),
+  ).rejects.toBe(deadline.reason);
+  const changed = response(() => {
+    throw new DatasetChangedError("The Collection changed while dohc read it. Try again.");
+  });
+  await expect(changed).rejects.toMatchObject({
+    code: "conflict",
+    statusCode: 409,
+    message: "The Collection changed while dohc read it. Try again.",
+  });
 });
 
 it("creates and manages one dataset through authenticated routes and the public app broker", async () => {
