@@ -1,9 +1,11 @@
 // @vitest-environment jsdom
-import { cleanup, render, screen } from "@testing-library/react";
+import { cleanup, render, screen, waitFor } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { parseAppExternalDeclaration } from "@dohc/security-contract/app-external";
 import type { AppDatasetCapability } from "@dohc/security-contract/dataset";
-import { AppAccessSummary, ExternalCallsCard } from "./AppPermissionsCard";
+import { AppAccessSummary, DatasetPermissionCard, ExternalCallsCard } from "./AppPermissionsCard";
+import { WorkspaceSessionProvider } from "./workspace/workspaceSession";
 
 const id = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, "0")}`;
 
@@ -238,5 +240,224 @@ describe("AppAccessSummary outside calls", () => {
     const row = screen.getByTestId("app-access-external");
     expect(row.textContent).toContain("Anyone who can open the app");
     expect(row.textContent).toContain("Your dohc server");
+  });
+});
+
+describe("DatasetPermissionCard direct Collection door", () => {
+  const capability: AppDatasetCapability = {
+    kind: "dataset",
+    datasetId: id(9),
+    name: "Trip Expenses",
+    revision: 1,
+    revisionSha256: "a".repeat(64),
+    operationIds: [id(91)],
+    operations: [
+      {
+        operationId: id(91),
+        name: "listExpenses",
+        access: "owner",
+        readOnly: true,
+        display: { kind: "read", label: "List", fields: ["Title"] },
+      },
+    ],
+  };
+
+  afterEach(() => {
+    cleanup();
+    vi.unstubAllGlobals();
+  });
+
+  it("re-verifies dataset identity at click time and opens the moved Collection path", async () => {
+    const tableId = id(92);
+    const dataset = vi
+      .fn()
+      .mockResolvedValueOnce({
+        kind: "list",
+        datasets: [
+          {
+            datasetId: capability.datasetId,
+            datasetPath: "data/old-expenses/dataset.json",
+            datasetAddressStatus: "available",
+            tables: [{ tableId, name: "Expenses" }],
+          },
+        ],
+        nextCursor: null,
+      })
+      .mockResolvedValueOnce({
+        kind: "list",
+        datasets: [
+          {
+            datasetId: capability.datasetId,
+            datasetPath: "data/moved-expenses/dataset.json",
+            datasetAddressStatus: "available",
+            tables: [{ tableId, name: "Expenses" }],
+          },
+        ],
+        nextCursor: null,
+      });
+    vi.stubGlobal("dohcDesktop", { dataset });
+    const onOpenCollection = vi.fn();
+    const user = userEvent.setup();
+
+    render(
+      <WorkspaceSessionProvider workspaceId="ws-trip">
+        <DatasetPermissionCard
+          capability={capability}
+          workspaceId="ws-trip"
+          reportError={vi.fn()}
+          onOpenCollection={onOpenCollection}
+        />
+      </WorkspaceSessionProvider>,
+    );
+
+    const door = await screen.findByTestId("app-review-open-collection");
+    expect(door.textContent).toBe("Trip Expenses");
+    await user.click(door);
+
+    await waitFor(() =>
+      expect(onOpenCollection).toHaveBeenCalledExactlyOnceWith({
+        datasetPath: "data/moved-expenses/dataset.json",
+        tableId,
+      }),
+    );
+    expect(dataset).toHaveBeenCalledTimes(2);
+  });
+
+  it("refuses to open a stale path when click-time recheck finds the Collection missing", async () => {
+    const dataset = vi
+      .fn()
+      .mockResolvedValueOnce({
+        kind: "list",
+        datasets: [
+          {
+            datasetId: capability.datasetId,
+            datasetPath: "data/expenses/dataset.json",
+            datasetAddressStatus: "available",
+            tables: [{ tableId: id(92), name: "Expenses" }],
+          },
+        ],
+        nextCursor: null,
+      })
+      .mockResolvedValueOnce({
+        kind: "list",
+        datasets: [],
+        nextCursor: null,
+      });
+    vi.stubGlobal("dohcDesktop", { dataset });
+    const onOpenCollection = vi.fn();
+    const user = userEvent.setup();
+
+    render(
+      <WorkspaceSessionProvider workspaceId="ws-trip">
+        <DatasetPermissionCard
+          capability={capability}
+          workspaceId="ws-trip"
+          reportError={vi.fn()}
+          onOpenCollection={onOpenCollection}
+        />
+      </WorkspaceSessionProvider>,
+    );
+
+    const door = await screen.findByTestId("app-review-open-collection");
+    await user.click(door);
+
+    await waitFor(() =>
+      expect(
+        screen.getByText("Collection source missing. Restore its dataset.json file."),
+      ).toBeTruthy(),
+    );
+    expect(onOpenCollection).not.toHaveBeenCalled();
+    expect(screen.queryByTestId("app-review-open-collection")).toBeNull();
+  });
+
+  it("renders plain text when the Collection address is ambiguous or no opener is passed", async () => {
+    const dataset = vi.fn().mockResolvedValue({
+      kind: "list",
+      datasets: [
+        {
+          datasetId: capability.datasetId,
+          datasetPath: null,
+          datasetAddressStatus: "ambiguous",
+        },
+      ],
+      nextCursor: null,
+    });
+    vi.stubGlobal("dohcDesktop", { dataset });
+
+    render(
+      <WorkspaceSessionProvider workspaceId="ws-trip">
+        <DatasetPermissionCard
+          capability={capability}
+          workspaceId="ws-trip"
+          reportError={vi.fn()}
+          onOpenCollection={vi.fn()}
+        />
+      </WorkspaceSessionProvider>,
+    );
+
+    await screen.findByText(/Multiple dataset\.json files name this Collection/);
+    expect(screen.queryByTestId("app-review-open-collection")).toBeNull();
+  });
+
+  it("opens the table matching the app's approved operations when a Collection has multiple tables", async () => {
+    const contactsTableId = id(93);
+    const invoicesTableId = id(94);
+    const listContactsOpId = id(95);
+    const listInvoicesOpId = id(96);
+    const invoicesCapability: AppDatasetCapability = {
+      ...capability,
+      name: "Bookkeeping",
+      operationIds: [listInvoicesOpId],
+      operations: [
+        {
+          operationId: listInvoicesOpId,
+          name: "listInvoices",
+          access: "owner",
+          readOnly: true,
+          display: { kind: "read", label: "List", table: "Invoices", fields: ["Amount"] },
+        },
+      ],
+    };
+    const dataset = vi.fn().mockResolvedValue({
+      kind: "list",
+      datasets: [
+        {
+          datasetId: invoicesCapability.datasetId,
+          datasetPath: "books/dataset.json",
+          datasetAddressStatus: "available",
+          tables: [
+            { tableId: contactsTableId, name: "Contacts" },
+            { tableId: invoicesTableId, name: "Invoices" },
+          ],
+          operations: [
+            { operationId: listContactsOpId, tableId: contactsTableId, name: "listContacts" },
+            { operationId: listInvoicesOpId, tableId: invoicesTableId, name: "listInvoices" },
+          ],
+        },
+      ],
+      nextCursor: null,
+    });
+    vi.stubGlobal("dohcDesktop", { dataset });
+    const onOpenCollection = vi.fn();
+    const user = userEvent.setup();
+
+    render(
+      <WorkspaceSessionProvider workspaceId="ws-trip">
+        <DatasetPermissionCard
+          capability={invoicesCapability}
+          workspaceId="ws-trip"
+          reportError={vi.fn()}
+          onOpenCollection={onOpenCollection}
+        />
+      </WorkspaceSessionProvider>,
+    );
+
+    await user.click(await screen.findByTestId("app-review-open-collection"));
+    await waitFor(() =>
+      expect(onOpenCollection).toHaveBeenCalledExactlyOnceWith({
+        datasetPath: "books/dataset.json",
+        tableId: invoicesTableId,
+      }),
+    );
   });
 });

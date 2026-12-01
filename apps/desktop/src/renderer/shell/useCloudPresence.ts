@@ -33,36 +33,37 @@ export function useCloudPresence(
   // activity that arrived while the refused read was out reads again at once.
   const readAgainOnActivity = useRef(false);
   const activityCount = useRef(0);
-  const refreshCloudStatus = useCallback(() => {
+  const refreshCloudStatus = useCallback((): Promise<CloudStatusResult | null> => {
     const token = ++cloudStatusToken.current;
-    if (!workspaceIsReady) return;
+    if (!workspaceIsReady) return Promise.resolve(null);
     const activityAtRead = activityCount.current;
-    bridge()
+    return bridge()
       .cloudStatus({ workspaceId })
       .then((status) => {
-        if (token === cloudStatusToken.current) {
-          setScopedStatus({ workspaceId, status });
-          setUnreadableFor(null);
-        }
+        if (token !== cloudStatusToken.current) return null;
+        setScopedStatus({ workspaceId, status });
+        setUnreadableFor(null);
+        return status;
       })
       .catch((error: unknown) => {
-        if (token !== cloudStatusToken.current) return;
+        if (token !== cloudStatusToken.current) return null;
         if (isWorkspaceUpdatingError(error)) {
-          if (activityCount.current !== activityAtRead) refreshCloudStatus();
-          else readAgainOnActivity.current = true;
-          return;
+          if (activityCount.current !== activityAtRead) return refreshCloudStatus();
+          readAgainOnActivity.current = true;
+          return null;
         }
         setScopedStatus(null);
         setUnreadableFor(workspaceId);
         onStatusUnavailable(() => {
-          if (token === cloudStatusToken.current) refreshCloudStatus();
+          if (token === cloudStatusToken.current) void refreshCloudStatus();
         });
+        return null;
       });
   }, [workspaceId, onStatusUnavailable, workspaceIsReady]);
   useEffect(() => {
     setScopedStatus(null);
     readAgainOnActivity.current = false;
-    refreshCloudStatus();
+    void refreshCloudStatus();
     return () => {
       // A pending response after unmount / switch must never repaint.
       cloudStatusToken.current += 1;
@@ -78,14 +79,14 @@ export function useCloudPresence(
     return bridge().onCloudSessionChanged(() => {
       cloudStatusToken.current += 1;
       setScopedStatus(null);
-      refreshCloudStatus();
+      void refreshCloudStatus();
     });
   }, [refreshCloudStatus]);
   const readCloudStatusAgainIfBusy = useCallback(() => {
     activityCount.current += 1;
     if (!readAgainOnActivity.current) return;
     readAgainOnActivity.current = false;
-    refreshCloudStatus();
+    void refreshCloudStatus();
   }, [refreshCloudStatus]);
 
   // The presence collaboration for the active workspace, rebuilt per workspace

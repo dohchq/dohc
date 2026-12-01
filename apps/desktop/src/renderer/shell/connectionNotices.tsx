@@ -193,7 +193,7 @@ export function ConnectionNotices(props: {
           workspaceId={NO_WORKSPACE}
           host="corner"
           syncStatus={null}
-          agentActive={false}
+          activeAgentRun={null}
           conflictSummaries={[]}
           onOpenHistory={NOOP}
           onOpenSettings={NOOP}

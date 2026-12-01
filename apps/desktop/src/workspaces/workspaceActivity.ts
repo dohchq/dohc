@@ -160,6 +160,21 @@ function isAgentAtWork(run: ActiveAgentRun | null): boolean {
   return run !== null && run.dispatch !== "self-test";
 }
 
+function activeRunSummary(run: ActiveAgentRun | null): AgentRunStateEvent["run"] {
+  if (!isAgentAtWork(run) || run === null) return undefined;
+  return {
+    agentId: run.agentId,
+    agentRunId: run.agentRunId,
+    ...(run.threadId !== undefined ? { threadId: run.threadId } : {}),
+  };
+}
+
+function sameActiveRun(a: AgentRunStateEvent["run"], b: AgentRunStateEvent["run"]): boolean {
+  return (
+    a?.agentId === b?.agentId && a?.agentRunId === b?.agentRunId && a?.threadId === b?.threadId
+  );
+}
+
 // What the open-time gate decided: the recorder, and why there is none.
 export interface WorkspaceCaptureDecision {
   capture: WorkspaceEngineCapture | null;
@@ -252,10 +267,12 @@ export function createWorkspaceActivity(
     workspace: Pick<ActivityWorkspace, "workspaceId">,
     state: WorkspaceActivityState,
   ): AgentRunStateEvent {
+    const run = activeRunSummary(state.agentRun?.run ?? null);
     return {
       workspaceId: workspace.workspaceId,
       revision: agentRunRevision,
-      active: isAgentAtWork(state.agentRun?.run ?? null),
+      active: run !== undefined,
+      ...(run ? { run } : {}),
     };
   }
 
@@ -268,9 +285,14 @@ export function createWorkspaceActivity(
     );
   }
 
-  function publishAgentRunState(workspaceId: string, active: boolean): void {
+  function publishAgentRunState(workspaceId: string, run: AgentRunStateEvent["run"]): void {
     agentRunRevision += 1;
-    options.onAgentRunState?.({ workspaceId, revision: agentRunRevision, active });
+    options.onAgentRunState?.({
+      workspaceId,
+      revision: agentRunRevision,
+      active: run !== undefined,
+      ...(run ? { run } : {}),
+    });
   }
 
   // Every slot write goes through here, so each change pushes once.
@@ -280,11 +302,11 @@ export function createWorkspaceActivity(
     run: ActiveAgentRun | null,
     secret?: string,
   ): void {
-    const was = isAgentAtWork(state.agentRun?.run ?? null);
+    const previous = activeRunSummary(state.agentRun?.run ?? null);
     state.agentRun = run ? { workspace, run, ...(secret === undefined ? {} : { secret }) } : null;
-    const active = isAgentAtWork(run);
-    if (active !== was) {
-      publishAgentRunState(workspace.workspaceId, active);
+    const next = activeRunSummary(run);
+    if (!sameActiveRun(previous, next)) {
+      publishAgentRunState(workspace.workspaceId, next);
     }
   }
 

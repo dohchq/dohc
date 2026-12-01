@@ -797,18 +797,35 @@ describe("workspaceActivity agent run state", () => {
     }
   });
 
-  it("pushes once when a run starts and once when it ends, read from the slot", async () => {
+  it("pushes when a run starts, changes identity, or ends, read from the slot", async () => {
     const { activity, pushed } = await opened();
     expect(activity.agentRunState(id)).toEqual({ workspaceId: id, revision: 0, active: false });
     await activity.setAgentRun(id, run("run-1"));
-    await activity.setAgentRun(id, run("run-2"));
-    expect(activity.agentRunState(id)).toEqual({ workspaceId: id, revision: 1, active: true });
+    await activity.setAgentRun(id, run("run-1"));
+    await activity.setAgentRun(id, { ...run("run-2", "codex"), threadId: "thread-2" });
+    expect(activity.agentRunState(id)).toEqual({
+      workspaceId: id,
+      revision: 2,
+      active: true,
+      run: { agentId: "codex", agentRunId: "run-2", threadId: "thread-2" },
+    });
     await activity.setAgentRun(id, null);
     expect(pushed).toEqual([
-      { workspaceId: id, revision: 1, active: true },
-      { workspaceId: id, revision: 2, active: false },
+      {
+        workspaceId: id,
+        revision: 1,
+        active: true,
+        run: { agentId: "dohc-mcp", agentRunId: "run-1" },
+      },
+      {
+        workspaceId: id,
+        revision: 2,
+        active: true,
+        run: { agentId: "codex", agentRunId: "run-2", threadId: "thread-2" },
+      },
+      { workspaceId: id, revision: 3, active: false },
     ]);
-    expect(activity.agentRunState(id)).toEqual({ workspaceId: id, revision: 2, active: false });
+    expect(activity.agentRunState(id)).toEqual({ workspaceId: id, revision: 3, active: false });
     await activity.stopAll();
   });
 
@@ -911,8 +928,26 @@ describe("workspaceActivity agent run state", () => {
     await ending;
     expect(activity.agentRunState(id).active).toBe(true);
     await activity.clearAgentRun(id, "run-1");
-    expect(activity.agentRunState(id).active).toBe(true);
-    expect(pushed).toEqual([{ workspaceId: id, revision: 1, active: true }]);
+    expect(activity.agentRunState(id)).toEqual({
+      workspaceId: id,
+      revision: 2,
+      active: true,
+      run: { agentId: "dohc-mcp", agentRunId: "run-2" },
+    });
+    expect(pushed).toEqual([
+      {
+        workspaceId: id,
+        revision: 1,
+        active: true,
+        run: { agentId: "dohc-mcp", agentRunId: "run-1" },
+      },
+      {
+        workspaceId: id,
+        revision: 2,
+        active: true,
+        run: { agentId: "dohc-mcp", agentRunId: "run-2" },
+      },
+    ]);
     await activity.stopAll();
   });
 

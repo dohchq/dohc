@@ -17,6 +17,7 @@ import {
 } from "./ChatsView.testHarness";
 import { deferred } from "../../testing/deferred";
 import { DEFAULT_USER_SETTINGS } from "../../settings/userSettings";
+import { testAgent } from "../../testing/agentSettings";
 
 describe("ChatsView channels", () => {
   describe("in a joined workspace at Comment", () => {
@@ -1028,5 +1029,62 @@ describe("ChatsView Group access marks", () => {
     expect(screen.queryByTestId("chats-group-access-mark")).toBeNull();
     fireEvent.focus(window);
     await waitFor(() => expect(marks().Hidden).toBe("none: Hidden from members"));
+  });
+
+  it("routes per-agent gear and live row settings to that agent while keeping removed rows and overview generic", async () => {
+    const user = userEvent.setup();
+    const onSetupAgent = vi.fn();
+    const codexChannel = channel({
+      id: "agent-channel-codex",
+      name: "Codex",
+      kind: "agent",
+      agentId: "codex",
+    });
+    const removedChannel = channel({
+      id: "agent-channel-old",
+      name: "Old Agent",
+      kind: "agent",
+      agentId: "old-agent",
+    });
+    bridgeMock.listChatChannels.mockResolvedValue({
+      channels: [codexChannel, removedChannel],
+      fileThreads: [],
+    });
+    bridgeMock.listChannelThreads.mockResolvedValue({ threads: [] });
+    const userSettings = {
+      ...DEFAULT_USER_SETTINGS,
+      agents: {
+        codex: testAgent({
+          name: "Codex",
+          hue: "blue",
+          enabled: true,
+        }),
+      },
+    };
+    bridgeMock.getUserSettings.mockResolvedValue({
+      settings: userSettings,
+      source: "stored",
+    });
+
+    renderView(vi.fn(), vi.fn(), { onSetupAgent, userSettings });
+    const codexRow = (await screen.findAllByTestId("chats-my-agent-name"))
+      .find((entry) => entry.textContent === "Codex")!
+      .closest("button")!;
+
+    fireEvent.contextMenu(codexRow, { clientX: 40, clientY: 60 });
+    await user.click(await screen.findByTestId("chat-row-menu-agent-settings"));
+    expect(onSetupAgent).toHaveBeenLastCalledWith("codex");
+
+    await user.click(await screen.findByTestId("chats-archived-toggle"));
+    const removedRow = (await screen.findAllByTestId("chats-my-agent-name"))
+      .find((entry) => entry.textContent === "Old Agent")!
+      .closest("button")!;
+    fireEvent.contextMenu(removedRow, { clientX: 40, clientY: 80 });
+    expect(screen.queryByTestId("chat-row-menu-agent-settings")).toBeNull();
+    await user.keyboard("{Escape}");
+
+    await user.click(codexRow);
+    await user.click(await screen.findByTestId("chats-agent-settings"));
+    expect(onSetupAgent).toHaveBeenLastCalledWith("codex");
   });
 });

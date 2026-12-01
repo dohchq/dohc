@@ -58,13 +58,12 @@ describe("workspaceName", () => {
 });
 
 describe("Titlebar", () => {
-  it("describes agent activity without nesting the status inside the About button", () => {
-    render(<Titlebar agentActive aboutSidebar={{ visible: true, onToggle: vi.fn() }} />);
+  it("renders the About toggle without an agent activity dot", () => {
+    render(<Titlebar aboutSidebar={{ visible: true, onToggle: vi.fn() }} />);
     const toggle = screen.getByRole("button", { name: "Show or hide About" });
-    const status = screen.getByRole("status", { name: "Agent running" });
-    expect(toggle.contains(status)).toBe(false);
-    expect(toggle.getAttribute("aria-describedby")).toBe(status.id);
-    expect(status.textContent).toBe("Agent running");
+    expect(toggle.getAttribute("title")).toBe("Show or hide About");
+    expect(toggle.getAttribute("aria-describedby")).toBeNull();
+    expect(screen.queryByTestId("agent-run-indicator")).toBeNull();
   });
 
   it("marks a nightly build as an alpha, and no other build", () => {

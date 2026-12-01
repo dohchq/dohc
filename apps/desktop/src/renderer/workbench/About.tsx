@@ -1437,7 +1437,13 @@ function grantedCount(answer: AccessAnswer, people = 0): string {
   return `${active}${answer.nextCursor ? "+" : ""}`;
 }
 
-function AccessRowView(props: { row: AccessRow; ownName?: string }) {
+type ShareAccessRow = Extract<AccessRow, { kind: "share" }>;
+
+function AccessRowView(props: {
+  row: AccessRow;
+  ownName?: string;
+  onManageShare?: (row: ShareAccessRow) => void;
+}) {
   const { row } = props;
   if (row.kind === "collection") {
     return (
@@ -1466,14 +1472,13 @@ function AccessRowView(props: { row: AccessRow; ownName?: string }) {
         : (row.recipientEmail ?? row.recipientUserId ?? "Unnamed person");
   const level = row.access === null ? null : LEVELS[row.access];
   const sharer = row.via === "received" ? (row.sharerName ?? row.granterEmail) : null;
-  return (
-    <div
-      data-testid="about-access-row"
-      data-via={row.via}
-      data-status={row.status}
-      title={sharer ? `Shared by ${sharer}` : undefined}
-      className={`${ABOUT_ROW} h-7`}
-    >
+  const actionable =
+    props.onManageShare !== undefined &&
+    row.via !== "received" &&
+    row.status === "active" &&
+    row.selector?.kind !== "workspace";
+  const content = (
+    <>
       {row.via === "link" ? (
         <LinkMark />
       ) : (
@@ -1499,6 +1504,34 @@ function AccessRowView(props: { row: AccessRow; ownName?: string }) {
       ) : level ? (
         <span className="shrink-0 text-[12px] text-muted">Can {level.label.toLowerCase()}</span>
       ) : null}
+    </>
+  );
+  if (actionable) {
+    return (
+      <button
+        type="button"
+        data-testid="about-access-row"
+        data-via={row.via}
+        data-status={row.status}
+        title="Manage share"
+        aria-label={`Manage share for ${who}${level ? `, Can ${level.label.toLowerCase()}` : ""}`}
+        onClick={() => props.onManageShare?.(row)}
+        className={`${ABOUT_ROW_BUTTON} group h-7`}
+      >
+        {content}
+        <ChevronRight size={12} aria-hidden className="shrink-0 text-subtle group-hover:text-ink" />
+      </button>
+    );
+  }
+  return (
+    <div
+      data-testid="about-access-row"
+      data-via={row.via}
+      data-status={row.status}
+      title={sharer ? `Shared by ${sharer}` : undefined}
+      className={`${ABOUT_ROW} h-7`}
+    >
+      {content}
     </div>
   );
 }
@@ -1709,7 +1742,7 @@ export function AboutAccess(props: {
       : props.received === false;
   const server = owned ? props.context.server : null;
   // Only the owner shares a file further, from the same dialog as its header's Share.
-  const { share } = props.context;
+  const { share, openSharing } = props.context;
   const sharePath = owned && subject.kind === "path" && share ? subject.path : null;
   // The key names the subject in full, kind first so a path never reads as a
   // wire id, and a read keyed on it asks about the ref it was built from.
@@ -1867,6 +1900,9 @@ export function AboutAccess(props: {
       noun={noun}
       {...(props.context.ownName ? { ownName: props.context.ownName } : {})}
       {...(sharePath !== null && share ? { onShare: () => share(sharePath) } : {})}
+      {...(owned && openSharing
+        ? { onManageShare: (row) => openSharing({ lane: "granted", shareId: row.shareId }) }
+        : {})}
     />
   );
 }
@@ -2018,6 +2054,7 @@ export function AboutAccessView(props: {
   setup: AccessSetup;
   noun?: AccessNoun;
   onShare?: () => void;
+  onManageShare?: (row: ShareAccessRow) => void;
   // The workspace's people, in place of the answer's membership rows.
   people?: WorkspaceMembersView;
   // Your display name, for your own row's avatar.
@@ -2123,6 +2160,7 @@ export function AboutAccessView(props: {
                         <AccessRowView
                           row={row}
                           {...(props.ownName ? { ownName: props.ownName } : {})}
+                          {...(props.onManageShare ? { onManageShare: props.onManageShare } : {})}
                         />
                       </li>
                     ))}

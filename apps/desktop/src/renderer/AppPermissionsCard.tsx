@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import {
   Check,
   Eye,
@@ -296,6 +296,9 @@ function RowGroups({ changes, reads }: { changes: Row[]; reads: Row[] }) {
   );
 }
 
+const COLLECTION_LINK_CLASS =
+  "m-0 inline-block max-w-full cursor-pointer truncate border-0 bg-transparent p-0 text-left text-[13px] font-medium text-accent underline decoration-accent/40 underline-offset-2 hover:decoration-accent disabled:cursor-wait disabled:opacity-60";
+
 function AccessRows({ access }: { access: Access }) {
   return (
     <div className="grid grid-cols-[14px_minmax(0,1fr)] items-center gap-x-2 px-3">
@@ -528,6 +531,7 @@ export function AppAccessSummary({
 
 type DatasetAddress = {
   path: string | null;
+  tableId: string | null;
   status: "missing" | "ambiguous" | "unreadable" | "failed" | "available";
 };
 
@@ -743,6 +747,8 @@ export function DatasetPermissionCard({
   linkReadChoice,
   narrow = false,
   loadDisplay = false,
+  onOpenCollection,
+  openCollectionDisabled = false,
 }: {
   capability: AppDatasetCapability;
   workspaceId: string;
@@ -750,11 +756,14 @@ export function DatasetPermissionCard({
   linkReadChoice?: LinkReadChoice;
   narrow?: boolean;
   loadDisplay?: boolean;
+  onOpenCollection?: (target: { datasetPath: string; tableId: string }) => void;
+  openCollectionDisabled?: boolean;
 }) {
   const { datasetId } = capability;
   const session = useWorkspaceSession();
-  const { value, error, retry } = useWorkspaceQuery(session, {
-    key: JSON.stringify([workspaceId, datasetId]),
+  const addressKey = JSON.stringify([workspaceId, datasetId, capability.operationIds]);
+  const { value, pending, error, retry } = useWorkspaceQuery(session, {
+    key: addressKey,
     load: async (signal): Promise<DatasetAddress> => {
       let after: string | undefined;
       const seen = new Set<string>();
@@ -768,19 +777,46 @@ export function DatasetPermissionCard({
         signal.throwIfAborted();
         if (page.kind === "collections-refused") throw collectionsRefusalError(page.refusal);
         if (page.kind !== "list") throw Error("dohc could not find this Collection.");
-        const dataset = page.datasets.find((entry) => entry.datasetId === datasetId);
-        if (dataset)
+        const match = page.datasets.find((dataset) => dataset.datasetId === datasetId);
+        if (match) {
+          const approvedIds = new Set(capability.operationIds);
+          const matchedTableIds = new Set(
+            (match.operations ?? [])
+              .filter((operation) => approvedIds.has(operation.operationId))
+              .map((operation) => operation.tableId),
+          );
+          const tableId =
+            match.tables?.find((table) => matchedTableIds.has(table.tableId))?.tableId ??
+            match.tables?.[0]?.tableId ??
+            null;
           return {
-            path: dataset.datasetPath,
-            status: dataset.datasetAddressStatus ?? (dataset.datasetPath ? "available" : "missing"),
+            path: match.datasetPath,
+            tableId,
+            status: match.datasetAddressStatus ?? (match.datasetPath ? "available" : "missing"),
           };
+        }
         after = page.nextCursor ?? undefined;
         if (after && seen.has(after)) throw Error("The Collection list changed. Try again.");
         if (after) seen.add(after);
       } while (after);
-      return { path: null, status: "missing" };
+      return { path: null, tableId: null, status: "missing" };
     },
   });
+  const [opening, setOpening] = useState(false);
+  const [openRequest, setOpenRequest] = useState(0);
+  const openSeq = useRef(0);
+  const handledOpen = useRef(0);
+  const onOpenCollectionRef = useRef(onOpenCollection);
+  onOpenCollectionRef.current = onOpenCollection;
+  const openCollectionDisabledRef = useRef(openCollectionDisabled);
+  openCollectionDisabledRef.current = openCollectionDisabled;
+  useEffect(() => {
+    setOpening(false);
+    setOpenRequest(0);
+    return () => {
+      openSeq.current += 1;
+    };
+  }, [addressKey]);
   const report = useRef(reportError);
   report.current = reportError;
   const newestError = useRef<unknown>(null);
@@ -793,8 +829,30 @@ export function DatasetPermissionCard({
       void retry();
     });
   }, [error, retry]);
+  useEffect(() => {
+    if (openRequest === 0 || openRequest === handledOpen.current || pending) return;
+    handledOpen.current = openRequest;
+    if (
+      !openCollectionDisabledRef.current &&
+      error === null &&
+      value?.status === "available" &&
+      value.path !== null &&
+      value.tableId !== null
+    ) {
+      onOpenCollectionRef.current?.({ datasetPath: value.path, tableId: value.tableId });
+    }
+  }, [error, openRequest, pending, value]);
   const found: DatasetAddress | null =
-    error !== null ? { path: null, status: "failed" } : (value ?? null);
+    error !== null ? { path: null, tableId: null, status: "failed" } : (value ?? null);
+  const openCollection = async () => {
+    if (!onOpenCollection || openCollectionDisabledRef.current) return;
+    const seq = ++openSeq.current;
+    setOpening(true);
+    await retry();
+    if (openSeq.current !== seq) return;
+    setOpening(false);
+    setOpenRequest(seq);
+  };
   const needsDisplay = loadDisplay && capability.operations.some((operation) => !operation.display);
   const datasetPath = found?.path ?? null;
   const displayQuery = useWorkspaceQuery(session, {
@@ -844,7 +902,23 @@ export function DatasetPermissionCard({
       <div className="flex items-start gap-2 border-b border-line bg-panel-2 px-3 py-2">
         <Table2 size={14} aria-hidden className="mt-0.5 shrink-0 text-muted" />
         <div className="min-w-0 flex-1">
-          <p className="m-0 truncate text-[13px] font-medium text-ink">{capability.name}</p>
+          {onOpenCollection &&
+          found?.status === "available" &&
+          found.path !== null &&
+          found.tableId !== null ? (
+            <button
+              type="button"
+              data-testid="app-review-open-collection"
+              title={`Open ${found.path}`}
+              disabled={opening || openCollectionDisabled}
+              onClick={() => void openCollection()}
+              className={COLLECTION_LINK_CLASS}
+            >
+              {capability.name}
+            </button>
+          ) : (
+            <p className="m-0 truncate text-[13px] font-medium text-ink">{capability.name}</p>
+          )}
           <p
             className={`m-0 flex items-start gap-1.5 break-all text-[12px] ${addressWarning ? "text-warning" : "text-muted"}`}
           >

@@ -8826,12 +8826,14 @@ describe("sharing that cannot work yet", () => {
   ] as const)("$reason: says why, holds the forms, and offers $action", async (held) => {
     const context = accessContextFor(held.cloud);
     const onClose = vi.fn();
+    const onStartSetup = vi.fn();
     const user = userEvent.setup();
     render(
       <RelayShareDialog
         workspaceId="ws-1"
         target={PLAN}
         onClose={onClose}
+        onStartSetup={onStartSetup}
         accessContext={context}
         server="https://sync.example.org"
       />,
@@ -8847,8 +8849,15 @@ describe("sharing that cannot work yet", () => {
     }
 
     await user.click(within(setup).getByRole("button", { name: held.action }));
+    expect(onStartSetup).toHaveBeenCalledOnce();
     expect(context[held.runs]).toHaveBeenCalledOnce();
     expect(onClose).toHaveBeenCalledOnce();
+    expect(onStartSetup.mock.invocationCallOrder[0]).toBeLessThan(
+      onClose.mock.invocationCallOrder[0]!,
+    );
+    expect(onClose.mock.invocationCallOrder[0]).toBeLessThan(
+      vi.mocked(context[held.runs]).mock.invocationCallOrder[0]!,
+    );
     expect(bridgeMock.createRelayShare).not.toHaveBeenCalled();
     expect(bridgeMock.listRelayShareLinks).not.toHaveBeenCalled();
     expect(bridgeMock.listSharingAccess).not.toHaveBeenCalled();

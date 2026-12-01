@@ -275,7 +275,7 @@ function noticeElement(props: Partial<Parameters<typeof NoticeCenter>[0]> = {}) 
       {...(props.host ? { host: props.host } : {})}
       syncStatus={props.syncStatus ?? null}
       {...(props.failedSaves !== undefined ? { failedSaves: props.failedSaves } : {})}
-      agentActive={props.agentActive ?? false}
+      activeAgentRun={props.activeAgentRun ?? null}
       conflictSummaries={props.conflictSummaries ?? []}
       onOpenHistory={props.onOpenHistory ?? (() => {})}
       onOpenConflicts={props.onOpenConflicts ?? (() => {})}
@@ -1230,7 +1230,7 @@ describe("notices sent to you", () => {
     const onOpenHistory = vi.fn();
     const onOpenTarget = vi.fn(async () => null);
     renderNotices({
-      agentActive: true,
+      activeAgentRun: { agentId: "codex", agentName: "Codex", agentRunId: "run-1" },
       onOpenHistory,
       onOpenTarget,
       sentNotices: [sentRow("a"), sentRow("b")],
@@ -1269,6 +1269,59 @@ describe("notices sent to you", () => {
     await userEvent.keyboard("{ArrowDown}{Escape}");
     expect(screen.queryByTestId("notice-center")).toBeNull();
     expect(document.activeElement).toBe(screen.getByTestId("notice-center-toggle"));
+  });
+
+  it("names the running agent and opens its originating chat when threadId is known", async () => {
+    const onOpenHistory = vi.fn();
+    const onOpenTarget = vi.fn(async () => null);
+    renderNotices({
+      activeAgentRun: {
+        agentId: "codex",
+        agentName: "Codex",
+        agentRunId: "run-42",
+        threadId: "thread-9",
+      },
+      onOpenHistory,
+      onOpenTarget,
+    });
+
+    await userEvent.click(screen.getByTestId("notice-center-toggle"));
+    const row = screen.getByTestId("notice-agent-active");
+    expect(row.textContent).toContain("Codex is running");
+    await userEvent.click(within(row).getByRole("button", { name: "Open chat" }));
+    expect(onOpenTarget).toHaveBeenCalledExactlyOnceWith(
+      { to: "chat", thread: "thread-9", run: "run-42" },
+      expect.any(AbortSignal),
+    );
+    expect(onOpenHistory).not.toHaveBeenCalled();
+
+    await userEvent.click(screen.getByTestId("notice-center-toggle"));
+    await userEvent.click(
+      within(screen.getByTestId("notice-agent-active")).getByRole("button", {
+        name: "Open History",
+      }),
+    );
+    expect(onOpenHistory).toHaveBeenCalledOnce();
+  });
+
+  it("falls back to generic Agent running and History when no agent name or chat thread is known", async () => {
+    const onOpenHistory = vi.fn();
+    const onOpenTarget = vi.fn(async () => null);
+    renderNotices({
+      activeAgentRun: { agentId: "default", agentRunId: "run-7" },
+      onOpenHistory,
+      onOpenTarget,
+    });
+
+    await userEvent.click(screen.getByTestId("notice-center-toggle"));
+    const row = screen.getByTestId("notice-agent-active");
+    expect(row.textContent).toContain("Agent running");
+    expect(within(row).queryByRole("button", { name: "Open chat" })).toBeNull();
+    await userEvent.click(screen.getByTestId("notice-agent-active-open-row"));
+    expect(onOpenTarget).toHaveBeenCalledExactlyOnceWith(
+      { to: "history" },
+      expect.any(AbortSignal),
+    );
   });
 });
 

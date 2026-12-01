@@ -71,7 +71,7 @@ function Shell(props: {
         workspaceId={workspaceId}
         host="corner"
         syncStatus={null}
-        agentActive={false}
+        activeAgentRun={null}
         conflictSummaries={[]}
         onOpenHistory={noop}
         onOpenConflicts={noop}

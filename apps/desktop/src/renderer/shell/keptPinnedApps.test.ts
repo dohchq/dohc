@@ -65,4 +65,49 @@ describe("nextKeptPinnedApps", () => {
     });
     expect(kept).toEqual({ versionId: "v1", order: ["b"], leastRecentFirst: ["b"] });
   });
+
+  it("keeps a held pinned app mounted across visits to three other pinned apps without exceeding the native view cap", () => {
+    const kept = visit(["a", "b", "c", "d"], { hold: "a" });
+    expect(kept.order).toEqual(["a", "c", "d"]);
+
+    const whenStaticAndTabsFull = nextKeptPinnedApps(kept, {
+      versionId: "main",
+      shown: "d",
+      pinned,
+      keptTabs: 7,
+      notApps: new Set(["a"]),
+      hold: "a",
+    });
+    expect(whenStaticAndTabsFull.order).toEqual(["a", "d"]);
+
+    const whenNativeCapFull = nextKeptPinnedApps(kept, {
+      versionId: "main",
+      shown: "d",
+      pinned,
+      keptTabs: 7,
+      notApps: new Set(),
+      hold: "a",
+    });
+    expect(whenNativeCapFull.order).toEqual(["d"]);
+
+    const whenNativeAtSevenWithExplorerShown = nextKeptPinnedApps(kept, {
+      versionId: "main",
+      shown: null,
+      pinned,
+      keptTabs: 7,
+      notApps: new Set(),
+      hold: "a",
+    });
+    expect(whenNativeAtSevenWithExplorerShown.order).toEqual(["a"]);
+
+    const whenUnpinned = nextKeptPinnedApps(whenStaticAndTabsFull, {
+      versionId: "main",
+      shown: "d",
+      pinned: ["b", "c", "d"],
+      keptTabs: 0,
+      notApps: new Set(),
+      hold: "a",
+    });
+    expect(whenUnpinned.order).toEqual(["d"]);
+  });
 });

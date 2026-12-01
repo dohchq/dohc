@@ -135,6 +135,7 @@ function Access(props: {
   open?: boolean;
   facts?: AccessFacts;
   sharing?: boolean;
+  openSharing?: (target: { lane: "granted" | "received"; shareId: string | null }) => void;
   membershipLevel?: "view" | "comment" | "edit";
   membershipEnded?: boolean;
   ownName?: string;
@@ -151,6 +152,7 @@ function Access(props: {
       context={{
         ...contextFor(props.facts ?? SYNCED),
         sharing: props.sharing ?? false,
+        ...(props.openSharing ? { openSharing: props.openSharing } : {}),
         ...(props.membershipLevel ? { membershipLevel: props.membershipLevel } : {}),
         ...(props.membershipEnded ? { membershipEnded: true } : {}),
         ...(props.otherAccount ? { otherAccount: props.otherAccount } : {}),
@@ -486,6 +488,87 @@ describe("About Access", () => {
     expect(screen.getAllByTestId("about-access-row")[1]!.textContent).toContain("new@example.com");
     expect(bridgeMock.getObjectAccess.mock.calls[2]![0]).not.toHaveProperty("cursor");
     expect(screen.queryByTestId("about-access-unknown")).toBeNull();
+  });
+
+  it("opens Sharing directly for active owner rows while keeping received, ended, damaged, and workspace rows non-interactive", async () => {
+    bridgeMock.workspaceMembers.mockResolvedValue({ status: "refused" });
+    bridgeMock.getObjectAccess.mockResolvedValue(
+      answer({
+        rows: [
+          share({
+            shareId: "share-link",
+            grantId: "grant-link",
+            via: "link",
+            recipientEmail: null,
+            recipientUserId: null,
+            access: "view",
+          }),
+          share({
+            shareId: "share-person",
+            grantId: "grant-person",
+            via: "named",
+            recipientEmail: "sam@example.com",
+            access: "edit",
+          }),
+          share({
+            shareId: "share-received",
+            grantId: "grant-received",
+            via: "received",
+            recipientEmail: "owner@example.com",
+            access: "view",
+          }),
+          share({
+            shareId: "share-ended",
+            grantId: "grant-ended",
+            recipientEmail: "kim@example.com",
+            status: "revoked",
+            access: null,
+          }),
+          share({
+            shareId: "share-damaged",
+            grantId: "grant-damaged",
+            recipientEmail: "pat@example.com",
+            status: "damaged",
+            access: null,
+          }),
+          share({
+            shareId: "share-ws",
+            grantId: "grant-ws",
+            recipientEmail: "alex@example.com",
+            selector: { kind: "workspace" },
+            access: "comment",
+          }),
+        ],
+      }),
+    );
+    const openSharing = vi.fn();
+    const user = userEvent.setup();
+    render(<Access openSharing={openSharing} />);
+
+    const rows = await screen.findAllByTestId("about-access-row");
+    expect(rows.map((row) => row.tagName)).toEqual([
+      "BUTTON",
+      "BUTTON",
+      "DIV",
+      "DIV",
+      "DIV",
+      "DIV",
+    ]);
+    expect(rows[0]!.getAttribute("title")).toBe("Manage share");
+    expect(rows[1]!.getAttribute("title")).toBe("Manage share");
+
+    await user.click(rows[0]!);
+    await user.click(rows[1]!);
+    expect(openSharing.mock.calls).toEqual([
+      [{ lane: "granted", shareId: "share-link" }],
+      [{ lane: "granted", shareId: "share-person" }],
+    ]);
+
+    await user.click(rows[2]!);
+    await user.click(rows[3]!);
+    await user.click(rows[4]!);
+    await user.click(rows[5]!);
+    expect(openSharing).toHaveBeenCalledTimes(2);
   });
 });
 

@@ -1788,3 +1788,36 @@ describe("Settings › Advanced › Note format", () => {
     expect(row.getAttribute("data-search-match")).toBe("true");
   });
 });
+
+describe("SettingsDialog direct agent routing", () => {
+  it("waits for user settings before opening a local agent page so a fast empty personal roster cannot clear the request", async () => {
+    const pendingUserSettings = deferred<DesktopUserSettingsResult>();
+    bridge.getUserSettings.mockReturnValueOnce(pendingUserSettings.promise);
+    render(
+      <SettingsDialog
+        workspaceIsReady
+        workspaceId="ws-1"
+        workspacePath="/x/Trip"
+        initialSection="agents"
+        openAgent={{ agentId: "nova" }}
+        onClose={vi.fn()}
+      />,
+    );
+
+    await waitFor(() => expect(bridge.readPersonalAgents).toHaveBeenCalled());
+    await act(async () => {
+      pendingUserSettings.resolve({
+        settings: {
+          ...DEFAULT_USER_SETTINGS,
+          agents: {
+            nova: testAgent({ name: "Nova", hue: "olive" }),
+          },
+        },
+        source: "stored",
+      });
+    });
+
+    const agentPage = await screen.findByTestId("agent-page");
+    expect(agentPage.getAttribute("aria-label")).toBe("Nova");
+  });
+});

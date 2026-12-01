@@ -1955,6 +1955,7 @@ export function SharingPanel(props: {
       ? granted.ended.some((each) => each.group.shareId === focus.shareId)
       : received.ended.some((each) => each.shareId === focus.shareId));
   const endedOpen = focus ? open.has(endedGroupKey(focus.lane)) : false;
+  const focusMoreRequested = useRef<{ focus: SharingFocus; cursors: Set<string> } | null>(null);
   useEffect(() => {
     if (!focus || !focusView || focusView.status === "loading") return;
     if (lane !== focus.lane) {
@@ -1978,7 +1979,27 @@ export function SharingPanel(props: {
               .includes(focus.shareId!),
           );
     const rowTarget = row?.querySelector<HTMLElement>("[data-sharing-row-focus]");
-    if (focus.shareId !== null && !rowTarget && focusRefreshing) return;
+    if (focus.shareId !== null && !rowTarget) {
+      if (focusRefreshing) return;
+      if (
+        focusView.status === "ready" &&
+        !("moreFailed" in focusView) &&
+        focusView.answer.nextCursor !== null
+      ) {
+        const cursor = focusView.answer.nextCursor;
+        const attempted =
+          focusMoreRequested.current?.focus === focus
+            ? focusMoreRequested.current.cursors
+            : new Set<string>();
+        if (!attempted.has(cursor)) {
+          attempted.add(cursor);
+          focusMoreRequested.current = { focus, cursors: attempted };
+          actions.more(focus.lane, focusView.answer);
+          return;
+        }
+      }
+    }
+    focusMoreRequested.current = null;
     const target =
       rowTarget ??
       root?.querySelector<HTMLElement>(`[data-sharing-lane-focus="${focus.lane}"]`) ??
@@ -1993,7 +2014,7 @@ export function SharingPanel(props: {
     target?.focus({ preventScroll: true });
     target?.scrollIntoView?.({ block: "nearest" });
     onFocused?.();
-  }, [endedOpen, focus, focusEnded, focusRefreshing, focusView, lane, onFocused]);
+  }, [actions, endedOpen, focus, focusEnded, focusRefreshing, focusView, lane, onFocused]);
 
   const count = (which: SharingLane) => {
     const view = which === "granted" ? props.granted : props.received;
@@ -2201,7 +2222,7 @@ function useSharingLane(
       if (sessionChangingRef.current) return;
       const request = begin();
       if (!request.current()) return;
-      if (!loadOptions.after) setSettledKey(null);
+      setSettledKey(null);
       const readAccess = (cursor?: string) =>
         bridge().listSharingAccess({
           workspaceId,

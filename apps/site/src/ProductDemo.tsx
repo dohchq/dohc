@@ -1222,7 +1222,7 @@ function ProductDemoWindow() {
     <NoticeCenter
       workspaceId={WORKSPACE_ID}
       syncStatus={null}
-      agentActive={false}
+      activeAgentRun={null}
       conflictSummaries={[]}
       onOpenHistory={() => selectActivity("history")}
       onOpenSettings={openSettings}

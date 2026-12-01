@@ -39,6 +39,7 @@ import { useColorScheme } from "../useColorScheme";
 import { UpdateStepLabel, updateStatusLine, useDesktopUpdate } from "../UpdateButton";
 import { ShellErrorReporter } from "../shell/useShellError";
 import { AgentsMcpSettings } from "./AgentsMcpSettings";
+import { isPersonalAgentId } from "../workbench/chosenColors";
 import { AppsSettings } from "./AppsSettings";
 import { pinnedAppsFor } from "../../settings/pinnedApps";
 import { CloudSyncSettings, type CloudSettings } from "./CloudSyncSettings";
@@ -172,6 +173,7 @@ export function SettingsDialog(props: {
   membersWorkspaceId?: string;
   sessionRecorderOn?: boolean;
   initialSection?: SettingsSectionId;
+  onSectionChange?: (section: SettingsSectionId) => void;
   // The part a Customize… command opened Settings for: its row is marked and
   // takes focus.
   focus?: CustomizeTarget;
@@ -224,6 +226,12 @@ export function SettingsDialog(props: {
   const [activeSection, setActiveSection] = useState<SettingsSectionId>(
     props.initialSection ?? DEFAULT_SETTINGS_SECTION,
   );
+  const onSectionChangeRef = useRef(props.onSectionChange);
+  onSectionChangeRef.current = props.onSectionChange;
+  const selectSection = useCallback((section: SettingsSectionId) => {
+    setActiveSection(section);
+    onSectionChangeRef.current?.(section);
+  }, []);
   const [query, setQuery] = useState("");
   const [userResult, setUserResult] = useState<DesktopUserSettingsResult | null>(null);
   const [workspaceResult, setWorkspaceResult] = useState<WorkspaceSettingsResult | null>(null);
@@ -379,7 +387,7 @@ export function SettingsDialog(props: {
       !availableSections.some((section) => section.id === activeSection) &&
       availableSections[0]
     ) {
-      setActiveSection(availableSections[0].id);
+      selectSection(availableSections[0].id);
       return;
     }
     if (
@@ -387,9 +395,9 @@ export function SettingsDialog(props: {
       !filteredSections.some((section) => section.id === activeSection) &&
       filteredSections[0]
     ) {
-      setActiveSection(filteredSections[0].id);
+      selectSection(filteredSections[0].id);
     }
-  }, [activeSection, availableSections, filteredSections, query]);
+  }, [activeSection, availableSections, filteredSections, query, selectSection]);
 
   // Answers with what main saved, or null. A failed save reports why and puts back what the file holds.
   const saveUserSettings = useCallback(
@@ -895,7 +903,12 @@ export function SettingsDialog(props: {
               workspaceName={
                 props.workspaceName ?? workspaceName({ rootPath: props.workspacePath })
               }
-              {...(props.openAgent ? { openAgent: props.openAgent } : {})}
+              {...(props.openAgent &&
+              (userResult !== null ||
+                !("agentId" in props.openAgent) ||
+                isPersonalAgentId(props.openAgent.agentId))
+                ? { openAgent: props.openAgent }
+                : {})}
               settings={userSettings}
               agentProblems={userResult?.agentProblems}
               onSave={saveUserSettings}
@@ -956,7 +969,7 @@ export function SettingsDialog(props: {
                 {...(props.cloud ? { cloud: props.cloud } : {})}
                 onOpenSync={() => {
                   setQuery("");
-                  setActiveSection("cloud");
+                  selectSection("cloud");
                 }}
                 {...(props.onError ? { onError: props.onError } : {})}
                 {...(props.onClearError ? { onClearError: props.onClearError } : {})}
@@ -993,7 +1006,7 @@ export function SettingsDialog(props: {
                       trusted: workspaceTrust.trusted,
                       onOpen: () => {
                         setQuery("");
-                        setActiveSection("privacy");
+                        selectSection("privacy");
                       },
                     },
                   }
@@ -1402,7 +1415,7 @@ export function SettingsDialog(props: {
         workspaceName={props.workspaceName}
         sections={visibleSections}
         activeSection={activeSection}
-        onSelect={setActiveSection}
+        onSelect={selectSection}
         query={query}
         onQuery={setQuery}
         status={<StatusPill state={saveState} />}

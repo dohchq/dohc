@@ -24,6 +24,7 @@ export type AccessContext = {
   connect: () => void;
   // Opens the Share dialog for a file this workspace owns.
   share?: (path: string) => void;
+  openSharing?: (target: { lane: "granted"; shareId: string }) => void;
   // The Share dialog is open. Access reads again when it closes.
   sharing?: boolean;
   // A joined workspace's level as the relay last named it. The membership's

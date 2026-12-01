@@ -334,7 +334,7 @@ describe("PageIdentity", () => {
           <NoticeCenter
             workspaceId="ws"
             syncStatus={null}
-            agentActive={false}
+            activeAgentRun={null}
             conflictSummaries={[]}
             onOpenHistory={ignore}
             onOpenSettings={ignore}
@@ -382,7 +382,7 @@ describe("PageIdentity", () => {
           <NoticeCenter
             workspaceId="ws"
             syncStatus={null}
-            agentActive={false}
+            activeAgentRun={null}
             conflictSummaries={[]}
             onOpenHistory={ignore}
             onOpenSettings={ignore}

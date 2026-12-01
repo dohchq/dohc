@@ -128,7 +128,7 @@ function ActionNotices() {
       workspaceId="ws-1"
       host="corner"
       syncStatus={null}
-      agentActive={false}
+      activeAgentRun={null}
       conflictSummaries={[]}
       onOpenHistory={() => {}}
       onOpenConflicts={() => {}}

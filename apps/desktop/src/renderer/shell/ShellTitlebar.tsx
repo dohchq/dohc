@@ -32,7 +32,6 @@ export function ShellTitlebar(props: {
   onSignInAgain?: () => void;
   onOpenNotices?: () => void;
   showWorkbenchMenu: (context: "status") => Promise<void>;
-  agentActive: boolean;
   restrictedMode?: { asking: boolean; onTrust: () => void };
   wb: WorkbenchState;
   toggleSidePanel: () => void;
@@ -45,7 +44,6 @@ export function ShellTitlebar(props: {
     syncStatus,
     failedSaves,
     showWorkbenchMenu,
-    agentActive,
     wb,
     toggleSidePanel,
     mutateWb,
@@ -77,7 +75,6 @@ export function ShellTitlebar(props: {
         </>
       }
       onWorkspaceContextMenu={() => void showWorkbenchMenu("status")}
-      agentActive={agentActive}
       update={props.update}
       primarySidebar={{
         visible: wb.sidebarVisible,
