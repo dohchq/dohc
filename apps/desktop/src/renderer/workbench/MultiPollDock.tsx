@@ -71,13 +71,28 @@ export function eligibleBatchPolls(
   }
   if (sticky) {
     const anchorIndex = messages.findIndex((message) => message.id === sticky.anchorId);
+    let nextHuman = -1;
+    for (let index = Math.max(0, anchorIndex); index < messages.length; index += 1) {
+      const m = messages[index]!;
+      if (
+        m.threadId === sticky.threadId &&
+        !m.parentMessageId &&
+        m.deletedAtMs === undefined &&
+        m.authorKind === "human" &&
+        (anchorIndex >= 0 ? index > anchorIndex : m.createdAtMs >= sticky.fromCreatedAtMs)
+      ) {
+        nextHuman = index;
+        break;
+      }
+    }
     const kept = open
       .filter(
         ({ index, item }) =>
           item.message.threadId === sticky.threadId &&
           (anchorIndex >= 0
             ? index >= anchorIndex
-            : item.message.createdAtMs >= sticky.fromCreatedAtMs),
+            : item.message.createdAtMs >= sticky.fromCreatedAtMs) &&
+          (nextHuman === -1 || index < nextHuman),
       )
       .map(({ item }) => item)
       .slice(0, CHAT_RESOLVES_MAX);
@@ -360,8 +375,12 @@ export function MultiPollDock(props: {
   onDecline: () => void;
 }) {
   const { testIdPrefix: prefix, polls, drafts, collapsed, sending } = props;
-  const [error, setError] = useState<{ id: string; text: string } | null>(null);
+  const [error, setError] = useState<{
+    id: string;
+    kind: "blank-other" | "empty-submit";
+  } | null>(null);
   const dockRef = useRef<HTMLDivElement | null>(null);
+  const bodyRef = useRef<HTMLDivElement | null>(null);
   const noteRef = useRef<HTMLTextAreaElement | null>(null);
   const focusNoteOnPage = useRef<string | null>(null);
   const focusChoiceFromPage = useRef<string | null>(null);
@@ -374,6 +393,10 @@ export function MultiPollDock(props: {
   const currentId = current?.message.id ?? "";
   const currentDraft = current ? drafts.get(currentId) : undefined;
   const otherSelected = currentDraft?.mode === "other";
+
+  useEffect(() => {
+    if (bodyRef.current) bodyRef.current.scrollTop = 0;
+  }, [currentId]);
 
   useEffect(() => {
     if (focusNoteOnPage.current === currentId) {
@@ -397,11 +420,10 @@ export function MultiPollDock(props: {
 
   useEffect(() => {
     if (!error) return;
-    const draft = drafts.get(error.id);
-    if (error.text === "Write an answer or pick a choice." && !isBatchDraftIncompleteOther(draft)) {
+    if (error.kind === "blank-other" && !isBatchDraftIncompleteOther(drafts.get(error.id))) {
       setError(null);
     } else if (
-      error.text === "Pick a choice or write an answer." &&
+      error.kind === "empty-submit" &&
       polls.some((poll) => isBatchDraftAnswered(drafts.get(poll.message.id)))
     ) {
       setError(null);
@@ -421,7 +443,12 @@ export function MultiPollDock(props: {
   const showNext = polls
     .slice(activeIndex + 1)
     .some((poll) => !isBatchDraftAnswered(drafts.get(poll.message.id)));
-  const currentError = error?.id === currentId ? error.text : null;
+  const currentError =
+    error?.id === currentId
+      ? error.kind === "blank-other"
+        ? "Write an answer or pick a choice."
+        : "Pick a choice or write an answer."
+      : null;
   const insetClass = DOCK_INSET[props.inset];
 
   const rememberChoiceFocus = () => {
@@ -441,7 +468,7 @@ export function MultiPollDock(props: {
     if (sending) return;
     if (incompleteOther) {
       const targetId = incompleteOther.message.id;
-      setError({ id: targetId, text: "Write an answer or pick a choice." });
+      setError({ id: targetId, kind: "blank-other" });
       if (targetId !== currentId) {
         focusNoteOnPage.current = targetId;
         props.onSelectPage(targetId);
@@ -451,7 +478,7 @@ export function MultiPollDock(props: {
       return;
     }
     if (answeredCount === 0) {
-      setError({ id: currentId, text: "Pick a choice or write an answer." });
+      setError({ id: currentId, kind: "empty-submit" });
       noteRef.current?.focus();
       return;
     }
@@ -587,7 +614,11 @@ export function MultiPollDock(props: {
           <ChevronDown size={14} aria-hidden />
         </IconButton>
       </div>
-      <div className="flex max-h-[38vh] flex-col gap-2 overflow-y-auto px-3 py-2">
+      <div
+        ref={bodyRef}
+        data-testid={`${prefix}-multi-poll-body`}
+        className="flex max-h-[38vh] flex-col gap-2 overflow-y-auto px-3 py-2"
+      >
         <div
           data-testid={`${prefix}-multi-poll-prompt`}
           className="shrink-0 whitespace-pre-wrap wrap-anywhere text-[13px] leading-5 text-ink"

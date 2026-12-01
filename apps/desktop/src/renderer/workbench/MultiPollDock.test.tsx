@@ -153,7 +153,10 @@ describe("MultiPollDock", () => {
     onDecline?: () => void;
     onOuterEscape?: () => void;
   }) {
-    const messages = [...props.items.map((item) => item.message), ...(props.extraMessages ?? [])];
+    const messages = [
+      ...props.items.map((item) => item.message),
+      ...(props.extraMessages ?? []),
+    ].sort((a, b) => a.createdAtMs - b.createdAtMs);
     const decisionsByMessage = new Map(props.items.map((item) => [item.message.id, item.decision]));
     const batch = useBatchPolls({
       resetKey: "ws:ch",
@@ -307,11 +310,27 @@ describe("MultiPollDock", () => {
       threadId: "thread-2",
       createdAtMs: 5,
     });
-    rerender(<Harness items={[...initial, otherThreadPoll]} extraMessages={[teammateMessage]} />);
+    const laterSameThreadPoll = pollItem("q5", "5. Next turn?", ["Yes", "No"], {
+      threadId: "thread-1",
+      createdAtMs: 6,
+    });
+    rerender(
+      <Harness
+        items={[...initial, otherThreadPoll, laterSameThreadPoll]}
+        extraMessages={[teammateMessage]}
+      />,
+    );
     expect(screen.getByTestId("chats-lane-multi-poll-step").textContent).toBe("2 of 3");
     expect(screen.getByTestId("chats-lane-multi-poll-progress").textContent).toBe(
       "1 of 3 answered",
     );
     expect(screen.getByTestId("chats-lane-multi-poll-prompt").textContent).toBe("2. Look?");
+
+    // Changing question resets the dock body's scroll offset so the next prompt starts at the top.
+    const body = screen.getByTestId("chats-lane-multi-poll-body");
+    body.scrollTop = 400;
+    fireEvent.click(screen.getByTestId("chats-lane-multi-poll-back"));
+    expect(screen.getByTestId("chats-lane-multi-poll-step").textContent).toBe("1 of 3");
+    expect(body.scrollTop).toBe(0);
   });
 });
