@@ -211,30 +211,30 @@ function sendersContent(
   clientId: number,
   access: LiveRoomAuthority,
 ): boolean {
-  const room = storage.db
+  let room = false;
+  for (const edit of storage.db
     .prepare(
       `SELECT e.update_bytes,a.authority_json FROM ${LIVE_ROOM_EDITS} e
         LEFT JOIN ${LIVE_ROOM_EDIT_AUTHORITIES} a ON a.position=e.position WHERE ${DOCUMENT}`,
     )
-    .all(...params)
-    .filter((edit) =>
-      Y.decodeUpdate(new Uint8Array(edit.update_bytes as Uint8Array)).structs.some(
-        (struct) => struct.id.client === clientId,
-      ),
+    .all(...params)) {
+    const update = Y.decodeUpdate(new Uint8Array(edit.update_bytes as Uint8Array));
+    if (!update.structs.some((struct) => struct.id.client === clientId)) continue;
+    const taken =
+      edit.authority_json === null
+        ? null
+        : parseLiveRoomAuthority(JSON.parse(String(edit.authority_json)));
+    if (
+      taken?.principalKind !== access.principalKind ||
+      taken.principalId !== access.principalId ||
+      taken.grantId !== access.grantId
     )
-    .map((edit) => {
-      if (edit.authority_json === null) return false;
-      const taken = parseLiveRoomAuthority(JSON.parse(String(edit.authority_json)));
-      return (
-        taken.principalKind === access.principalKind &&
-        taken.principalId === access.principalId &&
-        taken.grantId === access.grantId
-      );
-    });
-  const owns = [journalContentAccess(storage, params, clientId, access)];
-  if (room.length) owns.push(room.every(Boolean) ? 1 : 0);
-  if (owns.includes(0)) return false;
-  if (owns.includes(1)) return true;
+      return false;
+    room = true;
+  }
+  const journal = journalContentAccess(storage, params, clientId, access);
+  if (journal === 0) return false;
+  if (journal === 1 || room) return true;
   return (
     access.principalKind === "owner" &&
     storage.db
