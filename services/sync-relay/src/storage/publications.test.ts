@@ -1215,6 +1215,7 @@ it("keeps every publication, Member app and consent when the owner audience migr
     INSERT INTO sync_relay_member_apps VALUES('${member}','w','reader','member','poll',5);
     INSERT INTO sync_relay_app_viewer_consents VALUES('w','owner','${member}','','[]',6);
     DROP INDEX idx_sync_relay_owner_publications;
+    DROP INDEX idx_sync_relay_ended_owner_publications;
     DELETE FROM sync_relay_migrations WHERE migration_id='app-publication-owner-audience-v1';`);
   const before = f.raw
     .prepare("SELECT sql FROM sqlite_schema WHERE name='sync_relay_app_publications'")
@@ -1457,13 +1458,12 @@ it("refuses a withdrawal that targets a replaced version and keeps the app", () 
 it("keeps a newer pending version when a stale computer withdraws the older one", () => {
   const f = fixture();
   const first = f.storage.publishAppPublication(ownRequest()).publicationId;
+  phone(f, first, "a".repeat(32));
   const second = f.storage.publishAppPublication(ownRequest("2".repeat(64), 10, first));
   f.raw
-    .prepare(
-      "UPDATE sync_relay_app_publications SET owner_state=CASE publication_id WHEN ? THEN 'current' ELSE 'pending' END",
-    )
-    .run(first);
-  expect(second.createdAtMs).toBe(10);
+    .prepare("UPDATE sync_relay_app_publications SET owner_state='pending' WHERE publication_id=?")
+    .run(second.publicationId);
+  expect(f.storage.readAppPublication(ownRead(first)).ownerState).toBe("current");
   f.storage.withdrawAppPublication({ ...ownRead(first), expectedAuthorityRevision: 1 });
   expect(f.storage.readAppPublication(ownRead(first)).active).toBe(false);
   expect(f.storage.readAppPublication(ownRead(second.publicationId))).toMatchObject({
@@ -1500,47 +1500,37 @@ it("refuses an old withdrawal of a version restored after it was reclaimed", () 
     expect.objectContaining({ code: "conflict" }),
   );
   expect(f.storage.readAppPublication(ownRead(first)).active).toBe(true);
-  expect(
-    f.storage.withdrawAppPublication({ ...withdrawal, expectedCreatedAtMs: 2000 }).publication
-      .active,
-  ).toBe(false);
+  const ended = f.storage.withdrawAppPublication({ ...withdrawal, expectedCreatedAtMs: 2000 });
+  expect(ended.publication.active).toBe(false);
 });
 
 it("checks the withdrawal's creation time over HTTP", async () => {
   const f = httpFixture();
   await f.upload();
   const { candidate } = ownRequest();
-  const published = await (
-    await f.http("w/app-publications", {
-      audience: "owner",
-      candidate,
-      expectedCurrentPublicationId: null,
-    })
-  ).json();
+  const body = { audience: "owner", candidate, expectedCurrentPublicationId: null };
+  const published = await (await f.http("w/app-publications", body)).json();
   const path = `w/app-publications/${published.publicationId}/withdraw`;
+  const status = async (withdrawal: object) => (await f.http(path, withdrawal)).status;
   for (const expectedCreatedAtMs of [-1, 1.5, "20", null])
-    expect((await f.http(path, { expectedAuthorityRevision: 1, expectedCreatedAtMs })).status).toBe(
-      400,
-    );
-  expect(
-    (await f.http(path, { expectedAuthorityRevision: 1, expectedCreatedAtMs: 19 })).status,
-  ).toBe(409);
+    expect(await status({ expectedAuthorityRevision: 1, expectedCreatedAtMs })).toBe(400);
+  expect(await status({ expectedAuthorityRevision: 1, expectedCreatedAtMs: 19 })).toBe(409);
   const withdrawn = await f.http(path, { expectedAuthorityRevision: 1, expectedCreatedAtMs: 20 });
   expect(withdrawn.status).toBe(200);
   expect((await withdrawn.json()).active).toBe(false);
 });
 
-it("reclaims ended owner versions across workspaces in batches, keeping running and taken-down ones", () => {
+it("reclaims withdrawn and replaced owner versions in batches, keeping running and taken-down ones", () => {
   const f = fixture();
   const first = f.storage.publishAppPublication(ownRequest()).publicationId;
   expect(phone(f, first, "a".repeat(32))("running")()).not.toBeNull();
   const second = f.storage.publishAppPublication(ownRequest("2".repeat(64), 20, first));
-  const third = f.storage.publishAppPublication(ownRequest("3".repeat(64), 30, second.publicationId));
   f.raw
-    .prepare(
-      "UPDATE sync_relay_app_publications SET owner_state='replaced' WHERE publication_id IN (?,?)",
-    )
-    .run(first, second.publicationId);
+    .prepare("UPDATE sync_relay_app_publications SET owner_state='replaced' WHERE publication_id=?")
+    .run(first);
+  f.raw
+    .prepare("UPDATE sync_relay_app_publications SET active=0 WHERE publication_id=?")
+    .run(second.publicationId);
   const plan = f.raw
     .prepare(
       "EXPLAIN QUERY PLAN SELECT publication_id FROM sync_relay_app_publications p WHERE audience='owner' AND (active=0 OR owner_state='replaced')",
@@ -1548,16 +1538,13 @@ it("reclaims ended owner versions across workspaces in batches, keeping running 
     .all()
     .map((row) => String(row.detail));
   expect(plan.join("\n")).toContain("idx_sync_relay_ended_owner_publications");
-  const kept = (id: string) => rowExists(f, id);
   expect(f.storage.reclaimOwnerPublicationBatch(50)).toBe(1);
-  expect([kept(first), kept(second.publicationId), kept(third.publicationId)]).toEqual([
-    true,
-    false,
-    true,
-  ]);
+  expect(rowExists(f, second.publicationId)).toBe(false);
+  expect(rowExists(f, first)).toBe(true);
+  expect(f.storage.reclaimOwnerPublicationBatch(50)).toBe(0);
   f.storage.disableAppPublication({ publicationId: first, reason: "Malware", nowMs: 60 });
   expect(f.storage.reclaimOwnerPublicationBatch(1000)).toBe(0);
-  expect(kept(first)).toBe(true);
+  expect(rowExists(f, first)).toBe(true);
 });
 
 it("refuses a grant whose publication is gone", () => {
