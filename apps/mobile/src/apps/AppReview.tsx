@@ -1,7 +1,7 @@
 import { appWords } from "@dohc/interface-words/apps";
 import { sharingWords } from "@dohc/interface-words/sharing";
 import type { ServerProblemKind } from "@dohc/interface-words/account";
-import { Stack, useLocalSearchParams, useRouter } from "expo-router";
+import { Stack, useIsFocused, useLocalSearchParams, useRouter } from "expo-router";
 import {
   ChevronRight,
   FileCode,
@@ -19,6 +19,7 @@ import { ActionPill } from "../notices/ActionPill";
 import { requestGenerations, ServerError, shownProblem } from "../server/client";
 import { appName, shortVersion, type AppReview, type AppSource } from "../server/phoneApps";
 import { phoneWrites } from "../server/phoneWrites";
+import { replacingReview } from "../home/homeModel";
 import { useTheme } from "../theme";
 import { HoldRow, ScreenFailure } from "../workspace/ListStates";
 import { useProblemText } from "../workspace/useView";
@@ -130,10 +131,29 @@ function Review({
   useEffect(() => () => leaving.abort(), [leaving]);
   const [busy, setBusy] = useState(false);
   const [failure, setFailure] = useState<{ text: string; retry(): void } | null>(null);
-  const listed = useSyncExternalStore(apps.subscribe, apps.state).apps?.find(
-    (app) => app.publicationId === publicationId,
-  );
+  const catalog = useSyncExternalStore(apps.subscribe, apps.state);
+  const listed = catalog.apps?.find((app) => app.publicationId === publicationId);
   const review = state.value;
+  const { root } = useLocalSearchParams<{ root?: string }>();
+  const shown = useRef(
+    review ??
+      listed ??
+      (root ? { publicationId, appRoot: root, audience: "owner" as const } : null),
+  );
+  shown.current = review ?? listed ?? shown.current;
+  const [readsAtOpen] = useState(() => apps.state().serverReads);
+  const gone = useIsFocused() && catalog.serverReads > readsAtOpen && !listed;
+  useEffect(() => {
+    if (!gone) return;
+    const app = shown.current;
+    const id = app ? replacingReview(catalog.apps ?? [], app) : null;
+    if (app && id)
+      router.replace({
+        pathname: "/app-review",
+        params: { id, root: encodeURIComponent(app.appRoot) },
+      });
+    else if (router.canGoBack()) router.back();
+  }, [gone]);
   const waiting = busy || !state.fresh;
   const name = review ? appName(review) : listed ? appName(listed) : "";
 

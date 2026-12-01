@@ -80,7 +80,7 @@ import { useFileLifecycle } from "./FileNameSheet";
 import { QuickCaptureSheet } from "./QuickCaptureSheet";
 import { appGroups, homeRows, revealedPages, type FirstFiles, type HomeRow } from "./homeModel";
 
-const NO_APPS: AppsState = { apps: null, problem: null, failures: 0 };
+const NO_APPS: AppsState = { apps: null, problem: null, failures: 0, serverReads: 0 };
 const NO_COLLECTIONS: CollectionsState = { collections: null, problem: null, failures: 0 };
 const nothing = () => () => undefined;
 
@@ -880,7 +880,7 @@ const AppRow = memo(function AppRow(props: {
       {update ? (
         <Pressable
           onPressIn={() => onPressIn(update.publicationId)}
-          onPress={() => actions.review(update.publicationId)}
+          onPress={() => actions.review(update)}
           android_ripple={ripple(theme)}
           style={styles.update}
           accessibilityRole="button"
@@ -892,7 +892,7 @@ const AppRow = memo(function AppRow(props: {
       ) : null}
       <Pressable
         onPressIn={() => onPressIn(app.publicationId)}
-        onPress={() => actions.review(app.publicationId)}
+        onPress={() => actions.review(app)}
         android_ripple={ripple(theme, true)}
         style={styles.rowMenu}
         accessibilityRole="button"

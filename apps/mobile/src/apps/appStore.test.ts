@@ -385,6 +385,22 @@ describe("teardown", () => {
     }
   });
 
+  it("closes a replaced owner app on time when the phone's clock is set back", async () => {
+    const owned = { ...version(A, true, "events/signup", "owner"), name: "signup" };
+    const { server, runner, apps } = await running(owned);
+    const started = runner.state()?.startedAt ?? 0;
+    const wall = vi.spyOn(Date, "now").mockReturnValue(0);
+    const monotonic = vi.spyOn(performance, "now").mockReturnValue(started + REPLACED_KEPT_MS);
+    try {
+      server.on("POST", "/sync/ws-1/ops/apps", page([version(B, false, "events/signup", "owner")]));
+      await apps.refresh();
+      expect(runner.state()).toBeNull();
+    } finally {
+      wall.mockRestore();
+      monotonic.mockRestore();
+    }
+  });
+
   it("keeps another workspace's app when this workspace's store stops", async () => {
     const { runner, signIn, server } = await running();
     createWorkspaceApps({
@@ -454,11 +470,24 @@ describe("the catalog", () => {
     const reading = apps.refresh();
     cache.drop(cacheScope(signIn, "ws-1"));
     appTeardown(ends).hide("ws-1");
-    expect(apps.state()).toEqual({ apps: null, problem: null, failures: 0 });
+    expect(apps.state()).toEqual({ apps: null, problem: null, failures: 0, serverReads: 0 });
     late.resolve(page([version(B)]));
     await reading;
     expect(apps.state().apps).toBeNull();
     expect(cache.get(cacheScope(signIn, "ws-1"), "apps")).toBeUndefined();
+  });
+
+  it("counts only the catalog reads the server answered, not the copy restored from the cache", async () => {
+    const cache = createReadCache();
+    const first = setup({ cache });
+    first.server.on("POST", "/sync/ws-1/ops/apps", page([version(A, true)]), { status: 503 });
+    await first.apps.refresh();
+    expect(first.apps.state().serverReads).toBe(1);
+    await first.apps.refresh();
+    expect(first.apps.state().serverReads).toBe(1);
+    first.apps.stop();
+    const next = setup({ cache, signIn: signedIn(first.server) });
+    expect(next.apps.state()).toMatchObject({ apps: [version(A, true)], serverReads: 0 });
   });
 
   it("counts failures and keeps what it showed", async () => {
@@ -585,7 +614,7 @@ describe("the catalog", () => {
     server.on("POST", "/sync/ws-1/ops/apps", { status: 503 });
     await apps.warm();
     expect(server.paths().some((p) => p.endsWith("/apps"))).toBe(true);
-    expect(apps.state()).toEqual({ apps: null, problem: null, failures: 0 });
+    expect(apps.state()).toEqual({ apps: null, problem: null, failures: 0, serverReads: 0 });
 
     // A second warm() after failure does not burst the server again.
     await apps.warm();
