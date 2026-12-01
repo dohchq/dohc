@@ -23,6 +23,7 @@ import {
   launchProfile,
   supportsAgentProfile,
   type AgentToolsResult,
+  type ProfileTool,
 } from "../../agents/agentToolCatalog";
 import type {
   ActorPresentation,
@@ -570,10 +571,7 @@ function agentLinkChoice(
 
 // What Add agent says about a tool: Ready, Sign in first, Update first or
 // Not found. Null while dohc looks, or when it could not look.
-function toolTileState(
-  tool: "claude" | "codex",
-  tools: AgentToolsResult | null,
-): ToolTileState | null {
+function toolTileState(tool: ProfileTool, tools: AgentToolsResult | null): ToolTileState | null {
   if (!tools) return null;
   const found = tools.tools.find((entry) => entry.tool === tool);
   if (!found?.executable || found.probe === "not-found") return { status: "not-found" };

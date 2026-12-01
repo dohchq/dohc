@@ -508,6 +508,70 @@ it("gives a new Codex agent the conversation picked on its setup page before sav
   });
 });
 
+it("adds an OpenCode agent that continues a conversation picked on its setup page, and asks before it runs commands", async () => {
+  const thread = "ses_0123456789abcdefghijABCDEF";
+  const opencode = (version: string) => ({
+    workingDirectory: "C:\\Work",
+    tools: [
+      {
+        tool: "opencode" as const,
+        executable: "C:\\Tools\\opencode.exe",
+        version,
+        auth: "signed-in" as const,
+        probe: "detected" as const,
+      },
+    ],
+  });
+  bridgeMock.detectAgentTools.mockImplementation(async () => opencode("1.18.31"));
+  bridgeMock.listAgentToolThreads.mockImplementation(async ({ tool }) => ({
+    threads:
+      tool === "opencode"
+        ? [{ id: thread, title: "Plan the trip budget", updatedAt: "2026-11-30T02:00:00.000Z" }]
+        : [],
+    limit: null,
+  }));
+  const { onSave, rerender } = renderList();
+  await openAdd();
+  await within(screen.getByTestId("agent-runs-with-opencode")).findByText("Update first");
+  await userEvent.click(sheet().getByRole("button", { name: "Cancel" }));
+  bridgeMock.detectAgentTools.mockImplementation(async () => opencode("1.19.6"));
+  rerender({ workspaceId: "ws-2" });
+  rerender({ workspaceId: "ws-1" });
+  await openAdd();
+  const tile = screen.getByTestId<HTMLButtonElement>("agent-runs-with-opencode");
+  await within(tile).findByText("Ready");
+  await userEvent.click(tile);
+  await userEvent.click(sheet().getByRole("button", { name: "Next" }));
+  expect(bridgeMock.listAgentToolThreads).toHaveBeenCalledWith({
+    workspaceId: "ws-1",
+    tool: "opencode",
+  });
+  expect(sheet().getByTestId("agent-add-thread-note").textContent).toContain(
+    "Close a conversation you pick in OpenCode first",
+  );
+  await userEvent.click(await sheet().findByRole("radio", { name: /Plan the trip budget/ }));
+  await userEvent.click(screen.getByTestId("agent-add-confirm"));
+  await waitFor(() => expect(onSave).toHaveBeenCalled());
+  const [agentId, saved] = Object.entries(onSave.mock.calls[0]![0].agents).find(
+    ([id]) => !(id in SETTINGS.agents),
+  )!;
+  expect(saved.launch).toEqual({ tool: "opencode", executable: "C:\\Tools\\opencode.exe" });
+  expect(bridgeMock.chooseAgentToolThread).toHaveBeenCalledWith({
+    workspaceId: "ws-1",
+    agentId,
+    tool: "opencode",
+    memory: saved.memory,
+    threadId: thread,
+  });
+  rerender({ settings: { ...SETTINGS, agents: { ...SETTINGS.agents, [agentId]: saved } } });
+  await waitFor(() => expect(screen.queryByTestId("agent-add-sheet")).toBeNull());
+  await openAgent("Plan the trip budget");
+  const commands = page().getByRole("switch", { name: "Let Plan the trip budget run any command" });
+  expect(commands.getAttribute("aria-checked")).toBe("false");
+  await userEvent.click(commands);
+  expect(screen.getByTestId("allow-shell-dialog")).toBeTruthy();
+});
+
 it("keeps a tool's profile when its command is saved as shown, and adds your own flags to it", async () => {
   const { onSave } = renderList();
   const details = await openAgent("Codex");

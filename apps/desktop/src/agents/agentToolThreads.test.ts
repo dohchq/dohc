@@ -1,5 +1,6 @@
 import { mkdir, utimes, writeFile } from "node:fs/promises";
 import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { describe, expect, it } from "vitest";
 import { createTestScratch } from "../workspaces/testTemp";
 import { findToolThread, listToolThreads } from "./agentToolThreads";
@@ -200,5 +201,119 @@ describe("Codex conversations in a workspace's folder", () => {
     });
     await expect(findToolThread("codex", root, ids.otherFolder, stores, false)).resolves.toBeNull();
     await expect(findToolThread("codex", root, ids.wideRoots, stores, false)).resolves.toBeNull();
+  });
+});
+
+describe("OpenCode conversations in a workspace's folder", () => {
+  const session = (n: number) => `ses_${String(n).padStart(26, "0")}`;
+  async function openCodeStore() {
+    const { base, root, elsewhere } = await scratch();
+    const data = join(base, "data");
+    await mkdir(join(data, "opencode"), { recursive: true });
+    const db = new DatabaseSync(join(data, "opencode", "opencode.db"));
+    db.exec(`CREATE TABLE session (id TEXT PRIMARY KEY, parent_id TEXT, directory TEXT NOT NULL,
+      title TEXT NOT NULL, permission TEXT, workspace_id TEXT, time_updated INTEGER NOT NULL,
+      time_archived INTEGER)`);
+    const insert = db.prepare(
+      "INSERT INTO session (id, parent_id, directory, title, permission, workspace_id, time_updated, time_archived) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+    );
+    // OpenCode stores the folder with forward slashes.
+    const at = (path: string) => path.replaceAll("\\", "/");
+    const rows: [
+      string,
+      string | null,
+      string,
+      string,
+      string | null,
+      string | null,
+      number,
+      number | null,
+    ][] = [
+      [session(1), null, at(root), "Trip budget", null, null, 5_000, null],
+      [
+        session(2),
+        null,
+        at(root),
+        "New session - 2026-12-01T10:00:00.000Z",
+        null,
+        null,
+        4_000,
+        null,
+      ],
+      // `opencode run` and other hosts keep rules of their own.
+      [
+        session(3),
+        null,
+        at(root),
+        "A dohc chat",
+        '[{"permission":"question","action":"deny"}]',
+        null,
+        6_000,
+        null,
+      ],
+      [session(4), null, at(elsewhere), "Elsewhere", null, null, 7_000, null],
+      [session(5), session(1), at(root), "A subagent", null, null, 8_000, null],
+      [session(6), null, at(root), "Put away", null, null, 9_000, 9_500],
+      [session(7), null, at(root), "Synced", null, "wrk_1", 10_000, null],
+    ];
+    for (const row of rows) insert.run(...row);
+    db.close();
+    return { root, data, stores: { env: { XDG_DATA_HOME: data } } };
+  }
+
+  it("lists the ones a person started in OpenCode here, newest first, with their titles", async () => {
+    const { root, stores } = await openCodeStore();
+    const { threads, limit } = await listToolThreads("opencode", root, stores, {
+      held: new Set(),
+    });
+    expect(threads.map(({ id }) => id)).toEqual([session(1), session(2)]);
+    expect(threads[0]).toEqual({
+      id: session(1),
+      title: "Trip budget",
+      updatedAt: new Date(5_000).toISOString(),
+    });
+    // A title OpenCode never changed from its default shows when it was last used.
+    expect(threads[1]!.title).toBe(new Date(4_000).toLocaleString());
+    expect(limit).toBeNull();
+    await expect(
+      listToolThreads("opencode", root, stores, { held: new Set([session(1)]) }),
+    ).resolves.toEqual({ threads: [expect.objectContaining({ id: session(2) })], limit: null });
+    await expect(
+      listToolThreads("opencode", root, stores, { held: new Set(), titleContains: "BUDGET" }),
+    ).resolves.toEqual({ threads: [expect.objectContaining({ id: session(1) })], limit: null });
+  });
+
+  it("finds one by id only in this folder, and one dohc runs only when asked", async () => {
+    const { root, stores } = await openCodeStore();
+    await expect(findToolThread("opencode", root, session(1), stores, true)).resolves.toMatchObject(
+      { id: session(1) },
+    );
+    await expect(findToolThread("opencode", root, session(3), stores, true)).resolves.toBeNull();
+    await expect(
+      findToolThread("opencode", root, session(3), stores, false),
+    ).resolves.toMatchObject({ id: session(3) });
+    for (const other of [4, 5, 6])
+      await expect(
+        findToolThread("opencode", root, session(other), stores, false),
+      ).resolves.toBeNull();
+    await expect(findToolThread("opencode", root, ids.mine, stores, false)).resolves.toBeNull();
+  });
+
+  it("reads the database OPENCODE_DB names, and none it would read from the workspace or keeps in memory", async () => {
+    const { root, data } = await openCodeStore();
+    const named = { env: { XDG_DATA_HOME: data, OPENCODE_DB: "opencode.db" } };
+    await expect(findToolThread("opencode", root, session(1), named, true)).resolves.not.toBeNull();
+    const absolute = { env: { OPENCODE_DB: join(data, "opencode", "opencode.db") } };
+    await expect(
+      findToolThread("opencode", root, session(1), absolute, true),
+    ).resolves.not.toBeNull();
+    for (const env of [
+      { XDG_DATA_HOME: "data" },
+      { XDG_DATA_HOME: data, OPENCODE_DB: ":memory:" },
+      { XDG_DATA_HOME: join(data, "missing") },
+    ])
+      await expect(
+        listToolThreads("opencode", root, { env }, { held: new Set() }),
+      ).resolves.toEqual({ threads: [], limit: null });
   });
 });

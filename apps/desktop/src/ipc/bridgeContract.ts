@@ -73,7 +73,7 @@ import { z } from "zod";
 import { AGENT_HUES } from "@dohc/workspace-contracts/agent-hues";
 import { CHAT_WORK_STATUSES, isWorkUrl } from "@dohc/workspace-contracts/chat-work";
 import { SharedReversalsSchema } from "@dohc/workspace-contracts/shared-file-settlement";
-import type { AgentToolsResult } from "../agents/agentToolCatalog";
+import { PROFILE_TOOLS, ToolSessionId, type AgentToolsResult } from "../agents/agentToolCatalog";
 import type { Automation, AutomationDiagnostic } from "@dohc/workspace-contracts/automations";
 import type {
   AutomationDefinitionList,
@@ -8592,9 +8592,9 @@ export const T3CodeThreadPage = z.strictObject({
   nextCursor: z.number().nullable(),
 });
 export type T3CodeThreadPage = z.infer<typeof T3CodeThreadPage>;
-export const AgentToolThreadTool = z.enum(["claude", "codex"]);
+export const AgentToolThreadTool = z.enum(PROFILE_TOOLS);
 export const AgentToolThreadEntry = z.strictObject({
-  id: z.uuid(),
+  id: ToolSessionId,
   title: z.string(),
   updatedAt: z.string(),
 });
@@ -8850,7 +8850,7 @@ export const agentThreadOperations = {
     guard: "active-workspace",
     inactiveMessage: "Nothing was changed because this window changed workspaces.",
   },
-  // The conversations a person started in Claude Code or Codex in this
+  // The conversations a person started in Claude Code, Codex, or OpenCode in this
   // workspace's folder, newest first. Main reads the folder from the workspace.
   listAgentToolThreads: {
     capabilityId: "agent.thread.tool.list",
@@ -8868,7 +8868,7 @@ export const agentThreadOperations = {
     guard: "active-workspace",
     inactiveMessage: "The conversations were not listed because this window changed workspaces.",
   },
-  // The Claude Code or Codex conversation an agent continues in this
+  // The Claude Code, Codex, or OpenCode conversation an agent continues in this
   // workspace: none until its next message starts one, or why dohc can't find it.
   readAgentToolThread: {
     capabilityId: "agent.thread.read",
@@ -8877,13 +8877,13 @@ export const agentThreadOperations = {
     payload: z.strictObject({ workspaceId: z.string().min(1), agentId: AgentId }),
     result: z.union([
       z.strictObject({ threadId: z.null() }),
-      z.strictObject({ threadId: z.uuid(), title: z.string() }),
-      z.strictObject({ threadId: z.uuid(), problem: z.string().min(1) }),
+      z.strictObject({ threadId: ToolSessionId, title: z.string() }),
+      z.strictObject({ threadId: ToolSessionId, problem: z.string().min(1) }),
     ]),
     guard: "active-workspace",
     inactiveMessage: "The thread was not read because this window changed workspaces.",
   },
-  // Gives an agent a Claude Code or Codex conversation to continue in this
+  // Gives an agent a Claude Code, Codex, or OpenCode conversation to continue in this
   // workspace, or with null none, so its next message starts one. Add agent
   // calls it before it saves the agent, with the tool and memory id it will
   // save. For a saved agent, main reads both from its settings.
@@ -8896,7 +8896,7 @@ export const agentThreadOperations = {
       agentId: AgentId,
       tool: AgentToolThreadTool,
       memory: z.uuid().optional(),
-      threadId: z.uuid().nullable(),
+      threadId: ToolSessionId.nullable(),
     }),
     guard: "active-workspace",
     inactiveMessage: "The thread was not changed because this window changed workspaces.",

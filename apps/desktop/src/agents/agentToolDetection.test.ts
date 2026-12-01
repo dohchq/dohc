@@ -5,7 +5,7 @@ import * as fs from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { claudeCodeVersion, detectAgentTools, runProbe } from "./agentToolDetection";
+import { detectAgentTools, runProbe, toolVersion } from "./agentToolDetection";
 import * as toolProbe from "./agentToolProbe";
 import type { ProbeOutput } from "./agentToolProbe";
 
@@ -255,17 +255,17 @@ describe("Claude Code version check", () => {
       return probeChild;
     });
 
-    expect(await claudeCodeVersion(executable, resources)).toBeNull();
+    expect(await toolVersion("claude", executable, resources)).toBeNull();
     reported = "2.1.294";
-    expect(await claudeCodeVersion(executable, resources)).toBe("2.1.294");
+    expect(await toolVersion("claude", executable, resources)).toBe("2.1.294");
     reported = "2.1.317";
-    expect(await claudeCodeVersion(executable, resources)).toBe("2.1.317");
-    expect(await claudeCodeVersion(executable, resources)).toBe("2.1.317");
+    expect(await toolVersion("claude", executable, resources)).toBe("2.1.317");
+    expect(await toolVersion("claude", executable, resources)).toBe("2.1.317");
     expect(mocks.spawn).toHaveBeenCalledTimes(3);
 
     reported = "2.1.320";
     writeFileSync(executable, "a different build");
-    expect(await claudeCodeVersion(executable, resources)).toBe("2.1.320");
+    expect(await toolVersion("claude", executable, resources)).toBe("2.1.320");
     expect(mocks.spawn).toHaveBeenCalledTimes(4);
   });
 
@@ -288,10 +288,10 @@ describe("Claude Code version check", () => {
       return probeChild;
     });
 
-    expect(await claudeCodeVersion(executable, resources)).toBe("2.1.317");
+    expect(await toolVersion("claude", executable, resources)).toBe("2.1.317");
     putBack();
     reported = "2.1.294";
-    expect(await claudeCodeVersion(executable, resources)).toBe("2.1.294");
+    expect(await toolVersion("claude", executable, resources)).toBe("2.1.294");
     expect(mocks.spawn).toHaveBeenCalledTimes(2);
   });
 });

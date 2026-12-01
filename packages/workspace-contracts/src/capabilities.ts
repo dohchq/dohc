@@ -937,7 +937,7 @@ const LISTED_CAPABILITIES = {
     ipc: ["startT3CodeThread"],
   }),
   "agent.thread.tool.list": capability(
-    "List your conversations in Claude Code or Codex in a workspace's folder.",
+    "List your conversations in Claude Code, Codex, or OpenCode in a workspace's folder.",
     { ipc: ["listAgentToolThreads"] },
   ),
   "agent.thread.t3code.read": capability(

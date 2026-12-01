@@ -3,7 +3,7 @@ import { realpath, stat } from "node:fs/promises";
 import { homedir } from "node:os";
 import { resolveSpawnCommand } from "../process/windowsSpawn";
 import { runProbeProcess, windowsProbeOwner } from "./agentProbeProcess";
-import { supportsAgentProfile } from "./agentToolCatalog";
+import { supportsAgentProfile, type AgentToolId } from "./agentToolCatalog";
 import { parseToolVersion, probeAgentTools, type ProbeOutput } from "./agentToolProbe";
 import { codexConfigFiles, codexMayRunWithoutLogin } from "./codexRunConfig";
 
@@ -42,7 +42,8 @@ function sameFile(a: FileStamp, b: FileStamp): boolean {
   return a.path === b.path && a.size === b.size && a.mtimeMs === b.mtimeMs;
 }
 
-export async function claudeCodeVersion(
+export async function toolVersion(
+  tool: AgentToolId,
   executable: string,
   resourcesRoot: string,
 ): Promise<string | null> {
@@ -56,7 +57,7 @@ export async function claudeCodeVersion(
     resourcesRoot,
   );
   const version = output.exitCode === 0 ? parseToolVersion(output.stdout) : null;
-  if (before && version && supportsAgentProfile("claude", version)) {
+  if (before && version && supportsAgentProfile(tool, version)) {
     // Keep it only when the file is still the one stamped before the check ran.
     const after = await fileStamp(executable);
     if (after && sameFile(after, before)) reportedVersions.set(before.path, { ...before, version });

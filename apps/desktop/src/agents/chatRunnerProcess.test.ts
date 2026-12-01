@@ -19,6 +19,7 @@ import {
   createChatRunnerProcess,
   readRunnerNodeAvailable,
   codexCheckWithTimeout,
+  openCodeRunEnvironment,
   RUNNER_KILL_GRACE_MS,
   spawnOwnedRunner,
   type ChatRunnerProcessOptions,
@@ -101,8 +102,10 @@ async function runnerFixture(
     assertMayStart: () => void = () => undefined,
     profile?: AgentLaunchProfile,
     dohcTools: RunDohcTools = "reply",
+    shell = false,
   ) =>
     runner.spawnConfiguredRunner({
+      shell,
       rootPath: root,
       runId: "run-1",
       agentName: "Nova",
@@ -891,6 +894,158 @@ describe("chat runner process", () => {
       expect(direct).toContain(`${JSON.stringify(apostrophe)}='write'`);
     },
   );
+});
+
+describe("OpenCode runs", () => {
+  const opencode = { tool: "opencode", executable: process.execPath } as const;
+  const config = (env: NodeJS.ProcessEnv) => JSON.parse(env.OPENCODE_CONFIG_CONTENT!);
+  const edit = {
+    "*": "allow",
+    ".dohc/*": "deny",
+    "*/.dohc/*": "deny",
+    ".codex/*": "deny",
+    "*/.codex/*": "deny",
+  };
+
+  it.each([false, true])(
+    "starts OpenCode as dohc's agent, which edits, replies, and runs commands only when allowed (%s)",
+    async (shell) => {
+      const { calls, checks, root, spawn } = await runnerFixture("linux");
+      await spawn("", () => undefined, opencode, "all", shell);
+      const { args, options } = calls[0]!;
+      expect(args).toEqual(["run", "--format", "json", "--agent", "dohc-run"]);
+      expect(options.env).toMatchObject({
+        OPENCODE_DISABLE_PROJECT_CONFIG: "1",
+        OPENCODE_EXPERIMENTAL_CODE_MODE: "0",
+        PWD: root,
+      });
+      expect(options.env.OPENCODE_PURE).toBeUndefined();
+      expect(options.env.OPENCODE_DB).toBeUndefined();
+      const run = config(options.env);
+      expect(run.mcp).toEqual({
+        "dohc-run": {
+          type: "local",
+          command: [
+            expect.stringMatching(/dohc-mcp$/u),
+            "--workspace",
+            root,
+            "--home",
+            join(root, "state"),
+          ],
+          cwd: expect.any(String),
+          enabled: true,
+        },
+      });
+      expect(run.lsp).toBe(shell ? undefined : false);
+      expect(run.formatter).toBe(shell ? undefined : false);
+      expect(run.agent).toEqual({
+        "dohc-run": {
+          mode: "primary",
+          disable: false,
+          permission: {
+            "*": "deny",
+            read: { "*": "allow", "mcp:*": "deny" },
+            glob: "allow",
+            grep: "allow",
+            todowrite: "allow",
+            edit,
+            bash: shell ? "allow" : "deny",
+            "dohc-run_*": "allow",
+          },
+        },
+      });
+      expect(checks).toEqual([]);
+    },
+  );
+
+  it("turns off the person's other OpenCode servers in a reply-only run, which reads and replies only and keeps no session", async () => {
+    const checks: { command: string; args: string[]; cwd: string; env: NodeJS.ProcessEnv }[] = [];
+    const { calls, root, spawn } = await runnerFixture("linux", false, "x64", {
+      runCodexCheck: async (command, args, options) => {
+        checks.push({ command, args, cwd: options.cwd, env: options.env });
+        return JSON.stringify({ mcp: { github: {}, dohc: {}, "dohc-run": {} }, agent: {} });
+      },
+    });
+    await spawn("", () => undefined, { ...opencode, arguments: ["--model", "x/y"] }, "reply");
+    expect(checks.map((check) => [check.command, check.args, check.cwd])).toEqual([
+      [process.execPath, ["debug", "config"], root],
+    ]);
+    // The check reads the settings the run reads, without the person's plugins.
+    expect(checks[0]!.env).toMatchObject({
+      OPENCODE_PURE: "1",
+      OPENCODE_DISABLE_PROJECT_CONFIG: "1",
+    });
+    const { args, options } = calls[0]!;
+    expect(args).toEqual(["run", "--format", "json", "--agent", "dohc-run"]);
+    expect(options.env).toMatchObject({ OPENCODE_PURE: "1", OPENCODE_DB: ":memory:" });
+    const run = config(options.env);
+    expect(run.mcp.github).toEqual({ enabled: false });
+    expect(run.mcp.dohc).toEqual({ enabled: false });
+    expect(run.mcp["dohc-run"].command.slice(-2)).toEqual(["--tool", "dohc_reply_to_chat"]);
+    expect(run.lsp).toBe(false);
+    expect(run.agent["dohc-run"].permission).toEqual({
+      "*": "deny",
+      read: { "*": "allow", "mcp:*": "deny" },
+      glob: "allow",
+      grep: "allow",
+      "dohc-run_*": "allow",
+    });
+  });
+
+  it.each([
+    [
+      "OpenCode can't read its settings",
+      "not json",
+      "OpenCode could not read its settings, so dohc did not start it. Run `opencode debug config` to see why.",
+    ],
+    [
+      "its settings list no servers as an object",
+      JSON.stringify({ mcp: "x" }),
+      "OpenCode did not list its MCP servers, so dohc did not start it.",
+    ],
+  ])(
+    "starts no reply-only OpenCode run when %s, and says why in the run's log",
+    async (_case, stdout, reason) => {
+      const { calls, root, spawn } = await runnerFixture("linux", false, "x64", {
+        runCodexCheck: async () => stdout,
+      });
+      await expect(spawn("", () => undefined, opencode, "reply")).rejects.toThrow(reason);
+      expect(calls).toEqual([]);
+      expect(readFileSync(join(root, "logs", "run.log"), "utf8")).toBe(`${reason}\n`);
+    },
+  );
+
+  it("keeps an OpenCode config path the workspace would supply out of the run", async () => {
+    vi.stubEnv("OPENCODE_CONFIG", "opencode.json");
+    vi.stubEnv("OPENCODE_CONFIG_DIR", "/home/me/.config/opencode");
+    try {
+      const { calls, spawn } = await runnerFixture("linux");
+      await spawn("", () => undefined, opencode, "all");
+      expect(calls[0]!.options.env.OPENCODE_CONFIG).toBeUndefined();
+      expect(calls[0]!.options.env.OPENCODE_CONFIG_DIR).toBe("/home/me/.config/opencode");
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
+  it("lets an OpenCode run edit only inside a workspace that sits within a larger Git checkout", async () => {
+    const checkout = await createTestScratch("dohc-opencode-git-");
+    mkdirSync(join(checkout, ".git"));
+    const rootPath = join(checkout, "team", "notes");
+    mkdirSync(rootPath, { recursive: true });
+    const server = {
+      cliBin: checkout,
+      platform: "linux" as const,
+      stateDir: checkout,
+      shell: false,
+    };
+    const permission = (path: string) =>
+      config(openCodeRunEnvironment({ ...server, rootPath: path, dohcTools: "all" })).agent[
+        "dohc-run"
+      ].permission.edit;
+    expect(permission(rootPath)).toEqual({ ...edit, "*": "deny", "team/notes/*": "allow" });
+    expect(permission(checkout)).toEqual(edit);
+  });
 });
 
 describe("Windows run owner", () => {

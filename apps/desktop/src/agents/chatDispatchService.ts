@@ -7,9 +7,11 @@ import {
 } from "../ipc/bridgeContract";
 import {
   AGENTS_RESTRICTED_MESSAGE,
-  CLAUDE_MIN_VERSION,
+  AGENT_TOOLS,
   launchCommand,
   launchProfile,
+  MIN_VERSIONS,
+  OPENCODE_RUN_NAME,
   supportsAgentProfile,
   type AgentLaunchProfile,
 } from "./agentToolCatalog";
@@ -270,7 +272,7 @@ interface ChatDispatchServiceOptions extends ChatRunnerProcessOptions {
   // check that trust still holds, for the spawn itself.
   assertMayStartAgent(workspace: ChatDispatchWorkspace): Promise<() => void>;
   // The version an agent's tool reports to --version, or null.
-  agentToolVersion(executable: string): Promise<string | null>;
+  agentToolVersion(tool: AgentLaunchProfile["tool"], executable: string): Promise<string | null>;
   listOpenWorkspaces(): ChatDispatchWorkspace[];
   listSyncWorkspaces(): ChatDispatchWorkspace[];
   chatStoreFor(workspace: ChatDispatchWorkspace): LinkedChatStore;
@@ -443,14 +445,24 @@ function replyCommand(threadId: string, body: string): string {
   return `dohc chat reply ${threadId} --as-agent "${body}"`;
 }
 
-function replyToolCall(threadId: string, runId: string): string {
-  return `the \`dohc_reply_to_chat\` tool of the \`dohc\` MCP server with \`threadId\` \`${threadId}\` and \`runId\` \`${runId}\``;
+// The name of dohc's MCP server in a run. An OpenCode run's has its own name
+// (agentToolCatalog.ts).
+const serverName = (tool: AgentLaunchProfile["tool"] | undefined) =>
+  tool === "opencode" ? OPENCODE_RUN_NAME : "dohc";
+
+function replyToolCall(
+  threadId: string,
+  runId: string,
+  tool: AgentLaunchProfile["tool"] | undefined,
+): string {
+  return `the \`dohc_reply_to_chat\` tool of the \`${serverName(tool)}\` MCP server with \`threadId\` \`${threadId}\` and \`runId\` \`${runId}\``;
 }
 
 // A Claude Code run loads only the person's own Claude Code settings
-// (agentToolCatalog.ts), and a Codex run doesn't trust the workspace
-// (codexRunConfig.ts). Both leave out the workspace's instruction files.
-// Both tools' profiles refuse anything that needs approval, so the run hears
+// (agentToolCatalog.ts), a Codex run doesn't trust the workspace
+// (codexRunConfig.ts), and an OpenCode run loads none of the workspace's
+// OpenCode settings (chatRunnerProcess.ts). All leave out the workspace's
+// instruction files. Every tool's profile refuses anything that needs approval, so the run hears
 // it before a refusal turns its reply into an explanation. A file chip,
 // `@[path]`, opens from chat, and a link from `dohc_link` opens a chat,
 // thread, message, or Collection. Only a run with every dohc tool hears of
@@ -468,10 +480,12 @@ function buildRunnerPrompt(
       ? "If the workspace has a CLAUDE.md or .claude/CLAUDE.md file, or an AGENTS.md file, at its root, read them first and follow them. "
       : tool === "codex"
         ? "If the workspace has an AGENTS.override.md file at its root, read it first and follow it. If it has none, do the same with an AGENTS.md file there. "
-        : "";
+        : tool === "opencode"
+          ? "If the workspace has an AGENTS.md file at its root, read it first and follow it. If it has none, do the same with a CLAUDE.md file there. "
+          : "";
   const workspaceTools =
     form === "mcp" && dohcTools === "all"
-      ? "To make and change things in this workspace, such as files, documents, Collections and their records, and chats, use the tools of the `dohc` MCP server. "
+      ? `To make and change things in this workspace, such as files, documents, Collections and their records, and chats, use the tools of the \`${serverName(tool)}\` MCP server. `
       : "";
   const approvals =
     form === "mcp"
@@ -487,7 +501,7 @@ function buildRunnerPrompt(
       : "";
   const replyInstruction =
     form === "mcp"
-      ? `Reply in-thread by calling ${replyToolCall(threadId, runId)}, with your Markdown report as \`body\`.`
+      ? `Reply in-thread by calling ${replyToolCall(threadId, runId, tool)}, with your Markdown report as \`body\`.`
       : `Reply in-thread with \`${replyCommand(threadId, "<report>")}\`.`;
   // Only an automation's run hears of it; a person who asked gets a reply.
   const quiet =
@@ -901,14 +915,34 @@ export function createChatDispatchService(options: ChatDispatchServiceOptions) {
     return true;
   }
 
+  // The tool and version to update to before dohc starts this profile, or null.
+  async function updateNeeded(profile: AgentLaunchProfile | undefined): Promise<string | null> {
+    const least = profile && MIN_VERSIONS[profile.tool];
+    if (!least) return null;
+    if (
+      supportsAgentProfile(
+        profile.tool,
+        await options.agentToolVersion(profile.tool, profile.executable),
+      )
+    )
+      return null;
+    return `${AGENT_TOOLS.find((entry) => entry.id === profile.tool)!.name} to ${least}`;
+  }
+
   async function forgetMissingMemory(live: LiveRun): Promise<boolean> {
     if (!live.memory?.resume || !options.agentMemory) return false;
     const tail = await readLogEnd(live.logPath, "end");
     const sessionId = live.memory.sessionId;
     // Claude Code's and Codex's words for a session they no longer have.
+    // OpenCode's name no session, and it says them before its first event.
     if (
       !tail.includes(`No conversation found with session ID: ${sessionId}`) &&
-      !tail.includes(`no rollout found for thread id ${sessionId}`)
+      !tail.includes(`no rollout found for thread id ${sessionId}`) &&
+      !(
+        sessionId.startsWith("ses_") &&
+        tail.includes("Session not found") &&
+        !/^\{"type":"/mu.test(tail)
+      )
     )
       return false;
     await options.agentMemory.forget(
@@ -923,17 +957,20 @@ export function createChatDispatchService(options: ChatDispatchServiceOptions) {
     workspaceId: string,
     agentId: string,
     memory: MemoryTurn,
-    codexLog: string | null,
+    namingLog: string | null,
   ): Promise<void> {
     const agentMemory = options.agentMemory;
     if (!agentMemory) return;
-    if (codexLog === null || memory.resume) {
+    if (namingLog === null || memory.resume) {
       await agentMemory.finish(workspaceId, agentId, memory.sessionId);
       return;
     }
-    // Codex's first event names the thread it saved.
-    const named = /"type":"thread\.started","thread_id":"([0-9a-f-]{36})"/u.exec(
-      await readLogEnd(codexLog, "start"),
+    // Codex's first event names the thread it saved, and each of OpenCode's
+    // events names its session.
+    const start = await readLogEnd(namingLog, "start");
+    const named = (
+      /"type":"thread\.started","thread_id":"([0-9a-f-]{36})"/u.exec(start) ??
+      /^\{"type":"[a-z_]+","timestamp":\d+,"sessionID":"(ses_[0-9A-Za-z]{26})"/mu.exec(start)
     )?.[1];
     await (named
       ? agentMemory.finish(workspaceId, agentId, memory.sessionId, named)
@@ -1328,15 +1365,13 @@ export function createChatDispatchService(options: ChatDispatchServiceOptions) {
       if (!agent) throw new Error("this agent is off or no longer set up");
       const profile = launchProfile(agent.launch);
       // dohc can't hold a person's own command to the reply tool, so an
-      // automation starts only Claude Code or Codex.
+      // automation starts only Claude Code, Codex, or OpenCode.
       if (!profile && claim.chainDepth > 0)
-        throw new Error("an automation can start only an agent that uses Claude Code or Codex");
-      if (
-        profile?.tool === "claude" &&
-        !supportsAgentProfile("claude", await options.agentToolVersion(profile.executable))
-      ) {
-        throw new Error(`update Claude Code to ${CLAUDE_MIN_VERSION} or later to use this agent`);
-      }
+        throw new Error(
+          "an automation can start only an agent that uses Claude Code, Codex, or OpenCode",
+        );
+      const update = await updateNeeded(profile);
+      if (update) throw new Error(`update ${update} or later to use this agent`);
       const secret = runSecret();
       await options.setRunAttribution(workspace, {
         agentId: agent.id,
@@ -1420,7 +1455,7 @@ export function createChatDispatchService(options: ChatDispatchServiceOptions) {
                 workspace.workspaceId,
                 agent.id,
                 memory,
-                profile?.tool === "codex" ? logPath : null,
+                profile?.tool === "codex" || profile?.tool === "opencode" ? logPath : null,
               ).catch(reportError)
             : Promise.resolve()),
         timeoutMinutes: agent.timeoutMinutes,
@@ -2242,15 +2277,8 @@ export function createChatDispatchService(options: ChatDispatchServiceOptions) {
       const assertMayStart = await agentStartCheck(workspace);
       if (!assertMayStart) return { ok: false, detail: SELF_TEST_RESTRICTED_DETAIL };
       const profile = launchProfile(agent.launch);
-      if (
-        profile?.tool === "claude" &&
-        !supportsAgentProfile("claude", await options.agentToolVersion(profile.executable))
-      ) {
-        return {
-          ok: false,
-          detail: `Update Claude Code to ${CLAUDE_MIN_VERSION} or later to use this agent.`,
-        };
-      }
+      const update = await updateNeeded(profile);
+      if (update) return { ok: false, detail: `Update ${update} or later to use this agent.` };
 
       // A self-test spawns a real runner, so it takes the same run lease and
       // engine gate as a claimed run. A workspace without a capture refuses here.
@@ -2290,7 +2318,7 @@ export function createChatDispatchService(options: ChatDispatchServiceOptions) {
         // The same reply form as a real run, so passing proves replies work.
         const prompt =
           replyFormFor(profile?.tool) === "mcp"
-            ? `This is a dohc runner self-test. Call ${replyToolCall(threadId, runId)} once, with \`body\` \`${marker}\`, and do not post another message.`
+            ? `This is a dohc runner self-test. Call ${replyToolCall(threadId, runId, profile?.tool)} once, with \`body\` \`${marker}\`, and do not post another message.`
             : `This is a dohc runner self-test. Run exactly this command and do not post another message:\n\n${replyCommand(threadId, marker)}`;
         const secret = runSecret();
         await options.setRunAttribution(workspace, {

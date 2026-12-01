@@ -29,6 +29,7 @@ import {
   launchFromCommand,
   launchProfile,
   type AgentToolsResult,
+  type ProfileTool,
 } from "../../agents/agentToolCatalog";
 import {
   agentHandle,
@@ -94,7 +95,7 @@ function validMinutes(value: string): boolean {
 }
 
 /** The tool as detection found it, such as "Codex 0.98, signed in". */
-export function toolLine(tool: "claude" | "codex", detection: AgentToolsResult | null): string {
+export function toolLine(tool: ProfileTool, detection: AgentToolsResult | null): string {
   const name = AGENT_TOOLS.find((entry) => entry.id === tool)!.name;
   const found = detection?.tools.find((entry) => entry.tool === tool);
   if (!found) return name;
@@ -943,7 +944,7 @@ export function AgentPage(props: {
                     Edits without asking
                   </span>
                 </PageRow>
-                {tool.id === "claude" ? (
+                {tool.id === "claude" || tool.id === "opencode" ? (
                   <PageRow icon={<SquareTerminal size={14} />} label="Commands">
                     <span className={VALUE}>
                       <SwitchControl
@@ -951,7 +952,9 @@ export function AgentPage(props: {
                         tooltip={
                           agent.allowShell
                             ? "Runs any command without asking"
-                            : "Runs only the commands your Claude settings allow"
+                            : tool.id === "claude"
+                              ? "Runs only the commands your Claude settings allow"
+                              : "Runs no commands"
                         }
                         checked={agent.allowShell === true}
                         onChange={(on) =>

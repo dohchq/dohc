@@ -169,7 +169,7 @@ import type { ChatThread, MomentWriteAuthor } from "@dohc/workspace-contracts/en
 import type { AppResponseUndoSelection } from "./workspaces/ownerAppResponseModeration";
 import { RECORD_NOT_FOUND } from "@dohc/automation-executor/collection-automation-run";
 import { windowsProbeOwner } from "./agents/agentProbeProcess";
-import { claudeCodeVersion, detectAgentTools } from "./agents/agentToolDetection";
+import { detectAgentTools, toolVersion } from "./agents/agentToolDetection";
 import { registerAppPreviewIpcHandlers } from "./ipc/appPreviewIpc";
 import {
   registerOwnerAppPublicationIpc,
@@ -5289,14 +5289,13 @@ const chatDispatchNotices = createChatDispatchNotices((event) => {
   sendToWorkspaceWindows(CHANNELS.chatDispatchNotices, event);
 });
 
-// Each Claude Code or Codex agent's thread in each workspace. Dispatch and
+// Each Claude Code, Codex, or OpenCode agent's thread in each workspace. Dispatch and
 // Settings share one, so a change waits for a write in progress.
 const agentMemory = createAgentMemory(() => join(stateDir(), "agent-memory.json"));
 const toolThreadStores = { env: process.env };
 const toolName = (tool: AgentTool) => AGENT_TOOLS.find((entry) => entry.id === tool)!.name;
-// A Claude Code or Codex agent's run profile, and the id its thread in this workspace is kept under.
-// Each saved Claude Code or Codex agent and the id its thread here is kept
-// under. Any other memory record holds no thread.
+// Each saved Claude Code, Codex, or OpenCode agent and the id its thread here
+// is kept under. Any other memory record holds no thread.
 async function threadKeepers(rootPath: string): Promise<Map<string, string>> {
   const { agents } = (await readCachedUserSettingsFile(stateDir())).settings;
   return new Map(
@@ -5309,7 +5308,8 @@ async function threadKeepers(rootPath: string): Promise<Map<string, string>> {
 async function toolThreadAgent(agentId: string, rootPath: string) {
   const agent = (await readCachedUserSettingsFile(stateDir())).settings.agents[agentId];
   const profile = agent?.launch ? launchProfile(agent.launch) : undefined;
-  if (!agent || !profile) throw new Error("This agent no longer runs with Claude Code or Codex.");
+  if (!agent || !profile)
+    throw new Error("This agent no longer runs with Claude Code, Codex, or OpenCode.");
   return { profile, memoryId: agentMemoryId(agent.memory, profile, rootPath) };
 }
 
@@ -5341,7 +5341,7 @@ const chatDispatchService = createChatDispatchService({
     listAgents((await readCachedUserSettingsFile(stateDir())).settings),
   readRunLogKeepDays: async () => runLogKeepDays(await readCachedUserSettingsFile(stateDir())),
   agentMemory,
-  agentToolVersion: (executable) => claudeCodeVersion(executable, resourcesBasePath()),
+  agentToolVersion: (tool, executable) => toolVersion(tool, executable, resourcesBasePath()),
   stateDir,
   appRoot: desktopPackageRootInDev,
   isPackaged: () => app.isPackaged,

@@ -1,6 +1,6 @@
 import { useEffect, useId, useRef, useState } from "react";
 import { MessagesSquare, Plus, Search } from "lucide-react";
-import { AGENT_TOOLS } from "../../agents/agentToolCatalog";
+import { AGENT_TOOLS, type ProfileTool } from "../../agents/agentToolCatalog";
 import type { Agent } from "../../settings/userSettings";
 import { bridge } from "../bridge";
 import { ipcErrorMessage } from "../ipcError";
@@ -14,9 +14,9 @@ import { useWorkspaceSession } from "../workspace/workspaceSession";
 import { THREAD_ROW, moveInRadioGroup, type T3CodeThreadChoice } from "./T3CodeThread";
 
 // The thread an agent dohc starts continues in each workspace: a conversation
-// in Claude Code or Codex in the workspace's folder.
+// in Claude Code, Codex, or OpenCode in the workspace's folder.
 
-export type ToolThreadTool = "claude" | "codex";
+export type ToolThreadTool = ProfileTool;
 export type ToolThreadChoice = T3CodeThreadChoice;
 
 const SEARCH_REST_MS = 250;
@@ -271,7 +271,7 @@ function ChangeToolThreadDialog(props: {
   );
 }
 
-/** The Thread row of a Claude Code or Codex agent's page, for the open workspace. */
+/** The Thread row of a Claude Code, Codex, or OpenCode agent's page, for the open workspace. */
 export function ToolThreadRow(props: {
   workspaceId: string;
   agent: Agent;

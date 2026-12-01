@@ -3,12 +3,14 @@ import { open, readdir, readFile, realpath, stat } from "node:fs/promises";
 import { promisify } from "node:util";
 import { homedir } from "node:os";
 import { isAbsolute, join, resolve } from "node:path";
+import { DatabaseSync } from "node:sqlite";
+import { ToolSessionId, type ProfileTool } from "./agentToolCatalog";
 
-// Claude Code's and Codex's conversations in one workspace folder, read from
-// each tool's own store on this computer. Neither tool documents its store,
-// so this can break when a tool changes it (ADR 0015).
+// Claude Code's, Codex's and OpenCode's conversations in one workspace folder,
+// read from each tool's own store on this computer. No tool documents its
+// store, so this can break when a tool changes it (ADR 0015).
 
-export type AgentTool = "claude" | "codex";
+export type AgentTool = ProfileTool;
 export type ToolThread = { id: string; title: string; updatedAt: string };
 // `limit` is how many Codex conversations the list read before it stopped, or
 // null when it read every one it needed.
@@ -29,7 +31,7 @@ export interface ToolStores {
 
 // The tool's own folder, as its runs find it. Null when the variable is
 // relative, because the tool resolves it against the workspace.
-function toolHome(tool: AgentTool, stores: ToolStores): string | null {
+function toolHome(tool: "claude" | "codex", stores: ToolStores): string | null {
   const name = tool === "claude" ? "CLAUDE_CONFIG_DIR" : "CODEX_HOME";
   const set = stores.env[name];
   if (set) return isAbsolute(set) ? set : null;
@@ -239,6 +241,64 @@ async function codexThread(
   };
 }
 
+// OpenCode's database, as its runs find it. Null when it keeps none, or
+// when a relative path would be read from the workspace.
+function openCodeDatabase(stores: ToolStores): string | null {
+  const { OPENCODE_DB: set, XDG_DATA_HOME: dataHome } = stores.env;
+  if (set === ":memory:" || (dataHome && !isAbsolute(dataHome))) return null;
+  const data = join(dataHome || join(stores.home ?? homedir(), ".local", "share"), "opencode");
+  return set ? (isAbsolute(set) ? set : join(data, set)) : join(data, "opencode.db");
+}
+
+const OPENCODE_DEFAULT_TITLE = /^New session - \d{4}-/u;
+
+// OpenCode's conversations in this folder, newest first, or the one with `id`.
+// A conversation started in OpenCode's own window keeps no rules of its own,
+// unlike one `opencode run` or another host such as T3 Code started, and is
+// on this computer rather than in a workspace OpenCode syncs.
+function openCodeThreads(
+  stores: ToolStores,
+  forms: Set<string>,
+  startedInTool: boolean,
+  id?: string,
+): ToolThread[] {
+  const path = openCodeDatabase(stores);
+  if (path === null) return [];
+  let rows: Record<string, unknown>[];
+  try {
+    const db = new DatabaseSync(path, { readOnly: true, timeout: 500 });
+    try {
+      rows = db
+        .prepare(
+          `SELECT id, title, directory, time_updated, permission, workspace_id FROM session
+           WHERE parent_id IS NULL AND time_archived IS NULL ${id ? "AND id = ?" : ""}
+           ORDER BY time_updated DESC`,
+        )
+        .all(...(id ? [id] : []));
+    } finally {
+      db.close();
+    }
+  } catch {
+    return [];
+  }
+  return rows.flatMap((row) => {
+    if (
+      !ToolSessionId.safeParse(row.id).success ||
+      typeof row.directory !== "string" ||
+      typeof row.time_updated !== "number" ||
+      !forms.has(folded(row.directory)) ||
+      (startedInTool && (row.permission !== null || row.workspace_id !== null))
+    )
+      return [];
+    const updated = new Date(row.time_updated);
+    const title =
+      typeof row.title === "string" && row.title.trim() && !OPENCODE_DEFAULT_TITLE.test(row.title)
+        ? row.title
+        : updated.toLocaleString();
+    return [{ id: row.id as string, title: oneLine(title), updatedAt: updated.toISOString() }];
+  });
+}
+
 /**
  * The conversations a person started in the tool's own window in this
  * folder, newest first. Those another host runs, such as T3 Code, and those
@@ -250,10 +310,17 @@ export async function listToolThreads(
   stores: ToolStores,
   options: { titleContains?: string; held: ReadonlySet<string> },
 ): Promise<ToolThreadList> {
-  const home = toolHome(tool, stores);
-  if (home === null) return { threads: [], limit: null };
   const forms = await folderForms(rootPath);
   const wanted = options.titleContains?.toLowerCase();
+  if (tool === "opencode") {
+    const threads = openCodeThreads(stores, forms, true).filter(
+      (thread) =>
+        !options.held.has(thread.id) && (!wanted || thread.title.toLowerCase().includes(wanted)),
+    );
+    return { threads: threads.slice(0, SHOWN), limit: null };
+  }
+  const home = toolHome(tool, stores);
+  if (home === null) return { threads: [], limit: null };
   const found: ToolThread[] = [];
   const keep = (thread: ToolThread | null) => {
     if (
@@ -300,6 +367,10 @@ export async function findToolThread(
   stores: ToolStores,
   startedInTool: boolean,
 ): Promise<ToolThread | null> {
+  if (tool === "opencode")
+    return id.startsWith("ses_")
+      ? (openCodeThreads(stores, await folderForms(rootPath), startedInTool, id)[0] ?? null)
+      : null;
   if (!UUID.test(id)) return null;
   const home = toolHome(tool, stores);
   if (home === null) return null;
