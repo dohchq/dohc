@@ -112,6 +112,7 @@ import { guardRelayResponses } from "./relayResponseStanding";
 import { checkReaderConfig } from "./readerConfig";
 import { admitBodySequenceNotes } from "@dohc/ydoc-projection/live-journal-validation";
 import { BODY_SEQUENCE_SETTING, bodySequenceNotesAdmitted } from "./bodySequenceSetting";
+import { vouchesForFormatTwoNotes } from "./formatTwoVouch";
 import { startServiceLiveHost, deleteConfiguredServiceWorkspaceRoots } from "./serviceLiveHost";
 import { startEngineProjection } from "./engineProjection";
 import { parseNamedLiveConfig } from "./namedLiveConfig";
@@ -689,6 +690,7 @@ const automationReplication = automationReplicaKey
       storage,
       prefix: AUTOMATION_REPLICA_BEARER_PREFIX,
       activity: discussionActivity,
+      formatTwoNotes: vouchesForFormatTwoNotes(),
       authorize: (input) =>
         authorizeAutomationReplication(storage, { ...automationReplicaKey, ...input }),
       lookupUserDisplayName: (userId) => lookupUserDisplayName(userId),
@@ -711,6 +713,7 @@ const serviceReplication =
           storage,
           prefix: "dohc-service-v1.",
           hostedFeed: true,
+          formatTwoNotes: vouchesForFormatTwoNotes(),
           activity: discussionActivity,
           authorize: (input) =>
             authorizeServiceHostReplication(storage, { ...credential, ...input }),
