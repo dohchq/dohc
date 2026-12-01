@@ -31,6 +31,7 @@ struct AcceptedRead {
     namespace: String,
     doc: Ydoc,
     charged: usize,
+    paid: bool,
 }
 
 impl<'a> PublicationReader<'a> {
@@ -38,6 +39,13 @@ impl<'a> PublicationReader<'a> {
         Self {
             conn: tx,
             last: None,
+        }
+    }
+
+    /// Starts the next operation, whose references pay for the accepted state again.
+    pub fn next_operation(&mut self) {
+        if let Some(read) = &mut self.last {
+            read.paid = false;
         }
     }
 
@@ -97,14 +105,15 @@ fn prove(
     let mut budget_exhausted = false;
     let proof = (|| -> Result<bool, OwnerOutboxError> {
         let read = match last.take() {
-            Some(read) if read.key == *key => {
-                // Charge what the first read charged, so the configured budget
-                // refuses exactly where reading the same snapshot again would.
-                if read.charged > *remaining {
-                    budget_exhausted = true;
-                    return Err(OwnerOutboxError::Frozen);
+            Some(mut read) if read.key == *key => {
+                if !read.paid {
+                    if read.charged > *remaining {
+                        budget_exhausted = true;
+                        return Err(OwnerOutboxError::Frozen);
+                    }
+                    *remaining -= read.charged;
+                    read.paid = true;
                 }
-                *remaining -= read.charged;
                 read
             }
             other => {
@@ -118,6 +127,7 @@ fn prove(
                     namespace,
                     doc,
                     charged: before - *remaining,
+                    paid: true,
                 }
             }
         };

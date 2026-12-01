@@ -180,6 +180,7 @@ pub fn owner_publication_prefix(
         let mut reader = PublicationReader::new(&read_tx);
         let mut remaining = max_read_bytes;
         for (allowed_ops, op) in ops.iter().enumerate() {
+            reader.next_operation();
             if op.workspace_id != workspace {
                 return Err(SyncError::InvalidInput {
                     reason: "queued owner workspace differs",
