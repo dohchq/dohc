@@ -1326,7 +1326,12 @@ impl ActorHandle {
                     dohc_engine_domain::merge_removals_in(conn, &workspace_id)?,
                 ))
             })?;
-            Ok((recoveries, holds, still_outside(store, cache, outside), removals))
+            Ok((
+                recoveries,
+                holds,
+                still_outside(store, cache, outside),
+                removals,
+            ))
         })
         .await
     }

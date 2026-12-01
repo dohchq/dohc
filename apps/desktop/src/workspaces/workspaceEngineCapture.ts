@@ -5782,7 +5782,7 @@ export function createWorkspaceEngineCapture(
       let updatesSettled = 0;
       let changedOutside = false;
       let takingOutsideWrite = false;
-      let takenOutsideSha: string | null = null;
+      let takenOutside: { sha: string | null; updates: number } | null = null;
       let lastKnownDiskSha: string | null = null;
       let changedOutsideProbed = false;
       // Capture keeps a note's unsaved text in History when it records an
@@ -6990,10 +6990,16 @@ export function createWorkspaceEngineCapture(
           takingOutsideWrite = true;
           void (async () => {
             const disk = await digestSettledFile(rootPath, input.path);
-            if (disk.kind === "sha256" && disk.sha256 === takenOutsideSha) return true;
+            if (
+              disk.kind === "sha256" &&
+              takenOutside?.sha === disk.sha256 &&
+              takenOutside.updates === updatesSeen
+            )
+              return true;
+            const updates = updatesSeen;
             const take = await engine.takeOutsideChange?.(input.path);
             if (!take || take.status === "kept") return false;
-            takenOutsideSha = take.fileSha256;
+            takenOutside = { sha: take.fileSha256, updates };
             if (take.status === "taken") options.onOutsideChangeTaken?.();
             return true;
           })()

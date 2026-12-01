@@ -87,7 +87,7 @@ impl ActorHandle {
                 Ok(_) => return kept,
                 Err(error) => return Ok(Err(error)),
             };
-            let Ok(PublicationTarget::Bytes(bytes)) = read_publication_target(&root, &path) else {
+            let PublicationTarget::Bytes(bytes) = read_publication_target(&root, &path)? else {
                 return kept;
             };
             if bytes.len() as u64 > MAX_CAPTURE_TEXT_BYTES {
@@ -118,7 +118,11 @@ impl ActorHandle {
             if shown == text {
                 return Ok(Ok((OutsideChangeTake::Unchanged, Some(sha))));
             }
-            if descriptor.native_unsettled || shown != head.text || doc.has_reader_source() {
+            if descriptor.native_unsettled
+                || descriptor.pending_bytes != 0
+                || shown != head.text
+                || doc.has_reader_source()
+            {
                 return kept;
             }
             let Ok(mut update) =
@@ -151,7 +155,10 @@ impl ActorHandle {
                     person_edit: false,
                     binding: descriptor.binding,
                     expected_revision: Some(descriptor.revision),
-                    append_key: format!("outside-change:{path}:{sha}"),
+                    append_key: format!(
+                        "outside-change:{}",
+                        hex_sha256(format!("{sha}:{}:{path}", descriptor.revision).as_bytes())
+                    ),
                     update,
                     now_ms,
                     agent_declaration: None,

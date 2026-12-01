@@ -464,12 +464,18 @@ async fn an_outside_save_is_kept_when_the_file_lacks_the_notes_text() {
             })
             .unwrap();
     };
-    let typed = |store: &mut EngineStore, _: &str| {
+    let typed_with = |store: &mut EngineStore, undone: bool| {
         let key = DocKey::new("ws", "main", "object").unwrap();
         let doc = store
             .read_with(|conn| dohc_engine_collab::load_doc_in(conn, &key))
             .unwrap();
-        let update = doc.richdoc_append_paragraph("OWNER-1");
+        let update = if undone {
+            let typed = doc.richdoc_keystroke(0, 0, 0, "x").unwrap();
+            let erased = doc.richdoc_keystroke(0, 0, 1, "").unwrap();
+            dohc_engine_collab::merge_updates(&[typed, erased]).unwrap()
+        } else {
+            doc.richdoc_append_paragraph("OWNER-1")
+        };
         let binding = store
             .read_with(|conn| {
                 dohc_engine_collab::owner_outbox::draft::descriptor_for_key_in(conn, &key)
@@ -483,11 +489,14 @@ async fn an_outside_save_is_kept_when_the_file_lacks_the_notes_text() {
             })
             .unwrap();
     };
+    let typed = |store: &mut EngineStore, _: &str| typed_with(store, false);
+    let unsent = |store: &mut EngineStore, _: &str| typed_with(store, true);
     let none = |_: &mut EngineStore, _: &str| {};
     let pending: &dyn Fn(&mut EngineStore, &str) = &pending;
     let setups = [
         ("pending write", pending),
         ("typed draft", &typed),
+        ("typed and erased, unsent", &unsent),
         ("other bytes", &none),
     ];
     for (case, setup) in setups {

@@ -52,7 +52,7 @@ impl EngineService {
             .await
             .map_err(map_runtime)?
         else {
-            return Ok(json!({ "status": OutsideChangeTake::Kept }));
+            return Ok(json!({ "status": OutsideChangeTake::Kept, "fileSha256": null }));
         };
         let key = DocKey::new(&open.workspace_id, version, object)
             .map_err(|error| map_runtime(error.into()))?;

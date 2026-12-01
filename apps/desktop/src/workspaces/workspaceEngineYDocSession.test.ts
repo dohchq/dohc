@@ -1000,15 +1000,27 @@ it.each(["taken", "kept"] as const)(
         await vi.waitFor(() => expect(onChangedOutside).toHaveBeenCalledExactlyOnceWith(false));
         capture.noteWriteDeferred(PATH);
       } else {
+        const settled = () => new Promise<void>((resolve) => setImmediate(resolve));
         await vi.waitFor(() => expect(outsideTaken).toBe(1));
+        await settled();
         await writeFile(join(root, PATH), "# Solo\n\nA second agent edit.\n", "utf8");
-        await vi.waitFor(() => {
-          capture.noteWriteDeferred(PATH);
-          expect(outsideTaken).toBe(2);
-        });
+        capture.noteWriteDeferred(PATH);
+        await vi.waitFor(() => expect(outsideTaken).toBe(2));
+        await settled();
+        // The owner types, then the agent saves the bytes it saved before.
+        const editor = mirrorEditor(session);
+        typeIntoBody(editor, "Typed in dohc.");
+        editor.destroy();
+        await session.settleNow();
+        await vi.waitFor(async () =>
+          expect(await readFile(join(root, PATH), "utf8")).toContain("Typed in dohc."),
+        );
+        await writeFile(join(root, PATH), "# Solo\n\nA second agent edit.\n", "utf8");
+        capture.noteWriteDeferred(PATH);
+        await vi.waitFor(() => expect(outsideTaken).toBe(3));
         expect(onChangedOutside).not.toHaveBeenCalled();
       }
-      expect(methodCount("ydoc.takeOutsideChange")).toBe(answer === "kept" ? 1 : 2);
+      expect(methodCount("ydoc.takeOutsideChange")).toBe(answer === "kept" ? 1 : 3);
     } finally {
       await session.close().catch(() => undefined);
     }
