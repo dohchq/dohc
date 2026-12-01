@@ -234,6 +234,10 @@ function fakeExecutor(
         gone: 0,
       };
     },
+    applySharedChange: async (input) => {
+      asked.push(["apply", input]);
+      return { status: "applied", recordPath: "Budget/rent.md", field: "Paid", shared: "pending" };
+    },
     removePendingRestore: async (id) => {
       asked.push(["releaseRestore", id]);
     },
@@ -1344,6 +1348,15 @@ describe("the owner's routes to the server's runs", () => {
     expect(
       await call(OWNER, "undo", { automationId: PRESSED, claimId: "claim-1", deletes: null }),
     ).toMatchObject({ status: 200, body: { ok: true, status: "undone", reverted: 1 } });
+    const change = { automationId: PRESSED, claimId: "claim-1", recordId: "rec-1", field: "Paid" };
+    expect(await call(OWNER, "apply", change)).toMatchObject({
+      status: 200,
+      body: { ok: true, status: "applied", field: "Paid", shared: "pending" },
+    });
+    expect(await call(OWNER, "apply", { ...change, field: "" })).toMatchObject({ status: 400 });
+    expect(await call(OWNER, "apply", { ...change, field: " Paid " })).toMatchObject({
+      status: 200,
+    });
     const definitions = [
       { collectionPath: "Budget", id: "pay", definitionHash: "0123456789abcdef" },
     ];
@@ -1371,6 +1384,12 @@ describe("the owner's routes to the server's runs", () => {
       ["retry", { automationId: PRESSED, claimId: "claim-1", startOver: false }, true],
       "sync",
       ["undo", { automationId: PRESSED, claimId: "claim-1", deletes: null }],
+      "sync",
+      "sync",
+      ["apply", change],
+      "sync",
+      "sync",
+      ["apply", { ...change, field: " Paid " }],
       "sync",
       "sync",
       ["restore", definitions, false],
@@ -1401,6 +1420,12 @@ describe("the owner's routes to the server's runs", () => {
     for (const attempt of [
       await call("ana", "holds"),
       await call("ana", "undo", { automationId: PRESSED, claimId: "claim-1", deletes: null }),
+      await call("ana", "apply", {
+        automationId: PRESSED,
+        claimId: "claim-1",
+        recordId: "rec-1",
+        field: "Paid",
+      }),
       await call(OWNER, "holds", undefined, { headers: { cookie: "session=1" } }),
     ])
       expect(attempt).toEqual(none);

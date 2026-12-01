@@ -322,7 +322,7 @@ const ignoreError = () => undefined;
 function Panel(props: {
   workspaceId?: string;
   table?: AutomationTable;
-  onRunUndone?: () => void;
+  onRunChangedRecords?: () => void;
   fields?: FieldDefinition[];
   focus?: AutomationFocus | null;
   onNotice?: (message: string, undo?: () => void) => void;
@@ -345,7 +345,7 @@ function Panel(props: {
       workspaceId={workspaceId}
       collectionPath="Tasks"
       table={props.table}
-      onRunUndone={props.onRunUndone}
+      onRunChangedRecords={props.onRunChangedRecords}
       automations={automations}
       fields={props.fields ?? FIELDS}
       focus={props.focus ?? null}
@@ -1416,6 +1416,99 @@ describe("an automation's runs", () => {
       expect(screen.queryByRole("dialog")).toBeNull();
     },
   );
+
+  it("applies a server run's change the shared file did not accept, as the person, and says why it refuses", async () => {
+    const change = {
+      kind: "field" as const,
+      recordId: "rec_1",
+      path: "Tasks/Plan.md",
+      field: "Note",
+      before: "a",
+      after: "b",
+      sharedFileUpdateState: "not-accepted" as const,
+    };
+    const refused = run({
+      sharedSettlementNotAccepted: true,
+      writes: [
+        { ...change, after: "first" },
+        change,
+        { ...change, field: "Done", sharedFileUpdateState: "settled" as const },
+      ],
+    });
+    const { bridge } = makeBridge(read([summary(stamp)]), [refused], { serverRuns: [refused] });
+    const applyAutomationChange = vi
+      .fn()
+      .mockResolvedValueOnce({
+        status: "refused",
+        reason: "Note on Plan.md changed after this run. dohc left it as it is.",
+      })
+      .mockResolvedValueOnce({
+        status: "applied",
+        recordPath: "Tasks/Plan.md",
+        field: "Note",
+        shared: "pending",
+      });
+    vi.stubGlobal("dohcDesktop", { ...bridge, applyAutomationChange });
+    const onNotice = vi.fn();
+    const onError = vi.fn();
+    const onRunChangedRecords = vi.fn();
+    const user = userEvent.setup();
+    render(
+      <Panel
+        focus={{ automationId: "collection:Tasks#stamp", run: null, seq: 1 }}
+        onNotice={onNotice}
+        onError={onError}
+        onRunChangedRecords={onRunChangedRecords}
+      />,
+    );
+
+    const local = await screen.findByTestId("automation-run-atc_1");
+    await user.click(within(local).getByRole("button", { name: "Show 3 changes" }));
+    expect(within(local).queryByRole("button", { name: "Apply saved change" })).toBeNull();
+    const row = screen.getByTestId("automation-run-server-atc_1");
+    await user.click(within(row).getByRole("button", { name: "Show 3 changes" }));
+    expect(within(row).getAllByRole("button", { name: "Apply saved change" })).toHaveLength(1);
+    expect(row.textContent).toContain("Done: a → b · Accepted by the shared host");
+
+    await user.click(within(row).getByRole("button", { name: "Apply saved change" }));
+    await waitFor(() =>
+      expect(onError).toHaveBeenCalledWith(
+        "Note on Plan.md changed after this run. dohc left it as it is.",
+        expect.any(Error),
+      ),
+    );
+    expect(onRunChangedRecords).not.toHaveBeenCalled();
+
+    bridge.listServerAutomationRuns.mockResolvedValue({
+      runs: [
+        {
+          ...refused,
+          sharedSettlementNotAccepted: false,
+          sharedSettlementPending: true,
+          writes: [refused.writes[0]!, { ...change, applied: "pending" }, refused.writes[2]!],
+        },
+      ],
+      next: null,
+    });
+    await user.click(within(row).getByRole("button", { name: "Apply saved change" }));
+    expect(applyAutomationChange).toHaveBeenLastCalledWith({
+      workspaceId: "ws-1",
+      automationId: "collection:Tasks#stamp",
+      claimId: "atc_1",
+      recordId: "rec_1",
+      field: "Note",
+    });
+    await waitFor(() =>
+      expect(onNotice).toHaveBeenCalledWith(
+        "Applied Note to Plan. The shared host has not accepted it yet.",
+      ),
+    );
+    expect(onRunChangedRecords).toHaveBeenCalledOnce();
+    await waitFor(() =>
+      expect(row.textContent).toContain("Note: a → b · Applied by you · Awaiting the shared host"),
+    );
+    expect(within(row).queryByRole("button", { name: "Apply saved change" })).toBeNull();
+  });
 
   it("never shows one automation's server runs under another", async () => {
     const onServer = run({ ...failed, claimId: "atc_server" });

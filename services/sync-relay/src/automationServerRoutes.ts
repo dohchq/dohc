@@ -1,6 +1,7 @@
 import { jsonResponse, readBoundedJson, type TokenBucketLimiter } from "@dohc/service-http";
 import type {
   KeptAutomationField,
+  CollectionAutomationApply,
   CollectionAutomationHold,
   CollectionAutomationRetry,
   CollectionAutomationRun,
@@ -17,7 +18,7 @@ export const AUTOMATION_SERVER_MAX_BODY_BYTES = 256 * 1024;
 const MAX_RESTORE_DEFINITIONS = 2_000;
 const AUTOMATION_ID_MAX_CHARS = 4_096;
 
-const ACTIONS = ["runs", "retry", "undo", "restore", "holds", "allow"] as const;
+const ACTIONS = ["runs", "retry", "undo", "apply", "restore", "holds", "allow"] as const;
 
 export type AutomationServerRoute = {
   route: "automation-server";
@@ -74,6 +75,10 @@ export interface ServerRuns {
     scope: OwnerScope,
     input: { automationId: string; claimId: string; deletes: DatasetUndoConfirmed | null },
   ): Promise<CollectionAutomationUndo>;
+  apply(
+    scope: OwnerScope,
+    input: { automationId: string; claimId: string; recordId: string; field: string },
+  ): Promise<CollectionAutomationApply>;
   /** Stop and restore's pass over the runs of these definitions; see CollectionAutomations.undoRunsOf. */
   restore(
     scope: OwnerScope,
@@ -165,6 +170,18 @@ export function createAutomationServerRoutes(
           200,
         );
       }
+      case "apply":
+        return jsonResponse(
+          {
+            ok: true,
+            ...(await server.apply(scope, {
+              ...claimOf(body),
+              recordId: line(body.recordId, 256, "recordId"),
+              field: fieldName(body.field),
+            })),
+          },
+          200,
+        );
       case "restore":
         if (typeof body.again !== "boolean") throw badRequest("again must be true or false");
         return jsonResponse(
@@ -267,6 +284,12 @@ function definitionHash(value: unknown): string {
 
 function line(value: unknown, maxChars: number, name: string): string {
   if (!isNoticeLine(value, maxChars)) throw badRequest(`${name} is invalid`);
+  return value;
+}
+
+function fieldName(value: unknown): string {
+  if (typeof value !== "string" || value.length === 0 || value.length > 1_024)
+    throw badRequest("field is invalid");
   return value;
 }
 

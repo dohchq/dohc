@@ -1402,6 +1402,102 @@ describe("executeCli", () => {
     });
   });
 
+  it("shows which server run changes a shared file did not accept, and applies one", async () => {
+    const change = {
+      kind: "field" as const,
+      recordId: "rec_1",
+      path: "tasks/one.md",
+      field: "Done",
+      before: null,
+      after: "yes",
+    };
+    const server = async () => ({
+      ok: true,
+      run: {
+        run: "atc_1",
+        state: "done" as const,
+        error: null,
+        createdAtMs: Date.UTC(2026, 8, 27, 9),
+        updatedAtMs: Date.UTC(2026, 8, 27, 9),
+        trigger: {
+          kind: "changed" as const,
+          recordId: "rec_1",
+          by: "human" as const,
+          sharedAuthor: null,
+          depth: 0,
+        },
+        definitionChanged: false,
+        neverStarted: false,
+        chainStopped: false,
+        undone: false,
+        server: true as const,
+        changes: [
+          { ...change, after: "no", state: "not-accepted" as const },
+          { ...change, state: "not-accepted" as const },
+          { ...change, field: "Note", state: "not-accepted" as const, applied: "settled" as const },
+          { ...change, field: "Due", state: "pending" as const },
+        ],
+      },
+    });
+    expect(
+      (
+        await executeCli({
+          argv: ["automation", "run", "tasks", "stamp", "atc_1", "--server"],
+          env: {},
+          request: server,
+        })
+      ).stdout.split("\n"),
+    ).toEqual([
+      "atc_1 · 2026-09-27T09:00:00.000Z · done",
+      "trigger: record changed · record rec_1 · by human",
+      'set Done on tasks/one.md: null -> "no" · the shared file did not accept it',
+      'set Done on tasks/one.md: null -> "yes" · the shared file did not accept it · record rec_1',
+      'set Note on tasks/one.md: null -> "yes" · applied again',
+      'set Due on tasks/one.md: null -> "yes" · waiting for the shared host',
+      "",
+    ]);
+
+    const apply = vi.fn(async () => ({
+      ok: true,
+      status: "applied",
+      recordPath: "tasks/one.md",
+      field: "Done",
+      shared: "pending",
+    }));
+    expect(
+      await executeCli({
+        argv: ["automation", "apply", "tasks", "stamp", "atc_1", "rec_1", "Done"],
+        cwd: "/workspace",
+        env: {},
+        request: apply,
+      }),
+    ).toEqual({
+      exitCode: 0,
+      stderr: "",
+      stdout: "Applied Done to tasks/one.md. The shared host has not accepted it yet.\n",
+    });
+    expect(apply).toHaveBeenCalledWith({
+      protocolVersion: CLI_PROTOCOL_VERSION,
+      verb: "automationApply",
+      args: {
+        cwd: WORKSPACE,
+        actor: "human",
+        path: "tasks",
+        automation: "stamp",
+        run: "atc_1",
+        recordId: "rec_1",
+        field: "Done",
+      },
+    });
+    expect(
+      await executeCli({
+        argv: ["automation", "apply", "tasks", "stamp", "atc_1", "rec_1"],
+        env: {},
+        request: apply,
+      }),
+    ).toMatchObject({ exitCode: 1, stdout: "" });
+  });
+
   it("presses a button, prints the run it started, and exits with the actions to confirm", async () => {
     const send = vi.fn(async (request: CliRequestWithoutToken) =>
       request.verb === "automationPress" && request.args.confirm.includes("sendInvoice")

@@ -1330,6 +1330,10 @@ const LISTED_CAPABILITIES = {
         "Run records and retries belong to the host holding the runs. Shared profiles omit them.",
     },
   ),
+  "automation.run.apply": capability(
+    "Apply again a change a server automation saved when a shared file did not accept it.",
+    { ipc: [], mcp: {} },
+  ),
   "automation.button.press": capability(
     "Press a Button field on one record, as a person clicks it in dohc.",
     {

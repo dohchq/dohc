@@ -22,7 +22,8 @@ import { useRequestSequence } from "../useRequestSequence";
 // unless it failed before it started, and a run that changed records offers
 // Undo. The run a notice opens shows first, marked, when no page shown holds it.
 // Undo of a run that added dataset records first says what it will delete and
-// keep, and asks which delete to use where several qualify.
+// keep, and asks which delete to use where several qualify. A server run's
+// change that a shared file did not accept offers Apply saved change.
 
 type Run = Extract<ListCollectionAutomationRunsResult, { status: "listed" }>["runs"][number];
 type RunWrite = Run["writes"][number];
@@ -324,6 +325,9 @@ function RunRow(props: {
   onRetry: () => void;
   onUndo: () => void;
   undoing: boolean;
+  onApply: (change: { recordId: string; field: string }) => void;
+  applying: string | null;
+  applyBusy: boolean;
   /** The run a notice opened: marked, scrolled to, and its changes shown. */
   opened: boolean;
 }) {
@@ -333,6 +337,13 @@ function RunRow(props: {
   useEffect(() => {
     if (props.opened) row.current?.scrollIntoView({ block: "nearest" });
   }, [props.opened]);
+  const lastChange = new Map(
+    run.writes.flatMap((write, index) =>
+      write.kind === "field"
+        ? [[JSON.stringify([write.recordId, write.field]), index] as const]
+        : [],
+    ),
+  );
   const canRetry =
     run.undoUnfinished ||
     (run.state === "failed" && !run.neverStarted && !run.undone && !run.unsentChangesLost);
@@ -431,17 +442,44 @@ function RunRow(props: {
       ) : null}
       {open ? (
         <ul className="m-0 mt-1.5 list-none space-y-0.5 pl-5">
-          {run.writes.map((write, index) => (
-            <li key={index} className="break-words text-[12px] leading-snug text-muted">
-              {writeText(write)}
-              {write.unconfirmed && run.state !== "running" && run.state !== "pending"
-                ? " · May not be saved"
-                : null}
-              {write.kind === "field" && settlementText(write.sharedFileUpdateState)
-                ? ` · ${settlementText(write.sharedFileUpdateState)}`
-                : null}
-            </li>
-          ))}
+          {run.writes.map((write, index) => {
+            const change =
+              write.kind === "field" ? JSON.stringify([write.recordId, write.field]) : null;
+            const applicable =
+              props.onServer &&
+              !run.undone &&
+              write.kind === "field" &&
+              change !== null &&
+              lastChange.get(change) === index &&
+              (write.applied ?? write.sharedFileUpdateState) === "not-accepted";
+            return (
+              <li key={index} className="break-words text-[12px] leading-snug text-muted">
+                {writeText(write)}
+                {write.unconfirmed && run.state !== "running" && run.state !== "pending"
+                  ? " · May not be saved"
+                  : null}
+                {write.kind === "field"
+                  ? [
+                      write.applied && "Applied by you",
+                      settlementText(write.applied ?? write.sharedFileUpdateState),
+                    ]
+                      .filter(Boolean)
+                      .map((text) => ` · ${text}`)
+                  : null}
+                {applicable && write.kind === "field" ? (
+                  <SecondaryButton
+                    size="compact"
+                    className="ml-1.5"
+                    disabled={props.applyBusy || props.undoing}
+                    aria-busy={props.applying === change}
+                    onClick={() => props.onApply({ recordId: write.recordId, field: write.field })}
+                  >
+                    {props.applying === change ? "Applying…" : "Apply saved change"}
+                  </SecondaryButton>
+                ) : null}
+              </li>
+            );
+          })}
           {run.reversals?.map((write) => (
             <li
               key={JSON.stringify([write.recordId, write.field])}
@@ -466,8 +504,8 @@ export function AutomationRuns(props: {
   onRetry: (target: { automationId: string; claimId: string; onServer: boolean }) => void;
   onError: (fallback: string, error: unknown, retry?: (() => void) | null) => void;
   onNotice: (message: string) => void;
-  /** A server run's Undo changed records. A local Undo tells every window itself. */
-  onUndone?: () => void;
+  /** A server run's Undo or Apply changed records. A local Undo tells every window itself. */
+  onRecordsChanged?: () => void;
 }) {
   const { workspaceId, automationId, onError, onNotice } = props;
   const opened = props.run ?? null;
@@ -493,6 +531,7 @@ export function AutomationRuns(props: {
   const serverOpenedGone = useRef(false);
   const [loadingOlder, setLoadingOlder] = useState(false);
   const [undoing, setUndoing] = useState<string | null>(null);
+  const [applying, setApplying] = useState<{ claimId: string; change: string } | null>(null);
   // Runs a person undid or tried again here. A refresh reads each again when
   // the newest page does not hold it, so a row further down stays current.
   const touched = useRef(new Set<string>());
@@ -751,7 +790,7 @@ export function AutomationRuns(props: {
           setPreviewing({ claimId, onServer, epoch, preview: result.preview, chosen: {} });
         } else {
           onNotice(undoSentence(result, onServer));
-          if (onServer) props.onUndone?.();
+          if (onServer) props.onRecordsChanged?.();
         }
       })
       .catch((error: unknown) => {
@@ -762,6 +801,34 @@ export function AutomationRuns(props: {
         if (!scope.isCurrent(epoch)) return;
         setUndoing(null);
         void load();
+        void loadServer();
+      });
+  };
+
+  const apply = (claimId: string, change: { recordId: string; field: string }) => {
+    serverTouched.current.add(claimId);
+    const epoch = scope.current();
+    setApplying({ claimId, change: JSON.stringify([change.recordId, change.field]) });
+    void bridge()
+      .applyAutomationChange({ workspaceId, automationId, claimId, ...change })
+      .then((result) => {
+        if (!scope.isCurrent(epoch)) return;
+        if (result.status === "refused") return onError(result.reason, new Error(result.reason));
+        const applied = `Applied ${result.field} to ${recordName(result.recordPath)}.`;
+        onNotice(
+          result.shared === "pending"
+            ? `${applied} The shared host has not accepted it yet.`
+            : applied,
+        );
+        props.onRecordsChanged?.();
+      })
+      .catch((error: unknown) => {
+        if (scope.isCurrent(epoch))
+          onError("dohc could not apply this change.", error, () => apply(claimId, change));
+      })
+      .finally(() => {
+        if (!scope.isCurrent(epoch)) return;
+        setApplying(null);
         void loadServer();
       });
   };
@@ -888,6 +955,9 @@ export function AutomationRuns(props: {
               props.onRetry({ automationId, claimId: run.claimId, onServer });
             }}
             onUndo={() => undo(run.claimId, null, onServer)}
+            applying={onServer && applying?.claimId === run.claimId ? applying.change : null}
+            applyBusy={applying !== null}
+            onApply={(change) => apply(run.claimId, change)}
           />
         ))}
       </ul>

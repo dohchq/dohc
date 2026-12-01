@@ -288,5 +288,6 @@
   "desktop:member-app-source": { "guard": "active-workspace", "scope": "workspace", "handlerCheck": null },
   "desktop:member-app-promote": { "guard": "active-workspace", "scope": "workspace", "handlerCheck": null },
   "desktop:drawing-read": { "guard": "active-workspace", "scope": "workspace", "handlerCheck": null },
-  "desktop:convert-notes": { "guard": "active-workspace", "scope": "workspace", "handlerCheck": null }
+  "desktop:convert-notes": { "guard": "active-workspace", "scope": "workspace", "handlerCheck": null },
+  "desktop:apply-automation-change": { "guard": "active-workspace", "scope": "workspace", "handlerCheck": null }
 }

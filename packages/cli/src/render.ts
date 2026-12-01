@@ -332,7 +332,16 @@ function json(value: unknown): string {
 function changeText(change: AutomationRunChange): string {
   switch (change.kind) {
     case "field":
-      return `set ${change.field} on ${change.path}: ${json(change.before)} -> ${json(change.after)}`;
+      return [
+        `set ${change.field} on ${change.path}: ${json(change.before)} -> ${json(change.after)}`,
+        ...(change.applied === "settled"
+          ? ["applied again"]
+          : change.applied === "pending" || (!change.applied && change.state === "pending")
+            ? ["waiting for the shared host"]
+            : (change.applied ?? change.state) === "not-accepted"
+              ? ["the shared file did not accept it"]
+              : []),
+      ].join(" · ");
     case "created":
       return `added ${change.path}`;
     case "kept":
@@ -364,7 +373,21 @@ function renderAutomationRun({ run }: AutomationRunResult): string {
     `trigger: ${triggerText(run.trigger)}`,
     ...(run.error === null ? [] : [`error: ${lineSafe(run.error)}`]),
   ];
-  if ("server" in run) return [...head, ...run.changes.map(changeText)].join("\n");
+  if ("server" in run) {
+    const pair = (change: AutomationRunChange) =>
+      change.kind === "field" ? JSON.stringify([change.recordId, change.field]) : null;
+    const last = new Map(run.changes.map((change, index) => [pair(change), index]));
+    return [
+      ...head,
+      ...run.changes.map((change, index) =>
+        change.kind === "field" &&
+        (change.applied ?? change.state) === "not-accepted" &&
+        last.get(pair(change)) === index
+          ? `${changeText(change)} · record ${change.recordId}`
+          : changeText(change),
+      ),
+    ].join("\n");
+  }
   return [
     ...head,
     ...(run.failedStep === null ? [] : [`step ${run.failedStep} failed`]),
@@ -929,6 +952,10 @@ ${rotated.endpointUrl}`;
     case "automationRetry":
     case "chatRetry":
       return "queued";
+    case "automationApply": {
+      const applied = result as Extract<CliResultByVerb["automationApply"], { ok: true }>;
+      return `Applied ${lineSafe(applied.field)} to ${applied.recordPath}.${applied.shared === "pending" ? " The shared host has not accepted it yet." : ""}`;
+    }
     case "automationPress":
       return renderAutomationPress(
         result as Extract<CliResultByVerb["automationPress"], { ok: true }>,

@@ -2221,6 +2221,9 @@ const WRITE_TOOL_SHAPES: {
       result.ok ? { ...result, threadId: engineThreadId(result.threadId) } : result,
   },
   dohc_restore_protected_copy: { toSocket: ({ id }) => ({ id }) },
+  dohc_apply_automation_change: {
+    toSocket: ({ collectionPath, ...change }) => ({ path: collectionPath, ...change }),
+  },
 };
 
 // Sends a declared write's tool call as its socket verb, with the run's id

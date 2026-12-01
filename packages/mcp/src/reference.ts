@@ -821,6 +821,7 @@ export const MCP_TOOL_GROUPS: readonly {
       "dohc_list_automation_runs",
       "dohc_read_automation_run",
       "dohc_retry_automation_run",
+      "dohc_apply_automation_change",
       "dohc_read_automation_host",
       "dohc_use_server_for_automations",
       "dohc_list_incoming_webhooks",

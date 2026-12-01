@@ -1,6 +1,58 @@
 {
   "owner": [
     {
+      "name": "dohc_apply_automation_change",
+      "description": "Apply again a change a Collection automation on the workspace's server saved when a shared file did not accept it. dohc writes the saved value as the workspace owner, with their current access, only while the field still holds what it held before the run, so newer work stays. dohc_read_automation_run with server true lists each change, and the ones to apply have state not-accepted. A run that changed a field more than once applies its last value for that field. Refused, with the reason, when the owner can no longer edit the shared file, when the field changed after the run, and after the run is undone. History shows the change, and the run's Undo reverses it. shared is pending until the shared host accepts it. Owner only.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "collectionPath": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 4096
+          },
+          "automation": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 200
+          },
+          "run": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 256
+          },
+          "recordId": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 256
+          },
+          "field": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 1024
+          }
+        },
+        "required": [
+          "collectionPath",
+          "automation",
+          "run",
+          "recordId",
+          "field"
+        ],
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": true,
+        "idempotentHint": false,
+        "openWorldHint": true
+      },
+      "execution": {
+        "taskSupport": "forbidden"
+      }
+    },
+    {
       "name": "dohc_archive_version",
       "description": "Archive a version, named by its name or id from dohc_list_versions, or restore it with restore: true. An archived version keeps its files, leaves the version menu, and can't be switched to or merged until restored. Main, the active version, and versions with open conflicts can't be archived. Owner workspace only.",
       "inputSchema": {

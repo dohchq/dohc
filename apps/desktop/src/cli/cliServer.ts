@@ -132,6 +132,7 @@ import { PRESS_WAITING } from "@dohc/automation-executor/press-waiting";
 import type {
   CollectionAutomationRun,
   CollectionAutomationRunDetail,
+  CollectionAutomationApply,
   PressWaitReason,
 } from "@dohc/automation-executor/collection-automations";
 import type { NamedPress, NamedPressResult } from "../ipc/automationButtonsIpc";
@@ -483,6 +484,13 @@ export interface CliAutomationsPort {
     before?: string,
   ): Promise<{ runs: CollectionAutomationRun[]; next: string | null } | null>;
   serverRun(automationId: string, claimId: string): Promise<CollectionAutomationRun | null>;
+  /** Apply saved change on the workspace's self-hosted server, as its owner. */
+  apply(change: {
+    automationId: string;
+    claimId: string;
+    recordId: string;
+    field: string;
+  }): Promise<CollectionAutomationApply>;
   retry(input: {
     automationId: string;
     claimId: string;
@@ -1246,6 +1254,12 @@ function automationRetryResult(result: AutomationRunRetry): CliResultByVerb["aut
         ...(result.notice ? { notice: result.notice } : {}),
       };
   }
+}
+
+function cliChange(write: CollectionAutomationRun["writes"][number]) {
+  if (write.kind !== "field") return write;
+  const { sharedFileUpdate: _draft, sharedFileUpdateState: state, applied, ...change } = write;
+  return { ...change, ...(state ? { state } : {}), ...(applied ? { applied } : {}) };
 }
 
 function automationRunFields(run: Omit<CollectionAutomationRun, "writes">) {
@@ -3436,6 +3450,49 @@ const DECLARED_WRITERS: {
       return pathFreeFailure(error, "dohc could not restore the kept change.");
     }
   },
+  automationApply: async (request, context, options) => {
+    if (context.connected !== undefined)
+      return {
+        ok: false as const,
+        reason:
+          "Connected agents cannot apply a run's changes. Apply it from the automation's runs in dohc, or the owner's local CLI.",
+      };
+    if (
+      context.run !== undefined ||
+      options.agentWriteRunId(context.workspaceId) !== null ||
+      options.agentRunDepth(context.workspaceId) > 0
+    )
+      return {
+        ok: false as const,
+        reason: "Finish the active agent run before applying a run's changes.",
+      };
+    if (context.readOnly) return { ok: false as const, reason: SHARED_VIEW_AUTOMATIONS };
+    const automations = context.automations;
+    if (!automations)
+      return { ok: false as const, reason: "automations are not available in this workspace" };
+    try {
+      const automationId = await automations.automationIdAt(
+        request.args.path,
+        request.args.automation,
+      );
+      if (automationId === null)
+        return {
+          ok: false as const,
+          reason: `"${request.args.path}" is not a Collection in this workspace.`,
+        };
+      const applied = await automations.apply({
+        automationId,
+        claimId: request.args.run,
+        recordId: request.args.recordId,
+        field: request.args.field,
+      });
+      return applied.status === "refused"
+        ? { ok: false as const, reason: applied.reason }
+        : { ok: true as const, ...applied };
+    } catch (error) {
+      return mcpFailure(error, `failed to reach the runs of ${request.args.automation}`);
+    }
+  },
   undoAgentRun: async (request, context, options) => {
     if (request.args.actor !== "agent") {
       return {
@@ -4278,7 +4335,7 @@ async function dispatchWorkspace(
           const { writes, ...fields } = run;
           const read: CliResultByVerb["automationRun"] = {
             ok: true,
-            run: { ...automationRunFields(fields), server: true, changes: writes },
+            run: { ...automationRunFields(fields), server: true, changes: writes.map(cliChange) },
           };
           return read;
         }
@@ -4298,7 +4355,10 @@ async function dispatchWorkspace(
               ...(run.planMs === undefined ? {} : { planMs: run.planMs }),
               ...(run.writeMs === undefined ? {} : { writeMs: run.writeMs }),
               ...(run.writeCount === undefined ? {} : { writeCount: run.writeCount }),
-              steps: run.steps.map((step) => ({ step: step.step, changes: step.writes })),
+              steps: run.steps.map((step) => ({
+                step: step.step,
+                changes: step.writes.map(cliChange),
+              })),
               failedStep: run.failedStep,
               startsOver: run.startsOver,
             },

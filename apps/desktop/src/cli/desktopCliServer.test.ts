@@ -348,6 +348,7 @@ function fixture(
       run: vi.fn(),
       serverRuns: vi.fn(),
       serverRun: vi.fn(),
+      apply: vi.fn(),
       retry: vi.fn(),
     }),
     buttons: () => ({ inspect: vi.fn(async () => []), press: vi.fn() }),

@@ -647,7 +647,7 @@ function OwnerAutomationsPanel(props: {
   /** The dataset table this panel shows; absent for a document Collection. */
   table?: AutomationTable;
   /** A server run's Undo changed records the page cannot see change, as a dataset's are. */
-  onRunUndone?: () => void;
+  onRunChangedRecords?: () => void;
   automations: ReturnType<typeof useCollectionAutomations>;
   /** This Collection's fields, for the builder. */
   fields: readonly FieldDefinition[];
@@ -1261,7 +1261,7 @@ function OwnerAutomationsPanel(props: {
             onRetry={retry}
             onError={onError}
             onNotice={(message) => onNotice(message)}
-            onUndone={props.onRunUndone}
+            onRecordsChanged={props.onRunChangedRecords}
           />
         ) : file === null ? null : file.status === "unavailable" ? (
           <p className="m-0 px-3 py-4 text-[12px] text-muted">

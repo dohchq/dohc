@@ -1657,6 +1657,15 @@ const AUTOMATION_VERBS = {
       return { verb: "automationHost" };
     },
   },
+  apply: declaredWrite("automationApply", ({ operands }) => {
+    const [path, automation, run, recordId, field, ...extra] = operands;
+    if (!path || !automation || !run || !recordId || !field)
+      fail(
+        "automation apply requires a Collection, an automation id, a run id, a record id, and a field",
+      );
+    noExtraArgs(extra, "automation apply");
+    return { path, automation, run, recordId, field };
+  }),
   "use-server": declaredWrite("automationUseServer", (input) => {
     noExtraArgs(input.operands, "automation use-server");
     const generation = lastValue(input, "--generation");
@@ -3361,7 +3370,7 @@ export const CLI_COMMANDS: Readonly<Record<string, CliCommandSpec>> = withDeclar
   },
   automation: {
     summary:
-      "Press Button fields, read an automation's runs, try a failed run again, and check an automations.yaml file.",
+      "Press Button fields, read an automation's runs, try a failed run again, apply a change a shared file did not accept, and check an automations.yaml file.",
     notes: [
       "Name a Collection by its folder in the workspace, and an automation by its id in the Collection's automations.yaml.",
       "Each computer keeps the runs of the automations it ran. Try again follows the same rules as in dohc.",
