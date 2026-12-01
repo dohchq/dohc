@@ -1059,18 +1059,22 @@ const SAVE_COUNTERS = [
  * more. `changes` are the reads of the rows and changes the save reads apart from the note; one
  * undefined was not read. Index operations are not counted. The note's Markdown is written only
  * for a note stored in at most `ROOM_MARKDOWN_NOTE_MAX_BYTES`. A larger one fits while
- * `savedMarkdownBytes`, its Markdown as last saved, is at most half the limit.
+ * `markdownBytes`, its Markdown as last saved plus the bytes of each change since, is at most half
+ * the limit. Values and structs, or a one-sequence body's engine nodes, past the projection's
+ * nodes are near.
  */
 export function liveSaveFit(
   note: Y.Doc,
   changes: readonly (OrderedLiveUpdateCutUsage | undefined)[],
   policy: OrderedLiveUpdateCutPolicy = WORKER_LIVE_VALIDATION_POLICY,
-  savedMarkdownBytes?: number,
+  markdownBytes?: number,
 ): "fits" | "full" | "near" {
   if (!withinLiveNoteCapacity(note, policy)) return "full";
   const state = Y.encodeStateAsUpdate(note);
   const read = readLiveUpdateAsTheCutDoes(state, policy);
   if (read.kind !== "read" || changes.includes(undefined)) return "near";
+  const body = holdsBodySequence(note) ? bodySequenceEngineNodes(note) : read.usage.structVisits;
+  if (read.usage.valueNodeVisits + body > MAX_PROJECTION_NODES) return "near";
   let marks = 0;
   for (const list of note.store.clients.values())
     for (const struct of list) {
@@ -1087,7 +1091,7 @@ export function liveSaveFit(
       SAVE_VISITS_OUTSIDE_A_MARK * read.usage[counter] + inMarks * marks + saved <= policy[limit]
     );
   });
-  return fits && markdownFits(note, state, savedMarkdownBytes) ? "fits" : "near";
+  return fits && markdownFits(note, state, markdownBytes) ? "fits" : "near";
 }
 
 /**

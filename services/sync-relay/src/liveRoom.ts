@@ -62,8 +62,10 @@ import {
   documentParams,
   liveJournalRowsSince,
   liveJournalSeedClientIds,
+  liveNoteBaseBytes,
   liveNoteMarkdownBytes,
 } from "./storage/liveUpdateJournal.js";
+import { liveJournalCheckpointDue } from "./storage/liveJournalCheckpoint.js";
 
 const EMPTY_VECTOR = Y.encodeStateVector(new Y.Doc());
 const FEED = Symbol("live-room-feed");
@@ -176,8 +178,11 @@ interface Room {
   closing: number;
   /** A copy of `doc` that each edit is checked on before the room takes it. Built when needed. */
   copy?: Y.Doc;
-  /** What the save reads of each journal row since the latest checkpoint, through `through`. */
-  saved: { through: number; reads: (OrderedLiveUpdateCutUsage | undefined)[] };
+  /**
+   * What the save reads of each journal row since the latest checkpoint, through `through`, and
+   * the bytes of that checkpoint and those rows.
+   */
+  saved: { through: number; reads: (OrderedLiveUpdateCutUsage | undefined)[]; bytes: number };
 }
 
 /** Why a note that paused takes no edits. Its owner's Resume lifts it. */
@@ -665,13 +670,16 @@ export function createLiveRooms(options: LiveRoomsOptions): LiveRooms {
   function savedReads(room: Room) {
     for (const row of liveJournalRowsSince(storage, room.document, room.saved.through)) {
       room.saved.through = Number(row.journal_cursor);
-      if (row.checkpoint) room.saved.reads = [];
+      if (row.checkpoint !== null)
+        room.saved = { ...room.saved, reads: [], bytes: Number(row.checkpoint) };
       else {
-        const reads = liveEditReads(row.update_bytes as Uint8Array, options.policy);
+        const bytes = row.update_bytes as Uint8Array;
+        const reads = liveEditReads(bytes, options.policy);
         room.saved.reads.push("reason" in reads ? undefined : reads);
+        room.saved.bytes += bytes.byteLength;
       }
     }
-    return room.saved.reads;
+    return room.saved;
   }
   /**
    * Why a save would refuse an edit, by the save's own check of each save the room will make once
@@ -712,6 +720,9 @@ export function createLiveRooms(options: LiveRoomsOptions): LiveRooms {
       }
       suffix.push(merged);
       left = left.filter((row) => !batch.includes(row));
+      const suffixBytes = suffix.reduce((sum, row) => sum + row.byteLength, 0);
+      if (left.length && liveJournalCheckpointDue(suffix.length, suffixBytes))
+        return { result: "retry", reason: "admission-unavailable" } as const;
     }
     return undefined;
   }
@@ -750,7 +761,7 @@ export function createLiveRooms(options: LiveRoomsOptions): LiveRooms {
       members: 0,
       saves: new Map(),
       closing: 0,
-      saved: { through: 0, reads: [] },
+      saved: { through: 0, reads: [], bytes: liveNoteBaseBytes(storage, document) },
     };
     rooms.set(key, room);
     room.opened = (async () => {
@@ -1117,15 +1128,25 @@ export function createLiveRooms(options: LiveRoomsOptions): LiveRooms {
           if ("reason" in reads) return refused(reads.reason);
           const refusal = refusalOf(held, taken);
           if (refusal) return refused(refusal);
-          const fit = liveSaveFit(
-            held.copy!,
-            [...savedReads(held), ...held.unsaved.map((edit) => edit.reads), reads],
-            options.policy,
-            liveNoteMarkdownBytes(storage, held.document),
+          const saved = savedReads(held);
+          const pending = held.unsaved.reduce(
+            (sum, edit) => sum + edit.bytes.byteLength,
+            taken.byteLength,
           );
+          const markdown = liveNoteMarkdownBytes(storage, held.document);
+          const fit =
+            saved.bytes + pending > options.maxNoteBytes
+              ? "near"
+              : liveSaveFit(
+                  held.copy!,
+                  [...saved.reads, ...held.unsaved.map((edit) => edit.reads), reads],
+                  options.policy,
+                  markdown === undefined ? undefined : markdown + pending,
+                );
           if (fit !== "fits") {
             dropCopy(held);
             if (fit === "full") return refused("capacity-refused");
+            if (held.saving) return { result: "retry", reason: "admission-unavailable" };
             const [position, edits] = [held.position, held.unsaved.length];
             const answer = await saveRefusal(held, { sender, authority, bytes: taken }, signal);
             if (answer) return answer;
@@ -1134,6 +1155,7 @@ export function createLiveRooms(options: LiveRoomsOptions): LiveRooms {
             if (held.lifetime.signal.aborted) throw new Error("Live room is not open.");
             if (
               held.closing ||
+              held.saving ||
               holding.has(noteKey(held.document)) ||
               held.position !== position ||
               held.unsaved.length !== edits
@@ -1155,7 +1177,8 @@ export function createLiveRooms(options: LiveRoomsOptions): LiveRooms {
             });
           } catch (error) {
             dropCopy(held);
-            if (error instanceof SyncRelayQuotaExceededError) return refused("capacity-refused");
+            if (error instanceof SyncRelayQuotaExceededError)
+              return { result: "retry", reason: "admission-unavailable" };
             throw error;
           }
           if (written.kind === "refused") {
