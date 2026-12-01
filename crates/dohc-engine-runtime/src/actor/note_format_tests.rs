@@ -346,6 +346,7 @@ fn a_note_with_a_lineage_and_no_head_keeps_the_format_of_its_lineage() {
                 content_kind: ContentKind::Richdoc,
                 regime: Regime::LocalOnly,
             }),
+            ensure_parent_row: true,
             ..Default::default()
         },
         &NoFaults,
