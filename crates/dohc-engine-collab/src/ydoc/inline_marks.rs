@@ -1061,8 +1061,7 @@ fn outside_edit(units: &[Unit], index: Option<usize>, opens: bool, star: bool) -
     } else {
         Some(last + 1)
     };
-    if held_beyond(beyond.and_then(|beyond| units.get(beyond)), opens) || linked(units, first, last)
-    {
+    if held_beyond(units, beyond, opens) || linked(units, first, last) {
         return None;
     }
     if let Some((code, first, last)) = reference {
@@ -1087,23 +1086,36 @@ fn outside_edit(units: &[Unit], index: Option<usize>, opens: bool, star: bool) -
     })
 }
 
-fn held_beyond(unit: Option<&Unit>, opens: bool) -> bool {
-    let Some(unit) = unit.filter(|unit| unit.text) else {
-        return false;
-    };
-    let edge = if opens {
-        unit.written.chars().next_back()
-    } else {
-        unit.written.chars().next()
-    };
-    matches!(edge, Some('*' | '_' | '`' | '\\' | '~' | '+' | '='))
+fn held_beyond(units: &[Unit], beyond: Option<usize>, opens: bool) -> bool {
+    let mut edge = Vec::new();
+    let mut at = beyond;
+    while let Some(unit) = at.and_then(|at| units.get(at)).filter(|unit| unit.text) {
+        if edge.len() >= 2 {
+            break;
+        }
+        if opens {
+            edge.extend(unit.written.chars().rev());
+            at = at.and_then(|at| at.checked_sub(1));
+        } else {
+            edge.extend(unit.written.chars());
+            at = at.map(|at| at + 1);
+        }
+    }
+    match (edge.first(), edge.get(1)) {
+        (Some(near @ ('+' | '=')), far) => far == Some(near),
+        (near, _) => matches!(near, Some('*' | '_' | '`' | '\\' | '~')),
+    }
+}
+
+fn is_code_span(unit: &Unit) -> bool {
+    !unit.text && unit.opens.is_none() && unit.written.starts_with('`')
 }
 
 fn linked(units: &[Unit], first: usize, last: usize) -> bool {
     let mut before = String::new();
     let mut length = 0;
     for unit in units[..first].iter().rev() {
-        if length >= 2048 {
+        if length >= 2048 || is_code_span(unit) {
             break;
         }
         before.insert_str(0, &unit.written);
@@ -1115,7 +1127,7 @@ fn linked(units: &[Unit], first: usize, last: usize) -> bool {
     let mut after = String::new();
     let mut length = 0;
     for unit in units.iter().skip(last + 1) {
-        if length >= 2048 {
+        if length >= 2048 || is_code_span(unit) {
             break;
         }
         after.push_str(&unit.written);
@@ -1126,6 +1138,9 @@ fn linked(units: &[Unit], first: usize, last: usize) -> bool {
     }
     let mut word: String =
         utf16_suffix(before.rsplit(is_js_whitespace).next().unwrap_or_default()).to_owned();
+    for unit in &units[first..=last] {
+        word.push_str(&unit.written);
+    }
     word.push_str(utf16_prefix(
         after.split(is_js_whitespace).next().unwrap_or_default(),
     ));

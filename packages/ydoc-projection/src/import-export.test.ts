@@ -622,6 +622,12 @@ it.each([
   ["bold starting with a typed star", [plain("a"), bold("*b")], "a**&#42;b**"],
   ["bold of a letter", [plain("a"), bold("b"), plain("c")], "a**b**c"],
   ["bold after a mention", [plain("@alice"), bold("!")], "@alic&#x65;**!**"],
+  ["bold before a plus sign", [bold("Value:"), plain("x+y")], "**Value:**&#x78;+y"],
+  [
+    "bold before code that holds an address",
+    [bold("a!"), plain("b"), marked("https://example.com", "code")],
+    "**a!**&#x62;`https://example.com`",
+  ],
 ] satisfies Array<[string, JSONContent[], string]>)(
   "writes %s so it reads back marked",
   (_name, content, saved) => {
@@ -649,6 +655,7 @@ it.each([
     "www.example.com/**!**b",
   ],
   ["before an email address", [bold("a!"), plain("bob@example.com")], "**a!**bob@example.com"],
+  ["before a www address", [bold("a!"), plain("www.example.com")], "**a!**www.example.com"],
   ["before a typed underscore", [bold("a!"), plain("b_c_")], "**a!**b_c_"],
   ["after a typed underscore", [plain("_c_b"), bold("!")], "_c_b**!**"],
   ["before a typed strike", [bold("a!"), plain("b~~!c~~")], "**a!**b~~!c~~"],

@@ -542,7 +542,7 @@ const WRITER_TOKEN = new RegExp(
 );
 const PLACEHOLDER_CODE = /^(?:9|10|13|3[2-9]|4[0-7]|5[89]|6[0-4]|9[1-6]|12[3-6]|160)$/u;
 const RESPELLED_CODE = /^(?:13|35|36|41|42|43|45|46|61|91|95|96|126|160)$/u;
-const HELD_CHARACTER = /^[*_`\\~+=]$/u;
+const HELD_CHARACTER = /^[*_`\\~]$/u;
 const MARK_PUNCTUATION = /[\p{P}\p{S}]/u;
 const RESPELLED_CHARACTER = /^[\p{L}\p{N}\p{M}]$/u;
 
@@ -700,7 +700,7 @@ function outsideEdit(
   if (!outside?.text) return undefined;
   const reference = referenceAt(units, index, !opens);
   const [first, last] = reference ? [reference.first, reference.last] : [index, index];
-  if (heldBeyond(units[opens ? first - 1 : last + 1], opens) || linked(units, first, last)) {
+  if (heldBeyond(units, opens ? first - 1 : last + 1, opens) || linked(units, first, last)) {
     return undefined;
   }
   if (reference) {
@@ -721,25 +721,54 @@ function outsideEdit(
   return { from: outside.from, to: outside.to, written: hexReference(character.codePointAt(0)!) };
 }
 
-function heldBeyond(unit: Unit | undefined, opens: boolean): boolean {
-  if (!unit?.text) return false;
-  return HELD_CHARACTER.test(Array.from(unit.written).at(opens ? -1 : 0) ?? "");
+function heldBeyond(units: Unit[], beyond: number, opens: boolean): boolean {
+  let edge = "";
+  for (let at = beyond; units[at]?.text && edge.length < 2; at += opens ? -1 : 1) {
+    edge = opens ? units[at]!.written + edge : edge + units[at]!.written;
+  }
+  const [near, far] = opens ? [edge.at(-1), edge.at(-2)] : [edge.at(0), edge.at(1)];
+  if (near === "+" || near === "=") return far === near;
+  return near !== undefined && HELD_CHARACTER.test(near);
 }
 
 function linked(units: Unit[], first: number, last: number): boolean {
   let before = "";
-  for (let at = first - 1; at >= 0 && before.length < 2048; at -= 1) {
+  for (let at = first - 1; at >= 0 && !codeSpan(units[at]!) && before.length < 2048; at -= 1) {
     before = units[at]!.written + before;
     if (/\s/u.test(units[at]!.written)) break;
   }
   let after = "";
-  for (let at = last + 1; at < units.length && after.length < 2048; at += 1) {
+  for (
+    let at = last + 1;
+    at < units.length && !codeSpan(units[at]!) && after.length < 2048;
+    at += 1
+  ) {
     after += units[at]!.written;
     if (/\s/u.test(units[at]!.written)) break;
   }
-  const word = /\S*$/u.exec(before)![0].slice(-2048) + /^\S*/u.exec(after)![0].slice(0, 2048);
+  const word =
+    lastUnits(/\S*$/u.exec(before)![0]) +
+    units
+      .slice(first, last + 1)
+      .map((unit) => unit.written)
+      .join("") +
+    firstUnits(/^\S*/u.exec(after)![0]);
   const at = word.lastIndexOf("@");
   return word.includes("://") || /www\./iu.test(word) || (at > 0 && word.includes(".", at));
+}
+
+function codeSpan(unit: Unit): boolean {
+  return !unit.text && unit.opens === undefined && unit.written.startsWith("`");
+}
+
+function lastUnits(text: string): string {
+  const tail = text.slice(-2048);
+  return text.length > 2048 && /^[\uDC00-\uDFFF]/u.test(tail) ? tail.slice(1) : tail;
+}
+
+function firstUnits(text: string): string {
+  const head = text.slice(0, 2048);
+  return text.length > 2048 && /[\uD800-\uDBFF]$/u.test(head) ? head.slice(0, -1) : head;
 }
 
 function referenceAt(
