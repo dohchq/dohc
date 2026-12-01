@@ -133,6 +133,7 @@ test("@live-note-full a live note that would grow past its limit refuses the edi
       expect(ownerText).toContain(lastTaken);
       expect(ownerText).not.toContain(marker(refusedAt!, 1));
       expect(await rowOf()).toMatchObject({ status: "ready" });
+      await recipient.getByText(FULL).scrollIntoViewIfNeeded();
       await shot(recipient, "recipient-after-refusal");
       await page.bringToFront();
       await shot(page, "owner-after-refusal");
