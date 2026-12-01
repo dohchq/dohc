@@ -9,6 +9,7 @@ import type { ChatMessageRecord, DohcDesktopBridge } from "../../ipc/bridgeContr
 import { bridge } from "../bridge";
 import { ipcErrorMessage } from "../ipcError";
 import { ownPresentation, relayPresentation } from "./actorPresentation";
+import { keepChatView } from "./chatViewCache";
 
 // The signed-in account's direct conversations, shared by every Chats view in
 // this window. They belong to the account on its server, not to a workspace,
@@ -32,6 +33,12 @@ export type DirectListState =
       failure: string | null;
     }
   | { status: "failed"; message: string };
+
+/** The messages a conversation showed, and whether earlier ones were left to read. */
+export interface DirectShown {
+  messages: readonly DirectMessage[];
+  more: boolean;
+}
 
 type Api = Pick<
   DohcDesktopBridge,
@@ -63,6 +70,8 @@ export function createDirectStore(api: Api) {
   // Conversations New message handed over to whose composer hasn't taken focus yet.
   const focusOn = new Set<string>();
   const unsent = new Map<string, { messageId: string; body: string }>();
+  // What each conversation last showed, so it shows again at once while it reads.
+  const shown = new Map<string, DirectShown>();
   // Why the last send failed, until a send works. A list read that fails the same way files no notice of its own.
   let sendFailure: string | null = null;
 
@@ -142,6 +151,7 @@ export function createDirectStore(api: Api) {
         drafts.clear();
         focusOn.clear();
         unsent.clear();
+        shown.clear();
         sendFailure = null;
         set({ status: "loading" });
       }
@@ -209,6 +219,12 @@ export function createDirectStore(api: Api) {
         person: { ...conversation.person, blocked },
       }));
       void refresh();
+    },
+    shown: (conversationId: string) => shown.get(conversationId),
+    /** Keeps what a conversation shows, for the account `forSession` read it as. */
+    keepShown(conversationId: string, forSession: number, view: DirectShown): void {
+      if (forSession !== session) return;
+      keepChatView(shown, conversationId, view);
     },
     draft: (key: string) => drafts.get(key) ?? "",
     setDraft(key: string, value: string): void {

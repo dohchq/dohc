@@ -395,7 +395,15 @@ function ConversationForAccount(props: ConversationProps) {
   const reporting = useRef<Reporting>(props);
   reporting.current = props;
 
-  const [history, setHistory] = useState<History>({ conversationId, status: "loading" });
+  // What it showed last time, until the newest page reads. The view is keyed by
+  // the account, so the session it mounted with is the one it reads as.
+  const [session] = useState(() => store.session());
+  const [history, setHistory] = useState<History>(() => {
+    const kept = store.shown(conversationId);
+    return kept
+      ? { conversationId, status: "ready", ...kept, olderLoading: false }
+      : { conversationId, status: "loading" };
+  });
   const shown =
     history.conversationId === conversationId
       ? history
@@ -475,6 +483,10 @@ function ConversationForAccount(props: ConversationProps) {
   }, [load]);
   // The server says something new arrived, or a send skipped past a message: read the newest page again.
   const lastSeq = conversation?.last.seq ?? 0;
+  useEffect(() => {
+    if (shown.status === "ready")
+      store.keepShown(conversationId, session, { messages: shown.messages, more: shown.more });
+  }, [conversationId, session, shown, store]);
   const shownSeq = shown.status === "ready" ? directShownThrough(shown.messages) : null;
   const endSeq = shown.status === "ready" ? (shown.messages.at(-1)?.seq ?? 0) : 0;
   useEffect(() => {

@@ -716,6 +716,28 @@ describe("ChatsView direct messages", () => {
     expect(screen.queryAllByTestId("chats-dm-message")).toHaveLength(0);
   });
 
+  it("opens a conversation again with what it showed while the newest page reads, but not after the account changes", async () => {
+    signedIn([conversation()]);
+    history([sent(1, VIEWER, "Dinner Friday?"), sent(2, "sam", "See you at nine")]);
+    const first = renderView(vi.fn(), vi.fn(), { variant: "panel" });
+    const view = await openSam();
+    await waitFor(() => expect(within(view).getAllByTestId("chats-dm-message")).toHaveLength(2));
+    first.unmount();
+
+    bridgeMock.directHistory.mockReturnValue(new Promise(() => {}));
+    const second = renderView(vi.fn(), vi.fn(), { variant: "panel" });
+    const again = await openSam();
+    expect(within(again).getAllByTestId("chats-dm-message")).toHaveLength(2);
+    expect(screen.queryByTestId("chats-dm-loading")).toBeNull();
+    second.unmount();
+
+    act(() => emitCloudSessionChanged("session-other", "ready"));
+    renderView(vi.fn(), vi.fn(), { variant: "panel" });
+    await openSam();
+    expect(await screen.findByTestId("chats-dm-loading")).toBeTruthy();
+    expect(screen.queryAllByTestId("chats-dm-message")).toHaveLength(0);
+  });
+
   it("clears New message's pick and words when the account changes", async () => {
     const user = userEvent.setup();
     signedIn([]);
