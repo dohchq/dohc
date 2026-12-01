@@ -10,6 +10,7 @@ import {
   type ReactNode,
 } from "react";
 import {
+  FLOATING_MENU_MAX_HEIGHT,
   floatingMenuBounds,
   onScrollOutside,
   resolveFloatingMenuPosition,
@@ -123,7 +124,7 @@ export function PeekCard({
           cursorRect: wrapper.getBoundingClientRect(),
           bounds: floatingMenuBounds(wrapper),
           menuWidth: card.offsetWidth,
-          menuMaxHeight: card.scrollHeight + card.offsetHeight - card.clientHeight,
+          menuMaxHeight: FLOATING_MENU_MAX_HEIGHT,
           margin: 4,
           gap: 0,
           prefer,
@@ -226,7 +227,7 @@ export function PeekCard({
             bottom: place?.bottom ?? "auto",
             maxHeight: place?.maxHeight,
           }}
-          className={`fixed z-50 border-0 bg-transparent px-0 font-normal text-ink ${
+          className={`fixed z-50 overflow-visible border-0 bg-transparent px-0 font-normal text-ink ${
             placedAbove ? "pb-1 pt-0" : "pb-0 pt-1"
           }`}
         >

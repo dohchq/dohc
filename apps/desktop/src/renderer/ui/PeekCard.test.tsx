@@ -143,4 +143,16 @@ describe("PeekCard", () => {
     fireEvent.pointerDown(screen.getByRole("button", { name: "Elsewhere" }));
     expect(screen.queryByRole("tooltip", { hidden: true })).toBeNull();
   });
+
+  it("reserves full floating menu height so async content can grow without clipping", () => {
+    render(
+      <PeekCard content={() => <span>Loading…</span>}>
+        <button type="button">Chip</button>
+      </PeekCard>,
+    );
+    const trigger = screen.getByRole("button", { name: "Chip" });
+    fireEvent.focus(trigger);
+    const card = screen.getByRole("tooltip", { hidden: true });
+    expect(parseFloat(card.style.maxHeight)).toBeGreaterThanOrEqual(200);
+  });
 });

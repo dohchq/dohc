@@ -23,6 +23,16 @@ const REC_AUTH = "rec_taskauth222222222222222222";
 const REC_MISSING = "rec_missingrecord2222222222222";
 const REC_HOTEL = "rec_bookhotel22222222222222222";
 
+async function expectUnclippedPeek(page: Page, testId: string): Promise<void> {
+  const inner = page.getByTestId(testId).locator(":scope > span");
+  await expect(inner).toBeVisible();
+  const { scrollHeight, clientHeight } = await inner.evaluate((el) => ({
+    scrollHeight: el.scrollHeight,
+    clientHeight: el.clientHeight,
+  }));
+  expect(scrollHeight).toBeLessThanOrEqual(clientHeight + 1);
+}
+
 async function shoot(page: Page, name: string): Promise<void> {
   if (SHOT_DIR === "") return;
   for (const theme of ["light", "dark"] as const) {
@@ -179,6 +189,7 @@ test("relation chips peek in place, open related records with Back navigation, a
     await expect(peek).toContainText("Projects");
     await expect(peek).toContainText("Active");
     await expect(peek).toContainText("Ship the core workspace features on schedule.");
+    await expectUnclippedPeek(page, "relation-peek-card");
     await shoot(page, "move2-relation-peek");
 
     // First Escape closes only the peek card, leaving RecordPanel open.
@@ -294,12 +305,14 @@ test("interactive chat WorkRef chips show contextual peeks for Pages, records, a
       "Planning",
       "--agent",
       "Nova",
+      "--title",
+      "Trip review",
       `Review ${pageLink.link}, ${recordLink.link}, and ${appLink.link}.`,
     );
 
     await page.getByTestId(activityPin("chats")).click();
     await page.getByTestId("chats-channel").filter({ hasText: "Planning" }).click();
-    const card = main.getByTestId("chats-post-card").filter({ hasText: "Review" });
+    const card = main.getByTestId("chats-post-card").filter({ hasText: "Trip review" });
     await expect(card).toBeVisible({ timeout: 30_000 });
     await card.click();
 
@@ -314,6 +327,7 @@ test("interactive chat WorkRef chips show contextual peeks for Pages, records, a
     await expect(peek).toBeVisible({ timeout: 10_000 });
     await expect(peek).toContainText("Kyoto itinerary");
     await expect(peek).toContainText("Morning train leaves at 08:30 from Tokyo station.");
+    await expectUnclippedPeek(page, "work-ref-peek-card");
     await shoot(page, "move2-workref-page-peek");
 
     // Escape closes only the peek and leaves the chat thread open.
@@ -329,6 +343,7 @@ test("interactive chat WorkRef chips show contextual peeks for Pages, records, a
     await expect(peek).toContainText("Trip tasks");
     await expect(peek).toContainText("Doing");
     await expect(peek).toContainText("Compare two ryokans near Gion.");
+    await expectUnclippedPeek(page, "work-ref-peek-card");
     await shoot(page, "move2-workref-record-peek");
     await page.keyboard.press("Escape");
     await expect(peek).toBeHidden();
