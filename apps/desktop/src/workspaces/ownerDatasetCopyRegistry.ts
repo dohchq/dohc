@@ -496,7 +496,6 @@ export function createOwnerDatasetCopyRegistry(options: {
         throw Error("Invalid Collection sharing server.");
       const current = () => {
         input.lifetime.throwIfAborted();
-        input.signal?.throwIfAborted();
         input.assertOwner();
         if (!owns(input.ownerKey))
           throw Error("The Collection owner changed. Reopen the workspace.");
@@ -505,10 +504,21 @@ export function createOwnerDatasetCopyRegistry(options: {
       // cleanup left for another account never holds it. It waits only for a
       // cleanup still running.
       current();
-      const stopped = new Promise<never>((_, reject) =>
-        input.signal?.addEventListener("abort", () => reject(input.signal?.reason), { once: true }),
-      );
-      const until = <T>(wait: Promise<T>) => Promise.race([wait, stopped]);
+      const until = async <T>(wait: Promise<T>) => {
+        const signal = input.signal;
+        if (!signal) return wait;
+        signal.throwIfAborted();
+        let stop = () => {};
+        const stopped = new Promise<never>((_, reject) => {
+          stop = () => reject(signal.reason);
+          signal.addEventListener("abort", stop, { once: true });
+        });
+        try {
+          return await Promise.race([wait, stopped]);
+        } finally {
+          signal.removeEventListener("abort", stop);
+        }
+      };
       await until(barrier.catch(() => undefined));
       current();
       // Its old copies go at the next account change, even if this one never opens.

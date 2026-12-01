@@ -11,6 +11,7 @@ import {
   symlink,
   writeFile,
 } from "node:fs/promises";
+import { getEventListeners } from "node:events";
 import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
@@ -263,6 +264,18 @@ it("stops waiting for an account change's cleanup when the request's signal ends
   closing.resolve();
   await switching;
   await back;
+});
+
+it("keeps a copy usable after the request that opened it ends, and leaves no listener on a long-lived signal", async () => {
+  const f = await fixture(),
+    request = new AbortController(),
+    workspace = new AbortController();
+  const copy = await f.registry.get({ ...f.input, signal: request.signal });
+  request.abort(new Error("The request timed out."));
+  expect(() => copy.assertOwner()).not.toThrow();
+  await f.registry.get({ ...f.input, signal: workspace.signal });
+  await f.registry.get({ ...f.input, signal: workspace.signal });
+  expect(getEventListeners(workspace.signal, "abort")).toHaveLength(0);
 });
 
 it("keeps each copy in .dohc/local/dataset-copies, private, and ignores the old folder", async () => {

@@ -158,7 +158,7 @@ export function createPhoneAppSender<Workspace extends { workspaceId: string }>(
         );
         settle(workspaceId, "", null);
       } catch (error) {
-        if (!(error instanceof Error && error.name === "AbortError"))
+        if (!controller.signal.aborted && !(error instanceof Error && error.name === "AbortError"))
           settle(workspaceId, "", { revision: null, reason: reasonOf(error) });
       } finally {
         if (entry.pass === controller) entry.pass = undefined;

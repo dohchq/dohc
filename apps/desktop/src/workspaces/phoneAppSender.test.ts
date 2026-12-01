@@ -66,6 +66,7 @@ function harness(input: { files: string[]; revisions: Record<string, string>; de
     refuseNextPublish: false,
     refuseNextActivate: false,
     refuseNextWithdraw: false,
+    signOutOnList: false,
     publishReportsCurrent: false,
     failAfterOpen: false,
     files: input.files,
@@ -78,6 +79,11 @@ function harness(input: { files: string[]; revisions: Record<string, string>; de
       return new Promise((_resolve, reject) =>
         init!.signal!.addEventListener("abort", () => reject(init!.signal!.reason)),
       );
+    if (!init?.method && state.signOutOnList) {
+      state.signOutOnList = false;
+      sender.credentialsChanged();
+      throw new Error("Your server session ended. Sign in again.");
+    }
     if (!init?.method)
       return {
         publications: [
@@ -525,6 +531,14 @@ describe("createPhoneAppSender", () => {
     expect(test.posts).toEqual([]);
     expect(test.sender.notSent("ws")).toEqual([]);
     expect(vi.getTimerCount()).toBe(1);
+  });
+
+  it("files no row when the server ends the session while the pass lists apps", async () => {
+    vi.useFakeTimers();
+    const test = harness({ files: html("apps/trip"), revisions: { "apps/trip": "r1" } });
+    test.state.signOutOnList = true;
+    await test.sender.run("ws");
+    expect(test.sender.notSent("ws")).toEqual([]);
   });
 
   it("clears a failed app's row when the account changes, and checks it again", async () => {
