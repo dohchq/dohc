@@ -1132,7 +1132,11 @@ describe("mcp tools operate on allowed paths", () => {
       expect(result).toMatchObject({
         ok: true,
         appRoot: "finance/ledger",
-        files: ["finance/ledger/app.publish.json", "finance/ledger/src/App.tsx"],
+        files: [
+          "finance/ledger/app.publish.json",
+          "finance/ledger/src/App.tsx",
+          "finance/ledger/src/styles.css",
+        ],
       });
       await expect(testApp(ctx, { appRoot: "finance/ledger" })).resolves.toMatchObject({
         ok: true,
@@ -1210,9 +1214,7 @@ describe("mcp tools operate on allowed paths", () => {
         const result = await createApp(ctx, { appRoot: "finance/my_ledger", title });
         expect(result).toMatchObject({ ok: true });
         const app = await readFile(join(ctx.root, "finance/my_ledger/src/App.tsx"), "utf8");
-        expect(app).toContain(
-          `<PageHeader title={${JSON.stringify(title?.trim() || "My Ledger")}} />`,
-        );
+        expect(app).toContain(`<h1>{${JSON.stringify(title?.trim() || "My Ledger")}}</h1>`);
       });
     },
   );

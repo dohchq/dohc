@@ -11,6 +11,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { resolve, dirname } from "node:path";
+import { parse } from "@babel/parser";
 import { expect, it } from "vitest";
 
 const root = resolve(import.meta.dirname, "../../../..");
@@ -81,14 +82,95 @@ function workspaceSource(specifier: string, file: string): string {
   if (!existsSync(found)) throw new Error(`Unresolved import ${specifier} in ${file}`);
   return found;
 }
+function staticSpecifier(node: unknown): string | undefined {
+  if (!node || typeof node !== "object") return undefined;
+  const candidate = node as {
+    type?: string;
+    value?: unknown;
+    expressions?: unknown[];
+    quasis?: Array<{ value?: { cooked?: string | null } }>;
+  };
+  if (candidate.type === "StringLiteral" && typeof candidate.value === "string") {
+    return candidate.value;
+  }
+  if (
+    candidate.type === "TemplateLiteral" &&
+    candidate.expressions?.length === 0 &&
+    candidate.quasis?.length === 1 &&
+    typeof candidate.quasis[0]?.value?.cooked === "string"
+  ) {
+    return candidate.quasis[0].value.cooked;
+  }
+  return undefined;
+}
+function isRequireCallee(node: unknown): boolean {
+  if (!node || typeof node !== "object") return false;
+  const callee = node as {
+    type?: string;
+    name?: string;
+    computed?: boolean;
+    property?: { type?: string; name?: string };
+  };
+  if (callee.type === "Import") return true;
+  if (callee.type === "Identifier" && callee.name === "require") return true;
+  if (callee.type === "MemberExpression" || callee.type === "OptionalMemberExpression") {
+    return callee.computed
+      ? staticSpecifier(callee.property) === "require"
+      : callee.property?.type === "Identifier" && callee.property.name === "require";
+  }
+  return false;
+}
+const specifierCache = new Map<string, string[]>();
+function runtimeSpecifiers(file: string, source: string): string[] {
+  const key = `${file}\0${source}`;
+  const cached = specifierCache.get(key);
+  if (cached) return cached;
+  const ast = parse(source, {
+    sourceFilename: file,
+    sourceType: "unambiguous",
+    plugins: /\.[jt]sx$/.test(file) ? ["typescript", "jsx"] : ["typescript"],
+  });
+  const specifiers: string[] = [];
+  function visit(input: unknown) {
+    if (!input || typeof input !== "object") return;
+    if (Array.isArray(input)) {
+      for (const item of input) visit(item);
+      return;
+    }
+    const node = input as Record<string, unknown>;
+    if (node.type === "ImportDeclaration") {
+      const value = staticSpecifier(node.source);
+      if (node.importKind !== "type" && value !== undefined) specifiers.push(value);
+    } else if (node.type === "ExportNamedDeclaration" && node.source) {
+      const value = staticSpecifier(node.source);
+      if (node.exportKind !== "type" && value !== undefined) specifiers.push(value);
+    } else if (node.type === "ExportAllDeclaration") {
+      const value = staticSpecifier(node.source);
+      if (node.exportKind !== "type" && value !== undefined) specifiers.push(value);
+    } else if (node.type === "TSImportEqualsDeclaration") {
+      const ref = node.moduleReference as { type?: string; expression?: unknown } | undefined;
+      const value =
+        ref?.type === "TSExternalModuleReference" ? staticSpecifier(ref.expression) : undefined;
+      if (node.importKind !== "type" && value !== undefined) specifiers.push(value);
+    } else if (node.type === "ImportExpression") {
+      const value = staticSpecifier(node.source);
+      if (value !== undefined) specifiers.push(value);
+    } else if (node.type === "CallExpression" || node.type === "OptionalCallExpression") {
+      if (isRequireCallee(node.callee)) {
+        const value = staticSpecifier((node.arguments as unknown[] | undefined)?.[0]);
+        if (value !== undefined) specifiers.push(value);
+      }
+    }
+    for (const [key, value] of Object.entries(node)) {
+      if (!["loc", "tokens", "comments", "errors"].includes(key)) visit(value);
+    }
+  }
+  visit(ast);
+  specifierCache.set(key, specifiers);
+  return specifiers;
+}
 function imports(file: string, source: string): string[] {
-  const specifiers = [
-    ...source.matchAll(/(?:import|export)\s+(?!type\b)[^;]*?\sfrom\s+["']([^"']+)["']/g),
-    ...source.matchAll(/\bimport\s*["']([^"']+)["']/g),
-    ...source.matchAll(/\b(?:import|require)\s*\(\s*["']([^"']+)["']\s*\)/g),
-  ];
-  return specifiers.flatMap((match) => {
-    const specifier = match[1]!;
+  return runtimeSpecifiers(file, source).flatMap((specifier) => {
     if (specifier.startsWith(".")) {
       const target = resolve(dirname(file), specifier);
       const candidates = specifier.endsWith(".js")
@@ -140,6 +222,10 @@ it.each([
   'import "../access/accessOwner";',
   'import("../access/accessOwner")',
   'require("../access/accessOwner")',
+  'loader.require("../access/accessOwner")',
+  'loader?.require("../access/accessOwner")',
+  'import { type OwnerAccess } from "../access/accessOwner";',
+  'export { type OwnerAccess } from "../access/accessOwner";',
 ])("detects runtime dependencies through %s", (source) => {
   const entry = resolve(root, "apps/desktop/src/workspaces/remoteDataset.ts");
   expect(violations(new Map([[entry, source]]))).toHaveLength(1);
@@ -164,6 +250,15 @@ it("refuses to skip an unresolved relative runtime import", () => {
   expect(() => violations(new Map([[entry, 'import "./missing-authority.js";']]))).toThrow(
     "Unresolved relative import",
   );
+});
+it("ignores import syntax inside string and template literals and declaration-level type imports", () => {
+  const entry = resolve(root, "apps/desktop/src/workspaces/remoteDataset.ts");
+  expect(
+    imports(
+      entry,
+      'import type { OwnerAccess } from "../access/accessOwner";\nexport const template = `import "./styles.css";\\nrequire("./missing");`;',
+    ),
+  ).toEqual([]);
 });
 
 it("follows typed and build-only runtime package exports into their dependencies", () => {

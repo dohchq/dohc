@@ -18,17 +18,36 @@ export function generateAppSource({ title }: AppSourceOptions): AppSourceFile[] 
     {
       path: "src/App.tsx",
       content: `import { createRoot } from "react-dom/client";
-import { AppShell, PageHeader } from "dohc/ui";
+import "./styles.css";
 
 function App() {
   return (
-    <AppShell>
-      <PageHeader title={${JSON.stringify(title)}} />
-    </AppShell>
+    <main>
+      <h1>{${JSON.stringify(title)}}</h1>
+    </main>
   );
 }
 
 createRoot(document.getElementById("root")!).render(<App />);
+`,
+    },
+    {
+      path: "src/styles.css",
+      content: `:root {
+  color-scheme: light dark;
+}
+
+body {
+  margin: 0;
+}
+
+main {
+  padding: 24px;
+}
+
+h1 {
+  margin: 0;
+}
 `,
     },
   ];

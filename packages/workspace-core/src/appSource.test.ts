@@ -12,7 +12,7 @@ describe("app source generation", () => {
   it("keeps any title inside one string literal", () => {
     const title = `A & <B> "quoted" \\ {x} \`tick\` </script>`;
     const app = generateAppSource({ ...options, title })[1]!.content;
-    const literal = /<PageHeader title=\{(.*)\} \/>/s.exec(app)?.[1];
+    const literal = /<h1>\{(.*)\}<\/h1>/s.exec(app)?.[1];
     expect(JSON.parse(literal!)).toBe(title);
   });
 
@@ -61,6 +61,6 @@ describe("new app plan", () => {
 
   it("accepts an empty folder and a given title", () => {
     const plan = planNewApp({ appRoot: "app", folder: { entryCount: 0 }, title: " Ledger " });
-    expect(plan.ok && plan.files[1]!.content).toContain('title={"Ledger"}');
+    expect(plan.ok && plan.files[1]!.content).toContain('<h1>{"Ledger"}</h1>');
   });
 });

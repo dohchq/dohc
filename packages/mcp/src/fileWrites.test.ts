@@ -108,6 +108,7 @@ describe("MCP authored file writes", () => {
     expect(sent.args.files.map((file) => file.path)).toEqual([
       "app/app.publish.json",
       "app/src/App.tsx",
+      "app/src/styles.css",
     ]);
     expect(sent.args.files.every((file) => file.createOnly)).toBe(true);
     expect(await readdir(ctx.root)).toEqual([]);

@@ -9,7 +9,7 @@ dohc's closed app compiler provides a pinned set of browser modules so apps can 
 | `react`, `react/jsx-runtime` | React 19 hooks and JSX runtime |
 | `react-dom`, `react-dom/client` | ReactDOM (`createRoot`, `createPortal`) |
 | `dohc/app` | MessageChannel backend client, hooks, and host helpers (`AppProvider`, `useApp`, `useDatasetQuery`, `useDatasetPages`, `useDatasetMutation`, `createAppClient`, `mutationKey`, `appBudget`, `copyText`, `print`, `notice`, `AppBackendError`) |
-| `dohc/ui` | Light and dark themed layout, data, and form components (`AppShell`, `PageHeader`, `Grid`, `Stack`, `Card`, `StatCard`, `Tabs`, `DataTable`, `Badge`, `ProgressBar`, `Callout`, `EmptyState`, `Skeleton`, `Button`, `Field`, `Input`, `Select`, `Textarea`, `DateField`, `Checkbox`, `Modal`, plus currency/number/percent/date formatters). `Button`, `Checkbox`, `Input`, `Select`, and `Textarea` accept `ref`. `Tone` supports `"neutral"`, `"info"`, `"success"`, `"warning"`, and `"danger"`. `Badge` supports `dot`, `Button` supports `loading` and `iconOnly`, `Field` supports `required` and wires `aria-invalid` on errors, `Checkbox` supports `description`, and `Modal` supports `description` and `size` (`"sm" \| "md" \| "lg"`). `DateField` takes and returns `YYYY-MM-DD`, with optional `min` and `max`: ArrowUp and ArrowDown step one day, and `onChange` gets `""` while the text is not a real date inside the bounds |
+| `dohc/ui` | Optional light and dark themed layout, data, and form components (`AppShell`, `PageHeader`, `Grid`, `Stack`, `Card`, `StatCard`, `Tabs`, `DataTable`, `Badge`, `ProgressBar`, `Callout`, `EmptyState`, `Skeleton`, `Button`, `Field`, `Input`, `Select`, `Textarea`, `DateField`, `Checkbox`, `Modal`, plus currency/number/percent/date formatters). `Button`, `Checkbox`, `Input`, `Select`, and `Textarea` accept `ref`. `Tone` supports `"neutral"`, `"info"`, `"success"`, `"warning"`, and `"danger"`. `Badge` supports `dot`, `Button` supports `loading` and `iconOnly`, `Field` supports `required` and wires `aria-invalid` on errors, `Checkbox` supports `description`, and `Modal` supports `description` and `size` (`"sm" \| "md" \| "lg"`). `DateField` takes and returns `YYYY-MM-DD`, with optional `min` and `max`: ArrowUp and ArrowDown step one day, and `onChange` gets `""` while the text is not a real date inside the bounds |
 | `dohc/charts` | Responsive SVG charts with light and dark tokens: interactive `LineChart`, `BarChart`, and `DonutChart` (single-tab-stop arrow-key navigation), plus non-interactive `Sparkline`. `LineChart` supports `curve="smooth"` (default `"linear"`) and `markerIndex`, which draws a rule at one label, such as a replay's current step |
 | `dohc/icons` | A curated set of [Lucide](https://lucide.dev) icons as React components (for example `Plus`, `Trash2`, `X`, `ZoomIn`, `PanelRight`, `Play`, `Receipt`, `CalendarDays`). Only the icons an app imports end up in its bundle |
 | `dohc/money` | Exact money in whole minor units (cents): `formatCents(123400, { currency: "EUR", locale: "de-DE" })` gives `1.234,00 €` without floating-point rounding, and `parseCents("$1,234.50")` gives `123450`, or `null` for text that isn't an exact amount |
@@ -19,14 +19,53 @@ The prefixes `react`, `react-dom`, `scheduler`, and `dohc` are reserved. Do not 
 
 ## Styles and theming
 
-- Importing `dohc/ui` automatically bundles the kit's light and dark styles into `bundle.css`.
-- Importing only `dohc/charts` bundles only the color tokens and chart rules without resetting page styles.
-- Importing only `dohc/app` or `react` adds no CSS.
-- Every app page starts with the kit's sans-serif font and `border-box` sizing, in a cascade layer that any app style overrides.
+`dohc/ui` is optional. New apps start with plain React and `src/styles.css` so each app owns its own visual design, layout, and density. Use app-owned CSS by default, especially for public share links, full-viewport workbenches, and custom tools. Import `dohc/ui` when you want ready-made light and dark controls for a quick workspace utility or internal view.
+
+- Importing only `react`, `dohc/app`, `dohc/icons`, `dohc/money`, or `dohc/csv` adds no CSS.
+- Importing `dohc/ui` bundles the kit's light and dark styles into `bundle.css`. You can import individual controls such as `Modal`, `Button`, or `DateField` without using `AppShell`.
+- Importing only `dohc/charts` bundles the `--kit-*` tokens and chart rules without resetting page styles.
+- Every app page starts with a sans-serif font and `border-box` sizing in `@layer dohc-frame`. `dohc/ui` and `dohc/charts` place their `:root` tokens and `html, body` defaults in `@layer dohc-kit`. Unlayered `:root` and `body` rules in your app's CSS override both layers regardless of import order.
+- To theme `dohc/ui` or `dohc/charts` controls to match your app, override `--kit-*` tokens in `:root` (for example `--kit-bg`, `--kit-panel`, `--kit-panel-2`, `--kit-line`, `--kit-ink`, `--kit-muted`, `--kit-accent`, `--kit-on-accent`, `--kit-radius`, and `--kit-font-sans`). Set `color-scheme` on `:root` and add matching overrides inside `@media (prefers-color-scheme: dark)` when your app supports both themes.
 
 ## Minimal example
 
 This example assumes the app's dataset binding includes an approved `monthlySummary` operation that returns `{ total: number, weekly: { label: string, value: number }[] }`. See the [app backend guide](../how-to/app-backend.md) to configure operations and bindings.
+
+### With app-owned CSS
+
+```tsx
+import { createRoot } from "react-dom/client";
+import { AppProvider, useDatasetQuery } from "dohc/app";
+import "./styles.css";
+
+const usd = new Intl.NumberFormat("en-US", { style: "currency", currency: "USD" });
+
+function Summary() {
+  const { data, loading, error, reload } = useDatasetQuery<{
+    total: number;
+    weekly: { label: string; value: number }[];
+  }>("monthlySummary");
+  return (
+    <main className="summary">
+      <h1>Spending</h1>
+      {error ? (
+        <p role="alert">
+          {error.message} <button onClick={reload}>Try again</button>
+        </p>
+      ) : null}
+      <p className="total">{data ? usd.format(data.total) : loading ? "..." : "--"}</p>
+    </main>
+  );
+}
+
+createRoot(document.getElementById("root")!).render(
+  <AppProvider>
+    <Summary />
+  </AppProvider>,
+);
+```
+
+### With optional `dohc/ui` and `dohc/charts`
 
 ```tsx
 import { createRoot } from "react-dom/client";

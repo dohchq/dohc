@@ -1107,7 +1107,7 @@ export function createDohcMcpServer(ctx: ToolContext): McpServer {
     "dohc_create_app",
     {
       description:
-        "Scaffold an app folder with app.publish.json and src/App.tsx, which use React and dohc/ui from the built-in app kit. Requires dohc open. History records each file under your agent name. A partial failure lists the files already written.",
+        "Create an app folder with app.publish.json, src/App.tsx, and src/styles.css using React and app-owned CSS. Import dohc/ui only when you want dohc's themed controls. Requires dohc open. History records each file under your agent name. A partial failure lists the files already written.",
       inputSchema: {
         appRoot: z.string().min(1).max(4096),
         title: z.string().max(200).optional(),

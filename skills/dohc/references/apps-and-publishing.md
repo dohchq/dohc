@@ -35,11 +35,19 @@ Rules:
 The closed app compiler bundles `.ts`, `.tsx`, `.js`, `.jsx`, and `.css` with extensionless relative imports and ships a built-in kit without needing `node_modules`:
 
 - `react`, `react-dom`, `react-dom/client`, `react/jsx-runtime`
-- `dohc/app` (backend client and hooks), `dohc/ui` (themed controls and formatters), `dohc/charts` (SVG charts)
+- `dohc/app` (backend client and hooks), `dohc/ui` (optional themed controls and formatters), `dohc/charts` (optional SVG charts)
 - `dohc/icons` (a curated set of Lucide icons, such as `Plus`, `Trash2`, `Receipt`, and `Wallet`; unused icons are left out of the bundle)
 - `dohc/money` (`formatCents` and `parseCents` for exact whole-cent amounts) and `dohc/csv` (`parseCsv` and formula-safe `toCsv`)
 
 Other packages, including `lucide-react`, need their files in the app folder and a `packageMap` entry.
+
+### Choosing styles
+
+New apps from `dohc_create_app` start with plain React and `src/styles.css`, without importing `dohc/ui`.
+
+- **Default to app-owned CSS.** Design the layout, palette, typography, and density around the app's job and audience, especially for public share links, full-viewport tools, workbenches, and games.
+- **Opt into `dohc/ui` for quick internal utilities.** Use `dohc/ui` and `AppShell` when building a fast workspace dashboard, tracker, or list view that benefits from ready-made accessible controls.
+- **Mix selectively when useful.** You can import individual controls such as `Modal` or `DateField` from `dohc/ui` without using `AppShell`. The kit places its `:root` tokens and `html, body` defaults in `@layer dohc-kit`, so unlayered `:root` and `body` rules in your CSS override them regardless of import order. Override `--kit-*` tokens and `color-scheme` in `:root`, adding `@media (prefers-color-scheme: dark)` when your app supports both themes.
 
 ## Calling Collection operations (`dohc-app-channel`)
 
