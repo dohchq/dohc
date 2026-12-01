@@ -6,6 +6,7 @@ import type {
   FieldDefinition,
   FieldValueReasonCode,
   OptionColor,
+  RelationFieldDefinition,
 } from "@dohc/workspace-contracts";
 import type { CollectionQueryExecutor } from "../store";
 import type { CarriedSelection } from "../useAcknowledgedSelection";
@@ -21,6 +22,19 @@ import {
   type CellMove,
   type TablePerson,
 } from "./pickers";
+
+export interface RelationChipTarget {
+  field: RelationFieldDefinition;
+  collectionPath: string;
+  recordId: string;
+  label: string;
+  missing: boolean;
+}
+
+export type RelationChipWrapper = (
+  target: RelationChipTarget,
+  renderChip: (aria: { "aria-describedby"?: string }) => ReactNode,
+) => ReactNode;
 
 export interface FieldCellProps {
   field: FieldDefinition;
@@ -48,6 +62,14 @@ export interface FieldCellProps {
    * a click on the text opens it, and a click beside it still edits.
    */
   onOpenLink?: (url: string) => void;
+  /**
+   * Opens a related record from its chip. With it, a filled relation cell
+   * opens the target on chip click while empty cell space or the edit button
+   * opens the relation picker.
+   */
+  onOpenRelation?: (target: RelationChipTarget) => void;
+  /** Wraps each interactive relation chip, e.g. to attach a contextual peek. */
+  wrapRelationChip?: RelationChipWrapper;
   /**
    * The cell's own control is a Tab stop, as in a record's properties, and
    * the control that edits it is the open target of the row that holds it.
@@ -410,6 +432,55 @@ export function CellEditor({
   }
 }
 
+const RECORD_ID_PATTERN = /^rec_[a-z2-7]{26}$/;
+
+function relationItems(
+  field: RelationFieldDefinition,
+  value: CollectionValue,
+  indexed: CollectionIndexedValue | undefined,
+): RelationChipTarget[] {
+  const ids = asTextArray(value).filter((entry) => entry !== "");
+  const resolvedById = new Map(
+    (indexed?.resolvedRelations ?? []).map((relation) => [relation.recordId, relation.label]),
+  );
+  return ids.map((recordId) => {
+    const resolved = resolvedById.get(recordId);
+    const missing =
+      resolved !== undefined && resolved === recordId && RECORD_ID_PATTERN.test(recordId);
+    const label = missing ? "Unavailable" : (resolved ?? recordId);
+    return { field, collectionPath: field.collection, recordId, label, missing };
+  });
+}
+
+function EditCellButton({
+  label,
+  tabIndex,
+  targetClass,
+  hoverClass,
+}: {
+  label: string;
+  tabIndex: number | undefined;
+  targetClass: string;
+  hoverClass: string;
+}) {
+  return (
+    <button
+      type="button"
+      tabIndex={tabIndex}
+      aria-label={`Edit ${label}`}
+      title={`Edit ${label}`}
+      className={`ml-auto grid size-5 shrink-0 place-items-center rounded text-subtle opacity-0 transition-opacity duration-75 hover:bg-hover hover:text-ink focus-visible:opacity-100 ${hoverClass} group-hover:opacity-100${targetClass}`}
+    >
+      <Pencil size={12} strokeWidth={1.9} aria-hidden />
+    </button>
+  );
+}
+
+const RELATION_CHIP_CLASS =
+  "inline-flex h-5 max-w-full min-w-0 shrink-0 items-center gap-1 rounded border bg-panel-2 px-1.5 text-[12px]";
+const relationTone = (missing: boolean) =>
+  missing ? "border-dashed border-subtle/50 text-muted" : "border-line text-ink";
+
 export function FieldCell({
   field,
   label = field.name,
@@ -418,6 +489,8 @@ export function FieldCell({
   onChange,
   editable = false,
   onOpenLink,
+  onOpenRelation,
+  wrapRelationChip,
   tabStop = false,
   alignStart = false,
   emptyText,
@@ -486,18 +559,75 @@ export function FieldCell({
           {value}
         </span>
         {editable ? (
-          <button
-            type="button"
+          <EditCellButton
+            label={label}
             tabIndex={stop}
-            aria-label={`Edit ${label}`}
-            title={`Edit ${label}`}
-            className={`ml-auto grid size-5 shrink-0 place-items-center rounded text-subtle opacity-0 transition-opacity duration-75 hover:bg-hover hover:text-ink focus-visible:opacity-100 group-hover/url:opacity-100 group-hover:opacity-100${target}`}
-          >
-            <Pencil size={12} strokeWidth={1.9} aria-hidden />
-          </button>
+            targetClass={target}
+            hoverClass="group-hover/url:opacity-100"
+          />
         ) : null}
       </span>
     );
+  }
+
+  if (field.type === "relation" && reason === null && onOpenRelation) {
+    const items = relationItems(field, value, indexed);
+    if (items.length > 0) {
+      return (
+        <span className="group/relation flex w-full min-w-0 items-center gap-1 text-[13px]">
+          <span
+            className={`flex min-w-0 items-center gap-1 ${wrap ? "flex-wrap py-1" : "overflow-hidden"}`}
+          >
+            {items.map((item, index) => {
+              const renderChip = (aria: { "aria-describedby"?: string }) => (
+                <span
+                  role="link"
+                  tabIndex={tabStop ? 0 : -1}
+                  data-row-above={tabStop ? "" : undefined}
+                  data-missing={item.missing || undefined}
+                  aria-describedby={aria["aria-describedby"]}
+                  onKeyDown={
+                    tabStop
+                      ? (event) => {
+                          if (event.key !== "Enter") return;
+                          event.preventDefault();
+                          event.stopPropagation();
+                          onOpenRelation(item);
+                        }
+                      : undefined
+                  }
+                  onClick={(event) => {
+                    event.stopPropagation();
+                    onOpenRelation(item);
+                  }}
+                  className={`${RELATION_CHIP_CLASS} cursor-pointer transition-colors duration-75 hover:bg-hover ${relationTone(item.missing)}`}
+                >
+                  <Link2 size={12} strokeWidth={1.9} aria-hidden className="shrink-0 text-subtle" />
+                  <span className="truncate">{item.label}</span>
+                </span>
+              );
+              return (
+                <span
+                  key={`${item.recordId}:${index}`}
+                  data-row-above={tabStop ? "" : undefined}
+                  className="inline-flex max-w-full min-w-0 shrink-0"
+                >
+                  {wrapRelationChip ? wrapRelationChip(item, renderChip) : renderChip({})}
+                </span>
+              );
+            })}
+          </span>
+          {editable ? (
+            <EditCellButton
+              label={label}
+              tabIndex={stop}
+              targetClass={target}
+              hoverClass="group-hover/relation:opacity-100"
+            />
+          ) : null}
+        </span>
+      );
+    }
   }
 
   const empty = value === null || value === "" || (Array.isArray(value) && value.length === 0);
@@ -581,19 +711,16 @@ export function FieldValue({
         </span>
       );
     case "relation": {
-      const resolved = indexed?.resolvedRelations ?? [];
-      const items =
-        resolved.length > 0
-          ? resolved.map((relation) => ({ key: relation.recordId, label: relation.label }))
-          : asTextArray(value).map((entry) => ({ key: entry, label: entry }));
+      const items = relationItems(field, value, indexed);
       return (
         <span
           className={`flex min-w-0 items-center gap-1 ${wrap ? "flex-wrap py-1" : "overflow-hidden"}`}
         >
-          {items.map((item) => (
+          {items.map((item, index) => (
             <span
-              key={item.key}
-              className="inline-flex h-5 min-w-0 shrink-0 items-center gap-1 rounded border border-line bg-panel-2 px-1.5 text-[12px] text-ink"
+              key={`${item.recordId}:${index}`}
+              data-missing={item.missing || undefined}
+              className={`${RELATION_CHIP_CLASS} ${relationTone(item.missing)}`}
             >
               <Link2 size={12} strokeWidth={1.9} aria-hidden className="shrink-0 text-subtle" />
               <span className="truncate">{item.label}</span>

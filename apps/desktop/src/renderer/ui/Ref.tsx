@@ -29,6 +29,8 @@ export function Ref(props: {
   selected?: boolean;
   // The button's accessible name; it defaults to the path it opens.
   label?: string;
+  ariaDescribedBy?: string;
+  hideTitle?: boolean;
   testId?: string;
   onOpen?: () => void;
 }) {
@@ -83,7 +85,8 @@ export function Ref(props: {
         aria-label={
           props.label ?? `Open ${props.path}${props.heading ? ` at #${props.heading}` : ""}`
         }
-        title={target}
+        aria-describedby={props.ariaDescribedBy}
+        title={props.hideTitle ? undefined : target}
         onClick={props.onOpen}
         className={`${className} ${HOVER} cursor-pointer`}
       >

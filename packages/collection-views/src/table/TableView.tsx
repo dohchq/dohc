@@ -39,7 +39,13 @@ import type { CollectionQueryExecutor } from "../store";
 import { Tooltip, useTooltip } from "../tooltip";
 import { replayedSelection, useCarriedSelections } from "../useAcknowledgedSelection";
 import { FieldTypeIcon } from "../values";
-import { asText, CellEditor, FieldCell } from "./cells";
+import {
+  asText,
+  CellEditor,
+  FieldCell,
+  type RelationChipTarget,
+  type RelationChipWrapper,
+} from "./cells";
 import { composing, pickerWidth, type CellMove, type TablePerson } from "./pickers";
 
 /**
@@ -253,6 +259,14 @@ export interface TableViewProps {
    * function rebuilds every column.
    */
   onOpenLink?: (url: string) => void;
+  /**
+   * Opens a related record from its chip, while empty cell space or the edit
+   * button edits the relation. Built once by the host: a new function rebuilds
+   * every column.
+   */
+  onOpenRelation?: (target: RelationChipTarget) => void;
+  /** Wraps each interactive relation chip, e.g. with a contextual peek. */
+  wrapRelationChip?: RelationChipWrapper;
   onOpenRecord?: (record: CollectionRecord) => void;
   /**
    * The record the host shows open, as in a panel beside the table. Its row
@@ -700,6 +714,8 @@ function CellContent(props: {
   onToggle: ((change: CollectionCellChange) => number) | undefined;
   personLabel: ((userId: string) => string | null) | undefined;
   onOpenLink: ((url: string) => void) | undefined;
+  onOpenRelation: ((target: RelationChipTarget) => void) | undefined;
+  wrapRelationChip: RelationChipWrapper | undefined;
 }) {
   const { field, record, statuses, host, onToggle } = props;
   const status = useSyncExternalStore(statuses.subscribe, () =>
@@ -721,6 +737,8 @@ function CellContent(props: {
       }
       editable={props.editable}
       onOpenLink={props.onOpenLink}
+      onOpenRelation={props.onOpenRelation}
+      wrapRelationChip={props.wrapRelationChip}
     />
   );
   if (!status) return content;
@@ -907,6 +925,8 @@ export function TableView({
   onOptionColorChange,
   people,
   onOpenLink,
+  onOpenRelation,
+  wrapRelationChip,
   onOpenRecord,
   openRecordId,
   relationExecutor,
@@ -982,6 +1002,8 @@ export function TableView({
                     }
                     editable={editable}
                     onOpenLink={onOpenLink}
+                    onOpenRelation={onOpenRelation}
+                    wrapRelationChip={wrapRelationChip}
                   />
                 );
               }
@@ -997,6 +1019,8 @@ export function TableView({
                   onToggle={edits ? onCellChange : undefined}
                   personLabel={personLabel}
                   onOpenLink={onOpenLink}
+                  onOpenRelation={onOpenRelation}
+                  wrapRelationChip={wrapRelationChip}
                 />
               );
             },
@@ -1015,6 +1039,8 @@ export function TableView({
       relationExecutor,
       renderButton,
       onOpenLink,
+      onOpenRelation,
+      wrapRelationChip,
     ],
   );
 

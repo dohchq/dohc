@@ -1,7 +1,9 @@
 // @vitest-environment jsdom
-import { act, cleanup, render, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { WorkReferenceView } from "../../ipc/bridgeContract";
+import { bridge } from "../bridge";
+import { WorkspaceSessionProvider } from "../workspace/workspaceSession";
 import { ChatMarkdown } from "./ChatMarkdown";
 import { ChatHeader } from "./ChatsControls";
 import { createWorkReferenceLinks, WorkReferences } from "./workReferences";
@@ -282,5 +284,185 @@ describe("a work link in a chat message", () => {
   it("leaves text that only looks like a link alone", () => {
     const { view } = renderLinks("`@[work:" + ref("A") + "]` and @[work:short]", []);
     expect(view.queryByTestId("body-work-link")).toBeNull();
+  });
+
+  it("peeks a Page lazily on focus without fetching on mount, and drops stale peeks on workspace switch", async () => {
+    let resolvePage!: (value: { text: string; truncated: boolean }) => void;
+    const readWorkspaceText = vi.fn(
+      () =>
+        new Promise<{ text: string; truncated: boolean }>((resolve) => {
+          resolvePage = resolve;
+        }),
+    );
+    vi.mocked(bridge).mockReturnValue({
+      readWorkspaceText,
+    } as unknown as ReturnType<typeof bridge>);
+    const pageView: WorkReferenceView = {
+      reference: ref("P"),
+      kind: "file",
+      label: "plans/trip.md",
+      open: { to: "file", path: "plans/trip.md" },
+    };
+    const linksA = createWorkReferenceLinks("ws-a", handlers(), async () => [pageView]);
+    const linksB = createWorkReferenceLinks("ws-b", handlers(), async () => [
+      { reference: ref("P"), kind: null, label: "", open: null },
+    ]);
+    const view = render(
+      <WorkspaceSessionProvider workspaceId="ws-a">
+        <WorkReferences.Provider value={linksA}>
+          <ChatMarkdown
+            body={`See @[work:${ref("P")}]`}
+            candidates={[]}
+            testId="body"
+            onOpenPath={vi.fn()}
+          />
+        </WorkReferences.Provider>
+      </WorkspaceSessionProvider>,
+    );
+    const chip = await waitFor(() => view.getByRole("button", { name: "Open trip.md" }));
+    expect(chip.getAttribute("title")).toBeNull();
+    expect(readWorkspaceText).not.toHaveBeenCalled();
+
+    fireEvent.focus(chip);
+    await waitFor(() => expect(readWorkspaceText).toHaveBeenCalledTimes(1));
+    resolvePage({
+      text: "---\ntitle: Kyoto Trip\n---\n\n# Kyoto Trip\n\nFlights leave **Friday** morning.",
+      truncated: false,
+    });
+    const card = await waitFor(() => view.getByTestId("work-ref-peek-card"));
+    await waitFor(() => expect(card.textContent).toContain("Flights leave Friday morning."));
+    expect(card.textContent).toContain("Kyoto Trip");
+    expect(card.textContent).toContain("plans");
+
+    // Workspace switch retires in-flight peeks and never leaks workspace A data into B.
+    fireEvent.blur(chip);
+    let resolveLate!: (value: { text: string; truncated: boolean }) => void;
+    readWorkspaceText.mockImplementationOnce(
+      () =>
+        new Promise<{ text: string; truncated: boolean }>((resolve) => {
+          resolveLate = resolve;
+        }),
+    );
+    fireEvent.focus(chip);
+    await waitFor(() => expect(readWorkspaceText).toHaveBeenCalledTimes(2));
+    view.rerender(
+      <WorkspaceSessionProvider workspaceId="ws-b">
+        <WorkReferences.Provider value={linksB}>
+          <ChatMarkdown
+            body={`See @[work:${ref("P")}]`}
+            candidates={[]}
+            testId="body"
+            onOpenPath={vi.fn()}
+          />
+        </WorkReferences.Provider>
+      </WorkspaceSessionProvider>,
+    );
+    resolveLate({ text: "Secret from workspace A", truncated: false });
+    await Promise.resolve();
+    expect(view.queryByText(/Secret from workspace A/)).toBeNull();
+  });
+
+  it("peeks a Document Collection record with Collection name, summary fields, and excerpt", async () => {
+    const readWorkspaceText = vi.fn(async () => ({
+      text: "---\nid: rec_1\ntitle: Book hotel\nstatus: Doing\nowner: usr_secret_123\n---\n\nNear Kyoto station.",
+      truncated: false,
+    }));
+    const getCollection = vi.fn(async () => ({
+      path: "Trip/Tasks",
+      objectId: "col-1",
+      status: "valid",
+      reasons: [],
+      recordCount: 4,
+      schema: {
+        name: "Trip tasks",
+        description: null,
+        fields: [
+          { name: "title", type: "text" },
+          { name: "status", type: "select", options: ["Todo", "Doing"] },
+          { name: "owner", type: "person" },
+        ],
+        views: [],
+      },
+    }));
+    vi.mocked(bridge).mockReturnValue({
+      readWorkspaceText,
+      getCollection,
+    } as unknown as ReturnType<typeof bridge>);
+    const recordView: WorkReferenceView = {
+      reference: ref("R"),
+      kind: "record",
+      label: "Trip/Tasks/book-hotel.md",
+      open: { to: "file", path: "Trip/Tasks/book-hotel.md" },
+    };
+    const links = createWorkReferenceLinks("ws", handlers(), async () => [recordView]);
+    const view = render(
+      <WorkspaceSessionProvider workspaceId="ws">
+        <WorkReferences.Provider value={links}>
+          <ChatMarkdown
+            body={`Check @[work:${ref("R")}]`}
+            candidates={[]}
+            testId="body"
+            onOpenPath={vi.fn()}
+          />
+        </WorkReferences.Provider>
+      </WorkspaceSessionProvider>,
+    );
+    const chip = await waitFor(() => view.getByRole("button", { name: "Open book-hotel.md" }));
+    fireEvent.focus(chip);
+    const card = await waitFor(() => view.getByTestId("work-ref-peek-card"));
+    await waitFor(() => expect(card.textContent).toContain("Near Kyoto station."));
+    expect(card.textContent).toContain("Book hotel");
+    expect(card.textContent).toContain("Trip tasks");
+    expect(card.textContent).toContain("Doing");
+    expect(card.textContent).not.toContain("usr_secret_123");
+  });
+
+  it("peeks an App with title and origin, and shows Unavailable when access is revoked or app root mismatches", async () => {
+    const getSitePackage = vi.fn(async () => ({
+      root: "Workouts",
+      title: "Workout tracker",
+      authority: { kind: "workspace" as const },
+    }));
+    const readWorkspaceText = vi.fn();
+    vi.mocked(bridge).mockReturnValue({
+      getSitePackage,
+      readWorkspaceText,
+    } as unknown as ReturnType<typeof bridge>);
+    let currentViews: WorkReferenceView[] = [
+      {
+        reference: ref("M"),
+        kind: "app",
+        label: "Workouts",
+        open: { to: "app", path: "Workouts" },
+      },
+    ];
+    const links = createWorkReferenceLinks("ws", handlers(), async () => currentViews);
+    const view = render(
+      <WorkspaceSessionProvider workspaceId="ws">
+        <WorkReferences.Provider value={links}>
+          <ChatMarkdown
+            body={`Open @[work:${ref("M")}]`}
+            candidates={[]}
+            testId="body"
+            onOpenPath={vi.fn()}
+          />
+        </WorkReferences.Provider>
+      </WorkspaceSessionProvider>,
+    );
+    const chip = await waitFor(() => view.getByRole("button", { name: "Open Workouts" }));
+    fireEvent.focus(chip);
+    const card = await waitFor(() => view.getByTestId("work-ref-peek-card"));
+    await waitFor(() => expect(card.textContent).toContain("Workout tracker"));
+    expect(card.textContent).toContain("Workspace app");
+
+    // Revoke access before next hover: re-verify collapses to Unavailable with no content read.
+    fireEvent.blur(chip);
+    currentViews = [{ reference: ref("M"), kind: null, label: "", open: null }];
+    getSitePackage.mockClear();
+    fireEvent.focus(chip);
+    const nextCard = await waitFor(() => view.getByTestId("work-ref-peek-card"));
+    await waitFor(() => expect(nextCard.textContent).toContain("Unavailable"));
+    expect(getSitePackage).not.toHaveBeenCalled();
+    expect(readWorkspaceText).not.toHaveBeenCalled();
   });
 });

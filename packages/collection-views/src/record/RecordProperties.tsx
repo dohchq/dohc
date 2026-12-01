@@ -50,6 +50,8 @@ export interface RecordPropertiesProps extends Pick<
   | "onOptionColorChange"
   | "people"
   | "onOpenLink"
+  | "onOpenRelation"
+  | "wrapRelationChip"
   | "relationExecutor"
   | "personLabel"
   | "fieldLabel"
@@ -245,6 +247,8 @@ function PropertyRow(props: RowProps) {
         onChange={edits ? (value) => onCellChange({ ...cell, value }) : undefined}
         editable={editable}
         onOpenLink={props.onOpenLink}
+        onOpenRelation={props.onOpenRelation}
+        wrapRelationChip={props.wrapRelationChip}
         tabStop
         alignStart
         emptyText={EMPTY}

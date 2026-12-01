@@ -117,4 +117,24 @@ describe("what a work link shows and opens", () => {
     ).toEqual(unavailable);
     expect(workReferenceView(REF, found({ kind: "file", ...versioned }))).toEqual(unavailable);
   });
+
+  it("treats versioned links from another version as unavailable while keeping matching versions live", () => {
+    const unavailable = { reference: REF, kind: null, label: "", open: null };
+    const file = found({ kind: "file", versionId: "draft-1", objectId: "o" }, { path: "notes.md" });
+    const record = found(
+      { kind: "documentRecord", versionId: "draft-1", recordId: "r" },
+      { path: "Tasks/a.md" },
+    );
+    const app = found(
+      { kind: "app", versionId: "draft-1", objectId: "o" },
+      { path: "Workouts/index.html" },
+    );
+    expect(workReferenceView(REF, file, null, "main")).toEqual(unavailable);
+    expect(workReferenceView(REF, record, null, "main")).toEqual(unavailable);
+    expect(workReferenceView(REF, app, null, "main")).toEqual(unavailable);
+    expect(workReferenceView(REF, file, null, "draft-1").open).toEqual({
+      to: "file",
+      path: "notes.md",
+    });
+  });
 });

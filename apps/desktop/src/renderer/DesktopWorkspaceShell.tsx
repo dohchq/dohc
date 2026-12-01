@@ -266,7 +266,11 @@ import { NewPage, type NewPageFile } from "./NewPage";
 import { displayFrontmatterValue, parseFrontmatter } from "./markdown/frontmatter";
 import { registerPendingEditorDraft } from "./pendingEditorDrafts";
 import { nextPagePath, pageFileStem } from "./workbench/new-file-name";
-import type { NewRecordOptions } from "./CollectionPage";
+import type {
+  CollectionRecordFocus,
+  NewRecordOptions,
+  OpenRelatedRecordRequest,
+} from "./CollectionPage";
 import { NewCollectionDialog } from "./collections/NewCollectionDialog";
 import { QuickCaptureDialog, type QuickCaptureOutcome } from "./QuickCaptureDialog";
 import { INBOX_COLLECTION_PATH } from "@dohc/workspace-contracts/inbox";
@@ -5043,6 +5047,50 @@ function WorkspaceShell(props: {
     for (const path of openedFromOs) openFile(path);
   }, [openFile, openedFromOs, workspaceIsReady]);
   const clearAutomationFocus = useCallback(() => setAutomationFocus(null), []);
+  const [collectionRecordFocus, setCollectionRecordFocus] = useState<
+    (CollectionRecordFocus & { groupId: string; collectionPath: string }) | null
+  >(null);
+  const collectionRecordFocusSeq = useRef(0);
+  useEffect(() => {
+    setCollectionRecordFocus(null);
+  }, [workspaceId]);
+  const openRelatedRecord = useCallback(
+    (groupId: string, request: OpenRelatedRecordRequest) => {
+      if (!collectionFoldersRef.current.has(request.collectionPath)) {
+        reportShellError(
+          "That Collection is not available in this workspace.",
+          new Error("Collection unavailable"),
+          null,
+        );
+        return;
+      }
+      const path = collectionTabPath(request.collectionPath);
+      invalidateDeferredFileOpen(groupId);
+      const current = wbRef.current;
+      const next = openTab(current, path, groupId);
+      const targetAlreadyOwnsPath = current.editorGroups
+        .find((group) => group.id === groupId)
+        ?.tabs.some((tab) => tab.path === path);
+      if (next === current && !targetAlreadyOwnsPath && allTabs(current).length >= MAX_OPEN_TABS) {
+        showTabLimitError(allTabs(current).length, "open another tab");
+        return;
+      }
+      clearTabLimitError();
+      mutateWb(() => setCollectionOpenRecord(recordRecentFile(next, path), path, request.recordId));
+      collectionRecordFocusSeq.current += 1;
+      setCollectionRecordFocus({
+        groupId,
+        collectionPath: request.collectionPath,
+        recordId: request.recordId,
+        seq: collectionRecordFocusSeq.current,
+        ...(request.returnTo ? { returnTo: request.returnTo } : {}),
+      });
+    },
+    [clearTabLimitError, invalidateDeferredFileOpen, mutateWb, reportShellError, showTabLimitError],
+  );
+  const clearCollectionRecordFocus = useCallback((seq: number) => {
+    setCollectionRecordFocus((current) => (current?.seq === seq ? null : current));
+  }, []);
   const recordHistory = useRecordHistory(workspaceId, {
     reportShellError,
     clearKind,
@@ -10452,6 +10500,23 @@ function WorkspaceShell(props: {
                                                               : null
                                                           }
                                                           onAutomationFocused={clearAutomationFocus}
+                                                          onOpenRelatedRecord={(request) =>
+                                                            openRelatedRecord(
+                                                              editorGroup.id,
+                                                              request,
+                                                            )
+                                                          }
+                                                          recordFocus={
+                                                            collectionRecordFocus?.groupId ===
+                                                              editorGroup.id &&
+                                                            collectionRecordFocus.collectionPath ===
+                                                              groupCollectionPath
+                                                              ? collectionRecordFocus
+                                                              : null
+                                                          }
+                                                          onRecordFocused={
+                                                            clearCollectionRecordFocus
+                                                          }
                                                           onQuickCapture={
                                                             shareView
                                                               ? undefined

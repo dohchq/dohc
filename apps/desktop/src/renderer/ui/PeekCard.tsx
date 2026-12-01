@@ -1,0 +1,243 @@
+import {
+  useEffect,
+  useId,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type FocusEvent,
+  type MouseEvent,
+  type PointerEvent,
+  type ReactNode,
+} from "react";
+import {
+  floatingMenuBounds,
+  onScrollOutside,
+  resolveFloatingMenuPosition,
+  type FloatingMenuPlacement,
+  type FloatingMenuPosition,
+} from "../editor/floatingMenuPosition";
+import { isComposingKey } from "./keys";
+
+export interface PeekCardProps {
+  children: ReactNode | ((trigger: { descriptionId: string | undefined }) => ReactNode);
+  content: () => ReactNode;
+  disabled?: boolean;
+  prefer?: FloatingMenuPlacement;
+  hoverDelayMs?: number;
+  openOnClick?: boolean;
+  className?: string;
+  cardClassName?: string;
+  cardTestId?: string;
+}
+
+export function PeekCard({
+  children,
+  content,
+  disabled = false,
+  prefer = "above",
+  hoverDelayMs = 0,
+  openOnClick = false,
+  className,
+  cardClassName,
+  cardTestId,
+}: PeekCardProps) {
+  const [hovered, setHovered] = useState(false);
+  const [focused, setFocused] = useState(false);
+  const [clicked, setClicked] = useState(false);
+  const [place, setPlace] = useState<FloatingMenuPosition | null>(null);
+  const descriptionId = useId();
+  const wrapperRef = useRef<HTMLSpanElement>(null);
+  const cardRef = useRef<HTMLSpanElement>(null);
+  const hoverTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const pressedRef = useRef(false);
+  const restoringFocusRef = useRef(false);
+  const open = !disabled && (hovered || focused || clicked);
+
+  const clearHoverTimer = () => {
+    if (hoverTimerRef.current !== null) {
+      clearTimeout(hoverTimerRef.current);
+      hoverTimerRef.current = null;
+    }
+  };
+
+  const close = (restoreFocus = false) => {
+    clearHoverTimer();
+    setHovered(false);
+    setFocused(false);
+    setClicked(false);
+    const card = cardRef.current;
+    const wrapper = wrapperRef.current;
+    if (!restoreFocus || !card || !wrapper || !card.contains(document.activeElement)) return;
+    const target = Array.from(
+      wrapper.querySelectorAll<HTMLElement>(
+        'button:not(:disabled), a[href], [tabindex]:not([tabindex="-1"])',
+      ),
+    ).find((element) => !card.contains(element));
+    if (!target) return;
+    restoringFocusRef.current = true;
+    target.focus({ preventScroll: true });
+    restoringFocusRef.current = false;
+  };
+
+  const closeRef = useRef(close);
+  closeRef.current = close;
+
+  useEffect(() => {
+    if (disabled) closeRef.current();
+  }, [disabled]);
+
+  useEffect(() => clearHoverTimer, []);
+
+  useEffect(() => {
+    if (!open) return;
+    const onKeyDown = (event: globalThis.KeyboardEvent) => {
+      if (event.key !== "Escape" || isComposingKey(event)) return;
+      event.preventDefault();
+      event.stopPropagation();
+      closeRef.current(true);
+    };
+    const onPointerDown = (event: globalThis.PointerEvent) => {
+      if (wrapperRef.current && event.composedPath().includes(wrapperRef.current)) return;
+      closeRef.current();
+    };
+    document.addEventListener("keydown", onKeyDown, true);
+    document.addEventListener("pointerdown", onPointerDown, true);
+    return () => {
+      document.removeEventListener("keydown", onKeyDown, true);
+      document.removeEventListener("pointerdown", onPointerDown, true);
+    };
+  }, [open]);
+
+  useLayoutEffect(() => {
+    const wrapper = wrapperRef.current;
+    const card = cardRef.current;
+    if (!open || !wrapper || !card) return;
+    try {
+      card.showPopover?.();
+    } catch {
+      /* Popover already open or unsupported in jsdom. */
+    }
+    const position = () => {
+      setPlace(
+        resolveFloatingMenuPosition({
+          cursorRect: wrapper.getBoundingClientRect(),
+          bounds: floatingMenuBounds(wrapper),
+          menuWidth: card.offsetWidth,
+          menuMaxHeight: card.scrollHeight + card.offsetHeight - card.clientHeight,
+          margin: 4,
+          gap: 0,
+          prefer,
+        }),
+      );
+    };
+    position();
+    const stopScroll = onScrollOutside(card, position);
+    window.addEventListener("resize", position);
+    const observer = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(position);
+    observer?.observe(card);
+    return () => {
+      stopScroll();
+      window.removeEventListener("resize", position);
+      observer?.disconnect();
+      try {
+        card.hidePopover?.();
+      } catch {
+        /* Already hidden or disconnected. */
+      }
+      setPlace(null);
+    };
+  }, [open, prefer]);
+
+  const placedAbove = (place?.placement ?? prefer) === "above";
+
+  return (
+    <span
+      ref={wrapperRef}
+      data-chat-escape-local={open ? "true" : undefined}
+      className={className ? `relative inline-flex ${className}` : "relative inline-flex"}
+      onMouseEnter={() => {
+        if (disabled) return;
+        clearHoverTimer();
+        if (hoverDelayMs <= 0) setHovered(true);
+        else {
+          hoverTimerRef.current = setTimeout(() => {
+            hoverTimerRef.current = null;
+            setHovered(true);
+          }, hoverDelayMs);
+        }
+      }}
+      onMouseLeave={(event: MouseEvent<HTMLSpanElement>) => {
+        clearHoverTimer();
+        setHovered(false);
+        if (!event.currentTarget.contains(document.activeElement)) {
+          setClicked(false);
+          setFocused(false);
+        }
+      }}
+      onPointerDownCapture={(event: PointerEvent<HTMLSpanElement>) => {
+        if (cardRef.current?.contains(event.target as Node)) return;
+        pressedRef.current = true;
+        const reset = () => {
+          pressedRef.current = false;
+        };
+        window.addEventListener("pointerup", reset, { capture: true, once: true });
+        window.addEventListener("pointercancel", reset, { capture: true, once: true });
+        if (!openOnClick) close();
+      }}
+      onFocusCapture={() => {
+        if (disabled || restoringFocusRef.current) return;
+        if (pressedRef.current) {
+          pressedRef.current = false;
+          return;
+        }
+        setFocused(true);
+      }}
+      onBlurCapture={(event: FocusEvent<HTMLSpanElement>) => {
+        const next = event.relatedTarget;
+        if (next instanceof Node && event.currentTarget.contains(next)) return;
+        setFocused(false);
+        setClicked(false);
+      }}
+      onClick={(event: MouseEvent<HTMLSpanElement>) => {
+        if (cardRef.current?.contains(event.target as Node)) return;
+        if (openOnClick) {
+          event.stopPropagation();
+          if (!disabled) setClicked(true);
+        } else close();
+      }}
+    >
+      {typeof children === "function"
+        ? children({ descriptionId: open ? descriptionId : undefined })
+        : children}
+      {open ? (
+        <span
+          ref={cardRef}
+          id={descriptionId}
+          data-testid={cardTestId}
+          popover="manual"
+          role="tooltip"
+          onClick={(event) => event.stopPropagation()}
+          onPointerDown={(event) => event.stopPropagation()}
+          style={{
+            margin: 0,
+            inset: "auto",
+            left: place?.x,
+            top: place?.bottom === undefined ? place?.y : "auto",
+            bottom: place?.bottom ?? "auto",
+            maxHeight: place?.maxHeight,
+          }}
+          className={`fixed z-50 border-0 bg-transparent px-0 font-normal text-ink ${
+            placedAbove ? "pb-1 pt-0" : "pb-0 pt-1"
+          }`}
+        >
+          <span
+            style={place ? { maxHeight: Math.max(0, place.maxHeight - 4) } : undefined}
+            className={`dohc-popover dohc-pop-in flex w-max max-w-72 flex-col gap-1 overflow-y-auto rounded-xl border border-line bg-panel p-3 text-left text-[12px] font-normal text-ink ${cardClassName ?? ""}`}
+          >
+            {content()}
+          </span>
+        </span>
+      ) : null}
+    </span>
+  );
+}
