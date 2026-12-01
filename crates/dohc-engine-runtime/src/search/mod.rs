@@ -504,6 +504,7 @@ pub fn search_workspace_page(
                     workspace_id,
                     &thread_id,
                     &message_id,
+                    &normalized,
                     chat_projection_offsets
                         .get(&thread_id)
                         .and_then(|offsets| offsets.get(&message_id))
@@ -685,6 +686,7 @@ fn hydrate_chat_search_fragment(
     workspace_id: &str,
     thread_id: &str,
     message_id: &str,
+    query: &str,
     prior_projection_lines: Option<usize>,
     remaining_page_bytes: usize,
 ) -> Result<ChatHydration, SearchError> {
@@ -694,36 +696,60 @@ fn hydrate_chat_search_fragment(
     let metadata = conn
         .query_row(
             "SELECT t.title, t.linked_object_id, \
-                    (SELECT CASE WHEN instr(m.body, char(10)) = 0 THEN m.body \
-                                 ELSE substr(m.body, 1, instr(m.body, char(10)) - 1) END \
-                     FROM chat_messages m \
-                     WHERE m.workspace_id = t.workspace_id AND m.thread_id = t.thread_id \
-                     ORDER BY m.created_at_ms, m.message_id LIMIT 1) \
-             FROM chat_threads t WHERE t.workspace_id = ?1 AND t.thread_id = ?2",
+                    CASE WHEN instr(m.body, char(10)) = 0 THEN m.body \
+                         ELSE substr(m.body, 1, instr(m.body, char(10)) - 1) END, \
+                    m.message_id IS NOT NULL AND m.deleted_at_ms IS NULL, \
+                    length(CAST(m.message_id AS BLOB)) + length(CAST(m.author_kind AS BLOB)) \
+                      + length(CAST(m.author_display_name AS BLOB)) \
+                      + length(CAST(m.body AS BLOB)) \
+             FROM chat_threads t \
+             LEFT JOIN chat_messages m ON m.workspace_id = t.workspace_id \
+               AND m.message_id = (SELECT f.message_id FROM chat_messages f \
+                   WHERE f.workspace_id = t.workspace_id AND f.thread_id = t.thread_id \
+                   ORDER BY f.created_at_ms, f.message_id LIMIT 1) \
+             WHERE t.workspace_id = ?1 AND t.thread_id = ?2",
             rusqlite::params![workspace_id, thread_id],
             |row| {
                 Ok((
                     row.get::<_, String>(0)?,
                     row.get::<_, Option<String>>(1)?,
                     row.get::<_, Option<String>>(2)?,
+                    row.get::<_, bool>(3)?,
+                    row.get::<_, Option<i64>>(4)?,
                 ))
             },
         )
         .optional()?;
-    let Some((stored_title, linked_object_id, first_body)) = metadata else {
+    let Some((stored_title, linked_object_id, first_body, first_message_live, first_message_bytes)) =
+        metadata
+    else {
         return Ok(ChatHydration::Missing);
     };
     let title = index::display_title_for(&stored_title, first_body.as_deref());
     let path = linked_chat_projection_path(workspace_id, thread_id, None)
         .map_err(|_| SearchError::Corrupt("chat projection path is invalid"))?;
-    let metadata_bytes = path
+    let thread_bytes = path
         .len()
         .saturating_add(title.len())
         .saturating_add(thread_id.len())
-        .saturating_add(message_id.len())
         .saturating_add(first_body.as_ref().map_or(0, String::len));
+    let metadata_bytes = thread_bytes.saturating_add(message_id.len());
 
     if message_id == THREAD_HEADER_MESSAGE_ID {
+        let first_message_shows_title = stored_title.is_empty()
+            && first_message_live
+            && first_body
+                .as_deref()
+                .and_then(|body| split_lines(body).next())
+                .is_some_and(|line| line.to_lowercase().contains(query))
+            && first_message_bytes
+                .and_then(|bytes| usize::try_from(bytes).ok())
+                .is_some_and(|bytes| {
+                    thread_bytes.saturating_add(bytes) <= CHAT_SEARCH_RESULT_SOURCE_BYTE_BUDGET
+                });
+        if first_message_shows_title {
+            return Ok(ChatHydration::Missing);
+        }
         let text = if linked_object_id.is_some() {
             format!("{title}\n\nRead-only chat projection.\n\nLinked file: unavailable\n")
         } else {

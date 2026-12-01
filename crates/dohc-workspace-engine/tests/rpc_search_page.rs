@@ -223,10 +223,10 @@ async fn query_page_returns_ranked_snippets_from_the_active_version() {
     )
     .await;
     let chat_results = chat["results"].as_array().expect("chat results");
-    assert_eq!(chat_results.len(), 2);
+    assert_eq!(chat_results.len(), 1);
     assert_eq!(chat_results[0]["surface"], "chat");
     assert_eq!(chat_results[0]["threadId"], "projection-thread");
-    assert_eq!(chat_results[0]["line"], 1);
+    assert_eq!(chat_results[0]["line"], 7);
     assert_eq!(chat_results[0]["preview"], "projection sentinel");
     assert!(
         chat_results[0]["path"]
@@ -234,7 +234,6 @@ async fn query_page_returns_ranked_snippets_from_the_active_version() {
             .expect("projection path")
             .starts_with(".dohc/chats/v1-")
     );
-    assert_eq!(chat_results[1]["line"], 7);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
