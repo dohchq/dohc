@@ -61,8 +61,11 @@ const oneLine = (text: string) => {
   return line.length > MAX_TITLE ? `${line.slice(0, MAX_TITLE - 1)}…` : line;
 };
 
-// The first and the last part of a file, as whole JSON lines.
-async function edges(path: string): Promise<{ head: unknown[]; tail: unknown[]; size: number }> {
+// The first and, with `withTail`, the last part of a file, as whole JSON lines.
+async function edges(
+  path: string,
+  withTail: boolean,
+): Promise<{ head: unknown[]; tail: unknown[]; size: number }> {
   const file = await open(path, "r");
   try {
     const { size } = await file.stat();
@@ -82,7 +85,8 @@ async function edges(path: string): Promise<{ head: unknown[]; tail: unknown[]; 
       });
     };
     const head = lines(await read(0), false, size > EDGE_BYTES);
-    const tail = size > EDGE_BYTES ? lines(await read(size - EDGE_BYTES), true, false) : [];
+    const tail =
+      withTail && size > EDGE_BYTES ? lines(await read(size - EDGE_BYTES), true, false) : [];
     return { head, tail, size };
   } finally {
     await file.close();
@@ -116,8 +120,10 @@ async function claudeThread(
   startedInTool: boolean,
 ): Promise<ToolThread | null> {
   const id = path.slice(-42, -6);
-  const [{ head, tail }, info] = await Promise.all([edges(path), stat(path)]);
-  const first = head.find((entry) => typeof field(entry, "cwd") === "string");
+  const [{ head, tail }, info] = await Promise.all([edges(path, true), stat(path)]);
+  // Each record names the folder, so a first message too long for the head
+  // leaves later ones that do.
+  const first = [...head, ...tail].find((entry) => typeof field(entry, "cwd") === "string");
   if (!first || !(await inFolder(forms, field(first, "cwd") as string))) return null;
   if (startedInTool && field(first, "entrypoint") !== "cli") return null;
   let title: string | null = null;
@@ -209,7 +215,7 @@ async function codexThread(
   startedInTool: boolean,
   names: Map<string, string>,
 ): Promise<ToolThread | null> {
-  const [{ head }, info] = await Promise.all([edges(path), stat(path)]);
+  const [{ head }, info] = await Promise.all([edges(path, false), stat(path)]);
   const meta = field(head[0], "payload");
   if (field(head[0], "type") !== "session_meta" || field(meta, "id") !== id) return null;
   const cwd = field(meta, "cwd");

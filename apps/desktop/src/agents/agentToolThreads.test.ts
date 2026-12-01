@@ -66,6 +66,16 @@ describe("Claude Code conversations in a workspace's folder", () => {
       3,
     );
     await written(join(folder, "notes.jsonl"), lines(user("not a session")), 0);
+    // A first message longer than the part read from the start.
+    await written(
+      join(folder, `${ids.wideRoots}.jsonl`),
+      lines(
+        { ...user(`Read this log: ${"x".repeat(80 * 1024)}`), cwd: root, entrypoint: "cli" },
+        { type: "assistant", cwd: root, entrypoint: "cli", message: { content: "Read it." } },
+        { type: "custom-title", customTitle: "Long log", sessionId: ids.wideRoots },
+      ),
+      4,
+    );
     return { root, stores: { env: { CLAUDE_CONFIG_DIR: home } } };
   }
 
@@ -74,6 +84,7 @@ describe("Claude Code conversations in a workspace's folder", () => {
     const threads = await listToolThreads("claude", root, stores, { held: new Set() });
     expect(threads.map(({ id, title }) => ({ id, title }))).toEqual([
       { id: ids.mine, title: "Trip budget" },
+      { id: ids.wideRoots, title: "Long log" },
       { id: ids.older, title: "Book the hotel near the station" },
     ]);
     await expect(

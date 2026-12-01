@@ -35,8 +35,8 @@ export function toolThreadNote(tool: ToolThreadTool): string {
 export function ToolThreadPicker(props: {
   workspaceId: string;
   tool: ToolThreadTool;
-  // Null picks New thread.
-  picked: ToolThreadChoice | null;
+  // Null picks New thread, and undefined nothing yet.
+  picked: ToolThreadChoice | null | undefined;
   onPick: (thread: ToolThreadChoice | null) => void;
   newTitle: string;
   searchId: string;
@@ -105,7 +105,7 @@ export function ToolThreadPicker(props: {
           role="radio"
           aria-checked={props.picked === null}
           data-testid="tool-thread-new"
-          tabIndex={props.picked === null ? 0 : -1}
+          tabIndex={props.picked == null ? 0 : -1}
           onClick={() => props.onPick(null)}
           className={row(props.picked === null)}
         >
@@ -178,13 +178,14 @@ function ChangeToolThreadDialog(props: {
   onClose: (changed: boolean) => void;
 }) {
   const { workspaceId, agent, tool } = props;
-  const [thread, setThread] = useState<ToolThreadChoice | null>(null);
+  // Nothing is picked at first, so one click can't drop the current thread.
+  const [thread, setThread] = useState<ToolThreadChoice | null | undefined>(undefined);
   const [failure, setFailure] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const changes = useRequestSequence([workspaceId, agent.id]);
   const id = useId();
   async function change() {
-    if (busy) return;
+    if (busy || thread === undefined) return;
     const token = changes.next();
     setBusy(true);
     setFailure(null);
@@ -223,7 +224,7 @@ function ChangeToolThreadDialog(props: {
             Change {agent.name}&apos;s thread
           </h2>
           <p id={`${id}-body`} className="m-0 text-[13px] text-muted">
-            {`${agent.name} continues the thread you choose in this workspace. Its other workspaces keep theirs. ${toolThreadNote(tool)}`}
+            {`${agent.name} continues the thread you choose in this workspace. Its other workspaces keep theirs. You can pick its current conversation again later only if you started it in ${toolName(tool)}. ${toolThreadNote(tool)}`}
           </p>
         </div>
         <div inert={busy}>
@@ -253,7 +254,7 @@ function ChangeToolThreadDialog(props: {
               type="submit"
               data-testid="tool-thread-change-confirm"
               aria-describedby={failure ? `${id}-failure` : undefined}
-              disabled={busy}
+              disabled={busy || thread === undefined}
             >
               {busy ? "Changing…" : "Change thread"}
             </PrimaryButton>

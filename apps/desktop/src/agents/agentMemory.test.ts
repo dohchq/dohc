@@ -12,7 +12,10 @@ const turn = (triggerMessageId: string, memoryId = "memory-1", workspaceId = "tr
 });
 
 const PICKED = "6f1c2b9e-1d2a-4c3b-8e4f-5a6b7c8d9e0f";
-const SAVED = new Set(["default", "nova"]);
+const SAVED = new Map([
+  ["default", "memory-1"],
+  ["nova", "memory-1"],
+]);
 const pick = (agentId: string, sessionId: string | null) => ({
   workspaceId: "trip",
   agentId,
@@ -124,15 +127,23 @@ describe("agent memory", () => {
     await expect(memory.choose(pick("default", null))).rejects.toThrow(
       "This agent is working in this workspace. Try again when it finishes.",
     );
-    await expect(memory.holders(SAVED)).resolves.toEqual(
+    await expect(memory.holders("trip", SAVED)).resolves.toEqual(
       new Map([[running!.sessionId, "default"]]),
     );
-    // A removed agent holds nothing.
-    await expect(memory.holders(new Set(["nova"]))).resolves.toEqual(new Map());
-    await memory.choose({ ...pick("nova", running!.sessionId), agents: new Set(["nova"]) });
+    // A removed agent, one that keeps its thread under another id now, and
+    // another workspace's record hold nothing.
+    const onlyNova = new Map([["nova", "memory-1"]]);
+    await expect(memory.holders("trip", onlyNova)).resolves.toEqual(new Map());
+    await expect(memory.holders("trip", new Map([["default", "memory-2"]]))).resolves.toEqual(
+      new Map(),
+    );
+    await expect(memory.holders("fundraiser", SAVED)).resolves.toEqual(new Map());
+    await memory.choose({ ...pick("nova", running!.sessionId), agents: onlyNova });
     await memory.finish("trip", "default", running!.sessionId);
     await memory.choose(pick("default", null));
-    await expect(memory.holders(SAVED)).resolves.toEqual(new Map([[running!.sessionId, "nova"]]));
+    await expect(memory.holders("trip", SAVED)).resolves.toEqual(
+      new Map([[running!.sessionId, "nova"]]),
+    );
   });
 
   it("writes nothing when the workspace closed before the change", async () => {

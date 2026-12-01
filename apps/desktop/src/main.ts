@@ -5274,9 +5274,17 @@ const agentMemory = createAgentMemory(() => join(stateDir(), "agent-memory.json"
 const toolThreadStores = { env: process.env };
 const toolName = (tool: AgentTool) => AGENT_TOOLS.find((entry) => entry.id === tool)!.name;
 // A Claude Code or Codex agent's run profile, and the id its thread in this workspace is kept under.
-// Agents removed from Settings, or never saved, hold no thread.
-const savedAgentIds = async () =>
-  new Set(Object.keys((await readCachedUserSettingsFile(stateDir())).settings.agents));
+// Each saved Claude Code or Codex agent and the id its thread here is kept
+// under. Any other memory record holds no thread.
+async function threadKeepers(rootPath: string): Promise<Map<string, string>> {
+  const { agents } = (await readCachedUserSettingsFile(stateDir())).settings;
+  return new Map(
+    Object.entries(agents).flatMap(([id, agent]) => {
+      const profile = agent.launch ? launchProfile(agent.launch) : undefined;
+      return profile ? [[id, agentMemoryId(agent.memory, profile, rootPath)] as const] : [];
+    }),
+  );
+}
 async function toolThreadAgent(agentId: string, rootPath: string) {
   const agent = (await readCachedUserSettingsFile(stateDir())).settings.agents[agentId];
   const profile = agent?.launch ? launchProfile(agent.launch) : undefined;
@@ -13670,10 +13678,17 @@ function registerIpcHandlers(): void {
         thread: { tool: "t3-code", id: threadId },
       });
     },
-    listAgentToolThreads: async ({ tool, titleContains }, { operation }) => ({
+    listAgentToolThreads: async ({ workspaceId, tool, titleContains }, { operation }) => ({
       threads: await listToolThreads(tool, operation.workspace.rootPath, toolThreadStores, {
         ...(titleContains ? { titleContains } : {}),
-        held: new Set((await agentMemory.holders(await savedAgentIds())).keys()),
+        held: new Set(
+          (
+            await agentMemory.holders(
+              workspaceId,
+              await threadKeepers(operation.workspace.rootPath),
+            )
+          ).keys(),
+        ),
       }),
     }),
     readAgentToolThread: async ({ workspaceId, agentId }, { operation }) => {
@@ -13716,7 +13731,7 @@ function registerIpcHandlers(): void {
         agentId,
         memoryId,
         sessionId: threadId,
-        agents: await savedAgentIds(),
+        agents: await threadKeepers(rootPath),
         beforeWrite: () => operation.assertCurrent(),
       });
     },

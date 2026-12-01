@@ -178,6 +178,8 @@ export const AGENT_TOOLS = [
 // and loads none of the person's saved command rules. `codex mcp list`
 // takes no --ignore-rules, so it stays out of runArguments.
 // On Windows, Claude Code runs commands through a separate PowerShell tool.
+const setsCodexFolder = (flag: string) => /^(-C|--cd)(=|$)|^-C./u.test(flag);
+
 export function agentProfileArguments(
   profile: AgentLaunchProfile,
   runArguments: readonly string[] = [],
@@ -240,7 +242,10 @@ export function agentProfileArguments(
         "--config",
         "approval_policy=never",
         // Without --cd, Codex resumes in the folder the conversation last ran in.
-        ...(memory?.resume ? ["--cd", ".", "resume", memory.sessionId] : []),
+        // It refuses a second one, so the person's own folder wins.
+        ...(memory?.resume
+          ? [...(own.some(setsCodexFolder) ? [] : ["--cd", "."]), "resume", memory.sessionId]
+          : []),
         ...runArguments,
         ...(readOnly ? ["--ignore-rules"] : []),
         "--skip-git-repo-check",

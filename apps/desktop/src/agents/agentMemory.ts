@@ -70,12 +70,16 @@ export interface AgentMemory {
     agentId: string,
     memoryId: string,
   ): Promise<{ sessionId: string; started: boolean; running: boolean } | null>;
-  /** Every session one of `agents` holds, with that agent. */
-  holders(agents: ReadonlySet<string>): Promise<Map<string, string>>;
+  /**
+   * The sessions agents hold in the workspace, with each agent. `agents` maps
+   * each agent that keeps a thread to its memory id, so a record an agent no
+   * longer uses holds nothing.
+   */
+  holders(workspaceId: string, agents: ReadonlyMap<string, string>): Promise<Map<string, string>>;
   /**
    * Gives the agent this workspace's session: one the person picked, or with
    * null none, so the next message starts one. Refused while a run has the
-   * agent's session here, and for a session another of `agents` holds.
+   * agent's session here, and for a session another of `agents` holds here.
    * `beforeWrite` runs last and can still refuse.
    */
   choose(input: {
@@ -83,10 +87,13 @@ export interface AgentMemory {
     agentId: string;
     memoryId: string;
     sessionId: string | null;
-    agents: ReadonlySet<string>;
+    agents: ReadonlyMap<string, string>;
     beforeWrite: () => void;
   }): Promise<void>;
 }
+
+const holds = (memory: Memory, workspaceId: string, agents: ReadonlyMap<string, string>) =>
+  memory.workspaceId === workspaceId && agents.get(memory.agentId) === memory.memoryId;
 
 export function createAgentMemory(
   path: () => string,
@@ -187,12 +194,12 @@ export function createAgentMemory(
             : null,
         ];
       }),
-    holders: (agents) =>
+    holders: (workspaceId, agents) =>
       change((memories) => [
         null,
         new Map(
           memories
-            .filter((each) => agents.has(each.agentId))
+            .filter((each) => holds(each, workspaceId, agents))
             .map((each) => [each.sessionId, each.agentId]),
         ),
       ]),
@@ -207,7 +214,9 @@ export function createAgentMemory(
           sessionId !== null &&
           memories.some(
             (each) =>
-              each.sessionId === sessionId && each.agentId !== agentId && agents.has(each.agentId),
+              each.sessionId === sessionId &&
+              each.agentId !== agentId &&
+              holds(each, workspaceId, agents),
           )
         )
           throw new Error("Another agent already continues this conversation.");

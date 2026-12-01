@@ -1009,15 +1009,16 @@ export function AgentList(props: {
       ...(thread ? { thread, workspaces: [workspaceId] } : {}),
     };
     const tool = fields.launch ? launchProfile(fields.launch)?.tool : undefined;
-    if (tool && fields.toolThread) {
-      // The conversation is the agent's before the agent is saved, so its first message continues it.
+    if (tool && fields.memory) {
+      // The thread is the agent's before the agent is saved, so its first message continues
+      // it. New thread also drops one an earlier try gave before its save failed.
       try {
         await bridge().chooseAgentToolThread({
           workspaceId,
           agentId: id,
           tool,
           ...(fields.memory ? { memory: fields.memory } : {}),
-          threadId: fields.toolThread,
+          threadId: fields.toolThread ?? null,
         });
       } catch (cause) {
         setAdding(false);

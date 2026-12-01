@@ -5,6 +5,7 @@ import { mkdir, readdir, readFile, writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { DEFAULT_USER_SETTINGS, type DesktopUserSettings } from "../src/settings/userSettings";
 import { USER_SETTINGS_FILE } from "../src/settings/userSettingsStore";
+import { canonicalWorkspaceRoot } from "../src/workspaces/createWorkspaceFolder";
 import { desktopRoot, launchDesktopApp } from "./helpers/desktopApp";
 import { installFakeAgentTools, openMyAgent } from "./helpers/agentTools";
 import { waitForVisibleAnimations } from "./helpers/animations";
@@ -29,7 +30,8 @@ test("Add an agent in Chats opens the Settings sheet, each installed tool replie
     // workspace's folder, for Ada to continue.
     const claudeHome = join(temp.baseDir, "claude home");
     const picked = "6f1c2b9e-1d2a-4c3b-8e4f-5a6b7c8d9e01";
-    const projects = join(claudeHome, "projects", temp.rootPath.replace(/[^a-zA-Z0-9]/gu, "-"));
+    const rootPath = canonicalWorkspaceRoot(temp.rootPath);
+    const projects = join(claudeHome, "projects", rootPath.replace(/[^a-zA-Z0-9]/gu, "-"));
     await mkdir(projects, { recursive: true });
     await writeFile(
       join(projects, `${picked}.jsonl`),
@@ -37,7 +39,7 @@ test("Add an agent in Chats opens the Settings sheet, each installed tool replie
         {
           type: "user",
           message: { role: "user", content: "Plan the hello app" },
-          cwd: temp.rootPath,
+          cwd: rootPath,
           entrypoint: "cli",
         },
         { type: "custom-title", customTitle: "Hello app plan", sessionId: picked },
