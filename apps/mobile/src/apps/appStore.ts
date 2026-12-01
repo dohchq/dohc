@@ -19,7 +19,8 @@ import { cachedList, views, type ReadCache, type ReadProblem } from "../server/w
 // before it sends, and when a complete catalog read no longer lists it approved: a revoke on another phone or a
 // withdrawn publication shows here at the next read, every 15 s while it runs. The server has already cut its access.
 // An owner's app that a catalog lists another version of in its place keeps running until it closes, for at most
-// REPLACED_KEPT_MS from its launch, so a revoke from another phone still closes it.
+// REPLACED_KEPT_MS from its launch by the wall clock or the monotonic clock, whichever has run longer, so a revoke
+// from another phone still closes it.
 
 /** Whose a launch is: the sign-in and workspace it was made for, and its app. */
 export interface AppScope {
@@ -34,6 +35,7 @@ export interface RunningApp extends AppScope, AppLaunch {
   readonly name: string;
   readonly appRoot: string | null;
   readonly startedAtMs: number;
+  readonly startedAt: number;
 }
 
 export const REPLACED_KEPT_MS = 10 * 60_000;
@@ -108,7 +110,7 @@ export function createAppRunner(): AppRunner {
       }
       if (pending?.key !== key) return false;
       pending = null;
-      set({ ...scope, ...answer, key, startedAtMs: Date.now() });
+      set({ ...scope, ...answer, key, startedAtMs: Date.now(), startedAt: performance.now() });
       return true;
     },
     stop() {
@@ -157,6 +159,7 @@ export interface AppsState {
   readonly apps: readonly PhoneApp[] | null;
   readonly problem: ReadProblem | null;
   readonly failures: number;
+  readonly serverReads: number;
 }
 
 type RevokedApp = Pick<PhoneApp, "publicationId" | "appRoot" | "member">;
@@ -218,7 +221,7 @@ export function createWorkspaceApps(options: {
   const reads = requestGenerations();
   const listeners = new Set<() => void>();
   const saved = cachedList(options.cache, signIn, workspaceId, views.apps, options.role);
-  let state: AppsState = { apps: saved.value(), problem: null, failures: 0 };
+  let state: AppsState = { apps: saved.value(), problem: null, failures: 0, serverReads: 0 };
   const isLive = () => !signal.aborted && signIn.isCurrent() && (options.open?.() ?? true);
   const mine = (publicationId?: string) => (scope: AppScope) =>
     scope.signIn === signIn &&
@@ -275,7 +278,7 @@ export function createWorkspaceApps(options: {
         reading = null;
         warmed = false;
         clearReviews();
-        set({ apps: null, problem: null, failures: 0 });
+        set({ apps: null, problem: null, failures: 0, serverReads: 0 });
       },
     },
   );
@@ -309,11 +312,12 @@ export function createWorkspaceApps(options: {
         const listed = apps.find((app) => app.publicationId === running?.publicationId);
         const replaced =
           running !== null &&
-          Date.now() - running.startedAtMs < REPLACED_KEPT_MS &&
+          Math.max(Date.now() - running.startedAtMs, performance.now() - running.startedAt) <
+            REPLACED_KEPT_MS &&
           apps.some((app) => app.audience === "owner" && app.appRoot === running.appRoot);
         if (running && mine()(running) && (listed ? !listed.approved : !replaced))
           runner.end((scope) => scope === running);
-        set({ apps, problem: null, failures: state.failures });
+        set({ apps, problem: null, failures: state.failures, serverReads: state.serverReads + 1 });
       },
       (error: unknown) => {
         if (reads.isLatest(request)) reading = null;

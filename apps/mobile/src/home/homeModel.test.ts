@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { A, B, memberVersion, version } from "../server/testApps";
 import type { WorkspaceFile } from "../server/workspaceReads";
-import { appGroups, FILES_SHOWN, homeRows, revealedPages } from "./homeModel";
+import { appGroups, FILES_SHOWN, homeRows, ownerApps, revealedPages } from "./homeModel";
 
 const file = (path: string): WorkspaceFile => ({
   path,
@@ -185,6 +185,16 @@ describe("Home's apps", () => {
       rows(appGroups([version(A, true), version(B, false, "events/signup", "workspace")])),
     ).toEqual([["events/signup", B, true]]);
     expect(rows(appGroups([version(A), version(B)]))).toEqual([["events/signup", A, false]]);
+  });
+
+  it("give the owner's row for a folder, and none when Home's row there isn't the owner's", () => {
+    const apps = [owned(A, true, 1), owned(B, false, 2), version(C, true, "trip", "workspace")];
+    expect(ownerApps(apps, "events/signup")).toMatchObject({
+      app: { publicationId: A },
+      update: { publicationId: B },
+    });
+    expect(ownerApps(apps, "trip")).toBeNull();
+    expect(ownerApps(apps, "gone")).toBeNull();
   });
 
   it("keep Member apps apart, even at the same folder", () => {

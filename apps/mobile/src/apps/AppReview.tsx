@@ -1,7 +1,7 @@
 import { appWords } from "@dohc/interface-words/apps";
 import { sharingWords } from "@dohc/interface-words/sharing";
 import type { ServerProblemKind } from "@dohc/interface-words/account";
-import { Stack, useLocalSearchParams, useRouter } from "expo-router";
+import { Stack, useIsFocused, useLocalSearchParams, useRouter } from "expo-router";
 import {
   ChevronRight,
   FileCode,
@@ -19,6 +19,7 @@ import { ActionPill } from "../notices/ActionPill";
 import { requestGenerations, ServerError, shownProblem } from "../server/client";
 import { appName, shortVersion, type AppReview, type AppSource } from "../server/phoneApps";
 import { phoneWrites } from "../server/phoneWrites";
+import { ownerApps } from "../home/homeModel";
 import { useTheme } from "../theme";
 import { HoldRow, ScreenFailure } from "../workspace/ListStates";
 import { useProblemText } from "../workspace/useView";
@@ -33,8 +34,9 @@ import { reviewControls, reviewStatus } from "./reviewControls";
 // Revoke on the person's own app revokes every approved version of it (appStore.ts), and shows while any one stands. A
 // Member app lists only what both its author and the person can do, and Allow and open allows exactly that. Approve,
 // Allow and Open need phone writes (canOpenApps.ts). Revoke shows on every phone, as an account-wide approval's way
-// back. Answers land only while their request is the latest and their sign-in and workspace are still open. Errors
-// show in place, as on any screen outside the tabs.
+// back. Once a catalog read from the server no longer lists the app, the review gives way, while it shows, to the
+// review of the owner's version Home shows in its place, or goes back. Answers land only while their request is the
+// latest and their sign-in and workspace are still open. Errors show in place, as on any screen outside the tabs.
 
 let publishedOffset = Number.NaN;
 let publishedDate: Intl.DateTimeFormat;
@@ -130,10 +132,20 @@ function Review({
   useEffect(() => () => leaving.abort(), [leaving]);
   const [busy, setBusy] = useState(false);
   const [failure, setFailure] = useState<{ text: string; retry(): void } | null>(null);
-  const listed = useSyncExternalStore(apps.subscribe, apps.state).apps?.find(
-    (app) => app.publicationId === publicationId,
-  );
+  const catalog = useSyncExternalStore(apps.subscribe, apps.state);
+  const listed = catalog.apps?.find((app) => app.publicationId === publicationId);
   const review = state.value;
+  const owned = review ?? listed;
+  const appRoot = owned?.audience === "owner" ? owned.appRoot : null;
+  const gone = useIsFocused() && catalog.serverReads > 0 && catalog.apps !== null && !listed;
+  useEffect(() => {
+    if (!gone) return;
+    const next = appRoot === null ? null : ownerApps(catalog.apps ?? [], appRoot);
+    if (next) {
+      const { publicationId: id } = next.update ?? next.app;
+      router.replace({ pathname: "/app-review", params: { id } });
+    } else if (router.canGoBack()) router.back();
+  }, [gone]);
   const waiting = busy || !state.fresh;
   const name = review ? appName(review) : listed ? appName(listed) : "";
 

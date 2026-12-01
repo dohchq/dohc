@@ -2,6 +2,7 @@ import { appWords } from "@dohc/interface-words/apps";
 import { useRouter } from "expo-router";
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { ServerError, shownProblem } from "../server/client";
+import { ownerApps } from "../home/homeModel";
 import type { PhoneApp } from "../server/phoneApps";
 import { useFailureReport, useProblemText } from "../workspace/useView";
 import type { AppRunner, AppScope, WorkspaceApps } from "./appStore";
@@ -11,8 +12,9 @@ import { opensFromHome } from "./reviewControls";
 /**
  * Home's tap on an app: an approved one opens, one launch at a time, and any other opens its review. Leaving Home ends
  * a launch still on its way. A failed launch, or the app Home opened stopping, is a toast and a Notices row, one per
- * app. Try again acts on the app's current row: it opens the app while it is approved, its review otherwise, and
- * nothing once the catalog no longer lists it. A refused launch reads the apps again first.
+ * app. Try again acts on the app's current row: it opens the app while it is approved, its review otherwise. For the
+ * owner's app the catalog lists another version of in its place, that is the row Home shows, and otherwise nothing. A
+ * refused launch reads the apps again first.
  */
 export function useOpenApp(apps: WorkspaceApps | null, runner: AppRunner) {
   const router = useRouter();
@@ -29,18 +31,25 @@ export function useOpenApp(apps: WorkspaceApps | null, runner: AppRunner) {
     [clear],
   );
   const busy = useRef(false);
-  const opened = useRef<{ readonly app: AppScope | null; readonly name: string } | null>(null);
+  const opened = useRef<{
+    readonly app: AppScope | null;
+    readonly source: PhoneApp;
+    readonly name: string;
+  } | null>(null);
   const review = (publicationId: string) =>
     router.push({ pathname: "/app-review", params: { id: publicationId } });
-  const fail = (publicationId: string, name: string, title: string, body?: string) => {
-    const id = idOf(publicationId);
+  const fail = (failed: PhoneApp, name: string, title: string, body?: string) => {
+    const id = idOf(failed.publicationId);
     reported.current.add(id);
     report(id, title, body, () => {
       clear(id);
-      const now = apps?.state().apps?.find((app) => app.publicationId === publicationId);
+      const listed = apps?.state().apps ?? [];
+      const now =
+        listed.find((app) => app.publicationId === failed.publicationId) ??
+        (failed.audience === "owner" ? ownerApps(listed, failed.appRoot)?.app : undefined);
       if (!now) return;
       if (opensFromHome(now, canOpenApps)) void latest.current.open(now, name);
-      else review(publicationId);
+      else review(now.publicationId);
     });
   };
 
@@ -53,15 +62,15 @@ export function useOpenApp(apps: WorkspaceApps | null, runner: AppRunner) {
     try {
       const opening = apps.open({ ...app, name }, leaving.signal);
       if (here()) router.push("/app-run");
-      if (await opening) opened.current = { app: runner.state(), name };
+      if (await opening) opened.current = { app: runner.state(), source: app, name };
     } catch (error) {
       const problem = shownProblem(error);
       if (!here() || problem === null) return;
       if (problem === "refused") await apps.refresh().catch(() => undefined);
       if (!here()) return;
       if (error instanceof ServerError && error.code === "conflict")
-        fail(app.publicationId, name, appWords.changed);
-      else fail(app.publicationId, name, appWords.openFailed, problemText(problem));
+        fail(app, name, appWords.changed);
+      else fail(app, name, appWords.openFailed, problemText(problem));
     } finally {
       busy.current = false;
     }
@@ -78,8 +87,7 @@ export function useOpenApp(apps: WorkspaceApps | null, runner: AppRunner) {
     const home = opened.current;
     if (!stopped || stopped !== home?.app) return;
     opened.current = null;
-    if (!leaving.signal.aborted && apps?.isLive())
-      fail(stopped.publicationId, home.name, appWords.stopped);
+    if (!leaving.signal.aborted && apps?.isLive()) fail(home.source, home.name, appWords.stopped);
   }, [stopped]);
 
   return actions;

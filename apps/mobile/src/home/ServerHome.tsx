@@ -80,7 +80,7 @@ import { useFileLifecycle } from "./FileNameSheet";
 import { QuickCaptureSheet } from "./QuickCaptureSheet";
 import { appGroups, homeRows, revealedPages, type FirstFiles, type HomeRow } from "./homeModel";
 
-const NO_APPS: AppsState = { apps: null, problem: null, failures: 0 };
+const NO_APPS: AppsState = { apps: null, problem: null, failures: 0, serverReads: 0 };
 const NO_COLLECTIONS: CollectionsState = { collections: null, problem: null, failures: 0 };
 const nothing = () => () => undefined;
 
