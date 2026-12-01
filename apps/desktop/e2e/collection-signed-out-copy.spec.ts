@@ -157,7 +157,7 @@ test("@signed-out-copy a Collection reads read-only signed out, and goes when a 
     await page.keyboard.press("ControlOrMeta+k");
     await page
       .getByTestId("command-palette")
-      .getByRole("option", { name: "New collection", exact: true })
+      .getByRole("option", { name: "New Collection", exact: true })
       .click();
     const create = page.getByTestId("new-collection-dialog");
     await create.getByLabel("Collection name").fill("Registrations");
