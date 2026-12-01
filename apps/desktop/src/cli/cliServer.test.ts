@@ -1699,7 +1699,7 @@ describe("CLI socket server", () => {
     expect(await readFile(join(cwd, "index.html"), "utf8")).toBe("subfolder file");
     expect(writeFiles.mock.calls.map(([files]) => files.map((file) => file.path))).toEqual([
       ["app/index.html"],
-      ["app/site/app.publish.json", "app/site/src/App.tsx"],
+      ["app/site/app.publish.json", "app/site/src/App.tsx", "app/site/src/styles.css"],
       ["app/people.sqlite"],
     ]);
     expect(
@@ -1708,6 +1708,7 @@ describe("CLI socket server", () => {
         .every((file) => file.path.startsWith("app/")),
     ).toBe(true);
     await expect(stat(join(cwd, "site/src/App.tsx"))).resolves.toBeDefined();
+    await expect(stat(join(cwd, "site/src/styles.css"))).resolves.toBeDefined();
     await expect(stat(join(cwd, "people.sqlite"))).resolves.toBeDefined();
     writeFiles.mockResolvedValueOnce({
       ok: false,
