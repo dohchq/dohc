@@ -167,6 +167,12 @@ export function ToolThreadPicker(props: {
           })
         )}
       </div>
+      {read.value?.limit ? (
+        <p data-testid="tool-threads-limit" className="m-0 text-[12px] text-muted">
+          dohc looked at your newest {read.value.limit} {name} conversations. Search by title to
+          find an older one.
+        </p>
+      ) : null}
     </div>
   );
 }

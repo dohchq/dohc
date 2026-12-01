@@ -13678,8 +13678,8 @@ function registerIpcHandlers(): void {
         thread: { tool: "t3-code", id: threadId },
       });
     },
-    listAgentToolThreads: async ({ workspaceId, tool, titleContains }, { operation }) => ({
-      threads: await listToolThreads(tool, operation.workspace.rootPath, toolThreadStores, {
+    listAgentToolThreads: async ({ workspaceId, tool, titleContains }, { operation }) =>
+      listToolThreads(tool, operation.workspace.rootPath, toolThreadStores, {
         ...(titleContains ? { titleContains } : {}),
         held: new Set(
           (
@@ -13690,7 +13690,6 @@ function registerIpcHandlers(): void {
           ).keys(),
         ),
       }),
-    }),
     readAgentToolThread: async ({ workspaceId, agentId }, { operation }) => {
       const rootPath = operation.workspace.rootPath;
       const { profile, memoryId } = await toolThreadAgent(agentId, rootPath);

@@ -8839,7 +8839,10 @@ export const agentThreadOperations = {
       tool: AgentToolThreadTool,
       titleContains: z.string().max(200).optional(),
     }),
-    result: z.strictObject({ threads: z.array(AgentToolThreadEntry) }),
+    result: z.strictObject({
+      threads: z.array(AgentToolThreadEntry),
+      limit: z.number().int().positive().nullable(),
+    }),
     guard: "active-workspace",
     inactiveMessage: "The conversations were not listed because this window changed workspaces.",
   },

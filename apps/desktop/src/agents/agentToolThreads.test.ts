@@ -81,7 +81,7 @@ describe("Claude Code conversations in a workspace's folder", () => {
 
   it("lists the ones a person started in Claude Code here, newest first, with their titles", async () => {
     const { root, stores } = await claudeStore();
-    const threads = await listToolThreads("claude", root, stores, { held: new Set() });
+    const { threads } = await listToolThreads("claude", root, stores, { held: new Set() });
     expect(threads.map(({ id, title }) => ({ id, title }))).toEqual([
       { id: ids.mine, title: "Trip budget" },
       { id: ids.wideRoots, title: "Long log" },
@@ -92,7 +92,7 @@ describe("Claude Code conversations in a workspace's folder", () => {
         held: new Set([ids.mine]),
         titleContains: "HOTEL",
       }),
-    ).resolves.toMatchObject([{ id: ids.older }]);
+    ).resolves.toEqual({ threads: [expect.objectContaining({ id: ids.older })], limit: null });
   });
 
   it("finds a conversation dohc continues even though it didn't start there", async () => {
@@ -118,7 +118,7 @@ describe("Claude Code conversations in a workspace's folder", () => {
           held: new Set(),
         },
       ),
-    ).resolves.toEqual([]);
+    ).resolves.toEqual({ threads: [], limit: null });
   });
 });
 
@@ -157,17 +157,36 @@ describe("Codex conversations in a workspace's folder", () => {
       join(home, "session_index.jsonl"),
       lines({ id: ids.mine, thread_name: "Trip budget" }, { id: ids.older, thread_name: " " }),
     );
-    return { root, stores: { env: { CODEX_HOME: home } } };
+    return { root, home, rollout, stores: { env: { CODEX_HOME: home } } };
   }
 
   it("lists the ones a person started in Codex here that keep to this folder", async () => {
     const { root, stores } = await codexStore();
-    const threads = await listToolThreads("codex", root, stores, { held: new Set() });
+    const { threads, limit } = await listToolThreads("codex", root, stores, { held: new Set() });
     expect(threads.map(({ id }) => id)).toEqual([ids.mine, ids.older]);
     expect(threads[0]!.title).toBe("Trip budget");
+    expect(limit).toBeNull();
     await expect(
       listToolThreads("codex", root, stores, { held: new Set(), titleContains: "budget" }),
-    ).resolves.toMatchObject([{ id: ids.mine }]);
+    ).resolves.toEqual({ threads: [expect.objectContaining({ id: ids.mine })], limit: null });
+  });
+
+  it("says when newer conversations elsewhere fill the list's limit, and a search still finds this folder's", async () => {
+    const { root, rollout, stores } = await codexStore();
+    for (let index = 0; index < 400; index += 1)
+      await rollout(
+        "2026/12/01",
+        `7a000000-0000-4000-8000-${String(index).padStart(12, "0")}`,
+        { source: "exec" },
+        0,
+      );
+    await expect(listToolThreads("codex", root, stores, { held: new Set() })).resolves.toEqual({
+      threads: [],
+      limit: 400,
+    });
+    await expect(
+      listToolThreads("codex", root, stores, { held: new Set(), titleContains: "budget" }),
+    ).resolves.toEqual({ threads: [expect.objectContaining({ id: ids.mine })], limit: null });
   });
 
   it("finds one by id only in this folder, and one dohc runs only when asked", async () => {

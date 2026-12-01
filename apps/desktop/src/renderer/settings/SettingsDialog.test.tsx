@@ -192,7 +192,7 @@ const bridge = {
   getWorkspaceRegistry: vi.fn(async () => ({ workspaces: [] })),
   listSites: vi.fn(async (_payload: { workspaceId: string }) => ({ sites: [] as unknown[] })),
   detectAgentTools: vi.fn(async () => ({ workingDirectory: "/workspace", tools: [] })),
-  listAgentToolThreads: vi.fn(async () => ({ threads: [] })),
+  listAgentToolThreads: vi.fn(async () => ({ threads: [], limit: null })),
   readAgentToolThread: vi.fn(async () => ({ threadId: null })),
   chooseAgentToolThread: vi.fn(async () => undefined),
   getMcpConfig: vi.fn(getDefaultMcpConfig),

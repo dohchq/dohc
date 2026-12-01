@@ -10,6 +10,9 @@ import { isAbsolute, join, resolve } from "node:path";
 
 export type AgentTool = "claude" | "codex";
 export type ToolThread = { id: string; title: string; updatedAt: string };
+// `limit` is how many Codex conversations the list read before it stopped, or
+// null when it read every one it needed.
+export type ToolThreadList = { threads: ToolThread[]; limit: number | null };
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/u;
 const SHOWN = 50;
@@ -246,9 +249,9 @@ export async function listToolThreads(
   rootPath: string,
   stores: ToolStores,
   options: { titleContains?: string; held: ReadonlySet<string> },
-): Promise<ToolThread[]> {
+): Promise<ToolThreadList> {
   const home = toolHome(tool, stores);
-  if (home === null) return [];
+  if (home === null) return { threads: [], limit: null };
   const forms = await folderForms(rootPath);
   const wanted = options.titleContains?.toLowerCase();
   const found: ToolThread[] = [];
@@ -265,7 +268,7 @@ export async function listToolThreads(
       if (found.length >= SHOWN) break;
       keep(await claudeThread(path, forms, true).catch(() => null));
     }
-    return found;
+    return { threads: found, limit: null };
   }
   const names = await codexNames(home);
   let scanned = 0;
@@ -274,12 +277,16 @@ export async function listToolThreads(
     for (const name of files) {
       const id = codexFileId(name);
       if (!id) continue;
-      if (found.length >= SHOWN || scanned >= CODEX_SCANNED) return found;
+      // A search reads only the conversations its title matches, so it reaches
+      // past the limit.
+      if (wanted && !names.get(id)?.toLowerCase().includes(wanted)) continue;
+      if (found.length >= SHOWN) return { threads: found, limit: null };
+      if (!wanted && scanned >= CODEX_SCANNED) return { threads: found, limit: CODEX_SCANNED };
       scanned += 1;
       keep(await codexThread(join(day, name), id, forms, true, names).catch(() => null));
     }
   }
-  return found;
+  return { threads: found, limit: null };
 }
 
 /**

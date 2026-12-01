@@ -101,6 +101,7 @@ const bridgeMock = {
   ),
   listAgentToolThreads: vi.fn(async (_payload: { workspaceId: string; tool: string }) => ({
     threads: [] as { id: string; title: string; updatedAt: string }[],
+    limit: null as number | null,
   })),
   readAgentToolThread: vi.fn(
     async (_payload: {
@@ -440,6 +441,7 @@ it("doesn't give a new Codex agent the conversation picked for Claude Code", asy
             },
           ]
         : [],
+    limit: tool === "codex" ? 400 : null,
   }));
 
   const { onSave } = renderList();
@@ -451,6 +453,9 @@ it("doesn't give a new Codex agent the conversation picked for Claude Code", asy
   await userEvent.click(screen.getByTestId("agent-add-back"));
   await userEvent.click(runsWith("codex"));
   await userEvent.click(sheet().getByRole("button", { name: "Next" }));
+  expect((await sheet().findByTestId("tool-threads-limit")).textContent).toContain(
+    "dohc looked at your newest 400 Codex conversations.",
+  );
   await userEvent.click(screen.getByTestId("agent-add-confirm"));
   await waitFor(() => expect(onSave).toHaveBeenCalled());
   expect(bridgeMock.chooseAgentToolThread).toHaveBeenCalledTimes(1);
@@ -467,6 +472,7 @@ it("gives a new Codex agent the conversation picked on its setup page before sav
       tool === "codex"
         ? [{ id: thread, title: "Plan the trip budget", updatedAt: "2026-11-30T02:00:00.000Z" }]
         : [],
+    limit: null,
   }));
   const order: string[] = [];
   bridgeMock.chooseAgentToolThread.mockImplementationOnce(async () => {
