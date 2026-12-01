@@ -436,4 +436,63 @@ describe("instant sidebar tab switching", () => {
     await user.click(screen.getByTestId("activity-sharing"));
     expect(within(panel).queryByText("account-a-doc")).toBeNull();
   });
+
+  it("preserves Sharing rows and skips reads during same-account reauthentication, then revalidates on ready", async () => {
+    const user = userEvent.setup();
+    const sessionListeners: Array<
+      (event: { sessionKey: string | null; phase: "changing" | "ready" }) => void
+    > = [];
+    const bridge = makeBridge(Promise.resolve(null));
+    bridge.cloudStatus.mockResolvedValue({
+      connected: true,
+      workspaceSynced: true,
+      workspaceSyncConnected: true,
+      sessionKey: "account-a",
+    });
+    bridge.onCloudSessionChanged = vi.fn((listener) => {
+      sessionListeners.push(listener);
+      return () => {
+        const idx = sessionListeners.indexOf(listener);
+        if (idx >= 0) sessionListeners.splice(idx, 1);
+      };
+    });
+    const requestAccessRefresh = vi.fn(async () => ({ status: "requested" as const }));
+    const listSharingAccess = vi.fn(async ({ lane }: { lane: "granted" | "received" }) =>
+      lane === "granted" ? sharingAnswer("granted", "account-a-doc.md") : sharingAnswer("received"),
+    );
+    Object.assign(bridge, { requestAccessRefresh, listSharingAccess });
+
+    renderShell(bridge);
+    const shell = await screen.findByTestId("workspace-shell");
+    await waitFor(() => expect(shell.dataset.ready).toBe("true"));
+    const panel = screen.getByTestId("side-panel");
+
+    await user.click(screen.getByTestId("activity-sharing"));
+    expect(await within(panel).findByText("account-a-doc")).toBeTruthy();
+    await waitFor(() => expect(requestAccessRefresh).toHaveBeenCalled());
+    const refreshesBefore = requestAccessRefresh.mock.calls.length;
+    const readsBefore = listSharingAccess.mock.calls.length;
+
+    // Same-account transition start: keep visible rows and ask main for nothing while credentials rotate.
+    act(() => {
+      for (const listener of [...sessionListeners]) {
+        listener({ sessionKey: "account-a", phase: "changing" });
+      }
+    });
+    expect(within(panel).getByText("account-a-doc")).toBeTruthy();
+    expect(requestAccessRefresh.mock.calls.length).toBe(refreshesBefore);
+    expect(listSharingAccess.mock.calls.length).toBe(readsBefore);
+
+    // Same-account adoption end: keep rows visible and run one revalidation.
+    act(() => {
+      for (const listener of [...sessionListeners]) {
+        listener({ sessionKey: "account-a", phase: "ready" });
+      }
+    });
+    expect(within(panel).getByText("account-a-doc")).toBeTruthy();
+    await waitFor(() =>
+      expect(requestAccessRefresh.mock.calls.length).toBeGreaterThan(refreshesBefore),
+    );
+    await waitFor(() => expect(listSharingAccess.mock.calls.length).toBeGreaterThan(readsBefore));
+  });
 });

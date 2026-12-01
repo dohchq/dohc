@@ -227,6 +227,7 @@ function View(props: {
   open?: boolean;
   focus?: SharingFocus;
   notSentWhileOpen?: string[];
+  cloudSession?: { epoch: number; changing: boolean; readyCount: number };
 }) {
   const [sharesRevision, sharesChanged] = useReducer((revision: number) => revision + 1, 0);
   // The shell: showing Sharing on a row sets its focus until the view has used it.
@@ -279,6 +280,7 @@ function View(props: {
           onOpenTaken={openTaken}
           onShare={callbacks.onShare}
           onOpenShare={callbacks.onOpenShare}
+          cloudSession={props.cloudSession}
         />
       </WorkspaceSessionProvider>
     </ShellNoticeClear.Provider>
@@ -3102,6 +3104,73 @@ describe("Shared with me, by who shared", () => {
     const ended = screen.getByTestId("sharing-received-row");
     expect(ended.dataset.status).toBe("removed");
     expect(within(ended).getByRole("button").textContent).toBe("Remove from list");
+  });
+
+  it("does not let a previous account's ended-share removal cancel the new account's Received read", async () => {
+    const unmountGate = deferred<undefined>();
+    callbacks.onUnmount.mockReturnValue(unmountGate.promise);
+    const accountBReceived = deferred<AccessAnswer>();
+    let accountBActive = false;
+    bridgeMock.listSharingAccess.mockImplementation(({ lane }) => {
+      if (accountBActive && lane === "received") return accountBReceived.promise;
+      if (lane === "received") {
+        return Promise.resolve(
+          answer("received", {
+            rows: [received({ status: "removed", selector: null, access: null })],
+          }),
+        );
+      }
+      return Promise.resolve(answer(lane));
+    });
+    const mount: ShareMount = {
+      shareId: "in-1",
+      label: "funnel",
+      granterEmail: "sam@example.com",
+      access: "view",
+      ended: true,
+    };
+    const { rerender } = render(
+      <View mounts={[mount]} cloudSession={{ epoch: 0, changing: false, readyCount: 0 }} />,
+    );
+    await showLane("received");
+    await openEnded("received");
+    await userEvent.click(
+      within(screen.getByTestId("sharing-received-row")).getByRole("button", {
+        name: "Remove from workspace",
+      }),
+    );
+    expect(callbacks.onUnmount).toHaveBeenCalledOnce();
+
+    // Switch cloud account while removal is pending; Account B's Received read is now in flight.
+    accountBActive = true;
+    const readsBeforeSwitch = bridgeMock.listSharingAccess.mock.calls.length;
+    rerender(<View mounts={[]} cloudSession={{ epoch: 1, changing: false, readyCount: 1 }} />);
+    await waitFor(() =>
+      expect(bridgeMock.listSharingAccess.mock.calls.length).toBeGreaterThan(readsBeforeSwitch),
+    );
+
+    // Account A's removal finishes while Account B's read is still pending.
+    await act(async () => {
+      unmountGate.resolve(undefined);
+      await Promise.resolve();
+    });
+
+    // Account B's in-flight Received read must still settle and render Account B's row.
+    await act(async () => {
+      accountBReceived.resolve(
+        answer("received", {
+          rows: [
+            received({
+              shareId: "in-b",
+              grantId: "g-b",
+              selector: { paths: ["account-b-brief.md"], versionId: null },
+            }),
+          ],
+        }),
+      );
+      await Promise.resolve();
+    });
+    expect(await screen.findByText("account-b-brief")).toBeTruthy();
   });
 
   it("shows a copy's level from the list its actions go by, and from the copy's record only without one", async () => {

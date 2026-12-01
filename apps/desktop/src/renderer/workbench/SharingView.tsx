@@ -2198,6 +2198,7 @@ function useSharingLane(
   const load = useCallback(
     async (loadOptions: { refreshed?: Promise<Refreshed>; after?: AccessAnswer }) => {
       const request = begin();
+      if (!request.current()) return;
       if (!loadOptions.after) setSettledKey(null);
       const readAccess = (cursor?: string) =>
         bridge().listSharingAccess({
@@ -2324,7 +2325,7 @@ export function SharingView(props: {
   onOpenTaken: () => void;
   onShare?: (target: RelayShareTarget) => void;
   onOpenShare?: (share: OpenedShare) => void;
-  cloudSessionEpoch?: number;
+  cloudSession?: { epoch: number; changing: boolean; readyCount: number };
   cachedSharing?: SharingSidebarSnapshot | null;
   onSharingSnapshot?: (
     workspaceId: string,
@@ -2337,12 +2338,14 @@ export function SharingView(props: {
 }) {
   const { workspaceId, context, focus, onShare, onOpenShare, onSharingSnapshot } = props;
   const { facts, openSyncSettings, connect } = context;
-  const sessionEpoch = props.cloudSessionEpoch ?? 0;
+  const sessionEpoch = props.cloudSession?.epoch ?? 0;
+  const sessionChanging = props.cloudSession?.changing ?? false;
+  const sessionReadyCount = props.cloudSession?.readyCount ?? 0;
   const connection =
     typeof facts.cloud === "string"
       ? facts.cloud
       : `${facts.cloud.connected}:${facts.cloud.workspaceSynced}:${facts.cloud.workspaceSyncConnected}`;
-  const connectionKey = `${connection}\0${sessionEpoch}`;
+  const connectionKey = `${connection}\0${sessionEpoch}\0${sessionReadyCount}`;
   const cachedSharing =
     props.cachedSharing?.workspaceId === workspaceId &&
     props.cachedSharing.cloudSessionEpoch === sessionEpoch &&
@@ -2527,6 +2530,7 @@ export function SharingView(props: {
   const cancelGranted = granted.cancel,
     cancelReceived = received.cancel;
   useEffect(() => {
+    if (sessionChanging) return;
     const checking = connection === "checking";
     const refreshed = !checking && refreshedUnder.current !== connectionKey ? refresh() : undefined;
     if (!checking) refreshedUnder.current = connectionKey;
@@ -2545,6 +2549,7 @@ export function SharingView(props: {
     loadReceived,
     props.shareView,
     refresh,
+    sessionChanging,
   ]);
   // A share ended or came back while the view was open, from any surface or
   // from a Notices Try again or Undo.

@@ -8116,14 +8116,35 @@ function WorkspaceShell(props: {
     sidebarCacheRef.current = { workspaceId, cache: emptySidebarPanelCache() };
   }
   const sidebarCache = sidebarCacheRef.current.cache;
-  const [cloudSessionEpoch, bumpCloudSessionEpoch] = useReducer((epoch: number) => epoch + 1, 0);
-  const cloudSessionEpochRef = useRef(0);
+  const cloudSessionRef = useRef<{ key: string | null | undefined; epoch: number }>({
+    key: undefined,
+    epoch: 0,
+  });
+  const sidebarAccountKey = cloudStatus === null ? undefined : (cloudStatus.sessionKey ?? null);
+  if (cloudSessionRef.current.key === undefined && sidebarAccountKey !== undefined) {
+    cloudSessionRef.current.key = sidebarAccountKey;
+  }
+  const [cloudSession, setCloudSession] = useState<{
+    epoch: number;
+    changing: boolean;
+    readyCount: number;
+  }>({ epoch: 0, changing: false, readyCount: 0 });
   useEffect(
     () =>
-      bridge().onCloudSessionChanged(() => {
-        cloudSessionEpochRef.current += 1;
-        clearAccountScopedSidebarCache(sidebarCacheRef.current.cache);
-        bumpCloudSessionEpoch();
+      bridge().onCloudSessionChanged(({ sessionKey, phase }) => {
+        if (cloudSessionRef.current.key !== sessionKey) {
+          cloudSessionRef.current = {
+            key: sessionKey,
+            epoch: cloudSessionRef.current.epoch + 1,
+          };
+          clearAccountScopedSidebarCache(sidebarCacheRef.current.cache);
+        }
+        const epoch = cloudSessionRef.current.epoch;
+        setCloudSession((current) => ({
+          epoch,
+          changing: phase === "changing",
+          readyCount: phase === "ready" ? current.readyCount + 1 : current.readyCount,
+        }));
       }),
     [],
   );
@@ -8148,7 +8169,7 @@ function WorkspaceShell(props: {
     ) => {
       if (
         snapshotWorkspaceId !== sidebarCacheRef.current.workspaceId ||
-        snapshotSessionEpoch !== cloudSessionEpochRef.current
+        snapshotSessionEpoch !== cloudSessionRef.current.epoch
       ) {
         return;
       }
@@ -9256,7 +9277,7 @@ function WorkspaceShell(props: {
                                 historyTimeline={historyTimeline}
                                 sharing={{
                                   workspaceId,
-                                  cloudSessionEpoch,
+                                  cloudSession,
                                   cachedSharing: sidebarCache.sharing,
                                   onSharingSnapshot: saveSharingSidebarSnapshot,
                                   shareView: isShareView,
