@@ -700,11 +700,48 @@ export async function listT3CodeThreads(
   };
 }
 
+export interface T3CodeProvider {
+  instanceId: string;
+  name: string;
+  models: Array<{ id: string; name: string }>;
+}
+
+const Capabilities = z.object({
+  providers: z.array(
+    z.object({
+      providerInstanceId: z.string().min(1),
+      displayName: z.string().nullable(),
+      models: z.array(z.object({ id: z.string().min(1), label: z.string().optional() })),
+      constraints: z.array(z.string()),
+    }),
+  ),
+});
+
+/** The providers that can run a new thread, each with T3 Code's short list of its models. */
+export async function listT3CodeModels(session: T3CodeSession): Promise<T3CodeProvider[]> {
+  const { providers } = shaped(Capabilities, await session.call("orchestrator_capabilities", {}));
+  return providers
+    .filter((provider) => provider.constraints.length === 0 && provider.models.length > 0)
+    .map((provider) => ({
+      instanceId: provider.providerInstanceId,
+      name: provider.displayName?.trim() || provider.providerInstanceId,
+      models: provider.models.map((model) => ({
+        id: model.id,
+        name: model.label?.trim() || model.id,
+      })),
+    }));
+}
+
 const Launched = z.object({ threadId: z.string() });
 
 export async function startT3CodeThread(
   session: T3CodeSession,
-  input: { projectId: string; title: string; requestId: string },
+  input: {
+    projectId: string;
+    title: string;
+    requestId: string;
+    model?: { instanceId: string; model: string };
+  },
 ): Promise<{ id: string }> {
   const launched = shaped(
     Launched,
@@ -713,6 +750,7 @@ export async function startT3CodeThread(
       title: input.title,
       generateTitle: false,
       clientRequestId: input.requestId,
+      ...(input.model ? { modelSelection: input.model } : {}),
     }),
   );
   return { id: launched.threadId };

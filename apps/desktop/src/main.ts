@@ -13596,6 +13596,7 @@ function registerIpcHandlers(): void {
       allowingT3Code?.abort();
     },
     listT3CodeProjects: async () => ({ projects: await t3Code().projects() }),
+    listT3CodeModels: async () => ({ providers: await t3Code().models() }),
     listT3CodeThreads: async (input) => {
       const page = await t3Code().threads(input);
       return {

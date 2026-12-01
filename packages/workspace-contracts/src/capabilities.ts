@@ -923,8 +923,8 @@ const LISTED_CAPABILITIES = {
   "agent.thread.t3code.allow": capability("Allow dohc in T3 Code on this computer.", {
     ipc: ["allowDohcInT3Code", "cancelAllowDohcInT3Code"],
   }),
-  "agent.thread.t3code.list": capability("List your projects and threads in T3 Code.", {
-    ipc: ["listT3CodeProjects", "listT3CodeThreads"],
+  "agent.thread.t3code.list": capability("List your projects, threads, and models in T3 Code.", {
+    ipc: ["listT3CodeProjects", "listT3CodeModels", "listT3CodeThreads"],
   }),
   "agent.thread.t3code.start": capability("Start a thread in T3 Code for an agent you add.", {
     ipc: ["startT3CodeThread"],

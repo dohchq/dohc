@@ -3,6 +3,7 @@ import { ExternalLink, LoaderCircle, Plus, Search } from "lucide-react";
 import type {
   T3CodeAccess as T3CodeMode,
   T3CodeConnectionState,
+  T3CodeModelChoice,
   T3CodeThreadPage,
 } from "../../ipc/bridgeContract";
 import { isT3CodeCannotAllowHere } from "../../ipc/errorWords";
@@ -661,7 +662,68 @@ export type T3CodeNewThread = {
   title: string;
   picked: boolean;
   onPick: (projectId: string) => void;
+  model: T3CodeModelChoice | null;
+  onModel: (model: T3CodeModelChoice | null) => void;
 };
+
+const modelValue = (model: T3CodeModelChoice) => JSON.stringify([model.instanceId, model.model]);
+
+function NewThreadModel(props: { newThread: T3CodeNewThread }) {
+  const { picked, model, onModel } = props.newThread;
+  const id = useId();
+  const read = useWorkspaceQuery(useWorkspaceSession(), {
+    key: "t3-code-models",
+    load: () => bridge().listT3CodeModels({}),
+    manual: true,
+  });
+  const unread = read.value === undefined && !read.pending && read.error === null;
+  const { retry } = read;
+  useEffect(() => {
+    if (picked && unread) void retry();
+  }, [picked, unread, retry]);
+  if (!picked) return null;
+  if (read.error !== null)
+    return (
+      <RetryRow testId="t3-code-models-retry" onRetry={() => void read.retry()}>
+        {ipcErrorMessage(read.error, "dohc could not list your T3 Code models.")}
+      </RetryRow>
+    );
+  if (read.value === undefined)
+    return <SkeletonRows testId="t3-code-models-loading" label="Loading models…" rows={1} />;
+  return (
+    <div className="flex flex-col gap-1.5">
+      <label htmlFor={id} className="text-[12px] text-muted">
+        Model
+      </label>
+      <select
+        id={id}
+        data-testid="t3-code-model"
+        value={model ? modelValue(model) : ""}
+        onChange={(event) => {
+          const value = event.currentTarget.value;
+          if (value === "") return onModel(null);
+          const [instanceId, chosen] = JSON.parse(value) as [string, string];
+          onModel({ instanceId, model: chosen });
+        }}
+        className="h-8 w-full rounded-md border border-line bg-bg px-2 text-[13px] text-ink focus:border-ink"
+      >
+        <option value="">Project default</option>
+        {read.value.providers.map((provider) => (
+          <optgroup key={provider.instanceId} label={provider.name}>
+            {provider.models.map((choice) => (
+              <option
+                key={choice.id}
+                value={modelValue({ instanceId: provider.instanceId, model: choice.id })}
+              >
+                {choice.name}
+              </option>
+            ))}
+          </optgroup>
+        ))}
+      </select>
+    </div>
+  );
+}
 
 export function T3CodeThreadPicker(props: {
   picked: string | null;
@@ -847,6 +909,7 @@ export function T3CodeThreadPicker(props: {
         </div>
         {props.error ? <FieldError id={errorId}>{props.error}</FieldError> : null}
       </div>
+      {props.newThread ? <NewThreadModel newThread={props.newThread} /> : null}
     </>
   );
 }

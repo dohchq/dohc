@@ -8,6 +8,8 @@ import type {
   PersonalAgentsEvent,
   T3CodeAccess,
   T3CodeConnectionState,
+  T3CodeModelChoice,
+  T3CodeModelList,
   T3CodeProjectList,
   T3CodeThreadPage,
 } from "../../ipc/bridgeContract";
@@ -77,6 +79,25 @@ const bridgeMock = {
       { id: "p-garage", title: "garage" },
     ],
   })),
+  listT3CodeModels: vi.fn(async (): Promise<T3CodeModelList> => ({
+    providers: [
+      {
+        instanceId: "codex",
+        name: "Codex",
+        models: [{ id: "gpt-6.2-sol", name: "gpt-6.2-sol" }],
+      },
+      {
+        instanceId: "claudeAgent",
+        name: "Claude",
+        models: [{ id: "claude-opus-5-5", name: "Claude Opus 5.5" }],
+      },
+      {
+        instanceId: "antigravity",
+        name: "Antigravity",
+        models: [{ id: "claude-opus-5-5", name: "Claude Opus 5.5" }],
+      },
+    ],
+  })),
   listT3CodeThreads: vi.fn(async (_payload: ThreadsPayload): Promise<T3CodeThreadPage> =>
     onePage(thread("t-chief", "Chief of Staff: dohc", "Working"), thread("t-issue", "Issue owner")),
   ),
@@ -85,6 +106,7 @@ const bridgeMock = {
       projectId: string;
       title: string;
       requestId: string;
+      model?: T3CodeModelChoice;
     }): Promise<{ threadId: string }> => ({ threadId: "t-new" }),
   ),
   readyAgentThread: vi.fn(
@@ -383,6 +405,67 @@ it("starts a new thread named after the agent, once however often Add is pressed
     thread: { tool: "t3-code", id: "t-new" },
     workspaces: ["ws-1"],
   });
+});
+
+it("starts a new thread on the model the person picks, which only a new thread offers", async () => {
+  const { onSave } = renderList();
+  await chooseT3Code("Planner");
+  const fresh = await sheet().findByRole("radio", { name: /^New thread/ });
+  await userEvent.click(threadRow("Issue owner"));
+  expect(sheet().queryByRole("combobox", { name: "Model" })).toBeNull();
+  expect(bridgeMock.listT3CodeModels).not.toHaveBeenCalled();
+
+  await userEvent.click(fresh);
+  const model = await sheet().findByRole<HTMLSelectElement>("combobox", { name: "Model" });
+  expect(model.value).toBe("");
+  expect(model.selectedOptions[0]!.textContent).toBe("Project default");
+  // The same model under two providers is two choices.
+  const antigravity = JSON.stringify(["antigravity", "claude-opus-5-5"]);
+  const claude = JSON.stringify(["claudeAgent", "claude-opus-5-5"]);
+  await userEvent.selectOptions(model, antigravity);
+  expect(model.value).toBe(antigravity);
+
+  // Another thread takes the model with it, and the list is not read again.
+  await userEvent.click(threadRow("Issue owner"));
+  expect(sheet().queryByRole("combobox", { name: "Model" })).toBeNull();
+  await userEvent.click(fresh);
+  const again = sheet().getByRole<HTMLSelectElement>("combobox", { name: "Model" });
+  expect(again.value).toBe("");
+  expect(bridgeMock.listT3CodeModels).toHaveBeenCalledOnce();
+
+  // Add again with the same model retries the same start. Another model is another start.
+  bridgeMock.startT3CodeThread
+    .mockRejectedValueOnce(new Error("T3 Code is not running on this computer."))
+    .mockRejectedValueOnce(new Error("T3 Code is not running on this computer."));
+  await userEvent.selectOptions(again, antigravity);
+  await userEvent.click(screen.getByTestId("agent-add-confirm"));
+  await sheet().findByRole("alert");
+  await userEvent.selectOptions(again, claude);
+  await userEvent.click(screen.getByTestId("agent-add-confirm"));
+  await waitFor(() => expect(bridgeMock.startT3CodeThread).toHaveBeenCalledTimes(2));
+  await userEvent.click(screen.getByTestId("agent-add-confirm"));
+  await waitFor(() => expect(onSave).toHaveBeenCalledOnce());
+  const [first, second, third] = bridgeMock.startT3CodeThread.mock.calls.map(([call]) => call);
+  expect(first!.model).toEqual({ instanceId: "antigravity", model: "claude-opus-5-5" });
+  expect(third).toEqual({
+    projectId: "p-dohc",
+    title: "Planner",
+    requestId: second!.requestId,
+    model: { instanceId: "claudeAgent", model: "claude-opus-5-5" },
+  });
+  expect(first!.requestId).not.toBe(second!.requestId);
+});
+
+it("says why the models could not be listed, and lists them again", async () => {
+  bridgeMock.listT3CodeModels.mockRejectedValueOnce(new Error("T3 Code is not running."));
+  renderList();
+  await chooseT3Code("Planner");
+  await userEvent.click(await sheet().findByRole("radio", { name: /^New thread/ }));
+  const retry = await sheet().findByTestId("t3-code-models-retry");
+  expect(retry.textContent).toContain("T3 Code is not running.");
+  await userEvent.click(within(retry).getByRole("button", { name: "Try again" }));
+  expect(await sheet().findByRole("combobox", { name: "Model" })).toBeTruthy();
+  expect(bridgeMock.listT3CodeModels).toHaveBeenCalledTimes(2);
 });
 
 it("keeps an older search's late answer out of the list", async () => {

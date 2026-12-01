@@ -2,6 +2,7 @@ import type { AgentThreadTool } from "./forwarding";
 import {
   T3CodeError,
   answerT3CodeQuestion,
+  listT3CodeModels,
   listT3CodeProjects,
   listT3CodeThreads,
   openT3CodeSession,
@@ -16,6 +17,7 @@ import {
   type T3CodeAnswers,
   type T3CodeAccess,
   type T3CodeProject,
+  type T3CodeProvider,
   type T3CodeQuestionBox,
   type T3CodeRun,
   type T3CodeSession,
@@ -51,14 +53,13 @@ export interface T3CodeConnection extends AgentThreadTool {
     access?: T3CodeAccess | null;
   }): Promise<void>;
   projects(): Promise<T3CodeProject[]>;
+  models(): Promise<T3CodeProvider[]>;
   threads(input: {
     projectId: string;
     titleContains?: string;
     cursor?: number;
   }): Promise<{ threads: T3CodeThread[]; nextCursor: number | null }>;
-  startThread(input: { projectId: string; title: string; requestId: string }): Promise<{
-    id: string;
-  }>;
+  startThread(input: Parameters<typeof startT3CodeThread>[1]): Promise<{ id: string }>;
   thread(threadId: string): Promise<T3CodeThreadState>;
   /** Where one run of a thread stands, asked by its id. */
   run(threadId: string, runId: string): Promise<T3CodeRun["state"]>;
@@ -182,6 +183,7 @@ export function createT3CodeConnection(dependencies: {
       });
     },
     projects: () => use(listT3CodeProjects),
+    models: () => use(listT3CodeModels),
     threads: (input) => use((session) => listT3CodeThreads(session, input)),
     startThread: (input) => use((session) => startT3CodeThread(session, input)),
     thread: (threadId) => use((session) => readT3CodeThread(session, threadId)),
