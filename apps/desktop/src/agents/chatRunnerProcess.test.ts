@@ -1032,11 +1032,15 @@ describe("OpenCode runs", () => {
     vi.stubEnv("OPENCODE_CONFIG", "opencode.json");
     vi.stubEnv("OPENCODE_CONFIG_DIR", "/home/me/.config/opencode");
     vi.stubEnv("XDG_CONFIG_HOME", "config");
+    vi.stubEnv("Xdg_Data_Home", "data");
     try {
       const { calls, spawn } = await runnerFixture("linux");
       await spawn("", () => undefined, opencode, "all");
-      expect(calls[0]!.options.env.OPENCODE_CONFIG).toBeUndefined();
-      expect(calls[0]!.options.env.XDG_CONFIG_HOME).toBeUndefined();
+      const env = calls[0]!.options.env;
+      expect(env.OPENCODE_CONFIG).toBeUndefined();
+      expect(
+        Object.keys(env).filter((key) => /^XDG_(CONFIG|DATA)_HOME$/iu.test(key) && env[key]),
+      ).toEqual([]);
       expect(calls[0]!.options.env.OPENCODE_CONFIG_DIR).toBe("/home/me/.config/opencode");
     } finally {
       vi.unstubAllEnvs();

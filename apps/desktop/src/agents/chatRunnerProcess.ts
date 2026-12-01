@@ -385,8 +385,14 @@ export function openCodeRunEnvironment(
 // A relative OpenCode config or data path would be read from the workspace.
 function withoutRelativeOpenCodeConfig(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
   const kept = { ...env };
-  for (const key of ["OPENCODE_CONFIG", "OPENCODE_CONFIG_DIR", "XDG_CONFIG_HOME", "XDG_DATA_HOME"])
-    if (kept[key] && !isAbsolute(kept[key])) delete kept[key];
+  // Windows reads a variable's name in any case.
+  for (const key of Object.keys(kept))
+    if (
+      /^(OPENCODE_CONFIG|OPENCODE_CONFIG_DIR|XDG_CONFIG_HOME|XDG_DATA_HOME)$/iu.test(key) &&
+      kept[key] &&
+      !isAbsolute(kept[key])
+    )
+      delete kept[key];
   return kept;
 }
 
