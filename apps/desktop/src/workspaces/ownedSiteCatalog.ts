@@ -12,6 +12,7 @@ import {
   type SitePackageInfo,
 } from "./sitePackage";
 import type { OwnedWorkspaceReadPort } from "./ownedWorkspaceReadPort";
+import { shareViewIsPresent } from "./shareViewMarker";
 
 export interface OwnedSiteCatalog<Workspace> {
   list(workspace: Workspace): Promise<SitePackageInfo[]>;
@@ -22,14 +23,16 @@ export interface OwnedSiteCatalog<Workspace> {
   ): Promise<SitePackageInfo | null>;
 }
 
-export function createOwnedSiteCatalog<Workspace extends { rootPath: string }>(input: {
-  reads(workspace: Workspace): OwnedWorkspaceReadPort;
-}): OwnedSiteCatalog<Workspace> {
+export function createOwnedSiteCatalog<
+  Workspace extends { rootPath: string; shareView?: unknown },
+>(input: { reads(workspace: Workspace): OwnedWorkspaceReadPort }): OwnedSiteCatalog<Workspace> {
   const listOwnedPackages = async (workspace: Workspace) => {
     const reads = input.reads(workspace);
     const searchView = await reads.prepareSearch();
     const listed = searchView.listing ?? (await reads.listFiles());
-    return listSitePackages(workspace.rootPath, listed);
+    return listSitePackages(workspace.rootPath, listed, {
+      skipDeclaredCollections: shareViewIsPresent(workspace.shareView),
+    });
   };
 
   return {
@@ -74,7 +77,9 @@ export function createOwnedSiteCatalog<Workspace extends { rootPath: string }>(i
       if (!selected || (!selected.root && path.startsWith(".dohc/"))) return null;
       // The selected app's complete source inventory is part of its result.
       const inventory = await lookup.listFiles({ path: selected.root || "." });
-      return getDetectedSitePackage(workspace.rootPath, selected, inventory.files, effectiveMode);
+      return getDetectedSitePackage(workspace.rootPath, selected, inventory.files, effectiveMode, {
+        skipDeclaredCollections: true,
+      });
     },
   };
 }

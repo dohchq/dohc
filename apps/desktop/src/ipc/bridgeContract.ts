@@ -59,6 +59,7 @@ import {
 import { DatasetHistoryPage } from "@dohc/cli/dataset";
 import type { datasetOperations } from "./datasetOperations";
 import type { OwnerAppResponsesRequest, OwnerAppResponsesResult } from "@dohc/cli/app-responses";
+import { APP_DATASET_MAX_BINDINGS } from "@dohc/security-contract/dataset";
 import { normalizeShareDiscussionBody } from "@dohc/security-contract/share-discussion";
 import {
   isValidShareVersionId,
@@ -141,6 +142,7 @@ import {
   MAX_OPEN_TABS,
   MAX_PINNED_PATHS,
   MAX_RECENT_FILES,
+  COLLECTIONS_GROUP_BY,
   EXPLORER_MODES,
   ABOUT_MAX_WIDTH,
   ABOUT_MIN_WIDTH,
@@ -4173,6 +4175,12 @@ const SitePackageInfo = z
       z.object({ kind: z.literal("workspace") }),
       z.object({ kind: z.literal("share"), mountRoot: SiteShareMountRoot }),
     ]),
+    declaredCollections: z
+      .object({
+        datasetPaths: z.array(PATH_STRING).max(APP_DATASET_MAX_BINDINGS),
+        collectionPaths: z.array(PATH_STRING).max(1),
+      })
+      .optional(),
   })
   .superRefine((site, ctx) => {
     if (
@@ -7550,6 +7558,7 @@ export const WorkspaceUiState = z
     recentFiles: z.array(PATH_STRING).max(MAX_RECENT_FILES).optional(),
     // Which view the Explorer shows: Home, or the folder tree.
     explorerMode: z.enum(EXPLORER_MODES).optional().catch(undefined),
+    collectionsGroupBy: z.enum(COLLECTIONS_GROUP_BY).optional().catch(undefined),
     // Which view each collection tab shows, keyed by the collection folder path.
     collectionViews: z
       .record(PATH_STRING, z.string().min(1).max(4096))

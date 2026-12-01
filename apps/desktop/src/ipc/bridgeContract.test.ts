@@ -3209,6 +3209,54 @@ describe("site IPC contract", () => {
         ],
       }).success,
     ).toBe(false);
+
+    const workspaceSite = {
+      ...sharedSite,
+      root: "money",
+      entryPath: "money/index.html",
+      sourceFiles: ["money/index.html"],
+      shareManifest: { ok: false, reason: "no-runnable-artifact" },
+      authority: { kind: "workspace" },
+    };
+    expect(
+      ListSitesResult.safeParse({
+        sites: [
+          {
+            ...workspaceSite,
+            declaredCollections: {
+              datasetPaths: ["a/dataset.json", "b/dataset.json"],
+              collectionPaths: ["responses"],
+            },
+          },
+        ],
+      }).success,
+    ).toBe(true);
+    expect(
+      ListSitesResult.safeParse({
+        sites: [
+          {
+            ...workspaceSite,
+            declaredCollections: {
+              datasetPaths: Array.from({ length: 17 }, (_, i) => `d${i}/dataset.json`),
+              collectionPaths: [],
+            },
+          },
+        ],
+      }).success,
+    ).toBe(false);
+    expect(
+      ListSitesResult.safeParse({
+        sites: [
+          {
+            ...workspaceSite,
+            declaredCollections: {
+              datasetPaths: [],
+              collectionPaths: ["a", "b"],
+            },
+          },
+        ],
+      }).success,
+    ).toBe(false);
   });
 
   it("accepts bounded preview start/result payloads", () => {

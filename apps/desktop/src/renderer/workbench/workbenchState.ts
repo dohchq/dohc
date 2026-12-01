@@ -456,6 +456,9 @@ export interface EditorGroup {
 export const EXPLORER_MODES = ["home", "files"] as const;
 export type ExplorerMode = (typeof EXPLORER_MODES)[number];
 
+export const COLLECTIONS_GROUP_BY = ["none", "app"] as const;
+export type CollectionsGroupBy = (typeof COLLECTIONS_GROUP_BY)[number];
+
 export interface WorkbenchState {
   activeView: ActivityViewId;
   sidebarVisible: boolean;
@@ -482,6 +485,7 @@ export interface WorkbenchState {
   // The Explorer's view: Home groups the workspace by kind, Files is the
   // folder tree. Saved per workspace with the rest of the ui-state.
   explorerMode: ExplorerMode;
+  collectionsGroupBy: CollectionsGroupBy;
   // Which view each collection tab shows, keyed by the collection's folder
   // path. Per-user local state: closing the tab or
   // restarting the app must not reset the open view.
@@ -559,6 +563,7 @@ export function defaultWorkbenchState(): WorkbenchState {
     pinned: [],
     recentFiles: [],
     explorerMode: "home",
+    collectionsGroupBy: "none",
     collectionViews: {},
     openRecords: {},
     recordPanelWidth: RECORD_PANEL_DEFAULT_WIDTH,
@@ -1220,6 +1225,13 @@ export function setExplorerMode(state: WorkbenchState, mode: ExplorerMode): Work
   return mode === state.explorerMode ? state : { ...state, explorerMode: mode };
 }
 
+export function setCollectionsGroupBy(
+  state: WorkbenchState,
+  collectionsGroupBy: CollectionsGroupBy,
+): WorkbenchState {
+  return collectionsGroupBy === state.collectionsGroupBy ? state : { ...state, collectionsGroupBy };
+}
+
 export function setAboutWidth(state: WorkbenchState, width: number): WorkbenchState {
   const clamped = clampAboutWidth(width);
   return clamped === state.aboutWidth ? state : { ...state, aboutWidth: clamped };
@@ -1498,6 +1510,7 @@ export function serializeUiState(state: WorkbenchState): WorkspaceUiState {
     pinned: state.pinned,
     recentFiles: state.recentFiles,
     explorerMode: state.explorerMode,
+    collectionsGroupBy: state.collectionsGroupBy,
     collectionViews: state.collectionViews,
     openRecords: state.openRecords,
     recordPanelWidth: clampRecordPanelWidth(state.recordPanelWidth),
@@ -1672,6 +1685,9 @@ export function parseUiState(raw: unknown): WorkbenchState {
     recentFiles: collectPaths(own("recentFiles"), MAX_RECENT_FILES),
     explorerMode:
       EXPLORER_MODES.find((mode) => mode === own("explorerMode")) ?? defaults.explorerMode,
+    collectionsGroupBy:
+      COLLECTIONS_GROUP_BY.find((mode) => mode === own("collectionsGroupBy")) ??
+      defaults.collectionsGroupBy,
     collectionViews: collectCollectionViews(own("collectionViews")),
     // Only a tab that restored shows its record again.
     openRecords: collectOpenRecords(

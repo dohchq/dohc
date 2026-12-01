@@ -453,6 +453,7 @@ import {
   setRecordPanelWidth,
   setDirectTabName,
   setFolderExpanded,
+  setCollectionsGroupBy,
   setExplorerMode,
   setOpenEditorsHeight,
   ABOUT_MIN_WIDTH,
@@ -467,6 +468,7 @@ import {
   toggleSidebarOnRail,
   SHARING_VIEW_ID,
   type ActivityViewId,
+  type CollectionsGroupBy,
   type ExplorerMode,
   type WorkbenchState,
   type WorkbenchTab,
@@ -6106,6 +6108,10 @@ function WorkspaceShell(props: {
     (mode: ExplorerMode) => mutateWb((state) => setExplorerMode(state, mode)),
     [mutateWb],
   );
+  const setCollectionsGroupByInWb = useCallback(
+    (groupBy: CollectionsGroupBy) => mutateWb((state) => setCollectionsGroupBy(state, groupBy)),
+    [mutateWb],
+  );
   const collapseExplorerFolders = useCallback(() => {
     mutateWb((state) =>
       state.expandedFolders.length === 0 ? state : { ...state, expandedFolders: [] },
@@ -8018,6 +8024,8 @@ function WorkspaceShell(props: {
           onOpenCollection={openCollectionTab}
           apps={explorerApps}
           dataCollections={dataCollections}
+          collectionsGroupBy={wb.collectionsGroupBy}
+          onCollectionsGroupByChange={shareView ? undefined : setCollectionsGroupByInWb}
           includeArchivedCollections={includeArchived}
           collectionsUnknown={collectionsUnknown}
           onIncludeArchivedCollections={

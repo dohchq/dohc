@@ -18,7 +18,7 @@ import type { SitePackageInfo, WorkspaceFileEntry } from "../../ipc/bridgeContra
 import { hasPrimaryModifier } from "../../shortcuts/shortcutRegistry";
 import { RetryRow } from "../ui/controls";
 import { isContextMenuKey, isDeleteKey } from "../ui/keys";
-import { Menu, type MenuItem } from "../ui/Menu";
+import { MENU_SEPARATOR, Menu, type MenuEntry } from "../ui/Menu";
 import { SkeletonRows } from "../ui/SkeletonRows";
 import { AppMarks } from "./AppsSection";
 import {
@@ -36,6 +36,7 @@ import {
   pageTree,
   pinnedRows,
   FILES_SHOWN,
+  type HomeGlyph,
   type HomeLookup,
   type HomeRowModel,
   type HomeSectionId,
@@ -91,7 +92,7 @@ type Section = {
   rows: HomeRowModel[];
   more?: { key: string; label: string; testId: string; onActivate: () => void };
   add?: { label: string; onClick: () => void };
-  actions?: MenuItem[];
+  actions?: MenuEntry[];
   body?: ReactNode;
   // The muted line a section with nothing in it shows under its header. It
   // is no stop in the keyboard list; the header's toggle reads it.
@@ -111,8 +112,9 @@ const SECTION_TEST_IDS: Record<HomeSectionId, string> = {
 
 const HEADER_BUTTON =
   "grid size-6 shrink-0 place-items-center rounded text-subtle group-hover:text-muted hover:bg-hover hover:text-ink";
+const EMPTY_GROUPS: ReadonlySet<string> = new Set();
 
-function SectionActions(props: { label: string; testId: string; items: readonly MenuItem[] }) {
+function SectionActions(props: { label: string; testId: string; items: readonly MenuEntry[] }) {
   const [open, setOpen] = useState(false);
   return (
     <Menu
@@ -152,6 +154,12 @@ export function ExplorerHome(props: ExplorerHomeProps) {
   const appByRoot = useMemo(() => new Map(appList.map((app) => [app.root, app])), [appList]);
   const expanded = useMemo(() => new Set(explorer.expandedFolders), [explorer.expandedFolders]);
   const [collapsed, setCollapsed] = useState<ReadonlySet<HomeSectionId>>(new Set());
+  const [collapsedGroups, setCollapsedGroups] = useState<{
+    workspaceId: string;
+    ids: ReadonlySet<string>;
+  }>(() => ({ workspaceId: explorer.workspaceId, ids: EMPTY_GROUPS }));
+  const collapsedCollectionGroups =
+    collapsedGroups.workspaceId === explorer.workspaceId ? collapsedGroups.ids : EMPTY_GROUPS;
   const idBase = useId();
 
   const noFolders = useMemo(() => new Set<string>(), []);
@@ -197,10 +205,36 @@ export function ExplorerHome(props: ExplorerHomeProps) {
     () => pinnedRows(pinnedApps ?? [], explorer.pinned, lookup),
     [explorer.pinned, lookup, pinnedApps],
   );
+  const appsStatus = apps?.state.status;
+  const refusal = explorer.collectionsRefusal ?? null;
+  const collectionsUnknown = refusal ? undefined : explorer.collectionsUnknown;
+  const collectionsGroupBy = explorer.shareView ? "none" : (explorer.collectionsGroupBy ?? "none");
+  const collectionsCount = (dataCollections?.length ?? 0) + explorer.collectionFolders.size;
+  const waitingForApps =
+    collectionsGroupBy === "app" &&
+    appsStatus === "loading" &&
+    !refusal &&
+    !collectionsUnknown &&
+    collectionsCount > 0;
   const collections = useMemo(
-    () => collectionRows(dataCollections ?? [], explorer.collectionFolders),
-    [dataCollections, explorer.collectionFolders],
+    () =>
+      waitingForApps
+        ? []
+        : collectionRows(dataCollections ?? [], explorer.collectionFolders, {
+            groupBy: collectionsGroupBy,
+            apps: appList,
+            collapsedGroups: collapsedCollectionGroups,
+          }),
+    [
+      waitingForApps,
+      dataCollections,
+      explorer.collectionFolders,
+      collectionsGroupBy,
+      appList,
+      collapsedCollectionGroups,
+    ],
   );
+  const collectionsGrouped = collections.some((row) => row.groupId !== undefined);
   const appRows = useMemo<HomeRowModel[]>(
     () =>
       appList.map((app) => ({
@@ -218,18 +252,31 @@ export function ExplorerHome(props: ExplorerHomeProps) {
     [appList],
   );
 
-  const refusal = explorer.collectionsRefusal ?? null;
   const showCollections =
-    collections.length > 0 ||
+    collectionsCount > 0 ||
     !!explorer.onIncludeArchivedCollections ||
     !!explorer.onRestoreCollection ||
     !!refusal;
   // Apps, Pages and Collections always show in a workspace of your own, each
   // saying when it has nothing. A share view shows only the kinds it holds.
-  const appsStatus = apps?.state.status;
   const appsShown =
     appsStatus === "failed" || appList.length > 0 || (!!apps && !explorer.shareView);
-  const collectionActions: MenuItem[] = [];
+  const collectionActions: MenuEntry[] = [];
+  if (
+    !refusal &&
+    !explorer.shareView &&
+    explorer.onCollectionsGroupByChange &&
+    (collectionsCount > 0 || collectionsGroupBy === "app")
+  ) {
+    collectionActions.push({
+      id: "group-by-app",
+      label: "Group by app",
+      checked: collectionsGroupBy === "app",
+      testId: "collections-group-by-app",
+      onSelect: () =>
+        explorer.onCollectionsGroupByChange?.(collectionsGroupBy === "app" ? "none" : "app"),
+    });
+  }
   if (!refusal && explorer.onIncludeArchivedCollections) {
     const archived = explorer.includeArchivedCollections ?? false;
     collectionActions.push({
@@ -240,6 +287,11 @@ export function ExplorerHome(props: ExplorerHomeProps) {
       onSelect: () => explorer.onIncludeArchivedCollections?.(!archived),
     });
   }
+  const hasToggles = collectionActions.length > 0;
+  const hasCommands =
+    !refusal &&
+    (!!explorer.onShowConnections || (!!explorer.onRestoreCollection && !explorer.shareView));
+  if (hasToggles && hasCommands) collectionActions.push(MENU_SEPARATOR);
   if (!refusal && explorer.onShowConnections) {
     collectionActions.push({
       id: "connections",
@@ -260,7 +312,6 @@ export function ExplorerHome(props: ExplorerHomeProps) {
   // A read on its way holds one row's height and says nothing, so the
   // sections under it stay put and no section claims to be empty too soon.
   const holdRow = <div aria-hidden className="h-7" />;
-  const collectionsUnknown = refusal ? undefined : explorer.collectionsUnknown;
   const sections: Section[] = [];
   // dohc is for building apps, so Apps leads Home.
   if (appsShown) {
@@ -300,7 +351,7 @@ export function ExplorerHome(props: ExplorerHomeProps) {
     sections.push({
       id: "collections",
       label: "Collections",
-      count: refusal ? undefined : collections.length,
+      count: refusal ? undefined : collectionsCount,
       countLabel: (count) =>
         more ? `${count} or more Collections` : plural(count, "Collection", "Collections"),
       rows: refusal ? [] : collections,
@@ -327,13 +378,14 @@ export function ExplorerHome(props: ExplorerHomeProps) {
         />
       ) : collectionsUnknown === "failed" && explorer.onRetryCollections ? (
         <RetryRow testId="collections-failed" onRetry={explorer.onRetryCollections} />
-      ) : collectionsUnknown ? (
+      ) : collectionsUnknown || waitingForApps ? (
         holdRow
       ) : undefined,
       ...(!refusal &&
       !collectionsUnknown &&
+      !waitingForApps &&
       !explorer.onMoreDataCollections &&
-      collections.length === 0
+      collectionsCount === 0
         ? { empty: "No Collections yet." }
         : {}),
     });
@@ -492,6 +544,7 @@ export function ExplorerHome(props: ExplorerHomeProps) {
     pinned.length,
     collections.length,
     collectionsUnknown,
+    waitingForApps,
     refusal,
     sketches.length,
   ]);
@@ -546,6 +599,20 @@ export function ExplorerHome(props: ExplorerHomeProps) {
     });
   }, []);
 
+  const toggleCollectionGroup = useCallback((groupId: string, open?: boolean) => {
+    const workspaceId = live.current.props.explorer.workspaceId;
+    setCollapsedGroups((current) => {
+      const ids = current.workspaceId === workspaceId ? current.ids : EMPTY_GROUPS;
+      const isOpen = !ids.has(groupId);
+      if (open === isOpen)
+        return current.workspaceId === workspaceId ? current : { workspaceId, ids };
+      const next = new Set(ids);
+      if (isOpen) next.add(groupId);
+      else next.delete(groupId);
+      return { workspaceId, ids: next };
+    });
+  }, []);
+
   // Where a Shift-click or Shift+arrow range starts: a row's key.
   const anchorKey = useRef<string | null>(null);
   const pathsBetween = (from: string, to: string): Set<string> => {
@@ -559,8 +626,8 @@ export function ExplorerHome(props: ExplorerHomeProps) {
 
   // Rows keep one callback each across renders; they read the current props
   // through this ref.
-  const live = useRef({ props, focusKey, pathsBetween });
-  live.current = { props, focusKey, pathsBetween };
+  const live = useRef({ props, focusKey, pathsBetween, toggleCollectionGroup });
+  live.current = { props, focusKey, pathsBetween, toggleCollectionGroup };
 
   // As in Files, a selection that is only the open row goes when another
   // editor becomes active. Files clears a file's own path; this also clears
@@ -576,6 +643,10 @@ export function ExplorerHome(props: ExplorerHomeProps) {
 
   const openRow = useCallback((row: HomeRowModel) => {
     const { explorer: current, onShowInFiles } = live.current.props;
+    if (row.folder && row.groupId) {
+      live.current.toggleCollectionGroup(row.groupId);
+      return;
+    }
     if (row.folder && row.menu) {
       current.onToggleFolder(row.menu.path);
       return;
@@ -625,7 +696,8 @@ export function ExplorerHome(props: ExplorerHomeProps) {
   const onChevronClick = useCallback((row: HomeRowModel, event: MouseEvent) => {
     event.stopPropagation();
     setFocusedKey(row.key);
-    if (row.menu) live.current.props.explorer.onToggleFolder(row.menu.path);
+    if (row.groupId) live.current.toggleCollectionGroup(row.groupId);
+    else if (row.menu) live.current.props.explorer.onToggleFolder(row.menu.path);
   }, []);
   const onRowMenu = useCallback((row: HomeRowModel, event: MouseEvent) => {
     event.preventDefault();
@@ -678,7 +750,7 @@ export function ExplorerHome(props: ExplorerHomeProps) {
       props.onRename(menu.path, menu.kind === "folder");
       return;
     }
-    if (isDeleteKey(event) && (menu || props.selection.size > 0)) {
+    if (isDeleteKey(event) && !item?.row?.groupId && (menu || props.selection.size > 0)) {
       event.preventDefault();
       props.onDelete(menu && !props.selection.has(menu.path) ? [menu.path] : [...props.selection]);
       return;
@@ -702,6 +774,8 @@ export function ExplorerHome(props: ExplorerHomeProps) {
       case "expand":
       case "collapse":
         if (heading) toggleSection(acted.sectionId, action.kind === "expand");
+        else if (acted.row?.groupId)
+          toggleCollectionGroup(acted.row.groupId, action.kind === "expand");
         else if (acted.row?.menu)
           explorer.onSetFolderExpanded(acted.row.menu.path, action.kind === "expand");
         break;
@@ -785,6 +859,9 @@ export function ExplorerHome(props: ExplorerHomeProps) {
           drag={props.drag}
         />
       );
+    }
+    if (row.section === "collections") {
+      return <HomeRow key={row.key} {...common} chevronSlot={collectionsGrouped} />;
     }
     return <HomeRow key={row.key} {...common} />;
   };
@@ -948,14 +1025,12 @@ export function ExplorerHome(props: ExplorerHomeProps) {
   );
 }
 
-function HomeGlyph({ row, tone }: { row: HomeRowModel; tone: string }) {
-  if (row.glyph.glyph === "folder") {
-    const Glyph = row.glyph.open ? FolderOpen : Folder;
+function HomeGlyph({ glyph, tone }: { glyph: HomeGlyph; tone: string }) {
+  if (glyph.glyph === "folder") {
+    const Glyph = glyph.open ? FolderOpen : Folder;
     return <Glyph size={GLYPH_SIZE} aria-hidden className={`shrink-0 ${tone}`} />;
   }
-  return (
-    <TabGlyph glyph={row.glyph.glyph} icon={row.glyph.icon} size={GLYPH_SIZE} className={tone} />
-  );
+  return <TabGlyph glyph={glyph.glyph} icon={glyph.icon} size={GLYPH_SIZE} className={tone} />;
 }
 
 // One Home row: its mark and name, then on hover or keyboard focus its pin
@@ -1057,9 +1132,11 @@ const HomeRow = memo(function HomeRow(props: {
             row.unavailable ??
             (app
               ? app.root
-              : notVersioned
-                ? `${path}\n${NOT_VERSIONED}. ${NOT_VERSIONED_TITLE}`
-                : path)
+              : row.groupId?.startsWith("app:")
+                ? row.groupId.slice(4)
+                : notVersioned
+                  ? `${path}\n${NOT_VERSIONED}. ${NOT_VERSIONED_TITLE}`
+                  : path)
           }
           data-not-versioned={notVersioned ? "true" : undefined}
           aria-disabled={row.unavailable && !row.fix ? true : undefined}
@@ -1115,10 +1192,12 @@ const HomeRow = memo(function HomeRow(props: {
               <span aria-hidden className="-ml-1 w-5 shrink-0" />
             )
           ) : null}
-          <HomeGlyph
-            row={row}
-            tone={notVersioned && !props.dropKind ? `${glyphTone} opacity-60` : glyphTone}
-          />
+          {row.glyph ? (
+            <HomeGlyph
+              glyph={row.glyph}
+              tone={notVersioned && !props.dropKind ? `${glyphTone} opacity-60` : glyphTone}
+            />
+          ) : null}
           {/* The folder hint gives way before the name; the title holds the whole path.
               A row with a cause keeps its sentence as the row's title, so its name has its own. */}
           <span title={cause ? row.label : undefined} className="min-w-0 flex-auto truncate">

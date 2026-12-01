@@ -1347,3 +1347,315 @@ describe("selecting several rows in Home", () => {
     expect(rowLabels("Other files")).toEqual(["budget.csv", "notes.json"]);
   });
 });
+
+describe("Explorer Home Collection grouping", () => {
+  const siteApp = (
+    root: string,
+    title: string,
+    declaredCollections?: SitePackageInfo["declaredCollections"],
+    authority: SitePackageInfo["authority"] = { kind: "workspace" },
+  ): SitePackageInfo =>
+    ({
+      ...app,
+      root,
+      title,
+      entryPath: `${root}/index.html`,
+      sourceFiles: [`${root}/index.html`],
+      authority,
+      ...(declaredCollections ? { declaredCollections } : {}),
+    }) as SitePackageInfo;
+
+  const groupedWorkspaceProps = (overrides: Partial<ExplorerProps> = {}): ExplorerProps =>
+    explorerProps({
+      files: [
+        file("notes.md"),
+        file("dashboard/index.html"),
+        file("money/index.html"),
+        file("workouts/index.html"),
+        file("currencies/dataset.json"),
+        file("accounts/dataset.json"),
+        file("sets/dataset.json"),
+        file("waitlist/dataset.json"),
+        file("workouts/notes/one.md"),
+      ],
+      folders: ["dashboard", "money", "workouts", "currencies", "accounts", "sets", "waitlist"],
+      appFolders: new Set(["dashboard", "money", "workouts"]),
+      collectionFolders: new Set(["workouts/notes"]),
+      apps: apps({
+        state: {
+          status: "ready",
+          workspaceId: "workspace-1",
+          apps: [
+            siteApp("dashboard", "Dashboard", {
+              datasetPaths: ["accounts/dataset.json"],
+              collectionPaths: [],
+            }),
+            siteApp("money", "Money", {
+              datasetPaths: ["accounts/dataset.json", "currencies/dataset.json"],
+              collectionPaths: [],
+            }),
+            siteApp("workouts", "Workouts", {
+              datasetPaths: ["sets/dataset.json"],
+              collectionPaths: [],
+            }),
+            siteApp("empty-app", "Empty app"),
+          ],
+        },
+      }),
+      dataCollections: [
+        {
+          datasetId: "d-cur",
+          datasetPath: "currencies/dataset.json",
+          tableId: TABLE,
+          name: "Currencies",
+        },
+        {
+          datasetId: "d-acc",
+          datasetPath: "accounts/dataset.json",
+          tableId: TABLE,
+          name: "Accounts",
+        },
+        {
+          datasetId: "d-sets",
+          datasetPath: "sets/dataset.json",
+          tableId: TABLE,
+          name: "Sets",
+        },
+        {
+          datasetId: "d-wait",
+          datasetPath: "waitlist/dataset.json",
+          tableId: TABLE,
+          name: "drive-waitlist",
+        },
+      ],
+      collectionsGroupBy: "app",
+      onCollectionsGroupByChange: vi.fn(),
+      ...overrides,
+    });
+
+  it("toggles Group by app from the Collections actions menu and hides it in share views", async () => {
+    const onCollectionsGroupByChange = vi.fn();
+    const user = userEvent.setup();
+    const view = render(
+      <Explorer
+        {...groupedWorkspaceProps({
+          collectionsGroupBy: "none",
+          onCollectionsGroupByChange,
+        })}
+      />,
+    );
+    expect(rowLabels("Collections")).toEqual([
+      "Currencies",
+      "Accounts",
+      "Sets",
+      "drive-waitlist",
+      "notes",
+    ]);
+
+    await user.click(
+      within(section("Collections")).getByRole("button", { name: "Collections actions" }),
+    );
+    const toggle = screen.getByTestId("collections-group-by-app");
+    expect(toggle.getAttribute("aria-checked")).toBe("false");
+    await user.click(toggle);
+    expect(onCollectionsGroupByChange).toHaveBeenCalledWith("app");
+
+    view.rerender(
+      <Explorer
+        {...groupedWorkspaceProps({
+          collectionsGroupBy: "app",
+          onCollectionsGroupByChange,
+        })}
+      />,
+    );
+    await user.click(
+      within(section("Collections")).getByRole("button", { name: "Collections actions" }),
+    );
+    expect(screen.getByTestId("collections-group-by-app").getAttribute("aria-checked")).toBe(
+      "true",
+    );
+    await user.click(screen.getByTestId("collections-group-by-app"));
+    expect(onCollectionsGroupByChange).toHaveBeenCalledWith("none");
+
+    view.rerender(
+      <Explorer
+        {...groupedWorkspaceProps({
+          collectionsGroupBy: "app",
+          onCollectionsGroupByChange,
+          shareView: { granterEmail: "owner@example.com" },
+        })}
+      />,
+    );
+    expect(rowLabels("Collections")).toEqual([
+      "Currencies",
+      "Accounts",
+      "Sets",
+      "drive-waitlist",
+      "notes",
+    ]);
+    expect(
+      within(section("Collections")).queryByRole("button", { name: "Collections actions" }),
+    ).toBeNull();
+  });
+
+  it("groups Collections by app, includes colocated folders and Other, omits empty apps, and keeps unique count", async () => {
+    const onOpenDataCollection = vi.fn();
+    const onOpenCollection = vi.fn();
+    const user = userEvent.setup();
+    render(
+      <Explorer
+        {...groupedWorkspaceProps({
+          onOpenDataCollection,
+          onOpenCollection,
+        })}
+      />,
+    );
+
+    // 4 dataset Collections + 1 document Collection folder = 5 unique Collections,
+    // even though Accounts appears under both Dashboard and Money and there are 4 group rows.
+    expect(screen.getByLabelText("5 Collections").textContent).toBe("5");
+    expect(rowLabels("Collections")).toEqual([
+      "Dashboard",
+      "Accounts",
+      "Money",
+      "Currencies",
+      "Accounts",
+      "Workouts",
+      "Sets",
+      "notes",
+      "Other",
+      "drive-waitlist",
+    ]);
+    expect(within(section("Collections")).queryByRole("button", { name: "Empty app" })).toBeNull();
+
+    // Clicking a Collection inside a group still opens it.
+    await user.click(within(section("Collections")).getByRole("button", { name: "Currencies" }));
+    expect(onOpenDataCollection).toHaveBeenCalledWith("currencies/dataset.json", TABLE);
+    await user.click(within(section("Collections")).getByRole("button", { name: "notes" }));
+    expect(onOpenCollection).toHaveBeenCalledWith("workouts/notes");
+
+    // Other group has no misleading app or folder glyph (only chevron + label).
+    const otherButton = within(section("Collections")).getByRole("button", { name: "Other" });
+    expect(otherButton.querySelectorAll("svg")).toHaveLength(1);
+  });
+
+  it("folds groups by click and keyboard, hands active highlight back to Open editors, and never deletes on a group header", async () => {
+    const user = userEvent.setup();
+    const activeTab = transactionalCollectionTabPath("currencies/dataset.json", TABLE);
+    render(
+      <Explorer
+        {...groupedWorkspaceProps({
+          editorGroups: [{ id: "group-1", tabs: [{ path: activeTab }], activeTab, size: 1 }],
+        })}
+      />,
+    );
+
+    const openEditorRow = within(section("Open editors")).getByTestId("open-editor-row");
+    expect(openEditorRow.className).not.toContain("bg-selected");
+
+    const moneyGroup = within(section("Collections")).getByRole("button", { name: "Money" });
+    const currencies = within(section("Collections")).getByRole("button", { name: "Currencies" });
+    expect(moneyGroup.getAttribute("aria-expanded")).toBe("true");
+    expect(currencies.getAttribute("aria-current")).toBe("page");
+
+    // Select Currencies, move focus with ArrowLeft onto Money group header, then press Delete:
+    // the group header must ignore Delete even though Currencies was selected.
+    fireEvent.click(currencies, { ctrlKey: true });
+    currencies.focus();
+    await user.keyboard("{ArrowLeft}");
+    expect(document.activeElement).toBe(moneyGroup);
+    await user.keyboard("{Delete}");
+    await user.keyboard("{F2}");
+    fireEvent.contextMenu(moneyGroup);
+    expect(bridge.deleteWorkspacePath).not.toHaveBeenCalled();
+    expect(bridge.readExplorerMenu).not.toHaveBeenCalled();
+
+    // Collapse Money with ArrowLeft: hides its children and hands active fill back to Open editors.
+    await user.keyboard("{ArrowLeft}");
+    expect(moneyGroup.getAttribute("aria-expanded")).toBe("false");
+    expect(within(section("Collections")).queryByRole("button", { name: "Currencies" })).toBeNull();
+    expect(openEditorRow.className).toContain("bg-selected");
+
+    // ArrowLeft again moves focus to the Collections section header.
+    await user.keyboard("{ArrowLeft}");
+    expect(document.activeElement).toBe(screen.getByTestId("explorer-collections-toggle"));
+
+    // ArrowDown back to Money, ArrowRight expands it again.
+    await user.keyboard("{ArrowDown}{ArrowDown}{ArrowDown}");
+    expect(document.activeElement).toBe(moneyGroup);
+    await user.keyboard("{ArrowRight}");
+    expect(moneyGroup.getAttribute("aria-expanded")).toBe("true");
+    expect(within(section("Collections")).getByRole("button", { name: "Currencies" })).toBeTruthy();
+
+    // Clicking the group row toggles it closed too.
+    await user.click(moneyGroup);
+    expect(moneyGroup.getAttribute("aria-expanded")).toBe("false");
+  });
+
+  it("falls back to flat when no workspace app matches, ignores mounted share apps, and holds while apps load", () => {
+    const view = render(
+      <Explorer
+        {...groupedWorkspaceProps({
+          apps: apps({ state: { status: "loading" } }),
+        })}
+      />,
+    );
+    expect(screen.getByLabelText("5 Collections").textContent).toBe("5");
+    expect(rowLabels("Collections")).toEqual([]);
+    expect(screen.queryByTestId("explorer-collections-empty")).toBeNull();
+
+    view.rerender(
+      <Explorer
+        {...groupedWorkspaceProps({
+          collectionFolders: new Set(),
+          apps: apps({
+            state: {
+              status: "ready",
+              workspaceId: "workspace-1",
+              apps: [
+                siteApp(
+                  "shared-with-me/alice/money",
+                  "Shared Money",
+                  { datasetPaths: ["currencies/dataset.json"], collectionPaths: [] },
+                  { kind: "share", mountRoot: "shared-with-me/alice" },
+                ),
+              ],
+            },
+          }),
+        })}
+      />,
+    );
+    expect(rowLabels("Collections")).toEqual(["Currencies", "Accounts", "Sets", "drive-waitlist"]);
+    expect(within(section("Collections")).queryByRole("button", { name: "Other" })).toBeNull();
+  });
+
+  it("resets collapsed Collection groups on workspace switch and re-measures Pages when a group folds", async () => {
+    const user = userEvent.setup();
+    const grouped = groupedWorkspaceProps();
+    const props = explorerProps({
+      ...largeHome(),
+      files: [...PAGE_PATHS, "currencies/dataset.json", "accounts/dataset.json"].map(file),
+      apps: grouped.apps,
+      dataCollections: grouped.dataCollections,
+      collectionFolders: grouped.collectionFolders,
+      collectionsGroupBy: "app",
+    });
+    const view = scrolledHome(
+      props,
+      () => 300 * (document.querySelectorAll('[data-home-key^="collections:"]').length - 8),
+    );
+    const moneyGroup = within(section("Collections")).getByRole("button", { name: "Money" });
+    expect(mounted("file-0080.md")).toBe(true);
+
+    await user.click(moneyGroup);
+    expect(moneyGroup.getAttribute("aria-expanded")).toBe("false");
+    expect(mounted("file-0080.md")).toBe(false);
+
+    view.rerender(<Explorer {...props} workspaceId="workspace-2" />);
+    expect(
+      within(section("Collections"))
+        .getByRole("button", { name: "Money" })
+        .getAttribute("aria-expanded"),
+    ).toBe("true");
+  });
+});
