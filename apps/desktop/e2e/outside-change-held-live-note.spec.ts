@@ -238,6 +238,27 @@ for (const variant of ["relay-down", "relay-up"] as const) {
           timeout: 120_000,
         });
         await record("2-taken", { disk: await disk(), status: await status() });
+
+        // An agent saves again while the note is open: the editor shows it without asking.
+        await writeFile(join(temp.rootPath, PATH), "AGENT-2\n");
+        await expect(editor(page)).toContainText("AGENT-2", { timeout: 60_000 });
+        await expect(editor(page)).not.toContainText("AGENT-1");
+        await expect
+          .poll(
+            () =>
+              engineMomentsOrEmpty(temp.rootPath).some((moment) => moment.text.includes("AGENT-2")),
+            { timeout: 120_000, intervals: [1_000] },
+          )
+          .toBe(true);
+        await expect.poll(pending, { timeout: 120_000, intervals: [1_000] }).toBe(0);
+        await expect(page.getByTestId("changed-outside-notice")).toHaveCount(0);
+        expect(await held()).toEqual([]);
+        expect(await disk()).toBe("AGENT-2\n");
+        await page.screenshot({
+          animations: "disabled",
+          path: testInfo.outputPath("open-note-took-agent-save.png"),
+        });
+        await record("3-open-taken", { disk: await disk(), status: await status() });
         return;
       }
       await expect.poll(held, { timeout: 60_000, intervals: [500] }).toEqual([PATH]);
