@@ -200,7 +200,6 @@ fn a_push_claims_the_seed_of_a_base_that_landed_naming_none_once_in_both_formats
             vec![SeedClaimRequest {
                 workspace_id: "ws".into(),
                 claims: vec![SeedClaim {
-                    version_id: "main".into(),
                     object_id: "doc".into(),
                     lineage_claim_id: lineage,
                     seed_moment_id: "seed-moment".into(),

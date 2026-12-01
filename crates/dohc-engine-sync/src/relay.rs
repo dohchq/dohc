@@ -1276,7 +1276,7 @@ const PUSH_PRE_APPEND_BUDGET: std::time::Duration = std::time::Duration::from_se
 /// A new request starts from the durable cursor, never from this cache.
 pub struct PushWorkspaceProgress {
     work_references: Option<Vec<WorkReferenceMapping>>,
-    seed_claims: Option<Vec<crate::SeedClaim>>,
+    seed_claims: Option<(Vec<crate::SeedClaim>, bool)>,
     reference_probe: Option<Vec<WorkReferenceMapping>>,
     registered_references: BTreeSet<String>,
     started: std::time::Instant,
@@ -2660,7 +2660,7 @@ impl<T: RelayTransport> RelaySyncClient<T> {
                     .is_empty();
         }
         if !hosted {
-            resume_needed |= self.send_seed_claims(store, workspace_id, now_ms, progress)?;
+            self.send_seed_claims(store, workspace_id, now_ms, progress)?;
         }
         // Report every decline that stands, not only the ones this push
         // found, so a decline cleared since the last pull leaves at once.
@@ -2698,62 +2698,68 @@ impl<T: RelayTransport> RelaySyncClient<T> {
     }
 
     /// Sends the seeds of bases this device originated before bases named
-    /// them, and marks each claim the relay answered. A relay that refuses
-    /// the request leaves them for the next push. Whether more remain.
+    /// them, a page at a time while the push has time left, and marks each
+    /// claim the relay answered. A relay that refuses the request leaves the
+    /// rest for the next push.
     fn send_seed_claims(
         &self,
         store: &mut EngineStore,
         workspace_id: &str,
         now_ms: i64,
         progress: &mut PushWorkspaceProgress,
-    ) -> Result<bool, RelayError> {
-        let claims = match &progress.seed_claims {
-            Some(claims) => claims.clone(),
-            None => {
-                let TxnOutcome::Committed(claims) = store
-                    .write_with(&dohc_engine_storage::NoFaults, |tx| {
-                        crate::ydoc_origination::pending_seed_claims_in_tx(tx, workspace_id, now_ms)
-                    })
-                    .map_err(local)?
-                else {
-                    return Err(local(SyncError::FaultCrash));
-                };
-                progress.seed_claims = Some(claims.clone());
-                claims
-            }
-        };
-        if claims.is_empty() {
-            return Ok(false);
-        }
-        let answered = match self.transport.claim_ydoc_seeds(crate::SeedClaimRequest {
-            workspace_id: workspace_id.to_owned(),
-            claims: claims.clone(),
-        }) {
-            Ok(results) => results.len() == claims.len(),
-            Err(error) if self.transport.request_pending() => return Err(error),
-            Err(_) => false,
-        };
-        if !answered {
-            return Ok(false);
-        }
-        store
-            .write_with(&dohc_engine_storage::NoFaults, |tx| {
-                claims.iter().try_for_each(|claim| {
-                    let key = dohc_engine_collab::DocKey {
-                        workspace_id: workspace_id.to_owned(),
-                        version_id: claim.version_id.clone(),
-                        object_id: claim.object_id.clone(),
+    ) -> Result<(), RelayError> {
+        loop {
+            let (claims, full) = match &progress.seed_claims {
+                Some(page) => page.clone(),
+                None if progress.started.elapsed() >= PUSH_PRE_APPEND_BUDGET => return Ok(()),
+                None => {
+                    let TxnOutcome::Committed(page) = store
+                        .write_with(&dohc_engine_storage::NoFaults, |tx| {
+                            crate::ydoc_origination::pending_seed_claims_in_tx(
+                                tx,
+                                workspace_id,
+                                now_ms,
+                            )
+                        })
+                        .map_err(local)?
+                    else {
+                        return Err(local(SyncError::FaultCrash));
                     };
-                    crate::ydoc_origination::mark_seed_claimed_in_tx(
-                        tx,
-                        &key,
-                        &claim.lineage_claim_id,
-                        now_ms,
-                    )
-                })
-            })
-            .map_err(local)?;
-        Ok(claims.len() == crate::MAX_SEED_CLAIMS)
+                    progress.seed_claims = Some(page.clone());
+                    page
+                }
+            };
+            if !claims.is_empty() {
+                let answered = match self.transport.claim_ydoc_seeds(crate::SeedClaimRequest {
+                    workspace_id: workspace_id.to_owned(),
+                    claims: claims.clone(),
+                }) {
+                    Ok(results) => results.len() == claims.len(),
+                    Err(error) if self.transport.request_pending() => return Err(error),
+                    Err(_) => false,
+                };
+                if !answered {
+                    return Ok(());
+                }
+                store
+                    .write_with(&dohc_engine_storage::NoFaults, |tx| {
+                        claims.iter().try_for_each(|claim| {
+                            crate::ydoc_origination::mark_seed_claimed_in_tx(
+                                tx,
+                                workspace_id,
+                                &claim.object_id,
+                                &claim.lineage_claim_id,
+                                now_ms,
+                            )
+                        })
+                    })
+                    .map_err(local)?;
+            }
+            if !full {
+                return Ok(());
+            }
+            progress.seed_claims = None;
+        }
     }
 
     fn resume_ordinary_pull(

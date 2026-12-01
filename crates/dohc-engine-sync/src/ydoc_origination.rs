@@ -159,14 +159,14 @@ pub fn lineage_originated_here(
     Ok(local_origin.as_deref() == Some(base_origin))
 }
 
-/// The most seed claims one push pass sends, as the relay accepts them.
+/// The most bases one page of seed claims reads, and the most claims one
+/// request sends, as the relay accepts them.
 pub const MAX_SEED_CLAIMS: usize = 64;
 
 /// The file version that seeded a base this device originated on main, for a
 /// base whose journaled payload names no seed.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SeedClaim {
-    pub version_id: String,
     pub object_id: String,
     pub lineage_claim_id: String,
     pub seed_moment_id: String,
@@ -190,15 +190,15 @@ pub enum SeedClaimResult {
     Unknown,
 }
 
-/// Bases this device originated on main that reached the relay naming no
-/// seed, as an engine before seed names journaled them, and are not yet
-/// claimed. A base none of the note's file versions seeded is marked here, so
-/// it is decoded once.
+/// A page of bases this device originated on main that reached the relay
+/// naming no seed, as an engine before seed names journaled them, and are not
+/// yet claimed, with whether the page was full. A base none of the note's file
+/// versions seeded is marked here, so it is decoded once.
 pub(crate) fn pending_seed_claims_in_tx(
     tx: &Transaction<'_>,
     workspace_id: &str,
     now_ms: i64,
-) -> Result<Vec<SeedClaim>, SyncError> {
+) -> Result<(Vec<SeedClaim>, bool), SyncError> {
     let mut statement = tx
         .prepare(
             "SELECT d.version_id,d.object_id,d.lineage_claim_id,b.bytes FROM ydoc_docs d
@@ -211,7 +211,7 @@ pub(crate) fn pending_seed_claims_in_tx(
                AND d.lineage_parent_claim_id IS NULL AND d.base_relay_seq IS NOT NULL
                AND l.op_kind='ydoc.update' AND json_extract(l.payload_json,'$.seedMomentId') IS NULL
                AND NOT EXISTS(SELECT 1 FROM engine_requests r WHERE r.kind='ydoc-seed-claim'
-                 AND r.request_id='ydoc-seed-claim:'||json_array(d.workspace_id,d.version_id,d.object_id,d.lineage_claim_id))
+                 AND r.request_id='ydoc-seed-claim:'||json_array(d.workspace_id,d.object_id,d.lineage_claim_id))
              ORDER BY d.object_id LIMIT ?2",
         )
         .map_err(SyncError::corrupt)?;
@@ -227,6 +227,7 @@ pub(crate) fn pending_seed_claims_in_tx(
         .map_err(SyncError::corrupt)?
         .collect::<Result<Vec<_>, _>>()
         .map_err(SyncError::corrupt)?;
+    let full = rows.len() == MAX_SEED_CLAIMS;
     let mut claims = Vec::new();
     for (version_id, object_id, lineage_claim_id, base) in rows {
         let key = DocKey {
@@ -238,36 +239,36 @@ pub(crate) fn pending_seed_claims_in_tx(
             .map_err(SyncError::corrupt)?
         {
             Some(seed) => claims.push(SeedClaim {
-                version_id: key.version_id,
                 object_id: key.object_id,
                 lineage_claim_id,
                 seed_moment_id: seed.moment_id,
                 seed_blob_sha256: seed.blob_sha256,
             }),
-            None => mark_seed_claimed_in_tx(tx, &key, &lineage_claim_id, now_ms)?,
+            None => mark_seed_claimed_in_tx(
+                tx,
+                workspace_id,
+                &key.object_id,
+                &lineage_claim_id,
+                now_ms,
+            )?,
         }
     }
-    Ok(claims)
+    Ok((claims, full))
 }
 
-/// Records that the relay answered `key`'s seed claim for `lineage_claim_id`,
-/// or that it has none to send.
+/// Records that the relay answered the seed claim for `lineage_claim_id`, or
+/// that it has none to send.
 pub(crate) fn mark_seed_claimed_in_tx(
     tx: &Transaction<'_>,
-    key: &DocKey,
+    workspace_id: &str,
+    object_id: &str,
     lineage_claim_id: &str,
     now_ms: i64,
 ) -> Result<(), SyncError> {
     tx.execute(
         "INSERT OR IGNORE INTO engine_requests(request_id,payload_hash,result_seq,committed_at,kind)
-         VALUES('ydoc-seed-claim:'||json_array(?1,?2,?3,?4),?4,0,?5,'ydoc-seed-claim')",
-        params![
-            key.workspace_id,
-            key.version_id,
-            key.object_id,
-            lineage_claim_id,
-            now_ms
-        ],
+         VALUES('ydoc-seed-claim:'||json_array(?1,?2,?3),?3,0,?4,'ydoc-seed-claim')",
+        params![workspace_id, object_id, lineage_claim_id, now_ms],
     )
     .map_err(SyncError::persist)?;
     Ok(())

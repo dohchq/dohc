@@ -1467,7 +1467,6 @@ mod deferred_relay_tests {
         let request = SeedClaimRequest {
             workspace_id: "ws".to_owned(),
             claims: vec![dohc_engine_sync::SeedClaim {
-                version_id: "main".to_owned(),
                 object_id: "doc".to_owned(),
                 lineage_claim_id: "a".repeat(64),
                 seed_moment_id: "seed-moment".to_owned(),
