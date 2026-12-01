@@ -12,6 +12,7 @@ use serde_json::json;
 mod apply_performance;
 mod held;
 mod passive;
+mod publication;
 
 // Fields drop in order, so the scratch directory comes last: its guard
 // removes the directory only after the store has closed the database.

@@ -104,6 +104,25 @@ fn prove(
     }
     let mut budget_exhausted = false;
     let proof = (|| -> Result<bool, OwnerOutboxError> {
+        let paid = last
+            .as_ref()
+            .is_some_and(|read| read.key == *key && read.paid);
+        if !paid && super::draft::descriptor_for_key_in(conn, key)?.is_none() {
+            let update = matches!(kind, PublicationContentKind::Ydoc);
+            let proved = crate::live_update_application::prove_native_in(
+                conn, key, path, lineage, update, digest, remaining,
+            )
+            .map_err(|error| {
+                budget_exhausted = matches!(
+                    error,
+                    crate::live_update_application::ApplicationError::ConfiguredByteBudgetExceeded
+                );
+                OwnerOutboxError::Frozen
+            })?;
+            if proved {
+                return Ok(true);
+            }
+        }
         let read = match last.take() {
             Some(mut read) if read.key == *key => {
                 if !read.paid {

@@ -34,7 +34,7 @@ pub(super) struct HistoryRead {
     pub doc: Ydoc,
 }
 
-fn parameters(held: &Registration) -> [&str; 5] {
+pub(super) fn parameters(held: &Registration) -> [&str; 5] {
     let b = &held.binding;
     [
         &held.namespace,
@@ -293,7 +293,7 @@ impl CheckpointRead {
     }
 }
 
-fn checkpoint(
+pub(super) fn checkpoint(
     conn: &Connection,
     held: &Registration,
     through: i64,

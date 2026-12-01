@@ -27,8 +27,8 @@ const SAFE: i64 = 9_007_199_254_740_991;
 mod accepted_history;
 mod publication;
 pub(crate) use publication::{
-    adoption_contains_predecessor_in, read_native_accepted_cut_in, read_native_accepted_in,
-    read_native_applied_cursor_in,
+    adoption_contains_predecessor_in, prove_native_in, read_native_accepted_cut_in,
+    read_native_accepted_in, read_native_applied_cursor_in,
 };
 mod ack_read;
 pub mod passive;

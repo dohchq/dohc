@@ -68,12 +68,9 @@ fn native_accepted(
     key: &DocKey,
     budget: &mut Budget,
 ) -> Result<Option<(Registration, crate::Ydoc)>, ApplicationError> {
-    let Some(held) = registration_in(conn, key, budget)? else {
+    let Some((held, through)) = native_head(conn, key, budget)? else {
         return Ok(None);
     };
-    current_in(conn, &held, budget)?;
-    let through =
-        settlement::latest_receipt_in(conn, &held, budget)?.map_or(0, |r| r.journal_cursor);
     let history = accepted_history::read_inner(
         conn,
         &held,
@@ -82,6 +79,63 @@ fn native_accepted(
         accepted_history::CHECKPOINT_EVENTS as usize,
     )?;
     Ok(Some((held, history.doc)))
+}
+
+fn native_head(
+    conn: &Connection,
+    key: &DocKey,
+    budget: &mut Budget,
+) -> Result<Option<(Registration, i64)>, ApplicationError> {
+    let Some(held) = registration_in(conn, key, budget)? else {
+        return Ok(None);
+    };
+    current_in(conn, &held, budget)?;
+    let through =
+        settlement::latest_receipt_in(conn, &held, budget)?.map_or(0, |r| r.journal_cursor);
+    Ok(Some((held, through)))
+}
+
+/// Whether accepted records alone prove a reference, before any rebuild. A miss charges
+/// nothing, so the rebuild that follows pays what it always did.
+pub(crate) fn prove_native_in(
+    conn: &Connection,
+    key: &DocKey,
+    path: &str,
+    lineage: Option<&str>,
+    update: bool,
+    digest: &str,
+    remaining: &mut usize,
+) -> Result<bool, ApplicationError> {
+    let mut budget = Budget {
+        remaining: *remaining,
+    };
+    let result = (|| -> Result<bool, ApplicationError> {
+        let (held, through) =
+            native_head(conn, key, &mut budget)?.ok_or(ApplicationError::Conflict)?;
+        let c = accepted_history::checkpoint(conn, &held, through, &mut budget, false)?;
+        let b = &held.binding;
+        if b.current_path != path || lineage.is_some_and(|id| id != b.lineage_claim_id) {
+            return Ok(false);
+        }
+        let binding = serde_json::to_string(b).map_err(|_| ApplicationError::Corrupt)?;
+        let [n, w, v, o, l] = accepted_history::parameters(&held);
+        let p = params![n, w, v, o, l, digest, binding, c.event_count, through];
+        Ok(if update {
+            digest == b.lineage_claim_id
+                || {
+                    let before = budget.remaining;
+                    let sql = format!("SELECT coalesce((SELECT length(CAST(metadata_json AS BLOB)) FROM live_accepted_updates WHERE relay_database_namespace=?1 AND workspace_id=?2 AND main_version_id=?3 AND object_id=?4 AND lineage_claim_id=?5 AND event_count>=?8 AND event_count<=?8+{} AND +journal_cursor<=?9 AND update_sha256=?6 AND json_extract(metadata_json,'$.accepted.receipt.updateDigest')=?6 AND json_extract(metadata_json,'$.accepted.receipt.journalCursor')=journal_cursor ORDER BY event_count DESC LIMIT 1),0)", accepted_history::CHECKPOINT_EVENTS);
+                    charge_sql(conn, &mut budget, &sql, p)?;
+                    budget.remaining < before
+                }
+        } else {
+            conn.query_row("SELECT EXISTS(SELECT 1 FROM live_device_bootstraps x JOIN moments m ON m.workspace_id=x.workspace_id AND m.version_id=x.main_version_id AND m.object_id=x.object_id AND m.moment_id=x.bootstrap_moment_id WHERE x.relay_database_namespace=?1 AND x.workspace_id=?2 AND x.main_version_id=?3 AND x.object_id=?4 AND x.lineage_claim_id=?5 AND m.after_content_kind='text' AND m.after_blob_sha256=?6 AND x.binding_json=?7) OR EXISTS(SELECT 1 FROM live_owner_activations WHERE relay_database_namespace=?1 AND workspace_id=?2 AND main_version_id=?3 AND object_id=?4 AND lineage_claim_id=?5 AND evidence_digest IS NOT NULL AND source_digest=?6 AND binding_json=?7) OR EXISTS(SELECT 1 FROM live_device_settlements WHERE relay_database_namespace=?1 AND workspace_id=?2 AND main_version_id=?3 AND object_id=?4 AND lineage_claim_id=?5 AND markdown_digest=?6 AND binding_json=?7 AND settlement_kind='ordinary' AND terminal_cursor<=?9) OR EXISTS(SELECT 1 FROM live_empty_settlements WHERE relay_database_namespace=?1 AND workspace_id=?2 AND main_version_id=?3 AND object_id=?4 AND lineage_claim_id=?5 AND markdown_digest=?6 AND binding_json=?7)", p, |r| r.get::<_, bool>(0)).map_err(read_sql)?
+        })
+    })();
+    if !matches!(result, Ok(false)) {
+        *remaining = budget.remaining;
+    }
+    result
 }
 
 /// Whether the predecessor renders this binding's accepted owner handover.
