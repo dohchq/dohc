@@ -1955,7 +1955,7 @@ export function SharingPanel(props: {
       ? granted.ended.some((each) => each.group.shareId === focus.shareId)
       : received.ended.some((each) => each.shareId === focus.shareId));
   const endedOpen = focus ? open.has(endedGroupKey(focus.lane)) : false;
-  const focusMoreRequested = useRef<{ focus: SharingFocus; cursor: string } | null>(null);
+  const focusMoreRequested = useRef<{ focus: SharingFocus; cursors: Set<string> } | null>(null);
   useEffect(() => {
     if (!focus || !focusView || focusView.status === "loading") return;
     if (lane !== focus.lane) {
@@ -1987,14 +1987,16 @@ export function SharingPanel(props: {
         focusView.answer.nextCursor !== null
       ) {
         const cursor = focusView.answer.nextCursor;
-        if (
-          focusMoreRequested.current?.focus !== focus ||
-          focusMoreRequested.current.cursor !== cursor
-        ) {
-          focusMoreRequested.current = { focus, cursor };
+        const attempted =
+          focusMoreRequested.current?.focus === focus
+            ? focusMoreRequested.current.cursors
+            : new Set<string>();
+        if (!attempted.has(cursor)) {
+          attempted.add(cursor);
+          focusMoreRequested.current = { focus, cursors: attempted };
           actions.more(focus.lane, focusView.answer);
+          return;
         }
-        return;
       }
     }
     focusMoreRequested.current = null;
@@ -2220,7 +2222,7 @@ function useSharingLane(
       if (sessionChangingRef.current) return;
       const request = begin();
       if (!request.current()) return;
-      if (!loadOptions.after) setSettledKey(null);
+      setSettledKey(null);
       const readAccess = (cursor?: string) =>
         bridge().listSharingAccess({
           workspaceId,

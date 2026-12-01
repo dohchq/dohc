@@ -3451,7 +3451,13 @@ it("loads the next page when focused on a share beyond the first page", async ()
     if (lane === "received") return answer("received");
     if (cursor === "page-2") {
       return answer("granted", {
-        rows: [granted({ shareId: "share-page-2", grantId: "grant-page-2" })],
+        rows: [
+          granted({
+            shareId: "share-page-2",
+            grantId: "grant-page-2",
+            selector: { paths: ["notes/page-2.md"], versionId: null },
+          }),
+        ],
         nextCursor: null,
       });
     }
@@ -3462,9 +3468,39 @@ it("loads the next page when focused on a share beyond the first page", async ()
   });
 
   render(<View focus={{ lane: "granted", shareId: "share-page-2" }} />);
-  const row = await grantedRow("share-page-2");
-  await waitFor(() => expect(row.contains(document.activeElement)).toBe(true));
+  await waitFor(() => {
+    const row = screen
+      .queryAllByTestId("sharing-granted-row")
+      .find((item) => (item.dataset.shareIds ?? "").split(" ").includes("share-page-2"));
+    expect(row?.contains(document.activeElement)).toBe(true);
+  });
   expect(bridgeMock.listSharingAccess).toHaveBeenCalledWith(
     expect.objectContaining({ lane: "granted", cursor: "page-2" }),
   );
+});
+
+it("falls back to lane focus instead of hanging when a stale cursor restarts onto the same nextCursor", async () => {
+  bridgeMock.listSharingAccess.mockImplementation(async ({ lane, cursor }) => {
+    if (lane === "received") return answer("received");
+    if (cursor === "page-2") {
+      return answer("granted", {
+        coverage: { kind: "unavailable", complete: false, observation: "interval" },
+        rows: [],
+        nextCursor: null,
+      });
+    }
+    return answer("granted", {
+      rows: [granted({ shareId: "share-page-1", grantId: "grant-page-1" })],
+      nextCursor: "page-2",
+    });
+  });
+
+  render(<View focus={{ lane: "granted", shareId: "share-revoked" }} />);
+  await waitFor(() => expect(callbacks.onFocused).toHaveBeenCalledOnce());
+  expect(document.activeElement?.getAttribute("data-sharing-lane-focus")).toBe("granted");
+  expect(
+    bridgeMock.listSharingAccess.mock.calls.filter(
+      ([input]) => input.lane === "granted" && input.cursor === "page-2",
+    ),
+  ).toHaveLength(1);
 });

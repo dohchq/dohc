@@ -23,12 +23,8 @@ import type {
   OwnerAppPublicationResult,
 } from "../ipc/ownerAppPublicationContract";
 import { deferred } from "../testing/deferred";
-import {
-  AppReviewCollectionContext,
-  OwnerAppPublication as Control,
-  appLinkUrl,
-  type AppReviewReturn,
-} from "./OwnerAppPublication";
+import { AppReviewCollectionContext, type AppReviewReturn } from "./appReviewCollectionContext";
+import { OwnerAppPublication as Control, appLinkUrl } from "./OwnerAppPublication";
 import { formatDayClock } from "./time";
 import { WorkspaceSessionProvider } from "./workspace/workspaceSession";
 
@@ -2765,6 +2761,69 @@ describe("appLinkUrl and Copy app link", () => {
         name: "Let anyone with the link use listOrders",
       });
       expect(resumedCheckbox.checked).toBe(true);
+    } finally {
+      cleanup();
+      vi.unstubAllGlobals();
+      api.publishOwnerApp.mockImplementation(answer);
+      api.dataset.mockReset();
+    }
+  });
+
+  it("locks the Collection door during publication commit, even if a click-time lookup resolves mid-publish", async () => {
+    const user = userEvent.setup();
+    vi.stubGlobal("dohcDesktop", api);
+    const tableId = "00000000-0000-4000-8000-000000000020";
+    const listResponse = {
+      kind: "list" as const,
+      datasets: [
+        {
+          datasetId: datasetCapability.datasetId,
+          datasetPath: "data/orders/dataset.json",
+          datasetAddressStatus: "available" as const,
+          tables: [{ tableId, name: "Orders" }],
+        },
+      ],
+      nextCursor: null,
+    };
+    const clickRecheck = deferred<typeof listResponse>();
+    const pendingApprove = deferred<OwnerAppPublicationResult>();
+    api.dataset.mockResolvedValueOnce(listResponse).mockReturnValueOnce(clickRecheck.promise);
+    api.publishOwnerApp.mockImplementation(async (request) => {
+      if (request.action === "prepare") return { ...prepared, capabilities: [datasetCapability] };
+      if (request.action === "approve") return pendingApprove.promise;
+      if (request.action === "list") return { kind: "listed", publications: [], nextCursor: null };
+      return answer(request);
+    });
+    const openCollection = vi.fn(() => true);
+
+    try {
+      render(
+        <AppReviewCollectionContext.Provider value={{ openCollection, clearReturn: vi.fn() }}>
+          <OwnerAppPublication workspaceId="ws-trip" appRoot="trip" />
+        </AppReviewCollectionContext.Provider>,
+      );
+
+      await user.click(screen.getByRole("button", { name: "Review app" }));
+      await user.selectOptions(
+        await screen.findByLabelText("Publication share link"),
+        "grant-trip",
+      );
+      await user.click(screen.getByRole("button", { name: "Prepare app" }));
+
+      const door = await screen.findByTestId<HTMLButtonElement>("app-review-open-collection");
+      await user.click(door);
+      expect(door.disabled).toBe(true);
+
+      await user.click(screen.getByRole("button", { name: "Publish" }));
+      await act(async () => clickRecheck.resolve(listResponse));
+
+      expect(openCollection).not.toHaveBeenCalled();
+      expect(screen.getByRole("dialog")).toBeTruthy();
+      expect(door.disabled).toBe(true);
+
+      await act(async () => pendingApprove.resolve(published));
+      await screen.findByText("App published. Anyone with the link can open it.");
+      expect(openCollection).not.toHaveBeenCalled();
     } finally {
       cleanup();
       vi.unstubAllGlobals();

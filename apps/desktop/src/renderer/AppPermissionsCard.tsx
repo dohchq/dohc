@@ -748,6 +748,7 @@ export function DatasetPermissionCard({
   narrow = false,
   loadDisplay = false,
   onOpenCollection,
+  openCollectionDisabled = false,
 }: {
   capability: AppDatasetCapability;
   workspaceId: string;
@@ -756,10 +757,11 @@ export function DatasetPermissionCard({
   narrow?: boolean;
   loadDisplay?: boolean;
   onOpenCollection?: (target: { datasetPath: string; tableId: string }) => void;
+  openCollectionDisabled?: boolean;
 }) {
   const { datasetId } = capability;
   const session = useWorkspaceSession();
-  const addressKey = JSON.stringify([workspaceId, datasetId]);
+  const addressKey = JSON.stringify([workspaceId, datasetId, capability.operationIds]);
   const { value, pending, error, retry } = useWorkspaceQuery(session, {
     key: addressKey,
     load: async (signal): Promise<DatasetAddress> => {
@@ -777,9 +779,19 @@ export function DatasetPermissionCard({
         if (page.kind !== "list") throw Error("dohc could not find this Collection.");
         const match = page.datasets.find((dataset) => dataset.datasetId === datasetId);
         if (match) {
+          const approvedIds = new Set(capability.operationIds);
+          const matchedTableIds = new Set(
+            (match.operations ?? [])
+              .filter((operation) => approvedIds.has(operation.operationId))
+              .map((operation) => operation.tableId),
+          );
+          const tableId =
+            match.tables?.find((table) => matchedTableIds.has(table.tableId))?.tableId ??
+            match.tables?.[0]?.tableId ??
+            null;
           return {
             path: match.datasetPath,
-            tableId: match.tables?.[0]?.tableId ?? null,
+            tableId,
             status: match.datasetAddressStatus ?? (match.datasetPath ? "available" : "missing"),
           };
         }
@@ -796,6 +808,8 @@ export function DatasetPermissionCard({
   const handledOpen = useRef(0);
   const onOpenCollectionRef = useRef(onOpenCollection);
   onOpenCollectionRef.current = onOpenCollection;
+  const openCollectionDisabledRef = useRef(openCollectionDisabled);
+  openCollectionDisabledRef.current = openCollectionDisabled;
   useEffect(() => {
     setOpening(false);
     setOpenRequest(0);
@@ -819,6 +833,7 @@ export function DatasetPermissionCard({
     if (openRequest === 0 || openRequest === handledOpen.current || pending) return;
     handledOpen.current = openRequest;
     if (
+      !openCollectionDisabledRef.current &&
       error === null &&
       value?.status === "available" &&
       value.path !== null &&
@@ -830,7 +845,7 @@ export function DatasetPermissionCard({
   const found: DatasetAddress | null =
     error !== null ? { path: null, tableId: null, status: "failed" } : (value ?? null);
   const openCollection = async () => {
-    if (!onOpenCollection) return;
+    if (!onOpenCollection || openCollectionDisabledRef.current) return;
     const seq = ++openSeq.current;
     setOpening(true);
     await retry();
@@ -895,7 +910,7 @@ export function DatasetPermissionCard({
               type="button"
               data-testid="app-review-open-collection"
               title={`Open ${found.path}`}
-              disabled={opening}
+              disabled={opening || openCollectionDisabled}
               onClick={() => void openCollection()}
               className={COLLECTION_LINK_CLASS}
             >

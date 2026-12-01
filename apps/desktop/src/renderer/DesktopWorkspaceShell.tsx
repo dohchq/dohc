@@ -964,7 +964,9 @@ function WorkspaceShell(props: {
   const settlePendingShareOnCloseRef = useRef<
     (statusPromise: Promise<CloudStatusResult | null>) => void
   >(() => undefined);
-  const [appReviewReturn, setAppReviewReturn] = useState<AppReviewReturn | null>(null);
+  const [appReviewReturn, setAppReviewReturn] = useState<
+    (AppReviewReturn & { surface: "tab" | "panel" }) | null
+  >(null);
   const appReviewReturnRef = useRef(appReviewReturn);
   appReviewReturnRef.current = appReviewReturn;
   const [openShare, setOpenShare] = useState<NoticeShare | "blank" | null>(null);
@@ -3609,10 +3611,13 @@ function WorkspaceShell(props: {
     if (!agentRunState.active) return null;
     const run = agentRunState.run;
     if (!run) return {};
+    const personalName =
+      personalAgents.status === "loading"
+        ? personalAgentName(run.agentId)
+        : (knownPersonalAgents(personalAgents)?.find((agent) => agent.agentId === run.agentId)
+            ?.name ?? null);
     const agentName =
-      props.userSettings?.settings.agents[run.agentId]?.name ??
-      personalAgentName(run.agentId) ??
-      null;
+      props.userSettings?.settings.agents[run.agentId]?.name ?? personalName ?? null;
     return {
       agentId: run.agentId,
       agentName,
@@ -4697,8 +4702,8 @@ function WorkspaceShell(props: {
     (path: string): boolean => openVirtualTab(collectionTabPath(path), true),
     [openVirtualTab],
   );
-  const appReviewCollectionHost = useMemo<AppReviewCollectionHost>(
-    () => ({
+  const makeAppReviewCollectionHost = useCallback(
+    (surface: "tab" | "panel"): AppReviewCollectionHost => ({
       openCollection: (target, review) => {
         if (
           !openVirtualTab(transactionalCollectionTabPath(target.datasetPath, target.tableId), true)
@@ -4708,22 +4713,35 @@ function WorkspaceShell(props: {
         const previous = appReviewReturnRef.current;
         if (
           previous &&
-          (previous.appRoot !== review.appRoot || previous.versionId !== review.versionId)
+          (previous.appRoot !== review.appRoot ||
+            previous.versionId !== review.versionId ||
+            previous.surface !== surface)
         ) {
           previous.onDismiss();
         }
-        setAppReviewReturn({ ...review, datasetPath: target.datasetPath });
+        setAppReviewReturn({ ...review, datasetPath: target.datasetPath, surface });
         return true;
       },
       clearReturn: (appRoot, versionId) => {
         setAppReviewReturn((current) =>
-          current && current.appRoot === appRoot && current.versionId === versionId
+          current &&
+          current.appRoot === appRoot &&
+          current.versionId === versionId &&
+          current.surface === surface
             ? null
             : current,
         );
       },
     }),
     [openVirtualTab],
+  );
+  const appReviewCollectionHost = useMemo(
+    () => makeAppReviewCollectionHost("tab"),
+    [makeAppReviewCollectionHost],
+  );
+  const pinnedAppReviewCollectionHost = useMemo(
+    () => makeAppReviewCollectionHost("panel"),
+    [makeAppReviewCollectionHost],
   );
   // Open automation, from a notice: the automation's Collection opens with
   // the ⚡ panel on its runs, at the run it names, or on its switch when it
@@ -8603,6 +8621,9 @@ function WorkspaceShell(props: {
         () => {
           if (pendingShareTokenRef.current !== token || workspaceIdRef.current !== owner) return;
           handledVersionCheckRef.current = null;
+          setPendingShareVersionCheck((current) =>
+            current && current.token === token ? { ...current, readyOverride: false } : current,
+          );
           void resumeVersionQuery.retry();
         },
       );
@@ -8632,7 +8653,7 @@ function WorkspaceShell(props: {
           reportShellError(
             "dohc could not check the selection to resume sharing.",
             error,
-            () => void resumePendingShare(target, owner, token, readyOverride),
+            () => void resumePendingShare(target, owner, token, false),
           );
           return;
         }
@@ -9182,13 +9203,24 @@ function WorkspaceShell(props: {
       ),
     [],
   );
+  const pausedPinnedApp =
+    appReviewReturn &&
+    appReviewReturn.surface === "panel" &&
+    appReviewReturn.workspaceId === workspaceId &&
+    appReviewReturn.versionId === (versionPreview?.id ?? "main")
+      ? appReviewReturn.appRoot
+      : null;
   const keptPinned = useRef<KeptPinnedApps>({ versionId: "main", order: [], leastRecentFirst: [] });
   keptPinned.current = nextKeptPinnedApps(keptPinned.current, {
     versionId: versionPreview?.id ?? "main",
     shown: wb.sidebarVisible ? selectedAppRoot : null,
     pinned: pinnedRoots,
     keptTabs: keptApps.length,
-    notApps: new Set([...pinnedAppRuns].filter(([, runs]) => !runs).map(([root]) => root)),
+    notApps: new Set(
+      [...pinnedAppRuns]
+        .filter(([root, runs]) => !runs && root !== pausedPinnedApp)
+        .map(([root]) => root),
+    ),
   });
   const keptPinnedApps = keptPinned.current.order;
   useEffect(() => {
@@ -9580,87 +9612,91 @@ function WorkspaceShell(props: {
                             className="flex min-w-0 flex-1"
                           >
                             {wb.sidebarVisible || keptPinnedApps.length > 0 ? (
-                              <ShellSidePanel
-                                customize={customize}
-                                wb={shownWb}
-                                mutateWb={mutateWb}
-                                sidePanelTitle={sidePanelTitle}
-                                openHistoryTab={openHistoryTab}
-                                openGraphTab={openGraphTab}
-                                openChatsTab={openChatsTab}
-                                showAppsInExplorer={
-                                  hasApps(workspaceApps) ? showAppsInExplorer : null
-                                }
-                                explorerView={explorerView}
-                                search={search}
-                                openSearchResult={openSearchResult}
-                                workspaceId={workspaceId}
-                                activeDocumentPath={activeDocumentPath}
-                                focusedTabPath={focusedTabPath}
-                                graphKey={graphKey}
-                                cachedGraph={sidebarCache.graph}
-                                onGraphSnapshot={saveGraphSidebarSnapshot}
-                                openPathWithHeading={openPathWithHeading}
-                                openGraphChatThread={openGraphChatThread}
-                                captureAvailable={captureAvailable}
-                                chatsAvailable={chatsAvailable}
-                                captureDecided={captureDecided}
-                                syncStatus={syncStatus}
-                                chatsNavigatorProps={chatsNavigatorProps}
-                                setAppPinned={setAppPinned}
-                                appAccess={appAccess}
-                                appVersion={versionPreview}
-                                appVersionPending={versionPending}
-                                shareView={shareView}
-                                historyTimeline={historyTimeline}
-                                sharing={{
-                                  workspaceId,
-                                  cloudSession,
-                                  cachedSharing: sidebarCache.sharing,
-                                  onSharingSnapshot: saveSharingSidebarSnapshot,
-                                  shareView: isShareView,
-                                  context: aboutAccessContext,
-                                  notices: aboutNotices,
-                                  conflictCount:
-                                    syncStatus?.state === "conflict"
-                                      ? (syncStatus.conflictCount ?? 0)
-                                      : null,
-                                  onReviewConflicts: () => setConflictReviewOpen(true),
-                                  proposals: shareProposals,
-                                  onReviewChanges: setReviewProposalId,
-                                  mounts: shareMounts,
-                                  onMountsChanged,
-                                  onUnmount: unmountShare,
-                                  shareRemovals,
-                                  sharesRevision,
-                                  reportError: reportButtonError,
-                                  focus: sharingFocus,
-                                  onFocused: clearSharingFocus,
-                                  onOpenMembership: openReceivedShare,
-                                  onOpenTaken: takeSharingOpen,
-                                  onShowSharing: openSharing,
-                                  notSentWhileOpen: syncStatus?.notSentWhileOpen ?? [],
-                                  onShare: openShareDialog,
-                                  onOpenShare: ({ shareId, shareCode, liveEditing, share }) =>
-                                    setOpenShare({
-                                      resolvedShare: { shareId, shareCode, share },
-                                      level: liveEditing ? "edit" : null,
-                                      path: null,
-                                    }),
-                                }}
-                                selectedAppRoot={selectedAppRoot}
-                                keptPinnedApps={keptPinnedApps}
-                                onPinnedAppRuns={onPinnedAppRuns}
-                                versionEpoch={versionEpoch}
-                                openAppTab={openAppTab}
-                                reportShellError={reportShellError}
-                                appNotices={appNotices}
-                                onCollectionsChange={() => {
-                                  void refreshCollections();
-                                  retryCollectionsList();
-                                }}
-                                setShareTarget={openShareDialog}
-                              />
+                              <AppReviewCollectionContext.Provider
+                                value={pinnedAppReviewCollectionHost}
+                              >
+                                <ShellSidePanel
+                                  customize={customize}
+                                  wb={shownWb}
+                                  mutateWb={mutateWb}
+                                  sidePanelTitle={sidePanelTitle}
+                                  openHistoryTab={openHistoryTab}
+                                  openGraphTab={openGraphTab}
+                                  openChatsTab={openChatsTab}
+                                  showAppsInExplorer={
+                                    hasApps(workspaceApps) ? showAppsInExplorer : null
+                                  }
+                                  explorerView={explorerView}
+                                  search={search}
+                                  openSearchResult={openSearchResult}
+                                  workspaceId={workspaceId}
+                                  activeDocumentPath={activeDocumentPath}
+                                  focusedTabPath={focusedTabPath}
+                                  graphKey={graphKey}
+                                  cachedGraph={sidebarCache.graph}
+                                  onGraphSnapshot={saveGraphSidebarSnapshot}
+                                  openPathWithHeading={openPathWithHeading}
+                                  openGraphChatThread={openGraphChatThread}
+                                  captureAvailable={captureAvailable}
+                                  chatsAvailable={chatsAvailable}
+                                  captureDecided={captureDecided}
+                                  syncStatus={syncStatus}
+                                  chatsNavigatorProps={chatsNavigatorProps}
+                                  setAppPinned={setAppPinned}
+                                  appAccess={appAccess}
+                                  appVersion={versionPreview}
+                                  appVersionPending={versionPending}
+                                  shareView={shareView}
+                                  historyTimeline={historyTimeline}
+                                  sharing={{
+                                    workspaceId,
+                                    cloudSession,
+                                    cachedSharing: sidebarCache.sharing,
+                                    onSharingSnapshot: saveSharingSidebarSnapshot,
+                                    shareView: isShareView,
+                                    context: aboutAccessContext,
+                                    notices: aboutNotices,
+                                    conflictCount:
+                                      syncStatus?.state === "conflict"
+                                        ? (syncStatus.conflictCount ?? 0)
+                                        : null,
+                                    onReviewConflicts: () => setConflictReviewOpen(true),
+                                    proposals: shareProposals,
+                                    onReviewChanges: setReviewProposalId,
+                                    mounts: shareMounts,
+                                    onMountsChanged,
+                                    onUnmount: unmountShare,
+                                    shareRemovals,
+                                    sharesRevision,
+                                    reportError: reportButtonError,
+                                    focus: sharingFocus,
+                                    onFocused: clearSharingFocus,
+                                    onOpenMembership: openReceivedShare,
+                                    onOpenTaken: takeSharingOpen,
+                                    onShowSharing: openSharing,
+                                    notSentWhileOpen: syncStatus?.notSentWhileOpen ?? [],
+                                    onShare: openShareDialog,
+                                    onOpenShare: ({ shareId, shareCode, liveEditing, share }) =>
+                                      setOpenShare({
+                                        resolvedShare: { shareId, shareCode, share },
+                                        level: liveEditing ? "edit" : null,
+                                        path: null,
+                                      }),
+                                  }}
+                                  selectedAppRoot={selectedAppRoot}
+                                  keptPinnedApps={keptPinnedApps}
+                                  onPinnedAppRuns={onPinnedAppRuns}
+                                  versionEpoch={versionEpoch}
+                                  openAppTab={openAppTab}
+                                  reportShellError={reportShellError}
+                                  appNotices={appNotices}
+                                  onCollectionsChange={() => {
+                                    void refreshCollections();
+                                    retryCollectionsList();
+                                  }}
+                                  setShareTarget={openShareDialog}
+                                />
+                              </AppReviewCollectionContext.Provider>
                             ) : null}
 
                             {/* Editor area: independently active editor groups. Each group can
@@ -10173,7 +10209,7 @@ function WorkspaceShell(props: {
                                                           data-testid="app-review-return-bar"
                                                           className="flex h-9 shrink-0 items-center justify-between gap-2 border-b border-line bg-panel px-3 text-[12px] text-muted"
                                                         >
-                                                          <span className="flex min-w-0 items-center gap-1.5">
+                                                          <span className="flex min-w-0 items-center gap-2">
                                                             <ArrowLeft
                                                               size={13}
                                                               aria-hidden
@@ -10189,7 +10225,20 @@ function WorkspaceShell(props: {
                                                             onClick={() => {
                                                               const target = appReviewReturn;
                                                               setAppReviewReturn(null);
-                                                              if (
+                                                              if (target.surface === "panel") {
+                                                                if (
+                                                                  pinnedRoots.includes(
+                                                                    target.appRoot,
+                                                                  )
+                                                                ) {
+                                                                  mutateWb((state) =>
+                                                                    showView(
+                                                                      state,
+                                                                      appViewId(target.appRoot),
+                                                                    ),
+                                                                  );
+                                                                }
+                                                              } else if (
                                                                 allTabs(wbRef.current).some(
                                                                   (entry) =>
                                                                     entry.path ===
@@ -11338,6 +11387,7 @@ function WorkspaceShell(props: {
                               }
                               cloud={settingsCloud}
                               onOpenSharing={(target) => {
+                                cancelPendingShare();
                                 closeSettings();
                                 openSharing(target);
                               }}

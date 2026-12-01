@@ -398,4 +398,66 @@ describe("DatasetPermissionCard direct Collection door", () => {
     await screen.findByText(/Multiple dataset\.json files name this Collection/);
     expect(screen.queryByTestId("app-review-open-collection")).toBeNull();
   });
+
+  it("opens the table matching the app's approved operations when a Collection has multiple tables", async () => {
+    const contactsTableId = id(93);
+    const invoicesTableId = id(94);
+    const listContactsOpId = id(95);
+    const listInvoicesOpId = id(96);
+    const invoicesCapability: AppDatasetCapability = {
+      ...capability,
+      name: "Bookkeeping",
+      operationIds: [listInvoicesOpId],
+      operations: [
+        {
+          operationId: listInvoicesOpId,
+          name: "listInvoices",
+          access: "owner",
+          readOnly: true,
+          display: { kind: "read", label: "List", table: "Invoices", fields: ["Amount"] },
+        },
+      ],
+    };
+    const dataset = vi.fn().mockResolvedValue({
+      kind: "list",
+      datasets: [
+        {
+          datasetId: invoicesCapability.datasetId,
+          datasetPath: "books/dataset.json",
+          datasetAddressStatus: "available",
+          tables: [
+            { tableId: contactsTableId, name: "Contacts" },
+            { tableId: invoicesTableId, name: "Invoices" },
+          ],
+          operations: [
+            { operationId: listContactsOpId, tableId: contactsTableId, name: "listContacts" },
+            { operationId: listInvoicesOpId, tableId: invoicesTableId, name: "listInvoices" },
+          ],
+        },
+      ],
+      nextCursor: null,
+    });
+    vi.stubGlobal("dohcDesktop", { dataset });
+    const onOpenCollection = vi.fn();
+    const user = userEvent.setup();
+
+    render(
+      <WorkspaceSessionProvider workspaceId="ws-trip">
+        <DatasetPermissionCard
+          capability={invoicesCapability}
+          workspaceId="ws-trip"
+          reportError={vi.fn()}
+          onOpenCollection={onOpenCollection}
+        />
+      </WorkspaceSessionProvider>,
+    );
+
+    await user.click(await screen.findByTestId("app-review-open-collection"));
+    await waitFor(() =>
+      expect(onOpenCollection).toHaveBeenCalledExactlyOnceWith({
+        datasetPath: "books/dataset.json",
+        tableId: invoicesTableId,
+      }),
+    );
+  });
 });

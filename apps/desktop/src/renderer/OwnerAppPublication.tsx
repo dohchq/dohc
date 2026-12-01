@@ -35,9 +35,7 @@ import {
 } from "./AppPermissionsCard";
 import {
   AppReviewCollectionContext,
-  type AppReviewCollectionHost,
   type AppReviewCollectionTarget,
-  type AppReviewReturn,
 } from "./appReviewCollectionContext";
 import { bridge } from "./bridge";
 import { ipcErrorMessage } from "./ipcError";
@@ -178,13 +176,6 @@ const More = ({ children }: { children: ReactNode }) => (
   <p className="m-0 mt-1 text-[12px] text-muted">{children}</p>
 );
 
-export {
-  AppReviewCollectionContext,
-  type AppReviewCollectionHost,
-  type AppReviewCollectionTarget,
-  type AppReviewReturn,
-};
-
 // onLocalChange runs after anything that may change this device's approvals, so other views read them again.
 // localApproval says how an app approved here opens: in its tab, in the browser, or not at all when it has no app.publish.json.
 // access: the shell's workspace server connection, and that server's address, so a signed-out Publish box can say so.
@@ -198,7 +189,6 @@ type PublicationProps = {
   reportError?: ReportPermissionError;
   onLocalChange?: () => void;
   onCollectionsChange?: () => void;
-  onOpenCollection?: (target: AppReviewCollectionTarget) => boolean | void;
   access?: { context: AccessContext; server: string | null };
   version?: { id: string; name: string } | null;
 };
@@ -322,6 +312,8 @@ function useReviewStatus(props: ControlProps): ReviewStatus {
 function PublicationControl(props: ControlProps) {
   const status = useReviewStatus(props);
   const collectionHost = useContext(AppReviewCollectionContext);
+  const collectionHostRef = useRef(collectionHost);
+  collectionHostRef.current = collectionHost;
   const versionId = props.version?.id ?? "main";
   const [pausedForCollection, setPausedForCollection] = useState(false);
   const wasOpen = useRef(props.open);
@@ -330,29 +322,23 @@ function PublicationControl(props: ControlProps) {
     wasOpen.current = props.open;
     if (returned && pausedForCollection) {
       setPausedForCollection(false);
-      collectionHost?.clearReturn(props.appRoot, versionId);
+      collectionHostRef.current?.clearReturn(props.appRoot, versionId);
     }
-  }, [collectionHost, pausedForCollection, props.appRoot, props.open, versionId]);
+  }, [pausedForCollection, props.appRoot, props.open, versionId]);
   useEffect(() => {
     if (!props.disabled || !pausedForCollection) return;
     setPausedForCollection(false);
-    collectionHost?.clearReturn(props.appRoot, versionId);
-  }, [collectionHost, pausedForCollection, props.appRoot, props.disabled, versionId]);
+    collectionHostRef.current?.clearReturn(props.appRoot, versionId);
+  }, [pausedForCollection, props.appRoot, props.disabled, versionId]);
   useEffect(
     () => () => {
       setPausedForCollection(false);
-      collectionHost?.clearReturn(props.appRoot, versionId);
+      collectionHostRef.current?.clearReturn(props.appRoot, versionId);
     },
-    [collectionHost, props.appRoot, versionId],
+    [props.appRoot, versionId],
   );
-  const canOpenCollection = props.onOpenCollection !== undefined || collectionHost !== null;
-  const openCollection = canOpenCollection
+  const openCollection = collectionHost
     ? (target: AppReviewCollectionTarget) => {
-        if (props.onOpenCollection) {
-          if (props.onOpenCollection(target) !== false) setPausedForCollection(true);
-          return;
-        }
-        if (!collectionHost) return;
         const opened = collectionHost.openCollection(target, {
           workspaceId: props.workspaceId,
           appRoot: props.appRoot,
@@ -430,6 +416,7 @@ function PublishedDatasetDetails({
   open,
   onOpenChange,
   onOpenCollection,
+  openCollectionDisabled = false,
 }: {
   capability: AppDatasetCapability;
   workspaceId: string;
@@ -437,6 +424,7 @@ function PublishedDatasetDetails({
   open: boolean;
   onOpenChange: (open: boolean) => void;
   onOpenCollection?: (target: AppReviewCollectionTarget) => void;
+  openCollectionDisabled?: boolean;
 }) {
   return (
     <details
@@ -452,6 +440,7 @@ function PublishedDatasetDetails({
             workspaceId={workspaceId}
             capability={capability}
             onOpenCollection={onOpenCollection}
+            openCollectionDisabled={openCollectionDisabled}
             narrow
             loadDisplay
           />
@@ -578,7 +567,7 @@ type LocalReview =
     };
 
 function PublicationDialog(
-  props: Omit<PublicationProps, "onOpenCollection"> & {
+  props: PublicationProps & {
     visible: boolean;
     onOpenCollection?: (target: AppReviewCollectionTarget) => void;
     onClose: () => void;
@@ -677,6 +666,14 @@ function PublicationDialog(
   };
   const committing =
     busy === "approve" || busy === "withdraw" || busy === "revokeCollection" || responsesBusy;
+  const committingRef = useRef(committing);
+  committingRef.current = committing;
+  const openCollection = props.onOpenCollection
+    ? (target: AppReviewCollectionTarget) => {
+        if (committingRef.current) return;
+        props.onOpenCollection?.(target);
+      }
+    : undefined;
   // Backend data errors go to the shell's Notices when root passes reportShellError; otherwise this dialog's own alert line.
   const reportError: ReportPermissionError =
     props.reportError ?? ((fallback, cause) => setError(ipcErrorMessage(cause, fallback)));
@@ -2240,7 +2237,8 @@ function PublicationDialog(
                         workspaceId={props.workspaceId}
                         key={collectionKey(prepared.approvalId, capability.datasetId)}
                         capability={capability}
-                        onOpenCollection={props.onOpenCollection}
+                        onOpenCollection={openCollection}
+                        openCollectionDisabled={committing}
                         {...(reactivating || preparedForMembers ? {} : { linkReadChoice })}
                       />
                     ) : (
@@ -2426,7 +2424,8 @@ function PublicationDialog(
                                           return next;
                                         })
                                       }
-                                      onOpenCollection={props.onOpenCollection}
+                                      onOpenCollection={openCollection}
+                                      openCollectionDisabled={committing}
                                     />
                                   );
                                 })
