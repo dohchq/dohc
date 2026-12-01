@@ -2313,6 +2313,9 @@ export async function createRelayDatasetHost(options: RelayDatasetHostOptions) {
         const settled = storage.db.prepare(`SELECT 1 FROM sync_relay_app_publications p
           JOIN dohc_dataset_bindings b ON b.workspace_id=p.workspace_id AND b.app_id=p.publication_id AND b.dataset_id=?2
           JOIN dohc_dataset_journals j ON j.workspace_id=b.workspace_id AND j.dataset_id=b.dataset_id AND j.active=1
+          JOIN dohc_dataset_catalog c ON c.workspace_id=b.workspace_id AND c.dataset_id=b.dataset_id
+          AND json_extract(c.revision_json,'$.revision')=json_extract(b.binding_json,'$.revision')
+          AND json_extract(c.revision_json,'$.revisionSha256')=json_extract(b.binding_json,'$.revisionSha256')
           WHERE p.publication_id=?1 AND p.audience='owner' AND p.active=1 AND p.owner_state='current'
           AND NOT EXISTS (SELECT 1 FROM dohc_dataset_lifecycle l
             WHERE l.workspace_id=b.workspace_id AND l.dataset_id=b.dataset_id AND l.archived=1)`);

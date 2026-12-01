@@ -3179,11 +3179,19 @@ it("keeps the Collection binding token when the current owner version is activat
   expect(() => bind({ ...desktop, agent: { depth: 1 } })).toThrow();
   expect(token()).toBe(first);
   f.storage.db
+    .prepare(
+      "UPDATE dohc_dataset_bindings SET binding_json=json_set(binding_json,'$.revisionSha256',?) WHERE app_id=?",
+    )
+    .run("0".repeat(64), a);
+  expect(bind()).toEqual([memberRevision.datasetId]);
+  const rebound = token();
+  expect(rebound).not.toBe(first);
+  f.storage.db
     .prepare("DELETE FROM dohc_dataset_bindings WHERE workspace_id='w' AND app_id=?")
     .run(a);
   expect(bind()).toEqual([memberRevision.datasetId]);
   expect(token()).toEqual(expect.any(String));
-  expect(token()).not.toBe(first);
+  expect(token()).not.toBe(rebound);
   f.storage.db
     .prepare("UPDATE dohc_dataset_journals SET active=0 WHERE workspace_id='w' AND dataset_id=?")
     .run(memberRevision.datasetId);
