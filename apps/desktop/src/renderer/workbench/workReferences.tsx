@@ -20,7 +20,6 @@ import { useShownWorkspaceId, useWorkspaceSession } from "../workspace/workspace
 import {
   collectionDisplayName,
   extractMarkdownPeek,
-  frontmatterTitle,
   frontmatterValueMap,
   PeekLoading,
   PeekRecordContent,
@@ -253,14 +252,13 @@ function WorkRefPeekBody(props: {
         if (!isRecord) {
           return { status: "file", title, subtitle, excerpt, path };
         }
-        const name = frontmatterTitle(meta, fallback);
         const collectionName = collection
           ? collectionDisplayName(collection.schema, folder)
           : basenameOf(folder) || "Collection";
         const fields = collection
           ? summarizeRecordFields(collection.schema, frontmatterValueMap(meta))
           : [];
-        return { status: "record", name, collectionName, fields, excerpt };
+        return { status: "record", name: title, collectionName, fields, excerpt };
       }
       if (fresh.kind === "app") {
         const folder = fresh.open.to === "app" ? fresh.open.path : fresh.label;
@@ -388,6 +386,7 @@ export function WorkRef(props: { reference: string; interactive: boolean; testId
   return (
     <PeekCard
       hoverDelayMs={180}
+      className="max-w-full min-w-0"
       cardTestId="work-ref-peek-card"
       content={() => (
         <WorkRefPeekBody

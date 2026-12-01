@@ -103,8 +103,6 @@ import { CalendarNeedsDateField } from "./collections/CalendarNeedsDateField";
 import { useAutomationButtons, useButtonStates } from "./collections/useAutomationButtons";
 import { RecordPanel, type RecordPanelCommand } from "./collections/RecordPanel";
 import {
-  FIND_RECORD_LIMIT,
-  FIND_RECORD_PAGE,
   findCollectionRecord,
   RelationPeekCard,
   type RecordPlace,
@@ -125,7 +123,6 @@ import type { RecordHistoryTarget } from "./collections/useRecordHistory";
 // queries and mount them all. Exported for CollectionPage.test.tsx.
 export const DRAIN_RECORD_LIMIT = 1000;
 
-export { FIND_RECORD_LIMIT, FIND_RECORD_PAGE };
 const RECORD_GONE = "This record is no longer in this Collection.";
 const RECORD_NOT_FOUND =
   "dohc could not find this record in the first 5,000 records. Close it, then open it from its view.";
@@ -273,9 +270,11 @@ export interface CollectionPageProps extends RecordPanelHost {
   onAutomationFocused: () => void;
   onQuickCapture?: () => void;
   onDropToInbox?: (files: File[]) => void;
-  onOpenRelatedRecord?: (request: OpenRelatedRecordRequest) => void;
+  onOpenRelatedRecord?: (request: OpenRelatedRecordRequest) => boolean | void;
   recordFocus?: CollectionRecordFocus | null;
   onRecordFocused?: (seq: number) => void;
+  initialBackTrail?: readonly CollectionRecordReturn[];
+  onBackTrailChange?: (trail: readonly CollectionRecordReturn[]) => void;
 }
 
 const openCellLink = (url: string) => void openLink(url);
@@ -304,6 +303,8 @@ export function CollectionPage({
   onOpenRelatedRecord,
   recordFocus,
   onRecordFocused,
+  initialBackTrail,
+  onBackTrailChange,
   initialOpenRecord,
   onOpenRecordChange,
   initialRecordPanelWidth,
@@ -457,7 +458,15 @@ export function CollectionPage({
   const [closeAsk, setCloseAsk] = useState(0);
   // What runs once the ⚡ panel has closed at the record panel's asking.
   const afterAutomationsClose = useRef<(() => void) | null>(null);
-  const [backTrail, setBackTrail] = useState<CollectionRecordReturn[]>([]);
+  const [backTrail, setBackTrailState] = useState<CollectionRecordReturn[]>(() =>
+    initialBackTrail ? [...initialBackTrail] : [],
+  );
+  const onBackTrailChangeRef = useRef(onBackTrailChange);
+  onBackTrailChangeRef.current = onBackTrailChange;
+  const setBackTrail = useCallback((next: CollectionRecordReturn[]) => {
+    setBackTrailState(next);
+    onBackTrailChangeRef.current?.(next);
+  }, []);
   // The open record's panel: which record it shows, by its id, where focus goes, and what the shell keeps with the tab.
   const recordPanel = useRecordPanel({
     initialOpenRecord,
@@ -488,15 +497,16 @@ export function CollectionPage({
     onAutomationFocused();
   }, [automationFocus?.seq]);
   const lastRecordFocusSeq = useRef(0);
+  const hasSchema = details !== null;
   useEffect(() => {
-    if (!recordFocus || recordFocus.seq === lastRecordFocusSeq.current) return;
+    if (!hasSchema || !recordFocus || recordFocus.seq === lastRecordFocusSeq.current) return;
     lastRecordFocusSeq.current = recordFocus.seq;
     const trail = recordFocus.returnTrail ? [...recordFocus.returnTrail] : [];
     recordPanel.open(recordFocus.recordId, () => {
       setBackTrail(trail);
     });
     onRecordFocused?.(recordFocus.seq);
-  }, [recordFocus?.seq]);
+  }, [hasSchema, recordFocus?.seq]);
   // With the panel closed, only a change to automations.yaml re-reads them;
   // with it open, any change here may be a run, so the last-run marks read
   // again too.
@@ -1673,12 +1683,12 @@ export function CollectionPage({
             openInPanel.current(backTarget.recordId, () => setBackTrail(nextTrail));
           } else if (onOpenRelatedRecord) {
             afterBodySaved(() => {
-              setBackTrail(nextTrail);
-              onOpenRelatedRecord({
+              const accepted = onOpenRelatedRecord({
                 collectionPath: backTarget.collectionPath,
                 recordId: backTarget.recordId,
                 ...(nextTrail.length > 0 ? { returnTrail: nextTrail } : {}),
               });
+              if (accepted !== false) setBackTrail([]);
             });
           }
         }

@@ -42,6 +42,8 @@ export function PeekCard({
   const descriptionId = useId();
   const wrapperRef = useRef<HTMLSpanElement>(null);
   const cardRef = useRef<HTMLSpanElement>(null);
+  const innerRef = useRef<HTMLSpanElement>(null);
+  const contentRef = useRef<HTMLSpanElement>(null);
   const hoverTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const pressedRef = useRef(false);
   const restoringFocusRef = useRef(false);
@@ -108,12 +110,17 @@ export function PeekCard({
       /* Popover already open or unsupported in jsdom. */
     }
     const position = () => {
+      const inner = innerRef.current;
+      const naturalHeight =
+        inner && inner.scrollHeight > 0
+          ? Math.min(FLOATING_MENU_MAX_HEIGHT, inner.scrollHeight + 8)
+          : FLOATING_MENU_MAX_HEIGHT;
       setPlace(
         resolveFloatingMenuPosition({
           cursorRect: wrapper.getBoundingClientRect(),
           bounds: floatingMenuBounds(wrapper),
           menuWidth: card.offsetWidth,
-          menuMaxHeight: FLOATING_MENU_MAX_HEIGHT,
+          menuMaxHeight: naturalHeight,
           margin: 4,
           gap: 0,
           prefer: "above",
@@ -125,6 +132,7 @@ export function PeekCard({
     window.addEventListener("resize", position);
     const observer = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(position);
     observer?.observe(card);
+    if (contentRef.current) observer?.observe(contentRef.current);
     return () => {
       stopScroll();
       window.removeEventListener("resize", position);
@@ -222,10 +230,13 @@ export function PeekCard({
           }`}
         >
           <span
+            ref={innerRef}
             style={place ? { maxHeight: Math.max(0, place.maxHeight - 4) } : undefined}
-            className="dohc-popover dohc-pop-in flex w-max max-w-72 flex-col gap-1 overflow-y-auto rounded-xl border border-line bg-panel p-3 text-left text-[12px] font-normal text-ink"
+            className="dohc-popover dohc-pop-in flex w-max max-w-72 flex-col overflow-y-auto rounded-xl border border-line bg-panel p-3 text-left text-[12px] font-normal text-ink"
           >
-            {content()}
+            <span ref={contentRef} className="flex flex-col gap-1">
+              {content()}
+            </span>
           </span>
         </span>
       ) : null}

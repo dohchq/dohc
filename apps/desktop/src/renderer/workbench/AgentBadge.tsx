@@ -119,7 +119,6 @@ export function AgentBadge(props: {
       {({ descriptionId }) => (
         <span
           data-testid={`${props.testIdPrefix}-agent-badge`}
-          data-chat-escape-local="true"
           tabIndex={0}
           aria-label={label}
           aria-describedby={descriptionId}

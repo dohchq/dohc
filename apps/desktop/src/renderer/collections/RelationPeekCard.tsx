@@ -182,6 +182,7 @@ export function RelationPeekCard(props: {
   return (
     <PeekCard
       hoverDelayMs={180}
+      className="max-w-full min-w-0"
       cardTestId="relation-peek-card"
       content={() => (
         <RelationPeekBody

@@ -268,6 +268,7 @@ import { registerPendingEditorDraft } from "./pendingEditorDrafts";
 import { nextPagePath, pageFileStem } from "./workbench/new-file-name";
 import type {
   CollectionRecordFocus,
+  CollectionRecordReturn,
   NewRecordOptions,
   OpenRelatedRecordRequest,
 } from "./CollectionPage";
@@ -4665,8 +4666,14 @@ function WorkspaceShell(props: {
     [clearIdentity, reportShellFailure, reportAppNotice, openAppTab],
   );
   const openVirtualTab = useCallback(
-    (path: string, recent = false, open: typeof openTab = openTab): boolean => {
-      const targetGroupId = wbRef.current.activeEditorGroup;
+    (
+      path: string,
+      recent = false,
+      open: typeof openTab = openTab,
+      groupId?: string,
+      after?: (next: WorkbenchState) => WorkbenchState,
+    ): boolean => {
+      const targetGroupId = groupId ?? wbRef.current.activeEditorGroup;
       invalidateDeferredFileOpen(targetGroupId);
       const current = wbRef.current;
       const next = open(current, path, targetGroupId);
@@ -4678,7 +4685,8 @@ function WorkspaceShell(props: {
         return false;
       }
       clearTabLimitError();
-      mutateWb(() => (recent ? recordRecentFile(next, path) : next));
+      const recorded = recent ? recordRecentFile(next, path) : next;
+      mutateWb(() => (after ? after(recorded) : recorded));
       return true;
     },
     [clearTabLimitError, invalidateDeferredFileOpen, mutateWb, showTabLimitError],
@@ -5055,33 +5063,47 @@ function WorkspaceShell(props: {
   const [collectionRecordFocus, setCollectionRecordFocus] = useState<
     (CollectionRecordFocus & { groupId: string; collectionPath: string }) | null
   >(null);
+  const [collectionBackTrails, setCollectionBackTrails] = useState<
+    Record<string, readonly CollectionRecordReturn[]>
+  >({});
   const collectionRecordFocusSeq = useRef(0);
   useEffect(() => {
     setCollectionRecordFocus(null);
-  }, [workspaceId]);
+    setCollectionBackTrails({});
+  }, [workspaceId, versionEpoch]);
+  const setCollectionBackTrail = useCallback(
+    (groupId: string, collectionPath: string, trail: readonly CollectionRecordReturn[]) => {
+      const key = `${groupId}\0${collectionPath}`;
+      setCollectionBackTrails((current) => {
+        if (trail.length === 0) {
+          if (!(key in current)) return current;
+          const { [key]: _removed, ...rest } = current;
+          return rest;
+        }
+        return { ...current, [key]: trail };
+      });
+    },
+    [],
+  );
   const openRelatedRecord = useCallback(
-    (groupId: string, request: OpenRelatedRecordRequest) => {
+    (groupId: string, request: OpenRelatedRecordRequest): boolean => {
       if (!collectionFoldersRef.current.has(request.collectionPath)) {
         reportShellError(
           "That Collection is not available in this workspace.",
           new Error("Collection unavailable"),
           null,
         );
-        return;
+        return false;
       }
       const path = collectionTabPath(request.collectionPath);
-      invalidateDeferredFileOpen(groupId);
-      const current = wbRef.current;
-      const next = openTab(current, path, groupId);
-      const targetAlreadyOwnsPath = current.editorGroups
-        .find((group) => group.id === groupId)
-        ?.tabs.some((tab) => tab.path === path);
-      if (next === current && !targetAlreadyOwnsPath && allTabs(current).length >= MAX_OPEN_TABS) {
-        showTabLimitError(allTabs(current).length, "open another tab");
-        return;
+      if (
+        !openVirtualTab(path, true, openTab, groupId, (next) =>
+          setCollectionOpenRecord(next, path, request.recordId),
+        )
+      ) {
+        return false;
       }
-      clearTabLimitError();
-      mutateWb(() => setCollectionOpenRecord(recordRecentFile(next, path), path, request.recordId));
+      setCollectionBackTrail(groupId, request.collectionPath, request.returnTrail ?? []);
       collectionRecordFocusSeq.current += 1;
       setCollectionRecordFocus({
         groupId,
@@ -5092,8 +5114,9 @@ function WorkspaceShell(props: {
           ? { returnTrail: request.returnTrail }
           : {}),
       });
+      return true;
     },
-    [clearTabLimitError, invalidateDeferredFileOpen, mutateWb, reportShellError, showTabLimitError],
+    [openVirtualTab, reportShellError, setCollectionBackTrail],
   );
   const clearCollectionRecordFocus = useCallback((seq: number) => {
     setCollectionRecordFocus((current) => (current?.seq === seq ? null : current));
@@ -10523,6 +10546,18 @@ function WorkspaceShell(props: {
                                                           }
                                                           onRecordFocused={
                                                             clearCollectionRecordFocus
+                                                          }
+                                                          initialBackTrail={
+                                                            collectionBackTrails[
+                                                              `${editorGroup.id}\0${groupCollectionPath}`
+                                                            ]
+                                                          }
+                                                          onBackTrailChange={(trail) =>
+                                                            setCollectionBackTrail(
+                                                              editorGroup.id,
+                                                              groupCollectionPath,
+                                                              trail,
+                                                            )
                                                           }
                                                           onQuickCapture={
                                                             shareView

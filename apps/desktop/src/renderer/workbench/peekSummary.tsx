@@ -32,7 +32,7 @@ export function frontmatterTitle(meta: Record<string, unknown>, fallback: string
 
 export function extractMarkdownPeek(rawText: string, fallbackName: string) {
   const { meta, body } = parseFrontmatter(rawText);
-  const title = displayFrontmatterValue(meta.title ?? meta.Title).trim() || fallbackName;
+  const title = frontmatterTitle(meta, fallbackName);
   const lines = stripMarkdown(body)
     .text.split(/\r?\n/u)
     .map((line) => line.replace(/\s+/gu, " ").trim())

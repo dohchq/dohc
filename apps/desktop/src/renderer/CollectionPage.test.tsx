@@ -345,6 +345,8 @@ function pageWithHost(
     onOpenFile?: CollectionPageProps["onOpenFile"];
     onOpenRelatedRecord?: CollectionPageProps["onOpenRelatedRecord"];
     recordFocus?: CollectionPageProps["recordFocus"];
+    initialBackTrail?: CollectionPageProps["initialBackTrail"];
+    onBackTrailChange?: CollectionPageProps["onBackTrailChange"];
     initialOpenRecord?: CollectionPageProps["initialOpenRecord"];
   },
 ) {
@@ -366,6 +368,8 @@ function pageWithHost(
         onOpenFile={view?.onOpenFile ?? SHELL_PROPS.onOpenFile}
         onOpenRelatedRecord={view?.onOpenRelatedRecord}
         recordFocus={view?.recordFocus}
+        initialBackTrail={view?.initialBackTrail}
+        onBackTrailChange={view?.onBackTrailChange}
         initialOpenRecord={view?.initialOpenRecord}
       />
       <CollectionFieldWriteHost />
@@ -386,6 +390,8 @@ function renderPage(
     onError?: CollectionPageProps["onError"];
     onOpenRelatedRecord?: CollectionPageProps["onOpenRelatedRecord"];
     recordFocus?: CollectionPageProps["recordFocus"];
+    initialBackTrail?: CollectionPageProps["initialBackTrail"];
+    onBackTrailChange?: CollectionPageProps["onBackTrailChange"];
     initialOpenRecord?: CollectionPageProps["initialOpenRecord"];
   },
 ) {
@@ -2346,6 +2352,55 @@ describe("relation picking", () => {
     });
   });
 
+  it("keeps Back trail across remount, preserves Back on refused navigation, and focuses panel after schema load", async () => {
+    const first = record("rec-1", "Plan");
+    const bridge = makeBridge([first], RELATION_SCHEMA);
+    let resolveDetails!: (value: Awaited<ReturnType<typeof bridge.getCollection>>) => void;
+    bridge.getCollection.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          resolveDetails = resolve;
+        }),
+    );
+    const onOpenRelatedRecord = vi.fn(() => false);
+    const onBackTrailChange = vi.fn();
+    renderPage(bridge, undefined, undefined, {
+      onOpenRelatedRecord,
+      onBackTrailChange,
+      initialOpenRecord: "rec-1",
+      initialBackTrail: [{ collectionPath: "projects", recordId: "rec-p0", label: "Launch" }],
+      recordFocus: {
+        recordId: "rec-1",
+        seq: 1,
+        returnTrail: [{ collectionPath: "projects", recordId: "rec-p0", label: "Launch" }],
+      },
+    });
+    // RecordPanel mounts only after getCollection resolves; recordFocus waits and moves focus to it.
+    await act(async () => {
+      resolveDetails({
+        path: "tasks",
+        objectId: "col-tasks",
+        status: "valid",
+        reasons: [],
+        schema: RELATION_SCHEMA,
+        recordCount: 1,
+      });
+    });
+    const panel = await screen.findByTestId("collection-record-panel");
+    await waitFor(() => expect(document.activeElement).toBe(panel));
+    const back = screen.getByRole("button", { name: "Back to Launch" });
+
+    // Refused cross-Collection Back keeps the step available to retry.
+    fireEvent.click(back);
+    expect(onOpenRelatedRecord).toHaveBeenCalledTimes(1);
+    expect(screen.getByRole("button", { name: "Back to Launch" })).toBeTruthy();
+
+    // Accepted cross-Collection Back clears this tab's trail.
+    onOpenRelatedRecord.mockReturnValueOnce(true);
+    fireEvent.click(back);
+    expect(onBackTrailChange).toHaveBeenLastCalledWith([]);
+  });
+
   it("opens a same-Collection relation in the record panel with Back navigation and shows a contextual peek on focus", async () => {
     const selfSchema: CollectionSchema = {
       name: "Tasks",
@@ -2390,6 +2445,8 @@ describe("relation picking", () => {
     renderPage(bridge, undefined, undefined, { initialOpenRecord: "rec-1" });
     const panel = await screen.findByTestId("collection-record-panel");
     const chip = within(panel).getByRole("link", { name: "Ship" });
+    expect(chip.parentElement?.className).toContain("max-w-full");
+    expect(chip.parentElement?.className).toContain("min-w-0");
 
     fireEvent.focus(chip);
     const peek = await screen.findByTestId("relation-peek-card");

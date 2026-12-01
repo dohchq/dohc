@@ -323,6 +323,8 @@ describe("a work link in a chat message", () => {
     );
     const chip = await waitFor(() => view.getByRole("button", { name: "Open trip.md" }));
     expect(chip.getAttribute("title")).toBeNull();
+    expect(chip.parentElement?.className).toContain("max-w-full");
+    expect(chip.parentElement?.className).toContain("min-w-0");
     expect(readWorkspaceText).not.toHaveBeenCalled();
 
     fireEvent.focus(chip);
