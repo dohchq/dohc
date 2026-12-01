@@ -474,6 +474,7 @@ export function createOwnerDatasetCopyRegistry(options: {
       rootPath: string;
       attachmentId?: symbol;
       lifetime: AbortSignal;
+      signal?: AbortSignal;
       datasetId: string;
       origin: string;
       ownerKey: string;
@@ -495,6 +496,7 @@ export function createOwnerDatasetCopyRegistry(options: {
         throw Error("Invalid Collection sharing server.");
       const current = () => {
         input.lifetime.throwIfAborted();
+        input.signal?.throwIfAborted();
         input.assertOwner();
         if (!owns(input.ownerKey))
           throw Error("The Collection owner changed. Reopen the workspace.");
@@ -503,14 +505,18 @@ export function createOwnerDatasetCopyRegistry(options: {
       // cleanup left for another account never holds it. It waits only for a
       // cleanup still running.
       current();
-      await barrier.catch(() => undefined);
+      const stopped = new Promise<never>((_, reject) =>
+        input.signal?.addEventListener("abort", () => reject(input.signal?.reason), { once: true }),
+      );
+      const until = <T>(wait: Promise<T>) => Promise.race([wait, stopped]);
+      await until(barrier.catch(() => undefined));
       current();
       // Its old copies go at the next account change, even if this one never opens.
       requested.add(input.rootPath);
       const key = `${ownerTag(input.ownerKey)}-${hash([resolve(input.rootPath), input.workspaceId, input.datasetId, origin.origin, input.ownerKey]).slice(0, 16)}`;
       let entry = entries.get(key);
       if (entry && (entry.closed || entry.lifetime !== input.lifetime)) {
-        await close(entry);
+        await until(close(entry));
         current();
         if (entries.get(key) === entry) entries.delete(key);
         entry = entries.get(key);
@@ -581,7 +587,7 @@ export function createOwnerDatasetCopyRegistry(options: {
         });
         entry = next;
       }
-      const copy = await entry.opening;
+      const copy = await until(entry.opening);
       current();
       if (entry.closed) throw Error("This Collection copy is closed. Reopen the workspace.");
       return copy;

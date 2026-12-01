@@ -65,6 +65,7 @@ function harness(input: { files: string[]; revisions: Record<string, string>; de
     withdrawFails: false,
     refuseNextPublish: false,
     refuseNextActivate: false,
+    refuseNextWithdraw: false,
     publishReportsCurrent: false,
     failAfterOpen: false,
     files: input.files,
@@ -90,8 +91,16 @@ function harness(input: { files: string[]; revisions: Record<string, string>; de
     const id = path.split("/").at(path.endsWith("/backend/activate") ? -3 : -2);
     if (path.endsWith("/withdraw")) {
       if (state.withdrawFails) throw new Error("dohc could not reach the server.");
-      for (const [root, row] of pending) if (row.publicationId === id) pending.delete(root);
-      for (const [root, row] of owner) if (row.publicationId === id) owner.delete(root);
+      if (state.refuseNextWithdraw) {
+        state.refuseNextWithdraw = false;
+        for (const root of owner.keys()) pending.set(root, row("from-another-computer", "newer"));
+        throw new Error("A newer version of this app reached your phones first.");
+      }
+      for (const [root, held] of [...pending, ...owner])
+        if (held.publicationId === id) {
+          pending.delete(root);
+          owner.delete(root);
+        }
       return { publicationId: id, active: false };
     }
     if (path.endsWith("/backend/activate")) {
@@ -358,7 +367,7 @@ describe("createPhoneAppSender", () => {
     ]);
   });
 
-  it("withdraws every owner version of an app folder gone from main", async () => {
+  it("withdraws an app folder gone from main with one request for its newest version", async () => {
     const test = harness({ files: [], revisions: {} });
     test.owner.set("apps/books", row("books-1", "r0", 3));
     test.pending.set("apps/books", row("books-2", "r1", 2));
@@ -368,11 +377,18 @@ describe("createPhoneAppSender", () => {
         path: "/sync/ws/app-publications/books-2/withdraw",
         body: { expectedAuthorityRevision: 2 },
       },
-      {
-        path: "/sync/ws/app-publications/books-1/withdraw",
-        body: { expectedAuthorityRevision: 3 },
-      },
     ]);
+    expect([...test.owner, ...test.pending]).toEqual([]);
+  });
+
+  it("starts a fresh pass instead of a Notice when a withdrawal loses to a newer version", async () => {
+    vi.useFakeTimers();
+    const test = harness({ files: [], revisions: {} });
+    test.owner.set("apps/books", row("books-1", "r0"));
+    test.state.refuseNextWithdraw = true;
+    await test.sender.run("ws");
+    expect(test.sender.notSent("ws")).toEqual([]);
+    expect(vi.getTimerCount()).toBe(1);
   });
 
   it("tries a withdrawal again later when the workspace is behind the server at that moment", async () => {
@@ -491,6 +507,37 @@ describe("createPhoneAppSender", () => {
     expect(test.upload).not.toHaveBeenCalled();
     expect(test.posts).toEqual([]);
     expect(test.sender.notSent("ws")).toEqual([]);
+  });
+
+  it("stops uploading and forgets its rows when the account signs out mid-send", async () => {
+    vi.useFakeTimers();
+    const test = harness({ files: html("apps/trip"), revisions: { "apps/trip": "r1" } });
+    prepare.mockImplementationOnce(async (selection) => {
+      const build = prepared(selection.appRoot, "r1");
+      return { ...build, files: [...build.files, ...build.files] };
+    });
+    test.upload.mockImplementationOnce(async () => {
+      test.state.signedIn = false;
+      test.sender.credentialsChanged();
+    });
+    await test.sender.run("ws");
+    expect(test.upload).toHaveBeenCalledOnce();
+    expect(test.posts).toEqual([]);
+    expect(test.sender.notSent("ws")).toEqual([]);
+    expect(vi.getTimerCount()).toBe(1);
+  });
+
+  it("clears a failed app's row when the account changes, and checks it again", async () => {
+    vi.useFakeTimers();
+    const test = harness({ files: html("apps/trip"), revisions: { "apps/trip": "r1" } });
+    prepare.mockRejectedValueOnce(new Error("index.html has a syntax error."));
+    await test.sender.run("ws");
+    expect(test.sender.notSent("ws")).toHaveLength(1);
+    test.sender.credentialsChanged();
+    expect(test.sender.notSent("ws")).toEqual([]);
+    expect(test.changed).toHaveBeenCalledWith("ws");
+    await vi.advanceTimersByTimeAsync(10_000);
+    await vi.waitFor(() => expect(test.posts).toHaveLength(1));
   });
 
   it("stops a send in flight when a version other than main becomes active", async () => {

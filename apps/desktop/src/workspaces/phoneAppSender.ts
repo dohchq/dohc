@@ -128,6 +128,13 @@ export function createPhoneAppSender<Workspace extends { workspaceId: string }>(
     else failures.delete(appRoot);
     if (changed) deps.changed(workspaceId);
   };
+  const forget = (workspaceId: string, entry: Watch) => {
+    clearTimeout(entry.timer);
+    entry.pass?.abort();
+    const filed = entry.failures.size > 0;
+    entry.failures.clear();
+    if (filed) deps.changed(workspaceId);
+  };
   const later = (workspaceId: string) => {
     if (!sending) return;
     const entry = watch(workspaceId);
@@ -233,8 +240,10 @@ export function createPhoneAppSender<Workspace extends { workspaceId: string }>(
       if (candidate.sourceRevision !== revision || !deps.synced(workspace))
         return later(workspaceId);
       await admit();
-      for (const file of files)
+      for (const file of files) {
+        signal.throwIfAborted();
         await deps.upload(credentials, workspaceId, file.sha256, file.bytes, deadline());
+      }
       const request = { audience: "owner", candidate, expectedCurrentPublicationId: expected };
       const row = await post(base, request).catch(async (error: unknown) => {
         if (!(await moved(appRoot, expected))) throw error;
@@ -293,18 +302,19 @@ export function createPhoneAppSender<Workspace extends { workspaceId: string }>(
     entry.inputs = inputs;
     const gone = (folder: readonly string[], appRoot: string) =>
       !folder.some((path) => path.startsWith(`${appRoot}/`));
-    for (const [appRoot, { current, pending }] of published) {
+    for (const [appRoot, versions] of published) {
       if (!gone(paths, appRoot)) continue;
       const left = await engine((adapter) =>
         adapter.listTextFileMetadata({ workspaceId, versionId: "main", under: appRoot }),
       );
       if (left.length) continue;
       if (!deps.synced(workspace)) return later(workspaceId);
-      for (const row of [pending, current])
-        if (row)
-          await post(`${base}/${row.publicationId}/withdraw`, {
-            expectedAuthorityRevision: row.authorityRevision,
-          });
+      const row = newest(versions)!;
+      await post(`${base}/${row.publicationId}/withdraw`, {
+        expectedAuthorityRevision: row.authorityRevision,
+      }).catch(async (error: unknown) => {
+        if (!(await moved(appRoot, row.publicationId))) throw error;
+      });
     }
   }
 
@@ -335,12 +345,13 @@ export function createPhoneAppSender<Workspace extends { workspaceId: string }>(
       sending = enabled;
       for (const [workspaceId, entry] of watches) {
         if (enabled && entry.pulled) later(workspaceId);
-        if (enabled) continue;
-        clearTimeout(entry.timer);
-        entry.pass?.abort();
-        const filed = entry.failures.size > 0;
-        entry.failures.clear();
-        if (filed) deps.changed(workspaceId);
+        if (!enabled) forget(workspaceId, entry);
+      }
+    },
+    credentialsChanged() {
+      for (const [workspaceId, entry] of watches) {
+        forget(workspaceId, entry);
+        if (entry.pulled) later(workspaceId);
       }
     },
     close(workspaceId: string) {

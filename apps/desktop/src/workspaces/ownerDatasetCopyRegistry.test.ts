@@ -245,6 +245,26 @@ it("waits for an opening copy to close before the previous account can reopen it
   expect(mocks.open).toHaveBeenCalledTimes(2);
 });
 
+it("stops waiting for an account change's cleanup when the request's signal ends", async () => {
+  const f = await fixture(),
+    closing = deferred<void>();
+  mocks.open.mockImplementationOnce(async (options) => ({
+    close: () => closing.promise,
+    assertOwner: options.assertOwner,
+    data: vi.fn(),
+  }));
+  await f.registry.get(f.input);
+  const switching = f.registry.credentialsChanged(other);
+  const back = f.registry.credentialsChanged(f.input.ownerKey);
+  const request = new AbortController();
+  const waiting = f.registry.get({ ...f.input, signal: request.signal });
+  request.abort(new Error("The request timed out."));
+  await expect(waiting).rejects.toThrow("The request timed out.");
+  closing.resolve();
+  await switching;
+  await back;
+});
+
 it("keeps each copy in .dohc/local/dataset-copies, private, and ignores the old folder", async () => {
   const f = await fixture();
   const old = join(f.input.rootPath, ".dohc", "dataset-copies");
