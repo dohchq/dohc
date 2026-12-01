@@ -67,6 +67,7 @@ import {
 } from "./chatShareLanes";
 import { EmptyState, SecondaryButton, SectionLabel } from "../ui/controls";
 import { SkeletonRows } from "../ui/SkeletonRows";
+import { chatViews, keepChatView, type ChatViewCache } from "./chatViewCache";
 import { AgentGlyph } from "../ui/KindGlyph";
 import { EMPTY_ART } from "./EmptyArt";
 import { formatChatTime, formatShortTime } from "../time";
@@ -275,11 +276,14 @@ export interface PostPollDraft extends ComposerPollDraft {
   channelId: string;
 }
 
-interface ThreadSnapshot {
+export interface ThreadView {
   messages: ChatMessageRecord[];
   decisions: ChatDecisionRecord[];
   attachments: ChatAttachmentRecord[];
   runRecords: Record<string, ChatRunRecord>;
+}
+
+interface ThreadSnapshot extends ThreadView {
   dispatchState: ChatDispatchStateForThreadResult;
 }
 
@@ -302,7 +306,7 @@ export function reconcileResolvedChatDecision(
   };
 }
 
-interface ChannelSnapshot {
+export interface ChannelSnapshot {
   threads: ChannelThreadRecord[];
   feedPosts: Record<string, PostData>;
 }
@@ -540,6 +544,8 @@ export function ChatsView(props: {
   onShareRowMounted?: (shareId: string) => void;
   cachedOverview?: ChatsSidebarSnapshot | null;
   onOverviewSnapshot?: (snapshot: ChatsSidebarSnapshot) => void;
+  // What each conversation last showed, for a page that opens one.
+  viewCache?: ChatViewCache;
 }) {
   const { workspaceId, onNavChange, onDraftsChange, onThreadRead } = props;
   const inJoinedWorkspace = props.joinedWorkspace !== undefined;
@@ -589,6 +595,9 @@ export function ChatsView(props: {
   onOverviewSnapshotRef.current = props.onOverviewSnapshot;
   const initialCachedOverview =
     props.cachedOverview?.workspaceId === workspaceId ? props.cachedOverview : null;
+  // A page that opens from the cached list reads the list again once it has opened.
+  const cachedChannelsAtMount = useRef(initialCachedOverview?.channels ?? null);
+  const viewCache = chatViews(props.viewCache, workspaceId);
   // A direct conversation's page, or New message's. Direct messages live on
   // the account's server, so this page neither reads nor waits for the
   // workspace's own chats, which main refuses where nothing records.
@@ -1415,7 +1424,8 @@ export function ChatsView(props: {
         : { status: "loading" },
     );
     if (!directPage) {
-      void refreshOverview();
+      // A page with the cached list opens its conversation first; the seed reads the list after.
+      if (!(variant === "page" && cached)) void refreshOverview();
       void refreshBookmarks();
     }
     return () => {
@@ -1433,6 +1443,7 @@ export function ChatsView(props: {
     refreshOverview,
     resetForWorkspace,
     resetGroupForm,
+    variant,
     workspaceId,
   ]);
 
@@ -1625,10 +1636,11 @@ export function ChatsView(props: {
       if (lane) setGroupLane(lane);
       setSharePanelOpen(false);
       setGroupSettingsFor(null);
-      setChannelThreads([]);
-      setFeedPosts({});
+      // The posts it last showed, until they read again.
+      const shown = viewCache?.posts.get(channel.id);
+      applyChannelSnapshot(shown ?? { threads: [], feedPosts: {} });
       setDispatchState(null);
-      setThreadsLoading(true);
+      setThreadsLoading(!shown);
       try {
         const snapshot = await loadChannelSnapshot(channel.id);
         if (token !== liveToken.current || refreshSeq !== channelRefreshSeq.current) {
@@ -1644,7 +1656,7 @@ export function ChatsView(props: {
         }
       }
     },
-    [applyChannelSnapshot, loadChannelSnapshot, props.onError],
+    [applyChannelSnapshot, loadChannelSnapshot, props.onError, viewCache],
   );
 
   const loadThreadSnapshot = useCallback(
@@ -1854,17 +1866,20 @@ export function ChatsView(props: {
         ...(focusMessageId ? { focusMessageId } : {}),
       });
       focusedMessageJump.current = null;
-      setMessages([]);
-      setDecisions([]);
-      setAttachments([]);
-      setRunRecords({});
+      // The messages it last showed, until they read again. Whether an agent
+      // is working is read fresh, so a stale Stop never shows.
+      const shown = viewCache?.threads.get(thread.id);
+      setMessages(shown?.messages ?? []);
+      setDecisions(shown?.decisions ?? []);
+      setAttachments(shown?.attachments ?? []);
+      setRunRecords(shown?.runRecords ?? {});
       setDispatchState(null);
       setDispatchActionBusy(false);
       setReplyTarget(null);
       setResolveTargetMessageId(null);
       setFlashMessageId(null);
       messageNodes.current.clear();
-      setMessagesLoading(true);
+      setMessagesLoading(!shown);
       try {
         const snapshot = await loadThreadSnapshot(thread.id);
         if (token !== liveToken.current || refreshSeq !== threadRefreshSeq.current) {
@@ -1880,8 +1895,25 @@ export function ChatsView(props: {
         }
       }
     },
-    [applyThreadSnapshot, channelIsLocked, loadThreadSnapshot, props.onError],
+    [applyThreadSnapshot, channelIsLocked, loadThreadSnapshot, props.onError, viewCache],
   );
+
+  // Keep what an open Group or post shows, including the user's own sends, so
+  // its tab can show it again at once.
+  useEffect(() => {
+    if (!viewCache || nav.level !== "channel" || threadsLoading || channelThreads.length === 0)
+      return;
+    keepChatView(viewCache.posts, nav.channel.id, { threads: channelThreads, feedPosts });
+  }, [channelThreads, feedPosts, nav, threadsLoading, viewCache]);
+  useEffect(() => {
+    if (!viewCache || nav.level !== "thread" || messagesLoading || messages.length === 0) return;
+    keepChatView(viewCache.threads, nav.thread.id, {
+      messages,
+      decisions,
+      attachments,
+      runRecords,
+    });
+  }, [attachments, decisions, messages, messagesLoading, nav, runRecords, viewCache]);
 
   // Main emits workspaceActivity for CLI writes, follow mutations, runner
   // reports/failures, and run-record completion. Treat it as an invalidation
@@ -2572,13 +2604,26 @@ export function ChatsView(props: {
   // mount (the ref guard): workspace switches and later navigation never
   // re-apply a stale seed.
   const seededRef = useRef(false);
+  const cachedListReread = useRef(false);
   useEffect(() => {
     if (seededRef.current || (overview.status !== "ready" && !directPage)) return;
+    // A page opened from the cached list, whose own read the workspace reset left to this seed.
+    const fromCachedList =
+      variant === "page" &&
+      !directPage &&
+      overview.status === "ready" &&
+      overview.channels === cachedChannelsAtMount.current;
     let seed = props.initialNav;
     const tab = parseTab(props.editorTabPath ?? null);
     const target = tab?.kind === "chat" ? tab.target : null;
     if (!seed && target?.kind === "channel" && overview.status === "ready") {
       const channel = overview.channels.find((entry) => entry.id === target.id);
+      // The cached list can be older than the Group, so only a read list closes its tab.
+      if (!channel && fromCachedList) {
+        if (!cachedListReread.current) void refreshOverview();
+        cachedListReread.current = true;
+        return;
+      }
       // A Group Chats no longer lists takes its tab with it, as a deleted file does.
       if (!channel && props.onCloseTab) {
         seededRef.current = true;
@@ -2616,6 +2661,8 @@ export function ChatsView(props: {
       setNewThreadPoll(drafts.newThreadPoll);
     }
     if (seed?.level === "thread" && seed.answer) answerPost(seed.thread, seed.answer);
+    // After the open has taken the live token, so the open does not drop this read.
+    if (fromCachedList) void refreshOverview({ background: true });
   }, [
     answerPost,
     openChannel,
@@ -2629,6 +2676,7 @@ export function ChatsView(props: {
     props.editorTabPath,
     props.onCloseTab,
     overview,
+    refreshOverview,
     variant,
   ]);
 
@@ -4953,6 +5001,7 @@ export function ChatsView(props: {
             onAgentWaitsForTrust={props.onAgentWaitsForTrust}
             workspacePath={props.workspacePath}
             {...(nav.focusMessageId === undefined ? {} : { focusMessageId: nav.focusMessageId })}
+            viewCache={viewCache}
             header={top}
             notice={
               agentProblem ? (

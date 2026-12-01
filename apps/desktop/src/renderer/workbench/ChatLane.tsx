@@ -44,6 +44,7 @@ import { focusMessage, TARGET_FLASH_MS } from "./landOnMessage";
 import { WorkStatus } from "./WorkCard";
 import { neutralPresentation } from "./actorPresentation";
 import { compareMessageOrder } from "@dohc/workspace-contracts/chat-order";
+import { keepChatView, type ChatViewCache } from "./chatViewCache";
 
 // The change to a Collection's rules a message asks a person to apply.
 const changeFileOf = (message: ChatMessageRecord) =>
@@ -65,6 +66,14 @@ type PaintedLane = {
   read: readonly { threadId: string; messageCount: number }[];
   readState: "retry" | "pending" | "done";
 };
+
+export interface LaneView {
+  laneIds: readonly string[];
+  postThreadIds: readonly string[];
+  messages: ChatMessageRecord[];
+  decisions: ChatDecisionRecord[];
+  runs: Readonly<Record<string, ChatRunRecord>>;
+}
 
 const byAge = (
   left: { createdAtMs: number; id: string },
@@ -134,16 +143,25 @@ export function ChatLane(props: {
   // A message to land on once it loads, such as the reply a notice named.
   // One the lane does not hold leaves it at its end.
   focusMessageId?: string;
+  // What each conversation last showed. This one shows its own until it reads again.
+  viewCache?: ChatViewCache | null;
 }) {
+  const [shownAtMount] = useState(() => props.viewCache?.lanes.get(props.channel.id) ?? null);
   // The conversation's threads, oldest first. A new message goes in the first.
-  const [laneIds, setLaneIds] = useState<readonly string[]>([]);
+  const [laneIds, setLaneIds] = useState<readonly string[]>(shownAtMount?.laneIds ?? []);
   const threadId = laneIds[0] ?? null;
-  const [postThreadIds, setPostThreadIds] = useState<readonly string[]>([]);
-  const [messages, setMessages] = useState<ChatMessageRecord[]>([]);
-  const [decisions, setDecisions] = useState<ChatDecisionRecord[]>([]);
-  const [runs, setRuns] = useState<Readonly<Record<string, ChatRunRecord>>>({});
+  const [postThreadIds, setPostThreadIds] = useState<readonly string[]>(
+    shownAtMount?.postThreadIds ?? [],
+  );
+  const [messages, setMessages] = useState<ChatMessageRecord[]>(shownAtMount?.messages ?? []);
+  const [decisions, setDecisions] = useState<ChatDecisionRecord[]>(shownAtMount?.decisions ?? []);
+  const [runs, setRuns] = useState<Readonly<Record<string, ChatRunRecord>>>(
+    shownAtMount?.runs ?? {},
+  );
+  // The channel the messages above were read for.
+  const [shownFor, setShownFor] = useState<string | null>(shownAtMount ? props.channel.id : null);
   const reactions = useReactions();
-  const [loading, setLoading] = useState(true);
+  const [loading, setLoading] = useState(!shownAtMount);
   const [ownComposer, setOwnComposer] = useState("");
   const composer = props.draft?.value ?? ownComposer;
   const setComposer = props.draft?.onChange ?? setOwnComposer;
@@ -229,10 +247,12 @@ export function ChatLane(props: {
         if (lane.length === 0 && posts.length === 0) {
           paintedRevision.current = null;
           setLaneIds([]);
+          setPostThreadIds([]);
           setMessages([]);
           setDecisions([]);
           setRuns({});
           setDispatch(null);
+          setShownFor(channelId);
           setLoading(false);
           return;
         }
@@ -335,6 +355,7 @@ export function ChatLane(props: {
         );
         setDecisions(reads.flatMap((read) => read.decisions));
         setRuns(Object.assign({}, ...reads.map((read) => read.runs)));
+        setShownFor(channelId);
         setLoading(false);
         markRead(next);
         // A post shown here is read: there's nowhere else to open it.
@@ -415,12 +436,16 @@ export function ChatLane(props: {
     [load, onError, workspaceId],
   );
 
+  const viewCache = useRef(props.viewCache);
+  viewCache.current = props.viewCache;
   useEffect(() => {
-    setLaneIds([]);
-    setPostThreadIds([]);
-    setMessages([]);
-    setDecisions([]);
-    setRuns({});
+    const shown = viewCache.current?.lanes.get(channelId);
+    setLaneIds(shown?.laneIds ?? []);
+    setPostThreadIds(shown?.postThreadIds ?? []);
+    setMessages(shown?.messages ?? []);
+    setDecisions(shown?.decisions ?? []);
+    setRuns(shown?.runs ?? {});
+    setShownFor(shown ? channelId : null);
     setOwnComposer("");
     setOwnPoll(null);
     setSending(false);
@@ -429,11 +454,24 @@ export function ChatLane(props: {
     setRetrying(false);
     setFirstUnreadMessageId(null);
     paintedRevision.current = null;
-    setLoading(true);
+    setLoading(!shown);
     return () => {
       token.current += 1;
     };
   }, [channelId, workspaceId]);
+
+  // Keep what this conversation shows, including the user's own sends, so its
+  // tab can show it again at once.
+  useEffect(() => {
+    if (shownFor !== channelId || !viewCache.current) return;
+    keepChatView(viewCache.current.lanes, channelId, {
+      laneIds,
+      postThreadIds,
+      messages,
+      decisions,
+      runs,
+    });
+  }, [channelId, decisions, laneIds, messages, postThreadIds, runs, shownFor]);
 
   useEffect(() => {
     void load();

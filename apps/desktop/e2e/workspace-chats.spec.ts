@@ -282,6 +282,101 @@ test("a panel click opens the conversation in the Chats tab and the panel keeps 
   }
 });
 
+test("switching back to a chat tab shows what it showed, without loading lines", async () => {
+  const temp = await createTempWorkspace();
+  let desktop: Awaited<ReturnType<typeof launchDesktopApp>> | null = null;
+
+  try {
+    await seedWorkspaceManifest(temp, "chats-switch-e2e");
+    await writeWorkspaceFiles(temp, [{ path: "notes.md", contents: "# Notes\n" }]);
+    desktop = await launchDesktopApp({ workspace: temp });
+    await openWorkspaceFromFirstRun(desktop.page, temp);
+    const page = desktop.page;
+    await explorerRow(page, "notes.md").click();
+    const notesTab = page.getByTestId(editorTabTestId("notes.md"));
+    await expect(notesTab).toBeVisible();
+
+    const panel = await openChatsView(page);
+    await panel.getByTestId("chats-new-channel").click();
+    await page.getByTestId("chats-new-channel-name").fill("Trip plan");
+    await page.getByTestId("chats-new-channel-type-chat").click();
+    await page.getByTestId("chats-new-channel-submit").click();
+    const channelView = page.locator('[data-testid="chats-channel-view"][data-variant="page"]');
+    await expect(channelView.getByTestId("chats-channel-title")).toHaveText("Trip plan");
+    await channelView.getByTestId("chats-lane-composer").fill("Lane hello");
+    await channelView.getByTestId("chats-lane-composer").press("Enter");
+    await expect(channelView.getByTestId("chats-lane-message-body")).toHaveText("Lane hello");
+    const tripTab = page
+      .getByTestId(editorTabPrefixPattern("tab://chats/channel/", true))
+      .filter({ hasText: "Trip plan" });
+
+    await panel.getByTestId("chats-channel").filter({ hasText: "general" }).click();
+    await expect(channelView.getByTestId("chats-channel-title")).toHaveText("general");
+    await channelView.getByTestId("chats-new-thread-composer").fill("Launch post");
+    await channelView.getByTestId("chats-new-thread-composer").press("Enter");
+    const threadView = page.locator('[data-testid="chats-thread-view"][data-variant="page"]');
+    await threadView.getByTestId("chats-composer").fill("Reply one");
+    await threadView.getByTestId("chats-composer").press("Enter");
+    await expect(threadView.getByTestId("chats-message-body")).toHaveCount(2);
+    const generalTab = page
+      .getByTestId(editorTabPrefixPattern("tab://chats/channel/", true))
+      .filter({ hasText: "Launch post" });
+
+    // Counts loading lines put on the page from now on, shown yet or not.
+    const watchForLoadingLines = () =>
+      page.evaluate(() => {
+        const state = window as unknown as {
+          loadingLines: number;
+          loadingWatch?: MutationObserver;
+        };
+        state.loadingWatch?.disconnect();
+        state.loadingLines = 0;
+        state.loadingWatch = new MutationObserver((records) => {
+          for (const record of records) {
+            for (const node of record.addedNodes) {
+              if (
+                node instanceof Element &&
+                (node.matches(".bg-skeleton") || node.querySelector(".bg-skeleton"))
+              ) {
+                state.loadingLines += 1;
+              }
+            }
+          }
+        });
+        state.loadingWatch.observe(document.body, { childList: true, subtree: true });
+      });
+    const loadingLines = () =>
+      page.evaluate(() => (window as unknown as { loadingLines: number }).loadingLines);
+
+    // An agent-style chat Group: its messages.
+    await watchForLoadingLines();
+    await tripTab.click();
+    await expect(channelView.getByTestId("chats-lane-message-body")).toHaveText("Lane hello");
+    expect(await loadingLines()).toBe(0);
+
+    // A post: its messages.
+    await watchForLoadingLines();
+    await generalTab.click();
+    await expect(threadView.getByTestId("chats-message-body")).toHaveCount(2);
+    expect(await loadingLines()).toBe(0);
+
+    // A Group's posts.
+    await threadView.getByTestId("chats-thread-back").click();
+    await expect(channelView.getByTestId("chats-post-title")).toHaveText("Launch post");
+    await notesTab.click();
+    await expect(channelView).toHaveCount(0);
+    await watchForLoadingLines();
+    await page
+      .getByTestId(editorTabPrefixPattern("tab://chats/channel/", true))
+      .filter({ hasText: "general" })
+      .click();
+    await expect(channelView.getByTestId("chats-post-title")).toHaveText("Launch post");
+    expect(await loadingLines()).toBe(0);
+  } finally {
+    await cleanupDesktopWorkspace(desktop, temp);
+  }
+});
+
 test("About for a Group lists the files its messages mention and opens one", async () => {
   const temp = await createTempWorkspace();
   let desktop: Awaited<ReturnType<typeof launchDesktopApp>> | null = null;

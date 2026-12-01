@@ -15,6 +15,7 @@ import {
   renderView,
 } from "./ChatsView.testHarness";
 import { deferred } from "../../testing/deferred";
+import { emptyChatViewCache } from "./chatViewCache";
 
 describe("ChatsView expand-to-tab", () => {
   it("marks the page variant on the root so the tab surface is testable", async () => {
@@ -164,6 +165,70 @@ describe("ChatsView expand-to-tab", () => {
 
     await waitFor(() => expect(onCloseTab).toHaveBeenCalledOnce());
     expect(onNavChange).not.toHaveBeenCalledWith({ level: "channels" });
+  });
+
+  it("opens a tab switched back to with the Group list and messages it showed, while both read again", async () => {
+    const list = deferred<{ channels: ReturnType<typeof channel>[]; fileThreads: [] }>();
+    bridgeMock.listChatChannels.mockReturnValue(list.promise);
+    bridgeMock.listChatMessages.mockReturnValue(new Promise(() => {}));
+    const viewCache = emptyChatViewCache("workspace-a");
+    viewCache.threads.set("thread-1", {
+      messages: [message({ body: "Shown before" })],
+      decisions: [],
+      attachments: [],
+      runRecords: {},
+    });
+    renderView(vi.fn(), vi.fn(), {
+      variant: "page",
+      initialNav: { level: "thread", channel: channel(), thread: thread() },
+      cachedOverview: {
+        workspaceId: "workspace-a",
+        channels: [channel()],
+        fileThreads: [],
+        shares: null,
+        shareReadFailure: null,
+      },
+      viewCache,
+    });
+
+    expect(screen.getByTestId("chats-thread-view")).toBeTruthy();
+    expect(screen.getByTestId("chats-message-body").textContent).toContain("Shown before");
+    expect(document.querySelector(".bg-skeleton")).toBeNull();
+    // The list reads once, after the post opened, so the open does not drop it.
+    await waitFor(() => expect(bridgeMock.listChatChannels).toHaveBeenCalledOnce());
+    await waitFor(() =>
+      expect(bridgeMock.listChatMessages).toHaveBeenCalledWith({
+        workspaceId: "workspace-a",
+        threadId: "thread-1",
+      }),
+    );
+    await act(async () => list.resolve({ channels: [channel()], fileThreads: [] }));
+    await waitFor(() => expect(bridgeMock.listChatChannelShares).toHaveBeenCalled());
+  });
+
+  it("keeps a restored Group's tab the cached list doesn't hold yet, and opens it once Chats lists it", async () => {
+    const garden = channel({ id: "garden", name: "garden" });
+    bridgeMock.listChatChannels.mockResolvedValue({
+      channels: [channel(), garden],
+      fileThreads: [],
+    });
+    const onCloseTab = vi.fn();
+    renderView(vi.fn(), vi.fn(), {
+      variant: "page",
+      editorTabPath: chatTabPath({ kind: "channel", id: "garden" }),
+      onOpenInTab: vi.fn(),
+      onCloseTab,
+      cachedOverview: {
+        workspaceId: "workspace-a",
+        channels: [channel()],
+        fileThreads: [],
+        shares: null,
+        shareReadFailure: null,
+      },
+    });
+
+    expect((await screen.findByTestId("chats-channel-title")).textContent).toBe("garden");
+    expect(onCloseTab).not.toHaveBeenCalled();
   });
 
   it("keeps a restored Group's tab while Chats cannot list", async () => {

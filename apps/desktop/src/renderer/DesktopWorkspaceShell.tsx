@@ -116,6 +116,7 @@ import {
   type GraphSidebarSnapshot,
   type SidebarPanelCache,
 } from "./shell/sidebarCache";
+import { clearChatViewCache, emptyChatViewCache } from "./workbench/chatViewCache";
 import { ShellTitlebar } from "./shell/ShellTitlebar";
 import { useWorkspaceTrust } from "./useWorkspaceTrust";
 import { RestrictedAgentsBand, TRUST_READ_FAILED_MESSAGE } from "./RestrictedMode";
@@ -8124,6 +8125,10 @@ function WorkspaceShell(props: {
     sidebarCacheRef.current = { workspaceId, cache: emptySidebarPanelCache() };
   }
   const sidebarCache = sidebarCacheRef.current.cache;
+  const chatViewCacheRef = useRef(emptyChatViewCache(workspaceId));
+  if (chatViewCacheRef.current.workspaceId !== workspaceId) {
+    chatViewCacheRef.current = emptyChatViewCache(workspaceId);
+  }
   const cloudSessionRef = useRef<{ key: string | null | undefined; epoch: number }>({
     key: undefined,
     epoch: 0,
@@ -8146,6 +8151,7 @@ function WorkspaceShell(props: {
             epoch: cloudSessionRef.current.epoch + 1,
           };
           clearAccountScopedSidebarCache(sidebarCacheRef.current.cache);
+          clearChatViewCache(chatViewCacheRef.current);
         }
         const epoch = cloudSessionRef.current.epoch;
         setCloudSession((current) => ({
@@ -9774,6 +9780,11 @@ function WorkspaceShell(props: {
                                                             <LazyChatsView
                                                               key={`${workspaceId}:${tabPath}:${chatEditors.get(groupTab.path).generation}:${chatEditors.get(groupTab.path).revision}`}
                                                               {...chatsViewProps}
+                                                              cachedOverview={sidebarCache.chats}
+                                                              onOverviewSnapshot={
+                                                                saveChatsSidebarSnapshot
+                                                              }
+                                                              viewCache={chatViewCacheRef.current}
                                                               onNavChange={
                                                                 chatEditors.get(groupTab.path)
                                                                   .onNavChange
