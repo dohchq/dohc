@@ -828,10 +828,14 @@ export function registerChatsIpcHandlers<
     const channels = await store.listChannels({ workspaceId: workspace.workspaceId });
     operation.assertCurrent();
     return ListChatUnreadResult.parse({
-      chats: channels.map((channel) => ({
-        channelId: channel.id,
-        unreadCount: channel.unreadCount,
-      })),
+      chats: channels
+        .filter((channel) => channel.kind !== "dm")
+        .map((channel) => ({
+          channelId: channel.id,
+          kind: channel.kind,
+          ...(channel.agentId !== undefined ? { agentId: channel.agentId } : {}),
+          unreadCount: channel.unreadCount,
+        })),
     });
   };
 

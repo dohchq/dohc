@@ -2847,3 +2847,58 @@ it("IPC, CLI and MCP share Links, cursors, omissions and conversation admission"
     h.invoke("desktop:chat-links", { workspaceId: "other", channelWireId: "wire" }),
   ).rejects.toThrow();
 });
+
+it("listChatUnread returns channel kinds and agent ids while dropping legacy dm rows", async () => {
+  const h = fixture();
+  h.storeMethods.listChannels.mockResolvedValue([
+    {
+      id: "group-1",
+      workspaceId: "workspace",
+      name: "General",
+      slug: "general",
+      kind: "channel",
+      type: "posts",
+      purpose: "",
+      createdAtMs: 1,
+      updatedAtMs: 1,
+      threadCount: 1,
+      unreadCount: 2,
+    },
+    {
+      id: "agent-1",
+      workspaceId: "workspace",
+      name: "Nova",
+      slug: "agent-nova",
+      kind: "agent",
+      agentId: "nova",
+      type: "chat",
+      purpose: "",
+      createdAtMs: 2,
+      updatedAtMs: 2,
+      threadCount: 1,
+      unreadCount: 3,
+    },
+    {
+      id: "legacy-dm",
+      workspaceId: "workspace",
+      name: "Alice",
+      slug: "dm-alice",
+      kind: "dm",
+      type: "chat",
+      purpose: "",
+      createdAtMs: 3,
+      updatedAtMs: 3,
+      threadCount: 1,
+      unreadCount: 7,
+    },
+  ]);
+
+  await expect(
+    h.invoke(chatOperations.listChatUnread.channel, { workspaceId: "workspace" }),
+  ).resolves.toEqual({
+    chats: [
+      { channelId: "group-1", kind: "channel", unreadCount: 2 },
+      { channelId: "agent-1", kind: "agent", agentId: "nova", unreadCount: 3 },
+    ],
+  });
+});

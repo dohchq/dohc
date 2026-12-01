@@ -1,6 +1,11 @@
-import type { ActorPresentation, ChatChannelRecord } from "../../ipc/bridgeContract";
+import type {
+  ActorPresentation,
+  ChatChannelRecord,
+  ListChatUnreadResult,
+} from "../../ipc/bridgeContract";
 import { DEFAULT_AGENT_ID, type Agent } from "../../settings/userSettings";
 import { goneAgentPresentation } from "./actorPresentation";
+import { isPersonalAgentId } from "./chosenColors";
 
 export type SettingsAgent = Pick<Agent, "id" | "name" | "hue">;
 
@@ -52,4 +57,42 @@ export function orderAgentChats<T extends Pick<ChatChannelRecord, "kind" | "agen
   const chats = channels.filter((channel) => channel.kind === "agent");
   const listed = agents.flatMap((agent) => chats.filter((channel) => channel.agentId === agent.id));
   return [...listed, ...chats.filter((channel) => !listed.includes(channel))];
+}
+
+export type ChatUnreadRow = ListChatUnreadResult["chats"][number];
+
+export interface ActiveChatFilter {
+  hasSettings: boolean;
+  settingsAgents: readonly Pick<SettingsAgent, "id">[];
+  personalRosterHolds: (agentId: string) => boolean | null;
+}
+
+export function isAgentChatRemoved(
+  channel: { agentId?: string },
+  filter: ActiveChatFilter,
+): boolean {
+  if (channel.agentId !== undefined && isPersonalAgentId(channel.agentId)) {
+    return filter.personalRosterHolds(channel.agentId) === false;
+  }
+  return filter.hasSettings && !filter.settingsAgents.some((a) => a.id === channel.agentId);
+}
+
+export function countActiveChatUnreads(
+  chats: readonly ChatUnreadRow[],
+  filter: ActiveChatFilter & {
+    archivedIds: ReadonlySet<string>;
+    inJoinedWorkspace: boolean;
+    joinedEnded: boolean;
+  },
+): number {
+  let total = 0;
+  for (const chat of chats) {
+    if (chat.unreadCount <= 0 || filter.archivedIds.has(chat.channelId)) continue;
+    const active =
+      chat.kind === "channel"
+        ? !filter.joinedEnded
+        : !filter.inJoinedWorkspace && !isAgentChatRemoved(chat, filter);
+    if (active) total += chat.unreadCount;
+  }
+  return total;
 }

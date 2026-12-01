@@ -10,12 +10,27 @@ function RailGlyph(props: { Icon: LucideIcon }) {
   return <props.Icon size={18} strokeWidth={1.9} aria-hidden />;
 }
 
+// Compact count pill for rail icons (Chats, Notices); the button's aria-label holds the exact count.
+export function RailCountBadge(props: { count: number; testId?: string }) {
+  if (props.count <= 0) return null;
+  return (
+    <span
+      data-testid={props.testId}
+      aria-hidden
+      className="pointer-events-none absolute right-px top-px inline-flex h-3.5 min-w-3.5 items-center justify-center rounded-full bg-ink px-1 text-[10px] font-semibold leading-none tabular-nums text-bg"
+    >
+      {props.count > 9 ? "9+" : props.count}
+    </span>
+  );
+}
+
 function RailButton(props: {
   label: string;
   title?: string;
   testId: string;
   active?: boolean;
   badge?: "danger" | "success";
+  count?: number;
   onClick?: () => void;
   onPoint?: () => void;
   onContextMenu?: () => void;
@@ -33,7 +48,9 @@ function RailButton(props: {
   const content = (
     <>
       {props.icon}
-      {props.badge ? (
+      {props.count && props.count > 0 ? (
+        <RailCountBadge count={props.count} testId={`${props.testId}-count`} />
+      ) : props.badge ? (
         <span
           aria-hidden
           className={`absolute right-1 top-1 h-1.5 w-1.5 rounded-full ${
@@ -90,6 +107,7 @@ export function ActivityBar(props: {
   activeView: ActivityViewId;
   sidebarVisible: boolean;
   hasConflict: boolean;
+  chatsUnreadCount?: number;
   // Apps pinned in this workspace, after dohc's own views.
   pinnedApps?: readonly PinnedApp[];
   onPinnedAppMenu?: (appRoot: string) => void;
@@ -123,7 +141,9 @@ export function ActivityBar(props: {
       >
         {props.views.map((view) => {
           const active = props.sidebarVisible && props.activeView === view;
-          const label = VIEW_IDENTITY[view].label;
+          const baseLabel = VIEW_IDENTITY[view].label;
+          const count = view === "chats" ? (props.chatsUnreadCount ?? 0) : 0;
+          const label = count > 0 ? `${baseLabel}, ${count} unread` : baseLabel;
           return (
             <RailButton
               key={view}
@@ -132,6 +152,7 @@ export function ActivityBar(props: {
               title={active ? `${label} (${sidebarKey})` : label}
               // The rail reflects a collapsed panel: no active mark while hidden.
               active={active}
+              count={count}
               badge={
                 !conflictOnSharing && view === "explorer" && props.hasConflict
                   ? "danger"

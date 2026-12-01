@@ -32,7 +32,12 @@ import {
 } from "./GroupSettingsDialog";
 import type { GroupRuleLevel } from "@dohc/security-contract/workspace-members";
 import { emailKey, isEmail } from "./memberPicker";
-import { agentChatIdentity, orderAgentChats, withListedAgent } from "./agentChat";
+import {
+  agentChatIdentity,
+  isAgentChatRemoved,
+  orderAgentChats,
+  withListedAgent,
+} from "./agentChat";
 import { AgentThreadLines } from "./AgentThreadLines";
 import { ChatLane } from "./ChatLane";
 import { focusMessage, TARGET_FLASH_MS } from "./landOnMessage";
@@ -124,7 +129,7 @@ import {
   usePersonalAgentNames,
   type ChatReactionControls,
 } from "./chatMessages";
-import { isPersonalAgentId, personalRosterHolds } from "./chosenColors";
+import { personalRosterHolds } from "./chosenColors";
 import {
   MentionComposer,
   type AddMessageFiles,
@@ -3396,10 +3401,11 @@ export function ChatsView(props: {
   // when an agent with its id is added again.
   const agentRemoved = useCallback(
     (channel: Pick<ChatChannelRecord, "agentId">) =>
-      channel.agentId !== undefined && isPersonalAgentId(channel.agentId)
-        ? personalRosterHolds(channel.agentId) === false
-        : props.userSettings != null &&
-          !settingsAgents.some((agent) => agent.id === channel.agentId),
+      isAgentChatRemoved(channel, {
+        hasSettings: props.userSettings != null,
+        settingsAgents,
+        personalRosterHolds,
+      }),
     // The roster changes outside these values; its version follows it.
     [props.userSettings, settingsAgents, personalNames],
   );
