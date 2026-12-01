@@ -1,19 +1,12 @@
-import { Layers, MessagesSquare, Newspaper, TriangleAlert, type LucideIcon } from "lucide-react";
+import { TriangleAlert } from "lucide-react";
 import { useEffect, useId, useRef, useState } from "react";
 import type { GroupRuleLevel, MemberLevel } from "@dohc/security-contract/workspace-members";
 import { Overlay } from "../Overlay";
 import { GroupAccessPicker } from "./GroupSettingsDialog";
-import { PrimaryButton, SecondaryButton } from "../ui/controls";
-import { useRadioGroup } from "../ui/SegmentedControl";
+import { FieldError, PrimaryButton, SecondaryButton } from "../ui/controls";
 import { isComposingKey } from "../ui/keys";
 
 export type GroupType = "chat" | "posts" | "both";
-
-const TYPES: ReadonlyArray<{ value: GroupType; label: string; line: string; icon: LucideIcon }> = [
-  { value: "chat", label: "Chat", line: "One conversation, with threads.", icon: MessagesSquare },
-  { value: "posts", label: "Posts", line: "Topics, each with its replies.", icon: Newspaper },
-  { value: "both", label: "Both", line: "Posts and a chat in one Group.", icon: Layers },
-];
 
 /**
  * Whether New group offers the Members picker: the member level when it can,
@@ -25,26 +18,19 @@ export type NewGroupAccess = { memberLevel: MemberLevel } | "offline" | null;
 const FIELD =
   "w-full rounded-md border border-line bg-bg px-2.5 py-1.5 text-[13px] text-ink placeholder:text-subtle aria-invalid:border-danger aria-invalid:focus:border-danger! aria-invalid:focus:shadow-[inset_0_-1px_0_var(--dohc-danger)]!";
 
-// Name a group, say what it's for, and pick how people talk in it. A failed
-// create stays in the dialog with what was typed, and says why above Create.
 export function NewGroupDialog(props: {
-  // Resolves to null once the group exists, or to why it couldn't be made.
-  // `level` is set only when the person picked one.
   onCreate: (input: {
     name: string;
     type: GroupType;
     purpose: string;
     level?: GroupRuleLevel;
   }) => Promise<string | null>;
-  // Read once on open. Absent, or until it answers, New group has no picker.
   access?: () => Promise<NewGroupAccess>;
   onClose: () => void;
 }) {
   const [name, setName] = useState("");
   const [purpose, setPurpose] = useState("");
-  const [type, setType] = useState<GroupType>("chat");
   const [access, setAccess] = useState<NewGroupAccess>(null);
-  // Null follows the member level.
   const [level, setLevel] = useState<GroupRuleLevel | null>(null);
   const accessRef = useRef(props.access);
   useEffect(() => {
@@ -66,7 +52,6 @@ export function NewGroupDialog(props: {
   const [busy, setBusy] = useState(false);
   const busyRef = useRef(false);
   const nameRef = useRef<HTMLInputElement | null>(null);
-  const group = useRadioGroup({ value: type, options: TYPES, onChange: setType, disabled: busy });
   const id = useId();
   const named = name.trim().length > 0;
 
@@ -83,7 +68,7 @@ export function NewGroupDialog(props: {
     try {
       const failed = await props.onCreate({
         name: name.trim(),
-        type,
+        type: "both",
         purpose: purpose.trim(),
         ...(level !== null && access !== null && access !== "offline" ? { level } : {}),
       });
@@ -110,8 +95,6 @@ export function NewGroupDialog(props: {
           event.preventDefault();
           void create();
         }}
-        // Enter creates from any field or card. A disabled Create would
-        // swallow it, and an empty name should say what's missing.
         onKeyDown={(event) => {
           const { target } = event;
           const field =
@@ -148,13 +131,9 @@ export function NewGroupDialog(props: {
               className={FIELD}
             />
             {nameMissing && !named ? (
-              <p
-                id={`${id}-name-error`}
-                data-testid="chats-new-channel-name-error"
-                className="m-0 text-[12px] text-danger"
-              >
+              <FieldError id={`${id}-name-error`} testId="chats-new-channel-name-error">
                 Give the Group a name.
-              </p>
+              </FieldError>
             ) : null}
           </div>
           <div className="flex flex-col gap-2">
@@ -170,57 +149,6 @@ export function NewGroupDialog(props: {
               onChange={(event) => setPurpose(event.target.value)}
               className={FIELD}
             />
-          </div>
-          <div className="flex flex-col gap-2">
-            <span id={`${id}-type`} className="dohc-section-label">
-              How people talk
-            </span>
-            <div
-              role="radiogroup"
-              aria-labelledby={`${id}-type`}
-              onKeyDown={group.onKeyDown}
-              className="grid grid-cols-3 gap-2"
-            >
-              {TYPES.map((option, index) => {
-                const checked = type === option.value;
-                const Icon = option.icon;
-                return (
-                  <button
-                    key={option.value}
-                    {...group.radio(index)}
-                    data-testid={`chats-new-channel-type-${option.value}`}
-                    aria-labelledby={`${id}-type-${option.value}-label`}
-                    aria-describedby={`${id}-type-${option.value}`}
-                    className={`flex flex-col items-start gap-2 rounded-lg border p-3 text-left transition-colors duration-75 disabled:opacity-60 ${
-                      checked
-                        ? "border-accent bg-selected text-ink ring-1 ring-accent"
-                        : "border-line text-muted hover:bg-hover hover:text-ink"
-                    }`}
-                  >
-                    <Icon
-                      size={16}
-                      strokeWidth={1.9}
-                      aria-hidden
-                      className={checked ? "text-accent" : ""}
-                    />
-                    <span className="flex flex-col gap-1">
-                      <span
-                        id={`${id}-type-${option.value}-label`}
-                        className="text-[13px] font-medium text-ink"
-                      >
-                        {option.label}
-                      </span>
-                      <span
-                        id={`${id}-type-${option.value}`}
-                        className="text-[12px] leading-4 text-muted"
-                      >
-                        {option.line}
-                      </span>
-                    </span>
-                  </button>
-                );
-              })}
-            </div>
           </div>
           {access !== null ? (
             <div data-testid="chats-new-channel-access" className="flex flex-col gap-2">
@@ -264,7 +192,7 @@ export function NewGroupDialog(props: {
               Cancel
             </SecondaryButton>
             <PrimaryButton type="submit" data-testid="chats-new-channel-submit" disabled={busy}>
-              Create Group
+              {busy ? "Creating…" : "Create Group"}
             </PrimaryButton>
           </div>
         </div>

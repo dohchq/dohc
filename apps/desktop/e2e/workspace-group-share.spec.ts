@@ -91,7 +91,6 @@ test("@two-client a group shares its channel and folder together, and both sides
     await owner.page.getByTestId("chats-new-channel").click();
     await owner.page.getByTestId("chats-new-channel-name").fill("Launch team");
     await owner.page.getByTestId("chats-new-channel-purpose").fill("Ship the launch.");
-    await owner.page.getByTestId("chats-new-channel-type-both").click();
     await owner.page.getByTestId("chats-new-channel-submit").click();
     await expect(owner.page.getByTestId("chats-channel-view")).toBeVisible();
     await expect(owner.page.getByTestId("chats-channel-title")).toHaveText("Launch team");

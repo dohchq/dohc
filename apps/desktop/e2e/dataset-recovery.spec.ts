@@ -50,6 +50,7 @@ test("@dataset-recovery owner exports and restores records, files, history, and 
     await create.getByLabel("Field name", { exact: true }).last().fill("Receipt");
     await create.getByLabel("Field type", { exact: true }).last().selectOption("attachment");
     // A table's new row takes no file. Requiring the file takes New record to the panel, where one create carries it.
+    await create.getByRole("button", { name: "Rules for Receipt" }).click();
     await create.getByLabel("Require Receipt").check();
     await create.getByTestId("new-collection-create").click();
     await expect(create).toBeHidden();

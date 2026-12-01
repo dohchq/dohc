@@ -359,7 +359,6 @@ test("@two-client a member opens the workspace from Sharing and keeps a readable
     await openChatsView(page);
     await page.getByTestId("chats-new-channel").click();
     await page.getByTestId("chats-new-channel-name").fill("Launch team");
-    await page.getByTestId("chats-new-channel-type-both").click();
     await page.getByTestId("chats-new-channel-submit").click();
     await expect(page.getByTestId("chats-channel-title")).toHaveText("Launch team");
     await page.getByTestId("chats-new-thread-composer").fill("Kickoff: read the plan.");
@@ -652,7 +651,6 @@ test("@two-client a member posts in a Group, follows a level change, and sees an
     await openChatsView(page);
     await page.getByTestId("chats-new-channel").click();
     await page.getByTestId("chats-new-channel-name").fill("Launch team");
-    await page.getByTestId("chats-new-channel-type-both").click();
     await page.getByTestId("chats-new-channel-submit").click();
     await expect(page.getByTestId("chats-channel-title")).toHaveText("Launch team");
     await page.getByTestId("chats-new-thread-composer").fill("Kickoff: read the plan.");
@@ -1055,7 +1053,6 @@ test("@two-client a member mentions the owner, the owner replies, and each Notic
     await openChatsView(page);
     await page.getByTestId("chats-new-channel").click();
     await page.getByTestId("chats-new-channel-name").fill("Events");
-    await page.getByTestId("chats-new-channel-type-both").click();
     await page.getByTestId("chats-new-channel-submit").click();
     await expect(page.getByTestId("chats-channel-title")).toHaveText("Events");
     await page.getByTestId("chats-new-thread-composer").fill("Fundraiser: who checks the budget?");

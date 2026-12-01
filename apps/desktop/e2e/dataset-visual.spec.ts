@@ -49,6 +49,7 @@ for (const theme of ["light", "dark"] as const) {
       const create = page.getByTestId("new-collection-dialog");
       await expect(create.getByLabel("Collection name")).toBeFocused();
       await create.getByLabel("Collection name").fill("Tournament");
+      await create.getByRole("button", { name: "Rules for Name" }).click();
       await create.getByLabel("Require Name").check();
       for (const [index, name, type] of [
         [1, "Status", "select"],

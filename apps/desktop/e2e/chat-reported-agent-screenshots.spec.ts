@@ -215,7 +215,6 @@ test("@ui-audit reported agents in feeds, replies, and run details", async () =>
     await expect(page.getByTestId("chats-my-agent")).toHaveCount(1);
     await page.getByTestId("chats-new-channel").click();
     await page.getByTestId("chats-new-channel-name").fill(GROUP);
-    await page.getByTestId("chats-new-channel-type-posts").click();
     await page.getByTestId("chats-new-channel-name").press("Enter");
     await expect(main.getByTestId("chats-channel-title")).toHaveText(GROUP);
     await waitForCliEndpoint(temp.homeDir);

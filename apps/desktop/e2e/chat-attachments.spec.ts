@@ -80,7 +80,6 @@ test("a Group chat takes pasted, dropped and picked files, and shows a sent pict
     await openChatsView(page);
     await page.getByTestId("chats-new-channel").click();
     await page.getByTestId("chats-new-channel-name").fill("Trip plan");
-    await page.getByTestId("chats-new-channel-type-both").click();
     await page.getByTestId("chats-new-channel-submit").click();
     const channelView = page.locator('[data-testid="chats-channel-view"][data-variant="page"]');
     await expect(channelView.getByTestId("chats-channel-title")).toHaveText("Trip plan");

@@ -44,6 +44,7 @@ test("@dataset-collection owner creates a Collection and form, submits, edits, a
     );
     const dialog = page.getByTestId("new-collection-dialog");
     await dialog.getByLabel("Collection name").fill("Registrations");
+    await dialog.getByRole("button", { name: "Rules for Name" }).click();
     await dialog.getByLabel("Require Name").check();
     await dialog.getByTestId("new-collection-create").click();
     await expect(dialog).toBeHidden();
