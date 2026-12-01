@@ -5,13 +5,12 @@ use budget::Budget;
 pub(crate) fn read_native_accepted_in(
     conn: &Connection,
     key: &DocKey,
-    native: Option<NativeAccepted>,
     remaining: &mut usize,
 ) -> Result<Option<(LiveObjectBinding, String, crate::Ydoc)>, ApplicationError> {
     let mut budget = Budget {
         remaining: *remaining,
     };
-    let result = native_accepted(conn, key, native, &mut budget);
+    let result = native_accepted(conn, key, &mut budget);
     *remaining = budget.remaining;
     result.map(|read| read.map(|(held, doc)| (held.binding, held.namespace, doc)))
 }
@@ -67,14 +66,9 @@ fn applied_cursor(
 fn native_accepted(
     conn: &Connection,
     key: &DocKey,
-    native: Option<NativeAccepted>,
     budget: &mut Budget,
 ) -> Result<Option<(Registration, crate::Ydoc)>, ApplicationError> {
-    let native = match native {
-        None => native_head(conn, key, budget)?,
-        native => native,
-    };
-    let Some(NativeAccepted { held, through }) = native else {
+    let Some((held, through)) = native_head(conn, key, budget)? else {
         return Ok(None);
     };
     let history = accepted_history::read_inner(
@@ -87,27 +81,21 @@ fn native_accepted(
     Ok(Some((held, history.doc)))
 }
 
-/// A registration and its latest applied cursor, before any rebuild.
-pub(crate) struct NativeAccepted {
-    held: Registration,
-    through: i64,
-}
-
 fn native_head(
     conn: &Connection,
     key: &DocKey,
     budget: &mut Budget,
-) -> Result<Option<NativeAccepted>, ApplicationError> {
+) -> Result<Option<(Registration, i64)>, ApplicationError> {
     let Some(held) = registration_in(conn, key, budget)? else {
         return Ok(None);
     };
     current_in(conn, &held, budget)?;
     let through =
         settlement::latest_receipt_in(conn, &held, budget)?.map_or(0, |r| r.journal_cursor);
-    Ok(Some(NativeAccepted { held, through }))
+    Ok(Some((held, through)))
 }
 
-/// Proves a reference by accepted records alone, or hands over the read to rebuild.
+/// Whether accepted records alone prove a reference, before any rebuild.
 pub(crate) fn prove_native_in(
     conn: &Connection,
     key: &DocKey,
@@ -116,22 +104,22 @@ pub(crate) fn prove_native_in(
     update: bool,
     digest: &str,
     remaining: &mut usize,
-) -> Result<Result<bool, NativeAccepted>, ApplicationError> {
+) -> Result<bool, ApplicationError> {
     let mut budget = Budget {
         remaining: *remaining,
     };
-    let result = (|| -> Result<Result<bool, NativeAccepted>, ApplicationError> {
-        let native = native_head(conn, key, &mut budget)?.ok_or(ApplicationError::Conflict)?;
-        let (held, through) = (&native.held, native.through);
-        let c = accepted_history::checkpoint(conn, held, through, &mut budget, false)?;
+    let result = (|| -> Result<bool, ApplicationError> {
+        let (held, through) =
+            native_head(conn, key, &mut budget)?.ok_or(ApplicationError::Conflict)?;
+        let c = accepted_history::checkpoint(conn, &held, through, &mut budget, false)?;
         let (b, ns) = (&held.binding, &held.namespace);
         if b.current_path != path || lineage.is_some_and(|id| id != b.lineage_claim_id) {
-            return Ok(Ok(false));
+            return Ok(false);
         }
         let binding = serde_json::to_string(b).map_err(|_| ApplicationError::Corrupt)?;
-        let [n, w, v, o, l] = accepted_history::parameters(held);
+        let [n, w, v, o, l] = accepted_history::parameters(&held);
         let p = params![n, w, v, o, l, digest, binding, c.event_count, through];
-        let proved = if update {
+        Ok(if update {
             let before = budget.remaining;
             let sql = format!("SELECT coalesce((SELECT length(CAST(metadata_json AS BLOB)) FROM live_accepted_updates WHERE relay_database_namespace=?1 AND workspace_id=?2 AND main_version_id=?3 AND object_id=?4 AND lineage_claim_id=?5 AND event_count>?8 AND event_count<=?8+{} AND +journal_cursor<=?9 AND update_sha256=?6 AND json_extract(metadata_json,'$.accepted.receipt.updateDigest')=?6 AND json_extract(metadata_json,'$.accepted.receipt.journalCursor')=journal_cursor ORDER BY event_count DESC LIMIT 1),0)", accepted_history::CHECKPOINT_EVENTS);
             charge_sql(conn, &mut budget, &sql, p)?;
@@ -142,11 +130,7 @@ pub(crate) fn prove_native_in(
                 || base_projects(conn, &mut budget, &b.lineage_claim_id, digest).unwrap_or(false)
                 || adoption_contains_predecessor_in(conn, key, ns, b, digest, &mut budget.remaining)
                     .unwrap_or(false)
-        };
-        if proved {
-            return Ok(Ok(true));
-        }
-        Ok(Err(native))
+        })
     })();
     *remaining = budget.remaining;
     result

@@ -412,7 +412,7 @@ mod tests {
         f.store
             .read_with(|conn| {
                 let mut remaining = usize::MAX;
-                read_native_accepted_in(conn, &f.key, None, &mut remaining)?.unwrap();
+                read_native_accepted_in(conn, &f.key, &mut remaining)?.unwrap();
                 let rebuild = usize::MAX - remaining;
                 for digest in [&base, &handover] {
                     let mut remaining = rebuild - 1;

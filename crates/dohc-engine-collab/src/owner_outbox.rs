@@ -586,7 +586,7 @@ fn native_refusal_checkpoint_in_tx(
     let key = draft::key(binding)?;
     let mut remaining = crate::limits::MAX_YDOC_UPDATE_BYTES;
     let (active, namespace, accepted) =
-        crate::live_update_application::read_native_accepted_in(tx, &key, None, &mut remaining)
+        crate::live_update_application::read_native_accepted_in(tx, &key, &mut remaining)
             .map_err(|_| OwnerOutboxError::ParentMismatch)?
             .ok_or(OwnerOutboxError::NotFound)?;
     if active != *binding {

@@ -28,7 +28,7 @@ mod accepted_history;
 mod publication;
 pub(crate) use publication::{
     adoption_contains_predecessor_in, prove_native_in, read_native_accepted_cut_in,
-    read_native_accepted_in, read_native_applied_cursor_in, NativeAccepted,
+    read_native_accepted_in, read_native_applied_cursor_in,
 };
 mod ack_read;
 pub mod passive;
