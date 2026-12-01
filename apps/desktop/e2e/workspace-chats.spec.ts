@@ -287,7 +287,16 @@ test("switching back to a chat tab shows what it showed, without loading lines",
   let desktop: Awaited<ReturnType<typeof launchDesktopApp>> | null = null;
 
   try {
-    await seedWorkspaceManifest(temp, "chats-switch-e2e");
+    const workspaceId = "chats-switch-e2e";
+    await seedWorkspaceManifest(temp, workspaceId);
+    await seedThroughDaemon({ workspaceId, rootPath: temp.rootPath }, async ({ chats }) => {
+      await chats.ensureGeneralChannel({ workspaceId });
+      await chats.createChannel({
+        workspaceId,
+        name: "Trip plan",
+        type: "chat",
+      });
+    });
     await writeWorkspaceFiles(temp, [{ path: "notes.md", contents: "# Notes\n" }]);
     desktop = await launchDesktopApp({ workspace: temp });
     await openWorkspaceFromFirstRun(desktop.page, temp);
@@ -297,12 +306,9 @@ test("switching back to a chat tab shows what it showed, without loading lines",
     await expect(notesTab).toBeVisible();
 
     const panel = await openChatsView(page);
-    await panel.getByTestId("chats-new-channel").click();
-    await page.getByTestId("chats-new-channel-name").fill("Trip plan");
-    await page.getByTestId("chats-new-channel-submit").click();
+    await panel.getByTestId("chats-channel").filter({ hasText: "Trip plan" }).click();
     const channelView = page.locator('[data-testid="chats-channel-view"][data-variant="page"]');
     await expect(channelView.getByTestId("chats-channel-title")).toHaveText("Trip plan");
-    await channelView.getByTestId("chats-group-lane-chat").click();
     await channelView.getByTestId("chats-lane-composer").fill("Lane hello");
     await channelView.getByTestId("chats-lane-composer").press("Enter");
     await expect(channelView.getByTestId("chats-lane-message-body")).toHaveText("Lane hello");
@@ -348,10 +354,9 @@ test("switching back to a chat tab shows what it showed, without loading lines",
     const loadingLines = () =>
       page.evaluate(() => (window as unknown as { loadingLines: number }).loadingLines);
 
-    // Switching back to the Group and its Chat lane shows cached messages with no loading lines.
+    // An agent-style chat Group: its messages.
     await watchForLoadingLines();
     await tripTab.click();
-    await channelView.getByTestId("chats-group-lane-chat").click();
     await expect(channelView.getByTestId("chats-lane-message-body")).toHaveText("Lane hello");
     expect(await loadingLines()).toBe(0);
 
