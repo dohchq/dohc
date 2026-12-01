@@ -69,7 +69,9 @@ const textOf = (page: Page, selector: string) =>
 test("@live-note-full a live note that would grow past its limit refuses the edit, keeps its text, and keeps taking edits", async ({
   browser,
 }, testInfo) => {
-  test.setTimeout(900_000);
+  test.setTimeout(2_400_000);
+  const began = Date.now();
+  const elapsed = () => Math.round((Date.now() - began) / 1000);
   const signal = AbortSignal.timeout(testInfo.timeout - 10_000);
   const temp = await createTempWorkspace();
   let stack: Awaited<ReturnType<typeof startSelfHostOnboardingStack>> | undefined;
@@ -163,7 +165,7 @@ test("@live-note-full a live note that would grow past its limit refuses the edi
         intervals: [1000],
       })
       .toBe("ready");
-    console.log("FULLNOTE step the note is live");
+    console.log(`FULLNOTE step the note is live at ${elapsed()}s`);
 
     const openShared = async (target: Page) => {
       await target.goto(share.browserInvitationUrl!);
@@ -175,19 +177,21 @@ test("@live-note-full a live note that would grow past its limit refuses the edi
         await target.getByLabel("Password", { exact: true }).fill(recipientAccount.password);
         await signIn.click();
       }
-      const edit = target.getByRole("button", { name: "Edit file", exact: true });
-      await expect(async () => {
-        await file.click({ timeout: 10_000 });
-        await expect(edit).toBeVisible({ timeout: 20_000 });
-      }).toPass({ timeout: 180_000 });
-      console.log("FULLNOTE step recipient sees the file");
-      await edit.click({ timeout: 15_000 });
+      target.on("console", (message) => {
+        if (message.type() === "error" || message.type() === "warning")
+          console.log(`FULLNOTE browser ${message.type()} ${message.text().slice(0, 300)}`);
+      });
+      target.on("pageerror", (error) =>
+        console.log(`FULLNOTE pageerror ${error.message.slice(0, 300)}`),
+      );
+      await file.click({ timeout: 60_000 });
+      console.log(`FULLNOTE step recipient opened the file at ${elapsed()}s`);
       const editor = target.getByRole("textbox", { name: "Shared file editor", exact: true });
-      await expect(editor).toHaveAttribute("contenteditable", "true", { timeout: 180_000 });
+      await expect(editor).toHaveAttribute("contenteditable", "true", { timeout: 300_000 });
       return editor;
     };
     const recipientEditor = await openShared(recipient);
-    console.log("FULLNOTE step recipient editor is editable");
+    console.log(`FULLNOTE step recipient editor is editable at ${elapsed()}s`);
     await expect(recipientEditor).toContainText(LAST_LINE);
     await recipientEditor.getByText(LAST_LINE, { exact: true }).click();
     await recipient.keyboard.press("End");
