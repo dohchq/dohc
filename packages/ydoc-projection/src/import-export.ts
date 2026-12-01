@@ -356,6 +356,16 @@ function sourceText(source: string): string {
 // A `<` or `>` the file holds, in raw HTML or text, is no tag the serializer
 // wrote, so it opens and closes no tag span. Tiptap reads `&lt;` and `&gt;`
 // as the only `<` and `>` left, and those are the ones that do.
+function writtenNeighbours(text: string): string {
+  return text.replace(/&#x([0-9A-F]{1,5});/gu, (reference, hex: string) => {
+    const code = Number.parseInt(hex, 16);
+    const character = String.fromCodePoint(code);
+    return (BLOCK_ESCAPE_CODES.has(code) && code !== 13) || /^[\p{L}\p{N}\p{M}]$/u.test(character)
+      ? character
+      : reference;
+  });
+}
+
 function fileAngles(text: string): string {
   const replaced = text.replaceAll("<", rawHtmlMarkup.lt).replaceAll(">", rawHtmlMarkup.gt);
   rawHtmlMarkup.used ||= replaced !== text;
@@ -523,7 +533,7 @@ const markdownParser = new Marked({
     },
     inlineText(src) {
       const token = Tokenizer.prototype.inlineText.call(this, src);
-      if (token) token.text = fileAngles(token.text);
+      if (token) token.text = fileAngles(writtenNeighbours(token.text));
       return token;
     },
   },

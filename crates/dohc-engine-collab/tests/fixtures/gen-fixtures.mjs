@@ -1497,6 +1497,34 @@ const RICHDOC_PROJECTION_CASES = [
         paragraph([xmlRuns([["a\\", { link: linkAttrs("x") }]])]),
       ]),
   },
+  {
+    name: "punctuation-bounded-marks",
+    makeDoc: () =>
+      directRichdoc(
+        [
+          [["a!", { bold: {} }], ["b"]],
+          [["a"], ["!", { bold: {} }]],
+          [["a*"], ["!", { bold: {} }]],
+          [["!", { bold: {} }], ["*a"]],
+          [["a!", { italic: {} }], ["b"]],
+          [["a!", { strike: {} }], ["b"]],
+          [["a"], ["!b", { strike: {} }]],
+          [["a!", { bold: {} }], [" x"]],
+          [["x "], ["!", { bold: {} }]],
+          [["a`"], ["!", { bold: {} }], ["`"]],
+          [["a=="], ["!", { bold: {} }], ["=="]],
+          [["a!", { bold: {} }], ["b"], ["!c", { bold: {} }]],
+          [["!", { bold: {} }], ["~x"]],
+          [["á"], ["!", { bold: {} }]],
+          [["\u{1D518}"], ["!", { bold: {} }]],
+          [["a\\", { bold: {} }], ["b"]],
+          [["x*"], ["a", { bold: {} }], ["b"]],
+          [["a"], ["*b", { bold: {} }]],
+          [["b*", { bold: {} }], ["a"]],
+          [["a!", { bold: {}, link: linkAttrs("x") }], ["b"]],
+        ].map((runs) => paragraph([xmlRuns(runs)])),
+      ),
+  },
 ];
 
 function makeRichdocProjection(index, fixture) {
