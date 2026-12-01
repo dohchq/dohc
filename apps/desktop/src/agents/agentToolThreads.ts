@@ -285,6 +285,7 @@ function openCodeThreads(
     if (
       !ToolSessionId.safeParse(row.id).success ||
       typeof row.directory !== "string" ||
+      !row.directory ||
       typeof row.time_updated !== "number" ||
       !forms.has(folded(row.directory)) ||
       (startedInTool && (row.permission !== null || row.workspace_id !== null))

@@ -69,6 +69,12 @@ export function ownFlagsProblem(profile: {
     return "Its flags can only be --model, --variant, and --thinking.";
   if (profile.tool === "opencode" && /^(-m|--model|--variant)$/u.test(flags.at(-1) ?? ""))
     return "Its last flag needs a value after it.";
+  // OpenCode reads a repeated flag as a list, and a run then fails.
+  const names = flags
+    .filter((flag) => flag.startsWith("-"))
+    .map((flag) => flag.split("=")[0]!.replace(/^-m$/u, "--model"));
+  if (profile.tool === "opencode" && new Set(names).size < names.length)
+    return "Each of its flags can appear only once.";
   return null;
 }
 

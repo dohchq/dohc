@@ -76,6 +76,13 @@ describe("agent launch profiles", () => {
     expect(ownFlagsProblem({ tool: "opencode", arguments: ["--thinking", "--model"] })).toBe(
       "Its last flag needs a value after it.",
     );
+    for (const flags of [
+      ["--model", "a/b", "--model", "c/d"],
+      ["-m", "a/b", "--model=c/d"],
+    ])
+      expect(ownFlagsProblem({ tool: "opencode", arguments: flags })).toBe(
+        "Each of its flags can appear only once.",
+      );
     expect(
       AgentLaunchProfile.safeParse({
         tool: "opencode",

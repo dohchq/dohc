@@ -1031,10 +1031,12 @@ describe("OpenCode runs", () => {
   it("keeps an OpenCode config path the workspace would supply out of the run", async () => {
     vi.stubEnv("OPENCODE_CONFIG", "opencode.json");
     vi.stubEnv("OPENCODE_CONFIG_DIR", "/home/me/.config/opencode");
+    vi.stubEnv("XDG_CONFIG_HOME", "config");
     try {
       const { calls, spawn } = await runnerFixture("linux");
       await spawn("", () => undefined, opencode, "all");
       expect(calls[0]!.options.env.OPENCODE_CONFIG).toBeUndefined();
+      expect(calls[0]!.options.env.XDG_CONFIG_HOME).toBeUndefined();
       expect(calls[0]!.options.env.OPENCODE_CONFIG_DIR).toBe("/home/me/.config/opencode");
     } finally {
       vi.unstubAllEnvs();
