@@ -578,10 +578,19 @@ function GraphSearch(props: {
   );
 }
 
+export interface GraphSidebarSnapshot {
+  workspaceId: string;
+  refreshKey: string;
+  graph: GraphData;
+  complete: boolean;
+}
+
 export function GraphView(props: {
   workspaceId: string;
   activePath: string | null;
   refreshKey: string;
+  cachedGraph?: GraphSidebarSnapshot | null;
+  onGraphSnapshot?: (snapshot: GraphSidebarSnapshot) => void;
   onOpenPath: (path: string, headingAnchor?: string) => void;
   onOpenChatThread?: (node: GraphNode) => void;
   chatMentionsAvailable?: boolean;
@@ -592,6 +601,17 @@ export function GraphView(props: {
   const [reloadNonce, setReloadNonce] = useState(0);
   const [includeChatMentions, setIncludeChatMentions] = useState(false);
   const chatMentionsEnabled = props.chatMentionsAvailable === true && includeChatMentions;
+  const cachedGraphRef = useRef(props.cachedGraph ?? null);
+  cachedGraphRef.current = props.cachedGraph ?? null;
+  const onGraphSnapshotRef = useRef(props.onGraphSnapshot);
+  onGraphSnapshotRef.current = props.onGraphSnapshot;
+  const initialCached =
+    props.cachedGraph?.workspaceId === props.workspaceId ? props.cachedGraph : null;
+  const initialCacheFresh =
+    initialCached !== null &&
+    initialCached.complete &&
+    initialCached.refreshKey === props.refreshKey &&
+    !chatMentionsEnabled;
   const requestIdentity = useMemo(
     () => ({
       workspaceId: props.workspaceId,
@@ -605,13 +625,23 @@ export function GraphView(props: {
   useLayoutEffect(() => {
     requestIdentityRef.current = requestIdentity;
   }, [requestIdentity]);
-  const [state, setState] = useState<GraphState>({
-    workspaceId: props.workspaceId,
-    chatMentionsEnabled,
-    status: "loading",
-    graph: null,
-    error: null,
-  });
+  const [state, setState] = useState<GraphState>(() =>
+    initialCached
+      ? {
+          workspaceId: props.workspaceId,
+          chatMentionsEnabled,
+          status: "ready",
+          graph: initialCached.graph,
+          error: null,
+        }
+      : {
+          workspaceId: props.workspaceId,
+          chatMentionsEnabled,
+          status: "loading",
+          graph: null,
+          error: null,
+        },
+  );
 
   const load = useCallback(() => {
     setReloadNonce((nonce) => nonce + 1);
@@ -619,8 +649,10 @@ export function GraphView(props: {
 
   const reportError = useRef(props.onError);
   reportError.current = props.onError;
-  const [walking, setWalking] = useState(true);
-  const completedRequest = useRef<typeof requestIdentity | null>(null);
+  const [walking, setWalking] = useState(() => !initialCacheFresh);
+  const completedRequest = useRef<typeof requestIdentity | null>(
+    initialCacheFresh ? requestIdentity : null,
+  );
   const [chatRows, setChatRows] = useState<{
     workspaceId: string;
     rows: ChatFileMentionRecord[];
@@ -629,6 +661,26 @@ export function GraphView(props: {
   } | null>(null);
   const [chatWalking, setChatWalking] = useState(false);
   useEffect(() => {
+    const cached = cachedGraphRef.current;
+    if (
+      reloadNonce === 0 &&
+      !chatMentionsEnabled &&
+      cached !== null &&
+      cached.workspaceId === props.workspaceId &&
+      cached.refreshKey === props.refreshKey &&
+      cached.complete
+    ) {
+      completedRequest.current = requestIdentity;
+      setWalking(false);
+      setState({
+        workspaceId: props.workspaceId,
+        chatMentionsEnabled,
+        status: "ready",
+        graph: cached.graph,
+        error: null,
+      });
+      return;
+    }
     let active = true;
     let timer: ReturnType<typeof setTimeout> | undefined;
     let frame: number | undefined;
@@ -706,6 +758,12 @@ export function GraphView(props: {
               graph,
               error: null,
             });
+            onGraphSnapshotRef.current?.({
+              workspaceId: props.workspaceId,
+              refreshKey: props.refreshKey,
+              graph,
+              complete: !cursor && !graph.indexBuilding,
+            });
             if (!hasDrawnGraph && graph.nodes.length) {
               hasDrawnGraph = true;
               if (cursor) {
@@ -746,7 +804,14 @@ export function GraphView(props: {
       if (frame !== undefined) cancelAnimationFrame(frame);
       resumePaint?.();
     };
-  }, [requestIdentity, load, props.workspaceId, chatMentionsEnabled]);
+  }, [
+    requestIdentity,
+    load,
+    props.workspaceId,
+    props.refreshKey,
+    chatMentionsEnabled,
+    reloadNonce,
+  ]);
 
   useEffect(() => {
     let active = true;

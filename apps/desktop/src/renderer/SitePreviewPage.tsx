@@ -981,7 +981,9 @@ export function SitePreviewPage(props: {
       </header>
 
       {load.status === "loading" ? (
-        <SkeletonRows layout="panel" label="Loading app…" />
+        props.variant === "panel" ? null : (
+          <SkeletonRows layout="panel" label="Loading app…" />
+        )
       ) : load.status === "missing" ? (
         <AppGone words="dohc no longer detects an app in this folder." onUnpin={props.onUnpin} />
       ) : load.status === "error" ? (

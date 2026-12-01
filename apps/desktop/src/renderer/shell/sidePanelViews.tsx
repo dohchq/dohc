@@ -2,7 +2,6 @@ import { parseTab } from "../workbench/workbenchState";
 import { Maximize2 } from "lucide-react";
 import { Suspense, type ReactNode } from "react";
 import type { CustomizePart } from "../settings/customize";
-import { SkeletonRows, SkeletonSlot } from "../ui/SkeletonRows";
 import { SearchView } from "../workbench/SearchView";
 import { VIEW_IDENTITY, type ViewIdentity } from "../workbench/viewIdentity";
 import { setExplorerMode, type ViewId } from "../workbench/workbenchState";
@@ -72,32 +71,24 @@ export const SIDE_PANEL_VIEWS: Readonly<Record<ViewId, SidePanelView>> = {
       ) : null,
     // The list mounts only while Chats is the selected view, so it reads and
     // polls nothing while another view or no panel is showing.
-    render: (context) => (
-      // Every loading state here puts its lines at the top of the panel, so
-      // each one takes over from the last without blinking.
-      <SkeletonSlot>
-        {context.chatsAvailable ? (
-          <Suspense fallback={<SkeletonRows inSlot layout="panel" label="Loading Chats…" />}>
-            <LazyChatsView key={context.workspaceId} {...context.chatsNavigatorProps} />
-          </Suspense>
-        ) : context.captureDecided ? (
-          // Main's capture cannot serve chats here, so mounting the list
-          // would issue calls it refuses. The view states the fact, with the
-          // one next step that can change it. Only a joined workspace among
-          // shared views shows this view; the others have chat per file, in
-          // About, and no workspace-wide listing (the shape #627 came from).
-          <div
-            data-testid="chats-off"
-            className="flex min-h-0 flex-1 items-center justify-center px-4 text-center text-sm text-muted"
-          >
-            {chatsOffCopy(context.syncStatus)}
-          </div>
-        ) : (
-          // Main has not decided yet — a load state, not a claim.
-          <SkeletonRows inSlot layout="panel" label="Loading Chats…" />
-        )}
-      </SkeletonSlot>
-    ),
+    render: (context) =>
+      context.chatsAvailable ? (
+        <Suspense fallback={null}>
+          <LazyChatsView key={context.workspaceId} {...context.chatsNavigatorProps} />
+        </Suspense>
+      ) : context.captureDecided ? (
+        // Main's capture cannot serve chats here, so mounting the list
+        // would issue calls it refuses. The view states the fact, with the
+        // one next step that can change it. Only a joined workspace among
+        // shared views shows this view; the others have chat per file, in
+        // About, and no workspace-wide listing (the shape #627 came from).
+        <div
+          data-testid="chats-off"
+          className="flex min-h-0 flex-1 items-center justify-center px-4 text-center text-sm text-muted"
+        >
+          {chatsOffCopy(context.syncStatus)}
+        </div>
+      ) : null,
   },
   search: {
     ...VIEW_IDENTITY.search,
@@ -117,11 +108,13 @@ export const SIDE_PANEL_VIEWS: Readonly<Record<ViewId, SidePanelView>> = {
       </HeaderButton>
     ),
     render: (context) => (
-      <Suspense fallback={<SkeletonRows layout="panel" label="Loading Graph…" />}>
+      <Suspense fallback={null}>
         <LazyGraphView
           workspaceId={context.workspaceId}
           activePath={context.focusedTabPath}
           refreshKey={context.graphKey}
+          cachedGraph={context.cachedGraph}
+          onGraphSnapshot={context.onGraphSnapshot}
           onOpenPath={context.openPathWithHeading}
           onOpenChatThread={context.openGraphChatThread}
           chatMentionsAvailable={context.captureAvailable}

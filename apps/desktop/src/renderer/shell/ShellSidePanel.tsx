@@ -4,7 +4,6 @@ import { ErrorBoundary } from "../ErrorBoundary";
 import type { CustomizePart } from "../settings/customize";
 import { MoreMenu } from "../ui/MoreMenu";
 import type { RelayShareTarget } from "../RelayShareDialog";
-import { SkeletonRows } from "../ui/SkeletonRows";
 // Type-only: erased at compile time, so this chunk stays lazy.
 import type { SearchView } from "../workbench/SearchView";
 import { SidePanel } from "../workbench/SidePanel";
@@ -38,6 +37,8 @@ export interface ShellSidePanelProps {
   activeDocumentPath: string | null;
   focusedTabPath: string | null;
   graphKey: GraphViewProps["refreshKey"];
+  cachedGraph?: GraphViewProps["cachedGraph"];
+  onGraphSnapshot?: GraphViewProps["onGraphSnapshot"];
   openPathWithHeading: GraphViewProps["onOpenPath"];
   openGraphChatThread: GraphViewProps["onOpenChatThread"];
   captureAvailable: boolean;
@@ -115,13 +116,13 @@ export function ShellSidePanel(props: ShellSidePanelProps) {
         {view ? (
           view.render(props)
         ) : wb.activeView === SHARING_VIEW_ID ? (
-          <Suspense fallback={<SkeletonRows layout="panel" label="Loading sharing…" />}>
+          <Suspense fallback={null}>
             <LazySharingView {...sharing} />
           </Suspense>
         ) : selectedAppRoot !== null ? (
           // The same sealed preview an app's tab runs: a sandboxed frame
           // on a dohc loopback server, with no dohc bridge.
-          <Suspense fallback={<SkeletonRows layout="panel" label="Loading app…" />}>
+          <Suspense fallback={null}>
             <LazySitePreviewPage
               key={`${appVersion?.id ?? "main"}\0${selectedAppRoot}`}
               variant="panel"
