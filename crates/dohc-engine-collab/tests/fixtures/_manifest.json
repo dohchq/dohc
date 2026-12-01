@@ -95,6 +95,7 @@
   "richdocProjection-mixed-mark-pairing.json",
   "richdocProjection-link-address-delimiters.json",
   "richdocProjection-backslash-in-marks.json",
+  "richdocProjection-punctuation-bounded-marks.json",
   "offsetProbe.json",
   "surrogateProbe.json",
   "nestedFrontmatter.json",

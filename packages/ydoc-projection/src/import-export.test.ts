@@ -596,6 +596,92 @@ it.each([
   },
 );
 
+// #4947: marked reads a delimiter with punctuation inside as a mark only when
+// whitespace or punctuation is outside it.
+it.each([
+  ["bold ending in punctuation before a letter", [bold("a!"), plain("b")], "**a!**&#x62;"],
+  ["bold starting with punctuation after a letter", [plain("a"), bold("!")], "&#x61;**!**"],
+  ["italic ending in punctuation", [italic("a!"), plain("b")], "*a!*&#x62;"],
+  ["strike ending in punctuation", [marked("a!", "strike"), plain("b")], "~~a!~~&#x62;"],
+  ["strike starting with punctuation", [plain("a"), marked("!b", "strike")], "&#x61;~~!b~~"],
+  ["bold before a non-breaking space", [bold("a!"), plain("\u00a0x")], "**a!**&#xA0;x"],
+  ["bold after a non-breaking space", [plain("x\u00a0"), bold("!")], "x&#xA0;**!**"],
+  ["bold before a carriage return", [bold("a!"), plain("\rb")], "**a!**&#xD;b"],
+  ["bold on both sides of a letter", [bold("a!"), plain("b"), bold("!c")], "**a!**&#x62;**!c**"],
+  ["bold before a tilde", [bold("!"), plain("~x")], "**!**&#x7E;x"],
+  ["bold after a typed star", [plain("a*"), bold("!")], "a&#x2A;**!**"],
+  ["bold between backticks", [plain("a`"), bold("!"), plain("`")], "a&#x60;**!**&#x60;"],
+  [
+    "bold between equals signs",
+    [plain("a=="), bold("!"), plain("==")],
+    "a&#61;&#x3D;**!**&#x3D;&#61;",
+  ],
+  ["bold after a combining accent", [plain("a\u0301"), bold("!")], "a&#x301;**!**"],
+  ["bold after a letter outside the BMP", [plain("\u{1D518}"), bold("!")], "&#x1D518;**!**"],
+  ["bold ending in a backslash", [bold("a\\"), plain("b")], "**a\\\\**&#x62;"],
+  ["bold starting with a typed star", [plain("a"), bold("*b")], "a**&#42;b**"],
+  ["bold of a letter", [plain("a"), bold("b"), plain("c")], "a**b**c"],
+  ["bold after a mention", [plain("@alice"), bold("!")], "@alic&#x65;**!**"],
+  ["bold before a plus sign", [bold("Value:"), plain("x+y")], "**Value:**&#x78;+y"],
+  [
+    "bold before code that holds an address",
+    [bold("a!"), plain("b"), marked("https://example.com", "code")],
+    "**a!**&#x62;`https://example.com`",
+  ],
+] satisfies Array<[string, JSONContent[], string]>)(
+  "writes %s so it reads back marked",
+  (_name, content, saved) => {
+    const document = { type: "doc", content: [{ type: "paragraph", content }] };
+    expect(serializeRichdocBody(document)).toBe(saved);
+    const reopened = parseRichdocMarkdown(saved);
+    expect(markedCharactersOf(reopened)).toEqual(markedCharactersOf(document));
+    expect(serializeRichdocBody(reopened)).toBe(saved);
+  },
+);
+
+it.each([
+  ["after a backslash", [plain("C:\\a"), bold("!")], "C:\\a**!**"],
+  ["after a web address", [plain("https://example.com"), bold("!")], "https://example.com**!**"],
+  ["after a www address", [plain("www.example.com"), bold("!")], "www.example.com**!**"],
+  ["after an email address", [plain("me@example.com"), bold("!")], "me@example.com**!**"],
+  [
+    "in a web address with an earlier mark",
+    [plain("https://example.com/"), bold("a"), plain("b"), bold("!")],
+    "https://example.com/**a**b**!**",
+  ],
+  [
+    "closing in a www address",
+    [plain("www.example.com/"), bold("!"), plain("b")],
+    "www.example.com/**!**b",
+  ],
+  ["before an email address", [bold("a!"), plain("bob@example.com")], "**a!**bob@example.com"],
+  ["before a www address", [bold("a!"), plain("www.example.com")], "**a!**www.example.com"],
+  [
+    "after an email address and before a mention",
+    [plain("me@example.com"), bold("!"), plain("@foo")],
+    "me@example.com**!**@foo",
+  ],
+  ["before a typed underscore", [bold("a!"), plain("b_c_")], "**a!**b_c_"],
+  ["after a typed underscore", [plain("_c_b"), bold("!")], "_c_b**!**"],
+  ["before a typed strike", [bold("a!"), plain("b~~!c~~")], "**a!**b~~!c~~"],
+] satisfies Array<[string, JSONContent[], string]>)(
+  "writes the neighbour of a mark %s as typed",
+  (_name, content, saved) => {
+    expect(serializeRichdocBody({ type: "doc", content: [{ type: "paragraph", content }] })).toBe(
+      saved,
+    );
+  },
+);
+
+it("keeps a hex reference in image alt text as the file holds it", () => {
+  const file = "![&#x62;](assets/pic.png)";
+  expect(serializeRichdocBody(parseRichdocMarkdown(file))).toBe(file);
+});
+
+it("reads a hex reference to a letter as the letter and keeps other hex references", () => {
+  expect(textContentOf(parseRichdocMarkdown("&#x62;&#xE9;&#x2A;&#x3C;"))).toBe("bé*&#x3C;");
+});
+
 // Each character of a paragraph with the marks it holds. A typed backslash
 // written as an escape reads back as one. Whitespace is compared without its
 // marks, since a run of only whitespace is written without them.

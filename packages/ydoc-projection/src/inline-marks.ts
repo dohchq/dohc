@@ -151,6 +151,20 @@ export class DohcMarkdownManager extends MarkdownManager {
     separator: string,
     level: number,
   ): string {
+    const written = this.chooseInline(nodes, parentNode, separator, level);
+    const { scope, opaque, starred } = this.tokens;
+    const delimited = [scope[0] + opaque[0] + "~~", ...Object.values(starred).flat()].some(
+      (token) => token && written.includes(token),
+    );
+    return delimited ? spellMarkNeighbours(written, this.tokens) : written;
+  }
+
+  private chooseInline(
+    nodes: JSONContent[],
+    parentNode: JSONContent | undefined,
+    separator: string,
+    level: number,
+  ): string {
     const rendered = new Map<number, string>();
     const layered = nodes.some((node) => (node.marks?.length ?? 0) > 1);
     const plain = layered
@@ -519,4 +533,258 @@ function marksToCloseAtEnd(
     return types.filter(([, mark]) => !carries(nextMarks, mark)).map(([type]) => type);
   }
   return types.map(([type]) => type);
+}
+
+const [TOKEN_OPEN, TOKEN_CLOSE] = [String.fromCharCode(0xe000), String.fromCharCode(0xe001)];
+const WRITER_TOKEN = new RegExp(
+  `${TOKEN_OPEN}DOHC(?:[A-Z0-9_]|${TOKEN_OPEN}DOHCCHARACTER[0-9]+${TOKEN_CLOSE})+${TOKEN_CLOSE}`,
+  "gu",
+);
+const PLACEHOLDER_CODE = /^(?:9|10|13|3[2-9]|4[0-7]|5[89]|6[0-4]|9[1-6]|12[3-6]|160)$/u;
+const RESPELLED_CODE = /^(?:13|35|36|41|42|43|45|46|61|91|95|96|126|160)$/u;
+const HELD_CHARACTER = /^[*_`\\~]$/u;
+const MARK_PUNCTUATION = /[\p{P}\p{S}]/u;
+const RESPELLED_CHARACTER = /^[\p{L}\p{N}\p{M}]$/u;
+
+type Unit = { written: string; from: number; to: number; text: boolean; opens?: boolean };
+type Edit = { from: number; to: number; written: string };
+
+function spellMarkNeighbours(markdown: string, tokens: InlineTokens): string {
+  for (;;) {
+    const edits = neighbourEdits(writtenUnits(markdown, tokens));
+    if (edits.length === 0) return markdown;
+    let written = "";
+    let at = 0;
+    for (const edit of edits.sort((a, b) => a.from - b.from)) {
+      if (edit.from < at) continue;
+      written += markdown.slice(at, edit.from) + edit.written;
+      at = edit.to;
+    }
+    markdown = written + markdown.slice(at);
+  }
+}
+
+function writtenUnits(markdown: string, tokens: InlineTokens): Unit[] {
+  const tags = new Map<string, boolean>();
+  for (const [open, close] of Object.values(tokens.starred)) {
+    tags.set(open, true);
+    tags.set(close, false);
+  }
+  const units: Unit[] = [];
+  let tagged: boolean | undefined;
+  let scoped = false;
+  let at = 0;
+  const literal = (to: number): void => {
+    for (const character of markdown.slice(at, to)) {
+      const delimits = tagged !== undefined && (character === "*" || character === "_");
+      const to = at + character.length;
+      units.push({
+        written: character,
+        from: at,
+        to,
+        text: !delimits,
+        opens: delimits ? tagged : undefined,
+      });
+      if (!delimits) tagged = undefined;
+      at = to;
+    }
+  };
+  for (const match of markdown.matchAll(WRITER_TOKEN)) {
+    if (match.index < at) continue;
+    literal(match.index);
+    const token = match[0];
+    at = match.index + token.length;
+    if (tags.has(token)) {
+      tagged = tags.get(token);
+      continue;
+    }
+    tagged = undefined;
+    if (token === tokens.scope[0]) {
+      scoped = true;
+      continue;
+    }
+    if (token === tokens.scope[1]) {
+      const last = units.at(-1);
+      if (last && !last.text && last.opens === undefined && last.written === "~~")
+        last.opens = false;
+      continue;
+    }
+    if (token === tokens.opaque[0]) {
+      const close = closingOpaque(markdown, at, tokens.opaque);
+      const written = tokens.write(markdown.slice(at, close));
+      const opens = scoped && written === "~~" ? true : undefined;
+      units.push({
+        written,
+        from: match.index,
+        to: close + tokens.opaque[1].length,
+        text: false,
+        opens,
+      });
+      at = close + tokens.opaque[1].length;
+      scoped = false;
+      continue;
+    }
+    scoped = false;
+    units.push({ written: tokens.write(token), from: match.index, to: at, text: true });
+  }
+  literal(markdown.length);
+  return units;
+}
+
+function closingOpaque(
+  markdown: string,
+  from: number,
+  [open, close]: readonly [string, string],
+): number {
+  let depth = 1;
+  for (let at = from; ;) {
+    const next = markdown.indexOf(close, at);
+    if (next === -1) return markdown.length;
+    const nested = markdown.indexOf(open, at);
+    if (nested !== -1 && nested < next) {
+      depth += 1;
+      at = nested + open.length;
+      continue;
+    }
+    depth -= 1;
+    if (depth === 0) return next;
+    at = next + close.length;
+  }
+}
+
+function neighbourEdits(units: Unit[]): Edit[] {
+  const edits: Edit[] = [];
+  for (let start = 0; start < units.length;) {
+    const opens = units[start]!.opens;
+    if (opens === undefined) {
+      start += 1;
+      continue;
+    }
+    const character = units[start]!.written[0]!;
+    let end = start + 1;
+    let mixed = false;
+    while (units[end]?.opens !== undefined && units[end]!.written[0] === character) {
+      mixed ||= units[end]!.opens !== opens;
+      end += 1;
+    }
+    const inside = opens ? end : start - 1;
+    const outside = opens ? start - 1 : end;
+    const star = character === "*";
+    if (!mixed && (character === "_" || punctuatedInside(units, inside, opens, star))) {
+      const edit = outsideEdit(units, outside, opens, star);
+      if (edit) edits.push(edit);
+    }
+    start = end;
+  }
+  return edits;
+}
+
+function punctuatedInside(units: Unit[], index: number, opens: boolean, star: boolean): boolean {
+  const inside = units[index];
+  if (!inside || inside.opens !== undefined) return false;
+  if (inside.text) {
+    const reference = referenceAt(units, index, opens);
+    if (reference && PLACEHOLDER_CODE.test(reference.code)) return false;
+  }
+  const shown = Array.from(inside.written).at(opens ? 0 : -1) ?? "";
+  return MARK_PUNCTUATION.test(shown) && !(star && shown === "~");
+}
+
+function outsideEdit(
+  units: Unit[],
+  index: number,
+  opens: boolean,
+  star: boolean,
+): Edit | undefined {
+  const outside = units[index];
+  if (!outside?.text) return undefined;
+  const reference = referenceAt(units, index, !opens);
+  const [first, last] = reference ? [reference.first, reference.last] : [index, index];
+  if (heldBeyond(units, opens ? first - 1 : last + 1, opens) || linked(units, first, last)) {
+    return undefined;
+  }
+  if (reference) {
+    if (!RESPELLED_CODE.test(reference.code)) return undefined;
+    return {
+      from: units[reference.first]!.from,
+      to: units[reference.last]!.to,
+      written: hexReference(Number(reference.code)),
+    };
+  }
+  const character = outside.written;
+  if (Array.from(character).length !== 1) return undefined;
+  const respelled =
+    RESPELLED_CHARACTER.test(character) ||
+    (star && !opens && character === "~") ||
+    character.codePointAt(0) === 0xa0;
+  if (!respelled) return undefined;
+  return { from: outside.from, to: outside.to, written: hexReference(character.codePointAt(0)!) };
+}
+
+function heldBeyond(units: Unit[], beyond: number, opens: boolean): boolean {
+  let edge = "";
+  for (let at = beyond; units[at]?.text && edge.length < 2; at += opens ? -1 : 1) {
+    edge = opens ? units[at]!.written + edge : edge + units[at]!.written;
+  }
+  const [near, far] = opens ? [edge.at(-1), edge.at(-2)] : [edge.at(0), edge.at(1)];
+  if (near === "+" || near === "=") return far === near;
+  return near !== undefined && HELD_CHARACTER.test(near);
+}
+
+function linked(units: Unit[], first: number, last: number): boolean {
+  let before = "";
+  for (let at = first - 1; at >= 0 && !codeSpan(units[at]!) && before.length < 2048; at -= 1) {
+    before = units[at]!.written + before;
+    if (/\s/u.test(units[at]!.written)) break;
+  }
+  let after = "";
+  for (
+    let at = last + 1;
+    at < units.length && !codeSpan(units[at]!) && after.length < 2048;
+    at += 1
+  ) {
+    after += units[at]!.written;
+    if (/\s/u.test(units[at]!.written)) break;
+  }
+  const word =
+    lastUnits(/\S*$/u.exec(before)![0]) +
+    units
+      .slice(first, last + 1)
+      .map((unit) => unit.written)
+      .join("") +
+    firstUnits(/^\S*/u.exec(after)![0]);
+  const at = word.indexOf("@", 1);
+  return word.includes("://") || /www\./iu.test(word) || (at !== -1 && word.includes(".", at));
+}
+
+function codeSpan(unit: Unit): boolean {
+  return !unit.text && unit.opens === undefined && unit.written.startsWith("`");
+}
+
+function lastUnits(text: string): string {
+  const tail = text.slice(-2048);
+  return text.length > 2048 && /^[\uDC00-\uDFFF]/u.test(tail) ? tail.slice(1) : tail;
+}
+
+function firstUnits(text: string): string {
+  const head = text.slice(0, 2048);
+  return text.length > 2048 && /[\uD800-\uDBFF]$/u.test(head) ? head.slice(0, -1) : head;
+}
+
+function referenceAt(
+  units: Unit[],
+  index: number,
+  forwards: boolean,
+): { code: string; first: number; last: number } | undefined {
+  let text = "";
+  for (let at = index; units[at]?.text && text.length < 8; at += forwards ? 1 : -1) {
+    text = forwards ? text + units[at]!.written : units[at]!.written + text;
+    const found = /^&#(\d+);$/u.exec(text);
+    if (found) return { code: found[1]!, first: Math.min(index, at), last: Math.max(index, at) };
+  }
+  return undefined;
+}
+
+function hexReference(code: number): string {
+  return `&#x${code.toString(16).toUpperCase()};`;
 }

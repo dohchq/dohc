@@ -124,6 +124,17 @@ pub(super) fn is_punctuation(character: char) -> bool {
     )
 }
 
+pub(super) fn is_letter_number_or_mark(character: char) -> bool {
+    static LETTERS: OnceLock<Vec<(char, char)>> = OnceLock::new();
+    if character.is_ascii() {
+        return character.is_ascii_alphanumeric();
+    }
+    in_class(
+        LETTERS.get_or_init(|| class(r"[\p{L}\p{N}\p{M}]")),
+        character,
+    )
+}
+
 fn is_letter_or_number(character: char) -> bool {
     static LETTERS: OnceLock<Vec<(char, char)>> = OnceLock::new();
     if character.is_ascii() {
@@ -212,6 +223,7 @@ pub(super) fn write_held_characters(markdown: String, judged: bool) -> Projectio
     while let Some(character) = characters.next() {
         match character {
             LITERAL => {
+                written.push(LITERAL)?;
                 if let Some(literal) = characters.next() {
                     written.push(literal)?;
                 }
@@ -222,15 +234,18 @@ pub(super) fn write_held_characters(markdown: String, judged: bool) -> Projectio
                     .as_ref()
                     .map(|decided| decided.get(at).and_then(Option::as_deref))
                 {
-                    Some(Some(decision)) => written.push_str(decision)?,
+                    Some(Some(decision)) => {
+                        for character in decision.chars() {
+                            push_held(&mut written, character)?;
+                        }
+                    }
                     None if MARKERS.contains(&held) => {
                         written.push_str(&format!("&#{};", u32::from(held)))?;
                     }
-                    _ => written.push(held)?,
+                    _ => push_held(&mut written, held)?,
                 }
                 at += 1;
             }
-            _ if is_marker(character) => {}
             _ => written.push(character)?,
         }
     }
@@ -238,6 +253,13 @@ pub(super) fn write_held_characters(markdown: String, judged: bool) -> Projectio
         text: written.into_string(),
         strands,
     })
+}
+
+fn push_held(written: &mut ProjectionBuffer, held: char) -> ProjectionResult<()> {
+    if matches!(held, '*' | '_') {
+        written.push(LITERAL)?;
+    }
+    written.push(held)
 }
 
 pub(super) struct Written {

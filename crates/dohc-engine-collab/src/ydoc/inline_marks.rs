@@ -2,8 +2,9 @@ use std::cell::{OnceCell, RefCell};
 use std::collections::BTreeMap;
 
 use super::held_characters::{
-    escape_markers, is_punctuation, resolved, write_held_characters, written_len, BOLD_CLOSE,
-    BOLD_OPEN, ITALIC_CLOSE, ITALIC_OPEN, OPAQUE_CLOSE, OPAQUE_OPEN, SCOPE_CLOSE, SCOPE_OPEN,
+    escape_markers, is_letter_number_or_mark, is_punctuation, resolved, write_held_characters,
+    written_len, BOLD_CLOSE, BOLD_OPEN, ITALIC_CLOSE, ITALIC_OPEN, LITERAL, OPAQUE_CLOSE,
+    OPAQUE_OPEN, SCOPE_CLOSE, SCOPE_OPEN, TYPED,
 };
 use super::{
     active_mark, checked_projection_len, contains_same_mark, is_js_whitespace, js_value_string,
@@ -530,6 +531,10 @@ impl Writer<'_> {
 }
 
 pub(super) fn write_inline(pieces: &[Piece]) -> ProjectionResult<String> {
+    Ok(resolved(&spell_mark_neighbours(choose_inline(pieces)?)))
+}
+
+fn choose_inline(pieces: &[Piece]) -> ProjectionResult<String> {
     let layered = pieces
         .iter()
         .any(|piece| matches!(piece, Piece::Text { marks, .. } if marks.len() > 1));
@@ -827,4 +832,380 @@ fn write_marks(pieces: &[Piece], plain: bool) -> ProjectionResult<Option<String>
         joined.push_str(text)?;
     }
     Ok(Some(joined.into_string()))
+}
+
+struct Unit {
+    written: String,
+    from: usize,
+    to: usize,
+    text: bool,
+    opens: Option<bool>,
+}
+
+struct Edit {
+    from: usize,
+    to: usize,
+    written: String,
+}
+
+fn written_code(code: &str) -> Option<u32> {
+    code.parse::<u32>()
+        .ok()
+        .filter(|value| code == value.to_string())
+}
+
+fn is_placeholder_code(code: &str) -> bool {
+    written_code(code).is_some_and(
+        |value| matches!(value, 9 | 10 | 13 | 32..=47 | 58..=64 | 91..=96 | 123..=126 | 160),
+    )
+}
+
+fn is_respelled_code(code: &str) -> bool {
+    written_code(code).is_some_and(|value| {
+        matches!(
+            value,
+            13 | 35 | 36 | 41..=43 | 45 | 46 | 61 | 91 | 95 | 96 | 126 | 160
+        )
+    })
+}
+
+fn spell_mark_neighbours(markdown: String) -> String {
+    if !markdown.contains([BOLD_OPEN, BOLD_CLOSE, ITALIC_OPEN, ITALIC_CLOSE])
+        && !markdown.contains(&format!("{SCOPE_OPEN}{OPAQUE_OPEN}~~"))
+    {
+        return markdown;
+    }
+    let mut characters: Vec<char> = markdown.chars().collect();
+    loop {
+        let mut edits = neighbour_edits(&written_units(&characters));
+        if edits.is_empty() {
+            return characters.into_iter().collect();
+        }
+        edits.sort_by_key(|edit| edit.from);
+        let mut written = Vec::with_capacity(characters.len() + 8 * edits.len());
+        let mut at = 0;
+        for edit in edits {
+            if edit.from < at {
+                continue;
+            }
+            written.extend_from_slice(&characters[at..edit.from]);
+            written.extend(edit.written.chars());
+            at = edit.to;
+        }
+        written.extend_from_slice(&characters[at..]);
+        characters = written;
+    }
+}
+
+fn written_units(characters: &[char]) -> Vec<Unit> {
+    let mut units: Vec<Unit> = Vec::new();
+    let mut tagged: Option<bool> = None;
+    let mut scoped = false;
+    let mut at = 0;
+    while at < characters.len() {
+        let character = characters[at];
+        match character {
+            BOLD_OPEN | ITALIC_OPEN | BOLD_CLOSE | ITALIC_CLOSE => {
+                tagged = Some(matches!(character, BOLD_OPEN | ITALIC_OPEN));
+                at += 1;
+            }
+            SCOPE_OPEN => {
+                tagged = None;
+                scoped = true;
+                at += 1;
+            }
+            SCOPE_CLOSE => {
+                tagged = None;
+                if let Some(last) = units.last_mut() {
+                    if !last.text && last.opens.is_none() && last.written == "~~" {
+                        last.opens = Some(false);
+                    }
+                }
+                at += 1;
+            }
+            OPAQUE_OPEN => {
+                tagged = None;
+                let close = closing_opaque(characters, at + 1);
+                let content: String = characters[at + 1..close].iter().collect();
+                let written = resolved(&content);
+                let opens = (scoped && written == "~~").then_some(true);
+                let to = (close + 1).min(characters.len());
+                units.push(Unit {
+                    written,
+                    from: at,
+                    to,
+                    text: false,
+                    opens,
+                });
+                scoped = false;
+                at = to;
+            }
+            LITERAL | TYPED => {
+                tagged = None;
+                scoped = false;
+                let to = (at + 2).min(characters.len());
+                units.push(Unit {
+                    written: characters[at + 1..to].iter().collect(),
+                    from: at,
+                    to,
+                    text: true,
+                    opens: None,
+                });
+                at = to;
+            }
+            _ => {
+                let delimits = tagged.is_some() && matches!(character, '*' | '_');
+                units.push(Unit {
+                    written: character.to_string(),
+                    from: at,
+                    to: at + 1,
+                    text: !delimits,
+                    opens: if delimits { tagged } else { None },
+                });
+                if !delimits {
+                    tagged = None;
+                }
+                at += 1;
+            }
+        }
+    }
+    units
+}
+
+fn closing_opaque(characters: &[char], from: usize) -> usize {
+    let mut depth = 1usize;
+    let mut at = from;
+    while at < characters.len() {
+        match characters[at] {
+            LITERAL | TYPED => at += 1,
+            OPAQUE_OPEN => depth += 1,
+            OPAQUE_CLOSE => {
+                depth -= 1;
+                if depth == 0 {
+                    return at;
+                }
+            }
+            _ => {}
+        }
+        at += 1;
+    }
+    characters.len()
+}
+
+fn neighbour_edits(units: &[Unit]) -> Vec<Edit> {
+    let mut edits = Vec::new();
+    let mut start = 0;
+    while start < units.len() {
+        let Some(opens) = units[start].opens else {
+            start += 1;
+            continue;
+        };
+        let character = units[start].written.chars().next().unwrap_or_default();
+        let mut end = start + 1;
+        let mut mixed = false;
+        while let Some(unit) = units.get(end) {
+            match unit.opens {
+                Some(role) if unit.written.starts_with(character) => mixed |= role != opens,
+                _ => break,
+            }
+            end += 1;
+        }
+        let star = character == '*';
+        let inside = if opens {
+            Some(end)
+        } else {
+            start.checked_sub(1)
+        };
+        let outside = if opens {
+            start.checked_sub(1)
+        } else {
+            Some(end)
+        };
+        if !mixed && (character == '_' || punctuated_inside(units, inside, opens, star)) {
+            edits.extend(outside_edit(units, outside, opens, star));
+        }
+        start = end;
+    }
+    edits
+}
+
+fn punctuated_inside(units: &[Unit], index: Option<usize>, opens: bool, star: bool) -> bool {
+    let Some((index, inside)) = index.and_then(|index| Some((index, units.get(index)?))) else {
+        return false;
+    };
+    if inside.opens.is_some() {
+        return false;
+    }
+    if inside.text
+        && reference_at(units, index, opens).is_some_and(|(code, _, _)| is_placeholder_code(&code))
+    {
+        return false;
+    }
+    let shown = if opens {
+        inside.written.chars().next()
+    } else {
+        inside.written.chars().next_back()
+    };
+    shown.is_some_and(|shown| is_punctuation(shown) && !(star && shown == '~'))
+}
+
+fn outside_edit(units: &[Unit], index: Option<usize>, opens: bool, star: bool) -> Option<Edit> {
+    let index = index?;
+    let outside = units.get(index).filter(|unit| unit.text)?;
+    let reference = reference_at(units, index, !opens);
+    let (first, last) = reference
+        .as_ref()
+        .map_or((index, index), |(_, first, last)| (*first, *last));
+    let beyond = if opens {
+        first.checked_sub(1)
+    } else {
+        Some(last + 1)
+    };
+    if held_beyond(units, beyond, opens) || linked(units, first, last) {
+        return None;
+    }
+    if let Some((code, first, last)) = reference {
+        return is_respelled_code(&code).then(|| Edit {
+            from: units[first].from,
+            to: units[last].to,
+            written: hex_reference(code.parse().unwrap_or_default()),
+        });
+    }
+    let mut characters = outside.written.chars();
+    let character = characters.next()?;
+    if characters.next().is_some() {
+        return None;
+    }
+    let respelled = is_letter_number_or_mark(character)
+        || (star && !opens && character == '~')
+        || character == '\u{a0}';
+    respelled.then(|| Edit {
+        from: outside.from,
+        to: outside.to,
+        written: hex_reference(u32::from(character)),
+    })
+}
+
+fn held_beyond(units: &[Unit], beyond: Option<usize>, opens: bool) -> bool {
+    let mut edge = Vec::new();
+    let mut at = beyond;
+    while let Some(unit) = at.and_then(|at| units.get(at)).filter(|unit| unit.text) {
+        if edge.len() >= 2 {
+            break;
+        }
+        if opens {
+            edge.extend(unit.written.chars().rev());
+            at = at.and_then(|at| at.checked_sub(1));
+        } else {
+            edge.extend(unit.written.chars());
+            at = at.map(|at| at + 1);
+        }
+    }
+    match (edge.first(), edge.get(1)) {
+        (Some(near @ ('+' | '=')), far) => far == Some(near),
+        (near, _) => matches!(near, Some('*' | '_' | '`' | '\\' | '~')),
+    }
+}
+
+fn is_code_span(unit: &Unit) -> bool {
+    !unit.text && unit.opens.is_none() && unit.written.starts_with('`')
+}
+
+fn linked(units: &[Unit], first: usize, last: usize) -> bool {
+    let mut before = String::new();
+    let mut length = 0;
+    for unit in units[..first].iter().rev() {
+        if length >= 2048 || is_code_span(unit) {
+            break;
+        }
+        before.insert_str(0, &unit.written);
+        length += unit.written.encode_utf16().count();
+        if unit.written.chars().any(is_js_whitespace) {
+            break;
+        }
+    }
+    let mut after = String::new();
+    let mut length = 0;
+    for unit in units.iter().skip(last + 1) {
+        if length >= 2048 || is_code_span(unit) {
+            break;
+        }
+        after.push_str(&unit.written);
+        length += unit.written.encode_utf16().count();
+        if unit.written.chars().any(is_js_whitespace) {
+            break;
+        }
+    }
+    let mut word: String =
+        utf16_suffix(before.rsplit(is_js_whitespace).next().unwrap_or_default()).to_owned();
+    for unit in &units[first..=last] {
+        word.push_str(&unit.written);
+    }
+    word.push_str(utf16_prefix(
+        after.split(is_js_whitespace).next().unwrap_or_default(),
+    ));
+    let lowered = word.to_ascii_lowercase();
+    lowered.contains("://")
+        || lowered.contains("www.")
+        || word
+            .char_indices()
+            .skip(1)
+            .find(|(_, character)| *character == '@')
+            .is_some_and(|(at, _)| word[at..].contains('.'))
+}
+
+fn utf16_suffix(text: &str) -> &str {
+    let mut length = 0;
+    for (at, character) in text.char_indices().rev() {
+        length += character.len_utf16();
+        if length > 2048 {
+            return &text[at + character.len_utf8()..];
+        }
+    }
+    text
+}
+
+fn utf16_prefix(text: &str) -> &str {
+    let mut length = 0;
+    for (at, character) in text.char_indices() {
+        length += character.len_utf16();
+        if length > 2048 {
+            return &text[..at];
+        }
+    }
+    text
+}
+
+fn reference_at(units: &[Unit], index: usize, forwards: bool) -> Option<(String, usize, usize)> {
+    let mut text = String::new();
+    let mut at = index;
+    while let Some(unit) = units.get(at).filter(|unit| unit.text) {
+        if text.encode_utf16().count() >= 8 {
+            break;
+        }
+        if forwards {
+            text.push_str(&unit.written);
+        } else {
+            text.insert_str(0, &unit.written);
+        }
+        if let Some(code) = text
+            .strip_prefix("&#")
+            .and_then(|rest| rest.strip_suffix(';'))
+            .filter(|code| !code.is_empty() && code.bytes().all(|byte| byte.is_ascii_digit()))
+        {
+            return Some((code.to_owned(), index.min(at), index.max(at)));
+        }
+        if forwards {
+            at += 1;
+        } else if let Some(previous) = at.checked_sub(1) {
+            at = previous;
+        } else {
+            break;
+        }
+    }
+    None
+}
+
+fn hex_reference(code: u32) -> String {
+    format!("&#x{code:X};")
 }

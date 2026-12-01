@@ -362,6 +362,16 @@ function fileAngles(text: string): string {
   return replaced;
 }
 
+function writtenNeighbours(text: string): string {
+  return text.replace(/&#x([0-9A-F]{1,5});/gu, (reference, hex: string) => {
+    const code = Number.parseInt(hex, 16);
+    const character = String.fromCodePoint(code);
+    return BLOCK_ESCAPE_CODES.has(code) || /^[\p{L}\p{N}\p{M}]$/u.test(character)
+      ? character
+      : reference;
+  });
+}
+
 // A gathered HTML run's raw holds only the closing tag marked consumed, so
 // its source is the whole run.
 function sealedInline(raw: string, source = raw): Tokens.Generic {
@@ -521,9 +531,18 @@ const markdownParser = new Marked({
         ? (sealedInline(token.raw) as unknown as Tokens.Link)
         : token;
     },
+    link(src) {
+      const token = Tokenizer.prototype.link.call(this, src);
+      if (token?.type === "image") {
+        for (const child of token.tokens ?? []) {
+          if (child.type === "text") child.text = fileAngles(child.raw);
+        }
+      }
+      return token;
+    },
     inlineText(src) {
       const token = Tokenizer.prototype.inlineText.call(this, src);
-      if (token) token.text = fileAngles(token.text);
+      if (token) token.text = fileAngles(writtenNeighbours(token.text));
       return token;
     },
   },
