@@ -97,6 +97,10 @@ test("relation chips peek in place, open related records with Back navigation, a
           "    type: relation",
           "    collection: Tasks",
           "    many: true",
+          "  Archived:",
+          "    type: relation",
+          "    collection: Archive",
+          "    many: false",
           "views:",
           "  - name: Table",
           "    kind: table",
@@ -117,6 +121,10 @@ test("relation chips peek in place, open related records with Back navigation, a
         ].join("\n"),
       },
       {
+        path: "Archive/Retired.md",
+        contents: ["---", `id: ${REC_MISSING}`, "title: Retired spec", "---", ""].join("\n"),
+      },
+      {
         path: "Tasks/Ship login.md",
         contents: [
           "---",
@@ -124,7 +132,8 @@ test("relation chips peek in place, open related records with Back navigation, a
           "title: Ship login",
           "status: Doing",
           `Project: ${REC_PROJECT}`,
-          `Depends on: [${REC_AUTH}, ${REC_MISSING}]`,
+          `Depends on: [${REC_AUTH}]`,
+          `Archived: ${REC_MISSING}`,
           "---",
           "",
           "Finish sign-in flow and tests.",
@@ -328,7 +337,7 @@ test("interactive chat WorkRef chips show contextual peeks for Pages, records, a
     const appChip = body.getByRole("button", { name: "Open Workouts", exact: true });
     await appChip.hover();
     await expect(peek).toBeVisible({ timeout: 10_000 });
-    await expect(peek).toContainText("Workout tracker");
+    await expect(peek).toContainText("Workouts");
     await expect(peek).toContainText("Workspace app");
     await page.keyboard.press("Escape");
     await expect(peek).toBeHidden();

@@ -317,7 +317,9 @@ function WorkRefPeekBody(props: {
         <span className="truncate">{data.title}</span>
       </span>
       <span className="text-muted">{data.origin}</span>
-      <span className="truncate text-subtle">{data.folder}</span>
+      {data.folder && data.folder !== data.title ? (
+        <span className="truncate text-subtle">{data.folder}</span>
+      ) : null}
     </>
   );
 }
