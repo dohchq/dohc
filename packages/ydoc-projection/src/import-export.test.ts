@@ -640,9 +640,9 @@ it.each([
 ] satisfies Array<[string, JSONContent[], string]>)(
   "writes the letter before a mark after %s as typed",
   (_name, content, saved) => {
-    expect(
-      serializeRichdocBody({ type: "doc", content: [{ type: "paragraph", content }] }),
-    ).toBe(saved);
+    expect(serializeRichdocBody({ type: "doc", content: [{ type: "paragraph", content }] })).toBe(
+      saved,
+    );
   },
 );
 

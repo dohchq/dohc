@@ -724,9 +724,7 @@ function linkedOrEscaped(units: Unit[], before: number): boolean {
     if (/\s/u.test(units[at]!.written)) break;
   }
   word = /\S*$/u.exec(word)![0];
-  return (
-    word.endsWith("\\") || word.includes("://") || word.includes("@") || /^www\./iu.test(word)
-  );
+  return word.endsWith("\\") || word.includes("://") || word.includes("@") || /^www\./iu.test(word);
 }
 
 function referenceAt(
