@@ -148,11 +148,12 @@ describe("formatBatchPollReply", () => {
 describe("MultiPollDock", () => {
   function Harness(props: {
     items: readonly BatchPollItem[];
+    extraMessages?: readonly ChatMessageRecord[];
     onSubmit?: () => void;
     onDecline?: () => void;
     onOuterEscape?: () => void;
   }) {
-    const messages = props.items.map((item) => item.message);
+    const messages = [...props.items.map((item) => item.message), ...(props.extraMessages ?? [])];
     const decisionsByMessage = new Map(props.items.map((item) => [item.message.id, item.decision]));
     const batch = useBatchPolls({
       resetKey: "ws:ch",
@@ -249,6 +250,20 @@ describe("MultiPollDock", () => {
       "Write an answer or pick a choice.",
     );
 
+    // Picking a preset choice after a blank-other error clears the error without yanking focus into the note textarea.
+    const secondChoice = screen.getAllByTestId("chats-lane-multi-poll-option")[1]!;
+    secondChoice.focus();
+    fireEvent.click(secondChoice);
+    expect(screen.queryByTestId("chats-lane-multi-poll-error")).toBeNull();
+    expect(document.activeElement).not.toBe(screen.getByTestId("chats-lane-multi-poll-note"));
+
+    // Selecting "Your own answer" twice while blank toggles it off cleanly; re-selecting lets the user type and submit.
+    fireEvent.click(screen.getByTestId("chats-lane-multi-poll-other"));
+    expect(screen.getByTestId("chats-lane-multi-poll-other").dataset.chosen).toBe("true");
+    fireEvent.click(screen.getByTestId("chats-lane-multi-poll-other"));
+    expect(screen.getByTestId("chats-lane-multi-poll-other").dataset.chosen).toBe("false");
+    fireEvent.click(screen.getByTestId("chats-lane-multi-poll-other"));
+
     // Typing clears the error and Cmd/Ctrl+Enter submits.
     const note = screen.getByTestId("chats-lane-multi-poll-note");
     fireEvent.change(note, { target: { value: "Keep it local with export" } });
@@ -264,25 +279,38 @@ describe("MultiPollDock", () => {
     expect(onDecline).toHaveBeenCalledOnce();
   });
 
-  it("keeps the active batch and its drafts when a newer poll arrives in another synced thread", () => {
+  it("keeps active batch drafts when a human message arrives mid-answer or another thread gets a poll, and shows Send when no unanswered questions remain ahead", () => {
     const initial = [
       pollItem("q1", "1. Scope?", ["A", "B"], { threadId: "thread-1", createdAtMs: 1 }),
       pollItem("q2", "2. Look?", ["Wallet", "Fresh"], { threadId: "thread-1", createdAtMs: 2 }),
+      pollItem("q3", "3. Data?", ["Synced", "Local"], { threadId: "thread-1", createdAtMs: 3 }),
     ];
     const { rerender } = render(<Harness items={initial} />);
-    fireEvent.click(screen.getByRole("button", { name: "A" }));
-    expect(screen.getByTestId("chats-lane-multi-poll-progress").textContent).toBe(
-      "1 of 2 answered",
-    );
+    // Skip Q1 and Q2, answer Q3 (which wraps focus to Q1), then go to Q2: no unanswered questions remain ahead so footer shows Send.
+    fireEvent.click(screen.getByTestId("chats-lane-multi-poll-next"));
+    fireEvent.click(screen.getByTestId("chats-lane-multi-poll-next"));
+    fireEvent.click(screen.getByRole("button", { name: "Synced" }));
+    expect(screen.getByTestId("chats-lane-multi-poll-step").textContent).toBe("1 of 3");
+    fireEvent.click(screen.getByTestId("chats-lane-multi-poll-next"));
+    expect(screen.getByTestId("chats-lane-multi-poll-step").textContent).toBe("2 of 3");
+    expect(screen.getByTestId("chats-lane-multi-poll-submit").textContent).toBe("Send answer");
 
-    const withOtherThread = [
-      ...initial,
-      pollItem("q3", "3. Other device?", ["Yes", "No"], { threadId: "thread-2", createdAtMs: 3 }),
-    ];
-    rerender(<Harness items={withOtherThread} />);
-    expect(screen.getByTestId("chats-lane-multi-poll-step").textContent).toBe("2 of 2");
+    // Another human message (e.g. a teammate in a Group or clarifying chat) plus a poll in another thread keep the active batch & draft intact.
+    const teammateMessage = message({
+      id: "h-mid",
+      threadId: "thread-1",
+      body: "Wait, what about offline mode?",
+      authorKind: "human",
+      createdAtMs: 4,
+    });
+    const otherThreadPoll = pollItem("q4", "4. Other device?", ["Yes", "No"], {
+      threadId: "thread-2",
+      createdAtMs: 5,
+    });
+    rerender(<Harness items={[...initial, otherThreadPoll]} extraMessages={[teammateMessage]} />);
+    expect(screen.getByTestId("chats-lane-multi-poll-step").textContent).toBe("2 of 3");
     expect(screen.getByTestId("chats-lane-multi-poll-progress").textContent).toBe(
-      "1 of 2 answered",
+      "1 of 3 answered",
     );
     expect(screen.getByTestId("chats-lane-multi-poll-prompt").textContent).toBe("2. Look?");
   });

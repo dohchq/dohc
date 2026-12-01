@@ -2962,17 +2962,6 @@ export const SendChatMessagePayload = z.object({
           message: `A message can answer at most ${CHAT_RESOLVES_MAX} questions (got ${targets.length}).`,
         });
       }
-      const seen = new Set<string>();
-      for (const target of targets) {
-        if (seen.has(target.messageId)) {
-          ctx.addIssue({
-            code: "custom",
-            message: `Duplicate question target: ${target.messageId}`,
-          });
-          break;
-        }
-        seen.add(target.messageId);
-      }
     })
     .optional(),
 });

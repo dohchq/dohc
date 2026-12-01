@@ -190,9 +190,9 @@ function stripPresetChoices(body: string, presetChoices: readonly string[]): str
   return body
     .split("\n")
     .filter((line) => {
-      if (take(line)) return false;
       const numbered = /^\d+\.\s+(.+)$/u.exec(line)?.[1];
-      return numbered === undefined || !take(numbered);
+      if (numbered !== undefined && take(numbered)) return false;
+      return !take(line);
     })
     .join("\n");
 }

@@ -3882,14 +3882,6 @@ describe("engine history and linked Chats IPC contract", () => {
         "A message can answer at most 50 questions (got 51).",
       );
     }
-    expect(
-      SendChatMessagePayload.safeParse({
-        workspaceId: "ws-engine",
-        threadId: "thread-1",
-        body: "answers",
-        resolves: [{ messageId: "q-1" }, { messageId: "q-1" }],
-      }).success,
-    ).toBe(false);
     expect(StartChannelThreadResult.parse({ ...saved, viewerAuthorId: "owner" })).toEqual({
       message: { id: "message-1", threadId: "thread-1" },
       failure: saved.failure,

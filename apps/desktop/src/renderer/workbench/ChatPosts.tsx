@@ -4,6 +4,7 @@ import {
   Bookmark,
   CircleCheck,
   CircleHelp,
+  CircleMinus,
   FileText,
   MessageSquare,
   Reply,
@@ -232,24 +233,29 @@ export function PollOptions(props: {
 export function DecisionStatus(props: {
   decision: ChatDecisionRecord;
   selectedOption?: string;
+  declined?: boolean;
   sending?: boolean;
+  otherDraft?: string;
+  onOtherDraftChange?: (text: string) => void;
   onResolve?: (option?: string) => void;
   onFreeForm?: (body: string) => Promise<boolean> | void;
   onDecline?: () => void;
   testIdPrefix: string;
 }) {
   const [otherOpen, setOtherOpen] = useState(false);
-  const [otherText, setOtherText] = useState("");
+  const [ownOtherText, setOwnOtherText] = useState("");
   const [otherError, setOtherError] = useState<string | null>(null);
   const otherInputRef = useRef<HTMLTextAreaElement | null>(null);
   const otherErrorId = useId();
+  const otherText = props.otherDraft ?? ownOtherText;
+  const setOtherText = props.onOtherDraftChange ?? setOwnOtherText;
   const sending = props.sending === true;
   const hasOptions = (props.decision.options?.length ?? 0) > 0;
   const frame = hasOptions ? "flex w-full max-w-md flex-col gap-1" : "flex min-w-0 flex-1 flex-col";
   useEffect(() => {
     if (props.decision.state !== "open" || !props.onFreeForm) {
       setOtherOpen(false);
-      setOtherText("");
+      setOwnOtherText("");
       setOtherError(null);
     }
   }, [props.decision.state, props.onFreeForm]);
@@ -261,10 +267,21 @@ export function DecisionStatus(props: {
       <span className={frame}>
         <span
           data-testid={`${props.testIdPrefix}-decision-resolved`}
-          className="inline-flex items-center gap-1 text-[12px] text-success"
+          className={`inline-flex items-center gap-1 text-[12px] ${
+            props.declined ? "text-subtle" : "text-success"
+          }`}
         >
-          <CircleCheck size={12} strokeWidth={2} aria-hidden />
-          Answered
+          {props.declined ? (
+            <>
+              <CircleMinus size={12} strokeWidth={2} aria-hidden />
+              Declined
+            </>
+          ) : (
+            <>
+              <CircleCheck size={12} strokeWidth={2} aria-hidden />
+              Answered
+            </>
+          )}
         </span>
         <PollOptions decision={props.decision} testIdPrefix={props.testIdPrefix} />
       </span>
@@ -355,6 +372,7 @@ export function DecisionStatus(props: {
                   disabled={sending}
                   data-testid={`${props.testIdPrefix}-poll-other-cancel`}
                   onClick={() => {
+                    setOtherText("");
                     setOtherOpen(false);
                     setOtherError(null);
                   }}

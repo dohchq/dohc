@@ -346,7 +346,7 @@ describe("ChatsView expand-to-tab", () => {
         threadId: "thread-1",
         parentMessageId: "message-1",
         body: "replying mid-expand",
-        resolves: { messageId: "message-1" },
+        resolves: [{ messageId: "message-1" }],
       }),
     );
   });

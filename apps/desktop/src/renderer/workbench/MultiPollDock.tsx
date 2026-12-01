@@ -48,11 +48,17 @@ export const isBatchDraftAnswered = (draft: BatchPollDraft | undefined): boolean
 export const isBatchDraftIncompleteOther = (draft: BatchPollDraft | undefined): boolean =>
   draft?.mode === "other" && draft.text.trim().length === 0;
 
+export interface StickyBatchAnchor {
+  threadId: string;
+  anchorId: string;
+  fromCreatedAtMs: number;
+}
+
 export function eligibleBatchPolls(
   messages: readonly ChatMessageRecord[],
   decisionsByMessage: ReadonlyMap<string, ChatDecisionRecord>,
   isExcluded: (message: ChatMessageRecord) => boolean = () => false,
-  preferredThreadId?: string | null,
+  sticky?: StickyBatchAnchor | null,
 ): BatchPollItem[] {
   const open: Array<{ index: number; item: BatchPollItem }> = [];
   for (let index = 0; index < messages.length; index += 1) {
@@ -63,31 +69,39 @@ export function eligibleBatchPolls(
     if (!decision || decision.state !== "open" || (decision.options?.length ?? 0) === 0) continue;
     open.push({ index, item: { message, decision } });
   }
-  const trailing = (threadId: string) => {
-    let lastHuman = -1;
-    for (let index = messages.length - 1; index >= 0; index -= 1) {
-      const m = messages[index]!;
-      if (
-        m.threadId === threadId &&
-        !m.parentMessageId &&
-        m.deletedAtMs === undefined &&
-        m.authorKind === "human"
-      ) {
-        lastHuman = index;
-        break;
-      }
-    }
-    return open
-      .filter(({ index, item }) => item.message.threadId === threadId && index > lastHuman)
+  if (sticky) {
+    const anchorIndex = messages.findIndex((message) => message.id === sticky.anchorId);
+    const kept = open
+      .filter(
+        ({ index, item }) =>
+          item.message.threadId === sticky.threadId &&
+          (anchorIndex >= 0
+            ? index >= anchorIndex
+            : item.message.createdAtMs >= sticky.fromCreatedAtMs),
+      )
       .map(({ item }) => item)
       .slice(0, CHAT_RESOLVES_MAX);
-  };
-  if (preferredThreadId) {
-    const kept = trailing(preferredThreadId);
     if (kept.length > 0) return kept;
   }
-  const newestThreadId = open.at(-1)?.item.message.threadId;
-  return newestThreadId ? trailing(newestThreadId) : [];
+  const threadId = open.at(-1)?.item.message.threadId;
+  if (!threadId) return [];
+  let lastHuman = -1;
+  for (let index = messages.length - 1; index >= 0; index -= 1) {
+    const m = messages[index]!;
+    if (
+      m.threadId === threadId &&
+      !m.parentMessageId &&
+      m.deletedAtMs === undefined &&
+      m.authorKind === "human"
+    ) {
+      lastHuman = index;
+      break;
+    }
+  }
+  return open
+    .filter(({ index, item }) => item.message.threadId === threadId && index > lastHuman)
+    .map(({ item }) => item)
+    .slice(0, CHAT_RESOLVES_MAX);
 }
 
 export function nextUnansweredPollId(
@@ -167,7 +181,7 @@ export function useBatchPolls(input: {
   isExcluded?: (message: ChatMessageRecord) => boolean;
 }) {
   const { resetKey, locked, messages, decisionsByMessage, isExcluded } = input;
-  const [stickyThreadId, setStickyThreadId] = useState<string | null>(null);
+  const [sticky, setSticky] = useState<StickyBatchAnchor | null>(null);
   const [drafts, setDrafts] = useState<ReadonlyMap<string, BatchPollDraft>>(new Map());
   const draftsRef = useRef(drafts);
   draftsRef.current = drafts;
@@ -176,43 +190,59 @@ export function useBatchPolls(input: {
   const prevIdsRef = useRef<readonly string[]>([]);
 
   const polls = useMemo(
-    () =>
-      locked ? [] : eligibleBatchPolls(messages, decisionsByMessage, isExcluded, stickyThreadId),
-    [decisionsByMessage, isExcluded, locked, messages, stickyThreadId],
+    () => (locked ? [] : eligibleBatchPolls(messages, decisionsByMessage, isExcluded, sticky)),
+    [decisionsByMessage, isExcluded, locked, messages, sticky],
   );
   const active =
-    polls.length >= 2 || (stickyThreadId !== null && polls[0]?.message.threadId === stickyThreadId);
+    polls.length >= 2 || (sticky !== null && polls[0]?.message.threadId === sticky.threadId);
   const pollIds = useMemo(
     () => new Set(active ? polls.map((poll) => poll.message.id) : []),
     [active, polls],
   );
 
+  const writeDrafts = useCallback((next: ReadonlyMap<string, BatchPollDraft>) => {
+    draftsRef.current = next;
+    setDrafts(next);
+  }, []);
+
   useEffect(() => {
-    setStickyThreadId(null);
-    setDrafts(new Map());
+    setSticky(null);
+    writeDrafts(new Map());
     setActiveId(null);
     setCollapsed(false);
     prevIdsRef.current = [];
-  }, [resetKey]);
+  }, [resetKey, writeDrafts]);
 
   useEffect(() => {
     const ids = polls.map((poll) => poll.message.id);
-    const pollThreadId = polls[0]?.message.threadId ?? null;
-    if (ids.length >= 2) setStickyThreadId(pollThreadId);
-    else if (ids.length === 0 || (stickyThreadId !== null && pollThreadId !== stickyThreadId))
-      setStickyThreadId(null);
+    const first = polls[0]?.message;
+    if (ids.length >= 2 && first && sticky?.threadId !== first.threadId) {
+      setSticky({
+        threadId: first.threadId,
+        anchorId: first.id,
+        fromCreatedAtMs: first.createdAtMs,
+      });
+    } else if (!first || (sticky !== null && first.threadId !== sticky.threadId)) {
+      setSticky(null);
+    }
+    const existing = draftsRef.current;
+    if (
+      [...existing.keys()].some((key) => {
+        const decision = decisionsByMessage.get(key);
+        return !decision || decision.state !== "open";
+      })
+    ) {
+      writeDrafts(
+        new Map([...existing].filter(([key]) => decisionsByMessage.get(key)?.state === "open")),
+      );
+    }
     if (ids.length === 0) {
-      setDrafts((existing) => (existing.size === 0 ? existing : new Map()));
       setActiveId(null);
       setCollapsed(false);
       prevIdsRef.current = [];
       return;
     }
     const idSet = new Set(ids);
-    setDrafts((existing) => {
-      if (![...existing.keys()].some((key) => !idSet.has(key))) return existing;
-      return new Map([...existing].filter(([key]) => idSet.has(key)));
-    });
     const prevIds = prevIdsRef.current;
     setActiveId((current) => {
       if (current && idSet.has(current)) return current;
@@ -222,7 +252,7 @@ export function useBatchPolls(input: {
         : (ids[0] ?? null);
     });
     prevIdsRef.current = ids;
-  }, [polls, stickyThreadId]);
+  }, [decisionsByMessage, polls, sticky, writeDrafts]);
 
   const pickOption = useCallback(
     (messageId: string, option: string) => {
@@ -234,42 +264,64 @@ export function useBatchPolls(input: {
         option,
         text: previous?.text ?? "",
       });
-      setDrafts(next);
+      writeDrafts(next);
       setCollapsed(false);
       setActiveId(
         !wasAnswered ? (nextUnansweredPollId(polls, next, messageId) ?? messageId) : messageId,
       );
     },
-    [polls],
+    [polls, writeDrafts],
   );
 
-  const selectOther = useCallback((messageId: string) => {
-    setDrafts((existing) =>
-      new Map(existing).set(messageId, {
-        mode: "other",
-        text: existing.get(messageId)?.text ?? "",
-      }),
-    );
-    setCollapsed(false);
-    setActiveId(messageId);
-  }, []);
-
-  const changeText = useCallback((messageId: string, text: string) => {
-    setDrafts((existing) => {
+  const selectOther = useCallback(
+    (messageId: string) => {
+      const existing = draftsRef.current;
       const previous = existing.get(messageId);
-      return new Map(existing).set(
+      const next = new Map(existing);
+      if (previous?.mode === "other" && previous.text.trim().length === 0) {
+        next.delete(messageId);
+      } else {
+        next.set(messageId, { mode: "other", text: previous?.text ?? "" });
+      }
+      writeDrafts(next);
+      setCollapsed(false);
+      setActiveId(messageId);
+    },
+    [writeDrafts],
+  );
+
+  const changeText = useCallback(
+    (messageId: string, text: string) => {
+      const existing = draftsRef.current;
+      const previous = existing.get(messageId);
+      const next = new Map(existing).set(
         messageId,
         previous ? { ...previous, text } : { mode: "other", text },
       );
-    });
-  }, []);
+      writeDrafts(next);
+    },
+    [writeDrafts],
+  );
 
-  const clear = useCallback((resolvedIds: ReadonlySet<string>) => {
-    setDrafts((existing) => new Map([...existing].filter(([key]) => !resolvedIds.has(key))));
-    setStickyThreadId(null);
-    setCollapsed(false);
-    setActiveId(null);
-  }, []);
+  const changeSingleOtherText = useCallback(
+    (messageId: string, text: string) => {
+      const next = new Map(draftsRef.current);
+      if (text.length === 0) next.delete(messageId);
+      else next.set(messageId, { mode: "other", text });
+      writeDrafts(next);
+    },
+    [writeDrafts],
+  );
+
+  const clear = useCallback(
+    (resolvedIds: ReadonlySet<string>) => {
+      writeDrafts(new Map([...draftsRef.current].filter(([key]) => !resolvedIds.has(key))));
+      setSticky(null);
+      setCollapsed(false);
+      setActiveId(null);
+    },
+    [writeDrafts],
+  );
 
   const format = useCallback(() => formatBatchPollReply(polls, draftsRef.current), [polls]);
 
@@ -285,6 +337,7 @@ export function useBatchPolls(input: {
     pickOption,
     selectOther,
     changeText,
+    changeSingleOtherText,
     clear,
     format,
   };
@@ -340,12 +393,20 @@ export function MultiPollDock(props: {
       );
       (firstChoice ?? dockRef.current)?.focus();
     }
-  }, [collapsed, currentId, otherSelected, prefix]);
+  }, [collapsed, currentId, prefix]);
 
   useEffect(() => {
     if (!error) return;
-    if (isBatchDraftAnswered(drafts.get(error.id))) setError(null);
-  }, [drafts, error]);
+    const draft = drafts.get(error.id);
+    if (error.text === "Write an answer or pick a choice." && !isBatchDraftIncompleteOther(draft)) {
+      setError(null);
+    } else if (
+      error.text === "Pick a choice or write an answer." &&
+      polls.some((poll) => isBatchDraftAnswered(drafts.get(poll.message.id)))
+    ) {
+      setError(null);
+    }
+  }, [drafts, error, polls]);
 
   if (!current) return null;
 
@@ -357,7 +418,9 @@ export function MultiPollDock(props: {
   );
   const options = current.decision.options ?? [];
   const otherKey = !sending && options.length < 9 ? String(options.length + 1) : undefined;
-  const showNext = activeIndex < polls.length - 1 && answeredCount < polls.length;
+  const showNext = polls
+    .slice(activeIndex + 1)
+    .some((poll) => !isBatchDraftAnswered(drafts.get(poll.message.id)));
   const currentError = error?.id === currentId ? error.text : null;
   const insetClass = DOCK_INSET[props.inset];
 
@@ -369,9 +432,9 @@ export function MultiPollDock(props: {
     props.onPickOption(currentId, option);
   };
   const selectOther = () => {
-    focusNoteOnPage.current = currentId;
+    const togglingOff = otherSelected && currentDraft.text.trim().length === 0;
     props.onSelectOther(currentId);
-    noteRef.current?.focus();
+    if (!togglingOff) noteRef.current?.focus();
   };
 
   const handleSubmit = () => {
@@ -379,9 +442,12 @@ export function MultiPollDock(props: {
     if (incompleteOther) {
       const targetId = incompleteOther.message.id;
       setError({ id: targetId, text: "Write an answer or pick a choice." });
-      focusNoteOnPage.current = targetId;
-      if (targetId !== currentId) props.onSelectPage(targetId);
-      else noteRef.current?.focus();
+      if (targetId !== currentId) {
+        focusNoteOnPage.current = targetId;
+        props.onSelectPage(targetId);
+      } else {
+        noteRef.current?.focus();
+      }
       return;
     }
     if (answeredCount === 0) {
@@ -436,6 +502,7 @@ export function MultiPollDock(props: {
       data-chat-escape-local="true"
       role="region"
       aria-label="Questions"
+      // Programmatic focus fallback only; inner controls own visible focus rings.
       className={`flex shrink-0 flex-col overflow-hidden rounded-[10px] border border-line bg-bg focus:outline-none ${insetClass}`}
       onKeyDown={(event) => {
         if (event.defaultPrevented || isComposingKey(event)) return;
@@ -523,11 +590,11 @@ export function MultiPollDock(props: {
       <div className="flex max-h-[38vh] flex-col gap-2 overflow-y-auto px-3 py-2">
         <div
           data-testid={`${prefix}-multi-poll-prompt`}
-          className="max-h-28 overflow-y-auto whitespace-pre-wrap wrap-anywhere text-[13px] leading-5 text-ink"
+          className="shrink-0 whitespace-pre-wrap wrap-anywhere text-[13px] leading-5 text-ink"
         >
           {current.message.body}
         </div>
-        <div className="flex flex-col">
+        <div className="flex shrink-0 flex-col">
           <PollOptions
             decision={current.decision}
             selectedOption={currentDraft?.mode === "option" ? currentDraft.option : undefined}
@@ -559,7 +626,7 @@ export function MultiPollDock(props: {
           }
           value={currentDraft?.text ?? ""}
           onChange={(event) => props.onTextChange(currentId, event.target.value)}
-          className="field-sizing-content max-h-24 min-h-8 w-full resize-none rounded-md border border-line bg-bg px-2.5 py-1.5 text-[13px] leading-5 text-ink placeholder:text-subtle dohc-focus-input"
+          className="field-sizing-content max-h-24 min-h-8 w-full shrink-0 resize-none rounded-md border border-line bg-bg px-2.5 py-1.5 text-[13px] leading-5 text-ink placeholder:text-subtle dohc-focus-input"
         />
         {currentError ? (
           <FieldError id={errorId} testId={`${prefix}-multi-poll-error`}>

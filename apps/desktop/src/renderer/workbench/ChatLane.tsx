@@ -869,13 +869,7 @@ export function ChatLane(props: {
             ? existing
             : [...existing, result.message],
         );
-        const resolvedById = new Map(
-          (result.resolved ?? []).map((entry) => [entry.messageId, entry]),
-        );
-        if (resolvedById.size > 0)
-          setDecisions((existing) =>
-            existing.map((entry) => resolvedById.get(entry.messageId) ?? entry),
-          );
+        applyResolvedDecisions(result.resolved ?? []);
       }
       const resolveFailure = result.resolveFailures?.[0];
       if (resolveFailure)
@@ -887,7 +881,7 @@ export function ChatLane(props: {
         reportUnshown("Sent your reply. dohc could not show it yet.", result.failure);
       void load(true);
     },
-    [load, onError, postThreadIds, reportUnshown, workspaceId],
+    [applyResolvedDecisions, load, onError, postThreadIds, reportUnshown, workspaceId],
   );
 
   const liveRunId = dispatch?.liveRunId ?? null;
@@ -1028,11 +1022,17 @@ export function ChatLane(props: {
     decisionsByMessage,
     isExcluded: isExcludedFromBatch,
   });
+  const {
+    polls: batchPolls,
+    format: formatBatch,
+    clear: clearBatch,
+    changeSingleOtherText,
+  } = batch;
 
   const submitBatchPolls = useCallback(() => {
-    const first = batch.polls[0];
+    const first = batchPolls[0];
     if (!first) return;
-    const formatted = batch.format();
+    const formatted = formatBatch();
     if (!formatted) return;
     const resolvedIds = new Set(formatted.resolves.map((entry) => entry.messageId));
     void sendPollAnswers({
@@ -1045,14 +1045,14 @@ export function ChatLane(props: {
         unshown: "Sent your answers. dohc could not show them yet.",
         failed: "dohc could not send your answers.",
       },
-      onSaved: () => batch.clear(resolvedIds),
+      onSaved: () => clearBatch(resolvedIds),
     });
-  }, [batch, sendPollAnswers]);
+  }, [batchPolls, clearBatch, formatBatch, sendPollAnswers]);
 
   const declineBatchPolls = useCallback(() => {
-    const first = batch.polls[0];
+    const first = batchPolls[0];
     if (!first) return;
-    const resolves = batch.polls.map((poll) => ({ messageId: poll.message.id }));
+    const resolves = batchPolls.map((poll) => ({ messageId: poll.message.id }));
     const resolvedIds = new Set(resolves.map((entry) => entry.messageId));
     void sendPollAnswers({
       threadId: first.message.threadId,
@@ -1063,9 +1063,9 @@ export function ChatLane(props: {
         unshown: "Sent your reply. dohc could not show it yet.",
         failed: "dohc could not send that reply.",
       },
-      onSaved: () => batch.clear(resolvedIds),
+      onSaved: () => clearBatch(resolvedIds),
     });
-  }, [batch, sendPollAnswers]);
+  }, [batchPolls, clearBatch, sendPollAnswers]);
 
   const failedEnd = useMemo(
     () => (failedRun ? failedRunEnd(failedRun, runs, messages) : null),
@@ -1111,8 +1111,14 @@ export function ChatLane(props: {
               )
               .at(-1);
       const inBatch = batch.pollIds.has(message.id);
-      const stagedDraft = inBatch ? batch.drafts.get(message.id) : undefined;
-      const selectedOption = stagedDraft?.mode === "option" ? stagedDraft.option : undefined;
+      const stagedDraft = batch.drafts.get(message.id);
+      const selectedOption =
+        inBatch && stagedDraft?.mode === "option" ? stagedDraft.option : undefined;
+      const declined =
+        decision?.state === "resolved" &&
+        (decision.options?.length ?? 0) > 0 &&
+        !decision.chosenOption &&
+        appliedBy?.body.trim() === DECLINE_POLL_BODY;
       const resolve = props.locked
         ? undefined
         : !decision?.options?.length
@@ -1134,6 +1140,8 @@ export function ChatLane(props: {
         decision?.state === "open" &&
         (decision.options?.length ?? 0) > 0
           ? {
+              otherDraft: stagedDraft?.mode === "other" ? stagedDraft.text : "",
+              onOtherDraftChange: (text: string) => changeSingleOtherText(message.id, text),
               onFreeForm: (body: string) => answerPollFreeForm(decision, body),
               onDecline: () => void declinePoll(decision),
             }
@@ -1160,6 +1168,7 @@ export function ChatLane(props: {
             <DecisionStatus
               decision={decision}
               selectedOption={selectedOption}
+              declined={declined}
               sending={sending}
               testIdPrefix="chats-lane"
               {...(resolve ? { onResolve: resolve } : {})}
@@ -1208,6 +1217,7 @@ export function ChatLane(props: {
       batch.pollIds,
       batch.drafts,
       batch.pickOption,
+      changeSingleOtherText,
       chooseOption,
       answerPollFreeForm,
       declinePoll,

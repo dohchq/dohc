@@ -365,9 +365,9 @@ fn imported_channel_carries_its_group_and_an_older_op_still_applies() {
 #[test]
 fn a_replicated_poll_names_its_answer_and_a_file_thread_has_no_chat_lane() {
     let (_scratch, _path, mut engine) = open_store();
-    // A resolved poll with choices that names no choice is refused; the
-    // domain never writes one, so a peer that sends one is malformed.
-    let unanswered = envelope(
+    // A resolved poll may omit chosenOption for a free-form reply or decline,
+    // while an unknown choice or an open poll with a choice is still refused.
+    let free_form = envelope(
         "poll-no-answer",
         0,
         "chat.decision.set",
@@ -380,7 +380,57 @@ fn a_replicated_poll_names_its_answer_and_a_file_thread_has_no_chat_lane() {
             "options": ["Friday", "Monday"]
         }),
     );
-    assert_invalid_refusal!(apply_chat_envelope(&mut engine, &unanswered, &NoFaults));
+    assert_eq!(
+        apply_chat_envelope(&mut engine, &free_form, &NoFaults).expect("apply free-form poll"),
+        ApplyOutcome::new(ApplyDisposition::Applied(Vec::new()))
+    );
+    let stored: (String, Option<String>) = engine
+        .read_with(|conn| {
+            conn.query_row(
+                "SELECT state, chosen_option FROM chat_decisions \
+                 WHERE workspace_id = 'ws' AND message_id = 'poll-message'",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .map_err(dohc_engine_storage::StorageError::corrupt_public)
+        })
+        .expect("free-form decision row");
+    assert_eq!(stored, ("resolved".to_owned(), None));
+
+    let unknown_choice = envelope(
+        "poll-unknown-choice",
+        0,
+        "chat.decision.set",
+        json!({
+            "threadId": "thread-poll",
+            "messageId": "poll-bad-choice",
+            "state": "resolved",
+            "resolvedByMessageId": "answer-message",
+            "atMs": 20,
+            "options": ["Friday", "Monday"],
+            "chosenOption": "Sunday"
+        }),
+    );
+    assert_invalid_refusal!(apply_chat_envelope(&mut engine, &unknown_choice, &NoFaults));
+
+    let open_with_choice = envelope(
+        "poll-open-choice",
+        0,
+        "chat.decision.set",
+        json!({
+            "threadId": "thread-poll",
+            "messageId": "poll-open-choice",
+            "state": "open",
+            "atMs": 20,
+            "options": ["Friday", "Monday"],
+            "chosenOption": "Monday"
+        }),
+    );
+    assert_invalid_refusal!(apply_chat_envelope(
+        &mut engine,
+        &open_with_choice,
+        &NoFaults
+    ));
     let bare = envelope(
         "poll-no-answer",
         1,
@@ -469,35 +519,6 @@ fn a_poll_keeps_its_explanations_whichever_snapshot_arrives_first() {
             "an answer from a build without explanations must not erase them"
         );
     }
-
-    let free_form = envelope(
-        "responder",
-        0,
-        "chat.decision.set",
-        json!({
-            "threadId": "thread-poll",
-            "messageId": "poll-free-form",
-            "state": "resolved",
-            "resolvedByMessageId": "answer-message",
-            "atMs": 30,
-            "options": ["Friday", "Monday"]
-        }),
-    );
-    let (_scratch, _path, mut engine) = open_store();
-    apply_chat_envelope(&mut engine, &free_form, &NoFaults)
-        .expect("resolved poll without preset chosenOption must apply");
-    let row: (String, Option<String>) = engine
-        .read_with(|conn| {
-            conn.query_row(
-                "SELECT state, chosen_option FROM chat_decisions \
-                 WHERE workspace_id = 'ws' AND message_id = 'poll-free-form'",
-                [],
-                |row| Ok((row.get(0)?, row.get(1)?)),
-            )
-            .map_err(dohc_engine_storage::StorageError::corrupt_public)
-        })
-        .expect("free-form decision row");
-    assert_eq!(row, ("resolved".to_owned(), None));
 }
 
 fn assert_imported_thread_rejected(payload: serde_json::Value) {

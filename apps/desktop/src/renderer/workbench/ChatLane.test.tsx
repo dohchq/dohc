@@ -1372,9 +1372,16 @@ describe("ChatLane", () => {
       view.unmount();
       bridgeMock.sendChatMessage.mockClear();
       bridgeMock.listChatThreadDecisions.mockResolvedValue({ decisions: [decision] });
-      bridgeMock.sendChatMessage.mockResolvedValue({
-        message: message({ id: "dec", body: "Declined.", createdAtMs: 21 }),
-        resolved: [{ ...decision, state: "resolved", resolvedByMessageId: "dec" }],
+      const declinedMsg = message({ id: "dec", body: "Declined.", createdAtMs: 21 });
+      const declinedDecision = {
+        ...decision,
+        state: "resolved" as const,
+        resolvedByMessageId: "dec",
+      };
+      bridgeMock.sendChatMessage.mockImplementationOnce(async () => {
+        bridgeMock.listChatMessages.mockResolvedValue({ messages: [q, declinedMsg] });
+        bridgeMock.listChatThreadDecisions.mockResolvedValue({ decisions: [declinedDecision] });
+        return { message: declinedMsg, resolved: [declinedDecision] };
       });
       render(lane("agent-dm", "workspace-a", "agent"));
       fireEvent.click(await screen.findByTestId("chats-lane-poll-decline"));
@@ -1386,6 +1393,32 @@ describe("ChatLane", () => {
           resolves: [{ messageId: "q1" }],
         }),
       );
+      await waitFor(() =>
+        expect(screen.getByTestId("chats-lane-decision-resolved").textContent).toBe("Declined"),
+      );
+    });
+
+    it("carries an in-progress single-poll free-form draft into the dock when a second poll arrives", async () => {
+      const { messages, decisions } = threePolls();
+      bridgeMock.listChatMessages.mockResolvedValue({ messages: [messages[0]!] });
+      bridgeMock.listChatThreadDecisions.mockResolvedValue({ decisions: [decisions[0]!] });
+
+      render(lane("agent-dm", "workspace-a", "agent"));
+      fireEvent.click(await screen.findByTestId("chats-lane-poll-other"));
+      fireEvent.change(screen.getByTestId("chats-lane-poll-other-input"), {
+        target: { value: "Only accounts and budgets" },
+      });
+
+      bridgeMock.getChatThreadRevision.mockResolvedValue({ revision: 2 });
+      bridgeMock.listChatMessages.mockResolvedValue({ messages: messages.slice(0, 2) });
+      bridgeMock.listChatThreadDecisions.mockResolvedValue({ decisions: decisions.slice(0, 2) });
+      await act(async () => activity({ workspaceId: "workspace-a" }));
+
+      const dock = await screen.findByTestId("chats-lane-multi-poll");
+      expect(within(dock).getByTestId("chats-lane-multi-poll-other").dataset.chosen).toBe("true");
+      expect(
+        (within(dock).getByTestId("chats-lane-multi-poll-note") as HTMLTextAreaElement).value,
+      ).toBe("Only accounts and budgets");
     });
   });
 });

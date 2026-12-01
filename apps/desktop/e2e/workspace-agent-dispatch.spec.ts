@@ -675,6 +675,9 @@ test("multiple polls batch into one paginated dock with free-form answers, notes
     await expect(dock).toHaveCount(0);
     await expect(page.getByTestId("chats-lane-decision-resolved")).toHaveCount(5);
     await expect(
+      page.getByTestId("chats-lane-decision-resolved").filter({ hasText: "Declined" }),
+    ).toHaveCount(2);
+    await expect(
       page.getByTestId("chats-lane-message").filter({ hasText: "batch declined" }),
     ).toHaveCount(1);
   } finally {

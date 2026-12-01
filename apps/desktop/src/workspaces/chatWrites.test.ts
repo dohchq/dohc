@@ -1623,6 +1623,40 @@ describe("chat writes", () => {
     expect(test.store.sendMessage).toHaveBeenLastCalledWith(
       expect.objectContaining({ wakeAgentIds: ["default", "codex"] }),
     );
+
+    // Numbered preset labels match their numbered entry before bare labels (e.g. "@codex" + "1. @codex").
+    test.store.listThreadDecisions.mockResolvedValue([
+      {
+        workspaceId: "workspace",
+        threadId: "thread",
+        messageId: "q1",
+        state: "open",
+        atMs: 1,
+        options: ["@codex", "Skip"],
+      },
+      {
+        workspaceId: "workspace",
+        threadId: "thread",
+        messageId: "q2",
+        state: "open",
+        atMs: 2,
+        options: ["1. @codex", "No"],
+      },
+    ]);
+    await answerDecisions(
+      test.writes.host(test.place, { writer: PERSON, resolveAttachments: test.attachments }),
+      {
+        threadId: "thread",
+        body: "1. @codex\n2. 1. @codex",
+        resolves: [
+          { messageId: "q1", chosenOption: "@codex" },
+          { messageId: "q2", chosenOption: "1. @codex" },
+        ],
+      },
+    );
+    expect(test.store.sendMessage).toHaveBeenLastCalledWith(
+      expect.objectContaining({ wakeAgentIds: ["default"] }),
+    );
   });
 
   // The engine refuses a missing parent, so the desktop reads none first.
