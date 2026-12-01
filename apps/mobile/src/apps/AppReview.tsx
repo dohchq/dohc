@@ -153,9 +153,13 @@ function Review({
   const gone = useIsFocused() && catalog.serverReads > 0 && !listed;
   useEffect(() => {
     if (!gone) return;
-    const id = shown.current ? replacingReview(catalog.apps ?? [], shown.current) : null;
-    if (id)
-      router.replace({ pathname: "/app-review", params: { id, root: shown.current?.appRoot } });
+    const app = shown.current;
+    const id = app ? replacingReview(catalog.apps ?? [], app) : null;
+    if (app && id)
+      router.replace({
+        pathname: "/app-review",
+        params: { id, root: encodeURIComponent(app.appRoot) },
+      });
     else if (router.canGoBack()) router.back();
   }, [gone]);
   const waiting = busy || !state.fresh;

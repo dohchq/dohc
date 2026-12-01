@@ -39,7 +39,10 @@ export function useOpenApp(apps: WorkspaceApps | null, runner: AppRunner) {
   const review = (app: PhoneApp) =>
     router.push({
       pathname: "/app-review",
-      params: { id: app.publicationId, ...(app.audience === "owner" ? { root: app.appRoot } : {}) },
+      params: {
+        id: app.publicationId,
+        ...(app.audience === "owner" ? { root: encodeURIComponent(app.appRoot) } : {}),
+      },
     });
   const fail = (failed: PhoneApp, name: string, title: string, body?: string) => {
     const id = idOf(failed.publicationId);
