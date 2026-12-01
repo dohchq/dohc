@@ -52,6 +52,9 @@ export interface ShellSidePanelProps {
   historyTimeline: ReactNode;
   sharing: ComponentProps<typeof LazySharingView>;
   selectedAppRoot: string | null;
+  keptPinnedApps: readonly string[];
+  onPinnedAppRuns: (appRoot: string, runsAppView: boolean) => void;
+  versionEpoch: number;
   openAppTab: SitePreviewPageProps["onOpenApp"];
   reportShellError: SitePreviewPageProps["reportError"];
   appNotices: SitePreviewPageProps["notices"];
@@ -73,6 +76,9 @@ export function ShellSidePanel(props: ShellSidePanelProps) {
     shareView,
     sharing,
     selectedAppRoot,
+    keptPinnedApps,
+    onPinnedAppRuns,
+    versionEpoch,
     openAppTab,
     reportShellError,
     appNotices,
@@ -90,6 +96,7 @@ export function ShellSidePanel(props: ShellSidePanelProps) {
       title={sidePanelTitle}
       heading={view?.heading?.(props)}
       width={wb.sidebarWidth}
+      hidden={!wb.sidebarVisible}
       onWidthChange={(width) => mutateWb((state) => setSidebarWidth(state, width))}
       actions={
         <>
@@ -112,38 +119,53 @@ export function ShellSidePanel(props: ShellSidePanelProps) {
           chunk under its Suspense) shows an inline error card here —
           the editor, tabs, and rail keep working. Switching views
           clears it. */}
-      <ErrorBoundary scope="side-panel" resetKeys={[wb.activeView]}>
-        {view ? (
-          view.render(props)
-        ) : wb.activeView === SHARING_VIEW_ID ? (
-          <Suspense fallback={null}>
-            <LazySharingView {...sharing} />
-          </Suspense>
-        ) : selectedAppRoot !== null ? (
-          // The same sealed preview an app's tab runs: a sandboxed frame
-          // on a dohc loopback server, with no dohc bridge.
-          <Suspense fallback={null}>
-            <LazySitePreviewPage
-              key={`${appVersion?.id ?? "main"}\0${selectedAppRoot}`}
-              variant="panel"
-              onOpenApp={openAppTab}
-              onUnpin={() => void setAppPinned(selectedAppRoot, false)}
-              workspaceId={workspaceId}
-              reportError={reportShellError}
-              notices={appNotices}
-              siteRoot={selectedAppRoot}
-              sharedView={!!shareView}
-              onShareSite={(target) =>
-                setShareTarget({ kind: "paths", paths: target.paths, label: target.label })
-              }
-              onCollectionsChange={onCollectionsChange}
-              access={appAccess}
-              version={appVersion}
-              versionPending={appVersionPending}
-            />
-          </Suspense>
-        ) : null}
-      </ErrorBoundary>
+      {wb.sidebarVisible ? (
+        <ErrorBoundary scope="side-panel" resetKeys={[wb.activeView]}>
+          {view ? (
+            view.render(props)
+          ) : wb.activeView === SHARING_VIEW_ID ? (
+            <Suspense fallback={null}>
+              <LazySharingView {...sharing} />
+            </Suspense>
+          ) : null}
+        </ErrorBoundary>
+      ) : null}
+      {keptPinnedApps.map((appRoot) => {
+        const shown = wb.sidebarVisible && appRoot === selectedAppRoot;
+        return (
+          <div
+            key={`${appVersion?.id ?? "main"}\0${appRoot}`}
+            hidden={!shown}
+            className="flex min-h-0 flex-1 flex-col"
+          >
+            <ErrorBoundary scope="side-panel" resetKeys={[workspaceId, versionEpoch]}>
+              {/* The same sealed preview an app's tab runs: a sandboxed frame
+                  on a dohc loopback server, with no dohc bridge. */}
+              <Suspense fallback={null}>
+                <LazySitePreviewPage
+                  variant="panel"
+                  visible={shown}
+                  onOpenApp={openAppTab}
+                  onUnpin={() => void setAppPinned(appRoot, false)}
+                  onRunsAppView={(runsAppView) => onPinnedAppRuns(appRoot, runsAppView)}
+                  workspaceId={workspaceId}
+                  reportError={reportShellError}
+                  notices={appNotices}
+                  siteRoot={appRoot}
+                  sharedView={!!shareView}
+                  onShareSite={(target) =>
+                    setShareTarget({ kind: "paths", paths: target.paths, label: target.label })
+                  }
+                  onCollectionsChange={onCollectionsChange}
+                  access={appAccess}
+                  version={appVersion}
+                  versionPending={appVersionPending}
+                />
+              </Suspense>
+            </ErrorBoundary>
+          </div>
+        );
+      })}
     </SidePanel>
   );
 }

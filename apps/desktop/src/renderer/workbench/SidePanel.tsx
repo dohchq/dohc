@@ -13,10 +13,9 @@ import { useCommitOnRelease } from "./useCommitOnRelease";
 const KEYBOARD_RESIZE_STEP = 16;
 const KEYBOARD_RESIZE_PAGE_STEP = KEYBOARD_RESIZE_STEP * 8;
 
-// The workbench's collapsible, resizable side panel. The host unmounts it
-// entirely when hidden (windowChrome pins file-tree toHaveCount(0) on
-// toggle-sidebar). Pointer movement stays local to this panel; releasing the
-// drag commits the final width to durable workbench state.
+// The workbench's collapsible, resizable side panel. Pointer movement stays
+// local to this panel; releasing the drag commits the final width to durable
+// workbench state.
 export function SidePanel(props: {
   title: string;
   // Drawn in the title's place, such as the Explorer's Home | Files.
@@ -24,10 +23,11 @@ export function SidePanel(props: {
   width: number;
   actions?: React.ReactNode;
   onWidthChange: (width: number) => void;
+  hidden?: boolean;
   children: React.ReactNode;
 }) {
   const asideRef = useRef<HTMLElement>(null);
-  useFocusReturn(true, asideRef);
+  useFocusReturn(!props.hidden, asideRef);
   // The panel's left edge at drag start — widths derive from clientX against
   // it, so the math holds even if the activity bar ever changes width.
   const dragLeft = useRef<number | null>(null);
@@ -38,6 +38,7 @@ export function SidePanel(props: {
     <aside
       ref={asideRef}
       tabIndex={-1}
+      hidden={props.hidden}
       data-focus-surface="panel"
       data-testid={desktopPins.sidePanel}
       className="relative flex shrink-0 flex-col border-r border-line bg-panel"

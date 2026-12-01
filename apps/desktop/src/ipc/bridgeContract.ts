@@ -4387,6 +4387,7 @@ export const AppViewId = z
   .max(64)
   .regex(/^[A-Za-z0-9_-]+$/);
 const AppViewTarget = { workspaceId: WORKSPACE_ID, viewId: AppViewId };
+export const APP_VIEWS_PER_WINDOW = 8;
 export const AppViewRequest = z.discriminatedUnion("action", [
   z
     .object({

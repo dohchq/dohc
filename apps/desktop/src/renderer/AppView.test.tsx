@@ -321,14 +321,19 @@ describe("an owner app in its tab", () => {
     await openedView();
     emit({ viewId: viewIdOf(), kind: "download-blocked", filename: "receipt.pdf" });
     const [download] = notices.report.mock.calls.map(([notice]) => notice);
+    approved = false;
     emit({ viewId: viewIdOf(), kind: "approval-ended" });
     expect(notices.clear).toHaveBeenCalledWith(download.identity);
-    expect(screen.getByText("This app's approval ended. Review it to open again.")).toBeTruthy();
+    expect(
+      await screen.findByText("This app's approval ended. Review it to open again."),
+    ).toBeTruthy();
+    expect(opens()).toBe(2);
     expect(screen.queryByTestId("app-view-webview")).toBeNull();
     expect((screen.getByTestId("app-view-reload") as HTMLButtonElement).disabled).toBe(true);
     expect((screen.getByTestId("app-view-open-browser") as HTMLButtonElement).disabled).toBe(true);
     cleanup();
 
+    approved = true;
     render(<Page />);
     await openedView();
     fire("render-process-gone", { details: { reason: "crashed", exitCode: 1 } });
@@ -341,6 +346,27 @@ describe("an owner app in its tab", () => {
     expect(
       await screen.findByText("This app's approval ended. Review it to open again."),
     ).toBeTruthy();
+  });
+
+  it("opens a newer approved revision without review when the old approval ends", async () => {
+    render(<Page />);
+    await openedView();
+    emit({ viewId: viewIdOf(), kind: "approval-ended" });
+    await waitFor(() => expect(opens()).toBe(2));
+    await openedView();
+    expect(webview().getAttribute("src")).toBe("http://127.0.0.1:43102/");
+    expect(screen.queryByText("This app's approval ended. Review it to open again.")).toBeNull();
+  });
+
+  it("checks a hidden app's approval again when it shows", async () => {
+    const { rerender } = render(<Page visible={false} />);
+    await openedView();
+    emit({ viewId: viewIdOf(), kind: "approval-ended" });
+    expect(screen.queryByTestId("app-view-webview")).toBeNull();
+    expect(opens()).toBe(1);
+    rerender(<Page visible />);
+    await openedView();
+    expect(opens()).toBe(2);
   });
 
   it("hands the shell what the app reported, as its own words for its own app", async () => {

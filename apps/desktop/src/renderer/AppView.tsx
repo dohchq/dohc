@@ -269,7 +269,9 @@ export function useAppView(options: {
         notices?.clear(sessionId);
         notices?.clear(downloadId);
         setLoading(false);
+        const wasOpen = stateRef.current.status === "open";
         setState({ status: "unapproved", ended: true });
+        if (wasOpen && latest.current.visible) void launchRef.current();
       } else if (event.kind === "session-ended") {
         // Never tear down a page the person is using. A hidden one opens again when it shows.
         if (!latest.current.visible) {
@@ -310,7 +312,8 @@ export function useAppView(options: {
   }, [enabled, appRoot, viewId, failureId, sessionId, downloadId, onShortcut]);
 
   useEffect(() => {
-    if (!options.visible || !relaunchWhenShown.current) return;
+    if (!options.visible) return;
+    if (!relaunchWhenShown.current && stateRef.current.status !== "unapproved") return;
     relaunchWhenShown.current = false;
     void launch();
   }, [options.visible, launch]);

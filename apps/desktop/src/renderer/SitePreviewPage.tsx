@@ -151,6 +151,7 @@ export function SitePreviewPage(props: {
   focusRequest?: number;
   onTitle?: (title: string) => void;
   onCollectionsChange?: () => void;
+  onRunsAppView?: (runsAppView: boolean) => void;
   // The workspace's server connection, for Review app's Share links.
   access?: ComponentProps<typeof OwnerAppPublication>["access"];
   version?: { id: string; name: string } | null;
@@ -315,6 +316,10 @@ export function SitePreviewPage(props: {
     declaresApp &&
     rawModes.every((mode) => mode === "static");
   const modes = useMemo(() => (needsPublication ? [] : rawModes), [needsPublication, rawModes]);
+  const onRunsAppView = props.onRunsAppView;
+  useEffect(() => {
+    if (site) onRunsAppView?.(needsPublication);
+  }, [onRunsAppView, site, needsPublication]);
   const [forMembers, setForMembers] = useState(false);
   const promoted = useRef(false);
   if (props.reviewForMembers) promoted.current = true;

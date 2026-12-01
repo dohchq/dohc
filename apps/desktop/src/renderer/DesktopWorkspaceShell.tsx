@@ -108,6 +108,7 @@ import { FileCommentsReader } from "./workbench/FileCommentsReader";
 import { onFileCommentRequest } from "./workbench/fileComments";
 import { SIDE_PANEL_VIEWS } from "./shell/sidePanelViews";
 import { ShellSidePanel } from "./shell/ShellSidePanel";
+import { nextKeptPinnedApps, type KeptPinnedApps } from "./shell/keptPinnedApps";
 import {
   clearAccountScopedSidebarCache,
   emptySidebarPanelCache,
@@ -8865,6 +8866,23 @@ function WorkspaceShell(props: {
         : null,
     [activeVersionId, activeVersionName],
   );
+  const [pinnedAppRuns, setPinnedAppRuns] = useState<ReadonlyMap<string, boolean>>(new Map());
+  const onPinnedAppRuns = useCallback(
+    (appRoot: string, runsAppView: boolean) =>
+      setPinnedAppRuns((runs) =>
+        runs.get(appRoot) === runsAppView ? runs : new Map(runs).set(appRoot, runsAppView),
+      ),
+    [],
+  );
+  const keptPinned = useRef<KeptPinnedApps>({ versionId: "main", order: [], leastRecentFirst: [] });
+  keptPinned.current = nextKeptPinnedApps(keptPinned.current, {
+    versionId: versionPreview?.id ?? "main",
+    shown: wb.sidebarVisible ? selectedAppRoot : null,
+    pinned: pinnedRoots,
+    keptTabs: keptApps.length,
+    notApps: new Set([...pinnedAppRuns].filter(([, runs]) => !runs).map(([root]) => root)),
+  });
+  const keptPinnedApps = keptPinned.current.order;
   useEffect(() => {
     notVersionedMarks.set([]);
   }, [activeVersionId, captureAvailable, notVersionedMarks, workspaceId]);
@@ -9247,8 +9265,7 @@ function WorkspaceShell(props: {
                             inert={!workbenchRestored || workspaceStopped ? true : undefined}
                             className="flex min-w-0 flex-1"
                           >
-                            {/* Side panel (Ctrl+B / activity bar toggle; hidden ⇒ unmounted) */}
-                            {wb.sidebarVisible ? (
+                            {wb.sidebarVisible || keptPinnedApps.length > 0 ? (
                               <ShellSidePanel
                                 customize={customize}
                                 wb={shownWb}
@@ -9325,6 +9342,9 @@ function WorkspaceShell(props: {
                                     }),
                                 }}
                                 selectedAppRoot={selectedAppRoot}
+                                keptPinnedApps={keptPinnedApps}
+                                onPinnedAppRuns={onPinnedAppRuns}
+                                versionEpoch={versionEpoch}
                                 openAppTab={openAppTab}
                                 reportShellError={reportShellError}
                                 appNotices={appNotices}
