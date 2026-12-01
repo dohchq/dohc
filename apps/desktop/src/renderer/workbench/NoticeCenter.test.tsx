@@ -802,6 +802,13 @@ describe("notice center", () => {
       body: "The server cannot start live editing for a document in this workspace and keeps trying. Open Live documents to see which one.",
       icon: "refresh-cw",
     },
+    // A held History save catches up by itself at the note's next checkpoint, so it keeps the retry mark and offers no Resume.
+    {
+      reason: "live-history-held" as const,
+      title: "History is behind on a note in this workspace",
+      body: "Your edits are kept. History catches up on its own.",
+      icon: "refresh-cw",
+    },
     {
       reason: "note-format-off" as const,
       title: "Live editing stopped",

@@ -32,7 +32,7 @@ import { createServiceHostReplication } from "./serviceHostReplication";
 import { authorizeServiceHostReplication, deriveServiceHostBearer } from "./serviceHostCredential";
 import { stopWithoutSessionHost } from "./sessionHostStop";
 import type { ServiceActivationBlock } from "./serviceActivationDriver";
-import type { ServiceHostedHold } from "./serviceHostedReplication";
+import type { ServiceHistoryHeld, ServiceHostedHold } from "./serviceHostedReplication";
 import { RecoveryCopyRefusal, type ServiceKeptEdits } from "./storage/serviceKeptEdits";
 import type { JsonValue } from "@dohc/workspace-engine-client";
 import { heldDocumentFixture } from "./heldDocument.test-helper";
@@ -106,6 +106,9 @@ async function fixture(options: { rooms?: Pick<LiveRooms, "saveFirst"> } = {}) {
         undefined,
     ),
     blocked: vi.fn((document: { objectId: string }) => blocked.get(document.objectId)),
+    historyHeld: vi.fn(
+      (_document: { objectId: string }): ServiceHistoryHeld | undefined => undefined,
+    ),
     unblock: vi.fn((document: { objectId: string }) => blocked.delete(document.objectId)),
     diverged: vi.fn(
       (_row: { workspaceId: string; replicationEpoch: string; streamIdentity: string }) => false,
@@ -761,6 +764,24 @@ it("reports ready only with completed retained activation and the current native
   const second = accept("second-edit", binding.objectId);
   expect(second).toBeGreaterThan(first);
   expect((await state()).head).toBe(second);
+  // A held History save leaves the note live, with no reason and no Resume, and names its limit and need.
+  f.host.historyHeld.mockReturnValue({
+    objectId: "obj",
+    since: 5,
+    limitBytes: 10,
+    observedBytes: 12,
+  });
+  expect(await state()).toEqual({
+    path: binding.currentPath,
+    objectId: binding.objectId,
+    status: "ready",
+    document: { binding, relayDatabaseNamespace: namespace },
+    head: second,
+    historyHeld: { since: new Date(5).toISOString(), limitBytes: 10, observedBytes: 12 },
+    ...noted(["stop"], "live"),
+  });
+  f.host.historyHeld.mockReturnValue(undefined);
+  expect(await state()).not.toHaveProperty("historyHeld");
   f.storage.setServiceHostEnrollmentEnabled({ ...f.input, enabled: false });
   expect(await state()).not.toHaveProperty("head");
   expect((await state()).status).toBe("paused");

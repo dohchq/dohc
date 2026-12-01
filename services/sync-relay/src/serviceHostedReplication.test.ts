@@ -583,3 +583,48 @@ it("pages publication within the bound and stops at a page that waits for owner 
   });
   await expect(f.driver.push()).rejects.toThrow("waiting for owner admission");
 });
+
+it("keeps a held History save outstanding without failing the push, and remembers since when it is held", async () => {
+  vi.useFakeTimers({ now: 1_000 });
+  try {
+    const f = fixture(),
+      held = {
+        workspaceId: "workspace",
+        originId: "owner",
+        originSeq: 9,
+        versionId: "main",
+        objectId: "doc",
+        path: "docs/a.md",
+        historyHeld: { limitBytes: 10, observedBytes: 12 },
+      };
+    f.answers["sync.push"] = () => ({
+      status: "complete",
+      pushed: 0,
+      hasMore: true,
+      sharingDeclined: [],
+      ownerAdmissionPending: [held],
+    });
+    expect(await f.driver.push()).toEqual({ pushed: 0, hasMore: true, sharingDeclined: [] });
+    expect(f.driver.pushedAll).toBe(false);
+    expect(f.driver.historyHeld).toEqual({
+      objectId: "doc",
+      since: 1_000,
+      limitBytes: 10,
+      observedBytes: 12,
+    });
+    vi.setSystemTime(5_000);
+    expect(await f.driver.publish()).toEqual({ pushed: 0, hasMore: true });
+    expect(f.driver.historyHeld?.since).toBe(1_000);
+    f.answers["sync.push"] = () => ({
+      status: "complete",
+      pushed: 1,
+      hasMore: false,
+      sharingDeclined: [],
+      ownerAdmissionPending: [],
+    });
+    await f.driver.push();
+    expect(f.driver.historyHeld).toBeUndefined();
+  } finally {
+    vi.useRealTimers();
+  }
+});

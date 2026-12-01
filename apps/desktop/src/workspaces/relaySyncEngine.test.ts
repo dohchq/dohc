@@ -2256,6 +2256,36 @@ it("keeps owner admission pending after a successful pull and clears it only aft
   await sync.stop();
 });
 
+it("keeps a held History save pending and waits out a backoff instead of pushing again at once", async () => {
+  const held = {
+    workspaceId: "workspace",
+    originId: "origin",
+    originSeq: 4,
+    versionId: "main",
+    objectId: "object",
+    path: "notes.md",
+    historyHeld: { limitBytes: 10, observedBytes: 12 },
+  };
+  pushMock.mockResolvedValue({
+    pushed: 0,
+    hasMore: true,
+    originsPushed: [],
+    sharingDeclined: [],
+    ownerAdmissionPending: [held],
+  });
+  const sync = engine({ capture: capture() });
+  await sync.start();
+  const pushes = pushMock.mock.calls.length;
+  await vi.advanceTimersByTimeAsync(400);
+  expect(pushMock.mock.calls.length).toBe(pushes);
+  await vi.advanceTimersByTimeAsync(200);
+  expect(pushMock.mock.calls.length).toBe(pushes + 1);
+  expect(sync.snapshot().ownerAdmissionPending).toEqual([held]);
+  expect(sync.snapshot().pendingChangeCount).toBe(1);
+  await sync.pushRecorded();
+  await sync.stop();
+});
+
 // The move guard's relay pass. It never cancels, moves or re-arms
 // ordinary work, and once its move stops waiting it skips its pull.
 describe("relaySyncEngine guard pass", () => {

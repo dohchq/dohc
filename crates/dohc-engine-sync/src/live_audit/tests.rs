@@ -3585,7 +3585,9 @@ fn imported_activation_publication(
         );
         assert!(
             crate::owner_publication_prefix(&f.store, "ws", std::slice::from_ref(&first), 0)
-                .is_err()
+                .unwrap()
+                .pending
+                .is_some_and(|pending| pending.history_held.is_some())
         );
     }
     let next = dohc_engine_collab::Ydoc::wire();

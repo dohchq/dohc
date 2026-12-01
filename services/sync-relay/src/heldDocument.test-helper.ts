@@ -76,6 +76,7 @@ export async function heldDocumentFixture(
       failing: () => undefined,
       unblock: () => false,
       diverged: () => false,
+      historyHeld: () => undefined,
       holdReason: () => (held ? ("hosted-conflict-parent-withheld" as const) : undefined),
       reconcile() {
         if (f.storage.readServiceHostEnrollment(workspaceId, binding.currentPath)?.retired)

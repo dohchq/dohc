@@ -103,6 +103,29 @@ it("shows a document whose edit history the server can't check, with Resume and 
   expect(h.resume).toHaveBeenCalledWith("ws-1", "docs/long.md");
 });
 
+// A held History save catches up by itself, so the row offers no Resume, and it isn't shown as healthy.
+it("shows a live document whose History save is held as behind, not as live", async () => {
+  const h = harness();
+  h.load.mockResolvedValue(
+    page([
+      row("docs/big.md", {
+        historyHeld: { since: "2026-11-13T01:00:00.000Z", limitBytes: 10, observedBytes: 12 },
+      }),
+      row("docs/small.md"),
+    ]),
+  );
+  render(<LiveDocumentsDialog workspaceId="ws-1" {...h} />);
+  const big = await screen.findByTestId("live-document-row-docs/big.md");
+  expect(big.children[1]?.textContent).toBe("History behind");
+  expect(big.children[1]?.className).not.toContain("text-success");
+  expect(screen.getByTestId("live-document-row-docs/small.md").children[1]?.className).toContain(
+    "text-success",
+  );
+  expect(actions("docs/big.md").filter((name) => name?.endsWith("live editing"))).toEqual([
+    "Stop live editing",
+  ]);
+});
+
 it("shows a document whose note format the server turned off, with Stop and no Resume", async () => {
   const h = harness();
   h.load.mockResolvedValue(

@@ -19,7 +19,7 @@ import {
 } from "./personalLiveDocumentRoutes";
 import type { PersonalRunningEntry } from "./personalAgents";
 import type { ServiceActivationBlock } from "./serviceActivationDriver";
-import type { ServiceHostedHold } from "./serviceHostedReplication";
+import type { ServiceHistoryHeld, ServiceHostedHold } from "./serviceHostedReplication";
 import { createLiveJournalHistoryAuthority } from "./storage/liveJournalHistory";
 import { SERVICE_HOST_ENROLLMENTS } from "./storage/serviceHostEnrollment";
 import {
@@ -133,6 +133,9 @@ export async function personalRouteFixture(
     ),
     diverged: vi.fn(
       (_row: { workspaceId: string; replicationEpoch: string; streamIdentity: string }) => false,
+    ),
+    historyHeld: vi.fn(
+      (_document: { objectId: string }): ServiceHistoryHeld | undefined => undefined,
     ),
   };
   const history = createLiveJournalHistoryAuthority({ namespace, reconciled: true });
