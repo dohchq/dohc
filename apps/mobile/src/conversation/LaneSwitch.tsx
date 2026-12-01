@@ -6,11 +6,6 @@ import { ripple, slopTo } from "../touch";
 
 export type Lane = "posts" | "chat";
 
-const LANES = [
-  ["posts", chatWords.postsLane],
-  ["chat", chatWords.chatLane],
-] as const;
-
 const SEGMENT = 28;
 
 export function LaneSwitch({ lane, onChoose }: { lane: Lane; onChoose(lane: Lane): void }) {
@@ -23,45 +18,37 @@ export function LaneSwitch({ lane, onChoose }: { lane: Lane; onChoose(lane: Lane
         accessibilityLabel={chatWords.groupLanes}
         style={[styles.track, { backgroundColor: theme.field }]}
       >
-        {LANES.map(([value, label]) => {
-          const chosen = lane === value;
-          return (
-            <Pressable
-              key={value}
-              accessibilityRole="tab"
-              accessibilityState={{ selected: chosen }}
-              hitSlop={slopTo(SEGMENT)}
-              android_ripple={ripple(theme)}
-              onPress={() => {
-                if (chosen) return;
-                void Haptics.selectionAsync();
-                onChoose(value);
-              }}
-              style={[styles.segment, chosen && [styles.chosen, { backgroundColor: raised }]]}
+        {(["posts", "chat"] as const).map((value) => (
+          <Pressable
+            key={value}
+            accessibilityRole="tab"
+            accessibilityState={{ selected: lane === value }}
+            hitSlop={slopTo(SEGMENT)}
+            android_ripple={ripple(theme)}
+            onPress={() => {
+              if (lane === value) return;
+              void Haptics.selectionAsync();
+              onChoose(value);
+            }}
+            style={[styles.segment, lane === value && { backgroundColor: raised }]}
+          >
+            <Text
+              style={[
+                styles.label,
+                lane === value ? { color: theme.ink, fontWeight: "600" } : { color: theme.muted },
+              ]}
             >
-              <Text
-                style={[
-                  styles.label,
-                  { color: chosen ? theme.ink : theme.muted },
-                  chosen && styles.chosenLabel,
-                ]}
-              >
-                {label}
-              </Text>
-            </Pressable>
-          );
-        })}
+              {value === "posts" ? chatWords.postsLane : chatWords.chatLane}
+            </Text>
+          </Pressable>
+        ))}
       </View>
     </View>
   );
 }
 
 const styles = StyleSheet.create({
-  row: {
-    paddingHorizontal: 16,
-    paddingVertical: 6,
-    borderBottomWidth: StyleSheet.hairlineWidth,
-  },
+  row: { paddingHorizontal: 16, paddingVertical: 6, borderBottomWidth: StyleSheet.hairlineWidth },
   track: { flexDirection: "row", borderRadius: 9, padding: 2 },
   segment: {
     flex: 1,
@@ -70,13 +57,5 @@ const styles = StyleSheet.create({
     alignItems: "center",
     justifyContent: "center",
   },
-  chosen: {
-    shadowColor: "#000",
-    shadowOpacity: 0.12,
-    shadowRadius: 2,
-    shadowOffset: { width: 0, height: 1 },
-    elevation: 1,
-  },
   label: { fontSize: 15 },
-  chosenLabel: { fontWeight: "600" },
 });
