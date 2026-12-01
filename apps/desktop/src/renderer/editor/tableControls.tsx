@@ -762,6 +762,8 @@ function openGripMenu(
   reposition();
   menu.style.removeProperty("visibility");
   menu.classList.add(MENU_ENTER);
+  runtime.closeMenu = close;
+  runtime.menuAnchor = anchor;
   menu.focus({ preventScroll: true });
   // Escape is answered above, with focus back on the grip. When the window
   // loses focus to another window, closing leaves focus on the page, so it
@@ -780,8 +782,6 @@ function openGripMenu(
         anchor.focus({ preventScroll: true });
     },
   });
-  runtime.closeMenu = close;
-  runtime.menuAnchor = anchor;
 }
 
 function clearTableDropTargetChrome(view: EditorView): void {
@@ -2103,32 +2103,42 @@ export function makeTableControlsPlugin(options: { rowResizeEnabled?: boolean } 
   const stateOf = (view: EditorView) =>
     tableControlsKey.getState(view.state) as TableControlsState | undefined;
 
-  const isTableBusy = (view: EditorView): boolean => {
-    if (
-      runtime.closeMenu !== null ||
-      runtime.activeDrag !== null ||
-      runtime.activeRowResize !== null
-    )
-      return true;
-    const active = view.dom.ownerDocument.activeElement;
-    return (
-      active instanceof Element &&
-      view.dom.contains(active) &&
-      active.closest(
-        ".dohc-table-grip, .dohc-table-row-resize, .dohc-table-append, .dohc-table-menu-btn",
-      ) !== null
+  const TABLE_CONTROL_SELECTOR =
+    ".dohc-table-grip, .dohc-table-row-resize, .dohc-table-append, .dohc-table-menu-btn";
+
+  const activeElementInView = (view: EditorView): Element | null => {
+    const root = view.dom.getRootNode();
+    const active =
+      "activeElement" in root && root.activeElement instanceof Element
+        ? root.activeElement
+        : view.dom.ownerDocument.activeElement;
+    return active instanceof Element && view.dom.contains(active) ? active : null;
+  };
+
+  const focusedControlTablePos = (view: EditorView): number | null => {
+    const active = activeElementInView(view);
+    if (!active || !active.closest(TABLE_CONTROL_SELECTOR)) return null;
+    return tablePosFromElement(view, active);
+  };
+
+  const hasActiveInteraction = (): boolean =>
+    runtime.closeMenu !== null || runtime.activeDrag !== null || runtime.activeRowResize !== null;
+
+  const dispatchHoverTable = (view: EditorView, hover: number | null): void => {
+    const current = stateOf(view);
+    if (!current || current.hover === hover) return;
+    view.dispatch(
+      view.state.tr.setMeta(tableControlsKey, { hover }).setMeta("addToHistory", false),
     );
   };
 
   const setHoverTable = (view: EditorView, hover: number | null): void => {
     const current = stateOf(view);
     if (!current || current.hover === hover) return;
-    if (hover === null && isTableBusy(view)) return;
-    if (hover !== null && runtime.closeMenu !== null) return;
-    if (hover !== null && (runtime.activeDrag !== null || runtime.activeRowResize !== null)) return;
-    view.dispatch(
-      view.state.tr.setMeta(tableControlsKey, { hover }).setMeta("addToHistory", false),
-    );
+    if (hasActiveInteraction()) return;
+    const focusedPos = focusedControlTablePos(view);
+    if (focusedPos !== null && focusedPos !== current.caret && hover !== focusedPos) return;
+    dispatchHoverTable(view, hover);
   };
 
   const clearHover = (): void => {
@@ -2298,6 +2308,27 @@ export function makeTableControlsPlugin(options: { rowResizeEnabled?: boolean } 
       },
       handleDOMEvents: {
         mousemove: onMouseMove,
+        focusout(view, event) {
+          const target = event.target;
+          if (!(target instanceof Element) || !target.closest(TABLE_CONTROL_SELECTOR)) return false;
+          if (hasActiveInteraction()) return false;
+          const current = stateOf(view);
+          if (!current || current.hover === null) return false;
+          const next = event.relatedTarget;
+          if (
+            next instanceof Element &&
+            view.dom.contains(next) &&
+            next.closest(TABLE_CONTROL_SELECTOR) &&
+            tablePosFromElement(view, next) === current.hover
+          ) {
+            return false;
+          }
+          const hoveredPos = hovered?.table.isConnected
+            ? tablePosFromElement(view, hovered.table)
+            : null;
+          if (hoveredPos !== current.hover) dispatchHoverTable(view, hoveredPos);
+          return false;
+        },
         mouseleave(view, event) {
           clearHover();
           if (event.buttons === 0) {

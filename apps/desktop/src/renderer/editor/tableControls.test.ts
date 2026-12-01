@@ -1072,4 +1072,43 @@ describe("lazy table controls", () => {
       editor.destroy();
     }
   });
+
+  it("pins a table with a focused control while the pointer hovers another table until focus leaves", () => {
+    const editor = createEditor(
+      "<p>Lead</p>" +
+        "<table><tr><th>A</th></tr><tr><td>1</td></tr></table>" +
+        "<p>Middle</p>" +
+        "<table><tr><th>B</th></tr><tr><td>2</td></tr></table>",
+    );
+    const dom = editor.view.dom;
+    document.body.appendChild(dom);
+    try {
+      const tables = dom.querySelectorAll("table");
+      tables[0]!.dispatchEvent(new MouseEvent("mousemove", { bubbles: true }));
+      const menuBtn = tables[0]!.querySelector<HTMLButtonElement>(".dohc-table-menu-btn")!;
+      menuBtn.focus();
+      expect(document.activeElement).toBe(menuBtn);
+
+      tables[1]!.querySelector("td")!.dispatchEvent(new MouseEvent("mousemove", { bubbles: true }));
+      expect(document.activeElement).toBe(menuBtn);
+      expect(menuBtn.isConnected).toBe(true);
+      expect(tables[0]!.closest(".dohc-table-node")).not.toBeNull();
+
+      const outside = document.createElement("button");
+      document.body.appendChild(outside);
+      try {
+        menuBtn.dispatchEvent(
+          new FocusEvent("focusout", { bubbles: true, relatedTarget: outside }),
+        );
+        outside.focus();
+        expect(tables[0]!.closest(".dohc-table-node")).toBeNull();
+        expect(tables[1]!.closest(".dohc-table-node")).not.toBeNull();
+      } finally {
+        outside.remove();
+      }
+    } finally {
+      dom.remove();
+      editor.destroy();
+    }
+  });
 });
