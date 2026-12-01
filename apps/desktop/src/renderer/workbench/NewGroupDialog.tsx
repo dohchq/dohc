@@ -104,7 +104,7 @@ export function NewGroupDialog(props: {
           event.preventDefault();
           void create();
         }}
-        className="dohc-elevated dohc-pop-in flex w-[480px] max-w-[calc(100vw-2rem)] flex-col gap-6 rounded-xl border border-line bg-panel p-6"
+        className="dohc-elevated flex w-[480px] max-w-[calc(100vw-2rem)] flex-col gap-6 rounded-xl border border-line bg-panel p-6"
       >
         <h2 id={`${id}-title`} className="m-0 text-base font-semibold text-ink">
           New Group

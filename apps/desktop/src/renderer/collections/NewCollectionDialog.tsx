@@ -677,13 +677,17 @@ function ScopedNewCollectionDialog(props: NewCollectionDialogProps) {
     }
   }
 
-  const changeDraft = (rowId: string, patch: Partial<DataDraft>) =>
+  const changeDraft = (rowId: string, patch: Partial<DataDraft>) => {
+    if (error?.scope === "form") setError(null);
     setDrafts((current) =>
       current.map((entry) => (entry.id === rowId ? { ...entry, ...patch } : entry)),
     );
+  };
 
   const removeRow = (rowId: string) => {
-    if (error?.scope === "field" && error.rowId === rowId) setError(null);
+    if (error?.scope === "form" || (error?.scope === "field" && error.rowId === rowId)) {
+      setError(null);
+    }
     if (kind === "document") {
       setDocumentDrafts((current) => current.filter((entry) => entry.id !== rowId));
     } else {
@@ -800,7 +804,12 @@ function ScopedNewCollectionDialog(props: NewCollectionDialogProps) {
                               item.id === row.id ? { ...item, draft: next } : item,
                             ),
                           );
-                          if (error?.scope === "field" && error.rowId === row.id) setError(null);
+                          if (
+                            error?.scope === "form" ||
+                            (error?.scope === "field" && error.rowId === row.id)
+                          ) {
+                            setError(null);
+                          }
                         }}
                       />
                     </div>
