@@ -1850,6 +1850,32 @@ it("refuses an edit that would put the rows a save reads past the bytes a save m
   expect(f.journalRows().journal).toHaveLength(200);
 }, 120_000);
 
+// Proves the byte limit holds for each save as written, where one editor's edits are merged.
+it("takes two edits from one editor whose merged save fits the bytes a save may hold", async () => {
+  const f = note();
+  const first = rooms(f, { saveEveryMs: 1 });
+  const a = editor(f, first, ana);
+  await a.open();
+  for (let index = 0; index < 200; index++) {
+    expect((await a.submit(a.change("title", `Draft ${index}`))).result).toBe("success");
+    await vi.waitFor(() => expect(unsaved(f)).toEqual([]), { interval: 1 });
+  }
+  await first.close();
+  const rows = f
+    .journalRows()
+    .journal.reduce((sum, row) => sum + rowBytes(row).byteLength, f.input.baselineBytes.byteLength);
+  const edits = [a.change("first", "one"), a.change("second", "two")];
+  const merged = Y.mergeUpdates(edits);
+  expect(merged.byteLength).toBeLessThan(edits[0]!.byteLength + edits[1]!.byteLength);
+  const room = rooms(f, { maxNoteBytes: rows + merged.byteLength });
+  const b = editor(f, room, ana);
+  await b.open();
+  for (const edit of edits) expect((await b.submit(edit)).result).toBe("success");
+  await room.close();
+  expect(pauses(f)).toEqual([]);
+  expect(rowBytes(f.journalRows().journal.at(-1)!)).toEqual(merged);
+}, 120_000);
+
 // Proves a workspace out of storage leaves an edit to be sent again, and never says the note is full.
 it("asks for an edit again while the workspace is out of storage, and takes it once there is room", async () => {
   const f = note();

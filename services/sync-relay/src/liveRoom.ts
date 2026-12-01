@@ -695,11 +695,11 @@ export function createLiveRooms(options: LiveRoomsOptions): LiveRooms {
     const { checkpoint, currentPath } = read.cut;
     const suffix = read.cut.suffix.map((row) => row.bytes);
     let left = [...room.unsaved, edit];
-    const bytes = [checkpoint.bytes, ...suffix, ...left.map((row) => row.bytes)];
-    if (bytes.reduce((sum, row) => sum + row.byteLength, 0) > options.maxNoteBytes)
-      return refused("capacity-refused");
     while (left.length) {
       const { batch, merged } = nextBatch(left, false, room.bytes + edit.bytes.byteLength);
+      const bytes = [checkpoint.bytes, ...suffix, merged];
+      if (bytes.reduce((sum, row) => sum + row.byteLength, 0) > options.maxNoteBytes)
+        return refused("capacity-refused");
       const answer = await options.validate(
         {
           document: room.document,
