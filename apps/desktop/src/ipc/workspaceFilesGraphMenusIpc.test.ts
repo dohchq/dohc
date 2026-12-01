@@ -1123,7 +1123,6 @@ describe("registered native menu handlers", () => {
     h.setMemberRole("admin");
     expect(await offersFolder("files")).toBe(true);
     expect(await offersFolder("home")).toBe(false);
-    // Home objects never offer create or import commands even in an owned workspace.
     h.setSharedScope(null);
     const objectIds = ExplorerMenuEntries.parse(
       await h.invoke(explorerMenuOperations.readExplorerMenu.channel, {

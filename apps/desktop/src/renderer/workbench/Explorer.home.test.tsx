@@ -1352,23 +1352,19 @@ describe("selecting several rows in Home", () => {
     expect(rowLabels("Other files")).toEqual(["budget.csv", "notes.json"]);
   });
 
-  it("sends Home menu surfaces for background, objects, pinned aliases, and keyboard, skips section headers, and closes on mode switch", async () => {
-    const props = explorerProps({
-      files: [file("notes.md"), file("Plans/Spring.md"), file("guests/dataset.json")],
-      folders: ["Plans", "assets", "guests", "tasks", "trip"],
-      collectionFolders: new Set(["tasks"]),
-      dataCollections: [
-        { datasetId: "d1", datasetPath: "guests/dataset.json", tableId: TABLE, name: "Guests" },
-      ],
-      apps: apps({ pinnedApps: ["trip"] }),
-      pinned: ["assets", "tasks"],
-    });
-    const view = render(<Explorer {...props} />);
+  it("ignores Home section headers on pointer and keyboard context menu requests", () => {
+    render(
+      <Explorer
+        {...explorerProps({
+          files: [file("notes.md"), file("Plans/Spring.md")],
+          folders: ["Plans", "trip"],
+          apps: apps({ pinnedApps: ["trip"] }),
+        })}
+      />,
+    );
 
-    // Right-clicking Home section headers (including SVG icons) and pressing Menu/Shift+F10 on header controls opens no menu.
     fireEvent.contextMenu(screen.getByTestId("explorer-apps-toggle"));
-    const chevronSvg = screen.getByTestId("explorer-apps-toggle").querySelector("svg")!;
-    fireEvent.contextMenu(chevronSvg);
+    fireEvent.contextMenu(screen.getByTestId("explorer-apps-toggle").querySelector("svg")!);
     fireEvent.contextMenu(screen.getByTestId("explorer-collections-toggle"));
     const openEditorsToggle = screen.getByTestId("open-editors-toggle");
     fireEvent.contextMenu(openEditorsToggle);
@@ -1379,8 +1375,12 @@ describe("selecting several rows in Home", () => {
     newPageBtn.focus();
     fireEvent.keyDown(newPageBtn, { key: "ContextMenu" });
     expect(bridge.readExplorerMenu).not.toHaveBeenCalled();
+  });
 
-    // Right-clicking empty Home background opens the Home root menu.
+  it("opens the Home root menu on background right-click and retires open or pending menus on mode switch", async () => {
+    const props = explorerProps();
+    const view = render(<Explorer {...props} />);
+
     fireEvent.contextMenu(screen.getByTestId("file-tree"));
     await screen.findByRole("menu", { name: "Home" });
     expect(bridge.readExplorerMenu).toHaveBeenLastCalledWith({
@@ -1390,9 +1390,9 @@ describe("selecting several rows in Home", () => {
       pinned: false,
     });
 
-    // Switching to Files closes the open Home menu immediately and retires an in-flight menu request.
     view.rerender(<Explorer {...props} mode="files" />);
     expect(screen.queryByRole("menu")).toBeNull();
+
     view.rerender(<Explorer {...props} mode="home" />);
     let resolveLate!: (entries: ExplorerMenuEntry[]) => void;
     bridge.readExplorerMenu.mockReturnValueOnce(
@@ -1406,9 +1406,24 @@ describe("selecting several rows in Home", () => {
       resolveLate([RENAME]);
     });
     expect(screen.queryByRole("menu")).toBeNull();
-    view.rerender(<Explorer {...props} mode="home" />);
+  });
 
-    // Collections, Apps, and pinned objects send surface: "home-object" via pointer and keyboard.
+  it("sends home-object for Collections, Apps, and pinned objects while keeping Pages folders on home", async () => {
+    render(
+      <Explorer
+        {...explorerProps({
+          files: [file("notes.md"), file("Plans/Spring.md"), file("guests/dataset.json")],
+          folders: ["Plans", "assets", "guests", "tasks", "trip"],
+          collectionFolders: new Set(["tasks"]),
+          dataCollections: [
+            { datasetId: "d1", datasetPath: "guests/dataset.json", tableId: TABLE, name: "Guests" },
+          ],
+          apps: apps({ pinnedApps: ["trip"] }),
+          pinned: ["assets", "tasks"],
+        })}
+      />,
+    );
+
     const guests = within(section("Collections")).getByRole("button", { name: "Guests" });
     fireEvent.contextMenu(guests);
     await screen.findByRole("menu", { name: "guests" });
@@ -1444,7 +1459,6 @@ describe("selecting several rows in Home", () => {
       pinned: true,
     });
 
-    // Pages folders stay surface: "home" via keyboard too.
     const pagesFolder = homeRow("pages:Plans/");
     pagesFolder.focus();
     fireEvent.keyDown(pagesFolder, { key: "ContextMenu" });
