@@ -265,11 +265,19 @@ export function AppsSettings(props: {
                     className="flex min-h-11 w-full items-center gap-3 border-b border-line px-3 py-2 text-left transition-colors first:rounded-t-lg last:rounded-b-lg last:border-b-0 hover:bg-hover"
                   >
                     <span className="min-w-0 flex-1">
-                      <span className="flex min-w-0 items-center gap-1.5">
+                      <span className="flex min-w-0 items-center gap-2">
                         <span className="min-w-0 truncate text-[13px] font-medium text-ink">
                           {app.title}
                         </span>
                         <AppMarks app={app} />
+                        {app.confidence === "low" ? (
+                          <span
+                            data-testid="settings-app-low-confidence"
+                            className="shrink-0 text-[12px] text-muted"
+                          >
+                            Low confidence
+                          </span>
+                        ) : null}
                       </span>
                       <span className="block truncate text-[12px] text-subtle">{app.root}</span>
                     </span>
@@ -311,6 +319,38 @@ function fallbackWords(
   return `Default uses ${mode}, which dohc chooses for this app.`;
 }
 
+function fileNameOf(path: string): string {
+  return path.split("/").at(-1) ?? path;
+}
+
+function detectionDetails(
+  app: SitePackageInfo,
+  output: string | null,
+): { summary: string; guidance?: string } {
+  const manifestPath = app.root === "." ? "app.publish.json" : `${app.root}/app.publish.json`;
+  const hasPublishManifest = app.sourceFiles.includes(manifestPath);
+  const signal = hasPublishManifest
+    ? "app.publish.json"
+    : app.configPath
+      ? fileNameOf(app.configPath)
+      : app.entryPath
+        ? fileNameOf(app.entryPath)
+        : app.packagePath
+          ? fileNameOf(app.packagePath)
+          : output;
+  if (app.confidence === "low") {
+    const hasDohcConfig = app.configPath !== null && fileNameOf(app.configPath) === "dohc.json";
+    return {
+      summary: signal ? `Low confidence (${signal})` : "Low confidence",
+      guidance: hasDohcConfig
+        ? 'Set "type": "app" in dohc.json to confirm this folder is an app.'
+        : 'Add a dohc.json with "type": "app" to confirm this folder is an app.',
+    };
+  }
+  const level = app.confidence === "high" ? "High confidence" : "Medium confidence";
+  return { summary: signal ? `${level} (${signal})` : level };
+}
+
 function AppPage(props: {
   app: SitePackageInfo;
   modes: SitePreviewMode[];
@@ -334,6 +374,7 @@ function AppPage(props: {
     app.scripts.start;
   const buildScript = app.configuredScripts.build ?? app.scripts.build;
   const output = preferredBuildOutput(app);
+  const detection = detectionDetails(app, output);
   const details: Array<[label: string, value: string, command?: true]> = [
     ["Folder", app.root],
     ...(app.entryPath ? [["Opens", app.entryPath] as [string, string]] : []),
@@ -441,6 +482,18 @@ function AppPage(props: {
               </dd>
             </div>
           ))}
+          <div
+            data-testid="settings-app-detection"
+            className="flex items-baseline gap-4 border-b border-line py-2.5 last:border-b-0"
+          >
+            <dt className="w-28 shrink-0 text-[13px] text-muted">Detection</dt>
+            <dd className="m-0 min-w-0 select-text text-[13px] text-ink">
+              <span>{detection.summary}</span>
+              {detection.guidance ? (
+                <span className="mt-1 block text-[12px] text-muted">{detection.guidance}</span>
+              ) : null}
+            </dd>
+          </div>
         </dl>
       </SettingsSection>
 

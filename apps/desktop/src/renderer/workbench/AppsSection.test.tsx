@@ -444,16 +444,15 @@ describe("Home's Apps section", () => {
     expect(mark.getAttribute("title")).toBe(message);
   });
 
-  it("marks low-confidence app detections", async () => {
+  it("does not show a low-confidence mark on Explorer Home app rows", async () => {
     bridgeMock.listSites.mockResolvedValueOnce({
       sites: [{ ...app, confidence: "low" }],
     });
     render(<Harness />);
 
     await screen.findByText("Client Portal");
-    expect(screen.getByTestId("sites-low-confidence").getAttribute("aria-label")).toBe(
-      "Low confidence detection",
-    );
+    expect(screen.queryByTestId("sites-low-confidence")).toBeNull();
+    expect(screen.queryByRole("img", { name: /low confidence/i })).toBeNull();
   });
 
   it("keeps a pinned app's pin in view and hides the others until hover or focus", async () => {

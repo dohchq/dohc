@@ -182,7 +182,14 @@ describe("SitePreviewPage", () => {
     expect(new URL(screen.getByTestId("site-preview-frame").getAttribute("src") ?? "").port).toBe(
       "49160",
     );
+    expect(screen.queryByTestId("site-preview-mode")).toBeNull();
+    expect(screen.getByTestId("site-preview-options").getAttribute("title")).toBe(
+      "Preview options (Build)",
+    );
+    await userEvent.click(screen.getByTestId("site-preview-options"));
     expect(screen.getByTestId("site-preview-mode").textContent).toBe("Build");
+    expect(screen.getByTestId("site-preview-build").getAttribute("aria-checked")).toBe("true");
+    await userEvent.keyboard("{Escape}");
     replace(next(2, 49170));
     replace({ ...next(4, 49180), holderId: "another-surface" });
     expect(new URL(screen.getByTestId("site-preview-frame").getAttribute("src") ?? "").port).toBe(
@@ -223,6 +230,29 @@ describe("SitePreviewPage", () => {
     });
     await userEvent.click(screen.getByTestId("site-preview-options"));
     expect(screen.getByTestId("site-preview-static")).toBeTruthy();
+    expect(screen.getByTestId("site-preview-static").getAttribute("aria-checked")).toBe("true");
+    expect(screen.getByTestId("site-preview-mode").textContent).toBe("Static");
+  });
+
+  it("groups toolbar actions by outcome and distinguishes Publish from Share source files", async () => {
+    render(
+      <SitePreviewPage
+        workspaceId="ws-sites"
+        siteRoot="report"
+        onShowSource={vi.fn()}
+        onShareSite={vi.fn()}
+      />,
+    );
+
+    await screen.findByTestId("site-preview-frame");
+    expect(screen.queryByTestId("site-preview-mode")).toBeNull();
+    expect(screen.getByTestId("site-preview-review").textContent).toBe("Publish");
+    expect(screen.getByTestId("site-preview-share").getAttribute("aria-label")).toBe(
+      "Share source files",
+    );
+    expect(screen.getByRole("group", { name: "Open" })).toBeTruthy();
+    expect(screen.getByRole("group", { name: "Publish and share" })).toBeTruthy();
+    expect(screen.getByRole("group", { name: "Source and preview" })).toBeTruthy();
   });
 
   describe("in Restricted Mode", () => {

@@ -164,11 +164,17 @@ describe("an app's tab and its pinned panel", () => {
   });
 
   it("moves the tab to the build Share starts from the pinned panel", async () => {
+    const user = userEvent.setup();
     const s = await renderSurfaces();
-    await userEvent.setup().click(within(s.pin).getByTestId("site-preview-share"));
+    await user.click(within(s.pin).getByTestId("site-preview-share"));
     await waitFor(() => expect(s.onShareSite).toHaveBeenCalledOnce());
     await waitFor(() => expect(frameUrl(s.tab)).toBe(s.handles[1]!.url));
+    expect(within(s.tab).queryByTestId("site-preview-mode")).toBeNull();
+    await user.click(within(s.tab).getByTestId("site-preview-options"));
     expect(within(s.tab).getByTestId("site-preview-mode").textContent).toBe("Build");
+    expect(within(s.tab).getByTestId("site-preview-build").getAttribute("aria-checked")).toBe(
+      "true",
+    );
     expect(frameUrl(s.pin)).toBe(s.handles[1]!.url);
     expect(s.handles[0]!.stop).toHaveBeenCalledOnce();
   });

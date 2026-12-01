@@ -929,7 +929,7 @@ export function SettingsDialog(props: {
                 <SettingRow
                   title="Live documents"
                   searchMatch={rowSearchMatch("Live documents", "editing", "live")}
-                  description="Documents this workspace is editing live. Stopping one keeps the file and its History."
+                  description="Shared pages open for live editing with others. Stopping one keeps the file and its History."
                   testId="settings-row-live-documents"
                 >
                   <PrimaryButton

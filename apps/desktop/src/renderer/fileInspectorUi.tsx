@@ -582,7 +582,7 @@ export function EngineArtifactAssetsInvalidNotice(props: {
       data-testid="engine-artifact-assets-invalid-notice"
       className="flex items-center justify-between gap-2 border-b border-line bg-panel-2 px-4 py-1 text-[12px] text-warning"
     >
-      <span>dohc could not verify this drawing's images. The drawing is read-only.</span>
+      <span>dohc could not verify this sketch's images. The sketch is read-only.</span>
       <OpenExternallyControl workspaceId={props.workspaceId} path={props.path}>
         {(describedBy) => (
           <button

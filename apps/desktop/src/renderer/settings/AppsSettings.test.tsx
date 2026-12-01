@@ -157,13 +157,45 @@ describe("AppsSettings", () => {
       "Package",
       "Dev script",
       "Build script",
+      "Detection",
     ]);
     expect(details.textContent).toContain("apps/signup/package.json (pnpm)");
+    expect(screen.getByTestId("settings-app-detection").textContent).toContain(
+      "High confidence (dohc.json)",
+    );
     expect(screen.getByTestId("settings-app-start-with").textContent).toContain(
       "Default uses Build, set in dohc.json.",
     );
     expect(screen.getByTestId("settings-app-problems").textContent).toBe(
       "The build output is older than its source.apps/signup/dist",
+    );
+  });
+
+  it("shows low-confidence detection details and guidance in Settings", async () => {
+    const user = userEvent.setup();
+    const uncertain: SitePackageInfo = {
+      ...base,
+      root: "notes/maybe-app",
+      title: "Maybe App",
+      kind: "configured",
+      confidence: "low",
+      entryPath: null,
+      configPath: "notes/maybe-app/dohc.json",
+      sourceFiles: ["notes/maybe-app/dohc.json"],
+    };
+    bridge.listSites.mockResolvedValueOnce({ sites: [uncertain] });
+    renderApps();
+
+    const row = await screen.findByRole("button", { name: "Maybe App" });
+    expect(within(row).getByTestId("settings-app-low-confidence").textContent).toBe(
+      "Low confidence",
+    );
+
+    await user.click(row);
+    const detection = screen.getByTestId("settings-app-detection");
+    expect(detection.textContent).toContain("Low confidence (dohc.json)");
+    expect(detection.textContent).toContain(
+      'Set "type": "app" in dohc.json to confirm this folder is an app.',
     );
   });
 
