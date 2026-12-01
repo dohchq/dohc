@@ -407,9 +407,20 @@ async fn saved_over(
 
 fn taken_sha(db: &Path) -> Option<String> {
     let conn = rusqlite::Connection::open_with_flags(db, OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
-    held_outside_changes::hold_in(&conn, "ws", PATH)
+    let taken = held_outside_changes::hold_in(&conn, "ws", PATH)
         .unwrap()
-        .and_then(|hold| hold.taken_sha256)
+        .and_then(|hold| hold.taken_sha256);
+    if let Some(sha) = &taken {
+        let kept: bool = conn
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM blobs WHERE sha256=?1)",
+                [sha],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert!(kept, "the store keeps the bytes the draft took in");
+    }
+    taken
 }
 
 /// An outside save over the bytes dohc last wrote goes into the owner's draft

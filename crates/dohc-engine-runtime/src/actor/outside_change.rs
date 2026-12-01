@@ -103,6 +103,8 @@ impl ActorHandle {
             let mark = |store: &mut EngineStore| {
                 store
                     .write_with(&NoFaults, |tx| {
+                        dohc_engine_storage::text::insert(tx, &sha, text.len() as i64, &text, true)
+                            .map_err(dohc_engine_storage::StorageError::persist_public)?;
                         held_outside_changes::record_in(
                             tx,
                             &held_outside_changes::HeldOutsideChange {

@@ -6,7 +6,7 @@ use dohc_engine_runtime::{
 };
 use dohc_engine_storage::held_outside_changes::{self, HeldOutsideChange};
 use dohc_engine_storage::{
-    EngineStore, FaultAction, FaultInjector, FaultPoint, NoFaults, hex_sha256,
+    EngineStore, FaultAction, FaultInjector, FaultPoint, NoFaults, StorageError, hex_sha256,
 };
 use dohc_engine_testkit::{ScratchDir, ScriptedFaults, engine_db_path};
 use std::path::{Path, PathBuf};
@@ -189,6 +189,8 @@ async fn a_save_replaces_an_outside_save_the_note_took_in() {
     let mut store = EngineStore::open(&db, 1).expect("store");
     store
         .write_with(&NoFaults, |tx| {
+            dohc_engine_storage::text::insert(tx, &taken, 8, "taken in", true)
+                .map_err(StorageError::persist_public)?;
             held_outside_changes::record_in(
                 tx,
                 &HeldOutsideChange {

@@ -15,7 +15,8 @@ pub struct HeldOutsideChange {
     pub first_observed_at_ms: i64,
     pub observed_at_ms: i64,
     /// The bytes the owner draft last took in, which the note's next write may
-    /// replace. A later outside save is held again over them.
+    /// replace because the store keeps them. A later outside save is held
+    /// again over them.
     pub taken_sha256: Option<String>,
 }
 
