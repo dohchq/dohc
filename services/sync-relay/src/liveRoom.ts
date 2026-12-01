@@ -149,7 +149,6 @@ interface Unsaved {
   readonly sender: LiveAuthorSnapshot;
   readonly authority: LiveRoomAuthority;
   readonly bytes: Uint8Array;
-  /** What reading it takes the save, unknown for an edit the save's reader refuses. */
   readonly reads: OrderedLiveUpdateCutUsage | undefined;
 }
 interface Room {
@@ -178,10 +177,6 @@ interface Room {
   closing: number;
   /** A copy of `doc` that each edit is checked on before the room takes it. Built when needed. */
   copy?: Y.Doc;
-  /**
-   * What the save reads of each journal row since the latest checkpoint, through `through`, and
-   * the bytes of that checkpoint and those rows.
-   */
   saved: { through: number; reads: (OrderedLiveUpdateCutUsage | undefined)[]; bytes: number };
 }
 
@@ -475,7 +470,6 @@ export function createLiveRooms(options: LiveRoomsOptions): LiveRooms {
     }
   }
 
-  /** The edits one save of `unsaved` holds, as `nextSave` picks them, and the update it sends. */
   function nextBatch<Edit extends Parameters<typeof nextSave>[0][number]>(
     unsaved: readonly Edit[],
     inOrder: boolean,
@@ -666,7 +660,6 @@ export function createLiveRooms(options: LiveRoomsOptions): LiveRooms {
     if (refusal) dropCopy(room);
     return refusal?.reason;
   }
-  /** What the save reads of each journal row since the latest checkpoint. */
   function savedReads(room: Room) {
     for (const row of liveJournalRowsSince(storage, room.document, room.saved.through)) {
       room.saved.through = Number(row.journal_cursor);
@@ -681,10 +674,6 @@ export function createLiveRooms(options: LiveRoomsOptions): LiveRooms {
     }
     return room.saved;
   }
-  /**
-   * Why a save would refuse an edit, by the save's own check of each save the room will make once
-   * it takes the edit. It is slow, so it runs only near a limit.
-   */
   async function saveRefusal(
     room: Room,
     edit: Parameters<typeof nextSave>[0][number],
@@ -1102,8 +1091,6 @@ export function createLiveRooms(options: LiveRoomsOptions): LiveRooms {
           )
             return refused("capacity-refused");
           if (sha256(bytes) !== updateDigest) return refused("invalid-update");
-          // From here to the answer nothing waits but the save's own check near a limit, after
-          // which the room must be as it was.
           const sender = host.room.sender(input.authorContext),
             authority = host.room.authority();
           if (!sender) return refused("provenance-refused");
