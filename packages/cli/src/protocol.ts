@@ -57,7 +57,7 @@ import {
 } from "@dohc/workspace-contracts/history-operation";
 import { WorkspaceSyncPauseStatus } from "@dohc/workspace-contracts/workspace-sync";
 
-export const CLI_PROTOCOL_VERSION = 5;
+export const CLI_PROTOCOL_VERSION = 6;
 export const CLI_JSON_SCHEMA_VERSION = 3;
 
 // Who runs a CLI command. The CLI never writes as an automation.
@@ -1190,19 +1190,9 @@ export const cliRequestSchema = z.discriminatedUnion("verb", [
   z
     .object({
       ...requestBase,
-      verb: z.literal("collectionsWaiting"),
+      verb: z.literal("workspaceStatus"),
       args: z.object(argsBase).strict(),
     })
-    .strict(),
-  z
-    .object({
-      ...requestBase,
-      verb: z.literal("sharedFilesHeld"),
-      args: z.object(argsBase).strict(),
-    })
-    .strict(),
-  z
-    .object({ ...requestBase, verb: z.literal("syncFailure"), args: z.object(argsBase).strict() })
     .strict(),
   z
     .object({ ...requestBase, verb: z.literal("saveKeptCopy"), args: saveKeptCopyArgsSchema })
@@ -1374,9 +1364,7 @@ export const CLI_CAPABILITIES = distinct(
     versionArchive: ["version.archive"],
     versionResolve: ["version.conflict.resolve"],
     keptCopies: ["file.kept.list"],
-    collectionsWaiting: ["workspace.status"],
-    sharedFilesHeld: ["workspace.status"],
-    syncFailure: ["workspace.status"],
+    workspaceStatus: ["workspace.status"],
     saveKeptCopy: ["file.kept.save"],
     discardProtectedCopy: ["file.protected.discard"],
     retainedCopies: ["file.retained.list"],
@@ -3073,18 +3061,43 @@ export const cliResultSchemas = distinct(
     versionArchive: versionArchiveResultSchema,
     versionResolve: versionResolveResultSchema,
     keptCopies: keptCopiesResultSchema,
-    // The engine's answer: Collection updates wait for an unfinished pull.
-    collectionsWaiting: z.discriminatedUnion("ok", [
-      z.object({ ok: z.literal(true), waiting: z.boolean() }).strict(),
-      rawFailureSchema,
-    ]),
-    // Shared files a shared view holds back until a person acts: a file from
-    // this computer in the way, or two shared names this disk treats as one.
-    // `files` holds the first 20 of `count`; `message` says the step for each.
-    sharedFilesHeld: z.discriminatedUnion("ok", [
+    workspaceStatus: z.discriminatedUnion("ok", [
       z
         .object({
           ok: z.literal(true),
+          workspaceId: cliWorkspaceIdSchema,
+          role: z.enum(["owner", "joined", "shared-view"]),
+          synced: z.boolean(),
+          scope: z.enum(["local", "cloud"]),
+          serverUrl: z.string().min(1).optional(),
+          syncPause: WorkspaceSyncPauseStatus.optional(),
+          sync: z
+            .object({
+              state: z.enum([
+                "synced",
+                "syncing",
+                "local-changes",
+                "conflict",
+                "sync-failed",
+                "not-connected",
+                "account-unconfirmed",
+                "sign-in-expired",
+                "update-required",
+                "not-running",
+              ]),
+              pendingChangeCount: z.number().int().nonnegative(),
+              lastSyncedAtMs: z.number().int().nonnegative().nullable(),
+              conflictCount: z.number().int().nonnegative(),
+              caughtUp: z.boolean(),
+              updateRequired: z.enum(["app", "server"]).optional(),
+            })
+            .strict()
+            .optional(),
+          syncFailure: z
+            .object({ code: z.string().min(1), message: z.string().min(1), detail: z.string() })
+            .strict()
+            .optional(),
+          collectionsWaiting: z.boolean().optional(),
           heldFiles: z
             .object({
               count: z.number().int().positive(),
@@ -3100,21 +3113,7 @@ export const cliResultSchemas = distinct(
               message: z.string().min(1),
             })
             .strict()
-            .nullable(),
-        })
-        .strict(),
-      rawFailureSchema,
-    ]),
-    // Why the last sync pass failed, until a pass succeeds: a stable code, the
-    // sentence a person reads, and the engine's detail for a report.
-    syncFailure: z.discriminatedUnion("ok", [
-      z
-        .object({
-          ok: z.literal(true),
-          syncFailure: z
-            .object({ code: z.string().min(1), message: z.string().min(1), detail: z.string() })
-            .strict()
-            .nullable(),
+            .optional(),
         })
         .strict(),
       rawFailureSchema,

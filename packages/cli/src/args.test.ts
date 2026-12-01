@@ -610,3 +610,18 @@ it("takes the usual group operand for Links and continues without a page-size op
     expect(() => parseCliArguments(["chat", "links", ...args], {})).toThrow();
   }
 });
+
+it("parses workspace status with global flags and rejects extra operands", () => {
+  expect(parseCliArguments(["workspace", "status"], {})).toMatchObject({
+    verb: "workspaceStatus",
+    json: false,
+  });
+  expect(
+    parseCliArguments(["workspace", "status", "--workspace", "ws-1", "--json"], {}),
+  ).toMatchObject({
+    verb: "workspaceStatus",
+    workspaceId: "ws-1",
+    json: true,
+  });
+  expect(() => parseCliArguments(["workspace", "status", "extra"], {})).toThrow();
+});

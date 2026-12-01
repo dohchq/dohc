@@ -76,14 +76,10 @@ describe("CLI, MCP, and app channel reference", () => {
       "fileWrite",
       "fileMove",
       "fileDelete",
-      // dohc_workspace_status reports it as its `collectionsWaiting` field.
-      "collectionsWaiting",
+      // dohc workspace status prints it; dohc_workspace_status merges its live fields.
+      "workspaceStatus",
       // dohc document kept-edits prints it; dohc_workspace_status reports it as `keptEdits`.
       "liveKeptEdits",
-      // dohc_workspace_status reports it as its `heldFiles` field.
-      "sharedFilesHeld",
-      // dohc_workspace_status reports it as its `syncFailure` field.
-      "syncFailure",
       // dohc_reply_to_chat sends it for `nothingToReport`.
       "nothingToReport",
       ...Object.values(MCP_RETURNS).flatMap((returns) =>

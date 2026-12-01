@@ -1004,7 +1004,10 @@ export const DatasetResult = z.discriminatedUnion("kind", [
     })
     .strict(),
   z.object({ kind: z.literal("recovery-discarded") }).strict(),
-  DatasetHistoryPage.extend({ kind: z.literal("history") }).strict(),
+  DatasetHistoryPage.extend({
+    kind: z.literal("history"),
+    place: DatasetPlace.optional(),
+  }).strict(),
   z
     .object({
       kind: z.literal("list"),
@@ -1085,7 +1088,10 @@ export const DatasetResult = z.discriminatedUnion("kind", [
     .strict(),
   DatasetPreparation.extend({ kind: z.literal("prepared") }).strict(),
   z.object({ kind: z.literal("approved"), revision }).strict(),
-  DatasetInvocationResult.safeExtend({ kind: z.literal("invoked") }).strict(),
+  DatasetInvocationResult.safeExtend({
+    kind: z.literal("invoked"),
+    place: DatasetPlace.optional(),
+  }).strict(),
   z
     .object({
       kind: z.literal("refused"),

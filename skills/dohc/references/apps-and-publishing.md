@@ -157,7 +157,7 @@ Pass `{ request: { action, ... } }` to `dohc_publish_app`:
 
 ## Publishing to a share link (`dohc_publish_app`)
 
-`createLink`, `prepare`, and `approve` need a workspace that syncs with a server. Without one, they fail with "Sync this workspace before sharing." Check the sync state with `dohc_workspace_status`. The `synced` field in `.dohc/sync-history.json` does not show whether the workspace syncs now. After `approve`, link holders' reads and writes run on that server, so the app works while the owner's computer is off.
+`createLink`, `prepare`, and `approve` need a workspace that syncs with a server. Without one, they fail with "Sync this workspace before sharing." Check live sync with `dohc_workspace_status` or `dohc workspace status` (`role`, `synced`, `sync.state`, `sync.caughtUp`, `sync.pendingChangeCount`, `sync.lastSyncedAtMs`, `syncFailure`). The `synced` field in `.dohc/sync-history.json` does not show whether the workspace syncs now. For regular file and note writes, `sync.state` and `sync.pendingChangeCount` cover edits the engine has already recorded, so also verify that `sync.lastSyncedAtMs` is later than the write and `pendingShare` is empty. After `approve`, link holders' reads and writes run on that server, so the app works while the owner's computer is off.
 
 1. **Create link**: `{ action: "createLink", workspaceId, appRoot, operationId: "<fresh UUID>" }` -> returns `shareId`, `grantId`, and one-time bearer `url`. Reuse the same `operationId` on retry.
 2. **Prepare**: `{ action: "prepare", workspaceId, appRoot, shareId, grantId }` -> returns `approvalId`, `candidateDigest`.
@@ -166,20 +166,34 @@ Pass `{ request: { action, ... } }` to `dohc_publish_app`:
 
 A share link URL is a bearer credential at its stated access level: anyone holding it can use it. An app for members returns no `appQuery`. Rotating a link stays in the desktop. `agentLabel` values are what the agent declares, shown as provenance.
 
-## Personal apps in a workspace you joined
+## Personal apps (only in a workspace you joined)
 
-In a workspace you joined, only Personal apps work. `personalFolder` returns your Personal app folder on this computer. `prepareLocal`, `listLocal`, and `checkLocal` take one of its subfolders as `appRoot`, and `approve`, `cancel`, `launchLocal`, and `withdraw` work as they do in a workspace you own. A Personal app never syncs and runs only the Collection actions your own access allows.
+"Personal app" means a private local app inside a workspace someone else owns (`role: "joined"` in `dohc_workspace_status` or `dohc workspace status`). It does not apply to a workspace you own (`role: "owner"`), even if that workspace is named "Personal".
 
-## Publishing to workspace members (`dohc_publish_app`)
+In a workspace you joined, you can open workspace apps published by the owner (`dohc_list_member_apps`) and build private Personal apps on this computer. `personalFolder` returns your Personal app folder on this computer. `prepareLocal`, `listLocal`, and `checkLocal` take one of its subfolders as `appRoot`, and `approve`, `cancel`, `launchLocal`, and `withdraw` work as they do in a workspace you own. A Personal app stays on this computer, never syncs, and runs only the Collection actions your own access allows.
 
-1. **Prepare**: `{ action: "prepare", workspaceId, appRoot, audience: "workspace" }` -> returns `approvalId`, `candidateDigest`. Omit `shareId` and `grantId`.
-2. **Approve**: `{ action: "approve", workspaceId, approvalId, candidateDigest }` -> returns `publicationId`.
-3. A member opens the app only while they can see the app folder and every bound Collection. Below Edit, they run only read-only actions. Each member gets the actions their own grant gives, plus the defaults for their level, set with `dohc_dataset` `{ action: "setDefaults", workspaceId, datasetPath, defaults: { view, comment, edit, revision, revisionSha256 } }`. Defaults never include owner-only actions, and `view` and `comment` defaults are read-only. Take `revision`, `revisionSha256`, and the actions to choose from out of `permissions` `rules`. An Admin of a workspace they joined does the same with `dohc_collection_access`.
+## Opening an app on another device and publishing to workspace members (`dohc_publish_app`)
+
+Apps reach other devices in three distinct ways:
+
+- **Owner's other desktop**: syncs the workspace's files and approves the app locally (`boundApps` `scope: "local"`).
+- **Owner's phone (including solo workspaces with no members)**: dohc Desktop auto-publishes an `audience: "owner"` version to the server when the workspace is caught up. `app list` only lists `link` and `workspace` publications. For apps bound to a Collection, check `dataset permissions` `boundApps` for `scope: "owner"` and `status: "compatible"` (apps without Collection bindings have no `boundApps` entry, and phone launch checks approval separately). The owner gets every bound operation (`owner`, `helper`, and `link`).
+- **Workspace with invited members (`audience: "workspace"`)**: requires at least one invited member on the workspace (a solo workspace refuses with a conflict until someone is invited):
+  1. **Prepare**: `{ action: "prepare", workspaceId, appRoot, audience: "workspace" }` -> returns `approvalId`, `candidateDigest`. Omit `shareId` and `grantId`.
+  2. **Approve**: `{ action: "approve", workspaceId, approvalId, candidateDigest }` -> returns `publicationId`.
+  3. **Verify availability and access**:
+     - Call `dohc_list_member_apps` (`dohc member-apps list`) to confirm the signed-in account can open the official `kind: "workspace"` app and read its `url`.
+     - Call `dohc_publish_app` `{ action: "list", workspaceId, appRoot }` (`dohc app list`) to inspect active `audience: "workspace"` publications, their `sourceRevision` (compare with `checkLocal`), and their bound `datasetCapabilities[].operations`.
+     - Call `dohc_dataset` `{ action: "permissions", workspaceId, datasetPath }` (`dohc dataset permissions`) to confirm `place.kind === "server"`, `boundApps` shows `status: "compatible"`, and `defaults` is current (matching `rules.revisionSha256` proves defaults are active; compatible revisions such as a Collection rename can also preserve defaults pinned to an earlier approved revision).
+  4. **Operation access in a workspace-audience app**:
+     - **Owner** (on any device signed in as the workspace owner): gets every bound operation in the app (`owner`, `helper`, and `link`).
+     - **Member (including an Admin)**: opens the app only while they can see the app folder, its inputs, and every bound Collection. Below Edit, they run only read-only actions. Never gets `owner`-only actions. Gets only bound operations present in the cumulative workspace defaults for their effective level (`view` gets `view`; `comment` gets `view` + `comment`; `edit` gets `view` + `comment` + `edit`) or in their current explicit `kind: "data"` grant. Even `access: "link"` operations must appear in those defaults or a grant. Defaults pinned to an incompatible revision grant nothing. Admins get read access to direct Collection queries (`dohc_collection_access`), not extra operations inside a workspace-audience app.
+  5. Set defaults with `dohc_dataset` `{ action: "setDefaults", workspaceId, datasetPath, defaults: { view, comment, edit, revision, revisionSha256 } }`. Defaults never include owner-only actions, and `view` and `comment` defaults are read-only. Take `revision`, `revisionSha256`, and the actions to choose from out of `permissions` `rules`. An Admin of a workspace they joined does the same with `dohc_collection_access`.
 
 ## Re-approving apps after a standalone Collection migration
 
 1. Inspect `boundApps` returned by `prepareSchemaChange`, `prepareMigration`, `prepareRelationChoices`, `prepareHistoryRestore`, or `dataset permissions`.
-2. Each entry reports `scope` (`"local"` or `"link"`), `appRoot`, `shareId`/`grantId` (for share links), `status` (`"compatible"`, `"needs-refresh"`, or `"incompatible"`), and plain-English `reasons` when incompatible. If `boundAppsIncomplete` is `true`, check `dataset permissions` after applying the change.
+2. Each entry reports `scope` (`"local"`, `"link"`, `"workspace"`, or `"owner"`), `appRoot`, `shareId`/`grantId` (for share links), `status` (`"compatible"`, `"needs-refresh"`, or `"incompatible"`), and plain-English `reasons` when incompatible. If `boundAppsIncomplete` is `true`, check `dataset permissions` after applying the change.
 3. For `"incompatible"` apps, update the app's source or `app.publish.json` to match the changed actions or fields first.
 4. For older apps whose `app.publish.json` still pins `revision` and `revisionSha256`, remove those two fields once.
 5. Re-approve each affected local app with `prepareLocal` + `approve` (or `stage` + `approveStaged`), and each affected share-link app with `prepare` + `approve` using its `shareId` and `grantId`. Re-publishing a share-link app returns a new `appQuery` (`?app=<newPublicationId>`); withdraw the previous `publicationId` explicitly when ready.

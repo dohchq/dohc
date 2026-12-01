@@ -2471,10 +2471,15 @@ export async function createEverydayDesktop(
       };
     },
     groupsFull: () => ({ ok: true, groups }),
-    collectionsWaiting: () => ({ ok: true, waiting: false }),
+    workspaceStatus: () => ({
+      ok: true,
+      workspaceId: "ws-eval",
+      role: "owner",
+      synced: false,
+      scope: "local",
+      collectionsWaiting: false,
+    }),
     liveKeptEdits: () => ({ ok: true, keptEdits: [], pendingShare: [], pendingShareWhileOpen: [] }),
-    sharedFilesHeld: () => ({ ok: true, heldFiles: null }),
-    syncFailure: () => ({ ok: true, syncFailure: null }),
     chat: (args: Args) => {
       if (args.group !== undefined) {
         const name = String(args.group).replace(/^#/, "");

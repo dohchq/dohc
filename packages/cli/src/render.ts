@@ -963,6 +963,8 @@ ${rotated.endpointUrl}`;
       );
     case "workspaceSearch":
       return renderWorkspaceSearch(result as CliResultByVerb["workspaceSearch"]);
+    case "workspaceStatus":
+      return renderWorkspaceStatus(result as CliResultByVerb["workspaceStatus"]);
     case "planUndoAgentRun":
       return renderPlanUndoAgentRun(result as CliResultByVerb["planUndoAgentRun"]);
     case "undoAgentRun":
@@ -1117,6 +1119,37 @@ function renderUndoAgentRun(
   for (const item of result.failed) {
     lines.push(`  failed: ${lineSafe(item.path)} (${lineSafe(item.detail)})`);
   }
+  return lines.join("\n");
+}
+
+function renderWorkspaceStatus(result: CliResultByVerb["workspaceStatus"]): string {
+  if (!result.ok) return result.reason;
+  const lines = [
+    `${result.workspaceId} · ${result.role} · ${result.scope}${result.serverUrl ? ` · ${result.serverUrl}` : ""}`,
+  ];
+  if (result.sync) {
+    const syncParts = [
+      `sync: ${result.sync.state}`,
+      result.sync.caughtUp ? "caught up" : "not caught up",
+      counted(result.sync.pendingChangeCount, "pending change", "pending changes"),
+      ...(result.sync.conflictCount > 0
+        ? [counted(result.sync.conflictCount, "conflict", "conflicts")]
+        : []),
+      ...(result.sync.lastSyncedAtMs !== null
+        ? [`last synced ${dateTime(result.sync.lastSyncedAtMs)}`]
+        : ["not yet synced in this session"]),
+      ...(result.sync.updateRequired ? [`update required: ${result.sync.updateRequired}`] : []),
+    ];
+    lines.push(syncParts.join(" · "));
+  }
+  if (result.syncPause) lines.push(`sync paused: ${dateTime(result.syncPause.atMs)}`);
+  if (result.syncFailure)
+    lines.push(
+      `sync failure (${result.syncFailure.code}): ${lineSafe(result.syncFailure.message)}`,
+    );
+  if (result.collectionsWaiting) lines.push("collections waiting for sync");
+  if (result.heldFiles)
+    lines.push(`held files (${result.heldFiles.count}): ${lineSafe(result.heldFiles.message)}`);
   return lines.join("\n");
 }
 

@@ -226,6 +226,7 @@ export async function createOwnerDatasetCopy(
   };
   // The server that holds this Collection, which it needs to change.
   const host = new URL(options.origin).host;
+  const place = { kind: "server" as const, host };
   const unreachable = () =>
     new CollectionServerUnreachableError(
       `dohc could not reach ${host} for this Collection. Check your connection, then try again.`,
@@ -630,7 +631,7 @@ export async function createOwnerDatasetCopy(
           // An update that starts after this change brings it in, and says so.
           else void (updating ?? Promise.resolve()).then(update);
           authorize(signal);
-          return committed;
+          return { ...committed, place };
         } finally {
           pending--;
         }
@@ -752,6 +753,7 @@ export async function createOwnerDatasetCopy(
             revision: result.revision,
             replayed: false,
             copy: state.copy,
+            place,
           };
         },
         async querySql(input) {

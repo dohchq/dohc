@@ -213,10 +213,6 @@ import type {
   DrawingElementInput,
   DrawingWriteResult,
 } from "@dohc/workspace-contracts/drawing";
-import { unjournalablePathMessages } from "../workspaces/shareViewRecords";
-import type { HeldSharePath } from "../workspaces/shareViewFiles";
-import type { CloudSyncFailure } from "../workspaces/relaySyncEngine";
-import { syncFailureWords } from "../workspaces/syncFailureWords";
 
 export const CLI_SOCKET_FILE = "dohc-cli.sock";
 const CLI_TOKEN_FILE = "dohc-cli-token";
@@ -617,10 +613,6 @@ export interface CliWorkspaceContext extends CliRegistryWorkspace {
   admin?(): boolean;
   // Makes, or finds, the work reference that names `target` in this workspace.
   makeWorkReference?(target: WorkTargetInput): Promise<string>;
-  // The shared files this shared view holds back, or null outside a shared view.
-  sharedFilesHeld?(): Promise<{ count: number; files: HeldSharePath[] } | null>;
-  // Why the last sync pass failed, until a pass succeeds.
-  syncFailure?(): CloudSyncFailure | null;
   // A save the engine holds for this path, as the held band's review shows it.
   heldChange?(
     path: string,
@@ -650,8 +642,6 @@ export interface CliWorkspaceContext extends CliRegistryWorkspace {
       pageLimit: number;
       afterThreadId?: string;
     }): Promise<CliUnreadFileThread[]>;
-    // Collection updates wait for an unfinished pull, as the engine answers.
-    collectionsWaiting(): Promise<boolean>;
   };
   // Absent when the workspace has no engine-backed collection access.
   collections?: CliCollectionsPort;
@@ -746,6 +736,10 @@ export interface CliServerOptions {
   stateDir: string;
   listWorkspaces(): readonly CliRegistryWorkspace[];
   openWorkspace(workspace: CliRegistryWorkspace): Promise<CliWorkspaceContext>;
+  readWorkspaceStatus?(
+    workspace: CliRegistryWorkspace,
+    scope: { mountedShare: boolean },
+  ): Promise<CliResultByVerb["workspaceStatus"]>;
   // The signed-in person's Notices rows that open in this workspace.
   notices?(workspaceId: string): Promise<AgentNotice[]>;
   // Settings' automation host and incoming webhooks, for the owner's own agents.
@@ -2622,12 +2616,6 @@ const versionsInOwner = {
     reason: "Versions belong to the owning workspace. Open it to continue.",
   },
 };
-const syncStatusInOwner = {
-  answer: {
-    ok: false as const,
-    reason: "Sync status is kept only in the original workspace. Open it to continue.",
-  },
-};
 const HISTORY_IN_OWNER = "History operations require the owning workspace. Open it to continue.";
 // A Collection request with one of these names the Collection by its path.
 const DATASET_PATH_FIELDS = ["datasetPath", "descriptorPath", "definition"] as const;
@@ -2692,8 +2680,7 @@ const HAND_WRITTEN_SHARE_RULES: {
   collectionQuery: "anywhere",
   collectionRecord: "anywhere",
   documentRead: "anywhere",
-  collectionsWaiting: "anywhere",
-  sharedFilesHeld: "anywhere",
+  workspaceStatus: "anywhere",
   automationList: "anywhere",
   // These act on the paths they name, which the path rules check.
   collectionSetFields: "anywhere",
@@ -2755,7 +2742,6 @@ const HAND_WRITTEN_SHARE_RULES: {
   liveDocuments: liveDocumentsInOwner,
   liveStop: liveDocumentsInOwner,
   documentHeld: { answer: heldChangesUnavailable() },
-  syncFailure: syncStatusInOwner,
   historyOperation: { answer: { ok: false as const, reason: HISTORY_IN_OWNER } },
   // Every refused Undo carries a refusal.
   historyUndo: {
@@ -4782,45 +4768,6 @@ async function dispatchWorkspace(
       }
     }
 
-    case "sharedFilesHeld": {
-      if (!context.sharedFilesHeld)
-        return { ok: false as const, reason: "dohc cannot read this workspace's shared files" };
-      try {
-        const held = await context.sharedFilesHeld();
-        return {
-          ok: true as const,
-          heldFiles:
-            held && held.count > 0
-              ? { ...held, message: unjournalablePathMessages(held.files).join(" ") }
-              : null,
-        };
-      } catch (error) {
-        return mcpFailure(error, "failed to read the shared files held back");
-      }
-    }
-
-    case "syncFailure": {
-      // A sync failure can name any path in the workspace. Only the original
-      // workspace reads it, as with kept edits and History: not a shared view.
-      if (!context.syncFailure || context.readOnly) return syncStatusInOwner.answer;
-      try {
-        const failure = context.syncFailure();
-        return {
-          ok: true as const,
-          syncFailure: failure && { ...syncFailureWords(failure), detail: failure.detail },
-        };
-      } catch (error) {
-        return mcpFailure(error, "failed to read why sync stopped");
-      }
-    }
-
-    case "collectionsWaiting":
-      try {
-        return { ok: true as const, waiting: await context.daemonReads.collectionsWaiting() };
-      } catch (error) {
-        return mcpFailure(error, "failed to read whether Collection updates wait");
-      }
-
     case "keepOutsideChange": {
       const keptCopies = context.keptCopies;
       if (!keptCopies) return keptCopiesUnavailable();
@@ -6079,6 +6026,22 @@ async function watchMessages(
   );
 }
 
+async function dispatchWorkspaceStatus(
+  request: Extract<CliRequest, { verb: "workspaceStatus" }>,
+  options: CliServerOptions,
+): Promise<CliResultByVerb["workspaceStatus"]> {
+  if (!options.readWorkspaceStatus) {
+    return { ok: false as const, reason: "Workspace status is unavailable." };
+  }
+  const workspace = await resolveCliWorkspace(request.args.cwd, options.listWorkspaces());
+  if (!workspace) throw new CliCommandError("dohc: not inside a dohc workspace");
+  const root = await realpath(workspace.rootPath);
+  const folder = await pathUnderRoot(root, await realpath(request.args.cwd));
+  const mountedShare =
+    folder !== null && isSharedWithMePath(relative(root, folder).split(sep).join("/"));
+  return await options.readWorkspaceStatus(workspace, { mountedShare });
+}
+
 export async function handleCliRequestLine(
   line: string,
   token: string,
@@ -6173,16 +6136,18 @@ export async function handleCliRequestLine(
         ? await watchMessages(request, options, runSecret, signal)
         : request.verb === "accountDeletePreview" || request.verb === "accountDelete"
           ? await dispatchAccount(request, options)
-          : isUpdateRequest(request)
-            ? await dispatchUpdate(request, options, runSecret)
-            : isDeclaredRequest(request)
-              ? await dispatchDeclaredRead(request, options, runSecret)
-              : await dispatch(
-                  request,
-                  await workspaceContextForRequest(request, options, runSecret),
-                  options,
-                  completion,
-                );
+          : request.verb === "workspaceStatus"
+            ? await dispatchWorkspaceStatus(request, options)
+            : isUpdateRequest(request)
+              ? await dispatchUpdate(request, options, runSecret)
+              : isDeclaredRequest(request)
+                ? await dispatchDeclaredRead(request, options, runSecret)
+                : await dispatch(
+                    request,
+                    await workspaceContextForRequest(request, options, runSecret),
+                    options,
+                    completion,
+                  );
     const result = parseCliResult(parsed.data.verb, unvalidated);
     const response = cliTransportResponseSchema.parse({
       protocolVersion: CLI_PROTOCOL_VERSION,

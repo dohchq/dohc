@@ -1117,16 +1117,28 @@ async function readSyncManifest(ctx: ToolContext): Promise<SyncManifest | null> 
   return readJson<SyncManifest>(join(ctx.root, ".dohc", "sync-manifest.json"));
 }
 
-async function findWorkspaceEntry(ctx: ToolContext): Promise<RegistryWorkspace | null> {
+async function findWorkspaceMatch(
+  ctx: ToolContext,
+): Promise<{ entry: RegistryWorkspace | null; mountedShare: boolean }> {
   const registry = await readRegistry(ctx);
   const workspaces = registry?.workspaces ?? [];
   const realRoot = await realpath(ctx.root).catch(() => ctx.root);
+  let mountedShare = false;
   for (const workspace of workspaces) {
-    if (workspace.rootPath === ctx.root) return workspace;
+    if (workspace.rootPath === ctx.root) return { entry: workspace, mountedShare: false };
     const realWorkspaceRoot = await realpath(workspace.rootPath).catch(() => workspace.rootPath);
-    if (realWorkspaceRoot === realRoot) return workspace;
+    if (realWorkspaceRoot === realRoot) return { entry: workspace, mountedShare: false };
+    const rel = relative(realWorkspaceRoot, realRoot);
+    if (
+      rel &&
+      !rel.startsWith("..") &&
+      !isAbsolute(rel) &&
+      isSharedWithMePath(rel.replaceAll(sep, "/"))
+    ) {
+      mountedShare = true;
+    }
   }
-  return null;
+  return { entry: null, mountedShare };
 }
 
 function validRemote(remote: unknown): remote is RemoteIdentity {
@@ -1136,16 +1148,6 @@ function validRemote(remote: unknown): remote is RemoteIdentity {
     nonEmptyString((remote as RemoteIdentity).serverUrl) &&
     nonEmptyString((remote as RemoteIdentity).ownerUserId)
   );
-}
-
-async function remoteForCurrentWorkspace(
-  ctx: ToolContext,
-): Promise<(RemoteIdentity & { workspaceId?: string }) | null> {
-  const entry = await findWorkspaceEntry(ctx);
-  if (validRemote(entry?.remote)) {
-    return { workspaceId: entry?.workspaceId, ...entry.remote };
-  }
-  return null;
 }
 
 async function loadCloudCredentials(ctx: ToolContext): Promise<CloudCredentialLoad> {
@@ -1276,28 +1278,73 @@ export async function stopWorkspaceSync(ctx: ToolContext, agent?: string) {
   return requestCli(ctx, "stopSync", { ...(agent ? { agent } : {}) });
 }
 
+function credentialWithLiveSync(
+  credential: ReturnType<typeof credentialStatusFor>,
+  sync: NonNullable<Extract<CliResultByVerb["workspaceStatus"], { ok: true }>["sync"]> | undefined,
+): {
+  cloudConnected: boolean;
+  credentialStatus: ReturnType<typeof credentialStatusFor>["credentialStatus"] | "desktop-managed";
+} {
+  if (!sync || credential.credentialStatus !== "encrypted") return credential;
+  if (sync.state === "not-connected") {
+    return { cloudConnected: false, credentialStatus: "missing" };
+  }
+  if (sync.state === "account-unconfirmed") {
+    return { cloudConnected: false, credentialStatus: "account-mismatch" };
+  }
+  if (sync.state === "sign-in-expired") {
+    return { cloudConnected: false, credentialStatus: "invalid" };
+  }
+  if (sync.state === "not-running" || sync.state === "update-required") {
+    return { cloudConnected: false, credentialStatus: "desktop-managed" };
+  }
+  return { cloudConnected: true, credentialStatus: "desktop-managed" };
+}
+
 export async function workspaceStatus(ctx: ToolContext) {
-  // The engine answers from the pull's durable token, so this holds whether
-  // or not sync is running. Absent when the app cannot answer.
-  const [manifest, remote, credentials, entry, waiting, kept, held, failed] = await Promise.all([
+  const [manifest, credentials, match, live, kept] = await Promise.all([
     readSyncManifest(ctx),
-    remoteForCurrentWorkspace(ctx),
     loadCloudCredentials(ctx),
-    findWorkspaceEntry(ctx),
-    requestCli(ctx, "collectionsWaiting", {}),
+    findWorkspaceMatch(ctx),
+    requestCli(ctx, "workspaceStatus", {}),
     ctx.shareAccess === undefined ? requestCli(ctx, "liveKeptEdits", {}) : null,
-    requestCli(ctx, "sharedFilesHeld", {}),
-    // A shared view's profile reads no sync failure: it can name the owner's paths.
-    ctx.shareAccess === undefined ? requestCli(ctx, "syncFailure", {}) : null,
   ]);
-  const serverUrl = remote?.serverUrl ?? manifest?.serverUrl;
-  const synced = !entry?.pausedRemote && (remote !== null || nonEmptyString(manifest?.serverUrl));
-  const credential = credentialStatusFor(remote, credentials);
-  const pause = !entry?.shareView ? WorkspaceSyncPause.safeParse(entry?.syncPause) : null;
+  const { entry, mountedShare } = match;
+  const remote = validRemote(entry?.remote)
+    ? { workspaceId: entry?.workspaceId, ...entry.remote }
+    : null;
+  const liveOk = live.ok ? live : null;
+  const hasShareView = entry !== null && entry.shareView !== undefined;
+  const diskRole: "owner" | "joined" | "shared-view" =
+    mountedShare || ctx.shareAccess !== undefined || hasShareView
+      ? !mountedShare &&
+        isRecord(entry?.shareView?.grantedSelector) &&
+        entry.shareView.grantedSelector.wholeWorkspace === true
+        ? "joined"
+        : "shared-view"
+      : "owner";
+  const role: "owner" | "joined" | "shared-view" =
+    liveOk?.role && (liveOk.role !== "owner" || diskRole === "owner") ? liveOk.role : diskRole;
+  const isOwner = role === "owner";
+  const serverUrl = isOwner
+    ? (liveOk?.serverUrl ?? remote?.serverUrl ?? manifest?.serverUrl)
+    : undefined;
+  const synced = isOwner
+    ? liveOk
+      ? liveOk.synced
+      : !entry?.pausedRemote && (remote !== null || nonEmptyString(manifest?.serverUrl))
+    : false;
+  const liveSync = isOwner ? liveOk?.sync : undefined;
+  const credential = isOwner
+    ? credentialWithLiveSync(credentialStatusFor(remote, credentials), liveSync)
+    : { cloudConnected: false, credentialStatus: "not-needed" as const };
+  const pause = isOwner ? WorkspaceSyncPause.safeParse(entry?.syncPause) : null;
   let syncPause:
     | import("@dohc/workspace-contracts/workspace-sync").WorkspaceSyncPauseStatus
     | undefined;
-  if (pause?.success) {
+  if (isOwner && liveOk?.syncPause) {
+    syncPause = liveOk.syncPause;
+  } else if (pause?.success) {
     const identity =
       pause.data.author.kind === "person"
         ? await readJson<unknown>(join(ctx.home, "dohc-local-id.json"))
@@ -1317,23 +1364,27 @@ export async function workspaceStatus(ctx: ToolContext) {
           },
         }
       : {}),
+    role,
     synced,
     ...(syncPause ? { syncPause } : {}),
-    ...(waiting.ok ? { collectionsWaiting: waiting.waiting } : {}),
-    ...(kept?.ok
+    ...(liveSync ? { sync: liveSync } : {}),
+    ...(isOwner && liveOk?.collectionsWaiting !== undefined
+      ? { collectionsWaiting: liveOk.collectionsWaiting }
+      : {}),
+    ...(isOwner && kept?.ok
       ? {
           keptEdits: kept.keptEdits,
           pendingShare: kept.pendingShare,
           pendingShareWhileOpen: kept.pendingShareWhileOpen,
         }
       : {}),
-    ...(held.ok && held.heldFiles ? { heldFiles: held.heldFiles } : {}),
-    ...(failed?.ok && failed.syncFailure ? { syncFailure: failed.syncFailure } : {}),
+    ...(liveOk?.heldFiles ? { heldFiles: liveOk.heldFiles } : {}),
+    ...(isOwner && liveOk?.syncFailure ? { syncFailure: liveOk.syncFailure } : {}),
     ...removedShareStatus(entry),
     scope: synced ? ("cloud" as const) : ("local" as const),
     ...credential,
-    ...((remote?.workspaceId ?? manifest?.workspaceId)
-      ? { workspaceId: remote?.workspaceId ?? manifest?.workspaceId }
+    ...((liveOk?.workspaceId ?? remote?.workspaceId ?? manifest?.workspaceId)
+      ? { workspaceId: liveOk?.workspaceId ?? remote?.workspaceId ?? manifest?.workspaceId }
       : {}),
     ...(serverUrl ? { serverUrl } : {}),
   };

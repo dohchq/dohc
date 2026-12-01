@@ -154,7 +154,6 @@ it.skipIf(engine.missing)(
         daemonReads: {
           queryChatMessagesGranular: async () => ({ results: [], saturated: false }),
           listUnreadFileThreads: async () => [],
-          collectionsWaiting: async () => false,
         },
         deletePath: async () => {
           throw new Error("No delete expected");

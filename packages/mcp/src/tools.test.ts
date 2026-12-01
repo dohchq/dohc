@@ -577,6 +577,13 @@ describe("mcp tools operate on allowed paths", () => {
       const pendingShareWhileOpen = ["notes/new.md"];
       // The desktop answers from the engine's pull token: set while a pull is
       // unfinished, cleared by its terminal commit or by abandoning it.
+      const liveSync = {
+        state: "synced" as const,
+        pendingChangeCount: 0,
+        lastSyncedAtMs: 1_700_000_000_000,
+        conflictCount: 0,
+        caughtUp: true,
+      };
       for (const [pull, waiting] of [
         ["unfinished", true],
         ["finished", false],
@@ -590,15 +597,24 @@ describe("mcp tools operate on allowed paths", () => {
             expect(request.args).toEqual({ cwd: ctx.root, actor: "agent" });
             if (request.verb === "liveKeptEdits")
               return { ok: true, keptEdits, pendingShare, pendingShareWhileOpen };
-            if (request.verb === "sharedFilesHeld") return { ok: true, heldFiles: null };
-            if (request.verb === "syncFailure") return { ok: true, syncFailure: null };
-            if (request.verb !== "collectionsWaiting")
+            if (request.verb !== "workspaceStatus")
               throw new Error(`unexpected CLI verb: ${request.verb}`);
-            return { ok: true, waiting };
+            return {
+              ok: true,
+              workspaceId: "ws-1",
+              role: "owner",
+              synced: true,
+              scope: "cloud",
+              serverUrl: "http://cloud.test",
+              sync: liveSync,
+              collectionsWaiting: waiting,
+            };
           },
         });
         expect(status, pull).toMatchObject({
+          role: "owner",
           synced: true,
+          sync: liveSync,
           collectionsWaiting: waiting,
           keptEdits,
           pendingShare,
@@ -606,18 +622,14 @@ describe("mcp tools operate on allowed paths", () => {
         });
         expect(status).not.toHaveProperty("heldFiles");
         expect(status).not.toHaveProperty("syncFailure");
-        expect(asked).toEqual([
-          "collectionsWaiting",
-          "liveKeptEdits",
-          "sharedFilesHeld",
-          "syncFailure",
-        ]);
+        expect(asked).toEqual(["workspaceStatus", "liveKeptEdits"]);
       }
       const unanswered = await workspaceStatus({
         ...ctx,
         request: async () => ({ ok: false, reason: "engine stopped" }),
       });
-      expect(unanswered).toMatchObject({ synced: true });
+      expect(unanswered).toMatchObject({ role: "owner", synced: true });
+      expect(unanswered).not.toHaveProperty("sync");
       expect(unanswered).not.toHaveProperty("collectionsWaiting");
       expect(unanswered).not.toHaveProperty("keptEdits");
       expect(unanswered).not.toHaveProperty("syncFailure");
@@ -630,13 +642,72 @@ describe("mcp tools operate on allowed paths", () => {
         shareAccess: "edit",
         request: async (request) => {
           asked.push(request.verb);
-          return request.verb === "sharedFilesHeld"
-            ? { ok: true, heldFiles: null }
-            : { ok: true, waiting: false };
+          return {
+            ok: true,
+            workspaceId: "ws-1",
+            role: "joined",
+            synced: false,
+            scope: "local",
+            collectionsWaiting: false,
+          };
         },
       });
+      expect(shared).toMatchObject({ role: "joined", synced: false, scope: "local" });
       expect(shared).not.toHaveProperty("keptEdits");
-      expect(asked).toEqual(["collectionsWaiting", "sharedFilesHeld"]);
+      expect(shared).not.toHaveProperty("sync");
+      expect(asked).toEqual(["workspaceStatus"]);
+    });
+  });
+
+  it("workspace_status resolves encrypted safeStorage credentials from live desktop sync state", async () => {
+    await withWorkspace(async (ctx) => {
+      await bindCloudWorkspace(ctx, { token: "enc:safeStorageBlob" });
+      const cases = [
+        ["synced", true, "desktop-managed"],
+        ["syncing", true, "desktop-managed"],
+        ["not-running", false, "desktop-managed"],
+        ["not-connected", false, "missing"],
+        ["account-unconfirmed", false, "account-mismatch"],
+        ["sign-in-expired", false, "invalid"],
+        ["update-required", false, "desktop-managed"],
+      ] as const;
+      for (const [state, cloudConnected, credentialStatus] of cases) {
+        const status = await workspaceStatus({
+          ...ctx,
+          request: async (request) =>
+            request.verb === "workspaceStatus"
+              ? {
+                  ok: true,
+                  workspaceId: "ws-1",
+                  role: "owner",
+                  synced: true,
+                  scope: "cloud",
+                  serverUrl: "http://cloud.test",
+                  sync: {
+                    state,
+                    pendingChangeCount: 0,
+                    lastSyncedAtMs: state === "synced" ? 1234 : null,
+                    conflictCount: 0,
+                    caughtUp: state === "synced",
+                  },
+                }
+              : { ok: false, reason: "not asked" },
+        });
+        expect(status, state).toMatchObject({
+          cloudConnected,
+          credentialStatus,
+          sync: { state },
+        });
+      }
+      // Without Desktop answering, encrypted credentials stay encrypted/disconnected.
+      const offline = await workspaceStatus({
+        ...ctx,
+        request: async () => ({ ok: false, reason: "app not running" }),
+      });
+      expect(offline).toMatchObject({
+        cloudConnected: false,
+        credentialStatus: "encrypted",
+      });
     });
   });
 
@@ -679,8 +750,15 @@ describe("mcp tools operate on allowed paths", () => {
         ...ctx,
         shareAccess: "view",
         request: async (request) =>
-          request.verb === "sharedFilesHeld"
-            ? { ok: true, heldFiles }
+          request.verb === "workspaceStatus"
+            ? {
+                ok: true,
+                workspaceId: "ws-1",
+                role: "shared-view",
+                synced: false,
+                scope: "local",
+                heldFiles,
+              }
             : { ok: false, reason: "not asked" },
       });
       expect(status).toMatchObject({ heldFiles });
@@ -688,8 +766,14 @@ describe("mcp tools operate on allowed paths", () => {
         ...ctx,
         shareAccess: "view",
         request: async (request) =>
-          request.verb === "sharedFilesHeld"
-            ? { ok: true, heldFiles: null }
+          request.verb === "workspaceStatus"
+            ? {
+                ok: true,
+                workspaceId: "ws-1",
+                role: "shared-view",
+                synced: false,
+                scope: "local",
+              }
             : { ok: false, reason: "not asked" },
       });
       expect(none).not.toHaveProperty("heldFiles");
@@ -709,27 +793,131 @@ describe("mcp tools operate on allowed paths", () => {
       const status = await workspaceStatus({
         ...ctx,
         request: async (request) =>
-          request.verb === "syncFailure"
-            ? { ok: true, syncFailure }
+          request.verb === "workspaceStatus"
+            ? {
+                ok: true,
+                workspaceId: "ws-1",
+                role: "owner",
+                synced: true,
+                scope: "cloud",
+                syncFailure,
+              }
             : { ok: false, reason: "not asked" },
       });
       expect(status).toMatchObject({ synced: true, syncFailure });
-      // A shared view's profile never asks, so it can't read the owner's paths.
+      // A shared view's profile never exposes owner sync failure or sync details.
       for (const shareAccess of ["view", "comment", "edit"] as const) {
-        const asked: string[] = [];
         const shared = await workspaceStatus({
           ...ctx,
           shareAccess,
-          request: async (request) => {
-            asked.push(request.verb);
-            return request.verb === "syncFailure"
-              ? { ok: true, syncFailure }
-              : { ok: false, reason: "not asked" };
-          },
+          request: async (request) =>
+            request.verb === "workspaceStatus"
+              ? {
+                  ok: true,
+                  workspaceId: "ws-1",
+                  role: "shared-view",
+                  synced: false,
+                  scope: "local",
+                  syncFailure,
+                }
+              : { ok: false, reason: "not asked" },
         });
         expect(shared, shareAccess).not.toHaveProperty("syncFailure");
-        expect(asked, shareAccess).not.toContain("syncFailure");
+        expect(shared, shareAccess).not.toHaveProperty("sync");
       }
+    });
+  });
+
+  it("workspace_status keeps mounted shares and damaged share markers non-owner when Desktop is offline", async () => {
+    await withWorkspace(async (ctx) => {
+      await bindCloudWorkspace(ctx);
+      const mountedRoot = join(ctx.root, "shared-with-me", "Trip");
+      await mkdir(mountedRoot, { recursive: true });
+      const mountedStatus = await workspaceStatus({
+        ...ctx,
+        root: mountedRoot,
+        request: async () => {
+          throw new Error("desktop offline");
+        },
+      });
+      expect(mountedStatus).toMatchObject({
+        role: "shared-view",
+        synced: false,
+        scope: "local",
+        cloudConnected: false,
+        credentialStatus: "not-needed",
+      });
+      expect(mountedStatus).not.toHaveProperty("serverUrl");
+      expect(mountedStatus).not.toHaveProperty("sync");
+
+      await mkdir(join(ctx.root, ".dohc"), { recursive: true });
+      await writeFile(
+        join(ctx.root, ".dohc", "sync-manifest.json"),
+        JSON.stringify({ workspaceId: "ws-1", serverUrl: "https://sync.example" }),
+      );
+      await writeFile(
+        join(ctx.home, "dohc-workspaces.json"),
+        JSON.stringify({
+          version: 1,
+          workspaces: [
+            {
+              workspaceId: "ws-1",
+              rootPath: ctx.root,
+              shareView: null,
+              remote: { serverUrl: "https://sync.example", ownerUserId: "u-owner" },
+            },
+          ],
+        }),
+      );
+      const damagedStatus = await workspaceStatus({
+        ...ctx,
+        request: async () => {
+          throw new Error("desktop offline");
+        },
+      });
+      expect(damagedStatus).toMatchObject({
+        role: "shared-view",
+        synced: false,
+        scope: "local",
+        cloudConnected: false,
+        credentialStatus: "not-needed",
+      });
+      expect(damagedStatus).not.toHaveProperty("serverUrl");
+      expect(damagedStatus).not.toHaveProperty("sync");
+
+      const restrictedOwnerStatus = await workspaceStatus({
+        ...ctx,
+        shareAccess: "view",
+        request: async (request) =>
+          request.verb === "workspaceStatus"
+            ? {
+                ok: true,
+                workspaceId: "ws-1",
+                role: "owner",
+                synced: true,
+                scope: "cloud",
+                serverUrl: "https://sync.example",
+                collectionsWaiting: true,
+                sync: {
+                  state: "synced",
+                  pendingChangeCount: 0,
+                  lastSyncedAtMs: 1_700_000_000_000,
+                  conflictCount: 0,
+                  caughtUp: true,
+                },
+              }
+            : { ok: false, reason: "not asked" },
+      });
+      expect(restrictedOwnerStatus).toMatchObject({
+        role: "shared-view",
+        synced: false,
+        scope: "local",
+        cloudConnected: false,
+        credentialStatus: "not-needed",
+      });
+      expect(restrictedOwnerStatus).not.toHaveProperty("serverUrl");
+      expect(restrictedOwnerStatus).not.toHaveProperty("sync");
+      expect(restrictedOwnerStatus).not.toHaveProperty("collectionsWaiting");
     });
   });
 

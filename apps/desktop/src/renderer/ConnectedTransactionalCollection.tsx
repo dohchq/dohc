@@ -1041,7 +1041,7 @@ function ScopedCollection({
             signal.throwIfAborted();
             if (result.kind !== "history")
               throw Error("dohc could not read this Collection's history.");
-            const { kind: _, ...page } = result;
+            const { kind: _, place: _place, ...page } = result;
             return page;
           }}
         />

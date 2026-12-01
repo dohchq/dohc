@@ -20,6 +20,7 @@ The desktop MCP server registers over 75 tools, most of them for sync recovery, 
 
 | Goal | Primary MCP tool | CLI equivalent |
 | --- | --- | --- |
+| Check workspace role and live sync status | `dohc_workspace_status` | `dohc workspace status` |
 | Recall context across pages, Collections, records, and chat | `dohc_search_workspace` | `dohc workspace search <query>` |
 | Explore files | `dohc_list_files`, `dohc_read_file`, `dohc_search_files` | (use workspace files directly) |
 | Write non-Markdown files (code, YAML, JSON) | `dohc_write_file` | (use workspace files directly) |
@@ -50,6 +51,7 @@ Read the matching reference before authoring schemas, apps, or automations:
 
 ## Common pitfalls
 
+- **Workspace role vs. folder name ("Personal")**: A "Personal app" is a private local app inside a workspace someone else owns (a workspace you joined). It has nothing to do with an owned workspace whose folder is named "Personal". Check `dohc_workspace_status` or `dohc workspace status` (`role: "owner"` vs. `"joined"` or `"shared-view"`, plus live `sync.state` and `sync.caughtUp`).
 - **`dohc_dataset` path field name**: `action: "prepare"` takes `descriptorPath`. Collection-scoped actions (`describe`, `invoke`, `prepareSchemaChange`, `prepareMigration`, `askToApply`, `prepareRelationChoices`, `createForm`, `history`, `permissions`, `lifecycle`, `archive`, `restore`, `deletePreview`, `delete`, `export`, `upload`, `file`, etc.) take `datasetPath`. Workspace-scoped and preparation actions (`list`, `create`, `approve`, `discard`, `approveMigration`, `discardMigration`, `migrationPreviewPage`, `cancelInvoke`, and recovery actions) omit both. Always pass the path ending in `dataset.json` (for example `"tracker/dataset.json"`), never the folder alone and never `datasetId`.
 - **Approval arguments**: `dohc_dataset` `approve` takes `{ action: "approve", workspaceId, preparationId, revisionSha256 }` (read `revision.revisionSha256` from `prepare`; omit `datasetPath` and `sourceDigest`). `approveMigration` takes `{ action: "approveMigration", workspaceId, preparationId, revisionSha256, approvalDigest }` (omit `datasetPath`).
 - **Bound apps after Collection migrations**: Migration previews (`prepareSchemaChange`, `prepareMigration`, `prepareRelationChoices`, `prepareHistoryRestore`) and `dataset permissions` list connected local and share-link apps in `boundApps` with `status` (`"compatible"`, `"needs-refresh"`, or `"incompatible"`). Omit `revision` and `revisionSha256` in `app.publish.json` so `prepareLocal`, `prepare`, or `stage` pins the current approved revision automatically. If an older app still pins `revision` and `revisionSha256` in `app.publish.json`, remove those two lines once before re-preparing and approving it. When editing a local app and its Collections together, use `dohc_publish_app` `stage` -> `approveStaged`.

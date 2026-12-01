@@ -456,3 +456,67 @@ it("fails with what a run converted when it stopped partway", () => {
     "dohc could not reach your server. dohc converted 10 notes before it stopped. Run it again to finish.",
   );
 });
+
+it("renders workspace status for live synced, not-running, and shared views", () => {
+  expect(
+    renderCliResult("workspaceStatus", {
+      ok: true,
+      workspaceId: "ws-1",
+      role: "owner",
+      synced: true,
+      scope: "cloud",
+      serverUrl: "https://sync.example",
+      sync: {
+        state: "synced",
+        pendingChangeCount: 0,
+        lastSyncedAtMs: Date.UTC(2026, 10, 6, 12, 0, 0),
+        conflictCount: 0,
+        caughtUp: true,
+      },
+    }),
+  ).toBe(
+    [
+      "ws-1 · owner · cloud · https://sync.example",
+      "sync: synced · caught up · 0 pending changes · last synced 2026-11-06T12:00:00.000Z",
+    ].join("\n"),
+  );
+
+  expect(
+    renderCliResult("workspaceStatus", {
+      ok: true,
+      workspaceId: "ws-1",
+      role: "owner",
+      synced: true,
+      scope: "cloud",
+      sync: {
+        state: "not-running",
+        pendingChangeCount: 0,
+        lastSyncedAtMs: null,
+        conflictCount: 0,
+        caughtUp: false,
+      },
+      collectionsWaiting: true,
+    }),
+  ).toBe(
+    [
+      "ws-1 · owner · cloud",
+      "sync: not-running · not caught up · 0 pending changes · not yet synced in this session",
+      "collections waiting for sync",
+    ].join("\n"),
+  );
+
+  expect(
+    renderCliResult("workspaceStatus", {
+      ok: true,
+      workspaceId: "ws-2",
+      role: "shared-view",
+      synced: false,
+      scope: "local",
+      heldFiles: {
+        count: 1,
+        files: [{ path: "notes.md", reason: "local-collision" }],
+        message: "Move notes.md first.",
+      },
+    }),
+  ).toBe(["ws-2 · shared-view · local", "held files (1): Move notes.md first."].join("\n"));
+});

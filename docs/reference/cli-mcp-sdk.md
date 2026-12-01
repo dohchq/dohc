@@ -10,7 +10,7 @@ Agents and developers use this page to work with dohc from outside the app. It l
 - **MCP.** In dohc, open **Settings**, then **Agents**. Select **Add agent**, choose **Another agent**, and copy the **MCP config** into your agent's MCP settings. Each agent's page also has its config. The server works on one workspace. The config ends with `--agent-id <id>`, so your agent posts under that agent's name and waits for its own messages. While a run is on, History shows changes in this workspace as that agent's. Use **Start run** and **Stop run** under **History** on the agent's page.
 - **CLI.** The `dohc` command talks to the running dohc app, so keep dohc open. Run it inside the workspace folder. Agents that dohc starts have it on their `PATH`.
 - **Share links.** A share link has its own MCP server, `dohc-share`, with other tools. This page does not list them. Its address is `/mcp/s/<secret>` on the share's server, where `<secret>` is the text after `#` in the link. Add that address to an MCP client that supports MCP sign-in. The client opens a consent page, and a person selects **Allow**. Anyone who has the address can do this and get the link's full access, so share it only as you share the link. The [share-web README](../../services/share-web/README.md) describes each step.
-- **Personal agents.** An account's own agent has its own MCP server, `dohc-personal`, at `/mcp/agent/w/<workspaceId>` on the account's server. This page does not list its tools. Where the agent has Edit, `dohc_read_document` and `dohc_edit_document` read and edit a live document. They work only on a self-hosted server that runs its own session host. The owner must open the document in dohc on a desktop first. If a call answers with code `preparing`, call it again shortly. The [share-web README](../../services/share-web/README.md#live-documents) says what each other code means and what to tell the owner.
+- **Personal agents.** A remote agent signed in to your server account uses its own MCP server, `dohc-personal`, at `/mcp/agent/w/<workspaceId>` on that server (unrelated to a workspace named "Personal" or to Personal apps in a joined workspace). This page does not list its tools. Where the agent has Edit, `dohc_read_document` and `dohc_edit_document` read and edit a live document. They work only on a self-hosted server that runs its own session host. The owner must open the document in dohc on a desktop first. If a call answers with code `preparing`, call it again shortly. The [share-web README](../../services/share-web/README.md#live-documents) says what each other code means and what to tell the owner.
 
 ## Versions and changes
 
@@ -57,11 +57,11 @@ Returns `{ workspaces: { workspaceId, rootPath, kind, remote? }[] }`.
 
 ### `dohc_workspace_status`
 
-Report whether this workspace is local-only or cloud-synced. In the owning workspace, also list live documents whose edits the server refused, as keptEdits, and shared notes whose edits wait for the server, as pendingShare, and new notes shared by a link or with a person, which the server has no file for yet, as pendingShareWhileOpen.
+Report this workspace's role (owner, joined, or shared-view), whether it is local-only or cloud-synced, and its live sync state (state, caughtUp, pendingChangeCount, lastSyncedAtMs, conflictCount) when dohc Desktop answers. In the owning workspace, also list live documents whose edits the server refused (keptEdits), shared notes whose edits wait for the server (pendingShare), and new shared notes waiting to close (pendingShareWhileOpen).
 
 No arguments.
 
-Returns `{ synced, scope, cloudConnected, credentialStatus, collectionsWaiting?, keptEdits?, pendingShare?, pendingShareWhileOpen?, heldFiles?, syncFailure?, workspaceId?, serverUrl?, syncPause? }`. `scope` is `"local"` or `"cloud"`. `collectionsWaiting` is `true` while Collection updates wait for a sync that has not finished. Files and documents still save. To continue offline, stop sync. `keptEdits` lists `{ path, reason, incident, recovery, saveOnly?: true }` for each live document whose edits the server refused. Pass them to dohc_save_recovery_copy, dohc_retry_kept_edits or dohc_stop_again. When saveOnly is true, save a recovery copy instead. If recovery is unreadable, retry reads the edits again. `pendingShare` lists the paths of shared notes whose edits wait on this computer for the server; each file holds older text until the server accepts them, and dohc_read_document returns the current text. `pendingShareWhileOpen` lists the paths of new notes shared by a link or with a person, which the server has no file for yet; each file is current here and reaches the server once its editor in dohc is left. A share made on another computer counts after dohc next lists the shares of this workspace. A shared view has none of `keptEdits`, `pendingShare` or `pendingShareWhileOpen`. In a shared view, `heldFiles` is `{ count, files, message }` while dohc holds shared files back. Each of `files` is `{ path, reason, owner? }`, where `reason` is `local-collision` (a file from this computer is in the way) or `spelling-collision` (this disk treats two shared names as one). `message` says what the person must do. After a `local-collision` file moves, refreshing the shared view in dohc brings the shared file in. Only the person who shared the files can fix a `spelling-collision`. `syncFailure` is `{ code, message, detail }` while sync is failing. A shared view has no `syncFailure`. `code` is stable, such as `server-unreachable` or `conflict-wait-limit`. `message` says what happened and what to do. `detail` is the raw error to report. These fields are absent when the dohc app cannot answer.
+Returns `{ role, synced, scope, cloudConnected, credentialStatus, sync?, collectionsWaiting?, keptEdits?, pendingShare?, pendingShareWhileOpen?, heldFiles?, syncFailure?, workspaceId?, serverUrl?, syncPause? }`. `role` is `"owner"`, `"joined"`, or `"shared-view"` (independent of the workspace folder name). `scope` is `"local"` or `"cloud"`. When dohc Desktop answers for a cloud-synced owner workspace, `sync` reports `{ state, pendingChangeCount, lastSyncedAtMs, conflictCount, caughtUp, updateRequired? }`: `state` is `"synced"`, `"syncing"`, `"local-changes"`, `"conflict"`, `"sync-failed"`, `"not-connected"`, `"account-unconfirmed"`, `"sign-in-expired"`, `"update-required"`, or `"not-running"` (when no sync engine is attached); `caughtUp` is `true` only when a sync pass has completed in this session (`lastSyncedAtMs` is non-null) with zero recorded pending changes and no failure or pause. When on-disk credentials are encrypted by Desktop safeStorage and Desktop answers live `sync`, `credentialStatus` is `"desktop-managed"` (or `"missing"` / `"account-mismatch"` / `"invalid"` if Desktop reports a sign-in problem) and `cloudConnected` reflects Desktop's live state. `collectionsWaiting` is `true` while Collection updates wait for a sync that has not finished. Files and documents still save. To continue offline, stop sync. `keptEdits` lists `{ path, reason, incident, recovery, saveOnly?: true }` for each live document whose edits the server refused. Pass them to dohc_save_recovery_copy, dohc_retry_kept_edits or dohc_stop_again. When saveOnly is true, save a recovery copy instead. If recovery is unreadable, retry reads the edits again. `pendingShare` lists the paths of shared notes whose edits wait on this computer for the server; each file holds older text until the server accepts them, and dohc_read_document returns the current text. `pendingShareWhileOpen` lists the paths of new notes shared by a link or with a person, which the server has no file for yet; each file is current here and reaches the server once its editor in dohc is left. A share made on another computer counts after dohc next lists the shares of this workspace. A shared view has none of `sync`, `keptEdits`, `pendingShare`, `pendingShareWhileOpen`, `syncFailure`, or `syncPause`. In a shared view, `heldFiles` is `{ count, files, message }` while dohc holds shared files back. Each of `files` is `{ path, reason, owner? }`, where `reason` is `local-collision` (a file from this computer is in the way) or `spelling-collision` (this disk treats two shared names as one). `message` says what the person must do. After a `local-collision` file moves, refreshing the shared view in dohc brings the shared file in. Only the person who shared the files can fix a `spelling-collision`. `syncFailure` is `{ code, message, detail }` while sync is failing. `code` is stable, such as `server-unreachable` or `conflict-wait-limit`. `message` says what happened and what to do. `detail` is the raw error to report. Live fields are absent when the dohc app cannot answer.
 
 ### `dohc_search_workspace`
 
@@ -237,7 +237,7 @@ Returns `{ ok, app, checks: { name, ok, message?, path? }[] }`. `ok` is true whe
 
 ### `dohc_publish_app`
 
-Verify, approve, launch, and publish a local app, a folder with app.publish.json, as its owner on this computer. verifyFrontend takes exactly one of appRoot or publicationId, then compiles and runs the app in dohc's offline sandbox against an empty ephemeral Collection without changing live data; run it before you approve or hand over an app. Local: prepareLocal, approve, then launchLocal. Share link: createLink with a stable operationId, so a retry returns the same link, then prepare and approve; these need a workspace that syncs with a server (see dohc_workspace_status). A link URL is a bearer credential: keep its secret yourself, never send it to dohc, and append the returned appQuery before the URL's fragment. In a workspace you joined, only Personal apps work. dohc://guides/apps lists every action, staging with Collection changes, apps for members, and Personal apps.
+Verify, approve, launch, and publish a local app, a folder with app.publish.json, as its owner on this computer. verifyFrontend takes exactly one of appRoot or publicationId, then compiles and runs the app in dohc's offline sandbox against an empty ephemeral Collection without changing live data; run it before you approve or hand over an app. Local: prepareLocal, approve, then launchLocal. Share link: createLink with a stable operationId, so a retry returns the same link, then prepare and approve; these need a workspace that syncs with a server (see dohc_workspace_status). A link URL is a bearer credential: keep its secret yourself, never send it to dohc, and append the returned appQuery before the URL's fragment. In a workspace you joined, use dohc_publish_app for private Personal apps and dohc_list_member_apps for published workspace apps. dohc://guides/apps lists every action, staging with Collection changes, apps for members, and Personal apps.
 
 - `request`: `{ action: "verifyFrontend", workspaceId?: string, appRoot?: string, publicationId?: SHA-256 hex, versionId?: string, expectStartupBackend?: ({ op?: "backend.invoke" | "backend.attempt" | "backend.upload" | "backend.file" | "backend.external" | "collection.list" | "collection.create" | "host.copy" | "host.print" | "host.notice" | "unknown", operation?: string, status?: integer, refusalCode?: string })[], steps?: ({ kind: "waitFor", selector: string, textIncludes?: string } | { kind: "fill", selector: string, value: string } | { kind: "click", selector: string, expectBackend?: { op?: "backend.invoke" | "backend.attempt" | "backend.upload" | "backend.file" | "backend.external" | "collection.list" | "collection.create" | "host.copy" | "host.print" | "host.notice" | "unknown", operation?: string, status?: integer, refusalCode?: string } })[], timeoutMs?: integer } | { action: "createLink", workspaceId?: string, appRoot: string, paths?: string[], access?: "view" | "comment" | "edit", operationId: UUID, agentLabel?: string } | { action: "personalFolder", workspaceId?: string, open?: boolean } | { action: "listLocal", workspaceId?: string, appRoot: string, versionId?: string } | { action: "checkLocal", workspaceId?: string, appRoot: string, versionId?: string } | { action: "prepareLocal", workspaceId?: string, appRoot: string, versionId?: string } | { action: "stage", workspaceId?: string, appRoot: string, migrations?: { [key: string]: string }, agentLabel?: string } | { action: "listStaged", workspaceId?: string, appRoot?: string } | { action: "approveStaged", workspaceId?: string, stageId: UUID, reviewDigest: SHA-256 hex, agentLabel?: string } | { action: "discardStaged", workspaceId?: string, stageId: UUID } | { action: "launchLocal", workspaceId?: string, publicationId: SHA-256 hex } | { action: "list", workspaceId?: string, appRoot: string, cursor?: SHA-256 hex } | { action: "prepare", workspaceId?: string, appRoot: string, audience?: "workspace", shareId?: string, grantId?: string } | { action: "approve", workspaceId?: string, approvalId: UUID, candidateDigest: SHA-256 hex, agentLabel?: string, linkReads?: ({ operationId: UUID, fieldIds: UUID[] })[] } | { action: "cancel", workspaceId?: string, approvalId: UUID } | { action: "withdraw", workspaceId?: string, publicationId: SHA-256 hex, expectedAuthorityRevision: integer } | { action: "revokeCollection", workspaceId?: string, publicationId: SHA-256 hex, expectedAuthorityRevision: integer } | { action: "reviewReactivation", workspaceId?: string, publicationId: SHA-256 hex }`. Required.
 
@@ -1698,7 +1698,7 @@ With `--json`, prints `{ schemaVersion, path, byteLength, text }`.
 
 Stop syncing this workspace on this computer.
 
-Local files, documents, records, and history stay here. Shares and protected-file keys are retained. Groups you joined and received-share mounts keep syncing. Turn sync on in Settings to resume the same workspace.
+Check whether this workspace is syncing right now with dohc workspace status. Local files, documents, records, and history stay here. Shares and protected-file keys are retained. Groups you joined and received-share mounts keep syncing. Turn sync on in Settings to resume the same workspace.
 
 The pause result records who paused and when. A person author has kind person, personId, and self. Show you when self is true. Person pause labels do not use profile names. An agent author has kind agent, agentId, onBehalfOf, and depth. Agent names are provenance and grant no authority.
 
@@ -2568,13 +2568,15 @@ Returns `{ kind: "trace", entries: { atMs, operation, durationMs, statementCount
 
 List saved operations, with values to undo edits.
 
+Reads from the Collection's authority: when place.kind is server, headRevision is the server's current head revision.
+
 - `workspaceId`: `string`. Required.
 - `datasetPath`: `string`. Required.
 - `expectedDatasetId`: `UUID`
 - `beforeRevision`: `integer`
 - `limit`: `integer`
 
-Returns `{ kind: "history", datasetId, name?, lineage?, olderRecordedAtMs?, archived?, headRevision, entries: { revision, operation, callerReference, recordedAtMs, approvedRevisionHash, changesetBytes, attachmentCount, undo?, automation?, approvalAgent?, actor?, by?, schema? }[], nextBeforeRevision }`.
+Returns `{ kind: "history", datasetId, name?, lineage?, olderRecordedAtMs?, archived?, headRevision, entries: { revision, operation, callerReference, recordedAtMs, approvedRevisionHash, changesetBytes, attachmentCount, undo?, automation?, approvalAgent?, actor?, by?, schema? }[], nextBeforeRevision, place?: { kind: "here" } | { kind: "server", host } }`.
 
 #### `dohc dataset historyRevision`
 
@@ -2605,7 +2607,9 @@ Returns `{ kind: "migration-prepared", preparationId, previousRevision, revision
 
 #### `dohc dataset permissions`
 
-List app bindings and explicit data grants.
+Show where a Collection lives, its workspace defaults, grants, and bound apps.
+
+place is { kind: "here" } on this computer or { kind: "server", host } on the workspace's server. defaults and rules show what workspace members get by level; boundApps lists connected local, link, workspace, and owner apps with their compatibility status.
 
 - `workspaceId`: `string`. Required.
 - `datasetPath`: `string`. Required.
@@ -3033,7 +3037,7 @@ Returns `{ kind: "approval", revisionSha256, approvedBy: { role, name, former, a
 
 Run an approved operation.
 
-Use describe to find approved operation IDs. Generated create operations take input: { values: { "<fieldId>": value } }; generated edit operations take input: { id, expectedVersion, values: { "<fieldId>": value } } (keyed by field UUIDs). Retry an uncertain write with the same input and idempotencyKey. Send a fresh invocationId to allow cancelInvoke to stop this running request. Cancellation cannot undo committed changes.
+Use describe to find approved operation IDs and whether each operation is readOnly. Generated create operations take input: { values: { "<fieldId>": value } }; generated edit operations take input: { id, expectedVersion, values: { "<fieldId>": value } } (keyed by field UUIDs). When place.kind is server, writes (readOnly: false) commit directly on place.host at the returned revision and fail offline rather than queuing. When copy is present, the read ran on a local replica or saved copy; online member reads and direct relay reads omit copy. Use history with limit 1 for the server's live headRevision. Retry an uncertain write with the same input and idempotencyKey. Send a fresh invocationId to allow cancelInvoke to stop this running request. Cancellation cannot undo committed changes.
 
 - `workspaceId`: `string`. Required.
 - `datasetPath`: `string`. Required.
@@ -3045,7 +3049,7 @@ Use describe to find approved operation IDs. Generated create operations take in
 - `idempotencyKey`: `string`. Required.
 - `invocationId`: `UUID`
 
-Returns `{ kind: "invoked", result, profile?: "bulk", revision, replayed, copy?: { offline, savedAtMs, coverage?: "saved-pages", host?, signedOut?: true, updateFailed?: true } }` or `{ kind: "refused", code, message }`.
+Returns `{ kind: "invoked", result, profile?: "bulk", revision, replayed, copy?: { offline, savedAtMs, coverage?: "saved-pages", host?, signedOut?: true, updateFailed?: true }, place?: { kind: "here" } | { kind: "server", host } }` or `{ kind: "refused", code, message }`.
 
 ### `dohc app`
 
@@ -3077,7 +3081,7 @@ Returns `{ kind: "frontendVerified", ok, stage, target: { kind: "candidate", app
 
 Create a scoped app link at View access by default.
 
-appRoot and paths resolve from your current folder (the workspace root through MCP). paths default to the app root. access defaults to view. Generate operationId as a UUID for this creation. Reuse operationId for retries. createLink, prepare, and approve need a workspace that syncs with a server. Without one, they fail with "Sync this workspace before sharing." The synced field in .dohc/sync-history.json does not show whether the workspace syncs now. After approve, link holders' reads and writes run on that server, so the app works while this computer is off. A link URL is a bearer credential at its stated access level, usable by anyone holding it. Append the published appQuery before the fragment of any link URL, including one returned by createLink. agentLabel is an optional label supplied by the agent. With --as-agent, and always through MCP, agentLabel is recorded as agent-declared. Without it, no agent identity is recorded. Automation runs cannot approve or publish.
+appRoot and paths resolve from your current folder (the workspace root through MCP). paths default to the app root. access defaults to view. Generate operationId as a UUID for this creation. Reuse operationId for retries. createLink, prepare, and approve need a workspace that syncs with a server. Without one, they fail with "Sync this workspace before sharing." Check live sync with dohc workspace status. The synced field in .dohc/sync-history.json does not show whether the workspace syncs now. After approve, link holders' reads and writes run on that server, so the app works while this computer is off. A link URL is a bearer credential at its stated access level, usable by anyone holding it. Append the published appQuery before the fragment of any link URL, including one returned by createLink. agentLabel is an optional label supplied by the agent. With --as-agent, and always through MCP, agentLabel is recorded as agent-declared. Without it, no agent identity is recorded. Automation runs cannot approve or publish.
 
 - `workspaceId`: `string`. Required.
 - `appRoot`: `string`. Required.
@@ -3196,9 +3200,9 @@ Returns `{ kind: "localLaunched", publicationId, url }`.
 
 #### `dohc app list`
 
-List an app's shared publications.
+List an app's shared publications (share links and workspace-audience apps).
 
-listUnavailable means the server does not publish apps for this workspace.
+listUnavailable means the server does not publish apps for this workspace. Does not list auto-sent owner phone publications (audience owner); inspect dataset permissions boundApps for those, and member-apps list for what the signed-in account can open.
 
 - `workspaceId`: `string`. Required.
 - `appRoot`: `string`. Required.
@@ -3210,7 +3214,7 @@ Returns `{ kind: "listed", publications: ({ operatorTakedown?, approvalProvenanc
 
 Prepare an app for a share link or for the workspace's members.
 
-Set `shareId` to `shareId` from `createLink`. Set `grantId` to `grantId` from `createLink`. shareId and grantId name the share and its link grant. Review the result, then approve. For members, pass "audience": "workspace" without shareId or grantId. A member opens the app while they can see its folder and every Collection it uses.
+Set `shareId` to `shareId` from `createLink`. Set `grantId` to `grantId` from `createLink`. shareId and grantId name the share and its link grant. Review the result, then approve. For a workspace with invited members, pass "audience": "workspace" without shareId or grantId. The owner gets every bound operation when opening it; a member opens it while they can see its folder and every Collection it uses, and runs only non-owner actions granted by cumulative workspace defaults or an explicit data grant.
 
 - `workspaceId`: `string`. Required.
 - `appRoot`: `string`. Required.
@@ -3720,11 +3724,11 @@ With `--json`, prints `{ schemaVersion, ok: true, finished, email, server, disco
 
 ### `dohc workspace`
 
-List the workspaces on this computer, and search pages, Collections, records, and chats across this workspace.
+List local workspaces, read live workspace sync status, and search pages, Collections, records, and chats across this workspace.
 
 Search requires the original workspace; received shares and mounted folders are refused. Paths in --path-prefix and --collection are relative to the workspace root.
 
-Works on the owning workspace only; standalone received shares and mounted shared folders are refused. `complete` is false when `indexBuilding` or `policyDegraded` is true, when `sharedChannelRowsUncovered` is non-zero, or when a short query exceeds its scan bound. `mountsCovered` is false when received folders are mounted under `shared-with-me/`. `truncated` is true when the response hit its 64 KiB wire cap.
+`workspace search` works on the owning workspace only; standalone received shares and mounted shared folders are refused. `complete` is false when `indexBuilding` or `policyDegraded` is true, when `sharedChannelRowsUncovered` is non-zero, or when a short query exceeds its scan bound. `mountsCovered` is false when received folders are mounted under `shared-with-me/`. `truncated` is true when the response hit its 64 KiB wire cap. `workspace status` works in any workspace and omits owner sync fields inside a joined workspace or received share.
 
 #### `dohc workspace info`
 
@@ -3737,6 +3741,18 @@ List the workspaces on this computer: each one's id, kind, and folder.
 Runs without the dohc app. Marks as current the workspace --workspace names, or else the one this folder is in.
 
 With `--json`, prints `{ schemaVersion, workspaces: { kind, workspaceId, rootPath, current }[] }`.
+
+#### `dohc workspace status`
+
+```sh
+dohc workspace status [options]
+```
+
+Report this workspace's role (owner, joined, or shared-view) and live sync state.
+
+Asks the running dohc app without starting or waiting on a cold workspace engine. In a joined workspace or received share, omits owner sync details. For shared-note pendingShare and kept edits from the CLI, run dohc document kept-edits --json.
+
+With `--json`, prints `{ schemaVersion, ok: true, workspaceId, role, synced, scope, serverUrl?, syncPause?: { atMs, author }, sync?: { state, pendingChangeCount, lastSyncedAtMs, conflictCount, caughtUp, updateRequired? }, syncFailure?: { code, message, detail }, collectionsWaiting?, heldFiles?: { count, files, message } }`.
 
 #### `dohc workspace search`
 

@@ -470,7 +470,7 @@ export function createDohcMcpServer(ctx: ToolContext): McpServer {
     "dohc_publish_app",
     {
       description:
-        "Verify, approve, launch, and publish a local app, a folder with app.publish.json, as its owner on this computer. verifyFrontend takes exactly one of appRoot or publicationId, then compiles and runs the app in dohc's offline sandbox against an empty ephemeral Collection without changing live data; run it before you approve or hand over an app. Local: prepareLocal, approve, then launchLocal. Share link: createLink with a stable operationId, so a retry returns the same link, then prepare and approve; these need a workspace that syncs with a server (see dohc_workspace_status). A link URL is a bearer credential: keep its secret yourself, never send it to dohc, and append the returned appQuery before the URL's fragment. In a workspace you joined, only Personal apps work. dohc://guides/apps lists every action, staging with Collection changes, apps for members, and Personal apps.",
+        "Verify, approve, launch, and publish a local app, a folder with app.publish.json, as its owner on this computer. verifyFrontend takes exactly one of appRoot or publicationId, then compiles and runs the app in dohc's offline sandbox against an empty ephemeral Collection without changing live data; run it before you approve or hand over an app. Local: prepareLocal, approve, then launchLocal. Share link: createLink with a stable operationId, so a retry returns the same link, then prepare and approve; these need a workspace that syncs with a server (see dohc_workspace_status). A link URL is a bearer credential: keep its secret yourself, never send it to dohc, and append the returned appQuery before the URL's fragment. In a workspace you joined, use dohc_publish_app for private Personal apps and dohc_list_member_apps for published workspace apps. dohc://guides/apps lists every action, staging with Collection changes, apps for members, and Personal apps.",
       inputSchema: { request: forServedWorkspace(OwnerAppPublicationRequest) },
       annotations: CHANGE_SERVER,
     },
@@ -534,7 +534,7 @@ export function createDohcMcpServer(ctx: ToolContext): McpServer {
     "dohc_workspace_status",
     {
       description:
-        "Report whether this workspace is local-only or cloud-synced. In the owning workspace, also list live documents whose edits the server refused, as keptEdits, and shared notes whose edits wait for the server, as pendingShare, and new notes shared by a link or with a person, which the server has no file for yet, as pendingShareWhileOpen.",
+        "Report this workspace's role (owner, joined, or shared-view), whether it is local-only or cloud-synced, and its live sync state (state, caughtUp, pendingChangeCount, lastSyncedAtMs, conflictCount) when dohc Desktop answers. In the owning workspace, also list live documents whose edits the server refused (keptEdits), shared notes whose edits wait for the server (pendingShare), and new shared notes waiting to close (pendingShareWhileOpen).",
       inputSchema: {},
       annotations: READ,
     },
