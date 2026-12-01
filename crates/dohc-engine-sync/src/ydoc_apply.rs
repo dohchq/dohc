@@ -3553,7 +3553,90 @@ pub(crate) struct CompleteYdocLineage {
 pub struct PreparedLocalYdocLineage {
     complete: CompleteYdocLineage,
     projection: Option<dohc_engine_collab::Projection>,
-    reader_delta: Option<Vec<u8>>,
+    prepared: Option<PreparedUpdate>,
+}
+
+enum PreparedUpdate {
+    Reader(Vec<u8>),
+    Native(Box<PreparedNativeFold>),
+}
+
+/// An outside save folded off the workspace writer, under a client derived
+/// from the note and the save. The write transaction takes its update only
+/// while the note, its settled text, and the save are what the fold read.
+#[derive(Clone)]
+pub struct PreparedNativeFold {
+    pub key: DocKey,
+    pub path: String,
+    marker: dohc_engine_collab::Marker,
+    vector: Vec<u8>,
+    deletes: Vec<u8>,
+    settled_sha: Option<String>,
+    source_sha: String,
+    update: Vec<u8>,
+}
+
+impl PreparedNativeFold {
+    /// Fold an outside save of `source` at `path` onto the note `key`, or
+    /// `None` when the writer would not fold it there.
+    pub fn prepare_in(
+        conn: &Connection,
+        key: &DocKey,
+        path: &str,
+        source: &str,
+    ) -> Result<Option<Self>, SyncError> {
+        let tx = conn.unchecked_transaction().map_err(SyncError::corrupt)?;
+        let YdocLineageCompleteness::Complete(Some((marker, doc))) =
+            ydoc_lineage_completeness_in_tx(&tx, key)?
+        else {
+            return Ok(None);
+        };
+        if !matches!(
+            marker.content_kind,
+            ContentKind::Richdoc | ContentKind::Plaintext
+        ) || !lineage_has_content(&marker)
+        {
+            return Ok(None);
+        }
+        let settled = if marker.content_kind == ContentKind::Richdoc {
+            last_settled_text_in_tx(&tx, key)?
+        } else {
+            None
+        };
+        let settled_sha = last_settled_sha_in(&tx, key)?;
+        drop(tx);
+        let (vector, deletes) = (doc.encode_state_vector(), doc.encode_delete_set());
+        let Ok(update) =
+            doc.fold_outside_save_derived(marker.content_kind, source, settled.as_deref())
+        else {
+            return Ok(None);
+        };
+        Ok(Some(PreparedNativeFold {
+            key: key.clone(),
+            path: path.to_owned(),
+            marker,
+            vector,
+            deletes,
+            settled_sha,
+            source_sha: dohc_engine_storage::hex_sha256(source.as_bytes()),
+            update,
+        }))
+    }
+
+    fn matches(
+        &self,
+        conn: &Connection,
+        key: &DocKey,
+        marker: &dohc_engine_collab::Marker,
+        doc: &dohc_engine_collab::Ydoc,
+        source: &str,
+    ) -> Result<bool, SyncError> {
+        Ok(self.marker == *marker
+            && self.vector == doc.encode_state_vector()
+            && self.deletes == doc.encode_delete_set()
+            && self.source_sha == dohc_engine_storage::hex_sha256(source.as_bytes())
+            && self.settled_sha == last_settled_sha_in(conn, key)?)
+    }
 }
 
 impl PreparedLocalYdocLineage {
@@ -3588,10 +3671,17 @@ impl PreparedLocalYdocLineage {
                 || dohc_engine_collab::ydoc::without_final_markdown_newline(&projection.content)
                     == Some(source)
             {
-                self.reader_delta = Some(fold.delta.clone());
+                self.prepared = Some(PreparedUpdate::Reader(fold.delta.clone()));
             }
         }
         Ok(())
+    }
+
+    /// Fold with `fold` unless a reader fold was accepted. The write rechecks it.
+    pub fn accept_native_fold(&mut self, fold: &PreparedNativeFold) {
+        if self.prepared.is_none() {
+            self.prepared = Some(PreparedUpdate::Native(Box::new(fold.clone())));
+        }
     }
     pub fn projection(&self) -> Option<&dohc_engine_collab::Projection> {
         self.projection.as_ref()
@@ -3612,7 +3702,7 @@ pub fn prepare_local_ydoc_lineage_in_tx(
     Ok(PreparedLocalYdocLineage {
         complete,
         projection,
-        reader_delta: None,
+        prepared: None,
     })
 }
 
@@ -5040,7 +5130,7 @@ pub fn reconcile_prepared_local_head_in_tx(
         tx,
         &prepared.complete,
         prepared.projection.as_ref(),
-        prepared.reader_delta.as_deref(),
+        prepared.prepared.as_ref(),
         resulting,
         actor_origin_id,
         attribution,
@@ -5054,7 +5144,7 @@ fn reconcile_local_complete_resulting_head_in_tx(
     tx: &rusqlite::Transaction<'_>,
     complete: &CompleteYdocLineage,
     projection: Option<&dohc_engine_collab::Projection>,
-    reader_delta: Option<&[u8]>,
+    prepared: Option<&PreparedUpdate>,
     resulting: ResultingHead<'_>,
     actor_origin_id: Option<&str>,
     attribution: Option<&dohc_engine_domain::ChangeAttribution>,
@@ -5090,7 +5180,7 @@ fn reconcile_local_complete_resulting_head_in_tx(
                 now_ms,
                 LineageFoldCause::LocalMutation { unsettled_authors },
                 projection,
-                reader_delta,
+                prepared,
             )?;
             match folded {
                 LineageFold::Folded {
@@ -5700,7 +5790,7 @@ fn fold_projected_complete_ydoc_lineage_in_tx(
     now_ms: i64,
     cause: LineageFoldCause,
     projection: Option<&dohc_engine_collab::Projection>,
-    reader_delta: Option<&[u8]>,
+    prepared: Option<&PreparedUpdate>,
 ) -> Result<LineageFold, SyncError> {
     let LineageFoldAuthor {
         actor_origin_id,
@@ -5774,31 +5864,45 @@ fn fold_projected_complete_ydoc_lineage_in_tx(
             )?
             .is_some();
         }
-        let (mut update, source_bound) = match reader_delta.map_or_else(
-            || doc.rewrite_content_to_markdown_for_fold(marker.content_kind, chosen_text),
-            |delta| doc.apply(delta).map(|()| delta.to_vec()),
-        ) {
-            Err(CollabError::MarkdownNotRepresentable)
-                if pristine_empty && empty_seed_never_replicated_in_tx(tx, key)? =>
-            {
-                retire_complete_ydoc_lineage_in_tx(tx, complete)?;
-                return Ok(LineageFold::NoContent);
+        let (mut update, source_bound) = match prepared {
+            Some(PreparedUpdate::Reader(delta)) => {
+                doc.apply(delta).map_err(map_fold_edit_error)?;
+                (delta.clone(), false)
             }
-            // Keep the body XML when the chosen file keeps its settled
-            // body. The final proof below checks the retained XML.
-            Err(CollabError::MarkdownNotRepresentable)
-                if marker.content_kind == ContentKind::Richdoc
-                    && last_settled_text_in_tx(tx, key)?.is_some_and(|settled| {
-                        markdown_body(&settled) == markdown_body(chosen_text)
-                    }) =>
-            {
-                (
-                    doc.replace_frontmatter_for_fold(chosen_text)
-                        .map_err(map_fold_edit_error)?,
-                    true,
-                )
+            Some(PreparedUpdate::Native(fold)) => {
+                if !fold.matches(tx, key, marker, doc, chosen_text)? {
+                    return Err(SyncError::RetryableState {
+                        reason: "outside-fold-stale",
+                    });
+                }
+                doc.apply(&fold.update).map_err(map_fold_edit_error)?;
+                (fold.update.clone(), true)
             }
-            result => (result.map_err(map_fold_edit_error)?, false),
+            None => {
+                let retires = pristine_empty && empty_seed_never_replicated_in_tx(tx, key)?;
+                // A file that keeps its settled body keeps the body XML. The
+                // final proof below checks the retained XML.
+                let settled = if retires || marker.content_kind != ContentKind::Richdoc {
+                    None
+                } else {
+                    last_settled_text_in_tx(tx, key)?
+                };
+                let settled = settled.as_deref();
+                let folded = if matches!(cause, LineageFoldCause::ConflictParent)
+                    && doc.encode_full_state().len() <= DERIVED_CONFLICT_FOLD_MAX_STATE_BYTES
+                {
+                    doc.fold_outside_save_derived(marker.content_kind, chosen_text, settled)
+                } else {
+                    doc.fold_outside_save(marker.content_kind, chosen_text, settled)
+                };
+                match folded {
+                    Err(CollabError::MarkdownNotRepresentable) if retires => {
+                        retire_complete_ydoc_lineage_in_tx(tx, complete)?;
+                        return Ok(LineageFold::NoContent);
+                    }
+                    update => (update.map_err(map_fold_edit_error)?, true),
+                }
+            }
         };
         // Check the delta before projection, which has a separate byte cap.
         if update.len() > dohc_engine_collab::limits::MAX_YDOC_UPDATE_BYTES {
@@ -9935,9 +10039,18 @@ fn last_settled_text_in_tx(
     .map_err(SyncError::corrupt)
 }
 
-fn markdown_body(markdown: &str) -> &str {
-    dohc_engine_domain::collections::markdown_frontmatter_json_with_body(markdown)
-        .map_or(markdown, |(_, body)| body)
+const DERIVED_CONFLICT_FOLD_MAX_STATE_BYTES: usize = 256 * 1024;
+
+fn last_settled_sha_in(conn: &Connection, key: &DocKey) -> Result<Option<String>, SyncError> {
+    conn.query_row(
+        "SELECT COALESCE(last_settled_sha, CASE WHEN settle_seq=0 THEN seed_source_sha256 END) \
+         FROM ydoc_docs WHERE workspace_id=?1 AND version_id=?2 AND object_id=?3",
+        params![key.workspace_id, key.version_id, key.object_id],
+        |row| row.get(0),
+    )
+    .optional()
+    .map(Option::flatten)
+    .map_err(SyncError::corrupt)
 }
 
 fn map_fold_edit_error(error: CollabError) -> SyncError {

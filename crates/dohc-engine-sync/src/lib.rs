@@ -155,8 +155,8 @@ pub use share_grant::GrantBinding;
 pub use version_apply::{apply_version_envelope, apply_workspace_envelope};
 pub use ydoc_apply::{
     AlwaysLive, CaptureLineage, LeaseProbe, LivePageUnderFolder, LocalHeadReconcile, NoLiveLeases,
-    PreparedLocalYdocLineage, ResultingHead, YdocApplyResult, YdocDrainCleanup, YdocDrainResult,
-    YdocLineageReplacement, admit_capture_in_tx, apply_ydoc_envelope,
+    PreparedLocalYdocLineage, PreparedNativeFold, ResultingHead, YdocApplyResult, YdocDrainCleanup,
+    YdocDrainResult, YdocLineageReplacement, admit_capture_in_tx, apply_ydoc_envelope,
     complete_deferred_ydoc_drain_cleanup, current_ydoc_content_matches_in_tx,
     decide_owner_holds_after_commit, decide_owner_holds_in_tx, deferred_ydoc_opened_conflict,
     drain_deferred_ydoc_for_key, drain_deferred_ydoc_for_key_holding_cleanup,

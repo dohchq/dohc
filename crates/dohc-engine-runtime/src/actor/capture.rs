@@ -1218,7 +1218,7 @@ enum CaptureIndexing {
     Reader {
         indexing: Box<CaptureIndexing>,
         root: PathBuf,
-        folds: Arc<Vec<dohc_engine_collab::reader_resolver::PreparedFold>>,
+        folds: Arc<reader::PreparedFolds>,
     },
 }
 
@@ -1231,12 +1231,12 @@ impl CaptureIndexing {
     }
 }
 
-/// The reader's folds for a capture batch, kept across busy retries of the
+/// The folds prepared for a capture batch, kept across busy retries of the
 /// same inputs. The write transaction rechecks each note's freshness, so a
 /// note that changed since its fold is read again rather than trusted.
 #[derive(Default)]
 pub struct CaptureBatchReads {
-    folds: Option<Arc<Vec<dohc_engine_collab::reader_resolver::PreparedFold>>>,
+    folds: Option<Arc<reader::PreparedFolds>>,
 }
 
 pub struct CapturePlacementPath {
@@ -1527,11 +1527,12 @@ impl ActorHandle {
                 reader::prepare_blocking(
                     self,
                     Arc::from([input.clone()]),
+                    &leases,
                     &root_dir,
                     &mut reader_deadline,
                 )
             } else {
-                Arc::new(Vec::new())
+                Arc::default()
             };
             let indexing = reader::indexing(
                 CaptureIndexing::UseSnapshot(search_policy.clone()),
@@ -1620,6 +1621,7 @@ impl ActorHandle {
                     let folds = reader::prepare_blocking(
                         self,
                         inputs.clone(),
+                        &leases,
                         &root_dir,
                         &mut reader_deadline,
                     );
@@ -1628,7 +1630,7 @@ impl ActorHandle {
                     }
                     folds
                 }
-                _ => Arc::new(Vec::new()),
+                _ => Arc::default(),
             };
             let (batch_inputs, search_policy, leases, faults, token, root_dir, root_guard) = (
                 inputs.clone(),
@@ -1858,7 +1860,7 @@ impl ActorHandle {
             {
                 reader::prepare(self, Arc::from([input.clone()]), root, &mut reader_deadline).await
             } else {
-                Arc::new(Vec::new())
+                Arc::default()
             };
             let base = root_dir
                 .clone()
@@ -2249,17 +2251,26 @@ fn prepare_capture_recovery_in(
     if outcome == dohc_engine_sync::CaptureLineage::KeepTail {
         return Ok(prepared);
     }
-    if let CaptureIndexing::Reader { folds, root, .. } = indexing
-        && let Some(fold) = folds
+    if let CaptureIndexing::Reader { folds, root, .. } = indexing {
+        if let Some(fold) = folds
+            .reader
             .iter()
             .find(|fold| fold.key == key && fold.path == input.path)
-    {
-        if !reader::file_matches(root, input) {
-            return Err(reader::stale());
+        {
+            if !reader::file_matches(root, input) {
+                return Err(reader::stale());
+            }
+            prepared
+                .lineage
+                .accept_outside_fold(tx, fold, &input.text)?;
         }
-        prepared
-            .lineage
-            .accept_outside_fold(tx, fold, &input.text)?;
+        if let Some(fold) = folds
+            .native
+            .iter()
+            .find(|fold| fold.key == key && fold.path == input.path)
+        {
+            prepared.lineage.accept_native_fold(fold);
+        }
     }
     let Some(projection) = prepared.lineage.projection() else {
         return Ok(prepared);
@@ -2608,7 +2619,7 @@ fn capture_ingest_batch_on_store(
         faults,
         token,
         workspace_root,
-        Arc::new(Vec::new()),
+        Arc::default(),
     )
 }
 
@@ -2621,7 +2632,7 @@ fn capture_ingest_batch_with_reader_on_store(
     faults: &dyn FaultInjector,
     token: &CancellationToken,
     workspace_root: (&std::path::Path, &dyn WorkspaceRootGuard),
-    folds: Arc<Vec<dohc_engine_collab::reader_resolver::PreparedFold>>,
+    folds: Arc<reader::PreparedFolds>,
 ) -> Result<Vec<Result<WriteResult, RuntimeError>>, RuntimeError> {
     super::store_root::check_root()?;
     #[cfg(feature = "fault-injection")]

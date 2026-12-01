@@ -914,7 +914,7 @@ fn two_computers_that_take_in_the_same_outside_save_in_format_two_write_it_once(
         let fold = |client: u64, file: &str| {
             let doc = copy(&note, client);
             let update = doc
-                .rewrite_content_to_markdown_for_fold(ContentKind::Richdoc, file)
+                .fold_outside_save_derived(ContentKind::Richdoc, file, None)
                 .expect(file);
             (doc, update)
         };

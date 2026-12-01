@@ -43,6 +43,30 @@ pub(super) async fn after_prepare(
     Ok(())
 }
 
+type NativeHooks = Mutex<HashMap<PathBuf, VecDeque<(DocKey, Vec<u8>)>>>;
+fn native_hooks() -> &'static NativeHooks {
+    static HOOKS: OnceLock<NativeHooks> = OnceLock::new();
+    HOOKS.get_or_init(Default::default)
+}
+
+pub(super) fn after_native_fold(actor: &ActorHandle) {
+    let change = native_hooks()
+        .lock()
+        .unwrap()
+        .get_mut(actor.database_path())
+        .and_then(VecDeque::pop_front);
+    if let Some((key, update)) = change {
+        actor
+            .run_blocking(move |store, _| {
+                store.write_with(&NoFaults, |tx| {
+                    dohc_engine_collab::record_update_in_tx(tx, &key, &update, None, None, 4)
+                })?;
+                Ok(())
+            })
+            .unwrap();
+    }
+}
+
 fn input(text: &str) -> CaptureIngest {
     CaptureIngest {
         workspace_id: "w".into(),
@@ -139,7 +163,14 @@ fn commit(
     capture_ingest_on_store(
         store,
         &capture,
-        &indexing(CaptureIndexing::Skip, root.to_owned(), Arc::new(vec![fold])),
+        &indexing(
+            CaptureIndexing::Skip,
+            root.to_owned(),
+            Arc::new(PreparedFolds {
+                reader: vec![fold],
+                native: Vec::new(),
+            }),
+        ),
         &LeaseRegistry::new(),
         &NoFaults,
         &CancellationToken::new(),
@@ -682,4 +713,130 @@ async fn outside_reader_fold_requires_engine_serialization_to_match_the_file() {
             source
         );
     }
+}
+
+#[tokio::test]
+async fn a_large_note_takes_an_outside_save_off_the_writer_as_another_computer_does() {
+    let file = (0..3000)
+        .map(|n| format!("Paragraph {n} of a long note, with enough words to take the note past the old limit."))
+        .collect::<Vec<_>>()
+        .join("\n\n")
+        + "\n";
+    let saved = file.replacen("Paragraph 1500 of", "Paragraph 1500, edited outside, of", 1);
+    let doc = Ydoc::wire();
+    doc.rewrite_content_to_markdown(ContentKind::Richdoc, &file)
+        .unwrap();
+    assert!(doc.encode_full_state().len() > 256 * 1024);
+    let elsewhere = Ydoc::wire();
+    elsewhere.apply(&doc.encode_full_state()).unwrap();
+    let remote = elsewhere.richdoc_append_paragraph("Remote update");
+    let supervisor = crate::WorkspaceSupervisor::new();
+    let mut logs = Vec::new();
+    for first in [true, false] {
+        let (scratch, store, key) = fixture_of(false, &file, &doc);
+        let db = store.database_path().to_owned();
+        drop(store);
+        let actor = supervisor.open(&db, 3).unwrap().actor;
+        std::fs::write(scratch.path().join("note.md"), &saved).unwrap();
+        let (update_key, update) = (key.clone(), remote.clone());
+        if first {
+            native_hooks().lock().unwrap().insert(
+                actor.database_path().to_owned(),
+                VecDeque::from([(update_key, update)]),
+            );
+        } else {
+            actor
+                .run(move |store, _| {
+                    store.write_with(&NoFaults, |tx| {
+                        dohc_engine_collab::record_update_in_tx(
+                            tx,
+                            &update_key,
+                            &update,
+                            None,
+                            None,
+                            4,
+                        )
+                    })?;
+                    Ok(())
+                })
+                .await
+                .unwrap();
+        }
+        let (capturing, root, text) = (actor.clone(), scratch.path().to_owned(), saved.clone());
+        let written = std::thread::spawn(move || {
+            let policy = Arc::new(crate::search::read_engine_search_policy(&root));
+            capturing.capture_ingest_with_search_policy_blocking(
+                &input(&text),
+                root,
+                policy,
+                LeaseRegistry::new(),
+                Arc::new(NoFaults),
+            )
+        })
+        .join()
+        .unwrap()
+        .unwrap();
+        assert_eq!(written.snapshot.text, saved);
+        assert!(
+            native_hooks()
+                .lock()
+                .unwrap()
+                .remove(actor.database_path())
+                .is_none_or(|left| left.is_empty()),
+            "capture never folded the save off the writer"
+        );
+        drop(actor);
+        supervisor.close(&db).unwrap();
+        let store = EngineStore::open(&db, 1).unwrap();
+        let note = store
+            .read_with(|conn| dohc_engine_collab::load_doc_in(conn, &key))
+            .unwrap();
+        assert_eq!(note.project(ContentKind::Richdoc).unwrap().content, saved);
+        logs.push(
+            store
+                .read_with(|conn| {
+                    conn.prepare(
+                        "SELECT update_blob_sha256 FROM ydoc_updates \
+                         WHERE workspace_id='w' AND object_id=?1 ORDER BY seq",
+                    )?
+                    .query_map([&key.object_id], |row| row.get::<_, String>(0))?
+                    .collect::<Result<Vec<_>, _>>()
+                })
+                .unwrap(),
+        );
+    }
+    assert_eq!(logs[0], logs[1]);
+}
+
+#[tokio::test]
+async fn capture_leaves_a_note_open_in_an_editor_unfolded_until_the_editor_lets_go() {
+    let doc = Ydoc::wire();
+    doc.rewrite_content_to_markdown(
+        ContentKind::Richdoc,
+        "Before.
+",
+    )
+    .unwrap();
+    let (scratch, store, key) = fixture_of(
+        false, "Before.
+", &doc,
+    );
+    let db = store.database_path().to_owned();
+    drop(store);
+    let supervisor = crate::WorkspaceSupervisor::new();
+    let actor = supervisor.open(&db, 3).unwrap().actor;
+    let (leases, root) = (LeaseRegistry::new(), scratch.path().to_owned());
+    let native = |leases: &LeaseRegistry| {
+        let inputs: Arc<[CaptureIngest]> = Arc::from([input(
+            "After.
+",
+        )]);
+        prepare_blocking(&actor, inputs, leases, &root, &mut None)
+            .native
+            .len()
+    };
+    let editor = leases.acquire(&key).unwrap();
+    assert_eq!(native(&leases), 0);
+    editor.release();
+    assert_eq!(native(&leases), 1);
 }
