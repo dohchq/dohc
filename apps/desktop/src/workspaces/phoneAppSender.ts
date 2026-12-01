@@ -77,7 +77,7 @@ type Watch = {
   rescheduled?: boolean;
   clearing?: boolean;
   reporting?: boolean;
-  skipped?: string;
+  skippedKey?: string;
   forgotten: number;
   roots: string[];
   inputs: Set<string>;
@@ -181,6 +181,7 @@ export function createPhoneAppSender<Workspace extends { workspaceId: string }>(
     entry.unsent = undefined;
     entry.reported = undefined;
     entry.clearing = false;
+    entry.skippedKey = undefined;
     entry.forgotten++;
     if (filed) deps.changed(workspaceId);
   };
@@ -215,10 +216,13 @@ export function createPhoneAppSender<Workspace extends { workspaceId: string }>(
     const key = JSON.stringify(apps);
     const skipped = answer?.kind === "success" && !!(answer.body as { skipped?: unknown }).skipped;
     if (answer?.kind === "unavailable") entry.reported = "unsupported";
-    else if (skipped && entry.skipped !== key) {
-      entry.skipped = key;
+    else if (skipped && entry.skippedKey !== key) {
+      entry.skippedKey = key;
       later(workspaceId);
-    } else if (answer) entry.reported = { key, atMs: Date.now() };
+    } else if (answer) {
+      entry.reported = { key, atMs: Date.now() };
+      if (!skipped) entry.skippedKey = undefined;
+    }
     if (answer && clearing) entry.clearing = false;
   };
   const reportOnly = (workspaceId: string) => {

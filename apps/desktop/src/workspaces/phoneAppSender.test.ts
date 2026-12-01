@@ -584,6 +584,10 @@ describe("createPhoneAppSender", () => {
     expect(test.reports).toHaveLength(2);
     await vi.advanceTimersByTimeAsync(30_000);
     expect(test.reports).toHaveLength(2);
+    test.sender.credentialsChanged();
+    await vi.advanceTimersByTimeAsync(10_000);
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(test.reports).toHaveLength(4);
     test.state.reportSkips = 0;
     test.owner.set("apps/trip", row("from-another-computer", "r0"));
     test.sender.filesChanged("ws", ["apps/trip/index.html"]);
@@ -596,7 +600,7 @@ describe("createPhoneAppSender", () => {
         },
       ]),
     );
-    expect(prepare).toHaveBeenCalledTimes(1);
+    expect(prepare).toHaveBeenCalledTimes(2);
   });
 
   it("drops a queued clear when sending turns back on before it runs", async () => {
