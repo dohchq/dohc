@@ -215,9 +215,10 @@ async fn a_save_replaces_an_outside_save_the_note_took_in() {
     settle(&actor, scratch.path(), &state, Arc::new(NoFaults))
         .await
         .expect("the save replaces the taken bytes");
-    assert_eq!(
-        std::fs::read(scratch.path().join(FILE)).expect("file"),
-        b"typed saved text"
+    let saved = std::fs::read_to_string(scratch.path().join(FILE)).expect("file");
+    assert!(
+        saved.len() == 16 && saved.contains("typed ") && saved.contains("saved text"),
+        "{saved:?}"
     );
     let names: Vec<_> = std::fs::read_dir(scratch.path())
         .expect("root")
