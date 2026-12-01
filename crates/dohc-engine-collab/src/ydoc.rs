@@ -9667,6 +9667,42 @@ fn render_inline(
         }
     }
 
+    fn link_text_bracket_replacements(parts: &[InlinePart<'_>]) -> InlineReplacements {
+        let mut replacements = InlineReplacements::new();
+        for (part_index, part) in parts.iter().enumerate() {
+            let InlinePart::Text {
+                run,
+                literal_markdown: false,
+            } = part
+            else {
+                continue;
+            };
+            if active_mark(&run.marks, MarkKind::Link).is_none() {
+                continue;
+            }
+            for (offset, byte) in run.text.bytes().enumerate() {
+                if matches!(byte, b'[' | b']') {
+                    replacements.entry(part_index).or_default().insert(
+                        offset,
+                        InlineReplacement {
+                            text: ReplacementText::Part(
+                                if byte == b'[' { "\\[" } else { "\\]" }.into(),
+                            ),
+                            preserve_marks: true,
+                            width: 1,
+                        },
+                    );
+                }
+            }
+        }
+        replacements
+    }
+
+    let link_brackets = link_text_bracket_replacements(&parts);
+    if !link_brackets.is_empty() {
+        parts = apply_inline_replacements(parts, link_brackets, &mut held);
+    }
+
     // Whether the line after the hard break at `index` shows anything. Breaks
     // that follow it directly start lines of their own, which this answers for
     // in turn. A code span is already written in backticks here, so it shows.

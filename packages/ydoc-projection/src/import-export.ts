@@ -1354,6 +1354,7 @@ export function serializeRichdocBody(root: JSONContent): string {
         }
       }
       if (insideTableCell) content = content.map(markCellBreaks);
+      content = escapeLinkTextBrackets(content, encodeRaw);
       if (formatted) content = holdTypedSyntax(content);
       content = renderInlineCodeRuns(
         content,
@@ -2320,6 +2321,19 @@ function protectMarkdownSyntax(
       text: replaceCharacters(node.text, sentinels, reserveSentinel, /[\\`*_[\]~]/g),
     };
   });
+}
+
+function escapeLinkTextBrackets(
+  content: JSONContent[],
+  encodeRaw: (text: string) => string,
+): JSONContent[] {
+  return content.map((node) =>
+    typeof node.text === "string" &&
+    !isInlineCodeText(node) &&
+    node.marks?.some((mark) => mark.type === "link")
+      ? { ...node, text: node.text.replace(/[[\]]/gu, (bracket) => encodeRaw(`\\${bracket}`)) }
+      : node,
+  );
 }
 
 function textContent(content: JSONContent[]): string {

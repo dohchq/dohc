@@ -881,6 +881,20 @@ it.each([
     '~~a~~[~~b~~](x "a(z~~y")~~c~~',
     '~~a[b](x "a\\(z~~y")c~~',
   ],
+  ["text with a closing bracket", "[a\\]b](u) y", "[a\\]b](u) y"],
+  ["text with an opening bracket", "[a\\[b](u) y", "[a\\[b](u) y"],
+  ["text that is only a closing bracket", "[\\]](u) y", "[\\]](u) y"],
+  ["text with a closing bracket and a title", '[a\\]b](u "t") y', '[a\\]b](u "t") y'],
+  ["text with balanced brackets", "[x [y] z](u) y", "[x \\[y\\] z](u) y"],
+  ["text with nested brackets", "[a \\[b \\[c\\] d\\] e](u) y", "[a \\[b \\[c\\] d\\] e](u) y"],
+  ["text with a backslash before a bracket", "[a\\\\\\]b](u) y", "[a\\\\\\]b](u) y"],
+  ["text with a bracket in code", "[a `[` b](u) y", "[a `[` b](u) y"],
+  ["text with a bracket beside code", "[a `]` \\] b](u) y", "[a `]` \\] b](u) y"],
+  ["bold text with a closing bracket", "[**a\\]**b](u) y", "[**a\\]**b](u) y"],
+  ["brackets around code with a bracket", "[a \\[ `]` \\] b](u) y", "[a \\[ `]` \\] b](u) y"],
+  ["text that starts with brackets", "[\\[x\\]](u) y", "[\\[x\\]](u) y"],
+  ["text that starts with a bracket pair", "[\\[x\\] z](u) y", "[\\[x\\] z](u) y"],
+  ["text that starts with a space and brackets", "p [ \\[x\\]](u) y", "p  [\\[x\\]](u) y"],
 ])("saves a link with %s so it reads back", (_name, markdown, saved) => {
   const document = parseRichdocMarkdown(markdown);
   expect(serializeRichdocBody(document)).toBe(saved);
