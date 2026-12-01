@@ -384,52 +384,35 @@ mod tests {
     }
 
     #[test]
-    fn the_base_and_handover_before_images_prove_above_one_rebuild() {
+    fn a_base_projection_proof_does_not_spend_its_budget_on_the_handover() {
         use owner_outbox::publication::{contains_in, PublicationContentKind, PublicationProof};
-        let projection = |doc: &Ydoc| {
-            hex_sha256(
-                doc.project(ContentKind::Richdoc)
-                    .unwrap()
-                    .content
-                    .as_bytes(),
-            )
-        };
         let mut f = Fixture::new();
-        let base = projection(&f.doc);
-        assert_ne!(base, f.cut.source_digest);
+        let base_projection = f.doc.project(ContentKind::Richdoc).unwrap().content;
+        let base_digest = hex_sha256(base_projection.as_bytes());
+        assert_ne!(base_digest, f.cut.source_digest);
         f.edit(true);
-        let handover = projection(&f.doc);
-        assert_ne!(handover, base);
         f.adopt().unwrap();
-        let other = accepted_copy(&f.doc);
-        for cursor in 8..=10 {
-            let text = format!("Recipient edit {cursor}. ").repeat(10_000);
-            assert!(matches!(
-                apply_recipient_edit(&mut f, &other, cursor, &text),
-                ApplicationResult::Applied(..)
-            ));
-        }
         f.store
             .read_with(|conn| {
                 let mut remaining = usize::MAX;
                 read_native_accepted_in(conn, &f.key, &mut remaining)?.unwrap();
-                let rebuild = usize::MAX - remaining;
-                for digest in [&base, &handover] {
-                    let mut remaining = rebuild - 1;
-                    assert_eq!(
-                        contains_in(
-                            conn,
-                            &f.key,
-                            "owner.md",
-                            Some(&f.binding.lineage_claim_id),
-                            PublicationContentKind::Projection,
-                            digest,
-                            &mut remaining
-                        )
-                        .unwrap(),
-                        PublicationProof::Contained
-                    );
-                }
+                // The existing base proof needs this read and its original blob.
+                let base_budget = usize::MAX - remaining + f.cut.baseline_bytes.len();
+                let mut remaining = base_budget;
+                assert_eq!(
+                    contains_in(
+                        conn,
+                        &f.key,
+                        "owner.md",
+                        Some(&f.binding.lineage_claim_id),
+                        PublicationContentKind::Projection,
+                        &base_digest,
+                        &mut remaining
+                    )
+                    .unwrap(),
+                    PublicationProof::Contained
+                );
+                assert_eq!(remaining, 0);
                 Ok::<_, ApplicationError>(())
             })
             .unwrap();

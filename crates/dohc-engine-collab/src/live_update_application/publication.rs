@@ -95,7 +95,8 @@ fn native_head(
     Ok(Some((held, through)))
 }
 
-/// Whether accepted records alone prove a reference, before any rebuild.
+/// Whether accepted records alone prove a reference, before any rebuild. A miss charges
+/// nothing, so the rebuild that follows pays what it always did.
 pub(crate) fn prove_native_in(
     conn: &Connection,
     key: &DocKey,
@@ -112,7 +113,7 @@ pub(crate) fn prove_native_in(
         let (held, through) =
             native_head(conn, key, &mut budget)?.ok_or(ApplicationError::Conflict)?;
         let c = accepted_history::checkpoint(conn, &held, through, &mut budget, false)?;
-        let (b, ns) = (&held.binding, &held.namespace);
+        let b = &held.binding;
         if b.current_path != path || lineage.is_some_and(|id| id != b.lineage_claim_id) {
             return Ok(false);
         }
@@ -128,30 +129,13 @@ pub(crate) fn prove_native_in(
                     budget.remaining < before
                 }
         } else {
-            let recorded: bool = conn.query_row("SELECT EXISTS(SELECT 1 FROM live_device_bootstraps x JOIN moments m ON m.workspace_id=x.workspace_id AND m.version_id=x.main_version_id AND m.object_id=x.object_id AND m.moment_id=x.bootstrap_moment_id WHERE x.relay_database_namespace=?1 AND x.workspace_id=?2 AND x.main_version_id=?3 AND x.object_id=?4 AND x.lineage_claim_id=?5 AND m.after_content_kind='text' AND m.after_blob_sha256=?6 AND x.binding_json=?7) OR EXISTS(SELECT 1 FROM live_owner_activations WHERE relay_database_namespace=?1 AND workspace_id=?2 AND main_version_id=?3 AND object_id=?4 AND lineage_claim_id=?5 AND evidence_digest IS NOT NULL AND source_digest=?6 AND binding_json=?7) OR EXISTS(SELECT 1 FROM live_device_settlements WHERE relay_database_namespace=?1 AND workspace_id=?2 AND main_version_id=?3 AND object_id=?4 AND lineage_claim_id=?5 AND markdown_digest=?6 AND binding_json=?7 AND settlement_kind='ordinary' AND terminal_cursor<=?9) OR EXISTS(SELECT 1 FROM live_empty_settlements WHERE relay_database_namespace=?1 AND workspace_id=?2 AND main_version_id=?3 AND object_id=?4 AND lineage_claim_id=?5 AND markdown_digest=?6 AND binding_json=?7)", p, |r| r.get(0)).map_err(read_sql)?;
-            recorded
-                || base_projects(conn, &mut budget, &b.lineage_claim_id, digest).unwrap_or(false)
-                || adoption_contains_predecessor_in(conn, key, ns, b, digest, &mut budget.remaining)
-                    .unwrap_or(false)
+            conn.query_row("SELECT EXISTS(SELECT 1 FROM live_device_bootstraps x JOIN moments m ON m.workspace_id=x.workspace_id AND m.version_id=x.main_version_id AND m.object_id=x.object_id AND m.moment_id=x.bootstrap_moment_id WHERE x.relay_database_namespace=?1 AND x.workspace_id=?2 AND x.main_version_id=?3 AND x.object_id=?4 AND x.lineage_claim_id=?5 AND m.after_content_kind='text' AND m.after_blob_sha256=?6 AND x.binding_json=?7) OR EXISTS(SELECT 1 FROM live_owner_activations WHERE relay_database_namespace=?1 AND workspace_id=?2 AND main_version_id=?3 AND object_id=?4 AND lineage_claim_id=?5 AND evidence_digest IS NOT NULL AND source_digest=?6 AND binding_json=?7) OR EXISTS(SELECT 1 FROM live_device_settlements WHERE relay_database_namespace=?1 AND workspace_id=?2 AND main_version_id=?3 AND object_id=?4 AND lineage_claim_id=?5 AND markdown_digest=?6 AND binding_json=?7 AND settlement_kind='ordinary' AND terminal_cursor<=?9) OR EXISTS(SELECT 1 FROM live_empty_settlements WHERE relay_database_namespace=?1 AND workspace_id=?2 AND main_version_id=?3 AND object_id=?4 AND lineage_claim_id=?5 AND markdown_digest=?6 AND binding_json=?7)", p, |r| r.get::<_, bool>(0)).map_err(read_sql)?
         })
     })();
-    *remaining = budget.remaining;
+    if !matches!(result, Ok(false)) {
+        *remaining = budget.remaining;
+    }
     result
-}
-
-fn base_projects(
-    conn: &Connection,
-    budget: &mut Budget,
-    base: &str,
-    digest: &str,
-) -> Result<bool, ApplicationError> {
-    let doc = crate::Ydoc::wire();
-    doc.apply(&budget.blob(conn, base)?)?;
-    let projection = doc.project(crate::ContentKind::Richdoc)?.content;
-    Ok(hex_sha256(projection.as_bytes()) == digest
-        || doc
-            .preserved_markdown_source(&projection)
-            .is_some_and(|source| hex_sha256(source.as_bytes()) == digest))
 }
 
 /// Whether the predecessor renders this binding's accepted owner handover.
