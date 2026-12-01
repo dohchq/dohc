@@ -4,6 +4,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { deferred } from "../../testing/deferred";
 import { bridgeMock, channel, message, thread } from "./ChatsView.testHarness";
 import { ChatLane } from "./ChatLane";
+import { emptyChatViewCache } from "./chatViewCache";
 import { ipcErrorMessage } from "../ipcError";
 import { ReactionStoreProvider } from "./reactionStore";
 import type {
@@ -237,6 +238,40 @@ describe("ChatLane", () => {
     view.rerender(lane("channel-2", "workspace-b"));
     await act(async () => read.resolve());
     expect(onThreadRead).not.toHaveBeenCalled();
+  });
+
+  it("shows a conversation switched back to while it reads, but waits for an empty one's read before a send starts it", async () => {
+    const viewCache = emptyChatViewCache("workspace-a");
+    const withCache = (id: string) => (
+      <ReactionStoreProvider workspaceId="workspace-a">
+        <ChatLane
+          workspaceId="workspace-a"
+          channel={channel({ id, type: "chat", kind: "channel" })}
+          locked={false}
+          mentionCandidates={[]}
+          onError={onError}
+          onThreadRead={onThreadRead}
+          revision={0}
+          viewCache={viewCache}
+        />
+      </ReactionStoreProvider>
+    );
+    const first = render(withCache("channel-1"));
+    await screen.findByText("Old message");
+    first.unmount();
+    bridgeMock.listChannelThreads.mockResolvedValue({ threads: [] });
+    const empty = render(withCache("channel-2"));
+    await waitFor(() => expect(empty.container.querySelector(".bg-skeleton")).toBeNull());
+    empty.unmount();
+
+    const stalled = deferred<{ threads: never[] }>();
+    bridgeMock.listChannelThreads.mockReturnValue(stalled.promise);
+    const again = render(withCache("channel-1"));
+    expect(screen.getByText("Old message")).toBeTruthy();
+    again.unmount();
+    render(withCache("channel-2"));
+    send("Hello");
+    expect(bridgeMock.startChannelThread).not.toHaveBeenCalled();
   });
 
   it("marks the first unread message with a New divider when the lane opens", async () => {

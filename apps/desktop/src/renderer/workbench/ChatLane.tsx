@@ -461,9 +461,14 @@ export function ChatLane(props: {
   }, [channelId, workspaceId]);
 
   // Keep what this conversation shows, including the user's own sends, so its
-  // tab can show it again at once.
+  // tab can show it again at once. An empty one isn't kept: its first send
+  // starts the conversation, so it waits for a read that might find one started.
   useEffect(() => {
     if (shownFor !== channelId || !viewCache.current) return;
+    if (laneIds.length === 0) {
+      viewCache.current.lanes.delete(channelId);
+      return;
+    }
     keepChatView(viewCache.current.lanes, channelId, {
       laneIds,
       postThreadIds,

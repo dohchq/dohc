@@ -9781,9 +9781,6 @@ function WorkspaceShell(props: {
                                                               key={`${workspaceId}:${tabPath}:${chatEditors.get(groupTab.path).generation}:${chatEditors.get(groupTab.path).revision}`}
                                                               {...chatsViewProps}
                                                               cachedOverview={sidebarCache.chats}
-                                                              onOverviewSnapshot={
-                                                                saveChatsSidebarSnapshot
-                                                              }
                                                               viewCache={chatViewCacheRef.current}
                                                               onNavChange={
                                                                 chatEditors.get(groupTab.path)
