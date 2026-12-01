@@ -97,10 +97,23 @@ export function appGroups(apps: readonly PhoneApp[]) {
   });
 }
 
-export function ownerApps(apps: readonly PhoneApp[], appRoot: string) {
-  const group = appGroups(apps).find((entry) => entry.key === appRoot);
+type Listed = Pick<PhoneApp, "publicationId" | "appRoot" | "audience">;
+
+const ownerGroup = (apps: readonly PhoneApp[], app: Listed) => {
+  const group =
+    app.audience === "owner" ? appGroups(apps).find((entry) => entry.key === app.appRoot) : null;
   return group?.app.audience === "owner" ? group : null;
-}
+};
+
+export const currentApp = (apps: readonly PhoneApp[], app: Listed) =>
+  apps.find((entry) => entry.publicationId === app.publicationId) ??
+  ownerGroup(apps, app)?.app ??
+  null;
+
+export const replacingReview = (apps: readonly PhoneApp[], app: Listed) => {
+  const group = ownerGroup(apps, app);
+  return group ? (group.update ?? group.app).publicationId : null;
+};
 
 export function revealedPages(rows: readonly HomeRow[], passed: Set<string>): string[] {
   const fresh = rows.flatMap((row) =>

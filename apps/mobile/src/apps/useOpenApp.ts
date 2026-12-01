@@ -2,7 +2,7 @@ import { appWords } from "@dohc/interface-words/apps";
 import { useRouter } from "expo-router";
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { ServerError, shownProblem } from "../server/client";
-import { ownerApps } from "../home/homeModel";
+import { currentApp } from "../home/homeModel";
 import type { PhoneApp } from "../server/phoneApps";
 import { useFailureReport, useProblemText } from "../workspace/useView";
 import type { AppRunner, AppScope, WorkspaceApps } from "./appStore";
@@ -43,10 +43,7 @@ export function useOpenApp(apps: WorkspaceApps | null, runner: AppRunner) {
     reported.current.add(id);
     report(id, title, body, () => {
       clear(id);
-      const listed = apps?.state().apps ?? [];
-      const now =
-        listed.find((app) => app.publicationId === failed.publicationId) ??
-        (failed.audience === "owner" ? ownerApps(listed, failed.appRoot)?.app : undefined);
+      const now = currentApp(apps?.state().apps ?? [], failed);
       if (!now) return;
       if (opensFromHome(now, canOpenApps)) void latest.current.open(now, name);
       else review(now.publicationId);

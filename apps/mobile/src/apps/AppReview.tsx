@@ -19,7 +19,7 @@ import { ActionPill } from "../notices/ActionPill";
 import { requestGenerations, ServerError, shownProblem } from "../server/client";
 import { appName, shortVersion, type AppReview, type AppSource } from "../server/phoneApps";
 import { phoneWrites } from "../server/phoneWrites";
-import { ownerApps } from "../home/homeModel";
+import { replacingReview } from "../home/homeModel";
 import { useTheme } from "../theme";
 import { HoldRow, ScreenFailure } from "../workspace/ListStates";
 import { useProblemText } from "../workspace/useView";
@@ -135,16 +135,13 @@ function Review({
   const catalog = useSyncExternalStore(apps.subscribe, apps.state);
   const listed = catalog.apps?.find((app) => app.publicationId === publicationId);
   const review = state.value;
-  const owned = review ?? listed;
-  const appRoot = owned?.audience === "owner" ? owned.appRoot : null;
+  const shown = review ?? listed;
   const gone = useIsFocused() && catalog.serverReads > 0 && catalog.apps !== null && !listed;
   useEffect(() => {
     if (!gone) return;
-    const next = appRoot === null ? null : ownerApps(catalog.apps ?? [], appRoot);
-    if (next) {
-      const { publicationId: id } = next.update ?? next.app;
-      router.replace({ pathname: "/app-review", params: { id } });
-    } else if (router.canGoBack()) router.back();
+    const id = shown ? replacingReview(catalog.apps ?? [], shown) : null;
+    if (id) router.replace({ pathname: "/app-review", params: { id } });
+    else if (router.canGoBack()) router.back();
   }, [gone]);
   const waiting = busy || !state.fresh;
   const name = review ? appName(review) : listed ? appName(listed) : "";

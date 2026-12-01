@@ -1,7 +1,14 @@
 import { describe, expect, it } from "vitest";
 import { A, B, memberVersion, version } from "../server/testApps";
 import type { WorkspaceFile } from "../server/workspaceReads";
-import { appGroups, FILES_SHOWN, homeRows, ownerApps, revealedPages } from "./homeModel";
+import {
+  appGroups,
+  currentApp,
+  FILES_SHOWN,
+  homeRows,
+  replacingReview,
+  revealedPages,
+} from "./homeModel";
 
 const file = (path: string): WorkspaceFile => ({
   path,
@@ -187,14 +194,23 @@ describe("Home's apps", () => {
     expect(rows(appGroups([version(A), version(B)]))).toEqual([["events/signup", A, false]]);
   });
 
-  it("give the owner's row for a folder, and none when Home's row there isn't the owner's", () => {
-    const apps = [owned(A, true, 1), owned(B, false, 2), version(C, true, "trip", "workspace")];
-    expect(ownerApps(apps, "events/signup")).toMatchObject({
-      app: { publicationId: A },
-      update: { publicationId: B },
-    });
-    expect(ownerApps(apps, "trip")).toBeNull();
-    expect(ownerApps(apps, "gone")).toBeNull();
+  it("give Try again the app's own row, or for the owner's replaced app the row Home shows", () => {
+    const apps = [owned(B, true, 2), owned(C, false, 3), version(E, true, "trip", "workspace")];
+    expect(currentApp(apps, owned(C, false))?.publicationId).toBe(C);
+    expect(currentApp(apps, owned(A, true))?.publicationId).toBe(B);
+    expect(currentApp([owned(C, false, 3)], owned(A, true))?.publicationId).toBe(C);
+    expect(currentApp(apps, version(D, true, "trip", "workspace"))).toBeNull();
+    expect(currentApp(apps, { ...owned(D, true), appRoot: "trip" })).toBeNull();
+    expect(currentApp(apps, { ...owned(D, true), appRoot: "gone" })).toBeNull();
+  });
+
+  it("move a gone review to the owner's newest waiting version, else the version Home opens, else nowhere", () => {
+    expect(replacingReview([owned(B, true, 2), owned(C, false, 3)], owned(A, false))).toBe(C);
+    expect(replacingReview([owned(B, true, 2)], owned(A, false))).toBe(B);
+    expect(replacingReview([owned(C, false, 3)], owned(A, true))).toBe(C);
+    expect(replacingReview([version(B, true)], version(A, true))).toBeNull();
+    expect(replacingReview([version(B, true)], owned(A, true))).toBeNull();
+    expect(replacingReview([], owned(A, true))).toBeNull();
   });
 
   it("keep Member apps apart, even at the same folder", () => {
