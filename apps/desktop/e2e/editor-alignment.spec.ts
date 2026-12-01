@@ -174,6 +174,8 @@ async function measureClusters(page: import("@playwright/test").Page) {
     const pre = editor.querySelector(":scope > pre");
     const callout = editor.querySelector(":scope > .dohc-callout");
     const table = editor.querySelector(":scope > .tableWrapper");
+    // Hover the table so its lazy controls mount before measuring their gutter reach.
+    table?.querySelector("table")?.dispatchEvent(new MouseEvent("mousemove", { bubbles: true }));
     const tableChrome = [
       ...(table?.querySelectorAll(".dohc-table-grip--row, .dohc-table-menu-btn") ?? []),
     ];

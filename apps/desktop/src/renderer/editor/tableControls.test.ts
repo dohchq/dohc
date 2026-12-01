@@ -322,7 +322,14 @@ describe("table gestures while the note changes", () => {
     { band: "column", origin: "synced" },
   ];
 
+  function hoverTable(target: Editor): void {
+    target.view.dom
+      .querySelector("table")
+      ?.dispatchEvent(new MouseEvent("mousemove", { bubbles: true }));
+  }
+
   function startGripDrag(editor: Editor, band: string) {
+    hoverTable(editor);
     const selector = `.dohc-table-grip--${band === "column" ? "col" : "row"}`;
     const grips = editor.view.dom.querySelectorAll(selector);
     const source = grips[0]!;
@@ -474,6 +481,7 @@ describe("table gestures while the note changes", () => {
   );
 
   function startRowResize(editor: Editor) {
+    hoverTable(editor);
     const row = editor.view.dom.querySelector("tr")!;
     const handle = editor.view.dom.querySelector(".dohc-table-row-resize")!;
     vi.spyOn(row, "getBoundingClientRect").mockReturnValue(new DOMRect(0, 0, 300, 40));
@@ -834,6 +842,9 @@ describe("table controls grips", () => {
     });
 
     function control(target: Editor, selector: string, index = 0): HTMLElement {
+      target.view.dom
+        .querySelector("table")
+        ?.dispatchEvent(new MouseEvent("mousemove", { bubbles: true }));
       const element = target.view.dom.querySelectorAll(selector)[index];
       if (!(element instanceof HTMLElement)) throw new Error(`${selector} ${index} missing`);
       return element;
@@ -1010,5 +1021,55 @@ describe("table number columns", () => {
     editor.view.dispatch(editor.state.tr.insertText("TBD ", at));
     expect(alignOf()).toBe("");
     editor.destroy();
+  });
+});
+
+describe("lazy table controls", () => {
+  it("mounts controls for at most the hovered and caret tables and keeps them while a menu is open", () => {
+    const editor = createEditor(
+      "<p>Lead</p>" +
+        "<table><tr><th>A</th></tr><tr><td>1</td></tr></table>" +
+        "<p>Middle</p>" +
+        "<table><tr><th>B</th></tr><tr><td>2</td></tr></table>" +
+        "<p>Tail</p>" +
+        "<table><tr><th>C</th></tr><tr><td>3</td></tr></table>",
+    );
+    try {
+      const dom = editor.view.dom;
+      const tables = dom.querySelectorAll("table");
+      expect(tables).toHaveLength(3);
+      // Caret starts in the lead paragraph; none of the tables have controls mounted.
+      expect(dom.querySelectorAll(".dohc-table-node")).toHaveLength(0);
+
+      // Hovering the second table mounts only that table's controls.
+      tables[1]!.dispatchEvent(new MouseEvent("mousemove", { bubbles: true }));
+      expect(dom.querySelectorAll(".dohc-table-node")).toHaveLength(1);
+      expect(tables[1]!.closest(".dohc-table-node")).not.toBeNull();
+
+      // Moving the caret into the first table keeps both the caret and hovered tables mounted (2 max).
+      let firstCellPos = 0;
+      editor.state.doc.descendants((node, pos) => {
+        if (!firstCellPos && node.isText && node.text === "A") firstCellPos = pos;
+      });
+      editor.commands.setTextSelection(firstCellPos);
+      expect(dom.querySelectorAll(".dohc-table-node")).toHaveLength(2);
+
+      // Opening a menu on the hovered second table selects it and pins its controls on leave.
+      const secondMenu = tables[1]!.querySelector<HTMLElement>(".dohc-table-menu-btn")!;
+      click(secondMenu);
+      expect(document.body.querySelector(".dohc-table-menu")).not.toBeNull();
+      dom.dispatchEvent(new MouseEvent("mouseleave", { bubbles: true }));
+      expect(tables[1]!.closest(".dohc-table-node")).not.toBeNull();
+
+      // Closing the menu and moving the caret back to the lead paragraph unmounts every table's controls.
+      window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+      expect(document.body.querySelector(".dohc-table-menu")).toBeNull();
+      editor.commands.setTextSelection(1);
+      dom.dispatchEvent(new MouseEvent("mouseleave", { bubbles: true }));
+      expect(dom.querySelectorAll(".dohc-table-node")).toHaveLength(0);
+    } finally {
+      document.body.querySelector(".dohc-table-menu")?.remove();
+      editor.destroy();
+    }
   });
 });

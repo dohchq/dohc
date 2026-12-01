@@ -967,6 +967,9 @@ body {
   border-top: 0;
   border-top-left-radius: 0;
   border-top-right-radius: 0;
+  /* Toolbar border+padding+controls is 40px; 5px preserves the original 45px
+   * top-of-frame to first-line offset so read/edit handoff stays exact. */
+  padding-top: 5px;
 }
 
 .dohc-notion-editor pre.dohc-raw-block {

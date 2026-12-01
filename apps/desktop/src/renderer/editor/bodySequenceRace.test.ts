@@ -773,6 +773,9 @@ describe("the desktop editor in a table two people's changes left uneven", () =>
   it("evens out the table from its menu, for everyone, and undo makes it uneven again", () => {
     const a = unevenTable();
     const was = a.editor.state.doc;
+    a.editor.view.dom
+      .querySelector("table")!
+      .dispatchEvent(new MouseEvent("mousemove", { bubbles: true }));
     const menu = a.editor.view.dom.querySelectorAll<HTMLElement>(".dohc-table-menu-btn");
     expect(menu).toHaveLength(1);
     expect(a.editor.view.dom.querySelector(".dohc-table-grip--col")).toBeNull();
@@ -803,6 +806,9 @@ describe("the desktop editor in a table two people's changes left uneven", () =>
     const tablePos = a.editor.state.doc.child(0).nodeSize;
     a.editor.view.dispatch(a.editor.state.tr.insert(tablePos + 3, inner));
     expect(a.editor.state.doc.child(1).child(0).child(0).firstChild!.eq(inner)).toBe(true);
+    a.editor.view.dom
+      .querySelector("table")!
+      .dispatchEvent(new MouseEvent("mousemove", { bubbles: true }));
     const menu = a.editor.view.dom.querySelector<HTMLElement>(".dohc-table-menu-btn")!;
     for (const type of ["mousedown", "click"])
       menu.dispatchEvent(new MouseEvent(type, { bubbles: true, cancelable: true }));

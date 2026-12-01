@@ -1631,6 +1631,58 @@ function tableMenuDecoration(runtime: TableControlsRuntime, cellPos: number): De
   );
 }
 
+function tablePosAt(doc: PMNode, pos: number | null): number | null {
+  if (pos === null || pos < 0 || pos > doc.content.size) return null;
+  const node = doc.nodeAt(pos);
+  return node && isTableNode(node) ? pos : null;
+}
+
+function tablePosAround(doc: PMNode, pos: number): number | null {
+  const $pos = doc.resolve(pos);
+  // Return the outermost table to match tablesBetween, which stops at top tables.
+  for (let depth = 1; depth <= $pos.depth; depth += 1) {
+    if (isTableNode($pos.node(depth))) return $pos.before(depth);
+  }
+  return tablePosAt(doc, pos);
+}
+
+function tablePosFromElement(view: EditorView, element: Element): number | null {
+  const table =
+    element.closest("table") ?? element.closest(".tableWrapper")?.querySelector("table");
+  if (!table || !view.dom.contains(table)) return null;
+  try {
+    return tablePosAround(view.state.doc, view.posAtDOM(table, 0));
+  } catch {
+    return null;
+  }
+}
+
+const NO_TABLES: readonly number[] = [];
+
+function mountedTablesFor(hover: number | null, caret: number | null): readonly number[] {
+  if (hover === null && caret === null) return NO_TABLES;
+  if (hover === null) return [caret!];
+  if (caret === null || hover === caret) return [hover];
+  return hover < caret ? [hover, caret] : [caret, hover];
+}
+
+function sameTablePositions(a: readonly number[], b: readonly number[]): boolean {
+  return a.length === b.length && a.every((pos, index) => pos === b[index]);
+}
+
+type TableControlsState = {
+  /** The table under the pointer (or pinned by an active menu/drag/resize), by its pos. */
+  hover: number | null;
+  /** The table holding the selection's anchor, by its pos. */
+  caret: number | null;
+  /** Unique sorted table positions whose interactive chrome is currently mounted (at most two). */
+  mounted: readonly number[];
+  /** Number-column alignment across all tables plus interactive chrome for `mounted` only. */
+  decorations: DecorationSet;
+};
+
+const isTableControlSpec = (spec: { tableControl?: boolean }) => spec.tableControl === true;
+
 // Places a widget at `pos` for a control that acts on `anchor`.
 function widgetDecoration(
   pos: number,
@@ -1649,6 +1701,7 @@ function widgetDecoration(
     {
       side: -1,
       key,
+      tableControl: true,
       ignoreSelection: true,
       stopEvent: () => true,
     },
@@ -1670,50 +1723,130 @@ function tablesBetween(
   });
 }
 
-function buildTableControlDecorations(
+function buildTableControlsState(
   doc: PMNode,
+  hover: number | null,
+  caret: number | null,
   runtime: TableControlsRuntime,
   rowResizeEnabled: boolean,
-): DecorationSet {
+): TableControlsState {
+  const mounted = mountedTablesFor(hover, caret);
   const decorations: Decoration[] = [];
   tablesBetween(doc, 0, doc.content.size, (node, pos) => {
-    pushTableControls(decorations, node, pos, runtime, rowResizeEnabled);
+    if (mounted.includes(pos)) {
+      pushTableControls(decorations, node, pos, runtime, rowResizeEnabled);
+    }
     for (const cell of numberCells(node, pos)) decorations.push(numberCellDecoration(cell));
   });
-  return DecorationSet.create(doc, decorations);
+  return { hover, caret, mounted, decorations: DecorationSet.create(doc, decorations) };
 }
 
-// Only the tables an edit changed get their controls again. The others keep
-// theirs, moved by the edit's mapping.
-function updateTableControlDecorations(
-  old: DecorationSet,
-  before: PMNode,
+function syncMountedTableControls(
+  decorations: DecorationSet,
   doc: PMNode,
+  previousMounted: readonly number[],
+  nextMounted: readonly number[],
   runtime: TableControlsRuntime,
   rowResizeEnabled: boolean,
 ): DecorationSet {
-  const { range, mapping } = documentChange(before, doc);
-  let decorations = old.map(mapping, doc);
-  if (!range) return decorations;
-  const added: Decoration[] = [];
-  tablesBetween(doc, range.from, range.to, (node, pos) => {
+  let next = decorations;
+  const stale: Decoration[] = [];
+  for (const pos of previousMounted) {
+    if (nextMounted.includes(pos)) continue;
+    const node = doc.nodeAt(pos);
+    if (!node || !isTableNode(node)) continue;
     const end = pos + node.nodeSize;
-    const stale = decorations
-      .find(pos, end)
-      .filter((decoration) => decoration.from >= pos && decoration.to <= end);
-    const cells = numberCells(node, pos);
-    const spans = new Set(cells.map((cell) => `${cell.from}:${cell.to}`));
-    const kept = stale.filter((decoration) => decoration.spec.numberCell === true);
-    const same =
-      kept.length === cells.length &&
-      kept.every((decoration) => spans.has(`${decoration.from}:${decoration.to}`));
-    decorations = decorations.remove(
-      same ? stale.filter((decoration) => decoration.spec.numberCell !== true) : stale,
-    );
-    pushTableControls(added, node, pos, runtime, rowResizeEnabled);
-    if (!same) for (const cell of cells) added.push(numberCellDecoration(cell));
-  });
-  return decorations.add(doc, added);
+    for (const dec of next.find(pos, end, isTableControlSpec)) {
+      if (dec.from >= pos && dec.to <= end) stale.push(dec);
+    }
+  }
+  if (stale.length > 0) next = next.remove(stale);
+
+  const added: Decoration[] = [];
+  for (const pos of nextMounted) {
+    const node = doc.nodeAt(pos);
+    if (!node || !isTableNode(node)) continue;
+    const end = pos + node.nodeSize;
+    const existing = next
+      .find(pos, end, isTableControlSpec)
+      .some((dec) => dec.from >= pos && dec.to <= end);
+    if (!existing) pushTableControls(added, node, pos, runtime, rowResizeEnabled);
+  }
+  return added.length > 0 ? next.add(doc, added) : next;
+}
+
+// Only the tables an edit changed get their number alignment and active
+// controls rebuilt. Unmounted tables keep no interactive widgets at all.
+function updateTableControlsState(
+  old: TableControlsState,
+  before: PMNode,
+  doc: PMNode,
+  hover: number | null | undefined,
+  caret: number | null,
+  runtime: TableControlsRuntime,
+  rowResizeEnabled: boolean,
+): TableControlsState {
+  const { range, mapping } = documentChange(before, doc);
+  const mappedHover =
+    hover !== undefined
+      ? hover
+      : old.hover === null
+        ? null
+        : (() => {
+            const mapped = mapping.mapResult(old.hover, 1);
+            return mapped.deleted ? null : mapped.pos;
+          })();
+  const nextHover = tablePosAt(doc, mappedHover);
+  const nextCaret = tablePosAt(doc, caret);
+  const nextMounted = mountedTablesFor(nextHover, nextCaret);
+  const mappedOldMounted =
+    old.mounted.length === 0
+      ? NO_TABLES
+      : old.mounted.flatMap((pos) => {
+          const mapped = mapping.mapResult(pos, 1);
+          return mapped.deleted ? [] : [mapped.pos];
+        });
+
+  let decorations = old.decorations.map(mapping, doc);
+  if (range) {
+    // Drop any orphaned table controls collapsed inside the changed range
+    // (for example when a mounted table is deleted outright).
+    const orphaned = decorations
+      .find(range.from, range.to, isTableControlSpec)
+      .filter((dec) => dec.from >= range.from && dec.to <= range.to);
+    if (orphaned.length > 0) decorations = decorations.remove(orphaned);
+
+    const added: Decoration[] = [];
+    tablesBetween(doc, range.from, range.to, (node, pos) => {
+      const end = pos + node.nodeSize;
+      const stale = decorations
+        .find(pos, end)
+        .filter((decoration) => decoration.from >= pos && decoration.to <= end);
+      const cells = numberCells(node, pos);
+      const spans = new Set(cells.map((cell) => `${cell.from}:${cell.to}`));
+      const kept = stale.filter((decoration) => decoration.spec.numberCell === true);
+      const same =
+        kept.length === cells.length &&
+        kept.every((decoration) => spans.has(`${decoration.from}:${decoration.to}`));
+      decorations = decorations.remove(
+        same ? stale.filter((decoration) => decoration.spec.numberCell !== true) : stale,
+      );
+      if (nextMounted.includes(pos)) {
+        pushTableControls(added, node, pos, runtime, rowResizeEnabled);
+      }
+      if (!same) for (const cell of cells) added.push(numberCellDecoration(cell));
+    });
+    if (added.length > 0) decorations = decorations.add(doc, added);
+  }
+  decorations = syncMountedTableControls(
+    decorations,
+    doc,
+    mappedOldMounted,
+    nextMounted,
+    runtime,
+    rowResizeEnabled,
+  );
+  return { hover: nextHover, caret: nextCaret, mounted: nextMounted, decorations };
 }
 
 type Span = { from: number; to: number };
@@ -1772,7 +1905,9 @@ function pushTableControls(
   runtime: TableControlsRuntime,
   rowResizeEnabled: boolean,
 ): void {
-  decorations.push(Decoration.node(pos, pos + node.nodeSize, { class: "dohc-table-node" }));
+  decorations.push(
+    Decoration.node(pos, pos + node.nodeSize, { class: "dohc-table-node" }, { tableControl: true }),
+  );
   const tableStart = pos + 1;
   if (isUnevenTable(node)) {
     if (node.firstChild?.firstChild) decorations.push(tableMenuDecoration(runtime, tableStart + 1));
@@ -1923,15 +2058,20 @@ function sizeAppendStrips(tables: Iterable<HTMLElement>): void {
   layouts.forEach(applyAppendStrips);
 }
 
-// The CSS fallback only spans the anchor corner cell, so size every append
-// strip before edge hover. Otherwise a tall/wide table approached straight
-// from the right/bottom margin has no full-edge "+" target yet.
-function sizeAllAppendStrips(view: EditorView): void {
-  sizeAppendStrips(
-    Array.from(view.dom.querySelectorAll<HTMLElement>("table")).filter((table) =>
-      table.querySelector(".dohc-table-append"),
-    ),
-  );
+// Size only the 0–2 tables whose controls are mounted (hovered or holding the
+// caret), so opening a long note or entering the editor never forces layout of
+// off-screen tables.
+function sizeMountedAppendStrips(view: EditorView): void {
+  const state = tableControlsKey.getState(view.state) as TableControlsState | undefined;
+  if (!state || state.mounted.length === 0) return;
+  const tables: HTMLElement[] = [];
+  for (const pos of state.mounted) {
+    const dom = view.nodeDOM(pos);
+    if (!(dom instanceof HTMLElement)) continue;
+    const table = dom.matches("table") ? dom : dom.querySelector<HTMLElement>("table");
+    if (table?.querySelector(".dohc-table-append")) tables.push(table);
+  }
+  if (tables.length > 0) sizeAppendStrips(tables);
 }
 
 // An edit can change the box of only the tables it touched.
@@ -1943,7 +2083,7 @@ function sizeChangedAppendStrips(view: EditorView, from: number, to: number): vo
     const table = dom.matches("table") ? dom : dom.querySelector<HTMLElement>("table");
     if (table?.querySelector(".dohc-table-append")) tables.push(table);
   });
-  sizeAppendStrips(tables);
+  if (tables.length > 0) sizeAppendStrips(tables);
 }
 
 type HoveredTable = { table: HTMLElement; col: number; row: number };
@@ -1959,6 +2099,37 @@ export function makeTableControlsPlugin(options: { rowResizeEnabled?: boolean } 
   // DOM descendants of their anchor cell, so `closest("td, th")` still
   // resolves.
   let hovered: HoveredTable | null = null;
+
+  const stateOf = (view: EditorView) =>
+    tableControlsKey.getState(view.state) as TableControlsState | undefined;
+
+  const isTableBusy = (view: EditorView): boolean => {
+    if (
+      runtime.closeMenu !== null ||
+      runtime.activeDrag !== null ||
+      runtime.activeRowResize !== null
+    )
+      return true;
+    const active = view.dom.ownerDocument.activeElement;
+    return (
+      active instanceof Element &&
+      view.dom.contains(active) &&
+      active.closest(
+        ".dohc-table-grip, .dohc-table-row-resize, .dohc-table-append, .dohc-table-menu-btn",
+      ) !== null
+    );
+  };
+
+  const setHoverTable = (view: EditorView, hover: number | null): void => {
+    const current = stateOf(view);
+    if (!current || current.hover === hover) return;
+    if (hover === null && isTableBusy(view)) return;
+    if (hover !== null && runtime.closeMenu !== null) return;
+    if (hover !== null && (runtime.activeDrag !== null || runtime.activeRowResize !== null)) return;
+    view.dispatch(
+      view.state.tr.setMeta(tableControlsKey, { hover }).setMeta("addToHistory", false),
+    );
+  };
 
   const clearHover = (): void => {
     if (!hovered) return;
@@ -1997,6 +2168,10 @@ export function makeTableControlsPlugin(options: { rowResizeEnabled?: boolean } 
     ) {
       return false;
     }
+    const targetTablePos = tablePosFromElement(view, target);
+    if (event.buttons === 0 && targetTablePos !== null) {
+      setHoverTable(view, targetTablePos);
+    }
     const cell = target.closest("td, th");
     const table = cell?.closest("table");
     if (!cell || !table || !view.dom.contains(table)) {
@@ -2014,6 +2189,9 @@ export function makeTableControlsPlugin(options: { rowResizeEnabled?: boolean } 
         if (insideMargin) return false;
       }
       clearHover();
+      if (event.buttons === 0 && targetTablePos === null) {
+        setHoverTable(view, null);
+      }
       return false;
     }
     // Pane resizing and loaded images can change geometry without a document edit.
@@ -2043,7 +2221,7 @@ export function makeTableControlsPlugin(options: { rowResizeEnabled?: boolean } 
     return false;
   };
 
-  return new Plugin({
+  return new Plugin<TableControlsState>({
     key: tableControlsKey,
     appendTransaction(transactions, oldState, state) {
       if (!transactions.some((tr) => tr.docChanged)) return null;
@@ -2066,25 +2244,73 @@ export function makeTableControlsPlugin(options: { rowResizeEnabled?: boolean } 
     },
     state: {
       init(_, instance) {
-        return buildTableControlDecorations(instance.doc, runtime, rowResizeEnabled);
+        return buildTableControlsState(
+          instance.doc,
+          null,
+          tablePosAround(instance.doc, instance.selection.from),
+          runtime,
+          rowResizeEnabled,
+        );
       },
       apply(tr, old) {
-        if (!tr.docChanged) return old;
-        return updateTableControlDecorations(old, tr.before, tr.doc, runtime, rowResizeEnabled);
+        const moved = tr.getMeta(tableControlsKey) as { hover: number | null } | undefined;
+        const nextCaret = tablePosAround(tr.doc, tr.selection.from);
+        if (!tr.docChanged) {
+          const nextHover = tablePosAt(tr.doc, moved ? moved.hover : old.hover);
+          if (nextHover === old.hover && nextCaret === old.caret) return old;
+          const nextMounted = mountedTablesFor(nextHover, nextCaret);
+          if (sameTablePositions(old.mounted, nextMounted)) {
+            return {
+              hover: nextHover,
+              caret: nextCaret,
+              mounted: old.mounted,
+              decorations: old.decorations,
+            };
+          }
+          return {
+            hover: nextHover,
+            caret: nextCaret,
+            mounted: nextMounted,
+            decorations: syncMountedTableControls(
+              old.decorations,
+              tr.doc,
+              old.mounted,
+              nextMounted,
+              runtime,
+              rowResizeEnabled,
+            ),
+          };
+        }
+        return updateTableControlsState(
+          old,
+          tr.before,
+          tr.doc,
+          moved ? moved.hover : undefined,
+          nextCaret,
+          runtime,
+          rowResizeEnabled,
+        );
       },
     },
     props: {
       decorations(state) {
-        return tableControlsKey.getState(state) as DecorationSet | undefined;
+        return (tableControlsKey.getState(state) as TableControlsState | undefined)?.decorations;
       },
       handleDOMEvents: {
         mousemove: onMouseMove,
-        mouseenter(view) {
-          sizeAllAppendStrips(view);
-          return false;
-        },
-        mouseleave() {
+        mouseleave(view, event) {
           clearHover();
+          if (event.buttons === 0) {
+            setHoverTable(view, null);
+            return false;
+          }
+          ownerWindow(view.dom).addEventListener(
+            "mouseup",
+            () => {
+              if (!view.isDestroyed && !view.dom.matches(":hover")) setHoverTable(view, null);
+            },
+            { once: true },
+          );
           return false;
         },
       },
@@ -2097,7 +2323,9 @@ export function makeTableControlsPlugin(options: { rowResizeEnabled?: boolean } 
     },
     view(view) {
       if (typeof requestAnimationFrame === "function") {
-        requestAnimationFrame(() => sizeAllAppendStrips(view));
+        requestAnimationFrame(() => {
+          if (!view.isDestroyed) sizeMountedAppendStrips(view);
+        });
       }
       return {
         // An open grip menu closes over a raw cell position (see
@@ -2132,7 +2360,15 @@ export function makeTableControlsPlugin(options: { rowResizeEnabled?: boolean } 
           // and can change its box (added/removed rows): re-stretch its
           // strips and restore the hovered handles without waiting for the
           // next mousemove.
-          if (range) sizeChangedAppendStrips(view, range.from, range.to);
+          const prevMounted =
+            (tableControlsKey.getState(prevState) as TableControlsState | undefined)?.mounted ??
+            NO_TABLES;
+          const nextMounted = stateOf(view)?.mounted ?? NO_TABLES;
+          if (!sameTablePositions(prevMounted, nextMounted)) {
+            sizeMountedAppendStrips(view);
+          } else if (range) {
+            sizeChangedAppendStrips(view, range.from, range.to);
+          }
           if (hovered) {
             if (!hovered.table.isConnected) {
               hovered = null;
