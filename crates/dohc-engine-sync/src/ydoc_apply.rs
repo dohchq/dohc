@@ -5888,7 +5888,9 @@ fn fold_projected_complete_ydoc_lineage_in_tx(
                     last_settled_text_in_tx(tx, key)?
                 };
                 let settled = settled.as_deref();
-                let folded = if matches!(cause, LineageFoldCause::ConflictParent) {
+                let folded = if matches!(cause, LineageFoldCause::ConflictParent)
+                    && doc.encode_full_state().len() <= DERIVED_CONFLICT_FOLD_MAX_STATE_BYTES
+                {
                     doc.fold_outside_save_derived(marker.content_kind, chosen_text, settled)
                 } else {
                     doc.fold_outside_save(marker.content_kind, chosen_text, settled)
@@ -10036,6 +10038,8 @@ fn last_settled_text_in_tx(
     .map(Option::flatten)
     .map_err(SyncError::corrupt)
 }
+
+const DERIVED_CONFLICT_FOLD_MAX_STATE_BYTES: usize = 256 * 1024;
 
 fn last_settled_sha_in(conn: &Connection, key: &DocKey) -> Result<Option<String>, SyncError> {
     conn.query_row(
