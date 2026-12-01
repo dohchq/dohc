@@ -28,6 +28,10 @@ export const joinedGroupLanes = (group: { readonly type?: "posts" | "chat" | "bo
   send: false,
 });
 
+export const laneSwitched = (
+  group: { readonly kind: string; readonly type?: "posts" | "chat" | "both" } | null | undefined,
+): boolean => group?.kind === "group" && group.type === "both";
+
 export function groupForStream<
   Group extends { readonly id: string; readonly channelWireId?: string },
 >(groups: readonly Group[] | null | undefined, id: string): Group | null {

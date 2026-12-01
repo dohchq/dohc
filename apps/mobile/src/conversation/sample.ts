@@ -484,6 +484,7 @@ export const sampleAsks: ReadonlyMap<string, Asked> = new Map([
 
 /** #announcements takes only posts, so it's a feed. */
 export const sampleFeed = "g-announcements";
+export const sampleBoth = "g-food";
 
 /** Minutes since the epoch, `ago` minutes back, so the feed's times read as today's and yesterday's. */
 const minutesAgo = (ago: number) => Math.floor(Date.now() / 60_000) - ago;
@@ -537,6 +538,7 @@ const announcementPosts: readonly Message[] = [
  */
 export function sampleMessagesFor(chatId: string, demo: string | null = null): readonly Message[] {
   if (chatId === sampleFeed) return announcementPosts;
+  if (chatId === sampleBoth) return [...announcementPosts, ...planningFor(demo)];
   if (chatId === "a-nova") return novaMessages;
   if (chatId === "a-scout") return scoutMessages;
   return planningFor(demo);

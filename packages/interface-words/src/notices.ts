@@ -110,6 +110,8 @@ export const chatWords = {
   sendMessage: "Send message",
   newPost: "New post",
   post: "Post",
+  postsLane: "Posts",
+  chatLane: "Chat",
   title: "Title",
   /** The composer's placeholder, and the name of its field. */
   messageTo: (name: string) => `Message ${name}`,

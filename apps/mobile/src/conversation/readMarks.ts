@@ -51,3 +51,18 @@ export function markShownPosts(
   for (const post of posts)
     if (unreadThreadIds.has(post.threadId)) data.markRead(post.threadId, post.id);
 }
+
+export function markShownLanes(
+  data: Marks | null,
+  items: readonly { readonly lane: "posts" | "chat"; readonly message: ChatMessage }[] | null,
+  shown: "posts" | "chat" | null,
+  unreadThreadIds: ReadonlySet<string> | null,
+  visible: boolean,
+): void {
+  const lane = (which: "posts" | "chat") =>
+    items && (shown === null || shown === which)
+      ? items.filter((item) => item.lane === which).map((item) => item.message)
+      : null;
+  markShown(data, lane("chat"), visible);
+  markShownPosts(data, lane("posts"), unreadThreadIds, visible);
+}

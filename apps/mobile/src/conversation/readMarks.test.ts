@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { ChatMessage } from "../server/workspaceReads";
-import { markShown, markShownPosts, shownMessages } from "./readMarks";
+import { markShown, markShownLanes, markShownPosts, shownMessages } from "./readMarks";
 
 const message = (id: string, threadId: string, createdAtMs: number): ChatMessage => ({
   id,
@@ -152,5 +152,30 @@ describe("a stream's posts", () => {
     markShownPosts(data, posts, new Set(["thread-a"]), false);
     markShownPosts(data, posts, null, true);
     expect(marks).toEqual([]);
+  });
+});
+
+describe("a Group that takes posts and chat", () => {
+  const items = [
+    { lane: "posts" as const, message: message("post", "thread-post", 1) },
+    { lane: "chat" as const, message: message("chat", "thread-chat", 2) },
+  ];
+  const unread = new Set(["thread-post", "thread-chat"]);
+  const marked = (shown: "posts" | "chat" | null) => {
+    const { marks, data } = recorder();
+    markShownLanes(data, items, shown, unread, true);
+    return marks;
+  };
+
+  it("marks only the lane on screen read", () => {
+    expect(marked("posts")).toEqual([["thread-post", "post"]]);
+    expect(marked("chat")).toEqual([["thread-chat", "chat"]]);
+  });
+
+  it("marks both lanes where the stream shows them together", () => {
+    expect(marked(null)).toEqual([
+      ["thread-chat", "chat"],
+      ["thread-post", "post"],
+    ]);
   });
 });
