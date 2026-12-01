@@ -2169,11 +2169,14 @@ export function NoticeCenter(props: {
     }
 
     for (const pending of props.syncStatus?.ownerAdmissionPending ?? []) {
+      if (pending.historyHeld && liveDeliveryReason === "live-history-held") continue;
       next.push({
         id: `owner-admission-pending-${pending.originId}-${pending.originSeq}`,
         tone: "warning",
-        title: "Saved locally · Pending share",
-        body: `Your edits to "${pending.path}" are saved on this computer. The shared file update is pending.`,
+        title: pending.historyHeld ? historyHeldWords.title : "Saved locally · Pending share",
+        body: pending.historyHeld
+          ? historyHeldWords.body
+          : `Your edits to "${pending.path}" are saved on this computer. The shared file update is pending.`,
         target: { to: "file", path: pending.path },
         Icon: CloudOff,
       });

@@ -3663,7 +3663,7 @@ export async function startServiceLiveHost(options: {
             const key = hostedKey(document);
             return key === undefined ? undefined : activation!.holdReason(hosted.get(key)!.target);
           },
-          /** Since when the hosted document's History save is held over the read budget, with that budget and its need. */
+          /** Since when the hosted document's History save is held over the read budget, with that budget. */
           historyHeld(document: { workspaceId: string; objectId: string }) {
             const held = attachments.get(document.workspaceId)?.hosted.historyHeld;
             return held?.objectId === document.objectId ? held : undefined;

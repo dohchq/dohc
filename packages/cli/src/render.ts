@@ -564,6 +564,7 @@ function renderLiveDocuments(
                 ? "not live"
                 : LIVE_STATUS_WORDS[row.status],
         ...(row.failure ? [`server's reason ${row.failure.word} since ${row.failure.since}`] : []),
+        ...(row.historyHeld ? [`History behind since ${row.historyHeld.since}`] : []),
         ...(row.canResume && !row.saveOnly ? ["can resume"] : []),
         ...(row.deferredStop
           ? [

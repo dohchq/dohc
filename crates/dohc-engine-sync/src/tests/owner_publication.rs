@@ -802,7 +802,7 @@ fn a_shorter_page_after_a_lost_answer_resends_the_rest_for_their_refusals() {
 }
 
 #[test]
-fn first_accepted_operation_over_budget_is_held_with_its_limit_and_need() {
+fn first_accepted_operation_over_budget_is_held_with_its_limit() {
     let (_dir, mut store, observed, checkpoint) = fixture();
     let op = candidate(&mut store, &observed, &checkpoint, 0);
     let limit = checkpoint.len() * 2 - 1;

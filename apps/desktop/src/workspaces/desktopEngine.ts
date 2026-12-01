@@ -1322,9 +1322,7 @@ export function createDesktopEngine<State extends EngineAuthorityState>(
                                         ? "workspace-changed"
                                         : unavailableFor("document-unavailable")
                                           ? "document-unavailable"
-                                          : historyHeld
-                                            ? "live-history-held"
-                                            : undefined;
+                                          : undefined;
                     const ownerMustAct =
                       reason === "session-host-diverged" ||
                       reason === "note-format-off" ||
@@ -1361,7 +1359,7 @@ export function createDesktopEngine<State extends EngineAuthorityState>(
                           : preparing
                             ? "preparing"
                             : undefined,
-                        reason,
+                        reason ?? (historyHeld ? "live-history-held" : undefined),
                       );
                       return { documentCount: 0, acknowledged: false };
                     }
@@ -1472,7 +1470,8 @@ export function createDesktopEngine<State extends EngineAuthorityState>(
                         ? "document-unavailable"
                         : paused.size && !reason
                           ? "unsent-edits-limit"
-                          : reason,
+                          : (reason ??
+                            (historyHeld && !failures.size ? "live-history-held" : undefined)),
                       unavailable
                         ? "the server lists a document it can't host now"
                         : "a document's delivery asks to retry",
@@ -2614,7 +2613,9 @@ export function createDesktopEngine<State extends EngineAuthorityState>(
       )
         return;
       pausedOwnerDocuments.set(workspaceId, paused.add(path));
-      const reason = ownerDeliveryReason.get(workspaceId) ?? "unsent-edits-limit";
+      const current = ownerDeliveryReason.get(workspaceId);
+      const reason =
+        current === undefined || current === "live-history-held" ? "unsent-edits-limit" : current;
       if (
         ownerDeliveryStatus.get(workspaceId) === "retrying" &&
         ownerDeliveryReason.get(workspaceId) === reason

@@ -1639,6 +1639,70 @@ describe("server owner peer lifecycle", () => {
     }
   });
 
+  // Proves a held History save on one note never hides another note's pause, whose notice offers Try again.
+  it("names a paused note while another note's History is held, then the held History once the pause ends", async () => {
+    const { f, credentials } = await quarantinedOwner(
+      [{ path: "notes/plan.md", objectId: "object" }],
+      {
+        rows: () => [
+          {
+            path: "notes/held.md",
+            objectId: "held",
+            status: "ready",
+            document: {
+              binding: {
+                workspaceId: "owner",
+                mainVersionId: "main",
+                objectId: "held",
+                lineageClaimId: "b".repeat(64),
+                currentPath: "notes/held.md",
+                selectorPaths: ["notes/held.md"],
+                restoreFenceGeneration: 1,
+              },
+              relayDatabaseNamespace: "namespace",
+            },
+            historyHeld: { since: "2026-11-13T01:00:00.000Z", limitBytes: 10 },
+          },
+        ],
+      },
+    );
+    quarantineMock.read.mockResolvedValue([]);
+    let plan = "empty";
+    ownerDeliveryMock.pass.mockImplementation(async () => plan);
+    const passAgain = async (times: number) => {
+      for (let pass = 0; pass < times; pass++) {
+        const before = ownerDeliveryMock.pass.mock.calls.length;
+        f.engine.retryOwnerDelivery("owner");
+        await vi.waitFor(() =>
+          expect(ownerDeliveryMock.pass.mock.calls.length).toBeGreaterThan(before),
+        );
+      }
+    };
+    try {
+      expect(await f.engine.start()).toBe(true);
+      await passAgain(1);
+      await vi.waitFor(() =>
+        expect(f.engine.ownerLiveDeliveryReason("owner")).toBe("live-history-held"),
+      );
+      f.engine.noteOwnerLiveEditsPaused("owner", "notes/plan.md");
+      expect(f.engine.ownerLiveDeliveryReason("owner")).toBe("unsent-edits-limit");
+      plan = "acknowledged";
+      await passAgain(3);
+      expect(f.engine.ownerLiveDeliveryReason("owner")).toBe("unsent-edits-limit");
+      plan = "empty";
+      await passAgain(2);
+      await vi.waitFor(() =>
+        expect(f.engine.ownerLiveDeliveryReason("owner")).toBe("live-history-held"),
+      );
+      expect(f.engine.ownerLivePausedPaths("owner")).toEqual([]);
+    } finally {
+      credentials.abort();
+      await f.close();
+      ownerDeliveryMock.pass.mockReset();
+      quarantineMock.read.mockReset();
+    }
+  });
+
   it("keeps one connection for a shared note its owner has open, and passes wake it instead of delivering", async () => {
     const { f, credentials } = await quarantinedOwner([
       { path: "notes/plan.md", objectId: "object" },

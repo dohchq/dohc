@@ -572,6 +572,41 @@ describe("notice center", () => {
     expect(screen.getByTestId("notice-center")).toBeTruthy();
   });
 
+  // Proves this computer's own held History save says History is behind, once, beside any save that waits on the owner.
+  it("names a held History save on this computer as History behind, and not twice", async () => {
+    const user = userEvent.setup();
+    const pending = (originSeq: number, path: string, held: boolean) => ({
+      workspaceId: "workspace",
+      originId: "origin",
+      originSeq,
+      versionId: "main",
+      objectId: `object-${originSeq}`,
+      path,
+      ...(held ? { historyHeld: { limitBytes: 16_777_216 } } : {}),
+    });
+    const status = (reason?: SyncStatusResult["ownerLiveDeliveryReason"]) => ({
+      ...liveDeliveryStatus(reason ? "retrying" : "active", reason),
+      ownerAdmissionPending: [pending(1, "big.md", true), pending(2, "plain.md", false)],
+    });
+    const { rerender } = renderNotices({ syncStatus: status() });
+
+    await user.click(screen.getByTestId("notice-center-toggle"));
+    const held = screen.getByTestId("notice-owner-admission-pending-origin-1");
+    expect(held.textContent).toContain("History is behind on a note in this workspace");
+    expect(held.textContent).toContain("Your edits are kept. History catches up on its own.");
+    expect(held.textContent).not.toContain("Pending share");
+    expect(screen.getByTestId("notice-owner-admission-pending-origin-2").textContent).toContain(
+      "Saved locally · Pending share",
+    );
+
+    rerender(noticeElement({ syncStatus: status("live-history-held") }));
+    expect(screen.queryByTestId("notice-owner-admission-pending-origin-1")).toBeNull();
+    expect(screen.getByTestId("notice-owner-admission-pending-origin-2")).toBeTruthy();
+    expect(screen.getByTestId("notice-owner-live-delivery").textContent).toContain(
+      "History is behind on a note in this workspace",
+    );
+  });
+
   it("keeps a dismissal across a rename and announces a refusal after a new save", async () => {
     const user = userEvent.setup();
     const { rerender } = renderNotices({ syncStatus: declinedStatus(declined()) });

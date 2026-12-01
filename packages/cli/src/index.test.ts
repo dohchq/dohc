@@ -127,6 +127,13 @@ it("lists live documents with each state and reason, and pages with the list's c
         },
         movedTo: "notes/renamed.md",
       },
+      {
+        path: "behind.md",
+        objectId: "object-behind",
+        status: "ready",
+        canResume: false,
+        historyHeld: { since: "2026-11-13T01:00:00.000Z", limitBytes: 16_777_216 },
+      },
     ],
   };
   const request = vi.fn<(request: CliRequestWithoutToken) => Promise<unknown>>(async () => live);
@@ -144,6 +151,7 @@ it("lists live documents with each state and reason, and pages with the list's c
         "ended.md · not live",
         "start-failed.md · can't start · can resume",
         "renamed.md · moved to notes/renamed.md",
+        "behind.md · live · History behind since 2026-11-13T01:00:00.000Z",
         "More documents; use --cursor notes/old.md",
       ].join("\n") + "\n",
     stderr: "",
