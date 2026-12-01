@@ -2361,12 +2361,22 @@ export function SharingView(props: {
       : null;
   const sessionChangingRef = useRef(sessionChanging);
   sessionChangingRef.current = sessionChanging;
+  // Mount-only, so StrictMode's replay sets it again before any async work answers.
+  const mounted = useRef(false);
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+    };
+  }, []);
   const refresh = useCallback(async (): Promise<Refreshed> => {
-    if (sessionChangingRef.current) return null;
+    if (!mounted.current || sessionChangingRef.current) return null;
     const refreshed = await bridge()
       .requestAccessRefresh({ workspaceId, reason: "sharing-open" })
       .catch(() => undefined);
-    if (sessionChangingRef.current || refreshed?.status !== "paced") return null;
+    if (!mounted.current || sessionChangingRef.current || refreshed?.status !== "paced") {
+      return null;
+    }
     // One wait for both lists.
     return {
       checked: bridge()
@@ -2505,14 +2515,6 @@ export function SharingView(props: {
   // only the answer's yes or no is kept, never the link.
   const [invitations, setInvitations] = useState(false);
   const probed = useRef(false);
-  // Mount-only, so StrictMode's replay sets it again before the probe answers.
-  const mounted = useRef(false);
-  useEffect(() => {
-    mounted.current = true;
-    return () => {
-      mounted.current = false;
-    };
-  }, []);
   const grantedView = granted.view;
   useEffect(() => {
     if (sessionChanging || probed.current || grantedView.status !== "ready") return;

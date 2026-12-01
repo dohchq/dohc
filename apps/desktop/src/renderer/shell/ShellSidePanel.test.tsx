@@ -494,10 +494,10 @@ describe("instant sidebar tab switching", () => {
     }>();
     bridge.cloudStatus.mockReturnValue(statusGate.promise);
 
-    // Same-account transition start: keep visible rows and ask main for nothing
-    // while credentials rotate — including in-flight paced wait:true, Show more,
-    // reopening while status is "checking" or transiently workspaceSyncConnected:false,
-    // and the one-time browser invitation probe.
+    // Unmount Sharing while the initial paced refresh is still pending, then
+    // start same-account reauthentication and resolve the old paced refresh:
+    // the unmounted view must not send a follow-up wait:true request.
+    await user.click(screen.getByTestId("activity-explorer"));
     act(() => {
       for (const listener of [...sessionListeners]) {
         listener({ sessionKey: "account-a", phase: "changing" });
@@ -507,16 +507,15 @@ describe("instant sidebar tab switching", () => {
       pacedRefresh.resolve({ status: "paced" });
       await Promise.resolve();
     });
+    expect(requestAccessRefresh.mock.calls.length).toBe(refreshesBefore);
+
+    // Reopen during "checking": retained rows paint and no probe/read/Show more fires.
+    const probesBeforeReopen = getShareCopyDetails.mock.calls.length;
+    await user.click(screen.getByTestId("activity-sharing"));
     expect(within(panel).getByText("account-a-doc")).toBeTruthy();
     await user.click(within(panel).getByRole("button", { name: "Show more" }));
     expect(requestAccessRefresh.mock.calls.length).toBe(refreshesBefore);
     expect(listSharingAccess.mock.calls.length).toBe(readsBefore);
-
-    // Reopen during "checking": retained rows paint and no probe/read fires.
-    const probesBeforeReopen = getShareCopyDetails.mock.calls.length;
-    await user.click(screen.getByTestId("activity-explorer"));
-    await user.click(screen.getByTestId("activity-sharing"));
-    expect(within(panel).getByText("account-a-doc")).toBeTruthy();
     expect(getShareCopyDetails.mock.calls.length).toBe(probesBeforeReopen);
 
     // Mid-changing cloudStatus reports temporary workspaceSyncConnected: false:
