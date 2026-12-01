@@ -1436,7 +1436,7 @@ it("keeps an owner whose publishing is held from making an earlier version curre
   expect(f.storage.readAppPublication(ownRead(first)).ownerState).toBe("replaced");
 });
 
-it("withdraws the whole owner app even when targeted by a replaced version", () => {
+it("refuses a withdrawal that targets a replaced version and keeps the app", () => {
   const f = fixture();
   const first = f.storage.publishAppPublication(ownRequest()).publicationId;
   expect(phone(f, first, "a".repeat(32))("running")()).not.toBeNull();
@@ -1444,15 +1444,120 @@ it("withdraws the whole owner app even when targeted by a replaced version", () 
     .prepare("UPDATE sync_relay_app_publications SET owner_state='replaced' WHERE publication_id=?")
     .run(first);
   const second = f.storage.publishAppPublication(ownRequest("2".repeat(64), 20));
-  const withdrawn = f.storage.withdrawAppPublication({
-    ...ownRead(first),
-    expectedAuthorityRevision: 1,
-  });
-  expect(withdrawn.launchHashes).toEqual([digest("launch-running")]);
+  expect(() =>
+    f.storage.withdrawAppPublication({ ...ownRead(first), expectedAuthorityRevision: 1 }),
+  ).toThrow(expect.objectContaining({ code: "conflict" }));
+  expect(f.storage.readAppPublication(ownRead(first)).active).toBe(true);
   expect(f.storage.readAppPublication(ownRead(second.publicationId))).toMatchObject({
-    active: false,
+    active: true,
     ownerState: "current",
   });
+});
+
+it("keeps a newer pending version when a stale computer withdraws the older one", () => {
+  const f = fixture();
+  const first = f.storage.publishAppPublication(ownRequest()).publicationId;
+  const second = f.storage.publishAppPublication(ownRequest("2".repeat(64), 10, first));
+  f.raw
+    .prepare(
+      "UPDATE sync_relay_app_publications SET owner_state=CASE publication_id WHEN ? THEN 'current' ELSE 'pending' END",
+    )
+    .run(first);
+  expect(second.createdAtMs).toBe(10);
+  f.storage.withdrawAppPublication({ ...ownRead(first), expectedAuthorityRevision: 1 });
+  expect(f.storage.readAppPublication(ownRead(first)).active).toBe(false);
+  expect(f.storage.readAppPublication(ownRead(second.publicationId))).toMatchObject({
+    active: true,
+    ownerState: "pending",
+    authorityRevision: 1,
+  });
+  f.raw
+    .prepare("UPDATE sync_relay_app_publications SET active=1 WHERE publication_id=?")
+    .run(first);
+  const whole = f.storage.withdrawAppPublication({
+    ...ownRead(second.publicationId),
+    expectedAuthorityRevision: 1,
+  });
+  expect(whole.publication.active).toBe(false);
+  expect(f.storage.readAppPublication(ownRead(first)).active).toBe(false);
+});
+
+it("refuses an old withdrawal of a version restored after it was reclaimed", () => {
+  const f = fixture();
+  const first = f.storage.publishAppPublication(ownRequest()).publicationId;
+  const createdAtMs = f.storage.readAppPublication(ownRead(first)).createdAtMs;
+  const withdrawal = {
+    ...ownRead(first),
+    expectedAuthorityRevision: 1,
+    expectedCreatedAtMs: createdAtMs,
+  };
+  f.storage.withdrawAppPublication(withdrawal);
+  expect(f.storage.reclaimOwnerPublicationBatch(1000)).toBe(1);
+  expect(rowExists(f, first)).toBe(false);
+  const restored = f.storage.publishAppPublication(ownRequest("1".repeat(64), 2000));
+  expect(restored).toMatchObject({ publicationId: first, authorityRevision: 1, createdAtMs: 2000 });
+  expect(() => f.storage.withdrawAppPublication(withdrawal)).toThrow(
+    expect.objectContaining({ code: "conflict" }),
+  );
+  expect(f.storage.readAppPublication(ownRead(first)).active).toBe(true);
+  expect(
+    f.storage.withdrawAppPublication({ ...withdrawal, expectedCreatedAtMs: 2000 }).publication
+      .active,
+  ).toBe(false);
+});
+
+it("checks the withdrawal's creation time over HTTP", async () => {
+  const f = httpFixture();
+  await f.upload();
+  const { candidate } = ownRequest();
+  const published = await (
+    await f.http("w/app-publications", {
+      audience: "owner",
+      candidate,
+      expectedCurrentPublicationId: null,
+    })
+  ).json();
+  const path = `w/app-publications/${published.publicationId}/withdraw`;
+  for (const expectedCreatedAtMs of [-1, 1.5, "20", null])
+    expect((await f.http(path, { expectedAuthorityRevision: 1, expectedCreatedAtMs })).status).toBe(
+      400,
+    );
+  expect(
+    (await f.http(path, { expectedAuthorityRevision: 1, expectedCreatedAtMs: 19 })).status,
+  ).toBe(409);
+  const withdrawn = await f.http(path, { expectedAuthorityRevision: 1, expectedCreatedAtMs: 20 });
+  expect(withdrawn.status).toBe(200);
+  expect((await withdrawn.json()).active).toBe(false);
+});
+
+it("reclaims ended owner versions across workspaces in batches, keeping running and taken-down ones", () => {
+  const f = fixture();
+  const first = f.storage.publishAppPublication(ownRequest()).publicationId;
+  expect(phone(f, first, "a".repeat(32))("running")()).not.toBeNull();
+  const second = f.storage.publishAppPublication(ownRequest("2".repeat(64), 20, first));
+  const third = f.storage.publishAppPublication(ownRequest("3".repeat(64), 30, second.publicationId));
+  f.raw
+    .prepare(
+      "UPDATE sync_relay_app_publications SET owner_state='replaced' WHERE publication_id IN (?,?)",
+    )
+    .run(first, second.publicationId);
+  const plan = f.raw
+    .prepare(
+      "EXPLAIN QUERY PLAN SELECT publication_id FROM sync_relay_app_publications p WHERE audience='owner' AND (active=0 OR owner_state='replaced')",
+    )
+    .all()
+    .map((row) => String(row.detail));
+  expect(plan.join("\n")).toContain("idx_sync_relay_ended_owner_publications");
+  const kept = (id: string) => rowExists(f, id);
+  expect(f.storage.reclaimOwnerPublicationBatch(50)).toBe(1);
+  expect([kept(first), kept(second.publicationId), kept(third.publicationId)]).toEqual([
+    true,
+    false,
+    true,
+  ]);
+  f.storage.disableAppPublication({ publicationId: first, reason: "Malware", nowMs: 60 });
+  expect(f.storage.reclaimOwnerPublicationBatch(1000)).toBe(0);
+  expect(kept(first)).toBe(true);
 });
 
 it("refuses a grant whose publication is gone", () => {

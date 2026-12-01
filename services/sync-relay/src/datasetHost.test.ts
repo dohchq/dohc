@@ -3141,3 +3141,51 @@ it("keeps the current owner version current when it is sent again over a staged 
   );
   expect(owned).not.toContainEqual(expect.objectContaining({ publicationId: b }));
 });
+
+it("keeps the Collection binding token when the current owner version is activated again", async () => {
+  const f = await memberFixture();
+  const a = f.publishWith(
+    [
+      resolveAppDatasetCapability(
+        {
+          kind: "dataset",
+          datasetId: memberRevision.datasetId,
+          revision: 1,
+          revisionSha256: memberRevision.revisionSha256,
+          operationIds: [id(5)],
+        },
+        memberRevision,
+      ),
+    ],
+    "owner",
+  );
+  const desktop: AppBackendAuth = {
+    kind: "named",
+    workspaceId: "w",
+    userId: "owner",
+    device: "desktop",
+  };
+  const bind = (auth: AppBackendAuth = desktop) =>
+    f.host.bindPublication(auth, { workspaceId: "w", publicationId: a });
+  const token = () =>
+    f.storage.db
+      .prepare("SELECT token FROM dohc_dataset_bindings WHERE workspace_id='w' AND app_id=?")
+      .get(a)?.token;
+  expect(bind()).toEqual([memberRevision.datasetId]);
+  const first = token();
+  expect(first).toEqual(expect.any(String));
+  expect(bind()).toEqual([memberRevision.datasetId]);
+  expect(token()).toBe(first);
+  expect(() => bind({ ...desktop, agent: { depth: 1 } })).toThrow();
+  expect(token()).toBe(first);
+  f.storage.db
+    .prepare("DELETE FROM dohc_dataset_bindings WHERE workspace_id='w' AND app_id=?")
+    .run(a);
+  expect(bind()).toEqual([memberRevision.datasetId]);
+  expect(token()).toEqual(expect.any(String));
+  expect(token()).not.toBe(first);
+  f.storage.db
+    .prepare("UPDATE dohc_dataset_journals SET active=0 WHERE workspace_id='w' AND dataset_id=?")
+    .run(memberRevision.datasetId);
+  expect(() => bind()).toThrow(expect.objectContaining({ code: "conflict" }));
+});

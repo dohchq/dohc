@@ -123,6 +123,7 @@ export interface ReadAppPublicationInput {
 }
 export interface WithdrawAppPublicationInput extends Omit<ReadAppPublicationInput, "limits"> {
   expectedAuthorityRevision: number;
+  expectedCreatedAtMs?: number;
 }
 export interface ReactivateAppPublicationInput extends ReadAppPublicationInput {
   expectedAuthorityRevision: number;
@@ -521,6 +522,12 @@ export function activateOwnerPublication(
   placeOwnerPublication(storage, owner, String(row.app_root), publicationId, "current", nowMs);
 }
 
+const RECLAIMABLE_OWNER_PUBLICATION = `audience='owner' AND (active=0 OR owner_state='replaced')
+    AND (active=0 OR NOT EXISTS (SELECT 1 FROM sync_relay_phone_app_launches l
+      WHERE l.publication_id=p.publication_id AND l.authority_revision=p.authority_revision
+      AND l.launch_host IS NOT NULL AND l.expires_at_ms>?))
+    AND NOT EXISTS (SELECT 1 FROM sync_relay_app_publication_takedowns t WHERE t.publication_id=p.publication_id)`;
+
 /** The workspace's Owner Publications that are withdrawn, or replaced with no launch left, so their blobs can go. */
 export function reclaimableOwnerPublications(
   storage: StorageContext,
@@ -528,13 +535,29 @@ export function reclaimableOwnerPublications(
   nowMs: number,
 ): string[] {
   return storage.db
-    .prepare(`SELECT publication_id FROM sync_relay_app_publications p WHERE workspace_id=? AND audience='owner'
-    AND (active=0 OR owner_state='replaced' AND NOT EXISTS (SELECT 1 FROM sync_relay_phone_app_launches l
-      WHERE l.publication_id=p.publication_id AND l.authority_revision=p.authority_revision
-      AND l.launch_host IS NOT NULL AND l.expires_at_ms>?))
-    AND NOT EXISTS (SELECT 1 FROM sync_relay_app_publication_takedowns t WHERE t.publication_id=p.publication_id)`)
+    .prepare(
+      `SELECT publication_id FROM sync_relay_app_publications p WHERE workspace_id=? AND ${RECLAIMABLE_OWNER_PUBLICATION}`,
+    )
     .all(workspaceId, nowMs)
     .map((row) => String(row.publication_id));
+}
+
+/** Retires up to `limit` reclaimable Owner Publications across every workspace. Answers how many it retired. */
+export function reclaimOwnerPublicationBatch(
+  storage: StorageContext,
+  nowMs: number,
+  limit: number,
+): number {
+  return storage.tx(() => {
+    const ids = storage.db
+      .prepare(
+        `SELECT publication_id FROM sync_relay_app_publications p WHERE ${RECLAIMABLE_OWNER_PUBLICATION} LIMIT ?`,
+      )
+      .all(nowMs, limit)
+      .map((row) => String(row.publication_id));
+    for (const id of ids) retirePublication(storage, id);
+    return ids.length;
+  });
 }
 
 export function reclaimOwnerPublications(
@@ -730,11 +753,18 @@ export function withdrawAppPublication(
     )
       throw notFound();
     if (
+      input.expectedCreatedAtMs !== undefined &&
+      current.createdAtMs !== input.expectedCreatedAtMs
+    )
+      throw relayError("conflict", "Publication authority changed.");
+    if (
       row.audience === "owner" &&
       !current.active &&
       current.authorityRevision === input.expectedAuthorityRevision + 1
     )
       return { publication: current, launchHashes: [] };
+    if (current.active && current.ownerState === "replaced")
+      throw relayError("conflict", "A newer version of this app reached your phones first.");
     if (current.authorityRevision !== input.expectedAuthorityRevision)
       throw relayError("conflict", "Publication authority changed.");
     if (!current.active) return { publication: current, launchHashes: [] };
@@ -742,8 +772,9 @@ export function withdrawAppPublication(
       throw relayError("conflict", "Publication authority is exhausted.");
     const withdrawn = storage.db
       .prepare(`UPDATE sync_relay_app_publications SET active=0,authority_revision=authority_revision+1
-        WHERE active=1 AND workspace_id=? AND owner_user_id=? AND
-        (publication_id=? OR (audience='owner' AND app_root=?)) RETURNING publication_id`)
+        WHERE active=1 AND workspace_id=?1 AND owner_user_id=?2 AND (publication_id=?3 OR (audience='owner' AND app_root=?4
+        AND (created_at_ms,rowid)<(SELECT created_at_ms,rowid FROM sync_relay_app_publications WHERE publication_id=?3)))
+        RETURNING publication_id`)
       .all(input.workspaceId, input.ownerUserId, input.publicationId, row.app_root ?? null);
     const launchHashes =
       row.audience === "owner"

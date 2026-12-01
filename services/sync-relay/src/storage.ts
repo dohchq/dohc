@@ -1554,6 +1554,10 @@ class SqliteSyncRelayStorage implements SyncRelayStorage {
     return publicationStorage.listLinkAppPublications(this, input);
   }
 
+  reclaimOwnerPublicationBatch(nowMs: number) {
+    return publicationStorage.reclaimOwnerPublicationBatch(this, nowMs, 100);
+  }
+
   withdrawAppPublication(input: publicationStorage.WithdrawAppPublicationInput) {
     return publicationStorage.withdrawAppPublication(this, input);
   }
