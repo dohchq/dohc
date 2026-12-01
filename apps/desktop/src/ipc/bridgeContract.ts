@@ -594,8 +594,8 @@ export const OwnerLiveQuarantine = z
     incident: z.string().min(1).max(1024),
     // paused: waiting for the owner. retrying: the owner's Try again waits for
     // delivery. stopping: a Stop waits for the server to stop live editing.
-    // stopped-kept: a Stop finished but kept the queue. not-written: a Stop took
-    // the edits into the document but could not write them to the file.
+    // not-written: a Stop took the edits into the document but could not write
+    // them to the file.
     // copied: the server keeps them, and a recovery copy is on this computer.
     // cannot-write: as not-written, but dohc can only save a recovery copy.
     // unreadable: the engine on this computer refused to read the queue, for
@@ -604,7 +604,6 @@ export const OwnerLiveQuarantine = z
       "paused",
       "retrying",
       "stopping",
-      "stopped-kept",
       "not-written",
       "cannot-write",
       "copied",
@@ -694,10 +693,8 @@ export const OwnerLiveDocument = z
     movedTo: SAFE_RELATIVE_PATH.optional(),
     // A retired row's: its owner's Pause or Stop retired it. One the server released without either goes live again when its owner opens it.
     stopped: z.boolean().optional(),
-    deferredStop: z
-      .object({ unsentEdits: z.number().int().nonnegative().safe(), editable: z.boolean() })
-      .strict()
-      .optional(),
+    // The server answered this computer's Stop, which finishes once this computer has the server's last save.
+    stopping: z.literal(true).optional(),
     // The server refused this document's edits for good, and dohc keeps them where `storedOn` says.
     quarantine: OwnerLiveQuarantine.shape.recovery.optional(),
     earlier: OwnerLiveQuarantine.shape.earlier,

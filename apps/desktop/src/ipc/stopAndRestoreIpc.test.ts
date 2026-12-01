@@ -1637,7 +1637,7 @@ describe("a Stop's release before Stop and restore removes the page", () => {
       async () => {
         throw new Error("The file could not be written.");
       },
-      async () => ({ deferred: { reason: "behind" } }),
+      async () => ({ settlementReason: "markdown-write-held" }),
     ]) {
       const { watch, run } = released(release);
       await run();

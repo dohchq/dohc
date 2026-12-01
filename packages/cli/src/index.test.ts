@@ -87,7 +87,7 @@ it("lists live documents with each state and reason, and pages with the list's c
         status: "retired",
         canResume: true,
         stopped: true,
-        deferredStop: { unsentEdits: 1, editable: false },
+        stopping: true,
       },
       {
         path: "ended.md",
@@ -147,7 +147,7 @@ it("lists live documents with each state and reason, and pages with the list's c
         "held.md · can't resume",
         "long.md · history too long · can resume",
         "failing.md · can't start · server's reason engine-refused since 2026-11-13T01:00:00.000Z · can resume",
-        "old.md · stopped · can resume · Stop waits for 1 unsent edit",
+        "old.md · stopped · can resume · stopping on this computer",
         "ended.md · not live",
         "start-failed.md · can't start · can resume",
         "renamed.md · moved to notes/renamed.md",

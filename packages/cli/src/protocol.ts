@@ -2394,7 +2394,7 @@ const deleteRetainedCopiesResultSchema = z.discriminatedUnion("ok", [
 // on this computer or, for a document the server hosts, on the server
 // (`storedOn`). `recovery` is paused while they wait for the owner, retrying
 // while Try again waits for the server, stopping while a Stop waits for it,
-// stopped-kept or not-written after a Stop kept them, cannot-write once only
+// not-written after a Stop kept them, cannot-write once only
 // a recovery copy can return them, copied once a recovery copy of edits the
 // server keeps is saved, maybe by another of the owner's computers, and
 // unreadable while this computer's engine refuses to read them, for `reason`.
@@ -2416,7 +2416,6 @@ const liveKeptEditsResultSchema = z.discriminatedUnion("ok", [
               "paused",
               "retrying",
               "stopping",
-              "stopped-kept",
               "not-written",
               "cannot-write",
               "copied",
@@ -2495,7 +2494,8 @@ const liveStopResultSchema = z.discriminatedUnion("ok", [
 // The Live documents dialog's rows. status is the server's; reason says why a
 // document is not live; canResume says whether Resume can start it again.
 // stopped is false on a retired row the server released without its owner's
-// Pause or Stop. deferredStop is a Stop that waits for unsent edits. quarantine and the
+// Pause or Stop. stopping is a Stop the server answered that finishes on this computer
+// once it has the server's last save. quarantine and the
 // fields after it describe edits the server refused, as kept-edits does.
 const liveDocumentsResultSchema = z.discriminatedUnion("ok", [
   z
@@ -2523,16 +2523,12 @@ const liveDocumentsResultSchema = z.discriminatedUnion("ok", [
             record: LiveNoteRecord.optional(),
             movedTo: z.string().min(1).optional(),
             stopped: z.boolean().optional(),
-            deferredStop: z
-              .object({ unsentEdits: z.number().int().nonnegative().safe(), editable: z.boolean() })
-              .strict()
-              .optional(),
+            stopping: z.literal(true).optional(),
             quarantine: z
               .enum([
                 "paused",
                 "retrying",
                 "stopping",
-                "stopped-kept",
                 "not-written",
                 "cannot-write",
                 "copied",

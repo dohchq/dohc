@@ -51,7 +51,7 @@ import type { OwnerLiveDocumentActionDependencies } from "./relaySharesIpc";
 
 /**
  * Stop and restore removes the page next, so a release that left edits
- * outside the file counts as kept: deferred, with its Markdown write held,
+ * outside the file counts as kept: waiting, with its Markdown write held,
  * or failed after the server stopped live editing. A release that has not
  * run yet keeps the page until live editing stops.
  */
@@ -64,7 +64,7 @@ export function watchReleaseOutsideFile<Workspace>(
     if (args[1] !== "release") return ownerLiveStop(...args);
     try {
       const stop = await ownerLiveStop(...args);
-      if (stop?.deferred || stop?.settlementReason) outsideFile = true;
+      if (stop?.settlementReason) outsideFile = true;
       return stop;
     } catch (error) {
       if (isOwnerReleaseWaiting(error)) waiting = error;

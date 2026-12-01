@@ -258,12 +258,12 @@ impl ActorHandle {
                         journal_recovery_append_in_tx(tx,&key,path,ContentKind::Richdoc,update,actor,attribution,&preparations,outcome,now_ms).map(|_|())
                     }))?;
                     // A release that waits keeps its Stop and notice.
-                    if ends && row.deferred.is_none() {release::clear_in_tx(tx,&key)?;}
+                    if ends && row.state=="released" {release::clear_in_tx(tx,&key)?;}
                     Ok(vec![row])
                 },
                 _=>Err(OwnerOutboxError::InvalidInput("invalid Stop action")),
             });
-            if action=="release" && !matches!(&outcome,Ok(TxnOutcome::Committed(rows)) if rows.iter().all(|row|row.deferred.is_some())) {cache.remove(&key);}
+            if action=="release" && !matches!(&outcome,Ok(TxnOutcome::Committed(rows)) if rows.iter().all(|row|row.state=="requested")) {cache.remove(&key);}
             Ok(match outcome {Ok(TxnOutcome::Committed(rows))=>Ok(rows),Ok(TxnOutcome::Crashed{..})=>Err(OwnerOutboxError::Corrupt),Err(error)=>Err(error)})
         }).await
     }

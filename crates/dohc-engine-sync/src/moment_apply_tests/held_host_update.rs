@@ -392,17 +392,17 @@ fn stop(owner: &mut RestoreOwner, cut: i64) {
     else {
         panic!("Stop must commit")
     };
-    assert!(stop.deferred.is_none(), "the Stop releases the binding");
+    assert_eq!(stop.state, "released", "the Stop releases the binding");
     assert_eq!(
         owner.store.table_row_count("ydoc_owner_bindings").unwrap(),
         0
     );
 }
 
-/// The owner's Stop while the relay has not accepted an edit of the owner's,
-/// recorded with the feed behind: the Stop releases the note but keeps its
-/// binding until that edit is settled.
-fn deferred_stop(owner: &mut RestoreOwner) {
+/// The owner's Stop while the server holds a save this computer has not seen:
+/// the server answered, and the Stop waits with its binding until this
+/// computer catches up.
+fn waiting_stop(owner: &mut RestoreOwner) {
     use dohc_engine_collab::owner_outbox::{OwnerOutboxError, draft::append_draft_in_tx, release};
     use dohc_engine_storage::TxnOutcome;
     let observed = owner.observed.clone();
@@ -447,9 +447,10 @@ fn deferred_stop(owner: &mut RestoreOwner) {
     else {
         panic!("Stop must commit")
     };
-    assert!(
-        stop.deferred.is_some(),
-        "the Stop waits on the owner's unsent edit"
+    assert_eq!(
+        (stop.state.as_str(), stop.answered),
+        ("requested", true),
+        "the Stop waits for the server's last save"
     );
     assert_eq!(
         owner.store.table_row_count("ydoc_owner_bindings").unwrap(),
@@ -473,47 +474,21 @@ fn flagged(owner: &RestoreOwner) -> i64 {
 
 /// A Stop is recorded while the owner holds the host's update and its feed is
 /// behind, and it waits on the owner's unsent edit, so it keeps the binding.
-/// The Stop refuses the held update as on arrival: no hold exists under a
-/// released binding. A host update that arrives after it is refused at once,
-/// with no held row and nothing queued.
+/// A waiting Stop keeps its binding, so a held host update stays held for
+/// the release that finishes the Stop to decide.
 #[test]
-fn a_deferred_stop_refuses_a_host_update_at_once_and_queues_nothing() {
+fn a_waiting_stop_keeps_a_host_update_held() {
     let mut owner = restore_owner();
     let mut cache = WriterDocCache::new();
-    let [first, later] = host_edits(&owner, ["held at the Stop", "after the Stop"]);
+    let [first] = host_edits(&owner, ["held at the Stop"]);
     let update = host_update(&owner, 0, &first);
     assert_held(arrive(&mut owner, &mut cache, &update));
     apply_audit(&mut owner, 1, &digest_of(&update), 1);
-    deferred_stop(&mut owner);
-    assert!(held(&owner).is_empty(), "the Stop decided the hold");
-    assert_eq!(refused(&owner), [(0, LIVE_UNADMITTED_UPDATE.to_owned())]);
-    assert_eq!(rows_of(&owner, 0)["kept"], json!(digest_of(&update)));
-
-    let after = host_update(&owner, 2, &later);
-    assert!(matches!(
-        arrive(&mut owner, &mut cache, &after),
-        ApplyDisposition::Refused(refusal) if refusal.reason.message() == LIVE_UNADMITTED_UPDATE
-    ));
-    assert_eq!(
-        owner
-            .store
-            .table_row_count("ydoc_deferred_updates")
-            .unwrap(),
-        0,
-        "nothing is queued under the released binding"
-    );
-    assert_eq!(
-        refused(&owner),
-        [
-            (0, LIVE_UNADMITTED_UPDATE.to_owned()),
-            (2, LIVE_UNADMITTED_UPDATE.to_owned())
-        ]
-    );
-    let record = record_of(&owner, 2);
-    assert_eq!(record["rows"]["disposition"], "refused");
-    assert_eq!(record["rows"]["kept"], json!(digest_of(&after)));
-    let text = record["text"].as_str().unwrap();
-    assert!(!text.contains("held at the Stop") && !text.contains("after the Stop"));
+    let before = held(&owner);
+    assert!(!before.is_empty());
+    waiting_stop(&mut owner);
+    assert_eq!(held(&owner), before, "the waiting Stop decides no hold");
+    assert!(refused(&owner).is_empty());
 }
 
 fn bind(

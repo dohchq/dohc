@@ -175,8 +175,8 @@ const QUEUE_REFUSALS = new Set(["INVALID_PARAMS", "INTERNAL"]);
 /**
  * paused: waiting for the owner. retrying: the owner's Try again waits for
  * delivery. stopping: a Stop waits for the server to stop live editing.
- * stopped-kept: the Stop finished but kept the queue. not-written: the Stop
- * took the edits into the document but could not write its file.
+ * not-written: the Stop took the edits into the document but could not write
+ * its file.
  * cannot-write: as not-written, but the engine no longer holds that release,
  * so only Save recovery copy remains. unreadable: the engine refused to read
  * the queue's head, so only reading it again can act on it.
@@ -185,7 +185,6 @@ export type OwnerLiveRecovery =
   | "paused"
   | "retrying"
   | "stopping"
-  | "stopped-kept"
   | "not-written"
   | "cannot-write"
   | "unreadable";
@@ -347,13 +346,11 @@ export async function readOwnerLiveQuarantines(
           binding: head.binding,
           headDeliveryId: head.headDeliveryId,
           recovery:
-            stop?.state === "released" && stop.deferred
-              ? "stopped-kept"
-              : stop && (stop.state === "requested" || stop.retirementOwed)
-                ? "stopping"
-                : head.retryDeliveryId === head.headDeliveryId
-                  ? "retrying"
-                  : "paused",
+            stop && (stop.state === "requested" || stop.retirementOwed)
+              ? "stopping"
+              : head.retryDeliveryId === head.headDeliveryId
+                ? "retrying"
+                : "paused",
         });
       }
       after = page.next;

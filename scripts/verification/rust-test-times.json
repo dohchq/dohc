@@ -171,7 +171,7 @@
     "dohc-engine-runtime::integration owner_publication::held_proof::the_actor_answers_other_work_while_a_held_proof_runs": 3.15,
     "dohc-engine-runtime::integration owner_publication::refused_publications_after_a_handover_keep_the_cut_across_a_restart": 8.334,
     "dohc-engine-runtime::integration owner_publication::released_namespaces::input_fed_from_a_released_namespace_never_replaces_a_current_activations_state": 10.928,
-    "dohc-engine-runtime::integration owner_publication::stop_defers_a_lost_accepted_receipt_without_double_history": 2.4,
+    "dohc-engine-runtime::integration owner_publication::stop_after_a_lost_receipt_credits_each_edit_once": 2.4,
     "dohc-engine-runtime::integration owner_publication::stop_release_is_atomic_at_both_commit_faults_and_survives_restart": 5.249,
     "dohc-engine-runtime::integration owner_publication::stop_releases_a_refused_queue_of_any_size_and_the_note_saves_again": 3.628,
     "dohc-engine-runtime::integration owner_publication::stop_releases_current_owner_edits_with_credit_and_preserves_remote_edits": 2.441,

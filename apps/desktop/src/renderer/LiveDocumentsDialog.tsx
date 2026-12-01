@@ -45,13 +45,13 @@ export type LiveDocumentRow = {
   canResume: boolean;
   /** A retired row's: its owner's Pause or Stop retired it, not the server. */
   stopped?: boolean;
-  deferredStop?: { unsentEdits: number; editable: boolean };
+  /** The server answered this computer's Stop, which finishes once this computer has the server's last save. */
+  stopping?: true;
   /** The server refused this document's edits for good, and dohc keeps them where `storedOn` says. */
   quarantine?:
     | "paused"
     | "retrying"
     | "stopping"
-    | "stopped-kept"
     | "not-written"
     | "cannot-write"
     | "copied"
@@ -130,6 +130,8 @@ export type LiveDocumentsDialogProps = {
   ) => void;
   /** The Stop still running from this or an earlier opening, kept by the shell. */
   stopRunning?: RefObject<LiveDocumentStopRunning | null>;
+  /** Counts Stops that finished outside the dialog, so an open list shows them. */
+  stopsFinished?: number;
   /** The row a notice opened this dialog for. */
   reveal?: string;
   /** Writes the kept edits a row shows next to its file, settling when the save ends. The shell reports the result. */
@@ -251,6 +253,7 @@ function statusLabel(row: LiveDocumentRow): string {
           ...(row.earlier ? { earlier: true } : {}),
         });
   if (kept !== null) return kept;
+  if (row.stopping) return "Stopping";
   if (row.movedTo) return `Moved to ${row.movedTo}`;
   if (row.reason === "document-unavailable") return "File moved or removed";
   if (row.reason === "workspace-changed") return "Workspace changed";
@@ -295,35 +298,13 @@ function statusTone(row: LiveDocumentRow): string {
 function canStop(row: LiveDocumentRow): boolean {
   return (
     !row.saveOnly &&
-    row.status !== "retired" &&
-    !row.deferredStop &&
+    (row.status !== "retired" || row.stopping === true) &&
     row.reason !== "session-host-diverged"
   );
 }
 
 function canResume(row: LiveDocumentRow): boolean {
   return !row.saveOnly && row.canResume;
-}
-
-// A Resume finishes a deferred Stop, but not one on a diverged server copy or a withheld conflict parent.
-function deferredStopNote(
-  row: LiveDocumentRow,
-  stop: NonNullable<LiveDocumentRow["deferredStop"]>,
-): string {
-  const one = stop.unsentEdits === 1;
-  const unsent =
-    stop.unsentEdits === 0
-      ? ""
-      : `${stop.unsentEdits} unsent ${one ? "edit remains" : "edits remain"} on this computer. `;
-  const resume =
-    row.reason === "session-host-diverged" ||
-    row.reason === "conflict-parent-withheld" ||
-    row.reason === "note-format-off"
-      ? ""
-      : stop.unsentEdits === 0
-        ? "Resume live editing to finish syncing. "
-        : `Resume live editing to try sending ${one ? "it" : "them"}. `;
-  return `${row.status === "ready" ? "Live editing resumed. " : "Live editing stopped. "}${unsent}${resume}${stop.editable ? "You can keep editing." : "Editing is paused."}`;
 }
 
 // Edits the server refused: where they are, and the one way back that always works.
@@ -356,8 +337,6 @@ function quarantineNote(row: LiveDocumentRow): string | null {
       return "dohc is sending your kept edits to the server once more.";
     case "stopping":
       return "dohc is waiting for the server to stop live editing. Your unsent edits stay on this computer.";
-    case "stopped-kept":
-      return "Live editing stopped. dohc kept your unsent edits, but could not write them to your file. Save a recovery copy to get them back.";
     case "not-written":
       return "When live editing stopped, dohc kept your unsent edits but could not write them to your file. Save a recovery copy to get them back.";
     case "cannot-write":
@@ -439,6 +418,7 @@ export function LiveDocumentsDialog({
   onStopped,
   onStopPending,
   stopRunning,
+  stopsFinished,
   reveal,
   saveRecoveryCopy,
   readKeptEdits,
@@ -461,6 +441,8 @@ export function LiveDocumentsDialog({
   const [shownWorkspaceId, setShownWorkspaceId] = useState(workspaceId);
   const request = useRequestSequence([workspaceId]);
   const running = useRef(false);
+  // The opening's own first read shows every Stop that finished before it.
+  const shownStopsFinished = useRef(stopsFinished);
   const pendingRetry = useRef<(() => boolean) | null>(null);
   // Bumped whenever the list is replaced or a document changes, so a retry can
   // tell "the failure the user is looking at" from one they have overtaken.
@@ -771,6 +753,17 @@ export function LiveDocumentsDialog({
     };
   }, [workspaceId]);
 
+  useEffect(() => {
+    if (stopsFinished === shownStopsFinished.current) return;
+    shownStopsFinished.current = stopsFinished;
+    const reload = (): boolean => {
+      if (running.current) pendingRetry.current ??= reload;
+      else perform({ kind: "reload" });
+      return true;
+    };
+    reload();
+  }, [stopsFinished]);
+
   useLayoutEffect(() => {
     if (busy !== null || focusStopRetry.current === null) return;
     const row = [
@@ -957,7 +950,14 @@ export function LiveDocumentsDialog({
                     }
                     aria-label={`${pendingStops.has(row.objectId) ? "Try again to stop" : "Stop"} live editing for ${row.path}`}
                     onClick={() =>
-                      perform({ kind: "stop", path: row.path, objectId: row.objectId })
+                      perform({
+                        kind: "stop",
+                        path: row.path,
+                        objectId: row.objectId,
+                        ...(row.stopping
+                          ? { again: { objectId: row.objectId, recovery: "stopping" } }
+                          : {}),
+                      })
                     }
                   >
                     {pendingStops.has(row.objectId) ? "Try again" : "Stop live editing"}
@@ -1074,9 +1074,9 @@ export function LiveDocumentsDialog({
                     split it, then open it in dohc.
                   </p>
                 ) : null}
-                {/* A Resume retries the edit. One that would remove live work stays held. A deferred Stop's note already offers Resume. */}
+                {/* A Resume retries the edit. One that would remove live work stays held. A Stop waiting here has its own note. */}
                 {row.reason === "live-edit-unadmitted" &&
-                !row.deferredStop &&
+                !row.stopping &&
                 !pendingStops.has(row.objectId) &&
                 !(busy?.kind === "stop" && busy.objectId === row.objectId) ? (
                   <p className="m-0 basis-full text-[12px] text-muted">
@@ -1205,9 +1205,10 @@ export function LiveDocumentsDialog({
                   <p className="m-0 basis-full text-[12px] text-muted">{quarantineNote(row)}</p>
                 ) : !pendingStops.has(row.objectId) &&
                   !(busy?.kind === "stop" && busy.objectId === row.objectId && !row.saveOnly) &&
-                  row.deferredStop ? (
+                  row.stopping ? (
                   <p className="m-0 basis-full text-[12px] text-muted">
-                    {deferredStopNote(row, row.deferredStop)}
+                    Live editing stopped on the server. dohc finishes stopping it on this computer
+                    when it gets the server's last edits.
                   </p>
                 ) : null}
               </li>

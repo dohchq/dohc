@@ -32,6 +32,7 @@ import { EngineRelayClient } from "./engineRelayClient";
 import { createWorkspaceAuthorityOwner } from "./workspaceAuthorityOwner";
 import type { RegistryEntry } from "./registryStore";
 import { deferred } from "../testing/deferred";
+import { OwnerJournalPending } from "./ownerJournal";
 import { createTestScratch } from "./testTemp";
 import { localStateDir } from "./workspaceLocalState";
 import {
@@ -604,8 +605,8 @@ const stopMethods = (methods: string[]) =>
   methods.filter(
     (method) => method.startsWith("ydoc.ownerStop.") && method !== "ydoc.ownerStop.list",
   );
-const listedStop = (stop: { state: string; retirementOwed: boolean; deferred?: unknown }) =>
-  stop.state === "requested" || stop.retirementOwed || stop.deferred !== undefined;
+const listedStop = (stop: { state: string; retirementOwed: boolean }) =>
+  stop.state === "requested" || stop.retirementOwed;
 /**
  * A Stop's record of refused edits it could not write, from queue "outbox"
  * at head "delivery", with its stored package, in a real file. The engine's
@@ -2087,6 +2088,211 @@ describe("server owner peer lifecycle", () => {
       quarantineMock.queue.mockReset();
     }
   });
+
+  it("waits, and does not end the Stop, when the engine's release is still behind the server's last save", async () => {
+    const { f, credentials, binding, workspace } = await quarantinedOwner([]);
+    quarantineMock.read.mockResolvedValue([]);
+    f.client.respond = async (request) => ({
+      id: request.id,
+      result:
+        request.method === "ydoc.ownerStop.release"
+          ? {
+              stops: [
+                {
+                  ...releasedStop,
+                  binding,
+                  state: "requested",
+                  answered: true,
+                  materialized: false,
+                },
+              ],
+            }
+          : request.method === "workspace.open"
+            ? { workspace: "workspace-handle", localStateReady: true }
+            : request.method === "ydoc.ownerStop.list"
+              ? { stops: [] }
+              : request.method === "engine.ping"
+                ? { ok: true }
+                : null,
+    });
+    try {
+      expect(await f.engine.start()).toBe(true);
+      const owner = await workspace();
+      await expect(
+        f.engine.releaseOwnerLiveStop(
+          { ...owner, kind: "personal", mode: "local-first" },
+          binding,
+          9,
+        ),
+      ).rejects.toBeInstanceOf(OwnerJournalPending);
+      expect(f.client.requests.map((request) => request.method)).toContain(
+        "ydoc.ownerStop.release",
+      );
+      expect(f.unwritten).toEqual([]);
+    } finally {
+      credentials.abort();
+      await f.close();
+      quarantineMock.read.mockReset();
+    }
+  });
+
+  it("clears a Stop's failure notice when the waiting Stop finishes in a later pass", async () => {
+    const { f, credentials, binding } = await quarantinedOwner([]);
+    quarantineMock.read.mockResolvedValue([]);
+    let failRelease = true,
+      answered = false,
+      released = false;
+    const draft = {
+      binding,
+      relayDatabaseNamespace: "namespace",
+      revision: 1,
+      acceptedCursor: 0,
+      nativeHeadSequence: 0,
+      nativeUnsettled: false,
+      outboxId: null,
+      pendingBytes: 0,
+      state: null,
+    };
+    f.client.respond = async (request) => {
+      if (request.method === "ydoc.ownerStop.release") {
+        if (failRelease) throw new Error("dohc could not write the file.");
+        const state = answered ? "released" : "requested";
+        released = answered;
+        answered = true;
+        return {
+          id: request.id,
+          result: {
+            stops: [
+              {
+                ...releasedStop,
+                binding,
+                state,
+                materialized: false,
+                ...(state === "requested" ? { answered: true } : {}),
+              },
+            ],
+          },
+        };
+      }
+      const owed = { ...releasedStop, binding, state: "requested", retirementOwed: true };
+      return {
+        id: request.id,
+        result:
+          request.method === "ydoc.ownerStop.list"
+            ? {
+                stops: released
+                  ? []
+                  : [answered ? { ...releasedStop, binding, state: "requested", answered } : owed],
+              }
+            : request.method === "ydoc.ownerStop.request"
+              ? { stops: [owed] }
+              : request.method === "workspace.open"
+                ? { workspace: "workspace-handle", localStateReady: true }
+                : request.method === "engine.ping"
+                  ? { ok: true }
+                  : null,
+      };
+    };
+    const drafts = vi
+      .spyOn(EngineClient.prototype, "ownerYDocListDrafts")
+      .mockImplementation(async () => ({
+        drafts: answered && !released ? [draft] : [],
+        next: null,
+      }));
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      expect(await f.engine.start()).toBe(true);
+      await vi.waitFor(() => expect(f.engine.ownerLiveStopFailures("owner")).toHaveLength(1));
+      failRelease = false;
+      f.engine.retryOwnerDelivery("owner");
+      await vi.waitFor(() => expect(released).toBe(true));
+      await vi.waitFor(() => expect(f.engine.ownerLiveStopFailures("owner")).toEqual([]));
+    } finally {
+      drafts.mockRestore();
+      credentials.abort();
+      await f.close();
+      quarantineMock.read.mockReset();
+    }
+  });
+
+  it.each([false, true])(
+    "records the server's answer, logs the failure, and waits with its edits in their queue, when the server's saves can't be read (record not removable: %s)",
+    async (stuck) => {
+      const { f, credentials, binding, workspace } = await quarantinedOwner([]);
+      const logged = vi.spyOn(console, "error").mockImplementation(() => undefined);
+      const full = new Error("ENOSPC: no space left on device");
+      if (stuck) f.dependencies.ownerLiveReleases.remove = async () => Promise.reject(full);
+      quarantineMock.read.mockResolvedValue([
+        {
+          objectId: "object",
+          path: "notes/plan.md",
+          reason: "invalid-update",
+          outboxId: "outbox",
+          binding,
+          headDeliveryId: "delivery",
+          recovery: "stopping",
+        },
+      ]);
+      quarantineMock.queue.mockResolvedValue(recoveryQueue(binding).queue);
+      const unreadable = new Error("The server's saves could not be read.");
+      journalMock.catchUp.mockRejectedValueOnce(unreadable);
+      f.client.respond = async (request) => ({
+        id: request.id,
+        result:
+          request.method === "ydoc.ownerStop.release"
+            ? {
+                stops: [
+                  {
+                    ...releasedStop,
+                    binding,
+                    state: "requested",
+                    answered: true,
+                    materialized: false,
+                  },
+                ],
+              }
+            : request.method === "ydoc.ownerStop.list"
+              ? { stops: [{ ...releasedStop, binding, state: "requested", retirementOwed: true }] }
+              : request.method === "workspace.open"
+                ? { workspace: "workspace-handle", localStateReady: true }
+                : request.method === "engine.ping"
+                  ? { ok: true }
+                  : null,
+      });
+      try {
+        expect(await f.engine.start()).toBe(true);
+        const owner = await workspace();
+        await expect(
+          f.engine.releaseOwnerLiveStop(
+            { ...owner, kind: "personal", mode: "local-first" },
+            binding,
+            9,
+          ),
+        ).rejects.toBeInstanceOf(OwnerJournalPending);
+        expect(
+          f.client.requests.find((request) => request.method === "ydoc.ownerStop.release")?.params,
+        ).toMatchObject({ keptSnapshot: expect.any(String) });
+        // The edits stay in their queue, whose row speaks for them; a record would outlive a Resume.
+        expect(f.unwritten).toHaveLength(stuck ? 1 : 0);
+        if (stuck)
+          expect(logged).toHaveBeenCalledWith(
+            "[desktop] owner kept-edits record cleanup failed:",
+            binding.objectId,
+            full,
+          );
+        expect(logged).toHaveBeenCalledWith(
+          "[desktop] owner journal catch-up failed:",
+          binding.objectId,
+          unreadable,
+        );
+      } finally {
+        logged.mockRestore();
+        credentials.abort();
+        await f.close();
+        quarantineMock.read.mockReset();
+      }
+    },
+  );
 
   it("refuses a release and a save of a queue the engine cannot read, keeps its row, and reads it again on Try again", async () => {
     const { f, credentials, binding, workspace } = await quarantinedOwner([]);

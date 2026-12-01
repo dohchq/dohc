@@ -13,7 +13,6 @@ const STATES = {
   retrying: { holds: true, label: "Trying again" },
   stopping: { holds: true, label: "Stopping" },
   unreadable: { holds: true, label: "Can't read edits" },
-  "stopped-kept": { holds: false, label: "Stopped" },
   // The note's own row says whether it is live now.
   "not-written": { holds: false, label: null },
   "cannot-write": { holds: false, label: null },

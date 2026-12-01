@@ -944,7 +944,7 @@ const DOCUMENT_VERBS = {
       "reason says why a document is not live. canResume is true when resume can start it again.",
       ...Object.entries(LIVE_DOCUMENT_REASON_STEPS).map(([reason, step]) => `${reason}: ${step}`),
       "historyHeld is on a ready document whose History is behind. The server keeps its edits, and History catches up on its own. limitBytes is the server's read limit it is over.",
-      "deferredStop is a Stop that waits for unsentEdits to reach the server. editable says whether the document still takes edits.",
+      "stopping is true on a document the server stopped that this computer finishes stopping once it has the server's last edits.",
       "quarantine is the recovery of edits the server refused, as kept-edits lists them. stopping means a Stop waits for the server.",
       "Pass nextCursor as --cursor until it is null.",
     ],

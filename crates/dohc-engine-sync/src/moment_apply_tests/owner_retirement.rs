@@ -386,7 +386,7 @@ fn a_restore_successor_another_lineage_or_a_revived_page_is_evaluated_again() {
 }
 
 #[test]
-fn retiring_a_page_whose_stop_was_deferred_closes_its_generation() {
+fn retiring_a_page_whose_stop_waits_closes_its_generation() {
     let mut owner = restore_owner();
     let unsent = append(&mut owner, "unsent", "unsent edit");
     let binding = owner.observed.binding.clone();
@@ -409,9 +409,10 @@ fn retiring_a_page_whose_stop_was_deferred_closes_its_generation() {
     else {
         panic!("Stop must commit")
     };
-    assert!(
-        stop.deferred.is_some(),
-        "the Stop waits on an edit the relay has not accepted"
+    assert_eq!(
+        (stop.state.as_str(), stop.answered),
+        ("requested", true),
+        "the Stop waits for the server's last save"
     );
     retire(&mut owner.store).unwrap();
     assert_eq!(count(&owner.store, "owner_live_stops"), 0);

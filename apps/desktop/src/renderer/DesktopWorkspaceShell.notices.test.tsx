@@ -154,7 +154,7 @@ describe("edits the server refused", () => {
   it("saves a recovery copy from the notice, opens it, and keeps the notice", async () => {
     const bridge = makeBridge(Promise.resolve(null));
     bridge.getSyncStatus = vi.fn(async () =>
-      quarantined({ ...quarantine, recovery: "stopped-kept" }),
+      quarantined({ ...quarantine, recovery: "not-written" }),
     );
     const saving = deferred<SaveOwnerLiveRecoveryCopyResult>();
     bridge.saveOwnerLiveRecoveryCopy = vi.fn(() => saving.promise);
@@ -189,7 +189,7 @@ describe("edits the server refused", () => {
     await user.click(screen.getByTestId("notice-center-toggle"));
     expect(
       within(await screen.findByTestId("notice-center")).getByText(
-        "Live editing stopped for notes/plan.md",
+        "Edits not written to notes/plan.md",
       ),
     ).toBeTruthy();
     expect(bridge.stopOwnerLiveDocument).not.toHaveBeenCalled();
@@ -198,7 +198,7 @@ describe("edits the server refused", () => {
   it("keeps a row naming the saved package, with its path to copy, when no readable copy can be made", async () => {
     const bridge = makeBridge(Promise.resolve(null));
     bridge.getSyncStatus = vi.fn(async () =>
-      quarantined({ ...quarantine, recovery: "stopped-kept" }),
+      quarantined({ ...quarantine, recovery: "not-written" }),
     );
     const packagePath = ".dohc/local/live-recovery/notes/plan (recovered).dohc-recovery.json";
     bridge.saveOwnerLiveRecoveryCopy = vi.fn(async () => ({

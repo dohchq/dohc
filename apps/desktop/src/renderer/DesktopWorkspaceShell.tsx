@@ -932,6 +932,7 @@ function WorkspaceShell(props: {
   const [liveDocumentsReveal, setLiveDocumentsReveal] = useState<string | null>(null);
   // The list's Stop until it answers, so the list shows it again after a reopen.
   const liveStopRunning = useRef<LiveDocumentStopRunning | null>(null);
+  const [liveStopsFinished, setLiveStopsFinished] = useState(0);
   const openLiveDocuments = useCallback((id: string, reveal: string | null = null) => {
     setLiveDocumentsReveal(reveal);
     setLiveDocumentsWorkspaceId(id);
@@ -3363,18 +3364,6 @@ function WorkspaceShell(props: {
           title: `Edits not written to ${row.path}`,
           message:
             "When live editing stopped, dohc kept your unsent edits but could not finish writing them to your file. Save a recovery copy to get them back.",
-          details,
-          action: save,
-          target,
-          identity,
-        });
-        continue;
-      }
-      if (row.recovery === "stopped-kept") {
-        reportShellFailure({
-          title: `Live editing stopped for ${row.path}`,
-          message:
-            "dohc kept your unsent edits, but could not write them to your file. Save a recovery copy to get them back.",
           details,
           action: save,
           target,
@@ -6928,6 +6917,7 @@ function WorkspaceShell(props: {
       ) {
         clearIdentity(`live-stop-edits-pending:${event.liveDocumentStopped}`);
         clearIdentity(`live-stop-waiting:${workspaceId}:${event.liveDocumentStopped}`);
+        setLiveStopsFinished((count) => count + 1);
       }
       const paths = event.workspaceId === workspaceId ? event.paths : undefined;
       if (
@@ -11436,6 +11426,7 @@ function WorkspaceShell(props: {
                             onStopped={liveDocumentStopped}
                             onStopPending={reportPendingLiveStop}
                             stopRunning={liveStopRunning}
+                            stopsFinished={liveStopsFinished}
                             saveRecoveryCopy={saveLiveRecoveryCopyFromDialog}
                             readKeptEdits={readKeptEdits}
                             makeCopy={makeLiveCopy}

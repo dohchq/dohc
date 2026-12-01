@@ -344,7 +344,7 @@ export function createOwnerLiveDocumentActions<
   const keptEditsOf = (
     released: OwnerLiveStop | undefined,
   ): StopOwnerLiveDocumentResult["keptEdits"] =>
-    released?.materialized === true && !released.deferred ? "recovered" : "kept";
+    released?.materialized === true ? "recovered" : "kept";
   // The server's live document list, as one owner request.
   const liveHost = async (
     operation: Operation,
@@ -870,7 +870,7 @@ export function createOwnerLiveDocumentActions<
   ) => {
     const owed = new Set(
       localStops
-        .filter((stop) => stop.state === "requested" || stop.retirementOwed || stop.deferred)
+        .filter((stop) => stop.state === "requested" || stop.retirementOwed)
         .map((stop) => stop.document.objectId),
     );
     try {
@@ -941,7 +941,6 @@ export function createOwnerLiveDocumentActions<
             { ...document, canResume: ownerLiveDocumentCanResume({ ...document, actions }) },
           ]),
         );
-        // A deferred Stop finishes through Resume, unless the server's copy diverged: then Resume cannot work.
         const quarantines = dependencies.ownerLiveQuarantines(operation.workspace);
         const pauses = dependencies.ownerLivePauses?.(operation.workspace) ?? [];
         const notStarted = [...documents.values()].filter(
@@ -957,16 +956,14 @@ export function createOwnerLiveDocumentActions<
         });
         for (const row of documents.values()) {
           // Each row speaks for the server's document, never for another that had or has its path.
-          const deferred = localStops.find(
-            (stop) => stop.document.objectId === row.objectId,
-          )?.deferred;
           const startable =
             (!row.movedTo || row.canResume) &&
             row.reason !== "session-host-diverged" &&
             row.reason !== "conflict-parent-withheld" &&
             row.reason !== "note-format-off" &&
             row.reason !== "live-document-too-large";
-          if (deferred) Object.assign(row, { deferredStop: deferred, canResume: startable });
+          if (localStops.some((stop) => stop.document.objectId === row.objectId && stop.answered))
+            Object.assign(row, { stopping: true });
           // A note the server paused stays enrolled until Resume ends its pause.
           // Resume of an ended pause starts nothing, so only it ignores the server's copy.
           const pause = pauses.find((candidate) => candidate.objectId === row.objectId);

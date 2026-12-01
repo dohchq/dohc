@@ -370,24 +370,25 @@ describe("sync before live hosting", () => {
 });
 
 describe("owner live document enrollment", () => {
-  // Proves: a deferred Stop offers Resume on a document whose server copy
-  // is missing an owner edit, or whose history is too long to check, since a
-  // Resume tries it again, but not on one whose conflict parent is withheld.
-  it.each([
-    ["live-edit-unadmitted", true],
-    ["live-history-over-budget", true],
-    ["conflict-parent-withheld", false],
-    ["note-format-off", false],
-  ] as const)("offers Resume for a deferred Stop with %s: %s", async (reason, canResume) => {
+  it("lists a Stop the server answered as stopping on this computer", async () => {
     const h = harness();
+    const binding = {
+      workspaceId,
+      mainVersionId: "main",
+      objectId: "object",
+      lineageClaimId: "a".repeat(64),
+      currentPath: "edited.md",
+      selectorPaths: ["edited.md"],
+      restoreFenceGeneration: 0,
+    };
     h.localStops.mockResolvedValue([
       {
-        state: "released",
-        binding: null,
+        state: "requested",
+        binding,
         document: { mainVersionId: "main", objectId: "object", currentPath: "edited.md" },
         retirementOwed: false,
         relayDatabaseNamespace: "relay",
-        deferred: { unsentEdits: 1, editable: true },
+        answered: true,
       },
     ]);
     h.request.mockImplementation(async (_credentials, path) =>
@@ -395,24 +396,12 @@ describe("owner live document enrollment", () => {
         ? { ok: true, documents: [], nextCursor: null }
         : {
             ok: true,
-            documents: [{ path: "edited.md", objectId: "object", status: "unavailable", reason }],
+            documents: [{ path: "edited.md", objectId: "object", status: "unavailable" }],
           },
     );
     await expect(
       h.invoke(relayShareOperations.listOwnerLiveDocuments.channel, { workspaceId }),
-    ).resolves.toEqual({
-      documents: [
-        {
-          path: "edited.md",
-          objectId: "object",
-          status: "unavailable",
-          reason,
-          canResume,
-          deferredStop: { unsentEdits: 1, editable: true },
-        },
-      ],
-      nextCursor: null,
-    });
+    ).resolves.toMatchObject({ documents: [expect.objectContaining({ stopping: true })] });
   });
   const refusal = {
     shareId: "share",
@@ -813,11 +802,7 @@ describe("owner live document enrollment", () => {
 
   describe("edits the server refused", () => {
     const released =
-      (
-        deferred?: { unsentEdits: number; editable: boolean },
-        materialized = true,
-        requested: "requested" | "released" = "requested",
-      ) =>
+      (materialized = true, requested: "requested" | "released" = "requested") =>
       async (...[, action, path]: Parameters<Dependencies["ownerLiveStop"]>) =>
         action === "request"
           ? {
@@ -850,7 +835,6 @@ describe("owner live document enrollment", () => {
                 restoreFenceGeneration: 0,
               },
               materialized,
-              ...(deferred ? { deferred } : {}),
             };
 
     it("writes the file again from the unwritten release alone, and never starts a new Stop", async () => {
@@ -858,7 +842,7 @@ describe("owner live document enrollment", () => {
       h.unwrittenOwnerLiveReleases.mockResolvedValue([
         { objectId: "object", path: "old name.md", retry: true },
       ]);
-      const settled = await released(undefined, true)(h.workspace, "release", "live.md");
+      const settled = await released(true)(h.workspace, "release", "live.md");
       h.retryOwnerLiveRelease
         .mockResolvedValueOnce(settled)
         .mockResolvedValueOnce({ ...settled!, materialized: false })

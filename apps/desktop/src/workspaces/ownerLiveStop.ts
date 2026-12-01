@@ -118,10 +118,12 @@ export async function reconcileOwnerLiveStops(options: {
 
 /**
  * Releases each note this computer owns that the server no longer hosts and
- * retired without a Stop, as when its last link ended. Its saves through the
- * server's last one go into the file, and nothing asks the server to Stop it.
- * The release ends the Stop with it, so sharing the note again hosts it. A
- * note that fails is tried again next pass; the rest go on.
+ * retired without a Stop, as when its last link ended, and each whose Stop the
+ * server answered before this computer had its last save. Its saves through
+ * the server's last one go into the file, and nothing asks the server to Stop
+ * it again. A release of a note the server retired on its own ends the Stop
+ * with it, so sharing the note again hosts it. A note that fails or is still
+ * behind is tried again next pass; the rest go on.
  */
 export async function releaseRetiredOwnerNotes(options: {
   client: EngineClient;
@@ -145,7 +147,12 @@ export async function releaseRetiredOwnerNotes(options: {
   onComplete?(row: OwnerLiveStop): void;
 }) {
   const request = () => ({ id: 0, workspace: options.workspaceHandle, deadlineMs: 30_000 });
-  const unlisted = [];
+  const answered = new Set(
+    (await options.client.ownerYDocStopList(request(), options.signal))
+      .filter((stop) => stop.answered)
+      .map((stop) => stop.document.objectId),
+  );
+  const due = [];
   let after: Parameters<EngineClient["ownerYDocListDrafts"]>[1]["after"] = null;
   do {
     const page = await options.client.ownerYDocListDrafts(
@@ -153,17 +160,23 @@ export async function releaseRetiredOwnerNotes(options: {
       { after, limit: 64 },
       options.signal,
     );
-    unlisted.push(...page.drafts.filter((draft) => !options.listed.has(draft.binding.objectId)));
+    due.push(
+      ...page.drafts.filter(
+        (draft) =>
+          !options.listed.has(draft.binding.objectId) || answered.has(draft.binding.objectId),
+      ),
+    );
     after = page.next;
   } while (after);
-  for (const draft of unlisted) {
+  for (const draft of due) {
     const { binding } = draft;
     try {
       await releaseRetiredOwnerNote(draft);
     } catch (error) {
       options.signal.throwIfAborted();
       options.assertCurrent();
-      console.error("[desktop] owner release of a retired note failed:", binding.objectId, error);
+      if (!isOwnerReleaseWaiting(error))
+        console.error("[desktop] owner release of a retired note failed:", binding.objectId, error);
     }
   }
   function releaseRetiredOwnerNote(

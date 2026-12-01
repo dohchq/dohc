@@ -200,8 +200,8 @@ function ownerStopRow(row: unknown, action: string) {
   // Only a release or a pause says whether settlement wrote the file.
   const optional =
     action === "release" || action === "pause"
-      ? ["deferred", "keptSnapshot", "materialized", "paused", "settlementReason"]
-      : ["deferred", "keptSnapshot", "paused"];
+      ? ["answered", "keptSnapshot", "materialized", "paused", "settlementReason"]
+      : ["answered", "keptSnapshot", "paused"];
   if (
     !row ||
     typeof row !== "object" ||
@@ -217,7 +217,7 @@ function ownerStopRow(row: unknown, action: string) {
     relayDatabaseNamespace: unknown;
     retirementOwed: unknown;
     state: unknown;
-    deferred?: unknown;
+    answered?: unknown;
     keptSnapshot?: unknown;
     materialized?: unknown;
     paused?: unknown;
@@ -291,22 +291,11 @@ function ownerStopRow(row: unknown, action: string) {
     (!binding && r.state !== "released")
   )
     throw new TypeError("Invalid Stop binding.");
-  let deferred: { unsentEdits: number; editable: boolean } | undefined;
-  if (r.deferred !== undefined) {
-    const d = r.deferred as { unsentEdits: number; editable: boolean };
-    if (
-      !d ||
-      Object.keys(d).sort().join() !== "editable,unsentEdits" ||
-      !Number.isSafeInteger(d.unsentEdits) ||
-      d.unsentEdits < 0 ||
-      typeof d.editable !== "boolean" ||
-      !binding ||
-      r.state !== "released" ||
-      r.retirementOwed
-    )
-      throw new TypeError("Invalid deferred Stop.");
-    deferred = { unsentEdits: d.unsentEdits, editable: d.editable };
-  }
+  if (
+    r.answered !== undefined &&
+    (r.answered !== true || !binding || r.state !== "requested" || r.retirementOwed)
+  )
+    throw new TypeError("Invalid answered Stop.");
   return {
     binding,
     document,
@@ -319,7 +308,7 @@ function ownerStopRow(row: unknown, action: string) {
             throw new TypeError("Invalid Stop namespace.");
           })(),
     state: r.state,
-    ...(deferred ? { deferred } : {}),
+    ...(r.answered === true ? { answered: true as const } : {}),
     ...(paused ? { paused } : {}),
     ...(typeof r.keptSnapshot === "string" ? { keptSnapshot: r.keptSnapshot } : {}),
     ...(r.settlementReason === "markdown-write-held"
@@ -1214,7 +1203,8 @@ export class EngineClient implements EngineTransport {
    * Releases a Stop at the relay's retirement cursor, recording the kept
    * edits it takes when a snapshot is given. With only a snapshot it is a Try
    * again: it settles a release that already took exactly those edits, and
-   * starts none. A person's queued edits are credited to `personId`.
+   * starts none. A person's queued edits are credited to `personId`. Behind
+   * the relay's cursor, the Stop stays requested and this computer catches up.
    */
   async ownerYDocRelease(
     request: OwnerYDocDeliveryRequest,
@@ -1248,7 +1238,7 @@ export class EngineClient implements EngineTransport {
     if (
       rows.length !== 1 ||
       !row ||
-      row.state !== "released" ||
+      (row.state !== "released" && (row.state !== "requested" || materialized !== false)) ||
       materialized === undefined ||
       JSON.stringify(row.binding) !== JSON.stringify(parseLiveObjectBinding(binding))
     )
