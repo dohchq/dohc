@@ -556,6 +556,7 @@ describe("createPhoneAppSender", () => {
     prepare.mockRejectedValueOnce(new Error("index.html has a syntax error."));
     test.state.reportFails = true;
     await test.sender.run("ws");
+    test.sender.filesChanged("ws", ["apps/trip/index.html"]);
     test.sender.settingChanged(false);
     test.state.enabled = false;
     await test.sender.run("ws");
@@ -580,7 +581,10 @@ describe("createPhoneAppSender", () => {
     await test.sender.run("ws");
     expect(test.reports).toHaveLength(1);
     test.state.reportSkips = 0;
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(test.reports).toHaveLength(2);
     test.owner.set("apps/trip", row("from-another-computer", "r0"));
+    test.sender.filesChanged("ws", ["apps/trip/index.html"]);
     await vi.advanceTimersByTimeAsync(10_000);
     await vi.waitFor(() =>
       expect(test.reports.at(-1)?.apps).toEqual([
@@ -591,6 +595,27 @@ describe("createPhoneAppSender", () => {
       ]),
     );
     expect(prepare).toHaveBeenCalledTimes(1);
+  });
+
+  it("drops a queued clear when sending turns back on before it runs", async () => {
+    const test = harness({ files: html("apps/trip"), revisions: { "apps/trip": "r1" } });
+    prepare.mockRejectedValue(new Error("index.html has a syntax error."));
+    await test.sender.run("ws");
+    let reached = () => {};
+    const reading = new Promise<void>((resolve) => (reached = resolve));
+    readSource.mockImplementationOnce(async (_source, options) => {
+      reached();
+      return new Promise((_resolve, reject) =>
+        options.signal.addEventListener("abort", () => reject(options.signal.reason)),
+      );
+    });
+    const held = test.sender.run("ws");
+    await reading;
+    test.sender.settingChanged(false);
+    test.sender.settingChanged(true);
+    await held;
+    await test.sender.run("ws");
+    expect(test.reports.map((report) => report.apps.length)).toEqual([1, 1]);
   });
 
   it("reports nothing from a pass that scheduled another", async () => {

@@ -173,6 +173,7 @@ export function createPhoneAppSender<Workspace extends { workspaceId: string }>(
   };
   const forget = (workspaceId: string, entry: Watch) => {
     clearTimeout(entry.timer);
+    entry.timer = undefined;
     entry.pass?.abort();
     const filed = entry.failures.size > 0;
     entry.failures.clear();
@@ -210,10 +211,10 @@ export function createPhoneAppSender<Workspace extends { workspaceId: string }>(
       .catch(() => null);
     signal.throwIfAborted();
     if (entry.forgotten !== forgotten) return;
+    const skipped = answer?.kind === "success" && !!(answer.body as { skipped?: unknown }).skipped;
     if (answer?.kind === "unavailable") entry.reported = "unsupported";
+    else if (skipped) later(workspaceId);
     else if (answer) entry.reported = { key: JSON.stringify(apps), atMs: Date.now() };
-    if (answer?.kind === "success" && (answer.body as { skipped?: unknown }).skipped)
-      later(workspaceId);
     if (answer && clearing) entry.clearing = false;
   };
   const reportOnly = (workspaceId: string) => {
@@ -222,7 +223,7 @@ export function createPhoneAppSender<Workspace extends { workspaceId: string }>(
     entry.reporting = true;
     running = running.then(() => {
       entry.reporting = false;
-      if (entry.clearing && sending) entry.clearing = false;
+      if (entry.clearing && sending) return void (entry.clearing = false);
       return deps
         .open(
           workspaceId,

@@ -890,8 +890,8 @@ const AppRow = memo(function AppRow(props: {
       </View>
       {state ? (
         <Text
-          style={[made ? styles.state : styles.detail, { color: theme.accent }]}
-          numberOfLines={made ? 2 : 1}
+          style={[made || note ? styles.state : styles.detail, { color: theme.accent }]}
+          numberOfLines={made || note ? 2 : 1}
         >
           {state}
         </Text>
@@ -930,7 +930,6 @@ const AppRow = memo(function AppRow(props: {
   );
 });
 
-/** An app the owner's computer couldn't send to their phones, which the phone can't open or review. */
 function UnsentRow({ name }: { name: string }) {
   const theme = useTheme();
   return (

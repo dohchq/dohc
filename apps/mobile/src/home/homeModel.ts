@@ -97,7 +97,6 @@ export function appGroups(apps: readonly PhoneApp[]) {
   });
 }
 
-/** Root folders the owner's computer couldn't send that have no app row of their own on Home. */
 export const unsentOnly = (groups: ReturnType<typeof appGroups>, unsent: readonly string[]) =>
   unsent.filter((root) => !groups.some((group) => !group.app.member && group.key === root));
 
