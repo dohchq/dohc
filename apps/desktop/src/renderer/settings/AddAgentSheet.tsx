@@ -5,7 +5,7 @@ import {
   preferredNameFromInput,
 } from "@dohc/workspace-contracts/chat-identity-values";
 import type { AgentHue } from "@dohc/workspace-contracts/agent-hues";
-import type { ActorPresentation } from "../../ipc/bridgeContract";
+import type { ActorPresentation, T3CodeModelChoice } from "../../ipc/bridgeContract";
 import { AGENT_TOOLS, type AgentLaunch } from "../../agents/agentToolCatalog";
 import {
   agentHandle,
@@ -55,7 +55,7 @@ export type NewAgent = {
   launch?: AgentLaunch;
   // The agent's own thread in its tool. dohc forwards to it and never starts it.
   thread?: AgentThread;
-  startThread?: { projectId: string; requestId: string };
+  startThread?: { projectId: string; requestId: string; model?: T3CodeModelChoice };
   idBase: string;
 };
 
@@ -242,11 +242,13 @@ export function AddAgentSheet(props: {
   // The T3 Code thread to connect. Its title is the name until the person types one.
   const [thread, setThread] = useState<T3CodeThreadChoice | null>(null);
   const [newIn, setNewIn] = useState<string | null>(null);
+  const [model, setModel] = useState<T3CodeModelChoice | null>(null);
   const [threadMissing, setThreadMissing] = useState(false);
   const [t3CodeReady, setT3CodeReady] = useState(false);
   const pickThread = useCallback((next: T3CodeThreadChoice | null) => {
     setThread(next);
     setNewIn(null);
+    setModel(null);
     setThreadMissing(false);
   }, []);
   const pickNew = useCallback((projectId: string) => {
@@ -293,14 +295,14 @@ export function AddAgentSheet(props: {
     if (choice === "t3-code") {
       if (!t3CodeReady) return;
       if (newIn !== null) {
-        const key = JSON.stringify([newIn, trimmed]);
+        const key = JSON.stringify([newIn, trimmed, model?.instanceId, model?.model]);
         const requestId = startIds.current.get(key) ?? crypto.randomUUID();
         startIds.current.set(key, requestId);
         props.onAdd({
           name: trimmed,
           hue,
           enabled: true,
-          startThread: { projectId: newIn, requestId },
+          startThread: { projectId: newIn, requestId, ...(model ? { model } : {}) },
           idBase: "t3-code",
         });
         return;
@@ -593,7 +595,13 @@ export function AddAgentSheet(props: {
       <T3CodeChoice
         picked={thread?.id ?? null}
         onPick={pickThread}
-        newThread={{ title: name.trim(), picked: newIn !== null, onPick: pickNew }}
+        newThread={{
+          title: name.trim(),
+          picked: newIn !== null,
+          onPick: pickNew,
+          model,
+          onModel: setModel,
+        }}
         error={threadMissing ? "Choose a thread." : null}
         searchId={THREAD_SEARCH_ID}
         onReady={setT3CodeReady}

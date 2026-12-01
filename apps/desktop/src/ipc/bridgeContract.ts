@@ -8541,6 +8541,21 @@ export const T3CodeProjectList = z.strictObject({
   projects: z.array(z.strictObject({ id: z.string(), title: z.string() })),
 });
 export type T3CodeProjectList = z.infer<typeof T3CodeProjectList>;
+export const T3CodeModelList = z.strictObject({
+  providers: z.array(
+    z.strictObject({
+      instanceId: z.string(),
+      name: z.string(),
+      models: z.array(z.strictObject({ id: z.string(), name: z.string() })),
+    }),
+  ),
+});
+export type T3CodeModelList = z.infer<typeof T3CodeModelList>;
+export const T3CodeModelChoice = z.strictObject({
+  instanceId: z.string().min(1).max(512),
+  model: z.string().min(1).max(512),
+});
+export type T3CodeModelChoice = z.infer<typeof T3CodeModelChoice>;
 export const T3CodeThreadPage = z.strictObject({
   threads: z.array(
     z.strictObject({
@@ -8669,6 +8684,14 @@ export const agentThreadOperations = {
     result: T3CodeProjectList,
     guard: "trusted-sender",
   },
+  listT3CodeModels: {
+    capabilityId: "agent.thread.t3code.list",
+    scope: "device",
+    channel: "desktop:list-t3-code-models",
+    payload: z.strictObject({}),
+    result: T3CodeModelList,
+    guard: "trusted-sender",
+  },
   listT3CodeThreads: {
     capabilityId: "agent.thread.t3code.list",
     scope: "device",
@@ -8689,6 +8712,7 @@ export const agentThreadOperations = {
       projectId: z.string().min(1).max(512),
       title: z.string().trim().min(1).max(200),
       requestId: z.string().min(1).max(128),
+      model: T3CodeModelChoice.optional(),
     }),
     result: z.strictObject({ threadId: AgentThread.shape.id }),
     guard: "trusted-sender",

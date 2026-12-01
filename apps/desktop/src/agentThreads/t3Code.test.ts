@@ -5,6 +5,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import {
   T3CodeError,
   type T3CodeSignIn,
+  listT3CodeModels,
   listT3CodeProjects,
   listT3CodeThreads,
   openT3CodeSession,
@@ -15,6 +16,7 @@ import {
   readT3CodeThread,
   sendToT3CodeThread,
   signInToT3Code,
+  startT3CodeThread,
   t3CodeOriginOnThisComputer,
 } from "./t3Code";
 import { T3CodeSignInNotKept, createT3CodeSignInStore } from "./t3CodeSignInStore";
@@ -514,6 +516,74 @@ describe("T3 Code's thread tools", () => {
     ).toEqual([
       { threadId: "t1", message: "status?", mode: "queue", clientRequestId: "f1" },
       { threadId: "t1", message: "now", mode: "auto", clientRequestId: "f2" },
+    ]);
+  });
+
+  it("lists the models that can run a new thread, and starts one on the model picked", async () => {
+    const t3 = await fakeT3Code();
+    t3.tools.orchestrator_capabilities = () => ({
+      parentThreadId: null,
+      providers: [
+        {
+          providerInstanceId: "codex",
+          displayName: "Codex",
+          models: [{ id: "gpt-6.2-sol" }, { id: "gpt-6.2-astra", label: " GPT-6.2 Astra " }],
+          constraints: [],
+        },
+        {
+          providerInstanceId: "claude_via_proxy",
+          displayName: null,
+          models: [{ id: "claude-opus-5-5", label: "Claude Opus 5.5" }],
+          constraints: [],
+        },
+        {
+          providerInstanceId: "kiro",
+          displayName: "Kiro",
+          models: [{ id: "default" }],
+          constraints: ["Provider instance is disabled."],
+        },
+        { providerInstanceId: "grok", displayName: "Grok", models: [], constraints: [] },
+      ],
+    });
+    t3.tools.t3_thread_launch = () => ({ threadId: "t-new" });
+    const session = await openT3CodeSession({ origin: t3.origin, signIn: signInAt(t3.origin) });
+    cleanups.push(() => session.close());
+
+    // A provider T3 Code cannot run, or that lists no model, is not offered.
+    await expect(listT3CodeModels(session)).resolves.toEqual([
+      {
+        instanceId: "codex",
+        name: "Codex",
+        models: [
+          { id: "gpt-6.2-sol", name: "gpt-6.2-sol" },
+          { id: "gpt-6.2-astra", name: "GPT-6.2 Astra" },
+        ],
+      },
+      {
+        instanceId: "claude_via_proxy",
+        name: "claude_via_proxy",
+        models: [{ id: "claude-opus-5-5", name: "Claude Opus 5.5" }],
+      },
+    ]);
+    await startT3CodeThread(session, {
+      projectId: "p1",
+      title: "Planner",
+      requestId: "r1",
+      model: { instanceId: "claude_via_proxy", model: "claude-opus-5-5" },
+    });
+    await startT3CodeThread(session, { projectId: "p1", title: "Planner", requestId: "r2" });
+    expect(
+      t3.calls.filter((call) => call.tool === "t3_thread_launch").map((call) => call.args),
+    ).toEqual([
+      {
+        projectId: "p1",
+        title: "Planner",
+        generateTitle: false,
+        clientRequestId: "r1",
+        modelSelection: { instanceId: "claude_via_proxy", model: "claude-opus-5-5" },
+      },
+      // Without a model, T3 Code starts the thread on the project's default.
+      { projectId: "p1", title: "Planner", generateTitle: false, clientRequestId: "r2" },
     ]);
   });
 

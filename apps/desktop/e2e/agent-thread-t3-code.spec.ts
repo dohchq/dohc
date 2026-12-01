@@ -471,6 +471,17 @@ test("connects a T3 Code thread as an agent and forwards a chat message to it", 
       runId: null,
       status: null,
     });
+    t3.tools.orchestrator_capabilities = () => ({
+      parentThreadId: null,
+      providers: [
+        {
+          providerInstanceId: "codex",
+          displayName: "Codex",
+          models: [{ id: "gpt-6.2-sol" }],
+          constraints: [],
+        },
+      ],
+    });
     await openAgentPage();
     await agentPage.getByTestId("agent-back").click();
     await section.getByTestId("agent-add").click();
@@ -482,6 +493,7 @@ test("connects a T3 Code thread as an agent and forwards a chat message to it", 
     await expect(fresh).toContainText("Planner");
     await fresh.click();
     await expect(fresh).toHaveAttribute("aria-checked", "true");
+    await sheet.getByTestId("t3-code-model").selectOption({ label: "gpt-6.2-sol" });
     await shoot(page, page, "t3-code-n-new-thread");
     await sheet.getByTestId("agent-add-confirm").click();
     await expect(sheet).toHaveCount(0);
@@ -492,6 +504,7 @@ test("connects a T3 Code thread as an agent and forwards a chat message to it", 
         title: "Planner",
         generateTitle: false,
         clientRequestId: expect.any(String),
+        modelSelection: { instanceId: "codex", model: "gpt-6.2-sol" },
       },
     ]);
     expect(sends().at(-1)!.args.threadId).toBe("mcp:t-planner");
