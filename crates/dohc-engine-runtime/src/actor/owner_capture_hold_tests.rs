@@ -458,6 +458,11 @@ async fn an_outside_save_over_dohcs_last_write_is_taken_into_the_draft() {
         vec![]
     );
     assert_eq!(taken_sha(&db), Some(hex_sha256(again.as_bytes())));
+    for (flip, text) in [&outside, &again].into_iter().enumerate() {
+        std::fs::write(root.join(PATH), text).unwrap();
+        assert_eq!(take(&actor, &root).await, Taken, "flip {flip}");
+        assert_eq!(taken_sha(&db), Some(hex_sha256(text.as_bytes())));
+    }
     assert_eq!(observe(&db).0, moments);
     supervisor.close(&db).unwrap();
 }
