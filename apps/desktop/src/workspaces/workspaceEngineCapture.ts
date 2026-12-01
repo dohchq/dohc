@@ -113,7 +113,7 @@ import {
 } from "@dohc/workspace-engine-client";
 import { MAX_DESKTOP_CAPTURE_TEXT_BYTES } from "@dohc/workspace-engine-client/limits";
 import * as Y from "yjs";
-import { yDocToMarkdown } from "@dohc/ydoc-projection";
+import { markdownToYDoc, yDocToMarkdown } from "@dohc/ydoc-projection";
 import { exportPortableScene } from "@dohc/excalidraw-scene";
 import { isTextMediaType, mediaTypeForPath } from "@dohc/workspace-fs";
 import { createHash, randomUUID } from "node:crypto";
@@ -1698,6 +1698,16 @@ class DetachedPaymentCancelledError extends Error {
 // answer, including an unreadable one, refuses the session without making that
 // claim.
 type AbsentHeadDiskState = "missing" | "empty" | "content";
+
+function startNoteInFormatTwo(doc: Y.Doc): Uint8Array | null {
+  if (doc.store.clients.size > 0) return null;
+  const note = markdownToYDoc("", { bodySequence: true });
+  try {
+    return Y.encodeStateAsUpdate(note);
+  } finally {
+    note.destroy();
+  }
+}
 
 async function absentHeadDiskState(rootPath: string, path: string): Promise<AbsentHeadDiskState> {
   // lstat, never stat: a symlink LEAF resolves outside the workspace, and the
@@ -3970,6 +3980,7 @@ export function createWorkspaceEngineCapture(
     const openedHead = current.head;
     const openedLineage = current.lineage;
     const openedUnsettled = current.unsettled;
+    const newNoteSchemaVersion = current.newNoteSchemaVersion;
 
     // Journals one local update on this session's chain. `decide` runs when
     // the update's turn comes and reads the canonical doc as it stands then,
@@ -4197,6 +4208,7 @@ export function createWorkspaceEngineCapture(
         return preserveText(canonicalDoc, contentKind, "deleted");
       },
       initialUpdate,
+      ...(newNoteSchemaVersion ? { newNoteSchemaVersion } : {}),
       ...(objectId ? { objectId } : {}),
       ...(sessionVersionId ? { versionId: sessionVersionId } : {}),
       get lineageClaimId() {
@@ -7121,6 +7133,7 @@ export function createWorkspaceEngineCapture(
           }
         });
       };
+      let initialUpdate = session.initialUpdate;
       if (head === "present") {
         const openingUpdates = updatesSeen;
         const snapshot = await engine
@@ -7161,7 +7174,13 @@ export function createWorkspaceEngineCapture(
           reportSaveState("error", 0, "status");
         }
       } else if (absentHeadDisk === "empty" && updatesSeen === 0) {
-        reportSaveState("saved", 0, "status");
+        if (session.newNoteSchemaVersion === 2) {
+          noteUpdate();
+          await session.applyDecidedLocalUpdate(startNoteInFormatTwo);
+          initialUpdate = Y.encodeStateAsUpdate(session.doc);
+        } else {
+          reportSaveState("saved", 0, "status");
+        }
       }
       const publicSession: WorkspaceEngineYDocOpenedSession = {
         get nativeOwner() {
@@ -7170,7 +7189,7 @@ export function createWorkspaceEngineCapture(
         get doc() {
           return session.doc;
         },
-        initialUpdate: session.initialUpdate,
+        initialUpdate,
         ...(session.objectId ? { objectId: session.objectId } : {}),
         ...(session.versionId ? { versionId: session.versionId } : {}),
         get lineageClaimId() {

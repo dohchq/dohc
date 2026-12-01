@@ -248,3 +248,132 @@ fn a_new_note_is_seeded_in_format_two_only_while_its_relay_vouches_for_it() {
     cache.relay_vouches_format_two = false;
     assert_eq!(seeded_in(&mut cache), 1);
 }
+
+#[test]
+fn a_note_opened_before_capture_records_its_file_starts_in_the_format_a_recorded_one_seeds_in() {
+    let scratch = ScratchDir::new().unwrap();
+    let mut store = EngineStore::open(&scratch.path().join("engine.db"), 0).unwrap();
+    let mut versions = VersionedTextStore::new(&mut store);
+    versions
+        .ensure_main_version("ws", "main", 1_000, &NoFaults)
+        .unwrap();
+    versions
+        .write_text(
+            &WriteText {
+                workspace_id: "ws".to_owned(),
+                version_id: "main".to_owned(),
+                object_id: "object-recorded".to_owned(),
+                path: "recorded.md".to_owned(),
+                text: String::new(),
+                moment_id: "moment-recorded".to_owned(),
+                metadata_origin: "sync".to_owned(),
+                metadata_summary: None,
+                metadata_correlation_id: None,
+                author_json: None,
+                now_ms: 10,
+                request_id: None,
+            },
+            &NoFaults,
+        )
+        .unwrap();
+    let mut first_state = |cache: &mut WriterDocCache, path: &str, kind: ContentKind| {
+        writing_new_notes_in_format_two_here(|| {
+            reading_body_sequence_here(|| {
+                ydoc_open_state_on_store(
+                    &mut store,
+                    cache,
+                    "ws",
+                    20,
+                    false,
+                    None,
+                    "main",
+                    path,
+                    Some(kind),
+                    false,
+                    &crate::CancellationToken::new(),
+                )
+                .unwrap()
+                .first_state_schema_version()
+            })
+        })
+    };
+    let mut cache = WriterDocCache::new();
+    assert_eq!(
+        first_state(&mut cache, "recorded.md", ContentKind::Richdoc),
+        None
+    );
+    assert_eq!(
+        first_state(&mut cache, "unrecorded.md", ContentKind::Richdoc),
+        None
+    );
+    cache.relay_vouches_format_two = true;
+    assert_eq!(
+        first_state(&mut cache, "recorded.md", ContentKind::Richdoc),
+        Some(2)
+    );
+    assert_eq!(
+        first_state(&mut cache, "unrecorded.md", ContentKind::Richdoc),
+        Some(2)
+    );
+    assert_eq!(
+        first_state(&mut cache, "unrecorded.excalidraw", ContentKind::Scene),
+        None
+    );
+}
+
+#[test]
+fn a_note_with_a_lineage_and_no_head_keeps_the_format_of_its_lineage() {
+    let scratch = ScratchDir::new().unwrap();
+    let mut store = EngineStore::open(&scratch.path().join("engine.db"), 0).unwrap();
+    let mut cache = WriterDocCache::new();
+    VersionedTextStore::new(&mut store)
+        .ensure_main_version("ws", "main", 1_000, &NoFaults)
+        .unwrap();
+    let object_id = derive_capture_object_id("ws", "main", "draft.md");
+    let key = DocKey::new("ws", "main", object_id).unwrap();
+    let draft = Ydoc::wire();
+    draft
+        .rewrite_content_to_markdown(ContentKind::Richdoc, "A draft.\n")
+        .unwrap();
+    record_local_update(
+        &mut store,
+        &mut cache,
+        &key,
+        &draft.encode_full_state(),
+        LocalAppend {
+            marker: Some(MarkerCreation {
+                path: Some("draft.md"),
+                content_kind: ContentKind::Richdoc,
+                regime: Regime::LocalOnly,
+            }),
+            ensure_parent_row: true,
+            ..Default::default()
+        },
+        &NoFaults,
+        12,
+        |_, _, _| Ok(()),
+    )
+    .unwrap();
+    cache.relay_vouches_format_two = true;
+    let state = writing_new_notes_in_format_two_here(|| {
+        reading_body_sequence_here(|| {
+            ydoc_open_state_on_store(
+                &mut store,
+                &mut cache,
+                "ws",
+                20,
+                false,
+                None,
+                "main",
+                "draft.md",
+                Some(ContentKind::Richdoc),
+                false,
+                &crate::CancellationToken::new(),
+            )
+            .unwrap()
+        })
+    });
+    assert!(state.lineage_existing);
+    assert_eq!(state.head_blob_sha256, None);
+    assert_eq!(state.first_state_schema_version(), None);
+}

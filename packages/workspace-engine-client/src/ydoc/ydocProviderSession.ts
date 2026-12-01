@@ -151,6 +151,11 @@ export interface EngineYdocProviderSession {
   // The resumed lineage holds updates its workspace file may not, so the
   // consumer settles it before it reports the document saved.
   readonly unsettled: boolean;
+  /**
+   * With `head` and `lineage` both absent, the format the engine has a note start in when the
+   * caller creates its file here: the format it would seed the file in once capture records it.
+   */
+  readonly newNoteSchemaVersion?: 1 | 2;
   // `armSettle: false` journals the update without scheduling a settle, for
   // a replay the file must not receive until the person edits again.
   // `settleDelayMs` replaces the settle debounce from this edit until an edit
@@ -500,6 +505,7 @@ export async function openEngineYdocProviderSession(
     },
     lineage: session.lineage,
     unsettled: session.unsettled,
+    newNoteSchemaVersion: session.newNoteSchemaVersion,
 
     applyLocalUpdate(update, applyOptions) {
       if (closed) {

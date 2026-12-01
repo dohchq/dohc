@@ -84,6 +84,18 @@ pub struct YdocOpenState {
     pub record_facts: Vec<dohc_engine_domain::CollectionRecordApplyFacts>,
 }
 
+impl YdocOpenState {
+    /// The format the client writes this note's first state in, when that is
+    /// format 2: the seed of a recorded file, or the empty note a file starts
+    /// as when it is opened before capture records it. One rule for both, so
+    /// a note does not take its format from when capture got to its file.
+    pub fn first_state_schema_version(&self) -> Option<u8> {
+        let first_state = self.seed_client_id.is_some()
+            || (self.head_blob_sha256.is_none() && !self.lineage_existing);
+        (first_state && self.seed_schema_version == 2).then_some(2)
+    }
+}
+
 pub type ArtifactAssetDescriptor = SceneAsset;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
