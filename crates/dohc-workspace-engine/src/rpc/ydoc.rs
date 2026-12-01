@@ -3938,7 +3938,7 @@ mod tests {
         rusqlite::Connection::open(&db_path)
             .unwrap()
             .execute(
-                "INSERT INTO held_outside_changes SELECT workspace_id,version_id,object_id,path,?1,?2,26,26 \
+                "INSERT INTO held_outside_changes SELECT workspace_id,version_id,object_id,path,?1,?2,26,26,NULL \
                  FROM snapshots WHERE workspace_id='owner-source' AND path=?3 LIMIT 1",
                 rusqlite::params![sha(changed), changed.len() as i64, plain],
             )
