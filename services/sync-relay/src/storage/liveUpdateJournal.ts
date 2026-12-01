@@ -1985,8 +1985,9 @@ export function commitLiveUpdateJournal(
       const clients = [...new Set(firstSeen.map((range) => range.clientId))];
       const bindings: { clientId: number; snapshot: string }[] = [];
       if (room) {
-        // The room tied each new id to its sender when it took the edit. A save whose ids and
-        // senders don't match is refused, never committed with names dropped.
+        // The room tied each new id to its sender when it took the edit, except under the owner's
+        // uncredited edits. A save whose ids and senders don't match is refused, never committed
+        // with names dropped.
         authorSnapshot = room.authors;
         const named = new Set(authorSnapshot.map(liveAuthorIdentity));
         const uncredited = !authorSnapshot.length && room.authority.principalKind === "owner";

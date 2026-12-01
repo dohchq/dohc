@@ -132,7 +132,8 @@ export function advanceLiveRoomPosition(storage: StorageContext): number {
 
 /**
  * Writes one taken edit and ties its new editor ids to its sender, in one transaction. An id
- * already tied to someone else refuses the edit and writes nothing.
+ * already tied to someone else refuses the edit and writes nothing. The owner's uncredited edit
+ * ties no id, and is refused under an id whose content came in under other access.
  */
 export function appendLiveRoomEdit(
   storage: StorageContext,
@@ -218,8 +219,8 @@ function sendersContent(
         LEFT JOIN ${LIVE_ROOM_EDIT_AUTHORITIES} a ON a.position=e.position WHERE ${DOCUMENT}`,
     )
     .all(...params)) {
-    const update = Y.decodeUpdate(new Uint8Array(edit.update_bytes as Uint8Array));
-    if (!update.structs.some((struct) => struct.id.client === clientId)) continue;
+    if (!Y.parseUpdateMeta(new Uint8Array(edit.update_bytes as Uint8Array)).from.has(clientId))
+      continue;
     const taken =
       edit.authority_json === null
         ? null
