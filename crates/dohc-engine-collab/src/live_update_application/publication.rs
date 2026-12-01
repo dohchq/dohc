@@ -5,12 +5,13 @@ use budget::Budget;
 pub(crate) fn read_native_accepted_in(
     conn: &Connection,
     key: &DocKey,
+    native: Option<NativeAccepted>,
     remaining: &mut usize,
 ) -> Result<Option<(LiveObjectBinding, String, crate::Ydoc)>, ApplicationError> {
     let mut budget = Budget {
         remaining: *remaining,
     };
-    let result = native_accepted(conn, key, &mut budget);
+    let result = native_accepted(conn, key, native, &mut budget);
     *remaining = budget.remaining;
     result.map(|read| read.map(|(held, doc)| (held.binding, held.namespace, doc)))
 }
@@ -66,14 +67,16 @@ fn applied_cursor(
 fn native_accepted(
     conn: &Connection,
     key: &DocKey,
+    native: Option<NativeAccepted>,
     budget: &mut Budget,
 ) -> Result<Option<(Registration, crate::Ydoc)>, ApplicationError> {
-    let Some(held) = registration_in(conn, key, budget)? else {
+    let native = match native {
+        None => native_head(conn, key, budget)?,
+        native => native,
+    };
+    let Some(NativeAccepted { held, through }) = native else {
         return Ok(None);
     };
-    current_in(conn, &held, budget)?;
-    let through =
-        settlement::latest_receipt_in(conn, &held, budget)?.map_or(0, |r| r.journal_cursor);
     let history = accepted_history::read_inner(
         conn,
         &held,
@@ -82,6 +85,86 @@ fn native_accepted(
         accepted_history::CHECKPOINT_EVENTS as usize,
     )?;
     Ok(Some((held, history.doc)))
+}
+
+/// A registration and its latest applied cursor, before any rebuild.
+pub(crate) struct NativeAccepted {
+    held: Registration,
+    through: i64,
+}
+
+fn native_head(
+    conn: &Connection,
+    key: &DocKey,
+    budget: &mut Budget,
+) -> Result<Option<NativeAccepted>, ApplicationError> {
+    let Some(held) = registration_in(conn, key, budget)? else {
+        return Ok(None);
+    };
+    current_in(conn, &held, budget)?;
+    let through =
+        settlement::latest_receipt_in(conn, &held, budget)?.map_or(0, |r| r.journal_cursor);
+    Ok(Some(NativeAccepted { held, through }))
+}
+
+/// Proves a reference by accepted records alone, or hands over the read to rebuild.
+pub(crate) fn prove_native_in(
+    conn: &Connection,
+    key: &DocKey,
+    path: &str,
+    lineage: Option<&str>,
+    update: bool,
+    digest: &str,
+    remaining: &mut usize,
+) -> Result<Result<bool, NativeAccepted>, ApplicationError> {
+    let mut budget = Budget {
+        remaining: *remaining,
+    };
+    let result = (|| -> Result<Result<bool, NativeAccepted>, ApplicationError> {
+        let native = native_head(conn, key, &mut budget)?.ok_or(ApplicationError::Conflict)?;
+        let (held, through) = (&native.held, native.through);
+        let c = accepted_history::checkpoint(conn, held, through, &mut budget, false)?;
+        let (b, ns) = (&held.binding, &held.namespace);
+        if b.current_path != path || lineage.is_some_and(|id| id != b.lineage_claim_id) {
+            return Ok(Ok(false));
+        }
+        let binding = serde_json::to_string(b).map_err(|_| ApplicationError::Corrupt)?;
+        let [n, w, v, o, l] = accepted_history::parameters(held);
+        let p = params![n, w, v, o, l, digest, binding, c.event_count, through];
+        let proved = if update {
+            let before = budget.remaining;
+            let sql = format!("SELECT coalesce((SELECT length(CAST(metadata_json AS BLOB)) FROM live_accepted_updates WHERE relay_database_namespace=?1 AND workspace_id=?2 AND main_version_id=?3 AND object_id=?4 AND lineage_claim_id=?5 AND event_count>?8 AND event_count<=?8+{} AND +journal_cursor<=?9 AND update_sha256=?6 AND json_extract(metadata_json,'$.accepted.receipt.updateDigest')=?6 AND json_extract(metadata_json,'$.accepted.receipt.journalCursor')=journal_cursor ORDER BY event_count DESC LIMIT 1),0)", accepted_history::CHECKPOINT_EVENTS);
+            charge_sql(conn, &mut budget, &sql, p)?;
+            digest == b.lineage_claim_id || budget.remaining < before
+        } else {
+            let recorded: bool = conn.query_row("SELECT EXISTS(SELECT 1 FROM live_device_bootstraps x JOIN moments m ON m.workspace_id=x.workspace_id AND m.version_id=x.main_version_id AND m.object_id=x.object_id AND m.moment_id=x.bootstrap_moment_id WHERE x.relay_database_namespace=?1 AND x.workspace_id=?2 AND x.main_version_id=?3 AND x.object_id=?4 AND x.lineage_claim_id=?5 AND m.after_content_kind='text' AND m.after_blob_sha256=?6 AND x.binding_json=?7) OR EXISTS(SELECT 1 FROM live_owner_activations WHERE relay_database_namespace=?1 AND workspace_id=?2 AND main_version_id=?3 AND object_id=?4 AND lineage_claim_id=?5 AND evidence_digest IS NOT NULL AND source_digest=?6 AND binding_json=?7) OR EXISTS(SELECT 1 FROM live_device_settlements WHERE relay_database_namespace=?1 AND workspace_id=?2 AND main_version_id=?3 AND object_id=?4 AND lineage_claim_id=?5 AND markdown_digest=?6 AND binding_json=?7 AND settlement_kind='ordinary' AND terminal_cursor<=?9) OR EXISTS(SELECT 1 FROM live_empty_settlements WHERE relay_database_namespace=?1 AND workspace_id=?2 AND main_version_id=?3 AND object_id=?4 AND lineage_claim_id=?5 AND markdown_digest=?6 AND binding_json=?7)", p, |r| r.get(0)).map_err(read_sql)?;
+            recorded
+                || base_projects(conn, &mut budget, &b.lineage_claim_id, digest).unwrap_or(false)
+                || adoption_contains_predecessor_in(conn, key, ns, b, digest, &mut budget.remaining)
+                    .unwrap_or(false)
+        };
+        if proved {
+            return Ok(Ok(true));
+        }
+        Ok(Err(native))
+    })();
+    *remaining = budget.remaining;
+    result
+}
+
+fn base_projects(
+    conn: &Connection,
+    budget: &mut Budget,
+    base: &str,
+    digest: &str,
+) -> Result<bool, ApplicationError> {
+    let doc = crate::Ydoc::wire();
+    doc.apply(&budget.blob(conn, base)?)?;
+    let projection = doc.project(crate::ContentKind::Richdoc)?.content;
+    Ok(hex_sha256(projection.as_bytes()) == digest
+        || doc
+            .preserved_markdown_source(&projection)
+            .is_some_and(|source| hex_sha256(source.as_bytes()) == digest))
 }
 
 /// Whether the predecessor renders this binding's accepted owner handover.

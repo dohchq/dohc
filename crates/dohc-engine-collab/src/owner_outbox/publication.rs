@@ -104,6 +104,25 @@ fn prove(
     }
     let mut budget_exhausted = false;
     let proof = (|| -> Result<bool, OwnerOutboxError> {
+        let native = match super::draft::descriptor_for_key_in(conn, key)? {
+            Some(_) => None,
+            None => {
+                let update = matches!(kind, PublicationContentKind::Ydoc);
+                match crate::live_update_application::prove_native_in(
+                    conn, key, path, lineage, update, digest, remaining,
+                )
+                .map_err(|error| {
+                    budget_exhausted = matches!(
+                        error,
+                        crate::live_update_application::ApplicationError::ConfiguredByteBudgetExceeded
+                    );
+                    OwnerOutboxError::Frozen
+                })? {
+                    Ok(proved) => return Ok(proved),
+                    Err(native) => Some(native),
+                }
+            }
+        };
         let read = match last.take() {
             Some(mut read) if read.key == *key => {
                 if !read.paid {
@@ -120,7 +139,7 @@ fn prove(
                 drop(other);
                 let before = *remaining;
                 let (binding, namespace, doc) =
-                    accepted_in(conn, key, remaining, &mut budget_exhausted)?;
+                    accepted_in(conn, key, native, remaining, &mut budget_exhausted)?;
                 AcceptedRead {
                     key: key.clone(),
                     binding,
@@ -227,6 +246,7 @@ fn prove(
 fn accepted_in(
     conn: &Connection,
     key: &DocKey,
+    native: Option<crate::live_update_application::NativeAccepted>,
     remaining: &mut usize,
     budget_exhausted: &mut bool,
 ) -> Result<(LiveObjectBinding, String, Ydoc), OwnerOutboxError> {
@@ -237,12 +257,14 @@ fn accepted_in(
         )
     };
     let Some(draft) = super::draft::descriptor_for_key_in(conn, key)? else {
-        return crate::live_update_application::read_native_accepted_in(conn, key, remaining)
-            .map_err(|error| {
-                *budget_exhausted = exhausted(error);
-                OwnerOutboxError::Frozen
-            })?
-            .ok_or(OwnerOutboxError::Frozen);
+        return crate::live_update_application::read_native_accepted_in(
+            conn, key, native, remaining,
+        )
+        .map_err(|error| {
+            *budget_exhausted = exhausted(error);
+            OwnerOutboxError::Frozen
+        })?
+        .ok_or(OwnerOutboxError::Frozen);
     };
     let observed = super::accepted::current(conn, &draft.binding)?;
     crate::live_update_application::require_restore_open(conn, key)
