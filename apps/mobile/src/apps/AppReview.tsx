@@ -35,8 +35,9 @@ import { reviewControls, reviewStatus } from "./reviewControls";
 // Member app lists only what both its author and the person can do, and Allow and open allows exactly that. Approve,
 // Allow and Open need phone writes (canOpenApps.ts). Revoke shows on every phone, as an account-wide approval's way
 // back. Once a catalog read from the server no longer lists the app, the review gives way, while it shows, to the
-// review of the owner's version Home shows in its place, or goes back. Answers land only while their request is the
-// latest and their sign-in and workspace are still open. Errors show in place, as on any screen outside the tabs.
+// review of the owner's newer version that waits for a review, else of the version Home opens, or goes back. Answers
+// land only while their request is the latest and their sign-in and workspace are still open. Errors show in place, as
+// on any screen outside the tabs.
 
 let publishedOffset = Number.NaN;
 let publishedDate: Intl.DateTimeFormat;
@@ -135,11 +136,12 @@ function Review({
   const catalog = useSyncExternalStore(apps.subscribe, apps.state);
   const listed = catalog.apps?.find((app) => app.publicationId === publicationId);
   const review = state.value;
-  const shown = review ?? listed;
-  const gone = useIsFocused() && catalog.serverReads > 0 && catalog.apps !== null && !listed;
+  const shown = useRef(review ?? listed);
+  shown.current = review ?? listed ?? shown.current;
+  const gone = useIsFocused() && catalog.serverReads > 0 && !listed;
   useEffect(() => {
     if (!gone) return;
-    const id = shown ? replacingReview(catalog.apps ?? [], shown) : null;
+    const id = shown.current ? replacingReview(catalog.apps ?? [], shown.current) : null;
     if (id) router.replace({ pathname: "/app-review", params: { id } });
     else if (router.canGoBack()) router.back();
   }, [gone]);

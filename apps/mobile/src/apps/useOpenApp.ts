@@ -12,8 +12,8 @@ import { opensFromHome } from "./reviewControls";
 /**
  * Home's tap on an app: an approved one opens, one launch at a time, and any other opens its review. Leaving Home ends
  * a launch still on its way. A failed launch, or the app Home opened stopping, is a toast and a Notices row, one per
- * app. Try again acts on the app's current row: it opens the app while it is approved, its review otherwise. For the
- * owner's app the catalog lists another version of in its place, that is the row Home shows, and otherwise nothing. A
+ * app. Try again acts on the app's current row: it opens the app while it is approved, its review otherwise. Once the
+ * owner's app is replaced, it acts on the row Home shows for its folder; once the catalog no longer lists it, nothing. A
  * refused launch reads the apps again first.
  */
 export function useOpenApp(apps: WorkspaceApps | null, runner: AppRunner) {
