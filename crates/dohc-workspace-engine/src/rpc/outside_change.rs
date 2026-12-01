@@ -44,7 +44,11 @@ impl EngineService {
             .map_err(map_runtime)?;
         let Some(object) = open
             .actor
-            .resolve_path_object(open.workspace_id.clone(), version.clone(), params.path.clone())
+            .resolve_path_object(
+                open.workspace_id.clone(),
+                version.clone(),
+                params.path.clone(),
+            )
             .await
             .map_err(map_runtime)?
         else {
@@ -54,7 +58,13 @@ impl EngineService {
             .map_err(|error| map_runtime(error.into()))?;
         let (status, sha) = open
             .actor
-            .take_outside_change(key.clone(), params.path.clone(), open.root.clone(), now_ms()?, reservation)
+            .take_outside_change(
+                key.clone(),
+                params.path.clone(),
+                open.root.clone(),
+                now_ms()?,
+                reservation,
+            )
             .await
             .map_err(map_runtime)?
             .map_err(map_owner_outbox)?;

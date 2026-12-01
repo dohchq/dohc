@@ -4,7 +4,7 @@ use dohc_engine_collab::{ContentKind, DocKey, OwnerOutboxError, Ydoc};
 use dohc_engine_domain::{TextSnapshot, VersionedTextStore};
 use dohc_engine_files::MAX_CAPTURE_TEXT_BYTES;
 use dohc_engine_files::materialize::{PublicationTarget, read_publication_target};
-use dohc_engine_storage::{NoFaults, hex_sha256, held_outside_changes};
+use dohc_engine_storage::{NoFaults, held_outside_changes, hex_sha256};
 use serde::Serialize;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -27,7 +27,8 @@ fn draft_doc(
     cache: &mut WriterDocCache,
     descriptor: &draft::OwnerDraftDescriptor,
 ) -> Result<Ydoc, OwnerOutboxError> {
-    let snapshot = draft::open_draft_cached(store, cache, &descriptor.binding, descriptor.revision)?;
+    let snapshot =
+        draft::open_draft_cached(store, cache, &descriptor.binding, descriptor.revision)?;
     let doc = Ydoc::wire();
     doc.apply(&snapshot.initial_update)
         .map_err(|_| OwnerOutboxError::Corrupt)?;
@@ -80,7 +81,8 @@ impl ActorHandle {
             }) {
                 return kept;
             }
-            let descriptor = match store.read_with(|conn| draft::descriptor_for_key_in(conn, &key)) {
+            let descriptor = match store.read_with(|conn| draft::descriptor_for_key_in(conn, &key))
+            {
                 Ok(Some(descriptor)) if descriptor.binding.current_path == path => descriptor,
                 Ok(_) => return kept,
                 Err(error) => return Ok(Err(error)),
@@ -95,7 +97,8 @@ impl ActorHandle {
                 return kept;
             };
             let sha = hex_sha256(text.as_bytes());
-            let hold = store.read_with(|conn| held_outside_changes::hold_in(conn, &key.workspace_id, &path))?;
+            let hold = store
+                .read_with(|conn| held_outside_changes::hold_in(conn, &key.workspace_id, &path))?;
             if hold.is_some_and(|hold| hold.observed_sha256 != sha) {
                 return kept;
             }
@@ -123,7 +126,10 @@ impl ActorHandle {
             else {
                 return kept;
             };
-            if doc.project(ContentKind::Richdoc).is_ok_and(|canonical| canonical.content != text) {
+            if doc
+                .project(ContentKind::Richdoc)
+                .is_ok_and(|canonical| canonical.content != text)
+            {
                 let Ok(merged) = doc
                     .preserve_folded_markdown_source(&text)
                     .and_then(|source| dohc_engine_collab::merge_updates(&[update, source]))

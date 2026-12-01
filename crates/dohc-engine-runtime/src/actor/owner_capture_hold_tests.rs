@@ -371,7 +371,12 @@ async fn take(actor: &crate::ActorHandle, root: &Path) -> crate::actor::OutsideC
 async fn saved_over(
     scratch: &ScratchDir,
     setup: impl FnOnce(&mut EngineStore, &str),
-) -> (WorkspaceSupervisor, crate::ActorHandle, std::path::PathBuf, String) {
+) -> (
+    WorkspaceSupervisor,
+    crate::ActorHandle,
+    std::path::PathBuf,
+    String,
+) {
     let db = engine_db_path(scratch).unwrap();
     let recorded = bound_owner(&db, false);
     let mut store = EngineStore::open(&db, 1_000).unwrap();
@@ -392,7 +397,10 @@ async fn saved_over(
     let supervisor = WorkspaceSupervisor::new();
     let actor = supervisor.open(&db, 5).unwrap().actor;
     let held = ingest(&actor, &outside, 10).await.unwrap_err();
-    assert!(matches!(held, RuntimeError::CaptureFileHeld { .. }), "{held:?}");
+    assert!(
+        matches!(held, RuntimeError::CaptureFileHeld { .. }),
+        "{held:?}"
+    );
     (supervisor, actor, root, outside)
 }
 
@@ -407,12 +415,26 @@ async fn an_outside_save_over_dohcs_last_write_is_taken_into_the_draft() {
     let db = engine_db_path(&scratch).unwrap();
     let (moments, held, _, _) = observe(&db);
     assert_eq!(take(&actor, &root).await, Taken);
-    assert_eq!(take(&actor, &root).await, Unchanged, "the draft shows the file");
-    assert_eq!(actor.held_outside_changes("ws".into()).await.unwrap(), vec![]);
+    assert_eq!(
+        take(&actor, &root).await,
+        Unchanged,
+        "the draft shows the file"
+    );
+    assert_eq!(
+        actor.held_outside_changes("ws".into()).await.unwrap(),
+        vec![]
+    );
     let (after, still, _, _) = observe(&db);
-    assert_eq!((after, still), (moments, held), "History waits for the server");
+    assert_eq!(
+        (after, still),
+        (moments, held),
+        "History waits for the server"
+    );
     let refused = ingest(&actor, &outside, 21).await.unwrap_err();
-    assert!(matches!(refused, RuntimeError::CaptureFileHeld { .. }), "{refused:?}");
+    assert!(
+        matches!(refused, RuntimeError::CaptureFileHeld { .. }),
+        "{refused:?}"
+    );
     supervisor.close(&db).unwrap();
 }
 
@@ -444,7 +466,9 @@ async fn an_outside_save_is_kept_when_the_file_lacks_the_notes_text() {
     };
     let typed = |store: &mut EngineStore, _: &str| {
         let key = DocKey::new("ws", "main", "object").unwrap();
-        let doc = store.read_with(|conn| dohc_engine_collab::load_doc_in(conn, &key)).unwrap();
+        let doc = store
+            .read_with(|conn| dohc_engine_collab::load_doc_in(conn, &key))
+            .unwrap();
         let update = doc.richdoc_append_paragraph("OWNER-1");
         let binding = store
             .read_with(|conn| {
@@ -460,8 +484,12 @@ async fn an_outside_save_is_kept_when_the_file_lacks_the_notes_text() {
             .unwrap();
     };
     let none = |_: &mut EngineStore, _: &str| {};
-    let setups: [(&str, &dyn Fn(&mut EngineStore, &str)); 3] =
-        [("pending write", &pending), ("typed draft", &typed), ("other bytes", &none)];
+    let pending: &dyn Fn(&mut EngineStore, &str) = &pending;
+    let setups = [
+        ("pending write", pending),
+        ("typed draft", &typed),
+        ("other bytes", &none),
+    ];
     for (case, setup) in setups {
         let scratch = ScratchDir::new().unwrap();
         let (supervisor, actor, root, _) = saved_over(&scratch, setup).await;
@@ -469,8 +497,18 @@ async fn an_outside_save_is_kept_when_the_file_lacks_the_notes_text() {
             std::fs::write(root.join(PATH), "Half written").unwrap();
         }
         assert_eq!(take(&actor, &root).await, Kept, "{case}");
-        assert_eq!(take(&actor, &root).await, Kept, "{case}: the draft is as it was");
-        assert_eq!(actor.held_outside_changes("ws".into()).await.unwrap().len(), 1, "{case}");
-        supervisor.close(&engine_db_path(&scratch).unwrap()).unwrap();
+        assert_eq!(
+            take(&actor, &root).await,
+            Kept,
+            "{case}: the draft is as it was"
+        );
+        assert_eq!(
+            actor.held_outside_changes("ws".into()).await.unwrap().len(),
+            1,
+            "{case}"
+        );
+        supervisor
+            .close(&engine_db_path(&scratch).unwrap())
+            .unwrap();
     }
 }
