@@ -270,9 +270,9 @@ it("keeps a copy usable after the request that opened it ends, and leaves no lis
   const f = await fixture(),
     request = new AbortController(),
     workspace = new AbortController();
-  const copy = await f.registry.get({ ...f.input, signal: request.signal });
+  await f.registry.get({ ...f.input, signal: request.signal });
   request.abort(new Error("The request timed out."));
-  expect(() => copy.assertOwner()).not.toThrow();
+  expect(() => mocks.open.mock.calls[0]![0].assertOwner()).not.toThrow();
   await f.registry.get({ ...f.input, signal: workspace.signal });
   await f.registry.get({ ...f.input, signal: workspace.signal });
   expect(getEventListeners(workspace.signal, "abort")).toHaveLength(0);
