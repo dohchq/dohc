@@ -56,6 +56,7 @@ test("@live-note-full a live note that would grow past its limit refuses the edi
     owner: "e2e-live-note-full-owner",
     path: NOTE,
     files: [{ path: NOTE, contents: START }],
+    selfHostLinkLimits: true,
   });
   const { ownerPage: page, linkPage: recipient, editor: recipientEditor } = server;
   const browserErrors: string[] = [];
