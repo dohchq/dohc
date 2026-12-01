@@ -174,10 +174,7 @@ export interface ChatHostBinding {
   onSaved?(saved: ChatSavedNotice): void;
 }
 
-// Strips standalone lines that echo validated preset poll choices (bare or
-// numbered like "1. Choice") so agent-authored option labels never wake
-// another agent or trigger file-link rules, while user notes still scan.
-function stripPresetChoices(body: string, presetChoices: readonly string[]): string {
+function bodyWithoutPresetChoices(body: string, presetChoices: readonly string[]): string {
   if (presetChoices.length === 0) return body;
   const remaining = new Map<string, number>();
   for (const choice of presetChoices) remaining.set(choice, (remaining.get(choice) ?? 0) + 1);
@@ -596,7 +593,7 @@ export function createChatWrites(dependencies: {
       throw new AutomationChatSessionWait();
     }
     const presetChoices = (await input.checkTargets?.()) ?? [];
-    const userText = stripPresetChoices(body, presetChoices);
+    const userText = bodyWithoutPresetChoices(body, presetChoices);
     await checkFileLinks(place, admission, [
       userText,
       ...(input.options ?? []),

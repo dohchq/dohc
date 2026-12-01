@@ -54,12 +54,11 @@ export interface StickyBatchAnchor {
   fromCreatedAtMs: number;
 }
 
-export function eligibleBatchPolls(
+function openTopLevelPolls(
   messages: readonly ChatMessageRecord[],
   decisionsByMessage: ReadonlyMap<string, ChatDecisionRecord>,
   isExcluded: (message: ChatMessageRecord) => boolean = () => false,
-  sticky?: StickyBatchAnchor | null,
-): BatchPollItem[] {
+): Array<{ index: number; item: BatchPollItem }> {
   const open: Array<{ index: number; item: BatchPollItem }> = [];
   for (let index = 0; index < messages.length; index += 1) {
     const message = messages[index]!;
@@ -69,35 +68,46 @@ export function eligibleBatchPolls(
     if (!decision || decision.state !== "open" || (decision.options?.length ?? 0) === 0) continue;
     open.push({ index, item: { message, decision } });
   }
-  if (sticky) {
-    const anchorIndex = messages.findIndex((message) => message.id === sticky.anchorId);
-    let nextHuman = -1;
-    for (let index = Math.max(0, anchorIndex); index < messages.length; index += 1) {
-      const m = messages[index]!;
-      if (
-        m.threadId === sticky.threadId &&
-        !m.parentMessageId &&
-        m.deletedAtMs === undefined &&
-        m.authorKind === "human" &&
-        (anchorIndex >= 0 ? index > anchorIndex : m.createdAtMs >= sticky.fromCreatedAtMs)
-      ) {
-        nextHuman = index;
-        break;
-      }
+  return open;
+}
+
+function stickyBatchPolls(
+  messages: readonly ChatMessageRecord[],
+  open: readonly { index: number; item: BatchPollItem }[],
+  sticky: StickyBatchAnchor,
+): BatchPollItem[] {
+  const anchorIndex = messages.findIndex((message) => message.id === sticky.anchorId);
+  let nextHuman = -1;
+  for (let index = Math.max(0, anchorIndex); index < messages.length; index += 1) {
+    const m = messages[index]!;
+    if (
+      m.threadId === sticky.threadId &&
+      !m.parentMessageId &&
+      m.deletedAtMs === undefined &&
+      m.authorKind === "human" &&
+      (anchorIndex >= 0 ? index > anchorIndex : m.createdAtMs >= sticky.fromCreatedAtMs)
+    ) {
+      nextHuman = index;
+      break;
     }
-    const kept = open
-      .filter(
-        ({ index, item }) =>
-          item.message.threadId === sticky.threadId &&
-          (anchorIndex >= 0
-            ? index >= anchorIndex
-            : item.message.createdAtMs >= sticky.fromCreatedAtMs) &&
-          (nextHuman === -1 || index < nextHuman),
-      )
-      .map(({ item }) => item)
-      .slice(0, CHAT_RESOLVES_MAX);
-    if (kept.length > 0) return kept;
   }
+  return open
+    .filter(
+      ({ index, item }) =>
+        item.message.threadId === sticky.threadId &&
+        (anchorIndex >= 0
+          ? index >= anchorIndex
+          : item.message.createdAtMs >= sticky.fromCreatedAtMs) &&
+        (nextHuman === -1 || index < nextHuman),
+    )
+    .map(({ item }) => item)
+    .slice(0, CHAT_RESOLVES_MAX);
+}
+
+function latestBatchPolls(
+  messages: readonly ChatMessageRecord[],
+  open: readonly { index: number; item: BatchPollItem }[],
+): BatchPollItem[] {
   const threadId = open.at(-1)?.item.message.threadId;
   if (!threadId) return [];
   let lastHuman = -1;
@@ -117,6 +127,20 @@ export function eligibleBatchPolls(
     .filter(({ index, item }) => item.message.threadId === threadId && index > lastHuman)
     .map(({ item }) => item)
     .slice(0, CHAT_RESOLVES_MAX);
+}
+
+export function eligibleBatchPolls(
+  messages: readonly ChatMessageRecord[],
+  decisionsByMessage: ReadonlyMap<string, ChatDecisionRecord>,
+  isExcluded: (message: ChatMessageRecord) => boolean = () => false,
+  sticky?: StickyBatchAnchor | null,
+): BatchPollItem[] {
+  const open = openTopLevelPolls(messages, decisionsByMessage, isExcluded);
+  if (sticky) {
+    const kept = stickyBatchPolls(messages, open, sticky);
+    if (kept.length > 0) return kept;
+  }
+  return latestBatchPolls(messages, open);
 }
 
 export function nextUnansweredPollId(
@@ -169,14 +193,17 @@ export function formatBatchPollReply(
     } else if (note) {
       resolves.push({ messageId: poll.message.id });
       userNotes.push(note);
-      if (note.includes("\n")) hasMultiLine = true;
       const [first, ...rest] = note.split("\n");
+      const startsWithFence = /^(?:`{3,}|~{3,})/.test(first!);
+      if (note.includes("\n") || startsWithFence) hasMultiLine = true;
       entries.push(
         single
           ? note
-          : rest.length > 0
-            ? `${prefix}${first}\n${indentLines(rest.join("\n"))}`
-            : `${prefix}${first}`,
+          : startsWithFence
+            ? `${index + 1}.\n${indentLines(note)}`
+            : rest.length > 0
+              ? `${prefix}${first}\n${indentLines(rest.join("\n"))}`
+              : `${prefix}${first}`,
       );
     }
   }
@@ -204,12 +231,16 @@ export function useBatchPolls(input: {
   const [collapsed, setCollapsed] = useState(false);
   const prevIdsRef = useRef<readonly string[]>([]);
 
-  const polls = useMemo(
-    () => (locked ? [] : eligibleBatchPolls(messages, decisionsByMessage, isExcluded, sticky)),
-    [decisionsByMessage, isExcluded, locked, messages, sticky],
-  );
-  const active =
-    polls.length >= 2 || (sticky !== null && polls[0]?.message.threadId === sticky.threadId);
+  const { polls, stickyMatched } = useMemo(() => {
+    if (locked) return { polls: [] as BatchPollItem[], stickyMatched: false };
+    const open = openTopLevelPolls(messages, decisionsByMessage, isExcluded);
+    if (sticky) {
+      const kept = stickyBatchPolls(messages, open, sticky);
+      if (kept.length > 0) return { polls: kept, stickyMatched: true };
+    }
+    return { polls: latestBatchPolls(messages, open), stickyMatched: false };
+  }, [decisionsByMessage, isExcluded, locked, messages, sticky]);
+  const active = polls.length >= 2 || stickyMatched;
   const pollIds = useMemo(
     () => new Set(active ? polls.map((poll) => poll.message.id) : []),
     [active, polls],
@@ -231,14 +262,16 @@ export function useBatchPolls(input: {
   useEffect(() => {
     const ids = polls.map((poll) => poll.message.id);
     const first = polls[0]?.message;
-    if (ids.length >= 2 && first && sticky?.threadId !== first.threadId) {
-      setSticky({
-        threadId: first.threadId,
-        anchorId: first.id,
-        fromCreatedAtMs: first.createdAtMs,
-      });
-    } else if (!first || (sticky !== null && first.threadId !== sticky.threadId)) {
-      setSticky(null);
+    if (!stickyMatched) {
+      if (ids.length >= 2 && first) {
+        setSticky({
+          threadId: first.threadId,
+          anchorId: first.id,
+          fromCreatedAtMs: first.createdAtMs,
+        });
+      } else if (sticky !== null) {
+        setSticky(null);
+      }
     }
     const existing = draftsRef.current;
     if (
@@ -267,7 +300,7 @@ export function useBatchPolls(input: {
         : (ids[0] ?? null);
     });
     prevIdsRef.current = ids;
-  }, [decisionsByMessage, polls, sticky, writeDrafts]);
+  }, [decisionsByMessage, polls, sticky, stickyMatched, writeDrafts]);
 
   const pickOption = useCallback(
     (messageId: string, option: string) => {
@@ -529,7 +562,6 @@ export function MultiPollDock(props: {
       data-chat-escape-local="true"
       role="region"
       aria-label="Questions"
-      // Programmatic focus fallback only; inner controls own visible focus rings.
       className={`flex shrink-0 flex-col overflow-hidden rounded-[10px] border border-line bg-bg focus:outline-none ${insetClass}`}
       onKeyDown={(event) => {
         if (event.defaultPrevented || isComposingKey(event)) return;

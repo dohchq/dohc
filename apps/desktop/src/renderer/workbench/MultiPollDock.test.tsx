@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { fireEvent, render, screen } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
+import { codeRanges } from "@dohc/workspace-contracts/chat-mentions";
 import {
   CHAT_RESOLVES_MAX,
   type ChatDecisionRecord,
@@ -142,6 +143,23 @@ describe("formatBatchPollReply", () => {
       resolves: [{ messageId: "q1", chosenOption: "Synced" }],
       userNotesText: "Also fix tab lag",
     });
+  });
+
+  it("preserves fenced code blocks on line-start when formatting free-form batch answers", () => {
+    const polls = [
+      pollItem("q1", "1. Snippet?", ["A", "B"]),
+      pollItem("q2", "2. Ship?", ["Yes", "No"]),
+    ];
+    const drafts = new Map<string, BatchPollDraft>([
+      ["q1", { mode: "other", text: "~~~\n@Nova\n~~~" }],
+      ["q2", { mode: "option", option: "Yes", text: "" }],
+    ]);
+    const formatted = formatBatchPollReply(polls, drafts);
+    expect(formatted?.body).toBe("1.\n   ~~~\n   @Nova\n   ~~~\n\n2. Yes");
+    const mentionAt = formatted!.body.indexOf("@Nova");
+    expect(
+      codeRanges(formatted!.body).some(([start, end]) => start <= mentionAt && mentionAt < end),
+    ).toBe(true);
   });
 });
 
@@ -332,5 +350,53 @@ describe("MultiPollDock", () => {
     fireEvent.click(screen.getByTestId("chats-lane-multi-poll-back"));
     expect(screen.getByTestId("chats-lane-multi-poll-step").textContent).toBe("1 of 3");
     expect(body.scrollTop).toBe(0);
+  });
+
+  it("re-anchors a newer batch in the same thread after earlier polls are deleted so a later human message keeps it open", () => {
+    const oldBatch = [
+      pollItem("q1", "1. Old A?", ["A", "B"], { threadId: "thread-1", createdAtMs: 1 }),
+      pollItem("q2", "2. Old B?", ["C", "D"], { threadId: "thread-1", createdAtMs: 2 }),
+    ];
+    const h1 = message({
+      id: "h1",
+      threadId: "thread-1",
+      body: "Moving on",
+      authorKind: "human",
+      createdAtMs: 3,
+    });
+    const newBatch = [
+      pollItem("q3", "3. New A?", ["X", "Y"], { threadId: "thread-1", createdAtMs: 4 }),
+      pollItem("q4", "4. New B?", ["M", "N"], { threadId: "thread-1", createdAtMs: 5 }),
+    ];
+    const { rerender } = render(<Harness items={oldBatch} />);
+    expect(screen.getByTestId("chats-lane-multi-poll-prompt").textContent).toBe("1. Old A?");
+
+    // Moderator deletes q1 and q2 while q3 and q4 exist after h1 in the same thread.
+    const deletedOld = oldBatch.map((item) => ({
+      ...item,
+      message: { ...item.message, deletedAtMs: 6 },
+    }));
+    rerender(<Harness items={[...deletedOld, ...newBatch]} extraMessages={[h1]} />);
+    expect(screen.getByTestId("chats-lane-multi-poll-prompt").textContent).toBe("3. New A?");
+
+    // User stages q3, then another human message arrives: newer batch must keep its own anchor and stay open.
+    fireEvent.click(screen.getByRole("button", { name: "X" }));
+    expect(screen.getByTestId("chats-lane-multi-poll-progress").textContent).toBe(
+      "1 of 2 answered",
+    );
+    const h2 = message({
+      id: "h2",
+      threadId: "thread-1",
+      body: "Quick note",
+      authorKind: "human",
+      createdAtMs: 7,
+    });
+    rerender(<Harness items={[...deletedOld, ...newBatch]} extraMessages={[h1, h2]} />);
+    expect(screen.getByTestId("chats-lane-multi-poll")).toBeTruthy();
+    expect(screen.getByTestId("chats-lane-multi-poll-step").textContent).toBe("2 of 2");
+    expect(screen.getByTestId("chats-lane-multi-poll-progress").textContent).toBe(
+      "1 of 2 answered",
+    );
+    expect(screen.getByTestId("chats-lane-multi-poll-prompt").textContent).toBe("4. New B?");
   });
 });

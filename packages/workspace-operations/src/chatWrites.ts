@@ -381,8 +381,6 @@ export async function answerDecision(
   });
 }
 
-// One reply that resolves one or more questions in the same thread. Every
-// target and choice is checked before the reply writes anything.
 export async function answerDecisions(
   host: ChatWriteHost,
   input: BatchAnswerInput,
