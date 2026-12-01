@@ -266,7 +266,7 @@ fn a_note_opened_before_capture_records_its_file_starts_in_the_format_a_recorded
                 path: "recorded.md".to_owned(),
                 text: String::new(),
                 moment_id: "moment-recorded".to_owned(),
-                metadata_origin: "capture".to_owned(),
+                metadata_origin: "sync".to_owned(),
                 metadata_summary: None,
                 metadata_correlation_id: None,
                 author_json: None,
