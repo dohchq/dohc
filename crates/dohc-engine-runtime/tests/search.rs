@@ -594,6 +594,69 @@ fn index_and_query_round_trip_files_and_chats() {
 }
 
 #[test]
+fn an_untitled_post_shows_its_opening_line_once() {
+    let scratch = ScratchDir::new().expect("scratch");
+    let root = scratch.path().to_path_buf();
+    let db = engine_db_path(&scratch).expect("db");
+    let mut store = open(&db, 1);
+    ensure_index(&mut store, &root, 10);
+    start_thread(
+        &mut store,
+        "chan-1",
+        "th-1",
+        "Quokka sighting\nnear the dock",
+        20,
+    );
+    send(&mut store, "th-1", "th-1-msg-1", "another quokka reply", 25);
+    start_thread(&mut store, "chan-2", "th-2", "spaced   wombat", 30);
+    start_thread(
+        &mut store,
+        "chan-3",
+        "th-3",
+        "find   i\u{307}tem find \u{130}tem",
+        35,
+    );
+
+    let hits = |store: &EngineStore, query: &str| -> Vec<(usize, String)> {
+        run_search(store, &root, query)
+            .into_iter()
+            .map(|hit| (hit.line, hit.preview))
+            .collect()
+    };
+    let check = |store: &EngineStore| {
+        assert_eq!(
+            hits(store, "quokka"),
+            vec![
+                (7, "Quokka sighting".to_owned()),
+                (12, "another quokka reply".to_owned()),
+            ]
+        );
+        assert_eq!(hits(store, "dock"), vec![(8, "near the dock".to_owned())]);
+        assert_eq!(
+            hits(store, "spaced wombat"),
+            vec![(1, "spaced wombat".to_owned())],
+            "a title that only the header row matches stays findable"
+        );
+        assert_eq!(
+            hits(store, "find i\u{307}tem"),
+            vec![(1, "find i\u{307}tem find \u{130}tem".to_owned())],
+            "a header match SQLite finds only in the title stays findable"
+        );
+    };
+    check(&store);
+
+    let outcome = store
+        .write_with(&NO_FAULTS, |tx| {
+            tx.execute("DELETE FROM engine_search_index_state", [])?;
+            Ok::<(), dohc_engine_runtime::SearchError>(())
+        })
+        .expect("drop the index generation");
+    assert!(matches!(outcome, TxnOutcome::Committed(())));
+    ensure_index(&mut store, &root, 50);
+    check(&store);
+}
+
+#[test]
 fn secret_ignored_and_hidden_paths_never_appear() {
     let scratch = ScratchDir::new().expect("scratch");
     let root = scratch.path().to_path_buf();
