@@ -3595,28 +3595,9 @@ impl PreparedNativeFold {
             marker.content_kind,
             ContentKind::Richdoc | ContentKind::Plaintext
         ) || !lineage_has_content(&marker)
-            || dohc_engine_collab::owner_outbox::owner_holds_live_in(&tx, key)
-                .map_err(map_collab_hard_error)?
         {
             return Ok(None);
         }
-        let projection = project_ydoc_with_store(&tx, key, &doc, marker.content_kind)?;
-        if projection.content == source {
-            return Ok(None);
-        }
-        let complete = CompleteYdocLineage {
-            key: key.clone(),
-            state: Some((marker, doc)),
-        };
-        if projection.content.is_empty()
-            && pristine_empty_seed_in_tx(&tx, &complete)?
-            && empty_seed_never_replicated_in_tx(&tx, key)?
-        {
-            return Ok(None);
-        }
-        let Some((marker, doc)) = complete.state else {
-            return Ok(None);
-        };
         let settled = if marker.content_kind == ContentKind::Richdoc {
             last_settled_text_in_tx(&tx, key)?
         } else {
@@ -3646,14 +3627,11 @@ impl PreparedNativeFold {
         &self,
         conn: &Connection,
         key: &DocKey,
-        path: &str,
         marker: &dohc_engine_collab::Marker,
         doc: &dohc_engine_collab::Ydoc,
         source: &str,
     ) -> Result<bool, SyncError> {
-        Ok(self.key == *key
-            && self.path == path
-            && self.marker == *marker
+        Ok(self.marker == *marker
             && self.vector == doc.encode_state_vector()
             && self.deletes == doc.encode_delete_set()
             && self.source_sha == dohc_engine_storage::hex_sha256(source.as_bytes())
@@ -5892,7 +5870,7 @@ fn fold_projected_complete_ydoc_lineage_in_tx(
                 (delta.clone(), false)
             }
             Some(PreparedUpdate::Native(fold)) => {
-                if !fold.matches(tx, key, path, marker, doc, chosen_text)? {
+                if !fold.matches(tx, key, marker, doc, chosen_text)? {
                     return Err(SyncError::RetryableState {
                         reason: "outside-fold-stale",
                     });
