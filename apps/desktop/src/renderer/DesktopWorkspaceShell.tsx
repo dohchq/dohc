@@ -3376,6 +3376,17 @@ function WorkspaceShell(props: {
         });
         continue;
       }
+      if (row.reason === "capacity-refused") {
+        reportShellFailure({
+          title: `${row.path} cannot take these edits`,
+          message: `The file is full, or your edit is too large for it. dohc kept your edits ${onServer ? "on the server" : "on this computer"}. Save a recovery copy, then continue in a new file copied from this one.`,
+          details,
+          action: save,
+          target,
+          identity,
+        });
+        continue;
+      }
       reportShellFailure({
         title: `Live editing paused for ${row.path}`,
         message: `The server could not accept your edits. dohc kept them ${onServer ? "on the server" : "on this computer"}. Save a recovery copy to get them back.`,

@@ -10,6 +10,7 @@ import {
 } from "@dohc/ydoc-projection/live-journal-validation";
 import {
   cleanupLiveDeliveryFixtures,
+  policy,
   registered,
 } from "../../../packages/ydoc-projection/src/liveCommittedDeliveryTestSupport.js";
 import {
@@ -198,6 +199,7 @@ function rooms(
     saveEveryMs?: number;
     pauseAfterMs?: number;
     maxNoteBytes?: number;
+    policy?: typeof policy;
   } = {},
   engine: Engine = {},
 ) {
@@ -206,6 +208,8 @@ function rooms(
     maxUpdateBytes: limits.maxUpdateBytes ?? 1 << 20,
     maxNoteBytes: limits.maxNoteBytes ?? 1 << 22,
     maxAppliedBytes: 1 << 20,
+    policy: limits.policy ?? policy,
+    validate: createLiveMarkdownJournalValidator(limits.policy ?? policy),
     // Tests save by leaving unless they set the timer.
     saveEveryMs: limits.saveEveryMs ?? 3_600_000,
     ...(limits.saveTimeoutMs ? { saveTimeoutMs: limits.saveTimeoutMs } : {}),
@@ -1525,6 +1529,66 @@ it("refuses an edit that adds what a note can't hold, before it writes or passes
   expect(unsaved(f)).toEqual([]);
   expect((await b.submit(b.change("title", "Lisbon"))).result).toBe("success");
   expect(unsaved(f)).toHaveLength(1);
+});
+
+/** A note whose save counts at most 6,000 values, and an edit that adds a list of 1,000. */
+function noteOfFewValues() {
+  const small = { ...policy, maxValueNodeVisits: 6_000 };
+  const f = registered({ deployment: true, journalPolicy: small });
+  open.push(f);
+  const list = (doc: Y.Doc, key: string) => {
+    const before = Y.encodeStateVector(doc);
+    doc.getMap("frontmatter").set(
+      key,
+      Array.from({ length: 1_000 }, (_, index) => index),
+    );
+    return Y.encodeStateAsUpdate(doc, before);
+  };
+  return { f, small, list };
+}
+
+// Proves #4478: the room refuses on arrival an edit its save would refuse, so the note never pauses.
+it("refuses an edit its save would refuse for the edits saved before it, and goes on taking others without a pause", async () => {
+  const { f, small, list } = noteOfFewValues();
+  const room = rooms(f, { policy: small, saveEveryMs: 10 });
+  const a = editor(f, room, ana),
+    b = editor(f, room, ben);
+  await a.open();
+  await b.open();
+  expect((await a.submit(list(a.doc, "first"))).result).toBe("success");
+  await vi.waitFor(() => expect(unsaved(f)).toEqual([]));
+  expect(await a.submit(list(a.doc, "second"))).toEqual({
+    result: "refused",
+    reason: "capacity-refused",
+  });
+  expect((await b.submit(b.change("title", "Lisbon"))).result).toBe("success");
+  await vi.waitFor(() => expect(unsaved(f)).toEqual([]));
+  expect(pauses(f)).toEqual([]);
+  expect(savedAuthors(f)).toEqual([ana, ben]);
+});
+
+it("counts a stopped relay's taken edits against a new edit, and saves them without a pause", async () => {
+  const { f, small, list } = noteOfFewValues();
+  const first = rooms(f, { policy: small }, { answers: ["retry", "retry"] });
+  const a = editor(f, first, ana);
+  await a.open();
+  expect((await a.submit(list(a.doc, "first"))).result).toBe("success");
+  await first.close();
+  expect(unsaved(f)).toHaveLength(1);
+
+  let release = () => {};
+  const again = rooms(f, { policy: small }, { hold: new Promise((done) => (release = done)) });
+  const b = editor(f, again, ben);
+  await b.open();
+  expect(await b.submit(list(b.doc, "second"))).toEqual({
+    result: "refused",
+    reason: "capacity-refused",
+  });
+  release();
+  await again.close();
+  expect(unsaved(f)).toEqual([]);
+  expect(pauses(f)).toEqual([]);
+  expect(savedAuthors(f)).toEqual([ana]);
 });
 
 // Proves: the room checks each edit on its copy of the note, which holds the owner's changes too.

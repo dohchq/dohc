@@ -39,6 +39,8 @@ const FINAL = [
   "note-format-off",
 ];
 export const LIVE_OFF = "Live editing of this file is off. Only its owner can start it again.";
+export const FILE_FULL =
+  "This file is full, or your edit is too large for it. To keep editing, continue in a new file copied from this one.";
 /** Editing stopped with a change the page will not send again by itself. */
 export function draftNeedsReview(state: NamedLiveBrowserState): boolean {
   return (
@@ -61,6 +63,7 @@ function statusText(state: NamedLiveBrowserState, link: boolean, band: boolean):
         : "Ready to edit";
   const limit = liveConnectionLimitMessage(state.reason);
   if (limit) return limit;
+  if (state.status === "quarantined" && state.reason === "capacity-refused") return FILE_FULL;
   // In the band, the unsent edits show above the page with their own Copy, Download and Discard.
   if (band && (state.status === "quarantined" || state.status === "closed"))
     return state.status === "quarantined"

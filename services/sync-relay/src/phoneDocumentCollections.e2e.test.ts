@@ -273,6 +273,8 @@ async function startRealStack() {
     maxUpdateBytes: Math.min(bounds.maxSubmissionBytes, bounds.maxAppliedUpdateBytes),
     maxNoteBytes: bounds.maxAdmissionBytes,
     maxAppliedBytes: Math.min(bounds.maxSubmissionBytes, bounds.maxAppliedUpdateBytes),
+    policy: namedLiveConfig.validation,
+    validate: namedLiveConfig.validate,
     saveEveryMs: 100,
     async openSaver(document, signal) {
       const ownerUserId = workspaceOwner(storage, document.workspaceId);

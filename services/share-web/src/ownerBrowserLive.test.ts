@@ -166,6 +166,8 @@ async function owner() {
     maxUpdateBytes: 1 << 20,
     maxNoteBytes: 1 << 22,
     maxAppliedBytes: 1 << 20,
+    policy,
+    validate: createLiveMarkdownJournalValidator(policy),
     saveEveryMs: 50,
     log() {},
     openSaver: async () =>

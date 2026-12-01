@@ -2259,6 +2259,7 @@ async function openSelfHostProof(name: string) {
       reports,
       ownerDocument,
       ownerFrameHost,
+      validate,
       ownerEdit: first.edit,
       ownerRename: async (fromPath: string, toPath: string) => {
         for (let page = 0; page < 8; page++) {
@@ -2786,6 +2787,8 @@ it.each([
             maxUpdateBytes: profile.namedLive.host.maxSubmissionBytes,
             maxNoteBytes: profile.namedLive.host.maxAdmissionBytes,
             maxAppliedBytes: profile.namedLive.host.maxAppliedUpdateBytes,
+            policy: profile.validation,
+            validate: proof.validate,
           });
           const doc = new Y.Doc();
           const signal = AbortSignal.timeout(30_000);

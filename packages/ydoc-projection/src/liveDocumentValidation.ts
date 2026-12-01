@@ -1,3 +1,4 @@
+import { utf8ByteLength } from "@dohc/live-session-contract/limits";
 import {
   exceedsLiveMarkdownLimit,
   parseLiveDocumentKey,
@@ -34,9 +35,11 @@ import {
   yDocToMarkdown,
 } from "./import-export.js";
 import {
+  readLiveUpdateAsTheCutDoes,
   validateRegistrationCutForProjection,
   validateJournalCutForProjection,
   MAX_OLD_SUFFIX_ENTRIES,
+  type OrderedLiveUpdateCutUsage,
   type JournalPrefixProjection,
   type OrderedLiveUpdateCutPolicy,
   type OrderedLiveUpdateCutFinalizeResult,
@@ -47,6 +50,8 @@ import {
 } from "./orderedLiveUpdateCut.js";
 import {
   MAX_PROJECTION_NODES,
+  SAVE_VISITS_OUTSIDE_A_MARK,
+  SAVE_VISITS_PER_READ,
   WORKER_LIVE_VALIDATION_POLICY,
   withinLiveNoteCapacity,
 } from "./liveValidationPolicy.js";
@@ -1023,6 +1028,62 @@ export function liveEditRefusal(
   if (!holdsBodySequence(copy)) return editFitsFormat1(copy, update) ? undefined : invalid;
   if (!bodySequenceNotesAdmitted) return invalid;
   return bodySequenceEditRefusal(copy, update, policy, work);
+}
+
+/**
+ * What the save's check takes to read one change, in its own counters and hashing nothing, or
+ * why the save refuses the change whatever came before it.
+ */
+export function liveEditReads(
+  update: Uint8Array,
+  policy: OrderedLiveUpdateCutPolicy = WORKER_LIVE_VALIDATION_POLICY,
+): OrderedLiveUpdateCutUsage | LiveEditRefusal {
+  const read = readLiveUpdateAsTheCutDoes(update, policy);
+  if (read.kind === "read") return read.usage;
+  return { reason: read.reason === "capacity-refused" ? "capacity-refused" : "invalid-update" };
+}
+
+const SAVE_COUNTERS = [
+  ["structVisits", "maxStructVisits"],
+  ["valueNodeVisits", "maxValueNodeVisits"],
+  ["decodedPayloadByteVisits", "maxDecodedPayloadByteVisits"],
+  ["structClientGroupVisits", "maxStructClientGroupVisits"],
+  ["deleteClientGroupVisits", "maxDeleteClientGroupVisits"],
+  ["deleteIntervalVisits", "maxDeleteIntervalVisits"],
+] as const;
+
+/**
+ * Whether the next save of `note` surely fits `policy`, is refused because the note itself is too
+ * dense, or is "near" a limit, where only the save's own check can tell. The save reads each thing
+ * the note holds four times, a mark's values and bytes seven times, and each change it saves twice
+ * more. `changes` are the reads of the changes not saved yet; one undefined was not read. Index
+ * operations and the note's Markdown are not counted.
+ */
+export function liveSaveFit(
+  note: Y.Doc,
+  changes: readonly (OrderedLiveUpdateCutUsage | undefined)[],
+  policy: OrderedLiveUpdateCutPolicy = WORKER_LIVE_VALIDATION_POLICY,
+): "fits" | "full" | "near" {
+  if (!withinLiveNoteCapacity(note, policy)) return "full";
+  const read = readLiveUpdateAsTheCutDoes(Y.encodeStateAsUpdate(note), policy);
+  if (read.kind !== "read" || changes.includes(undefined)) return "near";
+  let marks = 0;
+  for (const list of note.store.clients.values())
+    for (const struct of list) {
+      const content = struct instanceof Y.Item ? struct.content : undefined;
+      if (content instanceof Y.ContentFormat)
+        marks += utf8ByteLength(JSON.stringify(content.value) ?? "");
+      else if (content instanceof Y.ContentEmbed)
+        marks += utf8ByteLength(JSON.stringify(content.embed) ?? "");
+    }
+  const fits = SAVE_COUNTERS.every(([counter, limit]) => {
+    const inMarks = SAVE_VISITS_PER_READ[limit] - SAVE_VISITS_OUTSIDE_A_MARK;
+    const saved = changes.reduce((sum, change) => sum + 2 * change![counter], 0);
+    return (
+      SAVE_VISITS_OUTSIDE_A_MARK * read.usage[counter] + inMarks * marks + saved <= policy[limit]
+    );
+  });
+  return fits ? "fits" : "near";
 }
 
 /**

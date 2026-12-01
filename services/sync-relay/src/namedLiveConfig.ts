@@ -105,5 +105,5 @@ export function parseNamedLiveConfig(
       "Frame listener capacity cannot cover desktop admission and readiness requests.",
     );
   }
-  return { tickets, transport, frames, host, validate, maxListeners };
+  return { tickets, transport, frames, host, validation, validate, maxListeners };
 }

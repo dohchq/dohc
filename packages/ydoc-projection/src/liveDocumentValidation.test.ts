@@ -16,7 +16,11 @@ import {
   liveEditFitsCopy,
   type LiveMarkdownRegistrationEvidence,
 } from "./liveDocumentValidation.js";
-import { WORKER_LIVE_VALIDATION_POLICY, withinLiveNoteCapacity } from "./liveValidationPolicy.js";
+import {
+  fitsLiveNoteCapacity,
+  WORKER_LIVE_VALIDATION_POLICY,
+  withinLiveNoteCapacity,
+} from "./liveValidationPolicy.js";
 
 const fixturePolicy: OrderedLiveUpdateCutPolicy = {
   maxStructVisits: 1_000_000,
@@ -1055,6 +1059,13 @@ it("never projects a preserved source that holds text the document lacks", () =>
 });
 
 describe("live note capacity (#3575, #2534)", () => {
+  it("fits a note whose structs the save visits four times each within its limit, and no more", () => {
+    const fits = (structs: number) =>
+      fitsLiveNoteCapacity({ structs, elements: 0 }, WORKER_LIVE_VALIDATION_POLICY);
+    expect(fits(100_000)).toBe(true);
+    expect(fits(100_001)).toBe(false);
+  });
+
   // A note refused for its weight offers Copy as Markdown, which serializes the open note with this
   // function. The notes that reach the limit are mostly deleted blocks: a 100-block note that another
   // program saved about 190 times, each save deleting the body and inserting every block.

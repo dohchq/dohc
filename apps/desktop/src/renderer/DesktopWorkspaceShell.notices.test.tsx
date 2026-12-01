@@ -133,6 +133,24 @@ describe("edits the server refused", () => {
     expect(within(await screen.findByTestId("notice-center")).queryByText(TITLE)).toBeNull();
   });
 
+  it("says the file is full when the server refused edits for capacity, and offers no Try again", async () => {
+    const bridge = makeBridge(Promise.resolve(null));
+    bridge.getSyncStatus = vi.fn(async () =>
+      quarantined({ ...quarantine, reason: "capacity-refused" }),
+    );
+    renderShell(bridge);
+    const toast = await screen.findByTestId("workspace-shell-error");
+    expect(within(toast).getByText("notes/plan.md cannot take these edits")).toBeTruthy();
+    expect(
+      within(toast).getByText(
+        "The file is full, or your edit is too large for it. dohc kept your edits on this computer. Save a recovery copy, then continue in a new file copied from this one.",
+      ),
+    ).toBeTruthy();
+    expect(within(toast).getByRole("button", { name: "Save recovery copy" })).toBeTruthy();
+    expect(within(toast).queryByRole("button", { name: "Try again" })).toBeNull();
+    expect(within(toast).queryByText(TITLE)).toBeNull();
+  });
+
   it("saves a recovery copy from the notice, opens it, and keeps the notice", async () => {
     const bridge = makeBridge(Promise.resolve(null));
     bridge.getSyncStatus = vi.fn(async () =>
