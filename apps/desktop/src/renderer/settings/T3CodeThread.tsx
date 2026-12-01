@@ -662,14 +662,12 @@ export type T3CodeNewThread = {
   title: string;
   picked: boolean;
   onPick: (projectId: string) => void;
-  // Null starts the thread on the project's default model.
   model: T3CodeModelChoice | null;
   onModel: (model: T3CodeModelChoice | null) => void;
 };
 
 const modelValue = (model: T3CodeModelChoice) => JSON.stringify([model.instanceId, model.model]);
 
-// Read once New thread is first picked, and kept while the person moves between rows.
 function NewThreadModel(props: { newThread: T3CodeNewThread }) {
   const { picked, model, onModel } = props.newThread;
   const id = useId();

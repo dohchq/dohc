@@ -433,15 +433,27 @@ it("starts a new thread on the model the person picks, which only a new thread o
   expect(again.value).toBe("");
   expect(bridgeMock.listT3CodeModels).toHaveBeenCalledOnce();
 
+  // Add again with the same model retries the same start. Another model is another start.
+  bridgeMock.startT3CodeThread
+    .mockRejectedValueOnce(new Error("T3 Code is not running on this computer."))
+    .mockRejectedValueOnce(new Error("T3 Code is not running on this computer."));
+  await userEvent.selectOptions(again, antigravity);
+  await userEvent.click(screen.getByTestId("agent-add-confirm"));
+  await sheet().findByRole("alert");
   await userEvent.selectOptions(again, claude);
   await userEvent.click(screen.getByTestId("agent-add-confirm"));
+  await waitFor(() => expect(bridgeMock.startT3CodeThread).toHaveBeenCalledTimes(2));
+  await userEvent.click(screen.getByTestId("agent-add-confirm"));
   await waitFor(() => expect(onSave).toHaveBeenCalledOnce());
-  expect(bridgeMock.startT3CodeThread).toHaveBeenCalledExactlyOnceWith({
+  const [first, second, third] = bridgeMock.startT3CodeThread.mock.calls.map(([call]) => call);
+  expect(first!.model).toEqual({ instanceId: "antigravity", model: "claude-opus-5-5" });
+  expect(third).toEqual({
     projectId: "p-dohc",
     title: "Planner",
-    requestId: expect.any(String),
+    requestId: second!.requestId,
     model: { instanceId: "claudeAgent", model: "claude-opus-5-5" },
   });
+  expect(first!.requestId).not.toBe(second!.requestId);
 });
 
 it("says why the models could not be listed, and lists them again", async () => {

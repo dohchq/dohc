@@ -740,7 +740,6 @@ export async function startT3CodeThread(
     projectId: string;
     title: string;
     requestId: string;
-    // Without one, T3 Code starts the thread on the project's default model.
     model?: { instanceId: string; model: string };
   },
 ): Promise<{ id: string }> {
