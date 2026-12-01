@@ -197,7 +197,29 @@ export default function RootLayout() {
                 contentStyle: sheetContent,
               }}
             />
-            <Stack.Screen name="settings" options={{ title: accountWords.settings }} />
+            <Stack.Screen
+              name="settings"
+              options={{
+                title: accountWords.settings,
+                headerShadowVisible: false,
+                ...(Platform.OS === "ios"
+                  ? {
+                      headerLargeTitle: true,
+                      headerTransparent: true,
+                      headerLargeTitleShadowVisible: false,
+                      headerTintColor: theme.ink,
+                    }
+                  : {}),
+              }}
+            />
+            <Stack.Screen
+              name="settings-sessions"
+              options={{ title: accountWords.sessions, headerShadowVisible: false }}
+            />
+            <Stack.Screen
+              name="settings-agents"
+              options={{ title: accountWords.agents, headerShadowVisible: false }}
+            />
             <Stack.Screen name="search" options={{ title: workspaceWords.search }} />
             <Stack.Screen name="outbox" options={{ title: chatWords.messagesOnPhone }} />
             <Stack.Screen name="app-review" options={{ title: appWords.review }} />

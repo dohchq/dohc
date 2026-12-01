@@ -298,7 +298,7 @@ function ServerNoticesState({ children }: { children: ReactNode }) {
   const open = useCallback(
     (record: NoticeRecord, target: PhoneTarget) => {
       if (record.readAtMs === null) void store?.mark(record.noticeId, "read");
-      if (target.kind === "agents") return router.push("/settings");
+      if (target.kind === "agents") return router.push("/settings-agents");
       chooseWorkspace(target.workspaceId);
       if (target.kind === "page")
         return router.push({

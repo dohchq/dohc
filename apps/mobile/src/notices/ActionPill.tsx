@@ -10,18 +10,25 @@ export function ActionPill({
   onPress,
   disabled: off = false,
   busy = false,
+  destructive = false,
+  accessibilityLabel,
 }: {
   label: string;
   onPress?(): void;
   disabled?: boolean;
   /** Its action is under way: the pill takes no tap until it ends. */
   busy?: boolean;
+  destructive?: boolean;
+  accessibilityLabel?: string;
 }) {
   const theme = useTheme();
   const disabled = off || busy;
+  const ink = disabled ? theme.subtle : destructive ? theme.danger : theme.ink;
+  const border = !disabled && destructive ? theme.danger : theme.outline;
   return (
     <Pressable
       accessibilityRole="button"
+      accessibilityLabel={accessibilityLabel}
       accessibilityState={{ disabled, busy }}
       disabled={disabled}
       onPress={onPress}
@@ -31,12 +38,13 @@ export function ActionPill({
         <View
           style={[
             styles.pill,
-            { borderColor: theme.outline, backgroundColor: pressed ? theme.panel2 : "transparent" },
+            {
+              borderColor: border,
+              backgroundColor: pressed ? theme.panel2 : "transparent",
+            },
           ]}
         >
-          <Text style={[styles.label, { color: disabled ? theme.subtle : theme.ink }]}>
-            {label}
-          </Text>
+          <Text style={[styles.label, { color: ink }]}>{label}</Text>
         </View>
       )}
     </Pressable>

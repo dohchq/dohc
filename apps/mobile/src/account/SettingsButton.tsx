@@ -22,10 +22,21 @@ export function SettingsButton() {
   );
 }
 
-export function Mark({ color, ink, initial }: { color: string; ink: string; initial: string }) {
+type MarkProps = { color: string; ink: string; initial: string; size?: number };
+
+export function Mark({ color, ink, initial, size = 34 }: MarkProps) {
+  const circle = { backgroundColor: color, width: size, height: size, borderRadius: size / 2 };
   return (
-    <View style={[styles.me, { backgroundColor: color }]}>
-      <Text style={[styles.initial, { color: ink }]} allowFontScaling={false}>
+    <View
+      accessible={false}
+      accessibilityElementsHidden
+      importantForAccessibility="no-hide-descendants"
+      style={[styles.me, circle]}
+    >
+      <Text
+        style={[styles.initial, { color: ink, fontSize: Math.round(size * 0.36) }]}
+        allowFontScaling={false}
+      >
         {initial}
       </Text>
     </View>
@@ -34,6 +45,6 @@ export function Mark({ color, ink, initial }: { color: string; ink: string; init
 
 const styles = StyleSheet.create({
   action: { width: TOUCH, height: TOUCH, alignItems: "center", justifyContent: "center" },
-  me: { width: 34, height: 34, borderRadius: 17, alignItems: "center", justifyContent: "center" },
-  initial: { fontSize: 12, fontWeight: "700" },
+  me: { alignItems: "center", justifyContent: "center" },
+  initial: { fontWeight: "700" },
 });

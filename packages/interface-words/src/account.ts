@@ -51,7 +51,8 @@ export const accountWords = {
   },
 
   settings: "Settings",
-  account: "Account",
+  server: "Server",
+  access: "Access",
   signOut: "Sign out",
   signOutTitle: (server: string) => `Sign out of ${server}?`,
   /**
@@ -126,6 +127,8 @@ export const accountWords = {
 
   sessions: "Sessions",
   thisPhone: "This phone",
+  otherDevices: "Other devices",
+  noOtherDevices: "No other devices are signed in.",
   unknownDevice: "Unknown device",
   signedInOn: (date: string) => `Signed in ${date}`,
   endSession: "End session",

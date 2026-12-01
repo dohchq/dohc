@@ -213,7 +213,7 @@ final class ServerRoundTests: XCTestCase {
     let shown = settings.allElementsBoundByIndex.first { $0.isHittable }
     XCTAssertNotNil(shown, "The Chats header's Settings should be tappable")
     shown?.tap()
-    // An agent's row has its own Sign out; the account's is the last button.
+    // Settings keeps the account's Sign out button at the bottom of the screen.
     let buttons = app.buttons.matching(NSPredicate(format: "label == %@", "Sign out"))
     XCTAssertTrue(buttons.firstMatch.waitForExistence(timeout: 30), "Settings should show Sign out")
     say("SERVER ROUND SETTINGS OPEN")

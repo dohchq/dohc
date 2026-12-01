@@ -85,6 +85,12 @@ const palette = {
 /** Fills for a workspace's mark, under its white initial: the light identity hues, which hold it in both themes. */
 export const workspaceMarkFills: readonly string[] = Object.values(palette.light.hues);
 
+/** A deterministic fill from `workspaceMarkFills` for an ID with no stored colour. */
+export function markColor(id: string): string {
+  const hash = [...id].reduce((sum, char) => (sum * 31 + char.charCodeAt(0)) >>> 0, 0);
+  return workspaceMarkFills[hash % workspaceMarkFills.length]!;
+}
+
 export type Theme = (typeof palette)["light"] | (typeof palette)["dark"];
 export type IdentityHue = keyof Theme["hues"];
 
