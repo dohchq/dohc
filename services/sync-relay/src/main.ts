@@ -690,6 +690,7 @@ const automationReplication = automationReplicaKey
       storage,
       prefix: AUTOMATION_REPLICA_BEARER_PREFIX,
       activity: discussionActivity,
+      formatTwoNotes: vouchesForFormatTwoNotes(),
       authorize: (input) =>
         authorizeAutomationReplication(storage, { ...automationReplicaKey, ...input }),
       lookupUserDisplayName: (userId) => lookupUserDisplayName(userId),
