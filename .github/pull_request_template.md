@@ -6,6 +6,9 @@
 
 <!-- Explain the resulting behavior. Link the issue and any prerequisite PRs. -->
 
+<!-- For UI or journey changes, state why the surface exists and add a `Left out:` line
+for what you left out on purpose. -->
+
 <!-- For changes with material risk, explain what could go wrong and how to recover.
 State any limits of reverting the code, especially for stored data or migrations. -->
 

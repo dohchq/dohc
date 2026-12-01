@@ -91,6 +91,16 @@ Don't add a new place.
 - A Notices row opens what it is about. Opening never retries, sends, or deletes.
 - A list that couldn't load says so in one line with Try again, through `RetryRow`.
 
+## Nouns are doors
+
+When the UI names a file, record, Collection, app, chat, share, or agent outside a picker that selects or inserts it, make it open what it names.
+
+- Where a quick answer helps mid-task, add a peek that shows only the facts needed in that context.
+- Every open action and peek works with the keyboard. Escape or a press outside closes a peek, and focus returns to what opened it.
+- Load peek data on demand, never eagerly for every row.
+- Scope every open action and peek to the person's permissions. Show `Unavailable` when the person cannot reach the target.
+- Styled chips and underlined links that do not open are bugs. Use a non-interactive chip only for an `Unavailable` target or inside a row that already opens, selects, or inserts the target.
+
 ## Dialogs and forms
 
 - Use `ConfirmDialog`: a title, at most one short sentence, then the buttons. An action that loses work can take two sentences.
@@ -101,6 +111,8 @@ Don't add a new place.
 - Put a label above each field, with no colon. A placeholder shows an example or nothing.
 - Check a field when focus leaves it or the person presses the primary, not on each key. Show the error under it with `FieldError` and set `aria-invalid`. Don't disable the primary to signal an error.
 - A disabled control says why next to it.
+
+**Carry complexity in the flow.** A create dialog asks only for what the person must decide at creation, such as a name or choices that cannot change later. Defer structure until the content exists. When setup interrupts an action, such as turning on sync before sharing, return to the same work once setup finishes and recheck it. Never leave the person in Settings.
 
 ## Hard rules
 
@@ -113,6 +125,8 @@ Don't add a new place.
 ## Not generated
 
 A screen looks generated when common defaults arrive together, or when it disagrees with the screen beside it. This list is a floor. Meeting it does not make a screen designed.
+
+**Earn each part.** Every menu item, badge, header field, and rail view needs a dohc reason. Cut parts whose reason belonged to an IDE or a SaaS tool. Never add SaaS onboarding questionnaires or mandatory templates, because `AGENTS.md` forbids fixed workflows. Never copy a reference screenshot without a dohc reason for every part you keep.
 
 dohc's own tells, from its visual audit:
 
@@ -150,4 +164,8 @@ Before a screen ships, capture it in both themes and check:
 5. Does every error, and every empty state where the person can act, say what to do next?
 6. Does every noun match the rest of the UI?
 7. Read each string as someone whose sync just failed. Does it help?
-8. Would Notion or Linear ship it? If not, it isn't done.
+8. Matching another product is not enough. You are not done until you can answer all four:
+   - Why would someone open this?
+   - How are they using it mid-task?
+   - What will they want to know or do next, and is it one peek or click away without losing their place?
+   - What did you leave out?

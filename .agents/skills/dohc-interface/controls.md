@@ -85,7 +85,7 @@ The scale is 4, 8, 12, 16, 20, 24, 32, 40, and 48 px (Tailwind `1` to `12`). Tak
 - **Text input:** `w-full rounded-md border border-line bg-bg px-2.5 py-1.5 text-[13px] text-ink placeholder:text-subtle focus:border-ink`.
 - **List row:** copy `MENU_ROW` and `MENU_ROW_TONE` from `ui/Menu.tsx`. At rest, `hover:bg-hover hover:text-ink`. Selected, `bg-selected text-ink`. Never fade a state fill. A disabled menu row says why on a second line, through `MenuItem`'s `description`.
 - **Card:** `rounded-lg border border-line bg-panel p-3`, `gap-2` inside. Only for repeated, independent items. Never a card in a card.
-- **Link:** `text-accent underline decoration-accent/40 underline-offset-2 hover:decoration-accent`. Documents draw the same link in `styles.css`. Never blue.
+- **Link:** `text-accent underline decoration-accent/40 underline-offset-2 hover:decoration-accent`. Documents draw the same link in `styles.css`. Never blue. Every link opens its target; use plain text when nothing opens.
 - **Empty state:** `EmptyState`. One line that says what is missing, then at most one primary action and one secondary. Never a dashed box.
 - **Panel header:** `PanelHeader`. The panel's name, then its own actions at the right. The 36px band lines up with the tab strip. A Back button or the object's glyph goes in `leading`, before the name.
 - **Activity or timeline row:** `ActivityRow` inside a `ul`. A mark, who did what in one sentence, a detail line if needed, and the time at the right in tabular figures. Group a run of entries under one heading per day. Never box each entry or repeat the same time in bold.
