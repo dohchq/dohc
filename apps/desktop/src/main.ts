@@ -4622,6 +4622,20 @@ async function withEngineAdapter<T>(
   );
 }
 
+async function readCollectionsWaitingIfOpen(workspace: RegistryEntry): Promise<boolean | null> {
+  const sessions = desktopEngine.sessions;
+  if (!sessions) return null;
+  return await withWorkspaceAttachmentAsync(workspace, async (lease) => {
+    return await sessions.runIfOpen(
+      engineWorkspaceForAuthority(lease),
+      async (binding) =>
+        await new VersionedLiveAdapter(binding.client, binding.workspace, {
+          workspaceId: workspace.workspaceId,
+        }).collectionsWaiting(),
+    );
+  });
+}
+
 const workspaceLinks = createWorkspaceLinksReader(withEngineAdapter, () => shareViewFiles);
 const workspaceConnections = createWorkspaceGraphConnections<PhysicalWorkspace<RegistryEntry>>({
   withAdapter: withEngineAdapter,
@@ -8800,6 +8814,7 @@ const { startDesktopCliServer } = createDesktopCliServer({
     return { ok: true as const, ...result };
   },
   activity,
+  collectionsWaitingIfOpen: readCollectionsWaitingIfOpen,
   linkedChatStoreFor,
   currentDaemon: () => desktopEngine.daemon,
   agentDispatchStoreHandleFor,

@@ -30,6 +30,7 @@ import type {
   OwnerAppPublicationRequest,
   OwnerAppPublicationResult,
 } from "@dohc/cli/app-publication";
+import type { CliResultByVerb } from "@dohc/cli/protocol";
 import {
   CHATS_METHOD,
   WORKSPACE_METHOD,
@@ -68,6 +69,11 @@ import type { LocalPersonAuthor } from "../workspaces/desktopRecordEdits";
 import { captureRefusal } from "../workspaces/engineCaptureGate";
 import { resolveEngineFileTargets } from "../workspaces/resolveEngineFiles";
 import { shareViewWriteLevel, type ShareViewWriteScope } from "../workspaces/shareWriteGate";
+import { shareViewIsPresent } from "../workspaces/shareViewMarker";
+import { unjournalablePathMessages } from "../workspaces/shareViewRecords";
+import { atSyncedHead } from "../workspaces/phoneAppSender";
+import type { CloudSyncSnapshot } from "../workspaces/relaySyncEngine";
+import { syncFailureWords } from "../workspaces/syncFailureWords";
 import type { JoinedGroupInput } from "../workspaces/joinedGroupCreate";
 import type { ReceivedRecordDraft } from "../workspaces/receivedShareRecordCreation";
 import type { CreateCollectionRecordPayload } from "../ipc/bridgeContract";
@@ -321,7 +327,20 @@ interface DesktopCliServerDependencies<State> {
     agentWriteRunId(workspaceId: string): string | null;
     dispatchedRunSecret(workspaceId: string): string | null;
     agentRunWorkspace(runId: string): string | undefined;
-    getStatus(workspaceId: string): Pick<SyncStatusResult, "syncFailure">;
+    getStatus(
+      workspaceId: string,
+    ): Pick<
+      SyncStatusResult,
+      | "state"
+      | "pendingChangeCount"
+      | "lastSyncedAtMs"
+      | "conflictCount"
+      | "collectionsWaitingForSync"
+      | "updateRequired"
+      | "syncPause"
+      | "syncFailure"
+    >;
+    syncSnapshot(workspaceId: string): CloudSyncSnapshot | null;
   };
   linkedChatStoreFor(workspace: RegistryEntry): DesktopLinkedChatStore;
   // Whose account a person's CLI read of a thread journals under, resolved
@@ -396,6 +415,7 @@ interface DesktopCliServerDependencies<State> {
     workspace: EngineWorkspace,
     work: (adapter: VersionedLiveAdapter) => Promise<Result>,
   ): Promise<Result | null>;
+  collectionsWaitingIfOpen?(workspace: RegistryEntry): Promise<boolean | null>;
   liveDocuments: LiveDocumentSessions;
   // The OS trash, and the editor sessions to tell when an agent deletes their file.
   trashItem(absolutePath: string): Promise<void>;
@@ -890,18 +910,6 @@ export function createDesktopCliServer<State>(dependencies: DesktopCliServerDepe
         capture
           ? await capture.fileObjectIdForPath(path)
           : ((await resolveViewFile({ path }))?.objectId ?? null),
-      sharedFilesHeld: async () => {
-        const projection = await shareProjection(workspace);
-        if (!projection) return null;
-        return projection.state === "pending"
-          ? { count: projection.heldPathCount, files: projection.heldPaths }
-          : { count: 0, files: [] };
-      },
-      // A shared view's marker, even a damaged one, keeps the owner's sync from it.
-      syncFailure: () => {
-        assertOriginalWorkspace(findWorkspace(workspace.workspaceId) ?? workspace);
-        return activity.getStatus(workspace.workspaceId).syncFailure ?? null;
-      },
       daemonReads: {
         async queryChatMessagesGranular(input: { query: string; limit: number }) {
           return decodeWorkspaceResult(
@@ -924,14 +932,6 @@ export function createDesktopCliServer<State>(dependencies: DesktopCliServerDepe
               input,
             ),
           );
-        },
-        async collectionsWaiting() {
-          const waiting = await withEngineAdapter(
-            workspace,
-            async (adapter) => await adapter.collectionsWaiting(),
-          );
-          if (waiting === null) throw new Error("The workspace engine is not running.");
-          return waiting;
         },
       },
       // Engine-backed collection reads and writes for the CLI/MCP verbs.
@@ -1584,6 +1584,112 @@ export function createDesktopCliServer<State>(dependencies: DesktopCliServerDepe
       return run(operation.workspace);
     });
 
+  async function readWorkspaceStatus(
+    requested: CliRegistryWorkspace,
+    scope: { mountedShare: boolean },
+  ): Promise<CliResultByVerb["workspaceStatus"]> {
+    const workspace = findWorkspace(requested.workspaceId);
+    if (!workspace || resolve(workspace.rootPath) !== resolve(requested.rootPath)) {
+      return { ok: false, reason: "dohc: not inside a dohc workspace" };
+    }
+    const view = sharedViewOf(workspace.workspaceId);
+    const isShared =
+      scope.mountedShare ||
+      shareViewIsPresent(workspace.shareView) ||
+      requested.readOnly ||
+      view !== null;
+    const role = isShared
+      ? !scope.mountedShare && view?.membership === true
+        ? ("joined" as const)
+        : ("shared-view" as const)
+      : ("owner" as const);
+    if (role !== "owner") {
+      let heldFiles: Extract<CliResultByVerb["workspaceStatus"], { ok: true }>["heldFiles"];
+      if (!scope.mountedShare) {
+        try {
+          const projection = await shareProjection(workspace);
+          if (projection && projection.state === "pending" && projection.heldPathCount > 0) {
+            heldFiles = {
+              count: projection.heldPathCount,
+              files: projection.heldPaths,
+              message: unjournalablePathMessages(projection.heldPaths).join(" "),
+            };
+          }
+        } catch {
+          heldFiles = undefined;
+        }
+      }
+      return {
+        ok: true,
+        workspaceId: workspace.workspaceId,
+        role,
+        synced: false,
+        scope: "local",
+        ...(heldFiles ? { heldFiles } : {}),
+      };
+    }
+    const synced = !workspace.pausedRemote && Boolean(workspace.remote);
+    const serverUrl = workspace.remote?.serverUrl ?? workspace.pausedRemote?.serverUrl;
+    const status = activity.getStatus(workspace.workspaceId);
+    const snapshot = activity.syncSnapshot(workspace.workspaceId);
+    let collectionsWaiting: boolean | undefined =
+      status.collectionsWaitingForSync !== undefined ? true : undefined;
+    if (collectionsWaiting === undefined && dependencies.collectionsWaitingIfOpen) {
+      try {
+        const waiting = await dependencies.collectionsWaitingIfOpen(workspace);
+        if (waiting !== null) collectionsWaiting = waiting;
+      } catch {
+        collectionsWaiting = undefined;
+      }
+    }
+    let sync: Extract<CliResultByVerb["workspaceStatus"], { ok: true }>["sync"];
+    if (synced) {
+      const blocked =
+        status.state === "not-connected" ||
+        status.state === "account-unconfirmed" ||
+        status.state === "sign-in-expired" ||
+        status.state === "update-required";
+      const conflictCount = status.conflictCount ?? 0;
+      sync =
+        !blocked && snapshot === null
+          ? {
+              state: "not-running",
+              pendingChangeCount: 0,
+              lastSyncedAtMs: null,
+              conflictCount,
+              caughtUp: false,
+            }
+          : {
+              state: status.state,
+              pendingChangeCount: status.pendingChangeCount,
+              lastSyncedAtMs: status.lastSyncedAtMs,
+              conflictCount,
+              caughtUp:
+                !blocked &&
+                status.state === "synced" &&
+                snapshot !== null &&
+                !snapshot.syncing &&
+                atSyncedHead(snapshot, status),
+              ...(status.updateRequired ? { updateRequired: status.updateRequired } : {}),
+            };
+    }
+    const syncFailure = status.syncFailure
+      ? { ...syncFailureWords(status.syncFailure), detail: status.syncFailure.detail }
+      : undefined;
+    return {
+      ok: true,
+      workspaceId: workspace.workspaceId,
+      role: "owner",
+      synced,
+      scope: synced ? "cloud" : "local",
+      ...(serverUrl ? { serverUrl } : {}),
+      ...(status.syncPause ? { syncPause: status.syncPause } : {}),
+      ...(sync ? { sync } : {}),
+      ...(syncFailure ? { syncFailure } : {}),
+      ...(collectionsWaiting !== undefined ? { collectionsWaiting } : {}),
+    };
+  }
+
   async function startDesktopCliServer(): Promise<CliServerHandle> {
     return startCliServer({
       recordSuccess: dependencies.recordSuccess,
@@ -1598,6 +1704,7 @@ export function createDesktopCliServer<State>(dependencies: DesktopCliServerDepe
           joined: sharedViewOf(workspaceId)?.membership === true,
         })),
       openWorkspace: openCliWorkspace,
+      readWorkspaceStatus,
       notices: dependencies.notices,
       ...(dependencies.agentSetup ? { agentSetup: dependencies.agentSetup } : {}),
       ...(dependencies.noteConversion ? { noteConversion: dependencies.noteConversion } : {}),

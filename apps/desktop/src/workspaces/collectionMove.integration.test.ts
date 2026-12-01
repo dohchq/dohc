@@ -340,6 +340,14 @@ it("gives a teammate access to a Collection once it has gone up to the server, a
     kind: "permissions",
     place: { kind: "here" },
   });
+  expect(await ownerInvoke(id(5), "owner-local-read")).toMatchObject({
+    kind: "invoked",
+    place: { kind: "here" },
+  });
+  expect(await collection("window", { ...address, action: "history", limit: 1 })).toMatchObject({
+    kind: "history",
+    place: { kind: "here" },
+  });
   await expect(collection("window", setGrant)).rejects.toThrow(
     "Sync this workspace with a server before giving a person access.",
   );
@@ -362,6 +370,7 @@ it("gives a teammate access to a Collection once it has gone up to the server, a
   await expect(teammate.invoke(invoke(id(5), "teammate-list"))).rejects.toThrow();
   expect(await ownerInvoke(id(5), "owner-list")).toMatchObject({
     result: [{ name: "Owner" }, { name: "Teammate" }],
+    place: { kind: "server", host: "relay.test" },
   });
 
   await expect(
@@ -372,6 +381,17 @@ it("gives a teammate access to a Collection once it has gone up to the server, a
   ).resolves.toEqual({ kind: "grant-updated" });
   await expect(teammate.invoke(invoke(id(5), "teammate-list-allowed"))).resolves.toMatchObject({
     result: [{ name: "Owner" }, { name: "Teammate" }],
+  });
+  const serverWrite = await ownerInvoke(id(6), "owner-server-add", { name: "ServerRow" });
+  expect(serverWrite).toMatchObject({
+    kind: "invoked",
+    place: { kind: "server", host: "relay.test" },
+  });
+  expect(serverWrite).not.toHaveProperty("copy");
+  expect(await collection("window", { ...address, action: "history", limit: 1 })).toMatchObject({
+    kind: "history",
+    headRevision: (serverWrite as { revision: number }).revision,
+    place: { kind: "server", host: "relay.test" },
   });
   controller.abort();
 });

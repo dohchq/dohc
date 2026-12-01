@@ -280,13 +280,20 @@ export function createNamedDatasetData(input: {
       ];
       const result = await request(
         key,
-        (remote) => remote.invoke(invocation),
+        async (remote) => {
+          const { place: _place, ...invoked } = await remote.invoke(invocation);
+          return invoked;
+        },
         (value) => DatasetInvocationResult.parse(value),
         eligible,
       );
       current();
       invocation.signal?.throwIfAborted();
-      return { ...result.value, ...(result.copy ? { copy: result.copy } : {}) };
+      return {
+        ...result.value,
+        ...(result.copy ? { copy: result.copy } : {}),
+        place: { kind: "server" as const, host: relay.host },
+      };
     },
     async upload(value) {
       return (

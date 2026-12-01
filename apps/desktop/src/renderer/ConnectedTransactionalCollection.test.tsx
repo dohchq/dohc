@@ -790,6 +790,7 @@ it("opens wrapped history through the real dialog and reverses the saved edit", 
     if (input.action === "history")
       return {
         kind: "history",
+        place: { kind: "server", host: "relay.test" },
         datasetId: id(1),
         headRevision: undone ? 3 : 2,
         nextBeforeRevision: null,

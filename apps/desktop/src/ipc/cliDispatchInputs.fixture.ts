@@ -183,6 +183,7 @@ export const CLI_DISPATCH_ARGUMENTS: Readonly<Record<string, readonly string[]>>
   "account delete": ["--server", "https://dohc.example.com", "--preview-token", "token"],
   "workspace search": ["tokyo"],
   "workspace info": [],
+  "workspace status": [],
   "history agent-run-plan": ["run-1"],
   "history undo-agent-run": ["run-1", hash],
   "inbox list": [],

@@ -512,7 +512,6 @@ describe("CLI socket server", () => {
           return { results: [], saturated: true };
         },
         listUnreadFileThreads,
-        collectionsWaiting: async () => false,
       },
       async fileObjectIdForPath(path) {
         return path === "tracked.md" ? "object_tracked" : null;
@@ -4543,48 +4542,90 @@ describe("CLI socket server", () => {
     ).resolves.toEqual(unavailable);
   });
 
-  it("says why sync stopped in the person's words, with the engine's detail", async () => {
-    const sentences =
-      "Changes from another computer are waiting on the conflict in plan.md. They reached a limit, so dohc stopped receiving changes. Resolve the conflict to receive changes again.";
-    const detail = `DaemonRefusalError: conflict-wait-limit: ${sentences} (path plan.md, origin device-d seq 7, retained ops 1, retained bytes 536870912)`;
-    const failures = [{ cause: "unknown" as const, detail, sinceMs: 1, attempts: 2 }, null];
-    context.syncFailure = () => failures.shift() ?? null;
-    await expect(invoke("syncFailure", { cwd: workspaceRoot, actor: "agent" })).resolves.toEqual({
-      ok: true,
-      syncFailure: { code: "conflict-wait-limit", message: sentences, detail },
-    });
-    await expect(invoke("syncFailure", { cwd: workspaceRoot, actor: "agent" })).resolves.toEqual({
-      ok: true,
-      syncFailure: null,
-    });
-    // Only the original workspace reads its sync, as with kept edits and
-    // History: a received share's folder, any folder in it, and a shared view.
-    const refused = {
-      ok: false,
-      reason: "Sync status is kept only in the original workspace. Open it to continue.",
+  it("routes workspaceStatus without opening the workspace and marks mounted shares", async () => {
+    const callsSeen: Array<{ workspaceId: string; mountedShare: boolean }> = [];
+    const readWorkspaceStatus: NonNullable<CliServerOptions["readWorkspaceStatus"]> = async (
+      workspace,
+      scope,
+    ) => {
+      callsSeen.push({ workspaceId: workspace.workspaceId, mountedShare: scope.mountedShare });
+      return scope.mountedShare
+        ? {
+            ok: true,
+            workspaceId: workspace.workspaceId,
+            role: "shared-view",
+            synced: false,
+            scope: "local",
+          }
+        : {
+            ok: true,
+            workspaceId: workspace.workspaceId,
+            role: "owner",
+            synced: true,
+            scope: "cloud",
+            serverUrl: "https://cloud.test",
+            sync: {
+              state: "synced",
+              pendingChangeCount: 0,
+              lastSyncedAtMs: 1_700_000_000_000,
+              conflictCount: 0,
+              caughtUp: true,
+            },
+          };
     };
-    const read = vi.fn(() => ({ cause: "unknown" as const, detail, sinceMs: 1, attempts: 2 }));
-    context.syncFailure = read;
+    const openWorkspace = vi.fn(async () => {
+      throw new Error("engine stopped");
+    });
+    const statusOptions: CliServerOptions = {
+      ...serverOptions,
+      openWorkspace,
+      readWorkspaceStatus,
+    };
+    const callStatus = async (cwd: string) => {
+      const parsed = cliTransportResponseSchema.parse(
+        JSON.parse(
+          await handleCliRequestLine(
+            JSON.stringify({
+              token,
+              protocolVersion: CLI_PROTOCOL_VERSION,
+              verb: "workspaceStatus",
+              args: { cwd, actor: "agent" },
+            }),
+            token,
+            statusOptions,
+          ),
+        ),
+      );
+      expect(parsed.ok).toBe(true);
+      return parsed.ok ? parsed.result : undefined;
+    };
+    await expect(callStatus(workspaceRoot)).resolves.toMatchObject({
+      ok: true,
+      role: "owner",
+      synced: true,
+      sync: { state: "synced", caughtUp: true },
+    });
     await mkdir(join(workspaceRoot, "shared-with-me", "received", "notes"), { recursive: true });
     for (const cwd of [
       join(workspaceRoot, "shared-with-me"),
       join(workspaceRoot, "shared-with-me", "received", "notes"),
     ]) {
-      await expect(invoke("syncFailure", { cwd, actor: "agent" })).resolves.toEqual(refused);
+      const res = await callStatus(cwd);
+      expect(res).toMatchObject({
+        ok: true,
+        role: "shared-view",
+        synced: false,
+        scope: "local",
+      });
+      expect(res).not.toHaveProperty("sync");
+      expect(res).not.toHaveProperty("serverUrl");
     }
-    context.readOnly = true;
-    await expect(invoke("syncFailure", { cwd: workspaceRoot, actor: "agent" })).resolves.toEqual(
-      refused,
-    );
-    context.readOnly = false;
-    expect(read).not.toHaveBeenCalled();
-    // The desktop's own check for a shared view's marker refuses too.
-    context.syncFailure = () => {
-      throw new Error("This is a shared view. Only the original workspace can be shared.");
-    };
-    await expect(
-      invoke("syncFailure", { cwd: workspaceRoot, actor: "agent" }),
-    ).resolves.toMatchObject({ ok: false });
+    expect(openWorkspace).not.toHaveBeenCalled();
+    expect(callsSeen).toEqual([
+      { workspaceId: WORKSPACE_ID, mountedShare: false },
+      { workspaceId: WORKSPACE_ID, mountedShare: true },
+      { workspaceId: WORKSPACE_ID, mountedShare: true },
+    ]);
   });
 
   it("rebases MCP document and Collection paths from a subfolder and returns caller paths", async () => {
@@ -5926,7 +5967,6 @@ describe("CLI socket server", () => {
     let daemonCalls = 0;
     const defaultDaemonReads = context.daemonReads;
     context.daemonReads = {
-      collectionsWaiting: defaultDaemonReads.collectionsWaiting,
       async queryChatMessagesGranular() {
         daemonCalls += 1;
         const row = {

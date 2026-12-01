@@ -287,7 +287,10 @@ describe("remote Collection authority", () => {
     };
     const page = { datasetId: id(1), headRevision: 3, entries: [entry], nextBeforeRevision: 3 };
     f.relay.mockResolvedValue(page);
-    expect(await f.data.history({ datasetId: id(1), beforeRevision: 4, limit: 1 })).toEqual(page);
+    expect(await f.data.history({ datasetId: id(1), beforeRevision: 4, limit: 1 })).toEqual({
+      ...page,
+      place: { kind: "server", host: "relay.example" },
+    });
     expect(f.relay.mock.calls[0]![1]).toBe(
       `/sync/workspace/datasets/${id(1)}/history?beforeRevision=4&limit=1`,
     );
@@ -312,7 +315,12 @@ describe("remote Collection authority", () => {
         operationIds: [id(4)],
       }),
     ).toEqual(revision);
-    expect(await f.data.invoke(invocation)).toEqual({ result: [], revision: 3, replayed: false });
+    expect(await f.data.invoke(invocation)).toEqual({
+      result: [],
+      revision: 3,
+      replayed: false,
+      place: { kind: "server", host: "relay.example" },
+    });
     expect(JSON.parse(String(f.relay.mock.calls.at(-1)![2].body))).toEqual({
       revision: 1,
       revisionSha256: revision.revisionSha256,

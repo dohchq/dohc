@@ -126,6 +126,7 @@ type CliCommandBody =
   | { verb: "collectionValidate"; path: string }
   | { verb: "automationValidate"; path: string }
   | { verb: "workspaceInfo" }
+  | { verb: "workspaceStatus" }
   | { verb: "saveRecoveryCopy"; path: string; incident?: string }
   | { verb: "liveKeptEdits" }
   | { verb: "keepOutsideChange"; path: string }
@@ -2022,7 +2023,12 @@ const DATASET_HELP: Record<DatasetRequest["action"], JsonVerbHelp> = {
     summary: "Show recent operation timings and SQL metrics for a Collection.",
     notes: ["Owner only. Keeps the last 200 invocations in memory per Collection."],
   },
-  history: { summary: "List saved operations, with values to undo edits." },
+  history: {
+    summary: "List saved operations, with values to undo edits.",
+    notes: [
+      "Reads from the Collection's authority: when place.kind is server, headRevision is the server's current head revision.",
+    ],
+  },
   historyRevision: { summary: "Show the saved source of one past revision." },
   prepareHistoryRestore: {
     summary: "Prepare a change that reverses one saved change.",
@@ -2036,7 +2042,13 @@ const DATASET_HELP: Record<DatasetRequest["action"], JsonVerbHelp> = {
     ],
     notes: [migrationApproval],
   },
-  permissions: { summary: "List app bindings and explicit data grants." },
+  permissions: {
+    summary: "Show where a Collection lives, its workspace defaults, grants, and bound apps.",
+    notes: [
+      'place is { kind: "here" } on this computer or { kind: "server", host } on the workspace\'s server.',
+      "defaults and rules show what workspace members get by level; boundApps lists connected local, link, workspace, and owner apps with their compatibility status.",
+    ],
+  },
   setGrant: {
     summary: "Add or change an explicit data grant.",
     notes: ["grant names revision, revisionSha256, operationIds, and discover."],
@@ -2184,7 +2196,8 @@ const DATASET_HELP: Record<DatasetRequest["action"], JsonVerbHelp> = {
   invoke: {
     summary: "Run an approved operation.",
     notes: [
-      'Use describe to find approved operation IDs. Generated create operations take input: { values: { "<fieldId>": value } }; generated edit operations take input: { id, expectedVersion, values: { "<fieldId>": value } } (keyed by field UUIDs).',
+      'Use describe to find approved operation IDs and whether each operation is readOnly. Generated create operations take input: { values: { "<fieldId>": value } }; generated edit operations take input: { id, expectedVersion, values: { "<fieldId>": value } } (keyed by field UUIDs).',
+      "When place.kind is server, writes (readOnly: false) commit directly on place.host at the returned revision and fail offline rather than queuing. When copy is present, the read ran on a local replica or saved copy; online member reads and direct relay reads omit copy. Use history with limit 1 for the server's live headRevision.",
       "Retry an uncertain write with the same input and idempotencyKey.",
       "Send a fresh invocationId to allow cancelInvoke to stop this running request. Cancellation cannot undo committed changes.",
     ],
@@ -2216,7 +2229,7 @@ const APP_HELP: Record<OwnerAppPublicationRequest["action"], JsonVerbHelp> = {
     notes: [
       "appRoot and paths resolve from your current folder (the workspace root through MCP). paths default to the app root. access defaults to view.",
       "Generate operationId as a UUID for this creation. Reuse operationId for retries.",
-      'createLink, prepare, and approve need a workspace that syncs with a server. Without one, they fail with "Sync this workspace before sharing." The synced field in .dohc/sync-history.json does not show whether the workspace syncs now.',
+      'createLink, prepare, and approve need a workspace that syncs with a server. Without one, they fail with "Sync this workspace before sharing." Check live sync with dohc workspace status. The synced field in .dohc/sync-history.json does not show whether the workspace syncs now.',
       "After approve, link holders' reads and writes run on that server, so the app works while this computer is off.",
       "A link URL is a bearer credential at its stated access level, usable by anyone holding it. Append the published appQuery before the fragment of any link URL, including one returned by createLink.",
       agentLabelNote,
@@ -2280,8 +2293,11 @@ const APP_HELP: Record<OwnerAppPublicationRequest["action"], JsonVerbHelp> = {
     notes: ["The URL works on this computer while dohc is open. It is not a share link."],
   },
   list: {
-    summary: "List an app's shared publications.",
-    notes: ["listUnavailable means the server does not publish apps for this workspace."],
+    summary: "List an app's shared publications (share links and workspace-audience apps).",
+    notes: [
+      "listUnavailable means the server does not publish apps for this workspace.",
+      "Does not list auto-sent owner phone publications (audience owner); inspect dataset permissions boundApps for those, and member-apps list for what the signed-in account can open.",
+    ],
   },
   prepare: {
     summary: "Prepare an app for a share link or for the workspace's members.",
@@ -2291,7 +2307,7 @@ const APP_HELP: Record<OwnerAppPublicationRequest["action"], JsonVerbHelp> = {
     ],
     notes: [
       "shareId and grantId name the share and its link grant. Review the result, then approve.",
-      'For members, pass "audience": "workspace" without shareId or grantId. A member opens the app while they can see its folder and every Collection it uses.',
+      'For a workspace with invited members, pass "audience": "workspace" without shareId or grantId. The owner gets every bound operation when opening it; a member opens it while they can see its folder and every Collection it uses, and runs only non-owner actions granted by cumulative workspace defaults or an explicit data grant.',
     ],
   },
   approve: {
@@ -2804,6 +2820,7 @@ export const CLI_COMMANDS: Readonly<Record<string, CliCommandSpec>> = withDeclar
   sync: {
     summary: "Stop syncing this workspace on this computer.",
     notes: [
+      "Check whether this workspace is syncing right now with dohc workspace status.",
       "Local files, documents, records, and history stay here. Shares and protected-file keys are retained.",
       "Groups you joined and received-share mounts keep syncing.",
       "Turn sync on in Settings to resume the same workspace.",
@@ -3385,7 +3402,7 @@ export const CLI_COMMANDS: Readonly<Record<string, CliCommandSpec>> = withDeclar
   },
   workspace: {
     summary:
-      "List the workspaces on this computer, and search pages, Collections, records, and chats across this workspace.",
+      "List local workspaces, read live workspace sync status, and search pages, Collections, records, and chats across this workspace.",
     notes: [
       "Search requires the original workspace; received shares and mounted folders are refused.",
       "Paths in --path-prefix and --collection are relative to the workspace root.",
@@ -3401,6 +3418,20 @@ export const CLI_COMMANDS: Readonly<Record<string, CliCommandSpec>> = withDeclar
         parse: ({ operands }) => {
           noExtraArgs(operands, "workspace info");
           return { verb: "workspaceInfo" };
+        },
+      },
+      status: {
+        capabilityId: "workspace.status",
+        summary:
+          "Report this workspace's role (owner, joined, or shared-view) and live sync state.",
+        operands: "",
+        notes: [
+          "Asks the running dohc app without starting or waiting on a cold workspace engine. In a joined workspace or received share, omits owner sync details.",
+          "For shared-note pendingShare and kept edits from the CLI, run dohc document kept-edits --json.",
+        ],
+        parse: ({ operands }) => {
+          noExtraArgs(operands, "workspace status");
+          return { verb: "workspaceStatus" };
         },
       },
     },

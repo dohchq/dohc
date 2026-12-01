@@ -313,6 +313,7 @@ function buildCliRequest(
         args: { cwd: common.cwd, actor: common.actor, request: command.request },
       };
     case "accountDeletePreview":
+    case "workspaceStatus":
       return {
         verb: command.verb,
         protocolVersion: common.protocolVersion,
@@ -790,6 +791,7 @@ const REFUSING_VERBS = new Set([
   "fileChats",
   "fileChatStart",
   "liveKeptEdits",
+  "workspaceStatus",
   "saveRecoveryCopy",
   "retryKeptEdits",
   "stopAgain",

@@ -99,13 +99,7 @@
     "keptCopies": [
       "file.kept.list"
     ],
-    "collectionsWaiting": [
-      "workspace.status"
-    ],
-    "sharedFilesHeld": [
-      "workspace.status"
-    ],
-    "syncFailure": [
+    "workspaceStatus": [
       "workspace.status"
     ],
     "saveKeptCopy": [
@@ -564,6 +558,7 @@
     "document keep-outside-change": "capture.outside.keep",
     "workspace search": "workspace.search",
     "workspace info": null,
+    "workspace status": "workspace.status",
     "history agent-run-plan": "history.agent.run.plan",
     "history undo-agent-run": "history.agent.run.undo",
     "app verifyFrontend": "app.frontend.verify",

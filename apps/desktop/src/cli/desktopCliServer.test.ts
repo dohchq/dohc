@@ -367,7 +367,13 @@ function fixture(
       dispatchedRunSecret: vi.fn(() => null),
       agentWriteRunId: vi.fn(() => null),
       agentRunWorkspace: vi.fn(() => undefined),
-      getStatus: vi.fn(() => ({})),
+      getStatus: vi.fn(() => ({
+        state: "synced" as const,
+        pendingChangeCount: 0,
+        lastSyncedAtMs: null,
+        conflictCount: 0,
+      })),
+      syncSnapshot: vi.fn(() => null),
     },
     linkedChatStoreFor: vi.fn(() => store),
     accountReadOwner: vi.fn(async (): Promise<string | undefined> => undefined),
@@ -3746,4 +3752,204 @@ it("passes open-window state and planToken through CLI agent-run undo", async ()
   const secondCall = vi.mocked(f.capture.undoAgentRun).mock.lastCall;
   expect(secondCall?.[2]).toMatchObject({ expectedPlanToken: "plan-token-2" });
   expect(secondCall?.[2]?.hasOtherWindow?.()).toBe(false);
+});
+
+it("reports live sync status honestly across engine, sign-in, mounted share, and joined views", async () => {
+  const root = await mkdtemp(join(tmpdir(), "dohc-workspace-status-"));
+  try {
+    const f = fixture(root);
+    const token = "a".repeat(64);
+    let engineAdapterCalls = 0;
+    let openBindingWaiting: boolean | null = null;
+    f.dependencies.withEngineAdapter = async () => {
+      engineAdapterCalls += 1;
+      throw new Error("workspaceStatus must never call withEngineAdapter");
+    };
+    f.dependencies.collectionsWaitingIfOpen = vi.fn(async () => openBindingWaiting);
+    f.setCapture(null);
+    vi.mocked(f.dependencies.activity.getStatus).mockReturnValue({
+      state: "synced",
+      pendingChangeCount: 0,
+      lastSyncedAtMs: null,
+      conflictCount: 0,
+      collectionsWaitingForSync: "sync",
+    });
+    await f.create().startDesktopCliServer();
+
+    const callStatus = async (cwd: string) => {
+      const response = cliTransportResponseSchema.parse(
+        JSON.parse(
+          await handleCliRequestLine(
+            JSON.stringify({
+              token,
+              protocolVersion: CLI_PROTOCOL_VERSION,
+              verb: "workspaceStatus",
+              args: { cwd, actor: "agent" },
+            }),
+            token,
+            f.options(),
+          ),
+        ),
+      );
+      if (!response.ok) throw new Error(response.error);
+      return parseCliResult("workspaceStatus", response.result);
+    };
+
+    const stopped = await callStatus(root);
+    expect(stopped).toMatchObject({
+      ok: true,
+      workspaceId: f.workspace.workspaceId,
+      role: "owner",
+      synced: true,
+      scope: "cloud",
+      serverUrl: "https://cloud.test",
+      sync: {
+        state: "not-running",
+        pendingChangeCount: 0,
+        lastSyncedAtMs: null,
+        conflictCount: 0,
+        caughtUp: false,
+      },
+      collectionsWaiting: true,
+    });
+    expect(f.dependencies.openWorkspaceActivity).not.toHaveBeenCalled();
+    expect(engineAdapterCalls).toBe(0);
+
+    vi.mocked(f.dependencies.activity.getStatus).mockReturnValue({
+      state: "synced",
+      pendingChangeCount: 0,
+      lastSyncedAtMs: null,
+      conflictCount: 0,
+    });
+    const coldUnknown = await callStatus(root);
+    expect(coldUnknown.ok && "collectionsWaiting" in coldUnknown).toBe(false);
+
+    f.setCapture(f.capture);
+    const restartedUnknown = await callStatus(root);
+    expect(restartedUnknown.ok && "collectionsWaiting" in restartedUnknown).toBe(false);
+    expect(engineAdapterCalls).toBe(0);
+
+    openBindingWaiting = true;
+    const syncedSnapshot = {
+      syncing: false,
+      lastSyncedAtMs: 1_700_000_000_000,
+      pendingChangeCount: 0,
+      conflictCount: 0,
+      authExpired: false,
+      sharingDeclined: [],
+      syncFailure: null,
+      retrying: false,
+    };
+    vi.mocked(f.dependencies.activity.getStatus).mockReturnValue({
+      state: "synced",
+      pendingChangeCount: 0,
+      lastSyncedAtMs: 1_700_000_000_000,
+      conflictCount: 0,
+    });
+    vi.mocked(f.dependencies.activity.syncSnapshot).mockReturnValue(syncedSnapshot);
+    const midPull = await callStatus(root);
+    expect(midPull).toMatchObject({
+      ok: true,
+      role: "owner",
+      synced: true,
+      collectionsWaiting: true,
+    });
+
+    openBindingWaiting = false;
+    const live = await callStatus(root);
+    expect(live).toMatchObject({
+      ok: true,
+      role: "owner",
+      synced: true,
+      collectionsWaiting: false,
+      sync: {
+        state: "synced",
+        pendingChangeCount: 0,
+        lastSyncedAtMs: 1_700_000_000_000,
+        conflictCount: 0,
+        caughtUp: true,
+      },
+    });
+
+    vi.mocked(f.dependencies.activity.syncSnapshot).mockReturnValue({
+      ...syncedSnapshot,
+      syncing: true,
+    });
+    const inFlight = await callStatus(root);
+    expect(inFlight.ok && inFlight.sync?.caughtUp).toBe(false);
+
+    vi.mocked(f.dependencies.activity.syncSnapshot).mockReturnValue({
+      ...syncedSnapshot,
+      lastSyncedAtMs: null,
+    });
+    const unconfirmed = await callStatus(root);
+    expect(unconfirmed.ok && unconfirmed.sync?.caughtUp).toBe(false);
+
+    vi.mocked(f.dependencies.activity.syncSnapshot).mockReturnValue(syncedSnapshot);
+    vi.mocked(f.dependencies.activity.getStatus).mockReturnValue({
+      state: "not-connected",
+      pendingChangeCount: 0,
+      lastSyncedAtMs: null,
+      conflictCount: 0,
+      syncFailure: {
+        cause: "server-unreachable",
+        detail: "ECONNREFUSED",
+        sinceMs: 1_700_000_000_000,
+        attempts: 2,
+      },
+    });
+    const blocked = await callStatus(root);
+    expect(blocked).toMatchObject({
+      ok: true,
+      role: "owner",
+      synced: true,
+      sync: {
+        state: "not-connected",
+        caughtUp: false,
+      },
+      syncFailure: {
+        detail: "ECONNREFUSED",
+      },
+    });
+
+    engineAdapterCalls = 0;
+    const mountedDir = join(root, "shared-with-me", "alice-notes");
+    await mkdir(mountedDir, { recursive: true });
+    const mounted = await callStatus(mountedDir);
+    expect(mounted).toEqual({
+      ok: true,
+      workspaceId: f.workspace.workspaceId,
+      role: "shared-view",
+      synced: false,
+      scope: "local",
+    });
+
+    vi.mocked(f.dependencies.sharedViewOf).mockReturnValue({
+      access: "edit",
+      ended: false,
+      membership: true,
+    });
+    const joined = await callStatus(root);
+    expect(joined).toEqual({
+      ok: true,
+      workspaceId: f.workspace.workspaceId,
+      role: "joined",
+      synced: false,
+      scope: "local",
+    });
+
+    vi.mocked(f.dependencies.sharedViewOf).mockReturnValue(null);
+    f.workspace.shareView = null as unknown as RegistryEntry["shareView"];
+    const damaged = await callStatus(root);
+    expect(damaged).toEqual({
+      ok: true,
+      workspaceId: f.workspace.workspaceId,
+      role: "shared-view",
+      synced: false,
+      scope: "local",
+    });
+    expect(engineAdapterCalls).toBe(0);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
 });

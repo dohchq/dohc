@@ -1048,12 +1048,12 @@ export async function createLocalDatasetHost(options: LocalDatasetHostOptions) {
     function invoke(
       input: LocalDatasetInvocation,
       readOnly?: boolean,
-    ): Promise<DatasetInvocationResult> {
+    ): Promise<DatasetInvocationResult & { place: { kind: "here" } }> {
       return tracked(() =>
         trackDatasetOperation(input.datasetId, async () => {
           checkInvocation(input, readOnly);
           const context = input.agent === undefined ? owner : agentContext(input.agent);
-          return host.invoke(context, {
+          const result = await host.invoke(context, {
             workspaceId,
             datasetId: input.datasetId,
             revision: input.revision,
@@ -1063,6 +1063,7 @@ export async function createLocalDatasetHost(options: LocalDatasetHostOptions) {
             idempotencyKey: input.idempotencyKey,
             signal: signal(input.signal),
           });
+          return { ...result, place: { kind: "here" as const } };
         }),
       );
     }
@@ -1296,7 +1297,10 @@ export async function createLocalDatasetHost(options: LocalDatasetHostOptions) {
         signal?: AbortSignal;
       }) {
         assertCurrent();
-        return host.history(owner, { workspaceId, ...input });
+        return {
+          ...host.history(owner, { workspaceId, ...input }),
+          place: { kind: "here" as const },
+        };
       },
       async permissions(input: { datasetId: string; after?: string; limit?: number }) {
         assertCurrent();

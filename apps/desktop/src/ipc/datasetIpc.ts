@@ -486,9 +486,13 @@ export function createDatasetHandler<
             if (input.action === "invoke") {
               try {
                 invokeSignal.throwIfAborted();
-                const result = await data.invoke({ ...input, signal: invokeSignal });
+                const { place, ...invoked } = await data.invoke({ ...input, signal: invokeSignal });
                 current();
-                return { kind: "invoked" as const, ...DatasetInvocationResult.parse(result) };
+                return {
+                  kind: "invoked" as const,
+                  ...DatasetInvocationResult.parse(invoked),
+                  ...(place ? { place } : {}),
+                };
               } catch (error) {
                 current();
                 if (isAppBackendRuntimeError(error))
@@ -1543,13 +1547,17 @@ export function createDatasetHandler<
           if (input.action === "invoke") {
             try {
               invokeSignal.throwIfAborted();
-              const result = await data.invoke({
+              const { place, ...invoked } = await data.invoke({
                 ...input,
                 signal: invokeSignal,
                 ...(agent === null ? {} : { agent }),
               });
               current();
-              return { kind: "invoked" as const, ...DatasetInvocationResult.parse(result) };
+              return {
+                kind: "invoked" as const,
+                ...DatasetInvocationResult.parse(invoked),
+                ...(place ? { place } : {}),
+              };
             } catch (error) {
               current();
               if (isAppBackendRuntimeError(error))

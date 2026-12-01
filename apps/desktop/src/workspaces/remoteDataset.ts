@@ -15,6 +15,7 @@ import {
   DatasetDeletePreview,
   DatasetDeleted,
   DatasetApproval,
+  type DatasetPlace,
 } from "@dohc/cli/dataset";
 import type { ResolvedDatasetRequest as DatasetRequest } from "./datasetAddress";
 import {
@@ -81,7 +82,7 @@ export interface OwnerDatasetData {
     limit?: number;
     metadataOnly?: boolean;
     signal?: AbortSignal;
-  }): Promise<DatasetHistoryPage>;
+  }): Promise<DatasetHistoryPage & { place?: DatasetPlace }>;
   list(input: {
     after?: string;
     limit?: number;
@@ -133,7 +134,7 @@ export interface OwnerDatasetData {
   /** With `after`, the owner's server returns the journal from there, when it fits. */
   invoke(
     input: LocalDatasetInvocation & { after?: DatasetCursor },
-  ): Promise<DatasetInvocationResult & { catchUp?: DatasetCatchUp }>;
+  ): Promise<DatasetInvocationResult & { catchUp?: DatasetCatchUp; place?: DatasetPlace }>;
   upload(
     input: Extract<DatasetRequest, { action: "upload" }> & { signal?: AbortSignal },
   ): Promise<{ file: AppBackendFile; replayed: boolean }>;
@@ -268,6 +269,10 @@ export function createRemoteDatasetData(input: {
     input.shareId === undefined
       ? `/sync/${encodeURIComponent(input.workspaceId)}/datasets`
       : `/sync/shares/${encodeURIComponent(input.shareId)}/datasets`;
+  const place: DatasetPlace = {
+    kind: "server",
+    host: new URL(input.credentials.relayUrl ?? input.credentials.serverUrl).host,
+  };
   const path = (datasetId: string) => `${base}/${identity.parse(datasetId)}`;
   const confirmationSignal = () =>
     AbortSignal.any([input.signal, AbortSignal.timeout(RELAY_FETCH_TIMEOUT_MS)]);
@@ -483,7 +488,7 @@ export function createRemoteDatasetData(input: {
           result.nextBeforeRevision !== result.entries.at(-1)?.revision)
       )
         throw new Error("The server returned an invalid Collection history page.");
-      return result;
+      return { ...result, place };
     },
     async list(page) {
       const query = new URLSearchParams();
@@ -687,6 +692,7 @@ export function createRemoteDatasetData(input: {
       return {
         ...DatasetInvocationResult.parse(result),
         ...(journal.success ? { catchUp: journal.data } : {}),
+        place,
       };
     },
     async upload(upload) {

@@ -178,7 +178,10 @@ async function fixture(maxBytes?: number) {
 it("saves only exact authorized result pages across restart, with honest stale scope and no offline writes", async () => {
   const f = await fixture();
   expect(await f.data().inspect!(id(1))).toEqual({ dataset: description, copy: undefined });
-  expect(await f.data().invoke(invocation)).toEqual(result);
+  expect(await f.data().invoke(invocation)).toEqual({
+    ...result,
+    place: { kind: "server", host: "relay" },
+  });
   await f.restart();
   f.offline();
   expect(await f.data().invoke({ ...invocation, idempotencyKey: "another-read" })).toMatchObject({
@@ -272,7 +275,10 @@ it("never exposes a failed save as an offline page, while retaining the prior du
     failed.resolve();
     throw Error("disk full");
   };
-  expect(await f.data().invoke(invocation)).toEqual(result);
+  expect(await f.data().invoke(invocation)).toEqual({
+    ...result,
+    place: { kind: "server", host: "relay" },
+  });
   await failed.promise;
   await f.settled();
   await f.restart();
