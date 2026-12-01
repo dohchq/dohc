@@ -43,6 +43,7 @@ export function createExplorerMenuIpc<
       return explorerMenuEntries(
         {
           kind: input.kind,
+          surface: input.surface,
           pinned: input.pinned,
           ...(input.count !== undefined && input.kind !== "root" ? { count: input.count } : {}),
           isMountPath,

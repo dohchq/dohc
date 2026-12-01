@@ -486,13 +486,14 @@ const DEMO_EXPLORER_COMMANDS: ReadonlySet<ExplorerMenuCommand> = new Set([
 ]);
 
 export function demoExplorerMenu(
-  input: Pick<ReadExplorerMenuPayload, "path" | "kind" | "pinned" | "count">,
+  input: Pick<ReadExplorerMenuPayload, "path" | "kind" | "surface" | "pinned" | "count">,
   fixedPaths: readonly string[],
 ): ExplorerMenuEntry[] {
   const fixed = input.path !== undefined && holdsFixed(fixedPaths, input.path);
   const offered = explorerMenuEntries(
     {
       kind: input.kind,
+      surface: input.surface,
       pinned: input.pinned,
       ...(input.count !== undefined && input.kind !== "root" ? { count: input.count } : {}),
       isMountPath: false,

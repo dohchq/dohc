@@ -553,6 +553,7 @@ describe("selecting several rows in Files", () => {
       workspaceId: "workspace-1",
       path: "c.md",
       kind: "file",
+      surface: "files",
       pinned: choice === "unpin",
       count: 3,
     });
@@ -571,6 +572,7 @@ describe("selecting several rows in Files", () => {
       workspaceId: "workspace-1",
       path: "d.md",
       kind: "file",
+      surface: "files",
       pinned: false,
     });
     expect(selected()).toEqual(["d.md"]);

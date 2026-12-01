@@ -1273,6 +1273,9 @@ export const ExportDocumentFileResult = z.object({
 });
 export type ExportDocumentFileResult = z.infer<typeof ExportDocumentFileResult>;
 
+export const EXPLORER_MENU_SURFACES = ["files", "home", "home-object"] as const;
+export type ExplorerMenuSurface = (typeof EXPLORER_MENU_SURFACES)[number];
+
 // Explorer context menu: the renderer names what was right-clicked, main
 // answers with the entries it offers there, labels included, and the renderer
 // draws exactly those. Each entry's handler still checks its own authority.
@@ -1281,6 +1284,8 @@ export const ReadExplorerMenuPayload = z.object({
   // Absent for the root (container background) menu.
   path: PATH_STRING.optional(),
   kind: z.enum(["file", "folder", "root"]),
+  // Which Explorer surface opened the menu; only narrows what Files offers.
+  surface: z.enum(EXPLORER_MENU_SURFACES),
   // Whether the row is pinned. For a selection, whether every row in it is.
   pinned: z.boolean(),
   // How many rows the menu acts on, when the row is in a selection of two

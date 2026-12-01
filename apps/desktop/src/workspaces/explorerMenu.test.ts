@@ -15,6 +15,7 @@ const WRITES = ["new-file", "new-folder", "new-collection", "import-files", "ren
 function scope(overrides: Partial<ExplorerMenuScope> = {}): ExplorerMenuScope {
   return {
     kind: "file",
+    surface: "files",
     pinned: false,
     isMountPath: false,
     hasMountRecord: false,
@@ -278,5 +279,103 @@ describe("a selection of several rows", () => {
 
   it("leaves the root menu as it is", () => {
     expect(commands({ kind: "root", count: 2 })).toEqual(commands({ kind: "root" }));
+  });
+});
+
+describe("Home sidebar menus", () => {
+  const labels = (overrides: Partial<ExplorerMenuScope>) =>
+    explorerMenuEntries(scope(overrides), "linux").map((entry) =>
+      entry.kind === "item" ? entry.label : "-",
+    );
+
+  it("omits New folder and Import files from Home root, keeps New page on Pages folders, and omits create/import on Home objects", () => {
+    expect(labels({ kind: "root", surface: "home" })).toEqual([
+      "New page",
+      "New Collection…",
+      "-",
+      "Export workspace as zip…",
+    ]);
+    expect(labels({ kind: "folder", surface: "home", canShare: true })).toEqual([
+      "Share…",
+      "-",
+      "New page",
+      "-",
+      "Rename",
+      "Delete",
+      "Pin",
+      "-",
+      "Export as zip…",
+      "Show in file manager",
+    ]);
+    expect(labels({ kind: "folder", surface: "home-object", canShare: true })).toEqual([
+      "Share…",
+      "-",
+      "Rename",
+      "Delete",
+      "Pin",
+      "-",
+      "Export as zip…",
+      "Show in file manager",
+    ]);
+  });
+
+  it("strictly narrows Files across every share, role, mount, and selection combination without stray separators", () => {
+    const views: Array<Pick<ExplorerMenuScope, "shareView" | "memberRole">> = [
+      { shareView: null },
+      { shareView: shareView("edit") },
+      { shareView: shareView("comment") },
+      { shareView: shareView("view") },
+      { shareView: shareView(null) },
+      { shareView: shareView("edit", true) },
+      { shareView: { access: "edit", ended: false, membership: true }, memberRole: "admin" },
+      { shareView: { access: "edit", ended: false, membership: true }, memberRole: "member" },
+      { shareView: { access: "edit", ended: false, membership: true } },
+      { shareView: { access: "comment", ended: false, membership: true }, memberRole: "admin" },
+      {
+        shareView: { access: "edit", ended: false, membership: true, writer: "other" },
+        memberRole: "admin",
+      },
+    ];
+    for (const view of views) {
+      for (const kind of ["root", "folder", "file"] as const) {
+        for (const isMountPath of [false, true]) {
+          for (const canShare of [false, true]) {
+            for (const count of [undefined, 2] as const) {
+              const base: Partial<ExplorerMenuScope> = {
+                ...view,
+                kind,
+                isMountPath,
+                hasMountRecord: isMountPath,
+                canShare,
+                ...(count ? { count } : {}),
+              };
+              const filesCommands = new Set(commands({ ...base, surface: "files" }));
+              for (const surface of ["home", "home-object"] as const) {
+                const entries = explorerMenuEntries(scope({ ...base, surface }), "linux");
+                const offered = entries.flatMap((entry) =>
+                  entry.kind === "item" ? [entry.id] : [],
+                );
+                for (const id of offered) {
+                  expect(filesCommands.has(id), `${surface}:${kind}:${id}`).toBe(true);
+                }
+                expect(offered).not.toContain("new-folder");
+                expect(offered).not.toContain("import-files");
+                if (surface === "home-object" && kind === "folder") {
+                  for (const create of ["new-file", "new-folder", "new-collection", "import-files"])
+                    expect(offered).not.toContain(create);
+                }
+                expect(entries[0]?.kind).not.toBe("separator");
+                expect(entries[entries.length - 1]?.kind).not.toBe("separator");
+                for (let i = 1; i < entries.length; i++) {
+                  expect(
+                    entries[i - 1]?.kind === "separator" && entries[i]?.kind === "separator",
+                  ).toBe(false);
+                }
+              }
+            }
+          }
+        }
+      }
+    }
   });
 });

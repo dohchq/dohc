@@ -145,6 +145,7 @@ describe("the Explorer's menu", () => {
       workspaceId: "workspace-a",
       path: "notes.md",
       kind: "file",
+      surface: "files",
       pinned: true,
     });
     expect(labels()).toEqual(["Rename", "Export as zip…"]);
@@ -164,6 +165,7 @@ describe("the Explorer's menu", () => {
       workspaceId: "workspace-a",
       path: "drafts",
       kind: "folder",
+      surface: "files",
       pinned: false,
     });
     fireEvent.pointerDown(screen.getByTestId("file-tree"));
@@ -172,6 +174,7 @@ describe("the Explorer's menu", () => {
     expect(bridge.readExplorerMenu).toHaveBeenLastCalledWith({
       workspaceId: "workspace-a",
       kind: "root",
+      surface: "files",
       pinned: false,
     });
   });

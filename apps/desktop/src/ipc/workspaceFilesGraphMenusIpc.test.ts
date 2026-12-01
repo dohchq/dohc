@@ -1014,7 +1014,13 @@ describe("registered native menu handlers", () => {
 
   it("derives sharing and update controls from main-owned state", async () => {
     const h = await harness();
-    const file = { workspaceId: "workspace", path: "notes.md", kind: "file", pinned: false };
+    const file = {
+      workspaceId: "workspace",
+      path: "notes.md",
+      kind: "file",
+      surface: "files",
+      pinned: false,
+    };
     expect(await h.invoke(explorerMenuOperations.readExplorerMenu.channel, file)).toContainEqual({
       kind: "item",
       label: "Share…",
@@ -1045,6 +1051,7 @@ describe("registered native menu handlers", () => {
           workspaceId: "workspace",
           path,
           kind,
+          surface: "files",
           pinned: false,
         }),
       ).some((entry) => entry.kind === "item" && entry.label === "Share…");
@@ -1086,6 +1093,7 @@ describe("registered native menu handlers", () => {
             workspaceId: "workspace",
             path,
             kind,
+            surface: "files",
             pinned: false,
           }),
         );
@@ -1097,14 +1105,15 @@ describe("registered native menu handlers", () => {
     },
   );
 
-  it("offers New folder in a joined workspace only for the role main holds from the relay", async () => {
+  it("offers New folder in a joined workspace only for the role main holds from the relay, and never on Home", async () => {
     const h = await harness();
     h.setSharedScope({ access: "edit", ended: false, membership: true });
-    const offersFolder = async () =>
+    const offersFolder = async (surface: "files" | "home" = "files") =>
       ExplorerMenuEntries.parse(
         await h.invoke(explorerMenuOperations.readExplorerMenu.channel, {
           workspaceId: "workspace",
           kind: "root",
+          surface,
           pinned: false,
         }),
       ).some((entry) => entry.kind === "item" && entry.id === "new-folder");
@@ -1112,26 +1121,56 @@ describe("registered native menu handlers", () => {
     h.setMemberRole("member");
     expect(await offersFolder()).toBe(false);
     h.setMemberRole("admin");
-    expect(await offersFolder()).toBe(true);
+    expect(await offersFolder("files")).toBe(true);
+    expect(await offersFolder("home")).toBe(false);
+    // Home objects never offer create or import commands even in an owned workspace.
+    h.setSharedScope(null);
+    const objectIds = ExplorerMenuEntries.parse(
+      await h.invoke(explorerMenuOperations.readExplorerMenu.channel, {
+        workspaceId: "workspace",
+        path: "money",
+        kind: "folder",
+        surface: "home-object",
+        pinned: false,
+      }),
+    ).flatMap((entry) => (entry.kind === "item" ? [entry.id] : []));
+    expect(objectIds).toEqual([
+      "share",
+      "rename",
+      "delete",
+      "pin",
+      "export-zip",
+      "open-externally",
+    ]);
     // Another account's level is not this one's: no New page or New folder until Switch account succeeds.
     h.setSharedScope({ access: "edit", ended: false, membership: true, writer: "other" });
     const offered = ExplorerMenuEntries.parse(
       await h.invoke(explorerMenuOperations.readExplorerMenu.channel, {
         workspaceId: "workspace",
         kind: "root",
+        surface: "files",
         pinned: false,
       }),
     ).flatMap((entry) => (entry.kind === "item" ? [entry.id] : []));
     expect(offered).toEqual(["export-zip"]);
   });
 
-  it("reads the menu inside the sender's own workspace", async () => {
+  it("reads the menu inside the sender's own workspace and requires surface", async () => {
     const h = await harness();
+    await expect(
+      h.invoke(explorerMenuOperations.readExplorerMenu.channel, {
+        workspaceId: "workspace",
+        path: "notes.md",
+        kind: "file",
+        pinned: false,
+      }),
+    ).rejects.toThrow();
     await expect(
       h.invoke(explorerMenuOperations.readExplorerMenu.channel, {
         workspaceId: "foreign",
         path: "notes.md",
         kind: "file",
+        surface: "files",
         pinned: false,
       }),
     ).rejects.toThrow("changed workspaces");
@@ -1142,6 +1181,7 @@ describe("registered native menu handlers", () => {
           workspaceId: "workspace",
           path: "notes.md",
           kind: "file",
+          surface: "files",
           pinned: false,
         },
         false,

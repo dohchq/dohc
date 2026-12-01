@@ -1,4 +1,8 @@
-import type { ExplorerMenuCommand, ExplorerMenuEntry } from "../ipc/bridgeContract";
+import type {
+  ExplorerMenuCommand,
+  ExplorerMenuEntry,
+  ExplorerMenuSurface,
+} from "../ipc/bridgeContract";
 import { workspaceCreateOffers, type ShareViewWriteScope } from "./shareWriteGate";
 
 // WHAT THE EXPLORER'S CONTEXT MENU OFFERS — one decision, in one place.
@@ -17,6 +21,8 @@ import { workspaceCreateOffers, type ShareViewWriteScope } from "./shareWriteGat
 export interface ExplorerMenuScope {
   // What was right-clicked.
   kind: "root" | "folder" | "file";
+  // Where the menu was opened. Home narrows what Files offers and never widens it.
+  surface: ExplorerMenuSurface;
   // For a selection, whether every row in it is pinned.
   pinned: boolean;
   // How many selected rows the menu acts on, when there are two or more.
@@ -103,37 +109,43 @@ export function explorerMenuEntries(
   }
 
   if (scope.kind === "root") {
+    const inFiles = scope.surface === "files";
     return [
       ...(canWrite
         ? [
             item("New page", "new-file"),
-            ...(canCreateFolder ? [item("New folder", "new-folder")] : []),
+            ...(inFiles && canCreateFolder ? [item("New folder", "new-folder")] : []),
             ...(canCreateCollection ? [item("New Collection…", "new-collection")] : []),
             separator,
-            item("Import files…", "import-files"),
+            ...(inFiles ? [item("Import files…", "import-files")] : []),
           ]
         : []),
       item("Export workspace as zip…", "export-zip"),
     ];
   }
 
+  const folderCreates: ExplorerMenuEntry[] =
+    canWrite && scope.kind === "folder" && scope.surface !== "home-object"
+      ? scope.surface === "files"
+        ? [
+            item("New page", "new-file"),
+            ...(canCreateFolder ? [item("New folder", "new-folder")] : []),
+            ...(canCreateCollection ? [item("New Collection…", "new-collection")] : []),
+            // Folder-targeted import: files land IN this folder (the renderer
+            // passes the folder as importWorkspaceFiles' targetDir, re-validated
+            // main-side before any copy).
+            item("Import files…", "import-files"),
+            separator,
+          ]
+        : [item("New page", "new-file"), separator]
+      : [];
+
   return [
     // Sharing onward is refused in a share view here, not only wherever
     // `canShare` is computed: someone else's files are not this account's to
     // grant, and a defense a comment claims but no code performs is not one.
     ...(scope.canShare && !isSharedView ? [item("Share…", "share"), separator] : []),
-    ...(canWrite && scope.kind === "folder"
-      ? [
-          item("New page", "new-file"),
-          ...(canCreateFolder ? [item("New folder", "new-folder")] : []),
-          ...(canCreateCollection ? [item("New Collection…", "new-collection")] : []),
-          // Folder-targeted import: files land IN this folder (the renderer
-          // passes the folder as importWorkspaceFiles' targetDir, re-validated
-          // main-side before any copy).
-          item("Import files…", "import-files"),
-          separator,
-        ]
-      : []),
+    ...folderCreates,
     ...(canWrite ? [item("Rename", "rename"), item("Delete", "delete")] : []),
     scope.pinned ? item("Unpin", "unpin") : item("Pin", "pin"),
     separator,
