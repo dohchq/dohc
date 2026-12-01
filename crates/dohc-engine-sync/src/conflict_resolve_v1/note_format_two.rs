@@ -404,6 +404,7 @@ pub fn convert_notes_to_format_two(
     here: &dyn LeaseProbe,
     elsewhere: &dyn LeaseProbe,
     file_proof: FileProof<'_>,
+    new_notes_in_format_two: bool,
     faults: &dyn FaultInjector,
     now_ms: i64,
 ) -> Result<FormatTwoPass, SyncError> {
@@ -469,7 +470,16 @@ pub fn convert_notes_to_format_two(
             }
         };
         let outcome = if *local && offline {
-            drop_local_format_one(store, &key, here, elsewhere, file_proof, faults, now_ms)
+            drop_local_format_one(
+                store,
+                &key,
+                here,
+                elsewhere,
+                file_proof,
+                new_notes_in_format_two,
+                faults,
+                now_ms,
+            )
         } else {
             store
                 .write_with(faults, |tx| {
@@ -559,12 +569,14 @@ fn sqlite_engine_failed(source: &(dyn std::error::Error + 'static)) -> bool {
         })
 }
 
+#[allow(clippy::too_many_arguments)]
 fn drop_local_format_one(
     store: &mut EngineStore,
     key: &DocKey,
     here: &dyn LeaseProbe,
     elsewhere: &dyn LeaseProbe,
     file_proof: FileProof<'_>,
+    new_notes_in_format_two: bool,
     faults: &dyn FaultInjector,
     now_ms: i64,
 ) -> Result<FormatTwoConversion, SyncError> {
@@ -578,7 +590,7 @@ fn drop_local_format_one(
     {
         return Ok(DoesNotFit(overweight));
     }
-    if dohc_engine_collab::new_note_schema_version(ContentKind::Richdoc) != 2 {
+    if !new_notes_in_format_two {
         return Ok(NotNow("local-new-notes-format-one"));
     }
     let Some(projection) = settled_source(&ready.doc, &ready.text) else {
