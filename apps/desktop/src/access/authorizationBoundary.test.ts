@@ -103,6 +103,23 @@ function staticSpecifier(node: unknown): string | undefined {
   }
   return undefined;
 }
+function isRequireCallee(node: unknown): boolean {
+  if (!node || typeof node !== "object") return false;
+  const callee = node as {
+    type?: string;
+    name?: string;
+    computed?: boolean;
+    property?: { type?: string; name?: string };
+  };
+  if (callee.type === "Import") return true;
+  if (callee.type === "Identifier" && callee.name === "require") return true;
+  if (callee.type === "MemberExpression" || callee.type === "OptionalMemberExpression") {
+    return callee.computed
+      ? staticSpecifier(callee.property) === "require"
+      : callee.property?.type === "Identifier" && callee.property.name === "require";
+  }
+  return false;
+}
 const specifierCache = new Map<string, string[]>();
 function runtimeSpecifiers(file: string, source: string): string[] {
   const key = `${file}\0${source}`;
@@ -122,21 +139,11 @@ function runtimeSpecifiers(file: string, source: string): string[] {
     }
     const node = input as Record<string, unknown>;
     if (node.type === "ImportDeclaration") {
-      const list = (node.specifiers as Array<{ type?: string; importKind?: string }>) ?? [];
-      const typeOnly =
-        node.importKind === "type" ||
-        (list.length > 0 &&
-          list.every((spec) => spec.type === "ImportSpecifier" && spec.importKind === "type"));
       const value = staticSpecifier(node.source);
-      if (!typeOnly && value !== undefined) specifiers.push(value);
+      if (node.importKind !== "type" && value !== undefined) specifiers.push(value);
     } else if (node.type === "ExportNamedDeclaration" && node.source) {
-      const list = (node.specifiers as Array<{ type?: string; exportKind?: string }>) ?? [];
-      const typeOnly =
-        node.exportKind === "type" ||
-        (list.length > 0 &&
-          list.every((spec) => spec.type === "ExportSpecifier" && spec.exportKind === "type"));
       const value = staticSpecifier(node.source);
-      if (!typeOnly && value !== undefined) specifiers.push(value);
+      if (node.exportKind !== "type" && value !== undefined) specifiers.push(value);
     } else if (node.type === "ExportAllDeclaration") {
       const value = staticSpecifier(node.source);
       if (node.exportKind !== "type" && value !== undefined) specifiers.push(value);
@@ -148,12 +155,8 @@ function runtimeSpecifiers(file: string, source: string): string[] {
     } else if (node.type === "ImportExpression") {
       const value = staticSpecifier(node.source);
       if (value !== undefined) specifiers.push(value);
-    } else if (node.type === "CallExpression") {
-      const callee = node.callee as { type?: string; name?: string } | undefined;
-      if (
-        callee?.type === "Import" ||
-        (callee?.type === "Identifier" && callee.name === "require")
-      ) {
+    } else if (node.type === "CallExpression" || node.type === "OptionalCallExpression") {
+      if (isRequireCallee(node.callee)) {
         const value = staticSpecifier((node.arguments as unknown[] | undefined)?.[0]);
         if (value !== undefined) specifiers.push(value);
       }
@@ -219,6 +222,10 @@ it.each([
   'import "../access/accessOwner";',
   'import("../access/accessOwner")',
   'require("../access/accessOwner")',
+  'loader.require("../access/accessOwner")',
+  'loader?.require("../access/accessOwner")',
+  'import { type OwnerAccess } from "../access/accessOwner";',
+  'export { type OwnerAccess } from "../access/accessOwner";',
 ])("detects runtime dependencies through %s", (source) => {
   const entry = resolve(root, "apps/desktop/src/workspaces/remoteDataset.ts");
   expect(violations(new Map([[entry, source]]))).toHaveLength(1);
@@ -244,16 +251,14 @@ it("refuses to skip an unresolved relative runtime import", () => {
     "Unresolved relative import",
   );
 });
-it("ignores import syntax inside string and template literals while keeping mixed type/value imports", () => {
+it("ignores import syntax inside string and template literals and declaration-level type imports", () => {
   const entry = resolve(root, "apps/desktop/src/workspaces/remoteDataset.ts");
   expect(
-    imports(entry, 'export const template = `import "./styles.css";\\nrequire("./missing");`;'),
-  ).toEqual([]);
-  expect(
-    violations(
-      new Map([[entry, 'import { type OwnerAccess, ownerAccess } from "../access/accessOwner";']]),
+    imports(
+      entry,
+      'import type { OwnerAccess } from "../access/accessOwner";\nexport const template = `import "./styles.css";\\nrequire("./missing");`;',
     ),
-  ).toHaveLength(1);
+  ).toEqual([]);
 });
 
 it("follows typed and build-only runtime package exports into their dependencies", () => {
