@@ -35,34 +35,11 @@ fn draft_doc(
     Ok(doc)
 }
 
-/// Whether the owner draft of `change`'s note already shows its bytes.
-pub(super) fn taken_in(
-    store: &mut EngineStore,
-    cache: &mut WriterDocCache,
-    change: &held_outside_changes::HeldOutsideChange,
-) -> bool {
-    let Ok(key) = DocKey::new(&change.workspace_id, &change.version_id, &change.object_id) else {
-        return false;
-    };
-    let Ok(Some(head)) =
-        VersionedTextStore::new(store).read_text(&key.workspace_id, &key.version_id, &change.path)
-    else {
-        return false;
-    };
-    let Ok(Some(descriptor)) = store.read_with(|conn| draft::descriptor_for_key_in(conn, &key))
-    else {
-        return false;
-    };
-    draft_doc(store, cache, &descriptor).is_ok_and(|doc| {
-        shown_text(&doc, &head)
-            .is_some_and(|text| hex_sha256(text.as_bytes()) == change.observed_sha256)
-    })
-}
-
 impl ActorHandle {
     /// Take a live owner note's outside save at `path` into the owner draft. Only a
-    /// save over the bytes dohc last wrote to the file, onto a draft that still shows
-    /// them, is taken; any other is kept as it is.
+    /// save over the bytes dohc last wrote to the file or last took in, onto a draft
+    /// that still shows them, is taken; any other is kept as it is. A taken save is
+    /// marked on its hold, so the note's next write may replace it.
     pub async fn take_outside_change(
         &self,
         key: DocKey,
@@ -97,17 +74,24 @@ impl ActorHandle {
                 return kept;
             };
             let sha = hex_sha256(text.as_bytes());
-            let hold = store
-                .read_with(|conn| held_outside_changes::hold_in(conn, &key.workspace_id, &path))?;
-            if hold.is_some_and(|hold| hold.observed_sha256 != sha) {
-                return kept;
-            }
             let Some(head) = VersionedTextStore::new(store)
                 .read_text(&key.workspace_id, &key.version_id, &path)?
                 .filter(|head| head.object_id == key.object_id)
             else {
                 return kept;
             };
+            let hold = store
+                .read_with(|conn| held_outside_changes::hold_in(conn, &key.workspace_id, &path))?;
+            let taken = hold.as_ref().and_then(|hold| hold.taken_sha256.clone());
+            if hold.is_some_and(|hold| {
+                hold.observed_sha256 != sha && taken.as_ref() != Some(&hold.observed_sha256)
+            }) {
+                return kept;
+            }
+            let unchanged = Ok(Ok((OutsideChangeTake::Unchanged, Some(sha.clone()))));
+            if taken.as_ref() == Some(&sha) || (taken.is_none() && text == head.text) {
+                return unchanged;
+            }
             let doc = match draft_doc(store, cache, &descriptor) {
                 Ok(doc) => doc,
                 Err(error) => return Ok(Err(error)),
@@ -115,38 +99,57 @@ impl ActorHandle {
             let Some(shown) = shown_text(&doc, &head) else {
                 return kept;
             };
+            let mark = |store: &mut EngineStore| {
+                store
+                    .write_with(&NoFaults, |tx| {
+                        held_outside_changes::record_in(
+                            tx,
+                            &held_outside_changes::HeldOutsideChange {
+                                workspace_id: key.workspace_id.clone(),
+                                version_id: key.version_id.clone(),
+                                object_id: key.object_id.clone(),
+                                path: path.clone(),
+                                observed_sha256: sha.clone(),
+                                observed_size: text.len() as u64,
+                                first_observed_at_ms: now_ms,
+                                observed_at_ms: now_ms,
+                                taken_sha256: Some(sha.clone()),
+                            },
+                        )
+                    })
+                    .map(drop)
+            };
             if shown == text {
-                return Ok(Ok((OutsideChangeTake::Unchanged, Some(sha))));
+                mark(store)?;
+                return unchanged;
             }
-            if descriptor.native_unsettled
-                || descriptor.pending_bytes != 0
-                || shown != head.text
-                || doc.has_reader_source()
-            {
+            let base_sha = match &taken {
+                Some(taken) if hex_sha256(shown.as_bytes()) == *taken => taken.clone(),
+                None if !descriptor.native_unsettled
+                    && descriptor.pending_bytes == 0
+                    && shown == head.text =>
+                {
+                    head.blob_sha256.clone()
+                }
+                _ => return kept,
+            };
+            if doc.has_reader_source() {
                 return kept;
             }
-            let Ok(mut update) =
-                doc.fold_outside_save_derived(ContentKind::Richdoc, &text, Some(&head.text))
+            let Ok(update) =
+                doc.fold_outside_save_derived(ContentKind::Richdoc, &text, Some(&shown))
             else {
                 return kept;
             };
-            if doc
-                .project(ContentKind::Richdoc)
-                .is_ok_and(|canonical| canonical.content != text)
-            {
-                let Ok(merged) = doc
-                    .preserve_folded_markdown_source(&text)
-                    .and_then(|source| dohc_engine_collab::merge_updates(&[update, source]))
-                else {
-                    return kept;
-                };
-                update = merged;
-            }
             if update.len() > dohc_engine_collab::limits::MAX_YDOC_UPDATE_BYTES
                 || shown_text(&doc, &head).as_deref() != Some(text.as_str())
             {
                 return kept;
             }
+            let identity = format!(
+                "{sha}:{base_sha}:{}:{}:{path}",
+                head.latest_moment_id, descriptor.revision
+            );
             let appended = draft::append_draft_cached(
                 store,
                 cache,
@@ -155,10 +158,7 @@ impl ActorHandle {
                     person_edit: false,
                     binding: descriptor.binding,
                     expected_revision: Some(descriptor.revision),
-                    append_key: format!(
-                        "outside-change:{}",
-                        hex_sha256(format!("{sha}:{}:{path}", descriptor.revision).as_bytes())
-                    ),
+                    append_key: format!("outside-change:{}", hex_sha256(identity.as_bytes())),
                     update,
                     now_ms,
                     agent_declaration: None,
@@ -167,7 +167,11 @@ impl ActorHandle {
                 },
                 &NoFaults,
             );
-            Ok(appended.map(|_| (OutsideChangeTake::Taken, Some(sha))))
+            if let Err(error) = appended {
+                return Ok(Err(error));
+            }
+            mark(store)?;
+            Ok(Ok((OutsideChangeTake::Taken, Some(sha))))
         })
         .await
     }

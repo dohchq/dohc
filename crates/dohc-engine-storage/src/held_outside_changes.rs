@@ -1,5 +1,6 @@
 //! Files that changed outside dohc while their note was live. A row confers
-//! no recorded-edit credit: its bytes are in neither the note nor History.
+//! no recorded-edit credit: its bytes are not in History, and are in the note
+//! only once its owner draft took them in.
 use crate::StorageError;
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 
@@ -13,9 +14,12 @@ pub struct HeldOutsideChange {
     pub observed_size: u64,
     pub first_observed_at_ms: i64,
     pub observed_at_ms: i64,
+    /// The bytes the owner draft last took in, which the note's next write may
+    /// replace. A later outside save is held again over them.
+    pub taken_sha256: Option<String>,
 }
 
-const COLUMNS: &str = "workspace_id,version_id,object_id,path,observed_sha256,observed_size,first_observed_at_ms,observed_at_ms";
+const COLUMNS: &str = "workspace_id,version_id,object_id,path,observed_sha256,observed_size,first_observed_at_ms,observed_at_ms,taken_sha256";
 
 fn row(r: &rusqlite::Row<'_>) -> rusqlite::Result<HeldOutsideChange> {
     Ok(HeldOutsideChange {
@@ -33,6 +37,7 @@ fn row(r: &rusqlite::Row<'_>) -> rusqlite::Result<HeldOutsideChange> {
         })?,
         first_observed_at_ms: r.get(6)?,
         observed_at_ms: r.get(7)?,
+        taken_sha256: r.get(8)?,
     })
 }
 
@@ -50,9 +55,11 @@ pub fn hold_in(
     .map_err(StorageError::corrupt_public)
 }
 
+/// The holds whose bytes the owner draft has not taken in.
 pub fn list_in(conn: &Connection, workspace: &str) -> Result<Vec<HeldOutsideChange>, StorageError> {
     conn.prepare_cached(&format!(
-        "SELECT {COLUMNS} FROM held_outside_changes WHERE workspace_id=?1 ORDER BY path"
+        "SELECT {COLUMNS} FROM held_outside_changes \
+         WHERE workspace_id=?1 AND taken_sha256 IS NOT observed_sha256 ORDER BY path"
     ))
     .map_err(StorageError::corrupt_public)?
     .query_map([workspace], row)
@@ -62,12 +69,13 @@ pub fn list_in(conn: &Connection, workspace: &str) -> Result<Vec<HeldOutsideChan
 }
 
 /// A newer observation of the same path replaces the bytes and keeps the
-/// time the hold began.
+/// time the hold began, and the bytes the draft took unless it took these.
 pub fn record_in(tx: &Transaction<'_>, hold: &HeldOutsideChange) -> Result<(), StorageError> {
     let size = i64::try_from(hold.observed_size).map_err(StorageError::persist_public)?;
     tx.prepare_cached(&format!(
-        "INSERT INTO held_outside_changes({COLUMNS}) VALUES (?1,?2,?3,?4,?5,?6,?7,?8) \
-         ON CONFLICT(workspace_id,path) DO UPDATE SET version_id=excluded.version_id,\
+        "INSERT INTO held_outside_changes({COLUMNS}) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9) \
+         ON CONFLICT(workspace_id,path) DO UPDATE SET \
+         taken_sha256=COALESCE(excluded.taken_sha256,taken_sha256),version_id=excluded.version_id,\
          object_id=excluded.object_id,observed_sha256=excluded.observed_sha256,\
          observed_size=excluded.observed_size,observed_at_ms=excluded.observed_at_ms"
     ))
@@ -80,7 +88,8 @@ pub fn record_in(tx: &Transaction<'_>, hold: &HeldOutsideChange) -> Result<(), S
         hold.observed_sha256,
         size,
         hold.first_observed_at_ms,
-        hold.observed_at_ms
+        hold.observed_at_ms,
+        hold.taken_sha256
     ])
     .map_err(StorageError::persist_public)?;
     Ok(())

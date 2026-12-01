@@ -266,6 +266,7 @@ fn hold(store: &mut EngineStore, sha: &str) {
                     observed_size: 1,
                     first_observed_at_ms: 10,
                     observed_at_ms: 10,
+                    taken_sha256: None,
                 },
             )
         })
@@ -404,16 +405,24 @@ async fn saved_over(
     (supervisor, actor, root, outside)
 }
 
+fn taken_sha(db: &Path) -> Option<String> {
+    let conn = rusqlite::Connection::open_with_flags(db, OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
+    held_outside_changes::hold_in(&conn, "ws", PATH)
+        .unwrap()
+        .and_then(|hold| hold.taken_sha256)
+}
+
 /// An outside save over the bytes dohc last wrote goes into the owner's draft
 /// as one edit, and its hold leaves the list but still keeps capture off those
-/// bytes until dohc writes the note's text over them (#4003).
+/// bytes until dohc writes the note's text over them. A second save before
+/// that write is held, then taken over the first (#4003).
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_outside_save_over_dohcs_last_write_is_taken_into_the_draft() {
     use crate::actor::OutsideChangeTake::{Taken, Unchanged};
     let scratch = ScratchDir::new().unwrap();
     let (supervisor, actor, root, outside) = saved_over(&scratch, |_, _| {}).await;
     let db = engine_db_path(&scratch).unwrap();
-    let (moments, held, _, _) = observe(&db);
+    let (moments, _, _, _) = observe(&db);
     assert_eq!(take(&actor, &root).await, Taken);
     assert_eq!(
         take(&actor, &root).await,
@@ -424,17 +433,32 @@ async fn an_outside_save_over_dohcs_last_write_is_taken_into_the_draft() {
         actor.held_outside_changes("ws".into()).await.unwrap(),
         vec![]
     );
-    let (after, still, _, _) = observe(&db);
-    assert_eq!(
-        (after, still),
-        (moments, held),
-        "History waits for the server"
-    );
+    assert_eq!(taken_sha(&db), Some(hex_sha256(outside.as_bytes())));
+    assert_eq!(observe(&db).0, moments, "History waits for the server");
     let refused = ingest(&actor, &outside, 21).await.unwrap_err();
     assert!(
         matches!(refused, RuntimeError::CaptureFileHeld { .. }),
         "{refused:?}"
     );
+    let again = format!("{outside}And again.\n");
+    std::fs::write(root.join(PATH), &again).unwrap();
+    let held = ingest(&actor, &again, 22).await.unwrap_err();
+    assert!(
+        matches!(held, RuntimeError::CaptureFileHeld { .. }),
+        "{held:?}"
+    );
+    assert_eq!(
+        actor.held_outside_changes("ws".into()).await.unwrap().len(),
+        1,
+        "the second save is not in the draft yet"
+    );
+    assert_eq!(take(&actor, &root).await, Taken);
+    assert_eq!(
+        actor.held_outside_changes("ws".into()).await.unwrap(),
+        vec![]
+    );
+    assert_eq!(taken_sha(&db), Some(hex_sha256(again.as_bytes())));
+    assert_eq!(observe(&db).0, moments);
     supervisor.close(&db).unwrap();
 }
 

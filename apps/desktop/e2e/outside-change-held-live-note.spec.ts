@@ -269,6 +269,21 @@ for (const variant of ["relay-down", "relay-up"] as const) {
         expect(await held()).toEqual([]);
         expect(await disk()).toBe(OUTSIDE);
         await record("4-open-taken-again", { disk: await disk(), status: await status() });
+
+        // The owner types as soon as the agent's save shows, before dohc writes it back.
+        await writeFile(join(temp.rootPath, PATH), "AGENT-3\n");
+        await expect(editor(page)).toContainText("AGENT-3", { timeout: 60_000 });
+        await editor(page).click();
+        await page.keyboard.press(DOCUMENT_END);
+        await page.keyboard.type(" OWNER-3");
+        await expect.poll(disk, { timeout: 120_000 }).toContain("AGENT-3 OWNER-3");
+        await expect.poll(pending, { timeout: 120_000, intervals: [1_000] }).toBe(0);
+        await expect(page.getByTestId("changed-outside-notice")).toHaveCount(0);
+        expect(await held()).toEqual([]);
+        await openNotices(page);
+        await expect(heldRow(page)).toHaveCount(0);
+        await closeNotices(page);
+        await record("5-typed-after-take", { disk: await disk(), status: await status() });
         return;
       }
       await expect.poll(held, { timeout: 60_000, intervals: [500] }).toEqual([PATH]);

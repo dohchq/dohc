@@ -3163,17 +3163,21 @@ fn compensate_author_coverage(
     }
 }
 
+/// `taken_sha256` is an outside save the owner draft took in, which the
+/// write may replace like its own last write.
 fn ydoc_settle_disk_preimage(
     root_dir: &std::path::Path,
     path: &str,
     expected_sha256: Option<&str>,
+    taken_sha256: Option<&str>,
     projected_sha256: &str,
 ) -> Result<Option<Preimage>, RuntimeError> {
     let state = probe_projection_target(root_dir, path, ProjectionTargetKind::Plaintext);
     match state {
         ProjectionTargetState::Absent if expected_sha256.is_none() => Ok(Some(Preimage::Absent)),
         ProjectionTargetState::Text { sha256 }
-            if sha256 == projected_sha256 || expected_sha256 == Some(sha256.as_str()) =>
+            if sha256 == projected_sha256
+                || [expected_sha256, taken_sha256].contains(&Some(sha256.as_str())) =>
         {
             Ok(Some(Preimage::Present(sha256)))
         }
@@ -3824,7 +3828,19 @@ fn ydoc_settle_attempt_on_store(
     let disk_preimage = if bootstrap_absent {
         Some(Preimage::Absent)
     } else {
-        ydoc_settle_disk_preimage(root_dir, path, expected_disk_sha.as_deref(), &projected_sha)?
+        let taken = store
+            .read_with(|conn| {
+                dohc_engine_storage::held_outside_changes::hold_in(conn, &key.workspace_id, path)
+            })?
+            .filter(|hold| hold.object_id == key.object_id)
+            .and_then(|hold| hold.taken_sha256);
+        ydoc_settle_disk_preimage(
+            root_dir,
+            path,
+            expected_disk_sha.as_deref(),
+            taken.as_deref(),
+            &projected_sha,
+        )?
     };
     // A live settlement names its own moment unless the head already is its
     // latest audited settlement.
@@ -6711,5 +6727,44 @@ mod pending_write_order_tests {
                 .len(),
             1
         );
+    }
+}
+
+#[cfg(test)]
+mod settle_preimage_tests {
+    use super::*;
+    use dohc_engine_testkit::ScratchDir;
+
+    /// A settle may replace an outside save the owner draft took in, as it
+    /// replaces its own last write, and refuses any other bytes on disk (#4003).
+    #[test]
+    fn a_settle_replaces_a_taken_outside_save_and_no_other() {
+        let scratch = ScratchDir::new().unwrap();
+        std::fs::write(scratch.path().join("note.md"), "Saved outside.\n").unwrap();
+        let taken = hex_sha256(b"Saved outside.\n");
+        let last_write = hex_sha256(b"dohc's last write\n");
+        let projected = hex_sha256(b"Typed after the take.\n");
+        let preimage = |taken: Option<&str>| {
+            ydoc_settle_disk_preimage(
+                scratch.path(),
+                "note.md",
+                Some(&last_write),
+                taken,
+                &projected,
+            )
+        };
+        for other in [None, Some(projected.as_str())] {
+            assert!(
+                matches!(
+                    preimage(other),
+                    Err(RuntimeError::Domain(DomainError::ConflictStaleTarget))
+                ),
+                "{other:?}"
+            );
+        }
+        assert!(matches!(
+            preimage(Some(&taken)),
+            Ok(Some(Preimage::Present(sha))) if sha == taken
+        ));
     }
 }
