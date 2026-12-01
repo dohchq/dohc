@@ -523,8 +523,8 @@ const quiet = { sendable: true, discardsPending: false };
 function CopyButton({ message, theme }: { message: Message; theme: Theme }) {
   const [copied, markCopied] = useCopiedMark();
   const text = [message.title, message.body]
-    .map((segments) => segments?.map(segmentWords).join("").trim() ?? "")
-    .filter((part) => part !== "")
+    .map((segments) => segments?.map(segmentWords).join("") ?? "")
+    .filter((part) => part.trim() !== "")
     .join("\n");
   return (
     <Pressable
