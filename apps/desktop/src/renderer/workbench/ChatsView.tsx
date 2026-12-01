@@ -538,8 +538,6 @@ export function ChatsView(props: {
   // While a reveal is owed, each row that stands for a share reports its share
   // id when it mounts, and again for each newer reveal.
   onShareRowMounted?: (shareId: string) => void;
-  // Last committed sidebar overview for this workspace, so switching back to
-  // Chats paints on Frame 1 while the background refresh catches up.
   cachedOverview?: ChatsSidebarSnapshot | null;
   onOverviewSnapshot?: (snapshot: ChatsSidebarSnapshot) => void;
 }) {
@@ -1087,8 +1085,6 @@ export function ChatsView(props: {
         setOverview((current) => (current.status === "ready" ? current : { status: "loading" }));
       }
       try {
-        // On a cold sidebar open, read local rows first so joined-channel relay
-        // sync never leaves the panel blank, then run the synced read afterward.
         if (localFirst) {
           const local = await readChannels(true);
           if (token !== liveToken.current) return;
@@ -1108,9 +1104,6 @@ export function ChatsView(props: {
         // in the declaration rather than missing from it for a whole cycle.
         const result = await readChannels(false);
         if (token !== liveToken.current) return;
-        // The sidebar navigator opens every row in an editor tab and draws no
-        // composer, so show Groups right away instead of blocking behind
-        // the remote share lookup.
         if (sidebarNavigator && claimLanes(["overview"], ticket)) {
           hasReadyOverviewRef.current = true;
           setOverview({

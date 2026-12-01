@@ -3170,7 +3170,6 @@ export type FileChatThreadRecord = z.infer<typeof FileChatThreadRecord>;
 
 export const ListChatChannelsPayload = z.object({
   workspaceId: WORKSPACE_ID,
-  // Read local rows without waiting on the joined-channel relay sync.
   localOnly: z.boolean().optional(),
 });
 export type ListChatChannelsPayload = z.infer<typeof ListChatChannelsPayload>;

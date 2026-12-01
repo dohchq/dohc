@@ -733,8 +733,7 @@ export function registerChatsIpcHandlers<
     operation.assertCurrent();
     // Refresh joined shared channels before reading, so opening
     // Chats shows other members' latest messages. Offline, local rows
-    // still answer. Sidebar cold open passes localOnly to show local
-    // Groups right away before refreshing joined shared channels.
+    // still answer.
     const rowsUncovered = input.localOnly
       ? 0
       : await syncRendererWorkspaceSharedChannels(operation);

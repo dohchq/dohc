@@ -47,7 +47,6 @@ export function preloadRowView(path: string, collection: boolean): void {
   else preloadViewForPath(path);
 }
 
-/** Starts loading a sidebar view's code when someone points at, focuses, or restores it. */
 export function preloadSidebarView(view: ActivityViewId): void {
   if (view === "chats") void LazyChatsView.preload();
   else if (view === "graph") void LazyGraphView.preload();

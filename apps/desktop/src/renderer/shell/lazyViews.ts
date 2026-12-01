@@ -1,8 +1,5 @@
 import { preloadableLazy } from "../preloadableLazy";
 
-// Views that both a side panel and an editor tab show. One preloadable lazy
-// component per view, so hovering a rail button loads the chunk before click
-// and the first mount renders synchronously without suspending.
 export const LazyGraphView = preloadableLazy(() =>
   import("../workbench/GraphView").then((mod) => mod.GraphView),
 );

@@ -1978,8 +1978,6 @@ export function SharingPanel(props: {
               .includes(focus.shareId!),
           );
     const rowTarget = row?.querySelector<HTMLElement>("[data-sharing-row-focus]");
-    // Keep a target share pending while a cached or pre-read list is still
-    // refreshing, so a newly added share focuses once its refresh settles.
     if (focus.shareId !== null && !rowTarget && focusRefreshing) return;
     const target =
       rowTarget ??
@@ -2212,8 +2210,6 @@ function useSharingLane(
         });
       let settledMain = false;
       try {
-        // Show main's stored observation right away while the relay refresh
-        // runs in parallel, so opening Sharing never waits behind the network.
         if (
           loadOptions.refreshed &&
           !loadOptions.after &&

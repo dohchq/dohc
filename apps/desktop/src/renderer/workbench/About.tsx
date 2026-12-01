@@ -421,8 +421,6 @@ export function useSectionRead<View>(
   const currentKey = useRef(key);
   currentKey.current = key;
   const begin = useCallback(() => {
-    // A stale callback from an older key must not advance token.current and
-    // cancel the active key's read.
     if (currentKey.current !== key) {
       return {
         current: () => false,

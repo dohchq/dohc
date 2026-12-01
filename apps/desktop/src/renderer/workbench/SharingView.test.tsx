@@ -1750,11 +1750,9 @@ describe("copying a share's code or invitation", () => {
       </ShellNoticeClear.Provider>,
     );
 
-    // Cached rows paint right away, but the missing target stays pending until refresh settles.
     expect(screen.getAllByTestId("sharing-granted-row").length).toBeGreaterThan(0);
     expect(callbacks.onFocused).not.toHaveBeenCalled();
 
-    // Once the refresh arrives with share-dep, it focuses that row and clears the request.
     await act(async () => {
       refreshGate.resolve({ status: "requested" });
       await Promise.resolve();
@@ -3141,7 +3139,6 @@ describe("Shared with me, by who shared", () => {
     );
     expect(callbacks.onUnmount).toHaveBeenCalledOnce();
 
-    // Switch cloud account while removal is pending; Account B's Received read is now in flight.
     accountBActive = true;
     const readsBeforeSwitch = bridgeMock.listSharingAccess.mock.calls.length;
     rerender(<View mounts={[]} cloudSession={{ epoch: 1, changing: false, readyCount: 1 }} />);
@@ -3149,13 +3146,11 @@ describe("Shared with me, by who shared", () => {
       expect(bridgeMock.listSharingAccess.mock.calls.length).toBeGreaterThan(readsBeforeSwitch),
     );
 
-    // Account A's removal finishes while Account B's read is still pending.
     await act(async () => {
       unmountGate.resolve(undefined);
       await Promise.resolve();
     });
 
-    // Account B's in-flight Received read must still settle and render Account B's row.
     await act(async () => {
       accountBReceived.resolve(
         answer("received", {

@@ -802,8 +802,6 @@ export function DesktopWorkspaceShell(props: Parameters<typeof WorkspaceShell>[0
   );
 }
 
-// Each split shows its active tab, and the sidebar shows its active view,
-// so their code loads alongside the saved layout.
 function preloadActiveFileViews(state: WorkbenchState): void {
   if (state.sidebarVisible) preloadSidebarView(state.activeView);
   for (const group of state.editorGroups) {
@@ -8106,8 +8104,6 @@ function WorkspaceShell(props: {
   const chatsTabIsLive = wb.editorGroups.some(
     (group) => parseTab(group.activeTab)?.kind === "chat",
   );
-  // Cached sidebar panel snapshots for the active workspace, held in a ref so
-  // switching sidebar tabs paints on Frame 1 without extra shell re-renders.
   const sidebarCacheRef = useRef<{ workspaceId: string; cache: SidebarPanelCache }>({
     workspaceId,
     cache: emptySidebarPanelCache(),
