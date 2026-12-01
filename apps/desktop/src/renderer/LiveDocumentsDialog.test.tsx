@@ -109,7 +109,7 @@ it("shows a live document whose History save is held as behind, not as live", as
   h.load.mockResolvedValue(
     page([
       row("docs/big.md", {
-        historyHeld: { since: "2026-11-13T01:00:00.000Z", limitBytes: 10, observedBytes: 12 },
+        historyHeld: { since: "2026-11-13T01:00:00.000Z", limitBytes: 10 },
       }),
       row("docs/small.md"),
     ]),

@@ -52,7 +52,6 @@ export interface ServiceHistoryHeld {
   objectId: string;
   since: number;
   limitBytes: number;
-  observedBytes: number;
 }
 export interface ServiceHostedPullPage {
   /** False when the pass adopted a new scope, or the scope moved before its commit: none of it committed. */

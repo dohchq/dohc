@@ -2528,7 +2528,6 @@ const liveDocumentsResultSchema = z.discriminatedUnion("ok", [
               .object({
                 since: z.iso.datetime(),
                 limitBytes: z.number().int().nonnegative(),
-                observedBytes: z.number().int().nonnegative(),
               })
               .strict()
               .optional(),

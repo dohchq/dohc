@@ -38,7 +38,7 @@ const OwnerAdmissionPending = mutableStruct({
   versionId: Text,
   objectId: Text,
   path: Text,
-  historyHeld: Schema.optionalKey(mutableStruct({ limitBytes: Count, observedBytes: Count })),
+  historyHeld: Schema.optionalKey(mutableStruct({ limitBytes: Count })),
 });
 const ChangedPath = mutableStruct({
   versionId: Text,

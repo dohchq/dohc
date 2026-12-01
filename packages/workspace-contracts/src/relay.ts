@@ -60,7 +60,6 @@ export interface OwnerAdmissionPending {
 
 export interface HistoryHeld {
   limitBytes: number;
-  observedBytes: number;
 }
 
 export interface PushWorkspaceToRelayResult {

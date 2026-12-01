@@ -595,7 +595,7 @@ it("keeps a held History save outstanding without failing the push, and remember
         versionId: "main",
         objectId: "doc",
         path: "docs/a.md",
-        historyHeld: { limitBytes: 10, observedBytes: 12 },
+        historyHeld: { limitBytes: 10 },
       };
     f.answers["sync.push"] = () => ({
       status: "complete",
@@ -610,7 +610,6 @@ it("keeps a held History save outstanding without failing the push, and remember
       objectId: "doc",
       since: 1_000,
       limitBytes: 10,
-      observedBytes: 12,
     });
     vi.setSystemTime(5_000);
     expect(await f.driver.publish()).toEqual({ pushed: 0, hasMore: true });

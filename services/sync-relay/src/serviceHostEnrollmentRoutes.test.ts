@@ -764,12 +764,11 @@ it("reports ready only with completed retained activation and the current native
   const second = accept("second-edit", binding.objectId);
   expect(second).toBeGreaterThan(first);
   expect((await state()).head).toBe(second);
-  // A held History save leaves the note live, with no reason and no Resume, and names its limit and need.
+  // A held History save leaves the note live, with no reason and no Resume, and names its limit.
   f.host.historyHeld.mockReturnValue({
     objectId: "obj",
     since: 5,
     limitBytes: 10,
-    observedBytes: 12,
   });
   expect(await state()).toEqual({
     path: binding.currentPath,
@@ -777,7 +776,7 @@ it("reports ready only with completed retained activation and the current native
     status: "ready",
     document: { binding, relayDatabaseNamespace: namespace },
     head: second,
-    historyHeld: { since: new Date(5).toISOString(), limitBytes: 10, observedBytes: 12 },
+    historyHeld: { since: new Date(5).toISOString(), limitBytes: 10 },
     ...noted(["stop"], "live"),
   });
   f.host.historyHeld.mockReturnValue(undefined);

@@ -2264,7 +2264,7 @@ it("keeps a held History save pending and waits out a backoff instead of pushing
     versionId: "main",
     objectId: "object",
     path: "notes.md",
-    historyHeld: { limitBytes: 10, observedBytes: 12 },
+    historyHeld: { limitBytes: 10 },
   };
   pushMock.mockResolvedValue({
     pushed: 0,

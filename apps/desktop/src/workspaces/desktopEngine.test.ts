@@ -2782,7 +2782,7 @@ describe("server owner peer lifecycle", () => {
       // A held History save leaves its note live but behind until its next checkpoint. Any other reason outranks it.
       const behind = {
         ...ready,
-        historyHeld: { since: "2026-11-13T01:00:00.000Z", limitBytes: 10, observedBytes: 12 },
+        historyHeld: { since: "2026-11-13T01:00:00.000Z", limitBytes: 10 },
       };
       rows = [behind];
       f.engine.retryOwnerDelivery("owner");

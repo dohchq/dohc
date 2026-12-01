@@ -400,7 +400,7 @@ export type ServiceHostDocumentState =
       objectId: string;
       status: "ready";
       document: { binding: LiveObjectBinding; relayDatabaseNamespace: string };
-      historyHeld?: { since: string; limitBytes: number; observedBytes: number };
+      historyHeld?: { since: string; limitBytes: number };
     };
 /**
  * Each enrolled document's readiness, from its row, the host, and the metadata
@@ -516,7 +516,6 @@ export function serviceHostReadiness(options: {
         historyHeld: {
           since: new Date(held.since).toISOString(),
           limitBytes: held.limitBytes,
-          observedBytes: held.observedBytes,
         },
       }),
     };

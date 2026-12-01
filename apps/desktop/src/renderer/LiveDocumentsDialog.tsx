@@ -41,7 +41,7 @@ export type LiveDocumentRow = {
   /** The server's word for why the row isn't live, and since when, as an ISO time. A live-start-failing row has it. */
   failure?: { word: string; since: string };
   /** A live row whose History save the server holds over its read budget, since when as an ISO time. */
-  historyHeld?: { since: string; limitBytes: number; observedBytes: number };
+  historyHeld?: { since: string; limitBytes: number };
   canResume: boolean;
   /** A retired row's: its owner's Pause or Stop retired it, not the server. */
   stopped?: boolean;

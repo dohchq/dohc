@@ -23,7 +23,6 @@ pub struct OwnerAdmissionPending {
 #[serde(rename_all = "camelCase")]
 pub struct HistoryHeld {
     pub limit_bytes: usize,
-    pub observed_bytes: usize,
 }
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct OwnerPublicationPrefix {
@@ -233,7 +232,6 @@ pub fn owner_publication_prefix(
                             path: reference.path,
                             history_held: held.then_some(HistoryHeld {
                                 limit_bytes: max_read_bytes,
-                                observed_bytes: max_read_bytes + 1,
                             }),
                         }),
                     });

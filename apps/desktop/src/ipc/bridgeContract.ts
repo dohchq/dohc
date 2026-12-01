@@ -685,7 +685,6 @@ export const OwnerLiveDocument = z
       .object({
         since: z.iso.datetime(),
         limitBytes: z.number().int().nonnegative(),
-        observedBytes: z.number().int().nonnegative(),
       })
       .strict()
       .optional(),
@@ -1902,7 +1901,6 @@ const SYNC_STATUS_BASE_FIELDS = {
         historyHeld: z
           .object({
             limitBytes: z.number().int().nonnegative(),
-            observedBytes: z.number().int().nonnegative(),
           })
           .optional(),
       }),

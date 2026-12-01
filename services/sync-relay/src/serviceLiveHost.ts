@@ -3276,7 +3276,7 @@ export async function startServiceLiveHost(options: {
                   attached.heldShownAt = now();
                   try {
                     console.error(
-                      `History is behind. workspace ${workspaceId} object ${held.objectId} needs ${held.observedBytes} read bytes, limit ${held.limitBytes}`,
+                      `History is behind. workspace ${workspaceId} object ${held.objectId} is over the ${held.limitBytes}-byte read limit`,
                     );
                   } catch {
                     /* Reporting must not stop activation. */

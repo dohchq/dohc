@@ -466,7 +466,6 @@ describe("owner live document enrollment", () => {
                 historyHeld: {
                   since: "2026-11-13T01:00:00.000Z",
                   limitBytes: 10,
-                  observedBytes: 12,
                 },
               },
               { path: "paused.md", objectId: "paused", status: "paused" },
@@ -543,7 +542,7 @@ describe("owner live document enrollment", () => {
           path: "big.md",
           objectId: "big",
           status: "ready",
-          historyHeld: { since: "2026-11-13T01:00:00.000Z", limitBytes: 10, observedBytes: 12 },
+          historyHeld: { since: "2026-11-13T01:00:00.000Z", limitBytes: 10 },
           canResume: false,
         },
         { path: "paused.md", objectId: "paused", status: "paused", canResume: true },

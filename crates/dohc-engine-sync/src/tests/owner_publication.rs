@@ -818,7 +818,6 @@ fn first_accepted_operation_over_budget_is_held_with_its_limit_and_need() {
         .history_held
         .expect("the report says History is held");
     assert_eq!(held.limit_bytes, limit);
-    assert!(held.observed_bytes > limit, "{held:?}");
 }
 
 #[test]
