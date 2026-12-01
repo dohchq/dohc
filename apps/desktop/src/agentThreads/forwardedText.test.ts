@@ -83,7 +83,7 @@ describe("forwardedMessageText", () => {
         'Note from "Ice": Post decisions here.',
         "",
         "Reply in that chat thread, with your text on stdin: dohc chat reply th_a --workspace ws-1 --agent-id chief -",
-        'Ask them in that chat thread, never with your own question tool: they may see only dohc. To have them choose, add --needs-decision and one --option "<choice>" for each choice to the reply.',
+        'Your replies here stay in this thread, not in dohc. Post progress and questions in that chat thread, never with your own question tool: they may see only dohc. To have them choose, add --needs-decision and one --option "<choice>" for each choice to the reply; their answer comes back in that thread (read it with --peek if needed).',
         "Read it first when this message points at something you were not sent, such as a file: dohc chat show th_a --workspace ws-1 --agent-id chief --peek",
       ].join("\n"),
     );
@@ -252,7 +252,7 @@ describe("cliForThread", () => {
 
     expect(text.slice(-4)).toEqual([
       'Reply in that chat thread, with your text on stdin: "C:/dohc/cli-bin/dohc.cmd" chat reply th_a --workspace ws-1 --agent-id chief -',
-      'Ask them in that chat thread, never with your own question tool: they may see only dohc. To have them choose, add --needs-decision and one --option "<choice>" for each choice to the reply.',
+      'Your replies here stay in this thread, not in dohc. Post progress and questions in that chat thread, never with your own question tool: they may see only dohc. To have them choose, add --needs-decision and one --option "<choice>" for each choice to the reply; their answer comes back in that thread (read it with --peek if needed).',
       'Read it first when this message points at something you were not sent, such as a file: "C:/dohc/cli-bin/dohc.cmd" chat show th_a --workspace ws-1 --agent-id chief --peek',
       "In PowerShell, put & before the quoted program. Do not install or download a program named dohc.",
     ]);
@@ -276,7 +276,7 @@ describe("reminderText", () => {
       "Reply there when there is something for them to read. dohc will not remind you again for that message.",
       "",
       "Reply in that chat thread, with your text on stdin: dohc chat reply th_a --workspace ws-1 --agent-id chief -",
-      'Ask them in that chat thread, never with your own question tool: they may see only dohc. To have them choose, add --needs-decision and one --option "<choice>" for each choice to the reply.',
+      'Your replies here stay in this thread, not in dohc. Post progress and questions in that chat thread, never with your own question tool: they may see only dohc. To have them choose, add --needs-decision and one --option "<choice>" for each choice to the reply; their answer comes back in that thread (read it with --peek if needed).',
       "Read it first when this message points at something you were not sent, such as a file: dohc chat show th_a --workspace ws-1 --agent-id chief --peek",
     ]);
   });

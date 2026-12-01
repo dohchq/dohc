@@ -129,7 +129,7 @@ type ReplyTarget = Pick<ForwardedMessage, "cli" | "agentId"> & {
 };
 
 const ASK_THERE =
-  'Ask them in that chat thread, never with your own question tool: they may see only dohc. To have them choose, add --needs-decision and one --option "<choice>" for each choice to the reply.';
+  'Your replies here stay in this thread, not in dohc. Post progress and questions in that chat thread, never with your own question tool: they may see only dohc. To have them choose, add --needs-decision and one --option "<choice>" for each choice to the reply; their answer comes back in that thread (read it with --peek if needed).';
 
 // The reply's text goes in on stdin, so no shell reads it.
 function commandLines(message: ReplyTarget): string[] {
