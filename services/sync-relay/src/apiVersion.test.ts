@@ -43,6 +43,7 @@ const ENGINE_PATHS = [
   "/sync/shares/share-a/proposals",
   "/sync/shares/share-a/collection-writes",
   "/sync/ws-a/live-notes",
+  "/sync/ws-a/live-notes/seeds",
 ];
 
 describe("relay API version", () => {

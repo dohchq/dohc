@@ -1939,7 +1939,7 @@ export function createSyncRelayHandler({
         );
         if (actor.workspaceId !== route.workspaceId) throw notFound();
         return route.route === "live-notes"
-          ? respondToLiveNotes(request, route, actor.userId)
+          ? await respondToLiveNotes(request, route, actor.userId)
           : await respondToLivePauses(request, route, actor.userId);
       }
       if (route.route === "automation-host") {
