@@ -4,6 +4,7 @@ import {
   closeSync,
   constants,
   existsSync,
+  lstatSync,
   fchmodSync,
   mkdirSync,
   openSync,
@@ -328,8 +329,9 @@ function openCodeEditFolder(rootPath: string): string {
  * What an OpenCode run reads from its environment: dohc's MCP server, and an
  * agent whose rules match a Claude Code run's. The run refuses anything that
  * would ask, so each rule allows or denies, and the last that matches wins.
- * The workspace folder's own OpenCode settings, plugins and instructions stay
- * out. `others` names the person's own servers a reply-only run turns off.
+ * The workspace folder's own instructions stay out, and startRunner refuses a
+ * folder with OpenCode settings of its own (OPENCODE_WORKSPACE_SETTINGS).
+ * `others` names the person's own servers a reply-only run turns off.
  */
 export function openCodeRunEnvironment(
   input: ReplyServerInput & { shell: boolean; others?: readonly string[] },
@@ -345,6 +347,16 @@ export function openCodeRunEnvironment(
     "*/.dohc/*": "deny",
     ".codex/*": "deny",
     "*/.codex/*": "deny",
+    // Settings that would load the workspace's own plugins on the next run.
+    ...Object.fromEntries(
+      OPENCODE_WORKSPACE_SETTINGS.flatMap((name) => {
+        const pattern = name === ".opencode" ? `${name}/*` : name;
+        return [
+          [pattern, "deny"],
+          [`*/${pattern}`, "deny"],
+        ];
+      }),
+    ),
   };
   const config = {
     mcp: {
@@ -380,6 +392,21 @@ export function openCodeRunEnvironment(
     // Claude Code or Codex run does.
     ...(readOnly ? { OPENCODE_PURE: "1", OPENCODE_DB: ":memory:" } : {}),
   };
+}
+
+// OpenCode 1.19.6 still loads these from the folder it runs in, with their
+// plugins, agents and permission policies, when project config is off.
+const OPENCODE_WORKSPACE_SETTINGS = [".opencode", "opencode.json", "opencode.jsonc"] as const;
+
+// The first of them the workspace folder holds, or null.
+function openCodeWorkspaceSettings(rootPath: string): string | null {
+  for (const name of OPENCODE_WORKSPACE_SETTINGS) {
+    try {
+      lstatSync(join(rootPath, name));
+      return name;
+    } catch {}
+  }
+  return null;
 }
 
 // A relative OpenCode config or data path would be read from the workspace.
@@ -616,6 +643,11 @@ export function createChatRunnerProcess(
     };
     const shell = input.shell === true;
     const openCode = input.profile?.tool === "opencode";
+    const own = openCode ? openCodeWorkspaceSettings(input.rootPath) : null;
+    if (own)
+      throw new Error(
+        `dohc did not start ${input.agentName}. OpenCode would load this workspace's own \`${own}\`, plugins included. Move it out of the workspace folder to use OpenCode here.`,
+      );
     let env = openCode
       ? {
           ...withoutRelativeOpenCodeConfig(shared),

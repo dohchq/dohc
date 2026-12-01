@@ -905,7 +905,32 @@ describe("OpenCode runs", () => {
     "*/.dohc/*": "deny",
     ".codex/*": "deny",
     "*/.codex/*": "deny",
+    ".opencode/*": "deny",
+    "*/.opencode/*": "deny",
+    "opencode.json": "deny",
+    "*/opencode.json": "deny",
+    "opencode.jsonc": "deny",
+    "*/opencode.jsonc": "deny",
   };
+
+  it.each([
+    [".opencode", "dir"],
+    ["opencode.json", "file"],
+    ["opencode.jsonc", "file"],
+  ])(
+    "starts no OpenCode run in a workspace with its own %s, which OpenCode would load with its plugins",
+    async (name, kind) => {
+      for (const dohcTools of ["all", "reply"] as const) {
+        const { calls, checks, root, spawn } = await runnerFixture("linux");
+        if (kind === "dir") mkdirSync(join(root, name, "plugin"), { recursive: true });
+        else writeFileSync(join(root, name), "{}");
+        const reason = `OpenCode would load this workspace's own \`${name}\`, plugins included. Move it out of the workspace folder to use OpenCode here.`;
+        await expect(spawn("", () => undefined, opencode, dohcTools)).rejects.toThrow(reason);
+        expect(calls).toEqual([]);
+        expect(checks).toEqual([]);
+      }
+    },
+  );
 
   it.each([false, true])(
     "starts OpenCode as dohc's agent, which edits, replies, and runs commands only when allowed (%s)",
