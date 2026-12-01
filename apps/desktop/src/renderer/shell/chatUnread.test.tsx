@@ -14,8 +14,8 @@ afterEach(() => {
 function renderWatcher(props: {
   workspaceId: string;
   enabled: boolean;
-  triggerRef?: { current: () => void };
-  onUnread: (workspaceId: string, chats: readonly ChatUnreadRow[]) => void;
+  triggerRef: { current: () => void };
+  onUnread: (state: { workspaceId: string; chats: readonly ChatUnreadRow[] }) => void;
 }) {
   return render(
     <WorkspaceSessionProvider workspaceId={props.workspaceId}>
@@ -48,9 +48,10 @@ describe("ChatUnreadWatcher", () => {
         chats: [{ channelId: "general", kind: "channel", unreadCount: 2 }],
       }),
     );
-    expect(onUnread).toHaveBeenLastCalledWith("first", [
-      { channelId: "general", kind: "channel", unreadCount: 2 },
-    ]);
+    expect(onUnread).toHaveBeenLastCalledWith({
+      workspaceId: "first",
+      chats: [{ channelId: "general", kind: "channel", unreadCount: 2 }],
+    });
 
     // A burst of triggers coalesces into one read in flight + one trailing read.
     act(() => {
@@ -72,9 +73,10 @@ describe("ChatUnreadWatcher", () => {
       }),
     );
     expect(onUnread).toHaveBeenCalledTimes(2);
-    expect(onUnread).toHaveBeenLastCalledWith("first", [
-      { channelId: "general", kind: "channel", unreadCount: 0 },
-    ]);
+    expect(onUnread).toHaveBeenLastCalledWith({
+      workspaceId: "first",
+      chats: [{ channelId: "general", kind: "channel", unreadCount: 0 }],
+    });
 
     // Switching workspaces drops a slow answer from the previous workspace.
     onUnread.mockClear();
@@ -103,9 +105,10 @@ describe("ChatUnreadWatcher", () => {
       }),
     );
     await waitFor(() =>
-      expect(onUnread).toHaveBeenCalledExactlyOnceWith("second", [
-        { channelId: "general", kind: "channel", unreadCount: 4 },
-      ]),
+      expect(onUnread).toHaveBeenCalledExactlyOnceWith({
+        workspaceId: "second",
+        chats: [{ channelId: "general", kind: "channel", unreadCount: 4 }],
+      }),
     );
   });
 
@@ -114,10 +117,12 @@ describe("ChatUnreadWatcher", () => {
       chats: [{ channelId: "general", kind: "channel" as const, unreadCount: 1 }],
     }));
     vi.stubGlobal("dohcDesktop", { listChatUnread });
+    const triggerRef = { current: () => undefined };
     const onUnread = vi.fn();
     const view = renderWatcher({
       workspaceId: "ws",
       enabled: false,
+      triggerRef,
       onUnread,
     });
     expect(listChatUnread).not.toHaveBeenCalled();
@@ -125,22 +130,15 @@ describe("ChatUnreadWatcher", () => {
 
     view.rerender(
       <WorkspaceSessionProvider workspaceId="ws">
-        <ChatUnreadWatcher workspaceId="ws" enabled onUnread={onUnread} />
+        <ChatUnreadWatcher workspaceId="ws" enabled triggerRef={triggerRef} onUnread={onUnread} />
       </WorkspaceSessionProvider>,
     );
     await waitFor(() =>
-      expect(onUnread).toHaveBeenCalledWith("ws", [
-        { channelId: "general", kind: "channel", unreadCount: 1 },
-      ]),
+      expect(onUnread).toHaveBeenCalledWith({
+        workspaceId: "ws",
+        chats: [{ channelId: "general", kind: "channel", unreadCount: 1 }],
+      }),
     );
-
-    // Disabling clears previously reported counts so stale numbers do not linger.
-    view.rerender(
-      <WorkspaceSessionProvider workspaceId="ws">
-        <ChatUnreadWatcher workspaceId="ws" enabled={false} onUnread={onUnread} />
-      </WorkspaceSessionProvider>,
-    );
-    expect(onUnread).toHaveBeenLastCalledWith("ws", []);
   });
 });
 

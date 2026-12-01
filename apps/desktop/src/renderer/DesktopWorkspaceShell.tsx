@@ -96,7 +96,7 @@ import {
 import { SyncedDeletionRevivalError } from "../workspaces/syncedDeletionRefusal";
 import { hasUnacknowledgedShareSkips, shareSkipNoticeLines } from "./shareSkipNotice";
 import { archivedChatsFor } from "../settings/archivedChats";
-import { countActiveChatUnreads, type ChatUnreadRow } from "./workbench/agentChat";
+import { countActiveChatUnreads } from "./workbench/agentChat";
 import { ChatUnreadWatcher, NO_CHAT_UNREAD } from "./shell/chatUnread";
 import { useChatEditorTabs } from "./shell/useChatEditorTabs";
 import {
@@ -5102,18 +5102,13 @@ function WorkspaceShell(props: {
   );
   const [chatUnread, setChatUnread] = useState({ workspaceId, chats: NO_CHAT_UNREAD });
   const chatUnreadTriggerRef = useRef<() => void>(() => undefined);
-  const onChatUnread = useCallback(
-    (forWorkspaceId: string, chats: readonly ChatUnreadRow[]) =>
-      setChatUnread({ workspaceId: forWorkspaceId, chats }),
-    [],
-  );
   const activeTabPaths = wb.editorGroups.flatMap((g) => (g.activeTab ? [g.activeTab] : []));
   const hasHiddenChannelTab = chatPaths.some((p) => {
     const tab = !activeTabPaths.includes(p) ? parseTab(p) : null;
     return tab?.kind === "chat" && tab.target.kind === "channel";
   });
   const workspaceChatUnread =
-    chatUnread.workspaceId === workspaceId ? chatUnread.chats : NO_CHAT_UNREAD;
+    workspaceIsReady && chatUnread.workspaceId === workspaceId ? chatUnread.chats : NO_CHAT_UNREAD;
   const chatEditors = useChatEditorTabs({
     workspaceId,
     onOpen: openVirtualTab,
@@ -8351,6 +8346,7 @@ function WorkspaceShell(props: {
   // The workspace also stops in a window Forget left showing it.
   const workspaceStopped = storeUpdateRefusal !== null || oldWindow !== null;
   const watchChatUnread =
+    workspaceIsReady &&
     chatsAvailable &&
     !workspaceStopped &&
     ((!(membershipView && shareViewEnded) && railViews.includes("chats")) || hasHiddenChannelTab);
@@ -9248,7 +9244,7 @@ function WorkspaceShell(props: {
                             workspaceId={workspaceId}
                             enabled={watchChatUnread}
                             triggerRef={chatUnreadTriggerRef}
-                            onUnread={onChatUnread}
+                            onUnread={setChatUnread}
                           />
                           <ActivityBar
                             views={railViews}

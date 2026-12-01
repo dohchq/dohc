@@ -24,8 +24,8 @@ function sameRows(a: readonly ChatUnreadRow[], b: readonly ChatUnreadRow[]): boo
 export function ChatUnreadWatcher(props: {
   workspaceId: string;
   enabled: boolean;
-  triggerRef?: MutableRefObject<() => void>;
-  onUnread: (workspaceId: string, chats: readonly ChatUnreadRow[]) => void;
+  triggerRef: MutableRefObject<() => void>;
+  onUnread: (state: { workspaceId: string; chats: readonly ChatUnreadRow[] }) => void;
 }) {
   const { workspaceId, enabled, triggerRef, onUnread } = props;
   const query = useWorkspaceQuery(useWorkspaceSession(), {
@@ -57,24 +57,21 @@ export function ChatUnreadWatcher(props: {
       }
     };
     const trigger = () => void request();
-    if (triggerRef) triggerRef.current = trigger;
+    triggerRef.current = trigger;
     trigger();
     return () => {
       active = false;
-      if (triggerRef && triggerRef.current === trigger) triggerRef.current = NOOP;
+      if (triggerRef.current === trigger) triggerRef.current = NOOP;
     };
   }, [enabled, query.retry, triggerRef]);
 
   useEffect(() => {
-    const next = enabled ? query.value : lastRef.current ? NO_CHAT_UNREAD : undefined;
-    if (next === undefined) return;
+    if (!enabled || query.value === undefined) return;
     const prev = lastRef.current;
-    if (prev?.workspaceId === workspaceId && sameRows(prev.chats, next)) {
-      if (!enabled) lastRef.current = null;
-      return;
-    }
-    lastRef.current = enabled ? { workspaceId, chats: next } : null;
-    onUnread(workspaceId, next);
+    if (prev?.workspaceId === workspaceId && sameRows(prev.chats, query.value)) return;
+    const next = { workspaceId, chats: query.value };
+    lastRef.current = next;
+    onUnread(next);
   }, [enabled, onUnread, query.value, workspaceId]);
 
   return null;
