@@ -349,6 +349,7 @@ export function createSharedChannelsIpc<
         assertCurrent();
         await projectPendingChatBookmarksAfterPull(workspaceId);
         assertCurrent();
+        notifyRenderer({ workspaceId, chatChanged: true });
       },
     });
   }
@@ -541,6 +542,7 @@ export function createSharedChannelsIpc<
     { operation },
   ) => {
     await endWorkspaceJoinedChannel(operation, input.shareId);
+    notifyRenderer({ workspaceId: operation.workspace.workspaceId, chatChanged: true });
     if (shareMountRecordsForId(storedShareMounts(operation.workspace), input.shareId).length > 0) {
       let folderLeft = false;
       try {
@@ -564,7 +566,6 @@ export function createSharedChannelsIpc<
         );
       }
     }
-    notifyRenderer({ workspaceId: operation.workspace.workspaceId, chatChanged: true });
     return undefined;
   };
 

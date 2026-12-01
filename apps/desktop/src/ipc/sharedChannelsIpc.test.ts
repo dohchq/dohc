@@ -452,6 +452,7 @@ describe("registered shared-channel handlers", () => {
       shareId: "history",
     });
     expect(h.unmount).toHaveBeenCalledOnce();
+    h.notify.mockClear();
     h.unmount.mockRejectedValueOnce(new Error("disk busy"));
     await expect(
       h.invoke(sharedChannelOperations.leaveSharedChannel.channel, {
@@ -460,6 +461,7 @@ describe("registered shared-channel handlers", () => {
       }),
     ).rejects.toThrow("Left the Group, but its folder could not be removed. disk busy");
     expect(h.workspace.sharedChannels?.find((row) => row.shareId === "shown")?.ended).toBe(true);
+    expect(h.notify).toHaveBeenCalledWith({ workspaceId: "workspace", chatChanged: true });
     h.unmount.mockResolvedValueOnce({ folderLeft: true });
     await expect(
       h.invoke(sharedChannelOperations.leaveSharedChannel.channel, {
@@ -818,12 +820,15 @@ describe("registered shared-channel handlers", () => {
     expect(h.workspace.sharedChannels).toBe(before);
     expect(h.pull).not.toHaveBeenCalled();
     h.other.sharedChannels = [{ ...joined("elsewhere"), ended: true }];
+    h.notify.mockClear();
+    h.pull.mockResolvedValueOnce({ fetched: 2, applied: 2, skipped: 0, nextCursor: 2 });
     vi.mocked(fetchSharedChannelInfo).mockResolvedValueOnce(regrant);
     await h.invoke(sharedChannelOperations.joinSharedChannel.channel, {
       workspaceId: "workspace",
       shareId: "new-grant",
     });
     expect(h.workspace.sharedChannels?.some((row) => row.shareId === "new-grant")).toBe(true);
+    expect(h.notify).toHaveBeenCalledWith({ workspaceId: "workspace", chatChanged: true });
   });
 });
 
