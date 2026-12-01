@@ -1685,3 +1685,33 @@ it("adds allowLossySourceSha256 guidance when dohc_edit_document refuses a lossy
     await rm(root, { recursive: true, force: true });
   }
 });
+
+it("scopes initialize chat instructions to the chat tools the connection exposes", async () => {
+  const base = { root: "/workspace", home: "/state", request: async () => ({}) };
+  const owner = (await connectedToolNames(base)).client.getInstructions() ?? "";
+  expect(owner).toContain("dohc_reply_to_chat");
+  expect(owner).toContain("needsDecision");
+  expect(owner).toContain("dohc_read_chat");
+  expect(owner).toContain("dohc_wait_for_messages");
+  expect(owner).not.toContain("(work)");
+
+  const comment =
+    (await connectedToolNames({ ...base, shareAccess: "comment" })).client.getInstructions() ?? "";
+  expect(comment).toContain("dohc_reply_to_chat");
+  expect(comment).toContain("dohc_read_chat");
+  expect(comment).not.toContain("dohc_wait_for_messages");
+
+  const replyOnly =
+    (
+      await connectedToolNames({ ...base, tools: new Set(["dohc_reply_to_chat"]) })
+    ).client.getInstructions() ?? "";
+  expect(replyOnly).toContain("dohc_reply_to_chat");
+  expect(replyOnly).not.toContain("dohc_read_chat");
+  expect(replyOnly).not.toContain("dohc_wait_for_messages");
+
+  const view =
+    (await connectedToolNames({ ...base, shareAccess: "view" })).client.getInstructions() ?? "";
+  expect(view).not.toContain("dohc_reply_to_chat");
+  expect(view).not.toContain("dohc_read_chat");
+  expect(view).not.toContain("dohc_wait_for_messages");
+});

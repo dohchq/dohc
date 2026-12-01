@@ -279,17 +279,38 @@ const DECLARED_WRITE_ANNOTATIONS: Record<keyof typeof DECLARED_WRITE_TOOLS, Tool
   dohc_apply_automation_change: CHANGE_SERVER,
 };
 
-export const MCP_INSTRUCTIONS = [
-  "dohc serves one workspace folder: files, live Markdown documents, Collections, apps, automations, and chat, with History and Versions.",
-  "- Markdown files are live documents. Create them with dohc_create_document, read them with dohc_read_document, and change them with dohc_edit_document. dohc_write_file writes every other file and refuses Markdown.",
-  "- .excalidraw files are live drawings: dohc_create_drawing, dohc_read_drawing, and dohc_edit_drawing.",
-  "- A document Collection is a folder of Markdown records with collection.yaml: use dohc_query_collection, dohc_create_record, and dohc_set_record_fields. A transactional Collection (a dataset) has dataset.json, SQLite tables, and approved operations: use dohc_dataset.",
-  "- An app is a folder with app.publish.json. In a workspace you own, dohc_publish_app action verifyFrontend compiles and runs it in dohc's sandbox; dohc_test_app only checks the folder. Then prepareLocal, approve, and launchLocal.",
-  "- dohc_dataset, dohc_collection_access, and dohc_publish_app fill in workspaceId for this workspace when you leave it out.",
-  `- Read a guide before you author: ${Object.keys(GUIDES)
-    .map((name) => `dohc://guides/${name}`)
-    .join(", ")}. dohc://workspace/info names this workspace.`,
-].join("\n");
+function chatInstruction(
+  exposes: (name: keyof typeof MCP_TOOL_CAPABILITIES) => boolean,
+): string | null {
+  if (!exposes("dohc_reply_to_chat")) return null;
+  const reads = exposes("dohc_read_chat");
+  const waits = exposes("dohc_wait_for_messages");
+  const readAnswers =
+    reads && waits
+      ? ", and read answers back from that thread with dohc_read_chat (or dohc_wait_for_messages when polling)"
+      : reads
+        ? ", and read answers back from that thread with dohc_read_chat"
+        : waits
+          ? ", and wait for answers with dohc_wait_for_messages when polling"
+          : "";
+  return `- When working on a dohc chat request, keep progress and questions (needsDecision, options) in that thread with dohc_reply_to_chat instead of your host tool's replies or question box${readAnswers}.`;
+}
+
+function buildInstructions(exposes: (name: keyof typeof MCP_TOOL_CAPABILITIES) => boolean): string {
+  const chat = chatInstruction(exposes);
+  return [
+    "dohc serves one workspace folder: files, live Markdown documents, Collections, apps, automations, and chat, with History and Versions.",
+    "- Markdown files are live documents. Create them with dohc_create_document, read them with dohc_read_document, and change them with dohc_edit_document. dohc_write_file writes every other file and refuses Markdown.",
+    "- .excalidraw files are live drawings: dohc_create_drawing, dohc_read_drawing, and dohc_edit_drawing.",
+    "- A document Collection is a folder of Markdown records with collection.yaml: use dohc_query_collection, dohc_create_record, and dohc_set_record_fields. A transactional Collection (a dataset) has dataset.json, SQLite tables, and approved operations: use dohc_dataset.",
+    "- An app is a folder with app.publish.json. In a workspace you own, dohc_publish_app action verifyFrontend compiles and runs it in dohc's sandbox; dohc_test_app only checks the folder. Then prepareLocal, approve, and launchLocal.",
+    "- dohc_dataset, dohc_collection_access, and dohc_publish_app fill in workspaceId for this workspace when you leave it out.",
+    ...(chat ? [chat] : []),
+    `- Read a guide before you author: ${Object.keys(GUIDES)
+      .map((name) => `dohc://guides/${name}`)
+      .join(", ")}. dohc://workspace/info names this workspace.`,
+  ].join("\n");
+}
 
 const SAID_IN_TOOL_DESCRIPTION = new Set(["datasetPath", "expectedDatasetId"]);
 
@@ -331,9 +352,12 @@ async function inServedWorkspace<Result>(
 }
 
 export function createDohcMcpServer(ctx: ToolContext): McpServer {
+  const level = ctx.shareAccess ?? "owner";
+  const exposes = (name: keyof typeof MCP_TOOL_CAPABILITIES) =>
+    MCP_TOOL_LEVELS[name].includes(level) && (ctx.tools?.has(name) ?? true);
   const server = new McpServer(
     { name: "dohc", version: "0.3.0" },
-    { instructions: MCP_INSTRUCTIONS },
+    { instructions: buildInstructions(exposes) },
   );
 
   for (const [name, { description }] of Object.entries(GUIDES) as [
@@ -369,13 +393,12 @@ export function createDohcMcpServer(ctx: ToolContext): McpServer {
   );
 
   let waits = 0;
-  const level = ctx.shareAccess ?? "owner";
   function register<InputArgs extends z.ZodRawShape>(
     name: keyof typeof MCP_TOOL_CAPABILITIES,
     config: { description: string; inputSchema: InputArgs; annotations: ToolAnnotations },
     handler: ToolCallback<ReturnType<typeof strictArguments<InputArgs>>>,
   ) {
-    if (MCP_TOOL_LEVELS[name].includes(level) && (ctx.tools?.has(name) ?? true)) {
+    if (exposes(name)) {
       const inputSchema = strictArguments(config.inputSchema);
       server.registerTool<z.ZodRawShape, typeof inputSchema>(
         name,

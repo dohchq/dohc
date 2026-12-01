@@ -210,7 +210,7 @@ describe("forwarding", () => {
         "body of m1",
         "",
         "Reply in that chat thread, with your text on stdin: dohc chat reply th_a --workspace ws-1 --agent-id chief -",
-        'Ask them in that chat thread, never with your own question tool: they may see only dohc. To have them choose, add --needs-decision and one --option "<choice>" for each choice to the reply.',
+        'Your replies here stay in this thread, not in dohc. Post progress and questions in that chat thread, never with your own question tool: they may see only dohc. To have them choose, add --needs-decision and one --option "<choice>" for each choice to the reply; their answer comes back in that thread (read it with --peek if needed).',
         "Read it first when this message points at something you were not sent, such as a file: dohc chat show th_a --workspace ws-1 --agent-id chief --peek",
       ].join("\n"),
     );
