@@ -3517,7 +3517,7 @@ function Pane(props: { theme: "light" | "dark" }) {
         </Specimen>
         <Specimen label="mark, line">
           <EmptyPanel>
-            <EmptyState title="No shared pages are open for live editing." />
+            <EmptyState title="No pages have live editing in this workspace." />
           </EmptyPanel>
         </Specimen>
         <Specimen label="failed">

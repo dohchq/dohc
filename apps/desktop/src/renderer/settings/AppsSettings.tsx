@@ -1,6 +1,6 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useId, useRef, useState } from "react";
 import { ChevronLeft, ChevronRight, TriangleAlert } from "lucide-react";
-import { preferredBuildOutput } from "@dohc/workspace-core";
+import { frameworkConfigName, preferredBuildOutput } from "@dohc/workspace-core";
 import {
   previewRunsAppCode,
   type SitePackageInfo,
@@ -85,6 +85,7 @@ export function AppsSettings(props: {
   // A pick lives in this computer's storage, so a change re-reads it.
   const [, setPicks] = useState(0);
   const identity = `settings-apps:${workspaceId}`;
+  const rowIdPrefix = useId();
   const retry = useCallback(() => setAttempt((current) => current + 1), []);
 
   useAsyncResponseEffect(
@@ -249,8 +250,10 @@ export function AppsSettings(props: {
             </div>
           ) : (
             <div className="rounded-lg border border-line bg-panel">
-              {apps.map((app) => {
+              {apps.map((app, index) => {
                 const start = startOf(app);
+                const lowConfidenceId =
+                  app.confidence === "low" ? `${rowIdPrefix}-low-confidence-${index}` : undefined;
                 return (
                   <button
                     key={app.root}
@@ -258,6 +261,7 @@ export function AppsSettings(props: {
                     data-testid="settings-app-row"
                     data-app-root={app.root}
                     aria-label={app.title}
+                    aria-describedby={lowConfidenceId}
                     onClick={() => {
                       focusAfter.current = "page";
                       setOpened(app.root);
@@ -270,8 +274,9 @@ export function AppsSettings(props: {
                           {app.title}
                         </span>
                         <AppMarks app={app} />
-                        {app.confidence === "low" ? (
+                        {lowConfidenceId ? (
                           <span
+                            id={lowConfidenceId}
                             data-testid="settings-app-low-confidence"
                             className="shrink-0 text-[12px] text-muted"
                           >
@@ -323,32 +328,62 @@ function fileNameOf(path: string): string {
   return path.split("/").at(-1) ?? path;
 }
 
+function rootFileNames(app: SitePackageInfo): Set<string> {
+  const names = new Set<string>();
+  const prefix = app.root === "." ? "" : `${app.root}/`;
+  for (const path of app.sourceFiles) {
+    if (prefix && !path.startsWith(prefix)) continue;
+    const relative = prefix ? path.slice(prefix.length) : path;
+    if (!relative.includes("/")) names.add(relative);
+  }
+  return names;
+}
+
 function detectionDetails(
   app: SitePackageInfo,
   output: string | null,
 ): { summary: string; guidance?: string } {
-  const manifestPath = app.root === "." ? "app.publish.json" : `${app.root}/app.publish.json`;
-  const hasPublishManifest = app.sourceFiles.includes(manifestPath);
-  const signal = hasPublishManifest
-    ? "app.publish.json"
-    : app.configPath
-      ? fileNameOf(app.configPath)
-      : app.entryPath
-        ? fileNameOf(app.entryPath)
-        : app.packagePath
-          ? fileNameOf(app.packagePath)
-          : output;
+  const hasDohcConfig = app.configPath !== null && fileNameOf(app.configPath) === "dohc.json";
   if (app.confidence === "low") {
-    const hasDohcConfig = app.configPath !== null && fileNameOf(app.configPath) === "dohc.json";
     return {
-      summary: signal ? `Low confidence (${signal})` : "Low confidence",
+      summary: hasDohcConfig ? "Low confidence (dohc.json)" : "Low confidence",
       guidance: hasDohcConfig
         ? 'Set "type": "app" in dohc.json to confirm this folder is an app.'
         : 'Add a dohc.json with "type": "app" to confirm this folder is an app.',
     };
   }
-  const level = app.confidence === "high" ? "High confidence" : "Medium confidence";
-  return { summary: signal ? `${level} (${signal})` : level };
+  if (app.confidence === "medium") {
+    const hasPackage = app.packagePath !== null;
+    const hasBuild = app.buildOutputs.length > 0 || app.configuredBuildOutput !== null;
+    const presentOutput = output && app.buildOutputs.includes(output) ? output : null;
+    const signal =
+      hasPackage && !hasBuild
+        ? "package.json"
+        : !hasPackage && presentOutput
+          ? presentOutput
+          : null;
+    return { summary: signal ? `Medium confidence (${signal})` : "Medium confidence" };
+  }
+  const rootFiles = rootFileNames(app);
+  const indexPath = app.root === "." ? "index.html" : `${app.root}/index.html`;
+  const hasPublishManifest = rootFiles.has("app.publish.json");
+  const hasIndexHtml = rootFiles.has("index.html") || app.entryPath === indexPath;
+  const frameworkConfig =
+    (app.configPath !== null && !hasDohcConfig ? fileNameOf(app.configPath) : undefined) ??
+    frameworkConfigName(rootFiles);
+  const highSignals = [
+    ...(hasPublishManifest ? ["app.publish.json"] : []),
+    ...(hasIndexHtml ? ["index.html"] : []),
+    ...(frameworkConfig ? [frameworkConfig] : []),
+  ];
+  const signal = hasDohcConfig
+    ? highSignals.length === 0
+      ? "dohc.json"
+      : null
+    : highSignals.length === 1
+      ? highSignals[0]
+      : null;
+  return { summary: signal ? `High confidence (${signal})` : "High confidence" };
 }
 
 function AppPage(props: {

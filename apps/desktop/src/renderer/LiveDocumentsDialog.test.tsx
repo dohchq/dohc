@@ -1079,13 +1079,13 @@ it.each(
   }
 });
 
-it("shows a plain empty state when no shared pages are open for live editing", async () => {
+it("shows a plain empty state when no pages have live editing", async () => {
   const h = harness();
   render(<LiveDocumentsDialog workspaceId="ws-1" {...h} />);
-  expect(await screen.findByText("No shared pages are open for live editing.")).toBeTruthy();
+  expect(await screen.findByText("No pages have live editing in this workspace.")).toBeTruthy();
   expect(
     screen.getByText(
-      "Shared pages open for live editing with others. Stopping keeps the file, its History, and share access.",
+      "Manage live editing for pages in this workspace. Stopping keeps the file, its History, and share access.",
     ),
   ).toBeTruthy();
 });

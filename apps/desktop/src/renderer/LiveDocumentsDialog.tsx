@@ -858,7 +858,7 @@ export function LiveDocumentsDialog({
             Live documents
           </h2>
           <p className="mt-1 text-[13px] text-muted">
-            Shared pages open for live editing with others. Stopping keeps the file, its History,
+            Manage live editing for pages in this workspace. Stopping keeps the file, its History,
             and share access.
           </p>
         </div>
@@ -1215,7 +1215,7 @@ export function LiveDocumentsDialog({
           </ul>
         ) : (
           <div className="flex py-10">
-            <EmptyState title="No shared pages are open for live editing." />
+            <EmptyState title="No pages have live editing in this workspace." />
           </div>
         )
       ) : null}

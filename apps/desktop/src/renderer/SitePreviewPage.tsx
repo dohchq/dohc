@@ -785,7 +785,7 @@ export function SitePreviewPage(props: {
           : undefined
       }
     >
-      <header className="flex min-h-10 shrink-0 items-center gap-2 border-b border-line px-3 py-1">
+      <header className="flex min-h-10 shrink-0 flex-wrap items-center gap-x-2 gap-y-1 border-b border-line px-2 py-1">
         {needsPublication ? (
           <div className="flex shrink-0 items-center gap-1">
             <IconButton
@@ -837,32 +837,37 @@ export function SitePreviewPage(props: {
             <RefreshCcw size={13} aria-hidden />
           </IconButton>
         )}
-        <span
-          className="min-w-0 truncate text-[13px] font-medium text-ink"
-          title={site?.title ?? props.siteRoot}
-        >
-          {site?.title ?? props.siteRoot}
-        </span>
-        {site?.authority.kind === "share" ? (
-          <span data-testid="site-preview-shared-label" className="shrink-0 text-[12px] text-muted">
-            Shared
-          </span>
-        ) : null}
-        {props.version ? (
+        <div className="flex min-w-0 flex-1 items-center gap-2">
           <span
-            data-testid="site-preview-version"
-            className="min-w-0 shrink truncate text-[12px] text-muted"
-            title={props.version.name}
+            className="min-w-0 truncate text-[13px] font-medium text-ink"
+            title={site?.title ?? props.siteRoot}
           >
-            {props.version.name}
+            {site?.title ?? props.siteRoot}
           </span>
-        ) : null}
-        {props.version && needsPublication ? (
-          <span data-testid="site-preview-read-only" className="shrink-0 text-[12px] text-muted">
-            Read-only preview
-          </span>
-        ) : null}
-        <div className="ml-auto flex shrink-0 items-center gap-3">
+          {site?.authority.kind === "share" ? (
+            <span
+              data-testid="site-preview-shared-label"
+              className="shrink-0 text-[12px] text-muted"
+            >
+              Shared
+            </span>
+          ) : null}
+          {props.version ? (
+            <span
+              data-testid="site-preview-version"
+              className="min-w-0 shrink truncate text-[12px] text-muted"
+              title={props.version.name}
+            >
+              {props.version.name}
+            </span>
+          ) : null}
+          {props.version && needsPublication ? (
+            <span data-testid="site-preview-read-only" className="shrink-0 text-[12px] text-muted">
+              Read-only preview
+            </span>
+          ) : null}
+        </div>
+        <div className="ml-auto flex min-w-0 max-w-full flex-wrap items-center justify-end gap-x-3 gap-y-1">
           <div role="group" aria-label="Open" className="flex shrink-0 items-center gap-1">
             {needsPublication ? (
               <IconButton
@@ -921,8 +926,8 @@ export function SitePreviewPage(props: {
               {showShareFiles ? (
                 <IconButton
                   data-testid="site-preview-share"
-                  aria-label="Share source files"
-                  title="Share source files"
+                  aria-label="Share preview files"
+                  title="Share preview files"
                   disabled={runningMode !== null || versionPending}
                   onClick={() => void prepareShare()}
                   className="size-7"

@@ -234,7 +234,7 @@ describe("SitePreviewPage", () => {
     expect(screen.getByTestId("site-preview-mode").textContent).toBe("Static");
   });
 
-  it("groups toolbar actions by outcome and distinguishes Publish from Share source files", async () => {
+  it("groups toolbar actions by outcome and distinguishes Publish from Share preview files", async () => {
     render(
       <SitePreviewPage
         workspaceId="ws-sites"
@@ -248,11 +248,86 @@ describe("SitePreviewPage", () => {
     expect(screen.queryByTestId("site-preview-mode")).toBeNull();
     expect(screen.getByTestId("site-preview-review").textContent).toBe("Publish");
     expect(screen.getByTestId("site-preview-share").getAttribute("aria-label")).toBe(
-      "Share source files",
+      "Share preview files",
     );
     expect(screen.getByRole("group", { name: "Open" })).toBeTruthy();
     expect(screen.getByRole("group", { name: "Publish and share" })).toBeTruthy();
     expect(screen.getByRole("group", { name: "Source and preview" })).toBeTruthy();
+  });
+
+  it("names the built-app share action Share preview files and shares the built manifest", async () => {
+    const builtSite: SitePackageInfo = {
+      ...site,
+      kind: "package",
+      entryPath: null,
+      packagePath: "report/package.json",
+      scripts: { build: "vite build" },
+      buildOutputs: ["dist"],
+      sourceFiles: ["report/package.json", "report/dist/index.html", "report/dist/app.js"],
+      shareManifest: {
+        ok: true,
+        manifest: {
+          entryPath: "report/dist/index.html",
+          assets: ["report/dist/app.js"],
+        },
+      },
+    };
+    bridgeMock.getSitePackage.mockResolvedValue(builtSite);
+    bridgeMock.startSitePreview.mockResolvedValue({
+      siteRoot: "report",
+      mode: "build",
+      url: "http://127.0.0.1:49160/",
+      logs: [],
+      exited: false,
+      generation: 1,
+    });
+    const onShareSite = vi.fn();
+
+    render(<SitePreviewPage workspaceId="ws-sites" siteRoot="report" onShareSite={onShareSite} />);
+
+    await screen.findByTestId("site-preview-frame");
+    const shareButton = screen.getByRole("button", { name: "Share preview files" });
+    await userEvent.click(shareButton);
+    await waitFor(() =>
+      expect(onShareSite).toHaveBeenCalledWith({
+        paths: ["report/dist/index.html", "report/dist/app.js"],
+        label: "Report",
+      }),
+    );
+  });
+
+  it("allows the approved app toolbar header and actions to wrap in a narrow panel", async () => {
+    const appSite: SitePackageInfo = {
+      ...site,
+      sourceFiles: ["report/index.html", "report/app.publish.json"],
+      declaredCollections: { datasetPaths: [], collectionPaths: ["tasks"] },
+    };
+    const appViewBridge = {
+      ...bridgeMock,
+      getSitePackage: vi.fn(async () => appSite),
+      appView: vi.fn(async (request: { viewId: string }) => ({
+        kind: "open" as const,
+        viewId: request.viewId,
+        url: "http://127.0.0.1:49200/",
+        partition: "persist:app-test",
+        publicationId: "pub-1",
+      })),
+      onAppViewEvent: vi.fn(() => () => undefined),
+      onLocalAppsChanged: vi.fn(() => () => undefined),
+      publishOwnerApp: vi.fn(async () => ({ kind: "localListed" as const, publications: [] })),
+    };
+    vi.stubGlobal("dohcDesktop", appViewBridge);
+
+    render(<SitePreviewPage workspaceId="ws-sites" siteRoot="report" variant="panel" />);
+
+    const review = await screen.findByTestId("app-view-review");
+    const header = review.closest("header");
+    expect(header?.className).toContain("flex-wrap");
+    expect(screen.getByRole("group", { name: "Open" }).parentElement?.className).toContain(
+      "flex-wrap",
+    );
+    expect(screen.getByTestId("app-view-open-browser")).toBeTruthy();
+    expect(screen.getByTestId("app-view-inspector-toggle")).toBeTruthy();
   });
 
   describe("in Restricted Mode", () => {
@@ -965,6 +1040,7 @@ describe("SitePreviewPage", () => {
         viewId: request.viewId,
       })),
       onAppViewEvent: vi.fn(() => () => undefined),
+      onLocalAppsChanged: vi.fn(() => () => undefined),
       publishOwnerApp: vi.fn(async () => ({ kind: "localListed" as const, publications: [] })),
     };
     vi.stubGlobal("dohcDesktop", appViewBridge);
@@ -1000,6 +1076,7 @@ describe("SitePreviewPage", () => {
         viewId: request.viewId,
       })),
       onAppViewEvent: vi.fn(() => () => undefined),
+      onLocalAppsChanged: vi.fn(() => () => undefined),
       publishOwnerApp: vi.fn(async () => ({ kind: "localListed" as const, publications: [] })),
       getSitePackage: vi.fn(async (): Promise<SitePackageInfo> => ({
         ...site,
@@ -1099,6 +1176,7 @@ describe("SitePreviewPage", () => {
         viewId: request.viewId,
       })),
       onAppViewEvent: vi.fn(() => () => undefined),
+      onLocalAppsChanged: vi.fn(() => () => undefined),
       publishOwnerApp: vi.fn(async () => ({ kind: "localListed" as const, publications: [] })),
     };
     vi.stubGlobal("dohcDesktop", appViewBridge);

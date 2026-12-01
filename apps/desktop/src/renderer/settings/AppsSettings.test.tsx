@@ -187,15 +187,53 @@ describe("AppsSettings", () => {
     renderApps();
 
     const row = await screen.findByRole("button", { name: "Maybe App" });
-    expect(within(row).getByTestId("settings-app-low-confidence").textContent).toBe(
-      "Low confidence",
-    );
+    const badge = within(row).getByTestId("settings-app-low-confidence");
+    expect(badge.textContent).toBe("Low confidence");
+    expect(row.getAttribute("aria-describedby")).toBe(badge.id);
+    expect(badge.id).not.toBe("");
 
     await user.click(row);
     const detection = screen.getByTestId("settings-app-detection");
     expect(detection.textContent).toContain("Low confidence (dohc.json)");
     expect(detection.textContent).toContain(
       'Set "type": "app" in dohc.json to confirm this folder is an app.',
+    );
+  });
+
+  it("omits ambiguous detection filenames when dohc.json sits beside another high-confidence signal", async () => {
+    const user = userEvent.setup();
+    const titledStatic: SitePackageInfo = {
+      ...base,
+      root: "apps/titled",
+      title: "Titled Static",
+      kind: "configured",
+      confidence: "high",
+      entryPath: "apps/titled/index.html",
+      configPath: "apps/titled/dohc.json",
+      sourceFiles: ["apps/titled/dohc.json", "apps/titled/index.html"],
+    };
+    const mediumWithConfig: SitePackageInfo = {
+      ...trip,
+      root: "apps/pkg-with-config",
+      title: "Package App",
+      kind: "configured",
+      confidence: "medium",
+      configPath: "apps/pkg-with-config/dohc.json",
+      packagePath: "apps/pkg-with-config/package.json",
+      sourceFiles: ["apps/pkg-with-config/dohc.json", "apps/pkg-with-config/package.json"],
+    };
+    bridge.listSites.mockResolvedValueOnce({ sites: [titledStatic, mediumWithConfig] });
+    renderApps();
+
+    await user.click(await screen.findByRole("button", { name: "Titled Static" }));
+    expect(screen.getByTestId("settings-app-detection").textContent).toBe(
+      "DetectionHigh confidence",
+    );
+
+    await user.click(screen.getByTestId("settings-app-back"));
+    await user.click(await screen.findByRole("button", { name: "Package App" }));
+    expect(screen.getByTestId("settings-app-detection").textContent).toBe(
+      "DetectionMedium confidence (package.json)",
     );
   });
 
