@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { bridge } from "../bridge";
 import { parseTab, type DirectTabName } from "../workbench/workbenchState";
 import type { ChatsDrafts, ChatsNav } from "../workbench/ChatsView";
+import type { ChatUnreadRow } from "../../ipc/bridgeContract";
 import type { SettingsAgent } from "../workbench/agentChat";
 import { directStore, directPersonName } from "../workbench/directConversations";
 import {
@@ -40,8 +41,8 @@ export function useChatEditorTabs(input: {
   enabled: boolean;
   // The agents in Settings, whose names agent chat tabs take.
   agents: readonly SettingsAgent[];
-  // Moves when an open conversation marks messages read.
-  readRevision: number;
+  // Workspace chat unread counts from the shell's shared reader.
+  channelUnread: readonly ChatUnreadRow[];
   // Each open direct tab's saved person name, and where a name the list read is saved.
   directNames: Readonly<Record<string, DirectTabName>>;
   onDirectName: (conversationId: string, account: string, name: string) => void;
@@ -284,15 +285,7 @@ export function useChatEditorTabs(input: {
     [directNames, revision, sessionRevision],
   );
   // A hidden conversation's tab counts its unread messages, as Chats does.
-  // One local read per workspace change, and none without a hidden one.
-  const [unreadRead, setUnread] = useState({ workspaceId: input.workspaceId, counts: NO_UNREAD });
-  // One read in flight across tab switches too; the latest tabs take the next.
-  const unreadReads = useRef({
-    reading: false,
-    again: false,
-    read: null as (() => Promise<void>) | null,
-  });
-  useEffect(() => {
+  const hiddenChannels = useMemo(() => {
     const byChannel = new Map<string, string>();
     for (const path of JSON.parse(pathsKey) as string[]) {
       const tab = parseTab(path);
@@ -300,60 +293,18 @@ export function useChatEditorTabs(input: {
         byChannel.set(tab.target.id, path);
       }
     }
-    if (!input.enabled || byChannel.size === 0) {
-      setUnread((current) =>
-        current.counts === NO_UNREAD
-          ? current
-          : { workspaceId: input.workspaceId, counts: NO_UNREAD },
-      );
-      return;
+    return byChannel;
+  }, [pathsKey]);
+  const unread = useMemo(() => {
+    if (!input.enabled || hiddenChannels.size === 0 || input.channelUnread.length === 0)
+      return NO_UNREAD;
+    const counts = new Map<string, number>();
+    for (const { channelId, unreadCount } of input.channelUnread) {
+      const path = hiddenChannels.get(channelId);
+      if (path && unreadCount > 0) counts.set(path, unreadCount);
     }
-    const workspaceId = input.workspaceId;
-    const reads = unreadReads.current;
-    const read = async () => {
-      const result = await bridge()
-        .listChatUnread({ workspaceId })
-        .catch(() => null);
-      if (reads.read !== read || !result) return;
-      const counts = new Map(
-        result.chats.flatMap(({ channelId, unreadCount }) => {
-          const path = byChannel.get(channelId);
-          return path && unreadCount > 0 ? [[path, unreadCount] as const] : [];
-        }),
-      );
-      // Most workspace changes are not messages: keep the shell's render.
-      setUnread((current) =>
-        current.workspaceId === workspaceId && sameCounts(current.counts, counts)
-          ? current
-          : { workspaceId, counts: counts.size === 0 ? NO_UNREAD : counts },
-      );
-    };
-    const request = async () => {
-      if (reads.reading) {
-        reads.again = true;
-        return;
-      }
-      reads.reading = true;
-      try {
-        do {
-          reads.again = false;
-          await reads.read?.();
-        } while (reads.again);
-      } finally {
-        reads.reading = false;
-      }
-    };
-    reads.read = read;
-    void request();
-    const unsubscribe = bridge().onWorkspaceActivity((event) => {
-      if (event.workspaceId === workspaceId) void request();
-    });
-    return () => {
-      if (reads.read === read) reads.read = null;
-      unsubscribe();
-    };
-  }, [input.enabled, input.workspaceId, input.readRevision, pathsKey]);
-  const unread = unreadRead.workspaceId === input.workspaceId ? unreadRead.counts : NO_UNREAD;
+    return counts.size === 0 ? NO_UNREAD : counts;
+  }, [hiddenChannels, input.channelUnread, input.enabled]);
   const titles = useMemo(
     () =>
       new Map(
@@ -385,11 +336,8 @@ export function useChatEditorTabs(input: {
       ),
     [revision, input.workspaceId],
   );
-  return { get, open, titles, glyphs, unread, savedDirectName };
+  const hasHidden = hiddenChannels.size > 0;
+  return { get, open, titles, glyphs, unread, hasHidden, savedDirectName };
 }
 
 const NO_UNREAD: ReadonlyMap<string, number> = new Map();
-
-function sameCounts(a: ReadonlyMap<string, number>, b: ReadonlyMap<string, number>): boolean {
-  return a.size === b.size && [...a].every(([path, count]) => b.get(path) === count);
-}

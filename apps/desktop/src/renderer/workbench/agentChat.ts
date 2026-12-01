@@ -1,6 +1,7 @@
-import type { ActorPresentation, ChatChannelRecord } from "../../ipc/bridgeContract";
+import type { ActorPresentation, ChatChannelRecord, ChatUnreadRow } from "../../ipc/bridgeContract";
 import { DEFAULT_AGENT_ID, type Agent } from "../../settings/userSettings";
 import { goneAgentPresentation } from "./actorPresentation";
+import { isPersonalAgentId } from "./chosenColors";
 
 export type SettingsAgent = Pick<Agent, "id" | "name" | "hue">;
 
@@ -52,4 +53,34 @@ export function orderAgentChats<T extends Pick<ChatChannelRecord, "kind" | "agen
   const chats = channels.filter((channel) => channel.kind === "agent");
   const listed = agents.flatMap((agent) => chats.filter((channel) => channel.agentId === agent.id));
   return [...listed, ...chats.filter((channel) => !listed.includes(channel))];
+}
+
+export interface ActiveChatFilter {
+  hasSettings: boolean;
+  settingsAgents: readonly Pick<SettingsAgent, "id">[];
+  personalRosterHolds: (agentId: string) => boolean | null;
+}
+
+export function isAgentRemoved(channel: { agentId?: string }, filter: ActiveChatFilter): boolean {
+  if (channel.agentId && isPersonalAgentId(channel.agentId))
+    return filter.personalRosterHolds(channel.agentId) === false;
+  return filter.hasSettings && !filter.settingsAgents.some((a) => a.id === channel.agentId);
+}
+
+export function countActiveChatUnreads(
+  chats: readonly ChatUnreadRow[],
+  filter: ActiveChatFilter & {
+    archivedIds: ReadonlySet<string>;
+    inJoinedWorkspace: boolean;
+    joinedEnded: boolean;
+  },
+): number {
+  return chats.reduce((total, chat) => {
+    if (chat.unreadCount <= 0 || filter.archivedIds.has(chat.channelId)) return total;
+    const active =
+      chat.kind === "channel"
+        ? !filter.joinedEnded
+        : !filter.inJoinedWorkspace && !isAgentRemoved(chat, filter);
+    return active ? total + chat.unreadCount : total;
+  }, 0);
 }

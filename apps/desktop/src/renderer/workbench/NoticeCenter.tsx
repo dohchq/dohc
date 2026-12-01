@@ -69,6 +69,7 @@ import {
   SYNC_UNCONFIRMED_ACCOUNT,
 } from "../cloudSyncWords";
 import { unjournalablePathMessages } from "../../workspaces/shareViewRecords";
+import { RailCountBadge } from "./ActivityBar";
 
 export type NoticeAction = {
   label: string;
@@ -3347,14 +3348,7 @@ export function NoticeCenter(props: {
         }`}
       >
         <Bell size={18} strokeWidth={1.9} aria-hidden />
-        {count > 0 ? (
-          <span
-            aria-hidden
-            className="absolute right-0.5 top-0.5 h-3 min-w-3 rounded-full bg-ink px-0.5 text-center text-[8px] font-semibold leading-3 text-bg"
-          >
-            {count > 9 ? "9+" : count}
-          </span>
-        ) : null}
+        <RailCountBadge count={count} />
       </button>
     </>
   );

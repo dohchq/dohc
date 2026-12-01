@@ -1167,7 +1167,14 @@ export function makeBridge(
       }> => ({ channels: [], fileThreads: [] }),
     ),
     listChatUnread: vi.fn(
-      async (): Promise<{ chats: Array<{ channelId: string; unreadCount: number }> }> => ({
+      async (): Promise<{
+        chats: Array<{
+          channelId: string;
+          kind: "channel" | "agent";
+          agentId?: string;
+          unreadCount: number;
+        }>;
+      }> => ({
         chats: [],
       }),
     ),

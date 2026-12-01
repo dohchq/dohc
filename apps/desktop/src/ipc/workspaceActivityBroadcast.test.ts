@@ -75,6 +75,31 @@ describe("broadcastWorkspaceActivity", () => {
     },
   );
   it.each([true, false])(
+    "preserves chatChanged beside file activity and keeps sync-only activity free of chatChanged (chat first: %s)",
+    async (chatFirst) => {
+      vi.useFakeTimers();
+      try {
+        const send = vi.fn();
+        const notify = coalesceWorkspaceActivity(send);
+        const chat = { workspaceId: "ws-a", chatChanged: true as const };
+        const file = { workspaceId: "ws-a", paths: ["note.md"] };
+        notify(chatFirst ? chat : file);
+        notify(chatFirst ? file : chat);
+        await vi.advanceTimersByTimeAsync(100);
+        expect(send).toHaveBeenCalledExactlyOnceWith(chat);
+
+        // A synced-workspace file save emits queueSync() pathless activity + paths, with no chatChanged.
+        send.mockClear();
+        notify({ workspaceId: "ws-a" });
+        notify(file);
+        await vi.advanceTimersByTimeAsync(100);
+        expect(send).toHaveBeenCalledExactlyOnceWith({ workspaceId: "ws-a" });
+      } finally {
+        vi.useRealTimers();
+      }
+    },
+  );
+  it.each([true, false])(
     "keeps pathless activity broad in either order (broad first: %s)",
     async (captureFirst) => {
       vi.useFakeTimers();

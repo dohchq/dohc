@@ -376,6 +376,7 @@ test("an agent chat written by the CLI while the app runs arrives unread live", 
     await panel.getByTestId("chats-channel").click();
     await expect(channelView).toBeVisible();
     await expect(channelView.getByTestId("chats-thread")).toHaveCount(0);
+    await expect(page.getByTestId(`${activityPin("chats")}-count`)).toHaveCount(0);
 
     await waitForCliEndpoint(temp.homeDir);
     const post = await runDohcCli(temp, ["chat", "post", "general", "--as-agent", agentBody]);
@@ -389,10 +390,17 @@ test("an agent chat written by the CLI while the app runs arrives unread live", 
       .filter({ hasText: "zeppelin-cadence" });
     await expect(agentThreadRow).toBeVisible();
     await expect(agentThreadRow.getByTestId("chats-thread-unread")).toHaveText("1");
+    await expect(page.getByTestId(`${activityPin("chats")}-count`)).toHaveText("1");
+    await expect(page.getByTestId(activityPin("chats"))).toHaveAttribute(
+      "aria-label",
+      "Chats, 1 unread",
+    );
 
     await agentThreadRow.click();
     await expect(threadView.getByTestId("chats-message-author")).toHaveText("Agent");
     await expect(threadView.getByTestId("chats-message-body")).toContainText(agentBody);
+    await expect(page.getByTestId(`${activityPin("chats")}-count`)).toHaveCount(0);
+    await expect(page.getByTestId(activityPin("chats"))).toHaveAttribute("aria-label", "Chats");
     await threadView.getByTestId("chats-thread-back").click();
     await expect(channelView.getByTestId("chats-thread-unread")).toHaveCount(0);
   } finally {

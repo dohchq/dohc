@@ -3216,11 +3216,14 @@ export const ListChatUnreadResult = z.object({
   chats: z.array(
     z.object({
       channelId: z.string().min(1),
+      kind: z.enum(["channel", "agent"]),
+      agentId: z.string().min(1).optional(),
       unreadCount: z.number().int().min(0),
     }),
   ),
 });
 export type ListChatUnreadResult = z.infer<typeof ListChatUnreadResult>;
+export type ChatUnreadRow = ListChatUnreadResult["chats"][number];
 
 const CHAT_FOLLOW_TARGET_KIND = z.enum(["person", "agent", "channel", "thread"]);
 const CHAT_FOLLOW_STATE = z.enum(["following", "unfollowed"]);
@@ -4528,6 +4531,7 @@ export const WorkspaceActivityEvent = z
     paths: z.array(z.string()).max(MAX_ACTIVITY_EVENT_PATHS).optional(),
     pathSetChanged: z.boolean().optional(),
     summaryChanged: z.literal(true).optional(),
+    chatChanged: z.literal(true).optional(),
     liveDocumentStopped: z.string().min(1).optional(),
   })
   .strict();

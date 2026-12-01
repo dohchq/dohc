@@ -67,18 +67,18 @@ const thread: ChatsNav = {
   },
 };
 
-// What most tests leave alone: saved names and tabs whose Group is gone.
+// What most tests leave alone: saved names, unread counts, and tabs whose Group is gone.
 const UNUSED_INPUT = {
+  channelUnread: [],
   directNames: {},
   onDirectName: () => {},
   accountKey: undefined,
   onGone: () => {},
 };
 
-// Hidden conversations ask for their unread counts, and direct tabs for the people's names; most tests ignore them.
+// Direct tabs ask for the people's names; most tests ignore them.
 const UNREAD_BRIDGE = {
-  listChatUnread: () => Promise.resolve({ chats: [] }),
-  onWorkspaceActivity: () => () => {},
+  listChatChannels: () => new Promise(() => {}),
   directConversations: () => new Promise(() => {}),
   onDirectChanged: () => () => {},
 };
@@ -105,7 +105,6 @@ describe("chat editor tabs", () => {
       const channel = chatEditorPath(general);
       const { result } = renderHook(() =>
         useChatEditorTabs({
-          readRevision: 0,
           ...UNUSED_INPUT,
           workspaceId: "workspace",
           agents: NO_AGENTS,
@@ -137,7 +136,6 @@ describe("chat editor tabs", () => {
       const home = chatEditorPath({ level: "feed" });
       const { result } = renderHook(() =>
         useChatEditorTabs({
-          readRevision: 0,
           ...UNUSED_INPUT,
           workspaceId: "workspace",
           agents: NO_AGENTS,
@@ -186,7 +184,6 @@ describe("chat editor tabs", () => {
     const { rerender } = renderHook(
       ({ activePaths }) =>
         useChatEditorTabs({
-          readRevision: 0,
           ...UNUSED_INPUT,
           workspaceId: "workspace",
           agents: NO_AGENTS,
@@ -213,7 +210,6 @@ describe("chat editor tabs", () => {
     const paths = [chatEditorPath(dm), chatEditorPath(general)];
     renderHook(() =>
       useChatEditorTabs({
-        readRevision: 0,
         ...UNUSED_INPUT,
         workspaceId: "workspace",
         agents: NO_AGENTS,
@@ -244,7 +240,6 @@ describe("chat editor tabs", () => {
     const { result, rerender } = renderHook(
       ({ enabled }) =>
         useChatEditorTabs({
-          readRevision: 0,
           ...UNUSED_INPUT,
           workspaceId: "workspace",
           agents: NO_AGENTS,
@@ -281,7 +276,6 @@ describe("chat editor tabs", () => {
     const onGone = vi.fn();
     const { result } = renderHook(() =>
       useChatEditorTabs({
-        readRevision: 0,
         ...UNUSED_INPUT,
         workspaceId: "workspace",
         agents: NO_AGENTS,
@@ -307,7 +301,6 @@ describe("chat editor tabs", () => {
     const onGoneOffline = vi.fn();
     renderHook(() =>
       useChatEditorTabs({
-        readRevision: 0,
         ...UNUSED_INPUT,
         workspaceId: "workspace",
         agents: NO_AGENTS,
@@ -334,7 +327,6 @@ describe("chat editor tabs", () => {
     const { result, rerender } = renderHook(
       ({ paths }) =>
         useChatEditorTabs({
-          readRevision: 0,
           ...UNUSED_INPUT,
           workspaceId: "workspace",
           agents: NO_AGENTS,
@@ -366,7 +358,6 @@ describe("chat editor tabs", () => {
     });
     const { result } = renderHook(() =>
       useChatEditorTabs({
-        readRevision: 0,
         ...UNUSED_INPUT,
         workspaceId: "workspace",
         agents: NO_AGENTS,
@@ -395,7 +386,6 @@ describe("chat editor tabs", () => {
     const onOpen = vi.fn();
     const { result } = renderHook(() =>
       useChatEditorTabs({
-        readRevision: 0,
         ...UNUSED_INPUT,
         workspaceId: "workspace",
         agents: NO_AGENTS,
@@ -434,7 +424,6 @@ describe("chat editor tabs", () => {
   it("repeats a message jump without discarding that conversation's draft", () => {
     const { result } = renderHook(() =>
       useChatEditorTabs({
-        readRevision: 0,
         ...UNUSED_INPUT,
         workspaceId: "workspace",
         agents: NO_AGENTS,
@@ -455,7 +444,6 @@ describe("chat editor tabs", () => {
   it("takes a jump to a message in an open agent conversation, keeping its draft", () => {
     const { result } = renderHook(() =>
       useChatEditorTabs({
-        readRevision: 0,
         ...UNUSED_INPUT,
         workspaceId: "workspace",
         agents: NO_AGENTS,
@@ -485,7 +473,6 @@ describe("chat editor tabs", () => {
   it("takes a direct message's newer names without remounting it or losing its draft", () => {
     const { result } = renderHook(() =>
       useChatEditorTabs({
-        readRevision: 0,
         ...UNUSED_INPUT,
         workspaceId: "workspace",
         agents: NO_AGENTS,
@@ -527,7 +514,6 @@ describe("chat editor tabs", () => {
     const { result, rerender } = renderHook(
       ({ workspaceId }) =>
         useChatEditorTabs({
-          readRevision: 0,
           ...UNUSED_INPUT,
           workspaceId,
           agents: NO_AGENTS,
@@ -559,7 +545,6 @@ describe("chat editor tabs", () => {
     const { result, rerender } = renderHook(
       ({ agents }) =>
         useChatEditorTabs({
-          readRevision: 0,
           ...UNUSED_INPUT,
           workspaceId: "workspace",
           agents,
@@ -582,171 +567,55 @@ describe("chat editor tabs", () => {
     expect(result.current.titles.get(chatEditorPath(agent))).toBe("Your agent");
   });
 
-  it("counts unread messages on hidden conversation tabs and follows workspace activity", async () => {
-    let activity: (event: { workspaceId?: string }) => void = () => {};
-    let chats = [
-      { channelId: general.channel.id, unreadCount: 2 },
-      { channelId: "conversation-1", unreadCount: 1 },
-      { channelId: agent.channel.id, unreadCount: 4 },
-      { channelId: "no-tab", unreadCount: 9 },
-    ];
-    const listChatUnread = vi.fn(() => Promise.resolve({ chats }));
-    vi.stubGlobal("dohcDesktop", {
-      ...UNREAD_BRIDGE,
-      onCloudSessionChanged: () => () => {},
-      listChatChannels: vi.fn(() => new Promise(() => {})),
-      listChatUnread,
-      onWorkspaceActivity: (listener: typeof activity) => {
-        activity = listener;
-        return () => {};
-      },
-    });
+  it("projects unread counts onto hidden workspace chat tabs only", () => {
     const paths = [
       chatEditorPath(general),
       chatEditorPath(dm),
       chatEditorPath(agent),
       chatEditorPath({ level: "feed" }),
     ];
+    const channelUnread = [
+      { channelId: general.channel.id, kind: "channel" as const, unreadCount: 2 },
+      { channelId: "conversation-1", kind: "channel" as const, unreadCount: 1 },
+      { channelId: agent.channel.id, kind: "agent" as const, agentId: "default", unreadCount: 4 },
+      { channelId: "no-tab", kind: "channel" as const, unreadCount: 9 },
+    ];
     const { result, rerender } = renderHook(
-      ({ activePaths, readRevision }) =>
+      ({ activePaths, enabled, unread }) =>
         useChatEditorTabs({
           workspaceId: "workspace",
           agents: NO_AGENTS,
           onOpen: vi.fn(),
           paths,
           activePaths,
-          enabled: true,
-          readRevision,
+          enabled,
           ...UNUSED_INPUT,
+          channelUnread: unread,
         }),
-      { initialProps: { activePaths: [chatEditorPath(agent)], readRevision: 0 } },
-    );
-    // The open agent chat reads its own messages, so only the others count.
-    // A direct message is not a workspace chat, so its tab counts nothing.
-    await waitFor(() =>
-      expect(result.current.unread).toEqual(new Map([[chatEditorPath(general), 2]])),
-    );
-
-    chats = [{ channelId: general.channel.id, unreadCount: 3 }];
-    await act(async () => activity({ workspaceId: "elsewhere" }));
-    expect(listChatUnread).toHaveBeenCalledTimes(1);
-    await act(async () => activity({ workspaceId: "workspace" }));
-    expect(result.current.unread).toEqual(new Map([[chatEditorPath(general), 3]]));
-
-    chats = [];
-    rerender({ activePaths: [chatEditorPath(agent)], readRevision: 1 });
-    await waitFor(() => expect(result.current.unread.size).toBe(0));
-    expect(listChatUnread).toHaveBeenCalledTimes(3);
-  });
-
-  it("keeps one unread read in flight and drops an answer for another workspace", async () => {
-    const answers: Array<
-      ReturnType<typeof deferred<{ chats: { channelId: string; unreadCount: number }[] }>>
-    > = [];
-    let activity: (event: { workspaceId?: string }) => void = () => {};
-    const listChatUnread = vi.fn(() => {
-      const answer = deferred<{ chats: { channelId: string; unreadCount: number }[] }>();
-      answers.push(answer);
-      return answer.promise;
-    });
-    vi.stubGlobal("dohcDesktop", {
-      onCloudSessionChanged: () => () => {},
-      listChatChannels: vi.fn(() => new Promise(() => {})),
-      listChatUnread,
-      onWorkspaceActivity: (listener: typeof activity) => {
-        activity = listener;
-        return () => {};
+      {
+        initialProps: {
+          activePaths: [chatEditorPath(agent)],
+          enabled: true,
+          unread: channelUnread,
+        },
       },
-    });
-    const path = chatEditorPath(general);
-    const { result, rerender } = renderHook(
-      ({ workspaceId }) =>
-        useChatEditorTabs({
-          readRevision: 0,
-          ...UNUSED_INPUT,
-          workspaceId,
-          agents: NO_AGENTS,
-          onOpen: vi.fn(),
-          paths: [path],
-          enabled: true,
-        }),
-      { initialProps: { workspaceId: "first" } },
     );
-    act(() => {
-      activity({ workspaceId: "first" });
-      activity({ workspaceId: "first" });
-    });
-    expect(listChatUnread).toHaveBeenCalledTimes(1);
-    await act(async () =>
-      answers[0]!.resolve({ chats: [{ channelId: general.channel.id, unreadCount: 1 }] }),
-    );
-    expect(listChatUnread).toHaveBeenCalledTimes(2);
-    await act(async () =>
-      answers[1]!.resolve({ chats: [{ channelId: general.channel.id, unreadCount: 2 }] }),
-    );
-    expect(result.current.unread.get(path)).toBe(2);
+    // The open agent chat reads its own messages, and direct messages are not workspace chats.
+    expect(result.current.unread).toEqual(new Map([[chatEditorPath(general), 2]]));
 
-    act(() => activity({ workspaceId: "first" }));
-    rerender({ workspaceId: "second" });
-    expect(answers).toHaveLength(3);
-    expect(result.current.unread.size).toBe(0);
-    await act(async () =>
-      answers[2]!.resolve({ chats: [{ channelId: general.channel.id, unreadCount: 7 }] }),
-    );
-    expect(result.current.unread.size).toBe(0);
-    expect(answers).toHaveLength(4);
-    await act(async () =>
-      answers[3]!.resolve({ chats: [{ channelId: general.channel.id, unreadCount: 5 }] }),
-    );
-    expect(result.current.unread.get(path)).toBe(5);
-  });
+    rerender({
+      activePaths: [chatEditorPath(general)],
+      enabled: true,
+      unread: channelUnread,
+    });
+    expect(result.current.unread).toEqual(new Map([[chatEditorPath(agent), 4]]));
 
-  it("keeps one unread read in flight while tabs and reads change, and answers for the latest tabs", async () => {
-    const answers: Array<
-      ReturnType<typeof deferred<{ chats: { channelId: string; unreadCount: number }[] }>>
-    > = [];
-    const listChatUnread = vi.fn(() => {
-      const answer = deferred<{ chats: { channelId: string; unreadCount: number }[] }>();
-      answers.push(answer);
-      return answer.promise;
+    rerender({
+      activePaths: [chatEditorPath(general)],
+      enabled: false,
+      unread: channelUnread,
     });
-    vi.stubGlobal("dohcDesktop", {
-      ...UNREAD_BRIDGE,
-      onCloudSessionChanged: () => () => {},
-      listChatChannels: vi.fn(() => new Promise(() => {})),
-      listChatUnread,
-    });
-    const group = chatEditorPath(general),
-      person = chatEditorPath(agent);
-    const { result, rerender } = renderHook(
-      ({ activePaths, readRevision }) =>
-        useChatEditorTabs({
-          workspaceId: "workspace",
-          agents: NO_AGENTS,
-          onOpen: vi.fn(),
-          paths: [group, person],
-          activePaths,
-          enabled: true,
-          readRevision,
-          ...UNUSED_INPUT,
-        }),
-      { initialProps: { activePaths: [person], readRevision: 0 } },
-    );
-    rerender({ activePaths: [person], readRevision: 1 });
-    rerender({ activePaths: [person], readRevision: 2 });
-    rerender({ activePaths: [group], readRevision: 2 });
-    expect(listChatUnread).toHaveBeenCalledTimes(1);
-    const both = {
-      chats: [
-        { channelId: general.channel.id, unreadCount: 1 },
-        { channelId: agent.channel.id, unreadCount: 4 },
-      ],
-    };
-    await act(async () => answers[0]!.resolve(both));
     expect(result.current.unread.size).toBe(0);
-    expect(listChatUnread).toHaveBeenCalledTimes(2);
-    await act(async () => answers[1]!.resolve(both));
-    expect(result.current.unread).toEqual(new Map([[person, 4]]));
   });
 
   describe("a direct tab's saved name", () => {
@@ -776,7 +645,7 @@ describe("chat editor tabs", () => {
     ) =>
       renderHook(() =>
         useChatEditorTabs({
-          readRevision: 0,
+          channelUnread: [],
           workspaceId: "workspace",
           agents: NO_AGENTS,
           onOpen: vi.fn(),

@@ -90,7 +90,7 @@ export function createSharedChannelsIpc<
     shareId: string | undefined,
     generation: number,
   ): unknown;
-  notifyRenderer(input: { workspaceId: string; summaryChanged?: true }): void;
+  notifyRenderer(input: { workspaceId: string; summaryChanged?: true; chatChanged?: true }): void;
   // Mounts a group's folder under shared-with-me, the way a pasted share
   // code does. Joining a group is one action: the channel, then its folder.
   unmountShareFolder(input: {
@@ -349,6 +349,7 @@ export function createSharedChannelsIpc<
         assertCurrent();
         await projectPendingChatBookmarksAfterPull(workspaceId);
         assertCurrent();
+        notifyRenderer({ workspaceId, chatChanged: true });
       },
     });
   }
@@ -541,6 +542,7 @@ export function createSharedChannelsIpc<
     { operation },
   ) => {
     await endWorkspaceJoinedChannel(operation, input.shareId);
+    notifyRenderer({ workspaceId: operation.workspace.workspaceId, chatChanged: true });
     if (shareMountRecordsForId(storedShareMounts(operation.workspace), input.shareId).length > 0) {
       let folderLeft = false;
       try {

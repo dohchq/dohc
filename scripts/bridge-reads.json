@@ -127,7 +127,6 @@
     "apps/desktop/src/renderer/shell/useChatDispatchNotices.ts | listChannelThreads",
     "apps/desktop/src/renderer/shell/useChatDispatchNotices.ts | listChatChannels",
     "apps/desktop/src/renderer/shell/useChatEditorTabs.ts | listChatChannels",
-    "apps/desktop/src/renderer/shell/useChatEditorTabs.ts | listChatUnread",
     "apps/desktop/src/renderer/shell/useCloudPresence.ts | cloudStatus",
     "apps/desktop/src/renderer/shell/useCollectionCopiesLeftNotice.ts | readCollectionCopiesLeft",
     "apps/desktop/src/renderer/shell/useCollectionCopiesLeftNotice.ts | readCollectionCopiesLeft #2",

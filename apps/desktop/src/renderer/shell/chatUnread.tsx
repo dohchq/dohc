@@ -1,0 +1,81 @@
+import { useEffect, useRef, type MutableRefObject } from "react";
+import { bridge } from "../bridge";
+import type { ChatUnreadRow } from "../../ipc/bridgeContract";
+import { useWorkspaceQuery } from "../workspace/useWorkspaceQuery";
+import { useWorkspaceSession } from "../workspace/workspaceSession";
+
+export const NO_CHAT_UNREAD: readonly ChatUnreadRow[] = [];
+
+const sameRows = (a: readonly ChatUnreadRow[], b: readonly ChatUnreadRow[]) =>
+  a.length === b.length &&
+  a.every(
+    (r, i) =>
+      r.channelId === b[i]?.channelId &&
+      r.kind === b[i]?.kind &&
+      r.agentId === b[i]?.agentId &&
+      r.unreadCount === b[i]?.unreadCount,
+  );
+
+function createGate(
+  session: unknown,
+  workspaceId: string,
+  retry: () => Promise<void>,
+  last: readonly ChatUnreadRow[] | null = null,
+) {
+  return { session, workspaceId, enabled: false, retry, running: false, again: false, last };
+}
+
+export function ChatUnreadWatcher(props: {
+  workspaceId: string;
+  enabled: boolean;
+  triggerRef: MutableRefObject<() => void>;
+  onUnread: (state: { workspaceId: string; chats: readonly ChatUnreadRow[] }) => void;
+}) {
+  const { workspaceId, enabled, triggerRef, onUnread } = props;
+  const session = useWorkspaceSession();
+  const query = useWorkspaceQuery(session, {
+    key: enabled ? `chat-unread:${workspaceId}` : `chat-unread:off:${workspaceId}`,
+    manual: true,
+    load: async () => (await bridge().listChatUnread({ workspaceId })).chats,
+  });
+  const gateRef = useRef<ReturnType<typeof createGate> | null>(null);
+  if (gateRef.current?.session !== session || gateRef.current.workspaceId !== workspaceId)
+    gateRef.current = createGate(session, workspaceId, query.retry);
+  const gate = gateRef.current;
+  gate.enabled = enabled;
+  gate.retry = query.retry;
+
+  useEffect(() => {
+    if (!enabled) return;
+    const drain = async () => {
+      gate.running = true;
+      try {
+        do {
+          gate.again = false;
+          await gate.retry();
+        } while (gate.again && gate.enabled && gateRef.current === gate);
+      } finally {
+        gate.running = false;
+      }
+    };
+    const request = () => {
+      if (!gate.enabled || gateRef.current !== gate) return;
+      if (gate.running) gate.again = true;
+      else void drain();
+    };
+    triggerRef.current = request;
+    request();
+    return () => {
+      if (triggerRef.current === request) triggerRef.current = () => undefined;
+    };
+  }, [enabled, gate, triggerRef]);
+
+  useEffect(() => {
+    if (!enabled || query.value === undefined) return;
+    if (gate.last && sameRows(gate.last, query.value)) return;
+    gate.last = query.value;
+    onUnread({ workspaceId, chats: query.value });
+  }, [enabled, gate, onUnread, query.value, workspaceId]);
+
+  return null;
+}

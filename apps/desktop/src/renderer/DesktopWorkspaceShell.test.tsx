@@ -2,7 +2,7 @@
 import { editorTabTestId } from "../testPins";
 import { ObserverStub } from "./DesktopWorkspaceShell.testSupport";
 import "./CollectionPage";
-import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as Y from "yjs";
@@ -29,6 +29,7 @@ import {
   renderShell,
   shellBootstrapProps,
   SHARE_VIEW,
+  SYNC_STATUS,
   OTHER_WORKSPACE,
 } from "./DesktopWorkspaceShell.testHarness";
 
@@ -1061,5 +1062,99 @@ describe("a chat page archive refused for live editing", () => {
     );
     await waitFor(() => expect(bridge.archiveChatBookmark).toHaveBeenCalledTimes(2));
     await expectNoRefusal(user);
+  });
+});
+
+describe("sidebar Chats unread badge", () => {
+  it("shows active workspace chat unreads on the rail, ignores archived chats and file saves, and updates on activity", async () => {
+    let unread: Array<{
+      channelId: string;
+      kind: "channel" | "agent";
+      agentId?: string;
+      unreadCount: number;
+    }> = [
+      { channelId: "general", kind: "channel", unreadCount: 2 },
+      { channelId: "archived-group", kind: "channel", unreadCount: 5 },
+      { channelId: "agent-nova", kind: "agent", agentId: "nova", unreadCount: 1 },
+    ];
+    const bridge = makeBridge(Promise.resolve(null));
+    bridge.listChatUnread = vi.fn(async () => ({ chats: unread }));
+    const base = shellBootstrapProps(bridge);
+    const settings = {
+      ...base.userSettings.settings,
+      agents: {
+        nova: {
+          name: "Nova",
+          hue: "olive" as const,
+          enabled: true,
+          changesFiles: true,
+          timeoutMinutes: 10,
+        },
+      },
+      sidebar: {
+        ...base.userSettings.settings.sidebar,
+        archivedChats: { [WORKSPACE.workspaceId]: ["archived-group"] },
+      },
+    };
+    vi.stubGlobal("dohcDesktop", bridge);
+    render(
+      <>
+        <CollectionFieldWriteHost />
+        <DesktopWorkspaceShell
+          workspace={WORKSPACE}
+          workspaces={[WORKSPACE]}
+          {...base}
+          userSettings={{ ...base.userSettings, settings }}
+          onSwitchWorkspace={() => {}}
+        />
+      </>,
+    );
+
+    await waitFor(() => expect(screen.getByTestId("activity-chats-count").textContent).toBe("3"));
+    expect(screen.getByTestId("activity-chats").getAttribute("aria-label")).toBe("Chats, 3 unread");
+
+    const callsBeforeSave = bridge.listChatUnread.mock.calls.length;
+    await act(async () => {
+      bridge.emitWorkspaceActivity({ workspaceId: WORKSPACE.workspaceId, paths: ["notes.md"] });
+      // Synced-workspace file saves also emit a pathless sync-status event without chatChanged.
+      bridge.emitWorkspaceActivity({ workspaceId: WORKSPACE.workspaceId });
+    });
+    expect(bridge.listChatUnread).toHaveBeenCalledTimes(callsBeforeSave);
+
+    unread = [{ channelId: "general", kind: "channel", unreadCount: 12 }];
+    await act(async () =>
+      bridge.emitWorkspaceActivity({ workspaceId: WORKSPACE.workspaceId, chatChanged: true }),
+    );
+    await waitFor(() => expect(screen.getByTestId("activity-chats-count").textContent).toBe("9+"));
+    expect(screen.getByTestId("activity-chats").getAttribute("aria-label")).toBe(
+      "Chats, 12 unread",
+    );
+
+    unread = [];
+    await act(async () =>
+      bridge.emitWorkspaceActivity({ workspaceId: WORKSPACE.workspaceId, chatChanged: true }),
+    );
+    await waitFor(() => expect(screen.queryByTestId("activity-chats-count")).toBeNull());
+    expect(screen.getByTestId("activity-chats").getAttribute("aria-label")).toBe("Chats");
+  });
+
+  it("hides the badge and stops reading when the workspace cannot serve chats", async () => {
+    const bridge = makeBridge(Promise.resolve(null));
+    const unavailable = {
+      ...SYNC_STATUS,
+      historyRecordingUnavailable: true,
+    };
+    bridge.openWorkspace = vi.fn(async () => unavailable);
+    bridge.getSyncStatus = vi.fn(async () => unavailable);
+    bridge.listChatUnread = vi.fn(async () => ({
+      chats: [{ channelId: "general", kind: "channel" as const, unreadCount: 4 }],
+    }));
+    renderShell(bridge);
+
+    await screen.findByTestId("activity-chats");
+    await waitFor(() => expect(bridge.openWorkspace).toHaveBeenCalled());
+    await act(async () => {});
+    expect(bridge.listChatUnread).not.toHaveBeenCalled();
+    expect(screen.queryByTestId("activity-chats-count")).toBeNull();
   });
 });

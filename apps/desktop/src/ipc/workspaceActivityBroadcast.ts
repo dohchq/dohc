@@ -9,6 +9,7 @@ export interface WorkspaceActivityScope {
   paths?: readonly string[];
   pathSetChanged?: boolean;
   summaryChanged?: true;
+  chatChanged?: true;
   liveDocumentStopped?: string;
 }
 
@@ -21,7 +22,7 @@ export function coalesceWorkspaceActivity(
   let global = false;
   const pending = new Map<
     string,
-    { paths: Set<string> | null; pathSetChanged: boolean | undefined; summaryChanged?: true }
+    Omit<WorkspaceActivityScope, "workspaceId" | "paths"> & { paths: Set<string> | null }
   >();
   const flush = () => {
     timer = undefined;
@@ -38,6 +39,7 @@ export function coalesceWorkspaceActivity(
         ...(entry.paths?.size ? { paths: [...entry.paths] } : {}),
         ...(entry.pathSetChanged !== undefined ? { pathSetChanged: entry.pathSetChanged } : {}),
         ...(entry.summaryChanged ? { summaryChanged: true } : {}),
+        ...(entry.chatChanged ? { chatChanged: true } : {}),
       });
   };
   return (scope?: WorkspaceActivityScope): void => {
@@ -54,6 +56,7 @@ export function coalesceWorkspaceActivity(
             : entry.pathSetChanged || scope.pathSetChanged;
       }
       if (scope.summaryChanged) entry.summaryChanged = true;
+      if (scope.chatChanged) entry.chatChanged = true;
       if (!scope.paths?.length) entry.paths = null;
       if (entry.paths && scope.paths)
         for (const path of scope.paths) {
@@ -109,6 +112,7 @@ export function workspaceActivityPayload(scope?: WorkspaceActivityScope): Worksp
     ...(paths ? { paths } : {}),
     ...(scope.pathSetChanged !== undefined ? { pathSetChanged: scope.pathSetChanged } : {}),
     ...(scope.summaryChanged ? { summaryChanged: true } : {}),
+    ...(scope.chatChanged ? { chatChanged: true } : {}),
     ...(scope.liveDocumentStopped ? { liveDocumentStopped: scope.liveDocumentStopped } : {}),
   };
 }

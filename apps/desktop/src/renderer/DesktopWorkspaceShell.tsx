@@ -95,6 +95,9 @@ import {
 } from "../ipc/errorWords";
 import { SyncedDeletionRevivalError } from "../workspaces/syncedDeletionRefusal";
 import { hasUnacknowledgedShareSkips, shareSkipNoticeLines } from "./shareSkipNotice";
+import { archivedChatsFor } from "../settings/archivedChats";
+import { countActiveChatUnreads } from "./workbench/agentChat";
+import { ChatUnreadWatcher, NO_CHAT_UNREAD } from "./shell/chatUnread";
 import { useChatEditorTabs } from "./shell/useChatEditorTabs";
 import {
   LazyChatsView,
@@ -5097,6 +5100,10 @@ function WorkspaceShell(props: {
     },
     [mutateWb],
   );
+  const [chatUnread, setChatUnread] = useState({ workspaceId, chats: NO_CHAT_UNREAD });
+  const chatUnreadTriggerRef = useRef<() => void>(() => undefined);
+  const workspaceChatUnread =
+    workspaceIsReady && chatUnread.workspaceId === workspaceId ? chatUnread.chats : NO_CHAT_UNREAD;
   const chatEditors = useChatEditorTabs({
     workspaceId,
     onOpen: openVirtualTab,
@@ -5110,7 +5117,7 @@ function WorkspaceShell(props: {
     activePaths: wb.editorGroups.flatMap((group) => (group.activeTab ? [group.activeTab] : [])),
     enabled: chatsAvailable,
     agents: settingsAgents,
-    readRevision: chatsReadRevision,
+    channelUnread: workspaceChatUnread,
     directNames: wb.directNames,
     onDirectName: saveDirectName,
     accountKey: cloudStatus === null ? undefined : (cloudStatus.sessionKey ?? null),
@@ -5182,6 +5189,7 @@ function WorkspaceShell(props: {
   const fileEntries = useMemo(() => new Map(files.map((file) => [file.path, file])), [files]);
   const onChatsThreadRead = useCallback(() => {
     setChatsReadRevision((current) => current + 1);
+    chatUnreadTriggerRef.current();
   }, []);
   const onChatsThreadStarted = useCallback(() => {
     setChatsThreadRevision((current) => current + 1);
@@ -6779,6 +6787,8 @@ function WorkspaceShell(props: {
       }
     });
     const unsubscribe = bridge().onWorkspaceActivity((event: WorkspaceActivityEvent) => {
+      if (!event.workspaceId || (event.chatChanged && event.workspaceId === workspaceId))
+        chatUnreadTriggerRef.current();
       if (
         event.liveDocumentStopped &&
         event.workspaceId === workspaceId &&
@@ -8330,6 +8340,23 @@ function WorkspaceShell(props: {
   const oldWindow = props.oldWindow ?? null;
   // The workspace also stops in a window Forget left showing it.
   const workspaceStopped = storeUpdateRefusal !== null || oldWindow !== null;
+  const watchChatUnread =
+    workspaceIsReady &&
+    chatsAvailable &&
+    !workspaceStopped &&
+    ((!(membershipView && shareViewEnded) && railViews.includes("chats")) || chatEditors.hasHidden);
+  const personalRoster = knownPersonalAgents(personalAgents);
+  const chatsUnreadCount =
+    !watchChatUnread || workspaceChatUnread.length === 0
+      ? 0
+      : countActiveChatUnreads(workspaceChatUnread, {
+          archivedIds: new Set(archivedChatsFor(props.userSettings?.settings, workspaceId)),
+          inJoinedWorkspace: membershipView,
+          joinedEnded: shareViewEnded,
+          hasSettings: props.userSettings != null,
+          settingsAgents,
+          personalRosterHolds: (id) => personalRoster?.some((a) => a.agentId === id) ?? null,
+        });
   // Code for views nobody opened yet loads only once the first restored view
   // shows, so it does not compete with opening the workspace.
   useEffect(() => {
@@ -9208,6 +9235,12 @@ function WorkspaceShell(props: {
                           </div>
                         ) : null}
                         <div className="flex min-h-0 flex-1">
+                          <ChatUnreadWatcher
+                            workspaceId={workspaceId}
+                            enabled={watchChatUnread}
+                            triggerRef={chatUnreadTriggerRef}
+                            onUnread={setChatUnread}
+                          />
                           <ActivityBar
                             views={railViews}
                             activeView={shownView}
@@ -9215,6 +9248,7 @@ function WorkspaceShell(props: {
                             onPinnedAppMenu={(appRoot) => void showPinnedAppMenu(appRoot)}
                             sidebarVisible={wb.sidebarVisible}
                             hasConflict={syncStatus?.state === "conflict"}
+                            chatsUnreadCount={chatsUnreadCount}
                             onSelectView={(view) => mutateWb((state) => setView(state, view))}
                             onViewPointed={preloadSidebarView}
                             onOpenSettings={() => openSettings()}
@@ -9519,7 +9553,7 @@ function WorkspaceShell(props: {
                                             tabLabels={tabLabels}
                                             tabGlyphs={chatEditors.glyphs}
                                             tabUnread={
-                                              membershipView && shareViewEnded
+                                              workspaceStopped || (membershipView && shareViewEnded)
                                                 ? undefined
                                                 : chatEditors.unread
                                             }
