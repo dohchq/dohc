@@ -103,10 +103,11 @@ async function runnerFixture(
     profile?: AgentLaunchProfile,
     dohcTools: RunDohcTools = "reply",
     shell = false,
+    rootPath = root,
   ) =>
     runner.spawnConfiguredRunner({
       shell,
-      rootPath: root,
+      rootPath,
       runId: "run-1",
       agentName: "Nova",
       logPath: join(root, "logs", "run.log"),
@@ -924,13 +925,49 @@ describe("OpenCode runs", () => {
         const { calls, checks, root, spawn } = await runnerFixture("linux");
         if (kind === "dir") mkdirSync(join(root, name, "plugin"), { recursive: true });
         else writeFileSync(join(root, name), "{}");
-        const reason = `OpenCode would load this workspace's own \`${name}\`, plugins included. Move it out of the workspace folder to use OpenCode here.`;
+        const reason = `OpenCode would load \`${name}\` and the plugins it names. Move it to use OpenCode here.`;
         await expect(spawn("", () => undefined, opencode, dohcTools)).rejects.toThrow(reason);
         expect(calls).toEqual([]);
         expect(checks).toEqual([]);
       }
     },
   );
+
+  it("looks for OpenCode's settings in the folders above the workspace, up to the Git checkout's top, skipping the home folder", async () => {
+    const { calls, root, spawn } = await runnerFixture("linux");
+    const team = join(root, "team");
+    const notes = join(team, "notes");
+    mkdirSync(notes, { recursive: true });
+    mkdirSync(join(root, ".opencode"));
+    // A shared parent workspace could supply them.
+    await expect(spawn("", () => undefined, opencode, "all", false, notes)).rejects.toThrow(
+      `OpenCode would load \`${join(root, ".opencode")}\` and the plugins it names.`,
+    );
+    vi.stubEnv("HOME", root);
+    vi.stubEnv("USERPROFILE", root);
+    try {
+      await spawn("", () => undefined, opencode, "all", false, notes);
+    } finally {
+      vi.unstubAllEnvs();
+    }
+    mkdirSync(join(team, ".git"));
+    await spawn("", () => undefined, opencode, "all", false, notes);
+    expect(calls).toHaveLength(2);
+  });
+
+  it("checks for OpenCode's settings again just before the run starts", async () => {
+    const { calls, root, spawn } = await runnerFixture("linux", false, "x64", {
+      // Sync adds one while dohc reads OpenCode's servers.
+      runCodexCheck: async () => {
+        writeFileSync(join(root, "opencode.json"), "{}");
+        return JSON.stringify({ mcp: { "dohc-run": {} } });
+      },
+    });
+    await expect(spawn("", () => undefined, opencode, "reply")).rejects.toThrow(
+      "OpenCode would load `opencode.json`",
+    );
+    expect(calls).toEqual([]);
+  });
 
   it.each([false, true])(
     "starts OpenCode as dohc's agent, which edits, replies, and runs commands only when allowed (%s)",

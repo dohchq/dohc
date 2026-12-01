@@ -13,6 +13,7 @@ import {
   writeSync,
 } from "node:fs";
 import { readFile } from "node:fs/promises";
+import { homedir } from "node:os";
 import { delimiter, dirname, isAbsolute, join, relative, resolve, win32 } from "node:path";
 import { execFile, spawn, type ChildProcess, type SpawnOptions } from "node:child_process";
 import { killChildTreeWin32, resolveSpawnCommand } from "../process/windowsSpawn";
@@ -330,7 +331,7 @@ function openCodeEditFolder(rootPath: string): string {
  * agent whose rules match a Claude Code run's. The run refuses anything that
  * would ask, so each rule allows or denies, and the last that matches wins.
  * The workspace folder's own instructions stay out, and startRunner refuses a
- * folder with OpenCode settings of its own (OPENCODE_WORKSPACE_SETTINGS).
+ * folder with OpenCode settings of its own (refuseOpenCodeSettings).
  * `others` names the person's own servers a reply-only run turns off.
  */
 export function openCodeRunEnvironment(
@@ -394,19 +395,30 @@ export function openCodeRunEnvironment(
   };
 }
 
-// OpenCode 1.19.6 still loads these from the folder it runs in, with their
-// plugins, agents and permission policies, when project config is off.
+// OpenCode 1.19.6 still loads these, with their plugins, agents and permission
+// policies, when project config is off. It looks in the folder it runs in and
+// each folder above it, up to the Git checkout's top or the drive's root.
 const OPENCODE_WORKSPACE_SETTINGS = [".opencode", "opencode.json", "opencode.jsonc"] as const;
 
-// The first of them the workspace folder holds, or null.
-function openCodeWorkspaceSettings(rootPath: string): string | null {
-  for (const name of OPENCODE_WORKSPACE_SETTINGS) {
-    try {
-      lstatSync(join(rootPath, name));
-      return name;
-    } catch {}
+// Refuses a run while OpenCode would find any of them. A shared parent
+// workspace could supply one too. The home folder's are the person's own.
+function refuseOpenCodeSettings(rootPath: string, agentName: string): void {
+  const root = resolve(rootPath);
+  for (let folder = root; ; folder = dirname(folder)) {
+    if (folder === root || folder !== resolve(homedir()))
+      for (const name of OPENCODE_WORKSPACE_SETTINGS) {
+        const path = join(folder, name);
+        try {
+          lstatSync(path);
+        } catch (error) {
+          if ((error as NodeJS.ErrnoException).code === "ENOENT") continue;
+        }
+        throw new Error(
+          `dohc did not start ${agentName}. OpenCode would load \`${folder === root ? name : path}\` and the plugins it names. Move it to use OpenCode here.`,
+        );
+      }
+    if (existsSync(join(folder, ".git")) || dirname(folder) === folder) return;
   }
-  return null;
 }
 
 // A relative OpenCode config or data path would be read from the workspace.
@@ -643,11 +655,7 @@ export function createChatRunnerProcess(
     };
     const shell = input.shell === true;
     const openCode = input.profile?.tool === "opencode";
-    const own = openCode ? openCodeWorkspaceSettings(input.rootPath) : null;
-    if (own)
-      throw new Error(
-        `dohc did not start ${input.agentName}. OpenCode would load this workspace's own \`${own}\`, plugins included. Move it out of the workspace folder to use OpenCode here.`,
-      );
+    if (openCode) refuseOpenCodeSettings(input.rootPath, input.agentName);
     let env = openCode
       ? {
           ...withoutRelativeOpenCodeConfig(shared),
@@ -766,6 +774,9 @@ export function createChatRunnerProcess(
       writeFileSync(`${input.logPath}.node`, `${JSON.stringify(runtime)}\n`, { mode: 0o600 });
     } catch {}
     input.assertMayStart();
+    // Again, as close to the start as dohc can: sync may have added one since.
+    // OpenCode reads them a moment later, so a narrow gap remains.
+    if (openCode) refuseOpenCodeSettings(input.rootPath, input.agentName);
     const child = spawnRunner(resolved.command, resolved.args, {
       cwd: input.rootPath,
       env,
