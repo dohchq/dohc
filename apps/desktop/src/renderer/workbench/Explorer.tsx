@@ -2141,7 +2141,7 @@ export const Explorer = memo(function Explorer(props: ExplorerProps) {
       if (fromMenuKey(keyboardMenu)) return;
       if (
         modeRef.current === "home" &&
-        event.target instanceof HTMLElement &&
+        event.target instanceof Element &&
         event.target.closest("[data-explorer-section-header]")
       ) {
         return;
@@ -2161,6 +2161,20 @@ export const Explorer = memo(function Explorer(props: ExplorerProps) {
   // in Files or Home, or the workspace's menu when no row has one.
   const openMenuFromKeyboard = useCallback(
     (target: EventTarget) => {
+      const inHome = modeRef.current === "home";
+      if (inHome && target instanceof Element && target.closest("[data-explorer-section-header]"))
+        return;
+      const row =
+        target instanceof Element
+          ? target.closest<HTMLElement>('[data-testid="tree-row"], [data-home-key]')
+          : null;
+      // A Home row with its own menu, such as a Collection that can't open, opens it itself.
+      // A Home row with no menu, such as a Collection a share leaves out, opens none, as a right-click does.
+      if (
+        row?.dataset.ownMenu !== undefined ||
+        (row?.dataset.homeKey !== undefined && row.dataset.path === undefined)
+      )
+        return;
       // A right-click presses a pointer before its contextmenu event; the
       // browser's event for these keys comes without one.
       if (!keyboardMenu.current) {
@@ -2173,18 +2187,6 @@ export const Explorer = memo(function Explorer(props: ExplorerProps) {
           { capture: true, once: true },
         );
       }
-      const row =
-        target instanceof HTMLElement
-          ? target.closest<HTMLElement>('[data-testid="tree-row"], [data-home-key]')
-          : null;
-      // A Home row with its own menu, such as a Collection that can't open, opens it itself.
-      // A Home row with no menu, such as a Collection a share leaves out, opens none, as a right-click does.
-      if (
-        row?.dataset.ownMenu !== undefined ||
-        (row?.dataset.homeKey !== undefined && row.dataset.path === undefined)
-      )
-        return;
-      const inHome = modeRef.current === "home";
       const path = row?.dataset.path;
       if (row && path !== undefined) {
         const box = row.getBoundingClientRect();

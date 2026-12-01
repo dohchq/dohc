@@ -1365,10 +1365,19 @@ describe("selecting several rows in Home", () => {
     });
     const view = render(<Explorer {...props} />);
 
-    // Right-clicking Home section headers opens no menu.
+    // Right-clicking Home section headers (including SVG icons) and pressing Menu/Shift+F10 on header controls opens no menu.
     fireEvent.contextMenu(screen.getByTestId("explorer-apps-toggle"));
+    const chevronSvg = screen.getByTestId("explorer-apps-toggle").querySelector("svg")!;
+    fireEvent.contextMenu(chevronSvg);
     fireEvent.contextMenu(screen.getByTestId("explorer-collections-toggle"));
-    fireEvent.contextMenu(screen.getByTestId("open-editors-toggle"));
+    const openEditorsToggle = screen.getByTestId("open-editors-toggle");
+    fireEvent.contextMenu(openEditorsToggle);
+    openEditorsToggle.focus();
+    fireEvent.keyDown(openEditorsToggle, { key: "ContextMenu" });
+    fireEvent.keyDown(openEditorsToggle, { key: "F10", shiftKey: true });
+    const newPageBtn = within(section("Pages")).getByRole("button", { name: "New page" });
+    newPageBtn.focus();
+    fireEvent.keyDown(newPageBtn, { key: "ContextMenu" });
     expect(bridge.readExplorerMenu).not.toHaveBeenCalled();
 
     // Right-clicking empty Home background opens the Home root menu.
@@ -1381,8 +1390,21 @@ describe("selecting several rows in Home", () => {
       pinned: false,
     });
 
-    // Switching to Files closes the open Home menu immediately.
+    // Switching to Files closes the open Home menu immediately and retires an in-flight menu request.
     view.rerender(<Explorer {...props} mode="files" />);
+    expect(screen.queryByRole("menu")).toBeNull();
+    view.rerender(<Explorer {...props} mode="home" />);
+    let resolveLate!: (entries: ExplorerMenuEntry[]) => void;
+    bridge.readExplorerMenu.mockReturnValueOnce(
+      new Promise<ExplorerMenuEntry[]>((resolve) => {
+        resolveLate = resolve;
+      }),
+    );
+    fireEvent.contextMenu(screen.getByTestId("file-tree"));
+    view.rerender(<Explorer {...props} mode="files" />);
+    await act(async () => {
+      resolveLate([RENAME]);
+    });
     expect(screen.queryByRole("menu")).toBeNull();
     view.rerender(<Explorer {...props} mode="home" />);
 
