@@ -591,7 +591,7 @@ describe("answer", () => {
         ],
       });
       expect(outcome.results).toMatchObject([
-        { state: "lost", messageId: "q1", winnerMessageId: "earlier" },
+        { state: "lost", messageId: "q1", decision: { resolvedByMessageId: "earlier" } },
         { state: "failed", messageId: "q2", failure: { message: "Transient store failure" } },
         { state: "resolved", messageId: "q3", decision: { chosenOption: "B" } },
       ]);

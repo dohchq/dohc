@@ -397,44 +397,56 @@ export function ChatLane(props: {
     [load, onError],
   );
 
-  // An answer whose reply saved while its question stayed open. Try again
-  // marks the question answered with that reply, while this lane still shows
-  // it, and never posts the reply again. A failed try offers Try again again.
+  const applyResolvedDecisions = useCallback((resolved: readonly ChatDecisionRecord[]) => {
+    if (resolved.length === 0) return;
+    const byId = new Map(resolved.map((entry) => [entry.messageId, entry]));
+    setDecisions((existing) => existing.map((entry) => byId.get(entry.messageId) ?? entry));
+  }, []);
+
+  // An answer whose reply saved while one or more questions stayed open.
+  // Try again marks every remaining question answered with that reply, while
+  // this lane still shows it, and never posts the reply again.
   const reportStillOpen = useCallback(
     (
       words: string,
       failure: unknown,
-      answer: {
+      answers: readonly {
         threadId: string;
         messageId: string;
         resolvedByMessageId: string;
         chosenOption?: string;
-      },
+      }[],
     ) => {
+      if (answers.length === 0) return;
       const current = token.current;
-      const report = (cause: unknown) =>
+      const report = (cause: unknown, pending: typeof answers) =>
         onError(words, cause, () => {
           if (current !== token.current) return;
-          void bridge()
-            .resolveChatDecision({ workspaceId, ...answer })
-            .then(
-              ({ resolved }) => {
-                if (current !== token.current) return;
-                setDecisions((existing) =>
-                  existing.map((entry) =>
-                    entry.messageId === resolved.messageId ? resolved : entry,
-                  ),
-                );
-                void load(true);
-              },
-              (error: unknown) => {
-                if (current === token.current) report(error);
-              },
-            );
+          void (async () => {
+            const resolved: ChatDecisionRecord[] = [];
+            const remaining: (typeof answers)[number][] = [];
+            let lastError: unknown;
+            for (const entry of pending) {
+              try {
+                const { resolved: done } = await bridge().resolveChatDecision({
+                  workspaceId,
+                  ...entry,
+                });
+                resolved.push(done);
+              } catch (error) {
+                remaining.push(entry);
+                lastError = error;
+              }
+            }
+            if (current !== token.current) return;
+            applyResolvedDecisions(resolved);
+            if (resolved.length > 0) void load(true);
+            if (remaining.length > 0) report(lastError, remaining);
+          })();
         });
-      report(failure);
+      report(failure, answers);
     },
-    [load, onError, workspaceId],
+    [applyResolvedDecisions, load, onError, workspaceId],
   );
 
   const viewCache = useRef(props.viewCache);
@@ -655,24 +667,20 @@ export function ChatLane(props: {
           setMessages((existing) =>
             existing.some((message) => message.id === reply.id) ? existing : [...existing, reply],
           );
-          const resolvedById = new Map(
-            (result.resolved ?? []).map((entry) => [entry.messageId, entry]),
-          );
-          if (resolvedById.size > 0)
-            setDecisions((existing) =>
-              existing.map((entry) => resolvedById.get(entry.messageId) ?? entry),
-            );
+          applyResolvedDecisions(result.resolved ?? []);
         }
         const resolveFailure = result.resolveFailures?.[0];
         if (answers && resolveFailure) {
           reportStillOpen(
             "Sent your reply. dohc could not mark the question answered.",
             resolveFailure.failure,
-            {
-              threadId: target,
-              messageId: answers,
-              resolvedByMessageId: result.message.id,
-            },
+            [
+              {
+                threadId: target,
+                messageId: answers,
+                resolvedByMessageId: result.message.id,
+              },
+            ],
           );
         } else if ("failure" in result)
           reportUnshown("Sent your reply. dohc could not show it yet.", result.failure);
@@ -685,6 +693,7 @@ export function ChatLane(props: {
       }
     },
     [
+      applyResolvedDecisions,
       load,
       messages,
       onError,
@@ -732,27 +741,25 @@ export function ChatLane(props: {
               ? existing
               : [...existing, result.message],
           );
-          const resolvedById = new Map(
-            (result.resolved ?? []).map((entry) => [entry.messageId, entry]),
-          );
-          if (resolvedById.size > 0)
-            setDecisions((existing) =>
-              existing.map((entry) => resolvedById.get(entry.messageId) ?? entry),
-            );
+          applyResolvedDecisions(result.resolved ?? []);
         }
         if (result.resolveFailures && result.resolveFailures.length > 0) {
           const choiceById = new Map(
             input.resolves.map((entry) => [entry.messageId, entry.chosenOption]),
           );
-          for (const failed of result.resolveFailures) {
-            const chosenOption = choiceById.get(failed.messageId);
-            reportStillOpen(input.words.stillOpen, failed.failure, {
-              threadId: input.threadId,
-              messageId: failed.messageId,
-              resolvedByMessageId: result.message.id,
-              ...(chosenOption !== undefined ? { chosenOption } : {}),
-            });
-          }
+          reportStillOpen(
+            input.words.stillOpen,
+            result.resolveFailures[0]!.failure,
+            result.resolveFailures.map((failed) => {
+              const chosenOption = choiceById.get(failed.messageId);
+              return {
+                threadId: input.threadId,
+                messageId: failed.messageId,
+                resolvedByMessageId: result.message.id,
+                ...(chosenOption !== undefined ? { chosenOption } : {}),
+              };
+            }),
+          );
         } else if ("failure" in result) {
           reportUnshown(input.words.unshown, result.failure);
         }
@@ -768,6 +775,7 @@ export function ChatLane(props: {
       }
     },
     [
+      applyResolvedDecisions,
       load,
       loading,
       onError,
@@ -1075,7 +1083,12 @@ export function ChatLane(props: {
     else composerHandle.current?.focus();
   }, []);
   const renderFooter = useCallback(
-    (message: ChatMessageRecord, answer: () => void, place: "stream" | "thread") => {
+    (
+      message: ChatMessageRecord,
+      answer: () => void,
+      place: "stream" | "thread",
+      revealStream?: () => void,
+    ) => {
       const decision = decisionsByMessage.get(message.id);
       const asked = decision ? changeFileOf(message) : undefined;
       const appliedBy =
@@ -1097,7 +1110,7 @@ export function ChatLane(props: {
                   changeFileOf(reply) === changeFile,
               )
               .at(-1);
-      const inBatch = place === "stream" && batch.pollIds.has(message.id);
+      const inBatch = batch.pollIds.has(message.id);
       const stagedDraft = inBatch ? batch.drafts.get(message.id) : undefined;
       const selectedOption = stagedDraft?.mode === "option" ? stagedDraft.option : undefined;
       const resolve = props.locked
@@ -1108,7 +1121,9 @@ export function ChatLane(props: {
             ? undefined
             : inBatch
               ? (option?: string) => {
-                  if (option) batch.pickOption(message.id, option);
+                  if (!option) return;
+                  batch.pickOption(message.id, option);
+                  revealStream?.();
                 }
               : (option?: string) => {
                   if (option) void chooseOption(decision, option);

@@ -1,14 +1,17 @@
 // @vitest-environment jsdom
 import { fireEvent, render, screen } from "@testing-library/react";
-import { useState } from "react";
 import { describe, expect, it, vi } from "vitest";
-import type { ChatDecisionRecord, ChatMessageRecord } from "../../ipc/bridgeContract";
+import {
+  CHAT_RESOLVES_MAX,
+  type ChatDecisionRecord,
+  type ChatMessageRecord,
+} from "../../ipc/bridgeContract";
 import { message } from "./ChatsView.testHarness";
 import {
   MultiPollDock,
   eligibleBatchPolls,
   formatBatchPollReply,
-  nextUnansweredPollId,
+  useBatchPolls,
   type BatchPollDraft,
   type BatchPollItem,
 } from "./MultiPollDock";
@@ -50,8 +53,15 @@ describe("eligibleBatchPolls", () => {
       threadId: "thread-2",
       createdAtMs: 6,
     });
-    const bare = message({ id: "q-bare", body: "Open?", authorKind: "agent", createdAtMs: 7 });
-    const q2 = pollItem("q2", "2. Second?", ["C", "D"], { createdAtMs: 8 });
+    const agentNote = message({
+      id: "a-note",
+      body: "Here is some extra context between questions.",
+      authorKind: "agent",
+      authorDisplayName: "Nova",
+      createdAtMs: 7,
+    });
+    const bare = message({ id: "q-bare", body: "Open?", authorKind: "agent", createdAtMs: 8 });
+    const q2 = pollItem("q2", "2. Second?", ["C", "D"], { createdAtMs: 9 });
     const messages = [
       stale.message,
       human,
@@ -59,6 +69,7 @@ describe("eligibleBatchPolls", () => {
       sideReply.message,
       deleted.message,
       otherThread.message,
+      agentNote,
       bare,
       q2.message,
     ];
@@ -68,14 +79,27 @@ describe("eligibleBatchPolls", () => {
       [sideReply.message.id, sideReply.decision],
       [deleted.message.id, deleted.decision],
       [otherThread.message.id, otherThread.decision],
-      [bare.id, { threadId: "thread-1", messageId: bare.id, state: "open", atMs: 7 }],
+      [bare.id, { threadId: "thread-1", messageId: bare.id, state: "open", atMs: 8 }],
       [q2.message.id, q2.decision],
     ]);
 
+    // Batches all open top-level polls after the last human message, even when ordinary agent prose sits between them.
     expect(eligibleBatchPolls(messages, decisions).map((item) => item.message.id)).toEqual([
       "q1",
       "q2",
     ]);
+  });
+
+  it("caps the displayed batch at CHAT_RESOLVES_MAX so Send and Decline stay within the IPC limit", () => {
+    const items = Array.from({ length: CHAT_RESOLVES_MAX + 3 }, (_, index) =>
+      pollItem(`q-${index}`, `Question ${index}?`, ["Yes", "No"], { createdAtMs: index + 1 }),
+    );
+    const messages = items.map((item) => item.message);
+    const decisions = new Map(items.map((item) => [item.message.id, item.decision]));
+    const eligible = eligibleBatchPolls(messages, decisions);
+    expect(eligible).toHaveLength(CHAT_RESOLVES_MAX);
+    expect(eligible[0]?.message.id).toBe("q-0");
+    expect(eligible.at(-1)?.message.id).toBe(`q-${CHAT_RESOLVES_MAX - 1}`);
   });
 });
 
@@ -123,14 +147,18 @@ describe("formatBatchPollReply", () => {
 
 describe("MultiPollDock", () => {
   function Harness(props: {
-    polls: BatchPollItem[];
+    items: readonly BatchPollItem[];
     onSubmit?: () => void;
     onDecline?: () => void;
     onOuterEscape?: () => void;
   }) {
-    const [drafts, setDrafts] = useState<ReadonlyMap<string, BatchPollDraft>>(new Map());
-    const [activeId, setActiveId] = useState(props.polls[0]!.message.id);
-    const [collapsed, setCollapsed] = useState(false);
+    const messages = props.items.map((item) => item.message);
+    const decisionsByMessage = new Map(props.items.map((item) => [item.message.id, item.decision]));
+    const batch = useBatchPolls({
+      resetKey: "ws:ch",
+      messages,
+      decisionsByMessage,
+    });
     return (
       <div
         onKeyDown={(event) => {
@@ -140,32 +168,16 @@ describe("MultiPollDock", () => {
         <MultiPollDock
           testIdPrefix="chats-lane"
           inset="stream"
-          polls={props.polls}
-          drafts={drafts}
-          activeMessageId={activeId}
-          collapsed={collapsed}
+          polls={batch.polls}
+          drafts={batch.drafts}
+          activeMessageId={batch.activeId}
+          collapsed={batch.collapsed}
           sending={false}
-          onSelectPage={setActiveId}
-          onCollapsedChange={setCollapsed}
-          onPickOption={(id, option) => {
-            const next = new Map(drafts).set(id, {
-              mode: "option",
-              option,
-              text: drafts.get(id)?.text ?? "",
-            });
-            setDrafts(next);
-            const upcoming = nextUnansweredPollId(props.polls, next, id);
-            if (upcoming) setActiveId(upcoming);
-          }}
-          onSelectOther={(id) =>
-            setDrafts(new Map(drafts).set(id, { mode: "other", text: drafts.get(id)?.text ?? "" }))
-          }
-          onTextChange={(id, text) => {
-            const previous = drafts.get(id);
-            setDrafts(
-              new Map(drafts).set(id, previous ? { ...previous, text } : { mode: "other", text }),
-            );
-          }}
+          onSelectPage={batch.setActiveId}
+          onCollapsedChange={batch.setCollapsed}
+          onPickOption={batch.pickOption}
+          onSelectOther={batch.selectOther}
+          onTextChange={batch.changeText}
           onSubmit={props.onSubmit ?? vi.fn()}
           onDecline={props.onDecline ?? vi.fn()}
         />
@@ -173,17 +185,19 @@ describe("MultiPollDock", () => {
     );
   }
 
-  it("shows full multi-line prompts, handles number keys once, validates blank custom answers, and supports Escape collapse", () => {
+  it("shows full multi-line prompts, keeps keyboard focus across auto-advance, validates blank custom answers, and supports Escape collapse", () => {
     const onSubmit = vi.fn();
     const onDecline = vi.fn();
     const onOuterEscape = vi.fn();
-    const polls = [
-      pollItem("q1", "1. Scope?\nMore detail on line 2.", ["A", "B"]),
-      pollItem("q2", "2. Data?\nAlso, what feels unpleasant?", ["Synced", "Local"]),
+    const items = [
+      pollItem("q1", "1. Scope?\nMore detail on line 2.", ["A", "B"], { createdAtMs: 1 }),
+      pollItem("q2", "2. Data?\nAlso, what feels unpleasant?", ["Synced", "Local"], {
+        createdAtMs: 2,
+      }),
     ];
     render(
       <Harness
-        polls={polls}
+        items={items}
         onSubmit={onSubmit}
         onDecline={onDecline}
         onOuterEscape={onOuterEscape}
@@ -204,7 +218,7 @@ describe("MultiPollDock", () => {
     );
     fireEvent.click(screen.getByTestId("chats-lane-multi-poll-back"));
 
-    // Pressing "1" inside PollOptions picks Q1 once and advances to Q2 without double-picking Q2.
+    // Pressing "1" inside PollOptions picks Q1 once, advances to Q2, and moves focus to Q2's first choice.
     const firstChoice = screen.getAllByTestId("chats-lane-multi-poll-option")[0]!;
     firstChoice.focus();
     fireEvent.keyDown(firstChoice, { key: "1" });
@@ -215,9 +229,17 @@ describe("MultiPollDock", () => {
     expect(screen.getByTestId("chats-lane-multi-poll-prompt").textContent).toContain(
       "Also, what feels unpleasant?",
     );
+    const secondPageFirstChoice = screen.getAllByTestId("chats-lane-multi-poll-option")[0]!;
+    expect(document.activeElement).toBe(secondPageFirstChoice);
+
+    // Pressing "1" again on the newly focused element immediately answers Q2 without losing keyboard focus.
+    fireEvent.keyDown(document.activeElement!, { key: "1" });
+    expect(screen.getByTestId("chats-lane-multi-poll-progress").textContent).toBe(
+      "2 of 2 answered",
+    );
 
     // Key "3" selects "Your own answer" (options.length + 1) and focuses the textarea.
-    fireEvent.keyDown(screen.getByTestId("chats-lane-multi-poll"), { key: "3" });
+    fireEvent.keyDown(document.activeElement!, { key: "3" });
     expect(screen.getByTestId("chats-lane-multi-poll-other").dataset.chosen).toBe("true");
 
     // Submitting with blank custom answer shows inline error instead of sending.
@@ -240,5 +262,28 @@ describe("MultiPollDock", () => {
     expect(screen.getByTestId("chats-lane-multi-poll-collapsed")).toBeTruthy();
     fireEvent.click(screen.getByTestId("chats-lane-multi-poll-decline"));
     expect(onDecline).toHaveBeenCalledOnce();
+  });
+
+  it("keeps the active batch and its drafts when a newer poll arrives in another synced thread", () => {
+    const initial = [
+      pollItem("q1", "1. Scope?", ["A", "B"], { threadId: "thread-1", createdAtMs: 1 }),
+      pollItem("q2", "2. Look?", ["Wallet", "Fresh"], { threadId: "thread-1", createdAtMs: 2 }),
+    ];
+    const { rerender } = render(<Harness items={initial} />);
+    fireEvent.click(screen.getByRole("button", { name: "A" }));
+    expect(screen.getByTestId("chats-lane-multi-poll-progress").textContent).toBe(
+      "1 of 2 answered",
+    );
+
+    const withOtherThread = [
+      ...initial,
+      pollItem("q3", "3. Other device?", ["Yes", "No"], { threadId: "thread-2", createdAtMs: 3 }),
+    ];
+    rerender(<Harness items={withOtherThread} />);
+    expect(screen.getByTestId("chats-lane-multi-poll-step").textContent).toBe("2 of 2");
+    expect(screen.getByTestId("chats-lane-multi-poll-progress").textContent).toBe(
+      "1 of 2 answered",
+    );
+    expect(screen.getByTestId("chats-lane-multi-poll-prompt").textContent).toBe("2. Look?");
   });
 });

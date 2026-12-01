@@ -72,7 +72,7 @@ export type Answered = Exclude<AnswerOutcome, { state: "failed" }>;
 
 export type DecisionResolveResult =
   | { state: "resolved"; messageId: string; decision: ChatDecision }
-  | { state: "lost"; messageId: string; decision: ChatDecision; winnerMessageId: string }
+  | { state: "lost"; messageId: string; decision: ChatDecision }
   | { state: "failed"; messageId: string; failure: unknown };
 
 export interface BatchAnswerOutcome {
@@ -81,8 +81,10 @@ export interface BatchAnswerOutcome {
 }
 
 // An answer's read of its question. The host runs it once it has admitted
-// the caller and before any row, so a refused caller reads nothing.
-export type TargetCheck = () => Promise<void>;
+// the caller and before any row, so a refused caller reads nothing. Returns
+// any validated preset choices so the host can keep them literal when
+// scanning user-written text for mentions or file links.
+export type TargetCheck = () => Promise<readonly string[] | void>;
 
 // Both stages run under the one admission the host made for the answer.
 export interface AnswerStages {
@@ -346,14 +348,16 @@ export async function answerDecision(
   // The question must be checked before the reply, so a host that never
   // ran the check can't write a reply to a question it didn't read.
   let checked = Boolean(input.question);
-  const checkTargets = async () => {
-    if (input.question) return;
-    chosenOption = choose(
-      (await host.store.listThreadDecisions(host.workspaceId, input.threadId)).find(
-        (decision) => decision.messageId === input.resolves.messageId,
-      ),
-    );
-    checked = true;
+  const checkTargets = async (): Promise<readonly string[]> => {
+    if (!input.question) {
+      chosenOption = choose(
+        (await host.store.listThreadDecisions(host.workspaceId, input.threadId)).find(
+          (decision) => decision.messageId === input.resolves.messageId,
+        ),
+      );
+      checked = true;
+    }
+    return chosenOption !== undefined ? [chosenOption] : [];
   };
   return await host.answer(command, checkTargets, async ({ reply, resolve }) => {
     if (!checked) throw new Error("The question wasn't checked before the reply.");
@@ -399,7 +403,7 @@ export async function answerDecisions(
     chosenOption?: string;
     idempotencyKey?: string;
   }> = [];
-  const checkTargets = async () => {
+  const checkTargets = async (): Promise<readonly string[]> => {
     const byId = new Map(
       (await host.store.listThreadDecisions(host.workspaceId, input.threadId)).map((decision) => [
         decision.messageId,
@@ -419,6 +423,9 @@ export async function answerDecisions(
       };
     });
     checked = true;
+    return validated.flatMap((entry) =>
+      entry.chosenOption !== undefined ? [entry.chosenOption] : [],
+    );
   };
   return await host.answerMany(command, checkTargets, async ({ reply, resolve }) => {
     if (!checked) throw new Error("The questions weren't checked before the reply.");
@@ -436,18 +443,11 @@ export async function answerDecisions(
             ...(target.idempotencyKey ? { idempotencyKey: target.idempotencyKey } : {}),
           }),
         );
-        if (outcome.state === "resolved") {
+        if (outcome.state === "resolved" || outcome.state === "lost") {
           results.push({
-            state: "resolved",
+            state: outcome.state,
             messageId: target.messageId,
             decision: outcome.decision,
-          });
-        } else if (outcome.state === "lost") {
-          results.push({
-            state: "lost",
-            messageId: target.messageId,
-            decision: outcome.decision,
-            winnerMessageId: outcome.winnerMessageId,
           });
         } else {
           results.push({ state: "failed", messageId: target.messageId, failure: outcome.failure });

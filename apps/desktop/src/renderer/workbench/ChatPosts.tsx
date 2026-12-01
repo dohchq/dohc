@@ -213,7 +213,7 @@ export function PollOptions(props: {
         <li key={option}>
           <PollChoiceRow
             label={option}
-            detail={details?.[index]}
+            detail={details?.[index] ?? undefined}
             selected={chosen === option}
             disabled={!choose}
             shortcut={choose && index < 9 ? String(index + 1) : undefined}

@@ -1224,10 +1224,29 @@ describe("ChatLane", () => {
       expect(bridgeMock.sendChatMessage).not.toHaveBeenCalled();
     });
 
-    it("retries only failed targets against the saved reply ID on partial batch failure", async () => {
+    it("stages choices clicked inside the thread panel while the batch dock is open", async () => {
       const { messages, decisions } = threePolls();
       bridgeMock.listChatMessages.mockResolvedValue({ messages: messages.slice(0, 2) });
       bridgeMock.listChatThreadDecisions.mockResolvedValue({ decisions: decisions.slice(0, 2) });
+
+      render(lane("agent-dm", "workspace-a", "agent"));
+      const dock = await screen.findByTestId("chats-lane-multi-poll");
+      const q1Row = document.querySelector('[data-message-id="q1"]') as HTMLElement;
+      fireEvent.click(within(q1Row).getByTestId("chats-lane-reply-in-thread"));
+
+      const panel = await screen.findByTestId("chats-lane-thread-panel");
+      fireEvent.click(within(panel).getByRole("button", { name: "A" }));
+      expect(bridgeMock.sendChatMessage).not.toHaveBeenCalled();
+      expect(within(dock).getByTestId("chats-lane-multi-poll-progress").textContent).toBe(
+        "1 of 2 answered",
+      );
+      expect(within(dock).getByTestId("chats-lane-multi-poll-step").textContent).toBe("2 of 2");
+    });
+
+    it("retries all failed targets through one Try again action and retains any still failing", async () => {
+      const { messages, decisions } = threePolls();
+      bridgeMock.listChatMessages.mockResolvedValue({ messages });
+      bridgeMock.listChatThreadDecisions.mockResolvedValue({ decisions });
       const resolvedQ1 = {
         ...decisions[0]!,
         state: "resolved" as const,
@@ -1240,36 +1259,69 @@ describe("ChatLane", () => {
         resolvedByMessageId: "ans",
         chosenOption: "Wallet",
       };
+      const resolvedQ3 = {
+        ...decisions[2]!,
+        state: "resolved" as const,
+        resolvedByMessageId: "ans",
+        chosenOption: "Synced",
+      };
       bridgeMock.sendChatMessage.mockResolvedValue({
-        message: message({ id: "ans", body: "1. A\n2. Wallet", createdAtMs: 40 }),
+        message: message({ id: "ans", body: "1. A\n2. Wallet\n3. Synced", createdAtMs: 40 }),
         resolved: [resolvedQ1],
-        resolveFailures: [{ messageId: "q2", failure: "Error: Transient lock" }],
+        resolveFailures: [
+          { messageId: "q2", failure: "Error: Session changed" },
+          { messageId: "q3", failure: "Error: Session changed" },
+        ],
       });
-      bridgeMock.resolveChatDecision.mockImplementationOnce(async () => {
-        bridgeMock.listChatThreadDecisions.mockResolvedValue({
-          decisions: [resolvedQ1, resolvedQ2],
+      bridgeMock.resolveChatDecision
+        .mockResolvedValueOnce({ resolved: resolvedQ2 })
+        .mockRejectedValueOnce(new Error("Still busy"))
+        .mockImplementationOnce(async () => {
+          bridgeMock.listChatThreadDecisions.mockResolvedValue({
+            decisions: [resolvedQ1, resolvedQ2, resolvedQ3],
+          });
+          return { resolved: resolvedQ3 };
         });
-        return { resolved: resolvedQ2 };
-      });
 
       render(lane("agent-dm", "workspace-a", "agent"));
       const dock = await screen.findByTestId("chats-lane-multi-poll");
       fireEvent.click(within(dock).getByRole("button", { name: "A" }));
       fireEvent.click(within(dock).getByRole("button", { name: "Wallet" }));
+      fireEvent.click(within(dock).getByRole("button", { name: "Synced" }));
       fireEvent.click(within(dock).getByTestId("chats-lane-multi-poll-submit"));
 
       await waitFor(() => expect(onError).toHaveBeenCalledOnce());
-      const retry = onError.mock.calls[0]?.[2] as (() => void) | undefined;
-      expect(retry).toEqual(expect.any(Function));
-      await act(async () => retry?.());
+      const firstRetry = onError.mock.calls[0]?.[2] as (() => void) | undefined;
+      expect(firstRetry).toEqual(expect.any(Function));
+      await act(async () => firstRetry?.());
 
-      expect(bridgeMock.sendChatMessage).toHaveBeenCalledOnce();
-      expect(bridgeMock.resolveChatDecision).toHaveBeenCalledExactlyOnceWith({
+      await waitFor(() => expect(onError).toHaveBeenCalledTimes(2));
+      expect(bridgeMock.resolveChatDecision).toHaveBeenNthCalledWith(1, {
         workspaceId: "workspace-a",
         threadId: "thread-1",
         messageId: "q2",
         resolvedByMessageId: "ans",
         chosenOption: "Wallet",
+      });
+      expect(bridgeMock.resolveChatDecision).toHaveBeenNthCalledWith(2, {
+        workspaceId: "workspace-a",
+        threadId: "thread-1",
+        messageId: "q3",
+        resolvedByMessageId: "ans",
+        chosenOption: "Synced",
+      });
+
+      const secondRetry = onError.mock.calls[1]?.[2] as (() => void) | undefined;
+      await act(async () => secondRetry?.());
+
+      expect(bridgeMock.sendChatMessage).toHaveBeenCalledOnce();
+      expect(bridgeMock.resolveChatDecision).toHaveBeenCalledTimes(3);
+      expect(bridgeMock.resolveChatDecision).toHaveBeenNthCalledWith(3, {
+        workspaceId: "workspace-a",
+        threadId: "thread-1",
+        messageId: "q3",
+        resolvedByMessageId: "ans",
+        chosenOption: "Synced",
       });
     });
 

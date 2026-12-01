@@ -174,6 +174,29 @@ export interface ChatHostBinding {
   onSaved?(saved: ChatSavedNotice): void;
 }
 
+// Strips standalone lines that echo validated preset poll choices (bare or
+// numbered like "1. Choice") so agent-authored option labels never wake
+// another agent or trigger file-link rules, while user notes still scan.
+function stripPresetChoices(body: string, presetChoices: readonly string[]): string {
+  if (presetChoices.length === 0) return body;
+  const remaining = new Map<string, number>();
+  for (const choice of presetChoices) remaining.set(choice, (remaining.get(choice) ?? 0) + 1);
+  const take = (key: string) => {
+    const count = remaining.get(key) ?? 0;
+    if (count <= 0) return false;
+    remaining.set(key, count - 1);
+    return true;
+  };
+  return body
+    .split("\n")
+    .filter((line) => {
+      if (take(line)) return false;
+      const numbered = /^\d+\.\s+(.+)$/u.exec(line)?.[1];
+      return numbered === undefined || !take(numbered);
+    })
+    .join("\n");
+}
+
 export function createChatWrites(dependencies: {
   findWorkspace(workspaceId: string): ChatWorkspace | null;
   warmCredentials(): Promise<unknown>;
@@ -572,18 +595,19 @@ export function createChatWrites(dependencies: {
     ) {
       throw new AutomationChatSessionWait();
     }
+    const presetChoices = (await input.checkTargets?.()) ?? [];
+    const userText = stripPresetChoices(body, presetChoices);
     await checkFileLinks(place, admission, [
-      body,
+      userText,
       ...(input.options ?? []),
       ...(input.optionDetails ?? []).filter((detail) => detail !== null),
       ...(input.title ? [input.title] : []),
     ]);
-    await input.checkTargets?.();
     const actor = await actorFor(input.writer);
     const wakeAgentIds =
       input.writer.via === "renderer"
         ? await agentIdsToWake(
-            body,
+            userText,
             await dmAgentIdOf(place, admission),
             "threadId" in target
               ? await answeredAgentIdOf(place, target.threadId, input.parentMessageId)

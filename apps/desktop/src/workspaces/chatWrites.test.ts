@@ -1572,6 +1572,59 @@ describe("chat writes", () => {
     });
   });
 
+  it("keeps preset poll labels literal for agent mentions and file links while scanning user notes", async () => {
+    const test = fixture();
+    test.store.getChannelWireId.mockResolvedValue("channel_wire_agent_v1");
+    test.store.listThreadDecisions.mockResolvedValue([
+      {
+        workspaceId: "workspace",
+        threadId: "thread",
+        messageId: "q1",
+        state: "open",
+        atMs: 1,
+        options: ["Ask @Codex about [notes](plans/day-1.md)", "Skip"],
+      },
+      {
+        workspaceId: "workspace",
+        threadId: "thread",
+        messageId: "q2",
+        state: "open",
+        atMs: 2,
+        options: ["Yes", "No"],
+      },
+    ]);
+    await answerDecisions(
+      test.writes.host(test.place, { writer: PERSON, resolveAttachments: test.attachments }),
+      {
+        threadId: "thread",
+        body: "1. Ask @Codex about [notes](plans/day-1.md)\n2. Yes",
+        resolves: [
+          { messageId: "q1", chosenOption: "Ask @Codex about [notes](plans/day-1.md)" },
+          { messageId: "q2", chosenOption: "Yes" },
+        ],
+      },
+    );
+    expect(test.store.sendMessage).toHaveBeenLastCalledWith(
+      expect.objectContaining({ wakeAgentIds: ["default"] }),
+    );
+
+    // User-written notes and free-form answers still wake mentioned agents.
+    await answerDecisions(
+      test.writes.host(test.place, { writer: PERSON, resolveAttachments: test.attachments }),
+      {
+        threadId: "thread",
+        body: "1. Ask @Codex about [notes](plans/day-1.md)\n   Also loop in @Codex\n\n2. Yes",
+        resolves: [
+          { messageId: "q1", chosenOption: "Ask @Codex about [notes](plans/day-1.md)" },
+          { messageId: "q2", chosenOption: "Yes" },
+        ],
+      },
+    );
+    expect(test.store.sendMessage).toHaveBeenLastCalledWith(
+      expect.objectContaining({ wakeAgentIds: ["default", "codex"] }),
+    );
+  });
+
   // The engine refuses a missing parent, so the desktop reads none first.
   it("hands a reply's parent to the store without reading it", async () => {
     const test = fixture();
