@@ -1,4 +1,6 @@
 import { expect, type Locator } from "@playwright/test";
+import { siteTabPath } from "../../src/renderer/workbench/workbenchState";
+import { editorTabTestId } from "../../src/testPins";
 
 // A Data Collection's table, as a person works it. It is the shared grid:
 // each record's row starts with its Open control, and its field cells follow
@@ -29,6 +31,17 @@ export async function collectionCommand(collection: Locator, name: string): Prom
   // A command that waits for a read is marked aria-disabled, which a click does not wait out.
   await expect(command).not.toHaveAttribute("aria-disabled", "true");
   return command;
+}
+
+/**
+ * Create form opens the new form's tab behind the Collection, so the
+ * Collection stays in front. A click on the tab brings the form forward.
+ */
+export async function openCreatedForm(collection: Locator, appRoot: string): Promise<void> {
+  const tab = collection.page().getByTestId(editorTabTestId(siteTabPath(appRoot)));
+  await expect(tab).toHaveAttribute("aria-selected", "false");
+  await expect(collection).toBeVisible();
+  await tab.click();
 }
 
 /**

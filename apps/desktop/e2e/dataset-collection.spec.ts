@@ -12,6 +12,7 @@ import {
   createRecord,
   editCell,
   fieldCells,
+  openCreatedForm,
   typeRecords,
 } from "./helpers/dataCollection";
 import { waitForVisibleAnimations } from "./helpers/animations";
@@ -54,6 +55,7 @@ test("@dataset-collection owner creates a Collection and form, submits, edits, a
     const formDialog = page.getByTestId("create-dataset-form-dialog");
     await formDialog.getByRole("button", { name: "Create form", exact: true }).click();
     await expect(formDialog).toBeHidden();
+    await openCreatedForm(collection, "registrations-form");
     await page.getByRole("button", { name: "Review and open app", exact: true }).click();
     const publication = page.getByTestId("app-publication-dialog");
     await expect(publication.getByTestId("app-publication-approve")).toBeEnabled();

@@ -1,4 +1,9 @@
-import { collectionCommand, createRecord, fieldCells } from "./helpers/dataCollection";
+import {
+  collectionCommand,
+  createRecord,
+  fieldCells,
+  openCreatedForm,
+} from "./helpers/dataCollection";
 import { activityPin, editorTabTestId, settingsNavPin } from "../src/testPins";
 import { test, expect } from "@playwright/test";
 import { randomBytes, randomUUID } from "node:crypto";
@@ -98,6 +103,7 @@ test("@dataset-shared-form desktop publishes its Collection, a guest submits, an
     const formDialog = page.getByTestId("create-dataset-form-dialog");
     await formDialog.getByRole("button", { name: "Create form", exact: true }).click();
     await expect(formDialog).toBeHidden();
+    await openCreatedForm(collection, "registrations-form");
     await page.getByRole("button", { name: "Review and open app", exact: true }).click();
     const publication = page.getByTestId("app-publication-dialog");
     const approve = publication.getByTestId("app-publication-approve");
