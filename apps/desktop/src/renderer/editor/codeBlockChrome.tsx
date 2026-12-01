@@ -1,6 +1,11 @@
 import { hasPrimaryModifier } from "../../shortcuts/shortcutRegistry";
 import { mapWidgetOwners, ownersByPlace, replacesDocument, withSteps } from "./widgetOwnership";
-import { documentChange, stopEditorMouseEvent, isCodeBlockNode } from "./pmHelpers";
+import {
+  documentChange,
+  isCodeBlockNode,
+  normalizeLanguage,
+  stopEditorMouseEvent,
+} from "./pmHelpers";
 import { CODE_LANGUAGE_OPTIONS, cleanCodeLanguage } from "./codeLanguages";
 import type { Node as ProseMirrorNode } from "@tiptap/pm/model";
 import { Plugin, PluginKey, TextSelection, type EditorState } from "@tiptap/pm/state";
@@ -165,8 +170,33 @@ function isSelectionAtEndOfCodeBlock(state: EditorState): boolean {
   return state.selection.$from.parentOffset >= block.node.textContent.length;
 }
 
+const NO_MERMAID: readonly number[] = [];
+
+function isMermaidCodeBlock(node: ProseMirrorNode | null | undefined): node is ProseMirrorNode {
+  return !!node && isCodeBlockNode(node) && normalizeLanguage(node.attrs.language) === "mermaid";
+}
+
+// Matches mermaidRender.ts's collapse boundary (`pos <= selection.from <= end`)
+// so a collapsed mermaid fence omits its in-flow toolbar until the caret enters it.
+function expandedMermaidPositions(state: EditorState): readonly number[] {
+  const { $from } = state.selection;
+  for (let depth = $from.depth; depth > 0; depth -= 1) {
+    if (isMermaidCodeBlock($from.node(depth))) return [$from.before(depth)];
+  }
+  const before = isMermaidCodeBlock($from.nodeBefore) ? $from.pos - $from.nodeBefore.nodeSize : -1;
+  const after = isMermaidCodeBlock($from.nodeAfter) ? $from.pos : -1;
+  if (before === -1 && after === -1) return NO_MERMAID;
+  if (before !== -1 && after !== -1) return [before, after];
+  return [before !== -1 ? before : after];
+}
+
+function samePositions(a: readonly number[], b: readonly number[]): boolean {
+  return a.length === b.length && a.every((pos, index) => pos === b[index]);
+}
+
 function buildCodeLanguageDecorations(
   doc: ProseMirrorNode,
+  expandedMermaid: readonly number[],
   owners: Map<number, string>,
   nextOwnerKey: () => string,
   report: ErrorReporter,
@@ -176,12 +206,40 @@ function buildCodeLanguageDecorations(
   // A textblock holds only inline content, so the walk never enters one.
   doc.descendants((node, pos) => {
     if (!isCodeBlockNode(node)) return !node.isTextblock;
+    if (isMermaidCodeBlock(node) && !expandedMermaid.includes(pos)) return false;
     decorations.push(
       codeBlockToolbar(node, pos, owners.get(pos) ?? nextOwnerKey(), report, wrappedOwners),
     );
     return false;
   });
   return DecorationSet.create(doc, decorations);
+}
+
+function syncMermaidToolbars(
+  decorations: DecorationSet,
+  doc: ProseMirrorNode,
+  prevExpanded: readonly number[],
+  nextExpanded: readonly number[],
+  nextOwnerKey: () => string,
+  report: ErrorReporter,
+  wrappedOwners: Set<string>,
+): DecorationSet {
+  let next = decorations;
+  const stale: Decoration[] = [];
+  for (const pos of prevExpanded) {
+    if (nextExpanded.includes(pos)) continue;
+    if (!isMermaidCodeBlock(doc.nodeAt(pos))) continue;
+    stale.push(...next.find(pos, pos));
+  }
+  if (stale.length > 0) next = next.remove(stale);
+  const added: Decoration[] = [];
+  for (const pos of nextExpanded) {
+    if (next.find(pos, pos).length > 0) continue;
+    const node = doc.nodeAt(pos);
+    if (!isMermaidCodeBlock(node)) continue;
+    added.push(codeBlockToolbar(node, pos, nextOwnerKey(), report, wrappedOwners));
+  }
+  return added.length > 0 ? next.add(doc, added) : next;
 }
 
 function codeBlockToolbar(
@@ -370,6 +428,7 @@ export function makeCodeBlockChromePlugin(report: ErrorReporter = () => null) {
       init(_, instance) {
         return buildCodeLanguageDecorations(
           instance.doc,
+          expandedMermaidPositions(instance),
           new Map(),
           nextOwnerKey,
           report,
@@ -378,11 +437,42 @@ export function makeCodeBlockChromePlugin(report: ErrorReporter = () => null) {
       },
       // Only the code blocks that start inside the changed range get their
       // toolbar again; the rest move with the edit and keep their DOM.
-      apply(tr, old) {
-        if (!tr.docChanged) return old;
+      apply(tr, old, oldState, newState) {
+        const prevExpanded = expandedMermaidPositions(oldState);
+        const nextExpanded = expandedMermaidPositions(newState);
+        if (!tr.docChanged) {
+          if (samePositions(prevExpanded, nextExpanded)) return old;
+          return syncMermaidToolbars(
+            old,
+            newState.doc,
+            prevExpanded,
+            nextExpanded,
+            nextOwnerKey,
+            report,
+            wrappedOwners,
+          );
+        }
         const { range: changed, mapping } = documentChange(tr.before, tr.doc);
-        const decorations = old.map(mapping, tr.doc);
-        if (!changed) return decorations;
+        const mappedPrevExpanded =
+          prevExpanded.length === 0
+            ? NO_MERMAID
+            : prevExpanded.flatMap((pos) => {
+                const mapped = mapping.mapResult(pos, 1);
+                return mapped.deleted ? [] : [mapped.pos];
+              });
+        let decorations = old.map(mapping, tr.doc);
+        if (!changed) {
+          if (samePositions(mappedPrevExpanded, nextExpanded)) return decorations;
+          return syncMermaidToolbars(
+            decorations,
+            tr.doc,
+            mappedPrevExpanded,
+            nextExpanded,
+            nextOwnerKey,
+            report,
+            wrappedOwners,
+          );
+        }
         // A remote update places nothing by its steps, so its toolbars keep
         // their owners by place, as callout headers do.
         const remote = replacesDocument(tr);
@@ -395,7 +485,9 @@ export function makeCodeBlockChromePlugin(report: ErrorReporter = () => null) {
           Math.min(range.to + 1, tr.doc.content.size),
           (node, pos) => {
             if (!isCodeBlockNode(node)) return !node.isTextblock;
-            if (pos >= range.from) blocks.push({ node, pos });
+            if (pos >= range.from && (!isMermaidCodeBlock(node) || nextExpanded.includes(pos))) {
+              blocks.push({ node, pos });
+            }
             return false;
           },
         );
@@ -431,7 +523,19 @@ export function makeCodeBlockChromePlugin(report: ErrorReporter = () => null) {
         const toolbars = blocks.map(({ node, pos }) =>
           codeBlockToolbar(node, pos, owners.get(pos) ?? nextOwnerKey(), report, wrappedOwners),
         );
-        return decorations.remove(decorations.find(range.from, range.to)).add(tr.doc, toolbars);
+        decorations = decorations
+          .remove(decorations.find(range.from, range.to))
+          .add(tr.doc, toolbars);
+        if (mappedPrevExpanded.length === 0 && nextExpanded.length === 0) return decorations;
+        return syncMermaidToolbars(
+          decorations,
+          tr.doc,
+          mappedPrevExpanded,
+          nextExpanded,
+          nextOwnerKey,
+          report,
+          wrappedOwners,
+        );
       },
     },
     view(view) {

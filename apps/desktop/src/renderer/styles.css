@@ -719,6 +719,7 @@ body {
  * column on BOTH sides, into the editor's side margin at every pane width, so
  * their inner padding lands their text back on the edge. */
 .dohc-notion-editor > pre,
+.dohc-notion-editor > .dohc-code-block-toolbar,
 .dohc-notion-editor > .dohc-callout,
 .dohc-notion-editor > .dohc-mermaid-preview {
   max-width: none;
@@ -959,7 +960,13 @@ body {
   background: var(--dohc-panel);
   /* 1px border + 15px = one block inset: code text lands on the content edge
    * when the frame extends past the column (see the alignment comment). */
-  padding: 44px calc(var(--dohc-editor-block-inset) - 1px) 14px;
+  padding: 14px calc(var(--dohc-editor-block-inset) - 1px);
+}
+
+.dohc-notion-editor .dohc-code-block-toolbar + pre {
+  border-top: 0;
+  border-top-left-radius: 0;
+  border-top-right-radius: 0;
 }
 
 .dohc-notion-editor pre.dohc-raw-block {
@@ -1247,37 +1254,23 @@ body {
   pointer-events: none;
 }
 
-/* Centered with the same measure as the content column (left 50% +
- * translate, since an absolute widget's static position ignores the
- * column's auto margins). */
+/* In-flow header cap joined directly to the <pre> below it so top-level
+ * toolbars share content-visibility: auto with their blocks instead of
+ * triggering out-of-flow layout across every code block on each keystroke. */
 .dohc-code-block-toolbar {
-  position: absolute;
-  z-index: 2;
-  left: 50%;
-  transform: translateX(-50%);
   display: flex;
-  /* Matches the widened code-block frame (measure + 2 block insets), past
-   * the measure every editor child is capped at. */
-  max-width: none;
-  width: calc(
-    min(var(--dohc-editor-measure), 100% - 2 * var(--dohc-editor-gutter))
-      + 2 * var(--dohc-editor-block-inset)
-  );
   box-sizing: border-box;
   align-items: center;
   justify-content: space-between;
-  border-bottom: 1px solid var(--dohc-line);
-  padding: 7px 10px;
+  margin-top: 0;
+  margin-bottom: 0;
+  border: 1px solid var(--dohc-line);
+  border-radius: 10px 10px 0 0;
+  background: var(--dohc-panel);
+  padding: 7px 9px;
   font-size: 11px;
   font-family: var(--font-mono);
   color: var(--dohc-subtle);
-}
-
-/* The read view draws a code block inside a list. The list, which can skip
- * its layout, is then what this position is measured against in place of the
- * document, and the list is as wide as the reading column. */
-.dohc-notion-editor > :is(ul, ol) .dohc-code-block-toolbar {
-  width: calc(100% + 2 * var(--dohc-editor-block-inset));
 }
 
 .dohc-code-block-toolbar-left {

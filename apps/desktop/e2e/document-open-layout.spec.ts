@@ -332,9 +332,7 @@ test("the editor opens at the place the read view was scrolled to", async () => 
 // nesting that reaches a top-level block's edge. `LAID_OUT` draws them as a
 // note with no skipping does, and nothing may sit anywhere else.
 const LAID_OUT =
-  ".dohc-notion-editor > * { content-visibility: visible !important; contain-intrinsic-size: none !important; }" +
-  // The code toolbar's width in a list, as it is against the document.
-  ".dohc-notion-editor > :is(ul, ol) .dohc-code-block-toolbar { width: calc(min(var(--dohc-editor-measure), 100% - 2 * var(--dohc-editor-gutter)) + 2 * var(--dohc-editor-block-inset)) !important; }";
+  ".dohc-notion-editor > * { content-visibility: visible !important; contain-intrinsic-size: none !important; }";
 
 const FENCE = "```";
 const NESTINGS: Record<string, string> = {

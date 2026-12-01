@@ -227,4 +227,35 @@ describe("codeBlockChrome — Tab indent/outdent and word wrap", () => {
       editor.destroy();
     }
   });
+
+  it("omits the toolbar on a collapsed mermaid fence until the caret enters it", () => {
+    const editor = makeCodeEditor(
+      '<p>lead</p><pre><code class="language-mermaid">graph TD\n  A --&gt; B</code></pre><p>tail</p>',
+    );
+    try {
+      // Caret starts in the lead paragraph, outside the mermaid fence.
+      expect(editor.view.dom.querySelectorAll(".dohc-code-block-toolbar")).toHaveLength(0);
+
+      // Moving the caret into the mermaid fence mounts its toolbar.
+      const mermaidPos = editor.state.doc.child(0).nodeSize;
+      editor.commands.setTextSelection(mermaidPos + 2);
+      expect(editor.view.dom.querySelectorAll(".dohc-code-block-toolbar")).toHaveLength(1);
+
+      // Leaving the fence removes the toolbar again.
+      editor.commands.setTextSelection(1);
+      expect(editor.view.dom.querySelectorAll(".dohc-code-block-toolbar")).toHaveLength(0);
+
+      // Changing a mermaid fence's language while expanded keeps the toolbar mounted.
+      editor.commands.setTextSelection(mermaidPos + 2);
+      const select = editor.view.dom.querySelector<HTMLSelectElement>(
+        ".dohc-code-language-select",
+      )!;
+      select.value = "typescript";
+      select.dispatchEvent(new Event("change", { bubbles: true }));
+      editor.commands.setTextSelection(1);
+      expect(editor.view.dom.querySelectorAll(".dohc-code-block-toolbar")).toHaveLength(1);
+    } finally {
+      editor.destroy();
+    }
+  });
 });
