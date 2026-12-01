@@ -5274,6 +5274,9 @@ const agentMemory = createAgentMemory(() => join(stateDir(), "agent-memory.json"
 const toolThreadStores = { env: process.env };
 const toolName = (tool: AgentTool) => AGENT_TOOLS.find((entry) => entry.id === tool)!.name;
 // A Claude Code or Codex agent's run profile, and the id its thread in this workspace is kept under.
+// Agents removed from Settings, or never saved, hold no thread.
+const savedAgentIds = async () =>
+  new Set(Object.keys((await readCachedUserSettingsFile(stateDir())).settings.agents));
 async function toolThreadAgent(agentId: string, rootPath: string) {
   const agent = (await readCachedUserSettingsFile(stateDir())).settings.agents[agentId];
   const profile = agent?.launch ? launchProfile(agent.launch) : undefined;
@@ -13670,7 +13673,7 @@ function registerIpcHandlers(): void {
     listAgentToolThreads: async ({ tool, titleContains }, { operation }) => ({
       threads: await listToolThreads(tool, operation.workspace.rootPath, toolThreadStores, {
         ...(titleContains ? { titleContains } : {}),
-        held: new Set((await agentMemory.holders()).keys()),
+        held: new Set((await agentMemory.holders(await savedAgentIds())).keys()),
       }),
     }),
     readAgentToolThread: async ({ workspaceId, agentId }, { operation }) => {
@@ -13708,7 +13711,14 @@ function registerIpcHandlers(): void {
         !(await findToolThread(tool, rootPath, threadId, toolThreadStores, true))
       )
         throw new Error(`${toolName(tool)} has no such conversation in this workspace's folder.`);
-      await agentMemory.choose({ workspaceId, agentId, memoryId, sessionId: threadId });
+      await agentMemory.choose({
+        workspaceId,
+        agentId,
+        memoryId,
+        sessionId: threadId,
+        agents: await savedAgentIds(),
+        beforeWrite: () => operation.assertCurrent(),
+      });
     },
   });
 

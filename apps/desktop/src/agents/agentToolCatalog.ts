@@ -239,7 +239,8 @@ export function agentProfileArguments(
         ...repeat,
         "--config",
         "approval_policy=never",
-        ...(memory?.resume ? ["resume", memory.sessionId] : []),
+        // Without --cd, Codex resumes in the folder the conversation last ran in.
+        ...(memory?.resume ? ["--cd", ".", "resume", memory.sessionId] : []),
         ...runArguments,
         ...(readOnly ? ["--ignore-rules"] : []),
         "--skip-git-repo-check",

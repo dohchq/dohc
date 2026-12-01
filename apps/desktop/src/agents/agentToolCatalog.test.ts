@@ -97,6 +97,8 @@ describe("agent launch profiles", () => {
       "exec",
       "--config",
       "approval_policy=never",
+      "--cd",
+      ".",
       "resume",
       thread,
       "--config",

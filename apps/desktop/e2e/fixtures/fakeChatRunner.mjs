@@ -420,7 +420,10 @@ function forgetSession(args) {
       const resume = rest.indexOf("resume");
       session = resume === -1 ? { flag: "new" } : { flag: "resume", sessionId: rest[resume + 1] };
       rest = [...rest.slice(0, kept), "--ephemeral", ...rest.slice(kept + 2)];
-      if (resume !== -1) rest = [...rest.slice(0, resume), ...rest.slice(resume + 2)];
+      // dohc names the folder too, so Codex doesn't go back to the one the conversation last used.
+      if (resume !== -1 && rest[resume - 2] === "--cd" && rest[resume - 1] === ".")
+        rest = [...rest.slice(0, resume - 2), ...rest.slice(resume + 2)];
+      else if (resume !== -1) session = { flag: "resume without --cd" };
     }
   }
   if (session && process.env.FAKE_RUNNER_SESSIONS)

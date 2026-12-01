@@ -1,4 +1,6 @@
+import { realpath as realpathCallback } from "node:fs";
 import { open, readdir, readFile, realpath, stat } from "node:fs/promises";
+import { promisify } from "node:util";
 import { homedir } from "node:os";
 import { isAbsolute, join, resolve } from "node:path";
 
@@ -33,18 +35,25 @@ function toolHome(tool: AgentTool, stores: ToolStores): string | null {
 
 const folded = (path: string) => {
   const plain = resolve(path).replace(/[\\/]+$/u, "");
-  return process.platform === "win32" || process.platform === "darwin"
-    ? plain.toLowerCase()
-    : plain;
+  return process.platform === "win32" ? plain.toLowerCase() : plain;
 };
 
-async function folderForms(rootPath: string): Promise<Set<string>> {
-  const forms = new Set([folded(rootPath)]);
-  await realpath(rootPath).then(
+const realpathNative = promisify(realpathCallback.native);
+
+// A folder as typed, and as the file system names it, which on macOS can
+// differ in case from what was typed.
+async function folderForms(path: string): Promise<Set<string>> {
+  const forms = new Set([folded(path)]);
+  await realpathNative(path).then(
     (real) => forms.add(folded(real)),
     () => undefined,
   );
   return forms;
+}
+
+async function inFolder(forms: Set<string>, path: string): Promise<boolean> {
+  for (const form of await folderForms(path)) if (forms.has(form)) return true;
+  return false;
 }
 
 const oneLine = (text: string) => {
@@ -109,7 +118,7 @@ async function claudeThread(
   const id = path.slice(-42, -6);
   const [{ head, tail }, info] = await Promise.all([edges(path), stat(path)]);
   const first = head.find((entry) => typeof field(entry, "cwd") === "string");
-  if (!first || !forms.has(folded(field(first, "cwd") as string))) return null;
+  if (!first || !(await inFolder(forms, field(first, "cwd") as string))) return null;
   if (startedInTool && field(first, "entrypoint") !== "cli") return null;
   let title: string | null = null;
   for (const entry of [...head, ...tail]) {
@@ -205,12 +214,10 @@ async function codexThread(
   if (field(head[0], "type") !== "session_meta" || field(meta, "id") !== id) return null;
   const cwd = field(meta, "cwd");
   const roots = field(meta, "runtime_workspace_roots") ?? [];
-  if (typeof cwd !== "string" || !forms.has(folded(cwd))) return null;
-  if (
-    !Array.isArray(roots) ||
-    roots.some((root) => typeof root !== "string" || !forms.has(folded(root)))
-  )
-    return null;
+  if (typeof cwd !== "string" || !(await inFolder(forms, cwd))) return null;
+  if (!Array.isArray(roots)) return null;
+  for (const root of roots)
+    if (typeof root !== "string" || !(await inFolder(forms, root))) return null;
   if (
     startedInTool &&
     (field(meta, "source") !== "cli" || field(meta, "thread_source") === "subagent")

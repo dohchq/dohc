@@ -139,8 +139,12 @@ const SETTINGS: DesktopUserSettings = {
   },
 };
 
+const detectTools = bridgeMock.detectAgentTools.getMockImplementation()!;
+const listThreads = bridgeMock.listAgentToolThreads.getMockImplementation()!;
 beforeEach(() => {
   vi.clearAllMocks();
+  bridgeMock.detectAgentTools.mockImplementation(detectTools);
+  bridgeMock.listAgentToolThreads.mockImplementation(listThreads);
   pausedListener = null;
   _listeningListener = null;
   personalListener = null;
@@ -371,6 +375,45 @@ it("names a new agent, picks its color, and keeps a typed name when the choice c
     enabled: true,
     memory: expect.stringMatching(/^[0-9a-f-]{36}$/),
   });
+  expect(bridgeMock.chooseAgentToolThread).not.toHaveBeenCalled();
+});
+
+it("doesn't give a new Codex agent the conversation picked for Claude Code", async () => {
+  const tools = (["claude", "codex"] as const).map((tool) => ({
+    tool,
+    executable: `C:\\Tools\\${tool}.exe`,
+    version: tool === "claude" ? "2.1.316" : "0.98",
+    auth: "signed-in" as const,
+    probe: "detected" as const,
+  }));
+  bridgeMock.detectAgentTools.mockImplementation(async () => ({
+    workingDirectory: "C:\\Work",
+    tools,
+  }));
+  bridgeMock.listAgentToolThreads.mockImplementation(async ({ tool }) => ({
+    threads:
+      tool === "claude"
+        ? [
+            {
+              id: "6f1c2b9e-1d2a-4c3b-8e4f-5a6b7c8d9e01",
+              title: "Trip budget",
+              updatedAt: "2026-11-30T02:00:00.000Z",
+            },
+          ]
+        : [],
+  }));
+
+  const { onSave } = renderList();
+  await openAdd();
+  await within(runsWith("claude")).findByText("Ready");
+  await userEvent.click(runsWith("claude"));
+  await userEvent.click(sheet().getByRole("button", { name: "Next" }));
+  await userEvent.click(await sheet().findByRole("radio", { name: /Trip budget/ }));
+  await userEvent.click(screen.getByTestId("agent-add-back"));
+  await userEvent.click(runsWith("codex"));
+  await userEvent.click(sheet().getByRole("button", { name: "Next" }));
+  await userEvent.click(screen.getByTestId("agent-add-confirm"));
+  await waitFor(() => expect(onSave).toHaveBeenCalled());
   expect(bridgeMock.chooseAgentToolThread).not.toHaveBeenCalled();
 });
 

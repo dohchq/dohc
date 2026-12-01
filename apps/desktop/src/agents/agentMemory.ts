@@ -70,18 +70,21 @@ export interface AgentMemory {
     agentId: string,
     memoryId: string,
   ): Promise<{ sessionId: string; started: boolean; running: boolean } | null>;
-  /** Every session an agent holds, with that agent. */
-  holders(): Promise<Map<string, string>>;
+  /** Every session one of `agents` holds, with that agent. */
+  holders(agents: ReadonlySet<string>): Promise<Map<string, string>>;
   /**
    * Gives the agent this workspace's session: one the person picked, or with
    * null none, so the next message starts one. Refused while a run has the
-   * agent's session here, and for a session another agent holds.
+   * agent's session here, and for a session another of `agents` holds.
+   * `beforeWrite` runs last and can still refuse.
    */
   choose(input: {
     workspaceId: string;
     agentId: string;
     memoryId: string;
     sessionId: string | null;
+    agents: ReadonlySet<string>;
+    beforeWrite: () => void;
   }): Promise<void>;
 }
 
@@ -184,9 +187,16 @@ export function createAgentMemory(
             : null,
         ];
       }),
-    holders: () =>
-      change((memories) => [null, new Map(memories.map((each) => [each.sessionId, each.agentId]))]),
-    choose: ({ workspaceId, agentId, memoryId, sessionId }) =>
+    holders: (agents) =>
+      change((memories) => [
+        null,
+        new Map(
+          memories
+            .filter((each) => agents.has(each.agentId))
+            .map((each) => [each.sessionId, each.agentId]),
+        ),
+      ]),
+    choose: ({ workspaceId, agentId, memoryId, sessionId, agents, beforeWrite }) =>
       change((memories) => {
         const mine = memories.find(
           (each) => each.workspaceId === workspaceId && each.agentId === agentId,
@@ -195,9 +205,13 @@ export function createAgentMemory(
           throw new Error("This agent is working in this workspace. Try again when it finishes.");
         if (
           sessionId !== null &&
-          memories.some((each) => each.sessionId === sessionId && each.agentId !== agentId)
+          memories.some(
+            (each) =>
+              each.sessionId === sessionId && each.agentId !== agentId && agents.has(each.agentId),
+          )
         )
           throw new Error("Another agent already continues this conversation.");
+        beforeWrite();
         const rest = others(memories, workspaceId, agentId);
         return [
           sessionId === null

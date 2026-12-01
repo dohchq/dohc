@@ -11,6 +11,17 @@ const turn = (triggerMessageId: string, memoryId = "memory-1", workspaceId = "tr
   triggerMessageId,
 });
 
+const PICKED = "6f1c2b9e-1d2a-4c3b-8e4f-5a6b7c8d9e0f";
+const SAVED = new Set(["default", "nova"]);
+const pick = (agentId: string, sessionId: string | null) => ({
+  workspaceId: "trip",
+  agentId,
+  memoryId: "memory-1",
+  sessionId,
+  agents: SAVED,
+  beforeWrite: () => undefined,
+});
+
 describe("agent memory", () => {
   it("gives each message to a session once, even after dohc restarts", async () => {
     const path = join(await createTestScratch("dohc-agent-memory-"), "agent-memory.json");
@@ -85,63 +96,56 @@ describe("agent memory", () => {
   it("continues a picked conversation from the first message, and New thread starts one", async () => {
     const path = join(await createTestScratch("dohc-agent-memory-"), "agent-memory.json");
     const memory = createAgentMemory(() => path);
-    const picked = "6f1c2b9e-1d2a-4c3b-8e4f-5a6b7c8d9e0f";
-    await memory.choose({
-      workspaceId: "trip",
-      agentId: "default",
-      memoryId: "memory-1",
-      sessionId: picked,
-    });
+    await memory.choose(pick("default", PICKED));
     await expect(memory.held("trip", "default", "memory-1")).resolves.toEqual({
-      sessionId: picked,
+      sessionId: PICKED,
       started: true,
       running: false,
     });
     await expect(createAgentMemory(() => path).take(turn("message-1"))).resolves.toEqual({
-      sessionId: picked,
+      sessionId: PICKED,
       resume: true,
     });
     const restarted = createAgentMemory(() => path);
-    await restarted.choose({
-      workspaceId: "trip",
-      agentId: "default",
-      memoryId: "memory-1",
-      sessionId: null,
-    });
+    await restarted.choose(pick("default", null));
     await expect(restarted.held("trip", "default", "memory-1")).resolves.toBeNull();
     const fresh = await restarted.take(turn("message-2"));
     expect(fresh).toEqual({ sessionId: expect.any(String), resume: false });
-    expect(fresh!.sessionId).not.toBe(picked);
+    expect(fresh!.sessionId).not.toBe(PICKED);
   });
 
-  it("refuses a conversation another agent continues, and a change while its own run works", async () => {
+  it("refuses a conversation another saved agent continues, and a change while its own run works", async () => {
     const path = join(await createTestScratch("dohc-agent-memory-"), "agent-memory.json");
     const memory = createAgentMemory(() => path);
     const running = await memory.take(turn("message-1"));
-    await expect(
-      memory.choose({
-        workspaceId: "trip",
-        agentId: "nova",
-        memoryId: "memory-1",
-        sessionId: running!.sessionId,
-      }),
-    ).rejects.toThrow("Another agent already continues this conversation.");
-    await expect(
-      memory.choose({
-        workspaceId: "trip",
-        agentId: "default",
-        memoryId: "memory-1",
-        sessionId: null,
-      }),
-    ).rejects.toThrow("This agent is working in this workspace. Try again when it finishes.");
-    await expect(memory.holders()).resolves.toEqual(new Map([[running!.sessionId, "default"]]));
+    await expect(memory.choose(pick("nova", running!.sessionId))).rejects.toThrow(
+      "Another agent already continues this conversation.",
+    );
+    await expect(memory.choose(pick("default", null))).rejects.toThrow(
+      "This agent is working in this workspace. Try again when it finishes.",
+    );
+    await expect(memory.holders(SAVED)).resolves.toEqual(
+      new Map([[running!.sessionId, "default"]]),
+    );
+    // A removed agent holds nothing.
+    await expect(memory.holders(new Set(["nova"]))).resolves.toEqual(new Map());
+    await memory.choose({ ...pick("nova", running!.sessionId), agents: new Set(["nova"]) });
     await memory.finish("trip", "default", running!.sessionId);
-    await memory.choose({
-      workspaceId: "trip",
-      agentId: "default",
-      memoryId: "memory-1",
-      sessionId: null,
-    });
-    await expect(memory.holders()).resolves.toEqual(new Map());
+    await memory.choose(pick("default", null));
+    await expect(memory.holders(SAVED)).resolves.toEqual(new Map([[running!.sessionId, "nova"]]));
+  });
+
+  it("writes nothing when the workspace closed before the change", async () => {
+    const path = join(await createTestScratch("dohc-agent-memory-"), "agent-memory.json");
+    const memory = createAgentMemory(() => path);
+    await expect(
+      memory.choose({
+        ...pick("default", PICKED),
+        beforeWrite: () => {
+          throw new Error("closed");
+        },
+      }),
+    ).rejects.toThrow("closed");
+    await expect(memory.held("trip", "default", "memory-1")).resolves.toBeNull();
   });
 });

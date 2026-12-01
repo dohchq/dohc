@@ -266,7 +266,12 @@ export function AddAgentSheet(props: {
   }, []);
   const startIds = useRef(new Map<string, string>());
   // A Claude Code or Codex conversation to continue, or null for a new thread.
-  const [toolThread, setToolThread] = useState<ToolThreadChoice | null>(null);
+  // Kept with its tool, so another tool's choice never carries over.
+  const [pickedThread, setPickedThread] = useState<{
+    tool: RunsWith;
+    thread: ToolThreadChoice;
+  } | null>(null);
+  const toolThread = pickedThread?.tool === choice ? pickedThread.thread : null;
   const [memory] = useState(() => crypto.randomUUID());
   const named =
     choice === "t3-code" ? thread : choice === "claude" || choice === "codex" ? toolThread : null;
@@ -611,7 +616,7 @@ export function AddAgentSheet(props: {
           workspaceId={props.workspaceId}
           tool={tool}
           picked={toolThread}
-          onPick={setToolThread}
+          onPick={(thread) => setPickedThread(thread ? { tool, thread } : null)}
           newTitle={name.trim()}
           searchId={THREAD_SEARCH_ID}
         />
