@@ -7,6 +7,8 @@ import {
   type ChatDecisionRecord,
   type ChatMessageRecord,
 } from "../../ipc/bridgeContract";
+import { agentIdsToWake } from "../../settings/userSettings";
+import { parseChatMarkdown } from "./chatMarkdownParse";
 import { message } from "./ChatsView.testHarness";
 import {
   MultiPollDock,
@@ -160,6 +162,74 @@ describe("formatBatchPollReply", () => {
     expect(
       codeRanges(formatted!.body).some(([start, end]) => start <= mentionAt && mentionAt < end),
     ).toBe(true);
+  });
+
+  it("closes an unmatched fence before later answers so later mentions still wake agents", () => {
+    const polls = [
+      pollItem("q1", "1. Snippet?", ["A", "B"]),
+      pollItem("q2", "2. Follow-up?", ["Yes", "No"]),
+    ];
+    const drafts = new Map<string, BatchPollDraft>([
+      ["q1", { mode: "other", text: "~~~\n@Codex" }],
+      ["q2", { mode: "other", text: "Ask @Nova" }],
+    ]);
+    const formatted = formatBatchPollReply(polls, drafts);
+    expect(formatted?.body).toBe("1.\n   ~~~\n   @Codex\n   ~~~\n\n2. Ask @Nova");
+    const settings = {
+      agents: {
+        nova: {
+          name: "Nova",
+          hue: "indigo" as const,
+          launch: { command: "echo" },
+          changesFiles: true,
+          enabled: true,
+          timeoutMinutes: 30,
+        },
+        codex: {
+          name: "Codex",
+          hue: "amber" as const,
+          launch: { command: "echo" },
+          changesFiles: true,
+          enabled: true,
+          timeoutMinutes: 30,
+        },
+      },
+    };
+    expect(agentIdsToWake(settings, formatted!.body, null)).toEqual(["nova"]);
+  });
+
+  it("indents fenced answers by the full numbered prefix width so item 10 keeps its code block inside the list item", () => {
+    const polls = Array.from({ length: 10 }, (_, index) =>
+      pollItem(`q${index + 1}`, `${index + 1}. Question?`, ["Yes", "No"]),
+    );
+    const drafts = new Map<string, BatchPollDraft>([
+      ["q10", { mode: "other", text: "~~~\n @Nova\n ~~~" }],
+    ]);
+    const formatted = formatBatchPollReply(polls, drafts);
+    expect(formatted?.body).toBe("10.\n    ~~~\n     @Nova\n     ~~~");
+    const parsed = parseChatMarkdown(formatted!.body, []);
+    const topElements = parsed.tree.children.filter((node) => node.type === "element");
+    expect(topElements.map((node) => node.tagName)).toEqual(["ol"]);
+    const listItem = topElements[0]!.children.find(
+      (node) => node.type === "element" && node.tagName === "li",
+    );
+    expect(
+      listItem?.type === "element" &&
+        listItem.children.some((node) => node.type === "element" && node.tagName === "pre"),
+    ).toBe(true);
+    const settings = {
+      agents: {
+        nova: {
+          name: "Nova",
+          hue: "indigo" as const,
+          launch: { command: "echo" },
+          changesFiles: true,
+          enabled: true,
+          timeoutMinutes: 30,
+        },
+      },
+    };
+    expect(agentIdsToWake(settings, formatted!.body, null)).toEqual([]);
   });
 });
 

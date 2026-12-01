@@ -157,11 +157,33 @@ export function nextUnansweredPollId(
   return null;
 }
 
-const indentLines = (text: string) =>
-  text
+const FENCE_RE = /^[ \t]*(`{3,}|~{3,})/;
+
+const indentLines = (text: string, width: number) => {
+  const pad = " ".repeat(width);
+  return text
     .split("\n")
-    .map((line) => (line.length > 0 ? `   ${line}` : ""))
+    .map((line) => (line.length > 0 ? `${pad}${line}` : ""))
     .join("\n");
+};
+
+function closeUnmatchedFence(text: string): string {
+  let open: { char: string; len: number } | null = null;
+  for (const line of text.split("\n")) {
+    const marker = FENCE_RE.exec(line)?.[1];
+    if (!open) {
+      if (marker) open = { char: marker[0]!, len: marker.length };
+    } else if (
+      marker &&
+      marker[0] === open.char &&
+      marker.length >= open.len &&
+      line.trim() === marker
+    ) {
+      open = null;
+    }
+  }
+  return open ? `${text}\n${open.char.repeat(open.len)}` : text;
+}
 
 export function formatBatchPollReply(
   polls: readonly BatchPollItem[],
@@ -179,13 +201,16 @@ export function formatBatchPollReply(
     if (!isBatchDraftAnswered(draft) || !draft) continue;
     const note = draft.text.trim();
     const prefix = single ? "" : `${index + 1}. `;
+    const formattedNote = single ? note : closeUnmatchedFence(note);
     if (draft.mode === "option" && draft.option) {
       resolves.push({ messageId: poll.message.id, chosenOption: draft.option });
       if (note) {
         userNotes.push(note);
         hasMultiLine = true;
         entries.push(
-          single ? `${draft.option}\n\n${note}` : `${prefix}${draft.option}\n${indentLines(note)}`,
+          single
+            ? `${draft.option}\n\n${note}`
+            : `${prefix}${draft.option}\n${indentLines(formattedNote, prefix.length)}`,
         );
       } else {
         entries.push(`${prefix}${draft.option}`);
@@ -193,16 +218,16 @@ export function formatBatchPollReply(
     } else if (note) {
       resolves.push({ messageId: poll.message.id });
       userNotes.push(note);
-      const [first, ...rest] = note.split("\n");
-      const startsWithFence = /^(?:`{3,}|~{3,})/.test(first!);
-      if (note.includes("\n") || startsWithFence) hasMultiLine = true;
+      const [first, ...rest] = formattedNote.split("\n");
+      const startsWithFence = FENCE_RE.test(first!);
+      if (formattedNote.includes("\n") || startsWithFence) hasMultiLine = true;
       entries.push(
         single
           ? note
           : startsWithFence
-            ? `${index + 1}.\n${indentLines(note)}`
+            ? `${index + 1}.\n${indentLines(formattedNote, prefix.length)}`
             : rest.length > 0
-              ? `${prefix}${first}\n${indentLines(rest.join("\n"))}`
+              ? `${prefix}${first}\n${indentLines(rest.join("\n"), prefix.length)}`
               : `${prefix}${first}`,
       );
     }
