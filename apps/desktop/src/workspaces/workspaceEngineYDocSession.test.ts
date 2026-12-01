@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { copyFile, mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -132,6 +133,8 @@ let busyOutsideCapture: {
   flushes: number;
   hideDeferredWrite?: boolean;
 } | null = null;
+let outsideTake: "taken" | "kept" | null = null;
+let outsideTaken = 0;
 let versioned: VersionedLoopbackEngine;
 let ydoc: YdocLoopbackEngine;
 // The daemon's disk side: ingests the folder on `capture.flush`, rewrites it
@@ -156,6 +159,17 @@ function daemonSessions(): EngineWorkspaceSessions {
     async sendRequest(request: Request): Promise<Response> {
       if (root !== fixtureRoot) throw transportLost();
       requests.push(request);
+      if (outsideTake && request.method === "ydoc.takeOutsideChange") {
+        const text = await readFile(join(fixtureRoot, PATH));
+        return {
+          id: request.id,
+          result: {
+            status: outsideTake,
+            fileSha256:
+              outsideTake === "taken" ? createHash("sha256").update(text).digest("hex") : null,
+          },
+        };
+      }
       if (busyOutsideCapture && request.method === "watcher.status") {
         const ready = daemonCaptureLifecycleAnswer(request)!;
         return {
@@ -393,6 +407,8 @@ beforeEach(async () => {
   captureErrors = errors;
   onCaptureError = (context) => errors.push(context);
   busyOutsideCapture = null;
+  outsideTake = null;
+  outsideTaken = 0;
   recordUpdateDelayMs = 0;
   versioned = new VersionedLoopbackEngine();
   versioned.seedTextFile({
@@ -425,6 +441,7 @@ beforeEach(async () => {
     attachmentId: ATTACHMENT_ID,
     rustEngineSessions: sessions,
     onError: onCaptureError,
+    onOutsideChangeTaken: () => (outsideTaken += 1),
   });
 });
 
@@ -965,6 +982,38 @@ it("reopens a note that changed outside dohc once a busy capture records the cha
   expect(captureErrors).toEqual([]);
   await reopened.close();
 });
+
+it.each(["taken", "kept"] as const)(
+  "asks about an outside write to an open note only when the note keeps it: %s",
+  async (answer) => {
+    outsideTake = answer;
+    const onChangedOutside = vi.fn<(unsaved: boolean) => void>();
+    const session = await capture.openYDocSession({
+      path: PATH,
+      onRemoteUpdate() {},
+      onChangedOutside,
+    });
+    try {
+      await writeFile(join(root, PATH), "# Solo\n\nAn agent's edit.\n", "utf8");
+      capture.noteWriteDeferred(PATH);
+      if (answer === "kept") {
+        await vi.waitFor(() => expect(onChangedOutside).toHaveBeenCalledExactlyOnceWith(false));
+        capture.noteWriteDeferred(PATH);
+      } else {
+        await vi.waitFor(() => expect(outsideTaken).toBe(1));
+        await writeFile(join(root, PATH), "# Solo\n\nA second agent edit.\n", "utf8");
+        await vi.waitFor(() => {
+          capture.noteWriteDeferred(PATH);
+          expect(outsideTaken).toBe(2);
+        });
+        expect(onChangedOutside).not.toHaveBeenCalled();
+      }
+      expect(methodCount("ydoc.takeOutsideChange")).toBe(answer === "kept" ? 1 : 2);
+    } finally {
+      await session.close().catch(() => undefined);
+    }
+  },
+);
 
 it("reports a replaced note before the import's watcher lists the outside write", async () => {
   claimedLineage = true;

@@ -1,4 +1,8 @@
-import type { HeldNoteChangeInput, HeldNoteChangeResult } from "@dohc/workspace-engine-client";
+import type {
+  HeldNoteChangeInput,
+  HeldNoteChangeResult,
+  OutsideChangeTakeResult,
+} from "@dohc/workspace-engine-client";
 import type { HistoryCursor, HistoryMomentMetadata } from "@dohc/workspace-engine-client";
 import {
   isCaptureRecoveryOrigin,
@@ -212,6 +216,8 @@ export type CaptureVersionedTextStore = VersionedTextStore & {
   // Old versions of files kept on a drive that cannot tell dohc whether a
   // program still has one open, and the step that deletes listed ones.
   heldNoteChange(input: HeldNoteChangeInput): Promise<HeldNoteChangeResult>;
+  // Takes an owner live note's outside save into the note when its text was dohc's last write.
+  takeOutsideChange?(path: string): Promise<OutsideChangeTakeResult>;
   listRetainedCopies(): Promise<RetainedCopiesListResult>;
   deleteRetainedCopies(copies: readonly RetainedCopy[]): Promise<RetainedCopiesDeleteResult>;
   setCaptureAuthor?(author: Extract<MomentWriteAuthor, { kind: "agent" }> | null): Promise<void>;
@@ -1602,6 +1608,10 @@ export function createCaptureLiveStores(
 
     async heldNoteChange(input) {
       return await runMutation(async (adapter) => await adapter.heldNoteChange(input));
+    },
+
+    async takeOutsideChange(path) {
+      return await runMutation(async (adapter) => await adapter.takeOutsideChange(path));
     },
 
     async listRetainedCopies() {

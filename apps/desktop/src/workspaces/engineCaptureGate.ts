@@ -31,6 +31,7 @@ export function captureForWorkspace(
     | "retireTypingCheckpoint"
     | "waitForTypingRecovery"
     | "aroundVersionSwitch"
+    | "onOutsideChangeTaken"
   > = {},
 ): WorkspaceCaptureDecision {
   // A shared view never gets a recorder: it is fed exclusively by
