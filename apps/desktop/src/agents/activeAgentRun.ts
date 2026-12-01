@@ -7,7 +7,6 @@ export interface ActiveAgentRun {
   // Set when dohc dispatched the run. The runner self-test holds the slot to
   // check the runner starts; it is not agent work.
   dispatch?: AgentRunDispatch;
-  // Originating chat thread when a chat message woke the agent.
   threadId?: string;
 }
 

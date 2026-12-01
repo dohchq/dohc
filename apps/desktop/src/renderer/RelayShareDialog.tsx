@@ -211,7 +211,6 @@ export function RelayShareDialog(props: {
   workspaceId: string;
   target: RelayShareTarget;
   onClose: () => void;
-  // Held by the shell while sync or sign-in setup runs so Share can resume.
   onStartSetup?: () => void;
   // Ending a link or a person's access: the shell shows the notice and its Undo.
   shareRemovals?: ShareRemovalNotices;

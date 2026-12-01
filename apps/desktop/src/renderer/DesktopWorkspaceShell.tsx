@@ -3605,7 +3605,6 @@ function WorkspaceShell(props: {
     liveSessionsGenerationRef.current.generation = next;
     if (previous !== next) observeLiveSessions(workspaceId, next, previous !== null);
   }, [captureDecidedFor, syncStatus, workspaceId]);
-  // The Agent running notice follows main's live run slot.
   const agentRunState = useAgentRunState(workspaceId, workspaceIsReady, (error, retry) =>
     reportLaneFailure("dohc could not refresh agent runs.", error, retry),
   );
@@ -8549,7 +8548,6 @@ function WorkspaceShell(props: {
   // What Copy details copies, shown on request so a person can read what
   // they are about to paste. One string for both, so they never differ.
   const [storeDetailsOpen, setStoreDetailsOpen] = useState(false);
-  // A switch leaves the other workspace's disclosure, pending share, and app review return behind.
   useEffect(() => {
     setStoreDetailsOpen(false);
     cancelPendingShare();

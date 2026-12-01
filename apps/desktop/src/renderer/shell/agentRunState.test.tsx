@@ -56,7 +56,6 @@ it("reads once, then changes only on pushes, with no timer", async () => {
   push({ workspaceId: "ws-a", revision: 1, active: true, run });
   const firstSnapshot = result.current;
   expect(firstSnapshot).toEqual({ active: true, run });
-  // Identical payload keeps snapshot identity stable for useSyncExternalStore.
   push({ workspaceId: "ws-a", revision: 2, active: true, run: { ...run } });
   expect(result.current).toBe(firstSnapshot);
   await act(async () => {
