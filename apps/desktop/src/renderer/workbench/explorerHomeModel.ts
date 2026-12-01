@@ -367,12 +367,12 @@ function unavailableWords(
   };
 }
 
-export type CollectionGroupingApp = Pick<
+type CollectionGroupingApp = Pick<
   SitePackageInfo,
   "root" | "title" | "authority" | "declaredCollections"
 >;
 
-export type CollectionGrouping = {
+type CollectionGrouping = {
   groupBy: CollectionsGroupBy;
   apps: readonly CollectionGroupingApp[];
   collapsedGroups: ReadonlySet<string>;
@@ -433,8 +433,11 @@ export function collectionRows(
   if (workspaceApps.length === 0) return flat();
 
   const explicitApps = new Map<string, CollectionGroupingApp[]>();
-  const index = (key: string, app: CollectionGroupingApp) =>
-    explicitApps.set(key, [...(explicitApps.get(key) ?? []), app]);
+  const index = (key: string, app: CollectionGroupingApp) => {
+    const list = explicitApps.get(key);
+    if (!list) explicitApps.set(key, [app]);
+    else if (!list.some((existing) => existing.root === app.root)) list.push(app);
+  };
   for (const app of workspaceApps) {
     for (const p of app.declaredCollections?.datasetPaths ?? []) index(`dataset:${p}`, app);
     for (const p of app.declaredCollections?.collectionPaths ?? []) index(`folder:${p}`, app);
@@ -453,7 +456,7 @@ export function collectionRows(
   for (const item of items) {
     const matched = item.path === null ? undefined : explicitApps.get(`${item.kind}:${item.path}`);
     if (matched) {
-      for (const app of new Map(matched.map((a) => [a.root, a])).values()) put(app, item);
+      for (const app of matched) put(app, item);
       continue;
     }
     const colocated = item.path

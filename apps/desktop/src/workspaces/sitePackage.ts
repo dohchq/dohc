@@ -5,6 +5,7 @@ import {
   needsBuiltArtifact,
   parseDohcSiteConfig,
   presentBuildOutput,
+  sameFsEntry,
   type SiteDiagnostic,
   type SitePackageManager,
   type SiteScripts,
@@ -12,13 +13,13 @@ import {
   type WorkspaceSiteSource,
 } from "@dohc/workspace-core";
 import { MAX_SHARE_PATH_CHARS } from "@dohc/security-contract";
-import { APP_DATASET_MAX_BINDINGS } from "@dohc/security-contract/dataset";
 import * as acorn from "acorn";
 import { createHash } from "node:crypto";
-import { lstat, readFile, stat } from "node:fs/promises";
+import { lstat, open, readFile, stat } from "node:fs/promises";
 import { join, posix } from "node:path";
 import { parse as parseHtml } from "parse5";
 import type { ListWorkspaceFilesResult, WorkspaceFileEntry } from "../ipc/bridgeContract";
+import { readFileHandleExact } from "./boundedFileRead";
 import { parseAppPublicationDeclaration } from "./ownerAppPublication";
 import {
   assertLoopbackOnlyDevServerCommand,
@@ -3362,7 +3363,6 @@ function configuredServerCommand(command: string, configPath: string): string | 
 }
 
 const MAX_APP_MANIFEST_BYTES = 64 * 1024;
-const MAX_DECLARED_COLLECTION_PATH_CHARS = 4096;
 
 async function declaredCollectionsForSite(
   rootPath: string,
@@ -3376,9 +3376,9 @@ async function declaredCollectionsForSite(
   if (!sourceFiles.includes(manifestPath)) return undefined;
   try {
     const absolute = join(rootPath, manifestPath);
-    const info = await lstat(absolute);
-    if (!info.isFile() || info.isSymbolicLink() || info.size > MAX_APP_MANIFEST_BYTES)
-      return undefined;
+    const leaf = await lstat(absolute, { bigint: true });
+    if (!leaf.isFile() || leaf.size > BigInt(MAX_APP_MANIFEST_BYTES)) return undefined;
+    // "write" access refuses symlinks into both .dohc/ and shared-with-me/.
     const resolved = await assertResolvedWorkspacePath({
       rootPath,
       absolutePath: absolute,
@@ -3386,24 +3386,26 @@ async function declaredCollectionsForSite(
       label: "App manifest",
       access: "write",
     });
-    const bytes = await readFile(resolved.resolvedAbsolute);
-    if (bytes.byteLength > MAX_APP_MANIFEST_BYTES) return undefined;
+    const handle = await open(resolved.resolvedAbsolute, "r");
+    let bytes: Buffer;
+    try {
+      const opened = await handle.stat({ bigint: true });
+      if (!opened.isFile() || sameFsEntry(leaf, opened) !== "same") return undefined;
+      bytes = (await readFileHandleExact(handle, MAX_APP_MANIFEST_BYTES)).bytes;
+    } finally {
+      await handle.close();
+    }
     const declared = parseAppPublicationDeclaration(bytes, root, { folder: sourceFiles });
-    const okPath = (path: string) =>
-      path.length > 0 &&
-      path.length <= MAX_DECLARED_COLLECTION_PATH_CHARS &&
-      !isSharedWithMePath(path);
     const datasetPaths = [
       ...new Set([
         ...(declared.dataset ? [declared.dataset.datasetPath] : []),
         ...(declared.datasets ?? []).map((entry) => entry.reference.datasetPath),
       ]),
     ]
-      .filter(okPath)
-      .sort()
-      .slice(0, APP_DATASET_MAX_BINDINGS);
+      .filter((path) => !isSharedWithMePath(path))
+      .sort();
     const cp = declared.collection?.collectionPath;
-    const collectionPaths = cp && cp !== "." && okPath(cp) ? [cp] : [];
+    const collectionPaths = cp && cp !== "." && !isSharedWithMePath(cp) ? [cp] : [];
     return datasetPaths.length > 0 || collectionPaths.length > 0
       ? { datasetPaths, collectionPaths }
       : undefined;
@@ -3665,14 +3667,13 @@ export async function getDetectedSitePackage(
   site: WorkspaceSite,
   files: WorkspaceFileEntry[],
   effectiveMode?: SitePackageInfo["configuredPreviewMode"],
-  options?: { skipDeclaredCollections?: boolean },
 ): Promise<SitePackageInfo> {
   const mapped = await mapWorkspaceSite(
     rootPath,
     site,
     files,
     await configuredScriptsForSite(rootPath, site),
-    options,
+    { skipDeclaredCollections: true },
   );
   if (effectiveMode === undefined) return mapped;
   const { shareManifest: _previous, ...info } = mapped;

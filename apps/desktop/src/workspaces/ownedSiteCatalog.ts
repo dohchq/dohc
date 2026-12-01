@@ -77,9 +77,7 @@ export function createOwnedSiteCatalog<
       if (!selected || (!selected.root && path.startsWith(".dohc/"))) return null;
       // The selected app's complete source inventory is part of its result.
       const inventory = await lookup.listFiles({ path: selected.root || "." });
-      return getDetectedSitePackage(workspace.rootPath, selected, inventory.files, effectiveMode, {
-        skipDeclaredCollections: true,
-      });
+      return getDetectedSitePackage(workspace.rootPath, selected, inventory.files, effectiveMode);
     },
   };
 }

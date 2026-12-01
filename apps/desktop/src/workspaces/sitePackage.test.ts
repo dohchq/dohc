@@ -4069,6 +4069,18 @@ describe("declaredCollections on SitePackageInfo", () => {
       /* Symlink creation may require privilege on Windows. */
     }
 
+    await mkdir(join(root, "huge"), { recursive: true });
+    await writeFile(join(root, "huge", "index.tsx"), "export default () => null;\n");
+    await writeFile(
+      join(root, "huge", "app.publish.json"),
+      JSON.stringify({
+        version: 1,
+        entryPath: "index.tsx",
+        dataset: { kind: "dataset", datasetPath: "huge/dataset.json", operations: ["list"] },
+        pad: "x".repeat(65 * 1024),
+      }),
+    );
+
     const sites = await listSitePackages(root);
     expect(() => ListSitesResult.parse({ sites })).not.toThrow();
     expect(sites.find((s) => s.root === "broken")?.declaredCollections).toBeUndefined();
@@ -4079,8 +4091,39 @@ describe("declaredCollections on SitePackageInfo", () => {
       datasetPaths: ["valid/dataset.json"],
       collectionPaths: [],
     });
+    expect(sites.find((s) => s.root === "huge")?.declaredCollections).toBeUndefined();
     if (linkedManifest) {
-      expect(sites.find((s) => s.root === "linked")?.declaredCollections).toBeUndefined();
+      // Pass a listing that still includes linked/app.publish.json so the catalog's own
+      // handle guard is exercised even though listFiles() already omits symlinks.
+      const listedWithSymlink = await listKnownSitePackages(root, {
+        files: [
+          { path: "linked/index.tsx", kind: "file" },
+          { path: "linked/app.publish.json", kind: "file" },
+        ],
+      });
+      expect(
+        listedWithSymlink.find((s) => s.root === "linked")?.declaredCollections,
+      ).toBeUndefined();
+    }
+
+    // Root-level workspace app (".") resolves its declared dataset binding too.
+    const rootAppDir = await createTestScratch("dohc-root-app-declared-");
+    try {
+      await writeFile(join(rootAppDir, "index.tsx"), "export default () => null;\n");
+      await writeFile(
+        join(rootAppDir, "app.publish.json"),
+        JSON.stringify({
+          entryPath: "index.tsx",
+          dataset: { kind: "dataset", datasetPath: "tasks/dataset.json", operations: ["list"] },
+        }),
+      );
+      const rootSites = await listSitePackages(rootAppDir);
+      expect(rootSites.find((s) => s.root === ".")?.declaredCollections).toEqual({
+        datasetPaths: ["tasks/dataset.json"],
+        collectionPaths: [],
+      });
+    } finally {
+      await rm(rootAppDir, { recursive: true, force: true });
     }
 
     const reads = createOwnedWorkspaceReadPort({
