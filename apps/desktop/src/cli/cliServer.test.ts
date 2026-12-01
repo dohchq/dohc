@@ -884,6 +884,7 @@ describe("CLI socket server", () => {
         const dependencies = {
           workspace: { workspaceId: WORKSPACE_ID },
           signalChatWrite: chatWriteSignals.signalChatWrite,
+          notifyRenderer: vi.fn(),
           syncedNotePaths,
           backgroundLiveStart: { note: vi.fn(), retry: vi.fn() },
           noticeStore: () => ({ sync: vi.fn() }),

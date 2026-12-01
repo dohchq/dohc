@@ -10,7 +10,6 @@ function RailGlyph(props: { Icon: LucideIcon }) {
   return <props.Icon size={18} strokeWidth={1.9} aria-hidden />;
 }
 
-// Compact count pill for rail icons (Chats, Notices); the button's aria-label holds the exact count.
 export function RailCountBadge(props: { count: number; testId?: string }) {
   if (props.count <= 0) return null;
   return (

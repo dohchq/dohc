@@ -1114,20 +1114,26 @@ describe("sidebar Chats unread badge", () => {
     expect(screen.getByTestId("activity-chats").getAttribute("aria-label")).toBe("Chats, 3 unread");
 
     const callsBeforeSave = bridge.listChatUnread.mock.calls.length;
-    await act(async () =>
-      bridge.emitWorkspaceActivity({ workspaceId: WORKSPACE.workspaceId, paths: ["notes.md"] }),
-    );
+    await act(async () => {
+      bridge.emitWorkspaceActivity({ workspaceId: WORKSPACE.workspaceId, paths: ["notes.md"] });
+      // Synced-workspace file saves also emit a pathless sync-status event without chatChanged.
+      bridge.emitWorkspaceActivity({ workspaceId: WORKSPACE.workspaceId });
+    });
     expect(bridge.listChatUnread).toHaveBeenCalledTimes(callsBeforeSave);
 
     unread = [{ channelId: "general", kind: "channel", unreadCount: 12 }];
-    await act(async () => bridge.emitWorkspaceActivity({ workspaceId: WORKSPACE.workspaceId }));
+    await act(async () =>
+      bridge.emitWorkspaceActivity({ workspaceId: WORKSPACE.workspaceId, chatChanged: true }),
+    );
     await waitFor(() => expect(screen.getByTestId("activity-chats-count").textContent).toBe("9+"));
     expect(screen.getByTestId("activity-chats").getAttribute("aria-label")).toBe(
       "Chats, 12 unread",
     );
 
     unread = [];
-    await act(async () => bridge.emitWorkspaceActivity({ workspaceId: WORKSPACE.workspaceId }));
+    await act(async () =>
+      bridge.emitWorkspaceActivity({ workspaceId: WORKSPACE.workspaceId, chatChanged: true }),
+    );
     await waitFor(() => expect(screen.queryByTestId("activity-chats-count")).toBeNull());
     expect(screen.getByTestId("activity-chats").getAttribute("aria-label")).toBe("Chats");
   });

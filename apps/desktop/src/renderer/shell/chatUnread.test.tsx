@@ -2,7 +2,8 @@
 import { act, cleanup, render, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { deferred } from "../../testing/deferred";
-import { countActiveChatUnreads, type ChatUnreadRow } from "../workbench/agentChat";
+import type { ChatUnreadRow } from "../../ipc/bridgeContract";
+import { countActiveChatUnreads } from "../workbench/agentChat";
 import { WorkspaceSessionProvider } from "../workspace/workspaceSession";
 import { ChatUnreadWatcher } from "./chatUnread";
 
@@ -139,6 +140,52 @@ describe("ChatUnreadWatcher", () => {
         chats: [{ channelId: "general", kind: "channel", unreadCount: 1 }],
       }),
     );
+  });
+
+  it("keeps one read in flight across rapid disable/enable toggles and queues one trailing refresh", async () => {
+    const answers: Array<ReturnType<typeof deferred<{ chats: ChatUnreadRow[] }>>> = [];
+    const listChatUnread = vi.fn(() => {
+      const next = deferred<{ chats: ChatUnreadRow[] }>();
+      answers.push(next);
+      return next.promise;
+    });
+    vi.stubGlobal("dohcDesktop", { listChatUnread });
+    const triggerRef = { current: () => undefined };
+    const onUnread = vi.fn();
+    const view = renderWatcher({ workspaceId: "ws", enabled: true, triggerRef, onUnread });
+    expect(listChatUnread).toHaveBeenCalledTimes(1);
+
+    // Toggling off and back on while request #1 is unresolved must NOT start request #2 concurrently.
+    view.rerender(
+      <WorkspaceSessionProvider workspaceId="ws">
+        <ChatUnreadWatcher
+          workspaceId="ws"
+          enabled={false}
+          triggerRef={triggerRef}
+          onUnread={onUnread}
+        />
+      </WorkspaceSessionProvider>,
+    );
+    view.rerender(
+      <WorkspaceSessionProvider workspaceId="ws">
+        <ChatUnreadWatcher workspaceId="ws" enabled triggerRef={triggerRef} onUnread={onUnread} />
+      </WorkspaceSessionProvider>,
+    );
+    expect(listChatUnread).toHaveBeenCalledTimes(1);
+
+    // Once request #1 finishes, its stale answer drops and one fresh read starts.
+    await act(async () =>
+      answers[0]!.resolve({ chats: [{ channelId: "general", kind: "channel", unreadCount: 9 }] }),
+    );
+    expect(onUnread).not.toHaveBeenCalled();
+    expect(listChatUnread).toHaveBeenCalledTimes(2);
+    await act(async () =>
+      answers[1]!.resolve({ chats: [{ channelId: "general", kind: "channel", unreadCount: 2 }] }),
+    );
+    expect(onUnread).toHaveBeenCalledExactlyOnceWith({
+      workspaceId: "ws",
+      chats: [{ channelId: "general", kind: "channel", unreadCount: 2 }],
+    });
   });
 });
 

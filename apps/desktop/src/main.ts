@@ -3857,7 +3857,10 @@ function engineForWorkspace(
     // the periodic worker remains only a crash/retry backstop.
     afterSuccessfulPull: ({ recovered, applied }) => {
       // Waits rerun their inbox query, so only a pull that brought ops wakes them.
-      if (applied) signalChatWrite(workspace.workspaceId);
+      if (applied) {
+        signalChatWrite(workspace.workspaceId);
+        notifyRenderer({ workspaceId: workspace.workspaceId, chatChanged: true });
+      }
       backgroundLiveStart.retry(workspace.workspaceId);
       // A deferred wake's message or decision may have arrived. An empty pull brought nothing to wait for.
       void chatWakes.pulled({ applied, recovered });
@@ -5347,7 +5350,7 @@ const chatDispatchService = createChatDispatchService({
   },
   onMessagePosted: (workspace, threadId) => {
     withWorkspaceAttachment(workspace, () => {
-      notifyRenderer({ workspaceId: workspace.workspaceId });
+      notifyRenderer({ workspaceId: workspace.workspaceId, chatChanged: true });
       queueChatBookmarkProjection(workspace.workspaceId);
       activity.queueCloudSync(workspace.workspaceId);
       void withWorkspaceAttachmentAsync(workspace, () =>
@@ -8352,7 +8355,7 @@ const chatWrites = createChatWrites({
   scanChatDispatch: (workspaceId) => chatDispatchService.scanWorkspace(workspaceId),
   betweenDispatchScans: (workspaceId, write) =>
     chatDispatchService.betweenScans(workspaceId, write),
-  notifyRenderer: (workspaceId) => notifyRenderer({ workspaceId }),
+  notifyRenderer: (workspaceId) => notifyRenderer({ workspaceId, chatChanged: true }),
   currentPathOf: async (workspaceId, objectId) => {
     const workspace = findWorkspace(workspaceId);
     if (!workspace) return null;
@@ -9545,7 +9548,10 @@ function createShareViewFilesForOperation(operation: DesktopWorkspaceOperation):
           recordChangedPaths: input.recordChangedPaths,
         });
       // A waiting New group hears of chat the pull brought.
-      if (pulled.applied > 0) signalChatWrite(target.workspaceId);
+      if (pulled.applied > 0) {
+        signalChatWrite(target.workspaceId);
+        notifyRenderer({ workspaceId: target.workspaceId, chatChanged: true });
+      }
       // Each pull of a joined workspace also sends any post a failed send
       // left in its store. A refusal or outage keeps the post queued and
       // never fails the pull.
@@ -10652,7 +10658,7 @@ const syncPauseReopen: SyncPauseReopen = {
   closeRelay: (workspace) => closeRelayTransportWorkspace(workspace),
   openActivity: (workspace) => activity.open(workspace),
   collectionsWaiting: (workspace) => activity.readCollectionsWaiting(workspace),
-  notify: (workspaceId) => notifyRenderer({ workspaceId }),
+  notify: (workspaceId) => notifyRenderer({ workspaceId, chatChanged: true }),
 };
 
 const stopWorkspaceSync = createWorkspaceSyncStop({

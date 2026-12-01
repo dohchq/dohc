@@ -269,7 +269,10 @@ describe("desktop shared-channel pass composition", () => {
       changed: true,
       failed: false,
     });
-    expect(h.notify).toHaveBeenCalledExactlyOnceWith({ workspaceId: "workspace" });
+    expect(h.notify).toHaveBeenCalledExactlyOnceWith({
+      workspaceId: "workspace",
+      chatChanged: true,
+    });
     expect(h.project).toHaveBeenCalledExactlyOnceWith("workspace");
   });
 
@@ -329,7 +332,7 @@ describe("desktop shared-channel pass composition", () => {
     await expect(h.rendererPass()).resolves.toBe(0);
     expect(h.workspace.sharedChannels?.[0]?.access).toBe("read-only");
     expect(h.write).toHaveBeenCalledOnce();
-    expect(h.notify).toHaveBeenCalledWith({ workspaceId: "workspace" });
+    expect(h.notify).toHaveBeenCalledWith({ workspaceId: "workspace", chatChanged: true });
     expect(h.project).toHaveBeenCalledWith("workspace");
   });
 

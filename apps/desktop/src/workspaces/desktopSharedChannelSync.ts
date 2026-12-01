@@ -70,7 +70,7 @@ export function createDesktopSharedChannelSync<
     workspaceId: string,
     update: (channels: readonly JoinedSharedChannel[]) => readonly JoinedSharedChannel[],
   ): Promise<void>;
-  notifyRenderer(input: { workspaceId: string }): void;
+  notifyRenderer(input: { workspaceId: string; chatChanged?: true }): void;
   projectPendingChatBookmarksAfterPull(workspaceId: string): Promise<void>;
   linkedChatStoreFor(
     workspace: EngineWorkspace | WorkspaceAuthorityLease<RegistryEntry, State>,
@@ -359,7 +359,7 @@ export function createDesktopSharedChannelSync<
       }
       if (result.changed || result.endedShareIds.length > 0 || result.readOnlyShareIds.length > 0) {
         assertRequestCurrent();
-        notifyRenderer({ workspaceId });
+        notifyRenderer({ workspaceId, chatChanged: true });
       }
       if (result.changed) {
         assertRequestCurrent();

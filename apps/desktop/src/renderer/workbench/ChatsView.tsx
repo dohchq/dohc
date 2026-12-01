@@ -32,12 +32,7 @@ import {
 } from "./GroupSettingsDialog";
 import type { GroupRuleLevel } from "@dohc/security-contract/workspace-members";
 import { emailKey, isEmail } from "./memberPicker";
-import {
-  agentChatIdentity,
-  isAgentChatRemoved,
-  orderAgentChats,
-  withListedAgent,
-} from "./agentChat";
+import { agentChatIdentity, isAgentRemoved, orderAgentChats, withListedAgent } from "./agentChat";
 import { AgentThreadLines } from "./AgentThreadLines";
 import { ChatLane } from "./ChatLane";
 import { focusMessage, TARGET_FLASH_MS } from "./landOnMessage";
@@ -3401,7 +3396,7 @@ export function ChatsView(props: {
   // when an agent with its id is added again.
   const agentRemoved = useCallback(
     (channel: Pick<ChatChannelRecord, "agentId">) =>
-      isAgentChatRemoved(channel, {
+      isAgentRemoved(channel, {
         hasSettings: props.userSettings != null,
         settingsAgents,
         personalRosterHolds,

@@ -1,8 +1,4 @@
-import type {
-  ActorPresentation,
-  ChatChannelRecord,
-  ListChatUnreadResult,
-} from "../../ipc/bridgeContract";
+import type { ActorPresentation, ChatChannelRecord, ChatUnreadRow } from "../../ipc/bridgeContract";
 import { DEFAULT_AGENT_ID, type Agent } from "../../settings/userSettings";
 import { goneAgentPresentation } from "./actorPresentation";
 import { isPersonalAgentId } from "./chosenColors";
@@ -59,21 +55,15 @@ export function orderAgentChats<T extends Pick<ChatChannelRecord, "kind" | "agen
   return [...listed, ...chats.filter((channel) => !listed.includes(channel))];
 }
 
-export type ChatUnreadRow = ListChatUnreadResult["chats"][number];
-
 export interface ActiveChatFilter {
   hasSettings: boolean;
   settingsAgents: readonly Pick<SettingsAgent, "id">[];
   personalRosterHolds: (agentId: string) => boolean | null;
 }
 
-export function isAgentChatRemoved(
-  channel: { agentId?: string },
-  filter: ActiveChatFilter,
-): boolean {
-  if (channel.agentId !== undefined && isPersonalAgentId(channel.agentId)) {
+export function isAgentRemoved(channel: { agentId?: string }, filter: ActiveChatFilter): boolean {
+  if (channel.agentId && isPersonalAgentId(channel.agentId))
     return filter.personalRosterHolds(channel.agentId) === false;
-  }
   return filter.hasSettings && !filter.settingsAgents.some((a) => a.id === channel.agentId);
 }
 
@@ -85,14 +75,12 @@ export function countActiveChatUnreads(
     joinedEnded: boolean;
   },
 ): number {
-  let total = 0;
-  for (const chat of chats) {
-    if (chat.unreadCount <= 0 || filter.archivedIds.has(chat.channelId)) continue;
+  return chats.reduce((total, chat) => {
+    if (chat.unreadCount <= 0 || filter.archivedIds.has(chat.channelId)) return total;
     const active =
       chat.kind === "channel"
         ? !filter.joinedEnded
-        : !filter.inJoinedWorkspace && !isAgentChatRemoved(chat, filter);
-    if (active) total += chat.unreadCount;
-  }
-  return total;
+        : !filter.inJoinedWorkspace && !isAgentRemoved(chat, filter);
+    return active ? total + chat.unreadCount : total;
+  }, 0);
 }

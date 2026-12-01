@@ -2,7 +2,8 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { bridge } from "../bridge";
 import { parseTab, type DirectTabName } from "../workbench/workbenchState";
 import type { ChatsDrafts, ChatsNav } from "../workbench/ChatsView";
-import type { ChatUnreadRow, SettingsAgent } from "../workbench/agentChat";
+import type { ChatUnreadRow } from "../../ipc/bridgeContract";
+import type { SettingsAgent } from "../workbench/agentChat";
 import { directStore, directPersonName } from "../workbench/directConversations";
 import {
   chatEditorPath,
@@ -284,8 +285,7 @@ export function useChatEditorTabs(input: {
     [directNames, revision, sessionRevision],
   );
   // A hidden conversation's tab counts its unread messages, as Chats does.
-  const unread = useMemo(() => {
-    if (!input.enabled || input.channelUnread.length === 0) return NO_UNREAD;
+  const hiddenChannels = useMemo(() => {
     const byChannel = new Map<string, string>();
     for (const path of JSON.parse(pathsKey) as string[]) {
       const tab = parseTab(path);
@@ -293,14 +293,18 @@ export function useChatEditorTabs(input: {
         byChannel.set(tab.target.id, path);
       }
     }
-    if (byChannel.size === 0) return NO_UNREAD;
+    return byChannel;
+  }, [pathsKey]);
+  const unread = useMemo(() => {
+    if (!input.enabled || hiddenChannels.size === 0 || input.channelUnread.length === 0)
+      return NO_UNREAD;
     const counts = new Map<string, number>();
     for (const { channelId, unreadCount } of input.channelUnread) {
-      const path = byChannel.get(channelId);
+      const path = hiddenChannels.get(channelId);
       if (path && unreadCount > 0) counts.set(path, unreadCount);
     }
     return counts.size === 0 ? NO_UNREAD : counts;
-  }, [input.channelUnread, input.enabled, pathsKey]);
+  }, [hiddenChannels, input.channelUnread, input.enabled]);
   const titles = useMemo(
     () =>
       new Map(
@@ -332,7 +336,8 @@ export function useChatEditorTabs(input: {
       ),
     [revision, input.workspaceId],
   );
-  return { get, open, titles, glyphs, unread, savedDirectName };
+  const hasHidden = hiddenChannels.size > 0;
+  return { get, open, titles, glyphs, unread, hasHidden, savedDirectName };
 }
 
 const NO_UNREAD: ReadonlyMap<string, number> = new Map();

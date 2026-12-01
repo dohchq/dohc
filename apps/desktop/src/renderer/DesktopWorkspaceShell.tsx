@@ -5102,11 +5102,6 @@ function WorkspaceShell(props: {
   );
   const [chatUnread, setChatUnread] = useState({ workspaceId, chats: NO_CHAT_UNREAD });
   const chatUnreadTriggerRef = useRef<() => void>(() => undefined);
-  const activeTabPaths = wb.editorGroups.flatMap((g) => (g.activeTab ? [g.activeTab] : []));
-  const hasHiddenChannelTab = chatPaths.some((p) => {
-    const tab = !activeTabPaths.includes(p) ? parseTab(p) : null;
-    return tab?.kind === "chat" && tab.target.kind === "channel";
-  });
   const workspaceChatUnread =
     workspaceIsReady && chatUnread.workspaceId === workspaceId ? chatUnread.chats : NO_CHAT_UNREAD;
   const chatEditors = useChatEditorTabs({
@@ -5119,7 +5114,7 @@ function WorkspaceShell(props: {
         ),
       ),
     paths: chatPaths,
-    activePaths: activeTabPaths,
+    activePaths: wb.editorGroups.flatMap((group) => (group.activeTab ? [group.activeTab] : [])),
     enabled: chatsAvailable,
     agents: settingsAgents,
     channelUnread: workspaceChatUnread,
@@ -6792,7 +6787,7 @@ function WorkspaceShell(props: {
       }
     });
     const unsubscribe = bridge().onWorkspaceActivity((event: WorkspaceActivityEvent) => {
-      if (!event.paths?.length && (!event.workspaceId || event.workspaceId === workspaceId))
+      if (!event.workspaceId || (event.chatChanged && event.workspaceId === workspaceId))
         chatUnreadTriggerRef.current();
       if (
         event.liveDocumentStopped &&
@@ -8349,7 +8344,7 @@ function WorkspaceShell(props: {
     workspaceIsReady &&
     chatsAvailable &&
     !workspaceStopped &&
-    ((!(membershipView && shareViewEnded) && railViews.includes("chats")) || hasHiddenChannelTab);
+    ((!(membershipView && shareViewEnded) && railViews.includes("chats")) || chatEditors.hasHidden);
   const personalRoster = knownPersonalAgents(personalAgents);
   const chatsUnreadCount =
     !watchChatUnread || workspaceChatUnread.length === 0
@@ -9558,7 +9553,7 @@ function WorkspaceShell(props: {
                                             tabLabels={tabLabels}
                                             tabGlyphs={chatEditors.glyphs}
                                             tabUnread={
-                                              membershipView && shareViewEnded
+                                              workspaceStopped || (membershipView && shareViewEnded)
                                                 ? undefined
                                                 : chatEditors.unread
                                             }
