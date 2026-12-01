@@ -65,4 +65,29 @@ describe("nextKeptPinnedApps", () => {
     });
     expect(kept).toEqual({ versionId: "v1", order: ["b"], leastRecentFirst: ["b"] });
   });
+
+  it("keeps a held pinned app mounted across visits to three other pinned apps until unpinned", () => {
+    const kept = visit(["a", "b", "c", "d"], { hold: "a" });
+    expect(kept.order).toEqual(["a", "c", "d"]);
+
+    const whenTabsFull = nextKeptPinnedApps(kept, {
+      versionId: "main",
+      shown: "d",
+      pinned,
+      keptTabs: 8,
+      notApps: new Set(["a"]),
+      hold: "a",
+    });
+    expect(whenTabsFull.order).toEqual(["a", "d"]);
+
+    const whenUnpinned = nextKeptPinnedApps(whenTabsFull, {
+      versionId: "main",
+      shown: "d",
+      pinned: ["b", "c", "d"],
+      keptTabs: 0,
+      notApps: new Set(),
+      hold: "a",
+    });
+    expect(whenUnpinned.order).toEqual(["d"]);
+  });
 });

@@ -952,11 +952,13 @@ function WorkspaceShell(props: {
   } | null>(null);
   const cancelPendingShare = useCallback(() => {
     pendingShareTokenRef.current += 1;
+    pendingShareResumeRef.current = null;
     setPendingShareResume(null);
     setPendingShareVersionCheck(null);
   }, []);
   const openShareDialog = useCallback((target: RelayShareTarget) => {
     pendingShareTokenRef.current += 1;
+    pendingShareResumeRef.current = null;
     setPendingShareResume(null);
     setPendingShareVersionCheck(null);
     setShareTarget(target);
@@ -9216,11 +9218,8 @@ function WorkspaceShell(props: {
     shown: wb.sidebarVisible ? selectedAppRoot : null,
     pinned: pinnedRoots,
     keptTabs: keptApps.length,
-    notApps: new Set(
-      [...pinnedAppRuns]
-        .filter(([root, runs]) => !runs && root !== pausedPinnedApp)
-        .map(([root]) => root),
-    ),
+    notApps: new Set([...pinnedAppRuns].filter(([, runs]) => !runs).map(([root]) => root)),
+    hold: pausedPinnedApp,
   });
   const keptPinnedApps = keptPinned.current.order;
   useEffect(() => {
