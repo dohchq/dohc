@@ -67,7 +67,12 @@ export interface ExplorerHomeProps {
   renderEditRow: (depth: number) => ReactNode;
   selection: ReadonlySet<string>;
   onSelect: (paths: ReadonlySet<string>) => void;
-  onMenu: (kind: "file" | "folder", path: string, at: { x: number; y: number }) => void;
+  onMenu: (
+    kind: "file" | "folder",
+    path: string,
+    at: { x: number; y: number },
+    object?: boolean,
+  ) => void;
   onRename: (path: string, isFolder: boolean) => void;
   onDelete: (paths: string[]) => void;
   onShowInFiles: (paths: readonly string[] | null) => void;
@@ -245,7 +250,7 @@ export function ExplorerHome(props: ExplorerHomeProps) {
         label: app.title,
         glyph: { glyph: "app", icon: undefined },
         open: siteTabPath(app.root),
-        menu: { path: app.root, kind: "folder" },
+        menu: { path: app.root, kind: "folder", object: true },
         folder: false,
         expanded: false,
       })),
@@ -710,7 +715,12 @@ export function ExplorerHome(props: ExplorerHomeProps) {
       current.onSelect(new Set([row.menu.path]));
       anchorKey.current = row.key;
     }
-    current.onMenu(row.menu.kind, row.menu.path, { x: event.clientX, y: event.clientY });
+    current.onMenu(
+      row.menu.kind,
+      row.menu.path,
+      { x: event.clientX, y: event.clientY },
+      row.menu.object,
+    );
   }, []);
   const editingPath = props.editingPath;
   const editKey = useMemo(() => {
@@ -919,6 +929,7 @@ export function ExplorerHome(props: ExplorerHomeProps) {
           >
             <header
               data-testid={`${testId}-header`}
+              data-explorer-section-header="true"
               className="group mx-1 flex h-6 items-center gap-1 rounded-md hover:bg-hover"
             >
               <button
@@ -1121,6 +1132,7 @@ const HomeRow = memo(function HomeRow(props: {
           data-testid={props.testId ?? "home-row"}
           data-path={path}
           data-menu-kind={row.menu?.kind}
+          data-menu-object={row.menu?.object ? "true" : undefined}
           // The Explorer leaves the Menu key and Shift+F10 to a row with its own menu.
           data-own-menu={row.fix ? "" : undefined}
           data-root={app?.root}

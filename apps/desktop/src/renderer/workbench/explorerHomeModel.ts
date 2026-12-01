@@ -31,8 +31,10 @@ export type HomeRowModel = {
   // What a click opens: a workspace path or a tab path. A Pages folder or
   // Collection group opens nothing; it folds.
   open: string | null;
-  // The workspace path whose Files menu this row shows, and its kind.
-  menu: { path: string; kind: "file" | "folder" } | null;
+  // The workspace path whose Explorer menu this row shows, its kind, and
+  // whether the row is a folder-backed Home object (App, Collection, or
+  // pinned folder) rather than an expandable Pages folder.
+  menu: { path: string; kind: "file" | "folder"; object?: true } | null;
   // Pages folders and Collection groups fold; everything else is a leaf.
   folder: boolean;
   expanded: boolean;
@@ -247,7 +249,7 @@ function pinnedRow(path: string, lookup: HomeLookup): HomeRowModel | null {
       label: lookup.apps.get(root)!,
       glyph: { glyph: "app", icon: undefined },
       open: path,
-      menu: { path: root, kind: "folder" },
+      menu: { path: root, kind: "folder", object: true },
     };
   }
   if (tab.kind === "collection") {
@@ -276,7 +278,7 @@ function pinnedRow(path: string, lookup: HomeLookup): HomeRowModel | null {
       label: lookup.apps.get(path)!,
       glyph: { glyph: "app", icon: undefined },
       open: siteTabPath(path),
-      menu: { path, kind: "folder" },
+      menu: { path, kind: "folder", object: true },
     };
   }
   if (lookup.collectionFolders.has(path)) return collectionRow(base, path);
@@ -286,7 +288,7 @@ function pinnedRow(path: string, lookup: HomeLookup): HomeRowModel | null {
       label: basenameOf(path),
       glyph: { glyph: "folder", open: false },
       open: null,
-      menu: { path, kind: "folder" },
+      menu: { path, kind: "folder", object: true },
     };
   }
   const file = lookup.files.get(path);
@@ -304,7 +306,7 @@ function pinnedRow(path: string, lookup: HomeLookup): HomeRowModel | null {
 // top has no folder of its own, so it has no menu.
 function datasetMenu(datasetPath: string): HomeRowModel["menu"] {
   const folder = dirnameOf(datasetPath);
-  return folder ? { path: folder, kind: "folder" } : null;
+  return folder ? { path: folder, kind: "folder", object: true } : null;
 }
 
 function collectionRow(
@@ -316,7 +318,7 @@ function collectionRow(
     label: basenameOf(folder),
     glyph: { glyph: "collection", icon: undefined },
     open: collectionTabPath(folder),
-    menu: { path: folder, kind: "folder" },
+    menu: { path: folder, kind: "folder", object: true },
   };
 }
 

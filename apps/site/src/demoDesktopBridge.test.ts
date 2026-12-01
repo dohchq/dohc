@@ -107,12 +107,12 @@ describe("demoExplorerMenu", () => {
     demoExplorerMenu(input, fixed).map((entry) => (entry.kind === "item" ? entry.label : "—"));
 
   it("offers the desktop's rows the demo can run, and no others", () => {
-    expect(rows({ kind: "file", path: "Budget.md", pinned: false })).toEqual([
+    expect(rows({ kind: "file", surface: "files", path: "Budget.md", pinned: false })).toEqual([
       "Rename",
       "Delete",
       "Pin",
     ]);
-    expect(rows({ kind: "folder", path: "Days", pinned: true })).toEqual([
+    expect(rows({ kind: "folder", surface: "files", path: "Days", pinned: true })).toEqual([
       "New page",
       "New folder",
       "—",
@@ -120,21 +120,26 @@ describe("demoExplorerMenu", () => {
       "Delete",
       "Unpin",
     ]);
-    expect(rows({ kind: "root", pinned: false })).toEqual(["New page", "New folder"]);
-    expect(rows({ kind: "file", path: "Budget.md", pinned: false, count: 2 })).toEqual([
-      "Delete 2 items",
-      "Pin 2 items",
+    expect(rows({ kind: "root", surface: "files", pinned: false })).toEqual([
+      "New page",
+      "New folder",
     ]);
+    expect(rows({ kind: "root", surface: "home", pinned: false })).toEqual(["New page"]);
+    expect(
+      rows({ kind: "file", surface: "files", path: "Budget.md", pinned: false, count: 2 }),
+    ).toEqual(["Delete 2 items", "Pin 2 items"]);
   });
 
   it("offers no rename or delete for the app and Collection the demo keeps", () => {
-    expect(rows({ kind: "folder", path: "trip-planner", pinned: false })).toEqual([
-      "New page",
-      "New folder",
-      "—",
-      "Pin",
-    ]);
-    expect(rows({ kind: "file", path: "guests/dataset.json", pinned: false })).toEqual(["Pin"]);
+    expect(rows({ kind: "folder", surface: "files", path: "trip-planner", pinned: false })).toEqual(
+      ["New page", "New folder", "—", "Pin"],
+    );
+    expect(
+      rows({ kind: "folder", surface: "home-object", path: "trip-planner", pinned: false }),
+    ).toEqual(["Pin"]);
+    expect(
+      rows({ kind: "file", surface: "files", path: "guests/dataset.json", pinned: false }),
+    ).toEqual(["Pin"]);
   });
 });
 

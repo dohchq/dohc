@@ -2815,6 +2815,7 @@ function ExplorerMenuSpecimen(props: {
 
 const EXPLORER_SCOPE: ExplorerMenuScope = {
   kind: "file",
+  surface: "files",
   pinned: false,
   isMountPath: false,
   hasMountRecord: false,

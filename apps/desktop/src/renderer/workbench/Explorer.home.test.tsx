@@ -765,6 +765,7 @@ describe("Explorer Home", () => {
       workspaceId: "workspace-1",
       path: "notes.md",
       kind: "file",
+      surface: "home",
       pinned: false,
     });
     await screen.findByRole("menu", { name: "notes.md" });
@@ -774,6 +775,7 @@ describe("Explorer Home", () => {
       workspaceId: "workspace-1",
       path: "trip",
       kind: "folder",
+      surface: "home-object",
       pinned: true,
     });
     await screen.findByRole("menu", { name: "trip" });
@@ -792,6 +794,7 @@ describe("Explorer Home", () => {
       workspaceId: "workspace-1",
       path: "notes.md",
       kind: "file",
+      surface: "home",
       pinned: false,
     });
     expect(document.activeElement).toBe(screen.getByRole("menuitem", { name: "Rename" }));
@@ -1294,6 +1297,7 @@ describe("selecting several rows in Home", () => {
       workspaceId: "workspace-1",
       path: "budget.csv",
       kind: "file",
+      surface: "home",
       pinned: false,
       count: 2,
     });
@@ -1302,6 +1306,7 @@ describe("selecting several rows in Home", () => {
       workspaceId: "workspace-1",
       path: "Plans",
       kind: "folder",
+      surface: "home",
       pinned: false,
     });
     await screen.findByRole("menu", { name: "Plans" });
@@ -1345,6 +1350,126 @@ describe("selecting several rows in Home", () => {
       />,
     );
     expect(rowLabels("Other files")).toEqual(["budget.csv", "notes.json"]);
+  });
+
+  it("ignores Home section headers on pointer and keyboard context menu requests", () => {
+    render(
+      <Explorer
+        {...explorerProps({
+          files: [file("notes.md"), file("Plans/Spring.md")],
+          folders: ["Plans", "trip"],
+          apps: apps({ pinnedApps: ["trip"] }),
+        })}
+      />,
+    );
+
+    fireEvent.contextMenu(screen.getByTestId("explorer-apps-toggle"));
+    fireEvent.contextMenu(screen.getByTestId("explorer-apps-toggle").querySelector("svg")!);
+    fireEvent.contextMenu(screen.getByTestId("explorer-collections-toggle"));
+    const openEditorsToggle = screen.getByTestId("open-editors-toggle");
+    fireEvent.contextMenu(openEditorsToggle);
+    openEditorsToggle.focus();
+    fireEvent.keyDown(openEditorsToggle, { key: "ContextMenu" });
+    fireEvent.keyDown(openEditorsToggle, { key: "F10", shiftKey: true });
+    const newPageBtn = within(section("Pages")).getByRole("button", { name: "New page" });
+    newPageBtn.focus();
+    fireEvent.keyDown(newPageBtn, { key: "ContextMenu" });
+    expect(bridge.readExplorerMenu).not.toHaveBeenCalled();
+  });
+
+  it("opens the Home root menu on background right-click and retires open or pending menus on mode switch", async () => {
+    const props = explorerProps();
+    const view = render(<Explorer {...props} />);
+
+    fireEvent.contextMenu(screen.getByTestId("file-tree"));
+    await screen.findByRole("menu", { name: "Home" });
+    expect(bridge.readExplorerMenu).toHaveBeenLastCalledWith({
+      workspaceId: "workspace-1",
+      kind: "root",
+      surface: "home",
+      pinned: false,
+    });
+
+    view.rerender(<Explorer {...props} mode="files" />);
+    expect(screen.queryByRole("menu")).toBeNull();
+
+    view.rerender(<Explorer {...props} mode="home" />);
+    let resolveLate!: (entries: ExplorerMenuEntry[]) => void;
+    bridge.readExplorerMenu.mockReturnValueOnce(
+      new Promise<ExplorerMenuEntry[]>((resolve) => {
+        resolveLate = resolve;
+      }),
+    );
+    fireEvent.contextMenu(screen.getByTestId("file-tree"));
+    view.rerender(<Explorer {...props} mode="files" />);
+    await act(async () => {
+      resolveLate([RENAME]);
+    });
+    expect(screen.queryByRole("menu")).toBeNull();
+  });
+
+  it("sends home-object for Collections, Apps, and pinned objects while keeping Pages folders on home", async () => {
+    render(
+      <Explorer
+        {...explorerProps({
+          files: [file("notes.md"), file("Plans/Spring.md"), file("guests/dataset.json")],
+          folders: ["Plans", "assets", "guests", "tasks", "trip"],
+          collectionFolders: new Set(["tasks"]),
+          dataCollections: [
+            { datasetId: "d1", datasetPath: "guests/dataset.json", tableId: TABLE, name: "Guests" },
+          ],
+          apps: apps({ pinnedApps: ["trip"] }),
+          pinned: ["assets", "tasks"],
+        })}
+      />,
+    );
+
+    const guests = within(section("Collections")).getByRole("button", { name: "Guests" });
+    fireEvent.contextMenu(guests);
+    await screen.findByRole("menu", { name: "guests" });
+    expect(bridge.readExplorerMenu).toHaveBeenLastCalledWith({
+      workspaceId: "workspace-1",
+      path: "guests",
+      kind: "folder",
+      surface: "home-object",
+      pinned: false,
+    });
+
+    const pinnedApp = within(section("Pinned")).getByRole("button", { name: "Trip" });
+    pinnedApp.focus();
+    fireEvent.keyDown(pinnedApp, { key: "F10", shiftKey: true });
+    await screen.findByRole("menu", { name: "trip" });
+    expect(bridge.readExplorerMenu).toHaveBeenLastCalledWith({
+      workspaceId: "workspace-1",
+      path: "trip",
+      kind: "folder",
+      surface: "home-object",
+      pinned: true,
+    });
+
+    const pinnedFolder = within(section("Pinned")).getByRole("button", { name: "assets" });
+    pinnedFolder.focus();
+    fireEvent.keyDown(pinnedFolder, { key: "ContextMenu" });
+    await screen.findByRole("menu", { name: "assets" });
+    expect(bridge.readExplorerMenu).toHaveBeenLastCalledWith({
+      workspaceId: "workspace-1",
+      path: "assets",
+      kind: "folder",
+      surface: "home-object",
+      pinned: true,
+    });
+
+    const pagesFolder = homeRow("pages:Plans/");
+    pagesFolder.focus();
+    fireEvent.keyDown(pagesFolder, { key: "ContextMenu" });
+    await screen.findByRole("menu", { name: "Plans" });
+    expect(bridge.readExplorerMenu).toHaveBeenLastCalledWith({
+      workspaceId: "workspace-1",
+      path: "Plans",
+      kind: "folder",
+      surface: "home",
+      pinned: false,
+    });
   });
 });
 

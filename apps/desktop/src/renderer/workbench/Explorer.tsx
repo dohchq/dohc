@@ -65,6 +65,7 @@ import type {
   DeleteWorkspacePathResult,
   ExplorerMenuCommand,
   ExplorerMenuEntry,
+  ExplorerMenuSurface,
   MoveWorkspacePathResult,
   WorkspaceFileEntry,
 } from "../../ipc/bridgeContract";
@@ -696,6 +697,7 @@ function nextChangeId(): string {
 type OpenMenu = {
   id: number;
   workspaceId: string;
+  mode: ExplorerMode;
   kind: "file" | "folder" | "root";
   path?: string;
   many?: string[];
@@ -863,12 +865,12 @@ export const Explorer = memo(function Explorer(props: ExplorerProps) {
   );
   const answerNotVersioned = useCallback(() => setNotVersionedAsks((asks) => asks.slice(1)), []);
   const [menu, setMenu] = useState<OpenMenu | null>(null);
-  // The newest menu request is the only one that may open; closing the menu
-  // or leaving the workspace retires it.
-  const menuRequests = useRequestSequence([workspaceId]);
+  // The newest menu request is the only one that may open; closing the menu,
+  // switching between Home and Files, or leaving the workspace retires it.
+  const menuRequests = useRequestSequence([workspaceId, props.mode]);
   // Closed while rendering, not in an effect: a menu opened in one workspace
-  // must never draw, or run a pick, in the next.
-  if (menu && menu.workspaceId !== workspaceId) setMenu(null);
+  // or mode must never draw, or run a pick, in the next.
+  if (menu && (menu.workspaceId !== workspaceId || menu.mode !== props.mode)) setMenu(null);
   // Set when the Menu key or Shift+F10 opened the menu. The browser may
   // follow those keys with its own contextmenu event, which must not open a
   // second menu at the pointer.
@@ -1976,11 +1978,18 @@ export const Explorer = memo(function Explorer(props: ExplorerProps) {
   // two or more selected rows; main then offers only what acts on all of
   // them.
   const openMenu = useCallback(
-    (kind: OpenMenu["kind"], path: string | undefined, at: OpenMenu["at"], keyboard: boolean) => {
+    (
+      kind: OpenMenu["kind"],
+      path: string | undefined,
+      at: OpenMenu["at"],
+      keyboard: boolean,
+      surface: ExplorerMenuSurface,
+    ) => {
       const selected = selectionRef.current;
       const many =
         path !== undefined && selected.size > 1 && selected.has(path) ? [...selected] : undefined;
       const pinnedRow = many ? many.every(isPinned) : path !== undefined && isPinned(path);
+      const mode = modeRef.current;
       const request = menuRequests.next();
       // Escape or a press anywhere before main answers retires this open, as
       // either would close the menu once drawn.
@@ -2001,6 +2010,7 @@ export const Explorer = memo(function Explorer(props: ExplorerProps) {
           workspaceId,
           ...(path !== undefined ? { path } : {}),
           kind,
+          surface,
           pinned: pinnedRow,
           ...(many ? { count: many.length } : {}),
         })
@@ -2011,6 +2021,7 @@ export const Explorer = memo(function Explorer(props: ExplorerProps) {
             setMenu({
               id: request,
               workspaceId,
+              mode,
               kind,
               ...(path !== undefined ? { path } : {}),
               ...(many ? { many } : {}),
@@ -2048,8 +2059,6 @@ export const Explorer = memo(function Explorer(props: ExplorerProps) {
           props.onNewPage(targetDir);
           break;
         case "new-folder":
-          // The name field is a row in the folder tree.
-          if (modeRef.current === "home") onModeChange("files");
           beginCreateFolder(targetDir);
           break;
         case "new-collection":
@@ -2093,7 +2102,6 @@ export const Explorer = memo(function Explorer(props: ExplorerProps) {
       beginRename,
       requestDelete,
       isPinned,
-      onModeChange,
       onTogglePin,
       exportZip,
       props.onImportFiles,
@@ -2121,6 +2129,7 @@ export const Explorer = memo(function Explorer(props: ExplorerProps) {
           y: event.clientY,
         },
         false,
+        "files",
       );
     },
     [selectSingle, isFolderPath, openMenu],
@@ -2130,7 +2139,20 @@ export const Explorer = memo(function Explorer(props: ExplorerProps) {
     (event: MouseEvent) => {
       event.preventDefault();
       if (fromMenuKey(keyboardMenu)) return;
-      openMenu("root", undefined, { x: event.clientX, y: event.clientY }, false);
+      if (
+        modeRef.current === "home" &&
+        event.target instanceof Element &&
+        event.target.closest("[data-explorer-section-header]")
+      ) {
+        return;
+      }
+      openMenu(
+        "root",
+        undefined,
+        { x: event.clientX, y: event.clientY },
+        false,
+        modeRef.current === "home" ? "home" : "files",
+      );
     },
     [openMenu],
   );
@@ -2151,8 +2173,11 @@ export const Explorer = memo(function Explorer(props: ExplorerProps) {
           { capture: true, once: true },
         );
       }
+      const inHome = modeRef.current === "home";
+      if (inHome && target instanceof Element && target.closest("[data-explorer-section-header]"))
+        return;
       const row =
-        target instanceof HTMLElement
+        target instanceof Element
           ? target.closest<HTMLElement>('[data-testid="tree-row"], [data-home-key]')
           : null;
       // A Home row with its own menu, such as a Collection that can't open, opens it itself.
@@ -2174,11 +2199,22 @@ export const Explorer = memo(function Explorer(props: ExplorerProps) {
             : isFolderPath(path)
               ? "folder"
               : "file";
-        openMenu(kind, path, { x: box.left, y: box.bottom }, true);
+        const surface: ExplorerMenuSurface = inHome
+          ? row.dataset.menuObject === "true"
+            ? "home-object"
+            : "home"
+          : "files";
+        openMenu(kind, path, { x: box.left, y: box.bottom }, true, surface);
         return;
       }
       const box = fileTreeRef.current?.getBoundingClientRect();
-      openMenu("root", undefined, { x: box?.left ?? 0, y: box?.top ?? 0 }, true);
+      openMenu(
+        "root",
+        undefined,
+        { x: box?.left ?? 0, y: box?.top ?? 0 },
+        true,
+        inHome ? "home" : "files",
+      );
     },
     [selectSingle, isFolderPath, openMenu],
   );
@@ -2339,9 +2375,9 @@ export const Explorer = memo(function Explorer(props: ExplorerProps) {
   );
   // Home focuses the row first, so the menu gives focus back to it.
   const onHomeMenu = useCallback(
-    (kind: "file" | "folder", path: string, at: OpenMenu["at"]) => {
+    (kind: "file" | "folder", path: string, at: OpenMenu["at"], object?: boolean) => {
       if (fromMenuKey(keyboardMenu)) return;
-      openMenu(kind, path, at, false);
+      openMenu(kind, path, at, false, object ? "home-object" : "home");
     },
     [openMenu],
   );
@@ -2739,6 +2775,7 @@ export const Explorer = memo(function Explorer(props: ExplorerProps) {
         <section data-testid="open-editors-section" aria-label="Open editors" className="relative">
           <header
             data-testid="open-editors-header"
+            data-explorer-section-header="true"
             className="group mx-1 flex h-6 items-center gap-1 rounded-md hover:bg-hover"
           >
             <button
@@ -3035,7 +3072,13 @@ export const Explorer = memo(function Explorer(props: ExplorerProps) {
       {menu ? (
         <Menu
           key={menu.id}
-          label={menu.path === undefined ? "Files" : basenameOf(menu.path)}
+          label={
+            menu.path === undefined
+              ? menu.mode === "home"
+                ? "Home"
+                : "Files"
+              : basenameOf(menu.path)
+          }
           at={menu.at}
           fromKeyboard={menu.keyboard}
           open
