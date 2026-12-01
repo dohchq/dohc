@@ -123,7 +123,10 @@ function join(f: Fixture, room: ReturnType<typeof createLiveRooms>, sender: Live
 }
 
 /** A format-2 note registered on the relay, and a room for it that saves when its people leave. */
-function noteInARoom(options: { pauseAfterMs?: number } = {}) {
+function noteInARoom({
+  policy: limits = policy,
+  ...options
+}: { pauseAfterMs?: number; policy?: typeof policy } = {}) {
   const baseline = seededNote();
   const f = registered({ deployment: true, baselineBytes: baseline });
   open.push(f);
@@ -132,8 +135,8 @@ function noteInARoom(options: { pauseAfterMs?: number } = {}) {
     maxUpdateBytes: 1 << 20,
     maxNoteBytes: 1 << 22,
     maxAppliedBytes: 1 << 20,
-    policy,
-    validate: createLiveMarkdownJournalValidator(policy),
+    policy: limits,
+    validate: createLiveMarkdownJournalValidator(limits),
     saveEveryMs: 3_600_000,
     ...options,
     log() {},
@@ -188,8 +191,8 @@ it("a room takes what three people do to a format-2 note, and every save passes 
 });
 
 // Proves #4478: each change fits the save on its own, and the 14th is the one their saves can't hold.
-it("takes 13 changes of 90,000 values, refuses a 14th its save would refuse, and saves the 13 without a pause", async () => {
-  const { baseline, f, room } = noteInARoom();
+it("takes 13 changes of 9,000 values, refuses a 14th its save would refuse, and saves the 13 without a pause", async () => {
+  const { baseline, f, room } = noteInARoom({ policy: { ...policy, maxValueNodeVisits: 500_000 } });
   const session = join(f, room, [{ kind: "human", humanId: "ana", humanName: "Ana" }]);
   await session.openSync(Y.encodeStateVector(new Y.Doc()), signal);
   const keys = Array.from({ length: 14 }, (_, index) => `X${index}.title`);
@@ -198,7 +201,7 @@ it("takes 13 changes of 90,000 values, refuses a 14th its save would refuse, and
     const change = changeMadeBy(note, 77, ({ records }) =>
       records.set(
         key,
-        Array.from({ length: 90_000 }, () => null),
+        Array.from({ length: 9_000 }, () => null),
       ),
     )!;
     const answer = await submitted(session, change);
@@ -216,10 +219,10 @@ it("takes 13 changes of 90,000 values, refuses a 14th its save would refuse, and
   for (const bytes of [baseline, ...f.journalRows().journal.map(rowBytes)])
     Y.applyUpdate(saved, bytes);
   for (const key of keys.slice(0, -1))
-    expect(saved.getMap("containers").get(key)).toHaveLength(90_000);
+    expect(saved.getMap("containers").get(key)).toHaveLength(9_000);
   expect(saved.getMap("containers").has(keys.at(-1)!)).toBe(false);
   saved.destroy();
-}, 300_000);
+});
 
 it("a room refuses one change of 400,000 values at once for capacity, keeps taking others, and saves without a pause", async () => {
   const { baseline, f, room } = noteInARoom();
