@@ -20,10 +20,11 @@ pub const RETIRED_REASON: &str = "retired";
 /// frames go, so publication proof answers `Unbound`.
 ///
 /// Unlike Stop's release, this unbinds even when settlements are pending or a
-/// Stop was deferred, because the document they wait for is being deleted.
+/// Stop waits for the server's last save, because the document they wait for
+/// is being deleted.
 /// A pending settlement holds no document bytes: it names a published moment
 /// that waits for the server's cursor. It stays as it is, and its drain joins
-/// the binding, so it never replays into the retired document. A deferred
+/// the binding, so it never replays into the retired document. A waiting
 /// Stop's row goes with the marker it cascades from.
 pub fn close_retired_in_tx(
     tx: &rusqlite::Transaction<'_>,

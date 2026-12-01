@@ -32,11 +32,6 @@ const TABLE = {
     saveOnly: free("Can't read edits"),
     earlier: free("Can't read edits"),
   },
-  "stopped-kept": {
-    current: free("Stopped"),
-    saveOnly: free("Not written"),
-    earlier: free("Kept on the server"),
-  },
   "not-written": {
     current: free(null),
     saveOnly: free("Not written"),

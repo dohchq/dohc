@@ -829,7 +829,7 @@ impl EngineService {
         let mut settlement_reasons = vec![None; rows.len()];
         if action == "release" {
             for (index, row) in rows.iter().enumerate() {
-                if row.deferred.is_some() {
+                if row.state != "released" {
                     continue;
                 }
                 for facts in &row.record_facts {

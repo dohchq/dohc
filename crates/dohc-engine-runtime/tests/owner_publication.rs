@@ -2634,7 +2634,7 @@ async fn pending_release_fixture_updates(
 async fn stop_release_with_no_pending_edits_unbinds_without_history() {
     let (f, supervisor, actor) = pending_release_fixture(0).await;
     let result = stop_action(&actor, &f, "release").await.unwrap();
-    assert!(result[0].deferred.is_none());
+    assert_eq!(result[0].state, "released");
     assert_eq!(f.store.table_row_count("ydoc_owner_bindings").unwrap(), 0);
     assert_eq!(f.store.table_row_count("ydoc_updates").unwrap(), 0);
     supervisor.close_all().unwrap();
@@ -2648,7 +2648,6 @@ async fn a_release_ends_a_stop_the_relay_retired_on_its_own_and_keeps_an_asked_o
     assert!(!stop[0].retirement_owed);
     let result = stop_action(&actor, &f, "release").await.unwrap();
     assert_eq!(result[0].state, "released");
-    assert!(result[0].deferred.is_none());
     assert_eq!(f.store.table_row_count("ydoc_owner_bindings").unwrap(), 0);
     assert_eq!(f.store.table_row_count("ydoc_updates").unwrap(), 1);
     // No Stop is left to hold the note back when it is shared again.
@@ -2757,7 +2756,7 @@ async fn measure_release(f: Fixture, updates: Vec<Vec<u8>>, shape: &str, run: us
     let started = std::time::Instant::now();
     let rows = stop_action(&actor, &f, "release").await.unwrap();
     let elapsed = started.elapsed().as_secs_f64() * 1000.0;
-    assert!(rows[0].deferred.is_none());
+    assert_eq!(rows[0].state, "released");
     assert_eq!(f.store.table_row_count("ydoc_owner_bindings").unwrap(), 0);
     let native = f.store.table_row_count("ydoc_updates").unwrap();
     println!(
@@ -2801,9 +2800,9 @@ async fn stop_releases_a_refused_queue_of_any_size_and_the_note_saves_again() {
             .unwrap()
             .unwrap();
         let rows = stop_action(&actor, &f, "release").await.unwrap();
-        assert!(
-            rows[0].deferred.is_none(),
-            "{count} edits deferred the Stop"
+        assert_eq!(
+            rows[0].state, "released",
+            "{count} edits kept the Stop waiting"
         );
         assert_eq!(f.store.table_row_count("ydoc_owner_bindings").unwrap(), 0);
         let doc = dohc_engine_collab::load_persisted(&f.store, &key)
@@ -2826,9 +2825,12 @@ async fn stop_releases_a_refused_queue_of_any_size_and_the_note_saves_again() {
     }
 }
 
+// The server accepted the agent's edit but its receipt never came back, and the
+// owner's next edit never reached the server. Stop waits for the server's save,
+// then records the agent's edit once, from the server, and the owner's edit once.
 #[tokio::test]
-async fn stop_defers_a_lost_accepted_receipt_without_double_history() {
-    let (mut f, supervisor, actor) = pending_release_fixture(1).await;
+async fn stop_after_a_lost_receipt_credits_each_edit_once() {
+    let (mut f, supervisor, actor) = pending_release_fixture(2).await;
     let declaration = AgentDeclaration {
         agent_id: "lost-receipt-agent".into(),
         on_behalf_of: Some("owner".into()),
@@ -2837,7 +2839,7 @@ async fn stop_defers_a_lost_accepted_receipt_without_double_history() {
     f.store
         .write_with(&NoFaults, |tx| {
             tx.execute(
-                "UPDATE owner_ydoc_outbox_entries SET delivery_id='remote-1',person_edit=NULL,agent_declaration_json=?1",
+                "UPDATE owner_ydoc_outbox_entries SET delivery_id='remote-1',person_edit=NULL,agent_declaration_json=?1 WHERE sequence=1",
                 [serde_json::to_string(&declaration).unwrap()],
             )
             .unwrap();
@@ -2857,7 +2859,7 @@ async fn stop_defers_a_lost_accepted_receipt_without_double_history() {
         .read_with(|conn| {
             let digest: String = conn
                 .query_row(
-                    "SELECT update_digest FROM owner_ydoc_outbox_entries",
+                    "SELECT update_digest FROM owner_ydoc_outbox_entries WHERE sequence=1",
                     [],
                     |r| r.get(0),
                 )
@@ -2888,19 +2890,11 @@ async fn stop_defers_a_lost_accepted_receipt_without_double_history() {
         .await
         .unwrap()
         .remove(0);
-    assert_eq!(row.deferred.as_ref().unwrap().unsent_edits, 1);
-    assert_eq!(row.state, "released");
-    assert_eq!(release_snapshot(&f)[1..], before[1..]);
-    assert!(
-        f.store
-            .read_with(|conn| conn.query_row(
-                "SELECT EXISTS(SELECT 1 FROM ydoc_owner_bindings)",
-                [],
-                |r| r.get::<_, bool>(0)
-            ))
-            .unwrap()
+    assert_eq!(
+        (row.state.as_str(), row.retirement_owed, row.answered),
+        ("requested", false, true)
     );
-    stop_action(&actor, &f, "clear").await.unwrap();
+    assert_eq!(release_snapshot(&f)[1..], before[1..]);
     let (revision, head): (i64, i64) = f
         .store
         .read_with(|conn| {
@@ -2909,19 +2903,6 @@ async fn stop_defers_a_lost_accepted_receipt_without_double_history() {
                 [],
                 |r| Ok((r.get(0)?, r.get(1)?)),
             )
-        })
-        .unwrap();
-    let update = f
-        .store
-        .read_with(|conn| {
-            let digest: String = conn
-                .query_row(
-                    "SELECT update_digest FROM owner_ydoc_outbox_entries WHERE pending=1",
-                    [],
-                    |r| r.get(0),
-                )
-                .unwrap();
-            dohc_engine_storage::get_binary_blob(conn, &digest).map(|bytes| bytes.unwrap())
         })
         .unwrap();
     actor
@@ -2940,31 +2921,6 @@ async fn stop_defers_a_lost_accepted_receipt_without_double_history() {
             41,
             CancellationToken::new(),
             Arc::new(()),
-        )
-        .await
-        .unwrap()
-        .unwrap();
-    let (outbox, digest): (String, String) = f
-        .store
-        .read_with(|conn| {
-            conn.query_row(
-                "SELECT outbox_id,update_digest FROM owner_ydoc_outbox_entries WHERE pending=1",
-                [],
-                |r| Ok((r.get(0)?, r.get(1)?)),
-            )
-        })
-        .unwrap();
-    actor
-        .owner_ydoc_outbox_acknowledge(
-            "workspace".into(),
-            outbox,
-            vec![dohc_engine_collab::OwnerDeliveryReceipt {
-                delivery_id: "remote-1".into(),
-                update_digest: digest,
-                journal_cursor: 1,
-                accepting_host_epoch: 1,
-            }],
-            CancellationToken::new(),
         )
         .await
         .unwrap()
@@ -3014,10 +2970,23 @@ async fn stop_defers_a_lost_accepted_receipt_without_double_history() {
         ),
         "{applied:?}"
     );
-    stop_action(&actor, &f, "request").await.unwrap();
-    stop_action_at_cursor(&actor, &f, "release", 1)
+    let owner_credits = |f: &Fixture| -> i64 {
+        f.store
+            .read_with(|conn| {
+                conn.query_row(
+                    "SELECT COUNT(*) FROM moments WHERE instr(author_json,?1)>0",
+                    [OWNER_PERSON],
+                    |r| r.get(0),
+                )
+            })
+            .unwrap()
+    };
+    let owner_before = owner_credits(&f);
+    let row = stop_action_at_cursor(&actor, &f, "release", 1)
         .await
-        .unwrap();
+        .unwrap()
+        .remove(0);
+    assert_eq!(row.state, "released");
     actor
         .materialize_relay_page(
             "workspace".into(),
@@ -3068,94 +3037,88 @@ async fn stop_defers_a_lost_accepted_receipt_without_double_history() {
         .unwrap();
     f.store.read_with(|conn| {
         let count:i64=conn.query_row("SELECT COUNT(*) FROM ydoc_updates WHERE is_seed=0",[],|r|r.get(0)).unwrap();
-        assert_eq!(count,1,"the accepted edit must not be appended again by Stop");
+        assert_eq!(count,2,"Stop appends the owner's edit and not the accepted one again");
         let text:String=conn.query_row("SELECT text FROM blobs WHERE sha256=(SELECT blob_sha256 FROM snapshots WHERE object_id='object')",[],|r|r.get(0)).unwrap();
         assert_eq!(text.matches("Pending edit 0").count(),1);
+        assert_eq!(text.matches("Pending edit 1").count(),1);
         let credits:i64=conn.query_row("SELECT COUNT(*) FROM moments WHERE instr(author_json,'lost-receipt-agent')>0",[],|r|r.get(0)).unwrap();
         assert_eq!(credits,1,"Stop must not mint a second credited History boundary");
         Ok::<_,rusqlite::Error>(())
     }).unwrap();
+    assert_eq!(
+        owner_credits(&f) - owner_before,
+        1,
+        "the owner's edit is credited once"
+    );
     host_owner.close().await.unwrap();
     supervisor.close_all().unwrap();
 }
 
-// A relay cursor past what this computer has observed means a receipt may be
-// lost: the Stop defers, whatever the queue's size, and keeps every edit.
+// A relay cursor past what this computer has observed means the server holds a
+// save this computer lacks. Stop records the server's answer and waits, whatever
+// the queue's size, keeps every edit, and never asks the server again. Pressing
+// Stop again keeps that answer, and once this computer catches up the same Stop
+// writes every edit.
 #[tokio::test]
-async fn stop_defers_behind_the_relays_cursor_without_publishing_or_losing_entries() {
+async fn stop_waits_behind_the_relays_cursor_and_finishes_once_caught_up() {
     let (f, supervisor, actor) = pending_release_fixture(40).await;
+    let key = DocKey::new("workspace", "main", "object").unwrap();
     let before = f.counts();
     let retained = release_snapshot(&f);
-    let result = stop_action_at_cursor(&actor, &f, "release", 1)
-        .await
-        .unwrap();
-    assert_eq!(
-        f.counts(),
-        before,
-        "deferral must preserve binding, queue and native log"
-    );
-    assert_eq!(release_snapshot(&f)[1..], retained[1..]);
-    let row = serde_json::to_value(&result[0]).unwrap();
-    assert_eq!(row["deferred"]["unsentEdits"], 40);
-    assert_eq!(row["retirementOwed"], false);
-    assert_eq!(row["state"], "released");
-    assert_eq!(
-        stop_action_at_cursor(&actor, &f, "release", 1)
+    for _ in 0..2 {
+        let row = stop_action_at_cursor(&actor, &f, "release", 1)
             .await
             .unwrap()
-            .len(),
-        1
-    );
-    assert_eq!(f.counts(), before, "retry must never drain a deferred Stop");
-    actor
-        .owner_ydoc_append_draft(
-            "workspace".into(),
-            dohc_engine_collab::owner_outbox::draft::OwnerDraftAppendInput {
-                person_edit: true,
-                binding: f.binding.clone(),
-                expected_revision: Some(1),
-                append_key: "after-deferred-stop".into(),
-                update: f.doc.richdoc_append_paragraph("Keep editing after Stop"),
-                now_ms: 45,
-                agent_declaration: None,
-                agent_run_id: None,
-                automation_declaration: None,
-            },
-            CancellationToken::new(),
-            Arc::new(()),
-        )
-        .await
-        .unwrap()
-        .unwrap();
-    let after_edit = release_snapshot(&f);
-    assert_eq!(
-        stop_action(&actor, &f, "list").await.unwrap()[0]
-            .deferred
-            .as_ref()
-            .unwrap()
-            .unsent_edits,
-        41
-    );
-    assert_eq!(
-        f.counts(),
-        before,
-        "deferred draft editing must not publish"
-    );
+            .remove(0);
+        assert_eq!(
+            (row.state.as_str(), row.retirement_owed, row.answered),
+            ("requested", false, true)
+        );
+        assert_eq!(
+            f.counts(),
+            before,
+            "a waiting Stop keeps binding, queue and native log"
+        );
+        assert_eq!(release_snapshot(&f)[1..], retained[1..]);
+    }
     supervisor.close_all().unwrap();
     let restarted = WorkspaceSupervisor::new();
     let actor = restarted.open(&f.db, 50).unwrap().actor;
+    let pressed = stop_action(&actor, &f, "request").await.unwrap().remove(0);
     assert_eq!(
-        stop_action(&actor, &f, "list").await.unwrap()[0]
-            .deferred
-            .as_ref()
-            .unwrap()
-            .unsent_edits,
-        41
+        (
+            pressed.state.as_str(),
+            pressed.retirement_owed,
+            pressed.answered
+        ),
+        ("requested", false, true)
     );
-    assert_eq!(release_snapshot(&f)[1..], after_edit[1..]);
-    stop_action(&actor, &f, "clear").await.unwrap();
-    assert_eq!(f.store.table_row_count("owner_live_stops").unwrap(), 0);
-    assert_eq!(release_snapshot(&f)[1..], after_edit[1..]);
+    assert!(stop_action(&actor, &f, "list").await.unwrap()[0].answered);
+    let done = stop_action(&actor, &f, "release").await.unwrap().remove(0);
+    assert_eq!(done.state, "released");
+    assert_eq!(f.store.table_row_count("ydoc_owner_bindings").unwrap(), 0);
+    assert_eq!(
+        f.store.table_row_count("owner_live_stops").unwrap(),
+        1,
+        "the owner's Stop waits for Resume"
+    );
+    let doc = dohc_engine_collab::load_persisted(&f.store, &key)
+        .unwrap()
+        .unwrap()
+        .doc;
+    let update = doc.frontmatter_set("after", "Ordinary edit").unwrap();
+    f.record(&actor, update, "after-stop", 51).await;
+    assert!(
+        f.ordinary_settle(&actor)
+            .await
+            .unwrap()
+            .settled()
+            .unwrap()
+            .materialized
+    );
+    let text = std::fs::read_to_string(f.root.path().join(&f.binding.current_path)).unwrap();
+    assert_eq!(text.matches("Pending edit 0").count(), 1);
+    assert_eq!(text.matches("Pending edit 39").count(), 1);
     restarted.close_all().unwrap();
 }
 
@@ -3194,7 +3157,7 @@ async fn measure_stop_release_pending_entries() {
             let trace = Arc::new(TraceFaults(started, std::sync::Mutex::new(Vec::new())));
             let rows = stop_action(&actor, &f, "release").await.unwrap();
             let fold_ms = started.elapsed().as_secs_f64() * 1000.0;
-            assert!(rows[0].deferred.is_none());
+            assert_eq!(rows[0].state, "released");
             actor
                 .ydoc_open_state(
                     "workspace".into(),

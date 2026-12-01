@@ -3293,18 +3293,6 @@ function WorkspaceShell(props: {
         });
         continue;
       }
-      if (row.recovery === "stopped-kept") {
-        reportShellFailure({
-          title: `Live editing stopped for ${row.path}`,
-          message:
-            "dohc kept your unsent edits, but could not write them to your file. Save a recovery copy to get them back.",
-          details,
-          action: save,
-          target,
-          identity,
-        });
-        continue;
-      }
       if (row.recovery === "stopping") {
         // It says the Stop waits, so the dialog's notice of that wait goes.
         clearIdentity(`live-stop-waiting:${workspaceId}:${row.objectId}`);

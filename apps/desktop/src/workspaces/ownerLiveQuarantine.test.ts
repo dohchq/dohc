@@ -75,7 +75,7 @@ const stop = (
   state: "requested" | "released",
   options: {
     retirementOwed?: boolean;
-    deferred?: boolean;
+    answered?: boolean;
     generation?: number;
     version?: string;
   } = {},
@@ -84,7 +84,7 @@ const stop = (
   binding: binding(objectId, options.generation ?? 1),
   state,
   retirementOwed: options.retirementOwed ?? state === "requested",
-  ...(options.deferred ? { deferred: { unsentEdits: 40, editable: false } } : {}),
+  ...(options.answered ? { answered: true } : {}),
 });
 const record = (objectId: string, recovery: string, extra: object = {}) => ({
   objectId,
@@ -228,12 +228,14 @@ it("reads every refused queue from durable state, and leaves binding changes to 
   const client = {
     ownerYDocListDrafts: listDrafts,
     sendRequest: vi.fn(),
-    ownerYDocStopList: vi.fn(async () => [stop("d", "released", { deferred: true })]),
+    ownerYDocStopList: vi.fn(async () => [
+      stop("d", "requested", { retirementOwed: false, answered: true }),
+    ]),
   } as unknown as EngineClient;
   expect(await readOwnerLiveQuarantines(client, "handle")).toEqual([
     record("a", "paused"),
     record("c", "retrying", { reason: "capacity-refused" }),
-    record("d", "stopped-kept"),
+    record("d", "stopping"),
   ]);
   expect(listDrafts.mock.calls.map((call) => call[1].after?.objectId ?? null)).toEqual([
     null,
@@ -358,7 +360,7 @@ it("tells a waiting Stop from a finished one, and ignores a Stop for another ver
     ownerYDocStopList: vi.fn(async () => [
       stop("w", "requested"),
       stop("o", "released", { retirementOwed: true }),
-      stop("x", "released", { deferred: true, generation: 2 }),
+      stop("x", "requested", { retirementOwed: false, answered: true, generation: 2 }),
       stop("v", "requested", { version: "older" }),
     ]),
   } as unknown as EngineClient;

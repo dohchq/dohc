@@ -583,19 +583,16 @@ export function createDesktopEngine<State extends EngineAuthorityState>(
       const stop = (await client.ownerYDocStopList(request, signal)).find((row) =>
         sameBinding(row.binding ?? null, binding),
       );
-      // Released before the server's last save, the note would wait for Resume.
-      if (
-        stop &&
-        (await catchUpFromJournal({
+      // A release still behind the server's last save records the server's answer and waits.
+      if (stop)
+        await catchUpFromJournal({
           client,
           workspaceHandle,
           target: { binding, relayDatabaseNamespace: stop.relayDatabaseNamespace },
           read: journal,
           signal: signal ?? AbortSignal.any([]),
           through: acceptedCursor,
-        })) === null
-      )
-        throw new OwnerJournalPending();
+        });
     }
     // Only the queue of the generation this release takes. If the engine refuses
     // to read this document's queue head, the release fails: nothing would keep its edits.
@@ -654,8 +651,9 @@ export function createDesktopEngine<State extends EngineAuthorityState>(
       { acceptedCursor, ...(keptSnapshot === undefined ? {} : { keptSnapshot }) },
       signal,
     );
-    // A written file ends the record of the edits this release took. A deferred
-    // release leaves them in their queue, whose row hides the record until it ends.
+    // A release that waits leaves the edits in their queue, whose row hides the record until it ends.
+    if (released.state !== "released") throw new OwnerJournalPending();
+    // A written file ends the record of the edits this release took.
     if (released.materialized === true)
       await dependencies.ownerLiveReleases.written(workspaceId, binding.objectId, {
         binding,

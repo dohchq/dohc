@@ -64,7 +64,7 @@ export function watchReleaseOutsideFile<Workspace>(
     if (args[1] !== "release") return ownerLiveStop(...args);
     try {
       const stop = await ownerLiveStop(...args);
-      if (stop?.deferred || stop?.settlementReason) outsideFile = true;
+      if (stop?.settlementReason) outsideFile = true;
       return stop;
     } catch (error) {
       if (isOwnerReleaseWaiting(error)) waiting = error;

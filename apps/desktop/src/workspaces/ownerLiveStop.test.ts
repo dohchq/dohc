@@ -33,34 +33,70 @@ const engineRelease =
       signal,
     );
 
-it("never retries a deferred local fold on later sync passes", async () => {
+it("finishes a Stop the server answered from its journal and never asks the server again", async () => {
+  const binding = {
+    workspaceId: "workspace",
+    mainVersionId: "main",
+    objectId: "object",
+    lineageClaimId: "a".repeat(64),
+    currentPath: "a.md",
+    selectorPaths: ["a.md"],
+    restoreFenceGeneration: 0,
+  };
   const row = {
-    ...withDocument({
-      binding: { mainVersionId: "main", objectId: "object", currentPath: "a.md" },
-    }),
-    state: "released",
+    ...withDocument({ binding, relayDatabaseNamespace: "relay" }),
+    state: "requested",
     retirementOwed: false,
-    deferred: { unsentEdits: 65, editable: true },
+    answered: true,
   };
   const client = {
     ownerYDocStopList: vi.fn(async () => [row]),
     ownerYDocStopRequest: vi.fn(async () => row),
-    ownerYDocRelease: vi.fn(),
+    ownerYDocListDrafts: vi.fn(async () => ({
+      drafts: [{ binding, relayDatabaseNamespace: "relay" }],
+      next: null,
+    })),
+    ownerYDocReadState: vi.fn(async () => ({
+      revision: 1,
+      acceptedCursor: 4,
+      nativeHeadSequence: 1,
+      stateVector: Buffer.of(0),
+    })),
+    ownerYDocApplyAcceptedFrame: vi.fn(async (_request, input) => ({
+      revision: input.expectedRevision + 1,
+      acceptedCursor: input.journalCursor,
+      nativeHeadSequence: input.expectedNativeHeadSequence,
+    })),
   } as unknown as EngineClient;
   const retire = vi.fn();
-  const options = {
+  await reconcileOwnerLiveStops({
     client,
     workspaceHandle: "handle",
-    release: engineRelease(client),
+    release: vi.fn(),
     workspaceId: "workspace",
     signal: new AbortController().signal,
     assertCurrent() {},
     retire,
-  };
-  await reconcileOwnerLiveStops(options);
-  await reconcileOwnerLiveStops(options);
+  });
   expect(retire).not.toHaveBeenCalled();
-  expect(client.ownerYDocRelease).not.toHaveBeenCalled();
+  const release = vi.fn(async () => ({ ...row, state: "released" }));
+  await releaseRetiredOwnerNotes({
+    client,
+    workspaceHandle: "handle",
+    workspaceId: "workspace",
+    signal: new AbortController().signal,
+    listed: new Set(["object"]),
+    journal: async () => ({
+      ok: true,
+      acceptedCursor: 6,
+      rows: [{ journalCursor: 6, update: Buffer.from("six").toString("base64") }],
+      nextAfter: null,
+    }),
+    release,
+    assertCurrent() {},
+  });
+  expect(client.ownerYDocApplyAcceptedFrame).toHaveBeenCalledTimes(1);
+  expect(release).toHaveBeenCalledWith(binding, 6, expect.any(AbortSignal));
   expect(client.ownerYDocStopRequest).not.toHaveBeenCalled();
 });
 

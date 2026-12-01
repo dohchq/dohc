@@ -3852,6 +3852,14 @@ pub(crate) const BASELINE_MIGRATIONS: &[Migration] = &[
         sql: "ALTER TABLE held_outside_changes ADD COLUMN taken_sha256 TEXT CHECK (taken_sha256 IS NULL OR (length(taken_sha256)=64 AND taken_sha256 NOT GLOB '*[^0-9a-f]*'));",
         sets_user_version: None,
     },
+    // A Stop the server answered before this computer had its last save waits
+    // for that save, so the next delivery pass finishes it.
+    Migration {
+        ordinal: 118,
+        id: "v2-owner-stop-answered",
+        sql: "UPDATE owner_live_stops SET state='requested',binding_json=json_set(json_remove(binding_json,'$.deferred'),'$.state','requested','$.answered',json('true')) WHERE json_extract(binding_json,'$.deferred') IS NOT NULL;",
+        sets_user_version: None,
+    },
 ];
 
 /// A lineage keeps its one immutable adoption. Each activation that held the
@@ -6125,6 +6133,10 @@ mod tests {
                 "v2-held-outside-change-taken",
                 "ea6c53fdf5f1b2b10306427ba073ef64d6f54e1186ef4e287f13cc4f9a4b8277",
             ),
+            (
+                "v2-owner-stop-answered",
+                "4a7be6137088706f3dd85cfec2f22fc660212d8e4025896c3a55bb77ed491bb1",
+            ),
         ];
         assert_eq!(BASELINE_MIGRATIONS.len(), pinned.len());
         for (migration, (id, checksum)) in BASELINE_MIGRATIONS.iter().zip(pinned) {
@@ -7874,6 +7886,64 @@ mod tests {
             MigrationOutcome::Applied { newly_applied: 0 }
         );
         assert_eq!(waiting(&conn), expected);
+    }
+
+    /// A Stop left put off for good waits again for the server's last save,
+    /// without asking the server to stop the note a second time. Other Stops
+    /// keep their rows, and a rerun applies nothing.
+    #[test]
+    fn owner_stop_answered_migration_makes_a_put_off_stop_wait_and_reruns_as_a_no_op() {
+        let mut conn = Connection::open_in_memory().unwrap();
+        let ctx = MigrationContext::current(1_000);
+        let before = migration_index("v2-owner-stop-answered");
+        assert_eq!(BASELINE_MIGRATIONS[before].ordinal, 118);
+        run_migrations(&mut conn, &BASELINE_MIGRATIONS[..before], &ctx, &NoFaults).unwrap();
+        conn.execute_batch(
+            "INSERT INTO ydoc_docs(workspace_id,version_id,object_id,updated_at_ms) VALUES ('ws','main','put-off',0),('ws','main','released',0);
+             INSERT INTO owner_live_stops(workspace_id,main_version_id,object_id,relay_database_namespace,state,binding_json,requested_at_ms,updated_at_ms) VALUES
+             ('ws','main','put-off','relay','released','{\"state\":\"released\",\"retirementOwed\":false,\"binding\":{\"objectId\":\"put-off\"},\"deferred\":{\"unsentEdits\":3}}',1,2),
+             ('ws','main','released','relay','released','{\"state\":\"released\",\"retirementOwed\":false}',1,2);",
+        )
+        .unwrap();
+        let unchanged: String = conn
+            .query_row(
+                "SELECT binding_json FROM owner_live_stops WHERE object_id='released'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(
+            run_migrations(&mut conn, &BASELINE_MIGRATIONS[..=before], &ctx, &NoFaults).unwrap(),
+            MigrationOutcome::Applied { newly_applied: 1 }
+        );
+        let stops = |conn: &Connection| -> Vec<(String, String, String)> {
+            let mut statement = conn
+                .prepare(
+                    "SELECT object_id,state,binding_json FROM owner_live_stops ORDER BY object_id",
+                )
+                .unwrap();
+            statement
+                .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+                .unwrap()
+                .collect::<rusqlite::Result<Vec<_>>>()
+                .unwrap()
+        };
+        let after = stops(&conn);
+        assert_eq!(
+            (after[0].0.as_str(), after[0].1.as_str()),
+            ("put-off", "requested")
+        );
+        let waiting: serde_json::Value = serde_json::from_str(&after[0].2).unwrap();
+        assert_eq!(
+            waiting,
+            serde_json::json!({"state":"requested","retirementOwed":false,"answered":true,"binding":{"objectId":"put-off"}})
+        );
+        assert_eq!(after[1], ("released".into(), "released".into(), unchanged));
+        assert_eq!(
+            run_migrations(&mut conn, &BASELINE_MIGRATIONS[..=before], &ctx, &NoFaults).unwrap(),
+            MigrationOutcome::Applied { newly_applied: 0 }
+        );
+        assert_eq!(stops(&conn), after);
     }
 
     fn open_bare(path: &std::path::Path) -> Connection {

@@ -32,6 +32,7 @@ import { EngineRelayClient } from "./engineRelayClient";
 import { createWorkspaceAuthorityOwner } from "./workspaceAuthorityOwner";
 import type { RegistryEntry } from "./registryStore";
 import { deferred } from "../testing/deferred";
+import { OwnerJournalPending } from "./ownerJournal";
 import { createTestScratch } from "./testTemp";
 import { localStateDir } from "./workspaceLocalState";
 import {
@@ -604,8 +605,8 @@ const stopMethods = (methods: string[]) =>
   methods.filter(
     (method) => method.startsWith("ydoc.ownerStop.") && method !== "ydoc.ownerStop.list",
   );
-const listedStop = (stop: { state: string; retirementOwed: boolean; deferred?: unknown }) =>
-  stop.state === "requested" || stop.retirementOwed || stop.deferred !== undefined;
+const listedStop = (stop: { state: string; retirementOwed: boolean }) =>
+  stop.state === "requested" || stop.retirementOwed;
 /**
  * A Stop's record of refused edits it could not write, from queue "outbox"
  * at head "delivery", with its stored package, in a real file. The engine's
@@ -2085,6 +2086,53 @@ describe("server owner peer lifecycle", () => {
       await f.close();
       quarantineMock.read.mockReset();
       quarantineMock.queue.mockReset();
+    }
+  });
+
+  it("waits, and does not end the Stop, when the engine's release is still behind the server's last save", async () => {
+    const { f, credentials, binding, workspace } = await quarantinedOwner([]);
+    quarantineMock.read.mockResolvedValue([]);
+    f.client.respond = async (request) => ({
+      id: request.id,
+      result:
+        request.method === "ydoc.ownerStop.release"
+          ? {
+              stops: [
+                {
+                  ...releasedStop,
+                  binding,
+                  state: "requested",
+                  answered: true,
+                  materialized: false,
+                },
+              ],
+            }
+          : request.method === "workspace.open"
+            ? { workspace: "workspace-handle", localStateReady: true }
+            : request.method === "ydoc.ownerStop.list"
+              ? { stops: [] }
+              : request.method === "engine.ping"
+                ? { ok: true }
+                : null,
+    });
+    try {
+      expect(await f.engine.start()).toBe(true);
+      const owner = await workspace();
+      await expect(
+        f.engine.releaseOwnerLiveStop(
+          { ...owner, kind: "personal", mode: "local-first" },
+          binding,
+          9,
+        ),
+      ).rejects.toBeInstanceOf(OwnerJournalPending);
+      expect(f.client.requests.map((request) => request.method)).toContain(
+        "ydoc.ownerStop.release",
+      );
+      expect(f.unwritten).toEqual([]);
+    } finally {
+      credentials.abort();
+      await f.close();
+      quarantineMock.read.mockReset();
     }
   });
 

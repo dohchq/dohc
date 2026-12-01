@@ -10,21 +10,17 @@ const MERGE_FAN_IN: usize = 64;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct DeferredOwnerStop {
-    pub unsent_edits: i64,
-    pub editable: bool,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct OwnerLiveStop {
     pub binding: Option<LiveObjectBinding>,
     pub document: OwnerStopDocument,
     pub retirement_owed: bool,
     pub relay_database_namespace: String,
     pub state: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub deferred: Option<DeferredOwnerStop>,
+    /// The server answered this computer's Stop before this computer had the
+    /// server's last save, so only the release here is left. A requested Stop
+    /// that owes no retirement without it is one the server retired on its own.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub answered: bool,
     /// The desktop's digest of the refused edits it recorded before this
     /// Stop's release took them. Only a Try again naming it settles the
     /// release again, so a restored older Stop cannot answer for a newer record.
@@ -68,7 +64,7 @@ pub fn blocked_in(conn: &Connection, key: &DocKey) -> Result<bool, OwnerOutboxEr
 }
 
 pub fn owner_saves_publish_in(conn: &Connection, key: &DocKey) -> Result<bool, OwnerOutboxError> {
-    conn.query_row("SELECT EXISTS(SELECT 1 FROM owner_live_stops WHERE workspace_id=?1 AND main_version_id=?2 AND object_id=?3 AND state='released' AND json_extract(binding_json,'$.deferred') IS NULL AND json_extract(binding_json,'$.paused') IS NULL)", params![key.workspace_id,key.version_id,key.object_id], |r| r.get(0)).map_err(read_sql)
+    conn.query_row("SELECT EXISTS(SELECT 1 FROM owner_live_stops WHERE workspace_id=?1 AND main_version_id=?2 AND object_id=?3 AND state='released' AND json_extract(binding_json,'$.paused') IS NULL)", params![key.workspace_id,key.version_id,key.object_id], |r| r.get(0)).map_err(read_sql)
 }
 
 pub fn claimed_note_off_in(conn: &Connection, key: &DocKey) -> Result<bool, OwnerOutboxError> {
@@ -107,9 +103,6 @@ fn read_in(conn: &Connection, key: &DocKey) -> Result<Option<OwnerLiveStop>, Own
             return Err(OwnerOutboxError::Corrupt);
         }
         stop.state = state;
-        if let Some(binding) = stop.binding.as_ref().filter(|_| stop.deferred.is_some()) {
-            stop.deferred = Some(deferred_in(conn, binding)?);
-        }
         Ok(stop)
     })
     .transpose()
@@ -134,11 +127,11 @@ pub fn request_in_tx(
     if main != key.version_id {
         return Err(OwnerOutboxError::MainVersionMismatch);
     }
-    let retirement_owed = match read_in(tx, key)? {
+    let (retirement_owed, answered) = match read_in(tx, key)? {
         Some(saved) if saved.state == "released" => return Ok(saved),
         // The first request decides whether the relay still has to retire the note.
-        Some(saved) => saved.retirement_owed,
-        None => retirement_owed,
+        Some(saved) => (saved.retirement_owed, saved.answered),
+        None => (retirement_owed, false),
     };
     let bindings = {
         let mut stmt=tx.prepare("SELECT binding_json FROM ydoc_owner_bindings WHERE workspace_id=?1 AND main_version_id=?2 AND object_id=?3 LIMIT 2").map_err(read_sql)?;
@@ -220,7 +213,7 @@ pub fn request_in_tx(
             .unwrap_or_default(),
         binding: draft.map(|draft| draft.binding),
         record_facts: Vec::new(),
-        deferred: None,
+        answered,
         kept_snapshot: None,
         paused: None,
     };
@@ -232,7 +225,8 @@ pub fn request_in_tx(
 /// last link ended. Nobody waits to Resume it, so the release that finishes
 /// it also ends it.
 pub fn retired_by_relay_in(conn: &Connection, key: &DocKey) -> Result<bool, OwnerOutboxError> {
-    Ok(read_in(conn, key)?.is_some_and(|stop| stop.state == "requested" && !stop.retirement_owed))
+    Ok(read_in(conn, key)?
+        .is_some_and(|stop| stop.state == "requested" && !stop.retirement_owed && !stop.answered))
 }
 
 fn save_in_tx(
@@ -288,7 +282,7 @@ pub fn list_requested_in(
     conn: &Connection,
     workspace: &str,
 ) -> Result<Vec<OwnerLiveStop>, OwnerOutboxError> {
-    let mut stmt=conn.prepare("SELECT main_version_id,object_id FROM owner_live_stops WHERE workspace_id=?1 AND (state='requested' OR json_extract(binding_json,'$.retirementOwed')=1 OR json_extract(binding_json,'$.deferred') IS NOT NULL OR json_extract(binding_json,'$.paused') IS NOT NULL) ORDER BY json_extract(binding_json,'$.retirementOwed') DESC,main_version_id,object_id LIMIT 64").map_err(read_sql)?;
+    let mut stmt=conn.prepare("SELECT main_version_id,object_id FROM owner_live_stops WHERE workspace_id=?1 AND (state='requested' OR json_extract(binding_json,'$.retirementOwed')=1 OR json_extract(binding_json,'$.paused') IS NOT NULL) ORDER BY json_extract(binding_json,'$.retirementOwed') DESC,main_version_id,object_id LIMIT 64").map_err(read_sql)?;
     let keys = stmt
         .query_map([workspace], |r| {
             Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
@@ -385,11 +379,11 @@ pub fn release_in_tx(
             current.push(id);
         }
     }
-    // Deferred Stops are final for this build; retry never publishes a prefix.
+    // Released behind the server's last save, the file would miss it. The
+    // Stop waits for this computer to catch up and never asks the server again.
     if observed.accepted_cursor < accepted_cursor {
-        stop.state = "released".into();
+        stop.answered |= stop.retirement_owed;
         stop.retirement_owed = false;
-        stop.deferred = Some(deferred_in(tx, binding)?);
         save_in_tx(tx, &key, &stop, now_ms)?;
         return Ok(stop);
     }
@@ -438,17 +432,15 @@ pub fn release_in_tx(
             credited.push((credit, digest, bytes));
         }
     }
-    if contains_pending_in(
+    // An entry the accepted state already holds lost only its receipt, and
+    // History has it from the server's frame.
+    let mut contained = contained_in(
         tx,
         &observed.checkpoint_digest,
         credited.iter().map(|(_, _, bytes)| bytes.as_slice()),
-    )? {
-        stop.state = "released".into();
-        stop.retirement_owed = false;
-        stop.deferred = Some(deferred_in(tx, binding)?);
-        save_in_tx(tx, &key, &stop, now_ms)?;
-        return Ok(stop);
-    }
+    )?
+    .into_iter();
+    credited.retain(|_| !contained.next().unwrap_or(false));
     // Unbinding would strand even a ready settlement: its replay joins this
     // binding. Let the delivery pass apply it before retrying Stop.
     let held: bool = tx.query_row("SELECT EXISTS(SELECT 1 FROM owner_pending_settlements WHERE workspace_id=?1 AND main_version_id=?2 AND object_id=?3 AND lineage_claim_id=?4 AND relay_namespace=?5 AND applied=0)", params![binding.workspace_id,binding.main_version_id,binding.object_id,binding.lineage_claim_id,observed.relay_database_namespace], |r| r.get(0)).map_err(read_sql)?;
@@ -716,7 +708,7 @@ fn pause_in_tx(
         retirement_owed: false,
         relay_database_namespace: observed.relay_database_namespace.clone(),
         state: "released".into(),
-        deferred: None,
+        answered: false,
         kept_snapshot: input.kept_snapshot.clone(),
         paused: Some(PausedOwnerStop {
             applied_cursor: input.applied_cursor,
@@ -915,15 +907,15 @@ fn merge_run(run: &[Vec<u8>]) -> Result<Vec<u8>, OwnerOutboxError> {
 // A host-cut diff can contain an entry without retaining its original bytes.
 // New insertions or deletions disprove containment; covered ranges still need
 // the same apply-and-compare proof as receipt acknowledgement.
-fn contains_pending_in<'a>(
+fn contained_in<'a>(
     conn: &Connection,
     checkpoint_digest: &str,
     updates: impl Iterator<Item = &'a [u8]>,
-) -> Result<bool, OwnerOutboxError> {
+) -> Result<Vec<bool>, OwnerOutboxError> {
     use yrs::updates::decoder::Decode;
     let mut updates = updates.peekable();
     if updates.peek().is_none() {
-        return Ok(false);
+        return Ok(Vec::new());
     }
     let checkpoint = bounded_blob(conn, checkpoint_digest)?;
     let accepted = crate::Ydoc::wire();
@@ -935,50 +927,44 @@ fn contains_pending_in<'a>(
     let deleted = accepted.delete_set();
     let empty = Default::default();
     let mut before = None;
+    let mut unchanged = Some(accepted);
+    let mut contained = Vec::new();
     for bytes in updates {
         crate::replay_parity::prevalidate_update_bytes(bytes).map_err(collab)?;
         let update = yrs::Update::decode_v1(bytes).map_err(|_| OwnerOutboxError::Corrupt)?;
+        // Decoded entry ranges can be unsorted; subset_of checks each range independently.
         if update
             .insertions(true)
             .iter()
             .any(|(client, ranges)| ranges.iter().any(|range| range.end > vector.get(client)))
+            || update
+                .delete_set()
+                .iter()
+                .any(|(client, ranges)| !ranges.subset_of(deleted.get(client).unwrap_or(&empty)))
         {
+            contained.push(false);
             continue;
         }
-        // Decoded entry ranges can be unsorted; subset_of checks each range independently.
-        if update
-            .delete_set()
-            .iter()
-            .any(|(client, ranges)| !ranges.subset_of(deleted.get(client).unwrap_or(&empty)))
-        {
-            continue;
-        }
+        let scratch = match unchanged.take() {
+            Some(scratch) => scratch,
+            None => {
+                let scratch = crate::Ydoc::wire();
+                scratch.apply(&checkpoint).map_err(collab)?;
+                scratch
+            }
+        };
         if before.is_none() {
-            before = Some(super::draft::bounded(&accepted)?);
+            before = Some(super::draft::bounded(&scratch)?);
         }
-        let scratch = crate::Ydoc::wire();
-        scratch.apply(&checkpoint).map_err(collab)?;
         scratch.apply(bytes).map_err(collab)?;
-        if !scratch.has_pending_dependencies() && Some(super::draft::bounded(&scratch)?) == before {
-            return Ok(true);
+        let holds =
+            !scratch.has_pending_dependencies() && Some(super::draft::bounded(&scratch)?) == before;
+        contained.push(holds);
+        if holds {
+            unchanged = Some(scratch);
         }
     }
-    Ok(false)
-}
-
-fn deferred_in(
-    conn: &Connection,
-    binding: &LiveObjectBinding,
-) -> Result<DeferredOwnerStop, OwnerOutboxError> {
-    let unsent_edits = conn.query_row("SELECT COALESCE(SUM(pending_entry_count),0) FROM owner_ydoc_outboxes WHERE workspace_id=?1 AND main_version_id=?2 AND object_id=?3 AND lineage_claim_id=?4 AND restore_fence_generation=?5",params![binding.workspace_id,binding.main_version_id,binding.object_id,binding.lineage_claim_id,binding.restore_fence_generation],|r|r.get(0)).map_err(read_sql)?;
-    let parent = find_parent_for_binding(conn, binding)?;
-    let editable = parent.map_or(unsent_edits == 0, |p| {
-        p.binding == *binding && p.state == OwnerOutboxState::Active
-    });
-    Ok(DeferredOwnerStop {
-        unsent_edits,
-        editable,
-    })
+    Ok(contained)
 }
 
 #[cfg(test)]

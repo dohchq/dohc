@@ -41,13 +41,12 @@ fn accepted_delete_is_contained_with_an_incomplete_checkpoint_delete_set() {
             put_binary_blob_with_sha(tx, &checkpoint, &digest)
         })
         .unwrap();
-    assert!(store
-        .read_with(|conn| super::contains_pending_in(
-            conn,
-            &digest,
-            [deletion.as_slice()].into_iter()
-        ))
-        .unwrap());
+    assert_eq!(
+        store
+            .read_with(|conn| super::contained_in(conn, &digest, [deletion.as_slice()].into_iter()))
+            .unwrap(),
+        [true]
+    );
 }
 
 #[test]
@@ -86,11 +85,10 @@ fn accepted_unsorted_delete_set_is_contained() {
             put_binary_blob_with_sha(tx, &checkpoint, &digest)
         })
         .unwrap();
-    assert!(store
-        .read_with(|conn| super::contains_pending_in(
-            conn,
-            &digest,
-            [deletion.as_slice()].into_iter()
-        ))
-        .unwrap());
+    assert_eq!(
+        store
+            .read_with(|conn| super::contained_in(conn, &digest, [deletion.as_slice()].into_iter()))
+            .unwrap(),
+        [true]
+    );
 }

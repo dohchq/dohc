@@ -816,7 +816,7 @@ export function createDohcMcpServer(ctx: ToolContext): McpServer {
         " `failure` `{ word, since }` is the server's word for why a row isn't live and when that began, as on `live-start-failing` rows." +
         " `record` is the server's record of the note: `state` (`off`, `starting`, `live`, or `stopping`), `reason` and `cause` for an off note, `generation`, `since`, and `changedBy`. `movedTo` is the path a note moved to; once stopped, pass `movedTo` to dohc_resume_live_editing to resume directly at that path." +
         " `historyHeld` `{ since, limitBytes }` is on a `ready` row whose History is behind: the server keeps its edits, and History catches up on its own. `limitBytes` is the server's read limit it is over." +
-        " `deferredStop` `{ unsentEdits, editable }` is a Stop that waits for unsent edits. `quarantine` is the `recovery` of edits the server refused, with `storedOn` and `incident` as in `keptEdits`; `stopping` means a Stop waits for the server. Pass `nextCursor` as `cursor` until it is null. Owner workspace only.",
+        " `stopping` is true on a document the server stopped that this computer finishes stopping once it has the server's last edits. `quarantine` is the `recovery` of edits the server refused, with `storedOn` and `incident` as in `keptEdits`; `stopping` means a Stop waits for the server. Pass `nextCursor` as `cursor` until it is null. Owner workspace only.",
       inputSchema: { cursor: z.string().min(1).max(4096).optional() },
       annotations: READ,
     },

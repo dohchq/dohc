@@ -566,11 +566,7 @@ function renderLiveDocuments(
         ...(row.failure ? [`server's reason ${row.failure.word} since ${row.failure.since}`] : []),
         ...(row.historyHeld ? [`History behind since ${row.historyHeld.since}`] : []),
         ...(row.canResume && !row.saveOnly ? ["can resume"] : []),
-        ...(row.deferredStop
-          ? [
-              `Stop waits for ${row.deferredStop.unsentEdits} unsent ${row.deferredStop.unsentEdits === 1 ? "edit" : "edits"}`,
-            ]
-          : []),
+        ...(row.stopping ? ["stopping on this computer"] : []),
         ...(row.quarantine ? [`kept edits ${row.quarantine}`] : []),
       ].join(" · "),
     ),
