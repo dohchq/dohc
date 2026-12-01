@@ -15,7 +15,7 @@ README_SHOT_DIR="$PWD/.agent-artifacts/readme-shots" pnpm qa:e2e -- --grep @read
 In PowerShell, run this instead:
 
 ```powershell
-$env:README_SHOT_DIR = "$PWD/.agent-artifacts/readme-shots"; pnpm qa:e2e -- --grep @readme-shots
+$env:README_SHOT_DIR = "$PWD/.agent-artifacts/readme-shots"; pnpm qa:e2e -- --grep @readme-shots; Remove-Item Env:README_SHOT_DIR
 ```
 
 Look at each PNG in `.agent-artifacts/readme-shots`, then copy them into `readme/`.
