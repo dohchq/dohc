@@ -99,6 +99,7 @@ test("@dataset-completion field rename preserves custom rules and an already pub
       .click();
     const create = page.getByTestId("new-collection-dialog");
     await create.getByLabel("Collection name").fill("Registrations");
+    await create.getByRole("button", { name: "Rules for Name" }).click();
     await create.getByLabel("Require Name").check();
     await create.getByTestId("new-collection-create").click();
     await expect(create).toBeHidden();

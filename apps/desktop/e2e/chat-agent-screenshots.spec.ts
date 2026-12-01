@@ -264,7 +264,6 @@ test("@ui-audit link agent and link holder marks", async () => {
     await openChatsView(page);
     await page.getByTestId("chats-new-channel").click();
     await page.getByTestId("chats-new-channel-name").fill("Trip plan");
-    await page.getByTestId("chats-new-channel-type-both").click();
     await page.getByTestId("chats-new-channel-submit").click();
     const channelView = page.locator('[data-testid="chats-channel-view"][data-variant="page"]');
     const threadView = page.locator('[data-testid="chats-thread-view"][data-variant="page"]');

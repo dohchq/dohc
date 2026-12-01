@@ -299,10 +299,10 @@ test("switching back to a chat tab shows what it showed, without loading lines",
     const panel = await openChatsView(page);
     await panel.getByTestId("chats-new-channel").click();
     await page.getByTestId("chats-new-channel-name").fill("Trip plan");
-    await page.getByTestId("chats-new-channel-type-chat").click();
     await page.getByTestId("chats-new-channel-submit").click();
     const channelView = page.locator('[data-testid="chats-channel-view"][data-variant="page"]');
     await expect(channelView.getByTestId("chats-channel-title")).toHaveText("Trip plan");
+    await channelView.getByTestId("chats-group-lane-chat").click();
     await channelView.getByTestId("chats-lane-composer").fill("Lane hello");
     await channelView.getByTestId("chats-lane-composer").press("Enter");
     await expect(channelView.getByTestId("chats-lane-message-body")).toHaveText("Lane hello");
@@ -348,9 +348,10 @@ test("switching back to a chat tab shows what it showed, without loading lines",
     const loadingLines = () =>
       page.evaluate(() => (window as unknown as { loadingLines: number }).loadingLines);
 
-    // An agent-style chat Group: its messages.
+    // Switching back to the Group and its Chat lane shows cached messages with no loading lines.
     await watchForLoadingLines();
     await tripTab.click();
+    await channelView.getByTestId("chats-group-lane-chat").click();
     await expect(channelView.getByTestId("chats-lane-message-body")).toHaveText("Lane hello");
     expect(await loadingLines()).toBe(0);
 

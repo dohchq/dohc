@@ -1495,6 +1495,55 @@ describe("date picker", () => {
     expect(close).toHaveBeenLastCalledWith("away");
     expect(emit).not.toHaveBeenCalled();
   });
+
+  it("moves the live cursor and shows the resolved date for typed natural phrases, then saves YYYY-MM-DD on Enter", () => {
+    const emit = writeEmitter();
+    const close = vi.fn();
+    due(null, { emit, close });
+    const input = screen.getByRole("textbox", { name: "Date" }) as HTMLInputElement;
+
+    fireEvent.change(input, { target: { value: "tomorrow" } });
+    expect(cursor()).toBe("November 12, 2026");
+    expect(screen.getByText("Thu, Nov 12")).toBeDefined();
+
+    fireEvent.change(input, { target: { value: "next friday" } });
+    expect(cursor()).toBe("November 20, 2026");
+    expect(screen.getByText("Fri, Nov 20")).toBeDefined();
+
+    fireEvent.change(input, { target: { value: "Dec 5" } });
+    expect(screen.getByText("December 2026")).toBeDefined();
+    expect(cursor()).toBe("December 5, 2026");
+    expect(screen.getByText("Sat, Dec 5")).toBeDefined();
+
+    fireEvent.change(input, { target: { value: "in 3 days" } });
+    expect(cursor()).toBe("November 14, 2026");
+
+    fireEvent.keyDown(input, { key: "Enter" });
+    expect(emit).toHaveBeenCalledExactlyOnceWith("2026-11-14");
+    expect(close).toHaveBeenCalledExactlyOnceWith();
+  });
+
+  it("shows strict invalid feedback when an unparseable date is submitted and clears when emptied", () => {
+    const emit = writeEmitter();
+    const close = vi.fn();
+    due("2026-11-20", { emit, close });
+    const input = screen.getByRole("textbox", { name: "Date" }) as HTMLInputElement;
+
+    fireEvent.change(input, { target: { value: "not a date" } });
+    fireEvent.keyDown(input, { key: "Enter" });
+    expect(emit).not.toHaveBeenCalled();
+    expect(close).not.toHaveBeenCalled();
+    expect(input.getAttribute("aria-invalid")).toBe("true");
+    const alert = screen.getByRole("alert");
+    expect(input.getAttribute("aria-describedby")).toBe(alert.id);
+    expect(alert.textContent).toContain("2026-12-05");
+
+    fireEvent.change(input, { target: { value: "" } });
+    expect(input.hasAttribute("aria-invalid")).toBe(false);
+    fireEvent.keyDown(input, { key: "Enter" });
+    expect(emit).toHaveBeenCalledExactlyOnceWith(null);
+    expect(close).toHaveBeenCalledExactlyOnceWith();
+  });
 });
 
 describe("people picker", () => {

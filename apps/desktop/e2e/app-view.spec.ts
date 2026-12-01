@@ -194,6 +194,7 @@ async function createFormApp(
   const collectionDialog = page.getByTestId("new-collection-dialog");
   await shown(collectionDialog);
   await collectionDialog.getByLabel("Collection name").fill("Registrations");
+  await collectionDialog.getByRole("button", { name: "Rules for Name" }).click();
   await collectionDialog.getByLabel("Require Name").check();
   await collectionDialog.getByTestId("new-collection-create").click();
   await hidden(collectionDialog);

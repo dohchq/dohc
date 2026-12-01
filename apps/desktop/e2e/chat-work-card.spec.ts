@@ -98,7 +98,6 @@ test("an agent's work report shows as the thread's Work card, which is its newes
     await expect(page.getByTestId("chats-view")).toBeVisible();
     await page.getByTestId("chats-new-channel").click();
     await page.getByTestId("chats-new-channel-name").fill(GROUP);
-    await page.getByTestId("chats-new-channel-type-posts").click();
     await page.getByTestId("chats-new-channel-name").press("Enter");
     await expect(main.getByTestId("chats-channel-title")).toHaveText(GROUP);
     await waitForCliEndpoint(temp.homeDir);

@@ -14,6 +14,7 @@ import { startOfMonth } from "date-fns/startOfMonth";
 import { startOfWeek } from "date-fns/startOfWeek";
 import type { CollectionValue, FieldDefinition, OptionColor } from "@dohc/workspace-contracts";
 import { OptionColorPicker } from "../colorPicker";
+import { DATE_VALUE_FORMAT, formatDatePreview, parseDateInput } from "../calendar/dates";
 import {
   sameSelection,
   useAcknowledgedSelection,
@@ -673,7 +674,6 @@ export function PeoplePicker({
   );
 }
 
-const DATE_VALUE_FORMAT = "yyyy-MM-dd";
 const DAY_ROW =
   "flex h-8 w-full items-center gap-2 rounded-md px-2 text-left text-[13px] text-muted transition-colors duration-75 hover:bg-hover hover:text-ink";
 const PRESET_BUTTON =
@@ -681,18 +681,11 @@ const PRESET_BUTTON =
 const MONTH_BUTTON =
   "grid size-6 place-items-center rounded-md text-muted transition-colors duration-75 hover:bg-hover hover:text-ink";
 
-function parseIsoDate(raw: string, reference: Date): Date | null {
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(raw)) return null;
-  const parsed = parse(raw, DATE_VALUE_FORMAT, reference);
-  if (!isValid(parsed) || format(parsed, DATE_VALUE_FORMAT) !== raw) return null;
-  return parsed;
-}
-
 /**
  * A month of days for a date field. A pick saves and closes. Focus stays on
  * the month: the arrow keys move a day or a week, Page Up and Page Down
  * change the month, and Enter picks the highlighted day. A date text box
- * lets people type YYYY-MM-DD directly.
+ * lets people type ISO or everyday relative dates directly.
  */
 export function DatePicker({
   label,
@@ -711,12 +704,14 @@ export function DatePicker({
   const stored = parsed !== null && isValid(parsed) ? parsed : null;
   const [cursor, setCursor] = useState(stored ?? today);
   const [draft, setDraft] = useState(() => (stored ? format(stored, DATE_VALUE_FORMAT) : ""));
+  const [edited, setEdited] = useState(false);
   const [invalid, setInvalid] = useState(false);
   const grid = useRef<HTMLDivElement>(null);
   useEffect(() => grid.current?.focus({ preventScroll: true }), []);
   const gridId = useId();
   const errorId = useId();
   const dayId = (day: Date) => `${gridId}-${format(day, DATE_VALUE_FORMAT)}`;
+  const parsedDraft = parseDateInput(draft, today);
   const pick = (next: string | null) => {
     if (next !== current) emit(next);
     close();
@@ -735,16 +730,17 @@ export function DatePicker({
         <input
           type="text"
           aria-label="Date"
-          placeholder="YYYY-MM-DD"
+          placeholder="Dec 5, tomorrow, YYYY-MM-DD"
           value={draft}
           aria-invalid={invalid || undefined}
           aria-describedby={invalid ? errorId : undefined}
-          className="w-full rounded-md border border-line bg-bg px-2.5 py-1 text-[13px] tabular-nums text-ink placeholder:text-subtle focus:border-ink"
+          className="w-full rounded-md border border-line bg-bg px-2.5 py-1 text-[13px] tabular-nums text-ink placeholder:text-subtle focus:border-ink aria-invalid:border-danger aria-invalid:focus:border-danger!"
           onChange={(event) => {
             const next = event.currentTarget.value;
             setDraft(next);
+            setEdited(true);
             setInvalid(false);
-            const live = parseIsoDate(next.trim(), today);
+            const live = parseDateInput(next, today);
             if (live) setCursor(live);
           }}
           onKeyDown={(event) => {
@@ -753,14 +749,18 @@ export function DatePicker({
             event.preventDefault();
             const trimmed = draft.trim();
             if (trimmed === "") return pick(null);
-            const valid = parseIsoDate(trimmed, today);
+            const valid = parseDateInput(trimmed, today);
             if (!valid) return setInvalid(true);
             pick(format(valid, DATE_VALUE_FORMAT));
           }}
         />
         {invalid ? (
           <p id={errorId} role="alert" className="m-0 mt-1 text-[12px] text-danger">
-            Use YYYY-MM-DD.
+            Enter a date, such as 2026-12-05, tomorrow, or next Friday.
+          </p>
+        ) : edited && parsedDraft !== null ? (
+          <p aria-live="polite" className="m-0 mt-1 text-[12px] text-muted">
+            {formatDatePreview(parsedDraft, today)}
           </p>
         ) : null}
       </div>

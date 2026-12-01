@@ -102,7 +102,6 @@ async function threadId(temp: TempWorkspace, title: string): Promise<string> {
 async function newGroup(page: Page, name: string): Promise<void> {
   await page.getByTestId("chats-new-channel").click();
   await page.getByTestId("chats-new-channel-name").fill(name);
-  await page.getByTestId("chats-new-channel-type-posts").click();
   await page.getByTestId("chats-new-channel-name").press("Enter");
   await expect(page.locator("main").getByTestId("chats-channel-title")).toHaveText(name);
 }

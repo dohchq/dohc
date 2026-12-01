@@ -212,7 +212,7 @@ describe("ChatsView channels", () => {
     expect(bridgeMock.createChatChannel).toHaveBeenLastCalledWith({
       workspaceId: "workspace-a",
       name: "launch",
-      type: "chat",
+      type: "both",
     });
     expect(onError).toHaveBeenCalledTimes(1);
   });
@@ -260,7 +260,7 @@ describe("ChatsView channels", () => {
     expect(bridgeMock.createChatChannel).toHaveBeenCalledTimes(2);
   });
 
-  it("creates a group with the type and purpose the form holds", async () => {
+  it("creates a group with posts and chat and the purpose the form holds", async () => {
     const user = userEvent.setup();
     bridgeMock.createChatChannel.mockResolvedValue({
       channel: channel({
@@ -277,7 +277,6 @@ describe("ChatsView channels", () => {
     await user.click(await screen.findByTestId("chats-new-channel"));
     await user.type(screen.getByTestId("chats-new-channel-name"), "Launch team");
     await user.type(screen.getByTestId("chats-new-channel-purpose"), "Ship it.");
-    await user.click(screen.getByTestId("chats-new-channel-type-both"));
     await user.click(screen.getByTestId("chats-new-channel-submit"));
 
     await waitFor(() =>

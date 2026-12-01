@@ -303,6 +303,8 @@ test("@phone-dev-server seeds a synced workspace for the phone and holds it unti
       await create.getByRole("button", { name: "Add field", exact: true }).click();
       await create.getByLabel("Field name", { exact: true }).nth(1).fill("Date");
       await create.getByLabel("Field type", { exact: true }).nth(1).selectOption("date");
+      await create.getByRole("button", { name: "Rules for Name" }).click();
+      await create.getByRole("button", { name: "Rules for Date" }).click();
       await expect(create.getByLabel("Require Name", { exact: true })).not.toBeChecked();
       await expect(create.getByLabel("Require Date", { exact: true })).not.toBeChecked();
       await create.getByTestId("new-collection-create").click();
