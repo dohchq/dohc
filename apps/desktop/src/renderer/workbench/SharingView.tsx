@@ -2353,15 +2353,20 @@ export function SharingView(props: {
   const cachedSharing =
     props.cachedSharing?.workspaceId === workspaceId &&
     props.cachedSharing.cloudSessionEpoch === sessionEpoch &&
-    (props.cachedSharing.connection === connection || connection === "checking") &&
+    (sessionChanging ||
+      props.cachedSharing.connection === connection ||
+      connection === "checking") &&
     props.cachedSharing.sharesRevision === props.sharesRevision
       ? props.cachedSharing
       : null;
+  const sessionChangingRef = useRef(sessionChanging);
+  sessionChangingRef.current = sessionChanging;
   const refresh = useCallback(async (): Promise<Refreshed> => {
+    if (sessionChangingRef.current) return null;
     const refreshed = await bridge()
       .requestAccessRefresh({ workspaceId, reason: "sharing-open" })
       .catch(() => undefined);
-    if (refreshed?.status !== "paced") return null;
+    if (sessionChangingRef.current || refreshed?.status !== "paced") return null;
     // One wait for both lists.
     return {
       checked: bridge()
@@ -2510,7 +2515,7 @@ export function SharingView(props: {
   }, []);
   const grantedView = granted.view;
   useEffect(() => {
-    if (probed.current || grantedView.status !== "ready") return;
+    if (sessionChanging || probed.current || grantedView.status !== "ready") return;
     const grant = grantedView.answer.rows.find(
       (row): row is AccessShareRow => row.kind === "share" && invitable(row),
     );
@@ -2526,7 +2531,7 @@ export function SharingView(props: {
         },
         () => undefined,
       );
-  }, [grantedView]);
+  }, [grantedView, sessionChanging]);
 
   // As About's Access: ask main to check again when the view opens, and when
   // the server connection it was asked under changes.

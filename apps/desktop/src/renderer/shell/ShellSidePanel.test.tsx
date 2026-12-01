@@ -456,13 +456,22 @@ describe("instant sidebar tab switching", () => {
         if (idx >= 0) sessionListeners.splice(idx, 1);
       };
     });
-    const requestAccessRefresh = vi.fn(async () => ({ status: "requested" as const }));
+    const pacedRefresh = deferred<{ status: "paced" }>();
+    const requestAccessRefresh = vi.fn(
+      (input?: { wait?: true }): Promise<{ status: "requested" | "paced" }> =>
+        input?.wait ? Promise.resolve({ status: "requested" }) : pacedRefresh.promise,
+    );
     const listSharingAccess = vi.fn(async ({ lane }: { lane: "granted" | "received" }) =>
       lane === "granted"
         ? { ...sharingAnswer("granted", "account-a-doc.md"), nextCursor: "page-2" }
         : sharingAnswer("received"),
     );
-    Object.assign(bridge, { requestAccessRefresh, listSharingAccess });
+    const getShareCopyDetails = vi.fn(async () => ({
+      status: "active" as const,
+      shareCode: "dohc-share:share-granted:https://relay.test",
+      browserInvitationUrl: "https://relay.test/invite/1",
+    }));
+    Object.assign(bridge, { requestAccessRefresh, listSharingAccess, getShareCopyDetails });
 
     renderShell(bridge);
     const shell = await screen.findByTestId("workspace-shell");
@@ -471,7 +480,8 @@ describe("instant sidebar tab switching", () => {
 
     await user.click(screen.getByTestId("activity-sharing"));
     expect(await within(panel).findByText("account-a-doc")).toBeTruthy();
-    await waitFor(() => expect(requestAccessRefresh).toHaveBeenCalled());
+    await waitFor(() => expect(requestAccessRefresh).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(getShareCopyDetails).toHaveBeenCalledTimes(1));
     const refreshesBefore = requestAccessRefresh.mock.calls.length;
     const readsBefore = listSharingAccess.mock.calls.length;
 
@@ -485,33 +495,57 @@ describe("instant sidebar tab switching", () => {
     bridge.cloudStatus.mockReturnValue(statusGate.promise);
 
     // Same-account transition start: keep visible rows and ask main for nothing
-    // while credentials rotate — including Show more and switching away and back
-    // while cloud status is still "checking".
+    // while credentials rotate — including in-flight paced wait:true, Show more,
+    // reopening while status is "checking" or transiently workspaceSyncConnected:false,
+    // and the one-time browser invitation probe.
     act(() => {
       for (const listener of [...sessionListeners]) {
         listener({ sessionKey: "account-a", phase: "changing" });
       }
+    });
+    await act(async () => {
+      pacedRefresh.resolve({ status: "paced" });
+      await Promise.resolve();
     });
     expect(within(panel).getByText("account-a-doc")).toBeTruthy();
     await user.click(within(panel).getByRole("button", { name: "Show more" }));
     expect(requestAccessRefresh.mock.calls.length).toBe(refreshesBefore);
     expect(listSharingAccess.mock.calls.length).toBe(readsBefore);
 
+    // Reopen during "checking": retained rows paint and no probe/read fires.
+    const probesBeforeReopen = getShareCopyDetails.mock.calls.length;
+    await user.click(screen.getByTestId("activity-explorer"));
+    await user.click(screen.getByTestId("activity-sharing"));
+    expect(within(panel).getByText("account-a-doc")).toBeTruthy();
+    expect(getShareCopyDetails.mock.calls.length).toBe(probesBeforeReopen);
+
+    // Mid-changing cloudStatus reports temporary workspaceSyncConnected: false:
+    // reopening Sharing still keeps the same-account snapshot instead of going blank.
+    await act(async () => {
+      statusGate.resolve({
+        connected: true,
+        workspaceSynced: true,
+        workspaceSyncConnected: false,
+        sessionKey: "account-a",
+      });
+      await Promise.resolve();
+    });
     await user.click(screen.getByTestId("activity-explorer"));
     await user.click(screen.getByTestId("activity-sharing"));
     expect(within(panel).getByText("account-a-doc")).toBeTruthy();
     expect(requestAccessRefresh.mock.calls.length).toBe(refreshesBefore);
     expect(listSharingAccess.mock.calls.length).toBe(readsBefore);
+    expect(getShareCopyDetails.mock.calls.length).toBe(probesBeforeReopen);
 
-    // Same-account adoption end: keep rows visible and run one revalidation.
-    await act(async () => {
-      statusGate.resolve({
-        connected: true,
-        workspaceSynced: true,
-        workspaceSyncConnected: true,
-        sessionKey: "account-a",
-      });
-      await Promise.resolve();
+    // Same-account adoption end: keep rows visible, run one revalidation, and run the deferred probe.
+    requestAccessRefresh.mockResolvedValue({ status: "requested" });
+    bridge.cloudStatus.mockResolvedValue({
+      connected: true,
+      workspaceSynced: true,
+      workspaceSyncConnected: true,
+      sessionKey: "account-a",
+    });
+    act(() => {
       for (const listener of [...sessionListeners]) {
         listener({ sessionKey: "account-a", phase: "ready" });
       }
@@ -521,5 +555,8 @@ describe("instant sidebar tab switching", () => {
       expect(requestAccessRefresh.mock.calls.length).toBeGreaterThan(refreshesBefore),
     );
     await waitFor(() => expect(listSharingAccess.mock.calls.length).toBeGreaterThan(readsBefore));
+    await waitFor(() =>
+      expect(getShareCopyDetails.mock.calls.length).toBeGreaterThan(probesBeforeReopen),
+    );
   });
 });
