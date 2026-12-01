@@ -514,7 +514,9 @@ export function createOwnerDatasetCopyRegistry(options: {
           signal.addEventListener("abort", stop, { once: true });
         });
         try {
-          return await Promise.race([wait, stopped]);
+          const value = await Promise.race([wait, stopped]);
+          signal.throwIfAborted();
+          return value;
         } finally {
           signal.removeEventListener("abort", stop);
         }
