@@ -2161,6 +2161,18 @@ export const Explorer = memo(function Explorer(props: ExplorerProps) {
   // in Files or Home, or the workspace's menu when no row has one.
   const openMenuFromKeyboard = useCallback(
     (target: EventTarget) => {
+      // A right-click presses a pointer before its contextmenu event; the
+      // browser's event for these keys comes without one.
+      if (!keyboardMenu.current) {
+        keyboardMenu.current = true;
+        window.addEventListener(
+          "pointerdown",
+          () => {
+            keyboardMenu.current = false;
+          },
+          { capture: true, once: true },
+        );
+      }
       const inHome = modeRef.current === "home";
       if (inHome && target instanceof Element && target.closest("[data-explorer-section-header]"))
         return;
@@ -2175,18 +2187,6 @@ export const Explorer = memo(function Explorer(props: ExplorerProps) {
         (row?.dataset.homeKey !== undefined && row.dataset.path === undefined)
       )
         return;
-      // A right-click presses a pointer before its contextmenu event; the
-      // browser's event for these keys comes without one.
-      if (!keyboardMenu.current) {
-        keyboardMenu.current = true;
-        window.addEventListener(
-          "pointerdown",
-          () => {
-            keyboardMenu.current = false;
-          },
-          { capture: true, once: true },
-        );
-      }
       const path = row?.dataset.path;
       if (row && path !== undefined) {
         const box = row.getBoundingClientRect();
