@@ -163,6 +163,7 @@ test("@readme-shots capture the README screenshots", async () => {
       await settings.getByLabel("Color rule search").last().fill(folder);
     }
     await graph.getByTestId("graph-settings-toggle").click();
+    await expect(graph).toContainText(/58 items,\s*140 links/, { timeout: 30_000 });
     await expect(graph.locator('canvas[data-settled="true"]')).toBeVisible({ timeout: 30_000 });
     for (let step = 0; step < 3; step += 1) {
       await graph.getByRole("button", { name: "Zoom in" }).click();
