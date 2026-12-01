@@ -219,6 +219,7 @@ export const CLI_DISPATCH_ARGUMENTS: Readonly<Record<string, readonly string[]>>
   "update check": [],
   "update download": [],
   "update restart": [],
+  "automation apply": ["Tasks", "finish", "claim-1", "rec-1", "Note"],
   // JSON verb parsers declare their socket dispatch after validating these request fields.
   ...Object.fromEntries(
     Object.entries(CLI_COMMANDS).flatMap(([group, command]) =>

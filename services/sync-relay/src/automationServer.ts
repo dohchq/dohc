@@ -185,6 +185,7 @@ export type ServerExecutor = Pick<
   | "hasRun"
   | "retry"
   | "undo"
+  | "applySharedChange"
   | "undoRunsOf"
   | "removePendingRestore"
   | "confirmReach"
@@ -2009,6 +2010,13 @@ export async function startAutomationServer(options: AutomationServerOptions) {
         const ws = await currentCopy(scope, copy);
         const result = await ws.executor.undo(input, trashIn(ws));
         // What it put back reaches the relay while the action still holds the copy.
+        await ws.replica.sync();
+        return result;
+      }),
+    apply: (scope, input) =>
+      withCopy(scope, async (copy) => {
+        const ws = await currentCopy(scope, copy);
+        const result = await ws.executor.applySharedChange(input);
         await ws.replica.sync();
         return result;
       }),

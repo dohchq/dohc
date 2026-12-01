@@ -1,5 +1,6 @@
 import { AGENT_RUN_UNDO_WRITE_DECLARATIONS } from "./agentRunUndoWriteDeclarations";
 import { AGENT_SETUP_WRITE_DECLARATIONS } from "./agentSetupWriteDeclarations";
+import { AUTOMATION_CHANGE_WRITE_DECLARATIONS } from "./automationChangeWriteDeclarations";
 import { DRAWING_WRITE_DECLARATIONS } from "./drawingWriteDeclarations";
 import { INBOX_WRITE_DECLARATIONS } from "./inboxWriteDeclarations";
 import { LIVE_NOTE_WRITE_DECLARATIONS } from "./liveNoteWriteDeclarations";
@@ -25,6 +26,7 @@ export const WRITE_DECLARATION_FAMILIES = {
   agentSetup: AGENT_SETUP_WRITE_DECLARATIONS,
   noteFormat: NOTE_FORMAT_WRITE_DECLARATIONS,
   update: UPDATE_WRITE_DECLARATIONS,
+  automationChange: AUTOMATION_CHANGE_WRITE_DECLARATIONS,
 } as const;
 
 // The type refuses these, but a cast can hide one from it.

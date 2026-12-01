@@ -447,7 +447,8 @@
     "desktop:member-app-source",
     "desktop:member-app-promote",
     "desktop:drawing-read",
-    "desktop:convert-notes"
+    "desktop:convert-notes",
+    "desktop:apply-automation-change"
   ],
   "guards": {
     "desktop:held-note-change": "active-workspace",
@@ -539,6 +540,7 @@
     "desktop:member-app-source": "active-workspace",
     "desktop:member-app-promote": "active-workspace",
     "desktop:drawing-read": "active-workspace",
-    "desktop:convert-notes": "active-workspace"
+    "desktop:convert-notes": "active-workspace",
+    "desktop:apply-automation-change": "active-workspace"
   }
 }

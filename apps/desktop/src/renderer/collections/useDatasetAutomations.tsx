@@ -155,7 +155,7 @@ export function useDatasetAutomations(props: {
       onOpenFields={props.onOpenFields}
       onError={onError}
       onNotice={props.onNotice}
-      onRunUndone={props.onRecordsChanged}
+      onRunChangedRecords={props.onRecordsChanged}
     />
   ) : (
     <AutomationsNote onClose={close}>

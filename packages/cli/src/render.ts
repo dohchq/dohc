@@ -332,7 +332,16 @@ function json(value: unknown): string {
 function changeText(change: AutomationRunChange): string {
   switch (change.kind) {
     case "field":
-      return `set ${change.field} on ${change.path}: ${json(change.before)} -> ${json(change.after)}`;
+      return [
+        `set ${change.field} on ${change.path}: ${json(change.before)} -> ${json(change.after)}`,
+        ...(change.applied === "settled"
+          ? ["applied again"]
+          : change.applied === "pending" || (!change.applied && change.state === "pending")
+            ? ["waiting for the shared host"]
+            : (change.applied ?? change.state) === "not-accepted"
+              ? [`the shared file did not accept it · record ${change.recordId}`]
+              : []),
+      ].join(" · ");
     case "created":
       return `added ${change.path}`;
     case "kept":
@@ -929,6 +938,10 @@ ${rotated.endpointUrl}`;
     case "automationRetry":
     case "chatRetry":
       return "queued";
+    case "automationApply": {
+      const applied = result as Extract<CliResultByVerb["automationApply"], { ok: true }>;
+      return `Applied ${lineSafe(applied.field)} to ${applied.recordPath}.${applied.shared === "pending" ? " The shared host has not accepted it yet." : ""}`;
+    }
     case "automationPress":
       return renderAutomationPress(
         result as Extract<CliResultByVerb["automationPress"], { ok: true }>,

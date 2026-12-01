@@ -426,6 +426,9 @@
     ],
     "updateRestart": [
       "device.update.install"
+    ],
+    "automationApply": [
+      "automation.run.apply"
     ]
   },
   "public": {
@@ -606,6 +609,7 @@
     "webhook delete": "workspace.webhooks.delete",
     "update check": "device.update.check",
     "update download": "device.update.download",
-    "update restart": "device.update.install"
+    "update restart": "device.update.install",
+    "automation apply": "automation.run.apply"
   }
 }

@@ -24,3 +24,7 @@ export const liveNoteOperations = declaredWriteRows(
   "liveNote",
   WORKSPACE_ID,
 ) satisfies OperationTable;
+export const automationChangeOperations = declaredWriteRows(
+  "automationChange",
+  WORKSPACE_ID,
+) satisfies OperationTable;

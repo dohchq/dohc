@@ -8647,6 +8647,7 @@ const { startDesktopCliServer } = createDesktopCliServer({
         serverRuns.runs(workspace.workspaceId, automationId, before),
       serverRun: (automationId, claimId) =>
         serverRuns.get(workspace.workspaceId, automationId, claimId),
+      apply: (change) => serverRuns.apply(workspace.workspaceId, change),
       retry: (input) =>
         retryAutomationRun(
           {

@@ -6,6 +6,7 @@ import { memberAppsReadOperations, memberAppsWriteOperations } from "./ipc/membe
 import { retrievalOperations } from "./ipc/retrievalOperations";
 import {
   agentRunUndoOperations,
+  automationChangeOperations,
   liveNoteOperations,
   noteFormatOperations,
   protectedCopyOperations,
@@ -626,6 +627,7 @@ const bridge: DohcDesktopBridge = {
   ...operationBridge(agentRunStateOperations, invoke),
   onAgentRunState: (listener) => onEvent(CHANNELS.agentRunState, AgentRunStateEvent, listener),
   ...operationBridge(stoppedRunOperations, invoke),
+  ...operationBridge(automationChangeOperations, invoke),
   ...operationBridge(protectedCopyOperations, invoke),
   ...operationBridge(noteFormatOperations, invoke),
   ...operationBridge(noteConversionOperations, invoke),

@@ -64,6 +64,8 @@ import {
   type CollectionAutomations,
 } from "@dohc/automation-executor/collection-automations";
 import type { ServerRuns } from "../automations/serverRuns";
+import { registerOperations } from "./operationTable";
+import { automationChangeOperations } from "./writeOperations";
 
 // The ⚡ panel's view of a Collection's automations. Main parses, checks,
 // and writes automations.yaml, so the renderer never loads the file contract
@@ -309,6 +311,22 @@ export function registerCollectionAutomationsIpc<
             }),
     );
   });
+
+  registerOperations<typeof automationChangeOperations, Event, Operation>(
+    {
+      handle: registerHandler,
+      assertTrustedSender,
+      withActiveWorkspace: (event, workspaceId, inactiveMessage, work) =>
+        withRendererWorkspaceOperation(event.sender, workspaceId, inactiveMessage, work),
+    },
+    automationChangeOperations,
+    {
+      applyAutomationChange: async ({ workspaceId, ...change }) =>
+        dependencies.sharedViewOf(workspaceId)
+          ? { status: "refused", reason: "Only the workspace's owner can apply a run's changes." }
+          : await serverRuns.apply(workspaceId, change),
+    },
+  );
 
   registerHandler(CHANNELS.listAutomationGroups, async (event, payload) => {
     assertTrustedSender(event);

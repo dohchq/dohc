@@ -57,6 +57,7 @@ import {
 import { settingsOperations } from "./settingsOperations";
 import {
   agentRunUndoOperations,
+  automationChangeOperations,
   liveNoteOperations,
   noteFormatOperations,
   protectedCopyOperations,
@@ -134,6 +135,7 @@ export const OPERATION_TABLES = [
   phoneAppOperations,
   agentRunStateOperations,
   stoppedRunOperations,
+  automationChangeOperations,
   protectedCopyOperations,
   agentRunUndoOperations,
   liveNoteOperations,

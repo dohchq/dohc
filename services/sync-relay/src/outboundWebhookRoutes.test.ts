@@ -1210,6 +1210,7 @@ automations:
         get: async () => null,
         retry: async () => ({ status: "refused", reason: "none" }),
         undo: async () => ({ status: "refused", reason: "none" }),
+        apply: async () => ({ status: "refused", reason: "none" }),
         restore: async () => ({
           undone: 0,
           left: 0,

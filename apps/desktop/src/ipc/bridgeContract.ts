@@ -196,6 +196,7 @@ import type { explorerMenuOperations } from "./explorerMenuOperations";
 import type { OperationBridge, OperationTable } from "./operationTable";
 import type {
   agentRunUndoOperations,
+  automationChangeOperations,
   liveNoteOperations,
   noteFormatOperations,
   protectedCopyOperations,
@@ -9558,6 +9559,7 @@ export interface DohcDesktopBridge
     OperationBridge<typeof phoneAppOperations>,
     OperationBridge<typeof agentRunStateOperations>,
     OperationBridge<typeof stoppedRunOperations>,
+    OperationBridge<typeof automationChangeOperations>,
     OperationBridge<typeof protectedCopyOperations>,
     OperationBridge<typeof noteFormatOperations>,
     OperationBridge<typeof noteConversionOperations>,

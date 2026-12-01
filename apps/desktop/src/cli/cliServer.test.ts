@@ -3959,6 +3959,7 @@ describe("CLI socket server", () => {
       ),
       serverRuns: vi.fn(),
       serverRun: vi.fn(),
+      apply: vi.fn(),
       retry: vi.fn(async (input) => {
         retries.push(input);
         return answers.shift()!;
@@ -4059,6 +4060,152 @@ describe("CLI socket server", () => {
       reason: "Run history is unavailable through shares. Each host keeps the runs it made.",
     });
     expect(retries).toHaveLength(3);
+  });
+
+  it("applies a server run's refused change through the server, and refuses agent runs and shared folders", async () => {
+    const applied: unknown[] = [];
+    context.automations = {
+      automationIdAt: vi.fn(async (collectionPath: string, id: string) =>
+        collectionPath === "tasks" ? `collection:object-tasks#${id}` : null,
+      ),
+      runs: vi.fn(),
+      run: vi.fn(),
+      serverRuns: vi.fn(),
+      serverRun: vi.fn(async () => ({
+        claimId: "atc_1",
+        state: "done" as const,
+        error: null,
+        createdAtMs: 1,
+        updatedAtMs: 2,
+        trigger: {
+          kind: "changed" as const,
+          recordId: "rec_1",
+          by: "human" as const,
+          sharedAuthor: null,
+          depth: 0,
+        },
+        definitionChanged: false,
+        neverStarted: false,
+        chainStopped: false,
+        undoUnfinished: false,
+        undone: false,
+        sharedSettlementNotAccepted: true,
+        writes: [
+          {
+            kind: "field" as const,
+            recordId: "rec_1",
+            path: "tasks/one.md",
+            field: "Done",
+            before: null,
+            after: "yes",
+            sharedFileUpdate: {
+              outboxId: "outbox-one",
+              appendKey: "write/Done",
+              nativeHeadSequence: 2,
+              binding: {
+                workspaceId: "workspace",
+                mainVersionId: "main",
+                objectId: "object",
+                lineageClaimId: "a".repeat(64),
+                currentPath: "tasks/one.md",
+                selectorPaths: ["tasks"],
+                restoreFenceGeneration: 0,
+              },
+            },
+            sharedFileUpdateState: "not-accepted" as const,
+          },
+        ],
+      })),
+      retry: vi.fn(),
+      apply: vi.fn(async (change) => {
+        applied.push(change);
+        return change.field === "Done"
+          ? {
+              status: "applied" as const,
+              recordPath: "tasks/one.md",
+              field: "Done",
+              shared: "pending" as const,
+            }
+          : {
+              status: "refused" as const,
+              reason: "Note on one.md changed after this run. dohc left it as it is.",
+            };
+      }),
+    };
+    const args = {
+      cwd: workspaceRoot,
+      actor: "agent" as const,
+      path: "tasks",
+      automation: "stamp",
+      run: "atc_1",
+      recordId: "rec_1",
+      field: "Done",
+    };
+    const change = {
+      automationId: "collection:object-tasks#stamp",
+      claimId: "atc_1",
+      recordId: "rec_1",
+      field: "Done",
+    };
+
+    await expect(
+      invoke("automationRun", {
+        cwd: workspaceRoot,
+        actor: "agent",
+        collectionPath: "tasks",
+        automation: "stamp",
+        run: "atc_1",
+        server: true,
+      }),
+    ).resolves.toMatchObject({
+      ok: true,
+      run: {
+        changes: [
+          {
+            kind: "field",
+            recordId: "rec_1",
+            path: "tasks/one.md",
+            field: "Done",
+            before: null,
+            after: "yes",
+            state: "not-accepted",
+          },
+        ],
+      },
+    });
+    await expect(invoke("automationApply", args)).resolves.toEqual({
+      ok: true,
+      status: "applied",
+      recordPath: "tasks/one.md",
+      field: "Done",
+      shared: "pending",
+    });
+    await expect(invoke("automationApply", { ...args, field: "Note" })).resolves.toEqual({
+      ok: false,
+      reason: "Note on one.md changed after this run. dohc left it as it is.",
+    });
+    expect(applied).toEqual([change, { ...change, field: "Note" }]);
+
+    const busy = {
+      ok: false,
+      reason: "Finish the active agent run before applying a run's changes.",
+    };
+    agentRunDepth = 1;
+    await expect(invoke("automationApply", args)).resolves.toEqual(busy);
+    agentRunDepth = 0;
+    agentWriteRunId = "run-settings-active";
+    await expect(invoke("automationApply", args)).resolves.toEqual(busy);
+    agentWriteRunId = null;
+    await expect(
+      invoke("automationApply", { ...args, path: "shared-with-me/tasks" }),
+    ).resolves.toMatchObject({ ok: false });
+    await expect(invoke("automationApply", { ...args, path: "notes" })).resolves.toEqual({
+      ok: false,
+      reason: '"notes" is not a Collection in this workspace.',
+    });
+    context.readOnly = true;
+    await expect(invoke("automationApply", args)).resolves.toMatchObject({ ok: false });
+    expect(applied).toHaveLength(2);
   });
 
   it("presses a button through the press path and reports the run, asking before actions dohc cannot undo", async () => {

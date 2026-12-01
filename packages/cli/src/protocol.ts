@@ -2571,6 +2571,7 @@ const automationDatasetRulesSchema = z
   })
   .strict();
 const automationDatasetRecordIdSchema = z.union([z.string(), z.number()]);
+const sharedChangeState = z.enum(["pending", "settled", "not-accepted", "absent"]);
 const automationRunChangeSchema = z.discriminatedUnion("kind", [
   z
     .object({
@@ -2580,6 +2581,8 @@ const automationRunChangeSchema = z.discriminatedUnion("kind", [
       field: z.string(),
       before: z.json(),
       after: z.json(),
+      state: sharedChangeState.optional(),
+      applied: sharedChangeState.optional(),
     })
     .strict(),
   z.object({ kind: z.literal("created"), recordId: z.string(), path: z.string() }).strict(),

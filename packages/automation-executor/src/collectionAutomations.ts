@@ -127,6 +127,7 @@ import {
   type CollectionAutomationReads,
   type CollectionAutomationRunDependencies,
   type CollectionAutomationRunOutcome,
+  type CollectionRecordWrites,
   type HttpApprovalSnapshot,
   rebaseRun,
   LOST_COLLECTION_ERROR,
@@ -151,6 +152,9 @@ import type { RelayButtonAuthority, RelayButtonInspection } from "@dohc/workspac
 import { AutomationRunWait } from "./automationRunWait";
 import { automationUndoReach, undoAutomationRuns } from "./automationUndo";
 import {
+  locate as locateRecord,
+  PERSON,
+  RecordConflictError,
   undoCollectionAutomationRuns,
   type CollectionAutomationUndone,
 } from "./collectionAutomationUndo";
@@ -1008,6 +1012,11 @@ export type CollectionAutomationUndo =
   // The run added dataset records: the person reads what Undo deletes and
   // keeps, and chooses a delete where several qualify, before it runs.
   | { status: "confirm"; preview: DatasetUndoPreview }
+  | { status: "refused"; reason: string };
+
+/** What Apply saved change did: the shared host accepted the value, or has not answered yet. */
+export type CollectionAutomationApply =
+  | { status: "applied"; recordPath: string; field: string; shared: "accepted" | "pending" }
   | { status: "refused"; reason: string };
 
 /**
@@ -3517,6 +3526,7 @@ export class CollectionAutomations {
             ),
           ),
           ...(run.undoWrites ?? []).map((write) => write.draft),
+          ...(run.appliedWrites ?? []).flatMap((write) => (write.draft ? [write.draft] : [])),
         ])
           wanted.set(key(draft), draft);
       }
@@ -3546,6 +3556,7 @@ export class CollectionAutomations {
             ),
           ),
           ...(run.undoWrites ?? []).map((write) => write.draft),
+          ...(run.appliedWrites ?? []).flatMap((write) => (write.draft ? [write.draft] : [])),
         ];
         for (const draft of drafts) {
           const state = known.get(key(draft));
@@ -3563,12 +3574,30 @@ export class CollectionAutomations {
           }
         }
       }
+      const applied = new Map(
+        stored
+          .flatMap((run) => run.appliedWrites ?? [])
+          .map((write) => [
+            JSON.stringify([write.recordId, write.field]),
+            write.draft
+              ? (known.get(key(write.draft)) ?? ("pending" as const))
+              : ("settled" as const),
+          ]),
+      );
+      const last = new Map(
+        row.writes.flatMap((write) =>
+          write.kind === "field" ? [[JSON.stringify([write.recordId, write.field]), write]] : [],
+        ),
+      );
       for (const write of row.writes)
         if (write.kind === "field" && write.sharedFileUpdate) {
           write.sharedFileUpdateState = known.get(key(write.sharedFileUpdate));
-          if (write.sharedFileUpdateState === "pending") row.sharedSettlementPending = true;
-          if (write.sharedFileUpdateState === "not-accepted")
-            row.sharedSettlementNotAccepted = true;
+          const pair = JSON.stringify([write.recordId, write.field]);
+          const appliedState = applied.get(pair);
+          if (appliedState && last.get(pair) === write) write.applied = appliedState;
+          const state = appliedState ?? write.sharedFileUpdateState;
+          if (state === "pending") row.sharedSettlementPending = true;
+          if (state === "not-accepted") row.sharedSettlementNotAccepted = true;
         }
       const reversals = recordedReversalsOf(stored);
       if (reversals.length)
@@ -5076,6 +5105,128 @@ export class CollectionAutomations {
     // Every window reads again, so a split pane or another window shows what Undo put back.
     if (undone.status === "undone") this.options.onRunsChanged();
     return undone;
+  }
+
+  /**
+   * Writes again, as the person, the value a run saved for `field` on a record
+   * when a shared file did not accept it. It writes only while the field still
+   * holds what it held before the run, so newer work stays.
+   */
+  async applySharedChange(input: {
+    automationId: string;
+    claimId: string;
+    recordId: string;
+    field: string;
+  }): Promise<CollectionAutomationApply> {
+    await this.ready();
+    const refused = (reason: string) => ({ status: "refused" as const, reason });
+    if (this.changing.has(input.claimId)) return refused(BUSY_CLAIM_REFUSAL);
+    this.changing.add(input.claimId);
+    try {
+      await this.historyBatch;
+      const claim = await this.findClaim(input.automationId, input.claimId, true);
+      if (claim === null) throw new Error("The workspace engine is not running.");
+      if (claim === "missing") return refused("dohc no longer has this run on this computer.");
+      if (claim.state !== "done" && claim.state !== "failed")
+        return refused("This run has not finished. Apply its changes once it finishes.");
+      const batch: Array<{ stored: StoredRun[]; row: CollectionAutomationRun }> = [];
+      await this.runRow(input.automationId, claim.history, null, batch);
+      await this.readSharedSettlement(batch);
+      const { stored, row } = batch[0]!;
+      if (stored.some((run) => run.undo !== null))
+        return refused("You undid this run, so dohc will not apply its changes.");
+      const fieldWrites = row.writes.filter(
+        (write): write is Extract<RunWrite, { kind: "field" }> =>
+          write.kind === "field" &&
+          write.recordId === input.recordId &&
+          write.field === input.field,
+      );
+      const last = fieldWrites.at(-1);
+      if (last === undefined)
+        return refused(`This run did not change ${input.field} on that record.`);
+      if (last.applied === "pending")
+        return refused("You already applied this change. The shared host has not answered yet.");
+      if (last.applied === "settled") return refused("You already applied this change.");
+      if ((last.applied ?? last.sharedFileUpdateState) !== "not-accepted")
+        return refused("A shared file accepted this change, so there is nothing to apply.");
+      let earliest = last;
+      for (const write of fieldWrites.toReversed()) {
+        if (write.sharedFileUpdateState !== "not-accepted") break;
+        earliest = write;
+      }
+      for (const run of stored)
+        if (rebaseRun(run, (id) => this.collectionPathOf(id)).lost)
+          return refused(LOST_COLLECTION_ERROR);
+      const path = stepWritesOf(stored)
+        .map(({ write }) => write)
+        .filter((write) => write.kind === "field")
+        .findLast(
+          (write) => write.recordId === input.recordId && write.field === input.field,
+        )!.path;
+      const found = await locateRecord(
+        { withReads: (work) => this.withLiveEngine(work) },
+        path,
+        input.recordId,
+      );
+      if (found === null) return refused("This record is no longer in its Collection.");
+      if (found.conflicted) return refused(new RecordConflictError(found.path).message);
+      const name = posix.basename(found.path);
+      const earlier = stored
+        .flatMap((run) => run.appliedWrites ?? [])
+        .filter((write) => write.recordId === input.recordId && write.field === input.field)
+        .map((write) => (write.draft ? sharedFileUpdateKey(write.draft) : null));
+      let written: Awaited<ReturnType<CollectionRecordWrites["setFields"]>>;
+      try {
+        written = await this.options.withUndoWrites(this.runAbort.signal, (edit) =>
+          edit.setFields({
+            recordPath: found.path,
+            fields: { [input.field]: last.after },
+            expectedBefore: { [input.field]: earliest.before },
+            author: PERSON,
+            idempotencyKeyPrefix: `automation-apply/${createHash("sha256")
+              .update(JSON.stringify([input.claimId, input.recordId, input.field, earlier]))
+              .digest("hex")}`,
+          }),
+        );
+      } catch (error) {
+        return refused(errorText(error));
+      }
+      if (Object.hasOwn(written.kept, input.field))
+        return refused(`${input.field} on ${name} changed after this run. dohc left it as it is.`);
+      const draft = written.sharedFileUpdates?.[input.field];
+      if (draft === undefined && !Object.hasOwn(written.replaced, input.field))
+        return refused(`${name} already shows this value.`);
+      await this.makeWritesDurable();
+      const holder = stored.reduce((latest, run) =>
+        run.startedAtMs > latest.startedAtMs ? run : latest,
+      );
+      await this.options.store.recordAppliedWrite(holder, {
+        recordId: input.recordId,
+        field: input.field,
+        ...(draft ? { draft } : {}),
+      });
+      this.options.onRunsChanged();
+      const state =
+        draft === undefined
+          ? "settled"
+          : ((
+              await this.withLiveEngine((engine) => engine.sharedFileUpdateStates([draft])).catch(
+                () => null,
+              )
+            )?.[0] ?? "pending");
+      if (state === "not-accepted")
+        return refused(
+          "The shared host did not accept this change either. Check that you can still edit this shared file.",
+        );
+      return {
+        status: "applied",
+        recordPath: found.path,
+        field: input.field,
+        shared: state === "pending" ? "pending" : "accepted",
+      };
+    } finally {
+      this.changing.delete(input.claimId);
+    }
   }
 
   /** Undo for one claim's runs, telling no window; its caller tells them once. */

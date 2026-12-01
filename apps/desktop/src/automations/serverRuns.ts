@@ -5,6 +5,7 @@ import { AutomationControlsTargetShape, KeptAutomationFieldShape } from "../ipc/
 import type { DatasetUndoConfirmed } from "@dohc/automation-executor/dataset-automation-undo";
 import type {
   KeptAutomationField,
+  CollectionAutomationApply,
   CollectionAutomationHold,
   CollectionAutomationRetry,
   CollectionAutomationRun,
@@ -29,7 +30,7 @@ export type ServerRequest =
   | { method: "GET"; action: "runs" | "holds"; query?: Record<string, string> }
   | {
       method: "POST";
-      action: "retry" | "undo" | "restore" | "allow";
+      action: "retry" | "undo" | "apply" | "restore" | "allow";
       body: Record<string, unknown>;
     };
 
@@ -133,6 +134,15 @@ const Undo = z.discriminatedUnion("status", [
         }),
       ),
     }),
+  }),
+  z.object({ status: z.literal("refused"), reason: z.string() }),
+]);
+const Apply = z.discriminatedUnion("status", [
+  z.object({
+    status: z.literal("applied"),
+    recordPath: z.string(),
+    field: z.string(),
+    shared: z.enum(["accepted", "pending"]),
   }),
   z.object({ status: z.literal("refused"), reason: z.string() }),
 ]);
@@ -259,6 +269,17 @@ export function createServerRuns(
         (await ask(workspaceId, { method: "POST", action: "undo", body: input }, Undo)) ?? {
           status: "refused",
           reason: GONE,
+        }
+      );
+    },
+    async apply(
+      workspaceId: string,
+      input: { automationId: string; claimId: string; recordId: string; field: string },
+    ): Promise<CollectionAutomationApply> {
+      return (
+        (await ask(workspaceId, { method: "POST", action: "apply", body: input }, Apply)) ?? {
+          status: "refused",
+          reason: `${GONE} If it runs an older dohc, update it, then try again.`,
         }
       );
     },

@@ -18,6 +18,10 @@ import { sharedFileUpdateKey } from "./sharedFileSettlement";
 export { sharedFileUpdateKey } from "./sharedFileSettlement";
 export type { UndoWrite } from "@dohc/workspace-contracts/shared-file-settlement";
 
+const AppliedWriteSchema = UndoWriteSchema.partial({ draft: true });
+/** A change a person applied again; a shared host that accepted it at once leaves no draft. */
+export type AppliedWrite = z.infer<typeof AppliedWriteSchema>;
+
 // This computer's record of each Collection automation run, under
 // <workspace>/.dohc/local/automations. Claims are local to the computer that
 // ran them, so their runs are too. Each step is appended to a run's progress once
@@ -262,6 +266,7 @@ export const WriteSchema = z.union([
     kind: z.literal("field"),
     sharedFileUpdate: SharedFileUpdateSchema.optional(),
     sharedFileUpdateState: z.enum(["pending", "settled", "not-accepted", "absent"]).optional(),
+    applied: z.enum(["pending", "settled", "not-accepted", "absent"]).optional(),
     recordId: z.string(),
     path: z.string(),
     field: z.string(),
@@ -454,6 +459,7 @@ const StoredRunSchema = z.object({
   ),
   sharedSettlements: z.array(SettlementSchema).optional(),
   undoWrites: z.array(UndoWriteSchema).optional(),
+  appliedWrites: z.array(AppliedWriteSchema).optional(),
   settled: z.boolean(),
   outcome: z
     .union([
@@ -478,6 +484,7 @@ const HeaderSchema = StoredRunSchema.omit({
   undoCalls: true,
   undoCovers: true,
   undoWrites: true,
+  appliedWrites: true,
 }).extend({ kind: z.literal("header") });
 // When each folder of saved runs next holds a claim past its 30 days, and
 // the claims in it that expiry asks about on every pass.
@@ -679,6 +686,8 @@ export interface StoredRun {
   undoKept: UndoKeptField[];
   sharedSettlements?: Array<z.infer<typeof SettlementSchema>>;
   undoWrites?: UndoWrite[];
+  /** Each change a person applied again after a shared file did not accept it, oldest first. */
+  appliedWrites?: AppliedWrite[];
   /** The engine accepted this run's claim as done, so nothing will resume it. */
   settled: boolean;
   /**
@@ -1024,6 +1033,7 @@ export interface AutomationRunStore {
   ): Promise<void>;
   removePendingRestore(id: string): Promise<void>;
   recordUndoWrites(run: StoredRun, writes: readonly UndoWrite[]): Promise<void>;
+  recordAppliedWrite(run: StoredRun, write: AppliedWrite): Promise<void>;
   /**
    * Every run of one claim, one per run it was planned in. `unreadable` is
    * true when a saved run exists that cannot be read: the claim must not
@@ -1154,7 +1164,8 @@ type ProgressLine =
   | ({ kind: "replan" } & DatasetReplan)
   | ({ kind: "undo-request" } & DatasetUndoRequest)
   | { kind: "undo-calls"; covers: string[]; calls: DatasetUndoCall[] }
-  | { kind: "undo-writes"; writes: UndoWrite[] };
+  | { kind: "undo-writes"; writes: UndoWrite[] }
+  | { kind: "applied-writes"; writes: AppliedWrite[] };
 
 const ProgressLineSchema = z.union([
   StepSchema.extend({ kind: z.literal("step") }),
@@ -1168,6 +1179,7 @@ const ProgressLineSchema = z.union([
     calls: z.array(UndoCallSchema),
   }),
   z.object({ kind: z.literal("undo-writes"), writes: z.array(UndoWriteSchema) }),
+  z.object({ kind: z.literal("applied-writes"), writes: z.array(AppliedWriteSchema) }),
 ]);
 
 function progressText(run: StoredRun): string {
@@ -1181,6 +1193,9 @@ function progressText(run: StoredRun): string {
       ? [{ kind: "undo-calls" as const, covers: run.undoCovers, calls: run.undoCalls }]
       : []),
     ...(run.undoWrites?.length ? [{ kind: "undo-writes" as const, writes: run.undoWrites }] : []),
+    ...(run.appliedWrites?.length
+      ? [{ kind: "applied-writes" as const, writes: run.appliedWrites }]
+      : []),
   ];
   return lines.map((line) => `${JSON.stringify(line)}\n`).join("");
 }
@@ -1498,6 +1513,8 @@ export function createAutomationRunStore(
       } else if (entry.data.kind === "undo-calls") {
         run.undoCovers.push(...entry.data.covers);
         run.undoCalls.push(...entry.data.calls);
+      } else if (entry.data.kind === "applied-writes") {
+        run.appliedWrites = [...(run.appliedWrites ?? []), ...entry.data.writes];
       } else if (entry.data.kind === "undo-writes") {
         run.undoWrites = [
           ...new Map(
@@ -1741,6 +1758,7 @@ export function createAutomationRunStore(
       undoCalls: _undoCalls,
       undoCovers: _undoCovers,
       undoWrites: _undoWrites,
+      appliedWrites: _appliedWrites,
       ...rest
     } = run;
     return rest;
@@ -1873,6 +1891,9 @@ export function createAutomationRunStore(
     },
     recordUndoWrites(run, writes) {
       return serial(() => appendLine(run, { kind: "undo-writes", writes: [...writes] }));
+    },
+    recordAppliedWrite(run, write) {
+      return serial(() => appendLine(run, { kind: "applied-writes", writes: [write] }));
     },
     appendStep(run, step) {
       return serial(() => appendLine(run, { kind: "step", ...step }));

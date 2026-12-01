@@ -276,6 +276,7 @@ const DECLARED_WRITE_ANNOTATIONS: Record<keyof typeof DECLARED_WRITE_TOOLS, Tool
   dohc_check_for_update: ADD_SERVER,
   dohc_download_update: ADD_SERVER,
   dohc_restart_to_update: CHANGE,
+  dohc_apply_automation_change: CHANGE_SERVER,
 };
 
 export const MCP_INSTRUCTIONS = [

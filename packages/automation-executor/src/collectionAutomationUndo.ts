@@ -21,10 +21,10 @@ import {
 // hand edit from this computer is.
 
 const RECORD_NOT_FOUND = "collection-record-not-found";
-const PERSON: ChangeAuthor = { kind: "user", userId: "local" };
+export const PERSON: ChangeAuthor = { kind: "user", userId: "local" };
 
 /** A record with a sync conflict, which the engine will not let Undo write until someone resolves it. */
-class RecordConflictError extends Error {
+export class RecordConflictError extends Error {
   constructor(readonly path: string) {
     super(`${path} has a sync conflict. Resolve the conflict, then try again.`);
   }
@@ -230,8 +230,8 @@ function wayBack(writes: readonly FieldWrite[]): {
 }
 
 /** Where the record with `recordId` is now and whether it has a sync conflict, or null when it left the Collection. */
-async function locate(
-  dependencies: CollectionAutomationUndoDependencies,
+export async function locate(
+  dependencies: Pick<CollectionAutomationUndoDependencies, "withReads">,
   path: string,
   recordId: string,
 ): Promise<{ path: string; conflicted: boolean } | null> {
