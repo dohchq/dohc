@@ -45,6 +45,8 @@ mod live_changes;
 mod markdown_recovery;
 pub use held_change::{HeldChangeAction, HeldChangeResult};
 mod materialization;
+mod outside_change;
+pub use outside_change::OutsideChangeTake;
 mod rebuild;
 pub use rebuild::{
     REBUILD_JOB_PREFIX, RebuildCarried, RebuildHead, RebuildJob, RebuildRemoval, RebuildUnsent,

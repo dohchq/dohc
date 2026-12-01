@@ -12,7 +12,7 @@ use super::versions::ensure_mutation_version_on_store;
 use crate::error::RuntimeError;
 use crate::search::index::update_file_search_index_for_capture;
 use crate::search::{SearchPolicySnapshot, delete_file_search_index, upsert_file_search_index};
-use dohc_engine_collab::{DocKey, LeaseRegistry};
+use dohc_engine_collab::{DocKey, LeaseRegistry, WriterDocCache};
 use dohc_engine_crypto::SecretDataKey;
 use dohc_engine_domain::{
     CaptureIngest, CaptureIngestBatchContext, CaptureIngestBinary, CaptureIngestBinaryResult,
@@ -1285,6 +1285,17 @@ fn select_released_switch_jobs(
     Ok(())
 }
 
+fn still_outside(
+    store: &mut EngineStore,
+    cache: &mut WriterDocCache,
+    changes: Vec<HeldOutsideChange>,
+) -> Vec<HeldOutsideChange> {
+    changes
+        .into_iter()
+        .filter(|change| !super::outside_change::taken_in(store, cache, change))
+        .collect()
+}
+
 impl ActorHandle {
     #[cfg(feature = "fault-injection")]
     pub async fn capture_phase_totals_for_harness(
@@ -1306,26 +1317,30 @@ impl ActorHandle {
         ),
         RuntimeError,
     > {
-        self.run(move |store, _| {
-            store.read_with(|conn| {
-                Ok((
+        self.run(move |store, cache| {
+            let (recoveries, holds, outside, removals) = store.read_with(|conn| {
+                Ok::<_, RuntimeError>((
                     dohc_engine_domain::capture_recoveries_in(conn, &workspace_id)?,
                     capture_file_holds::list_in(conn, &workspace_id)?,
                     held_outside_changes::list_in(conn, &workspace_id)?,
                     dohc_engine_domain::merge_removals_in(conn, &workspace_id)?,
                 ))
-            })
+            })?;
+            Ok((recoveries, holds, still_outside(store, cache, outside), removals))
         })
         .await
     }
 
-    /// Files that changed outside dohc while their note was live.
+    /// Files that changed outside dohc while their note was live, and that its
+    /// owner draft does not already show.
     pub async fn held_outside_changes(
         &self,
         workspace_id: String,
     ) -> Result<Vec<HeldOutsideChange>, RuntimeError> {
-        self.run(move |store, _| {
-            Ok(store.read_with(|conn| held_outside_changes::list_in(conn, &workspace_id))?)
+        self.run(move |store, cache| {
+            let changes =
+                store.read_with(|conn| held_outside_changes::list_in(conn, &workspace_id))?;
+            Ok(still_outside(store, cache, changes))
         })
         .await
     }
