@@ -26,6 +26,11 @@ When an agent builds you an app, you can run it in your workspace with only the 
 
 [Download the newest nightly build](https://dohc.computer/#downloads) or [run it from source](#run-it-from-source).
 
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="social-assets/readme/app-dark.png">
+  <img src="social-assets/readme/app-light.png" alt="dohc with a tournament app open. The sidebar lists the app's Collections and the workspace's pages.">
+</picture>
+
 ## Why this exists
 
 Agents can build a small app fast. Every app then needs the same things: a place for its data, an interface people already know, a safe way to share it, a way to work on it together, and a record of what each agent changed.
@@ -63,6 +68,11 @@ The desktop app currently includes:
 - Local workspaces that open ordinary folders on your computer.
 - Local web project previews.
 - Optional self-hosted sync, sharing, presence, and live co-editing.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="social-assets/readme/graph-dark.png">
+  <img src="social-assets/readme/graph-light.png" alt="The graph view of a sample workspace: linked notes, Collection records, chat threads, and an app with its data.">
+</picture>
 
 Local work does not require an account or server. Sync and sharing use a server you operate or dohc Drive.
 
