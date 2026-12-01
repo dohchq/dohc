@@ -5,6 +5,7 @@ import { mkdir, readdir, readFile, writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { DEFAULT_USER_SETTINGS, type DesktopUserSettings } from "../src/settings/userSettings";
 import { USER_SETTINGS_FILE } from "../src/settings/userSettingsStore";
+import { canonicalWorkspaceRoot } from "../src/workspaces/createWorkspaceFolder";
 import { desktopRoot, launchDesktopApp } from "./helpers/desktopApp";
 import { installFakeAgentTools, openMyAgent } from "./helpers/agentTools";
 import { waitForVisibleAnimations } from "./helpers/animations";
@@ -25,7 +26,33 @@ test("Add an agent in Chats opens the Settings sheet, each installed tool replie
   let desktop: Awaited<ReturnType<typeof launchDesktopApp>> | null = null;
   try {
     await seedWorkspaceManifest(temp, "agent-profile-e2e");
-    const env = await installFakeAgentTools(temp);
+    // A conversation the person started in Claude Code's own window in this
+    // workspace's folder, for Ada to continue.
+    const claudeHome = join(temp.baseDir, "claude home");
+    const picked = "6f1c2b9e-1d2a-4c3b-8e4f-5a6b7c8d9e01";
+    const rootPath = canonicalWorkspaceRoot(temp.rootPath);
+    const projects = join(claudeHome, "projects", rootPath.replace(/[^a-zA-Z0-9]/gu, "-"));
+    await mkdir(projects, { recursive: true });
+    await writeFile(
+      join(projects, `${picked}.jsonl`),
+      [
+        {
+          type: "user",
+          message: { role: "user", content: "Plan the hello app" },
+          cwd: rootPath,
+          entrypoint: "cli",
+        },
+        { type: "custom-title", customTitle: "Hello app plan", sessionId: picked },
+      ]
+        .map((entry) => JSON.stringify(entry))
+        .join("\n"),
+    );
+    const sessions = join(temp.baseDir, "runner sessions.jsonl");
+    const env = {
+      ...(await installFakeAgentTools(temp)),
+      CLAUDE_CONFIG_DIR: claudeHome,
+      FAKE_RUNNER_SESSIONS: sessions,
+    };
     desktop = await launchDesktopApp({ workspace: temp, env });
     await openWorkspaceFromFirstRun(desktop.page, temp);
     await trustOpenWorkspace(desktop);
@@ -51,11 +78,19 @@ test("Add an agent in Chats opens the Settings sheet, each installed tool replie
       await expect(sheet).toBeVisible();
       await sheet.getByTestId(`agent-runs-with-${tool}`).click();
       await sheet.getByTestId("agent-add-name").fill(name);
+      await sheet.getByRole("button", { name: "Next" }).click();
+      // Ada continues the conversation from Claude Code. Nova starts a new one.
+      if (tool === "claude")
+        await sheet.getByTestId("tool-thread").filter({ hasText: "Hello app plan" }).click();
+      else await expect(sheet.getByTestId("tool-threads-empty")).toBeVisible();
       await sheet.getByTestId("agent-add-confirm").click();
       await expect(sheet).toHaveCount(0);
       // Adding an agent dohc starts checks it at once. A second check started
       // before this one's runner exits would find the workspace busy.
       await settings.locator(`[data-testid="agent-row"][aria-label="${name}"]`).click();
+      await expect(settings.getByTestId("agent-page-thread-title")).toContainText(
+        tool === "claude" ? "Hello app plan" : "Starts with the next message",
+      );
       await expect(settings.getByTestId("agent-check-state")).toContainText(/Replied in \d+ s/u);
       await page.keyboard.press("Escape");
       await expect(settings).toHaveCount(0);
@@ -91,6 +126,16 @@ test("Add an agent in Chats opens the Settings sheet, each installed tool replie
     expect(await readFile(join(temp.rootPath, "apps/hello/src/App.tsx"), "utf8")).toContain(
       "<h1>Hello</h1>",
     );
+    // Nova's chat started its thread, and Ada's continued the picked one.
+    expect(
+      (await readFile(sessions, "utf8"))
+        .trim()
+        .split("\n")
+        .map((line) => JSON.parse(line) as unknown),
+    ).toEqual([
+      { tool: "codex", flag: "new" },
+      { tool: "claude", flag: "--resume", sessionId: picked },
+    ]);
   } finally {
     await cleanupDesktopWorkspace(desktop, temp);
   }

@@ -97,6 +97,8 @@ describe("agent launch profiles", () => {
       "exec",
       "--config",
       "approval_policy=never",
+      "--cd",
+      ".",
       "resume",
       thread,
       "--config",
@@ -107,6 +109,14 @@ describe("agent launch profiles", () => {
       "--json",
       "-",
     ]);
+    // Codex refuses a second --cd, so a folder of the person's own stands.
+    for (const own of [["-C", "/work"], ["--cd=/work"], ["-C/work"]])
+      expect(
+        agentProfileArguments({ ...profile, arguments: own }, [], false, false, {
+          sessionId: thread,
+          resume: true,
+        }).filter((arg) => arg === "--cd" || arg === "-C"),
+      ).toEqual(own[0] === "-C" ? ["-C"] : []);
   });
   it("allows workspace edits and chat replies while denying unattended prompts", () => {
     const profile = { tool: "claude", executable: "/usr/local/bin/claude" } as const;

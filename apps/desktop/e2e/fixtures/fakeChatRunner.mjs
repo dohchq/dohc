@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 import { spawn, spawnSync } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
-import { existsSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -401,8 +401,41 @@ function replyThroughMcp(args, body) {
   );
 }
 
+// A chat run continues the agent's conversation in the workspace. Write down
+// which, then check the rest of the launch as a run that keeps nothing.
+function forgetSession(args) {
+  let session = null;
+  let rest = args;
+  if (profileTool === "claude") {
+    const at = rest.findIndex((arg) => arg === "--session-id" || arg === "--resume");
+    if (at !== -1) {
+      session = { flag: rest[at], sessionId: rest[at + 1] };
+      rest = [...rest.slice(0, at), "--no-session-persistence", ...rest.slice(at + 2)];
+    }
+  } else {
+    const kept = rest.findIndex(
+      (arg, index) => arg === "--config" && rest[index + 1] === "features.memories=false",
+    );
+    if (kept !== -1) {
+      const resume = rest.indexOf("resume");
+      session = resume === -1 ? { flag: "new" } : { flag: "resume", sessionId: rest[resume + 1] };
+      rest = [...rest.slice(0, kept), "--ephemeral", ...rest.slice(kept + 2)];
+      // dohc names the folder too, so Codex doesn't go back to the one the conversation last used.
+      if (resume !== -1 && rest[resume - 2] === "--cd" && rest[resume - 1] === ".")
+        rest = [...rest.slice(0, resume - 2), ...rest.slice(resume + 2)];
+      else if (resume !== -1) session = { flag: "resume without --cd" };
+    }
+  }
+  if (session && process.env.FAKE_RUNNER_SESSIONS)
+    appendFileSync(
+      process.env.FAKE_RUNNER_SESSIONS,
+      `${JSON.stringify({ tool: profileTool, ...session })}\n`,
+    );
+  return rest;
+}
+
 if (profileTool) {
-  const args = process.argv.slice(3);
+  const args = forgetSession(process.argv.slice(3));
   const body = selfTestMarker ?? "# Done\n\ndone: checked the exports";
   // A profile's self-test asks for the same reply form as its runs.
   if (

@@ -82,8 +82,11 @@ test("@ui-audit adding an agent, its screen, and an answered question", async ()
     const sheet = page.getByTestId("agent-add-sheet");
     await expect(sheet).toBeVisible();
     await sheet.getByTestId("agent-add-name").fill("Nova");
-    await expect(sheet.getByTestId("agent-add-confirm")).toBeEnabled();
+    await expect(sheet.getByTestId("agent-add-next")).toBeEnabled();
     await shoot(page, "add-agent-sheet");
+    await sheet.getByTestId("agent-add-next").click();
+    await expect(sheet.getByTestId("tool-threads-empty")).toBeVisible();
+    await shoot(page, "add-agent-thread");
     await sheet.getByTestId("agent-add-confirm").click();
     await expect(sheet).toHaveCount(0);
     // The answered question below needs the fake runner's ask mode as Nova's command.

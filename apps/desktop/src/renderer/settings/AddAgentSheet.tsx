@@ -21,6 +21,7 @@ import { FieldError, IconButton, PrimaryButton, SecondaryButton } from "../ui/co
 import { ChatAvatar } from "../workbench/ChatAvatar";
 import { HueControl, SwitchControl } from "./SettingRow";
 import { T3_CODE, T3CodeChoice, type T3CodeThreadChoice } from "./T3CodeThread";
+import { ToolThreadPicker, toolThreadNote, type ToolThreadChoice } from "./ToolThread";
 import { ToolReadiness, type ReadinessTone } from "./ToolReadiness";
 
 export type ToolTileState =
@@ -56,6 +57,10 @@ export type NewAgent = {
   // The agent's own thread in its tool. dohc forwards to it and never starts it.
   thread?: AgentThread;
   startThread?: { projectId: string; requestId: string; model?: T3CodeModelChoice };
+  // A Claude Code or Codex agent keeps its thread in each workspace under this
+  // id, and continues `toolThread` in this one, or starts one with its next message.
+  memory?: string;
+  toolThread?: string;
   idBase: string;
 };
 
@@ -153,8 +158,10 @@ export function agentLinkCloudWarning(linkUrl: string): string | null {
   return null;
 }
 
-const HAS_SETUP: ReadonlySet<RunsWith> = new Set(["t3-code", "mcp", "link"]);
+const HAS_SETUP: ReadonlySet<RunsWith> = new Set(["claude", "codex", "t3-code", "mcp", "link"]);
 const RUNS_WITH_LINE: Partial<Record<RunsWith, string>> = {
+  claude: baseName("claude"),
+  codex: baseName("codex"),
   "t3-code": T3_CODE,
   mcp: "Another agent, through MCP",
 };
@@ -166,6 +173,7 @@ const presentationFor = (hue: AgentHue): ActorPresentation => ({
 });
 
 export function AddAgentSheet(props: {
+  workspaceId: string;
   agents: DesktopUserSettings["agents"];
   // Each tool's readiness, or null while dohc looks or when it could not.
   toolState: (tool: "claude" | "codex") => ToolTileState | null;
@@ -257,8 +265,17 @@ export function AddAgentSheet(props: {
     setThreadMissing(false);
   }, []);
   const startIds = useRef(new Map<string, string>());
-  const threadName =
-    choice === "t3-code" ? thread?.title.trim().slice(0, MAX_PREFERRED_NAME_LENGTH).trim() : "";
+  // A Claude Code or Codex conversation to continue, or null for a new thread.
+  // Kept with its tool, so another tool's choice never carries over.
+  const [pickedThread, setPickedThread] = useState<{
+    tool: RunsWith;
+    thread: ToolThreadChoice;
+  } | null>(null);
+  const toolThread = pickedThread?.tool === choice ? pickedThread.thread : null;
+  const [memory] = useState(() => crypto.randomUUID());
+  const named =
+    choice === "t3-code" ? thread : choice === "claude" || choice === "codex" ? toolThread : null;
+  const threadName = named?.title.trim().slice(0, MAX_PREFERRED_NAME_LENGTH).trim() ?? "";
   const name =
     typed ??
     newAgentName(props.agents, threadName || baseName(choice ?? "mcp"), props.takenElsewhere);
@@ -329,6 +346,8 @@ export function AddAgentSheet(props: {
         hue,
         enabled,
         launch: { tool, executable: state.executable },
+        memory,
+        ...(toolThread ? { toolThread: toolThread.id } : {}),
         idBase: tool,
       });
     }
@@ -591,6 +610,20 @@ export function AddAgentSheet(props: {
           </p>
         ) : null}
       </>
+    ) : tool !== null ? (
+      <>
+        <ToolThreadPicker
+          workspaceId={props.workspaceId}
+          tool={tool}
+          picked={toolThread}
+          onPick={(thread) => setPickedThread(thread ? { tool, thread } : null)}
+          newTitle={name.trim()}
+          searchId={THREAD_SEARCH_ID}
+        />
+        <p data-testid="agent-add-thread-note" className="m-0 -mt-2 text-[12px] text-muted">
+          {toolThreadNote(tool)}
+        </p>
+      </>
     ) : choice === "t3-code" ? (
       <T3CodeChoice
         picked={thread?.id ?? null}
@@ -687,7 +720,10 @@ export function AddAgentSheet(props: {
             <PrimaryButton
               type="submit"
               data-testid="agent-add-next"
-              disabled={choice === "link" && link.status !== "ready"}
+              disabled={
+                (choice === "link" && link.status !== "ready") ||
+                (tool !== null && state?.status !== "ready")
+              }
             >
               Next
             </PrimaryButton>

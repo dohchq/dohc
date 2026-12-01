@@ -20,6 +20,7 @@
   "agent.thread.t3code.list",
   "agent.thread.t3code.read",
   "agent.thread.t3code.start",
+  "agent.thread.tool.list",
   "app.collection.revoke",
   "app.create",
   "app.detect",

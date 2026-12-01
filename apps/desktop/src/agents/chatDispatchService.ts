@@ -17,8 +17,8 @@ import { NOTICE_BODY_MAX_CHARS, NOTICE_TITLE_MAX_CHARS } from "@dohc/workspace-c
 import { cutText } from "@dohc/workspace-contracts/names";
 import type { PostNoticeInput } from "../notices/noticeStore";
 import type { OwedRunNotices } from "./owedRunNotices";
-import type { AgentMemory, MemoryTurn } from "./agentMemory";
-import { createHash, randomBytes, randomUUID } from "node:crypto";
+import { agentMemoryId, type AgentMemory, type MemoryTurn } from "./agentMemory";
+import { randomBytes, randomUUID } from "node:crypto";
 import { open } from "node:fs/promises";
 import { join } from "node:path";
 import {
@@ -179,7 +179,7 @@ function runFailureReason(
   nodeAvailable?: ReplyRuntimeAvailability,
 ): string {
   if (run.failureReason === MEMORY_MISSING)
-    return "Its memory of this workspace was gone, so it starts fresh. Try again.";
+    return "Its thread in this workspace was gone, so it starts a new one. Try again.";
   if (needsNodeJs(outcome, nodeAvailable)) {
     return "Agent replies need Node.js. Install Node.js, restart dohc, then try again.";
   }
@@ -1363,18 +1363,13 @@ export function createChatDispatchService(options: ChatDispatchServiceOptions) {
       if (stopped) {
         throw new Error("dohc is quitting before the runner can start.");
       }
+      // A chat run continues the agent's thread in this workspace. An automation's run starts fresh.
       const memory =
-        profile && agent.memory && dohcTools === "all" && options.agentMemory
+        profile && dohcTools === "all" && options.agentMemory
           ? await options.agentMemory.take({
               workspaceId: workspace.workspaceId,
               agentId: agent.id,
-              // Codex keeps a thread's folders from its first run, so another folder or launch arguments start a new thread.
-              memoryId:
-                profile.tool === "codex"
-                  ? `${agent.memory} ${createHash("sha256")
-                      .update(JSON.stringify([workspace.rootPath, profile.arguments ?? []]))
-                      .digest("hex")}`
-                  : agent.memory,
+              memoryId: agentMemoryId(agent.memory, profile, workspace.rootPath),
               triggerMessageId: claim.run.triggerMessageId,
             })
           : null;

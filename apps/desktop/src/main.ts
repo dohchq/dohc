@@ -942,7 +942,9 @@ import {
   type ChatDispatchWorkspace,
 } from "./agents/chatDispatchService";
 import { createOwedRunNotices } from "./agents/owedRunNotices";
-import { createAgentMemory } from "./agents/agentMemory";
+import { agentMemoryId, createAgentMemory } from "./agents/agentMemory";
+import { findToolThread, listToolThreads, type AgentTool } from "./agents/agentToolThreads";
+import { AGENT_TOOLS, launchProfile } from "./agents/agentToolCatalog";
 import {
   isAppImageBoot,
   isTemporaryMacAppPath,
@@ -5266,6 +5268,30 @@ const chatDispatchNotices = createChatDispatchNotices((event) => {
   sendToWorkspaceWindows(CHANNELS.chatDispatchNotices, event);
 });
 
+// Each Claude Code or Codex agent's thread in each workspace. Dispatch and
+// Settings share one, so a change waits for a write in progress.
+const agentMemory = createAgentMemory(() => join(stateDir(), "agent-memory.json"));
+const toolThreadStores = { env: process.env };
+const toolName = (tool: AgentTool) => AGENT_TOOLS.find((entry) => entry.id === tool)!.name;
+// A Claude Code or Codex agent's run profile, and the id its thread in this workspace is kept under.
+// Each saved Claude Code or Codex agent and the id its thread here is kept
+// under. Any other memory record holds no thread.
+async function threadKeepers(rootPath: string): Promise<Map<string, string>> {
+  const { agents } = (await readCachedUserSettingsFile(stateDir())).settings;
+  return new Map(
+    Object.entries(agents).flatMap(([id, agent]) => {
+      const profile = agent.launch ? launchProfile(agent.launch) : undefined;
+      return profile ? [[id, agentMemoryId(agent.memory, profile, rootPath)] as const] : [];
+    }),
+  );
+}
+async function toolThreadAgent(agentId: string, rootPath: string) {
+  const agent = (await readCachedUserSettingsFile(stateDir())).settings.agents[agentId];
+  const profile = agent?.launch ? launchProfile(agent.launch) : undefined;
+  if (!agent || !profile) throw new Error("This agent no longer runs with Claude Code or Codex.");
+  return { profile, memoryId: agentMemoryId(agent.memory, profile, rootPath) };
+}
+
 const chatDispatchService = createChatDispatchService({
   // An agent runs in the workspace folder, where its CLI may follow the
   // folder's own settings, so it starts only where app commands may run.
@@ -5293,7 +5319,7 @@ const chatDispatchService = createChatDispatchService({
   readDispatchAgents: async () =>
     listAgents((await readCachedUserSettingsFile(stateDir())).settings),
   readRunLogKeepDays: async () => runLogKeepDays(await readCachedUserSettingsFile(stateDir())),
-  agentMemory: createAgentMemory(() => join(stateDir(), "agent-memory.json")),
+  agentMemory,
   agentToolVersion: (executable) => claudeCodeVersion(executable, resourcesBasePath()),
   stateDir,
   appRoot: desktopPackageRootInDev,
@@ -13650,6 +13676,62 @@ function registerIpcHandlers(): void {
         id: agentId,
         name,
         thread: { tool: "t3-code", id: threadId },
+      });
+    },
+    listAgentToolThreads: async ({ workspaceId, tool, titleContains }, { operation }) =>
+      listToolThreads(tool, operation.workspace.rootPath, toolThreadStores, {
+        ...(titleContains ? { titleContains } : {}),
+        held: new Set(
+          (
+            await agentMemory.holders(
+              workspaceId,
+              await threadKeepers(operation.workspace.rootPath),
+            )
+          ).keys(),
+        ),
+      }),
+    readAgentToolThread: async ({ workspaceId, agentId }, { operation }) => {
+      const rootPath = operation.workspace.rootPath;
+      const { profile, memoryId } = await toolThreadAgent(agentId, rootPath);
+      const held = await agentMemory.held(workspaceId, agentId, memoryId);
+      if (!held?.started) return { threadId: null };
+      const found = await findToolThread(
+        profile.tool,
+        rootPath,
+        held.sessionId,
+        toolThreadStores,
+        false,
+      );
+      if (found) return { threadId: found.id, title: found.title };
+      // A first run is starting the thread. Codex names it only when the run ends.
+      if (held.running) return { threadId: null };
+      return {
+        threadId: held.sessionId,
+        problem: `${toolName(profile.tool)} no longer has this conversation. The next message starts a new one.`,
+      };
+    },
+    chooseAgentToolThread: async (
+      { workspaceId, agentId, tool, memory, threadId },
+      { operation },
+    ) => {
+      const rootPath = operation.workspace.rootPath;
+      const saved = (await readCachedUserSettingsFile(stateDir())).settings.agents[agentId];
+      const { profile, memoryId } = saved
+        ? await toolThreadAgent(agentId, rootPath)
+        : { profile: { tool }, memoryId: agentMemoryId(memory, { tool }, rootPath) };
+      if (profile.tool !== tool) throw new Error("This agent no longer runs with this tool.");
+      if (
+        threadId !== null &&
+        !(await findToolThread(tool, rootPath, threadId, toolThreadStores, true))
+      )
+        throw new Error(`${toolName(tool)} has no such conversation in this workspace's folder.`);
+      await agentMemory.choose({
+        workspaceId,
+        agentId,
+        memoryId,
+        sessionId: threadId,
+        agents: await threadKeepers(rootPath),
+        beforeWrite: () => operation.assertCurrent(),
       });
     },
   });

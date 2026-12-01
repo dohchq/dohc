@@ -64,9 +64,7 @@ export function chatRunnerDeclaration(input: {
         agentId: agent.id,
         displayName: agent.name,
         enabled: agent.enabled,
-        ...(agent.memory !== undefined && agent.launch && launchProfile(agent.launch)
-          ? { memory: true as const }
-          : {}),
+        ...(agent.launch && launchProfile(agent.launch) ? { memory: true as const } : {}),
       })),
       agents: known
         ? others.map((agent) => ({ agentId: agent.id, displayName: agent.name }))
