@@ -31,7 +31,7 @@ export function SettingsGroup({ title, footer, inset = 16, children }: GroupProp
   return (
     <View style={styles.group}>
       {title ? (
-        <Text style={[styles.heading, { color: theme.muted }]} accessibilityRole="header">
+        <Text style={[settingsStyles.heading, { color: theme.muted }]} accessibilityRole="header">
           {title}
         </Text>
       ) : null}
@@ -193,12 +193,12 @@ export function SettingsLinkRow(props: LinkRowProps) {
 
 export const settingsStyles = StyleSheet.create({
   page: { paddingHorizontal: 16, paddingTop: 12, paddingBottom: 48, gap: 24 },
+  heading: { fontSize: 13, fontWeight: "600", paddingHorizontal: 16 },
   holdSlot: { minHeight: Math.max(54, TOUCH), justifyContent: "center" },
 });
 
 const styles = StyleSheet.create({
   group: { gap: 8 },
-  heading: { fontSize: 13, fontWeight: "600", paddingHorizontal: 16 },
   card: { borderRadius: 16, borderWidth: StyleSheet.hairlineWidth, overflow: "hidden" },
   divider: { height: StyleSheet.hairlineWidth },
   footer: { fontSize: 13, lineHeight: 18, paddingHorizontal: 16 },

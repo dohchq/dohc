@@ -166,9 +166,7 @@ function SettingsScreen() {
             pressed && Platform.OS === "ios" ? { backgroundColor: pressedFill } : null,
           ]}
         >
-          <Text style={[styles.signOutLabel, { color: theme.danger }]}>
-            {accountWords.signOut}
-          </Text>
+          <Text style={[styles.signOutLabel, { color: theme.danger }]}>{accountWords.signOut}</Text>
         </Pressable>
       </SettingsGroup>
 
@@ -209,6 +207,7 @@ type WorkspacesProps = {
 };
 
 function WorkspacesSection({ workspaces, server, onRetry, onChange }: WorkspacesProps) {
+  const theme = useTheme();
   if (workspaces.status !== "ready")
     return (
       <SettingsGroup title={accountWords.showOnPhone}>
@@ -247,8 +246,13 @@ function WorkspacesSection({ workspaces, server, onRetry, onChange }: Workspaces
           [accountWords.sharedWithYou, shared],
         ];
   return (
-    <>
+    <View style={styles.splitSection}>
       {problem}
+      {shared.length > 0 ? (
+        <Text style={[settingsStyles.heading, { color: theme.muted }]} accessibilityRole="header">
+          {accountWords.showOnPhone}
+        </Text>
+      ) : null}
       {sections.map(([title, list]) => (
         <SettingsGroup key={title} title={title} inset={60}>
           {list.map((workspace) => (
@@ -261,7 +265,7 @@ function WorkspacesSection({ workspaces, server, onRetry, onChange }: Workspaces
           ))}
         </SettingsGroup>
       ))}
-    </>
+    </View>
   );
 }
 
@@ -372,6 +376,7 @@ const styles = StyleSheet.create({
   profileText: { flex: 1, gap: 2 },
   profileName: { fontSize: 20, lineHeight: 25, fontWeight: "600" },
   profileEmail: { fontSize: 15, lineHeight: 20 },
+  splitSection: { gap: 12 },
   workspaceMark: {
     width: 32,
     height: 32,
