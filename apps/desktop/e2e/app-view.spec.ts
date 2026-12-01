@@ -943,10 +943,10 @@ test("@app-view an app keeps its page when its tab moves to another editor group
       leftGroup.getByTestId("editor-tabs-new-page"),
       allTabs,
       page.getByTestId("app-view-reload"),
-      page.getByTestId("site-preview-show-source"),
-      page.getByTestId("app-view-review"),
-      page.getByTestId("app-view-inspector-toggle"),
       page.getByTestId("app-view-open-browser"),
+      page.getByTestId("app-view-review"),
+      page.getByTestId("site-preview-show-source"),
+      page.getByTestId("app-view-inspector-toggle"),
     ]) {
       await page.keyboard.press("Tab");
       await expect(control).toBeFocused();

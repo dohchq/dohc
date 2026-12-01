@@ -193,6 +193,7 @@ type ControlProps = PublicationProps & {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   testId: string;
+  triggerLabel?: string;
   disabled?: boolean;
   hideTrigger?: boolean;
   showStatus?: boolean;
@@ -329,7 +330,7 @@ function PublicationControl(props: ControlProps) {
               Changes ready
             </>
           ) : (
-            "Review app"
+            (props.triggerLabel ?? "Review app")
           )}
         </SecondaryButton>
       )}

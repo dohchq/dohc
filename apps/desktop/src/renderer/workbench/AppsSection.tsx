@@ -1,4 +1,4 @@
-import { AlertTriangle, CircleDashed, Users } from "lucide-react";
+import { AlertTriangle, Users } from "lucide-react";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { APP_CHECK_FALLBACK_MESSAGE } from "../appCopy";
 import type { SitePackageInfo } from "../../ipc/bridgeContract";
@@ -88,8 +88,6 @@ function appDiagnosticLabel(app: SitePackageInfo): string | null {
   return diagnostic.path ? `${prefix}: ${detail} (${diagnostic.path})` : `${prefix}: ${detail}`;
 }
 
-// The marks after an app's title: shared, then a diagnostic or a
-// low-confidence detection.
 export function AppMarks({ app }: { app: SitePackageInfo }) {
   const diagnosticLabel = appDiagnosticLabel(app);
   return (
@@ -114,16 +112,6 @@ export function AppMarks({ app }: { app: SitePackageInfo }) {
           className="shrink-0 text-warning"
         >
           <AlertTriangle size={13} aria-hidden />
-        </span>
-      ) : app.confidence === "low" ? (
-        <span
-          data-testid="sites-low-confidence"
-          role="img"
-          aria-label="Low confidence detection"
-          title="Low confidence detection"
-          className="shrink-0 text-subtle"
-        >
-          <CircleDashed size={13} aria-hidden />
         </span>
       ) : null}
     </>

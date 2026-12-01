@@ -186,19 +186,19 @@ type RefusalState =
   | { kind: "unknown" };
 type Scope = { live: boolean };
 
-const readFailedMessage = "dohc could not load the live documents for this workspace.";
+const readFailedMessage = "dohc could not load this workspace's live pages.";
 const refusalsReadFailedMessage = "dohc could not load shares where live editing did not start.";
-const REFUSAL_SENTENCE = "This share could not start live editing automatically.";
+const REFUSAL_SENTENCE = "Live editing did not start for this share.";
 // Enough files to recognize the share without turning a row into a listing.
 const REFUSAL_PATHS_SHOWN = 5;
 
 const REFUSAL_REASONS: Record<string, string> = {
   quota_exceeded:
-    "A server limit prevented live editing. Stop live editing for unused documents, or check the server limits.",
+    "This server reached its limit for live pages. Stop live editing on pages you are not using, or check the server limits.",
   bad_request:
-    "The server could not accept this share for live editing. Copy the details to check the server setup.",
+    "The server could not turn on live editing for this share. Copy the details to check the server setup.",
   conflict:
-    "This share no longer matches the current workspace or document. Check its files and sync before trying again.",
+    "This share no longer matches your workspace or page. Check its files and sync, then try again.",
   not_found:
     "The server could not find this share or workspace. Check the share before trying again.",
 };
@@ -256,14 +256,14 @@ function statusLabel(row: LiveDocumentRow): string {
   if (row.reason === "workspace-changed") return "Workspace changed";
   if (row.reason === "session-host-refused")
     return row.record?.reason === "start-failed" ? "Cannot start" : "Stopped by the server";
-  if (row.reason === "session-host-diverged") return "Server copy does not match";
+  if (row.reason === "session-host-diverged") return "Out of sync with server";
   if (row.reason === "live-document-without-lineage") return "Not started";
   if (row.reason === "live-document-too-large") return "Too large";
-  if (row.reason === "live-edit-unadmitted") return "Server copy is missing an edit";
+  if (row.reason === "live-edit-unadmitted") return "Edit not applied";
   if (row.reason === "conflict-parent-withheld") return "Cannot resume";
   if (row.reason === "live-history-over-budget") return "History too long";
   if (row.reason === "live-start-failing") return "Cannot start";
-  if (row.reason === "note-format-off") return "Note format off on the server";
+  if (row.reason === "note-format-off") return "Turned off on server";
   switch (row.status) {
     case "ready":
       return row.historyHeld ? historyHeldWords.row : "Live";
@@ -343,7 +343,7 @@ function heldCopyNote(row: LiveDocumentRow): string {
 function quarantineNote(row: LiveDocumentRow): string | null {
   if (row.saveOnly && row.quarantine !== "unreadable")
     return row.sessionEnded
-      ? "dohc kept your unsent edits because their live editing session ended. Save a recovery copy to get them back."
+      ? "dohc kept your unsent edits after live editing ended. Save a recovery copy to get them back."
       : "dohc kept your unsent edits, but could not write them to your file. Save a recovery copy to get them back.";
   switch (row.quarantine) {
     case "paused":
@@ -372,9 +372,9 @@ function quarantineNote(row: LiveDocumentRow): string | null {
 function busyLabel(work: Work): string {
   switch (work.kind) {
     case "reload":
-      return "Loading live documents…";
+      return "Loading live pages…";
     case "more":
-      return "Loading more live documents…";
+      return "Loading more live pages…";
     case "stop":
       return `Stopping live editing for ${work.path}…`;
     case "read":
@@ -399,7 +399,7 @@ function refusalLabel(row: LiveRefusalRow): string {
 
 function refusalBusyLabel(work: RefusalWork): string {
   if (work.kind === "retry") return `Retrying live editing for ${work.label}…`;
-  if (work.kind === "refresh") return "Loading live documents…";
+  if (work.kind === "refresh") return "Loading live pages…";
   return "Loading shares where live editing did not start…";
 }
 
@@ -858,7 +858,8 @@ export function LiveDocumentsDialog({
             Live documents
           </h2>
           <p className="mt-1 text-[13px] text-muted">
-            Stopping live editing keeps the file and its History. Share access stays unchanged.
+            Manage live editing for pages in this workspace. Stopping keeps the file, its History,
+            and share access.
           </p>
         </div>
         <SecondaryButton
@@ -891,7 +892,7 @@ export function LiveDocumentsDialog({
         <p className={`${rows.length ? "pb-2" : "py-6"} text-[13px] text-muted`}>
           {rows.length
             ? "dohc could not load the server's list. These edits are kept on this computer."
-            : "This list is out of date. Reload to see this workspace's live documents."}
+            : "This list is out of date. Reload to check this workspace's live pages."}
         </p>
       ) : null}
 
@@ -1064,13 +1065,12 @@ export function LiveDocumentsDialog({
                 !pendingStops.has(row.objectId) &&
                 !(busy?.kind === "stop" && busy.objectId === row.objectId) ? (
                   <p className="m-0 basis-full text-[12px] text-muted">
-                    Live editing cannot start until you open this document once in dohc. After you
-                    open it, resume live editing.
+                    Open this page once in dohc so it can sync live, then resume live editing.
                   </p>
                 ) : null}
                 {row.reason === "live-document-too-large" ? (
                   <p className="m-0 basis-full text-[12px] text-muted">
-                    This note is larger than 256 KB, so it cannot be edited live. Make it smaller or
+                    This page is larger than 256 KB, so it cannot be edited live. Make it smaller or
                     split it, then open it in dohc.
                   </p>
                 ) : null}
@@ -1080,7 +1080,7 @@ export function LiveDocumentsDialog({
                 !pendingStops.has(row.objectId) &&
                 !(busy?.kind === "stop" && busy.objectId === row.objectId) ? (
                   <p className="m-0 basis-full text-[12px] text-muted">
-                    The server has not applied an edit to this document. Resume live editing to try
+                    The server could not apply an edit to this page. Resume live editing to try
                     again.
                   </p>
                 ) : null}
@@ -1110,16 +1110,16 @@ export function LiveDocumentsDialog({
                 !pendingStops.has(row.objectId) &&
                 !(busy?.kind === "stop" && busy.objectId === row.objectId) ? (
                   <p className="m-0 basis-full text-[12px] text-muted">
-                    This document's edit history is too long for the server to check, so live
-                    editing cannot start. Your edits in dohc keep syncing, but others cannot edit it
-                    live. Resume live editing to try again.
+                    This page's edit history is too long for the server to check, so live editing
+                    cannot start. Your edits in dohc still sync, but others cannot edit it live.
+                    Resume live editing to try again.
                   </p>
                 ) : null}
                 {row.reason === "note-format-off" &&
                 !pendingStops.has(row.objectId) &&
                 !(busy?.kind === "stop" && busy.objectId === row.objectId) ? (
                   <p className="m-0 basis-full text-[12px] text-muted">
-                    The server turned off the newer note format this document uses. Ask the server's
+                    This page uses a newer format that is turned off on the server. Ask the server's
                     operator to turn it back on.
                   </p>
                 ) : null}
@@ -1128,8 +1128,8 @@ export function LiveDocumentsDialog({
                 !pendingStops.has(row.objectId) &&
                 !(busy?.kind === "stop" && busy.objectId === row.objectId) ? (
                   <p className="m-0 basis-full text-[12px] text-muted">
-                    The server cannot start live editing for this document and keeps trying. Your
-                    edits in dohc keep syncing, but others cannot edit it live until it starts.
+                    The server could not start live editing for this page and keeps trying. Your
+                    edits in dohc still sync, but others cannot edit it live until it starts.
                   </p>
                 ) : null}
                 {/* Any reason the server words this way, under its row's own sentence. */}
@@ -1150,8 +1150,8 @@ export function LiveDocumentsDialog({
                 !pendingStops.has(row.objectId) &&
                 !(busy?.kind === "stop" && busy.objectId === row.objectId) ? (
                   <p className="m-0 basis-full text-[12px] text-muted">
-                    The server's copy of this workspace no longer matches the synced one. Contact
-                    the server's operator.
+                    The server's copy of this workspace is out of sync. Contact the server's
+                    operator.
                   </p>
                 ) : null}
                 {busy?.kind === "stop" && busy.objectId === row.objectId && !row.saveOnly ? (
@@ -1215,7 +1215,7 @@ export function LiveDocumentsDialog({
           </ul>
         ) : (
           <div className="flex py-10">
-            <EmptyState title="No live documents in this workspace." />
+            <EmptyState title="No pages have live editing in this workspace." />
           </div>
         )
       ) : null}
@@ -1234,8 +1234,8 @@ export function LiveDocumentsDialog({
           ) : refusalRows.length === 0 ? (
             <p className="mt-2 text-[13px] text-muted">
               {refusalNextCursor !== null
-                ? "No refused shares on this page. Continue to the next page."
-                : "No refused shares on this page. Reload to return to the first page."}
+                ? "No affected shares on this list. Open the next page to check more."
+                : "No affected shares on this list. Reload to return to the start."}
             </p>
           ) : (
             <ul

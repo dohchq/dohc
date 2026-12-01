@@ -1,6 +1,6 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useId, useRef, useState } from "react";
 import { ChevronLeft, ChevronRight, TriangleAlert } from "lucide-react";
-import { preferredBuildOutput } from "@dohc/workspace-core";
+import { frameworkConfigName, preferredBuildOutput } from "@dohc/workspace-core";
 import {
   previewRunsAppCode,
   type SitePackageInfo,
@@ -85,6 +85,7 @@ export function AppsSettings(props: {
   // A pick lives in this computer's storage, so a change re-reads it.
   const [, setPicks] = useState(0);
   const identity = `settings-apps:${workspaceId}`;
+  const rowIdPrefix = useId();
   const retry = useCallback(() => setAttempt((current) => current + 1), []);
 
   useAsyncResponseEffect(
@@ -249,8 +250,10 @@ export function AppsSettings(props: {
             </div>
           ) : (
             <div className="rounded-lg border border-line bg-panel">
-              {apps.map((app) => {
+              {apps.map((app, index) => {
                 const start = startOf(app);
+                const lowConfidenceId =
+                  app.confidence === "low" ? `${rowIdPrefix}-low-confidence-${index}` : undefined;
                 return (
                   <button
                     key={app.root}
@@ -258,6 +261,7 @@ export function AppsSettings(props: {
                     data-testid="settings-app-row"
                     data-app-root={app.root}
                     aria-label={app.title}
+                    aria-describedby={lowConfidenceId}
                     onClick={() => {
                       focusAfter.current = "page";
                       setOpened(app.root);
@@ -265,11 +269,20 @@ export function AppsSettings(props: {
                     className="flex min-h-11 w-full items-center gap-3 border-b border-line px-3 py-2 text-left transition-colors first:rounded-t-lg last:rounded-b-lg last:border-b-0 hover:bg-hover"
                   >
                     <span className="min-w-0 flex-1">
-                      <span className="flex min-w-0 items-center gap-1.5">
+                      <span className="flex min-w-0 items-center gap-2">
                         <span className="min-w-0 truncate text-[13px] font-medium text-ink">
                           {app.title}
                         </span>
                         <AppMarks app={app} />
+                        {lowConfidenceId ? (
+                          <span
+                            id={lowConfidenceId}
+                            data-testid="settings-app-low-confidence"
+                            className="shrink-0 text-[12px] text-muted"
+                          >
+                            Low confidence
+                          </span>
+                        ) : null}
                       </span>
                       <span className="block truncate text-[12px] text-subtle">{app.root}</span>
                     </span>
@@ -311,6 +324,70 @@ function fallbackWords(
   return `Default uses ${mode}, which dohc chooses for this app.`;
 }
 
+function fileNameOf(path: string): string {
+  return path.split("/").at(-1) ?? path;
+}
+
+function rootFileNames(app: SitePackageInfo): Set<string> {
+  const names = new Set<string>();
+  const prefix = app.root === "." ? "" : `${app.root}/`;
+  for (const path of app.sourceFiles) {
+    if (prefix && !path.startsWith(prefix)) continue;
+    const relative = prefix ? path.slice(prefix.length) : path;
+    if (!relative.includes("/")) names.add(relative);
+  }
+  return names;
+}
+
+function detectionDetails(
+  app: SitePackageInfo,
+  output: string | null,
+): { summary: string; guidance?: string } {
+  const hasDohcConfig = app.configPath !== null && fileNameOf(app.configPath) === "dohc.json";
+  if (app.confidence === "low") {
+    return {
+      summary: hasDohcConfig ? "Low confidence (dohc.json)" : "Low confidence",
+      guidance: hasDohcConfig
+        ? 'Set "type": "app" in dohc.json to confirm this folder is an app.'
+        : 'Add a dohc.json with "type": "app" to confirm this folder is an app.',
+    };
+  }
+  if (app.confidence === "medium") {
+    const hasPackage = app.packagePath !== null;
+    const hasBuild = app.buildOutputs.length > 0 || app.configuredBuildOutput !== null;
+    const singleOutput =
+      app.buildOutputs.length === 1 &&
+      output &&
+      app.buildOutputs[0] === output &&
+      (!app.configuredBuildOutput || app.configuredBuildOutput === output)
+        ? output
+        : null;
+    const signal =
+      hasPackage && !hasBuild ? "package.json" : !hasPackage && singleOutput ? singleOutput : null;
+    return { summary: signal ? `Medium confidence (${signal})` : "Medium confidence" };
+  }
+  const rootFiles = rootFileNames(app);
+  const indexPath = app.root === "." ? "index.html" : `${app.root}/index.html`;
+  const hasPublishManifest = rootFiles.has("app.publish.json");
+  const hasIndexHtml = rootFiles.has("index.html") || app.entryPath === indexPath;
+  const frameworkConfig =
+    (app.configPath !== null && !hasDohcConfig ? fileNameOf(app.configPath) : undefined) ??
+    frameworkConfigName(rootFiles);
+  const highSignals = [
+    ...(hasPublishManifest ? ["app.publish.json"] : []),
+    ...(hasIndexHtml ? ["index.html"] : []),
+    ...(frameworkConfig ? [frameworkConfig] : []),
+  ];
+  const signal = hasDohcConfig
+    ? highSignals.length === 0
+      ? "dohc.json"
+      : null
+    : highSignals.length === 1
+      ? highSignals[0]
+      : null;
+  return { summary: signal ? `High confidence (${signal})` : "High confidence" };
+}
+
 function AppPage(props: {
   app: SitePackageInfo;
   modes: SitePreviewMode[];
@@ -334,6 +411,7 @@ function AppPage(props: {
     app.scripts.start;
   const buildScript = app.configuredScripts.build ?? app.scripts.build;
   const output = preferredBuildOutput(app);
+  const detection = detectionDetails(app, output);
   const details: Array<[label: string, value: string, command?: true]> = [
     ["Folder", app.root],
     ...(app.entryPath ? [["Opens", app.entryPath] as [string, string]] : []),
@@ -441,6 +519,18 @@ function AppPage(props: {
               </dd>
             </div>
           ))}
+          <div
+            data-testid="settings-app-detection"
+            className="flex items-baseline gap-4 border-b border-line py-2.5 last:border-b-0"
+          >
+            <dt className="w-28 shrink-0 text-[13px] text-muted">Detection</dt>
+            <dd className="m-0 min-w-0 select-text text-[13px] text-ink">
+              <span>{detection.summary}</span>
+              {detection.guidance ? (
+                <span className="mt-1 block text-[12px] text-muted">{detection.guidance}</span>
+              ) : null}
+            </dd>
+          </div>
         </dl>
       </SettingsSection>
 

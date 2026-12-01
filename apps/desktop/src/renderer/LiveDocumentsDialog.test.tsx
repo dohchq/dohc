@@ -90,7 +90,7 @@ it("shows a document whose edit history the server can't check, with Resume and 
   expect(long.children[1]?.textContent).toBe("History too long");
   expect(
     within(long).getByText(
-      "This document's edit history is too long for the server to check, so live editing cannot start. Your edits in dohc keep syncing, but others cannot edit it live. Resume live editing to try again.",
+      "This page's edit history is too long for the server to check, so live editing cannot start. Your edits in dohc still sync, but others cannot edit it live. Resume live editing to try again.",
     ),
   ).toBeDefined();
   expect(actions("docs/long.md").filter((name) => name?.endsWith("live editing"))).toEqual([
@@ -135,10 +135,10 @@ it("shows a document whose note format the server turned off, with Stop and no R
   );
   render(<LiveDocumentsDialog workspaceId="ws-1" {...h} />);
   const off = await screen.findByTestId("live-document-row-docs/off.md");
-  expect(off.children[1]?.textContent).toBe("Note format off on the server");
+  expect(off.children[1]?.textContent).toBe("Turned off on server");
   expect(
     within(off).getByText(
-      "The server turned off the newer note format this document uses. Ask the server's operator to turn it back on.",
+      "This page uses a newer format that is turned off on the server. Ask the server's operator to turn it back on.",
     ),
   ).toBeDefined();
   expect(actions("docs/off.md").filter((name) => name?.endsWith("live editing"))).toEqual([
@@ -165,7 +165,7 @@ it("shows a document whose live start keeps failing, with the server's reason to
   expect(failing.children[1]?.textContent).toBe("Cannot start");
   expect(
     within(failing).getByText(
-      "The server cannot start live editing for this document and keeps trying. Your edits in dohc keep syncing, but others cannot edit it live until it starts.",
+      "The server could not start live editing for this page and keeps trying. Your edits in dohc still sync, but others cannot edit it live until it starts.",
     ),
   ).toBeDefined();
   const line = `Server's reason: engine-refused, since ${formatShortTime(Date.parse(since))}`;
@@ -343,7 +343,7 @@ describe("LiveDocumentsDialog", () => {
       ),
     ).toBeTruthy();
     expect(h.onError).toHaveBeenCalledExactlyOnceWith(
-      "dohc could not load the live documents for this workspace.",
+      "dohc could not load this workspace's live pages.",
       failure,
       expect.any(Function),
     );
@@ -382,12 +382,12 @@ describe("LiveDocumentsDialog", () => {
       "Live editing stopped. 2 unsent edits remain on this computer. Resume live editing to try sending them. You can keep editing.",
     );
     const held =
-      "The server has not applied an edit to this document. Resume live editing to try again.";
+      "The server could not apply an edit to this page. Resume live editing to try again.";
     expect(screen.getAllByText(held)).toHaveLength(1);
     expect(screen.getByTestId("live-document-row-edited.md").textContent).toContain(held);
     for (const path of ["deferred.md", "edited.md"]) {
       const document = screen.getByTestId(`live-document-row-${path}`);
-      expect(document.children[1]?.textContent).toBe("Server copy is missing an edit");
+      expect(document.children[1]?.textContent).toBe("Edit not applied");
       expect(document.textContent!.split("Resume live editing to").length - 1).toBe(1);
     }
     // A deferred Stop has already run, so only the other row still offers Stop.
@@ -530,15 +530,15 @@ describe("LiveDocumentsDialog", () => {
       "Cannot start",
       "Not started",
       "Too large",
-      "Server copy does not match",
-      "Server copy is missing an edit",
+      "Out of sync with server",
+      "Edit not applied",
       "Cannot resume",
       "Stopped",
       "Stopped",
       "Moved to docs/new name.md",
     ]);
     const edited =
-      "The server has not applied an edit to this document. Resume live editing to try again.";
+      "The server could not apply an edit to this page. Resume live editing to try again.";
     expect(screen.getAllByText(edited)).toHaveLength(1);
     expect(screen.getByTestId("live-document-row-docs/edited.md").textContent).toContain(edited);
     expect(actions("docs/edited.md")).toEqual(["Resume live editing", "Stop live editing"]);
@@ -548,20 +548,19 @@ describe("LiveDocumentsDialog", () => {
     expect(screen.getByTestId("live-document-row-docs/held.md").textContent).toContain(held);
     expect(actions("docs/held.md")).toEqual(["Stop live editing", "Make a copy"]);
     const operator =
-      "The server's copy of this workspace no longer matches the synced one. Contact the server's operator.";
+      "The server's copy of this workspace is out of sync. Contact the server's operator.";
     expect(screen.getAllByText(operator)).toHaveLength(1);
     expect(screen.getByTestId("live-document-row-docs/diverged.md").textContent).toContain(
       operator,
     );
     expect(actions("docs/diverged.md")).toEqual([]);
-    const openFirst =
-      "Live editing cannot start until you open this document once in dohc. After you open it, resume live editing.";
+    const openFirst = "Open this page once in dohc so it can sync live, then resume live editing.";
     expect(screen.getAllByText(openFirst)).toHaveLength(1);
     expect(screen.getByTestId("live-document-row-docs/unopened.md").textContent).toContain(
       openFirst,
     );
     const large =
-      "This note is larger than 256 KB, so it cannot be edited live. Make it smaller or split it, then open it in dohc.";
+      "This page is larger than 256 KB, so it cannot be edited live. Make it smaller or split it, then open it in dohc.";
     expect(screen.getAllByText(large)).toHaveLength(1);
     expect(screen.getByTestId("live-document-row-docs/large.md").textContent).toContain(large);
     expect(actions("docs/large.md")).toEqual(["Stop live editing"]);
@@ -767,7 +766,7 @@ describe("LiveDocumentsDialog", () => {
       render(<LiveDocumentsDialog workspaceId="ws-1" {...h} />);
       const rowEl = await screen.findByTestId("live-refusal-row-share-1");
       expect(rowEl.textContent).toContain(
-        "The server could not accept this share for live editing.",
+        "The server could not turn on live editing for this share.",
       );
       expect(rowEl.textContent).not.toContain("private-token");
       await user.click(within(rowEl).getByRole("button", { name: "Copy details for share-1.md" }));
@@ -815,13 +814,9 @@ describe("LiveDocumentsDialog", () => {
       await user.click(screen.getByRole("button", { name: "Retry live editing for docs/a.md" }));
 
       await vi.waitFor(() => expect(h.onError).toHaveBeenCalledTimes(1));
-      expect(h.onError.mock.calls[0]![0]).toBe(
-        "dohc could not load the live documents for this workspace.",
-      );
+      expect(h.onError.mock.calls[0]![0]).toBe("dohc could not load this workspace's live pages.");
       expect(
-        screen.getByText(
-          "This list is out of date. Reload to see this workspace's live documents.",
-        ),
+        screen.getByText("This list is out of date. Reload to check this workspace's live pages."),
       ).toBeTruthy();
       expect(
         screen.getByText("This list is out of date. Reload to check these shares again."),
@@ -1082,6 +1077,17 @@ it.each(
     await user.click(save);
     expect(h.saveRecoveryCopy).toHaveBeenCalledExactlyOnceWith("ws", "held.md", "kept-1");
   }
+});
+
+it("shows a plain empty state when no pages have live editing", async () => {
+  const h = harness();
+  render(<LiveDocumentsDialog workspaceId="ws-1" {...h} />);
+  expect(await screen.findByText("No pages have live editing in this workspace.")).toBeTruthy();
+  expect(
+    screen.getByText(
+      "Manage live editing for pages in this workspace. Stopping keeps the file, its History, and share access.",
+    ),
+  ).toBeTruthy();
 });
 
 it("resumes a moved stopped note using its current movedTo path", async () => {

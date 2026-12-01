@@ -434,7 +434,7 @@ describe("GraphView", () => {
     canvas.focus();
     fireEvent.keyDown(canvas, { key: "ArrowRight" });
     const focused = description.textContent;
-    expect(["sketch.excalidraw, Drawing, 1 link", "alpha, Page, 1 link"]).toContain(focused);
+    expect(["sketch.excalidraw, Sketch, 1 link", "alpha, Page, 1 link"]).toContain(focused);
     const focusedPath = focused!.split(",")[0]!;
     const other = hoverSomeNode(focusedPath);
     expect(other).not.toBe("");

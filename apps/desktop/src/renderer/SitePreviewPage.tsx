@@ -732,6 +732,21 @@ export function SitePreviewPage(props: {
     notices: props.notices,
     reportError: props.reportError,
   });
+  const showPublication = !props.sharedView && site?.authority.kind === "workspace";
+  const hidePublicationTrigger =
+    needsPublication &&
+    (appView.state.status === "checking" || appView.state.status === "unapproved");
+  const showShareFiles = canShare && !needsPublication;
+  const showDistributeGroup = (showPublication && !hidePublicationTrigger) || showShareFiles;
+  const menuModes = useMemo(
+    () =>
+      preview && previewUrlAllowed && !modes.includes(preview.mode)
+        ? [...modes, preview.mode]
+        : modes,
+    [modes, preview, previewUrlAllowed],
+  );
+  const showToolsGroup =
+    !!props.onShowSource || isOwnerLocalApp || menuModes.length > 0 || !!preview;
   const onTitle = props.onTitle;
   const title = site?.title;
   useEffect(() => {
@@ -770,9 +785,9 @@ export function SitePreviewPage(props: {
           : undefined
       }
     >
-      <header className="flex min-h-10 shrink-0 items-center gap-2 border-b border-line px-2 py-1.5">
+      <header className="flex min-h-10 shrink-0 flex-wrap items-center gap-x-2 gap-y-1 border-b border-line px-2 py-1">
         {needsPublication ? (
-          <div className="flex shrink-0 items-center gap-0.5">
+          <div className="flex shrink-0 items-center gap-1">
             <IconButton
               data-testid="app-view-back"
               aria-label="Back"
@@ -823,164 +838,192 @@ export function SitePreviewPage(props: {
           </IconButton>
         )}
         <span
-          className="min-w-0 truncate text-[13px] font-medium text-ink"
+          className="min-w-0 flex-1 truncate text-[13px] font-medium text-ink"
           title={site?.title ?? props.siteRoot}
         >
           {site?.title ?? props.siteRoot}
         </span>
         {site?.authority.kind === "share" ? (
-          <span data-testid="site-preview-shared-label" className="shrink-0 text-[12px] text-muted">
+          <span
+            data-testid="site-preview-shared-label"
+            className="max-w-full shrink-0 truncate text-[12px] text-muted"
+          >
             Shared
           </span>
         ) : null}
         {props.version ? (
           <span
             data-testid="site-preview-version"
-            className="min-w-0 shrink truncate text-[12px] text-muted"
+            className="min-w-0 max-w-full shrink truncate text-[12px] text-muted"
             title={props.version.name}
           >
             {props.version.name}
           </span>
         ) : null}
         {props.version && needsPublication ? (
-          <span data-testid="site-preview-read-only" className="shrink-0 text-[12px] text-muted">
+          <span
+            data-testid="site-preview-read-only"
+            className="max-w-full shrink-0 truncate text-[12px] text-muted"
+          >
             Read-only preview
           </span>
         ) : null}
-        <div className="ml-auto flex shrink-0 items-center gap-1.5">
-          {props.onShowSource ? (
-            <IconButton
-              data-testid="site-preview-show-source"
-              aria-label="Show in Explorer"
-              title="Show in Explorer"
-              onClick={props.onShowSource}
-              className="size-7"
+        <div className="ml-auto flex min-w-0 max-w-full flex-wrap items-center justify-end gap-x-3 gap-y-1">
+          <div role="group" aria-label="Open" className="flex shrink-0 items-center gap-1">
+            {needsPublication ? (
+              <IconButton
+                data-testid="app-view-open-browser"
+                aria-label="Open in browser"
+                title="Open in browser"
+                disabled={!appView.canOpenInBrowser}
+                onClick={() => void appView.openInBrowser()}
+                className="size-7"
+              >
+                <ExternalLink size={13} aria-hidden />
+              </IconButton>
+            ) : (
+              <IconButton
+                data-testid="site-preview-open-external"
+                aria-label="Open in browser"
+                title="Open in browser"
+                disabled={!preview || !previewUrlAllowed}
+                onClick={() => preview && void openLinkExternally(preview.url)}
+                className="size-7"
+              >
+                <ExternalLink size={13} aria-hidden />
+              </IconButton>
+            )}
+          </div>
+          {showPublication || showShareFiles ? (
+            <div
+              role={showDistributeGroup ? "group" : undefined}
+              aria-label={showDistributeGroup ? "Publish and share" : undefined}
+              className={showDistributeGroup ? "flex shrink-0 items-center gap-1" : "contents"}
             >
-              <FolderCode size={13} aria-hidden />
-            </IconButton>
-          ) : null}
-          {canShare && !needsPublication ? (
-            <IconButton
-              data-testid="site-preview-share"
-              aria-label="Share app"
-              title="Share app"
-              disabled={runningMode !== null || versionPending}
-              onClick={() => void prepareShare()}
-              className="size-7"
-            >
-              <Share2 size={13} aria-hidden />
-            </IconButton>
-          ) : null}
-          {!props.sharedView && site?.authority.kind === "workspace" ? (
-            <OwnerAppPublication
-              workspaceId={props.workspaceId}
-              appRoot={props.siteRoot}
-              version={props.version ?? null}
-              title={site.title}
-              reportError={props.reportError}
-              access={props.access}
-              localApproval={needsPublication ? "tab" : declaresApp ? "browser" : null}
-              testId={needsPublication ? "app-view-review" : "site-preview-review"}
-              hideTrigger={
-                needsPublication &&
-                (appView.state.status === "checking" || appView.state.status === "unapproved")
-              }
-              showStatus={needsPublication && (props.visible ?? true)}
-              disabled={versionPending}
-              open={reviewOpen && !versionPending && (props.visible ?? true)}
-              forMembers={forMembers}
-              onOpenChange={(next) => {
-                if (!next) setForMembers(false);
-                if (!versionPending || !next) setReviewOpen(next);
-              }}
-              onLocalChange={localApprovalChanged}
-              onCollectionsChange={props.onCollectionsChange}
-            />
-          ) : null}
-          {isOwnerLocalApp ? (
-            <IconButton
-              data-testid="app-view-inspector-toggle"
-              aria-label="Inspect data"
-              aria-pressed={inspectorOpen}
-              title={`Inspect data (${shortcutText("app-inspect", bridge().platform)})`}
-              onClick={toggleInspector}
-              className={`size-7 ${inspectorOpen ? "bg-selected text-ink" : ""}`}
-            >
-              <Terminal size={13} aria-hidden />
-            </IconButton>
-          ) : null}
-          {needsPublication ? (
-            <IconButton
-              data-testid="app-view-open-browser"
-              aria-label="Open in browser"
-              title="Open in browser"
-              disabled={!appView.canOpenInBrowser}
-              onClick={() => void appView.openInBrowser()}
-              className="size-7"
-            >
-              <ExternalLink size={13} aria-hidden />
-            </IconButton>
-          ) : (
-            <IconButton
-              data-testid="site-preview-open-external"
-              aria-label="Open in browser"
-              title="Open in browser"
-              disabled={!preview || !previewUrlAllowed}
-              onClick={() => preview && void openLinkExternally(preview.url)}
-              className="size-7"
-            >
-              <ExternalLink size={13} aria-hidden />
-            </IconButton>
-          )}
-          {preview && previewUrlAllowed ? (
-            <span
-              data-testid="site-preview-mode"
-              className="hidden text-[12px] text-subtle sm:inline"
-            >
-              {modeLabel(preview.mode)}
-            </span>
-          ) : null}
-          {modes.length > 0 ? (
-            <Menu
-              label="Preview options"
-              open={optionsOpen}
-              onOpenChange={setOptionsOpen}
-              align="end"
-              width={176}
-              items={[
-                { section: "Run preview as" },
-                ...modes.map((mode): MenuEntry => ({
-                  id: mode,
-                  label: runningMode === mode ? "Starting…" : modeLabel(mode),
-                  checked: preview?.mode === mode,
-                  disabled: runningMode !== null || versionPending,
-                  testId: `site-preview-${mode}`,
-                  onSelect: () => chooseMode(mode),
-                })),
-              ]}
-              trigger={(trigger) => (
+              {showPublication ? (
+                <OwnerAppPublication
+                  workspaceId={props.workspaceId}
+                  appRoot={props.siteRoot}
+                  version={props.version ?? null}
+                  title={site.title}
+                  reportError={props.reportError}
+                  access={props.access}
+                  localApproval={needsPublication ? "tab" : declaresApp ? "browser" : null}
+                  testId={needsPublication ? "app-view-review" : "site-preview-review"}
+                  triggerLabel={declaresApp ? undefined : "Publish"}
+                  hideTrigger={hidePublicationTrigger}
+                  showStatus={needsPublication && (props.visible ?? true)}
+                  disabled={versionPending}
+                  open={reviewOpen && !versionPending && (props.visible ?? true)}
+                  forMembers={forMembers}
+                  onOpenChange={(next) => {
+                    if (!next) setForMembers(false);
+                    if (!versionPending || !next) setReviewOpen(next);
+                  }}
+                  onLocalChange={localApprovalChanged}
+                  onCollectionsChange={props.onCollectionsChange}
+                />
+              ) : null}
+              {showShareFiles ? (
                 <IconButton
-                  {...trigger}
-                  data-testid="site-preview-options"
-                  aria-label="Preview options"
-                  title="Preview options"
+                  data-testid="site-preview-share"
+                  aria-label="Share preview files"
+                  title="Share preview files"
+                  disabled={runningMode !== null || versionPending}
+                  onClick={() => void prepareShare()}
                   className="size-7"
                 >
-                  <Settings2 size={13} aria-hidden />
+                  <Share2 size={13} aria-hidden />
                 </IconButton>
-              )}
-            />
+              ) : null}
+            </div>
           ) : null}
-          {preview ? (
-            <IconButton
-              data-testid="site-preview-stop"
-              aria-label="Stop preview"
-              title="Stop preview"
-              onClick={() => void stop()}
-              className="size-7"
+          {showToolsGroup ? (
+            <div
+              role="group"
+              aria-label="Source and preview"
+              className="flex shrink-0 items-center gap-1"
             >
-              <Square size={13} aria-hidden />
-            </IconButton>
+              {props.onShowSource ? (
+                <IconButton
+                  data-testid="site-preview-show-source"
+                  aria-label="Show in Explorer"
+                  title="Show in Explorer"
+                  onClick={props.onShowSource}
+                  className="size-7"
+                >
+                  <FolderCode size={13} aria-hidden />
+                </IconButton>
+              ) : null}
+              {isOwnerLocalApp ? (
+                <IconButton
+                  data-testid="app-view-inspector-toggle"
+                  aria-label="Inspect data"
+                  aria-pressed={inspectorOpen}
+                  title={`Inspect data (${shortcutText("app-inspect", bridge().platform)})`}
+                  onClick={toggleInspector}
+                  className={`size-7 ${inspectorOpen ? "bg-selected text-ink" : ""}`}
+                >
+                  <Terminal size={13} aria-hidden />
+                </IconButton>
+              ) : null}
+              {menuModes.length > 0 ? (
+                <Menu
+                  label="Preview options"
+                  open={optionsOpen}
+                  onOpenChange={setOptionsOpen}
+                  align="end"
+                  width={176}
+                  items={[
+                    { section: "Preview mode" },
+                    ...menuModes.map((mode): MenuEntry => {
+                      const active = previewUrlAllowed && preview?.mode === mode;
+                      return {
+                        id: mode,
+                        label:
+                          runningMode === mode ? (
+                            "Starting…"
+                          ) : active ? (
+                            <span data-testid="site-preview-mode">{modeLabel(mode)}</span>
+                          ) : (
+                            modeLabel(mode)
+                          ),
+                        checked: active,
+                        disabled: runningMode !== null || versionPending,
+                        testId: `site-preview-${mode}`,
+                        onSelect: () => chooseMode(mode),
+                      };
+                    }),
+                  ]}
+                  trigger={(trigger) => (
+                    <IconButton
+                      {...trigger}
+                      data-testid="site-preview-options"
+                      aria-label="Preview options"
+                      title={
+                        preview && previewUrlAllowed
+                          ? `Preview options (${modeLabel(preview.mode)})`
+                          : "Preview options"
+                      }
+                      className="size-7"
+                    >
+                      <Settings2 size={13} aria-hidden />
+                    </IconButton>
+                  )}
+                />
+              ) : null}
+              {preview ? (
+                <IconButton
+                  data-testid="site-preview-stop"
+                  aria-label="Stop preview"
+                  title="Stop preview"
+                  onClick={() => void stop()}
+                  className="size-7"
+                >
+                  <Square size={13} aria-hidden />
+                </IconButton>
+              ) : null}
+            </div>
           ) : null}
         </div>
       </header>

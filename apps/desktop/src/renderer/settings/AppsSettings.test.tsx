@@ -157,13 +157,99 @@ describe("AppsSettings", () => {
       "Package",
       "Dev script",
       "Build script",
+      "Detection",
     ]);
     expect(details.textContent).toContain("apps/signup/package.json (pnpm)");
+    expect(screen.getByTestId("settings-app-detection").textContent).toContain(
+      "High confidence (dohc.json)",
+    );
     expect(screen.getByTestId("settings-app-start-with").textContent).toContain(
       "Default uses Build, set in dohc.json.",
     );
     expect(screen.getByTestId("settings-app-problems").textContent).toBe(
       "The build output is older than its source.apps/signup/dist",
+    );
+  });
+
+  it("shows low-confidence detection details and guidance in Settings", async () => {
+    const user = userEvent.setup();
+    const uncertain: SitePackageInfo = {
+      ...base,
+      root: "notes/maybe-app",
+      title: "Maybe App",
+      kind: "configured",
+      confidence: "low",
+      entryPath: null,
+      configPath: "notes/maybe-app/dohc.json",
+      sourceFiles: ["notes/maybe-app/dohc.json"],
+    };
+    bridge.listSites.mockResolvedValueOnce({ sites: [uncertain] });
+    renderApps();
+
+    const row = await screen.findByRole("button", { name: "Maybe App" });
+    const badge = within(row).getByTestId("settings-app-low-confidence");
+    expect(badge.textContent).toBe("Low confidence");
+    expect(row.getAttribute("aria-describedby")).toBe(badge.id);
+    expect(badge.id).not.toBe("");
+
+    await user.click(row);
+    const detection = screen.getByTestId("settings-app-detection");
+    expect(detection.textContent).toContain("Low confidence (dohc.json)");
+    expect(detection.textContent).toContain(
+      'Set "type": "app" in dohc.json to confirm this folder is an app.',
+    );
+  });
+
+  it("omits ambiguous detection filenames when dohc.json sits beside another high-confidence signal", async () => {
+    const user = userEvent.setup();
+    const titledStatic: SitePackageInfo = {
+      ...base,
+      root: "apps/titled",
+      title: "Titled Static",
+      kind: "configured",
+      confidence: "high",
+      entryPath: "apps/titled/index.html",
+      configPath: "apps/titled/dohc.json",
+      sourceFiles: ["apps/titled/dohc.json", "apps/titled/index.html"],
+    };
+    const mediumWithConfig: SitePackageInfo = {
+      ...trip,
+      root: "apps/pkg-with-config",
+      title: "Package App",
+      kind: "configured",
+      confidence: "medium",
+      configPath: "apps/pkg-with-config/dohc.json",
+      packagePath: "apps/pkg-with-config/package.json",
+      sourceFiles: ["apps/pkg-with-config/dohc.json", "apps/pkg-with-config/package.json"],
+    };
+    const multiBuild: SitePackageInfo = {
+      ...base,
+      root: "apps/multi-build",
+      title: "Multi Build",
+      kind: "static",
+      confidence: "medium",
+      entryPath: "apps/multi-build/build/index.html",
+      buildOutputs: ["build", "dist"],
+      sourceFiles: ["apps/multi-build/build/index.html", "apps/multi-build/dist/index.html"],
+    };
+    bridge.listSites.mockResolvedValueOnce({ sites: [titledStatic, mediumWithConfig, multiBuild] });
+    renderApps();
+
+    await user.click(await screen.findByRole("button", { name: "Titled Static" }));
+    expect(screen.getByTestId("settings-app-detection").textContent).toBe(
+      "DetectionHigh confidence",
+    );
+
+    await user.click(screen.getByTestId("settings-app-back"));
+    await user.click(await screen.findByRole("button", { name: "Package App" }));
+    expect(screen.getByTestId("settings-app-detection").textContent).toBe(
+      "DetectionMedium confidence (package.json)",
+    );
+
+    await user.click(screen.getByTestId("settings-app-back"));
+    await user.click(await screen.findByRole("button", { name: "Multi Build" }));
+    expect(screen.getByTestId("settings-app-detection").textContent).toBe(
+      "DetectionMedium confidence",
     );
   });
 

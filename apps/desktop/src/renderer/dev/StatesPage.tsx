@@ -3517,7 +3517,7 @@ function Pane(props: { theme: "light" | "dark" }) {
         </Specimen>
         <Specimen label="mark, line">
           <EmptyPanel>
-            <EmptyState title="No live documents in this workspace. Reload after a document starts live editing." />
+            <EmptyState title="No pages have live editing in this workspace." />
           </EmptyPanel>
         </Specimen>
         <Specimen label="failed">

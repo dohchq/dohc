@@ -25,7 +25,7 @@ function validateEmbeddedFiles(files: Record<string, unknown>): void {
       (file.dataURL !== undefined && typeof file.dataURL !== "string") ||
       (file.mimeType !== undefined && typeof file.mimeType !== "string")
     ) {
-      throw new Error("The drawing has an invalid embedded file.");
+      throw new Error("The sketch has an invalid embedded file.");
     }
   }
 }
@@ -35,29 +35,29 @@ export function parseExcalidrawDocument(text: string): ExcalidrawDocument {
   try {
     parsed = JSON.parse(text);
   } catch {
-    throw new Error("The drawing is not valid JSON.");
+    throw new Error("The sketch is not valid JSON.");
   }
 
   const document = objectRecord(parsed);
   if (!document || document.type !== "excalidraw") {
-    throw new Error("The file is not an Excalidraw drawing.");
+    throw new Error("The file is not an Excalidraw sketch.");
   }
   if (document.elements !== undefined && !Array.isArray(document.elements)) {
-    throw new Error("The drawing has an invalid elements list.");
+    throw new Error("The sketch has an invalid elements list.");
   }
   const elements = document.elements ?? [];
   elements.forEach(assertRestorableElement);
   const appState = document.appState === undefined ? {} : objectRecord(document.appState);
   if (!appState) {
-    throw new Error("The drawing has invalid app state.");
+    throw new Error("The sketch has invalid app state.");
   }
   if (appState.activeTool !== undefined && !objectRecord(appState.activeTool)) {
     // restoreAppState reads `activeTool.type` and `activeTool.locked` directly.
-    throw new Error("The drawing has an invalid active tool.");
+    throw new Error("The sketch has an invalid active tool.");
   }
   const files = document.files === undefined ? {} : objectRecord(document.files);
   if (!files) {
-    throw new Error("The drawing has invalid embedded files.");
+    throw new Error("The sketch has invalid embedded files.");
   }
   validateEmbeddedFiles(files);
 

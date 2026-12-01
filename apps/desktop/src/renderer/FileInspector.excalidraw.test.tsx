@@ -395,7 +395,7 @@ describe("FileInspector Excalidraw view", () => {
     act(() => bridge.emitSaveState("deleted", 1));
 
     const notice = await screen.findByTestId("orphaned-draft-notice");
-    expect(notice.textContent).toContain("dohc is adding 1 image to your set-aside drawing.");
+    expect(notice.textContent).toContain("dohc is adding 1 image to your set-aside sketch.");
     expect(bridge.readEngineYDocArtifactAsset).toHaveBeenCalledWith({
       sessionId: expect.any(String),
       descriptor: ARTIFACT_DESCRIPTOR,
@@ -407,7 +407,7 @@ describe("FileInspector Excalidraw view", () => {
     });
     await waitFor(() =>
       expect(notice.textContent).toContain(
-        "This drawing was deleted. Copy your set-aside drawing to keep it.",
+        "This sketch was deleted. Copy your set-aside sketch to keep it.",
       ),
     );
     fireEvent.click(screen.getByTestId("orphaned-draft-copy"));
@@ -526,7 +526,7 @@ describe("FileInspector Excalidraw view", () => {
     expect(chip.dataset.state).toBe("read-only");
     expect(chip.title).toContain("edit was set aside");
     expect(screen.getByTestId("orphaned-draft-notice").textContent).toContain(
-      "This drawing became read-only before your edit saved.",
+      "This sketch became read-only before your edit saved.",
     );
     expect(bridge.closeEngineYDocSession).toHaveBeenCalledTimes(closesBeforeTransition + 1);
 
@@ -599,8 +599,8 @@ describe("FileInspector Excalidraw view", () => {
     render(<FileInspector workspaceId="ws-1" path="drawing.excalidraw" />);
 
     const notice = await screen.findByTestId("engine-artifact-assets-invalid-notice");
-    expect(notice.textContent).toContain("dohc could not verify this drawing's images.");
-    expect(notice.textContent).toContain("The drawing is read-only.");
+    expect(notice.textContent).toContain("dohc could not verify this sketch's images.");
+    expect(notice.textContent).toContain("The sketch is read-only.");
     expect(screen.queryByRole("button", { name: "Try again" })).toBeNull();
     expect(screen.getByTestId("mock-excalidraw-canvas").dataset.readOnly).toBe("true");
     expect(bridge.openEngineYDocSession).toHaveBeenCalledTimes(1);

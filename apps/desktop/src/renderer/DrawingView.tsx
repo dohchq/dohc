@@ -128,7 +128,7 @@ export function DrawingView({
     if (truncated) {
       return {
         value: null,
-        error: "dohc cannot open a partial drawing file.",
+        error: "dohc cannot open a partial sketch file.",
       };
     }
     try {
@@ -139,7 +139,7 @@ export function DrawingView({
     } catch (cause) {
       return {
         value: null,
-        error: cause instanceof Error ? cause.message : "The drawing file is not valid.",
+        error: cause instanceof Error ? cause.message : "The sketch file is not valid.",
       };
     }
     // valueRevision advances only when the hook accepts a new disk snapshot.
@@ -305,7 +305,7 @@ export function DrawingView({
         >
           <span className="flex min-w-0 items-center gap-2">
             <TriangleAlert size={13} aria-hidden className="shrink-0" />
-            <span>dohc did not add this image. Shared drawings cannot include images yet.</span>
+            <span>dohc did not add this image. Shared sketches cannot include images yet.</span>
           </span>
           <IconButton
             aria-label="Dismiss notice"
@@ -338,16 +338,16 @@ export function DrawingView({
         </div>
       ) : null}
       {engine.opening ? (
-        <SkeletonRows layout="panel" testId="view-drawing-opening" label="Loading drawing…" />
+        <SkeletonRows layout="panel" testId="view-drawing-opening" label="Loading sketch…" />
       ) : truncated && !engineMode ? (
         <EmptyState
           data-testid="view-drawing-truncated"
-          title="This drawing is too large for dohc to open."
+          title="This sketch is too large for dohc to open."
         />
       ) : drawingReady ? (
         <div className="relative min-h-0 flex-1 overflow-hidden" data-testid="view-drawing">
           <Suspense
-            fallback={<SkeletonRows layout="panel" label="Loading drawing…" className="h-full" />}
+            fallback={<SkeletonRows layout="panel" label="Loading sketch…" className="h-full" />}
           >
             <LazyExcalidrawCanvas
               key={engineMode ? "engine-scene" : editor.valueRevision}
@@ -367,7 +367,7 @@ export function DrawingView({
           data-testid="view-drawing-error"
           icon={TriangleAlert}
           tone="danger"
-          title={`dohc could not open this drawing. ${document.error ?? "The drawing file is not valid."}`}
+          title={`dohc could not open this sketch. ${document.error ?? "The sketch file is not valid."}`}
         >
           <OpenExternallyButton workspaceId={workspaceId} path={path} onError={onButtonError} />
         </EmptyState>
