@@ -17,11 +17,12 @@ use dohc_engine_sync::{
     KeyEnvelopeResponse, LogCoordinateRequest, LogCoordinateResponse, MAX_BLOB_DOWNLOAD_BATCH,
     MAX_INGEST_BLOB_BYTES, MAX_PAYLOAD_JSON_BYTES, MAX_PULL_OPS, MAX_SHARE_BLOB_BATCH,
     ObservedBytes, ProbeRequest, ProbeResponse, PullRequest, PullResponse, PushRequest,
-    PushResponse, RelayError, RelayTransport, ReplicationEnvelope, ShareBlobRequest,
-    ShareBlobUploadRequest, ShareCollectionWriteRequest, ShareCollectionWriteResponse,
-    ShareLogPushRequest, ShareProposalChange, ShareProposalSubmitRequest,
-    ShareProposalSubmitResponse, ShareReachSignatures, ShareReplicationEnvelope, ShareViewRequest,
-    ShareViewResponse, SharedChannelRequest, SharedChannelResponse,
+    PushResponse, RelayError, RelayTransport, ReplicationEnvelope, SeedClaimRequest,
+    SeedClaimResult, ShareBlobRequest, ShareBlobUploadRequest, ShareCollectionWriteRequest,
+    ShareCollectionWriteResponse, ShareLogPushRequest, ShareProposalChange,
+    ShareProposalSubmitRequest, ShareProposalSubmitResponse, ShareReachSignatures,
+    ShareReplicationEnvelope, ShareViewRequest, ShareViewResponse, SharedChannelRequest,
+    SharedChannelResponse,
 };
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use ureq::http::{Response, Uri};
@@ -911,6 +912,38 @@ impl RelayTransport for HttpRelayTransport {
         req: LogCoordinateRequest,
     ) -> Result<LogCoordinateResponse, RelayError> {
         self.lookup_log_coordinate_with_cancellation(req, None)
+    }
+
+    fn claim_ydoc_seeds(&self, req: SeedClaimRequest) -> Result<Vec<SeedClaimResult>, RelayError> {
+        #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct WireSeedClaims {
+            results: Vec<SeedClaimResult>,
+        }
+        let url = self.url(&self.workspace_path(&req.workspace_id, "/live-notes/seeds"))?;
+        let claims: Vec<_> = req
+            .claims
+            .iter()
+            .map(|claim| {
+                serde_json::json!({
+                    "objectId": claim.object_id,
+                    "lineageClaimId": claim.lineage_claim_id,
+                    "seedMomentId": claim.seed_moment_id,
+                    "seedBlobSha256": claim.seed_blob_sha256,
+                })
+            })
+            .collect();
+        let wire: WireSeedClaims = self.json(
+            self.agent
+                .post(&url)
+                .header("authorization", &self.authorization())
+                .send_json(serde_json::json!({ "claims": claims })),
+            RequestContext::Workspace,
+        )?;
+        if wire.results.len() != req.claims.len() {
+            return Err(RelayError::InvalidResponse);
+        }
+        Ok(wire.results)
     }
 
     fn probe(&self, req: ProbeRequest) -> Result<ProbeResponse, RelayError> {
@@ -2215,6 +2248,43 @@ mod tests {
             server.join().expect("server");
             assert_eq!(outcome.results, vec![Err(expected)], "status {status}");
         }
+    }
+
+    #[test]
+    fn seed_claims_post_to_the_owner_route_and_need_one_answer_per_claim() {
+        let request = SeedClaimRequest {
+            workspace_id: "ws".to_owned(),
+            claims: vec![dohc_engine_sync::SeedClaim {
+                object_id: "doc".to_owned(),
+                lineage_claim_id: "a".repeat(64),
+                seed_moment_id: "seed-moment".to_owned(),
+                seed_blob_sha256: "b".repeat(64),
+            }],
+        };
+        let (base, server) = answer_once(200, r#"{"results":["unverified"]}"#);
+        let transport = HttpRelayTransport::new_insecure_loopback_for_tests(base, "token")
+            .expect("loopback transport");
+        assert_eq!(
+            transport.claim_ydoc_seeds(request.clone()),
+            Ok(vec![SeedClaimResult::Unverified])
+        );
+        let sent = server.join().expect("server");
+        assert!(sent.starts_with("POST /sync/ws/live-notes/seeds HTTP/1.1"));
+        let body: serde_json::Value =
+            serde_json::from_str(sent.split("\r\n\r\n").nth(1).unwrap()).unwrap();
+        assert_eq!(
+            body,
+            serde_json::json!({"claims":[{"objectId":"doc","lineageClaimId":"a".repeat(64),
+                "seedMomentId":"seed-moment","seedBlobSha256":"b".repeat(64)}]})
+        );
+        let (base, server) = answer_once(200, r#"{"results":[]}"#);
+        let transport = HttpRelayTransport::new_insecure_loopback_for_tests(base, "token")
+            .expect("loopback transport");
+        assert_eq!(
+            transport.claim_ydoc_seeds(request),
+            Err(RelayError::InvalidResponse)
+        );
+        server.join().expect("server");
     }
 
     #[test]
