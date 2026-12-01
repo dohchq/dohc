@@ -128,6 +128,9 @@ type ReplyTarget = Pick<ForwardedMessage, "cli" | "agentId"> & {
   thread: { id: string; title: string };
 };
 
+const ASK_THERE =
+  'Ask them in that chat thread, never with your own question tool: they may see only dohc. To have them choose, add --needs-decision and one --option "<choice>" for each choice to the reply.';
+
 // The reply's text goes in on stdin, so no shell reads it.
 function commandLines(message: ReplyTarget): string[] {
   if (![message.thread.id, message.workspace.id, message.agentId].every(fitsCommand))
@@ -140,6 +143,7 @@ function commandLines(message: ReplyTarget): string[] {
   const target = `${message.thread.id} --workspace ${message.workspace.id} --agent-id ${message.agentId}`;
   return [
     `Reply in that chat thread, with your text on stdin: ${program} chat reply ${target} -`,
+    ASK_THERE,
     `Read it first when this message points at something you were not sent, such as a file: ${program} chat show ${target} --peek`,
     ...cliNotes(message.cli),
   ];
@@ -211,7 +215,7 @@ export function introductionText(input: {
     "- Their messages to you in dohc arrive here. Each starts with a line that says who wrote it and where, and ends with the commands for that chat thread.",
     "- Nothing you write here is shown in dohc. Post there only what belongs there, with the reply command a message carries.",
     "- Reply in the chat thread a message came from. Give the reply's text on stdin, never as an argument, so no shell reads what other people wrote.",
-    `- To ask the person to choose, add --needs-decision and one --option "<choice>" for each choice to the reply. When you get the answer another way, close the decision with --resolve <message id>.`,
+    `- Ask the person in the chat thread, never with your own question tool, which they may not see. To have them choose, add --needs-decision and one --option "<choice>" for each choice to the reply. When you get the answer another way, close the decision with --resolve <message id>.`,
     "- Read the chat thread when a message points at something you were not sent.",
     input.cli.program === null
       ? "- Report long work with --work and --link."
