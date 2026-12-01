@@ -163,6 +163,7 @@ test("@live-note-full a live note that would grow past its limit refuses the edi
         intervals: [1000],
       })
       .toBe("ready");
+    console.log("FULLNOTE step the note is live");
 
     const openShared = async (target: Page) => {
       await target.goto(share.browserInvitationUrl!);
@@ -174,12 +175,19 @@ test("@live-note-full a live note that would grow past its limit refuses the edi
         await target.getByLabel("Password", { exact: true }).fill(recipientAccount.password);
         await signIn.click();
       }
-      await file.click({ timeout: 60_000 });
+      const edit = target.getByRole("button", { name: "Edit file", exact: true });
+      await expect(async () => {
+        await file.click({ timeout: 10_000 });
+        await expect(edit).toBeVisible({ timeout: 20_000 });
+      }).toPass({ timeout: 180_000 });
+      console.log("FULLNOTE step recipient sees the file");
+      await edit.click({ timeout: 15_000 });
       const editor = target.getByRole("textbox", { name: "Shared file editor", exact: true });
       await expect(editor).toHaveAttribute("contenteditable", "true", { timeout: 180_000 });
       return editor;
     };
     const recipientEditor = await openShared(recipient);
+    console.log("FULLNOTE step recipient editor is editable");
     await expect(recipientEditor).toContainText(LAST_LINE);
     await recipientEditor.getByText(LAST_LINE, { exact: true }).click();
     await recipient.keyboard.press("End");
