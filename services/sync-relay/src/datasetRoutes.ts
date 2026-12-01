@@ -6,6 +6,7 @@ import { JournalError, type DatasetCursor } from "@dohc/app-backend-runtime/jour
 import {
   DatasetHostError,
   DatasetBindingPendingAttemptError,
+  DatasetChangedError,
   DatasetNotArchivedError,
 } from "@dohc/app-backend-runtime/dataset-error";
 import {
@@ -264,7 +265,8 @@ export async function response(run: () => unknown): Promise<Response> {
       throw relayError(error.code === "invalid" ? "bad_request" : "conflict");
     if (
       error instanceof DatasetBindingPendingAttemptError ||
-      error instanceof DatasetNotArchivedError
+      error instanceof DatasetNotArchivedError ||
+      error instanceof DatasetChangedError
     )
       throw relayError("conflict", error.message);
     if (error instanceof DatasetHostError)

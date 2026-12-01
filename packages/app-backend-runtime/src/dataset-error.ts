@@ -8,6 +8,14 @@ export class DatasetHostError extends Error {
   }
 }
 
+/** The Collection's records, rules, or host changed while dohc served a call, so dohc refused it. */
+export class DatasetChangedError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "DatasetChangedError";
+  }
+}
+
 export class DatasetNotArchivedError extends DatasetHostError {
   constructor() {
     super(

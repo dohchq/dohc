@@ -1,5 +1,7 @@
 import { DaemonRefusalError } from "@dohc/workspace-engine-client";
 import { EngineClientError, EngineRequestError } from "@dohc/workspace-engine-client/daemon";
+import { JournalError } from "@dohc/app-backend-runtime/journal";
+import { PersistentRuntimeError } from "@dohc/app-backend-runtime/persistent";
 import { expect, it } from "vitest";
 import { RelayError } from "./errors";
 import { childStderrLog, serverLogLine, ServerLogError, shortObjectId } from "./serverLogWords";
@@ -106,6 +108,16 @@ it.each([
     "Error",
   ],
   ["a thrown string", secret, "thrown string"],
+  [
+    "a Collection worker failure",
+    new PersistentRuntimeError("stale_revision", `The Collection at ${secret} changed.`),
+    "PersistentRuntimeError",
+  ],
+  [
+    "a Collection journal failure",
+    new JournalError("corrupt", `The journal at ${secret} is damaged.`),
+    "JournalError",
+  ],
 ])("%s logs its class and a known code only", (_, error, line) => {
   expect(serverLogLine(error)).toBe(line);
 });

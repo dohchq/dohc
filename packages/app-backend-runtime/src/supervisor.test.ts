@@ -6,9 +6,10 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { afterEach, expect, it, vi } from "vitest";
-import { createDatasetJournal, type DatasetJournal } from "./journal.ts";
+import { createDatasetJournal, type DatasetCursor, type DatasetJournal } from "./journal.ts";
 import {
   createDatasetSupervisor,
+  isDatasetWorkerFailure,
   type DatasetInvocation,
   type DatasetMigration,
   type DatasetSupervisorOptions,
@@ -1081,11 +1082,90 @@ it("keeps genuine active-user saturation as an immediate overload", async () => 
   try {
     await expect(
       f.invoke({}, { scope: { ...f.scope, datasetId: "second" }, readOnly: true }),
-    ).rejects.toThrow("busy with other Collections");
+    ).rejects.toSatisfy((error) => isDatasetWorkerFailure(error) && error.code === "queue_full");
   } finally {
     release!();
     await active;
   }
+});
+
+function heldPrepare(options: Parameters<typeof fixture>[0] = {}) {
+  let entered!: () => void, release: (() => void) | undefined;
+  const preparing = new Promise<void>((resolve) => (entered = resolve));
+  return fixture({
+    ...options,
+    launch: launcher((command, controls) => {
+      if (command.command.kind === "prepare" && !release) {
+        release = controls.deliver;
+        entered();
+        return;
+      }
+      controls.deliver();
+    }),
+  }).then((f) => ({ ...f, preparing, release: () => release!() }));
+}
+
+it("rejects a queued call its caller cancelled with the caller's reason", async () => {
+  const f = await heldPrepare();
+  const active = f.invoke({}, { readOnly: true });
+  await f.preparing;
+  const caller = new AbortController(),
+    reason = new Error("The caller left.");
+  const queued = f.invoke({}, { readOnly: true, signal: caller.signal });
+  caller.abort(reason);
+  await expect(queued).rejects.toBe(reason);
+  f.release();
+  expect(await active).toMatchObject({ result: [] });
+});
+
+it("rejects a running call its caller cancelled with the caller's reason", async () => {
+  const f = await heldPrepare();
+  const caller = new AbortController(),
+    reason = new Error("The caller left.");
+  const active = f.invoke({}, { readOnly: true, signal: caller.signal });
+  await f.preparing;
+  caller.abort(reason);
+  await expect(active).rejects.toBe(reason);
+  expect(await f.invoke({}, { readOnly: true })).toMatchObject({ result: [] });
+});
+
+it("answers a Collection that stays busy with retryable busy failures", async () => {
+  const f = await heldPrepare({ queueMs: 1 });
+  const active = f.invoke({}, { readOnly: true });
+  await f.preparing;
+  await expect(f.invoke({}, { readOnly: true })).rejects.toSatisfy(
+    (error) => isDatasetWorkerFailure(error) && error.code === "queue_deadline",
+  );
+  f.release();
+  await active;
+});
+
+it("refuses a call whose Collection changed under it as changed", async () => {
+  let change: ((cursor: DatasetCursor) => DatasetCursor) | undefined;
+  const f = await fixture({
+    transform: (journal) => ({
+      ...journal,
+      head(scope, authorize) {
+        const head = journal.head(scope, authorize);
+        return change ? { ...head, cursor: change(head.cursor) } : head;
+      },
+    }),
+    launch: launcher((command, controls) => {
+      if (command.command.kind === "prepare") change = pending;
+      controls.deliver();
+    }),
+  });
+  let pending: typeof change = (cursor) => ({ ...cursor, revision: cursor.revision + 1 });
+  await expect(f.invoke({}, { readOnly: true })).rejects.toMatchObject({
+    name: "DatasetChangedError",
+    message: "The Collection changed while dohc read it. Try again.",
+  });
+  change = undefined;
+  pending = (cursor) => ({ ...cursor, approvedRevisionHash: hash("replaced") });
+  await expect(f.invoke({}, { readOnly: true })).rejects.toMatchObject({
+    name: "DatasetChangedError",
+    message: "The Collection's rules changed. Reload the Collection. Then try again.",
+  });
 });
 
 it("backs off when a final replay cache failure stops its worker before capture", async () => {
