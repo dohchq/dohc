@@ -1517,6 +1517,8 @@ if (namedLiveConfig) {
     maxUpdateBytes: Math.min(bounds.maxSubmissionBytes, bounds.maxAppliedUpdateBytes),
     maxNoteBytes: bounds.maxAdmissionBytes,
     maxAppliedBytes: Math.min(bounds.maxSubmissionBytes, bounds.maxAppliedUpdateBytes),
+    policy: namedLiveConfig.validation,
+    validate: namedLiveConfig.validate,
     // A room saves as the workspace's owner, whoever is connected.
     async openSaver(document, signal) {
       const ownerUserId = workspaceOwner(storage as StorageContext, document.workspaceId);

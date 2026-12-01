@@ -1449,6 +1449,8 @@ describe("an owner's phone", () => {
         maxUpdateBytes: 1 << 20,
         maxNoteBytes: 1 << 22,
         maxAppliedBytes: 1 << 20,
+        policy,
+        validate: createLiveMarkdownJournalValidator(policy),
         saveEveryMs: 3_600_000,
         log() {},
         openSaver: async () =>
@@ -2903,6 +2905,8 @@ it("keeps delivering live room edits after quiet idle cycles and keeps editing a
     maxUpdateBytes: 1 << 20,
     maxNoteBytes: 1 << 22,
     maxAppliedBytes: 1 << 20,
+    policy,
+    validate: createLiveMarkdownJournalValidator(policy),
     saveEveryMs: 3_600_000,
     log() {},
     openSaver: async () =>

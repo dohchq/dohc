@@ -61,6 +61,8 @@ function statusText(state: NamedLiveBrowserState, link: boolean, band: boolean):
         : "Ready to edit";
   const limit = liveConnectionLimitMessage(state.reason);
   if (limit) return limit;
+  if (state.status === "quarantined" && state.reason === "capacity-refused")
+    return documentWords.mark.readOnlyFull.explanation;
   // In the band, the unsent edits show above the page with their own Copy, Download and Discard.
   if (band && (state.status === "quarantined" || state.status === "closed"))
     return state.status === "quarantined"

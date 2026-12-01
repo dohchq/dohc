@@ -11,7 +11,13 @@
 import { createHash, randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import * as Y from "yjs";
-import { liveEditRefusal } from "@dohc/ydoc-projection/live-journal-validation";
+import {
+  liveEditReads,
+  liveEditRefusal,
+  liveSaveFit,
+  type OrderedLiveUpdateCutPolicy,
+  type OrderedLiveUpdateCutUsage,
+} from "@dohc/ydoc-projection/live-journal-validation";
 import type { LiveFrameLease } from "@dohc/live-session-contract/live-frame";
 import { LIVE_MARKDOWN_MAX_BYTES } from "@dohc/live-session-contract/limits";
 import {
@@ -25,6 +31,7 @@ import {
   type LiveUpdateRefusal,
 } from "@dohc/live-session-contract/live-update-admission";
 import type { NamedFrameRoomHost } from "./namedLiveFrameHost.js";
+import type { OwnerOutboxAdmission } from "./ownerOutboxDelivery.js";
 import type {
   NamedFrameAppliedUpdate,
   NamedFrameHostSession,
@@ -51,7 +58,14 @@ import {
   pauseLiveRoom,
   type LiveRoomPauseCause,
 } from "./storage/liveRoomPauses.js";
-import { documentParams, liveJournalSeedClientIds } from "./storage/liveUpdateJournal.js";
+import {
+  documentParams,
+  liveJournalRowsSince,
+  liveJournalSeedClientIds,
+  liveNoteBaseBytes,
+  liveNoteMarkdownBytes,
+} from "./storage/liveUpdateJournal.js";
+import { liveJournalCheckpointDue } from "./storage/liveJournalCheckpoint.js";
 
 const EMPTY_VECTOR = Y.encodeStateVector(new Y.Doc());
 const FEED = Symbol("live-room-feed");
@@ -62,7 +76,11 @@ export interface LiveRoomsOptions {
   openSaver(document: LiveDocumentKey, signal: AbortSignal): Promise<NamedFrameHostSession>;
   /** The largest edit taken. Each must fit in one save. */
   readonly maxUpdateBytes: number;
+  /** The most bytes a save's journal cut may hold. */
   readonly maxNoteBytes: number;
+  /** The save's check and its policy. An edit is taken only if its save would pass the check. */
+  readonly policy: OrderedLiveUpdateCutPolicy;
+  readonly validate: OwnerOutboxAdmission["validate"];
   /** The largest update passed on, and the largest save. */
   readonly maxAppliedBytes: number;
   readonly saveEveryMs?: number;
@@ -131,6 +149,7 @@ interface Unsaved {
   readonly sender: LiveAuthorSnapshot;
   readonly authority: LiveRoomAuthority;
   readonly bytes: Uint8Array;
+  readonly reads: OrderedLiveUpdateCutUsage | undefined;
 }
 interface Room {
   readonly key: string;
@@ -158,6 +177,7 @@ interface Room {
   closing: number;
   /** A copy of `doc` that each edit is checked on before the room takes it. Built when needed. */
   copy?: Y.Doc;
+  saved: { through: number; reads: (OrderedLiveUpdateCutUsage | undefined)[]; bytes: number };
 }
 
 /** Why a note that paused takes no edits. Its owner's Resume lifts it. */
@@ -450,18 +470,26 @@ export function createLiveRooms(options: LiveRoomsOptions): LiveRooms {
     }
   }
 
-  /** One save, of the edits `nextSave` picks. */
-  async function saveOnce(room: Room, inOrder = false): Promise<SaveOutcome> {
+  function nextBatch<Edit extends Parameters<typeof nextSave>[0][number]>(
+    unsaved: readonly Edit[],
+    inOrder: boolean,
+    bytes: number,
+  ) {
     const picked = nextSave(
-      room.unsaved,
+      unsaved,
       options.maxAppliedBytes,
-      inOrder || room.bytes > REORDERED_NOTE_MAX_BYTES,
+      inOrder || bytes > REORDERED_NOTE_MAX_BYTES,
     );
-    const batch = picked.map((index) => room.unsaved[index]!);
-    if (!batch.length) return "saved";
-    const { sender: authors, authority } = batch[0]!;
+    const batch = picked.map((index) => unsaved[index]!);
     const merged =
       batch.length === 1 ? batch[0]!.bytes : Y.mergeUpdates(batch.map((edit) => edit.bytes));
+    return { picked, batch, merged };
+  }
+  /** One save, of the edits `nextSave` picks. */
+  async function saveOnce(room: Room, inOrder = false): Promise<SaveOutcome> {
+    const { picked, batch, merged } = nextBatch(room.unsaved, inOrder, room.bytes);
+    if (!batch.length) return "saved";
+    const { sender: authors, authority } = batch[0]!;
     const held = new Set(batch);
     // The journal's commit makes the save durable. Waiting past it is only for the engine's
     // answer, so a save that commits and then runs out of time still counts as saved.
@@ -628,9 +656,64 @@ export function createLiveRooms(options: LiveRoomsOptions): LiveRooms {
       room.copy = new Y.Doc({ gc: false });
       Y.applyUpdate(room.copy, Y.encodeStateAsUpdate(room.doc));
     }
-    const refusal = liveEditRefusal(room.copy, bytes);
+    const refusal = liveEditRefusal(room.copy, bytes, options.policy);
     if (refusal) dropCopy(room);
     return refusal?.reason;
+  }
+  function savedReads(room: Room) {
+    for (const row of liveJournalRowsSince(storage, room.document, room.saved.through)) {
+      room.saved.through = Number(row.journal_cursor);
+      if (row.checkpoint !== null)
+        room.saved = { ...room.saved, reads: [], bytes: Number(row.checkpoint) };
+      else {
+        const bytes = row.update_bytes as Uint8Array;
+        const reads = liveEditReads(bytes, options.policy);
+        room.saved.reads.push("reason" in reads ? undefined : reads);
+        room.saved.bytes += bytes.byteLength;
+      }
+    }
+    return room.saved;
+  }
+  async function saveRefusal(
+    room: Room,
+    edit: Parameters<typeof nextSave>[0][number],
+    signal: AbortSignal,
+  ) {
+    const read = storage.readLiveUpdateJournalCut({ document: room.document });
+    if (read.kind !== "cut") return refused(read.reason);
+    const { checkpoint, currentPath } = read.cut;
+    const suffix = read.cut.suffix.map((row) => row.bytes);
+    let left = [...room.unsaved, edit];
+    while (left.length) {
+      const { batch, merged } = nextBatch(left, false, room.bytes + edit.bytes.byteLength);
+      const bytes = [checkpoint.bytes, ...suffix, merged];
+      if (bytes.reduce((sum, row) => sum + row.byteLength, 0) > options.maxNoteBytes)
+        return refused("capacity-refused");
+      const answer = await options.validate(
+        {
+          document: room.document,
+          currentPath,
+          checkpoint: checkpoint.bytes,
+          suffix,
+          candidate: merged,
+        },
+        signal,
+      );
+      if (answer.kind === "retry")
+        return { result: "retry", reason: "admission-unavailable" } as const;
+      if (answer.kind === "refused") {
+        log(room, "edit refused near a limit", { reason: answer.reason });
+        return refused(
+          answer.reason === "capacity-refused" ? "capacity-refused" : "invalid-update",
+        );
+      }
+      suffix.push(merged);
+      left = left.filter((row) => !batch.includes(row));
+      const suffixBytes = suffix.reduce((sum, row) => sum + row.byteLength, 0);
+      if (left.length && liveJournalCheckpointDue(suffix.length, suffixBytes))
+        return { result: "retry", reason: "admission-unavailable" } as const;
+    }
+    return undefined;
   }
   function dropCopy(room: Room) {
     room.copy?.destroy();
@@ -667,6 +750,7 @@ export function createLiveRooms(options: LiveRoomsOptions): LiveRooms {
       members: 0,
       saves: new Map(),
       closing: 0,
+      saved: { through: 0, reads: [], bytes: liveNoteBaseBytes(storage, document) },
     };
     rooms.set(key, room);
     room.opened = (async () => {
@@ -710,11 +794,13 @@ export function createLiveRooms(options: LiveRoomsOptions): LiveRooms {
           throw new Error("A taken edit can't be saved, and the note did not pause.");
         }
         Y.applyUpdate(room.doc, edit.updateBytes, FEED);
+        const reads = liveEditReads(edit.updateBytes, options.policy);
         room.unsaved.push({
           position: edit.position,
           sender: edit.sender,
           authority: edit.authority,
           bytes: edit.updateBytes,
+          reads: "reason" in reads ? undefined : reads,
         });
       }
       room.bytes = Y.encodeStateAsUpdate(room.doc).byteLength;
@@ -1005,7 +1091,6 @@ export function createLiveRooms(options: LiveRoomsOptions): LiveRooms {
           )
             return refused("capacity-refused");
           if (sha256(bytes) !== updateDigest) return refused("invalid-update");
-          // From here to the answer nothing waits, so the room cannot change under the checks.
           const sender = host.room.sender(input.authorContext),
             authority = host.room.authority();
           if (!sender) return refused("provenance-refused");
@@ -1026,8 +1111,44 @@ export function createLiveRooms(options: LiveRoomsOptions): LiveRooms {
           const seeds = liveJournalSeedClientIds(storage, held.document);
           if (plan.clients.some((clientId) => seeds.includes(clientId)))
             return refused("provenance-refused");
+          const reads = liveEditReads(taken, options.policy);
+          if ("reason" in reads) return refused(reads.reason);
           const refusal = refusalOf(held, taken);
           if (refusal) return refused(refusal);
+          const saved = savedReads(held);
+          const pending = held.unsaved.reduce(
+            (sum, edit) => sum + edit.bytes.byteLength,
+            taken.byteLength,
+          );
+          const markdown = liveNoteMarkdownBytes(storage, held.document);
+          const fit =
+            saved.bytes + pending > options.maxNoteBytes
+              ? "near"
+              : liveSaveFit(
+                  held.copy!,
+                  [...saved.reads, ...held.unsaved.map((edit) => edit.reads), reads],
+                  options.policy,
+                  markdown === undefined ? undefined : markdown + pending,
+                );
+          if (fit !== "fits") {
+            dropCopy(held);
+            if (fit === "full") return refused("capacity-refused");
+            if (held.saving) return { result: "retry", reason: "admission-unavailable" };
+            const [position, edits] = [held.position, held.unsaved.length];
+            const answer = await saveRefusal(held, { sender, authority, bytes: taken }, signal);
+            if (answer) return answer;
+            signal.throwIfAborted();
+            host.assertCurrent();
+            if (held.lifetime.signal.aborted) throw new Error("Live room is not open.");
+            if (
+              held.closing ||
+              held.saving ||
+              holding.has(noteKey(held.document)) ||
+              held.position !== position ||
+              held.unsaved.length !== edits
+            )
+              return { result: "retry", reason: "admission-unavailable" };
+          }
           let written: ReturnType<typeof appendLiveRoomEdit>;
           try {
             written = appendLiveRoomEdit(storage, {
@@ -1043,7 +1164,8 @@ export function createLiveRooms(options: LiveRoomsOptions): LiveRooms {
             });
           } catch (error) {
             dropCopy(held);
-            if (error instanceof SyncRelayQuotaExceededError) return refused("capacity-refused");
+            if (error instanceof SyncRelayQuotaExceededError)
+              return { result: "retry", reason: "admission-unavailable" };
             throw error;
           }
           if (written.kind === "refused") {
@@ -1052,7 +1174,7 @@ export function createLiveRooms(options: LiveRoomsOptions): LiveRooms {
           }
           Y.applyUpdate(held.doc, taken, subscriber);
           held.bytes += taken.byteLength;
-          held.unsaved.push({ position: written.position, sender, authority, bytes: taken });
+          held.unsaved.push({ position: written.position, sender, authority, bytes: taken, reads });
           passOn(
             held,
             { journalCursor: written.position, updateBytes: taken },

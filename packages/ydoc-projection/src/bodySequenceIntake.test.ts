@@ -47,7 +47,7 @@ import {
   liveEditFitsCopy,
   liveEditRefusal,
 } from "./liveDocumentValidation.js";
-import { WORKER_LIVE_VALIDATION_POLICY } from "./liveValidationPolicy.js";
+import { WORKER_LIVE_VALIDATION_POLICY, withinLiveNoteCapacity } from "./liveValidationPolicy.js";
 import {
   readLiveUpdateAsTheCutDoes,
   validateOrderedLiveUpdateCut,
@@ -1503,37 +1503,6 @@ describe("several changes the room took, saved as one", () => {
     });
     expect(held.journal(Y.mergeUpdates(kept))).toBe("accepted");
   });
-
-  it("the room's limit is for each change: three it took can together be more values than the save counts", () => {
-    const policy = { ...POLICY, maxValueNodeVisits: 500_000 };
-    const save = createLiveMarkdownJournalValidator(policy);
-    const note = seededNote();
-    const saved = (candidate: Uint8Array) =>
-      said(
-        save({
-          document: documentFor(note),
-          currentPath: PATH,
-          checkpoint: note,
-          suffix: [],
-          candidate,
-        }),
-      );
-    const copy = new Y.Doc({ gc: false });
-    Y.applyUpdate(copy, note);
-    const taken = ["X.title", "Y.title", "Z.title"].map((key, index) => {
-      const change = changeMadeBy(Y.encodeStateAsUpdate(copy), 77 + index, ({ records }) =>
-        records.set(
-          key,
-          Array.from({ length: 60_000 }, () => null),
-        ),
-      )!;
-      expect(saved(change)).toBe("accepted");
-      expect(liveEditRefusal(copy, change, policy)).toBeUndefined();
-      return change;
-    });
-    copy.destroy();
-    expect(saved(Y.mergeUpdates(taken))).toBe("refused: capacity-refused (final)");
-  }, 120_000);
 });
 
 describe("a note an edit puts past the nodes the engine's Markdown writer reads", () => {
@@ -1996,7 +1965,7 @@ describe("the room's check of one change, by itself", () => {
     120_000,
   );
 
-  it("one line of 100,000 letters and 49,999 of them deleted one by one is at the limit: the room takes it, and the save takes it", () => {
+  it("one line of 100,000 letters and 49,999 of them deleted one by one is at the limit for one change, and puts the note past the structs it can hold, so the save refuses it", () => {
     const bytes = lineWithDeletes("a".repeat(100_000), 49_999, 1, 2);
     const { refusal, work } = checked(bytes);
     expect(refusal).toBeUndefined();
@@ -2005,8 +1974,9 @@ describe("the room's check of one change, by itself", () => {
     Y.applyUpdate(after, note);
     Y.applyUpdate(after, bytes);
     expect(after.store.clients.get(77)).toHaveLength(2 * 49_999);
+    expect(withinLiveNoteCapacity(after, POLICY)).toBe(false);
     after.destroy();
-    expect(saved(bytes)).toBe("accepted");
+    expect(saved(bytes)).toBe("refused: capacity-refused (final)");
   }, 120_000);
 
   it("40,000 emoji, each deleted by a range of its own: the room is at each range four times, looks no pair up twice, and the save takes it", () => {

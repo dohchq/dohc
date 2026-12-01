@@ -1,3 +1,4 @@
+import { LIVE_MARKDOWN_MAX_BYTES, utf8ByteLength } from "@dohc/live-session-contract/limits";
 import {
   exceedsLiveMarkdownLimit,
   parseLiveDocumentKey,
@@ -34,9 +35,11 @@ import {
   yDocToMarkdown,
 } from "./import-export.js";
 import {
+  readLiveUpdateAsTheCutDoes,
   validateRegistrationCutForProjection,
   validateJournalCutForProjection,
   MAX_OLD_SUFFIX_ENTRIES,
+  type OrderedLiveUpdateCutUsage,
   type JournalPrefixProjection,
   type OrderedLiveUpdateCutPolicy,
   type OrderedLiveUpdateCutFinalizeResult,
@@ -47,6 +50,8 @@ import {
 } from "./orderedLiveUpdateCut.js";
 import {
   MAX_PROJECTION_NODES,
+  SAVE_VISITS_OUTSIDE_A_MARK,
+  SAVE_VISITS_PER_READ,
   WORKER_LIVE_VALIDATION_POLICY,
   withinLiveNoteCapacity,
 } from "./liveValidationPolicy.js";
@@ -1023,6 +1028,86 @@ export function liveEditRefusal(
   if (!holdsBodySequence(copy)) return editFitsFormat1(copy, update) ? undefined : invalid;
   if (!bodySequenceNotesAdmitted) return invalid;
   return bodySequenceEditRefusal(copy, update, policy, work);
+}
+
+/**
+ * What the save's check takes to read one change, in its own counters and hashing nothing, or
+ * why the save refuses the change whatever came before it.
+ */
+export function liveEditReads(
+  update: Uint8Array,
+  policy: OrderedLiveUpdateCutPolicy = WORKER_LIVE_VALIDATION_POLICY,
+): OrderedLiveUpdateCutUsage | LiveEditRefusal {
+  const read = readLiveUpdateAsTheCutDoes(update, policy);
+  if (read.kind === "read") return read.usage;
+  return { reason: read.reason === "capacity-refused" ? "capacity-refused" : "invalid-update" };
+}
+
+const SAVE_COUNTERS = [
+  ["structVisits", "maxStructVisits"],
+  ["valueNodeVisits", "maxValueNodeVisits"],
+  ["decodedPayloadByteVisits", "maxDecodedPayloadByteVisits"],
+  ["structClientGroupVisits", "maxStructClientGroupVisits"],
+  ["deleteClientGroupVisits", "maxDeleteClientGroupVisits"],
+  ["deleteIntervalVisits", "maxDeleteIntervalVisits"],
+] as const;
+
+/**
+ * Whether the next save of `note` surely fits `policy`, is refused because the note itself is too
+ * dense, or is "near" a limit, where only the save's own check can tell. The save reads each thing
+ * the note holds four times, a mark's values and bytes seven times, and each change it saves twice
+ * more. `changes` are the reads of the rows and changes the save reads apart from the note; one
+ * undefined was not read. Index operations are not counted. The note's Markdown is written only
+ * for a note stored in at most `ROOM_MARKDOWN_NOTE_MAX_BYTES`. A larger one fits while
+ * `markdownBytes`, its Markdown as last saved plus the bytes of each change since, is at most half
+ * the limit. Values and structs, or a one-sequence body's engine nodes, past the projection's
+ * nodes are near.
+ */
+export function liveSaveFit(
+  note: Y.Doc,
+  changes: readonly (OrderedLiveUpdateCutUsage | undefined)[],
+  policy: OrderedLiveUpdateCutPolicy = WORKER_LIVE_VALIDATION_POLICY,
+  markdownBytes?: number,
+): "fits" | "full" | "near" {
+  if (!withinLiveNoteCapacity(note, policy)) return "full";
+  const state = Y.encodeStateAsUpdate(note);
+  const read = readLiveUpdateAsTheCutDoes(state, policy);
+  if (read.kind !== "read" || changes.includes(undefined)) return "near";
+  const body = holdsBodySequence(note) ? bodySequenceEngineNodes(note) : read.usage.structVisits;
+  if (read.usage.valueNodeVisits + body > MAX_PROJECTION_NODES) return "near";
+  let marks = 0;
+  for (const list of note.store.clients.values())
+    for (const struct of list) {
+      const content = struct instanceof Y.Item ? struct.content : undefined;
+      if (content instanceof Y.ContentFormat)
+        marks += utf8ByteLength(JSON.stringify(content.value) ?? "");
+      else if (content instanceof Y.ContentEmbed)
+        marks += utf8ByteLength(JSON.stringify(content.embed) ?? "");
+    }
+  const fits = SAVE_COUNTERS.every(([counter, limit]) => {
+    const inMarks = SAVE_VISITS_PER_READ[limit] - SAVE_VISITS_OUTSIDE_A_MARK;
+    const saved = changes.reduce((sum, change) => sum + 2 * change![counter], 0);
+    return (
+      SAVE_VISITS_OUTSIDE_A_MARK * read.usage[counter] + inMarks * marks + saved <= policy[limit]
+    );
+  });
+  return fits && markdownFits(note, state, markdownBytes) ? "fits" : "near";
+}
+
+/**
+ * The most bytes a note may be stored in for the room to write its Markdown on each change: about
+ * 4 milliseconds for 200 list items with marks. No cheap count bounds the Markdown, since one
+ * change can indent every line under it or renumber a whole list.
+ */
+const ROOM_MARKDOWN_NOTE_MAX_BYTES = 64 * 1024;
+function markdownFits(note: Y.Doc, state: Uint8Array, saved: number | undefined): boolean {
+  if (state.byteLength > ROOM_MARKDOWN_NOTE_MAX_BYTES)
+    return (saved ?? Infinity) <= LIVE_MARKDOWN_MAX_BYTES / 2;
+  try {
+    return !exceedsLiveMarkdownLimit(yDocToMarkdown(note));
+  } catch {
+    return false;
+  }
 }
 
 /**

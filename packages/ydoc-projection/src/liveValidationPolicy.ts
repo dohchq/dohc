@@ -165,13 +165,13 @@ export function liveNoteWeight(doc: Y.Doc): LiveNoteWeight {
   return { structs, elements };
 }
 
-/** Whether a note of this weight fits the capacity above. The journal visits each struct three times, so `policy` also caps its structs. */
+/** Whether a note of this weight fits the capacity above. The save visits each struct four times, so `policy` also caps its structs. */
 export function fitsLiveNoteCapacity(
   { structs, elements }: LiveNoteWeight,
   policy: OrderedLiveUpdateCutPolicy,
 ): boolean {
   return (
-    structs <= policy.maxStructVisits / 3 &&
+    SAVE_VISITS_PER_READ.maxStructVisits * structs <= policy.maxStructVisits &&
     structs + LIVE_NOTE_ELEMENT_WEIGHT * elements <= LIVE_NOTE_CAPACITY
   );
 }
@@ -186,7 +186,6 @@ export function fitsNewNote(counts: NewNoteCounts, policy: OrderedLiveUpdateCutP
     SAVE_VISITS_OUTSIDE_A_MARK * outside + perRead * inside;
   return (
     fitsLiveNoteCapacity(counts, policy) &&
-    SAVE_VISITS_PER_READ.maxStructVisits * counts.structs <= policy.maxStructVisits &&
     visits(counts.values, counts.markValues, SAVE_VISITS_PER_READ.maxValueNodeVisits) <=
       policy.maxValueNodeVisits &&
     visits(counts.bytes, counts.markBytes, SAVE_VISITS_PER_READ.maxDecodedPayloadByteVisits) <=

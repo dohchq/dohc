@@ -375,6 +375,17 @@ describe("the save mark", () => {
     expect(holdsUnsent(t.live.state())).toBe(true);
     expect(liveMark(t.live.state())).toBe("readOnlySetAside");
   });
+
+  it("says the file is full when the server refuses an edit for its capacity, and keeps the edit to copy", async () => {
+    const t = await connected();
+    t.fromPage(1)({ type: "state", facts: facts("live") });
+    t.fromPage(1)({
+      type: "state",
+      facts: { ...facts("quarantined", 1, true), reason: "capacity-refused" },
+    });
+    expect(holdsUnsent(t.live.state())).toBe(true);
+    expect(liveMark(t.live.state())).toBe("readOnlyFull");
+  });
 });
 
 describe("drops", () => {

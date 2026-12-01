@@ -242,6 +242,37 @@ export function liveJournalSeedClientIds(
   if (typeof seed?.moment_id !== "string" || typeof seed.blob_sha256 !== "string") return [];
   return seedClientIds(document, seed.moment_id, seed.blob_sha256);
 }
+/** A note's journal rows after `after`, from its latest checkpoint's row on. */
+export function liveJournalRowsSince(
+  storage: StorageContext,
+  document: LiveDocumentKey,
+  after: number,
+) {
+  return storage.db
+    .prepare(`SELECT journal_cursor,update_bytes,length(validation_checkpoint_bytes) AS checkpoint
+      FROM ${LIVE_JOURNAL_TABLE} WHERE ${JOURNAL_DOCUMENT_WHERE} AND journal_cursor>? AND journal_cursor>=COALESCE(
+      (SELECT journal_cursor FROM ${LIVE_JOURNAL_TABLE} WHERE ${JOURNAL_DOCUMENT_WHERE}
+        AND validation_checkpoint_bytes IS NOT NULL ORDER BY journal_cursor DESC LIMIT 1),0) ORDER BY journal_cursor`)
+    .all(...documentParams(document), after, ...documentParams(document));
+}
+/** How many bytes a note's base is stored in: its journal's checkpoint until a row holds one. */
+export function liveNoteBaseBytes(storage: StorageContext, document: LiveDocumentKey) {
+  const row = storage.db
+    .prepare(`SELECT length(baseline_bytes) AS bytes FROM sync_relay_live_documents
+      WHERE ${JOURNAL_DOCUMENT_WHERE}`)
+    .get(...documentParams(document));
+  return Number(row?.bytes ?? 0);
+}
+/** A note's Markdown bytes as its latest journal row saved it, or as it was registered. */
+export function liveNoteMarkdownBytes(storage: StorageContext, document: LiveDocumentKey) {
+  const row = storage.db
+    .prepare(`SELECT COALESCE((SELECT markdown_byte_length FROM ${LIVE_JOURNAL_TABLE}
+      JOIN ${SETTLEMENT_CUTS} USING(journal_cursor) WHERE ${JOURNAL_DOCUMENT_WHERE}
+      ORDER BY journal_cursor DESC LIMIT 1),(SELECT baseline_projected_byte_length
+      FROM sync_relay_live_documents WHERE ${JOURNAL_DOCUMENT_WHERE})) AS bytes`)
+    .get(...documentParams(document), ...documentParams(document));
+  return typeof row?.bytes === "number" ? row.bytes : undefined;
+}
 interface DecodedJournalRow {
   admitted: AdmittedLiveUpdate;
   checkpoint: { digest: string; bytes: Uint8Array } | null;

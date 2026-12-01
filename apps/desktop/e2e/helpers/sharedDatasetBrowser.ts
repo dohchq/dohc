@@ -94,6 +94,8 @@ export async function startSharedDatasetBrowser(input: {
   relayUrl: string;
   exchangeKey: string;
   editLinks?: boolean;
+  /** The edit link's browser takes a self-hosted server's limits, not the small test bounds. */
+  selfHostLinkLimits?: boolean;
 }) {
   const viewerAssetsDir = join(desktopRoot, "../../services/share-web/viewer/dist");
   if (!existsSync(join(viewerAssetsDir, "index.html"))) {
@@ -118,6 +120,15 @@ export async function startSharedDatasetBrowser(input: {
       viewerAssetsDir,
       appLaunch: { viewerOrigin: sharedDatasetViewerOrigin, appDomain: "example.net" },
       ...(input.editLinks ? editLinkOptions : {}),
+      ...(input.editLinks && input.selfHostLinkLimits
+        ? {
+            linkLive: {
+              publicOrigin: sharedDatasetViewerOrigin,
+              requests: selfHostLiveProfile().requests,
+              editor: selfHostLiveProfile().editor,
+            },
+          }
+        : {}),
     });
   let application = createApplication();
   // Set while the share service is away: its address answers nothing.

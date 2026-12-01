@@ -3,7 +3,10 @@ import { afterAll, afterEach, beforeAll, expect, it, vi } from "vitest";
 import * as Y from "yjs";
 import { parseHostEpoch } from "@dohc/live-session-contract/host-control";
 import type { LiveAuthorSnapshot } from "@dohc/live-session-contract/live-authorship";
-import { admitBodySequenceNotes } from "@dohc/ydoc-projection/live-journal-validation";
+import {
+  admitBodySequenceNotes,
+  createLiveMarkdownJournalValidator,
+} from "@dohc/ydoc-projection/live-journal-validation";
 import {
   changeMadeBy,
   openPerson,
@@ -14,6 +17,7 @@ import {
 } from "../../../packages/ydoc-projection/src/bodySequenceChecksTestSupport.js";
 import {
   cleanupLiveDeliveryFixtures,
+  policy,
   registered,
 } from "../../../packages/ydoc-projection/src/liveCommittedDeliveryTestSupport.js";
 import { createLiveRooms } from "./liveRoom.js";
@@ -119,7 +123,10 @@ function join(f: Fixture, room: ReturnType<typeof createLiveRooms>, sender: Live
 }
 
 /** A format-2 note registered on the relay, and a room for it that saves when its people leave. */
-function noteInARoom(options: { pauseAfterMs?: number } = {}) {
+function noteInARoom({
+  policy: limits = policy,
+  ...options
+}: { pauseAfterMs?: number; policy?: typeof policy } = {}) {
   const baseline = seededNote();
   const f = registered({ deployment: true, baselineBytes: baseline });
   open.push(f);
@@ -128,6 +135,8 @@ function noteInARoom(options: { pauseAfterMs?: number } = {}) {
     maxUpdateBytes: 1 << 20,
     maxNoteBytes: 1 << 22,
     maxAppliedBytes: 1 << 20,
+    policy: limits,
+    validate: createLiveMarkdownJournalValidator(limits),
     saveEveryMs: 3_600_000,
     ...options,
     log() {},
@@ -181,30 +190,37 @@ it("a room takes what three people do to a format-2 note, and every save passes 
   saved.destroy();
 });
 
-it("saves two changes of 90,000 values each as one batch, and the note is not paused", async () => {
-  const { baseline, f, room } = noteInARoom();
+// Proves #4478: each change fits the save on its own, and the 14th is the one their saves can't hold.
+it("takes 13 changes of 9,000 values, refuses a 14th its save would refuse, and saves the 13 without a pause", async () => {
+  const { baseline, f, room } = noteInARoom({ policy: { ...policy, maxValueNodeVisits: 500_000 } });
   const session = join(f, room, [{ kind: "human", humanId: "ana", humanName: "Ana" }]);
   await session.openSync(Y.encodeStateVector(new Y.Doc()), signal);
+  const keys = Array.from({ length: 14 }, (_, index) => `X${index}.title`);
   let note = baseline;
-  for (const key of ["X.title", "Y.title"]) {
+  for (const key of keys) {
     const change = changeMadeBy(note, 77, ({ records }) =>
       records.set(
         key,
-        Array.from({ length: 90_000 }, () => null),
+        Array.from({ length: 9_000 }, () => null),
       ),
     )!;
-    expect(await submitted(session, change)).toMatchObject({ result: "success" });
+    const answer = await submitted(session, change);
+    if (key === keys.at(-1)) {
+      expect(answer).toEqual({ result: "refused", reason: "capacity-refused" });
+      break;
+    }
+    expect(answer).toMatchObject({ result: "success" });
     note = Y.mergeUpdates([note, change]);
   }
   session.close();
   await room.close();
   expect(paused(f)).toBe(false);
-  const saves = f.journalRows().journal.map(rowBytes);
-  expect(saves).toHaveLength(1);
   const saved = new Y.Doc({ gc: false });
-  for (const bytes of [baseline, ...saves]) Y.applyUpdate(saved, bytes);
-  for (const key of ["X.title", "Y.title"])
-    expect(saved.getMap("containers").get(key)).toHaveLength(90_000);
+  for (const bytes of [baseline, ...f.journalRows().journal.map(rowBytes)])
+    Y.applyUpdate(saved, bytes);
+  for (const key of keys.slice(0, -1))
+    expect(saved.getMap("containers").get(key)).toHaveLength(9_000);
+  expect(saved.getMap("containers").has(keys.at(-1)!)).toBe(false);
   saved.destroy();
 });
 

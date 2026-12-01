@@ -5,6 +5,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import * as Y from "yjs";
 import { markdownToYDoc, yDocToMarkdown } from "@dohc/ydoc-projection";
+import { documentWords } from "@dohc/interface-words/documents";
 import { setFrontmatterValue } from "@dohc/ydoc-projection/frontmatter-map";
 import type { NamedLiveBrowserState } from "@dohc/ydoc-projection/named-live-browser-transport";
 import type { RemovedText, UnsentText } from "@dohc/ydoc-projection/removed-text";
@@ -389,6 +390,23 @@ it("keeps the editor and its text once the session stops", async () => {
   expect(textbox()).toBe(before);
   expect(before?.textContent).toBe("Body");
   expect(before?.getAttribute("contenteditable")).toBe("false");
+});
+
+it("keeps a file the server refused an edit to for capacity open to read, and says it is full", async () => {
+  for (const link of [false, true]) {
+    const live = session("Body");
+    await act(async () =>
+      root.render(
+        <NamedDocumentEditor session={live} path="docs/a.md" link={link} onState={() => {}} />,
+      ),
+    );
+    await act(async () => live.report({ status: "quarantined", reason: "capacity-refused" }));
+    expect(container.querySelector('[role="status"]')?.textContent).toBe(
+      documentWords.mark.readOnlyFull.explanation,
+    );
+    expect(textbox()?.textContent).toBe("Body");
+    expect(textbox()?.getAttribute("contenteditable")).toBe("false");
+  }
 });
 
 it("edits a note in format 2 from the toolbar", async () => {

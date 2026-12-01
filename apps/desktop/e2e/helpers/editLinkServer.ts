@@ -67,6 +67,8 @@ export async function openEditLinkOnServer(input: {
   compiledRelayMain?: string;
   /** Runs once the owner has the note open, before the Edit link exists. */
   beforeLink?: (ownerPage: Page, workspaceRoot: string) => Promise<void>;
+  /** The link holder's browser takes a self-hosted server's limits, so it can hold a large note. */
+  selfHostLinkLimits?: boolean;
 }): Promise<EditLinkServer> {
   const { workspaceId, path } = input;
   const token = `test:${input.owner}`;
@@ -190,6 +192,7 @@ export async function openEditLinkOnServer(input: {
       relayUrl: relay.baseUrl,
       exchangeKey,
       editLinks: true,
+      selfHostLinkLimits: input.selfHostLinkLimits,
     });
     const linkPage = await shared.browser.newPage();
     await linkPage.goto(`${sharedDatasetViewerOrigin}/s${new URL(link.url).hash}`);
