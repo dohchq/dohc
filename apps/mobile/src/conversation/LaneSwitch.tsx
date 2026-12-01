@@ -16,16 +16,12 @@ export function LaneSwitch({ lane, onChoose }: { lane: Lane; onChoose(lane: Lane
   const raised = useColorScheme() === "dark" ? theme.mine : theme.bg;
   return (
     <View style={[styles.row, { borderBottomColor: theme.line }]}>
-      <View
-        accessibilityRole="tablist"
-        accessibilityLabel={chatWords.groupLanes}
-        style={styles.tabs}
-      >
+      <View style={styles.tabs}>
         <View style={[styles.track, { backgroundColor: theme.field }]} />
         {LANES.map((value) => (
           <Pressable
             key={value}
-            accessibilityRole="tab"
+            accessibilityRole="button"
             accessibilityState={{ selected: lane === value }}
             android_ripple={ripple(theme)}
             onPress={() => {
@@ -95,7 +91,7 @@ const styles = StyleSheet.create({
   tabs: { flexDirection: "row" },
   track: { position: "absolute", left: 0, right: 0, top: 6, bottom: 6, borderRadius: 9 },
   tab: { flex: 1, minHeight: TOUCH, paddingVertical: 8, paddingHorizontal: 2 },
-  segment: { flex: 1, borderRadius: 7, alignItems: "center", justifyContent: "center" },
+  segment: { flexGrow: 1, borderRadius: 7, alignItems: "center", justifyContent: "center" },
   label: { fontSize: 15, paddingVertical: 4 },
   hidden: { opacity: 0 },
 });

@@ -110,7 +110,6 @@ export const chatWords = {
   sendMessage: "Send message",
   newPost: "New post",
   post: "Post",
-  groupLanes: "Group lanes",
   postsLane: "Posts",
   chatLane: "Chat",
   title: "Title",
