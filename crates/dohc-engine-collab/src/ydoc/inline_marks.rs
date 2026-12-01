@@ -870,7 +870,9 @@ fn is_respelled_code(code: &str) -> bool {
 }
 
 fn spell_mark_neighbours(markdown: String) -> String {
-    if !markdown.contains([BOLD_OPEN, BOLD_CLOSE, ITALIC_OPEN, ITALIC_CLOSE, SCOPE_OPEN]) {
+    if !markdown.contains([BOLD_OPEN, BOLD_CLOSE, ITALIC_OPEN, ITALIC_CLOSE])
+        && !markdown.contains(&format!("{SCOPE_OPEN}{OPAQUE_OPEN}~~"))
+    {
         return markdown;
     }
     let mut characters: Vec<char> = markdown.chars().collect();
@@ -1051,11 +1053,15 @@ fn outside_edit(units: &[Unit], index: Option<usize>, opens: bool, star: bool) -
     let index = index?;
     let outside = units.get(index).filter(|unit| unit.text)?;
     let reference = reference_at(units, index, !opens);
-    let first = reference.as_ref().map_or(index, |(_, first, _)| *first);
-    if opens
-        && first
-            .checked_sub(1)
-            .is_some_and(|before| linked_or_escaped(units, before))
+    let (first, last) = reference
+        .as_ref()
+        .map_or((index, index), |(_, first, last)| (*first, *last));
+    let beyond = if opens {
+        first.checked_sub(1)
+    } else {
+        Some(last + 1)
+    };
+    if held_beyond(beyond.and_then(|beyond| units.get(beyond)), opens) || linked(units, first, last)
     {
         return None;
     }
@@ -1081,28 +1087,76 @@ fn outside_edit(units: &[Unit], index: Option<usize>, opens: bool, star: bool) -
     })
 }
 
-fn linked_or_escaped(units: &[Unit], before: usize) -> bool {
-    let mut word = String::new();
+fn held_beyond(unit: Option<&Unit>, opens: bool) -> bool {
+    let Some(unit) = unit.filter(|unit| unit.text) else {
+        return false;
+    };
+    let edge = if opens {
+        unit.written.chars().next_back()
+    } else {
+        unit.written.chars().next()
+    };
+    matches!(edge, Some('*' | '_' | '`' | '\\' | '~' | '+' | '='))
+}
+
+fn linked(units: &[Unit], first: usize, last: usize) -> bool {
+    let mut before = String::new();
     let mut length = 0;
-    let mut at = Some(before);
-    while let Some(unit) = at
-        .and_then(|at| units.get(at))
-        .filter(|unit| unit.text && length < 2048)
-    {
-        word.insert_str(0, &unit.written);
+    for unit in units[..first].iter().rev() {
+        if length >= 2048 {
+            break;
+        }
+        before.insert_str(0, &unit.written);
         length += unit.written.encode_utf16().count();
         if unit.written.chars().any(is_js_whitespace) {
             break;
         }
-        at = at.and_then(|at| at.checked_sub(1));
     }
-    let word = word.rsplit(is_js_whitespace).next().unwrap_or_default();
-    word.ends_with('\\')
-        || word.contains("://")
-        || word.contains('@')
+    let mut after = String::new();
+    let mut length = 0;
+    for unit in units.iter().skip(last + 1) {
+        if length >= 2048 {
+            break;
+        }
+        after.push_str(&unit.written);
+        length += unit.written.encode_utf16().count();
+        if unit.written.chars().any(is_js_whitespace) {
+            break;
+        }
+    }
+    let mut word: String =
+        utf16_suffix(before.rsplit(is_js_whitespace).next().unwrap_or_default()).to_owned();
+    word.push_str(utf16_prefix(
+        after.split(is_js_whitespace).next().unwrap_or_default(),
+    ));
+    let lowered = word.to_ascii_lowercase();
+    lowered.contains("://")
+        || lowered.contains("www.")
         || word
-            .get(..4)
-            .is_some_and(|start| start.eq_ignore_ascii_case("www."))
+            .rfind('@')
+            .is_some_and(|at| at > 0 && word[at..].contains('.'))
+}
+
+fn utf16_suffix(text: &str) -> &str {
+    let mut length = 0;
+    for (at, character) in text.char_indices().rev() {
+        length += character.len_utf16();
+        if length > 2048 {
+            return &text[at + character.len_utf8()..];
+        }
+    }
+    text
+}
+
+fn utf16_prefix(text: &str) -> &str {
+    let mut length = 0;
+    for (at, character) in text.char_indices() {
+        length += character.len_utf16();
+        if length > 2048 {
+            return &text[..at];
+        }
+    }
+    text
 }
 
 fn reference_at(units: &[Unit], index: usize, forwards: bool) -> Option<(String, usize, usize)> {

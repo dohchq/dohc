@@ -621,6 +621,7 @@ it.each([
   ["bold ending in a backslash", [bold("a\\"), plain("b")], "**a\\\\**&#x62;"],
   ["bold starting with a typed star", [plain("a"), bold("*b")], "a**&#42;b**"],
   ["bold of a letter", [plain("a"), bold("b"), plain("c")], "a**b**c"],
+  ["bold after a mention", [plain("@alice"), bold("!")], "@alic&#x65;**!**"],
 ] satisfies Array<[string, JSONContent[], string]>)(
   "writes %s so it reads back marked",
   (_name, content, saved) => {
@@ -633,12 +634,26 @@ it.each([
 );
 
 it.each([
-  ["a backslash", [plain("C:\\a"), bold("!")], "C:\\a**!**"],
-  ["a web address", [plain("https://example.com"), bold("!")], "https://example.com**!**"],
-  ["a www address", [plain("www.example.com"), bold("!")], "www.example.com**!**"],
-  ["an email address", [plain("me@example.com"), bold("!")], "me@example.com**!**"],
+  ["after a backslash", [plain("C:\\a"), bold("!")], "C:\\a**!**"],
+  ["after a web address", [plain("https://example.com"), bold("!")], "https://example.com**!**"],
+  ["after a www address", [plain("www.example.com"), bold("!")], "www.example.com**!**"],
+  ["after an email address", [plain("me@example.com"), bold("!")], "me@example.com**!**"],
+  [
+    "in a web address with an earlier mark",
+    [plain("https://example.com/"), bold("a"), plain("b"), bold("!")],
+    "https://example.com/**a**b**!**",
+  ],
+  [
+    "closing in a www address",
+    [plain("www.example.com/"), bold("!"), plain("b")],
+    "www.example.com/**!**b",
+  ],
+  ["before an email address", [bold("a!"), plain("bob@example.com")], "**a!**bob@example.com"],
+  ["before a typed underscore", [bold("a!"), plain("b_c_")], "**a!**b_c_"],
+  ["after a typed underscore", [plain("_c_b"), bold("!")], "_c_b**!**"],
+  ["before a typed strike", [bold("a!"), plain("b~~!c~~")], "**a!**b~~!c~~"],
 ] satisfies Array<[string, JSONContent[], string]>)(
-  "writes the letter before a mark after %s as typed",
+  "writes the neighbour of a mark %s as typed",
   (_name, content, saved) => {
     expect(serializeRichdocBody({ type: "doc", content: [{ type: "paragraph", content }] })).toBe(
       saved,

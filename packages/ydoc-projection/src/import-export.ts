@@ -356,6 +356,12 @@ function sourceText(source: string): string {
 // A `<` or `>` the file holds, in raw HTML or text, is no tag the serializer
 // wrote, so it opens and closes no tag span. Tiptap reads `&lt;` and `&gt;`
 // as the only `<` and `>` left, and those are the ones that do.
+function fileAngles(text: string): string {
+  const replaced = text.replaceAll("<", rawHtmlMarkup.lt).replaceAll(">", rawHtmlMarkup.gt);
+  rawHtmlMarkup.used ||= replaced !== text;
+  return replaced;
+}
+
 function writtenNeighbours(text: string): string {
   return text.replace(/&#x([0-9A-F]{1,5});/gu, (reference, hex: string) => {
     const code = Number.parseInt(hex, 16);
@@ -364,12 +370,6 @@ function writtenNeighbours(text: string): string {
       ? character
       : reference;
   });
-}
-
-function fileAngles(text: string): string {
-  const replaced = text.replaceAll("<", rawHtmlMarkup.lt).replaceAll(">", rawHtmlMarkup.gt);
-  rawHtmlMarkup.used ||= replaced !== text;
-  return replaced;
 }
 
 // A gathered HTML run's raw holds only the closing tag marked consumed, so

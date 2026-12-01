@@ -152,8 +152,8 @@ export class DohcMarkdownManager extends MarkdownManager {
     level: number,
   ): string {
     const written = this.chooseInline(nodes, parentNode, separator, level);
-    const { scope, starred } = this.tokens;
-    const delimited = [scope[0], ...Object.values(starred).flat()].some(
+    const { scope, opaque, starred } = this.tokens;
+    const delimited = [scope[0] + opaque[0] + "~~", ...Object.values(starred).flat()].some(
       (token) => token && written.includes(token),
     );
     return delimited ? spellMarkNeighbours(written, this.tokens) : written;
@@ -542,6 +542,7 @@ const WRITER_TOKEN = new RegExp(
 );
 const PLACEHOLDER_CODE = /^(?:9|10|13|3[2-9]|4[0-7]|5[89]|6[0-4]|9[1-6]|12[3-6]|160)$/u;
 const RESPELLED_CODE = /^(?:13|35|36|41|42|43|45|46|61|91|95|96|126|160)$/u;
+const HELD_CHARACTER = /^[*_`\\~+=]$/u;
 const MARK_PUNCTUATION = /[\p{P}\p{S}]/u;
 const RESPELLED_CHARACTER = /^[\p{L}\p{N}\p{M}]$/u;
 
@@ -698,7 +699,10 @@ function outsideEdit(
   const outside = units[index];
   if (!outside?.text) return undefined;
   const reference = referenceAt(units, index, !opens);
-  if (opens && linkedOrEscaped(units, (reference?.first ?? index) - 1)) return undefined;
+  const [first, last] = reference ? [reference.first, reference.last] : [index, index];
+  if (heldBeyond(units[opens ? first - 1 : last + 1], opens) || linked(units, first, last)) {
+    return undefined;
+  }
   if (reference) {
     if (!RESPELLED_CODE.test(reference.code)) return undefined;
     return {
@@ -717,14 +721,25 @@ function outsideEdit(
   return { from: outside.from, to: outside.to, written: hexReference(character.codePointAt(0)!) };
 }
 
-function linkedOrEscaped(units: Unit[], before: number): boolean {
-  let word = "";
-  for (let at = before; units[at]?.text && word.length < 2048; at -= 1) {
-    word = units[at]!.written + word;
+function heldBeyond(unit: Unit | undefined, opens: boolean): boolean {
+  if (!unit?.text) return false;
+  return HELD_CHARACTER.test(Array.from(unit.written).at(opens ? -1 : 0) ?? "");
+}
+
+function linked(units: Unit[], first: number, last: number): boolean {
+  let before = "";
+  for (let at = first - 1; at >= 0 && before.length < 2048; at -= 1) {
+    before = units[at]!.written + before;
     if (/\s/u.test(units[at]!.written)) break;
   }
-  word = /\S*$/u.exec(word)![0];
-  return word.endsWith("\\") || word.includes("://") || word.includes("@") || /^www\./iu.test(word);
+  let after = "";
+  for (let at = last + 1; at < units.length && after.length < 2048; at += 1) {
+    after += units[at]!.written;
+    if (/\s/u.test(units[at]!.written)) break;
+  }
+  const word = /\S*$/u.exec(before)![0].slice(-2048) + /^\S*/u.exec(after)![0].slice(0, 2048);
+  const at = word.lastIndexOf("@");
+  return word.includes("://") || /www\./iu.test(word) || (at > 0 && word.includes(".", at));
 }
 
 function referenceAt(
