@@ -914,12 +914,12 @@ function Stream({
     () =>
       markShownLanes(
         data,
-        stream && (stream.groupKind !== "group" || chats) ? stream.items : null,
+        stream && (stream.groupKind !== "group" || group) ? stream.items : null,
         shownLane,
         unreadThreadIds,
         visible,
       ),
-    [data, stream, chats, shownLane, unreadThreadIds, visible],
+    [data, stream, group, shownLane, unreadThreadIds, visible],
   );
   const bases = useMemo(
     () =>

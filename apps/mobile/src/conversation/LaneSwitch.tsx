@@ -2,6 +2,7 @@ import { chatWords } from "@dohc/interface-words/notices";
 import * as Haptics from "expo-haptics";
 import { useContext, useEffect, useRef, type ReactNode } from "react";
 import { Pressable, StyleSheet, Text, useColorScheme, View } from "react-native";
+import { KeyboardController } from "react-native-keyboard-controller";
 import { useTheme } from "../theme";
 import { ripple, TOUCH } from "../touch";
 import { ComposerBar } from "./revealAboveComposer";
@@ -30,6 +31,7 @@ export function LaneSwitch({ lane, onChoose }: { lane: Lane; onChoose(lane: Lane
             onPress={() => {
               if (lane === value) return;
               void Haptics.selectionAsync();
+              void KeyboardController.dismiss();
               onChoose(value);
             }}
             style={styles.tab}
@@ -61,7 +63,7 @@ export function LaneComposers({
   render(which: Lane, onLayoutHeight: (height: number) => void): ReactNode;
 }) {
   const bar = useContext(ComposerBar);
-  const heights = useRef<Record<Lane, number>>({ posts: 0, chat: 0 });
+  const heights = useRef<Partial<Record<Lane, number>>>({});
   const composers = LANES.map((which) =>
     render(which, (height) => {
       heights.current[which] = height;
@@ -70,7 +72,8 @@ export function LaneComposers({
   );
   const none = composers[LANES.indexOf(lane)] === null;
   useEffect(() => {
-    onLayoutHeight(none ? 0 : heights.current[lane]);
+    const height = none ? 0 : heights.current[lane];
+    if (height !== undefined) onLayoutHeight(height);
   }, [lane, none, onLayoutHeight]);
   return LANES.map((which, index) => (
     <View
