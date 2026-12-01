@@ -34,10 +34,8 @@ import { reviewControls, reviewStatus } from "./reviewControls";
 // Revoke on the person's own app revokes every approved version of it (appStore.ts), and shows while any one stands. A
 // Member app lists only what both its author and the person can do, and Allow and open allows exactly that. Approve,
 // Allow and Open need phone writes (canOpenApps.ts). Revoke shows on every phone, as an account-wide approval's way
-// back. Once a catalog read from the server no longer lists the app, the review gives way, while it shows, to the
-// review of the owner's newer version that waits for a review, else of the version Home opens, or goes back. Answers
-// land only while their request is the latest and their sign-in and workspace are still open. Errors show in place, as
-// on any screen outside the tabs.
+// back. Answers land only while their request is the latest and their sign-in and workspace are still open. Errors
+// show in place, as on any screen outside the tabs.
 
 let publishedOffset = Number.NaN;
 let publishedDate: Intl.DateTimeFormat;
@@ -143,7 +141,8 @@ function Review({
       (root ? { publicationId, appRoot: root, audience: "owner" as const } : null),
   );
   shown.current = review ?? listed ?? shown.current;
-  const gone = useIsFocused() && catalog.serverReads > 0 && !listed;
+  const [readsAtOpen] = useState(() => apps.state().serverReads);
+  const gone = useIsFocused() && catalog.serverReads > readsAtOpen && !listed;
   useEffect(() => {
     if (!gone) return;
     const app = shown.current;
