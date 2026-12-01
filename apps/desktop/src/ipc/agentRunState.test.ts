@@ -128,18 +128,32 @@ describe("agent run state IPC", () => {
       active: false,
     });
     await start("ws-a", "run-a");
-    expect(pushed).toEqual([{ workspaceId: "ws-a", revision: 1, active: true }]);
+    expect(pushed).toEqual([
+      {
+        workspaceId: "ws-a",
+        revision: 1,
+        active: true,
+        run: { agentId: "dohc-mcp", agentRunId: "run-a" },
+      },
+    ]);
     await expect(invoke("ws-a", "ws-a")).resolves.toEqual({
       workspaceId: "ws-a",
       revision: 1,
       active: true,
+      run: { agentId: "dohc-mcp", agentRunId: "run-a" },
     });
     await start("ws-b", "run-b");
-    expect(pushed.at(-1)).toEqual({ workspaceId: "ws-b", revision: 2, active: true });
+    expect(pushed.at(-1)).toEqual({
+      workspaceId: "ws-b",
+      revision: 2,
+      active: true,
+      run: { agentId: "dohc-mcp", agentRunId: "run-b" },
+    });
     await expect(invoke("ws-a", "ws-a")).resolves.toEqual({
       workspaceId: "ws-a",
       revision: 2,
       active: true,
+      run: { agentId: "dohc-mcp", agentRunId: "run-a" },
     });
   });
 });

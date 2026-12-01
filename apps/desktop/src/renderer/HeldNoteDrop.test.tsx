@@ -154,7 +154,7 @@ it("keeps a refused Drop in Notices after its toast closes and retries with a ne
         <NoticeCenter
           workspaceId="workspace"
           syncStatus={null}
-          agentActive={false}
+          activeAgentRun={null}
           conflictSummaries={[]}
           onOpenHistory={() => {}}
           onOpenSettings={() => {}}
@@ -203,7 +203,7 @@ it("shows the engine's shared-note refusal in the toast and Notices without Try 
         <NoticeCenter
           workspaceId="workspace"
           syncStatus={null}
-          agentActive={false}
+          activeAgentRun={null}
           conflictSummaries={[]}
           onOpenHistory={() => {}}
           onOpenSettings={() => {}}

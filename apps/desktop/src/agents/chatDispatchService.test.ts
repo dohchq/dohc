@@ -989,6 +989,7 @@ describe("chatDispatchService", () => {
       run: {
         agentId: "default",
         agentRunId: personRun.run.runId,
+        threadId: asked.threadId,
         depth: 0,
         dispatch: "run",
         secret: personSecret,
@@ -1029,6 +1030,7 @@ describe("chatDispatchService", () => {
     expect(fixture.attributions.at(-1)?.run).toEqual({
       agentId: "default",
       agentRunId: wokenRun.run.runId,
+      threadId: wake.thread.id,
       depth: 3,
       dispatch: "run",
       secret: wokenSecret,

@@ -211,6 +211,8 @@ export function RelayShareDialog(props: {
   workspaceId: string;
   target: RelayShareTarget;
   onClose: () => void;
+  // Held by the shell while sync or sign-in setup runs so Share can resume.
+  onStartSetup?: () => void;
   // Ending a link or a person's access: the shell shows the notice and its Undo.
   shareRemovals?: ShareRemovalNotices;
   // The shell's useDisconnectedLinkAgents set, so a link's Agents list leaves them out.
@@ -314,6 +316,7 @@ export function RelayShareDialog(props: {
             context={props.accessContext}
             server={props.server}
             onLeave={linkPane.close}
+            {...(props.onStartSetup ? { onStartSetup: props.onStartSetup } : {})}
           />
           {held ? null : <NotSent target={props.target} notSent={props.notSentWhileOpen ?? []} />}
 
@@ -563,6 +566,7 @@ function ShareSetup(props: {
   context: AccessContext;
   server: string | null;
   onLeave: () => void;
+  onStartSetup?: () => void;
 }) {
   const { context, server } = props;
   switch (props.reason) {
@@ -577,6 +581,7 @@ function ShareSetup(props: {
           action="Set up sync"
           run={context.openSyncSettings}
           onLeave={props.onLeave}
+          onStartSetup={props.onStartSetup}
         >
           <p className="m-0">Sharing needs sync.</p>
         </SetupBand>
@@ -589,6 +594,7 @@ function ShareSetup(props: {
           action="Connect server"
           run={context.connect}
           onLeave={props.onLeave}
+          onStartSetup={props.onStartSetup}
         >
           {server === null &&
           typeof context.facts.cloud === "object" &&
@@ -618,6 +624,7 @@ function ShareSetup(props: {
           action="Sync and sharing"
           run={context.openSyncSettings}
           onLeave={props.onLeave}
+          onStartSetup={props.onStartSetup}
         >
           <p className="m-0">{SYNC_UNCONFIRMED_ACCOUNT} Resume sync to share.</p>
         </SetupBand>
@@ -651,6 +658,7 @@ function SetupBand(props: {
   action: string;
   run: () => void;
   onLeave: () => void;
+  onStartSetup?: () => void;
   children: ReactNode;
 }) {
   const Icon = props.icon;
@@ -666,6 +674,7 @@ function SetupBand(props: {
         size="compact"
         className="shrink-0"
         onClick={() => {
+          props.onStartSetup?.();
           props.onLeave();
           props.run();
         }}

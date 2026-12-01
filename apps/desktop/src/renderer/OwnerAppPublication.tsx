@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useId, useRef, useState, type ReactNode } from "react";
+import { useCallback, useContext, useEffect, useId, useRef, useState, type ReactNode } from "react";
 import {
   AppWindow,
   ChevronDown,
@@ -33,6 +33,12 @@ import {
   type LinkReadChoice,
   type ReportPermissionError,
 } from "./AppPermissionsCard";
+import {
+  AppReviewCollectionContext,
+  type AppReviewCollectionHost,
+  type AppReviewCollectionTarget,
+  type AppReviewReturn,
+} from "./appReviewCollectionContext";
 import { bridge } from "./bridge";
 import { ipcErrorMessage } from "./ipcError";
 import { Overlay } from "./Overlay";
@@ -172,6 +178,13 @@ const More = ({ children }: { children: ReactNode }) => (
   <p className="m-0 mt-1 text-[12px] text-muted">{children}</p>
 );
 
+export {
+  AppReviewCollectionContext,
+  type AppReviewCollectionHost,
+  type AppReviewCollectionTarget,
+  type AppReviewReturn,
+};
+
 // onLocalChange runs after anything that may change this device's approvals, so other views read them again.
 // localApproval says how an app approved here opens: in its tab, in the browser, or not at all when it has no app.publish.json.
 // access: the shell's workspace server connection, and that server's address, so a signed-out Publish box can say so.
@@ -185,6 +198,7 @@ type PublicationProps = {
   reportError?: ReportPermissionError;
   onLocalChange?: () => void;
   onCollectionsChange?: () => void;
+  onOpenCollection?: (target: AppReviewCollectionTarget) => boolean | void;
   access?: { context: AccessContext; server: string | null };
   version?: { id: string; name: string } | null;
 };
@@ -307,6 +321,58 @@ function useReviewStatus(props: ControlProps): ReviewStatus {
 
 function PublicationControl(props: ControlProps) {
   const status = useReviewStatus(props);
+  const collectionHost = useContext(AppReviewCollectionContext);
+  const versionId = props.version?.id ?? "main";
+  const [pausedForCollection, setPausedForCollection] = useState(false);
+  const wasOpen = useRef(props.open);
+  useEffect(() => {
+    const returned = !wasOpen.current && props.open;
+    wasOpen.current = props.open;
+    if (returned && pausedForCollection) {
+      setPausedForCollection(false);
+      collectionHost?.clearReturn(props.appRoot, versionId);
+    }
+  }, [collectionHost, pausedForCollection, props.appRoot, props.open, versionId]);
+  useEffect(() => {
+    if (!props.disabled || !pausedForCollection) return;
+    setPausedForCollection(false);
+    collectionHost?.clearReturn(props.appRoot, versionId);
+  }, [collectionHost, pausedForCollection, props.appRoot, props.disabled, versionId]);
+  useEffect(
+    () => () => {
+      setPausedForCollection(false);
+      collectionHost?.clearReturn(props.appRoot, versionId);
+    },
+    [collectionHost, props.appRoot, versionId],
+  );
+  const canOpenCollection = props.onOpenCollection !== undefined || collectionHost !== null;
+  const openCollection = canOpenCollection
+    ? (target: AppReviewCollectionTarget) => {
+        if (props.onOpenCollection) {
+          if (props.onOpenCollection(target) !== false) setPausedForCollection(true);
+          return;
+        }
+        if (!collectionHost) return;
+        const opened = collectionHost.openCollection(target, {
+          workspaceId: props.workspaceId,
+          appRoot: props.appRoot,
+          versionId,
+          title: props.title || props.appRoot.split("/").pop() || props.appRoot,
+          onReturn: () => setPausedForCollection(false),
+          onDismiss: () => {
+            setPausedForCollection(false);
+            props.onOpenChange(false);
+          },
+        });
+        if (opened) setPausedForCollection(true);
+      }
+    : undefined;
+  const closeDialog = () => {
+    setPausedForCollection(false);
+    collectionHost?.clearReturn(props.appRoot, versionId);
+    props.onOpenChange(false);
+  };
+  const keepMounted = !props.disabled && (props.open || pausedForCollection);
   return (
     <>
       {props.hideTrigger ? null : (
@@ -317,7 +383,13 @@ function PublicationControl(props: ControlProps) {
           title={status ? "Review app" : undefined}
           className="inline-flex items-center gap-1"
           disabled={props.disabled}
-          onClick={() => props.onOpenChange(true)}
+          onClick={() => {
+            if (pausedForCollection) {
+              setPausedForCollection(false);
+              collectionHost?.clearReturn(props.appRoot, versionId);
+            }
+            props.onOpenChange(true);
+          }}
         >
           {status === "approved" ? (
             <>
@@ -334,11 +406,17 @@ function PublicationControl(props: ControlProps) {
           )}
         </SecondaryButton>
       )}
-      {props.open && !props.disabled ? (
+      {keepMounted ? (
         <PublicationDialog
           {...props}
-          onClose={() => props.onOpenChange(false)}
-          onReopen={() => props.onOpenChange(true)}
+          visible={props.open && !pausedForCollection}
+          onOpenCollection={openCollection}
+          onClose={closeDialog}
+          onReopen={() => {
+            setPausedForCollection(false);
+            collectionHost?.clearReturn(props.appRoot, versionId);
+            props.onOpenChange(true);
+          }}
         />
       ) : null}
     </>
@@ -349,14 +427,23 @@ function PublishedDatasetDetails({
   capability,
   workspaceId,
   reportError,
+  open,
+  onOpenChange,
+  onOpenCollection,
 }: {
   capability: AppDatasetCapability;
   workspaceId: string;
   reportError: ReportPermissionError;
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+  onOpenCollection?: (target: AppReviewCollectionTarget) => void;
 }) {
-  const [open, setOpen] = useState(false);
   return (
-    <details className="mt-1" open={open} onToggle={(event) => setOpen(event.currentTarget.open)}>
+    <details
+      className="mt-1"
+      open={open}
+      onToggle={(event) => onOpenChange(event.currentTarget.open)}
+    >
       <summary className="cursor-pointer">Approved Collection access</summary>
       {open ? (
         <div className="mt-2 space-y-2">
@@ -364,10 +451,13 @@ function PublishedDatasetDetails({
             reportError={reportError}
             workspaceId={workspaceId}
             capability={capability}
+            onOpenCollection={onOpenCollection}
             narrow
             loadDisplay
           />
-          <p className="m-0">Open the Collection to view and manage its records.</p>
+          {onOpenCollection ? null : (
+            <p className="m-0">Open the Collection to view and manage its records.</p>
+          )}
         </div>
       ) : null}
     </details>
@@ -488,10 +578,18 @@ type LocalReview =
     };
 
 function PublicationDialog(
-  props: PublicationProps & { onClose: () => void; onReopen: () => void },
+  props: Omit<PublicationProps, "onOpenCollection"> & {
+    visible: boolean;
+    onOpenCollection?: (target: AppReviewCollectionTarget) => void;
+    onClose: () => void;
+    onReopen: () => void;
+  },
 ) {
   const versionId = props.version?.id ?? "main";
   const [view, setView] = useState<"local" | "links">(props.localApproval ? "local" : "links");
+  const [openDatasetDetails, setOpenDatasetDetails] = useState<ReadonlySet<string>>(
+    () => new Set(),
+  );
   const [links, setLinks] = useState<ActiveLink[]>([]);
   const [selected, setSelected] = useState("");
   const [loading, setLoading] = useState(true);
@@ -594,8 +692,9 @@ function PublicationDialog(
   const title = props.title || folder;
 
   useEffect(() => {
+    if (!props.visible) return;
     (prepared ? reviewHeading.current : heading.current)?.focus();
-  }, [prepared, view]);
+  }, [prepared, props.visible, view]);
 
   const cancel = (value: Prepared | null) => {
     if (value)
@@ -1706,6 +1805,8 @@ function PublicationDialog(
     </>
   );
 
+  if (!props.visible) return null;
+
   return (
     <>
       <Overlay onClose={committing ? undefined : props.onClose}>
@@ -2139,6 +2240,7 @@ function PublicationDialog(
                         workspaceId={props.workspaceId}
                         key={collectionKey(prepared.approvalId, capability.datasetId)}
                         capability={capability}
+                        onOpenCollection={props.onOpenCollection}
                         {...(reactivating || preparedForMembers ? {} : { linkReadChoice })}
                       />
                     ) : (
@@ -2303,14 +2405,31 @@ function PublicationDialog(
                                   Collection access details unavailable.
                                 </p>
                               ) : (
-                                publication.datasetCapabilities.map((capability) => (
-                                  <PublishedDatasetDetails
-                                    key={capability.datasetId}
-                                    reportError={reportError}
-                                    workspaceId={props.workspaceId}
-                                    capability={capability}
-                                  />
-                                ))
+                                publication.datasetCapabilities.map((capability) => {
+                                  const detailKey = collectionKey(
+                                    publication.publicationId,
+                                    capability.datasetId,
+                                  );
+                                  return (
+                                    <PublishedDatasetDetails
+                                      key={capability.datasetId}
+                                      reportError={reportError}
+                                      workspaceId={props.workspaceId}
+                                      capability={capability}
+                                      open={openDatasetDetails.has(detailKey)}
+                                      onOpenChange={(nextOpen) =>
+                                        setOpenDatasetDetails((current) => {
+                                          if (current.has(detailKey) === nextOpen) return current;
+                                          const next = new Set(current);
+                                          if (nextOpen) next.add(detailKey);
+                                          else next.delete(detailKey);
+                                          return next;
+                                        })
+                                      }
+                                      onOpenCollection={props.onOpenCollection}
+                                    />
+                                  );
+                                })
                               )}
                             </div>
                             <div className="flex shrink-0 flex-col items-end gap-2">

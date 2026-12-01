@@ -440,7 +440,7 @@ export function ChatsView(props: {
   // Main-derived settings/status summary. The Agents section reads it to
   // say whether the configured agent is set up.
   agentSetup?: AgentSetupSummary | null;
-  onSetupAgent?: () => void;
+  onSetupAgent?: (agentId?: string) => void;
   // Opens Settings › Agents with its Add agent sheet.
   onAddAgent?: () => void;
   // A sent message asks an agent that Restricted Mode holds. The shell opens
@@ -3650,7 +3650,16 @@ export function ChatsView(props: {
               },
             }
           : {}),
-        ...(props.onSetupAgent ? { openAgentSettings: props.onSetupAgent } : {}),
+        ...(props.onSetupAgent
+          ? {
+              openAgentSettings: () =>
+                props.onSetupAgent?.(
+                  rowMenu.target.kind === "agent" && !rowMenu.target.removed
+                    ? rowMenu.agentId
+                    : undefined,
+                ),
+            }
+          : {}),
         setAgentEnabled: (enabled) => {
           if (rowMenu.agentId) void setAgentEnabled(rowMenu.agentId, enabled);
         },
@@ -4586,7 +4595,14 @@ export function ChatsView(props: {
               failedRun={failedRun}
               retryBusy={dispatchActionBusy}
               onRetryFailedRun={threadLocked ? undefined : retryFailedRun}
-              onOpenAgentSettings={props.onSetupAgent}
+              onOpenAgentSettings={
+                props.onSetupAgent
+                  ? () =>
+                      props.onSetupAgent?.(
+                        nav.channel.kind === "agent" ? nav.channel.agentId : undefined,
+                      )
+                  : undefined
+              }
               onAskAgain={threadLocked || sending ? undefined : askAgainInComment}
               waiting={waiting}
               reactionsByMessage={reactionsByMessage}
@@ -4852,7 +4868,7 @@ export function ChatsView(props: {
                   data-testid="chats-agent-settings"
                   aria-label={`${channelAgent?.label ?? "Agent"} settings`}
                   title={`${channelAgent?.label ?? "Agent"} settings`}
-                  onClick={props.onSetupAgent}
+                  onClick={() => props.onSetupAgent?.(nav.channel.agentId)}
                   className="grid size-7 shrink-0 place-items-center rounded-md text-muted hover:bg-hover hover:text-ink"
                 >
                   <Settings size={16} strokeWidth={1.9} aria-hidden />
@@ -4995,7 +5011,14 @@ export function ChatsView(props: {
             onError={props.onError}
             onNotice={props.onNotice}
             onThreadRead={props.onThreadRead}
-            onOpenAgentSettings={props.onSetupAgent}
+            onOpenAgentSettings={
+              props.onSetupAgent
+                ? () =>
+                    props.onSetupAgent?.(
+                      nav.channel.kind === "agent" ? nav.channel.agentId : undefined,
+                    )
+                : undefined
+            }
             revision={props.threadRevision ?? 0}
             agentSetup={props.agentSetup}
             agents={settingsAgents}
@@ -5010,7 +5033,14 @@ export function ChatsView(props: {
                   words={agentProblem.words}
                   action={agentProblem.action}
                   off={"off" in agentProblem}
-                  onAction={props.onSetupAgent}
+                  onAction={
+                    props.onSetupAgent
+                      ? () =>
+                          props.onSetupAgent?.(
+                            nav.channel.kind === "agent" ? nav.channel.agentId : undefined,
+                          )
+                      : undefined
+                  }
                 />
               ) : null
             }
@@ -5507,7 +5537,7 @@ export function ChatsView(props: {
                 <button
                   type="button"
                   data-testid={hasAgent ? "chats-manage-agent" : "chats-add-agent-open"}
-                  onClick={hasAgent ? props.onSetupAgent : props.onAddAgent}
+                  onClick={() => (hasAgent ? props.onSetupAgent?.() : props.onAddAgent?.())}
                   className="dohc-focus-row mx-1 flex h-7 w-[calc(100%-0.5rem)] cursor-pointer items-center gap-2 rounded-md px-2 text-[12px] text-muted transition-colors duration-75 hover:bg-hover hover:text-ink"
                 >
                   {hasAgent ? (

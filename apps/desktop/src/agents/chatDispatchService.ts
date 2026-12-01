@@ -301,6 +301,7 @@ interface ChatDispatchServiceOptions extends ChatRunnerProcessOptions {
       agentRunId: string;
       depth: number;
       dispatch: AgentRunDispatch;
+      threadId?: string;
       secret: string;
     } | null,
   ): void | Promise<void>;
@@ -1342,6 +1343,7 @@ export function createChatDispatchService(options: ChatDispatchServiceOptions) {
         agentRunId: claim.run.runId,
         depth: claim.chainDepth,
         dispatch: "run",
+        threadId: claim.run.threadId,
         secret,
       });
       // Only people's own messages, which only the owner's send records,

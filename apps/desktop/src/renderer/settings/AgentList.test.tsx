@@ -1500,6 +1500,14 @@ it("opens the Add agent sheet once for each request, not again when Settings com
   await screen.findByTestId("agent-add-sheet");
 });
 
+it("opens a local settings agent immediately by id without waiting for personal agents to load", async () => {
+  const pendingPersonal = deferred<PersonalAgentsEvent>();
+  bridgeMock.readPersonalAgents.mockReturnValueOnce(pendingPersonal.promise);
+  renderList({ openAgent: { agentId: "codex" } });
+  const opened = await screen.findByTestId("agent-page");
+  expect(opened.getAttribute("aria-label")).toBe("Codex");
+});
+
 it("keeps an early click or typed name on Add agent when account load finishes, and falls back to MCP when unsynced or when CLI resolves ready", async () => {
   const earlyClickPersonal = deferred<PersonalAgentsEvent>();
   bridgeMock.detectAgentTools.mockResolvedValueOnce({ workingDirectory: "C:\\Work", tools: [] });

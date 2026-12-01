@@ -1,3 +1,5 @@
+import type { SharingFocus } from "./SharingView";
+
 // What explains an Access answer that covers nothing. `checking` waits for
 // the workspace's server connection to be read; it claims nothing.
 export type AccessReason =
@@ -24,6 +26,8 @@ export type AccessContext = {
   connect: () => void;
   // Opens the Share dialog for a file this workspace owns.
   share?: (path: string) => void;
+  // Opens the Sharing view focused on a share this workspace granted.
+  openSharing?: (target: SharingFocus) => void;
   // The Share dialog is open. Access reads again when it closes.
   sharing?: boolean;
   // A joined workspace's level as the relay last named it. The membership's

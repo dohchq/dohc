@@ -3445,3 +3445,26 @@ it("marks both lists as possibly out of date while a paced check waits, then rea
     vi.useRealTimers();
   }
 });
+
+it("loads the next page when focused on a share beyond the first page", async () => {
+  bridgeMock.listSharingAccess.mockImplementation(async ({ lane, cursor }) => {
+    if (lane === "received") return answer("received");
+    if (cursor === "page-2") {
+      return answer("granted", {
+        rows: [granted({ shareId: "share-page-2", grantId: "grant-page-2" })],
+        nextCursor: null,
+      });
+    }
+    return answer("granted", {
+      rows: [granted({ shareId: "share-page-1", grantId: "grant-page-1" })],
+      nextCursor: "page-2",
+    });
+  });
+
+  render(<View focus={{ lane: "granted", shareId: "share-page-2" }} />);
+  const row = await grantedRow("share-page-2");
+  await waitFor(() => expect(row.contains(document.activeElement)).toBe(true));
+  expect(bridgeMock.listSharingAccess).toHaveBeenCalledWith(
+    expect.objectContaining({ lane: "granted", cursor: "page-2" }),
+  );
+});

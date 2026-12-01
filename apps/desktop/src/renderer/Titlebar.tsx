@@ -12,15 +12,7 @@ import {
   Search,
   Users,
 } from "lucide-react";
-import {
-  type KeyboardEvent,
-  type ReactNode,
-  useEffect,
-  useId,
-  useMemo,
-  useRef,
-  useState,
-} from "react";
+import { type KeyboardEvent, type ReactNode, useEffect, useMemo, useRef, useState } from "react";
 import type { WorkspaceSummary } from "../ipc/bridgeContract";
 import { TITLEBAR_HEIGHT_PX } from "./tokens";
 import { Pill } from "./ui/controls";
@@ -85,39 +77,23 @@ function LayoutToggle(props: {
   pressed: boolean;
   onClick: () => void;
   Icon: typeof PanelLeft;
-  agentActive?: boolean;
 }) {
-  const statusId = useId();
   return (
-    <span className="relative inline-flex">
-      <button
-        type="button"
-        data-testid={props.testId}
-        aria-label={props.label}
-        aria-pressed={props.pressed}
-        aria-describedby={props.agentActive ? statusId : undefined}
-        title={props.agentActive ? `${props.label}: Agent running` : props.label}
-        onClick={props.onClick}
-        className={`titlebar-no-drag relative grid size-7 place-items-center rounded-md transition-colors active:translate-y-px ${
-          props.pressed
-            ? "bg-selected text-ink font-medium"
-            : "text-subtle hover:bg-hover hover:text-ink"
-        }`}
-      >
-        <props.Icon size={15} strokeWidth={1.8} aria-hidden />
-      </button>
-      {props.agentActive ? (
-        <span
-          id={statusId}
-          data-testid="agent-run-indicator"
-          role="status"
-          aria-label="Agent running"
-          className="pointer-events-none absolute right-0.5 top-0.5 size-1.5 rounded-full bg-agent"
-        >
-          <span className="sr-only">Agent running</span>
-        </span>
-      ) : null}
-    </span>
+    <button
+      type="button"
+      data-testid={props.testId}
+      aria-label={props.label}
+      aria-pressed={props.pressed}
+      title={props.label}
+      onClick={props.onClick}
+      className={`titlebar-no-drag relative grid size-7 place-items-center rounded-md transition-colors active:translate-y-px ${
+        props.pressed
+          ? "bg-selected text-ink font-medium"
+          : "text-subtle hover:bg-hover hover:text-ink"
+      }`}
+    >
+      <props.Icon size={15} strokeWidth={1.8} aria-hidden />
+    </button>
   );
 }
 
@@ -142,7 +118,6 @@ export function Titlebar(props: {
   version?: ReactNode;
   workspaceStatus?: ReactNode;
   onWorkspaceContextMenu?: () => void;
-  agentActive?: boolean;
   // The update button, just left of the layout toggles.
   update?: ReactNode;
 }) {
@@ -464,7 +439,6 @@ export function Titlebar(props: {
                   pressed={props.aboutSidebar.visible}
                   onClick={props.aboutSidebar.onToggle}
                   Icon={PanelRight}
-                  agentActive={props.agentActive}
                 />
               ) : null}
             </div>

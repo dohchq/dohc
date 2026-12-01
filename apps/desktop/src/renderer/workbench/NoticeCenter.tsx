@@ -1468,6 +1468,13 @@ export function LocalNoticeRow(props: {
   );
 }
 
+export interface ActiveAgentRunNotice {
+  agentId?: string;
+  agentName?: string | null;
+  agentRunId?: string;
+  threadId?: string;
+}
+
 export function NoticeCenter(props: {
   // Scopes the set-aside section: only the active workspace's drafts show
   // here — another workspace's paths must not leak across
@@ -1480,7 +1487,7 @@ export function NoticeCenter(props: {
   // Files in this workspace whose save failed. The title bar names them
   // ahead of a disconnected server.
   failedSaves?: number;
-  agentActive: boolean;
+  activeAgentRun: ActiveAgentRunNotice | null;
   conflictSummaries: string[];
   onOpenHistory: () => void;
   onOpenSettings: () => void;
@@ -2271,14 +2278,39 @@ export function NoticeCenter(props: {
       });
     }
 
-    if (props.agentActive) {
+    if (props.activeAgentRun) {
+      const run = props.activeAgentRun;
+      const agentName = run.agentName?.trim() || null;
+      const title = agentName ? `${agentName} is running` : "Agent running";
+      const chatTarget: NoticeTarget | null = run.threadId
+        ? {
+            to: "chat",
+            thread: run.threadId,
+            ...(run.agentRunId ? { run: run.agentRunId } : {}),
+          }
+        : null;
+      const openTarget = props.onOpenTarget;
       next.push({
         id: "agent-active",
         tone: "success",
-        title: "Agent running",
-        body: "Workspace changes from this run are recorded in History.",
-        actions: [{ label: "Open History", onClick: props.onOpenHistory }],
-        target: { to: "history" },
+        title,
+        body: chatTarget
+          ? "Changes from this run are recorded in History."
+          : "Workspace changes from this run are recorded in History.",
+        actions: [
+          ...(chatTarget && openTarget
+            ? [
+                {
+                  label: "Open chat",
+                  stays: true,
+                  onClick: () =>
+                    openRow("local:agent-active", (signal) => openTarget(chatTarget, signal)),
+                },
+              ]
+            : []),
+          { label: "Open History", onClick: props.onOpenHistory },
+        ],
+        target: chatTarget ?? { to: "history" },
         Icon: AgentGlyph,
       });
     }
@@ -2289,7 +2321,9 @@ export function NoticeCenter(props: {
     props.onSendCrashReport,
     props.onDismissCrashReport,
     props.onReadCrashReport,
-    props.agentActive,
+    props.activeAgentRun,
+    props.onOpenTarget,
+    openRow,
     props.automationHolds,
     props.onAllowAutomationHold,
     props.automationHoldsUnreadable,

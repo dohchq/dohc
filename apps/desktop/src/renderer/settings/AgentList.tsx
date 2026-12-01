@@ -837,8 +837,18 @@ export function AgentList(props: {
     if ("agentId" in open) setWanted(open.agentId);
     else setSheetOpen(true);
   }, [props.openAgent]);
+  const localWanted =
+    wanted !== null && rows.some((row) => row.kind === "agent" && row.agent.id === wanted);
   useEffect(() => {
-    if (wanted === null || personal.state.status === "loading") return;
+    if (wanted === null) return;
+    if (localWanted) {
+      setWanted(null);
+      focusAfter.current = "page";
+      setRenaming((current) => (current === wanted ? current : null));
+      setOpened(wanted);
+      return;
+    }
+    if (personal.state.status === "loading") return;
     if (
       personal.state.status === "ready" &&
       personal.state.accounts.some((account) => account.roster === null && account.failure === null)
@@ -859,7 +869,7 @@ export function AgentList(props: {
       if (current !== null) focusAfter.current = "heading";
       return null;
     });
-  }, [personal.state, wanted]);
+  }, [localWanted, personal.state, wanted]);
 
   // Set while main's dialog answers the band's Trust workspace. When it
   // answers, focus that was on the band goes to the page's Send test, or the

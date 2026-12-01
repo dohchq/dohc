@@ -8486,10 +8486,17 @@ export const phoneAppOperations = {
 
 // Whether this computer's agent holds the workspace's run slot. The revision
 // rises on every change in any workspace, so a reader keeps the newest answer.
+export const ActiveAgentRunSummary = z.object({
+  agentId: z.string().min(1),
+  agentRunId: z.string().min(1),
+  threadId: z.string().min(1).optional(),
+});
+export type ActiveAgentRunSummary = z.infer<typeof ActiveAgentRunSummary>;
 export const AgentRunStateEvent = z.object({
   workspaceId: z.string().min(1),
   revision: z.number().int().nonnegative(),
   active: z.boolean(),
+  run: ActiveAgentRunSummary.optional(),
 });
 export type AgentRunStateEvent = z.infer<typeof AgentRunStateEvent>;
 export const agentRunStateOperations = {
