@@ -18,8 +18,11 @@ import { sharedFileUpdateKey } from "./sharedFileSettlement";
 export { sharedFileUpdateKey } from "./sharedFileSettlement";
 export type { UndoWrite } from "@dohc/workspace-contracts/shared-file-settlement";
 
-const AppliedWriteSchema = UndoWriteSchema.partial({ draft: true });
-/** A change a person applied again; a shared host that accepted it at once leaves no draft. */
+const AppliedWriteSchema = z.object({ of: z.string(), draft: SharedFileUpdateSchema.optional() });
+/**
+ * A person applied again the refused write whose shared update has key `of`.
+ * A shared host that accepted it at once leaves no draft.
+ */
 export type AppliedWrite = z.infer<typeof AppliedWriteSchema>;
 
 // This computer's record of each Collection automation run, under

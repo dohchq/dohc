@@ -1432,6 +1432,7 @@ describe("executeCli", () => {
         undone: false,
         server: true as const,
         changes: [
+          { ...change, after: "no", state: "not-accepted" as const },
           { ...change, state: "not-accepted" as const },
           { ...change, field: "Note", state: "not-accepted" as const, applied: "settled" as const },
           { ...change, field: "Due", state: "pending" as const },
@@ -1449,6 +1450,7 @@ describe("executeCli", () => {
     ).toEqual([
       "atc_1 · 2026-09-27T09:00:00.000Z · done",
       "trigger: record changed · record rec_1 · by human",
+      'set Done on tasks/one.md: null -> "no" · the shared file did not accept it',
       'set Done on tasks/one.md: null -> "yes" · the shared file did not accept it · record rec_1',
       'set Note on tasks/one.md: null -> "yes" · applied again',
       'set Due on tasks/one.md: null -> "yes" · waiting for the shared host',

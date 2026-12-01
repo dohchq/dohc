@@ -1603,7 +1603,9 @@ describe("Collection automations", () => {
   describe("Apply saved change", () => {
     const definition =
       "  - id: finish\n    name: Finish\n    when: {field-changed: Status, to: Done}\n    do: [{set: {Note: saved}}]\n";
-    const refusedRun = async (options: { definition?: string; before?: string[] } = {}) => {
+    const refusedRun = async (
+      options: { definition?: string; before?: string[]; failAt?: number } = {},
+    ) => {
       const w = await world({ automations: { Tasks: options.definition ?? definition } });
       const before = options.before ?? ["draft"];
       let calls = 0;
@@ -1642,6 +1644,7 @@ describe("Collection automations", () => {
               work({
                 setFields: async () => {
                   const call = calls++;
+                  if (call === options.failAt) throw new Error("The shared host is busy.");
                   return {
                     replaced: { Note: before[Math.min(call, before.length - 1)] },
                     kept: {},
@@ -1798,6 +1801,47 @@ describe("Collection automations", () => {
         reason: "The shared file is unavailable. Restore access, then try again.",
       });
       expect(w.fieldsOf(record)).toMatchObject({ Note: "draft" });
+    });
+
+    it("keeps a receipt on the change it applied when Try again writes the field again", async () => {
+      const steps = (value: string) =>
+        `  - id: finish\n    name: Finish\n    when: {field-changed: Status, to: Done}\n    do: [{set: {Note: ${value}}}, {set: {Status: Done}}]\n`;
+      const {
+        w,
+        record,
+        claim,
+        input,
+        executor: make,
+      } = await refusedRun({
+        definition: steps("saved"),
+        before: ["draft", "draft", "saved"],
+        failAt: 1,
+      });
+      const executor = make();
+      await executor.open();
+      await w.settledClaim(claim);
+      expect(claim.state).toBe("failed");
+      expect(await executor.applySharedChange(input)).toMatchObject({ status: "applied" });
+
+      await w.writeAutomations("Tasks", steps("final"));
+      executor.handleWatcherEvents([{ operation: "update", path: "Tasks/automations.yaml" }]);
+      expect(
+        await executor.retry({
+          automationId: claim.automationId,
+          claimId: claim.claimId,
+          startOver: true,
+        }),
+      ).toMatchObject({ status: "queued" });
+      await w.until(() => claim.state === "done");
+      const listed = await executor.listedRun(claim.automationId, claim.claimId);
+      const notes = listed!.writes.filter(
+        (write) => write.kind === "field" && write.field === "Note",
+      );
+      expect(notes.at(-1)).toMatchObject({ after: "final", sharedFileUpdateState: "not-accepted" });
+      expect(notes.at(-1)).not.toHaveProperty("applied");
+      expect(listed?.sharedSettlementNotAccepted).toBe(true);
+      expect(await executor.applySharedChange(input)).toMatchObject({ status: "applied" });
+      expect(w.fieldsOf(record)).toMatchObject({ Note: "final" });
     });
 
     it("refuses a change the shared file accepted, and one the run did not make", async () => {

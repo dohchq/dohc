@@ -11,7 +11,7 @@ const applied = {
   shared: z.enum(["accepted", "pending"]),
 };
 const DESCRIPTION =
-  "Apply again a change a Collection automation on the workspace's server saved when a shared file did not accept it. dohc writes the saved value as the workspace owner, with their current access, only while the field still holds what it held before the run, so newer work stays. dohc_read_automation_run with server true lists each change, and the ones to apply have state not-accepted. Refused, with the reason, when the owner can no longer edit the shared file, when the field changed after the run, and after the run is undone. History shows the change, and the run's Undo reverses it. shared is pending until the shared host accepts it. Owner only.";
+  "Apply again a change a Collection automation on the workspace's server saved when a shared file did not accept it. dohc writes the saved value as the workspace owner, with their current access, only while the field still holds what it held before the run, so newer work stays. dohc_read_automation_run with server true lists each change, and the ones to apply have state not-accepted. A run that changed a field more than once applies its last value for that field. Refused, with the reason, when the owner can no longer edit the shared file, when the field changed after the run, and after the run is undone. History shows the change, and the run's Undo reverses it. shared is pending until the shared host accepts it. Owner only.";
 
 export const AUTOMATION_CHANGE_WRITE_DECLARATIONS = {
   applyAutomationChange: {
@@ -61,7 +61,7 @@ export const AUTOMATION_CHANGE_WRITE_DECLARATIONS = {
         "Apply again a change a server automation saved when a shared file did not accept it.",
       operands: "<collection> <automation> <run> <record-id> <field>",
       notes: [
-        "dohc automation run <collection> <automation> <run> --server lists each change. Apply one whose state is not-accepted.",
+        "dohc automation run <collection> <automation> <run> --server lists each change, with the record to apply on the last refused change to each field.",
         "Writes the saved value as you, with your current access, only while the field still holds what it held before the run. The run's Undo reverses it.",
       ],
       example: ["Tasks", "finish", "claim-1", "rec-1", "Note"],

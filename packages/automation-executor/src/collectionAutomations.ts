@@ -3573,23 +3573,17 @@ export class CollectionAutomations {
         stored
           .flatMap((run) => run.appliedWrites ?? [])
           .map((write) => [
-            JSON.stringify([write.recordId, write.field]),
+            write.of,
             write.draft
               ? (known.get(key(write.draft)) ?? ("pending" as const))
               : ("settled" as const),
           ]),
       );
-      const last = new Map(
-        row.writes.flatMap((write) =>
-          write.kind === "field" ? [[JSON.stringify([write.recordId, write.field]), write]] : [],
-        ),
-      );
       for (const write of row.writes)
         if (write.kind === "field" && write.sharedFileUpdate) {
           write.sharedFileUpdateState = known.get(key(write.sharedFileUpdate));
-          const pair = JSON.stringify([write.recordId, write.field]);
-          const appliedState = applied.get(pair);
-          if (appliedState && last.get(pair) === write) write.applied = appliedState;
+          const appliedState = applied.get(key(write.sharedFileUpdate));
+          if (appliedState) write.applied = appliedState;
           const state = appliedState ?? write.sharedFileUpdateState;
           if (state === "pending") row.sharedSettlementPending = true;
           if (state === "not-accepted") row.sharedSettlementNotAccepted = true;
@@ -5142,12 +5136,13 @@ export class CollectionAutomations {
       if (last.applied === "pending")
         return refused("You already applied this change. The shared host has not answered yet.");
       if (last.applied === "settled") return refused("You already applied this change.");
-      if ((last.applied ?? last.sharedFileUpdateState) !== "not-accepted")
+      if (!last.sharedFileUpdate || last.sharedFileUpdateState !== "not-accepted")
         return refused("A shared file accepted this change, so there is nothing to apply.");
+      const of = sharedFileUpdateKey(last.sharedFileUpdate);
       let earliest = last;
       for (const write of fieldWrites.toReversed().slice(1)) {
         if (
-          write.sharedFileUpdateState !== "not-accepted" ||
+          (write.applied ?? write.sharedFileUpdateState) !== "not-accepted" ||
           !isDeepStrictEqual(write.after, earliest.before)
         )
           break;
@@ -5177,7 +5172,7 @@ export class CollectionAutomations {
       const name = posix.basename(found.path);
       const earlier = stored
         .flatMap((run) => run.appliedWrites ?? [])
-        .filter((write) => write.recordId === input.recordId && write.field === input.field)
+        .filter((write) => write.of === of)
         .map((write) => (write.draft ? sharedFileUpdateKey(write.draft) : null));
       let written: Awaited<ReturnType<CollectionRecordWrites["setFields"]>>;
       try {
@@ -5188,7 +5183,7 @@ export class CollectionAutomations {
             expectedBefore: { [input.field]: earliest.before },
             author: PERSON,
             idempotencyKeyPrefix: `automation-apply/${createHash("sha256")
-              .update(JSON.stringify([input.claimId, input.recordId, input.field, earlier]))
+              .update(JSON.stringify([input.claimId, input.recordId, input.field, of, earlier]))
               .digest("hex")}`,
           }),
         );
@@ -5204,29 +5199,13 @@ export class CollectionAutomations {
       const holder = stored.reduce((latest, run) =>
         run.startedAtMs > latest.startedAtMs ? run : latest,
       );
-      await this.options.store.recordAppliedWrite(holder, {
-        recordId: input.recordId,
-        field: input.field,
-        ...(draft ? { draft } : {}),
-      });
+      await this.options.store.recordAppliedWrite(holder, { of, ...(draft ? { draft } : {}) });
       this.options.onRunsChanged();
-      const state =
-        draft === undefined
-          ? "settled"
-          : ((
-              await this.withLiveEngine((engine) => engine.sharedFileUpdateStates([draft])).catch(
-                () => null,
-              )
-            )?.[0] ?? "pending");
-      if (state === "not-accepted")
-        return refused(
-          "The shared host did not accept this change either. Check that you can still edit this shared file.",
-        );
       return {
         status: "applied",
         recordPath: found.path,
         field: input.field,
-        shared: state === "pending" ? "pending" : "accepted",
+        shared: draft === undefined ? "accepted" : "pending",
       };
     } finally {
       this.changing.delete(input.claimId);

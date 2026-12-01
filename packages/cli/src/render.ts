@@ -339,7 +339,7 @@ function changeText(change: AutomationRunChange): string {
           : change.applied === "pending" || (!change.applied && change.state === "pending")
             ? ["waiting for the shared host"]
             : (change.applied ?? change.state) === "not-accepted"
-              ? [`the shared file did not accept it · record ${change.recordId}`]
+              ? ["the shared file did not accept it"]
               : []),
       ].join(" · ");
     case "created":
@@ -373,7 +373,21 @@ function renderAutomationRun({ run }: AutomationRunResult): string {
     `trigger: ${triggerText(run.trigger)}`,
     ...(run.error === null ? [] : [`error: ${lineSafe(run.error)}`]),
   ];
-  if ("server" in run) return [...head, ...run.changes.map(changeText)].join("\n");
+  if ("server" in run) {
+    const pair = (change: AutomationRunChange) =>
+      change.kind === "field" ? JSON.stringify([change.recordId, change.field]) : null;
+    const last = new Map(run.changes.map((change, index) => [pair(change), index]));
+    return [
+      ...head,
+      ...run.changes.map((change, index) =>
+        change.kind === "field" &&
+        (change.applied ?? change.state) === "not-accepted" &&
+        last.get(pair(change)) === index
+          ? `${changeText(change)} · record ${change.recordId}`
+          : changeText(change),
+      ),
+    ].join("\n");
+  }
   return [
     ...head,
     ...(run.failedStep === null ? [] : [`step ${run.failedStep} failed`]),
