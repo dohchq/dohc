@@ -28,7 +28,7 @@ import {
 import { MessageRow, PostRow } from "./MessageRow";
 import { ComposerBar, RevealAboveComposer, useRevealAboveComposer } from "./revealAboveComposer";
 import { laneRows, streamRows, threadRows } from "./outboxMessages";
-import { LaneSwitch, type Lane } from "./LaneSwitch";
+import { LaneComposers, LaneSwitch, type Lane } from "./LaneSwitch";
 import { reactionRecords, withReactions } from "./reactions";
 import { UNSHOWN_QUESTION, type ReplyTo } from "./ReplyContext";
 import {
@@ -108,10 +108,6 @@ export function SampleConversation() {
   const inThread = thread === "1";
   const both = !inThread && id === sampleBoth;
   const [lane, setLane] = useState<Lane>("posts");
-  const [drafts] = useState(() => ({
-    posts: { text: "", title: "" },
-    chat: { text: "", title: "" },
-  }));
   const feed = !inThread && (id === sampleFeed || (both && lane === "posts"));
   const title = name ?? sampleConversation.name;
   // "#" only for a chat known to be a group; one this sample doesn't know goes by its name.
@@ -495,38 +491,41 @@ export function SampleConversation() {
               )
             }
           />
-          <Composer
-            key={both ? lane : "one"}
-            placeholder={inThread ? chatWords.reply : chatWords.messageTo(shown)}
-            lanes={
-              inThread
-                ? REPLY_LANES
-                : feed
-                  ? FEED_LANES
-                  : both
-                    ? CHAT_LANES
-                    : sampleLanes(chat.kind)
-            }
-            {...(both
-              ? {
-                  initialText: drafts[lane].text,
-                  initialTitle: drafts[lane].title,
-                  onText: (text: string) => (drafts[lane].text = text),
-                  onTitle: (title: string) => (drafts[lane].title = title),
-                }
-              : {})}
-            blocked={blocked}
-            problem={null}
-            replies={inThread || chosen !== null}
-            replyTo={question?.to ?? chosen?.to ?? null}
-            closed={question?.target.kind === "closed" ? chatWords.answerClosed : null}
-            onCancelReply={() => {
-              setChosen(null);
-              setAnswering(null);
-            }}
-            onSubmit={submit}
-            onLayoutHeight={setComposerHeight}
-          />
+          {both ? (
+            <LaneComposers
+              lane={lane}
+              onLayoutHeight={setComposerHeight}
+              render={(which, height) => (
+                <Composer
+                  placeholder={chatWords.messageTo(shown)}
+                  lanes={which === "posts" ? FEED_LANES : CHAT_LANES}
+                  blocked={blocked}
+                  problem={null}
+                  replies={which === lane && chosen !== null}
+                  replyTo={which === lane ? (chosen?.to ?? null) : null}
+                  onCancelReply={() => setChosen(null)}
+                  onSubmit={submit}
+                  onLayoutHeight={height}
+                />
+              )}
+            />
+          ) : (
+            <Composer
+              placeholder={inThread ? chatWords.reply : chatWords.messageTo(shown)}
+              lanes={inThread ? REPLY_LANES : feed ? FEED_LANES : sampleLanes(chat.kind)}
+              blocked={blocked}
+              problem={null}
+              replies={inThread || chosen !== null}
+              replyTo={question?.to ?? chosen?.to ?? null}
+              closed={question?.target.kind === "closed" ? chatWords.answerClosed : null}
+              onCancelReply={() => {
+                setChosen(null);
+                setAnswering(null);
+              }}
+              onSubmit={submit}
+              onLayoutHeight={setComposerHeight}
+            />
+          )}
         </RevealAboveComposer.Provider>
       </ComposerBar.Provider>
     </View>

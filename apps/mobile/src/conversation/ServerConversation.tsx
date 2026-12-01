@@ -72,10 +72,10 @@ import {
 } from "./conversationWrites";
 import { PicturesProvider } from "./MessageFiles";
 import { MessageRow, PostRow } from "./MessageRow";
-import { useChatFiles } from "./useChatFiles";
+import { useChatFiles, type ChatFiles } from "./useChatFiles";
 import { ComposerBar, RevealAboveComposer, useRevealAboveComposer } from "./revealAboveComposer";
 import { laneRows, streamRows, threadRows } from "./outboxMessages";
-import { LaneSwitch, type Lane } from "./LaneSwitch";
+import { LaneComposers, LaneSwitch, type Lane } from "./LaneSwitch";
 import { confirmedReactions, reactionRecords, withReactions } from "./reactions";
 import { markShown, markShownLanes, shownMessages } from "./readMarks";
 import { UNSHOWN_MESSAGE, UNSHOWN_QUESTION, type ReplyTo } from "./ReplyContext";
@@ -478,21 +478,15 @@ function WritableStream({
   const listed = useView(views.chats).state.value?.find((each) => each.id === groupId);
   const switched = laneSwitched(listed);
   const folder = useFileFolder(joined ? null : listed);
-  const laneFiles = { posts: useChatFiles(folder), chat: useChatFiles(switched ? folder : null) };
+  const files = useChatFiles(folder);
+  const chatFiles = useChatFiles(switched ? folder : null);
   const [replyTo, setReplyTo] = useState<StreamReply | null>(null);
   const [lane, setLane] = useState<Lane>("posts");
   const shownLane = switched ? lane : null;
-  const files = laneFiles[shownLane ?? "posts"];
   const chooseLane = useCallback((next: Lane) => {
     setLane(next);
     setReplyTo(null);
   }, []);
-  const [drafts] = useState(() => ({
-    posts: { text: "", title: "" },
-    chat: { text: "", title: "" },
-  }));
-  const keepText = useCallback((text: string) => (drafts[lane].text = text), [drafts, lane]);
-  const keepTitle = useCallback((title: string) => (drafts[lane].title = title), [drafts, lane]);
   const local = useCallback(
     (
       shown: ReadonlySet<string>,
@@ -597,63 +591,64 @@ function WritableStream({
     [writes, workspaceId, groupId, postGroupId, joined, lanes, replyTo],
   );
   const cancelReply = useCallback(() => setReplyTo(null), []);
-  const laneLanes = useMemo(
-    () =>
-      lanes && shownLane
-        ? { post: shownLane === "posts" && lanes.post, send: shownLane === "chat" && lanes.send }
-        : lanes,
-    [lanes, shownLane],
+  const composerFor = useCallback(
+    (
+      own: Lanes,
+      ownFiles: ChatFiles | null,
+      shown: boolean,
+      onLayoutHeight: (height: number) => void,
+      title: string,
+      mentions: readonly PhoneMentionCandidate[] | null,
+    ) =>
+      own.post || own.send ? (
+        <Composer
+          placeholder={chatWords.messageTo(title)}
+          lanes={own}
+          blocked={blocked}
+          problem={problem}
+          replies={shown && replyTo !== null}
+          replyTo={shown ? (replyTo?.to ?? null) : null}
+          onCancelReply={cancelReply}
+          onSubmit={submit}
+          onLayoutHeight={onLayoutHeight}
+          mentions={mentions}
+          files={ownFiles}
+        />
+      ) : null,
+    [blocked, problem, replyTo, cancelReply, submit],
   );
   const composer = useMemo(
     () =>
-      laneLanes && (laneLanes.post || laneLanes.send)
+      lanes && (lanes.post || lanes.send)
         ? (
             onLayoutHeight: (height: number) => void,
             title: string,
             mentions: readonly PhoneMentionCandidate[] | null,
-          ) => (
-            <Composer
-              key={shownLane ?? "one"}
-              placeholder={chatWords.messageTo(title)}
-              lanes={laneLanes}
-              blocked={blocked}
-              problem={problem}
-              replies={replyTo !== null}
-              replyTo={replyTo?.to ?? null}
-              onCancelReply={cancelReply}
-              onSubmit={submit}
-              onLayoutHeight={onLayoutHeight}
-              mentions={mentions}
-              files={files}
-              {...(shownLane
-                ? {
-                    initialText: drafts[shownLane].text,
-                    initialTitle: drafts[shownLane].title,
-                    onText: keepText,
-                    onTitle: keepTitle,
-                  }
-                : {})}
-            />
-          )
+          ) =>
+            shownLane ? (
+              <LaneComposers
+                lane={shownLane}
+                onLayoutHeight={onLayoutHeight}
+                render={(which, height) =>
+                  composerFor(
+                    { post: which === "posts" && lanes.post, send: which === "chat" && lanes.send },
+                    which === "posts" ? files : chatFiles,
+                    which === shownLane,
+                    height,
+                    title,
+                    mentions,
+                  )
+                }
+              />
+            ) : (
+              composerFor(lanes, files, true, onLayoutHeight, title, mentions)
+            )
         : lanesProblem
           ? (onLayoutHeight: (height: number) => void) => (
               <ComposerProblem problem={lanesProblem} onLayoutHeight={onLayoutHeight} />
             )
           : null,
-    [
-      laneLanes,
-      shownLane,
-      blocked,
-      problem,
-      replyTo,
-      cancelReply,
-      submit,
-      lanesProblem,
-      files,
-      drafts,
-      keepText,
-      keepTitle,
-    ],
+    [lanes, shownLane, composerFor, files, chatFiles, lanesProblem],
   );
   const streamWrites = useMemo<ScreenWrites>(
     () => ({
@@ -916,8 +911,15 @@ function Stream({
     [chats],
   );
   useEffect(
-    () => markShownLanes(data, stream?.items ?? null, shownLane, unreadThreadIds, visible),
-    [data, stream, shownLane, unreadThreadIds, visible],
+    () =>
+      markShownLanes(
+        data,
+        stream && (stream.groupKind !== "group" || chats) ? stream.items : null,
+        shownLane,
+        unreadThreadIds,
+        visible,
+      ),
+    [data, stream, chats, shownLane, unreadThreadIds, visible],
   );
   const bases = useMemo(
     () =>
