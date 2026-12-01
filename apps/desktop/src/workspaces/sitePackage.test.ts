@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { mkdir, rm, writeFile } from "node:fs/promises";
+import { mkdir, rm, symlink, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createTestScratch } from "./testTemp";
@@ -3942,5 +3942,201 @@ describe("requireExactSiteRoot", () => {
 
   it("uses the requested root in the missing-site error", () => {
     expect(() => requireExactSiteRoot(null, "gone")).toThrow("Not a detected app: gone");
+  });
+});
+
+describe("declaredCollections on SitePackageInfo", () => {
+  it("extracts single dataset, multi-dataset, versionless, and document collection bindings", async () => {
+    await mkdir(join(root, "money"), { recursive: true });
+    await writeFile(join(root, "money", "index.tsx"), "export default () => null;\n");
+    await writeFile(
+      join(root, "money", "app.publish.json"),
+      JSON.stringify({
+        entryPath: "index.tsx",
+        datasets: {
+          transactions: {
+            kind: "dataset",
+            datasetPath: "transactions/dataset.json",
+            operations: ["list"],
+          },
+          accounts: {
+            kind: "dataset",
+            datasetPath: "accounts/dataset.json",
+            operations: ["list"],
+          },
+        },
+      }),
+    );
+
+    await mkdir(join(root, "workouts"), { recursive: true });
+    await writeFile(join(root, "workouts", "index.tsx"), "export default () => null;\n");
+    await writeFile(
+      join(root, "workouts", "app.publish.json"),
+      JSON.stringify({
+        version: 1,
+        entryPath: "index.tsx",
+        dataset: {
+          kind: "dataset",
+          datasetPath: "sets/dataset.json",
+          operations: ["list"],
+        },
+      }),
+    );
+
+    await mkdir(join(root, "poll"), { recursive: true });
+    await writeFile(join(root, "poll", "index.tsx"), "export default () => null;\n");
+    await writeFile(
+      join(root, "poll", "app.publish.json"),
+      JSON.stringify({
+        version: 1,
+        entryPath: "index.tsx",
+        collection: {
+          kind: "collection-create",
+          collectionPath: "../responses",
+          allowedFields: ["name"],
+          requiredFields: ["name"],
+          readFields: [],
+        },
+      }),
+    );
+
+    const sites = await listSitePackages(root);
+    expect(() => ListSitesResult.parse({ sites })).not.toThrow();
+    expect(sites.find((s) => s.root === "money")?.declaredCollections).toEqual({
+      datasetPaths: ["accounts/dataset.json", "transactions/dataset.json"],
+      collectionPaths: [],
+    });
+    expect(sites.find((s) => s.root === "workouts")?.declaredCollections).toEqual({
+      datasetPaths: ["sets/dataset.json"],
+      collectionPaths: [],
+    });
+    expect(sites.find((s) => s.root === "poll")?.declaredCollections).toEqual({
+      datasetPaths: [],
+      collectionPaths: ["responses"],
+    });
+  });
+
+  it("omits declaredCollections for invalid manifests, mounted shares, symlinks, share views, and get() lookups", async () => {
+    await mkdir(join(root, "broken"), { recursive: true });
+    await writeFile(join(root, "broken", "index.tsx"), "export default () => null;\n");
+    await writeFile(
+      join(root, "broken", "app.publish.json"),
+      JSON.stringify({
+        version: 1,
+        entryPath: "index.tsx",
+        dataset: { kind: "dataset", datasetPath: "a/dataset.json", operations: ["list"] },
+        datasets: {
+          b: { kind: "dataset", datasetPath: "b/dataset.json", operations: ["list"] },
+        },
+      }),
+    );
+
+    await mkdir(join(root, "shared-with-me", "alice", "budget"), { recursive: true });
+    await writeFile(
+      join(root, "shared-with-me", "alice", "budget", "index.tsx"),
+      "export default () => null;\n",
+    );
+    await writeFile(
+      join(root, "shared-with-me", "alice", "budget", "app.publish.json"),
+      JSON.stringify({
+        version: 1,
+        entryPath: "index.tsx",
+        dataset: { kind: "dataset", datasetPath: "money/dataset.json", operations: ["list"] },
+      }),
+    );
+
+    await mkdir(join(root, "valid"), { recursive: true });
+    await writeFile(join(root, "valid", "index.tsx"), "export default () => null;\n");
+    await writeFile(
+      join(root, "valid", "app.publish.json"),
+      JSON.stringify({
+        version: 1,
+        entryPath: "index.tsx",
+        dataset: { kind: "dataset", datasetPath: "valid/dataset.json", operations: ["list"] },
+      }),
+    );
+
+    await mkdir(join(root, "linked"), { recursive: true });
+    await writeFile(join(root, "linked", "index.tsx"), "export default () => null;\n");
+    let linkedManifest = false;
+    try {
+      await symlink(
+        join(root, "valid", "app.publish.json"),
+        join(root, "linked", "app.publish.json"),
+      );
+      linkedManifest = true;
+    } catch {
+      /* Symlink creation may require privilege on Windows. */
+    }
+
+    await mkdir(join(root, "huge"), { recursive: true });
+    await writeFile(join(root, "huge", "index.tsx"), "export default () => null;\n");
+    await writeFile(
+      join(root, "huge", "app.publish.json"),
+      JSON.stringify({
+        version: 1,
+        entryPath: "index.tsx",
+        dataset: { kind: "dataset", datasetPath: "huge/dataset.json", operations: ["list"] },
+        pad: "x".repeat(65 * 1024),
+      }),
+    );
+
+    const sites = await listSitePackages(root);
+    expect(() => ListSitesResult.parse({ sites })).not.toThrow();
+    expect(sites.find((s) => s.root === "broken")?.declaredCollections).toBeUndefined();
+    expect(
+      sites.find((s) => s.root === "shared-with-me/alice/budget")?.declaredCollections,
+    ).toBeUndefined();
+    expect(sites.find((s) => s.root === "valid")?.declaredCollections).toEqual({
+      datasetPaths: ["valid/dataset.json"],
+      collectionPaths: [],
+    });
+    expect(sites.find((s) => s.root === "huge")?.declaredCollections).toBeUndefined();
+    if (linkedManifest) {
+      // Pass a listing that still includes linked/app.publish.json so the catalog's own
+      // handle guard is exercised even though listFiles() already omits symlinks.
+      const listedWithSymlink = await listKnownSitePackages(root, {
+        files: [
+          { path: "linked/index.tsx", kind: "file" },
+          { path: "linked/app.publish.json", kind: "file" },
+        ],
+      });
+      expect(
+        listedWithSymlink.find((s) => s.root === "linked")?.declaredCollections,
+      ).toBeUndefined();
+    }
+
+    // Root-level workspace app (".") resolves its declared dataset binding too.
+    const rootAppDir = await createTestScratch("dohc-root-app-declared-");
+    try {
+      await writeFile(join(rootAppDir, "index.tsx"), "export default () => null;\n");
+      await writeFile(
+        join(rootAppDir, "app.publish.json"),
+        JSON.stringify({
+          entryPath: "index.tsx",
+          dataset: { kind: "dataset", datasetPath: "tasks/dataset.json", operations: ["list"] },
+        }),
+      );
+      const rootSites = await listSitePackages(rootAppDir);
+      expect(rootSites.find((s) => s.root === ".")?.declaredCollections).toEqual({
+        datasetPaths: ["tasks/dataset.json"],
+        collectionPaths: [],
+      });
+    } finally {
+      await rm(rootAppDir, { recursive: true, force: true });
+    }
+
+    const reads = createOwnedWorkspaceReadPort({
+      hasShareState: false,
+      searchSources: [],
+      repairProjection: async () => new Set<string>(),
+      listFiles: (scope) => listFiles(root, scope),
+      lookupFiles: (paths) => listFiles(root, { paths }),
+    });
+    const catalog = createOwnedSiteCatalog({ reads: () => reads });
+    const sharedList = await catalog.list({ rootPath: root, shareView: { shareId: "s1" } });
+    expect(sharedList.find((s) => s.root === "valid")?.declaredCollections).toBeUndefined();
+    const single = await catalog.get({ rootPath: root }, "valid", null);
+    expect(single?.declaredCollections).toBeUndefined();
   });
 });

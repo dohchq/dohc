@@ -93,6 +93,7 @@ import {
   sameNameTabFolders,
   TAB_KINDS,
   type EditorGroup,
+  type CollectionsGroupBy,
   type ExplorerMode,
   clampOpenEditorsHeight,
 } from "./workbenchState";
@@ -198,6 +199,8 @@ export interface ExplorerProps {
   onOpenCollection: (path: string) => void;
   apps?: ExplorerApps;
   dataCollections?: readonly DataCollection[];
+  collectionsGroupBy?: CollectionsGroupBy;
+  onCollectionsGroupByChange?: (groupBy: CollectionsGroupBy) => void;
   includeArchivedCollections?: boolean;
   // The list was cleared for another read, such as the archived list, and no
   // read has landed since. It is being read, or that read failed.

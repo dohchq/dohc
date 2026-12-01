@@ -1,5 +1,5 @@
 import { fileDisplayName, fileKindForPath } from "@dohc/workspace-contracts/kinds";
-import type { WorkspaceFileEntry } from "../../ipc/bridgeContract";
+import type { SitePackageInfo, WorkspaceFileEntry } from "../../ipc/bridgeContract";
 import { basenameOf, dirnameOf } from "../path";
 import { tabMark, type TabMark } from "./tabGlyph";
 import {
@@ -7,6 +7,7 @@ import {
   parseTab,
   siteTabPath,
   transactionalCollectionTabPath,
+  type CollectionsGroupBy,
 } from "./workbenchState";
 
 // The Explorer's Home: the workspace grouped by what each thing is, over the
@@ -26,15 +27,16 @@ export type HomeRowModel = {
   // 1 directly under the section heading.
   depth: number;
   label: string;
-  glyph: HomeGlyph;
-  // What a click opens: a workspace path or a tab path. A Pages folder opens
-  // nothing; it folds.
+  glyph?: HomeGlyph;
+  // What a click opens: a workspace path or a tab path. A Pages folder or
+  // Collection group opens nothing; it folds.
   open: string | null;
   // The workspace path whose Files menu this row shows, and its kind.
   menu: { path: string; kind: "file" | "folder" } | null;
-  // Pages folders fold; everything else is a leaf.
+  // Pages folders and Collection groups fold; everything else is a leaf.
   folder: boolean;
   expanded: boolean;
+  groupId?: string;
   // Muted text at the end of the row, such as a sketch's or an Other file's folder.
   detail?: string;
   // Why the row cannot open, as the sentence that says what to fix. It is the
@@ -365,39 +367,141 @@ function unavailableWords(
   };
 }
 
-// The Collections rows: dataset Collections in the order the engine lists
-// them, then folder Collections by name.
+type CollectionGroupingApp = Pick<
+  SitePackageInfo,
+  "root" | "title" | "authority" | "declaredCollections"
+>;
+
+type CollectionGrouping = {
+  groupBy: CollectionsGroupBy;
+  apps: readonly CollectionGroupingApp[];
+  collapsedGroups: ReadonlySet<string>;
+};
+
+type CollectionItem = {
+  path: string | null;
+  kind: "dataset" | "folder";
+  toRow: (parentKey: string, depth: number, keyPrefix: string) => HomeRowModel;
+};
+
 export function collectionRows(
   data: readonly DataCollection[],
   collectionFolders: ReadonlySet<string>,
+  grouping?: CollectionGrouping,
 ): HomeRowModel[] {
-  const base = {
+  const leaf = (parentKey: string, depth: number) => ({
     section: "collections" as const,
-    parentKey: "collections",
-    depth: 1,
+    parentKey,
+    depth,
     folder: false,
     expanded: false,
+  });
+  const items: CollectionItem[] = [
+    ...data.map((entry): CollectionItem => ({
+      kind: "dataset",
+      path: entry.datasetPath,
+      toRow: (parentKey, depth, keyPrefix) => ({
+        ...leaf(parentKey, depth),
+        key: `${keyPrefix}${entry.datasetId}:${entry.tableId}`,
+        label: entry.name,
+        glyph: { glyph: "collection", icon: undefined },
+        open:
+          entry.datasetPath === null
+            ? null
+            : transactionalCollectionTabPath(entry.datasetPath, entry.tableId),
+        menu: entry.datasetPath === null ? null : datasetMenu(entry.datasetPath),
+        ...(entry.datasetPath === null
+          ? unavailableWords(entry)
+          : entry.archived
+            ? { detail: "Archived" }
+            : {}),
+      }),
+    })),
+    ...[...collectionFolders]
+      .sort((a, b) => collator.compare(basenameOf(a), basenameOf(b)))
+      .map((folder): CollectionItem => ({
+        kind: "folder",
+        path: folder,
+        toRow: (parentKey, depth, keyPrefix) =>
+          collectionRow({ ...leaf(parentKey, depth), key: `${keyPrefix}${folder}/` }, folder),
+      })),
+  ];
+  const flat = () => items.map((item) => item.toRow("collections", 1, "collections:"));
+  if (!grouping || grouping.groupBy !== "app" || items.length === 0) return flat();
+
+  const workspaceApps = grouping.apps.filter((app) => app.authority.kind === "workspace");
+  if (workspaceApps.length === 0) return flat();
+
+  const explicitApps = new Map<string, CollectionGroupingApp[]>();
+  const index = (key: string, app: CollectionGroupingApp) => {
+    const list = explicitApps.get(key);
+    if (!list) explicitApps.set(key, [app]);
+    else if (!list.some((existing) => existing.root === app.root)) list.push(app);
   };
-  const rows: HomeRowModel[] = data.map((entry) => ({
-    ...base,
-    key: `collections:${entry.datasetId}:${entry.tableId}`,
-    label: entry.name,
-    glyph: { glyph: "collection", icon: undefined },
-    open:
-      entry.datasetPath === null
-        ? null
-        : transactionalCollectionTabPath(entry.datasetPath, entry.tableId),
-    menu: entry.datasetPath === null ? null : datasetMenu(entry.datasetPath),
-    ...(entry.datasetPath === null
-      ? unavailableWords(entry)
-      : entry.archived
-        ? { detail: "Archived" }
-        : {}),
-  }));
-  const folders = [...collectionFolders].sort((a, b) =>
-    collator.compare(basenameOf(a), basenameOf(b)),
+  for (const app of workspaceApps) {
+    for (const p of app.declaredCollections?.datasetPaths ?? []) index(`dataset:${p}`, app);
+    for (const p of app.declaredCollections?.collectionPaths ?? []) index(`folder:${p}`, app);
+  }
+  const nonRootApps = workspaceApps
+    .filter((app) => app.root !== ".")
+    .sort((a, b) => b.root.length - a.root.length);
+
+  const buckets = new Map<string, { app: CollectionGroupingApp; items: CollectionItem[] }>();
+  const unmatched: CollectionItem[] = [];
+  const put = (app: CollectionGroupingApp, item: CollectionItem) => {
+    const bucket = buckets.get(app.root);
+    if (bucket) bucket.items.push(item);
+    else buckets.set(app.root, { app, items: [item] });
+  };
+  for (const item of items) {
+    const matched = item.path === null ? undefined : explicitApps.get(`${item.kind}:${item.path}`);
+    if (matched) {
+      for (const app of matched) put(app, item);
+      continue;
+    }
+    const colocated = item.path
+      ? nonRootApps.find((app) => item.path === app.root || item.path!.startsWith(`${app.root}/`))
+      : undefined;
+    if (colocated) put(colocated, item);
+    else unmatched.push(item);
+  }
+  if (buckets.size === 0) return flat();
+
+  const rows: HomeRowModel[] = [];
+  const pushGroup = (
+    groupId: string,
+    label: string,
+    groupItems: readonly CollectionItem[],
+    keyPrefix: string,
+    glyph?: HomeGlyph,
+  ) => {
+    const key = `collections:group:${groupId}`;
+    const open = !grouping.collapsedGroups.has(groupId);
+    rows.push({
+      key,
+      section: "collections",
+      parentKey: "collections",
+      depth: 1,
+      label,
+      ...(glyph ? { glyph } : {}),
+      open: null,
+      menu: null,
+      folder: true,
+      expanded: open,
+      groupId,
+    });
+    if (open) for (const item of groupItems) rows.push(item.toRow(key, 2, keyPrefix));
+  };
+  const sortedGroups = [...buckets.values()].sort(
+    (a, b) =>
+      collator.compare(a.app.title, b.app.title) || collator.compare(a.app.root, b.app.root),
   );
-  for (const folder of folders)
-    rows.push(collectionRow({ ...base, key: `collections:${folder}/` }, folder));
+  for (const { app, items: groupItems } of sortedGroups) {
+    pushGroup(`app:${app.root}`, app.title, groupItems, `collections:app:${app.root}:`, {
+      glyph: "app",
+      icon: undefined,
+    });
+  }
+  if (unmatched.length > 0) pushGroup("other", "Other", unmatched, "collections:other:");
   return rows;
 }

@@ -236,3 +236,31 @@ it("selects a one-character nested app ahead of the workspace-root app", async (
   });
   expect((await catalog.get({ rootPath: root }, "a/x", undefined))?.root).toBe("a");
 });
+
+it("reads declaredCollections on workspace list() and skips them on share views and get()", async () => {
+  await mkdir(join(root, "money"));
+  await writeFile(join(root, "money/index.tsx"), "export default () => null;");
+  await writeFile(
+    join(root, "money/app.publish.json"),
+    JSON.stringify({
+      entryPath: "index.tsx",
+      dataset: { kind: "dataset", datasetPath: "accounts/dataset.json", operations: ["list"] },
+    }),
+  );
+  const catalog = catalogWith({
+    files: ["money/index.tsx", "money/app.publish.json"].map((path) => ({
+      path,
+      kind: "file" as const,
+    })),
+    folders: ["money"],
+  });
+  const listed = await catalog.list({ rootPath: root });
+  expect(listed[0]?.declaredCollections).toEqual({
+    datasetPaths: ["accounts/dataset.json"],
+    collectionPaths: [],
+  });
+  const sharedListed = await catalog.list({ rootPath: root, shareView: { shareId: "s-1" } });
+  expect(sharedListed[0]?.declaredCollections).toBeUndefined();
+  const single = await catalog.get({ rootPath: root }, "money", undefined);
+  expect(single?.declaredCollections).toBeUndefined();
+});

@@ -12,6 +12,7 @@ import {
   type SitePackageInfo,
 } from "./sitePackage";
 import type { OwnedWorkspaceReadPort } from "./ownedWorkspaceReadPort";
+import { shareViewIsPresent } from "./shareViewMarker";
 
 export interface OwnedSiteCatalog<Workspace> {
   list(workspace: Workspace): Promise<SitePackageInfo[]>;
@@ -22,14 +23,16 @@ export interface OwnedSiteCatalog<Workspace> {
   ): Promise<SitePackageInfo | null>;
 }
 
-export function createOwnedSiteCatalog<Workspace extends { rootPath: string }>(input: {
-  reads(workspace: Workspace): OwnedWorkspaceReadPort;
-}): OwnedSiteCatalog<Workspace> {
+export function createOwnedSiteCatalog<
+  Workspace extends { rootPath: string; shareView?: unknown },
+>(input: { reads(workspace: Workspace): OwnedWorkspaceReadPort }): OwnedSiteCatalog<Workspace> {
   const listOwnedPackages = async (workspace: Workspace) => {
     const reads = input.reads(workspace);
     const searchView = await reads.prepareSearch();
     const listed = searchView.listing ?? (await reads.listFiles());
-    return listSitePackages(workspace.rootPath, listed);
+    return listSitePackages(workspace.rootPath, listed, {
+      skipDeclaredCollections: shareViewIsPresent(workspace.shareView),
+    });
   };
 
   return {

@@ -5,6 +5,7 @@ import {
   needsBuiltArtifact,
   parseDohcSiteConfig,
   presentBuildOutput,
+  sameFsEntry,
   type SiteDiagnostic,
   type SitePackageManager,
   type SiteScripts,
@@ -14,17 +15,25 @@ import {
 import { MAX_SHARE_PATH_CHARS } from "@dohc/security-contract";
 import * as acorn from "acorn";
 import { createHash } from "node:crypto";
-import { readFile, stat } from "node:fs/promises";
+import { lstat, open, readFile, stat } from "node:fs/promises";
 import { join, posix } from "node:path";
 import { parse as parseHtml } from "parse5";
 import type { ListWorkspaceFilesResult, WorkspaceFileEntry } from "../ipc/bridgeContract";
+import { readFileHandleExact } from "./boundedFileRead";
+import { parseAppPublicationDeclaration } from "./ownerAppPublication";
 import {
   assertLoopbackOnlyDevServerCommand,
   isPathAllowedForAuthority,
   splitCommandLine,
 } from "./siteRunner";
+import { assertResolvedWorkspacePath } from "./workspaceRealPath";
 
 export type SiteAuthority = { kind: "workspace" } | { kind: "share"; mountRoot: string };
+
+export interface SiteDeclaredCollections {
+  datasetPaths: string[];
+  collectionPaths: string[];
+}
 
 export interface SitePackageInfo {
   root: string;
@@ -44,6 +53,7 @@ export interface SitePackageInfo {
   shareManifest: SiteShareManifestResult;
   diagnostics: SiteDiagnostic[];
   authority: SiteAuthority;
+  declaredCollections?: SiteDeclaredCollections;
 }
 
 export interface SiteShareManifest {
@@ -3352,11 +3362,64 @@ function configuredServerCommand(command: string, configPath: string): string | 
   }
 }
 
+const MAX_APP_MANIFEST_BYTES = 64 * 1024;
+
+async function declaredCollectionsForSite(
+  rootPath: string,
+  root: string,
+  sourceFiles: readonly string[],
+  shareMountRoot: string | null,
+  skipDeclaredCollections: boolean,
+): Promise<SiteDeclaredCollections | undefined> {
+  if (skipDeclaredCollections || shareMountRoot !== null) return undefined;
+  const manifestPath = joinSitePath(root, "app.publish.json");
+  if (!sourceFiles.includes(manifestPath)) return undefined;
+  try {
+    const absolute = join(rootPath, manifestPath);
+    const leaf = await lstat(absolute, { bigint: true });
+    if (!leaf.isFile() || leaf.size > BigInt(MAX_APP_MANIFEST_BYTES)) return undefined;
+    // "write" access refuses symlinks into both .dohc/ and shared-with-me/.
+    const resolved = await assertResolvedWorkspacePath({
+      rootPath,
+      absolutePath: absolute,
+      spelled: manifestPath,
+      label: "App manifest",
+      access: "write",
+    });
+    const handle = await open(resolved.resolvedAbsolute, "r");
+    let bytes: Buffer;
+    try {
+      const opened = await handle.stat({ bigint: true });
+      if (!opened.isFile() || sameFsEntry(leaf, opened) !== "same") return undefined;
+      bytes = (await readFileHandleExact(handle, MAX_APP_MANIFEST_BYTES)).bytes;
+    } finally {
+      await handle.close();
+    }
+    const declared = parseAppPublicationDeclaration(bytes, root, { folder: sourceFiles });
+    const datasetPaths = [
+      ...new Set([
+        ...(declared.dataset ? [declared.dataset.datasetPath] : []),
+        ...(declared.datasets ?? []).map((entry) => entry.reference.datasetPath),
+      ]),
+    ]
+      .filter((path) => !isSharedWithMePath(path))
+      .sort();
+    const cp = declared.collection?.collectionPath;
+    const collectionPaths = cp && cp !== "." && !isSharedWithMePath(cp) ? [cp] : [];
+    return datasetPaths.length > 0 || collectionPaths.length > 0
+      ? { datasetPaths, collectionPaths }
+      : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 async function mapWorkspaceSite(
   rootPath: string,
   site: WorkspaceSite,
   files: WorkspaceFileEntry[],
   configuredScripts: SiteScripts,
+  options?: { skipDeclaredCollections?: boolean },
 ): Promise<SitePackageInfo> {
   const root = normalizeRoot(site.root);
   const sourceFiles = files
@@ -3366,10 +3429,16 @@ async function mapWorkspaceSite(
   const entryPath = entryPathFor(root, site.entry);
   const shareMountRoot = shareMountRootForSite(root);
   const packagePath = packagePathFor(root, sourceFiles);
-  const { scripts, diagnostics: scriptDiagnostics } = await packageScriptsForSite(
-    rootPath,
-    packagePath,
-  );
+  const [{ scripts, diagnostics: scriptDiagnostics }, declaredCollections] = await Promise.all([
+    packageScriptsForSite(rootPath, packagePath),
+    declaredCollectionsForSite(
+      rootPath,
+      root,
+      sourceFiles,
+      shareMountRoot,
+      options?.skipDeclaredCollections ?? false,
+    ),
+  ]);
   const packageInfo: Omit<SitePackageInfo, "shareManifest"> = {
     root,
     title: site.title,
@@ -3389,6 +3458,7 @@ async function mapWorkspaceSite(
     authority: shareMountRoot
       ? { kind: "share", mountRoot: shareMountRoot }
       : { kind: "workspace" },
+    ...(declaredCollections ? { declaredCollections } : {}),
   };
   return {
     ...packageInfo,
@@ -3553,6 +3623,7 @@ export async function sourceForFile(
 export async function listSitePackages(
   rootPath: string,
   ownedListing: Pick<ListWorkspaceFilesResult, "files">,
+  options?: { skipDeclaredCollections?: boolean },
 ): Promise<SitePackageInfo[]> {
   const sources = await Promise.all(
     ownedListing.files.map((file) => sourceForFile(rootPath, file.path)),
@@ -3565,6 +3636,7 @@ export async function listSitePackages(
         site,
         ownedListing.files,
         await configuredScriptsForSite(rootPath, site),
+        options,
       ),
     ),
   );
@@ -3601,6 +3673,7 @@ export async function getDetectedSitePackage(
     site,
     files,
     await configuredScriptsForSite(rootPath, site),
+    { skipDeclaredCollections: true },
   );
   if (effectiveMode === undefined) return mapped;
   const { shareManifest: _previous, ...info } = mapped;
