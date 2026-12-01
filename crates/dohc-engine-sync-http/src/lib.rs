@@ -42,6 +42,15 @@ const RELAY_API_VERSION: &str = "2";
 /// A relay sets this to `1` on a log page when every engine it serves reads
 /// format-2 notes. Keep it equal to `relayValues.ts`.
 const FORMAT_TWO_NOTES_HEADER: &str = "x-dohc-format-two-notes";
+
+fn vouches_format_two_notes(response: &Result<Response<Body>, ureq::Error>) -> bool {
+    response.as_ref().is_ok_and(|response| {
+        response
+            .headers()
+            .get(FORMAT_TWO_NOTES_HEADER)
+            .is_some_and(|value| value == "1")
+    })
+}
 const CANCELLABLE_BODY_READ_POLL_INTERVAL: Duration = Duration::from_millis(25);
 /// A canceled synchronous read may live until its transport timeout. Each
 /// limit matches the runtime's concurrency for that kind of read and is
@@ -839,12 +848,7 @@ impl RelayTransport for HttpRelayTransport {
             .get(&url)
             .header("authorization", &self.authorization())
             .call();
-        let vouches = response.as_ref().is_ok_and(|response| {
-            response
-                .headers()
-                .get(FORMAT_TWO_NOTES_HEADER)
-                .is_some_and(|value| value == "1")
-        });
+        let vouches = vouches_format_two_notes(&response);
         let wire: WireLogPage = self.json(response, RequestContext::Workspace)?;
         self.format_two_notes
             .store(if vouches { 2 } else { 1 }, Ordering::Relaxed);
@@ -877,13 +881,15 @@ impl RelayTransport for HttpRelayTransport {
             &req.stream_identity,
             &query,
         )?;
-        let wire: WireHostedLogPage = self.json(
-            self.agent
-                .get(&url)
-                .header("authorization", &self.authorization())
-                .call(),
-            RequestContext::Workspace,
-        )?;
+        let response = self
+            .agent
+            .get(&url)
+            .header("authorization", &self.authorization())
+            .call();
+        let vouches = vouches_format_two_notes(&response);
+        let wire: WireHostedLogPage = self.json(response, RequestContext::Workspace)?;
+        self.format_two_notes
+            .store(if vouches { 2 } else { 1 }, Ordering::Relaxed);
         Ok(HostedPullResponse {
             scope: HostedScope {
                 token: wire.scope.token,

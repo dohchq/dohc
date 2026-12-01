@@ -143,7 +143,8 @@ it.each([
       prefix: "dohc-service-v1.",
       hostedFeed: true,
       formatTwoNotes,
-      authorize: (input) => authorizeServiceHostReplication(f.storage, { key, namespace, ...input }),
+      authorize: (input) =>
+        authorizeServiceHostReplication(f.storage, { key, namespace, ...input }),
     });
     const answer = await handle(
       new Request(`https://relay.test/sync/${scope.workspaceId}/hosted/bootstrap`, {
