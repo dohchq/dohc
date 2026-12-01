@@ -698,7 +698,6 @@ fn hydrate_chat_search_fragment(
             "SELECT t.title, t.linked_object_id, \
                     CASE WHEN instr(m.body, char(10)) = 0 THEN m.body \
                          ELSE substr(m.body, 1, instr(m.body, char(10)) - 1) END, \
-                    m.message_id IS NOT NULL AND m.deleted_at_ms IS NULL, \
                     length(CAST(m.message_id AS BLOB)) + length(CAST(m.author_kind AS BLOB)) \
                       + length(CAST(m.author_display_name AS BLOB)) \
                       + length(CAST(m.body AS BLOB)) \
@@ -714,15 +713,12 @@ fn hydrate_chat_search_fragment(
                     row.get::<_, String>(0)?,
                     row.get::<_, Option<String>>(1)?,
                     row.get::<_, Option<String>>(2)?,
-                    row.get::<_, bool>(3)?,
-                    row.get::<_, Option<i64>>(4)?,
+                    row.get::<_, Option<i64>>(3)?,
                 ))
             },
         )
         .optional()?;
-    let Some((stored_title, linked_object_id, first_body, first_message_live, first_message_bytes)) =
-        metadata
-    else {
+    let Some((stored_title, linked_object_id, first_body, first_message_bytes)) = metadata else {
         return Ok(ChatHydration::Missing);
     };
     let title = index::display_title_for(&stored_title, first_body.as_deref());
@@ -737,7 +733,6 @@ fn hydrate_chat_search_fragment(
 
     if message_id == THREAD_HEADER_MESSAGE_ID {
         let first_message_shows_title = stored_title.is_empty()
-            && first_message_live
             && first_body
                 .as_deref()
                 .and_then(|body| split_lines(body).next())

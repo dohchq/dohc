@@ -599,6 +599,7 @@ fn an_untitled_post_shows_its_opening_line_once() {
     let root = scratch.path().to_path_buf();
     let db = engine_db_path(&scratch).expect("db");
     let mut store = open(&db, 1);
+    ensure_index(&mut store, &root, 10);
     start_thread(
         &mut store,
         "chan-1",
@@ -630,7 +631,6 @@ fn an_untitled_post_shows_its_opening_line_once() {
             "a title that only the header row matches stays findable"
         );
     };
-    ensure_index(&mut store, &root, 40);
     check(&store);
 
     let outcome = store
