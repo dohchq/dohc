@@ -226,6 +226,22 @@ export function documentParams(document: LiveDocumentKey): [string, string, stri
 }
 const JOURNAL_DOCUMENT_WHERE =
   "workspace_id=? AND main_version_id=? AND object_id=? AND lineage_claim_id=?";
+/** 1 when every journal row with content under `clientId` came in under `access`, 0 when one didn't, null with none. */
+export function journalContentAccess(
+  storage: StorageContext,
+  params: readonly string[],
+  clientId: number,
+  access: Pick<LiveRoomAuthority, "principalKind" | "principalId" | "grantId">,
+): number | null {
+  const row = storage.db
+    .prepare(
+      `SELECT MIN(j.principal_kind=? AND j.principal_id=? AND j.grant_id IS ?) AS own FROM ${LIVE_JOURNAL_PROVENANCE} p
+        JOIN ${LIVE_JOURNAL_TABLE} j ON j.journal_cursor=p.journal_cursor
+        WHERE p.workspace_id=? AND p.main_version_id=? AND p.object_id=? AND p.lineage_claim_id=? AND p.client_id=?`,
+    )
+    .get(access.principalKind, access.principalId, access.grantId, ...params, clientId);
+  return row?.own === undefined || row.own === null ? null : Number(row.own);
+}
 /** The editor ids a note's original content can be written under. Nobody may write under them. */
 export function liveJournalSeedClientIds(
   storage: StorageContext,
@@ -1969,11 +1985,21 @@ export function commitLiveUpdateJournal(
       const clients = [...new Set(firstSeen.map((range) => range.clientId))];
       const bindings: { clientId: number; snapshot: string }[] = [];
       if (room) {
-        // The room tied each new id to its sender when it took the edit. A save whose ids and
-        // senders don't match is refused, never committed with names dropped.
+        // The room tied each new id to its sender when it took the edit, except under the owner's
+        // uncredited edits. A save whose ids and senders don't match is refused, never committed
+        // with names dropped.
         authorSnapshot = room.authors;
         const named = new Set(authorSnapshot.map(liveAuthorIdentity));
+        const uncredited = !authorSnapshot.length && room.authority.principalKind === "owner";
         for (const clientId of clients) {
+          if (uncredited) {
+            if (
+              journalContentAccess(storage, documentParams(document), clientId, room.authority) ===
+              0
+            )
+              return refused({ kind: "refused", reason: "provenance-refused" });
+            continue;
+          }
           const prior = storage.db
             .prepare(
               `SELECT author_snapshot_json FROM ${LIVE_AUTHOR_CLIENTS} WHERE ${JOURNAL_DOCUMENT_WHERE} AND client_id=?`,

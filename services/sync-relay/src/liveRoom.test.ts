@@ -1507,6 +1507,53 @@ it("takes the owner's edit under the editor id the note's base was written with,
   expect(savedAuthors(f)).toEqual([olu]);
 });
 
+it.each([
+  ["uncredited first", [[], olu]],
+  ["typed first", [olu, []]],
+] as const)(
+  "takes the owner's uncredited delivery and typing under one editor id, %s, and saves both",
+  async (_, senders) => {
+    const f = note();
+    const room = rooms(f);
+    const [first, second] = senders.map((sender) => editor(f, room, sender));
+    await first!.open();
+    await second!.open();
+    expect((await first!.submit(first!.change("title", "Lisbon"))).result).toBe("success");
+    expect((await second!.submit(first!.change("title", "Lisbon, Porto"))).result).toBe("success");
+    expect((await first!.submit(first!.change("place", "Faro"))).result).toBe("success");
+    expect(unsaved(f).map((edit) => edit.sender)).toEqual(senders.concat([senders[0]]));
+    first!.session.close();
+    second!.session.close();
+    await vi.waitFor(() => expect(unsaved(f)).toEqual([]));
+    expect(savedAuthors(f)).toEqual(senders.concat([senders[0]]));
+  },
+);
+
+it("refuses the owner's uncredited delivery under an editor id someone else wrote under, and a link under the owner's", async () => {
+  const f = note();
+  const room = rooms(f);
+  const shared = editor(f, room, readerAuthor, readerAccess),
+    desktop = editor(f, room, []);
+  await shared.open();
+  await desktop.open();
+  expect((await shared.submit(shared.change("title", "Lisbon"))).result).toBe("success");
+  expect((await desktop.submit(desktop.change("place", "Faro"))).result).toBe("success");
+  await desktop.next();
+  await shared.next();
+  const [readerId, ownerId] = [shared.doc.clientID, desktop.doc.clientID];
+  desktop.doc.clientID = readerId;
+  expect(await desktop.submit(desktop.change("title", "Porto"))).toEqual({
+    result: "refused",
+    reason: "provenance-refused",
+  });
+  shared.doc.clientID = ownerId;
+  expect(await shared.submit(shared.change("place", "Braga"))).toEqual({
+    result: "refused",
+    reason: "provenance-refused",
+  });
+  expect(unsaved(f)).toHaveLength(2);
+});
+
 it("refuses an edit that builds on something the room does not have, or is too large", async () => {
   const f = note();
   const room = rooms(f, { maxUpdateBytes: 64 });
@@ -2445,6 +2492,45 @@ it("refuses a room save that leaves out someone whose edit it holds", () => {
       room: { authors: ana, authority: owner, committed },
     }).result,
   ).toEqual({ kind: "refused", reason: "authority-refused" });
+});
+
+it("refuses an uncredited room save under an editor id another person's save wrote, and under a link's tie", () => {
+  const f = note();
+  const document = f.input.evidence.document;
+  const page = new Y.Doc();
+  Y.applyUpdate(page, Y.encodeStateAsUpdate(f.doc));
+  const edit = (value: string) => {
+    const before = Y.encodeStateVector(page);
+    page.getMap("frontmatter").set("title", value);
+    return Y.encodeStateAsUpdate(page, before);
+  };
+  const first = edit("Lisbon");
+  expect(
+    appendLiveRoomEdit(f.storage as StorageContext, {
+      document,
+      sender: readerAuthor,
+      authority: readerAccess,
+      clients: [{ clientId: page.clientID, inNote: false }],
+      updateBytes: first,
+      receivedAtMs: 1,
+    }).kind,
+  ).toBe("written");
+  expect(
+    f.storage.commitLiveUpdateJournal({
+      ...f.capture(first, "reader-save"),
+      room: { authors: readerAuthor, authority: readerAccess, committed: () => () => {} },
+    }).result.kind,
+  ).toBe("accepted");
+  const committed = vi.fn();
+  const second = edit("Porto");
+  for (const authority of [owner, readerAccess])
+    expect(
+      f.storage.commitLiveUpdateJournal({
+        ...f.capture(second, "uncredited-save"),
+        room: { authors: [], authority, committed },
+      }).result,
+    ).toEqual({ kind: "refused", reason: "provenance-refused" });
+  expect(committed).not.toHaveBeenCalled();
 });
 
 it("takes only updates that build on what the room has", () => {

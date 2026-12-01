@@ -6,8 +6,8 @@ import {
 } from "@dohc/live-session-contract/live-authorship";
 import type { StorageContext } from "./context";
 import { LIVE_AUTHOR_CLIENTS } from "./liveAuthorshipSchema";
-import { documentParams, parseLiveRoomAuthority } from "./liveUpdateJournal";
-import { LIVE_JOURNAL_PROVENANCE, LIVE_JOURNAL_TABLE } from "./schema";
+import * as Y from "yjs";
+import { documentParams, journalContentAccess, parseLiveRoomAuthority } from "./liveUpdateJournal";
 import type { LiveRoomAuthority, SqliteDb } from "./types";
 import type { LiveDocumentKey } from "@dohc/live-session-contract/live-update-admission";
 import { assertWorkspaceQuota } from "./workspaces";
@@ -132,7 +132,8 @@ export function advanceLiveRoomPosition(storage: StorageContext): number {
 
 /**
  * Writes one taken edit and ties its new editor ids to its sender, in one transaction. An id
- * already tied to someone else refuses the edit and writes nothing.
+ * already tied to someone else refuses the edit and writes nothing. The owner's uncredited edit
+ * ties no id, and is refused under an id whose content came in under other access.
  */
 export function appendLiveRoomEdit(
   storage: StorageContext,
@@ -151,6 +152,7 @@ export function appendLiveRoomEdit(
   const access = parseLiveRoomAuthority(input.authority);
   const authority = JSON.stringify(access);
   const identities = input.sender.map(liveAuthorIdentity);
+  const uncredited = access.principalKind === "owner" && !identities.length;
   // Nothing outside the room reads its edits before a save, which wakes everyone, so taking one
   // wakes no live host. A wake on every edit had each capture read its access again.
   return storage.quietTx(() => {
@@ -161,6 +163,11 @@ export function appendLiveRoomEdit(
           `SELECT author_snapshot_json FROM ${LIVE_AUTHOR_CLIENTS} WHERE ${DOCUMENT} AND client_id=?`,
         )
         .get(...params, clientId);
+      if (uncredited) {
+        if ((prior || inNote) && !sendersContent(storage, params, clientId, access))
+          return { kind: "refused" as const };
+        continue;
+      }
       if (!prior && inNote && !sendersContent(storage, params, clientId, access))
         return { kind: "refused" as const };
       if (!prior) bindings.push(clientId);
@@ -205,25 +212,37 @@ function sendersContent(
   clientId: number,
   access: LiveRoomAuthority,
 ): boolean {
-  const row = storage.db
+  let room = false;
+  for (const edit of storage.db
     .prepare(
-      `SELECT (SELECT MIN(j.principal_kind=? AND j.principal_id=? AND j.grant_id IS ?) FROM ${LIVE_JOURNAL_PROVENANCE} p
-          JOIN ${LIVE_JOURNAL_TABLE} j ON j.journal_cursor=p.journal_cursor
-          WHERE p.workspace_id=? AND p.main_version_id=? AND p.object_id=? AND p.lineage_claim_id=? AND p.client_id=?) AS own,
-        EXISTS(SELECT 1 FROM sync_relay_live_document_baseline_ranges b
-          WHERE b.workspace_id=? AND b.main_version_id=? AND b.object_id=? AND b.lineage_claim_id=? AND b.client_id=?) AS base`,
+      `SELECT e.update_bytes,a.authority_json FROM ${LIVE_ROOM_EDITS} e
+        LEFT JOIN ${LIVE_ROOM_EDIT_AUTHORITIES} a ON a.position=e.position WHERE ${DOCUMENT}`,
     )
-    .get(
-      access.principalKind,
-      access.principalId,
-      access.grantId,
-      ...params,
-      clientId,
-      ...params,
-      clientId,
-    );
+    .all(...params)) {
+    if (!Y.parseUpdateMeta(new Uint8Array(edit.update_bytes as Uint8Array)).from.has(clientId))
+      continue;
+    const taken =
+      edit.authority_json === null
+        ? null
+        : parseLiveRoomAuthority(JSON.parse(String(edit.authority_json)));
+    if (
+      taken?.principalKind !== access.principalKind ||
+      taken.principalId !== access.principalId ||
+      taken.grantId !== access.grantId
+    )
+      return false;
+    room = true;
+  }
+  const journal = journalContentAccess(storage, params, clientId, access);
+  if (journal === 0) return false;
+  if (journal === 1 || room) return true;
   return (
-    row?.own === 1 || (row?.own === null && row.base === 1 && access.principalKind === "owner")
+    access.principalKind === "owner" &&
+    storage.db
+      .prepare(
+        `SELECT 1 FROM sync_relay_live_document_baseline_ranges WHERE ${DOCUMENT} AND client_id=?`,
+      )
+      .get(...params, clientId) !== undefined
   );
 }
 
