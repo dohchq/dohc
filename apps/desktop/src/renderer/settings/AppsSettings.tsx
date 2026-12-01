@@ -355,13 +355,15 @@ function detectionDetails(
   if (app.confidence === "medium") {
     const hasPackage = app.packagePath !== null;
     const hasBuild = app.buildOutputs.length > 0 || app.configuredBuildOutput !== null;
-    const presentOutput = output && app.buildOutputs.includes(output) ? output : null;
+    const singleOutput =
+      app.buildOutputs.length === 1 &&
+      output &&
+      app.buildOutputs[0] === output &&
+      (!app.configuredBuildOutput || app.configuredBuildOutput === output)
+        ? output
+        : null;
     const signal =
-      hasPackage && !hasBuild
-        ? "package.json"
-        : !hasPackage && presentOutput
-          ? presentOutput
-          : null;
+      hasPackage && !hasBuild ? "package.json" : !hasPackage && singleOutput ? singleOutput : null;
     return { summary: signal ? `Medium confidence (${signal})` : "Medium confidence" };
   }
   const rootFiles = rootFileNames(app);

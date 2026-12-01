@@ -318,7 +318,14 @@ describe("SitePreviewPage", () => {
     };
     vi.stubGlobal("dohcDesktop", appViewBridge);
 
-    render(<SitePreviewPage workspaceId="ws-sites" siteRoot="report" variant="panel" />);
+    render(
+      <SitePreviewPage
+        workspaceId="ws-sites"
+        siteRoot="report"
+        variant="panel"
+        version={{ id: "release", name: "Release" }}
+      />,
+    );
 
     const review = await screen.findByTestId("app-view-review");
     const header = review.closest("header");
@@ -326,6 +333,9 @@ describe("SitePreviewPage", () => {
     expect(screen.getByRole("group", { name: "Open" }).parentElement?.className).toContain(
       "flex-wrap",
     );
+    const readOnly = screen.getByTestId("site-preview-read-only");
+    expect(readOnly.parentElement).toBe(header);
+    expect(readOnly.className).toContain("max-w-full");
     expect(screen.getByTestId("app-view-open-browser")).toBeTruthy();
     expect(screen.getByTestId("app-view-inspector-toggle")).toBeTruthy();
   });

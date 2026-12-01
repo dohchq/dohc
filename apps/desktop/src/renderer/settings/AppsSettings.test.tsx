@@ -222,7 +222,17 @@ describe("AppsSettings", () => {
       packagePath: "apps/pkg-with-config/package.json",
       sourceFiles: ["apps/pkg-with-config/dohc.json", "apps/pkg-with-config/package.json"],
     };
-    bridge.listSites.mockResolvedValueOnce({ sites: [titledStatic, mediumWithConfig] });
+    const multiBuild: SitePackageInfo = {
+      ...base,
+      root: "apps/multi-build",
+      title: "Multi Build",
+      kind: "static",
+      confidence: "medium",
+      entryPath: "apps/multi-build/build/index.html",
+      buildOutputs: ["build", "dist"],
+      sourceFiles: ["apps/multi-build/build/index.html", "apps/multi-build/dist/index.html"],
+    };
+    bridge.listSites.mockResolvedValueOnce({ sites: [titledStatic, mediumWithConfig, multiBuild] });
     renderApps();
 
     await user.click(await screen.findByRole("button", { name: "Titled Static" }));
@@ -234,6 +244,12 @@ describe("AppsSettings", () => {
     await user.click(await screen.findByRole("button", { name: "Package App" }));
     expect(screen.getByTestId("settings-app-detection").textContent).toBe(
       "DetectionMedium confidence (package.json)",
+    );
+
+    await user.click(screen.getByTestId("settings-app-back"));
+    await user.click(await screen.findByRole("button", { name: "Multi Build" }));
+    expect(screen.getByTestId("settings-app-detection").textContent).toBe(
+      "DetectionMedium confidence",
     );
   });
 

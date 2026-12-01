@@ -259,7 +259,7 @@ function statusLabel(row: LiveDocumentRow): string {
   if (row.reason === "session-host-diverged") return "Out of sync with server";
   if (row.reason === "live-document-without-lineage") return "Not started";
   if (row.reason === "live-document-too-large") return "Too large";
-  if (row.reason === "live-edit-unadmitted") return "Edit not synced yet";
+  if (row.reason === "live-edit-unadmitted") return "Edit not applied";
   if (row.reason === "conflict-parent-withheld") return "Cannot resume";
   if (row.reason === "live-history-over-budget") return "History too long";
   if (row.reason === "live-start-failing") return "Cannot start";
@@ -1080,8 +1080,8 @@ export function LiveDocumentsDialog({
                 !pendingStops.has(row.objectId) &&
                 !(busy?.kind === "stop" && busy.objectId === row.objectId) ? (
                   <p className="m-0 basis-full text-[12px] text-muted">
-                    An edit to this page has not finished syncing to the server. Resume live editing
-                    to try again.
+                    The server could not apply an edit to this page. Resume live editing to try
+                    again.
                   </p>
                 ) : null}
                 {row.reason === "conflict-parent-withheld" &&

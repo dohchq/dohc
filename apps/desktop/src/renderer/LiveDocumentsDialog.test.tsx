@@ -382,12 +382,12 @@ describe("LiveDocumentsDialog", () => {
       "Live editing stopped. 2 unsent edits remain on this computer. Resume live editing to try sending them. You can keep editing.",
     );
     const held =
-      "An edit to this page has not finished syncing to the server. Resume live editing to try again.";
+      "The server could not apply an edit to this page. Resume live editing to try again.";
     expect(screen.getAllByText(held)).toHaveLength(1);
     expect(screen.getByTestId("live-document-row-edited.md").textContent).toContain(held);
     for (const path of ["deferred.md", "edited.md"]) {
       const document = screen.getByTestId(`live-document-row-${path}`);
-      expect(document.children[1]?.textContent).toBe("Edit not synced yet");
+      expect(document.children[1]?.textContent).toBe("Edit not applied");
       expect(document.textContent!.split("Resume live editing to").length - 1).toBe(1);
     }
     // A deferred Stop has already run, so only the other row still offers Stop.
@@ -531,14 +531,14 @@ describe("LiveDocumentsDialog", () => {
       "Not started",
       "Too large",
       "Out of sync with server",
-      "Edit not synced yet",
+      "Edit not applied",
       "Cannot resume",
       "Stopped",
       "Stopped",
       "Moved to docs/new name.md",
     ]);
     const edited =
-      "An edit to this page has not finished syncing to the server. Resume live editing to try again.";
+      "The server could not apply an edit to this page. Resume live editing to try again.";
     expect(screen.getAllByText(edited)).toHaveLength(1);
     expect(screen.getByTestId("live-document-row-docs/edited.md").textContent).toContain(edited);
     expect(actions("docs/edited.md")).toEqual(["Resume live editing", "Stop live editing"]);
