@@ -34,6 +34,10 @@ export function engineNoteBodySequence(env: Env): string {
   return env.DOHC_ENGINE_NOTE_BODY_SEQUENCE ?? "1";
 }
 
+export function engineNewNoteBodySequence(env: Env): string {
+  return env.DOHC_ENGINE_NEW_NOTE_BODY_SEQUENCE ?? "1";
+}
+
 export function noteConversionOffered(
   env: Env,
   workspace: ConvertingWorkspace,

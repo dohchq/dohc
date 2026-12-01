@@ -129,6 +129,7 @@ export interface EngineDaemonClient extends MinimalDaemonClient {
 export interface EngineDaemonLifecycleOptions {
   readerConfig?: string;
   noteBodySequence?: string;
+  newNoteBodySequence?: string;
   privateOwnerHost?: {
     configPath: string;
     client: NonNullable<EngineClientSpawnOptions["privateLiveApplication"]>;
@@ -919,6 +920,9 @@ export class EngineDaemonLifecycle {
           ...(this.options.noteBodySequence === undefined
             ? {}
             : { DOHC_ENGINE_NOTE_BODY_SEQUENCE: this.options.noteBodySequence }),
+          ...(this.options.newNoteBodySequence === undefined
+            ? {}
+            : { DOHC_ENGINE_NEW_NOTE_BODY_SEQUENCE: this.options.newNoteBodySequence }),
         },
         command: this.options.command,
         cwd: dirname(this.options.command),

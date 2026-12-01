@@ -1,5 +1,5 @@
 import { installedReaderConfig } from "./installedReaderConfig";
-import { engineNoteBodySequence } from "./noteConversion";
+import { engineNewNoteBodySequence, engineNoteBodySequence } from "./noteConversion";
 import { catchUpFromJournal, OwnerJournalPending, type OwnerJournalRead } from "./ownerJournal";
 import {
   reconcileOwnerLiveStops,
@@ -1898,6 +1898,7 @@ export function createDesktopEngine<State extends EngineAuthorityState>(
       rustEngineDaemon = createRustEngineDaemon({
         readerConfig: installedReaderConfig(dependencies.resourcesBasePath()),
         noteBodySequence: engineNoteBodySequence(process.env),
+        newNoteBodySequence: engineNewNoteBodySequence(process.env),
         ...(ingress ? { privateOwnerHost: ingress } : {}),
         startupSmoke: startupSmoke.promise,
         // On Linux, Ctrl+C or a stop sent to dohc's process group reaches dohc
