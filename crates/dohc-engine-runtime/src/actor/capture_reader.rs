@@ -1,6 +1,8 @@
 use super::*;
+use crate::actor::HeldReader;
 use dohc_engine_collab::reader_resolver::{self, PreparedFold};
 use dohc_engine_files::materialize::{PublicationTarget, read_publication_target};
+use dohc_engine_sync::{NativeFoldRead, PreparedNativeFold};
 use rusqlite::OptionalExtension;
 use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
@@ -45,10 +47,22 @@ pub(super) fn file_matches(root: &std::path::Path, input: &CaptureIngest) -> boo
         if bytes == input.text.as_bytes())
 }
 
+#[derive(Default)]
+pub(super) struct PreparedFolds {
+    pub(super) reader: Vec<PreparedFold>,
+    pub(super) native: Vec<PreparedNativeFold>,
+}
+
+impl PreparedFolds {
+    pub(super) fn is_empty(&self) -> bool {
+        self.reader.is_empty() && self.native.is_empty()
+    }
+}
+
 pub(super) fn indexing(
     indexing: CaptureIndexing,
     root: PathBuf,
-    folds: Arc<Vec<PreparedFold>>,
+    folds: Arc<PreparedFolds>,
 ) -> CaptureIndexing {
     if folds.is_empty() {
         indexing
@@ -171,16 +185,80 @@ fn eligible(inputs: &[CaptureIngest]) -> Vec<CaptureIngest> {
         .collect()
 }
 
+fn fold_key_in(conn: &Connection, input: &CaptureIngest) -> Result<Option<DocKey>, RuntimeError> {
+    let hold = capture_file_holds::hold_in(conn, &input.workspace_id, &input.path)?;
+    // Capture refuses a note whose switch write is pending, so it gets no fold.
+    if hold.is_none()
+        && switch_placement_waits(
+            conn,
+            &input.workspace_id,
+            &input.path,
+            input.text.as_bytes(),
+        )?
+    {
+        return Ok(None);
+    }
+    let version = hold.map_or(input.version_id.clone(), |hold| hold.source_version_id);
+    let object: Option<(String, String)> = conn
+        .query_row(
+            "SELECT object_id,blob_sha256 FROM snapshots WHERE workspace_id=?1 AND version_id=?2 AND path=?3",
+            params![input.workspace_id, version, input.path],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .optional()
+        .map_err(StorageError::corrupt_public)?;
+    let Some((object, sha)) = object else {
+        return Ok(None);
+    };
+    if sha == dohc_engine_storage::hex_sha256(input.text.as_bytes()) {
+        return Ok(None);
+    }
+    Ok(Some(DocKey::new(&input.workspace_id, version, object)?))
+}
+
+fn prepare_native(actor: &ActorHandle, inputs: &[CaptureIngest]) -> Vec<PreparedNativeFold> {
+    let Ok(store) = HeldReader::open(actor.location()) else {
+        return Vec::new();
+    };
+    inputs
+        .iter()
+        .filter_map(|input| {
+            let read = store
+                .read_with(|conn| {
+                    let Some(key) = fold_key_in(conn, input)? else {
+                        return Ok::<_, RuntimeError>(None);
+                    };
+                    Ok(PreparedNativeFold::read_in(
+                        conn,
+                        &key,
+                        &input.path,
+                        &input.text,
+                    )?)
+                })
+                .ok()
+                .flatten()?;
+            #[cfg(test)]
+            tests::before_native_fold(actor);
+            NativeFoldRead::fold(read)
+        })
+        .collect()
+}
+
 pub(super) async fn prepare(
     actor: &ActorHandle,
     inputs: Arc<[CaptureIngest]>,
     root: &std::path::Path,
     deadline: &mut Option<std::time::Instant>,
-) -> Arc<Vec<PreparedFold>> {
-    if !reader_ready(actor) {
-        return Arc::new(Vec::new());
-    }
-    prepare_eligible(actor, eligible(&inputs), root, deadline).await
+) -> Arc<PreparedFolds> {
+    let reader = if reader_ready(actor) {
+        prepare_eligible(actor, eligible(&inputs), root, deadline).await
+    } else {
+        Vec::new()
+    };
+    Arc::new(PreparedFolds {
+        reader,
+        native: Vec::new(),
+    })
 }
 
 async fn prepare_eligible(
@@ -188,40 +266,43 @@ async fn prepare_eligible(
     eligible: Vec<CaptureIngest>,
     root: &std::path::Path,
     deadline: &mut Option<std::time::Instant>,
-) -> Arc<Vec<PreparedFold>> {
+) -> Vec<PreparedFold> {
     if eligible.is_empty() {
-        return Arc::new(Vec::new());
+        return Vec::new();
     }
     let deadline = *deadline
         .get_or_insert_with(|| std::time::Instant::now() + std::time::Duration::from_secs(5));
-    let Ok((resolver, preparations)) = actor.run(move |store, cache| {
-        let resolver = cache.reader_resolver.clone();
-        let mut preparations = Vec::new();
-        if resolver.is_some() {
-            for input in eligible {
-                let preparation = store.read_with(|conn| {
-                    let hold = capture_file_holds::hold_in(conn, &input.workspace_id, &input.path)?;
-                    // Capture refuses a note whose switch write is pending, so the reader skips it.
-                    if hold.is_none()
-                        && switch_placement_waits(conn, &input.workspace_id, &input.path, input.text.as_bytes())?
-                    {
-                        return Ok(None);
+    let Ok((resolver, preparations)) = actor
+        .run(move |store, cache| {
+            let resolver = cache.reader_resolver.clone();
+            let mut preparations = Vec::new();
+            if resolver.is_some() {
+                for input in eligible {
+                    let preparation = store
+                        .read_with(|conn| {
+                            let Some(key) = fold_key_in(conn, &input)? else {
+                                return Ok::<_, RuntimeError>(None);
+                            };
+                            Ok(reader_resolver::prepare_fold(
+                                conn,
+                                &key,
+                                &input.path,
+                                &input.text,
+                            )?)
+                        })
+                        .ok()
+                        .flatten();
+                    if let Some(preparation) = preparation {
+                        preparations.push((preparation, input));
                     }
-                    let version = hold.map_or(input.version_id.clone(), |hold| hold.source_version_id);
-                    let object: Option<(String, String)> = conn.query_row(
-                        "SELECT object_id,blob_sha256 FROM snapshots WHERE workspace_id=?1 AND version_id=?2 AND path=?3",
-                        params![input.workspace_id, version, input.path], |row| Ok((row.get(0)?, row.get(1)?)))
-                        .optional().map_err(StorageError::corrupt_public)?;
-                    let Some((object, sha)) = object else { return Ok::<_, RuntimeError>(None) };
-                    if sha == dohc_engine_storage::hex_sha256(input.text.as_bytes()) { return Ok(None); }
-                    let key = DocKey::new(&input.workspace_id, version, object)?;
-                    Ok(reader_resolver::prepare_fold(conn, &key, &input.path, &input.text)?)
-                }).ok().flatten();
-                if let Some(preparation) = preparation { preparations.push((preparation, input)); }
+                }
             }
-        }
-        Ok((resolver, preparations))
-    }).await else { return Arc::new(Vec::new()); };
+            Ok((resolver, preparations))
+        })
+        .await
+    else {
+        return Vec::new();
+    };
     let mut folds = Vec::new();
     // A reader that answered a note here is alive; missing the deadline after
     // that means the batch ran out of time.
@@ -250,7 +331,7 @@ async fn prepare_eligible(
     }
     #[cfg(test)]
     let _ = tests::after_prepare(actor, root).await;
-    Arc::new(folds)
+    folds
 }
 
 pub(super) fn prepare_blocking(
@@ -258,20 +339,32 @@ pub(super) fn prepare_blocking(
     inputs: Arc<[CaptureIngest]>,
     root: &std::path::Path,
     deadline: &mut Option<std::time::Instant>,
-) -> Arc<Vec<PreparedFold>> {
+) -> Arc<PreparedFolds> {
+    Arc::new(PreparedFolds {
+        native: prepare_native(actor, &inputs),
+        reader: prepare_reader_blocking(actor, &inputs, root, deadline),
+    })
+}
+
+fn prepare_reader_blocking(
+    actor: &ActorHandle,
+    inputs: &[CaptureIngest],
+    root: &std::path::Path,
+    deadline: &mut Option<std::time::Instant>,
+) -> Vec<PreparedFold> {
     if !reader_ready(actor) {
-        return Arc::new(Vec::new());
+        return Vec::new();
     }
-    let eligible = eligible(&inputs);
+    let eligible = eligible(inputs);
     if eligible.is_empty() {
-        return Arc::new(Vec::new());
+        return Vec::new();
     }
     // The capture worker is outside Tokio. The actor's writer never enters this runtime.
     let Ok(runtime) = tokio::runtime::Builder::new_current_thread()
         .enable_time()
         .build()
     else {
-        return Arc::new(Vec::new());
+        return Vec::new();
     };
     runtime.block_on(prepare_eligible(actor, eligible, root, deadline))
 }

@@ -848,28 +848,88 @@ fn elsewhere(doc: &Ydoc) -> Ydoc {
 }
 
 fn fold(doc: &Ydoc, kind: ContentKind, file: &str) -> Vec<u8> {
-    doc.rewrite_content_to_markdown_for_fold(kind, file)
-        .expect(file)
+    doc.fold_outside_save_derived(kind, file, None).expect(file)
+}
+
+fn in_format(two: bool, markdown: &str) -> Ydoc {
+    let doc = Ydoc::wire();
+    if two {
+        let meta = doc.doc.get_or_insert_map(ROOT_META);
+        meta.insert(&mut doc.doc.transact_mut(), "schemaVersion", 2.0);
+    }
+    doc.rewrite_content_to_markdown_for_fold(ContentKind::Richdoc, markdown)
+        .expect(markdown);
+    assert_eq!(doc.note_schema_version(), if two { 2 } else { 1 });
+    doc
+}
+
+fn taken_in_twice(base: &Ydoc, kind: ContentKind, saved: &str, settled: Option<&str>) -> Vec<u8> {
+    let (here, there) = (elsewhere(base), elsewhere(base));
+    let mine = here
+        .fold_outside_save_derived(kind, saved, settled)
+        .expect(saved);
+    let theirs = there
+        .fold_outside_save_derived(kind, saved, settled)
+        .expect(saved);
+    assert_eq!(mine, theirs, "{saved:?}");
+    assert_eq!(writers(&mine).len(), 1, "{saved:?}");
+    here.apply(&theirs).expect("their fold");
+    there.apply(&mine).expect("my fold");
+    assert_eq!(here.encode_full_state(), there.encode_full_state());
+    let read = here.project(kind).unwrap().content;
+    let read = if kind == ContentKind::Richdoc {
+        here.settled_markdown_source(&read, || Ok::<_, ()>(settled.map(str::to_owned)))
+            .unwrap()
+            .unwrap_or(read)
+    } else {
+        read
+    };
+    assert_eq!(read, saved);
+    mine
 }
 
 #[test]
 fn two_computers_that_take_in_the_same_outside_save_write_it_once() {
-    for (kind, before, saved) in [
-        (ContentKind::Richdoc, note(20, ""), note(20, " Edited.")),
-        (
-            ContentKind::Plaintext,
-            "one\ntwo\n".to_owned(),
-            "one\nthree\n".to_owned(),
-        ),
-    ] {
-        let base = Ydoc::wire();
-        fold(&base, kind, &before);
-        let (here, there) = (elsewhere(&base), elsewhere(&base));
-        let (mine, theirs) = (fold(&here, kind, &saved), fold(&there, kind, &saved));
-        assert_eq!(mine, theirs, "{kind:?}");
-        here.apply(&theirs).expect("their fold");
-        assert_eq!(here.project(kind).unwrap().content, saved, "{kind:?}");
+    for two in [false, true] {
+        let run = || {
+            for blocks in [20, 5000] {
+                let base = in_format(two, &note(blocks, ""));
+                if blocks > 20 {
+                    assert!(
+                        base.encode_full_state().len() > 256 * 1024,
+                        "{blocks} blocks"
+                    );
+                }
+                taken_in_twice(&base, ContentKind::Richdoc, &note(blocks, " Edited."), None);
+            }
+        };
+        if two {
+            reading_body_sequence_here(run);
+        } else {
+            run();
+        }
     }
+    let base = Ydoc::wire();
+    fold(&base, ContentKind::Plaintext, "one\ntwo\n");
+    taken_in_twice(&base, ContentKind::Plaintext, "one\nthree\n", None);
+}
+
+#[test]
+fn two_computers_write_a_save_the_note_reads_differently_or_only_its_frontmatter_once() {
+    let base = folded("Before.\n");
+    let starred = taken_in_twice(&base, ContentKind::Richdoc, "* * *\n\nfollowing\n", None);
+    let underscored = taken_in_twice(&base, ContentKind::Richdoc, "_ _ _\n\nfollowing\n", None);
+    assert_ne!(writers(&starred), writers(&underscored));
+    let settled = "---\nstatus: open\n---\n- parent\n  - child\n";
+    let base = Ydoc::wire();
+    base.rewrite_content_to_markdown(ContentKind::Richdoc, settled)
+        .unwrap();
+    let saved = settled.replace("open", "done");
+    assert!(matches!(
+        elsewhere(&base).fold_outside_save_derived(ContentKind::Richdoc, &saved, None),
+        Err(CollabError::MarkdownNotRepresentable)
+    ));
+    taken_in_twice(&base, ContentKind::Richdoc, &saved, Some(settled));
 }
 
 #[test]
@@ -906,13 +966,55 @@ fn different_outside_saves_onto_one_note_never_share_a_writer() {
 }
 
 #[test]
-fn a_note_too_large_to_fold_twice_takes_an_outside_save_under_its_own_client() {
-    for (blocks, derived) in [(2000, true), (3000, false)] {
-        let doc = elsewhere(&folded(&note(blocks, "")));
-        let saved = note(blocks, " Edited.");
-        let update = fold(&doc, ContentKind::Richdoc, &saved);
+fn two_notes_that_differ_only_in_what_they_deleted_get_different_writers() {
+    let base = folded(&note(20, ""));
+    let deleted = |at: u32| {
+        let typist = Ydoc::with_client_id(77);
+        typist.apply(&base.encode_full_state()).unwrap();
+        let text = typist.richdoc_block_text(1).unwrap();
+        {
+            let mut txn = typist.doc.transact_mut();
+            text.insert(&mut txn, 0, "aa");
+        }
+        text.remove_range(&mut typist.doc.transact_mut(), at, 1);
+        elsewhere(&typist)
+    };
+    let (first, second) = (deleted(0), deleted(1));
+    assert_eq!(first.encode_state_vector(), second.encode_state_vector());
+    assert_ne!(first.encode_delete_set(), second.encode_delete_set());
+    let saved =
+        first
+            .project_richdoc()
+            .unwrap()
+            .replacen("Paragraph 12 says", "Paragraph 12 now says", 1);
+    assert_eq!(
+        second.project_richdoc().unwrap(),
+        first.project_richdoc().unwrap()
+    );
+    assert_ne!(
+        writers(&fold(&first, ContentKind::Richdoc, &saved)),
+        writers(&fold(&second, ContentKind::Richdoc, &saved))
+    );
+}
+
+#[test]
+fn a_note_waiting_on_an_update_or_holding_the_placeholder_writes_a_save_under_its_own_client() {
+    let base = folded(&note(20, ""));
+    let saved = note(20, " Edited.");
+    let typist = elsewhere(&base);
+    typist.richdoc_append_paragraph("First.");
+    let second = typist.richdoc_append_paragraph("Second.");
+    let waiting = elsewhere(&base);
+    waiting.apply(&second).unwrap();
+    assert!(waiting.has_pending_dependencies());
+    let placeholder = Ydoc::with_client_id(FOLD_PLACEHOLDER_CLIENT);
+    placeholder.apply(&base.encode_full_state()).unwrap();
+    let holding = elsewhere(&base);
+    holding
+        .apply(&placeholder.richdoc_append_paragraph("Typed under the placeholder."))
+        .unwrap();
+    for doc in [waiting, holding] {
         let own = vec![doc.doc.client_id().get()];
-        assert_eq!(writers(&update) != own, derived, "{blocks} blocks");
-        assert_eq!(doc.project_richdoc().unwrap(), saved, "{blocks} blocks");
+        assert_eq!(writers(&fold(&doc, ContentKind::Richdoc, &saved)), own);
     }
 }

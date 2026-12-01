@@ -366,7 +366,6 @@ fn schema_version_client_id(key: &crate::DocKey) -> u32 {
 }
 
 const FOLD_PLACEHOLDER_CLIENT: u64 = 4_428_881_043_807_150;
-const DERIVED_FOLD_MAX_STATE_BYTES: usize = 256 * 1024;
 
 fn fold_client_id(vector: &[u8], deletes: &[u8], placeholder: &[u8]) -> u64 {
     let mut hash = Sha256::new();
@@ -1888,47 +1887,80 @@ impl Ydoc {
 
     /// Rewrite a file fold, refusing nested items and quote-depth overflow
     /// before mutation. A new fold invalidates the previous exact-source witness.
-    ///
-    /// The fold is written under a client derived from the note's state and
-    /// the fold itself, so two computers that fold the same file onto the same
-    /// note write the same items, and their copies merge as one. Deriving it
-    /// folds twice, so a note above `DERIVED_FOLD_MAX_STATE_BYTES` folds once
-    /// under its own client.
     pub fn rewrite_content_to_markdown_for_fold(
         &self,
         content_kind: ContentKind,
         markdown: &str,
     ) -> Result<Vec<u8>, CollabError> {
-        let state = self.encode_full_state();
+        self.rewrite_content_to_markdown_checked::<true>(
+            content_kind,
+            markdown,
+            MarkdownReading::Projection,
+            FileFold::Strict,
+        )
+    }
+
+    /// The whole update an outside save writes onto this note, under the
+    /// note's own client: the body fold, or only the frontmatter when the body
+    /// cannot fold and `settled` holds the saved body, then the exact source
+    /// when the note reads the save differently. The caller still proves the
+    /// result projects as the save.
+    pub fn fold_outside_save(
+        &self,
+        content_kind: ContentKind,
+        markdown: &str,
+        settled: Option<&str>,
+    ) -> Result<Vec<u8>, CollabError> {
+        fn body(markdown: &str) -> &str {
+            dohc_engine_domain::collections::markdown_frontmatter_json_with_body(markdown)
+                .map_or(markdown, |(_, body)| body)
+        }
+        let update = match self.rewrite_content_to_markdown_for_fold(content_kind, markdown) {
+            Err(CollabError::MarkdownNotRepresentable)
+                if content_kind == ContentKind::Richdoc
+                    && settled.is_some_and(|settled| body(settled) == body(markdown)) =>
+            {
+                return self.replace_frontmatter_for_fold(markdown);
+            }
+            update => update?,
+        };
+        if content_kind != ContentKind::Richdoc || self.project_richdoc()? == markdown {
+            return Ok(update);
+        }
+        let source = self.preserve_folded_markdown_source(markdown)?;
+        merge_updates(&[update, source])
+    }
+
+    /// `fold_outside_save` under a client derived from the note's state and
+    /// the update itself, so two computers that take in the same save onto the
+    /// same note write the same items, and their copies merge as one. It folds
+    /// twice, so a large note runs it off the workspace writer.
+    pub fn fold_outside_save_derived(
+        &self,
+        content_kind: ContentKind,
+        markdown: &str,
+        settled: Option<&str>,
+    ) -> Result<Vec<u8>, CollabError> {
         let own = self.doc.client_id().get();
         let vector = self.state_vector();
         let free = |client: u64| client != own && vector.get(&yrs::ClientID::new(client)) == 0;
-        if state.len() > DERIVED_FOLD_MAX_STATE_BYTES
-            || self.has_pending_dependencies()
-            || !free(FOLD_PLACEHOLDER_CLIENT)
-        {
-            return self.rewrite_content_to_markdown_checked::<true>(
-                content_kind,
-                markdown,
-                MarkdownReading::Projection,
-                FileFold::Strict,
-            );
+        if self.has_pending_dependencies() || !free(FOLD_PLACEHOLDER_CLIENT) {
+            return self.fold_outside_save(content_kind, markdown, settled);
         }
+        let state = self.encode_full_state();
         let fold = |client: u64| {
-            self.staged_under(client, &state)?.rewrite_in_place::<true>(
-                content_kind,
-                markdown,
-                MarkdownReading::Projection,
-                FileFold::Strict,
-            )
+            self.staged_under(client, &state)?
+                .fold_outside_save(content_kind, markdown, settled)
         };
-        let placeholder = fold(FOLD_PLACEHOLDER_CLIENT)?;
         let derived = fold_client_id(
             &self.encode_state_vector(),
             &self.encode_delete_set(),
-            &placeholder,
+            &fold(FOLD_PLACEHOLDER_CLIENT)?,
         );
-        let update = fold(if free(derived) { derived } else { own })?;
+        if !free(derived) {
+            return self.fold_outside_save(content_kind, markdown, settled);
+        }
+        let update = fold(derived)?;
         self.apply(&update)?;
         Ok(update)
     }
@@ -1992,7 +2024,7 @@ impl Ydoc {
     pub fn replace_frontmatter_for_fold(&self, markdown: &str) -> Result<Vec<u8>, CollabError> {
         self.refuse_a_newer_format()?;
         let (frontmatter, _, _) = split_markdown_frontmatter(markdown);
-        self.stage_source_preserving_edit_bounded(markdown, None, false, false, |staged| {
+        self.stage_own_source_edit(markdown, false, |staged| {
             let map = staged.doc.get_or_insert_map(ROOT_FRONTMATTER);
             let meta = staged.doc.get_or_insert_map(ROOT_META);
             let format_two = staged.body_sequence_roots().is_some();
@@ -2416,7 +2448,7 @@ impl Ydoc {
     /// Bind a non-canonical file fold to its exact source. The caller has
     /// already rewritten the body and must append both deltas together.
     pub fn preserve_folded_markdown_source(&self, markdown: &str) -> Result<Vec<u8>, CollabError> {
-        self.stage_source_preserving_edit(markdown, |_| Ok(()))
+        self.stage_own_source_edit(markdown, true, |_| Ok(()))
     }
 
     /// Clear a converted source without changing document content or its private tail.
@@ -2680,6 +2712,43 @@ impl Ydoc {
         reader_edit: bool,
         edit: impl FnOnce(&Ydoc) -> Result<(), CollabError>,
     ) -> Result<Vec<u8>, CollabError> {
+        self.stage_source_preserving_edit_under(
+            Ydoc::wire(),
+            markdown,
+            budget,
+            retain_matching_source,
+            reader_edit,
+            edit,
+        )
+    }
+
+    fn stage_own_source_edit(
+        &self,
+        markdown: &str,
+        retain_matching_source: bool,
+        edit: impl FnOnce(&Ydoc) -> Result<(), CollabError>,
+    ) -> Result<Vec<u8>, CollabError> {
+        let mut staged = Ydoc::with_client_id(self.doc.client_id().get());
+        staged.reads_body_sequence = self.reads_body_sequence;
+        self.stage_source_preserving_edit_under(
+            staged,
+            markdown,
+            None,
+            retain_matching_source,
+            false,
+            edit,
+        )
+    }
+
+    fn stage_source_preserving_edit_under(
+        &self,
+        staged: Ydoc,
+        markdown: &str,
+        budget: Option<usize>,
+        retain_matching_source: bool,
+        reader_edit: bool,
+        edit: impl FnOnce(&Ydoc) -> Result<(), CollabError>,
+    ) -> Result<Vec<u8>, CollabError> {
         if self.has_reader_source() && retain_matching_source && !reader_edit {
             return Err(CollabError::MarkdownReaderUnavailable);
         }
@@ -2691,7 +2760,6 @@ impl Ydoc {
         }
 
         let before = self.doc.transact().state_vector();
-        let staged = Ydoc::wire();
         let capacity_error = || CollabError::ConfiguredByteBudgetExceeded;
         let encoder_error = |remaining: usize| {
             if remaining < crate::limits::MAX_YDOC_UPDATE_BYTES {
