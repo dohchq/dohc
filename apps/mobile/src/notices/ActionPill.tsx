@@ -24,7 +24,7 @@ export function ActionPill({
   const theme = useTheme();
   const disabled = off || busy;
   const ink = disabled ? theme.subtle : destructive ? theme.danger : theme.ink;
-  const border = disabled ? theme.line : destructive ? theme.danger : theme.outline;
+  const border = !disabled && destructive ? theme.danger : theme.outline;
   return (
     <Pressable
       accessibilityRole="button"

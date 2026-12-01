@@ -21,16 +21,6 @@ const decorative = {
 export const cardPressFill = (theme: Theme) =>
   theme.raised === theme.panel2 ? theme.line : theme.panel2;
 
-function flattenChildren(children: ReactNode): ReactNode[] {
-  const items: ReactNode[] = [];
-  for (const child of Children.toArray(children)) {
-    if (isValidElement<{ children?: ReactNode }>(child) && child.type === Fragment)
-      items.push(...flattenChildren(child.props.children));
-    else items.push(child);
-  }
-  return items;
-}
-
 export function SettingsGroup(props: {
   title?: string;
   subtitle?: string;
@@ -39,7 +29,7 @@ export function SettingsGroup(props: {
   children: ReactNode;
 }) {
   const theme = useTheme();
-  const items = flattenChildren(props.children);
+  const items = Children.toArray(props.children);
   if (items.length === 0) return null;
   const inset = props.inset ?? 16;
   return (
@@ -159,7 +149,7 @@ export function SettingsRow(props: {
           <Text style={[styles.detail, { color: theme.muted }]}>{props.detail}</Text>
         ) : null}
         {props.secondDetail ? (
-          <Text style={[styles.secondDetail, { color: theme.subtle }]}>{props.secondDetail}</Text>
+          <Text style={[styles.secondDetail, { color: theme.muted }]}>{props.secondDetail}</Text>
         ) : null}
       </View>
       {props.trailing}
@@ -241,9 +231,10 @@ const styles = StyleSheet.create({
   secondDetail: { fontSize: 13, lineHeight: 18 },
   badge: {
     minWidth: 22,
-    height: 22,
-    borderRadius: 11,
+    minHeight: 22,
+    borderRadius: 999,
     paddingHorizontal: 7,
+    paddingVertical: 2,
     alignItems: "center",
     justifyContent: "center",
   },

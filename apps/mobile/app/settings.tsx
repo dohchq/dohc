@@ -119,15 +119,7 @@ function SettingsScreen() {
         <SettingsRow
           lead={<SettingsIconWell icon={Globe} />}
           title={accountWords.server}
-          trailing={
-            <Text
-              style={[styles.serverValue, { color: theme.muted }]}
-              numberOfLines={1}
-              ellipsizeMode="middle"
-            >
-              {server}
-            </Text>
-          }
+          detail={server}
         />
       </SettingsGroup>
 
@@ -151,18 +143,15 @@ function SettingsScreen() {
           title={accountWords.agents}
           onPress={() => router.push("/settings-agents")}
         />
-      </SettingsGroup>
-
-      {phoneWrites ? (
-        <SettingsGroup inset={58}>
+        {phoneWrites ? (
           <SettingsLinkRow
             icon={Inbox}
             title={chatWords.messagesOnPhone}
             badge={waiting > 0 ? waiting : undefined}
             onPress={() => router.push("/outbox")}
           />
-        </SettingsGroup>
-      ) : null}
+        ) : null}
+      </SettingsGroup>
 
       <View style={styles.signOutGroup}>
         {signOutFailed ? (
@@ -410,7 +399,6 @@ const styles = StyleSheet.create({
   profileText: { flex: 1, gap: 2 },
   profileName: { fontSize: 20, lineHeight: 25, fontWeight: "600" },
   profileEmail: { fontSize: 15, lineHeight: 20 },
-  serverValue: { fontSize: 15, flexShrink: 1, maxWidth: "60%" },
   splitSection: { gap: 12 },
   sectionHeading: { fontSize: 13, fontWeight: "600", paddingHorizontal: 16, marginBottom: -4 },
   workspaceMark: {
