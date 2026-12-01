@@ -3,9 +3,7 @@ use dohc_engine_collab::owner_outbox::publication::{
     PublicationContentKind, PublicationProof, contains_in,
 };
 
-/// A note with `saves` large accepted saves at even cursors, each settled.
-/// Returns it with the blob bytes one rebuild of its history reads.
-fn large_note(saves: i64) -> (Fixture, usize) {
+fn settled_saves_and_rebuild_bytes(saves: i64) -> (Fixture, usize) {
     let mut f = fixture(true);
     bootstrap(&mut f, false).unwrap();
     let mut rebuild = f.bytes.len();
@@ -62,7 +60,7 @@ fn charge(f: &Fixture, kind: PublicationContentKind, digest: &str) -> usize {
 
 #[test]
 fn a_page_of_saves_above_one_rebuild_publishes_in_full() {
-    let (f, rebuild) = large_note(4);
+    let (f, rebuild) = settled_saves_and_rebuild_bytes(4);
     let queued = operations(&f.store);
     let count = |kind: &str| queued.iter().filter(|op| op.op_kind == kind).count();
     assert_eq!((count("ydoc.update"), count("moment.append")), (5, 4));
@@ -73,7 +71,7 @@ fn a_page_of_saves_above_one_rebuild_publishes_in_full() {
 #[test]
 fn the_charge_for_one_save_stays_flat_as_the_history_grows() {
     let charges = |saves| {
-        let (f, _) = large_note(saves);
+        let (f, _) = settled_saves_and_rebuild_bytes(saves);
         let update = last(&f, "ydoc.update");
         let moment = last(&f, "moment.append");
         (
@@ -94,7 +92,7 @@ fn the_charge_for_one_save_stays_flat_as_the_history_grows() {
 
 #[test]
 fn a_save_outside_the_accepted_history_stays_held() {
-    let (mut f, _) = large_note(2);
+    let (mut f, _) = settled_saves_and_rebuild_bytes(2);
     let update = last(&f, "ydoc.update");
     let moment = last(&f, "moment.append");
     assert!(published(&f, &update) && published(&f, &moment));
@@ -161,7 +159,7 @@ fn a_save_outside_the_accepted_history_stays_held() {
 
 #[test]
 fn a_restore_checkpoint_keeps_its_saves_held() {
-    let (mut f, _) = large_note(2);
+    let (mut f, _) = settled_saves_and_rebuild_bytes(2);
     let update = last(&f, "ydoc.update");
     let moment = last(&f, "moment.append");
     assert!(published(&f, &update) && published(&f, &moment));
@@ -187,7 +185,7 @@ fn a_restore_checkpoint_keeps_its_saves_held() {
 
 #[test]
 fn the_save_a_checkpoint_ends_on_is_proven_by_its_record() {
-    let (mut f, rebuild) = large_note(2);
+    let (mut f, rebuild) = settled_saves_and_rebuild_bytes(2);
     let update = last(&f, "ydoc.update");
     f.store
         .write_with(&NoFaults, |tx| {
@@ -203,6 +201,31 @@ fn the_save_a_checkpoint_ends_on_is_proven_by_its_record() {
         .unwrap();
     let prefix =
         crate::owner_publication_prefix(&f.store, "ws", std::slice::from_ref(&update), rebuild / 4)
+            .unwrap();
+    assert_eq!(prefix.allowed_ops, 1, "{prefix:?}");
+}
+
+#[test]
+fn a_second_reference_to_a_rebuilt_note_reuses_the_rebuild() {
+    let (mut f, _) = settled_saves_and_rebuild_bytes(2);
+    let mut moment = last(&f, "moment.append");
+    let after = moment.payload["payloadAfterBlobSha256"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    f.store
+        .write_with(&NoFaults, |tx| {
+            tx.execute(
+                "UPDATE live_device_settlements SET markdown_digest=?2 WHERE markdown_digest=?1",
+                params![after, "f".repeat(64)],
+            )
+            .map_err(SyncError::persist)
+        })
+        .unwrap();
+    let rebuild = charge(&f, PublicationContentKind::Projection, &after);
+    moment.payload["payloadBeforeBlobSha256"] = json!(after);
+    let prefix =
+        crate::owner_publication_prefix(&f.store, "ws", std::slice::from_ref(&moment), rebuild + 1)
             .unwrap();
     assert_eq!(prefix.allowed_ops, 1, "{prefix:?}");
 }
