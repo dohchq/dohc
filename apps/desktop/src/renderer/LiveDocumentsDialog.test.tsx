@@ -405,6 +405,25 @@ describe("LiveDocumentsDialog", () => {
     );
     expect(actions("stopping.md")).toEqual([]);
   });
+  it("shows a Stop that finished while the list was loading more", async () => {
+    const h = harness();
+    const more = deferred<LiveDocumentPage>();
+    h.load.mockResolvedValueOnce(
+      page([row("stopping.md", { status: "retired", stopped: true, stopping: true })], "next"),
+    );
+    h.load.mockReturnValueOnce(more.promise);
+    h.load.mockResolvedValue(page([row("stopping.md", { status: "retired", stopped: true })]));
+    const view = render(<LiveDocumentsDialog workspaceId="ws" {...h} stopsFinished={0} />);
+    fireEvent.click(await screen.findByTestId("live-documents-more"));
+    view.rerender(<LiveDocumentsDialog workspaceId="ws" {...h} stopsFinished={1} />);
+    await act(async () => more.resolve(page([row("b.md")])));
+    await vi.waitFor(() =>
+      expect(screen.getByTestId("live-document-row-stopping.md").children[1]?.textContent).not.toBe(
+        "Stopping",
+      ),
+    );
+    expect(h.load).toHaveBeenLastCalledWith("ws", undefined);
+  });
   it("reports a Stop with no answer through Notices by its error name, with its title and document, and keeps its retry available", async () => {
     const h = harness();
     h.load.mockResolvedValue(page([row("a.md")]));

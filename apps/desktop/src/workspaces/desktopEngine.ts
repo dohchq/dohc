@@ -578,7 +578,6 @@ export function createDesktopEngine<State extends EngineAuthorityState>(
     signal?: AbortSignal,
     journal?: OwnerJournalRead,
   ) {
-    let behind: unknown;
     if (journal) {
       const request = { id: 0, workspace: workspaceHandle, deadlineMs: 30_000 };
       const stop = (await client.ownerYDocStopList(request, signal)).find((row) =>
@@ -595,7 +594,7 @@ export function createDesktopEngine<State extends EngineAuthorityState>(
           through: acceptedCursor,
         }).catch((error: unknown) => {
           if (signal?.aborted) throw error;
-          behind = error;
+          console.error("[desktop] owner journal catch-up failed:", binding.objectId, error);
         });
     }
     // Only the queue of the generation this release takes. If the engine refuses
@@ -655,8 +654,16 @@ export function createDesktopEngine<State extends EngineAuthorityState>(
       { acceptedCursor, ...(keptSnapshot === undefined ? {} : { keptSnapshot }) },
       signal,
     );
-    // A release that waits leaves the edits in their queue, whose row hides the record until it ends.
-    if (released.state !== "released") throw behind ?? new OwnerJournalPending();
+    // A release that waits leaves the edits in their queue, whose row speaks for them.
+    if (released.state !== "released") {
+      if (kept && keptSnapshot !== undefined)
+        await dependencies.ownerLiveReleases.remove(workspaceId, binding.objectId, {
+          binding,
+          headDeliveryId: kept.headDeliveryId,
+          snapshot: keptSnapshot,
+        });
+      throw new OwnerJournalPending();
+    }
     // A written file ends the record of the edits this release took.
     if (released.materialized === true)
       await dependencies.ownerLiveReleases.written(workspaceId, binding.objectId, {
@@ -1265,6 +1272,8 @@ export function createDesktopEngine<State extends EngineAuthorityState>(
                               row.document.objectId,
                               row.document.currentPath,
                             );
+                            if (ownerStopFailures.get(workspaceId)?.delete(row.document.objectId))
+                              notifyRenderer({ workspaceId });
                           },
                         });
                         if (released)

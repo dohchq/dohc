@@ -752,7 +752,9 @@ export function LiveDocumentsDialog({
   }, [workspaceId]);
 
   useEffect(() => {
-    if (stopsFinished) perform({ kind: "reload" });
+    if (!stopsFinished) return;
+    if (running.current) pendingRetry.current ??= () => (perform({ kind: "reload" }), true);
+    else perform({ kind: "reload" });
   }, [stopsFinished]);
 
   useLayoutEffect(() => {

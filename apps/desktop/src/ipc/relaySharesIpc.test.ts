@@ -370,8 +370,6 @@ describe("sync before live hosting", () => {
 });
 
 describe("owner live document enrollment", () => {
-  // Proves: a deferred Stop offers Resume on a document whose server copy
-  // is missing an owner edit, or whose history is too long to check, since a
   it("lists a Stop the server answered as stopping on this computer", async () => {
     const h = harness();
     const binding = {
@@ -401,10 +399,9 @@ describe("owner live document enrollment", () => {
             documents: [{ path: "edited.md", objectId: "object", status: "unavailable" }],
           },
     );
-    const listed = await h.invoke(relayShareOperations.listOwnerLiveDocuments.channel, {
-      workspaceId,
-    });
-    expect(listed.documents).toEqual([expect.objectContaining({ stopping: true })]);
+    await expect(
+      h.invoke(relayShareOperations.listOwnerLiveDocuments.channel, { workspaceId }),
+    ).resolves.toMatchObject({ documents: [expect.objectContaining({ stopping: true })] });
   });
   const refusal = {
     shareId: "share",
@@ -805,11 +802,7 @@ describe("owner live document enrollment", () => {
 
   describe("edits the server refused", () => {
     const released =
-      (
-        deferred?: { unsentEdits: number; editable: boolean },
-        materialized = true,
-        requested: "requested" | "released" = "requested",
-      ) =>
+      (materialized = true, requested: "requested" | "released" = "requested") =>
       async (...[, action, path]: Parameters<Dependencies["ownerLiveStop"]>) =>
         action === "request"
           ? {
@@ -842,7 +835,6 @@ describe("owner live document enrollment", () => {
                 restoreFenceGeneration: 0,
               },
               materialized,
-              ...(deferred ? { deferred } : {}),
             };
 
     it("writes the file again from the unwritten release alone, and never starts a new Stop", async () => {
@@ -850,7 +842,7 @@ describe("owner live document enrollment", () => {
       h.unwrittenOwnerLiveReleases.mockResolvedValue([
         { objectId: "object", path: "old name.md", retry: true },
       ]);
-      const settled = await released(undefined, true)(h.workspace, "release", "live.md");
+      const settled = await released(true)(h.workspace, "release", "live.md");
       h.retryOwnerLiveRelease
         .mockResolvedValueOnce(settled)
         .mockResolvedValueOnce({ ...settled!, materialized: false })
