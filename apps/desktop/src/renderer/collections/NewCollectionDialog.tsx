@@ -71,14 +71,10 @@ type DocumentDraftRow = {
 };
 
 type FieldErrorTarget = FieldDraftTarget | "default";
-type FieldErrorMap = Partial<Record<FieldErrorTarget, string>>;
-type FormErrors = {
-  name?: string;
-  fields: Record<string, FieldErrorMap>;
-  form?: string;
-};
-
-const EMPTY_ERRORS: FormErrors = { fields: {} };
+type DialogError =
+  | { scope: "name"; message: string }
+  | { scope: "form"; message: string }
+  | { scope: "field"; rowId: string; target: FieldErrorTarget; message: string };
 
 const newDataDraft = (name = ""): DataDraft => ({
   id: makeDraftId(),
@@ -135,7 +131,7 @@ function ruleSummary(draft: DataDraft, today: Date): string {
     if (draft.type === "checkbox") label = draft.defaultText === "true" ? "Checked" : "Unchecked";
     else if (draft.type === "date") {
       const parsed = parseDateInput(draft.defaultText, today, { allowRelative: false });
-      if (parsed) label = formatCalendarDate(parsed);
+      label = parsed ? formatCalendarDate(parsed) : "";
     } else if (
       draft.type === "select" &&
       !parseOptionsText(draft.options).includes(draft.defaultText)
@@ -188,10 +184,7 @@ function typedField(draft: DataDraft, today: Date): TransactionalFieldDraft {
   return field;
 }
 
-function routeDatasetContractError(
-  cause: unknown,
-  drafts: readonly DataDraft[],
-): { errors: FormErrors; focusKey: string | null } {
+function routeDatasetContractError(cause: unknown, drafts: readonly DataDraft[]): DialogError {
   const raw = cause instanceof Error ? cause.message : "";
   if (/dataset\.(?:name|schemaPath|operationsPath)\b/u.test(raw)) {
     const message = /128-byte/u.test(raw)
@@ -201,7 +194,7 @@ function routeDatasetContractError(
         : /control characters/u.test(raw)
           ? "Remove control characters from the Collection name."
           : "Use a folder inside this workspace, with no leading /, //, .., or .dohc.";
-    return { errors: { name: message, fields: {} }, focusKey: "collection-name" };
+    return { scope: "name", message };
   }
   const match = /tables\[0\]\.fields\[(\d+)\]\.(name|options|default)\b/u.exec(raw);
   const draft = match ? drafts[Number(match[1]) - 1] : undefined;
@@ -224,17 +217,11 @@ function routeDatasetContractError(
               : draft.type === "url"
                 ? "Enter an http:// or https:// URL."
                 : "Enter a valid default value for this field.";
-    return {
-      errors: { fields: { [draft.id]: { [target]: message } } },
-      focusKey: `${draft.id}:${target}`,
-    };
+    return { scope: "field", rowId: draft.id, target, message };
   }
   return {
-    errors: {
-      fields: {},
-      form: "dohc could not validate this Collection. Check the name and fields.",
-    },
-    focusKey: null,
+    scope: "form",
+    message: "dohc could not validate this Collection. Check the name and fields.",
   };
 }
 
@@ -244,7 +231,7 @@ function DataFieldDraftRow({
   index,
   today,
   disabled,
-  errors,
+  error,
   onChange,
   onClearError,
   onControlRef,
@@ -254,13 +241,14 @@ function DataFieldDraftRow({
   index: number;
   today: Date;
   disabled: boolean;
-  errors?: FieldErrorMap;
+  error?: { target: FieldErrorTarget; message: string };
   onChange: (patch: Partial<DataDraft>) => void;
-  onClearError: (targets: readonly FieldErrorTarget[]) => void;
+  onClearError: () => void;
   onControlRef: (target: FieldErrorTarget, element: HTMLElement | null) => void;
 }) {
   const fieldLabel = draft.name.trim() || `field ${index + 1}`;
   const rulesId = `${idPrefix}-rules`;
+  const summaryId = `${idPrefix}-rules-summary`;
   const summary = ruleSummary(draft, today);
   const selectOptions = draft.type === "select" ? parseOptionsText(draft.options) : [];
   const selectedDefault = selectOptions.includes(draft.defaultText) ? draft.defaultText : "";
@@ -268,6 +256,10 @@ function DataFieldDraftRow({
     draft.type === "date" && draft.hasDefault
       ? parseDateInput(draft.defaultText, today, { allowRelative: false })
       : null;
+  const errorFor = (target: FieldErrorTarget) => (error?.target === target ? error.message : null);
+  const nameError = errorFor("name");
+  const optionsError = errorFor("options");
+  const defaultError = errorFor("default");
 
   return (
     <div className="flex flex-col gap-2">
@@ -277,13 +269,13 @@ function DataFieldDraftRow({
           aria-label="Field name"
           placeholder="Field name"
           disabled={disabled}
-          aria-invalid={errors?.name ? true : undefined}
-          aria-describedby={errors?.name ? `${idPrefix}-name-error` : undefined}
+          aria-invalid={nameError ? true : undefined}
+          aria-describedby={nameError ? `${idPrefix}-name-error` : undefined}
           className={`${inputClass} min-w-0 flex-1`}
           value={draft.name}
           onChange={(event) => {
             onChange({ name: event.target.value });
-            onClearError(["name"]);
+            if (nameError) onClearError();
           }}
         />
         <select
@@ -298,7 +290,7 @@ function DataFieldDraftRow({
               hasDefault: false,
               defaultText: "",
             });
-            onClearError(["options", "default"]);
+            if (optionsError || defaultError) onClearError();
           }}
         >
           {dataTypes.map(([type, label]) => (
@@ -308,7 +300,7 @@ function DataFieldDraftRow({
           ))}
         </select>
       </div>
-      {errors?.name ? <FieldError id={`${idPrefix}-name-error`}>{errors.name}</FieldError> : null}
+      {nameError ? <FieldError id={`${idPrefix}-name-error`}>{nameError}</FieldError> : null}
       {draft.type === "select" || draft.type === "multi-select" ? (
         <div className="flex flex-col gap-1">
           <input
@@ -317,24 +309,16 @@ function DataFieldDraftRow({
             placeholder="Todo, Doing, Done"
             className={inputClass}
             disabled={disabled}
-            aria-invalid={errors?.options ? true : undefined}
-            aria-describedby={errors?.options ? `${idPrefix}-options-error` : undefined}
+            aria-invalid={optionsError ? true : undefined}
+            aria-describedby={optionsError ? `${idPrefix}-options-error` : undefined}
             value={draft.options}
             onChange={(event) => {
-              const nextOptions = event.target.value;
-              const clearedDefault =
-                draft.type === "select" &&
-                draft.defaultText !== "" &&
-                !parseOptionsText(nextOptions).includes(draft.defaultText);
-              onChange({
-                options: nextOptions,
-                ...(clearedDefault ? { defaultText: "" } : {}),
-              });
-              onClearError(["options", "default"]);
+              onChange({ options: event.target.value });
+              if (optionsError || defaultError) onClearError();
             }}
           />
-          {errors?.options ? (
-            <FieldError id={`${idPrefix}-options-error`}>{errors.options}</FieldError>
+          {optionsError ? (
+            <FieldError id={`${idPrefix}-options-error`}>{optionsError}</FieldError>
           ) : null}
         </div>
       ) : null}
@@ -343,6 +327,7 @@ function DataFieldDraftRow({
         aria-expanded={draft.rulesOpen}
         aria-controls={rulesId}
         aria-label={`Rules for ${fieldLabel}`}
+        aria-describedby={summary ? summaryId : undefined}
         disabled={disabled}
         onClick={() => onChange({ rulesOpen: !draft.rulesOpen })}
         className="inline-flex h-6 max-w-full items-center gap-1 self-start rounded-md px-1 text-[12px] text-muted transition-colors duration-75 hover:bg-hover hover:text-ink disabled:text-subtle"
@@ -353,7 +338,11 @@ function DataFieldDraftRow({
           <ChevronRight size={12} strokeWidth={1.9} aria-hidden className="shrink-0" />
         )}
         <span className="shrink-0">Rules</span>
-        {summary ? <span className="truncate text-ink">{summary}</span> : null}
+        {summary ? (
+          <span id={summaryId} className="truncate text-ink">
+            {summary}
+          </span>
+        ) : null}
       </button>
       {draft.rulesOpen ? (
         <div id={rulesId} className="flex flex-col gap-2 pl-4">
@@ -389,7 +378,7 @@ function DataFieldDraftRow({
                   checked={draft.hasDefault}
                   onChange={(event) => {
                     onChange({ hasDefault: event.target.checked });
-                    onClearError(["default"]);
+                    if (defaultError) onClearError();
                   }}
                 />
                 Default value
@@ -402,14 +391,14 @@ function DataFieldDraftRow({
                 <select
                   ref={(element) => onControlRef("default", element)}
                   aria-label={`Default ${draft.name}`}
-                  aria-invalid={errors?.default ? true : undefined}
-                  aria-describedby={errors?.default ? `${idPrefix}-default-error` : undefined}
+                  aria-invalid={defaultError ? true : undefined}
+                  aria-describedby={defaultError ? `${idPrefix}-default-error` : undefined}
                   className={selectClass}
                   disabled={disabled}
                   value={draft.type === "checkbox" ? draft.defaultText || "false" : selectedDefault}
                   onChange={(event) => {
                     onChange({ defaultText: event.target.value });
-                    onClearError(["default"]);
+                    if (defaultError) onClearError();
                   }}
                 >
                   {draft.type === "checkbox" ? (
@@ -432,8 +421,8 @@ function DataFieldDraftRow({
                 <input
                   ref={(element) => onControlRef("default", element)}
                   aria-label={`Default ${draft.name}`}
-                  aria-invalid={errors?.default ? true : undefined}
-                  aria-describedby={errors?.default ? `${idPrefix}-default-error` : undefined}
+                  aria-invalid={defaultError ? true : undefined}
+                  aria-describedby={defaultError ? `${idPrefix}-default-error` : undefined}
                   type={draft.type === "number" ? "number" : "text"}
                   step={draft.type === "number" ? "any" : undefined}
                   placeholder={
@@ -448,12 +437,12 @@ function DataFieldDraftRow({
                   value={draft.defaultText}
                   onChange={(event) => {
                     onChange({ defaultText: event.target.value });
-                    onClearError(["default"]);
+                    if (defaultError) onClearError();
                   }}
                 />
               )}
-              {errors?.default ? (
-                <FieldError id={`${idPrefix}-default-error`}>{errors.default}</FieldError>
+              {defaultError ? (
+                <FieldError id={`${idPrefix}-default-error`}>{defaultError}</FieldError>
               ) : parsedDateDefault ? (
                 <p className="m-0 text-[12px] text-muted">
                   New records start on{" "}
@@ -494,8 +483,7 @@ function ScopedNewCollectionDialog(props: NewCollectionDialogProps) {
     newDocumentDraft("Name"),
   ]);
   const [relationTargets, setRelationTargets] = useState<string[]>([]);
-  const [errors, setErrors] = useState<FormErrors>(EMPTY_ERRORS);
-  const [focusRequest, setFocusRequest] = useState<{ key: string; seq: number } | null>(null);
+  const [error, setError] = useState<DialogError | null>(null);
   const [pending, setPending] = useState(false);
   const id = useId();
   const controls = useRef<Record<string, HTMLElement | null>>({});
@@ -516,9 +504,10 @@ function ScopedNewCollectionDialog(props: NewCollectionDialogProps) {
     controls.current["collection-name"]?.focus();
   }, []);
   useEffect(() => {
-    if (!focusRequest) return;
-    controls.current[focusRequest.key]?.focus();
-  }, [focusRequest]);
+    if (!error || error.scope === "form") return;
+    const key = error.scope === "name" ? "collection-name" : `${error.rowId}:${error.target}`;
+    controls.current[key]?.focus();
+  }, [error]);
   useEffect(() => {
     if (kind !== "document") return;
     let stale = false;
@@ -533,31 +522,14 @@ function ScopedNewCollectionDialog(props: NewCollectionDialogProps) {
     };
   }, [kind, props.workspaceId]);
 
-  const requestFocus = (key: string | null) => {
-    if (!key) return;
-    setFocusRequest((current) => ({ key, seq: (current?.seq ?? 0) + 1 }));
-  };
-
-  const clearNameError = () =>
-    setErrors((current) =>
-      current.name || current.form ? { ...current, name: undefined, form: undefined } : current,
-    );
-
-  const clearFieldError = (rowId: string, targets?: readonly FieldErrorTarget[]) =>
-    setErrors((current) => {
-      const existing = current.fields[rowId];
-      if (!existing && !current.form) return current;
-      const fields = { ...current.fields };
-      if (!targets || !existing) {
-        delete fields[rowId];
-      } else {
-        const nextRow: FieldErrorMap = { ...existing };
-        for (const target of targets) delete nextRow[target];
-        if (Object.keys(nextRow).length === 0) delete fields[rowId];
-        else fields[rowId] = nextRow;
-      }
-      return { ...current, fields, form: undefined };
-    });
+  function failValidation(next: DialogError) {
+    if (next.scope === "field" && next.target === "default") {
+      setDrafts((current) =>
+        current.map((entry) => (entry.id === next.rowId ? { ...entry, rulesOpen: true } : entry)),
+      );
+    }
+    setError(next);
+  }
 
   async function create(
     captured?: { definition: DatasetDefinition } | { folder: string; schema: CollectionSchema },
@@ -566,50 +538,38 @@ function ScopedNewCollectionDialog(props: NewCollectionDialogProps) {
     let plan = captured;
     if (!plan) {
       const folder = name.trim().replace(/\/+$/, "");
-      const nextErrors: FormErrors = { fields: {} };
-      let firstInvalid: string | null = null;
-      const setFieldError = (rowId: string, target: FieldErrorTarget, message: string) => {
-        nextErrors.fields[rowId] = { ...nextErrors.fields[rowId], [target]: message };
-        if (firstInvalid === null) firstInvalid = `${rowId}:${target}`;
-      };
-
       const platform = window.dohcDesktop?.platform ?? "";
-      if (!folder) {
-        nextErrors.name = "Give the Collection a name.";
-        firstInvalid = "collection-name";
-      } else {
-        const artifacts =
-          kind === "document"
-            ? [`${folder}/${COLLECTION_SCHEMA_FILENAME}`]
-            : [`${folder}/schema.sql`, `${folder}/operations.js`];
-        let pathError = workspaceDestinationError(folder, platform);
-        for (const artifact of artifacts) {
-          if (pathError) break;
-          pathError = workspaceDestinationError(artifact, platform);
-        }
-        if (!pathError) {
-          const checked = validateUserWritePath(artifacts[0]!);
-          if (!checked.ok || (kind === "transactional" && checked.normalized !== artifacts[0])) {
-            pathError = "Use a folder inside this workspace, with no leading /, //, .., or .dohc.";
-          }
-        }
-        if (pathError) {
-          nextErrors.name = pathError;
-          firstInvalid = "collection-name";
+      if (!folder) return failValidation({ scope: "name", message: "Give the Collection a name." });
+      const artifacts =
+        kind === "document"
+          ? [`${folder}/${COLLECTION_SCHEMA_FILENAME}`]
+          : [`${folder}/schema.sql`, `${folder}/operations.js`];
+      let pathError = workspaceDestinationError(folder, platform);
+      for (const artifact of artifacts) {
+        if (pathError) break;
+        pathError = workspaceDestinationError(artifact, platform);
+      }
+      if (!pathError) {
+        const checked = validateUserWritePath(artifacts[0]!);
+        if (!checked.ok || (kind === "transactional" && checked.normalized !== artifacts[0])) {
+          pathError = "Use a folder inside this workspace, with no leading /, //, .., or .dohc.";
         }
       }
+      if (pathError) return failValidation({ scope: "name", message: pathError });
 
       const names: string[] = [];
       if (kind === "document") {
         for (const row of documentDrafts) {
           const issue = fieldDraftIssue(row.draft, names);
-          if (issue) setFieldError(row.id, issue.target, issue.message);
-          else names.push(row.draft.name.trim());
-        }
-        if (firstInvalid !== null) {
-          setErrors(nextErrors);
-          requestFocus(firstInvalid);
-          return;
+          if (issue) {
+            return failValidation({
+              scope: "field",
+              rowId: row.id,
+              target: issue.target,
+              message: issue.message,
+            });
+          }
+          names.push(row.draft.name.trim());
         }
         plan = {
           folder,
@@ -621,7 +581,6 @@ function ScopedNewCollectionDialog(props: NewCollectionDialogProps) {
           },
         };
       } else {
-        const expandRows = new Set<string>();
         for (const draft of drafts) {
           const issue = fieldDraftIssue(
             {
@@ -633,34 +592,31 @@ function ScopedNewCollectionDialog(props: NewCollectionDialogProps) {
             names,
           );
           if (issue) {
-            setFieldError(draft.id, issue.target, issue.message);
-          } else if (draft.name.trim() === "Record ID") {
-            setFieldError(
-              draft.id,
-              "name",
-              'The name "Record ID" is reserved. Choose another name.',
-            );
-          } else {
-            names.push(draft.name.trim());
+            return failValidation({
+              scope: "field",
+              rowId: draft.id,
+              target: issue.target,
+              message: issue.message,
+            });
           }
-          const fieldLabel = draft.name.trim() || "this field";
-          const defaultIssue = defaultValueIssue(draft, fieldLabel, today);
+          if (draft.name.trim() === "Record ID") {
+            return failValidation({
+              scope: "field",
+              rowId: draft.id,
+              target: "name",
+              message: 'The name "Record ID" is reserved. Choose another name.',
+            });
+          }
+          const defaultIssue = defaultValueIssue(draft, draft.name.trim() || "this field", today);
           if (defaultIssue) {
-            setFieldError(draft.id, "default", defaultIssue);
-            expandRows.add(draft.id);
+            return failValidation({
+              scope: "field",
+              rowId: draft.id,
+              target: "default",
+              message: defaultIssue,
+            });
           }
-        }
-        if (firstInvalid !== null) {
-          if (expandRows.size > 0) {
-            setDrafts((current) =>
-              current.map((entry) =>
-                expandRows.has(entry.id) ? { ...entry, rulesOpen: true } : entry,
-              ),
-            );
-          }
-          setErrors(nextErrors);
-          requestFocus(firstInvalid);
-          return;
+          names.push(draft.name.trim());
         }
         const definition = datasetDefinitionFromDrafts({
           name: folder.split("/").at(-1)!,
@@ -671,20 +627,7 @@ function ScopedNewCollectionDialog(props: NewCollectionDialogProps) {
         try {
           parseDatasetDefinition(definition);
         } catch (cause) {
-          const routed = routeDatasetContractError(cause, drafts);
-          const defaultFailed = Object.entries(routed.errors.fields)
-            .filter(([, row]) => Boolean(row.default))
-            .map(([rowId]) => rowId);
-          if (defaultFailed.length > 0) {
-            setDrafts((current) =>
-              current.map((entry) =>
-                defaultFailed.includes(entry.id) ? { ...entry, rulesOpen: true } : entry,
-              ),
-            );
-          }
-          setErrors(routed.errors);
-          requestFocus(routed.focusKey);
-          return;
+          return failValidation(routeDatasetContractError(cause, drafts));
         }
         plan = { definition };
       }
@@ -692,7 +635,7 @@ function ScopedNewCollectionDialog(props: NewCollectionDialogProps) {
     const retryPlan = plan;
     creating.current = true;
     setPending(true);
-    setErrors(EMPTY_ERRORS);
+    setError(null);
     try {
       if ("definition" in plan) {
         const result = await bridge().dataset({
@@ -740,7 +683,7 @@ function ScopedNewCollectionDialog(props: NewCollectionDialogProps) {
     );
 
   const removeRow = (rowId: string) => {
-    clearFieldError(rowId);
+    if (error?.scope === "field" && error.rowId === rowId) setError(null);
     if (kind === "document") {
       setDocumentDrafts((current) => current.filter((entry) => entry.id !== rowId));
     } else {
@@ -748,6 +691,7 @@ function ScopedNewCollectionDialog(props: NewCollectionDialogProps) {
     }
   };
 
+  const nameError = error?.scope === "name" ? error.message : null;
   const nameErrorId = `${id}-name-error`;
 
   return (
@@ -786,7 +730,7 @@ function ScopedNewCollectionDialog(props: NewCollectionDialogProps) {
                           aria-describedby={descId}
                           onChange={() => {
                             setKind(option.value);
-                            setErrors(EMPTY_ERRORS);
+                            setError(null);
                           }}
                         />
                         <span className="flex flex-col gap-1">
@@ -811,21 +755,21 @@ function ScopedNewCollectionDialog(props: NewCollectionDialogProps) {
                 ref={(element) => setControlRef("collection-name", element)}
                 id={`${id}-name`}
                 aria-label="Collection name"
-                aria-invalid={errors.name ? true : undefined}
-                aria-describedby={errors.name ? nameErrorId : undefined}
+                aria-invalid={nameError ? true : undefined}
+                aria-describedby={nameError ? nameErrorId : undefined}
                 placeholder="Trip itinerary"
                 value={name}
                 disabled={pending}
                 className={inputClass}
                 onChange={(event) => {
                   setName(event.target.value);
-                  clearNameError();
+                  if (nameError || error?.scope === "form") setError(null);
                 }}
                 onKeyDown={(event) => {
                   if (event.key === "Enter" && !isComposingKey(event)) void create();
                 }}
               />
-              {errors.name ? <FieldError id={nameErrorId}>{errors.name}</FieldError> : null}
+              {nameError ? <FieldError id={nameErrorId}>{nameError}</FieldError> : null}
             </div>
             <SectionLabel>Fields</SectionLabel>
             {kind === "document"
@@ -840,7 +784,13 @@ function ScopedNewCollectionDialog(props: NewCollectionDialogProps) {
                         disabled={pending}
                         relationTargets={relationTargets}
                         idPrefix={`${id}-${row.id}`}
-                        errors={errors.fields[row.id]}
+                        errors={
+                          error?.scope === "field" &&
+                          error.rowId === row.id &&
+                          error.target !== "default"
+                            ? { [error.target]: error.message }
+                            : undefined
+                        }
                         onControlRef={(target, element) =>
                           setControlRef(`${row.id}:${target}`, element)
                         }
@@ -850,7 +800,7 @@ function ScopedNewCollectionDialog(props: NewCollectionDialogProps) {
                               item.id === row.id ? { ...item, draft: next } : item,
                             ),
                           );
-                          clearFieldError(row.id);
+                          if (error?.scope === "field" && error.rowId === row.id) setError(null);
                         }}
                       />
                     </div>
@@ -876,9 +826,13 @@ function ScopedNewCollectionDialog(props: NewCollectionDialogProps) {
                         index={index}
                         today={today}
                         disabled={pending}
-                        errors={errors.fields[draft.id]}
+                        error={
+                          error?.scope === "field" && error.rowId === draft.id
+                            ? { target: error.target, message: error.message }
+                            : undefined
+                        }
                         onChange={(patch) => changeDraft(draft.id, patch)}
-                        onClearError={(targets) => clearFieldError(draft.id, targets)}
+                        onClearError={() => setError(null)}
                         onControlRef={(target, element) =>
                           setControlRef(`${draft.id}:${target}`, element)
                         }
@@ -916,7 +870,9 @@ function ScopedNewCollectionDialog(props: NewCollectionDialogProps) {
           />
         </div>
         <div className="flex shrink-0 flex-col gap-3 border-t border-line px-6 py-4">
-          {errors.form ? <FieldError id="new-collection-error">{errors.form}</FieldError> : null}
+          {error?.scope === "form" ? (
+            <FieldError id="new-collection-error">{error.message}</FieldError>
+          ) : null}
           <div className="flex justify-end gap-2">
             <SecondaryButton disabled={pending} onClick={props.onClose}>
               Cancel

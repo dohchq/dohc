@@ -48,6 +48,8 @@ describe("parseDateInput", () => {
     expect(iso("Jan 5")).toBe("2027-01-05");
     expect(iso("1/5")).toBe("2027-01-05");
     expect(iso("Jan 5 2026")).toBe("2026-01-05");
+    expect(iso("Feb 29")).toBe("2028-02-29");
+    expect(iso("2/29")).toBe("2028-02-29");
     expect(iso("Feb 29 2026")).toBeNull();
     expect(iso("2/30")).toBeNull();
     expect(iso("13/5")).toBeNull();

@@ -68,9 +68,12 @@ function resolveMonthDay(
   base: Date,
 ): Date | null {
   if (yearText !== undefined) return makeCalendarDate(Number(yearText), month, dayOfMonth);
-  const thisYear = makeCalendarDate(base.getFullYear(), month, dayOfMonth);
-  if (thisYear !== null && thisYear >= base) return thisYear;
-  return makeCalendarDate(base.getFullYear() + 1, month, dayOfMonth);
+  const startYear = base.getFullYear();
+  for (let offset = 0; offset <= 8; offset += 1) {
+    const candidate = makeCalendarDate(startYear + offset, month, dayOfMonth);
+    if (candidate !== null && candidate >= base) return candidate;
+  }
+  return null;
 }
 
 function boundedAddDays(base: Date, delta: number): Date | null {

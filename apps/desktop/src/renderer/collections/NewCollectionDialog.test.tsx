@@ -83,6 +83,9 @@ describe("NewCollectionDialog", () => {
     fireEvent.click(nameRules);
     expect(screen.queryByLabelText("Require Name")).toBeNull();
     expect(nameRules.textContent).toContain("Required, Unique");
+    const summaryId = nameRules.getAttribute("aria-describedby");
+    expect(summaryId).toBeTruthy();
+    expect(document.getElementById(summaryId!)?.textContent).toBe("Required, Unique");
 
     fireEvent.click(screen.getByText("Add field"));
     fireEvent.change(screen.getAllByLabelText("Field name")[1]!, { target: { value: "Status" } });
@@ -165,6 +168,16 @@ describe("NewCollectionDialog", () => {
     fireEvent.click(screen.getByLabelText("Default for Status"));
     const statusDefault = screen.getByLabelText("Default Status") as HTMLSelectElement;
     fireEvent.change(statusDefault, { target: { value: "New" } });
+    // Temporarily disturbing Options shows unset, and restoring the option restores the selection.
+    fireEvent.change(screen.getByLabelText("Options"), {
+      target: { value: "In progress New, Done" },
+    });
+    expect(statusDefault.value).toBe("");
+    fireEvent.change(screen.getByLabelText("Options"), {
+      target: { value: "In progress, New, Done" },
+    });
+    expect(statusDefault.value).toBe("New");
+    // Removing the option leaves it visibly unset and flags Default Status on submit.
     fireEvent.change(screen.getByLabelText("Options"), { target: { value: "Done" } });
     expect(statusDefault.value).toBe("");
     fireEvent.click(screen.getByTestId("new-collection-create"));
@@ -172,7 +185,8 @@ describe("NewCollectionDialog", () => {
     expect(screen.getByRole("alert").id).toBe(statusDefault.getAttribute("aria-describedby"));
     fireEvent.change(statusDefault, { target: { value: "Done" } });
 
-    // Date default rejects relative words like "today" and resolves natural calendar dates to YYYY-MM-DD.
+    // Date default rejects relative words like "today" (without showing "Default: today" in summary)
+    // and resolves natural calendar dates to YYYY-MM-DD.
     fireEvent.click(screen.getByText("Add field"));
     fireEvent.change(screen.getAllByLabelText("Field name")[2]!, { target: { value: "Due" } });
     fireEvent.change(screen.getAllByLabelText("Field type")[2]!, { target: { value: "date" } });
@@ -180,6 +194,9 @@ describe("NewCollectionDialog", () => {
     fireEvent.click(screen.getByLabelText("Default for Due"));
     const dueDefault = screen.getByLabelText("Default Due") as HTMLInputElement;
     fireEvent.change(dueDefault, { target: { value: "today" } });
+    expect(screen.getByRole("button", { name: "Rules for Due" }).textContent).not.toContain(
+      "today",
+    );
     fireEvent.click(screen.getByTestId("new-collection-create"));
     expect(dueDefault.getAttribute("aria-invalid")).toBe("true");
     expect(screen.getByRole("alert").textContent).toContain("fixed");
