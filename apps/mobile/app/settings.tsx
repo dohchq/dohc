@@ -32,6 +32,7 @@ import {
   SettingsSwitch,
 } from "../src/settings/SettingsChrome";
 import { launchTimings, type LaunchStep } from "../src/startup";
+import { useLineClamp } from "../src/textScale";
 import { markColor, useTheme } from "../src/theme";
 import { ripple, TOUCH } from "../src/touch";
 import { EmptyLine, HoldRow } from "../src/workspace/ListStates";
@@ -49,6 +50,7 @@ function SettingsScreen() {
   const { account, outbox, captureQueue, workspaces, reloadWorkspaces, setShowOnPhone, alerts } =
     useAccount();
   const displayName = accountDisplayNameOf(useAccountName(signIn));
+  const singleLine = useLineClamp(1);
   const initial = [...(displayName ?? signIn.email)][0]?.toUpperCase() ?? "";
   const server = serverName(signIn.origin);
   const router = useRouter();
@@ -100,7 +102,7 @@ function SettingsScreen() {
           <View style={styles.profileText}>
             <Text
               style={[styles.profileName, { color: theme.ink }]}
-              numberOfLines={1}
+              numberOfLines={singleLine}
               ellipsizeMode={displayName ? "tail" : "middle"}
             >
               {displayName ?? signIn.email}
@@ -108,7 +110,7 @@ function SettingsScreen() {
             {displayName ? (
               <Text
                 style={[styles.profileEmail, { color: theme.muted }]}
-                numberOfLines={1}
+                numberOfLines={singleLine}
                 ellipsizeMode="middle"
               >
                 {signIn.email}
@@ -153,28 +155,22 @@ function SettingsScreen() {
         ) : null}
       </SettingsGroup>
 
-      <View style={styles.signOutGroup}>
-        {signOutFailed ? (
-          <SettingsGroup>
-            <SettingsProblem text={signOutFailed} onRetry={leave} />
-          </SettingsGroup>
-        ) : null}
-        <SettingsGroup>
-          <Pressable
-            accessibilityRole="button"
-            android_ripple={ripple(theme)}
-            onPress={() => void signOut()}
-            style={({ pressed }) => [
-              styles.signOut,
-              pressed && Platform.OS === "ios" ? { backgroundColor: pressedFill } : null,
-            ]}
-          >
-            <Text style={[styles.signOutLabel, { color: theme.danger }]}>
-              {accountWords.signOut}
-            </Text>
-          </Pressable>
-        </SettingsGroup>
-      </View>
+      <SettingsGroup>
+        {signOutFailed ? <SettingsProblem text={signOutFailed} onRetry={leave} /> : null}
+        <Pressable
+          accessibilityRole="button"
+          android_ripple={ripple(theme)}
+          onPress={() => void signOut()}
+          style={({ pressed }) => [
+            styles.signOut,
+            pressed && Platform.OS === "ios" ? { backgroundColor: pressedFill } : null,
+          ]}
+        >
+          <Text style={[styles.signOutLabel, { color: theme.danger }]}>
+            {accountWords.signOut}
+          </Text>
+        </Pressable>
+      </SettingsGroup>
 
       {launchTimings ? (
         <SettingsGroup title="Launch">
@@ -184,11 +180,7 @@ function SettingsScreen() {
               <SettingsRow
                 key={step}
                 title={mark?.from ? `${title} (${mark.from})` : title}
-                trailing={
-                  <Text style={[styles.metric, { color: theme.muted }]}>
-                    {`${mark?.ms ?? "-"} ms`}
-                  </Text>
-                }
+                detail={`${mark?.ms ?? "-"} ms`}
               />
             );
           })}
@@ -209,75 +201,67 @@ function SettingsScreen() {
   );
 }
 
-function WorkspacesSection({
-  workspaces,
-  server,
-  onRetry,
-  onChange,
-}: {
+type WorkspacesProps = {
   workspaces: WorkspaceList;
   server: string;
   onRetry(): void;
   onChange(workspaceId: string, showOnPhone: boolean): void;
-}) {
-  const theme = useTheme();
-  if (workspaces.status === "loading")
+};
+
+function WorkspacesSection({ workspaces, server, onRetry, onChange }: WorkspacesProps) {
+  if (workspaces.status !== "ready")
     return (
       <SettingsGroup title={accountWords.showOnPhone}>
-        <HoldRow />
-      </SettingsGroup>
-    );
-  if (workspaces.status === "failed")
-    return (
-      <SettingsGroup title={accountWords.showOnPhone}>
-        <SettingsProblem
-          text={accountWords.problem(workspaces.problem, server)}
-          onRetry={onRetry}
-        />
+        {workspaces.status === "loading" ? (
+          <View style={settingsStyles.holdSlot}>
+            <HoldRow />
+          </View>
+        ) : (
+          <SettingsProblem
+            text={accountWords.problem(workspaces.problem, server)}
+            onRetry={onRetry}
+          />
+        )}
       </SettingsGroup>
     );
   const problem = workspaces.problem ? (
-    <SettingsProblem text={accountWords.problem(workspaces.problem, server)} onRetry={onRetry} />
+    <SettingsGroup>
+      <SettingsProblem text={accountWords.problem(workspaces.problem, server)} onRetry={onRetry} />
+    </SettingsGroup>
   ) : null;
   if (workspaces.workspaces.length === 0)
     return (
-      <SettingsGroup title={accountWords.showOnPhone}>
+      <>
         {problem}
-        <EmptyLine text={accountWords.noWorkspaces(server)} />
-      </SettingsGroup>
-    );
-  const groups = workspaceGroups(workspaces.workspaces);
-  const rows = (list: readonly AccountWorkspace[]) =>
-    list.map((workspace) => (
-      <ShowOnPhoneRow
-        key={workspace.workspaceId}
-        workspace={workspace}
-        pending={workspaces.pending.has(workspace.workspaceId)}
-        onChange={onChange}
-      />
-    ));
-  if (groups.shared.length === 0)
-    return (
-      <SettingsGroup title={accountWords.showOnPhone} inset={60}>
-        {problem}
-        {rows(groups.own)}
-      </SettingsGroup>
-    );
-  return (
-    <View style={styles.splitSection}>
-      <Text style={[styles.sectionHeading, { color: theme.muted }]} accessibilityRole="header">
-        {accountWords.showOnPhone}
-      </Text>
-      {problem ? <SettingsGroup>{problem}</SettingsGroup> : null}
-      {groups.own.length > 0 ? (
-        <SettingsGroup subtitle={accountWords.yourWorkspaces} inset={60}>
-          {rows(groups.own)}
+        <SettingsGroup title={accountWords.showOnPhone}>
+          <EmptyLine text={accountWords.noWorkspaces(server)} />
         </SettingsGroup>
-      ) : null}
-      <SettingsGroup subtitle={accountWords.sharedWithYou} inset={60}>
-        {rows(groups.shared)}
-      </SettingsGroup>
-    </View>
+      </>
+    );
+  const { own, shared } = workspaceGroups(workspaces.workspaces);
+  const sections: readonly (readonly [string, readonly AccountWorkspace[]])[] =
+    shared.length === 0
+      ? [[accountWords.showOnPhone, own]]
+      : [
+          [accountWords.yourWorkspaces, own],
+          [accountWords.sharedWithYou, shared],
+        ];
+  return (
+    <>
+      {problem}
+      {sections.map(([title, list]) => (
+        <SettingsGroup key={title} title={title} inset={60}>
+          {list.map((workspace) => (
+            <ShowOnPhoneRow
+              key={workspace.workspaceId}
+              workspace={workspace}
+              pending={workspaces.pending.has(workspace.workspaceId)}
+              onChange={onChange}
+            />
+          ))}
+        </SettingsGroup>
+      ))}
+    </>
   );
 }
 
@@ -287,7 +271,9 @@ function AlertsSection({ alerts, server }: { alerts: Alerts; server: string }) {
   if (state.status === "loading")
     return (
       <SettingsGroup>
-        <HoldRow />
+        <View style={settingsStyles.holdSlot}>
+          <HoldRow />
+        </View>
       </SettingsGroup>
     );
   if (state.status === "unavailable")
@@ -300,18 +286,15 @@ function AlertsSection({ alerts, server }: { alerts: Alerts; server: string }) {
         />
       </SettingsGroup>
     );
+  const alertProblem =
+    state.problem === "kept"
+      ? accountWords.alertsNotSaved
+      : state.problem
+        ? accountWords.problem(state.problem, server)
+        : null;
   return (
     <SettingsGroup footer={state.denied ? undefined : accountWords.alertsDetail}>
-      {state.problem ? (
-        <SettingsProblem
-          text={
-            state.problem === "kept"
-              ? accountWords.alertsNotSaved
-              : accountWords.problem(state.problem, server)
-          }
-          onRetry={alerts.retry}
-        />
-      ) : null}
+      {alertProblem ? <SettingsProblem text={alertProblem} onRetry={alerts.retry} /> : null}
       <SettingsRow
         lead={
           <SettingsIconWell
@@ -341,20 +324,16 @@ function AlertsSection({ alerts, server }: { alerts: Alerts; server: string }) {
   );
 }
 
-function ShowOnPhoneRow({
-  workspace,
-  pending,
-  onChange,
-}: {
+type WorkspaceRowProps = {
   workspace: AccountWorkspace;
   pending: boolean;
   onChange(workspaceId: string, showOnPhone: boolean): void;
-}) {
+};
+
+function ShowOnPhoneRow({ workspace, pending, onChange }: WorkspaceRowProps) {
   const name = workspaceName(workspace);
-  const initial = [...name][0]?.toUpperCase() ?? "";
   const roleLabel = workspace.role === "owner" ? undefined : accountWords.roles[workspace.role];
-  const detail = roleLabel ?? (!workspace.canOpen ? accountWords.notSyncedYet : undefined);
-  const secondDetail = roleLabel && !workspace.canOpen ? accountWords.notSyncedYet : undefined;
+  const notSynced = !workspace.canOpen ? accountWords.notSyncedYet : undefined;
   return (
     <SettingsRow
       lead={
@@ -369,13 +348,13 @@ function ShowOnPhoneRow({
           ]}
         >
           <Text style={styles.workspaceInitial} allowFontScaling={false}>
-            {initial}
+            {[...name][0]?.toUpperCase() ?? ""}
           </Text>
         </View>
       }
       title={name}
-      detail={detail}
-      secondDetail={secondDetail}
+      detail={roleLabel ?? notSynced}
+      secondDetail={roleLabel ? notSynced : undefined}
       trailing={
         <SettingsSwitch
           value={workspace.showOnPhone}
@@ -389,18 +368,10 @@ function ShowOnPhoneRow({
 }
 
 const styles = StyleSheet.create({
-  profileRow: {
-    flexDirection: "row",
-    alignItems: "center",
-    gap: 14,
-    paddingHorizontal: 16,
-    paddingVertical: 16,
-  },
+  profileRow: { flexDirection: "row", alignItems: "center", gap: 14, padding: 16 },
   profileText: { flex: 1, gap: 2 },
   profileName: { fontSize: 20, lineHeight: 25, fontWeight: "600" },
   profileEmail: { fontSize: 15, lineHeight: 20 },
-  splitSection: { gap: 12 },
-  sectionHeading: { fontSize: 13, fontWeight: "600", paddingHorizontal: 16, marginBottom: -4 },
   workspaceMark: {
     width: 32,
     height: 32,
@@ -410,7 +381,6 @@ const styles = StyleSheet.create({
   },
   workspaceInitial: { color: "#fff", fontSize: 15, fontWeight: "700" },
   dimmed: { opacity: 0.45 },
-  signOutGroup: { gap: 10 },
   signOut: {
     minHeight: Math.max(52, TOUCH),
     alignItems: "center",
@@ -418,7 +388,6 @@ const styles = StyleSheet.create({
     paddingHorizontal: 16,
   },
   signOutLabel: { fontSize: 17, fontWeight: "600" },
-  metric: { fontSize: 14, fontVariant: ["tabular-nums"] },
 });
 
 export default signedInOnly(SettingsScreen);

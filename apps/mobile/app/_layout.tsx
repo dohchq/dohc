@@ -145,8 +145,6 @@ function ToastHost({ signedIn, children }: { signedIn: boolean; children: ReactN
   );
 }
 
-const settingsSubScreen = { headerLargeTitle: false, headerShadowVisible: false } as const;
-
 export default function RootLayout() {
   const router = useRouter();
   const dark = useColorScheme() === "dark";
@@ -216,17 +214,14 @@ export default function RootLayout() {
             />
             <Stack.Screen
               name="settings-sessions"
-              options={{ title: accountWords.sessions, ...settingsSubScreen }}
+              options={{ title: accountWords.sessions, headerShadowVisible: false }}
             />
             <Stack.Screen
               name="settings-agents"
-              options={{ title: accountWords.agents, ...settingsSubScreen }}
+              options={{ title: accountWords.agents, headerShadowVisible: false }}
             />
             <Stack.Screen name="search" options={{ title: workspaceWords.search }} />
-            <Stack.Screen
-              name="outbox"
-              options={{ title: chatWords.messagesOnPhone, headerLargeTitle: false }}
-            />
+            <Stack.Screen name="outbox" options={{ title: chatWords.messagesOnPhone }} />
             <Stack.Screen name="app-review" options={{ title: appWords.review }} />
             {/* A record's field, changed in a sheet with Cancel and Save in its header. */}
             <Stack.Screen name="collection-field" options={{ presentation: "modal" }} />

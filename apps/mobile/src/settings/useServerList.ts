@@ -1,4 +1,4 @@
-import { accountWords, type ServerProblemKind } from "@dohc/interface-words/account";
+import type { ServerProblemKind } from "@dohc/interface-words/account";
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { SignIn } from "../server/account";
 import { requestGenerations, ServerError, shownProblem, type ServerClient } from "../server/client";
@@ -78,14 +78,4 @@ export function useRowPending(signIn: SignIn) {
     [signIn],
   );
   return { pending, act };
-}
-
-export function formatSignedInDate(createdAtMs: number): string {
-  return accountWords.signedInOn(
-    new Date(createdAtMs).toLocaleDateString(undefined, {
-      year: "numeric",
-      month: "short",
-      day: "numeric",
-    }),
-  );
 }

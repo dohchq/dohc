@@ -3,10 +3,11 @@ import * as Haptics from "expo-haptics";
 import { SymbolView } from "expo-symbols";
 import type { LucideIcon } from "lucide-react-native";
 import { Children, Fragment, isValidElement, type ReactNode } from "react";
-import { Platform, Pressable, StyleSheet, Switch, Text, useColorScheme, View } from "react-native";
+import { Platform, Pressable, StyleSheet, Switch, Text, View } from "react-native";
 import { ProblemLine } from "../account/ProblemLine";
 import { countText } from "../chats/chatLabels";
 import { symbolFallback } from "../symbolFallback";
+import { useAccessibilityTextSize } from "../textScale";
 import { useTheme, type Theme } from "../theme";
 import { ripple, TOUCH } from "../touch";
 import { HoldRow } from "../workspace/ListStates";
@@ -21,65 +22,56 @@ const decorative = {
 export const cardPressFill = (theme: Theme) =>
   theme.raised === theme.panel2 ? theme.line : theme.panel2;
 
-export function SettingsGroup(props: {
-  title?: string;
-  subtitle?: string;
-  footer?: string;
-  inset?: number;
-  children: ReactNode;
-}) {
+type GroupProps = { title?: string; footer?: string; inset?: number; children: ReactNode };
+
+export function SettingsGroup({ title, footer, inset = 16, children }: GroupProps) {
   const theme = useTheme();
-  const items = Children.toArray(props.children);
+  const items = Children.toArray(children);
   if (items.length === 0) return null;
-  const inset = props.inset ?? 16;
   return (
     <View style={styles.group}>
-      {props.title ? (
+      {title ? (
         <Text style={[styles.heading, { color: theme.muted }]} accessibilityRole="header">
-          {props.title}
-        </Text>
-      ) : null}
-      {props.subtitle ? (
-        <Text style={[styles.subheading, { color: theme.subtle }]} accessibilityRole="header">
-          {props.subtitle}
+          {title}
         </Text>
       ) : null}
       <View style={[styles.card, { backgroundColor: theme.raised, borderColor: theme.raisedLine }]}>
         {items.map((item, index) => (
           <Fragment key={isValidElement(item) && item.key !== null ? item.key : index}>
             {index > 0 ? (
-              <View style={[styles.divider, { backgroundColor: theme.line, marginLeft: inset }]} />
+              <View
+                style={[styles.divider, { backgroundColor: theme.raisedLine, marginLeft: inset }]}
+              />
             ) : null}
             {item}
           </Fragment>
         ))}
       </View>
-      {props.footer ? (
-        <Text style={[styles.footer, { color: theme.subtle }]}>{props.footer}</Text>
-      ) : null}
+      {footer ? <Text style={[styles.footer, { color: theme.subtle }]}>{footer}</Text> : null}
     </View>
   );
 }
 
-export function SettingsProblem({ text, onRetry }: { text: string; onRetry(): void }) {
-  return (
-    <View style={styles.problem}>
-      <ProblemLine text={text} onRetry={onRetry} />
-    </View>
-  );
-}
+export const SettingsProblem = ({ text, onRetry }: { text: string; onRetry(): void }) => (
+  <View style={styles.problem}>
+    <ProblemLine text={text} onRetry={onRetry} />
+  </View>
+);
 
-export function SettingsLoaded<T>(props: {
+type LoadedProps<T> = {
   load: ServerLoad<T>;
   server: string;
   onRetry(): void;
   children: (value: T) => ReactNode;
-}) {
-  const { load, server, onRetry, children } = props;
+};
+
+export function SettingsLoaded<T>({ load, server, onRetry, children }: LoadedProps<T>) {
   if (load.status === "loading")
     return (
       <SettingsGroup>
-        <HoldRow />
+        <View style={settingsStyles.holdSlot}>
+          <HoldRow />
+        </View>
       </SettingsGroup>
     );
   const problem = load.problem ? (
@@ -108,14 +100,15 @@ export function SettingsIconWell({ icon: Icon, color }: { icon: LucideIcon; colo
   );
 }
 
-export function SettingsSwitch(props: {
+type SwitchProps = {
   value: boolean;
   disabled?: boolean;
   onValueChange(value: boolean): void;
   accessibilityLabel: string;
-}) {
+};
+
+export function SettingsSwitch(props: SwitchProps) {
   const theme = useTheme();
-  const dark = useColorScheme() === "dark";
   return (
     <Switch
       value={props.value}
@@ -125,44 +118,45 @@ export function SettingsSwitch(props: {
         props.onValueChange(next);
       }}
       accessibilityLabel={props.accessibilityLabel}
-      trackColor={{ false: theme.line, true: dark ? theme.presence : theme.accent }}
-      thumbColor={Platform.OS === "android" ? (dark ? theme.ink : theme.bg) : undefined}
+      trackColor={{ false: theme.line, true: theme.accent }}
       ios_backgroundColor={theme.line}
     />
   );
 }
 
-export function SettingsRow(props: {
+type RowProps = {
   lead?: ReactNode;
   title: string;
   detail?: string;
   secondDetail?: string;
   trailing?: ReactNode;
-}) {
+};
+
+export function SettingsRow(props: RowProps) {
   const theme = useTheme();
+  const roomy = useAccessibilityTextSize();
   return (
-    <View style={styles.row}>
-      {props.lead}
-      <View style={styles.rowText}>
-        <Text style={[styles.title, { color: theme.ink }]}>{props.title}</Text>
-        {props.detail ? (
-          <Text style={[styles.detail, { color: theme.muted }]}>{props.detail}</Text>
-        ) : null}
-        {props.secondDetail ? (
-          <Text style={[styles.secondDetail, { color: theme.muted }]}>{props.secondDetail}</Text>
-        ) : null}
+    <View style={[styles.row, roomy && styles.roomyRow]}>
+      <View style={[styles.rowMain, roomy ? styles.stretch : styles.fill]}>
+        {props.lead}
+        <View style={styles.rowText}>
+          <Text style={[styles.title, { color: theme.ink }]}>{props.title}</Text>
+          {props.detail ? (
+            <Text style={[styles.detail, { color: theme.muted }]}>{props.detail}</Text>
+          ) : null}
+          {props.secondDetail ? (
+            <Text style={[styles.secondDetail, { color: theme.muted }]}>{props.secondDetail}</Text>
+          ) : null}
+        </View>
       </View>
       {props.trailing}
     </View>
   );
 }
 
-export function SettingsLinkRow(props: {
-  icon: LucideIcon;
-  title: string;
-  badge?: number;
-  onPress(): void;
-}) {
+type LinkRowProps = { icon: LucideIcon; title: string; badge?: number; onPress(): void };
+
+export function SettingsLinkRow(props: LinkRowProps) {
   const theme = useTheme();
   const pressedFill = cardPressFill(theme);
   const shownBadge = props.badge && props.badge > 0 ? countText(props.badge) : null;
@@ -178,7 +172,7 @@ export function SettingsLinkRow(props: {
       ]}
     >
       <SettingsIconWell icon={props.icon} />
-      <Text style={[styles.title, styles.rowText, { color: theme.ink }]}>{props.title}</Text>
+      <Text style={[styles.title, styles.fill, { color: theme.ink }]}>{props.title}</Text>
       {shownBadge ? (
         <View style={[styles.badge, { backgroundColor: theme.ink }]}>
           <Text style={[styles.badgeText, { color: theme.bg }]}>{shownBadge}</Text>
@@ -199,12 +193,12 @@ export function SettingsLinkRow(props: {
 
 export const settingsStyles = StyleSheet.create({
   page: { paddingHorizontal: 16, paddingTop: 12, paddingBottom: 48, gap: 24 },
+  holdSlot: { minHeight: Math.max(54, TOUCH), justifyContent: "center" },
 });
 
 const styles = StyleSheet.create({
   group: { gap: 8 },
   heading: { fontSize: 13, fontWeight: "600", paddingHorizontal: 16 },
-  subheading: { fontSize: 13, fontWeight: "500", paddingHorizontal: 16 },
   card: { borderRadius: 16, borderWidth: StyleSheet.hairlineWidth, overflow: "hidden" },
   divider: { height: StyleSheet.hairlineWidth },
   footer: { fontSize: 13, lineHeight: 18, paddingHorizontal: 16 },
@@ -225,6 +219,10 @@ const styles = StyleSheet.create({
     paddingHorizontal: 16,
     paddingVertical: 11,
   },
+  roomyRow: { flexDirection: "column", alignItems: "flex-start" },
+  rowMain: { flexDirection: "row", alignItems: "center", gap: 12 },
+  fill: { flex: 1 },
+  stretch: { alignSelf: "stretch" },
   rowText: { flex: 1, gap: 2 },
   title: { fontSize: 17, lineHeight: 22 },
   detail: { fontSize: 14, lineHeight: 19 },

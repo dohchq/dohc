@@ -15,7 +15,7 @@ import {
   SettingsRow,
   settingsStyles,
 } from "../src/settings/SettingsChrome";
-import { formatSignedInDate, useRowPending, useServerList } from "../src/settings/useServerList";
+import { useRowPending, useServerList } from "../src/settings/useServerList";
 import { useTheme } from "../src/theme";
 import { EmptyLine } from "../src/workspace/ListStates";
 
@@ -28,6 +28,11 @@ const DEVICE_ICONS: Record<DeviceKind, LucideIcon> = {
 
 const sessionName = (session: AccountSession) =>
   (session.client === null ? null : deviceName(session.client)) ?? accountWords.unknownDevice;
+
+const signedInDate = (ms: number) =>
+  accountWords.signedInOn(
+    new Date(ms).toLocaleDateString(undefined, { year: "numeric", month: "short", day: "numeric" }),
+  );
 
 function SessionsScreen() {
   const theme = useTheme();
@@ -73,7 +78,7 @@ function SessionsScreen() {
                   <SettingsRow
                     lead={<SettingsIconWell icon={Smartphone} />}
                     title={accountWords.thisPhone}
-                    detail={formatSignedInDate(current.createdAtMs)}
+                    detail={signedInDate(current.createdAtMs)}
                   />
                 </SettingsGroup>
               ) : null}
@@ -88,7 +93,7 @@ function SessionsScreen() {
                         key={session.sessionId}
                         lead={<SettingsIconWell icon={DEVICE_ICONS[deviceKind(session.client)]} />}
                         title={device}
-                        detail={formatSignedInDate(session.createdAtMs)}
+                        detail={signedInDate(session.createdAtMs)}
                         trailing={
                           <ActionPill
                             label={accountWords.endSession}

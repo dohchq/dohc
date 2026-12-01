@@ -51,7 +51,6 @@ export const accountWords = {
   },
 
   settings: "Settings",
-  account: "Account",
   server: "Server",
   access: "Access",
   signOut: "Sign out",
