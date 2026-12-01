@@ -5064,7 +5064,7 @@ function WorkspaceShell(props: {
     (CollectionRecordFocus & { groupId: string; collectionPath: string }) | null
   >(null);
   const [collectionBackTrails, setCollectionBackTrails] = useState<
-    Record<string, readonly CollectionRecordReturn[]>
+    Record<string, { recordId: string; trail: readonly CollectionRecordReturn[] }>
   >({});
   const collectionRecordFocusSeq = useRef(0);
   useEffect(() => {
@@ -5072,15 +5072,20 @@ function WorkspaceShell(props: {
     setCollectionBackTrails({});
   }, [workspaceId, versionEpoch]);
   const setCollectionBackTrail = useCallback(
-    (groupId: string, collectionPath: string, trail: readonly CollectionRecordReturn[]) => {
+    (
+      groupId: string,
+      collectionPath: string,
+      recordId: string | null,
+      trail: readonly CollectionRecordReturn[],
+    ) => {
       const key = `${groupId}\0${collectionPath}`;
       setCollectionBackTrails((current) => {
-        if (trail.length === 0) {
+        if (trail.length === 0 || recordId === null) {
           if (!(key in current)) return current;
           const { [key]: _removed, ...rest } = current;
           return rest;
         }
-        return { ...current, [key]: trail };
+        return { ...current, [key]: { recordId, trail } };
       });
     },
     [],
@@ -5103,7 +5108,12 @@ function WorkspaceShell(props: {
       ) {
         return false;
       }
-      setCollectionBackTrail(groupId, request.collectionPath, request.returnTrail ?? []);
+      setCollectionBackTrail(
+        groupId,
+        request.collectionPath,
+        request.recordId,
+        request.returnTrail ?? [],
+      );
       collectionRecordFocusSeq.current += 1;
       setCollectionRecordFocus({
         groupId,
@@ -10547,15 +10557,25 @@ function WorkspaceShell(props: {
                                                           onRecordFocused={
                                                             clearCollectionRecordFocus
                                                           }
-                                                          initialBackTrail={
-                                                            collectionBackTrails[
-                                                              `${editorGroup.id}\0${groupCollectionPath}`
-                                                            ]
-                                                          }
-                                                          onBackTrailChange={(trail) =>
+                                                          initialBackTrail={(() => {
+                                                            const savedRecord =
+                                                              tabPath === null
+                                                                ? null
+                                                                : (wb.openRecords[tabPath] ?? null);
+                                                            const savedTrail =
+                                                              collectionBackTrails[
+                                                                `${editorGroup.id}\0${groupCollectionPath}`
+                                                              ];
+                                                            return savedRecord !== null &&
+                                                              savedTrail?.recordId === savedRecord
+                                                              ? savedTrail.trail
+                                                              : undefined;
+                                                          })()}
+                                                          onBackTrailChange={(trail, recordId) =>
                                                             setCollectionBackTrail(
                                                               editorGroup.id,
                                                               groupCollectionPath,
+                                                              recordId,
                                                               trail,
                                                             )
                                                           }

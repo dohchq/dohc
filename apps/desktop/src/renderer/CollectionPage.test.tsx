@@ -345,6 +345,7 @@ function pageWithHost(
     onOpenFile?: CollectionPageProps["onOpenFile"];
     onOpenRelatedRecord?: CollectionPageProps["onOpenRelatedRecord"];
     recordFocus?: CollectionPageProps["recordFocus"];
+    onRecordFocused?: CollectionPageProps["onRecordFocused"];
     initialBackTrail?: CollectionPageProps["initialBackTrail"];
     onBackTrailChange?: CollectionPageProps["onBackTrailChange"];
     initialOpenRecord?: CollectionPageProps["initialOpenRecord"];
@@ -368,6 +369,7 @@ function pageWithHost(
         onOpenFile={view?.onOpenFile ?? SHELL_PROPS.onOpenFile}
         onOpenRelatedRecord={view?.onOpenRelatedRecord}
         recordFocus={view?.recordFocus}
+        onRecordFocused={view?.onRecordFocused}
         initialBackTrail={view?.initialBackTrail}
         onBackTrailChange={view?.onBackTrailChange}
         initialOpenRecord={view?.initialOpenRecord}
@@ -390,6 +392,7 @@ function renderPage(
     onError?: CollectionPageProps["onError"];
     onOpenRelatedRecord?: CollectionPageProps["onOpenRelatedRecord"];
     recordFocus?: CollectionPageProps["recordFocus"];
+    onRecordFocused?: CollectionPageProps["onRecordFocused"];
     initialBackTrail?: CollectionPageProps["initialBackTrail"];
     onBackTrailChange?: CollectionPageProps["onBackTrailChange"];
     initialOpenRecord?: CollectionPageProps["initialOpenRecord"];
@@ -2352,21 +2355,30 @@ describe("relation picking", () => {
     });
   });
 
-  it("keeps Back trail across remount, preserves Back on refused navigation, and focuses panel after schema load", async () => {
+  it("keeps Back trail across remount, preserves Back on refused navigation, and focuses panel after initial query load", async () => {
     const first = record("rec-1", "Plan");
     const bridge = makeBridge([first], RELATION_SCHEMA);
     let resolveDetails!: (value: Awaited<ReturnType<typeof bridge.getCollection>>) => void;
+    let resolveRecords!: (value: Awaited<ReturnType<typeof bridge.queryCollectionRecords>>) => void;
     bridge.getCollection.mockImplementationOnce(
       () =>
         new Promise((resolve) => {
           resolveDetails = resolve;
         }),
     );
+    bridge.queryCollectionRecords.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          resolveRecords = resolve;
+        }),
+    );
     const onOpenRelatedRecord = vi.fn(() => false);
     const onBackTrailChange = vi.fn();
+    const onRecordFocused = vi.fn();
     renderPage(bridge, undefined, undefined, {
       onOpenRelatedRecord,
       onBackTrailChange,
+      onRecordFocused,
       initialOpenRecord: "rec-1",
       initialBackTrail: [{ collectionPath: "projects", recordId: "rec-p0", label: "Launch" }],
       recordFocus: {
@@ -2375,7 +2387,7 @@ describe("relation picking", () => {
         returnTrail: [{ collectionPath: "projects", recordId: "rec-p0", label: "Launch" }],
       },
     });
-    // RecordPanel mounts only after getCollection resolves; recordFocus waits and moves focus to it.
+    // Schema arrives while records query is still pending: skeleton stays up and focus waits.
     await act(async () => {
       resolveDetails({
         path: "tasks",
@@ -2386,8 +2398,21 @@ describe("relation picking", () => {
         recordCount: 1,
       });
     });
+    expect(screen.queryByTestId("collection-record-panel")).toBeNull();
+    expect(onRecordFocused).not.toHaveBeenCalled();
+
+    // Once the first records query settles, RecordPanel mounts and takes focus.
+    await act(async () => {
+      resolveRecords({
+        collection: { path: "tasks", objectId: "col-tasks", status: "valid", reasons: [] },
+        records: [first],
+        groups: null,
+        nextCursor: null,
+      });
+    });
     const panel = await screen.findByTestId("collection-record-panel");
     await waitFor(() => expect(document.activeElement).toBe(panel));
+    expect(onRecordFocused).toHaveBeenCalledWith(1);
     const back = screen.getByRole("button", { name: "Back to Launch" });
 
     // Refused cross-Collection Back keeps the step available to retry.
@@ -2398,7 +2423,7 @@ describe("relation picking", () => {
     // Accepted cross-Collection Back clears this tab's trail.
     onOpenRelatedRecord.mockReturnValueOnce(true);
     fireEvent.click(back);
-    expect(onBackTrailChange).toHaveBeenLastCalledWith([]);
+    expect(onBackTrailChange).toHaveBeenLastCalledWith([], null);
   });
 
   it("opens a same-Collection relation in the record panel with Back navigation and shows a contextual peek on focus", async () => {

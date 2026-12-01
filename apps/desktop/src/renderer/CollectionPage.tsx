@@ -274,7 +274,7 @@ export interface CollectionPageProps extends RecordPanelHost {
   recordFocus?: CollectionRecordFocus | null;
   onRecordFocused?: (seq: number) => void;
   initialBackTrail?: readonly CollectionRecordReturn[];
-  onBackTrailChange?: (trail: readonly CollectionRecordReturn[]) => void;
+  onBackTrailChange?: (trail: readonly CollectionRecordReturn[], recordId: string | null) => void;
 }
 
 const openCellLink = (url: string) => void openLink(url);
@@ -463,9 +463,9 @@ export function CollectionPage({
   );
   const onBackTrailChangeRef = useRef(onBackTrailChange);
   onBackTrailChangeRef.current = onBackTrailChange;
-  const setBackTrail = useCallback((next: CollectionRecordReturn[]) => {
+  const setBackTrail = useCallback((next: CollectionRecordReturn[], recordId: string | null) => {
     setBackTrailState(next);
-    onBackTrailChangeRef.current?.(next);
+    onBackTrailChangeRef.current?.(next, recordId);
   }, []);
   // The open record's panel: which record it shows, by its id, where focus goes, and what the shell keeps with the tab.
   const recordPanel = useRecordPanel({
@@ -474,7 +474,7 @@ export function CollectionPage({
     initialRecordPanelWidth,
     onRecordPanelWidthChange,
     settle: settleRecordBody,
-    onClose: () => setBackTrail([]),
+    onClose: () => setBackTrail([], null),
     automations: {
       open: automationsOpen,
       // The ⚡ panel may hold a draft, so it is asked to close, and the record opens once it has.
@@ -496,17 +496,20 @@ export function CollectionPage({
     showAutomations();
     onAutomationFocused();
   }, [automationFocus?.seq]);
+  const neverLoaded =
+    (state.status === "loading" || state.status === "idle") && state.collection === null;
+  const panelReady = details !== null && !neverLoaded;
   const lastRecordFocusSeq = useRef(0);
-  const hasSchema = details !== null;
   useEffect(() => {
-    if (!hasSchema || !recordFocus || recordFocus.seq === lastRecordFocusSeq.current) return;
+    if (!panelReady || !recordFocus || recordFocus.seq === lastRecordFocusSeq.current) return;
     lastRecordFocusSeq.current = recordFocus.seq;
     const trail = recordFocus.returnTrail ? [...recordFocus.returnTrail] : [];
-    recordPanel.open(recordFocus.recordId, () => {
-      setBackTrail(trail);
+    const targetId = recordFocus.recordId;
+    recordPanel.open(targetId, () => {
+      setBackTrail(trail, targetId);
     });
     onRecordFocused?.(recordFocus.seq);
-  }, [hasSchema, recordFocus?.seq]);
+  }, [panelReady, recordFocus?.seq]);
   // With the panel closed, only a change to automations.yaml re-reads them;
   // with it open, any change here may be a run, so the last-run marks read
   // again too.
@@ -918,12 +921,12 @@ export function CollectionPage({
   const openInPanel = useRef(recordPanel.open);
   openInPanel.current = recordPanel.open;
   const openRecord = useCallback(
-    (record: CollectionRecord) => openInPanel.current(record.id, () => setBackTrail([])),
-    [],
+    (record: CollectionRecord) => openInPanel.current(record.id, () => setBackTrail([], record.id)),
+    [setBackTrail],
   );
   openMade.current = (recordId) => {
     setJustMade(recordId);
-    openInPanel.current(recordId, () => setBackTrail([]));
+    openInPanel.current(recordId, () => setBackTrail([], recordId));
   };
 
   const [sought, setSought] = useState<({ id: string } & FoundRecord) | null>(null);
@@ -964,7 +967,7 @@ export function CollectionPage({
             : currentTrail;
       if (target.collectionPath === currentPath) {
         openInPanel.current(target.recordId, (changed) => {
-          if (changed) setBackTrail(nextTrail);
+          if (changed) setBackTrail(nextTrail, target.recordId);
         });
         return;
       }
@@ -1424,8 +1427,6 @@ export function CollectionPage({
   // Only the first load shows a placeholder. A refresh keeps the current
   // data on screen: unmounting the views would close open cell editors and
   // flicker every view on every activity event.
-  const neverLoaded =
-    (state.status === "loading" || state.status === "idle") && state.collection === null;
   if (details === null || neverLoaded) {
     return <SkeletonRows inSlot layout="panel" label="Loading Collection…" />;
   }
@@ -1680,7 +1681,9 @@ export function CollectionPage({
       ? () => {
           const nextTrail = backTrail.slice(0, -1);
           if (backTarget.collectionPath === collectionPath) {
-            openInPanel.current(backTarget.recordId, () => setBackTrail(nextTrail));
+            openInPanel.current(backTarget.recordId, () =>
+              setBackTrail(nextTrail, backTarget.recordId),
+            );
           } else if (onOpenRelatedRecord) {
             afterBodySaved(() => {
               const accepted = onOpenRelatedRecord({
@@ -1688,7 +1691,7 @@ export function CollectionPage({
                 recordId: backTarget.recordId,
                 ...(nextTrail.length > 0 ? { returnTrail: nextTrail } : {}),
               });
-              if (accepted !== false) setBackTrail([]);
+              if (accepted !== false) setBackTrail([], null);
             });
           }
         }
