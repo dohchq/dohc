@@ -4,6 +4,7 @@ import { afterEach, expect, it, vi } from "vitest";
 import { AppBackendRuntimeError } from "@dohc/app-backend-runtime";
 import {
   createLocalAppLaunchHost,
+  LocalAppNeedsApprovalError,
   LocalAppUnavailableError,
   type AppNotice,
   type LocalAppLaunchHost,
@@ -741,6 +742,19 @@ it("ends an in-dohc session when its Collection approval check refuses", async (
   await vi.advanceTimersByTimeAsync(15_000);
   expect(f.managed!.ended.reason).toBe("needs-approval");
   await f.managed!.stop();
+});
+it("refuses a launch whose Collection approval no longer holds as needing approval", async () => {
+  const f = await fixture();
+  f.backend.checkBrowserPublication.mockRejectedValueOnce(Error("The Collection schema changed."));
+  await expect(f.host.launch(publicationId, f.session.signal)).rejects.toBeInstanceOf(
+    LocalAppNeedsApprovalError,
+  );
+  f.backend.checkBrowserPublication.mockRejectedValueOnce(
+    new LocalAppUnavailableError("The engine did not answer."),
+  );
+  await expect(f.host.launch(publicationId, f.session.signal)).rejects.toBeInstanceOf(
+    LocalAppUnavailableError,
+  );
 });
 it("keeps an in-dohc session during temporary engine unavailability", async () => {
   vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });

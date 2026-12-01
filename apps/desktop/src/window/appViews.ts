@@ -10,10 +10,19 @@ import {
 } from "electron";
 import { isShareablePath } from "@dohc/security-contract/share-selector";
 import { isSharedWithMePath } from "@dohc/workspace-core";
-import type { AppViewEvent, AppViewRequest, AppViewResult } from "../ipc/bridgeContract";
+import {
+  APP_VIEWS_PER_WINDOW,
+  type AppViewEvent,
+  type AppViewRequest,
+  type AppViewResult,
+} from "../ipc/bridgeContract";
 import { CHANNELS } from "../ipc/channels";
 import { matchesShortcut } from "../shortcuts/shortcutRegistry";
-import type { AppNotice, LocalAppLaunchSession } from "../workspaces/localAppLaunch";
+import {
+  LocalAppNeedsApprovalError,
+  type AppNotice,
+  type LocalAppLaunchSession,
+} from "../workspaces/localAppLaunch";
 
 type ColorScheme = "light" | "dark";
 // One partition per app: every launch is on 127.0.0.1, so apps sharing one would share its cache and cookies.
@@ -507,7 +516,8 @@ export function registerAppViews<Workspace extends { workspaceId: string }>(depe
       if (input.action === "close") return { kind: "closed", viewId: input.viewId };
       if (!isShareablePath(input.appRoot) || isSharedWithMePath(input.appRoot))
         throw Error("Choose an app in your workspace.");
-      if (entries.size >= 8) throw Error("Close another app before opening this one.");
+      if (entries.size >= APP_VIEWS_PER_WINDOW)
+        throw Error("Close another app before opening this one.");
       const entry: Entry = {
         owner: event.sender,
         workspaceId: input.workspaceId,
@@ -577,6 +587,8 @@ export function registerAppViews<Workspace extends { workspaceId: string }>(depe
         };
       } catch (error) {
         await close(entry);
+        if (error instanceof LocalAppNeedsApprovalError)
+          return { kind: "unapproved", viewId: input.viewId };
         if (
           error instanceof Error &&
           error.message === "Close another app before opening this one."

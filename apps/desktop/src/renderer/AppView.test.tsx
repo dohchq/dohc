@@ -286,6 +286,29 @@ describe("an owner app in its tab", () => {
     expect(guest.focus.mock.contexts.at(-1)).toBe(webview());
   });
 
+  it("shows the review only while its page is visible", async () => {
+    approved = false;
+    const { rerender } = render(<Page />);
+    await userEvent
+      .setup()
+      .click(await screen.findByRole("button", { name: "Review and open app" }));
+    await screen.findByTestId("app-publication-dialog");
+    rerender(<Page visible={false} />);
+    expect(screen.queryByTestId("app-publication-dialog")).toBeNull();
+    rerender(<Page visible />);
+    expect(await screen.findByTestId("app-publication-dialog")).toBeTruthy();
+  });
+
+  it("says whether it runs an app view once its app loads or fails to", async () => {
+    const onRunsAppView = vi.fn();
+    render(<Page onRunsAppView={onRunsAppView} />);
+    await waitFor(() => expect(onRunsAppView).toHaveBeenLastCalledWith(true));
+    cleanup();
+    api.getSitePackage.mockRejectedValueOnce(new Error("folder gone"));
+    render(<Page onRunsAppView={onRunsAppView} />);
+    await waitFor(() => expect(onRunsAppView).toHaveBeenLastCalledWith(false));
+  });
+
   it("fails on a main-frame load error or a crash, and ignores aborts and subframes", async () => {
     render(<Page />);
     await openedView();
@@ -321,14 +344,19 @@ describe("an owner app in its tab", () => {
     await openedView();
     emit({ viewId: viewIdOf(), kind: "download-blocked", filename: "receipt.pdf" });
     const [download] = notices.report.mock.calls.map(([notice]) => notice);
+    approved = false;
     emit({ viewId: viewIdOf(), kind: "approval-ended" });
     expect(notices.clear).toHaveBeenCalledWith(download.identity);
-    expect(screen.getByText("This app's approval ended. Review it to open again.")).toBeTruthy();
+    expect(
+      await screen.findByText("This app's approval ended. Review it to open again."),
+    ).toBeTruthy();
+    expect(opens()).toBe(2);
     expect(screen.queryByTestId("app-view-webview")).toBeNull();
     expect((screen.getByTestId("app-view-reload") as HTMLButtonElement).disabled).toBe(true);
     expect((screen.getByTestId("app-view-open-browser") as HTMLButtonElement).disabled).toBe(true);
     cleanup();
 
+    approved = true;
     render(<Page />);
     await openedView();
     fire("render-process-gone", { details: { reason: "crashed", exitCode: 1 } });
@@ -341,6 +369,46 @@ describe("an owner app in its tab", () => {
     expect(
       await screen.findByText("This app's approval ended. Review it to open again."),
     ).toBeTruthy();
+  });
+
+  it("opens a newer approved revision without review when the old approval ends", async () => {
+    render(<Page />);
+    await openedView();
+    emit({ viewId: viewIdOf(), kind: "approval-ended" });
+    await waitFor(() => expect(opens()).toBe(2));
+    await openedView();
+    expect(webview().getAttribute("src")).toBe("http://127.0.0.1:43102/");
+    expect(screen.queryByText("This app's approval ended. Review it to open again.")).toBeNull();
+  });
+
+  it("moves focus into a version approved here once the open one's approval ends", async () => {
+    const user = userEvent.setup();
+    render(<Page />);
+    await openedView();
+    await user.click(screen.getByTestId("app-view-review"));
+    const approve = (await screen.findByRole("button", {
+      name: /^Approve/,
+    })) as HTMLButtonElement;
+    await waitFor(() => expect(approve.disabled).toBe(false));
+    await user.click(approve);
+    await waitFor(() => expect(screen.queryByTestId("app-publication-dialog")).toBeNull());
+    guest.focus.mockClear();
+    emit({ viewId: viewIdOf(), kind: "approval-ended" });
+    await waitFor(() => expect(opens()).toBe(2));
+    await openedView();
+    await waitFor(() => expect(guest.focus).toHaveBeenCalled());
+    expect(guest.focus.mock.contexts.at(-1)).toBe(webview());
+  });
+
+  it("checks a hidden app's approval again when it shows", async () => {
+    const { rerender } = render(<Page visible={false} />);
+    await openedView();
+    emit({ viewId: viewIdOf(), kind: "approval-ended" });
+    expect(screen.queryByTestId("app-view-webview")).toBeNull();
+    expect(opens()).toBe(1);
+    rerender(<Page visible />);
+    await openedView();
+    expect(opens()).toBe(2);
   });
 
   it("hands the shell what the app reported, as its own words for its own app", async () => {

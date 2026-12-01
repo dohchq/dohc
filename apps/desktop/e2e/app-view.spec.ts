@@ -4,7 +4,7 @@ import { CLI_PROTOCOL_VERSION } from "@dohc/cli/protocol";
 import { mkdir, readdir, readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
-import { editorTabTestId } from "../src/testPins";
+import { activityPin, editorTabTestId } from "../src/testPins";
 import { siteTabPath } from "../src/renderer/workbench/workbenchState";
 import { collectionCommand } from "./helpers/dataCollection";
 import { launchDesktopApp } from "./helpers/desktopApp";
@@ -82,7 +82,7 @@ async function clickApp(app: ElectronApplication, id: number, selector: string) 
   await inFrame(app, id, `document.querySelector(${JSON.stringify(selector)}).click(); true`);
 }
 async function ready(page: Page) {
-  const view = page.getByTestId("app-view-webview");
+  const view = page.locator('[data-testid="app-view-webview"]:visible');
   await shown(view);
   await expect(view).not.toHaveClass(/opacity-0/);
   await expect(page.getByTestId("app-view-loading")).toHaveCount(0);
@@ -679,6 +679,120 @@ test("@app-view an app's notice stays in Notices after its tab closes, and Try a
   }
 });
 
+test("@app-view a pinned app keeps its page while hidden, and opens a newer approval when it shows again", async () => {
+  test.setTimeout(180_000);
+  const workspace = await createTempWorkspace();
+  let desktop: Awaited<ReturnType<typeof launchDesktopApp>> | null = null;
+  try {
+    await writeWorkspaceFiles(workspace, [
+      {
+        path: "notes-app/index.html",
+        contents: "<!doctype html><title>Notes app</title><main>Static notes</main>",
+      },
+    ]);
+    desktop = await launchDesktopApp({ workspace });
+    const { page, app: electronApp } = desktop;
+    await page.emulateMedia({ reducedMotion: "reduce" });
+    await openWorkspaceFromFirstRun(page, workspace);
+    await createFormApp(electronApp, page, workspace);
+    await openExplorerHome(page);
+    const formRow = page.locator(`[data-testid="sites-row"][data-root="${appRoot}"]`);
+    const notesRow = page.locator('[data-testid="sites-row"][data-root="notes-app"]');
+    await formRow.click();
+    await page.getByTestId("app-view-review").click();
+    const review = page.getByTestId("app-publication-dialog");
+    await expect(review.getByTestId("app-publication-approve")).toBeEnabled();
+    await review.getByTestId("app-publication-approve").click();
+    await hidden(review);
+    await ready(page);
+    const appTab = page.getByTestId(editorTabTestId(siteTabPath(appRoot)));
+    await appTab.hover();
+    await appTab.getByRole("button", { name: /^Close / }).click();
+    await expect(page.getByTestId("app-view-webview")).toHaveCount(0);
+
+    for (const row of [formRow, notesRow]) {
+      await row.hover();
+      await page.getByRole("button", { name: "Pin to sidebar" }).click();
+    }
+    const pinned = page.getByTestId("activity-pinned-app");
+    await expect(pinned).toHaveCount(2);
+    const explorer = page.getByTestId(activityPin("explorer"));
+    const view = page.getByTestId("app-view-webview");
+    await pinned.nth(0).click();
+    await ready(page);
+    const [guestId] = await guestIds(electronApp);
+    await expect
+      .poll(() =>
+        inFrame(electronApp, guestId!, "!!document.getElementById('counter')").catch(() => false),
+      )
+      .toBe(true);
+    await clickApp(electronApp, guestId!, "#counter");
+    await clickApp(electronApp, guestId!, "#counter");
+    const kept = async () => {
+      await ready(page);
+      expect(await guestIds(electronApp)).toEqual([guestId]);
+      expect(
+        await inFrame(electronApp, guestId!, "document.getElementById('count').textContent"),
+      ).toBe("2");
+    };
+
+    await explorer.click();
+    await hidden(view);
+    await pinned.nth(0).click();
+    await kept();
+    await pinned.nth(1).click();
+    await expect(
+      page.frameLocator('[data-testid="site-preview-frame"]').locator("main"),
+    ).toHaveText("Static notes");
+    await hidden(view);
+    await pinned.nth(0).click();
+    await kept();
+    await page.keyboard.press("ControlOrMeta+b");
+    await hidden(view);
+    await page.keyboard.press("ControlOrMeta+b");
+    await kept();
+
+    await explorer.click();
+    await writeWorkspaceFiles(workspace, [
+      { path: `${appRoot}/frontend.js`, contents: `${frontend}\nwindow.revision = 2;\n` },
+    ]);
+    await formRow.click();
+    await ready(page);
+    await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+    const trigger = page.locator('[data-testid="app-view-review"]:visible');
+    await expect(trigger).toHaveAttribute("data-status", "changed");
+    await trigger.click();
+    await expect(review.getByTestId("app-publication-approve")).toHaveText("Approve changes");
+    await review.getByTestId("app-publication-approve").click();
+    await hidden(review);
+    await ready(page);
+    await appTab.hover();
+    await appTab.getByRole("button", { name: /^Close / }).click();
+    await expect(view).toHaveCount(0);
+    await pinned.nth(0).click();
+    await ready(page);
+    await expect(review).toHaveCount(0);
+    const [revisedId] = await guestIds(electronApp);
+    expect(revisedId).not.toBe(guestId);
+    await expect
+      .poll(() => inFrame(electronApp, revisedId!, "window.revision ?? null").catch(() => null))
+      .toBe(2);
+
+    await explorer.click();
+    await formRow.hover();
+    await page
+      .locator("li")
+      .filter({ has: formRow })
+      .getByRole("button", { name: "Unpin" })
+      .click();
+    await expect(pinned).toHaveCount(1);
+    await expect.poll(() => guestIds(electronApp)).toEqual([]);
+    await expect(view).toHaveCount(0);
+  } finally {
+    await cleanupDesktopWorkspace(desktop, workspace);
+  }
+});
+
 test("@app-view a Collection app's one review control says whether its approval is current", async ({}, testInfo) => {
   test.setTimeout(180_000);
   const workspace = await createTempWorkspace();
@@ -746,7 +860,11 @@ test("@app-view an app keeps its page when its tab moves to another editor group
     await expect.poll(async () => (await guestIds(electronApp)).length).toBe(1);
     const guestId = (await guestIds(electronApp))[0]!;
     await expect
-      .poll(() => inFrame(electronApp, guestId, "document.querySelector('h1')?.textContent"))
+      .poll(() =>
+        inFrame(electronApp, guestId, "document.querySelector('h1')?.textContent").catch(
+          () => null,
+        ),
+      )
       .toBe("App isolation fixture");
 
     const typed = "lisbon";
