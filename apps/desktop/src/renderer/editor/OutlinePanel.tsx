@@ -139,6 +139,25 @@ function headingIndexAtReadingLine(
   return index;
 }
 
+function activeHeadingStillBracketing(
+  view: EditorView,
+  headings: readonly OutlineHeading[],
+  activeIndex: number,
+  line: number,
+): boolean {
+  if (activeIndex < 0 || activeIndex >= headings.length) return false;
+  const activeEl = view.nodeDOM(headings[activeIndex]!.pos);
+  if (!(activeEl instanceof HTMLElement) || activeEl.closest("table")) return false;
+  const activeBox = activeEl.getBoundingClientRect();
+  if (activeBox.height <= 0 || activeBox.top > line) return false;
+  const nextHeading = headings[activeIndex + 1];
+  if (!nextHeading) return true;
+  const nextEl = view.nodeDOM(nextHeading.pos);
+  if (!(nextEl instanceof HTMLElement) || nextEl.closest("table")) return false;
+  const nextBox = nextEl.getBoundingClientRect();
+  return nextBox.height > 0 && nextBox.top > line;
+}
+
 /** The same headings with the same text and levels draw the same outline,
  *  wherever an edit moved them. */
 function sameOutline(a: readonly OutlineHeading[], b: readonly OutlineHeading[]): boolean {
@@ -398,17 +417,28 @@ export function OutlinePanel({ editor, containerRef, headingTarget }: OutlinePan
     if (!scrollEl) return;
 
     let frame = 0;
+    let needsHitTest = true;
     const updateActiveHeading = () => {
       frame = 0;
+      const forceHitTest = needsHitTest;
+      needsHitTest = false;
       const current = outlineRef.current;
-      const index = headingIndexAtReadingLine(
-        editor.view,
-        current,
-        scrollEl.getBoundingClientRect().top + ACTIVE_HEADING_READING_OFFSET,
-      );
+      const line = scrollEl.getBoundingClientRect().top + ACTIVE_HEADING_READING_OFFSET;
+      if (
+        !forceHitTest &&
+        activeHeadingStillBracketing(editor.view, current, activeIndexRef.current, line)
+      ) {
+        return;
+      }
+      const index = headingIndexAtReadingLine(editor.view, current, line);
       if (index !== null) setActivePos(current[index]?.pos ?? null);
     };
     const scheduleUpdate = () => {
+      needsHitTest = true;
+      if (frame) return;
+      frame = requestAnimationFrame(updateActiveHeading);
+    };
+    const scheduleEditUpdate = () => {
       if (frame) return;
       frame = requestAnimationFrame(updateActiveHeading);
     };
@@ -473,13 +503,13 @@ export function OutlinePanel({ editor, containerRef, headingTarget }: OutlinePan
     window.addEventListener("resize", scheduleUpdate);
     scrollEl.addEventListener("load", scheduleUpdate, true);
     scrollEl.addEventListener("error", scheduleUpdate, true);
-    editor.on("update", scheduleUpdate);
+    editor.on("update", scheduleEditUpdate);
     const handleDocumentTransaction = ({
       transaction,
     }: {
       transaction: { docChanged: boolean };
     }) => {
-      if (transaction.docChanged) scheduleUpdate();
+      if (transaction.docChanged) scheduleEditUpdate();
     };
     editor.on("transaction", handleDocumentTransaction);
     scrollEl.addEventListener("scroll", scheduleUpdate, { passive: true });
@@ -500,7 +530,7 @@ export function OutlinePanel({ editor, containerRef, headingTarget }: OutlinePan
     return () => {
       scrollEl.removeEventListener("scroll", scheduleUpdate);
       editor.off("transaction", handleDocumentTransaction);
-      editor.off("update", scheduleUpdate);
+      editor.off("update", scheduleEditUpdate);
       scrollEl.removeEventListener("load", scheduleUpdate, true);
       scrollEl.removeEventListener("error", scheduleUpdate, true);
       window.removeEventListener("resize", scheduleUpdate);
