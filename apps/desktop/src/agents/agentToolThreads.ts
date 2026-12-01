@@ -30,7 +30,7 @@ function toolHome(tool: AgentTool, stores: ToolStores): string | null {
   const name = tool === "claude" ? "CLAUDE_CONFIG_DIR" : "CODEX_HOME";
   const set = stores.env[name];
   if (set) return isAbsolute(set) ? set : null;
-  return join(stores.home ?? homedir(), tool === "claude" ? ".claude" : ".codex");
+  return join(stores.home ?? homedir(), `.${tool}`);
 }
 
 const folded = (path: string) => {
