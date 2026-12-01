@@ -848,18 +848,25 @@ struct Edit {
     written: String,
 }
 
+fn written_code(code: &str) -> Option<u32> {
+    code.parse::<u32>()
+        .ok()
+        .filter(|value| code == value.to_string())
+}
+
 fn is_placeholder_code(code: &str) -> bool {
-    code.parse::<u32>().is_ok_and(|value| {
-        code == value.to_string()
-            && matches!(value, 9 | 10 | 13 | 32..=47 | 58..=64 | 91..=96 | 123..=126 | 160)
-    })
+    written_code(code).is_some_and(
+        |value| matches!(value, 9 | 10 | 13 | 32..=47 | 58..=64 | 91..=96 | 123..=126 | 160),
+    )
 }
 
 fn is_respelled_code(code: &str) -> bool {
-    matches!(
-        code,
-        "35" | "36" | "41" | "42" | "43" | "45" | "46" | "61" | "91" | "95" | "96" | "126" | "160"
-    )
+    written_code(code).is_some_and(|value| {
+        matches!(
+            value,
+            13 | 35 | 36 | 41..=43 | 45 | 46 | 61 | 91 | 95 | 96 | 126 | 160
+        )
+    })
 }
 
 fn spell_mark_neighbours(markdown: String) -> String {
@@ -1043,7 +1050,16 @@ fn punctuated_inside(units: &[Unit], index: Option<usize>, opens: bool, star: bo
 fn outside_edit(units: &[Unit], index: Option<usize>, opens: bool, star: bool) -> Option<Edit> {
     let index = index?;
     let outside = units.get(index).filter(|unit| unit.text)?;
-    if let Some((code, first, last)) = reference_at(units, index, !opens) {
+    let reference = reference_at(units, index, !opens);
+    let first = reference.as_ref().map_or(index, |(_, first, _)| *first);
+    if opens
+        && first
+            .checked_sub(1)
+            .is_some_and(|before| linked_or_escaped(units, before))
+    {
+        return None;
+    }
+    if let Some((code, first, last)) = reference {
         return is_respelled_code(&code).then(|| Edit {
             from: units[first].from,
             to: units[last].to,
@@ -1063,6 +1079,30 @@ fn outside_edit(units: &[Unit], index: Option<usize>, opens: bool, star: bool) -
         to: outside.to,
         written: hex_reference(u32::from(character)),
     })
+}
+
+fn linked_or_escaped(units: &[Unit], before: usize) -> bool {
+    let mut word = String::new();
+    let mut length = 0;
+    let mut at = Some(before);
+    while let Some(unit) = at
+        .and_then(|at| units.get(at))
+        .filter(|unit| unit.text && length < 2048)
+    {
+        word.insert_str(0, &unit.written);
+        length += unit.written.encode_utf16().count();
+        if unit.written.chars().any(is_js_whitespace) {
+            break;
+        }
+        at = at.and_then(|at| at.checked_sub(1));
+    }
+    let word = word.rsplit(is_js_whitespace).next().unwrap_or_default();
+    word.ends_with('\\')
+        || word.contains("://")
+        || word.contains('@')
+        || word
+            .get(..4)
+            .is_some_and(|start| start.eq_ignore_ascii_case("www."))
 }
 
 fn reference_at(units: &[Unit], index: usize, forwards: bool) -> Option<(String, usize, usize)> {

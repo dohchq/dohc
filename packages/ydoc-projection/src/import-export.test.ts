@@ -606,6 +606,7 @@ it.each([
   ["strike starting with punctuation", [plain("a"), marked("!b", "strike")], "&#x61;~~!b~~"],
   ["bold before a non-breaking space", [bold("a!"), plain("\u00a0x")], "**a!**&#xA0;x"],
   ["bold after a non-breaking space", [plain("x\u00a0"), bold("!")], "x&#xA0;**!**"],
+  ["bold before a carriage return", [bold("a!"), plain("\rb")], "**a!**&#xD;b"],
   ["bold on both sides of a letter", [bold("a!"), plain("b"), bold("!c")], "**a!**&#x62;**!c**"],
   ["bold before a tilde", [bold("!"), plain("~x")], "**!**&#x7E;x"],
   ["bold after a typed star", [plain("a*"), bold("!")], "a&#x2A;**!**"],
@@ -630,6 +631,25 @@ it.each([
     expect(serializeRichdocBody(reopened)).toBe(saved);
   },
 );
+
+it.each([
+  ["a backslash", [plain("C:\\a"), bold("!")], "C:\\a**!**"],
+  ["a web address", [plain("https://example.com"), bold("!")], "https://example.com**!**"],
+  ["a www address", [plain("www.example.com"), bold("!")], "www.example.com**!**"],
+  ["an email address", [plain("me@example.com"), bold("!")], "me@example.com**!**"],
+] satisfies Array<[string, JSONContent[], string]>)(
+  "writes the letter before a mark after %s as typed",
+  (_name, content, saved) => {
+    expect(
+      serializeRichdocBody({ type: "doc", content: [{ type: "paragraph", content }] }),
+    ).toBe(saved);
+  },
+);
+
+it("keeps a hex reference in image alt text as the file holds it", () => {
+  const file = "![&#x62;](assets/pic.png)";
+  expect(serializeRichdocBody(parseRichdocMarkdown(file))).toBe(file);
+});
 
 it("reads a hex reference to a letter as the letter and keeps other hex references", () => {
   expect(textContentOf(parseRichdocMarkdown("&#x62;&#xE9;&#x2A;&#x3C;"))).toBe("bé*&#x3C;");

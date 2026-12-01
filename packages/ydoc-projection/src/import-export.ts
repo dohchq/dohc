@@ -360,7 +360,7 @@ function writtenNeighbours(text: string): string {
   return text.replace(/&#x([0-9A-F]{1,5});/gu, (reference, hex: string) => {
     const code = Number.parseInt(hex, 16);
     const character = String.fromCodePoint(code);
-    return (BLOCK_ESCAPE_CODES.has(code) && code !== 13) || /^[\p{L}\p{N}\p{M}]$/u.test(character)
+    return BLOCK_ESCAPE_CODES.has(code) || /^[\p{L}\p{N}\p{M}]$/u.test(character)
       ? character
       : reference;
   });
@@ -530,6 +530,15 @@ const markdownParser = new Marked({
       return token && token.type !== "text"
         ? (sealedInline(token.raw) as unknown as Tokens.Link)
         : token;
+    },
+    link(src) {
+      const token = Tokenizer.prototype.link.call(this, src);
+      if (token?.type === "image") {
+        for (const child of token.tokens ?? []) {
+          if (child.type === "text") child.text = fileAngles(child.raw);
+        }
+      }
+      return token;
     },
     inlineText(src) {
       const token = Tokenizer.prototype.inlineText.call(this, src);
