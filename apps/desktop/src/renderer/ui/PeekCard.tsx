@@ -14,7 +14,6 @@ import {
   floatingMenuBounds,
   onScrollOutside,
   resolveFloatingMenuPosition,
-  type FloatingMenuPlacement,
   type FloatingMenuPosition,
 } from "../editor/floatingMenuPosition";
 import { isComposingKey } from "./keys";
@@ -22,24 +21,18 @@ import { isComposingKey } from "./keys";
 export interface PeekCardProps {
   children: ReactNode | ((trigger: { descriptionId: string | undefined }) => ReactNode);
   content: () => ReactNode;
-  disabled?: boolean;
-  prefer?: FloatingMenuPlacement;
   hoverDelayMs?: number;
   openOnClick?: boolean;
   className?: string;
-  cardClassName?: string;
   cardTestId?: string;
 }
 
 export function PeekCard({
   children,
   content,
-  disabled = false,
-  prefer = "above",
   hoverDelayMs = 0,
   openOnClick = false,
   className,
-  cardClassName,
   cardTestId,
 }: PeekCardProps) {
   const [hovered, setHovered] = useState(false);
@@ -52,7 +45,7 @@ export function PeekCard({
   const hoverTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const pressedRef = useRef(false);
   const restoringFocusRef = useRef(false);
-  const open = !disabled && (hovered || focused || clicked);
+  const open = hovered || focused || clicked;
 
   const clearHoverTimer = () => {
     if (hoverTimerRef.current !== null) {
@@ -82,10 +75,6 @@ export function PeekCard({
 
   const closeRef = useRef(close);
   closeRef.current = close;
-
-  useEffect(() => {
-    if (disabled) closeRef.current();
-  }, [disabled]);
 
   useEffect(() => clearHoverTimer, []);
 
@@ -127,7 +116,7 @@ export function PeekCard({
           menuMaxHeight: FLOATING_MENU_MAX_HEIGHT,
           margin: 4,
           gap: 0,
-          prefer,
+          prefer: "above",
         }),
       );
     };
@@ -147,9 +136,9 @@ export function PeekCard({
       }
       setPlace(null);
     };
-  }, [open, prefer]);
+  }, [open]);
 
-  const placedAbove = (place?.placement ?? prefer) === "above";
+  const placedAbove = (place?.placement ?? "above") === "above";
 
   return (
     <span
@@ -157,7 +146,6 @@ export function PeekCard({
       data-chat-escape-local={open ? "true" : undefined}
       className={className ? `relative inline-flex ${className}` : "relative inline-flex"}
       onMouseEnter={() => {
-        if (disabled) return;
         clearHoverTimer();
         if (hoverDelayMs <= 0) setHovered(true);
         else {
@@ -180,13 +168,15 @@ export function PeekCard({
         pressedRef.current = true;
         const reset = () => {
           pressedRef.current = false;
+          window.removeEventListener("pointerup", reset, true);
+          window.removeEventListener("pointercancel", reset, true);
         };
-        window.addEventListener("pointerup", reset, { capture: true, once: true });
-        window.addEventListener("pointercancel", reset, { capture: true, once: true });
+        window.addEventListener("pointerup", reset, true);
+        window.addEventListener("pointercancel", reset, true);
         if (!openOnClick) close();
       }}
       onFocusCapture={() => {
-        if (disabled || restoringFocusRef.current) return;
+        if (restoringFocusRef.current) return;
         if (pressedRef.current) {
           pressedRef.current = false;
           return;
@@ -203,7 +193,7 @@ export function PeekCard({
         if (cardRef.current?.contains(event.target as Node)) return;
         if (openOnClick) {
           event.stopPropagation();
-          if (!disabled) setClicked(true);
+          setClicked(true);
         } else close();
       }}
     >
@@ -233,7 +223,7 @@ export function PeekCard({
         >
           <span
             style={place ? { maxHeight: Math.max(0, place.maxHeight - 4) } : undefined}
-            className={`dohc-popover dohc-pop-in flex w-max max-w-72 flex-col gap-1 overflow-y-auto rounded-xl border border-line bg-panel p-3 text-left text-[12px] font-normal text-ink ${cardClassName ?? ""}`}
+            className="dohc-popover dohc-pop-in flex w-max max-w-72 flex-col gap-1 overflow-y-auto rounded-xl border border-line bg-panel p-3 text-left text-[12px] font-normal text-ink"
           >
             {content()}
           </span>

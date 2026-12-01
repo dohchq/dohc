@@ -37,11 +37,13 @@ import {
 // serves one workspace; the shell makes a new one when its workspace
 // changes, and an answer for the old one is dropped.
 export interface WorkReferenceLinks {
+  readonly scope: string;
   view(reference: string): WorkReferenceView | undefined;
   want(reference: string): void;
   subscribe(listener: () => void): () => void;
   open(reference: string): Promise<void>;
   describeOne(reference: string): Promise<WorkReferenceView | null>;
+  isCollectionFolder(folder: string): boolean;
 }
 
 export const WorkReferences = createContext<WorkReferenceLinks | null>(null);
@@ -57,12 +59,14 @@ const BATCH = 64;
 export interface WorkReferenceHandlers {
   open(target: WorkReferenceOpen): void;
   failed(error: unknown, retry: () => void): void;
+  isCollectionFolder?: (folder: string) => boolean;
 }
 
 export function createWorkReferenceLinks(
   workspaceId: string,
   handlers: WorkReferenceHandlers,
   describe = (references: string[]) => bridge().describeWorkReferences({ workspaceId, references }),
+  scope = "0",
 ): WorkReferenceLinks & { dispose(): void } {
   const views = new Map<string, { view: WorkReferenceView; at: number }>();
   const queued = new Set<string>();
@@ -105,6 +109,7 @@ export function createWorkReferenceLinks(
   }
 
   const links: WorkReferenceLinks & { dispose(): void } = {
+    scope: `${workspaceId}:${scope}`,
     view: (reference) => views.get(reference)?.view,
     want(reference) {
       const known = views.get(reference);
@@ -141,6 +146,7 @@ export function createWorkReferenceLinks(
       if (disposed) return null;
       return answer.find((view) => view.reference === reference) ?? null;
     },
+    isCollectionFolder: (folder) => handlers.isCollectionFolder?.(folder) ?? false,
     dispose() {
       disposed = true;
       listeners.clear();
@@ -152,16 +158,23 @@ export function createWorkReferenceLinks(
 export function useWorkReferenceLinks(
   workspaceId: string,
   handlers: WorkReferenceHandlers,
+  versionEpoch = 0,
 ): WorkReferenceLinks {
   const latest = useRef(handlers);
   latest.current = handlers;
   const links = useMemo(
     () =>
-      createWorkReferenceLinks(workspaceId, {
-        open: (target) => latest.current.open(target),
-        failed: (error, retry) => latest.current.failed(error, retry),
-      }),
-    [workspaceId],
+      createWorkReferenceLinks(
+        workspaceId,
+        {
+          open: (target) => latest.current.open(target),
+          failed: (error, retry) => latest.current.failed(error, retry),
+          isCollectionFolder: (folder) => latest.current.isCollectionFolder?.(folder) ?? false,
+        },
+        undefined,
+        String(versionEpoch),
+      ),
+    [workspaceId, versionEpoch],
   );
   useEffect(() => () => links.dispose(), [links]);
   return links;
@@ -208,7 +221,7 @@ function WorkRefPeekBody(props: {
   const { workspaceId, reference, links } = props;
   const session = useWorkspaceSession();
   const query = useWorkspaceQuery<WorkRefPeekData>(session, {
-    key: JSON.stringify([workspaceId, reference]),
+    key: JSON.stringify([workspaceId, links.scope, reference]),
     load: async (signal) => {
       const fresh = await links.describeOne(reference).catch(() => null);
       if (signal.aborted || !fresh || fresh.kind === null || !fresh.open) {
@@ -223,16 +236,13 @@ function WorkRefPeekBody(props: {
         if (fresh.kind === "file" && fileKind.displayKind !== "markdown") {
           return { status: "file", title: fallback, subtitle, excerpt: "", path };
         }
-        const [read, listed, directCollection] = await Promise.all([
+        const isRecord =
+          fresh.kind === "record" || (folder !== "" && links.isCollectionFolder(folder));
+        const [read, collection] = await Promise.all([
           bridge()
             .readWorkspaceText({ workspaceId, relativePath: path })
             .catch(() => null),
-          fresh.kind === "file" && folder
-            ? bridge()
-                .listCollections({ workspaceId })
-                .catch(() => null)
-            : Promise.resolve(null),
-          fresh.kind === "record" && folder
+          isRecord && folder
             ? bridge()
                 .getCollection({ workspaceId, collectionPath: folder })
                 .catch(() => null)
@@ -240,21 +250,9 @@ function WorkRefPeekBody(props: {
         ]);
         if (signal.aborted || !read) return { status: "unavailable" };
         const { title, excerpt, meta } = extractMarkdownPeek(read.text, fallback);
-        const inCollection = Boolean(
-          folder && listed?.collections.some((entry) => entry.path === folder),
-        );
-        if (fresh.kind === "file" && !inCollection) {
+        if (!isRecord) {
           return { status: "file", title, subtitle, excerpt, path };
         }
-        const collection =
-          fresh.kind === "record"
-            ? directCollection
-            : folder
-              ? await bridge()
-                  .getCollection({ workspaceId, collectionPath: folder })
-                  .catch(() => null)
-              : null;
-        if (signal.aborted) return { status: "unavailable" };
         const name = frontmatterTitle(meta, fallback);
         const collectionName = collection
           ? collectionDisplayName(collection.schema, folder)
@@ -389,11 +387,15 @@ export function WorkRef(props: { reference: string; interactive: boolean; testId
   if (!canPeek) return renderRef();
   return (
     <PeekCard
-      prefer="above"
       hoverDelayMs={180}
       cardTestId="work-ref-peek-card"
       content={() => (
-        <WorkRefPeekBody workspaceId={workspaceId} reference={props.reference} links={links} />
+        <WorkRefPeekBody
+          key={links.scope}
+          workspaceId={workspaceId}
+          reference={props.reference}
+          links={links}
+        />
       )}
     >
       {({ descriptionId }) => renderRef(descriptionId)}

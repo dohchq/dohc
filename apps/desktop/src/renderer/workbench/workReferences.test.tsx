@@ -294,11 +294,9 @@ describe("a work link in a chat message", () => {
           resolvePage = resolve;
         }),
     );
-    const listCollections = vi.fn(async () => ({ collections: [], unclaimedDatasetFolders: [] }));
     const getCollection = vi.fn();
     vi.mocked(bridge).mockReturnValue({
       readWorkspaceText,
-      listCollections,
       getCollection,
     } as unknown as ReturnType<typeof bridge>);
     const pageView: WorkReferenceView = {
@@ -427,18 +425,6 @@ describe("a work link in a chat message", () => {
       text: "---\nid: rec_2\nName: Reserve ryokan\nstatus: Doing\n---\n\nCheck late check-in.",
       truncated: false,
     }));
-    const listCollections = vi.fn(async () => ({
-      collections: [
-        {
-          path: "Tasks",
-          objectId: "col-tasks",
-          name: "Trip tasks",
-          status: "valid" as const,
-          reasons: [],
-        },
-      ],
-      unclaimedDatasetFolders: [],
-    }));
     const getCollection = vi.fn(async () => ({
       path: "Tasks",
       objectId: "col-tasks",
@@ -457,7 +443,6 @@ describe("a work link in a chat message", () => {
     }));
     vi.mocked(bridge).mockReturnValue({
       readWorkspaceText,
-      listCollections,
       getCollection,
     } as unknown as ReturnType<typeof bridge>);
     const fileInCollection: WorkReferenceView = {
@@ -466,7 +451,11 @@ describe("a work link in a chat message", () => {
       label: "Tasks/Reserve ryokan.md",
       open: { to: "file", path: "Tasks/Reserve ryokan.md" },
     };
-    const links = createWorkReferenceLinks("ws", handlers(), async () => [fileInCollection]);
+    const links = createWorkReferenceLinks(
+      "ws",
+      { ...handlers(), isCollectionFolder: (folder) => folder === "Tasks" },
+      async () => [fileInCollection],
+    );
     const view = render(
       <WorkspaceSessionProvider workspaceId="ws">
         <WorkReferences.Provider value={links}>
@@ -487,6 +476,66 @@ describe("a work link in a chat message", () => {
     expect(card.textContent).toContain("Trip tasks");
     expect(card.textContent).toContain("Doing");
     expect(getCollection).toHaveBeenCalledWith({ workspaceId: "ws", collectionPath: "Tasks" });
+  });
+
+  it("retires an open Page peek when the active version scope changes", async () => {
+    const readWorkspaceText = vi.fn(async () => ({
+      text: "---\ntitle: Main Plan\n---\n\nMain-only secret notes.",
+      truncated: false,
+    }));
+    vi.mocked(bridge).mockReturnValue({
+      readWorkspaceText,
+    } as unknown as ReturnType<typeof bridge>);
+    const mainLinks = createWorkReferenceLinks(
+      "ws",
+      handlers(),
+      async () => [
+        {
+          reference: ref("V"),
+          kind: "file",
+          label: "plans/main.md",
+          open: { to: "file", path: "plans/main.md" },
+        },
+      ],
+      "1",
+    );
+    const draftLinks = createWorkReferenceLinks(
+      "ws",
+      handlers(),
+      async () => [{ reference: ref("V"), kind: null, label: "", open: null }],
+      "2",
+    );
+    const view = render(
+      <WorkspaceSessionProvider workspaceId="ws">
+        <WorkReferences.Provider value={mainLinks}>
+          <ChatMarkdown
+            body={`See @[work:${ref("V")}]`}
+            candidates={[]}
+            testId="body"
+            onOpenPath={vi.fn()}
+          />
+        </WorkReferences.Provider>
+      </WorkspaceSessionProvider>,
+    );
+    const chip = await waitFor(() => view.getByRole("button", { name: "Open main.md" }));
+    fireEvent.focus(chip);
+    const card = await waitFor(() => view.getByTestId("work-ref-peek-card"));
+    await waitFor(() => expect(card.textContent).toContain("Main-only secret notes."));
+
+    view.rerender(
+      <WorkspaceSessionProvider workspaceId="ws">
+        <WorkReferences.Provider value={draftLinks}>
+          <ChatMarkdown
+            body={`See @[work:${ref("V")}]`}
+            candidates={[]}
+            testId="body"
+            onOpenPath={vi.fn()}
+          />
+        </WorkReferences.Provider>
+      </WorkspaceSessionProvider>,
+    );
+    await waitFor(() => expect(view.queryByText(/Main-only secret notes/)).toBeNull());
+    await waitFor(() => expect(view.getByText("Unavailable")).toBeTruthy());
   });
 
   it("peeks an App with title and origin, and shows Unavailable when access is revoked or app root mismatches", async () => {

@@ -13209,8 +13209,7 @@ function registerIpcHandlers(): void {
     },
     describeWorkReferences: async ({ workspaceId, references }, { operation }) => {
       const views = await withEngineAdapter(operation.workspace, async (adapter) => {
-        const activeVersionId =
-          (await adapter.getActiveVersion({ workspaceId }).catch(() => null))?.id ?? null;
+        const activeVersionId = (await adapter.getActiveVersion({ workspaceId }))?.id ?? null;
         return await Promise.all(
           references.map(async (reference) => {
             const resolution = await adapter.resolveWorkReference({

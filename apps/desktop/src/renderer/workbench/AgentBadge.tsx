@@ -78,7 +78,6 @@ export function AgentBadge(props: {
     Boolean(plug) && !reported && (props.named ?? author.authorDisplayName !== "Agent");
   return (
     <PeekCard
-      prefer="above"
       openOnClick
       className={ink}
       content={() => (

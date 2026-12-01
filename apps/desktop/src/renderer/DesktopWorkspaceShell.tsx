@@ -5002,10 +5002,15 @@ function WorkspaceShell(props: {
     },
     [openAppTab, openVirtualTab],
   );
-  const workReferenceLinks = useWorkReferenceLinks(workspaceId, {
-    open: openWorkReference,
-    failed: (error, retry) => reportShellError(WORK_LINK_LOOKUP_FAILED_NOTE, error, retry),
-  });
+  const workReferenceLinks = useWorkReferenceLinks(
+    workspaceId,
+    {
+      open: openWorkReference,
+      failed: (error, retry) => reportShellError(WORK_LINK_LOOKUP_FAILED_NOTE, error, retry),
+      isCollectionFolder: (folder) => collectionFoldersRef.current.has(folder),
+    },
+    versionEpoch,
+  );
   // A work link clicked in a chat or a document opens its message here, or
   // in the workspace on this computer that holds it. A link none holds, or
   // one main could not look up, goes to the browser. Only the newest link
@@ -5083,7 +5088,9 @@ function WorkspaceShell(props: {
         collectionPath: request.collectionPath,
         recordId: request.recordId,
         seq: collectionRecordFocusSeq.current,
-        ...(request.returnTo ? { returnTo: request.returnTo } : {}),
+        ...(request.returnTrail && request.returnTrail.length > 0
+          ? { returnTrail: request.returnTrail }
+          : {}),
       });
     },
     [clearTabLimitError, invalidateDeferredFileOpen, mutateWb, reportShellError, showTabLimitError],

@@ -264,7 +264,7 @@ export interface TableViewProps {
    * button edits the relation. Built once by the host: a new function rebuilds
    * every column.
    */
-  onOpenRelation?: (target: RelationChipTarget) => void;
+  onOpenRelation?: (target: RelationChipTarget, sourceRecord: CollectionRecord) => void;
   /** Wraps each interactive relation chip, e.g. with a contextual peek. */
   wrapRelationChip?: RelationChipWrapper;
   onOpenRecord?: (record: CollectionRecord) => void;
@@ -714,10 +714,12 @@ function CellContent(props: {
   onToggle: ((change: CollectionCellChange) => number) | undefined;
   personLabel: ((userId: string) => string | null) | undefined;
   onOpenLink: ((url: string) => void) | undefined;
-  onOpenRelation: ((target: RelationChipTarget) => void) | undefined;
+  onOpenRelation:
+    | ((target: RelationChipTarget, sourceRecord: CollectionRecord) => void)
+    | undefined;
   wrapRelationChip: RelationChipWrapper | undefined;
 }) {
-  const { field, record, statuses, host, onToggle } = props;
+  const { field, record, statuses, host, onToggle, onOpenRelation } = props;
   const status = useSyncExternalStore(statuses.subscribe, () =>
     statuses.get(record.id, field.name),
   );
@@ -737,7 +739,7 @@ function CellContent(props: {
       }
       editable={props.editable}
       onOpenLink={props.onOpenLink}
-      onOpenRelation={props.onOpenRelation}
+      onOpenRelation={onOpenRelation ? (target) => onOpenRelation(target, record) : undefined}
       wrapRelationChip={props.wrapRelationChip}
     />
   );
@@ -1002,7 +1004,9 @@ export function TableView({
                     }
                     editable={editable}
                     onOpenLink={onOpenLink}
-                    onOpenRelation={onOpenRelation}
+                    onOpenRelation={
+                      onOpenRelation ? (target) => onOpenRelation(target, record) : undefined
+                    }
                     wrapRelationChip={wrapRelationChip}
                   />
                 );

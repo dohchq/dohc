@@ -37,7 +37,6 @@ import {
   type TableNewRecord,
 } from "@dohc/collection-views";
 import type {
-  CollectionQueryCursor,
   CollectionQueryParams,
   CollectionQueryResult,
   CollectionRecord,
@@ -103,7 +102,14 @@ import { RecordButton } from "./collections/RecordButton";
 import { CalendarNeedsDateField } from "./collections/CalendarNeedsDateField";
 import { useAutomationButtons, useButtonStates } from "./collections/useAutomationButtons";
 import { RecordPanel, type RecordPanelCommand } from "./collections/RecordPanel";
-import { RelationPeekCard, type SameCollectionPeekContext } from "./collections/RelationPeekCard";
+import {
+  FIND_RECORD_LIMIT,
+  FIND_RECORD_PAGE,
+  findCollectionRecord,
+  RelationPeekCard,
+  type RecordPlace,
+  type SameCollectionPeekContext,
+} from "./collections/RelationPeekCard";
 import { useRecordPanel, type RecordPanelHost } from "./collections/useRecordPanel";
 import type { RecordHistoryTarget } from "./collections/useRecordHistory";
 
@@ -119,19 +125,12 @@ import type { RecordHistoryTarget } from "./collections/useRecordHistory";
 // queries and mount them all. Exported for CollectionPage.test.tsx.
 export const DRAIN_RECORD_LIMIT = 1000;
 
-// A record open in the panel that is not among the records the page holds is
-// looked for by its id, a query at a time, in the Collection's own order: the
-// engine reads no record by its id. The search stops at the record, at the
-// last record, or once it has read this many. Exported for CollectionPage.recordPanel.test.tsx.
-export const FIND_RECORD_PAGE = 500;
-export const FIND_RECORD_LIMIT = 5000;
+export { FIND_RECORD_LIMIT, FIND_RECORD_PAGE };
 const RECORD_GONE = "This record is no longer in this Collection.";
 const RECORD_NOT_FOUND =
   "dohc could not find this record in the first 5,000 records. Close it, then open it from its view.";
 const RECORD_NOT_READ = "dohc could not read this record. Close it, then open it again.";
 
-/** Where a record is in the Collection's own order: the cursor that reads from it on. Undefined for the first record. */
-type RecordPlace = CollectionQueryCursor | undefined;
 type FoundRecord =
   | { record: CollectionRecord; place: RecordPlace }
   | { record: null; problem: string };
@@ -141,32 +140,17 @@ async function findRecord(
   read: (params: CollectionQueryParams) => Promise<CollectionQueryResult>,
   collectionPath: string,
   recordId: string,
-  // The record's place when it was last found, which one read of one record checks first.
   known: { place: RecordPlace } | null,
   superseded: () => boolean,
 ): Promise<FoundRecord | null> {
-  const page = (cursor: RecordPlace, limit: number) =>
-    read({ collectionPath, resolveRelations: true, limit, ...(cursor ? { cursor } : {}) });
-  if (known) {
-    const record = (await page(known.place, 1)).records[0];
-    if (record?.id === recordId) return { record, place: known.place };
-  }
-  let cursor: RecordPlace;
-  for (let seen = 0; seen < FIND_RECORD_LIMIT; seen += FIND_RECORD_PAGE) {
-    if (superseded()) return null;
-    const result = await page(cursor, FIND_RECORD_PAGE);
-    const at = result.records.findIndex((entry) => entry.id === recordId);
-    // The cursor a page ending at the record before it would give: the Collection's own order sorts by no field.
-    const before = result.records[at - 1];
-    if (at >= 0)
-      return {
-        record: result.records[at]!,
-        place: before ? { sortValues: [], recordPath: before.path, recordId: before.id } : cursor,
-      };
-    if (result.nextCursor === null) return { record: null, problem: RECORD_GONE };
-    cursor = result.nextCursor;
-  }
-  return { record: null, problem: RECORD_NOT_FOUND };
+  const result = await findCollectionRecord(read, collectionPath, recordId, {
+    known,
+    resolveRelations: true,
+    superseded,
+  });
+  if (!result) return null;
+  if (result.status === "found") return { record: result.record, place: result.place };
+  return { record: null, problem: result.status === "gone" ? RECORD_GONE : RECORD_NOT_FOUND };
 }
 
 /**
@@ -236,13 +220,13 @@ export interface CollectionRecordReturn {
 export interface CollectionRecordFocus {
   recordId: string;
   seq: number;
-  returnTo?: CollectionRecordReturn;
+  returnTrail?: readonly CollectionRecordReturn[];
 }
 
 export interface OpenRelatedRecordRequest {
   collectionPath: string;
   recordId: string;
-  returnTo?: CollectionRecordReturn;
+  returnTrail?: readonly CollectionRecordReturn[];
 }
 
 export interface CollectionPageProps extends RecordPanelHost {
@@ -507,9 +491,9 @@ export function CollectionPage({
   useEffect(() => {
     if (!recordFocus || recordFocus.seq === lastRecordFocusSeq.current) return;
     lastRecordFocusSeq.current = recordFocus.seq;
-    const returnTo = recordFocus.returnTo;
+    const trail = recordFocus.returnTrail ? [...recordFocus.returnTrail] : [];
     recordPanel.open(recordFocus.recordId, () => {
-      setBackTrail(returnTo ? [returnTo] : []);
+      setBackTrail(trail);
     });
     onRecordFocused?.(recordFocus.seq);
   }, [recordFocus?.seq]);
@@ -946,32 +930,45 @@ export function CollectionPage({
   if (heldRecord ?? found?.record) lastRecord.current = heldRecord ?? found?.record ?? null;
   else if (lastRecord.current?.id !== openRecordId || found !== null) lastRecord.current = null;
   const shownRecord = lastRecord.current;
-  const relationNavRef = useRef({ collectionPath, shownRecord, onOpenRelatedRecord });
-  relationNavRef.current = { collectionPath, shownRecord, onOpenRelatedRecord };
-  const openRelation = useCallback((target: RelationChipTarget) => {
-    const {
-      collectionPath: currentPath,
-      shownRecord: current,
-      onOpenRelatedRecord: openCross,
-    } = relationNavRef.current;
-    const returnTo: CollectionRecordReturn | undefined = current
-      ? { collectionPath: currentPath, recordId: current.id, label: recordLabel(current) }
-      : undefined;
-    if (target.collectionPath === currentPath) {
-      openInPanel.current(target.recordId, (changed) => {
-        if (changed && returnTo) setBackTrail((trail) => [...trail, returnTo]);
+  const relationNavRef = useRef({ collectionPath, shownRecord, backTrail, onOpenRelatedRecord });
+  relationNavRef.current = { collectionPath, shownRecord, backTrail, onOpenRelatedRecord };
+  const openRelation = useCallback(
+    (target: RelationChipTarget, sourceRecord?: CollectionRecord) => {
+      const {
+        collectionPath: currentPath,
+        shownRecord: panelRecord,
+        backTrail: currentTrail,
+        onOpenRelatedRecord: openCross,
+      } = relationNavRef.current;
+      const origin = sourceRecord ?? panelRecord;
+      const returnTo: CollectionRecordReturn | undefined = origin
+        ? { collectionPath: currentPath, recordId: origin.id, label: recordLabel(origin) }
+        : undefined;
+      const nextTrail =
+        sourceRecord && sourceRecord.id !== panelRecord?.id
+          ? returnTo
+            ? [returnTo]
+            : []
+          : returnTo
+            ? [...currentTrail, returnTo]
+            : currentTrail;
+      if (target.collectionPath === currentPath) {
+        openInPanel.current(target.recordId, (changed) => {
+          if (changed) setBackTrail(nextTrail);
+        });
+        return;
+      }
+      if (!openCross) return;
+      afterBodySavedRef.current(() => {
+        openCross({
+          collectionPath: target.collectionPath,
+          recordId: target.recordId,
+          ...(nextTrail.length > 0 ? { returnTrail: nextTrail } : {}),
+        });
       });
-      return;
-    }
-    if (!openCross) return;
-    afterBodySavedRef.current(() => {
-      openCross({
-        collectionPath: target.collectionPath,
-        recordId: target.recordId,
-        ...(returnTo ? { returnTo } : {}),
-      });
-    });
-  }, []);
+    },
+    [],
+  );
   const sameCollectionPeekRef = useRef<SameCollectionPeekContext | null>(null);
   sameCollectionPeekRef.current = details
     ? {
@@ -1680,6 +1677,7 @@ export function CollectionPage({
               onOpenRelatedRecord({
                 collectionPath: backTarget.collectionPath,
                 recordId: backTarget.recordId,
+                ...(nextTrail.length > 0 ? { returnTrail: nextTrail } : {}),
               });
             });
           }

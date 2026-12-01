@@ -2,6 +2,8 @@ import type { ReactNode } from "react";
 import { recordLabel, type RelationChipTarget } from "@dohc/collection-views";
 import type {
   CollectionQueryCursor,
+  CollectionQueryParams,
+  CollectionQueryResult,
   CollectionRecord,
   CollectionSchema,
 } from "@dohc/workspace-contracts";
@@ -19,8 +21,59 @@ import {
   type PeekFieldRow,
 } from "../workbench/peekSummary";
 
-const PEEK_FIND_PAGE = 500;
-const PEEK_FIND_LIMIT = 5000;
+export const FIND_RECORD_PAGE = 500;
+export const FIND_RECORD_LIMIT = 5000;
+
+export type RecordPlace = CollectionQueryCursor | undefined;
+export type CollectionRecordSearch =
+  | { status: "found"; record: CollectionRecord; place: RecordPlace }
+  | { status: "gone" }
+  | { status: "limit" };
+
+export async function findCollectionRecord(
+  read: (params: CollectionQueryParams) => Promise<CollectionQueryResult | null>,
+  collectionPath: string,
+  recordId: string,
+  options: {
+    known?: { place: RecordPlace } | null;
+    resolveRelations: boolean;
+    superseded: () => boolean;
+  },
+): Promise<CollectionRecordSearch | null> {
+  const page = (cursor: RecordPlace, limit: number) =>
+    read({
+      collectionPath,
+      resolveRelations: options.resolveRelations,
+      limit,
+      ...(cursor ? { cursor } : {}),
+    });
+  if (options.known) {
+    const first = await page(options.known.place, 1);
+    if (!first || options.superseded()) return null;
+    const record = first.records[0];
+    if (record?.id === recordId) {
+      return { status: "found", record, place: options.known.place };
+    }
+  }
+  let cursor: RecordPlace;
+  for (let seen = 0; seen < FIND_RECORD_LIMIT; seen += FIND_RECORD_PAGE) {
+    if (options.superseded()) return null;
+    const result = await page(cursor, FIND_RECORD_PAGE);
+    if (!result || options.superseded()) return null;
+    const at = result.records.findIndex((entry) => entry.id === recordId);
+    if (at >= 0) {
+      const before = result.records[at - 1];
+      return {
+        status: "found",
+        record: result.records[at]!,
+        place: before ? { sortValues: [], recordPath: before.path, recordId: before.id } : cursor,
+      };
+    }
+    if (result.nextCursor === null) return { status: "gone" };
+    cursor = result.nextCursor;
+  }
+  return { status: "limit" };
+}
 
 export interface SameCollectionPeekContext {
   schema: CollectionSchema;
@@ -65,31 +118,20 @@ function RelationPeekBody(props: {
       }
       const collectionName = collectionDisplayName(schema, target.collectionPath);
       if (!record) {
-        let cursor: CollectionQueryCursor | undefined;
-        let hitLimit = false;
-        for (let seen = 0; seen < PEEK_FIND_LIMIT; seen += PEEK_FIND_PAGE) {
-          if (signal.aborted) return { status: "unavailable" };
-          const page = await bridge()
-            .queryCollectionRecords({
-              workspaceId,
-              collectionPath: target.collectionPath,
-              resolveRelations: false,
-              limit: PEEK_FIND_PAGE,
-              ...(cursor ? { cursor } : {}),
-            })
-            .catch(() => null);
-          if (signal.aborted || !page) return { status: "unavailable" };
-          record = page.records.find((entry) => entry.id === target.recordId);
-          if (record) break;
-          if (page.nextCursor === null) return { status: "unavailable" };
-          cursor = page.nextCursor;
-          if (seen + PEEK_FIND_PAGE >= PEEK_FIND_LIMIT) hitLimit = true;
+        const found = await findCollectionRecord(
+          (params) =>
+            bridge()
+              .queryCollectionRecords({ workspaceId, ...params })
+              .catch(() => null),
+          target.collectionPath,
+          target.recordId,
+          { resolveRelations: false, superseded: () => signal.aborted },
+        );
+        if (!found || found.status === "gone") return { status: "unavailable" };
+        if (found.status === "limit") {
+          return { status: "limited", name: target.label, collectionName };
         }
-        if (!record) {
-          return hitLimit
-            ? { status: "limited", name: target.label, collectionName }
-            : { status: "unavailable" };
-        }
+        record = found.record;
       }
       const name = recordLabel(record);
       const valueMap = new Map(record.values.map((entry) => [entry.field, entry.value]));
@@ -139,7 +181,6 @@ export function RelationPeekCard(props: {
 }) {
   return (
     <PeekCard
-      prefer="above"
       hoverDelayMs={180}
       cardTestId="relation-peek-card"
       content={() => (

@@ -344,6 +344,7 @@ function pageWithHost(
     onNotice?: CollectionPageProps["onNotice"];
     onOpenFile?: CollectionPageProps["onOpenFile"];
     onOpenRelatedRecord?: CollectionPageProps["onOpenRelatedRecord"];
+    recordFocus?: CollectionPageProps["recordFocus"];
     initialOpenRecord?: CollectionPageProps["initialOpenRecord"];
   },
 ) {
@@ -364,6 +365,7 @@ function pageWithHost(
         onNotice={view?.onNotice ?? SHELL_PROPS.onNotice}
         onOpenFile={view?.onOpenFile ?? SHELL_PROPS.onOpenFile}
         onOpenRelatedRecord={view?.onOpenRelatedRecord}
+        recordFocus={view?.recordFocus}
         initialOpenRecord={view?.initialOpenRecord}
       />
       <CollectionFieldWriteHost />
@@ -383,6 +385,7 @@ function renderPage(
     onActiveViewChange?: (viewName: string | null) => void;
     onError?: CollectionPageProps["onError"];
     onOpenRelatedRecord?: CollectionPageProps["onOpenRelatedRecord"];
+    recordFocus?: CollectionPageProps["recordFocus"];
     initialOpenRecord?: CollectionPageProps["initialOpenRecord"];
   },
 ) {
@@ -2183,8 +2186,8 @@ describe("relation picking", () => {
     await waitFor(() => expect(doc.getMap("frontmatter").get("owner")).toBe("rec-p2"));
   });
 
-  it("opens a cross-Collection relation chip directly without opening the picker", async () => {
-    const relationRecord: CollectionRecord = {
+  it("opens a cross-Collection relation chip from a table row with that row as Back origin", async () => {
+    const first: CollectionRecord = {
       id: "rec-1",
       path: "tasks/Plan.md",
       conflicted: false,
@@ -2203,10 +2206,30 @@ describe("relation picking", () => {
         },
       ],
     };
+    const other: CollectionRecord = {
+      id: "rec-2",
+      path: "tasks/Other.md",
+      conflicted: false,
+      values: [
+        {
+          field: "title",
+          value: "Other",
+          validation: { status: "valid" },
+          resolvedRelations: [],
+        },
+        {
+          field: "owner",
+          value: "rec-p2",
+          validation: { status: "valid" },
+          resolvedRelations: [{ recordId: "rec-p2", label: "Grace" }],
+        },
+      ],
+    };
     const onOpenRelatedRecord = vi.fn();
-    const bridge = makeBridge([relationRecord], RELATION_SCHEMA, {
-      related: { people: [person("rec-p1", "Ada")] },
+    const bridge = makeBridge([first, other], RELATION_SCHEMA, {
+      related: { people: [person("rec-p1", "Ada"), person("rec-p2", "Grace")] },
     });
+    // Panel closed: table chip still sends the clicked row as Back origin.
     renderPage(bridge, undefined, undefined, { onOpenRelatedRecord });
     await screen.findByText("Plan");
 
@@ -2214,8 +2237,113 @@ describe("relation picking", () => {
     expect(onOpenRelatedRecord).toHaveBeenCalledWith({
       collectionPath: "people",
       recordId: "rec-p1",
+      returnTrail: [{ collectionPath: "tasks", recordId: "rec-1", label: "Plan" }],
     });
     expect(screen.queryByRole("listbox")).toBeNull();
+
+    // Panel open on a different row: table chip returns to the clicked row, not the open panel row.
+    cleanup();
+    onOpenRelatedRecord.mockClear();
+    renderPage(bridge, undefined, undefined, {
+      onOpenRelatedRecord,
+      initialOpenRecord: "rec-2",
+    });
+    await screen.findByTestId("collection-record-panel");
+    fireEvent.click(screen.getByRole("link", { name: "Ada" }));
+    expect(onOpenRelatedRecord).toHaveBeenCalledWith({
+      collectionPath: "people",
+      recordId: "rec-p1",
+      returnTrail: [{ collectionPath: "tasks", recordId: "rec-1", label: "Plan" }],
+    });
+  });
+
+  it("carries the full Back trail across Collections and restores remaining steps on Back", async () => {
+    const multiSchema: CollectionSchema = {
+      name: "Tasks",
+      description: null,
+      fields: [
+        { name: "title", type: "text" },
+        { name: "blocks", type: "relation", collection: "tasks", many: true },
+        { name: "owner", type: "relation", collection: "people", many: false },
+      ],
+      views: [],
+    };
+    const first: CollectionRecord = {
+      id: "rec-1",
+      path: "tasks/Plan.md",
+      conflicted: false,
+      values: [
+        { field: "title", value: "Plan", validation: { status: "valid" }, resolvedRelations: [] },
+        {
+          field: "blocks",
+          value: ["rec-2"],
+          validation: { status: "valid" },
+          resolvedRelations: [{ recordId: "rec-2", label: "Ship" }],
+        },
+      ],
+    };
+    const second: CollectionRecord = {
+      id: "rec-2",
+      path: "tasks/Ship.md",
+      conflicted: false,
+      values: [
+        { field: "title", value: "Ship", validation: { status: "valid" }, resolvedRelations: [] },
+        {
+          field: "owner",
+          value: "rec-p1",
+          validation: { status: "valid" },
+          resolvedRelations: [{ recordId: "rec-p1", label: "Ada" }],
+        },
+      ],
+    };
+    const onOpenRelatedRecord = vi.fn();
+    const bridge = makeBridge([first, second], multiSchema, {
+      related: { people: [person("rec-p1", "Ada")] },
+    });
+    renderPage(bridge, undefined, undefined, {
+      onOpenRelatedRecord,
+      initialOpenRecord: "rec-1",
+    });
+    const panel = await screen.findByTestId("collection-record-panel");
+    fireEvent.click(within(panel).getByRole("link", { name: "Ship" }));
+    await waitFor(() =>
+      expect(screen.getByTestId("collection-record-panel").getAttribute("aria-label")).toBe("Ship"),
+    );
+    fireEvent.click(
+      within(screen.getByTestId("collection-record-panel")).getByRole("link", { name: "Ada" }),
+    );
+    expect(onOpenRelatedRecord).toHaveBeenCalledWith({
+      collectionPath: "people",
+      recordId: "rec-p1",
+      returnTrail: [
+        { collectionPath: "tasks", recordId: "rec-1", label: "Plan" },
+        { collectionPath: "tasks", recordId: "rec-2", label: "Ship" },
+      ],
+    });
+
+    // Returning via recordFocus with a multi-step trail passes the remaining trail when popping Back.
+    cleanup();
+    onOpenRelatedRecord.mockClear();
+    renderPage(bridge, undefined, undefined, {
+      onOpenRelatedRecord,
+      recordFocus: {
+        recordId: "rec-2",
+        seq: 1,
+        returnTrail: [
+          { collectionPath: "projects", recordId: "rec-p0", label: "Launch" },
+          { collectionPath: "people", recordId: "rec-p1", label: "Ada" },
+        ],
+      },
+    });
+    await waitFor(() =>
+      expect(screen.getByTestId("collection-record-panel").getAttribute("aria-label")).toBe("Ship"),
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Back to Ada" }));
+    expect(onOpenRelatedRecord).toHaveBeenCalledWith({
+      collectionPath: "people",
+      recordId: "rec-p1",
+      returnTrail: [{ collectionPath: "projects", recordId: "rec-p0", label: "Launch" }],
+    });
   });
 
   it("opens a same-Collection relation in the record panel with Back navigation and shows a contextual peek on focus", async () => {

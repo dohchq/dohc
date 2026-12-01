@@ -247,7 +247,9 @@ function PropertyRow(props: RowProps) {
         onChange={edits ? (value) => onCellChange({ ...cell, value }) : undefined}
         editable={editable}
         onOpenLink={props.onOpenLink}
-        onOpenRelation={props.onOpenRelation}
+        onOpenRelation={
+          props.onOpenRelation ? (target) => props.onOpenRelation!(target, record) : undefined
+        }
         wrapRelationChip={props.wrapRelationChip}
         tabStop
         alignStart
