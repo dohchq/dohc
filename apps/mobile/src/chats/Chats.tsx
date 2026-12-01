@@ -17,7 +17,7 @@ import { writesIn } from "../server/phoneWrites";
 import { launchTimings } from "../startup";
 import { views } from "../server/workspaceData";
 import type { ChatGroup } from "../server/workspaceReads";
-import { useTheme, workspaceMarkFills } from "../theme";
+import { markColor, useTheme } from "../theme";
 import { EmptyLine, HoldRow, NoWorkspace, RetryRow } from "../workspace/ListStates";
 import { useFailureNotice, useView } from "../workspace/useView";
 import { prefetchChat, unreadPrefetch } from "./chatPrefetch";
@@ -67,7 +67,6 @@ function chatRow(group: ChatGroup): ChatRowData {
   if (kind === "group") return { id: group.id, kind, name: group.name, unread };
   const count = unread ? { count: group.unreadCount } : {};
   if (kind === "agent") return { id: group.id, kind, name: group.name, unread, ...count };
-  const hash = [...group.id].reduce((sum, char) => (sum * 31 + char.charCodeAt(0)) >>> 0, 0);
   const initials = group.name
     .split(/\s+/)
     .filter(Boolean)
@@ -81,7 +80,7 @@ function chatRow(group: ChatGroup): ChatRowData {
     unread,
     ...count,
     initials,
-    hue: workspaceMarkFills[hash % workspaceMarkFills.length]!,
+    hue: markColor(group.id),
   };
 }
 

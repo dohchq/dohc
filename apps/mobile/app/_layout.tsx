@@ -145,6 +145,8 @@ function ToastHost({ signedIn, children }: { signedIn: boolean; children: ReactN
   );
 }
 
+const settingsSubScreen = { headerLargeTitle: false, headerShadowVisible: false } as const;
+
 export default function RootLayout() {
   const router = useRouter();
   const dark = useColorScheme() === "dark";
@@ -197,9 +199,34 @@ export default function RootLayout() {
                 contentStyle: sheetContent,
               }}
             />
-            <Stack.Screen name="settings" options={{ title: accountWords.settings }} />
+            <Stack.Screen
+              name="settings"
+              options={{
+                title: accountWords.settings,
+                headerShadowVisible: false,
+                ...(Platform.OS === "ios"
+                  ? {
+                      headerLargeTitle: true,
+                      headerTransparent: true,
+                      headerLargeTitleShadowVisible: false,
+                      headerTintColor: theme.ink,
+                    }
+                  : {}),
+              }}
+            />
+            <Stack.Screen
+              name="settings-sessions"
+              options={{ title: accountWords.sessions, ...settingsSubScreen }}
+            />
+            <Stack.Screen
+              name="settings-agents"
+              options={{ title: accountWords.agents, ...settingsSubScreen }}
+            />
             <Stack.Screen name="search" options={{ title: workspaceWords.search }} />
-            <Stack.Screen name="outbox" options={{ title: chatWords.messagesOnPhone }} />
+            <Stack.Screen
+              name="outbox"
+              options={{ title: chatWords.messagesOnPhone, headerLargeTitle: false }}
+            />
             <Stack.Screen name="app-review" options={{ title: appWords.review }} />
             {/* A record's field, changed in a sheet with Cancel and Save in its header. */}
             <Stack.Screen name="collection-field" options={{ presentation: "modal" }} />

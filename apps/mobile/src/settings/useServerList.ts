@@ -1,0 +1,91 @@
+import { accountWords, type ServerProblemKind } from "@dohc/interface-words/account";
+import { useCallback, useEffect, useRef, useState } from "react";
+import type { SignIn } from "../server/account";
+import { requestGenerations, ServerError, shownProblem, type ServerClient } from "../server/client";
+
+export type ServerLoad<T> =
+  | { readonly status: "loading" }
+  | { readonly status: "ready"; readonly value: T; readonly problem: ServerProblemKind | null }
+  | { readonly status: "failed"; readonly problem: ServerProblemKind };
+
+export function useServerList<T>(signIn: SignIn, read: (client: ServerClient) => Promise<T>) {
+  const [load, setLoad] = useState<ServerLoad<T>>({ status: "loading" });
+  const requests = useRef(requestGenerations());
+  const reload = useCallback(() => {
+    const request = requests.current.next();
+    read(signIn.client).then(
+      (value) => {
+        if (signIn.isCurrent() && requests.current.isLatest(request))
+          setLoad({ status: "ready", value, problem: null });
+      },
+      (error: unknown) => {
+        const problem = shownProblem(error);
+        if (!signIn.isCurrent() || !requests.current.isLatest(request) || problem === null) return;
+        setLoad((previous) =>
+          previous.status === "ready" ? { ...previous, problem } : { status: "failed", problem },
+        );
+      },
+    );
+  }, [signIn, read]);
+  useEffect(reload, [reload]);
+  // A change's answer supersedes any read already in flight; nothing reads again so removed agents keep Restore.
+  const update = useCallback(
+    (change: (value: T) => T) => {
+      if (!signIn.isCurrent()) return;
+      requests.current.next();
+      setLoad((previous) =>
+        previous.status === "ready"
+          ? { status: "ready", value: change(previous.value), problem: null }
+          : previous,
+      );
+    },
+    [signIn],
+  );
+  const fail = useCallback(
+    (error: unknown) => {
+      if (!signIn.isCurrent()) return;
+      if (
+        error instanceof ServerError &&
+        (error.problem === "not-found" || error.problem === "refused")
+      ) {
+        reload();
+        return;
+      }
+      const problem = shownProblem(error);
+      if (problem !== null)
+        setLoad((previous) => (previous.status === "ready" ? { ...previous, problem } : previous));
+    },
+    [signIn, reload],
+  );
+  return { load, reload, update, fail };
+}
+
+export function useRowPending(signIn: SignIn) {
+  const [pending, setPending] = useState<ReadonlySet<string>>(new Set());
+  const inflight = useRef<Set<string>>(new Set());
+  const act = useCallback(
+    async (key: string, run: () => Promise<void>) => {
+      if (inflight.current.has(key)) return;
+      inflight.current.add(key);
+      setPending(new Set(inflight.current));
+      try {
+        await run();
+      } finally {
+        inflight.current.delete(key);
+        if (signIn.isCurrent()) setPending(new Set(inflight.current));
+      }
+    },
+    [signIn],
+  );
+  return { pending, act };
+}
+
+export function formatSignedInDate(createdAtMs: number): string {
+  return accountWords.signedInOn(
+    new Date(createdAtMs).toLocaleDateString(undefined, {
+      year: "numeric",
+      month: "short",
+      day: "numeric",
+    }),
+  );
+}

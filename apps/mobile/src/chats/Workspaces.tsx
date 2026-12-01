@@ -2,7 +2,7 @@ import { createContext, useCallback, useContext, useMemo, useState, type ReactNo
 import { useAccount } from "../account/AccountProvider";
 import type { AccountWorkspace } from "../server/api";
 import { sampleBuild } from "../sampleBuild";
-import { workspaceMarkFills } from "../theme";
+import { markColor } from "../theme";
 import type { PhoneWorkspace } from "./types";
 import { workspaceName } from "./workspaceName";
 
@@ -95,16 +95,12 @@ export function useShownWorkspaces(): WorkspacesState {
 
 // The server keeps no colour for a workspace, so its mark takes a fill by its ID: the same one on every launch.
 function phoneWorkspace(workspace: AccountWorkspace): PhoneWorkspace {
-  const hash = [...workspace.workspaceId].reduce(
-    (sum, char) => (sum * 31 + char.charCodeAt(0)) >>> 0,
-    0,
-  );
   const name = workspaceName(workspace);
   return {
     id: workspace.workspaceId,
     name,
     initial: [...name][0]?.toUpperCase() ?? "",
-    color: workspaceMarkFills[hash % workspaceMarkFills.length]!,
+    color: markColor(workspace.workspaceId),
     canOpen: workspace.canOpen,
     role: workspace.role,
     fileWritesAvailable: workspace.fileWritesAvailable,

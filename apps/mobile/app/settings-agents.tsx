@@ -1,0 +1,117 @@
+import { accountWords } from "@dohc/interface-words/account";
+import { ScrollView } from "react-native";
+import { useSignIn } from "../src/account/AccountProvider";
+import { AgentMark } from "../src/AgentMark";
+import { confirm } from "../src/confirm";
+import { ActionPill } from "../src/notices/ActionPill";
+import { signedInOnly } from "../src/sampleOnly";
+import {
+  changeAgent,
+  listAgents,
+  type PersonalAgent,
+  type PersonalRoster,
+} from "../src/server/api";
+import { serverName } from "../src/server/origin";
+import {
+  SettingsGroup,
+  SettingsLoaded,
+  SettingsRow,
+  settingsStyles,
+} from "../src/settings/SettingsChrome";
+import { useRowPending, useServerList } from "../src/settings/useServerList";
+import { useTheme } from "../src/theme";
+import { EmptyLine } from "../src/workspace/ListStates";
+
+const AGENT_ACTIONS = {
+  active: { label: accountWords.signOut, change: "sign-out", destructive: true },
+  signed_out: { label: accountWords.removeAgent, change: "remove", destructive: true },
+  removed: { label: accountWords.restoreAgent, change: "restore", destructive: false },
+} as const;
+
+const reachOf = (agent: PersonalAgent, roster: PersonalRoster) =>
+  accountWords.agentReach(
+    agent.reach.map(
+      (workspaceId) => roster.workspaceNames.get(workspaceId) ?? accountWords.unnamedWorkspace,
+    ),
+  );
+
+function AgentsScreen() {
+  const theme = useTheme();
+  const signIn = useSignIn();
+  const server = serverName(signIn.origin);
+  const agents = useServerList(signIn, listAgents);
+  const { pending, act } = useRowPending(signIn);
+
+  const changeStatus = (agent: PersonalAgent, change: "sign-out" | "remove" | "restore") =>
+    act(agent.agentId, async () => {
+      if (
+        change === "sign-out" &&
+        (!(await confirm({
+          title: accountWords.signOutAgentTitle(agent.name),
+          message: accountWords.signOutAgentBody,
+          confirm: accountWords.signOut,
+          destructive: true,
+        })) ||
+          !signIn.isCurrent())
+      )
+        return;
+      await changeAgent(signIn.client, agent.agentId, change).then(
+        (status) =>
+          agents.update((roster) => ({
+            ...roster,
+            agents: roster.agents.map((entry) =>
+              entry.agentId === agent.agentId ? { ...entry, status } : entry,
+            ),
+          })),
+        agents.fail,
+      );
+    });
+
+  return (
+    <ScrollView
+      contentInsetAdjustmentBehavior="automatic"
+      style={{ backgroundColor: theme.bg }}
+      contentContainerStyle={settingsStyles.page}
+    >
+      <SettingsLoaded load={agents.load} server={server} onRetry={agents.reload}>
+        {(roster) => (
+          <SettingsGroup inset={64}>
+            {roster.agents.length === 0 ? (
+              <EmptyLine text={accountWords.noAgents} />
+            ) : (
+              roster.agents.map((agent) => {
+                const status =
+                  accountWords.agentStatus[
+                    agent.status === "signed_out" ? "signedOut" : agent.status
+                  ];
+                const action = AGENT_ACTIONS[agent.status];
+                return (
+                  <SettingsRow
+                    key={agent.agentId}
+                    lead={
+                      <AgentMark hue={agent.hue === "olive" ? undefined : agent.hue} size={36} />
+                    }
+                    title={agent.name}
+                    detail={status}
+                    secondDetail={reachOf(agent, roster)}
+                    trailing={
+                      <ActionPill
+                        label={action.label}
+                        destructive={action.destructive}
+                        busy={pending.has(agent.agentId)}
+                        accessibilityLabel={`${action.label}: ${agent.name}`}
+                        onPress={() => void changeStatus(agent, action.change)}
+                      />
+                    }
+                  />
+                );
+              })
+            )}
+          </SettingsGroup>
+        )}
+      </SettingsLoaded>
+    </ScrollView>
+  );
+}
+
+export default signedInOnly(AgentsScreen);
