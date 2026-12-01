@@ -2,7 +2,7 @@ use super::*;
 use crate::actor::HeldReader;
 use dohc_engine_collab::reader_resolver::{self, PreparedFold};
 use dohc_engine_files::materialize::{PublicationTarget, read_publication_target};
-use dohc_engine_sync::{NativeFoldRead, PreparedNativeFold};
+use dohc_engine_sync::PreparedNativeFold;
 use rusqlite::OptionalExtension;
 use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
@@ -223,23 +223,20 @@ fn prepare_native(actor: &ActorHandle, inputs: &[CaptureIngest]) -> Vec<Prepared
     inputs
         .iter()
         .filter_map(|input| {
-            let read = store
-                .read_with(|conn| {
-                    let Some(key) = fold_key_in(conn, input)? else {
-                        return Ok::<_, RuntimeError>(None);
-                    };
-                    Ok(PreparedNativeFold::read_in(
-                        conn,
-                        &key,
-                        &input.path,
-                        &input.text,
-                    )?)
-                })
-                .ok()
-                .flatten()?;
+            let fold = store.read_with(|conn| {
+                let Some(key) = fold_key_in(conn, input)? else {
+                    return Ok::<_, RuntimeError>(None);
+                };
+                Ok(PreparedNativeFold::prepare_in(
+                    conn,
+                    &key,
+                    &input.path,
+                    &input.text,
+                )?)
+            });
             #[cfg(test)]
-            tests::before_native_fold(actor);
-            NativeFoldRead::fold(read)
+            tests::after_native_fold(actor);
+            fold.ok().flatten()
         })
         .collect()
 }

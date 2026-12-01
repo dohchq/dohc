@@ -49,7 +49,7 @@ fn native_hooks() -> &'static NativeHooks {
     HOOKS.get_or_init(Default::default)
 }
 
-pub(super) fn before_native_fold(actor: &ActorHandle) {
+pub(super) fn after_native_fold(actor: &ActorHandle) {
     let change = native_hooks()
         .lock()
         .unwrap()

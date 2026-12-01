@@ -3558,7 +3558,7 @@ pub struct PreparedLocalYdocLineage {
 
 enum PreparedUpdate {
     Reader(Vec<u8>),
-    Native(PreparedNativeFold),
+    Native(Box<PreparedNativeFold>),
 }
 
 /// An outside save folded off the workspace writer, under a client derived
@@ -3576,27 +3576,15 @@ pub struct PreparedNativeFold {
     update: Vec<u8>,
 }
 
-/// What [`NativeFoldRead::fold`] needs, read in one read transaction so the
-/// fold holds no database snapshot.
-pub struct NativeFoldRead {
-    key: DocKey,
-    path: String,
-    source: String,
-    marker: dohc_engine_collab::Marker,
-    doc: dohc_engine_collab::Ydoc,
-    settled: Option<String>,
-    settled_sha: Option<String>,
-}
-
 impl PreparedNativeFold {
-    /// Read the note an outside save of `source` at `path` would fold onto,
-    /// or `None` when the writer would not fold it.
-    pub fn read_in(
+    /// Fold an outside save of `source` at `path` onto the note `key`, or
+    /// `None` when the writer would not fold it there.
+    pub fn prepare_in(
         conn: &Connection,
         key: &DocKey,
         path: &str,
         source: &str,
-    ) -> Result<Option<NativeFoldRead>, SyncError> {
+    ) -> Result<Option<Self>, SyncError> {
         let tx = conn.unchecked_transaction().map_err(SyncError::corrupt)?;
         let YdocLineageCompleteness::Complete(Some((marker, doc))) =
             ydoc_lineage_completeness_in_tx(&tx, key)?
@@ -3634,14 +3622,23 @@ impl PreparedNativeFold {
         } else {
             None
         };
-        Ok(Some(NativeFoldRead {
+        let settled_sha = last_settled_sha_in(&tx, key)?;
+        drop(tx);
+        let (vector, deletes) = (doc.encode_state_vector(), doc.encode_delete_set());
+        let Ok(update) =
+            doc.fold_outside_save_derived(marker.content_kind, source, settled.as_deref())
+        else {
+            return Ok(None);
+        };
+        Ok(Some(PreparedNativeFold {
             key: key.clone(),
             path: path.to_owned(),
-            source: source.to_owned(),
-            settled_sha: last_settled_sha_in(&tx, key)?,
-            settled,
             marker,
-            doc,
+            vector,
+            deletes,
+            settled_sha,
+            source_sha: dohc_engine_storage::hex_sha256(source.as_bytes()),
+            update,
         }))
     }
 
@@ -3661,32 +3658,6 @@ impl PreparedNativeFold {
             && self.deletes == doc.encode_delete_set()
             && self.source_sha == dohc_engine_storage::hex_sha256(source.as_bytes())
             && self.settled_sha == last_settled_sha_in(conn, key)?)
-    }
-}
-
-impl NativeFoldRead {
-    /// Fold the save in memory. `None` leaves the save to the writer's own fold.
-    pub fn fold(self) -> Option<PreparedNativeFold> {
-        let vector = self.doc.encode_state_vector();
-        let deletes = self.doc.encode_delete_set();
-        let update = self
-            .doc
-            .fold_outside_save_derived(
-                self.marker.content_kind,
-                &self.source,
-                self.settled.as_deref(),
-            )
-            .ok()?;
-        Some(PreparedNativeFold {
-            source_sha: dohc_engine_storage::hex_sha256(self.source.as_bytes()),
-            key: self.key,
-            path: self.path,
-            marker: self.marker,
-            vector,
-            deletes,
-            settled_sha: self.settled_sha,
-            update,
-        })
     }
 }
 
@@ -3731,7 +3702,7 @@ impl PreparedLocalYdocLineage {
     /// Fold with `fold` unless a reader fold was accepted. The write rechecks it.
     pub fn accept_native_fold(&mut self, fold: &PreparedNativeFold) {
         if self.prepared.is_none() {
-            self.prepared = Some(PreparedUpdate::Native(fold.clone()));
+            self.prepared = Some(PreparedUpdate::Native(Box::new(fold.clone())));
         }
     }
     pub fn projection(&self) -> Option<&dohc_engine_collab::Projection> {
