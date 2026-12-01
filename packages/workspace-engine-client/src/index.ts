@@ -145,4 +145,8 @@ export {
   type OwnerYDocOutboxRecovery,
 } from "./ydoc/ownerYDocOutbox";
 
-export type { HeldNoteChangeInput, HeldNoteChangeResult } from "./workspace/workspaceWireContract";
+export type {
+  HeldNoteChangeInput,
+  HeldNoteChangeResult,
+  OutsideChangeTakeResult,
+} from "./workspace/workspaceWireContract";

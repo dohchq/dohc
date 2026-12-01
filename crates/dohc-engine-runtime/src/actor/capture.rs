@@ -2099,6 +2099,7 @@ fn record_held_outside_change_in(
             observed_size: input.text.len() as u64,
             first_observed_at_ms: input.now_ms,
             observed_at_ms: input.now_ms,
+            taken_sha256: None,
         },
     )?;
     Ok(())

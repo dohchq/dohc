@@ -83,6 +83,7 @@ import {
   type ConflictResolveResult,
   type HeldChange,
   type OutsideChange,
+  type OutsideChangeTakeResult,
   type KeptCopiesListResult,
   type KeptCopySaveResult,
   type RetainedCopiesDeleteResult,
@@ -1864,6 +1865,10 @@ export class VersionedLiveAdapter implements HistoryOperationsStore {
 
   async outsideChanges(): Promise<OutsideChange[]> {
     return (await this.workspaceRequest(WORKSPACE_METHOD.captureOutsideChanges, {})).outsideChanges;
+  }
+
+  async takeOutsideChange(path: string): Promise<OutsideChangeTakeResult> {
+    return this.workspaceRequest(WORKSPACE_METHOD.ydocTakeOutsideChange, { path });
   }
 
   async importRecovery(input: CaptureRecoveryImportParams): Promise<CaptureRecoveryImportResult> {

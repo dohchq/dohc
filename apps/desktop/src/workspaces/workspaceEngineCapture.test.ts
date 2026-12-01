@@ -243,6 +243,7 @@ interface CaptureOptions {
   onRetainedCopies?: WorkspaceEngineCaptureOptions["onRetainedCopies"];
   onHeldFiles?: WorkspaceEngineCaptureOptions["onHeldFiles"];
   onOutsideChanges?: WorkspaceEngineCaptureOptions["onOutsideChanges"];
+  onOutsideChangeTaken?: WorkspaceEngineCaptureOptions["onOutsideChangeTaken"];
   rustEngineSessions?: EngineWorkspaceSessions;
   openRustYDocProviderSession?: (
     options: EngineYdocProviderSessionOptions,
@@ -1857,6 +1858,91 @@ describe("workspaceEngineCapture batch capture", () => {
         await engine.flush();
 
         expect(outcomes).toEqual([true, false]);
+      } finally {
+        try {
+          await engine.stop();
+        } finally {
+          await liveStore.close();
+        }
+      }
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("takes held outside changes into their notes before Notices lists the rest", async () => {
+    vi.useFakeTimers();
+    try {
+      const root = await createTestScratch("dohc-take-outside-change-");
+      const sessions = mockLiveSessions(new VersionedLoopbackEngine());
+      const liveStore = createCaptureLiveStores(
+        { workspaceId: WORKSPACE_ID, rootPath: root, attachmentId: WORKSPACE_ATTACHMENT_ID },
+        sessions,
+      ).store;
+      const change = (path: string, observedSha256: string) => ({
+        path,
+        observedSha256,
+        observedSize: 1,
+        firstObservedAtMs: 1,
+        observedAtMs: 1,
+      });
+      let held = [change("agent.md", "a1"), change("typed.md", "t1"), change("flaky.md", "f1")];
+      const answers: Record<string, "taken" | "kept" | Error> = {
+        "agent.md": "taken",
+        "typed.md": "kept",
+        "flaky.md": new Error("The engine is busy."),
+      };
+      const takes: string[] = [];
+      const store = new Proxy(liveStore, {
+        get(target, property) {
+          if (property === "watcherStatus")
+            return async () => ({
+              running: true,
+              degraded: false,
+              terminal: false,
+              deferredWrites: [],
+              outsideChanges: held,
+            });
+          if (property === "flushCapture") return async () => undefined;
+          if (property === "takeOutsideChange")
+            return async (path: string) => {
+              takes.push(path);
+              const answer = answers[path]!;
+              if (answer instanceof Error) throw answer;
+              return { status: answer, fileSha256: answer === "taken" ? "a1" : null };
+            };
+          const value = Reflect.get(target, property, target);
+          return typeof value === "function" ? value.bind(target) : value;
+        },
+      });
+      const reported: string[][] = [];
+      const taken = vi.fn();
+      const engine = capture(root, {
+        store,
+        rustEngineSessions: sessions,
+        onOutsideChanges: (changes) => reported.push(changes.map((row) => row.path)),
+        onOutsideChangeTaken: taken,
+      });
+      try {
+        engine.start();
+        await engine.flush();
+        expect(takes).toEqual(["agent.md", "typed.md", "flaky.md"]);
+        expect(taken).toHaveBeenCalledTimes(1);
+        expect(reported.at(-1)).toEqual(["typed.md", "flaky.md"]);
+
+        held = [change("typed.md", "t1"), change("flaky.md", "f1")];
+        await vi.advanceTimersByTimeAsync(DAEMON_CAPTURE_HEALTH_POLL_MS);
+        await engine.flush();
+        expect(takes.slice(3)).toEqual(["flaky.md"]);
+        expect(reported.at(-1)).toEqual(["typed.md", "flaky.md"]);
+
+        held = [change("typed.md", "t2")];
+        answers["typed.md"] = "taken";
+        await vi.advanceTimersByTimeAsync(DAEMON_CAPTURE_HEALTH_POLL_MS);
+        await engine.flush();
+        expect(takes.slice(4)).toEqual(["typed.md"]);
+        expect(taken).toHaveBeenCalledTimes(2);
+        expect(reported.at(-1)).toEqual([]);
       } finally {
         try {
           await engine.stop();

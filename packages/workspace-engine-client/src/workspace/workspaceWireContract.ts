@@ -81,6 +81,7 @@ export const WORKSPACE_METHOD = {
   syncCollectionsWaiting: "sync.collectionsWaiting",
   syncFirstExportsHeldOpen: "sync.firstExportsHeldOpen",
   ydocHeldChange: "ydoc.heldChange",
+  ydocTakeOutsideChange: "ydoc.takeOutsideChange",
   automationsRunNow: "automations.runNow",
 } as const;
 
@@ -210,6 +211,9 @@ export type GranularChatMessageSearchResponse = typeof GranularChatMessageSearch
 export type WatcherStatusResult = WorkspaceMethodResultMap[typeof WORKSPACE_METHOD.watcherStatus];
 /** A file that changed outside dohc while its note was live. */
 export type OutsideChange = typeof OutsideChangeSchema.Type;
+/** What taking a live note's outside change into its owner draft did. */
+export type OutsideChangeTakeResult =
+  WorkspaceMethodResultMap[typeof WORKSPACE_METHOD.ydocTakeOutsideChange];
 
 /** One held save, as `ydoc.heldChange` answers for it. */
 export type HeldChange = NonNullable<
@@ -575,6 +579,7 @@ export type WorkspaceMethodParamsMap = {
   [WORKSPACE_METHOD.syncCollectionsWaiting]: WorkspaceEmptyParams;
   [WORKSPACE_METHOD.syncFirstExportsHeldOpen]: WorkspaceEmptyParams;
   [WORKSPACE_METHOD.ydocHeldChange]: WorkspaceJsonObject & { path: string };
+  [WORKSPACE_METHOD.ydocTakeOutsideChange]: WorkspaceJsonObject & { path: string };
   [WORKSPACE_METHOD.automationsRunNow]: AutomationRunNowParams;
 };
 
@@ -1524,6 +1529,10 @@ const WorkspaceResultSchemas = {
   }),
   [WORKSPACE_METHOD.captureOutsideChanges]: mutableStruct({
     outsideChanges: Schema.mutable(Schema.Array(OutsideChangeSchema)),
+  }),
+  [WORKSPACE_METHOD.ydocTakeOutsideChange]: mutableStruct({
+    status: Schema.Literals(["taken", "unchanged", "kept"]),
+    fileSha256: Schema.NullOr(Schema.NonEmptyString),
   }),
   [WORKSPACE_METHOD.captureRetryHeld]: mutableStruct({
     ...CaptureFlushResultSchema.fields,

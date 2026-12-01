@@ -1164,7 +1164,7 @@ Returns `{ ok: true, path, keptEdits } | { ok: false, reason }`.
 
 ### `dohc_list_outside_changes`
 
-List live notes whose file changed outside dohc while the note was live. Neither the note nor History holds those changes. Keep one with dohc_keep_outside_change, which saves the file's bytes as a copy and puts the note's text back in the file.
+List live notes whose file changed outside dohc while the note was live. Neither the note nor History holds those changes. A change made over the text dohc last saved to the file, while the note has no unsent edits, goes into the note instead and is not listed. Keep one with dohc_keep_outside_change, which saves the file's bytes as a copy and puts the note's text back in the file.
 
 The owning workspace holds outside changes. Shared profiles do not offer this read.
 

@@ -39,12 +39,13 @@ const OUTSIDE = "AGENT-1\n";
 const editor = (page: Page) => page.getByTestId("markdown-editor");
 
 // On the owner's computer a shared note is live through its owner binding.
-// An outside write to its file is held: the note and History keep their own
-// text, Notices names the change, and Keep a copy saves it beside the note.
-// "relay-down" holds while the owner's typing waits for the server;
-// "relay-up" is the ordinary day, where dohc's own writes are never held.
+// "relay-down": the owner's typing waits for the server, so an outside write
+// to the file is held. The note and History keep their own text, Notices names
+// the change, and Keep a copy saves it beside the note.
+// "relay-up": the ordinary day. dohc's own writes are never held, and an
+// outside write over dohc's last write is taken into the note.
 for (const variant of ["relay-down", "relay-up"] as const) {
-  test(`holds an outside write to the owner's live note until Keep a copy: ${variant} @outside-write-live-note`, async ({
+  test(`takes or holds an outside write to the owner's live note: ${variant} @outside-write-live-note`, async ({
     browser,
   }, testInfo) => {
     test.setTimeout(600_000);
@@ -216,6 +217,75 @@ for (const variant of ["relay-down", "relay-up"] as const) {
       await record("1-before-outside-write", { recorded, status: await status() });
 
       await writeFile(join(temp.rootPath, PATH), OUTSIDE);
+      if (variant === "relay-up") {
+        const historyHasOutside = () =>
+          engineMomentsOrEmpty(temp.rootPath).some((moment) => moment.text.includes("AGENT-1"));
+        await expect.poll(historyHasOutside, { timeout: 120_000, intervals: [1_000] }).toBe(true);
+        await expect.poll(pending, { timeout: 120_000, intervals: [1_000] }).toBe(0);
+        await expect
+          .poll(settledThroughAccepted, { timeout: 120_000, intervals: [1_000] })
+          .toBe(true);
+        expect(await held()).toEqual([]);
+        expect(await disk()).toBe(OUTSIDE);
+        expect(await keptCopies()).toEqual([]);
+        await openNotices(page);
+        await expect(heldRow(page)).toHaveCount(0);
+        await closeNotices(page);
+        await openNote();
+        await expect(editor(page)).toContainText("AGENT-1");
+        await expect(editor(page)).not.toContainText("OWNER-1");
+        await expect(page.getByTestId("sync-status")).toHaveAttribute("data-state", "synced", {
+          timeout: 120_000,
+        });
+        await record("2-taken", { disk: await disk(), status: await status() });
+
+        // An agent saves again while the note is open: the editor shows it without asking.
+        await writeFile(join(temp.rootPath, PATH), "AGENT-2\n");
+        await expect(editor(page)).toContainText("AGENT-2", { timeout: 60_000 });
+        await expect(editor(page)).not.toContainText("AGENT-1");
+        await expect
+          .poll(
+            () =>
+              engineMomentsOrEmpty(temp.rootPath).some((moment) => moment.text.includes("AGENT-2")),
+            { timeout: 120_000, intervals: [1_000] },
+          )
+          .toBe(true);
+        await expect.poll(pending, { timeout: 120_000, intervals: [1_000] }).toBe(0);
+        await expect(page.getByTestId("changed-outside-notice")).toHaveCount(0);
+        expect(await held()).toEqual([]);
+        expect(await disk()).toBe("AGENT-2\n");
+        await page.screenshot({
+          animations: "disabled",
+          path: testInfo.outputPath("open-note-took-agent-save.png"),
+        });
+        await record("3-open-taken", { disk: await disk(), status: await status() });
+
+        // The agent puts back the text it saved first: the note takes it again.
+        await writeFile(join(temp.rootPath, PATH), OUTSIDE);
+        await expect(editor(page)).toContainText("AGENT-1", { timeout: 60_000 });
+        await expect(editor(page)).not.toContainText("AGENT-2");
+        await expect.poll(pending, { timeout: 120_000, intervals: [1_000] }).toBe(0);
+        await expect(page.getByTestId("changed-outside-notice")).toHaveCount(0);
+        expect(await held()).toEqual([]);
+        expect(await disk()).toBe(OUTSIDE);
+        await record("4-open-taken-again", { disk: await disk(), status: await status() });
+
+        // The owner types as soon as the agent's save shows, before dohc writes it back.
+        await writeFile(join(temp.rootPath, PATH), "AGENT-3\n");
+        await expect(editor(page)).toContainText("AGENT-3", { timeout: 60_000 });
+        await editor(page).click();
+        await page.keyboard.press(DOCUMENT_END);
+        await page.keyboard.type(" OWNER-3");
+        await expect.poll(disk, { timeout: 120_000 }).toContain("AGENT-3 OWNER-3");
+        await expect.poll(pending, { timeout: 120_000, intervals: [1_000] }).toBe(0);
+        await expect(page.getByTestId("changed-outside-notice")).toHaveCount(0);
+        expect(await held()).toEqual([]);
+        await openNotices(page);
+        await expect(heldRow(page)).toHaveCount(0);
+        await closeNotices(page);
+        await record("5-typed-after-take", { disk: await disk(), status: await status() });
+        return;
+      }
       await expect.poll(held, { timeout: 60_000, intervals: [500] }).toEqual([PATH]);
       const holding = await status();
       expect(holding.historyCaptureFailed).not.toBe(true);
@@ -250,17 +320,15 @@ for (const variant of ["relay-down", "relay-up"] as const) {
       expect((await status()).historyCaptureFailed).not.toBe(true);
       await record("3-kept", { copy, status: await status() });
 
-      if (variant === "relay-down") {
-        stack.resume();
-        await expect.poll(pending, { timeout: 120_000, intervals: [1_000] }).toBe(0);
-        await expect
-          .poll(settledThroughAccepted, { timeout: 120_000, intervals: [1_000] })
-          .toBe(true);
-        await expect.poll(disk, { timeout: 120_000 }).toContain("OWNER-1");
-        await expect(page.getByTestId("sync-status")).toHaveAttribute("data-state", "synced", {
-          timeout: 120_000,
-        });
-      }
+      stack.resume();
+      await expect.poll(pending, { timeout: 120_000, intervals: [1_000] }).toBe(0);
+      await expect
+        .poll(settledThroughAccepted, { timeout: 120_000, intervals: [1_000] })
+        .toBe(true);
+      await expect.poll(disk, { timeout: 120_000 }).toContain("OWNER-1");
+      await expect(page.getByTestId("sync-status")).toHaveAttribute("data-state", "synced", {
+        timeout: 120_000,
+      });
       expect(await disk()).toContain("OWNER-1");
       expect(await disk()).not.toContain("AGENT-1");
       expect(await keptCopies()).toEqual([copy]);

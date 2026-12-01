@@ -708,6 +708,10 @@ impl EngineService {
                 self.ydoc_held_change(&ctx, request.workspace, request.params)
                     .await?
             }
+            "ydoc.takeOutsideChange" => {
+                Box::pin(self.ydoc_take_outside_change(&ctx, request.workspace, request.params))
+                    .await?
+            }
             "ydoc.close" => {
                 self.ydoc_close(&ctx, request.workspace, request.params)
                     .await?
@@ -1387,6 +1391,7 @@ impl EngineService {
                     | "ydoc.recordUpdate"
                     | "ydoc.resync"
                     | "ydoc.adoptCollectionRecord"
+                    | "ydoc.takeOutsideChange"
                     | "ydoc.settle"
                     | "ydoc.close"
                     | "ydoc.evict"
@@ -1978,6 +1983,7 @@ mod tests {
             "ydoc.recordUpdate",
             "ydoc.resync",
             "ydoc.settle",
+            "ydoc.takeOutsideChange",
         ];
         async fn registered(service: &EngineService, method: &str) -> bool {
             service

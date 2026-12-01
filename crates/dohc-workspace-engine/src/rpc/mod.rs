@@ -16,6 +16,7 @@ pub(super) mod live_changes;
 pub(super) mod markdown_recovery;
 pub(super) mod note_format;
 pub(crate) mod ordinary_live_host;
+mod outside_change;
 pub(crate) mod owner_delivery;
 pub(super) mod reads;
 pub(super) mod rebuild;

@@ -1086,6 +1086,7 @@ export interface WorkspaceEngineCaptureOptions {
   onRetainedCopies?: (summary: RetainedCopiesSummary) => void;
   onHeldFiles?: (files: CaptureFileHold[]) => void;
   onOutsideChanges?: (changes: OutsideChange[]) => void;
+  onOutsideChangeTaken?: () => void;
   // Injectable disk mutation seam so tests can exercise mid-switch failures
   // without real fs faults. Defaults to careful direct fs writes with
   // containment checks.
@@ -2447,8 +2448,11 @@ export function createWorkspaceEngineCapture(
     armRemovalSuppression: (expected: boolean, deletedSeq: number) => void;
     // Capture holds a change made outside dohc to this session's file.
     changedOutside: () => void;
+    // Takes that change into the note, or holds it when the note cannot take it.
+    takeOutsideWrite: () => void;
   }
   const liveYDocSessions = new Map<string, LiveYDocSession>();
+  const keptOutsideChanges = new Map<string, string>();
   // Paths whose close released the file while capture still held a change
   // made outside dohc to it. An open of one waits for that change first.
   const outsideWritesUnrecorded = new Map<string, boolean>();
@@ -5549,6 +5553,32 @@ export function createWorkspaceEngineCapture(
     }
   }
 
+  // Takes each owner live note's held change dohc can take into the note, and
+  // returns the rest. A change the note kept is not offered again.
+  async function outsideChangesKept(
+    engine: CaptureVersionedTextStore,
+    status: WatcherStatusResult,
+  ): Promise<OutsideChange[]> {
+    const kept: OutsideChange[] = [];
+    for (const change of status.outsideChanges) {
+      const take =
+        keptOutsideChanges.get(change.path) === change.observedSha256
+          ? "kept"
+          : await engine
+              .takeOutsideChange?.(change.path)
+              .then((take) => take.status)
+              .catch(() => null);
+      if (take === "taken") options.onOutsideChangeTaken?.();
+      if (take === "taken" || take === "unchanged") continue;
+      if (take === "kept") keptOutsideChanges.set(change.path, change.observedSha256);
+      kept.push({ path: change.path, firstObservedAtMs: change.firstObservedAtMs });
+    }
+    for (const path of keptOutsideChanges.keys())
+      if (!status.outsideChanges.some((change) => change.path === path))
+        keptOutsideChanges.delete(path);
+    return kept;
+  }
+
   function pollDaemonCaptureHealth(): void {
     if (stopped || daemonCaptureHealthTimer !== null) return;
     const timer = setTimeout(() => {
@@ -5575,8 +5605,8 @@ export function createWorkspaceEngineCapture(
           if (status.secretKeyChecked)
             options.onSecretKeyUnavailable?.(status.secretKeyUnavailable ?? null);
           options.onHeldFiles?.(status.heldFiles);
-          options.onOutsideChanges?.(outsideChangesOf(status));
-          for (const path of status.deferredWrites) liveYDocSessions.get(path)?.changedOutside();
+          options.onOutsideChanges?.(await outsideChangesKept(engine, status));
+          for (const path of status.deferredWrites) liveYDocSessions.get(path)?.takeOutsideWrite();
         }
         const healthy = captureWorks(status);
         if (status === undefined || (status.running && !status.terminal)) {
@@ -5751,6 +5781,8 @@ export function createWorkspaceEngineCapture(
       let updatesSeen = 0;
       let updatesSettled = 0;
       let changedOutside = false;
+      let takingOutsideWrite = false;
+      let takenOutside: { sha: string | null; updates: number } | null = null;
       let lastKnownDiskSha: string | null = null;
       let changedOutsideProbed = false;
       // Capture keeps a note's unsaved text in History when it records an
@@ -6953,6 +6985,31 @@ export function createWorkspaceEngineCapture(
             // Observer boundary, like the save-state hook.
           }
         },
+        takeOutsideWrite: () => {
+          if (changedOutside || takingOutsideWrite) return;
+          takingOutsideWrite = true;
+          void (async () => {
+            const disk = await digestSettledFile(rootPath, input.path);
+            if (
+              disk.kind === "sha256" &&
+              takenOutside?.sha === disk.sha256 &&
+              takenOutside.updates === updatesSeen
+            )
+              return true;
+            const updates = updatesSeen;
+            const take = await engine.takeOutsideChange?.(input.path);
+            if (!take || take.status === "kept") return false;
+            takenOutside = { sha: take.fileSha256, updates };
+            if (take.status === "taken") options.onOutsideChangeTaken?.();
+            return true;
+          })()
+            .catch(() => false)
+            .then((took) => {
+              takingOutsideWrite = false;
+              if (!took && !stopped && liveYDocSessions.get(input.path) === liveEntry)
+                liveEntry.changedOutside();
+            });
+        },
       };
       entry = liveEntry;
       // A session whose release failed is still the daemon's: a refused
@@ -7106,7 +7163,7 @@ export function createWorkspaceEngineCapture(
               status?.deferredWrites.includes(input.path) &&
               liveYDocSessions.get(input.path) === liveEntry
             ) {
-              liveEntry.changedOutside();
+              liveEntry.takeOutsideWrite();
             }
           })
           .catch(() => undefined);
@@ -8698,7 +8755,7 @@ export function createWorkspaceEngineCapture(
     },
 
     noteWriteDeferred(path) {
-      if (!stopped && !shuttingDown) liveYDocSessions.get(path)?.changedOutside();
+      if (!stopped && !shuttingDown) liveYDocSessions.get(path)?.takeOutsideWrite();
     },
 
     observeFileEvents(events) {

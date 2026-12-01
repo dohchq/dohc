@@ -4,7 +4,10 @@ use dohc_engine_runtime::{
     ActorHandle, CancellationToken, RuntimeError, WorkspaceSupervisor, YdocOpenState,
     YdocSettleOutcome,
 };
-use dohc_engine_storage::{FaultAction, FaultInjector, FaultPoint, NoFaults};
+use dohc_engine_storage::held_outside_changes::{self, HeldOutsideChange};
+use dohc_engine_storage::{
+    EngineStore, FaultAction, FaultInjector, FaultPoint, NoFaults, StorageError, hex_sha256,
+};
 use dohc_engine_testkit::{ScratchDir, ScriptedFaults, engine_db_path};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -167,6 +170,75 @@ async fn an_outside_edit_after_the_temp_is_written_is_kept() {
     );
     assert!(temps(scratch.path()).is_empty());
     supervisor.close(&db).expect("stop actor");
+}
+
+/// An outside save the owner draft took in is the file's text the next save
+/// replaces, not a conflict with the note's last saved text (#4003).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_save_replaces_an_outside_save_the_note_took_in() {
+    let scratch = ScratchDir::new().expect("scratch");
+    let db = engine_db_path(&scratch).expect("db");
+    let supervisor = WorkspaceSupervisor::new();
+    let actor = supervisor.open(&db, 1).expect("actor").actor;
+    let state = open_and_type(&actor, "saved text").await;
+    settle(&actor, scratch.path(), &state, Arc::new(NoFaults))
+        .await
+        .expect("first save");
+    supervisor.close(&db).expect("stop actor");
+    let taken = hex_sha256(b"taken in");
+    let mut store = EngineStore::open(&db, 1).expect("store");
+    store
+        .write_with(&NoFaults, |tx| {
+            dohc_engine_storage::text::insert(tx, &taken, 8, "taken in", true)
+                .map_err(StorageError::persist_public)?;
+            held_outside_changes::record_in(
+                tx,
+                &HeldOutsideChange {
+                    workspace_id: WS.into(),
+                    version_id: "main".into(),
+                    object_id: state.key.object_id.clone(),
+                    path: FILE.into(),
+                    observed_sha256: taken.clone(),
+                    observed_size: 8,
+                    first_observed_at_ms: 2,
+                    observed_at_ms: 2,
+                    taken_sha256: Some(taken.clone()),
+                },
+            )
+        })
+        .expect("hold");
+    drop(store);
+    let supervisor = WorkspaceSupervisor::new();
+    let actor = supervisor.open(&db, 1).expect("actor").actor;
+    let state = open_and_type(&actor, "typed ").await;
+    std::fs::write(scratch.path().join(FILE), "taken in").expect("outside save");
+    settle(&actor, scratch.path(), &state, Arc::new(NoFaults))
+        .await
+        .expect("the save replaces the taken bytes");
+    let saved = std::fs::read_to_string(scratch.path().join(FILE)).expect("file");
+    assert!(
+        saved.len() == 16 && saved.contains("typed ") && saved.contains("saved text"),
+        "{saved:?}"
+    );
+    let names: Vec<_> = std::fs::read_dir(scratch.path())
+        .expect("root")
+        .map(|entry| entry.expect("entry").file_name())
+        .collect();
+    assert!(
+        !names
+            .iter()
+            .any(|name| name.to_string_lossy().contains("kept copy")),
+        "{names:?}"
+    );
+    supervisor.close(&db).expect("stop actor");
+    let store = EngineStore::open(&db, 1).expect("store");
+    assert!(
+        store
+            .read_with(|conn| held_outside_changes::hold_in(conn, WS, FILE))
+            .expect("hold")
+            .is_none(),
+        "the save ended the hold"
+    );
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

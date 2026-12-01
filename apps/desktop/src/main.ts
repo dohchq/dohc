@@ -4061,6 +4061,10 @@ const workspaceActivity = createWorkspaceActivity(notifyRenderer, {
       requireEngineSessions(),
       {
         ...testCaptureSeams().capture,
+        onOutsideChangeTaken: () => {
+          desktopEngine.ownerEditLanded(workspace.workspaceId);
+          desktopEngine.retryOwnerDelivery(workspace.workspaceId);
+        },
         waitForTypingRecovery: async () => {
           await testCaptureSeams().typingSessionRegistered?.();
           await recoverOutageTyping(workspace);

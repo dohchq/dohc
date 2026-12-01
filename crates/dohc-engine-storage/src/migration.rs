@@ -3844,6 +3844,14 @@ pub(crate) const BASELINE_MIGRATIONS: &[Migration] = &[
         sql: "ALTER TABLE chat_decisions ADD COLUMN option_details_json TEXT;",
         sets_user_version: None,
     },
+    // The outside save an owner draft took in. Its bytes stay on disk until
+    // the note's next write replaces them.
+    Migration {
+        ordinal: 117,
+        id: "v2-held-outside-change-taken",
+        sql: "ALTER TABLE held_outside_changes ADD COLUMN taken_sha256 TEXT CHECK (taken_sha256 IS NULL OR (length(taken_sha256)=64 AND taken_sha256 NOT GLOB '*[^0-9a-f]*'));",
+        sets_user_version: None,
+    },
 ];
 
 /// A lineage keeps its one immutable adoption. Each activation that held the
@@ -6112,6 +6120,10 @@ mod tests {
             (
                 "v2-chat-decision-option-details",
                 "83d9d17f420873b036745a85a60ca72ee95418eeb897998621da278e0f80cfbc",
+            ),
+            (
+                "v2-held-outside-change-taken",
+                "ea6c53fdf5f1b2b10306427ba073ef64d6f54e1186ef4e287f13cc4f9a4b8277",
             ),
         ];
         assert_eq!(BASELINE_MIGRATIONS.len(), pinned.len());
