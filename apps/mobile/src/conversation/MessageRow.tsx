@@ -771,7 +771,11 @@ function Words({
   interactive?: boolean;
 }) {
   return (
-    <Text style={[styles.body, { color: theme.ink }, style]} numberOfLines={numberOfLines}>
+    <Text
+      style={[styles.body, { color: theme.ink }, style]}
+      numberOfLines={numberOfLines}
+      selectable={interactive !== false}
+    >
       {segments.map((segment, index) =>
         "mention" in segment ? (
           <Text
