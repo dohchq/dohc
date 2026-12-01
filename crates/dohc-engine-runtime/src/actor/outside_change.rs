@@ -81,7 +81,8 @@ impl ActorHandle {
                 return kept;
             };
             let hold = store
-                .read_with(|conn| held_outside_changes::hold_in(conn, &key.workspace_id, &path))?;
+                .read_with(|conn| held_outside_changes::hold_in(conn, &key.workspace_id, &path))?
+                .filter(|hold| hold.object_id == key.object_id);
             let taken = hold.as_ref().and_then(|hold| hold.taken_sha256.clone());
             if hold.is_some_and(|hold| {
                 hold.observed_sha256 != sha && taken.as_ref() != Some(&hold.observed_sha256)
@@ -147,8 +148,10 @@ impl ActorHandle {
                 return kept;
             }
             let identity = format!(
-                "{sha}:{base_sha}:{}:{}:{path}",
-                head.latest_moment_id, descriptor.revision
+                "{sha}:{base_sha}:{}:{}:{}:{path}",
+                head.latest_moment_id,
+                descriptor.revision,
+                hex_sha256(&update)
             );
             let appended = draft::append_draft_cached(
                 store,

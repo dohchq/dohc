@@ -3825,15 +3825,19 @@ fn ydoc_settle_attempt_on_store(
         probe_projection_target(root_dir, path, ProjectionTargetKind::Plaintext),
         ProjectionTargetState::Absent
     );
-    let disk_preimage = if bootstrap_absent {
-        Some(Preimage::Absent)
+    let taken = if bootstrap_absent {
+        None
     } else {
-        let taken = store
+        store
             .read_with(|conn| {
                 dohc_engine_storage::held_outside_changes::hold_in(conn, &key.workspace_id, path)
             })?
             .filter(|hold| hold.object_id == key.object_id)
-            .and_then(|hold| hold.taken_sha256);
+            .and_then(|hold| hold.taken_sha256)
+    };
+    let disk_preimage = if bootstrap_absent {
+        Some(Preimage::Absent)
+    } else {
         ydoc_settle_disk_preimage(
             root_dir,
             path,
@@ -4091,13 +4095,13 @@ fn ydoc_settle_attempt_on_store(
         if live_audit.is_none() && adopted_owner {
             return Err(CollabError::OwnerOutboxFrozen.into());
         }
-        let preimage = if bootstrap_absent {
-            Preimage::Absent
-        } else {
-            current.snapshot.as_ref().map_or_else(
-                || disk_preimage.clone().unwrap_or(Preimage::Absent),
-                |snapshot| Preimage::Present(snapshot.blob_sha256.clone()),
-            )
+        let preimage = match (&disk_preimage, &current.snapshot) {
+            _ if bootstrap_absent => Preimage::Absent,
+            (Some(Preimage::Present(disk_sha)), _) if taken.as_ref() == Some(disk_sha) => {
+                Preimage::Present(disk_sha.clone())
+            }
+            (_, Some(snapshot)) => Preimage::Present(snapshot.blob_sha256.clone()),
+            (disk, None) => disk.clone().unwrap_or(Preimage::Absent),
         };
         let previous_moment = current
             .snapshot
