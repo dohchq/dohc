@@ -1527,6 +1527,7 @@ impl ActorHandle {
                 reader::prepare_blocking(
                     self,
                     Arc::from([input.clone()]),
+                    &leases,
                     &root_dir,
                     &mut reader_deadline,
                 )
@@ -1620,6 +1621,7 @@ impl ActorHandle {
                     let folds = reader::prepare_blocking(
                         self,
                         inputs.clone(),
+                        &leases,
                         &root_dir,
                         &mut reader_deadline,
                     );

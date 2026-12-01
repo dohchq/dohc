@@ -216,7 +216,11 @@ fn fold_key_in(conn: &Connection, input: &CaptureIngest) -> Result<Option<DocKey
     Ok(Some(DocKey::new(&input.workspace_id, version, object)?))
 }
 
-fn prepare_native(actor: &ActorHandle, inputs: &[CaptureIngest]) -> Vec<PreparedNativeFold> {
+fn prepare_native(
+    actor: &ActorHandle,
+    inputs: &[CaptureIngest],
+    leases: &LeaseRegistry,
+) -> Vec<PreparedNativeFold> {
     let Ok(store) = HeldReader::open(actor.location()) else {
         return Vec::new();
     };
@@ -224,7 +228,7 @@ fn prepare_native(actor: &ActorHandle, inputs: &[CaptureIngest]) -> Vec<Prepared
         .iter()
         .filter_map(|input| {
             let fold = store.read_with(|conn| {
-                let Some(key) = fold_key_in(conn, input)? else {
+                let Some(key) = fold_key_in(conn, input)?.filter(|key| !leases.is_held(key)) else {
                     return Ok::<_, RuntimeError>(None);
                 };
                 Ok(PreparedNativeFold::prepare_in(
@@ -334,11 +338,12 @@ async fn prepare_eligible(
 pub(super) fn prepare_blocking(
     actor: &ActorHandle,
     inputs: Arc<[CaptureIngest]>,
+    leases: &LeaseRegistry,
     root: &std::path::Path,
     deadline: &mut Option<std::time::Instant>,
 ) -> Arc<PreparedFolds> {
     Arc::new(PreparedFolds {
-        native: prepare_native(actor, &inputs),
+        native: prepare_native(actor, &inputs, leases),
         reader: prepare_reader_blocking(actor, &inputs, root, deadline),
     })
 }

@@ -718,7 +718,7 @@ async fn outside_reader_fold_requires_engine_serialization_to_match_the_file() {
 #[tokio::test]
 async fn a_large_note_takes_an_outside_save_off_the_writer_as_another_computer_does() {
     let file = (0..3000)
-        .map(|n| format!("Paragraph {n} of a long note."))
+        .map(|n| format!("Paragraph {n} of a long note, with enough words to take the note past the old limit."))
         .collect::<Vec<_>>()
         .join("\n\n")
         + "\n";
@@ -806,4 +806,37 @@ async fn a_large_note_takes_an_outside_save_off_the_writer_as_another_computer_d
         );
     }
     assert_eq!(logs[0], logs[1]);
+}
+
+#[tokio::test]
+async fn capture_leaves_a_note_open_in_an_editor_unfolded_until_the_editor_lets_go() {
+    let doc = Ydoc::wire();
+    doc.rewrite_content_to_markdown(
+        ContentKind::Richdoc,
+        "Before.
+",
+    )
+    .unwrap();
+    let (scratch, store, key) = fixture_of(
+        false, "Before.
+", &doc,
+    );
+    let db = store.database_path().to_owned();
+    drop(store);
+    let supervisor = crate::WorkspaceSupervisor::new();
+    let actor = supervisor.open(&db, 3).unwrap().actor;
+    let (leases, root) = (LeaseRegistry::new(), scratch.path().to_owned());
+    let native = |leases: &LeaseRegistry| {
+        let inputs: Arc<[CaptureIngest]> = Arc::from([input(
+            "After.
+",
+        )]);
+        prepare_blocking(&actor, inputs, leases, &root, &mut None)
+            .native
+            .len()
+    };
+    let editor = leases.acquire(&key).unwrap();
+    assert_eq!(native(&leases), 0);
+    editor.release();
+    assert_eq!(native(&leases), 1);
 }
