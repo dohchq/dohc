@@ -754,6 +754,13 @@ pub trait RelayTransport {
             .collect()
     }
     fn probe(&self, req: ProbeRequest) -> Result<ProbeResponse, RelayError>;
+    /// POST the owner's seed claims. Answers one result per claim, in order.
+    fn claim_ydoc_seeds(
+        &self,
+        _req: crate::SeedClaimRequest,
+    ) -> Result<Vec<crate::SeedClaimResult>, RelayError> {
+        Err(RelayError::InvalidResponse)
+    }
     fn claim_workspace(&self, req: ClaimRequest) -> Result<ClaimResponse, RelayError>;
     fn rotate_epoch(&self, req: EpochRequest) -> Result<EpochResponse, RelayError>;
     fn blobs_have(&self, req: BlobHaveRequest) -> Result<BlobHaveResponse, RelayError>;
@@ -1269,6 +1276,7 @@ const PUSH_PRE_APPEND_BUDGET: std::time::Duration = std::time::Duration::from_se
 /// A new request starts from the durable cursor, never from this cache.
 pub struct PushWorkspaceProgress {
     work_references: Option<Vec<WorkReferenceMapping>>,
+    seed_claims: Option<Vec<crate::SeedClaim>>,
     reference_probe: Option<Vec<WorkReferenceMapping>>,
     registered_references: BTreeSet<String>,
     started: std::time::Instant,
@@ -1311,6 +1319,7 @@ impl Default for PushWorkspaceProgress {
     fn default() -> Self {
         Self {
             work_references: None,
+            seed_claims: None,
             reference_probe: None,
             registered_references: BTreeSet::new(),
             started: std::time::Instant::now(),
@@ -2650,6 +2659,9 @@ impl<T: RelayTransport> RelaySyncClient<T> {
                     .map_err(reference_error)?
                     .is_empty();
         }
+        if !hosted {
+            resume_needed |= self.send_seed_claims(store, workspace_id, now_ms, progress)?;
+        }
         // Report every decline that stands, not only the ones this push
         // found, so a decline cleared since the last pull leaves at once.
         if !hosted {
@@ -2683,6 +2695,65 @@ impl<T: RelayTransport> RelaySyncClient<T> {
             record_facts: Vec::new(),
             sharing_declined,
         })
+    }
+
+    /// Sends the seeds of bases this device originated before bases named
+    /// them, and marks each claim the relay answered. A relay that refuses
+    /// the request leaves them for the next push. Whether more remain.
+    fn send_seed_claims(
+        &self,
+        store: &mut EngineStore,
+        workspace_id: &str,
+        now_ms: i64,
+        progress: &mut PushWorkspaceProgress,
+    ) -> Result<bool, RelayError> {
+        let claims = match &progress.seed_claims {
+            Some(claims) => claims.clone(),
+            None => {
+                let TxnOutcome::Committed(claims) = store
+                    .write_with(&dohc_engine_storage::NoFaults, |tx| {
+                        crate::ydoc_origination::pending_seed_claims_in_tx(tx, workspace_id, now_ms)
+                    })
+                    .map_err(local)?
+                else {
+                    return Err(local(SyncError::FaultCrash));
+                };
+                progress.seed_claims = Some(claims.clone());
+                claims
+            }
+        };
+        if claims.is_empty() {
+            return Ok(false);
+        }
+        let answered = match self.transport.claim_ydoc_seeds(crate::SeedClaimRequest {
+            workspace_id: workspace_id.to_owned(),
+            claims: claims.clone(),
+        }) {
+            Ok(results) => results.len() == claims.len(),
+            Err(error) if self.transport.request_pending() => return Err(error),
+            Err(_) => false,
+        };
+        if !answered {
+            return Ok(false);
+        }
+        store
+            .write_with(&dohc_engine_storage::NoFaults, |tx| {
+                claims.iter().try_for_each(|claim| {
+                    let key = dohc_engine_collab::DocKey {
+                        workspace_id: workspace_id.to_owned(),
+                        version_id: claim.version_id.clone(),
+                        object_id: claim.object_id.clone(),
+                    };
+                    crate::ydoc_origination::mark_seed_claimed_in_tx(
+                        tx,
+                        &key,
+                        &claim.lineage_claim_id,
+                        now_ms,
+                    )
+                })
+            })
+            .map_err(local)?;
+        Ok(claims.len() == crate::MAX_SEED_CLAIMS)
     }
 
     fn resume_ordinary_pull(

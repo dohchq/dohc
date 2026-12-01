@@ -10,13 +10,13 @@ use dohc_engine_sync::{
     KeyEnvelopeRequest, KeyEnvelopeResponse, LogCoordinateRequest, LogCoordinateResponse,
     MAX_BASE_REPAIR_LOOKUPS, MAX_BLOB_DOWNLOAD_BATCH, ProbeRequest, ProbeResponse, PullRequest,
     PullResponse, PushRequest, PushResponse, PushWorkspaceProgress, RecoverResponse, RelayCursor,
-    RelayError, RelaySyncClient, RelayTransport, ShareBlobRequest, ShareBlobUploadRequest,
-    ShareCollectionWriteRequest, ShareCollectionWriteResponse, ShareCursor, ShareLogPushRequest,
-    ShareProposalSubmitOutcome, ShareProposalSubmitRequest, ShareProposalSubmitResponse,
-    ShareViewPullOutcome, ShareViewRequest, ShareViewResponse, SharedChannelPullOutcome,
-    SharedChannelPushOutcome, SharedChannelRequest, SharedChannelResponse, SyncError,
-    SyncPassOutcome, adopt_join_identity, create_claim_identity, create_hosted_replica,
-    is_hosted_replica, read_sync_identity,
+    RelayError, RelaySyncClient, RelayTransport, SeedClaimRequest, SeedClaimResult,
+    ShareBlobRequest, ShareBlobUploadRequest, ShareCollectionWriteRequest,
+    ShareCollectionWriteResponse, ShareCursor, ShareLogPushRequest, ShareProposalSubmitOutcome,
+    ShareProposalSubmitRequest, ShareProposalSubmitResponse, ShareViewPullOutcome,
+    ShareViewRequest, ShareViewResponse, SharedChannelPullOutcome, SharedChannelPushOutcome,
+    SharedChannelRequest, SharedChannelResponse, SyncError, SyncPassOutcome, adopt_join_identity,
+    create_claim_identity, create_hosted_replica, is_hosted_replica, read_sync_identity,
 };
 use dohc_engine_sync_http::HttpRelayTransport;
 use std::sync::{Arc, Mutex};
@@ -274,6 +274,7 @@ enum RelayIoRequest {
     LookupCoordinates(Vec<LogCoordinateRequest>),
     Probe(ProbeRequest),
     Claim(ClaimRequest),
+    SeedClaims(SeedClaimRequest),
     RotateEpoch(EpochRequest),
     BlobsHave(BlobHaveRequest),
     UploadBlob(BlobUploadRequest),
@@ -318,6 +319,7 @@ enum RelayIoResponse {
     LookupCoordinates(Vec<LogCoordinateResponse>),
     Probe(ProbeResponse),
     Claim(ClaimResponse),
+    SeedClaims(Vec<SeedClaimResult>),
     RotateEpoch(EpochResponse),
     BlobsHave(BlobHaveResponse),
     UploadBlob,
@@ -670,6 +672,13 @@ impl RelayTransport for DeferredRelayTransport {
     }
     relay_transport_method!(probe, ProbeRequest, Probe, ProbeResponse, Probe);
     relay_transport_method!(claim_workspace, ClaimRequest, Claim, ClaimResponse, Claim);
+    relay_transport_method!(
+        claim_ydoc_seeds,
+        SeedClaimRequest,
+        SeedClaims,
+        Vec<SeedClaimResult>,
+        SeedClaims
+    );
     relay_transport_method!(
         rotate_epoch,
         EpochRequest,
@@ -1448,6 +1457,35 @@ mod deferred_relay_tests {
             assert_eq!(
                 transport.share_collection_write(request.clone()),
                 Ok(written.clone())
+            );
+        }
+    }
+
+    #[test]
+    fn a_seed_claim_waits_for_its_relay_answer_and_answers_every_rerun() {
+        let transport = DeferredRelayTransport::default();
+        let request = SeedClaimRequest {
+            workspace_id: "ws".to_owned(),
+            claims: vec![dohc_engine_sync::SeedClaim {
+                version_id: "main".to_owned(),
+                object_id: "doc".to_owned(),
+                lineage_claim_id: "a".repeat(64),
+                seed_moment_id: "seed-moment".to_owned(),
+                seed_blob_sha256: "b".repeat(64),
+            }],
+        };
+        assert!(transport.claim_ydoc_seeds(request.clone()).is_err());
+        assert!(transport.request_pending());
+        let pending = transport.take_pending().expect("pending seed claim");
+        assert_eq!(pending, RelayIoRequest::SeedClaims(request.clone()));
+        transport.complete(
+            pending,
+            Ok(RelayIoResponse::SeedClaims(vec![SeedClaimResult::Kept])),
+        );
+        for _ in 0..2 {
+            assert_eq!(
+                transport.claim_ydoc_seeds(request.clone()),
+                Ok(vec![SeedClaimResult::Kept])
             );
         }
     }
@@ -3025,6 +3063,9 @@ fn execute_blocking_request<T: RelayTransport + ?Sized>(
         RelayIoRequest::Claim(request) => transport
             .claim_workspace(request)
             .map(RelayIoResponse::Claim),
+        RelayIoRequest::SeedClaims(request) => transport
+            .claim_ydoc_seeds(request)
+            .map(RelayIoResponse::SeedClaims),
         RelayIoRequest::RotateEpoch(request) => transport
             .rotate_epoch(request)
             .map(RelayIoResponse::RotateEpoch),

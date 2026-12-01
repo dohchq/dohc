@@ -231,6 +231,7 @@ pub(crate) struct FakeRelay {
     reference_bindings: Mutex<BTreeMap<String, WorkReferenceMapping>>,
     push_budget_limit: Option<usize>,
     pushes: Mutex<Vec<PushRequest>>,
+    seed_claims: Mutex<Vec<SeedClaimRequest>>,
     pub(crate) pull: Mutex<Option<PullResponse>>,
 }
 
@@ -256,9 +257,17 @@ impl FakeRelay {
     pub(crate) fn pushed_requests(&self) -> Vec<PushRequest> {
         self.pushes.lock().unwrap().clone()
     }
+    pub(crate) fn seed_claims(&self) -> Vec<SeedClaimRequest> {
+        self.seed_claims.lock().unwrap().clone()
+    }
 }
 
 impl RelayTransport for FakeRelay {
+    fn claim_ydoc_seeds(&self, req: SeedClaimRequest) -> Result<Vec<SeedClaimResult>, RelayError> {
+        let results = vec![SeedClaimResult::Kept; req.claims.len()];
+        self.seed_claims.lock().unwrap().push(req);
+        Ok(results)
+    }
     fn push(&self, req: PushRequest) -> Result<PushResponse, RelayError> {
         self.pushes.lock().expect("push lock").push(req.clone());
         let mut settlement_refusals = Vec::new();
