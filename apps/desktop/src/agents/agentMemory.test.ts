@@ -146,6 +146,19 @@ describe("agent memory", () => {
     );
   });
 
+  it("takes a conversation from an agent whose settings changed for good", async () => {
+    const path = join(await createTestScratch("dohc-agent-memory-"), "agent-memory.json");
+    const memory = createAgentMemory(() => path);
+    await memory.choose(pick("default", PICKED));
+    const edited = new Map([...SAVED, ["default", "memory-2"]]);
+    await memory.choose({ ...pick("nova", PICKED), agents: edited });
+    // Putting the old settings back must not hand the conversation to both.
+    await expect(memory.held("trip", "default", "memory-1")).resolves.toBeNull();
+    await expect(memory.held("trip", "nova", "memory-1")).resolves.toMatchObject({
+      sessionId: PICKED,
+    });
+  });
+
   it("writes nothing when the workspace closed before the change", async () => {
     const path = join(await createTestScratch("dohc-agent-memory-"), "agent-memory.json");
     const memory = createAgentMemory(() => path);

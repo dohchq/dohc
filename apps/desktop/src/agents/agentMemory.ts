@@ -221,7 +221,12 @@ export function createAgentMemory(
         )
           throw new Error("Another agent already continues this conversation.");
         beforeWrite();
-        const rest = others(memories, workspaceId, agentId);
+        // An agent whose settings changed would get the conversation back if
+        // they changed back, so its old record goes too.
+        const rest = others(memories, workspaceId, agentId).filter(
+          (each) =>
+            sessionId === null || each.workspaceId !== workspaceId || each.sessionId !== sessionId,
+        );
         return [
           sessionId === null
             ? rest

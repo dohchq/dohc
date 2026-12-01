@@ -1017,7 +1017,7 @@ export function AgentList(props: {
           workspaceId,
           agentId: id,
           tool,
-          ...(fields.memory ? { memory: fields.memory } : {}),
+          memory: fields.memory,
           threadId: fields.toolThread ?? null,
         });
       } catch (cause) {
