@@ -657,11 +657,19 @@ export function createDesktopEngine<State extends EngineAuthorityState>(
     // A release that waits leaves the edits in their queue, whose row speaks for them.
     if (released.state !== "released") {
       if (kept && keptSnapshot !== undefined)
-        await dependencies.ownerLiveReleases.remove(workspaceId, binding.objectId, {
-          binding,
-          headDeliveryId: kept.headDeliveryId,
-          snapshot: keptSnapshot,
-        });
+        await dependencies.ownerLiveReleases
+          .remove(workspaceId, binding.objectId, {
+            binding,
+            headDeliveryId: kept.headDeliveryId,
+            snapshot: keptSnapshot,
+          })
+          .catch((error: unknown) =>
+            console.error(
+              "[desktop] owner kept-edits record cleanup failed:",
+              binding.objectId,
+              error,
+            ),
+          );
       throw new OwnerJournalPending();
     }
     // A written file ends the record of the edits this release took.

@@ -424,6 +424,35 @@ describe("LiveDocumentsDialog", () => {
     );
     expect(h.load).toHaveBeenLastCalledWith("ws", undefined);
   });
+  it("reads the list once when it opens after earlier Stops finished", async () => {
+    const h = harness();
+    h.load.mockResolvedValue(page([row("a.md")]));
+    render(<LiveDocumentsDialog workspaceId="ws" {...h} stopsFinished={3} />);
+    await screen.findByTestId("live-document-row-a.md");
+    await act(async () => {});
+    expect(h.load).toHaveBeenCalledTimes(1);
+  });
+  it("shows a Stop that finished while both lists were loading", async () => {
+    const h = harness();
+    const more = deferred<LiveDocumentPage>();
+    const refusals = deferred<LiveRefusalPage>();
+    h.loadRefusals.mockReturnValueOnce(refusals.promise);
+    h.load.mockResolvedValueOnce(
+      page([row("stopping.md", { status: "retired", stopped: true, stopping: true })], "next"),
+    );
+    h.load.mockReturnValueOnce(more.promise);
+    h.load.mockResolvedValue(page([row("stopping.md", { status: "retired", stopped: true })]));
+    const view = render(<LiveDocumentsDialog workspaceId="ws" {...h} stopsFinished={0} />);
+    fireEvent.click(await screen.findByTestId("live-documents-more"));
+    view.rerender(<LiveDocumentsDialog workspaceId="ws" {...h} stopsFinished={1} />);
+    await act(async () => refusals.resolve(refusalPage([])));
+    await act(async () => more.resolve(page([row("b.md")])));
+    await vi.waitFor(() =>
+      expect(screen.getByTestId("live-document-row-stopping.md").children[1]?.textContent).not.toBe(
+        "Stopping",
+      ),
+    );
+  });
   it("reports a Stop with no answer through Notices by its error name, with its title and document, and keeps its retry available", async () => {
     const h = harness();
     h.load.mockResolvedValue(page([row("a.md")]));

@@ -2215,73 +2215,84 @@ describe("server owner peer lifecycle", () => {
     }
   });
 
-  it("records the server's answer, logs the failure, and waits with its edits in their queue, when the server's saves can't be read", async () => {
-    const { f, credentials, binding, workspace } = await quarantinedOwner([]);
-    const logged = vi.spyOn(console, "error").mockImplementation(() => undefined);
-    quarantineMock.read.mockResolvedValue([
-      {
-        objectId: "object",
-        path: "notes/plan.md",
-        reason: "invalid-update",
-        outboxId: "outbox",
-        binding,
-        headDeliveryId: "delivery",
-        recovery: "stopping",
-      },
-    ]);
-    quarantineMock.queue.mockResolvedValue(recoveryQueue(binding).queue);
-    const unreadable = new Error("The server's saves could not be read.");
-    journalMock.catchUp.mockRejectedValueOnce(unreadable);
-    f.client.respond = async (request) => ({
-      id: request.id,
-      result:
-        request.method === "ydoc.ownerStop.release"
-          ? {
-              stops: [
-                {
-                  ...releasedStop,
-                  binding,
-                  state: "requested",
-                  answered: true,
-                  materialized: false,
-                },
-              ],
-            }
-          : request.method === "ydoc.ownerStop.list"
-            ? { stops: [{ ...releasedStop, binding, state: "requested", retirementOwed: true }] }
-            : request.method === "workspace.open"
-              ? { workspace: "workspace-handle", localStateReady: true }
-              : request.method === "engine.ping"
-                ? { ok: true }
-                : null,
-    });
-    try {
-      expect(await f.engine.start()).toBe(true);
-      const owner = await workspace();
-      await expect(
-        f.engine.releaseOwnerLiveStop(
-          { ...owner, kind: "personal", mode: "local-first" },
+  it.each([false, true])(
+    "records the server's answer, logs the failure, and waits with its edits in their queue, when the server's saves can't be read (record not removable: %s)",
+    async (stuck) => {
+      const { f, credentials, binding, workspace } = await quarantinedOwner([]);
+      const logged = vi.spyOn(console, "error").mockImplementation(() => undefined);
+      const full = new Error("ENOSPC: no space left on device");
+      if (stuck) f.dependencies.ownerLiveReleases.remove = async () => Promise.reject(full);
+      quarantineMock.read.mockResolvedValue([
+        {
+          objectId: "object",
+          path: "notes/plan.md",
+          reason: "invalid-update",
+          outboxId: "outbox",
           binding,
-          9,
-        ),
-      ).rejects.toBeInstanceOf(OwnerJournalPending);
-      expect(
-        f.client.requests.find((request) => request.method === "ydoc.ownerStop.release")?.params,
-      ).toMatchObject({ keptSnapshot: expect.any(String) });
-      // The edits stay in their queue, whose row speaks for them; a record would outlive a Resume.
-      expect(f.unwritten).toEqual([]);
-      expect(logged).toHaveBeenCalledWith(
-        "[desktop] owner journal catch-up failed:",
-        binding.objectId,
-        unreadable,
-      );
-    } finally {
-      logged.mockRestore();
-      credentials.abort();
-      await f.close();
-      quarantineMock.read.mockReset();
-    }
-  });
+          headDeliveryId: "delivery",
+          recovery: "stopping",
+        },
+      ]);
+      quarantineMock.queue.mockResolvedValue(recoveryQueue(binding).queue);
+      const unreadable = new Error("The server's saves could not be read.");
+      journalMock.catchUp.mockRejectedValueOnce(unreadable);
+      f.client.respond = async (request) => ({
+        id: request.id,
+        result:
+          request.method === "ydoc.ownerStop.release"
+            ? {
+                stops: [
+                  {
+                    ...releasedStop,
+                    binding,
+                    state: "requested",
+                    answered: true,
+                    materialized: false,
+                  },
+                ],
+              }
+            : request.method === "ydoc.ownerStop.list"
+              ? { stops: [{ ...releasedStop, binding, state: "requested", retirementOwed: true }] }
+              : request.method === "workspace.open"
+                ? { workspace: "workspace-handle", localStateReady: true }
+                : request.method === "engine.ping"
+                  ? { ok: true }
+                  : null,
+      });
+      try {
+        expect(await f.engine.start()).toBe(true);
+        const owner = await workspace();
+        await expect(
+          f.engine.releaseOwnerLiveStop(
+            { ...owner, kind: "personal", mode: "local-first" },
+            binding,
+            9,
+          ),
+        ).rejects.toBeInstanceOf(OwnerJournalPending);
+        expect(
+          f.client.requests.find((request) => request.method === "ydoc.ownerStop.release")?.params,
+        ).toMatchObject({ keptSnapshot: expect.any(String) });
+        // The edits stay in their queue, whose row speaks for them; a record would outlive a Resume.
+        expect(f.unwritten).toHaveLength(stuck ? 1 : 0);
+        if (stuck)
+          expect(logged).toHaveBeenCalledWith(
+            "[desktop] owner kept-edits record cleanup failed:",
+            binding.objectId,
+            full,
+          );
+        expect(logged).toHaveBeenCalledWith(
+          "[desktop] owner journal catch-up failed:",
+          binding.objectId,
+          unreadable,
+        );
+      } finally {
+        logged.mockRestore();
+        credentials.abort();
+        await f.close();
+        quarantineMock.read.mockReset();
+      }
+    },
+  );
 
   it("refuses a release and a save of a queue the engine cannot read, keeps its row, and reads it again on Try again", async () => {
     const { f, credentials, binding, workspace } = await quarantinedOwner([]);

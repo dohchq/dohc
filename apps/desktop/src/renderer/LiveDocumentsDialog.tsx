@@ -441,6 +441,8 @@ export function LiveDocumentsDialog({
   const [shownWorkspaceId, setShownWorkspaceId] = useState(workspaceId);
   const request = useRequestSequence([workspaceId]);
   const running = useRef(false);
+  // The opening's own first read shows every Stop that finished before it.
+  const shownStopsFinished = useRef(stopsFinished);
   const pendingRetry = useRef<(() => boolean) | null>(null);
   // Bumped whenever the list is replaced or a document changes, so a retry can
   // tell "the failure the user is looking at" from one they have overtaken.
@@ -752,9 +754,14 @@ export function LiveDocumentsDialog({
   }, [workspaceId]);
 
   useEffect(() => {
-    if (!stopsFinished) return;
-    if (running.current) pendingRetry.current ??= () => (perform({ kind: "reload" }), true);
-    else perform({ kind: "reload" });
+    if (stopsFinished === shownStopsFinished.current) return;
+    shownStopsFinished.current = stopsFinished;
+    const reload = (): boolean => {
+      if (running.current) pendingRetry.current ??= reload;
+      else perform({ kind: "reload" });
+      return true;
+    };
+    reload();
   }, [stopsFinished]);
 
   useLayoutEffect(() => {
