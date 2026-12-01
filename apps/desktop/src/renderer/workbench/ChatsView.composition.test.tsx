@@ -187,17 +187,19 @@ describe("ChatsView document thread", () => {
 });
 
 describe("group details", () => {
-  it("resets group purpose and type after a workspace switch", async () => {
+  it("resets group name and purpose after a workspace switch", async () => {
     const view = render(navigatorView(0));
     fireEvent.click(await screen.findByTestId("chats-new-channel"));
+    fireEvent.change(screen.getByTestId("chats-new-channel-name"), {
+      target: { value: "Old group" },
+    });
     fireEvent.change(screen.getByTestId("chats-new-channel-purpose"), {
       target: { value: "Old purpose" },
     });
-    fireEvent.click(screen.getByRole("radio", { name: "Both" }));
     view.rerender(navigatorView(0, { workspaceId: "workspace-b" }));
     fireEvent.click(await screen.findByTestId("chats-new-channel"));
+    expect((screen.getByTestId("chats-new-channel-name") as HTMLInputElement).value).toBe("");
     expect((screen.getByTestId("chats-new-channel-purpose") as HTMLInputElement).value).toBe("");
-    expect(screen.getByRole("radio", { name: "Chat" }).getAttribute("aria-checked")).toBe("true");
   });
 
   it("keeps agents distinct across shares with null emails and within one owner's share", async () => {
