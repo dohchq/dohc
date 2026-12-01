@@ -1859,6 +1859,22 @@ describe("targeted file resolution", () => {
       [workspaceFileRef("workspace", "object"), workspaceFileRef("workspace", "gone")],
     );
   });
+
+  it("skips the joined-channel relay sync when listChatChannels passes localOnly", async () => {
+    const test = fixture();
+    await expect(
+      test.invoke(chatOperations.listChatChannels.channel, {
+        workspaceId: "workspace",
+        localOnly: true,
+      }),
+    ).resolves.toMatchObject({ channels: [], fileThreads: [{ id: "thread" }] });
+    expect(test.syncWorkspaceSharedChannels).not.toHaveBeenCalled();
+
+    await expect(
+      test.invoke(chatOperations.listChatChannels.channel, { workspaceId: "workspace" }),
+    ).resolves.toMatchObject({ channels: [], fileThreads: [{ id: "thread" }] });
+    expect(test.syncWorkspaceSharedChannels).toHaveBeenCalledOnce();
+  });
 });
 
 it("gives the feed opening the same token as its thread without bridging a stored key", async () => {

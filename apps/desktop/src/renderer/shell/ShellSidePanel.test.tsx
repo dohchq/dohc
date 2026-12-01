@@ -172,6 +172,10 @@ describe("instant sidebar tab switching", () => {
   it("opens Chats, Graph, History, and Sharing without skeleton loaders and switches back instantly from cache", async () => {
     const user = userEvent.setup();
     const bridge = makeBridge(Promise.resolve(null));
+    const syncedChannelsDeferred = deferred<{
+      channels: (typeof generalChannel)[];
+      fileThreads: [];
+    }>();
     const sharesDeferred = deferred<{
       joined: [];
       sessionKey: string | null;
@@ -190,6 +194,13 @@ describe("instant sidebar tab switching", () => {
       updatedAtMs: 1_700_000_000_000,
       threadCount: 0,
       unreadCount: 0,
+    };
+    const joinedChannel = {
+      ...generalChannel,
+      id: "channel-2",
+      name: "Launch",
+      slug: "launch",
+      wireId: "wire-launch",
     };
     const grantedAccess = sharingAnswer("granted", "project-plan.md");
     const receivedAccess = sharingAnswer("received");
@@ -211,11 +222,13 @@ describe("instant sidebar tab switching", () => {
       lane === "granted" ? grantedAccess : receivedAccess,
     );
 
-    bridge.listChatChannels.mockResolvedValue({
-      channels: [generalChannel],
-      fileThreads: [],
-    });
+    const listChatChannels = vi.fn((input?: { localOnly?: boolean }) =>
+      input?.localOnly
+        ? Promise.resolve({ channels: [generalChannel], fileThreads: [] })
+        : syncedChannelsDeferred.promise,
+    );
     Object.assign(bridge, {
+      listChatChannels,
       listChatChannelShares,
       directConversations,
       linksEdges,
@@ -227,8 +240,10 @@ describe("instant sidebar tab switching", () => {
     const shell = await screen.findByTestId("workspace-shell");
     await waitFor(() => expect(shell.dataset.ready).toBe("true"));
 
-    // Moving onto the Activity Bar starts preloading lazy sidebar views before click.
-    fireEvent.pointerEnter(screen.getByTestId("activity-bar"));
+    // Hovering each rail button starts preloading that lazy view before click.
+    fireEvent.pointerEnter(screen.getByTestId("activity-chats"));
+    fireEvent.pointerEnter(screen.getByTestId("activity-graph"));
+    fireEvent.pointerEnter(screen.getByTestId("activity-sharing"));
     await act(async () => {
       await Promise.all([
         import("../workbench/ChatsView"),
@@ -242,15 +257,21 @@ describe("instant sidebar tab switching", () => {
       expect(panel.querySelector(".bg-skeleton")).toBeNull();
     };
 
-    // 1. Chats: shows local Groups immediately without waiting for slow relay shares or DMs, and never shows a skeleton.
+    // 1. Chats: shows local Groups immediately via localOnly without waiting for
+    // the joined-channel relay sync, slow share lookup, or DMs, and never shows a skeleton.
     await user.click(screen.getByTestId("activity-chats"));
     expectNoSkeleton();
     expect((await within(panel).findByTestId("chats-channel-name")).textContent).toBe("General");
     expectNoSkeleton();
     expect(within(panel).queryByTestId("chats-dms-loading")).toBeNull();
 
-    // Settle shares and DMs so the workspace cache records the full overview.
+    // Settle the synced channel pass, shares, and DMs so the cache records the full overview.
     await act(async () => {
+      syncedChannelsDeferred.resolve({
+        channels: [generalChannel, joinedChannel],
+        fileThreads: [],
+      });
+      await Promise.resolve();
       sharesDeferred.resolve({
         joined: [],
         sessionKey: "session-a",
@@ -259,6 +280,7 @@ describe("instant sidebar tab switching", () => {
       dmDeferred.resolve({ available: false });
       await Promise.resolve();
     });
+    expect(await within(panel).findByText("Launch")).toBeTruthy();
 
     // 2. Graph: no skeleton, loads ready.
     await user.click(screen.getByTestId("activity-graph"));
@@ -286,7 +308,7 @@ describe("instant sidebar tab switching", () => {
     // 5. Switch away to Explorer, stall all IPCs, then switch back to Chats, Graph, Sharing:
     // every view renders its cached data on Frame 1 with zero skeletons and no redundant Graph walk.
     await user.click(screen.getByTestId("activity-explorer"));
-    bridge.listChatChannels.mockReturnValue(deferred<never>().promise);
+    listChatChannels.mockReturnValue(deferred<never>().promise);
     listChatChannelShares.mockReturnValue(deferred<never>().promise);
     linksEdges.mockReturnValue(deferred<never>().promise);
     requestAccessRefresh.mockReturnValue(deferred<never>().promise);
@@ -294,7 +316,8 @@ describe("instant sidebar tab switching", () => {
 
     await user.click(screen.getByTestId("activity-chats"));
     expectNoSkeleton();
-    expect(within(panel).getByTestId("chats-channel-name").textContent).toBe("General");
+    expect(within(panel).getByText("General")).toBeTruthy();
+    expect(within(panel).getByText("Launch")).toBeTruthy();
 
     await user.click(screen.getByTestId("activity-graph"));
     expectNoSkeleton();
@@ -366,7 +389,6 @@ describe("instant sidebar tab switching", () => {
     renderShell(bridge);
     const shell = await screen.findByTestId("workspace-shell");
     await waitFor(() => expect(shell.dataset.ready).toBe("true"));
-    fireEvent.pointerEnter(screen.getByTestId("activity-bar"));
     const panel = screen.getByTestId("side-panel");
 
     // Populate Chats & Sharing caches under account A.
@@ -375,23 +397,42 @@ describe("instant sidebar tab switching", () => {
     await user.click(screen.getByTestId("activity-sharing"));
     expect(await within(panel).findByText("account-a-doc")).toBeTruthy();
 
-    // Switch away to Explorer and change cloud session to account B while responses stall.
+    // 1. Account switch while Sharing is OPEN immediately clears account A's
+    // rows and rejects an in-flight account A read from refilling the cache.
+    const lateAccountAGranted = deferred<AccessAnswer>();
+    let rejectStalePhase = false;
+    listSharingAccess.mockImplementation(({ lane }: { lane: "granted" | "received" }) => {
+      if (rejectStalePhase) return deferred<AccessAnswer>().promise;
+      return lane === "granted" ? lateAccountAGranted.promise : deferred<AccessAnswer>().promise;
+    });
+    // Start a fresh read under account A by switching away and back (while cached shows account A).
     await user.click(screen.getByTestId("activity-explorer"));
-    listChatChannelShares.mockReturnValue(deferred<never>().promise);
+    await user.click(screen.getByTestId("activity-sharing"));
+    expect(within(panel).getByText("account-a-doc")).toBeTruthy();
+    rejectStalePhase = true;
     requestAccessRefresh.mockReturnValue(deferred<never>().promise);
-    listSharingAccess.mockReturnValue(deferred<never>().promise);
     act(() => {
       for (const listener of [...sessionListeners]) {
         listener({ sessionKey: "account-b", phase: "changing" });
       }
     });
+    expect(within(panel).queryByText("account-a-doc")).toBeNull();
 
-    // Chats keeps local workspace Groups, but MUST NOT show account A's invitation.
+    // Resolve the stale account A read late: must neither paint nor refill the cache.
+    await act(async () => {
+      lateAccountAGranted.resolve(sharingAnswer("granted", "account-a-doc.md"));
+      await Promise.resolve();
+    });
+    expect(within(panel).queryByText("account-a-doc")).toBeNull();
+
+    // 2. Switch away to Explorer and back: Chats keeps local workspace Groups
+    // without account A's invitation, and Sharing stays empty until account B answers.
+    await user.click(screen.getByTestId("activity-explorer"));
+    listChatChannelShares.mockReturnValue(deferred<never>().promise);
     await user.click(screen.getByTestId("activity-chats"));
     expect(within(panel).getByTestId("chats-channel-name").textContent).toBe("General");
     expect(within(panel).queryByText("Secret Group")).toBeNull();
 
-    // Sharing MUST NOT show account A's granted share.
     await user.click(screen.getByTestId("activity-sharing"));
     expect(within(panel).queryByText("account-a-doc")).toBeNull();
   });

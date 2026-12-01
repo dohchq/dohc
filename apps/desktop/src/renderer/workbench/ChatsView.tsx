@@ -584,6 +584,7 @@ export function ChatsView(props: {
   );
   const variant = props.variant ?? "panel";
   const sidebarNavigator = variant === "panel" && props.onOpenInTab !== undefined;
+  const hasOverviewSnapshot = props.onOverviewSnapshot !== undefined;
   const cachedOverviewRef = useRef(props.cachedOverview ?? null);
   cachedOverviewRef.current = props.cachedOverview ?? null;
   const onOverviewSnapshotRef = useRef(props.onOverviewSnapshot);
@@ -613,6 +614,8 @@ export function ChatsView(props: {
         }
       : { status: "loading" },
   );
+  const hasReadyOverviewRef = useRef(overview.status === "ready");
+  hasReadyOverviewRef.current = overview.status === "ready";
   const [nav, setNav] = useState<ChatsNav>({ level: "channels" });
   // For openChannel and openThread: an agent's chat opened without its agent
   // takes the listed chat (withListedAgent).
@@ -1066,8 +1069,16 @@ export function ChatsView(props: {
   const refreshOverview = useCallback(
     async (options?: { background?: boolean }): Promise<void> => {
       const token = options?.background ? liveToken.current : ++liveToken.current;
+      const localFirst =
+        sidebarNavigator &&
+        hasOverviewSnapshot &&
+        !options?.background &&
+        !hasReadyOverviewRef.current;
+      const localTicket = localFirst ? takeCommitTicket() : 0;
       const ticket = takeCommitTicket();
       const session = sessionGeneration.current;
+      const readChannels = (localOnly?: boolean) =>
+        bridge().listChatChannels(localOnly ? { workspaceId, localOnly: true } : { workspaceId });
       // A refresh nobody asked for never changes what the surface says until
       // it has an answer — and this runs before it knows anything. Taking an
       // error card down here left no Try again to press, and by the rule in
@@ -1076,17 +1087,32 @@ export function ChatsView(props: {
         setOverview((current) => (current.status === "ready" ? current : { status: "loading" }));
       }
       try {
+        // On a cold sidebar open, read local rows first so joined-channel relay
+        // sync never leaves the panel blank, then run the synced read afterward.
+        if (localFirst) {
+          const local = await readChannels(true);
+          if (token !== liveToken.current) return;
+          if (claimLanes(["overview"], localTicket)) {
+            hasReadyOverviewRef.current = true;
+            setOverview({
+              status: "ready",
+              channels: local.channels,
+              fileThreads: local.fileThreads,
+            });
+          }
+        }
         // The channel listing first, and not beside the share read: the share
         // read now has to be told which channels this surface is showing, and
         // that is what the listing answers. The listing also syncs joined
         // shared channels before it reads, so a channel a sync just pulled is
         // in the declaration rather than missing from it for a whole cycle.
-        const result = await bridge().listChatChannels({ workspaceId });
+        const result = await readChannels(false);
         if (token !== liveToken.current) return;
         // The sidebar navigator opens every row in an editor tab and draws no
-        // composer, so show local Groups right away instead of blocking behind
+        // composer, so show Groups right away instead of blocking behind
         // the remote share lookup.
         if (sidebarNavigator && claimLanes(["overview"], ticket)) {
+          hasReadyOverviewRef.current = true;
           setOverview({
             status: "ready",
             channels: result.channels,
@@ -1142,7 +1168,15 @@ export function ChatsView(props: {
         });
       }
     },
-    [claimLanes, commitShareListing, noteListing, sidebarNavigator, takeCommitTicket, workspaceId],
+    [
+      claimLanes,
+      commitShareListing,
+      hasOverviewSnapshot,
+      noteListing,
+      sidebarNavigator,
+      takeCommitTicket,
+      workspaceId,
+    ],
   );
 
   // The sidebar shows each agent's chat, which dohc makes for each agent it can start.
@@ -1381,6 +1415,7 @@ export function ChatsView(props: {
     setJoiningShareId(null);
     setBookmarks([]);
     setBookmarkBusy(new Set());
+    hasReadyOverviewRef.current = cached !== null;
     setOverview(
       cached
         ? { status: "ready", channels: cached.channels, fileThreads: cached.fileThreads }

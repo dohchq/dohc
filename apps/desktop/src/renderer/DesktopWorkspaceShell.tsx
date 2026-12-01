@@ -8116,10 +8116,14 @@ function WorkspaceShell(props: {
     sidebarCacheRef.current = { workspaceId, cache: emptySidebarPanelCache() };
   }
   const sidebarCache = sidebarCacheRef.current.cache;
+  const [cloudSessionEpoch, bumpCloudSessionEpoch] = useReducer((epoch: number) => epoch + 1, 0);
+  const cloudSessionEpochRef = useRef(0);
   useEffect(
     () =>
       bridge().onCloudSessionChanged(() => {
+        cloudSessionEpochRef.current += 1;
         clearAccountScopedSidebarCache(sidebarCacheRef.current.cache);
+        bumpCloudSessionEpoch();
       }),
     [],
   );
@@ -8136,21 +8140,29 @@ function WorkspaceShell(props: {
   const saveSharingSidebarSnapshot = useCallback(
     (
       snapshotWorkspaceId: string,
+      snapshotSessionEpoch: number,
       lane: "granted" | "received",
       connection: string,
       revision: number,
       view: NonNullable<SidebarPanelCache["sharing"]>["granted"],
     ) => {
-      if (snapshotWorkspaceId !== sidebarCacheRef.current.workspaceId) return;
+      if (
+        snapshotWorkspaceId !== sidebarCacheRef.current.workspaceId ||
+        snapshotSessionEpoch !== cloudSessionEpochRef.current
+      ) {
+        return;
+      }
       const current = sidebarCacheRef.current.cache.sharing;
       const base =
         current &&
         current.workspaceId === snapshotWorkspaceId &&
+        current.cloudSessionEpoch === snapshotSessionEpoch &&
         current.connection === connection &&
         current.sharesRevision === revision
           ? current
           : {
               workspaceId: snapshotWorkspaceId,
+              cloudSessionEpoch: snapshotSessionEpoch,
               connection,
               sharesRevision: revision,
               granted: null,
@@ -9244,6 +9256,7 @@ function WorkspaceShell(props: {
                                 historyTimeline={historyTimeline}
                                 sharing={{
                                   workspaceId,
+                                  cloudSessionEpoch,
                                   cachedSharing: sidebarCache.sharing,
                                   onSharingSnapshot: saveSharingSidebarSnapshot,
                                   shareView: isShareView,

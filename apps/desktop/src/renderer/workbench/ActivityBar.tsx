@@ -105,18 +105,12 @@ export function ActivityBar(props: {
   const settingsKey = shortcutText("settings", platform);
   const pinnedApps = props.pinnedApps ?? [];
   const conflictOnSharing = props.showSharing !== false;
-  const preloadRailViews = () => {
-    const onViewPointed = props.onViewPointed;
-    if (!onViewPointed || props.viewsDisabled) return;
-    for (const view of props.views) onViewPointed(view);
-    for (const app of pinnedApps) onViewPointed(appViewId(app.root));
-    if (props.showSharing !== false) onViewPointed(SHARING_VIEW_ID);
-  };
+  const pointFor = (view: ActivityViewId) =>
+    props.onViewPointed && !props.viewsDisabled ? () => props.onViewPointed?.(view) : undefined;
   return (
     <nav
       aria-label="Activity bar"
       data-testid={desktopPins.activityBar}
-      onPointerEnter={preloadRailViews}
       className="dohc-window-chrome flex w-12 shrink-0 flex-col items-center gap-1 border-r border-line bg-panel pb-2 pt-1"
     >
       {/* The view list scrolls, so enough pinned apps never push the
@@ -143,7 +137,7 @@ export function ActivityBar(props: {
                   ? "danger"
                   : undefined
               }
-              onPoint={props.onViewPointed ? () => props.onViewPointed?.(view) : undefined}
+              onPoint={pointFor(view)}
               onClick={() => props.onSelectView(view)}
               icon={<RailGlyph Icon={VIEW_IDENTITY[view].Icon} />}
             />
@@ -162,7 +156,7 @@ export function ActivityBar(props: {
               label={app.label}
               title={active ? `${app.label} (${sidebarKey})` : app.label}
               active={active}
-              onPoint={props.onViewPointed ? () => props.onViewPointed?.(viewId) : undefined}
+              onPoint={pointFor(viewId)}
               onClick={() => props.onSelectView(viewId)}
               onContextMenu={
                 props.onPinnedAppMenu ? () => props.onPinnedAppMenu?.(app.root) : undefined
@@ -195,9 +189,7 @@ export function ActivityBar(props: {
               }
               active={props.sidebarVisible && props.activeView === SHARING_VIEW_ID}
               badge={props.hasConflict ? "danger" : undefined}
-              onPoint={
-                props.onViewPointed ? () => props.onViewPointed?.(SHARING_VIEW_ID) : undefined
-              }
+              onPoint={pointFor(SHARING_VIEW_ID)}
               onClick={() => props.onSelectView(SHARING_VIEW_ID)}
               icon={<RailGlyph Icon={Users} />}
             />

@@ -1703,6 +1703,65 @@ describe("copying a share's code or invitation", () => {
       expect(row.querySelector("[data-sharing-row-focus]")!.hasAttribute("tabindex")).toBe(false);
     }
   });
+
+  it("keeps a Settings search target pending when a cached snapshot misses it until the refresh settles", async () => {
+    const refreshGate = deferred<{ status: "requested" }>();
+    bridgeMock.requestAccessRefresh.mockReturnValue(refreshGate.promise);
+    bridgeMock.listSharingAccess.mockImplementation(async ({ lane }) =>
+      lane === "granted" ? answer("granted", { rows: ROWS }) : answer("received"),
+    );
+    const staleGranted = answer("granted", { rows: ROWS.filter((r) => r.shareId !== "share-dep") });
+    render(
+      <ShellNoticeClear.Provider value={clearNotice}>
+        <WorkspaceSessionProvider workspaceId="workspace-a">
+          <SharingView
+            workspaceId="workspace-a"
+            shareView={false}
+            context={contextFor(SYNCED)}
+            notices={notices}
+            conflictCount={null}
+            onReviewConflicts={callbacks.onReviewConflicts}
+            proposals={[]}
+            onReviewChanges={callbacks.onReviewChanges}
+            mounts={[]}
+            onMountsChanged={callbacks.onMountsChanged}
+            onUnmount={callbacks.onUnmount}
+            shareRemovals={shareRemovals}
+            sharesRevision={0}
+            reportError={callbacks.reportError}
+            focus={{ lane: "granted", shareId: "share-dep" }}
+            onFocused={callbacks.onFocused}
+            onOpenMembership={callbacks.onOpenMembership}
+            onShowSharing={callbacks.onShowSharing}
+            onOpenTaken={vi.fn()}
+            cachedSharing={{
+              workspaceId: "workspace-a",
+              cloudSessionEpoch: 0,
+              connection: "true:true:true",
+              sharesRevision: 0,
+              granted: { status: "ready", answer: staleGranted },
+              received: { status: "ready", answer: answer("received") },
+            }}
+            onSharingSnapshot={vi.fn()}
+          />
+        </WorkspaceSessionProvider>
+      </ShellNoticeClear.Provider>,
+    );
+
+    // Cached rows paint right away, but the missing target stays pending until refresh settles.
+    expect(screen.getAllByTestId("sharing-granted-row").length).toBeGreaterThan(0);
+    expect(callbacks.onFocused).not.toHaveBeenCalled();
+
+    // Once the refresh arrives with share-dep, it focuses that row and clears the request.
+    await act(async () => {
+      refreshGate.resolve({ status: "requested" });
+      await Promise.resolve();
+    });
+    const dependent = await rowOf("share-dep");
+    const target = dependent.querySelector<HTMLElement>("[data-sharing-row-focus]")!;
+    await waitFor(() => expect(document.activeElement).toBe(target));
+    expect(callbacks.onFocused).toHaveBeenCalledOnce();
+  });
 });
 
 describe("mounts and their skipped changes", () => {
