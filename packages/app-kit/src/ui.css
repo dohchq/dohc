@@ -1,23 +1,25 @@
-:root {
-  color-scheme: light dark;
-}
+@layer dohc-kit {
+  :root {
+    color-scheme: light dark;
+  }
 
-*,
-*::before,
-*::after {
-  box-sizing: border-box;
-}
+  *,
+  *::before,
+  *::after {
+    box-sizing: border-box;
+  }
 
-html,
-body {
-  margin: 0;
-  padding: 0;
-  background: var(--kit-bg);
-  color: var(--kit-ink);
-  font-family: var(--kit-font-sans);
-  font-size: 14px;
-  line-height: 1.5;
-  -webkit-font-smoothing: antialiased;
+  html,
+  body {
+    margin: 0;
+    padding: 0;
+    background: var(--kit-bg);
+    color: var(--kit-ink);
+    font-family: var(--kit-font-sans);
+    font-size: 14px;
+    line-height: 1.5;
+    -webkit-font-smoothing: antialiased;
+  }
 }
 
 .kit-shell {

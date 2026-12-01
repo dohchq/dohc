@@ -517,7 +517,10 @@ export const CASES: readonly EvalCase[] = [
         { tool: "dohc_test_app", args: { appRoot: "apps/rsvp" } },
       ],
       order: ["dohc_create_app", "dohc_test_app"],
-      files: { "apps/rsvp/src/App.tsx": { contains: ["dohc/ui"] } },
+      files: {
+        "apps/rsvp/src/App.tsx": { contains: ["./styles.css"], lacks: ["dohc/ui"] },
+        "apps/rsvp/src/styles.css": { contains: ["color-scheme"] },
+      },
     },
     solution: {
       calls: [

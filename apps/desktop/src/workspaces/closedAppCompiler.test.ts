@@ -7,6 +7,7 @@ import { build } from "esbuild";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { attachAppCollectionBroker } from "@dohc/app-browser/broker";
 import { createAppDocument, type AppPage } from "@dohc/app-browser/document";
+import { generateAppSource } from "@dohc/workspace-core/app-source";
 import { compileClosedApp } from "./closedAppCompiler";
 
 const hash = (bytes: Uint8Array | string) => createHash("sha256").update(bytes).digest("hex");
@@ -261,6 +262,75 @@ globalThis.unmountLedger = () => root.unmount();`);
         }),
       ).rejects.toThrow(/cannot override built-in package/);
     }
+  });
+
+  it("compiles the default starter without kit CSS and layers kit base rules under unlayered app CSS", async () => {
+    const starter = generateAppSource({ title: "Ledger" }).filter(
+      (entry) => entry.path !== "app.publish.json",
+    );
+    const compiledStarter = await compileClosedApp({
+      entryPath: "src/App.tsx",
+      bounds: { maxInputFiles: 8, maxInputBytes: 1_000_000, maxOutputBytes: 2_000_000 },
+      inputs: starter.map((entry) => file(entry.path, entry.content)),
+    });
+    expect(compiledStarter.files.map((output) => output.path)).toEqual(["bundle.css", "bundle.js"]);
+    const starterCss = new TextDecoder().decode(compiledStarter.files[0]!.bytes);
+    expect(starterCss).toMatch(/color-scheme:\s*light dark/);
+    expect(starterCss).not.toContain("--kit-bg");
+    expect(starterCss).not.toContain(".kit-shell");
+    expect(starterCss).not.toContain("@layer dohc-kit");
+
+    const { JSDOM } = createRequire(import.meta.url)("jsdom") as {
+      JSDOM: new (
+        html: string,
+        options: { runScripts: "outside-only" },
+      ) => { window: Window & typeof globalThis };
+    };
+    const dom = new JSDOM('<div id="root"></div>', { runScripts: "outside-only" });
+    try {
+      dom.window.eval(
+        new TextDecoder().decode(
+          compiledStarter.files.find((output) => output.path === "bundle.js")!.bytes,
+        ),
+      );
+      await vi.waitFor(() =>
+        expect(dom.window.document.querySelector("h1")?.textContent).toBe("Ledger"),
+      );
+    } finally {
+      dom.window.close();
+    }
+
+    const customWithKit = await compileClosedApp({
+      entryPath: "main.tsx",
+      bounds: { maxInputFiles: 8, maxInputBytes: 1_000_000, maxOutputBytes: 2_000_000 },
+      inputs: [
+        file(
+          "main.tsx",
+          `import "./styles.css";
+import { Button } from "dohc/ui";
+globalThis.kitButton = Button;`,
+        ),
+        file(
+          "styles.css",
+          `:root { --kit-bg: #102030; --kit-accent: #e05a2b; }
+body { background: #102030; }
+button { color: inherit; }`,
+        ),
+      ],
+    });
+    const customCss = new TextDecoder().decode(
+      customWithKit.files.find((output) => output.path === "bundle.css")!.bytes,
+    );
+    const layerBlocks = [...customCss.matchAll(/@layer dohc-kit\s*\{/g)];
+    expect(layerBlocks.length).toBeGreaterThanOrEqual(2);
+    expect(customCss).toMatch(/@layer dohc-kit\s*\{\s*:root\s*\{\s*--kit-bg:/);
+    expect(customCss).toMatch(/@layer dohc-kit\s*\{\s*:root\s*\{\s*color-scheme:\s*light dark/);
+    const btnPrimary = customCss.search(/\.kit-btn-primary\s*\{/);
+    expect(btnPrimary).toBeGreaterThan(0);
+    const beforeBtnPrimary = customCss.slice(0, btnPrimary);
+    const opens = (beforeBtnPrimary.match(/\{/g) ?? []).length;
+    const closes = (beforeBtnPrimary.match(/\}/g) ?? []).length;
+    expect(opens).toBe(closes);
   });
 
   it("connects a compiled dohc/app bundle through the real attachAppCollectionBroker", async () => {

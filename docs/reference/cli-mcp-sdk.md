@@ -218,7 +218,7 @@ Returns `{ ok: true, apps: { root, title, kind, confidence, entry?, packageManag
 
 ### `dohc_create_app`
 
-Scaffold an app folder with app.publish.json and src/App.tsx, which use React and dohc/ui from the built-in app kit. Requires dohc open. History records each file under your agent name. A partial failure lists the files already written.
+Create an app folder with app.publish.json, src/App.tsx, and src/styles.css using React and app-owned CSS. Import dohc/ui only when you want dohc's themed controls. Requires dohc open. History records each file under your agent name. A partial failure lists the files already written.
 
 Changes the workspace, so a shared view does not offer it.
 
