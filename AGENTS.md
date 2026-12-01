@@ -63,6 +63,7 @@ A change often works on the path you tried and nowhere else. Check each that app
 - **State:** saving, restarting, undo, failure, and switching workspaces.
 - **Platforms:** Windows, macOS, Linux, and `apps/mobile`. Say what you couldn't check.
 - **Finish:** loading, errors, empty states, both themes, keyboard use, and reduced motion.
+- **Flow:** answering the person's next question without leaving their task, and testing interrupted journeys that return to the same work.
 
 ## Verifying
 
