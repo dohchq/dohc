@@ -35,22 +35,23 @@ describe("agent launch profiles", () => {
     expect(supportsAgentProfile("opencode", null)).toBe(false);
   });
   it("runs OpenCode as dohc's own agent, and continues an OpenCode session by its id", () => {
-    const profile = {
+    const own = ["--model", "anthropic/claude-sonnet-5-5"];
+    const profile: AgentLaunchProfile = {
       tool: "opencode",
       executable: "/usr/local/bin/opencode",
-      arguments: ["--model", "anthropic/claude-sonnet-5-5"],
-    } as const;
+      arguments: own,
+    };
     const session = "ses_0123456789abcdefghijABCDEF";
     const tail = ["--format", "json", "--agent", "dohc-run"];
-    expect(agentProfileArguments(profile)).toEqual(["run", ...profile.arguments, ...tail]);
+    expect(agentProfileArguments(profile)).toEqual(["run", ...own, ...tail]);
     // A reply-only run leaves the person's own flags out.
     expect(agentProfileArguments(profile, [], true)).toEqual(["run", ...tail]);
     expect(
       agentProfileArguments(profile, [], false, false, { sessionId: session, resume: false }),
-    ).toEqual(["run", ...profile.arguments, ...tail]);
+    ).toEqual(["run", ...own, ...tail]);
     expect(
       agentProfileArguments(profile, [], false, false, { sessionId: session, resume: true }),
-    ).toEqual(["run", ...profile.arguments, ...tail, "--session", session]);
+    ).toEqual(["run", ...own, ...tail, "--session", session]);
     expect(AgentLaunch.parse(profile)).toEqual(profile);
   });
   it("lets an OpenCode agent's own flags choose only its model", () => {
