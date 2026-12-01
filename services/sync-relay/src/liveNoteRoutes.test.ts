@@ -28,10 +28,12 @@ function quietNote() {
   const storage = f.storage as unknown as StorageContext;
   const list = async (workspaceId = "workspace", userId = "owner") =>
     (
-      (await createLiveNoteRoutes(f.storage)(
-        new Request("https://relay.invalid/"),
-        { route: "live-notes", workspaceId },
-        userId,
+      (await (
+        await createLiveNoteRoutes(f.storage)(
+          new Request("https://relay.invalid/"),
+          { route: "live-notes", workspaceId },
+          userId,
+        )
       ).json()) as { notes: unknown[] }
     ).notes;
   const listed = (...kinds: string[]) => [{ objectId: document.objectId, kinds }];
@@ -173,10 +175,12 @@ it("names the relay's engine floor beside its live notes, so a client behind any
   const { f } = quietNote();
   const floor = async (env: Record<string, string>) =>
     (
-      (await createLiveNoteRoutes(f.storage, env)(
-        new Request("https://relay.invalid/"),
-        { route: "live-notes", workspaceId: "workspace" },
-        "owner",
+      (await (
+        await createLiveNoteRoutes(f.storage, env)(
+          new Request("https://relay.invalid/"),
+          { route: "live-notes", workspaceId: "workspace" },
+          "owner",
+        )
       ).json()) as { engineApiMin: unknown }
     ).engineApiMin;
   expect(await floor({ DOHC_RELAY_ENGINE_API_MIN: "2" })).toBe(2);

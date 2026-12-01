@@ -535,6 +535,8 @@ export function parseRoute(request: Pick<Request, "url">): SyncRelayRoute {
     throw notFound();
   }
   if (parts.length === 3 && parts[2] === "live-notes") return { route: "live-notes", workspaceId };
+  if (parts.length === 4 && parts[2] === "live-notes" && parts[3] === "seeds")
+    return { route: "live-notes", workspaceId, action: "seeds" };
   if (parts[2] === "held-documents") {
     if (parts.length === 3) return { route: "held-documents", workspaceId };
     if (parts.length === 4)

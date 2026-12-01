@@ -9,6 +9,7 @@ import {
   ORDINARY_SEED_INSERT,
   baseSeedClientId,
   beginsLineage,
+  forgetOrdinarySeedClaim,
   ordinarySeedRow,
 } from "./ordinaryActivationBasis";
 import { ServerLogError } from "../serverLogWords";
@@ -274,4 +275,5 @@ export function persistOrdinaryActivationBasis(
     storage.db
       .prepare(ORDINARY_SEED_INSERT)
       .run(...ordinarySeedRow(baseline.document, seedClientId).values);
+  forgetOrdinarySeedClaim(storage.db, baseline.document);
 }
