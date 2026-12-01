@@ -152,6 +152,7 @@ export const chatWords = {
   /** A record in the outbox that can't be read: nothing of its text, chat or workspace is known. */
   unreadableMessage: "dohc could not read this message.",
   copyMessage: "Copy message",
+  copyText: "Copy text",
   discard: "Discard",
   discardTitle: "Discard this message?",
   /** Discard deletes the phone's copy only. The server may already have it. */
