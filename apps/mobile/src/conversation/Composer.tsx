@@ -7,7 +7,7 @@ import { workspaceWords } from "@dohc/interface-words/workspace";
 import { joinComposerDraft } from "@dohc/workspace-contracts/chat-draft";
 import { formatChatFileReferenceToken } from "@dohc/workspace-contracts/chat-mentions";
 import { ArrowUp, Plus, SquarePen, X } from "lucide-react-native";
-import { useContext, useMemo, useRef, useState, type ReactNode } from "react";
+import { useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import {
   AccessibilityInfo,
   Platform,
@@ -113,7 +113,8 @@ export function outboxProblem(
 //
 // `initialText` is a draft kept elsewhere, as a Notice's answer keeps its text above its recycled row: the field shows
 // it once, only while it's still empty and unedited, and reports it as an edit. `onText` follows the field's text, and
-// `onCleared` says the field cleared the text the outbox kept.
+// `onCleared` says the field cleared the text the outbox kept. `initialTitle` and `onTitle` do the same for a post's
+// title.
 //
 // The composer follows the field's latest report of its selection and composition too. While an input method is
 // composing, Send stays off, since the word being composed isn't text yet. A range replacement goes to the field as
@@ -132,9 +133,11 @@ export function Composer({
   replyTo = null,
   closed = null,
   initialText = "",
+  initialTitle = "",
   onCancelReply,
   onSubmit,
   onText,
+  onTitle,
   onCleared,
   onLayoutHeight,
   docked = true,
@@ -149,9 +152,11 @@ export function Composer({
   replyTo?: ReplyTo | null;
   closed?: string | null;
   initialText?: string;
+  initialTitle?: string;
   onCancelReply?(): void;
   onSubmit(kind: "send" | "post" | "reply", body: string, title: string): Promise<SubmitOutcome>;
   onText?(text: string): void;
+  onTitle?(title: string): void;
   onCleared?(): void;
   onLayoutHeight?(height: number): void;
   docked?: boolean;
@@ -160,12 +165,13 @@ export function Composer({
   files?: ChatFiles | null;
 }) {
   const theme = useTheme();
-  const [draft, setDraft] = useState<Draft>(EMPTY_DRAFT);
+  const [draft, setDraft] = useState<Draft>(() => ({ ...EMPTY_DRAFT, title: initialTitle }));
   const editTitle = (title: string) =>
     setDraft((current) => ({ ...current, title, titleRevision: current.titleRevision + 1 }));
   const choose = (chosen: Draft["chosen"]) =>
     setDraft((current) => ({ ...current, chosen, chosenRevision: current.chosenRevision + 1 }));
   const { text, title } = draft;
+  useEffect(() => onTitle?.(title), [onTitle, title]);
   // A stream that takes only posts is always writing one.
   const mode = replies ? "reply" : lanes.send ? draft.chosen : "post";
   // Back closes a New post's title, or the reply's context, before it leaves the chat.

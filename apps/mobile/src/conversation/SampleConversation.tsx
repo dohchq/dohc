@@ -27,7 +27,8 @@ import {
 } from "./decisionAnswers";
 import { MessageRow, PostRow } from "./MessageRow";
 import { ComposerBar, RevealAboveComposer, useRevealAboveComposer } from "./revealAboveComposer";
-import { streamRows, threadRows } from "./outboxMessages";
+import { laneRows, streamRows, threadRows } from "./outboxMessages";
+import { LaneSwitch, type Lane } from "./LaneSwitch";
 import { reactionRecords, withReactions } from "./reactions";
 import { UNSHOWN_QUESTION, type ReplyTo } from "./ReplyContext";
 import {
@@ -35,6 +36,7 @@ import {
   createSampleWakes,
   sampleAsks,
   sampleConversation,
+  sampleBoth,
   sampleFeed,
   sampleLanes,
   sampleMessagesFor,
@@ -67,6 +69,7 @@ type Item =
 
 /** #announcements only takes posts. */
 const FEED_LANES: Lanes = { post: true, send: false };
+const CHAT_LANES: Lanes = { post: false, send: true };
 
 const always = () => true;
 /** A thread takes replies, and never a post. */
@@ -103,7 +106,13 @@ export function SampleConversation() {
     answer?: string;
   }>();
   const inThread = thread === "1";
-  const feed = !inThread && id === sampleFeed;
+  const both = !inThread && id === sampleBoth;
+  const [lane, setLane] = useState<Lane>("posts");
+  const [drafts] = useState(() => ({
+    posts: { text: "", title: "" },
+    chat: { text: "", title: "" },
+  }));
+  const feed = !inThread && (id === sampleFeed || (both && lane === "posts"));
   const title = name ?? sampleConversation.name;
   // "#" only for a chat known to be a group; one this sample doesn't know goes by its name.
   const chat = sampleChat(id) ?? { kind: "comment" as const };
@@ -148,9 +157,13 @@ export function SampleConversation() {
     () => ({ wakes, wakeRetries, writable }),
     [wakes, wakeRetries, writable],
   );
-  const messages = useMemo(
+  const read = useMemo(
     () => (inThread ? sampleThreadFor(id, demoMode) : sampleMessagesFor(id, demoMode)),
     [inThread, id],
+  );
+  const messages = useMemo(
+    () => (both ? read.filter((message) => (message.post === true) === (lane === "posts")) : read),
+    [both, read, lane],
   );
   // A thread opened to reply to one of its messages, or answer its question, starts with it chosen.
   const [chosen, setChosen] = useState<Chosen | null>(() => {
@@ -209,7 +222,12 @@ export function SampleConversation() {
         ? threadRows(state, sampleScope, id, new Set())
         : streamRows(state, sampleScope, id, new Set(), questions)
       : [];
-    const local = rows.map((row) => localMessage(row, sampleYou));
+    const lanes = new Map(
+      read.map((message) => [message.id, message.post ? ("posts" as const) : ("chat" as const)]),
+    );
+    const local = (both ? laneRows(rows, lane, lanes) : rows).map((row) =>
+      localMessage(row, sampleYou),
+    );
     if (feed) {
       const now = Date.now();
       const posted = (message: Message) =>
@@ -237,7 +255,7 @@ export function SampleConversation() {
         afterExtras: false,
       })),
     ];
-  }, [id, inThread, feed, messages, state, decisionFor]);
+  }, [id, inThread, feed, messages, state, decisionFor, both, lane, read]);
   // A post this phone adds goes at the feed's top, so the feed shows it there.
   const localCount = items.filter((item) => item.type === "message" && item.message.local).length;
   const shownLocal = useRef(localCount);
@@ -416,9 +434,20 @@ export function SampleConversation() {
             : undefined,
         }}
       />
+      {both ? (
+        <LaneSwitch
+          lane={lane}
+          onChoose={(next) => {
+            setLane(next);
+            setChosen(null);
+            setAnswering(null);
+          }}
+        />
+      ) : null}
       <ComposerBar.Provider value={bar}>
         <RevealAboveComposer.Provider value={reveal}>
           <KeyboardAwareLegendList
+            key={feed ? "feed" : "chat"}
             ref={list}
             data={items}
             // Wakes and their Try again states change apart from the messages: their rows draw again.
@@ -467,8 +496,25 @@ export function SampleConversation() {
             }
           />
           <Composer
+            key={both ? lane : "one"}
             placeholder={inThread ? chatWords.reply : chatWords.messageTo(shown)}
-            lanes={inThread ? REPLY_LANES : feed ? FEED_LANES : sampleLanes(chat.kind)}
+            lanes={
+              inThread
+                ? REPLY_LANES
+                : feed
+                  ? FEED_LANES
+                  : both
+                    ? CHAT_LANES
+                    : sampleLanes(chat.kind)
+            }
+            {...(both
+              ? {
+                  initialText: drafts[lane].text,
+                  initialTitle: drafts[lane].title,
+                  onText: (text: string) => (drafts[lane].text = text),
+                  onTitle: (title: string) => (drafts[lane].title = title),
+                }
+              : {})}
             blocked={blocked}
             problem={null}
             replies={inThread || chosen !== null}

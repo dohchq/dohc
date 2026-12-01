@@ -61,6 +61,7 @@ import {
   createWriteScope,
   groupForStream,
   joinedGroupLanes,
+  laneSwitched,
   lanesOf,
   replyWrite,
   routeReply,
@@ -73,9 +74,10 @@ import { PicturesProvider } from "./MessageFiles";
 import { MessageRow, PostRow } from "./MessageRow";
 import { useChatFiles } from "./useChatFiles";
 import { ComposerBar, RevealAboveComposer, useRevealAboveComposer } from "./revealAboveComposer";
-import { streamRows, threadRows } from "./outboxMessages";
+import { laneRows, streamRows, threadRows } from "./outboxMessages";
+import { LaneSwitch, type Lane } from "./LaneSwitch";
 import { confirmedReactions, reactionRecords, withReactions } from "./reactions";
-import { markShown, markShownPosts, shownMessages } from "./readMarks";
+import { markShown, markShownLanes, shownMessages } from "./readMarks";
 import { UNSHOWN_MESSAGE, UNSHOWN_QUESTION, type ReplyTo } from "./ReplyContext";
 import {
   asPost,
@@ -255,7 +257,11 @@ interface ScreenWrites {
    * The messages only this phone has, given the IDs the screen's read shows, and the IDs of the questions and polls
    * among them, whose answers show here until the outbox saves them.
    */
-  local(shown: ReadonlySet<string>, questions: ReadonlySet<string>): readonly Message[];
+  local(
+    shown: ReadonlySet<string>,
+    questions: ReadonlySet<string>,
+    lanes?: ReadonlyMap<string, Lane>,
+  ): readonly Message[];
   /** A message the server has, with this phone's reactions and answer over the server's. */
   message?(entry: ChatMessage, base: Message, shown: Shown): Message;
   readonly actions: LocalActions;
@@ -277,6 +283,7 @@ interface ScreenWrites {
     | null;
   /** Writes aren't blocked, and the screen still shows its activation, as they are when it's called. */
   writable(): boolean;
+  readonly lane?: { readonly shown: Lane; choose(lane: Lane): void };
 }
 
 /**
@@ -469,16 +476,42 @@ function WritableStream({
     writable,
   } = useScreenWrites(postGroupId);
   const listed = useView(views.chats).state.value?.find((each) => each.id === groupId);
-  const files = useChatFiles(useFileFolder(joined ? null : listed));
+  const switched = laneSwitched(listed);
+  const folder = useFileFolder(joined ? null : listed);
+  const laneFiles = { posts: useChatFiles(folder), chat: useChatFiles(switched ? folder : null) };
   const [replyTo, setReplyTo] = useState<StreamReply | null>(null);
+  const [lane, setLane] = useState<Lane>("posts");
+  const shownLane = switched ? lane : null;
+  const files = laneFiles[shownLane ?? "posts"];
+  const chooseLane = useCallback((next: Lane) => {
+    setLane(next);
+    setReplyTo(null);
+  }, []);
+  const [drafts] = useState(() => ({
+    posts: { text: "", title: "" },
+    chat: { text: "", title: "" },
+  }));
+  const keepText = useCallback((text: string) => (drafts[lane].text = text), [drafts, lane]);
+  const keepTitle = useCallback((title: string) => (drafts[lane].title = title), [drafts, lane]);
   const local = useCallback(
-    (shown: ReadonlySet<string>, questions: ReadonlySet<string>) =>
-      state && rowScope
-        ? streamRows(state, rowScope, postGroupId, shown, joined ? EMPTY_QUESTIONS : questions).map(
-            (row) => localMessage(row, you),
-          )
-        : [],
-    [state, rowScope, postGroupId, joined, you],
+    (
+      shown: ReadonlySet<string>,
+      questions: ReadonlySet<string>,
+      read?: ReadonlyMap<string, Lane>,
+    ) => {
+      if (!state || !rowScope) return [];
+      const rows = streamRows(
+        state,
+        rowScope,
+        postGroupId,
+        shown,
+        joined ? EMPTY_QUESTIONS : questions,
+      );
+      return (shownLane && read ? laneRows(rows, shownLane, read) : rows).map((row) =>
+        localMessage(row, you),
+      );
+    },
+    [state, rowScope, postGroupId, joined, you, shownLane],
   );
   // A poll's choice answers at once, where the poll is. Answer on a question opens its thread to answer there, as
   // Reply does.
@@ -564,17 +597,25 @@ function WritableStream({
     [writes, workspaceId, groupId, postGroupId, joined, lanes, replyTo],
   );
   const cancelReply = useCallback(() => setReplyTo(null), []);
+  const laneLanes = useMemo(
+    () =>
+      lanes && shownLane
+        ? { post: shownLane === "posts" && lanes.post, send: shownLane === "chat" && lanes.send }
+        : lanes,
+    [lanes, shownLane],
+  );
   const composer = useMemo(
     () =>
-      lanes && (lanes.post || lanes.send)
+      laneLanes && (laneLanes.post || laneLanes.send)
         ? (
             onLayoutHeight: (height: number) => void,
             title: string,
             mentions: readonly PhoneMentionCandidate[] | null,
           ) => (
             <Composer
+              key={shownLane ?? "one"}
               placeholder={chatWords.messageTo(title)}
-              lanes={lanes}
+              lanes={laneLanes}
               blocked={blocked}
               problem={problem}
               replies={replyTo !== null}
@@ -584,6 +625,14 @@ function WritableStream({
               onLayoutHeight={onLayoutHeight}
               mentions={mentions}
               files={files}
+              {...(shownLane
+                ? {
+                    initialText: drafts[shownLane].text,
+                    initialTitle: drafts[shownLane].title,
+                    onText: keepText,
+                    onTitle: keepTitle,
+                  }
+                : {})}
             />
           )
         : lanesProblem
@@ -591,7 +640,20 @@ function WritableStream({
               <ComposerProblem problem={lanesProblem} onLayoutHeight={onLayoutHeight} />
             )
           : null,
-    [lanes, blocked, problem, replyTo, cancelReply, submit, lanesProblem, files],
+    [
+      laneLanes,
+      shownLane,
+      blocked,
+      problem,
+      replyTo,
+      cancelReply,
+      submit,
+      lanesProblem,
+      files,
+      drafts,
+      keepText,
+      keepTitle,
+    ],
   );
   const streamWrites = useMemo<ScreenWrites>(
     () => ({
@@ -601,8 +663,9 @@ function WritableStream({
       reply,
       composer,
       writable,
+      lane: { shown: lane, choose: chooseLane },
     }),
-    [local, joined, message, react, answers, actions, reply, composer, writable],
+    [local, joined, message, react, answers, actions, reply, composer, writable, lane, chooseLane],
   );
   return <Stream groupId={groupId} name={name} writes={streamWrites} />;
 }
@@ -839,20 +902,26 @@ function Stream({
   const listed = chats?.find((group) => group.id === groupId && group.kind === "agent");
   // A Group that only takes posts is a feed, as the desktop's posts lane is.
   const group = groupForStream(chats, groupId);
-  const feed = group?.kind === "group" && group.type === "posts";
+  const [ownLane, setOwnLane] = useState<Lane>("posts");
+  const lane = writes?.lane?.shown ?? ownLane;
+  const chooseLane = writes?.lane?.choose ?? setOwnLane;
+  const shownLane = laneSwitched(group) ? lane : null;
+  const feed = group?.kind === "group" && (group.type === "posts" || shownLane === "posts");
+  const items = useMemo(
+    () => (shownLane ? stream?.items.filter((item) => item.lane === shownLane) : stream?.items),
+    [stream, shownLane],
+  );
   const unreadThreadIds = useMemo(
     () => (chats ? new Set(chats.flatMap((group) => group.unreadThreadIds)) : null),
     [chats],
   );
-  useEffect(() => {
-    const lane = (which: "posts" | "chat") =>
-      stream?.items.filter((item) => item.lane === which).map((item) => item.message) ?? null;
-    markShown(data, lane("chat"), visible);
-    markShownPosts(data, lane("posts"), unreadThreadIds, visible);
-  }, [data, stream, unreadThreadIds, visible]);
+  useEffect(
+    () => markShownLanes(data, stream?.items ?? null, shownLane, unreadThreadIds, visible),
+    [data, stream, shownLane, unreadThreadIds, visible],
+  );
   const bases = useMemo(
     () =>
-      stream?.items.map((item) => {
+      items?.map((item) => {
         const base = serverMessage(
           item.message,
           item.replyCount > 0
@@ -862,19 +931,19 @@ function Stream({
         );
         return item.lane === "posts" ? { ...base, post: true as const } : base;
       }) ?? null,
-    [stream],
+    [items],
   );
   const byId = useMemo(() => byIdOf(stream?.items.map((item) => item.message) ?? []), [stream]);
   const decorate = writes?.message;
   const decorated = useMemo(
     () =>
-      bases && stream && decorate
+      bases && items && decorate
         ? bases.map((base, index) => {
-            const item = stream.items[index];
+            const item = items[index];
             return item ? decorate(item.message, base, (id) => byId.get(id)) : base;
           })
         : bases,
-    [bases, stream, decorate, byId],
+    [bases, items, decorate, byId],
   );
   const titles = group?.postTitles;
   const messages = useMemo(() => {
@@ -892,14 +961,18 @@ function Stream({
   }, [feed, decorated, titles]);
   const localOf = writes?.local;
   const local = useMemo(() => {
-    if (!localOf || !stream) return undefined;
-    const rows = localOf(new Set(byId.keys()), questionsIn([...byId.values()]));
+    if (!localOf || !stream || !items) return undefined;
+    const rows = localOf(
+      new Set(byId.keys()),
+      questionsIn(items.map((item) => item.message)),
+      new Map(stream.items.map((item) => [item.message.id, item.lane])),
+    );
     if (!feed) return rows;
     const now = Date.now();
     return rows.map((entry) =>
       entry.post ? asPost(entry, entry.title?.map(segmentWords).join(""), now) : entry,
     );
-  }, [localOf, stream, byId, feed]);
+  }, [localOf, stream, items, byId, feed]);
   const posts = useMemo(
     () =>
       new Set(stream?.items.filter((item) => item.lane === "posts").map((item) => item.message.id)),
@@ -936,6 +1009,7 @@ function Stream({
       messages={messages}
       retry={retry}
       feed={feed}
+      {...(shownLane ? { lanes: <LaneSwitch lane={shownLane} onChoose={chooseLane} /> } : {})}
       wakes={wakes.view}
       retryWakes={wakes.retry}
       wakeRetries={wakes.retries}
@@ -1049,6 +1123,7 @@ function Conversation({
   messages,
   retry,
   feed = false,
+  lanes,
   wakes,
   retryWakes,
   wakeRetries,
@@ -1068,6 +1143,7 @@ function Conversation({
   retry(): void;
   /** A posts Group's feed: newest first, from the top, each post drawn as one. */
   feed?: boolean;
+  lanes?: ReactNode;
   /** The wakes of the messages its read shows, as last read, or null before a read. */
   wakes: WakeView | null;
   retryWakes(): void;
@@ -1256,6 +1332,7 @@ function Conversation({
   return (
     <View style={[styles.screen, { backgroundColor: theme.bg }]}>
       {header}
+      {lanes}
       {/* What's shown stays while a refresh that failed, or a failing feed, waits for Try again. */}
       {kept ? (
         <View style={[styles.problem, { borderBottomColor: theme.line }]}>

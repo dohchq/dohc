@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import type { ChatWrite } from "../server/chatWrites";
 import type { OutboxState } from "../server/outbox";
 import type { OutboxRecord } from "./conversationWrites";
-import { fileCommentRows, recoveryRows, streamRows, threadRows } from "./outboxMessages";
+import { fileCommentRows, laneRows, recoveryRows, streamRows, threadRows } from "./outboxMessages";
 
 const ME = { origin: "https://dohc.example.com", accountId: "u-1" };
 const HERE = { ...ME, workspaceId: "ws-1" };
@@ -260,6 +260,32 @@ describe("replies on this phone", () => {
       ["reply", "Count me in"],
     ]);
     expect(rows[1]?.waitsFor).toBe(rows[0]?.messageId);
+  });
+
+  it("show in a Group's lane only with the post or send they wait for, whether the read or this phone has it", () => {
+    const shownPost = record(post("Saved plans"), { messageId: "m-saved" });
+    const shownReply = record(reply("Still waiting", null), {
+      target: null,
+      dependsOn: shownPost.operationId,
+    });
+    const chat = record(send("Lunch?"));
+    const chatReply = record(reply("Yes", null), { target: null, dependsOn: chat.operationId });
+    const newPost = record(post("Trip"));
+    const postReply = record(reply("Count me in", null), {
+      target: null,
+      dependsOn: newPost.operationId,
+    });
+    const read = new Map([["m-saved", "posts" as const]]);
+    const rows = streamRows(
+      state([shownPost, shownReply, chat, chatReply, newPost, postReply]),
+      HERE,
+      "group-1",
+      new Set(read.keys()),
+    );
+    const bodies = (lane: "posts" | "chat") =>
+      laneRows(rows, lane, read).map((row) => row.mark.body);
+    expect(bodies("posts")).toEqual(["Still waiting", "Trip", "Count me in"]);
+    expect(bodies("chat")).toEqual(["Lunch?", "Yes"]);
   });
 
   it("move to their thread once the outbox gives them one", () => {

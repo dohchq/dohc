@@ -166,6 +166,22 @@ export function streamRows(
   });
 }
 
+export function laneRows(
+  rows: readonly LocalRow[],
+  lane: "posts" | "chat",
+  read: ReadonlyMap<string, "posts" | "chat">,
+): LocalRow[] {
+  const lanes = new Map<string, LocalRow["lane"]>([
+    ...read,
+    ...rows.map((row) => [row.messageId, row.lane] as const),
+  ]);
+  return rows.filter(
+    (row) => (row.waitsFor === undefined ? row.lane : lanes.get(row.waitsFor)) !== otherLane(lane),
+  );
+}
+
+const otherLane = (lane: "posts" | "chat") => (lane === "posts" ? "chat" : "posts");
+
 /** The account's replies in one thread that its read doesn't show yet, oldest first. */
 export function threadRows(
   state: OutboxState,
