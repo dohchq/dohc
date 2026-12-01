@@ -2175,6 +2175,7 @@ function useSharingLane(
   refresh: () => Promise<Refreshed>,
   options?: {
     sessionEpoch?: number;
+    sessionChanging?: boolean;
     initialView?: SharingLaneView;
     preReadCached?: boolean;
     onSettled?: (view: SharingLaneView) => void;
@@ -2192,11 +2193,14 @@ function useSharingLane(
   const [settledKey, setSettledKey] = useState<string | null>(null);
   const onSettledRef = useRef(options?.onSettled);
   onSettledRef.current = options?.onSettled;
+  const sessionChangingRef = useRef(options?.sessionChanging === true);
+  sessionChangingRef.current = options?.sessionChanging === true;
   const hasReadyViewRef = useRef(read.view.status === "ready");
   hasReadyViewRef.current = read.view.status === "ready";
   const preReadCached = options?.preReadCached === true;
   const load = useCallback(
     async (loadOptions: { refreshed?: Promise<Refreshed>; after?: AccessAnswer }) => {
+      if (sessionChangingRef.current) return;
       const request = begin();
       if (!request.current()) return;
       if (!loadOptions.after) setSettledKey(null);
@@ -2349,7 +2353,7 @@ export function SharingView(props: {
   const cachedSharing =
     props.cachedSharing?.workspaceId === workspaceId &&
     props.cachedSharing.cloudSessionEpoch === sessionEpoch &&
-    props.cachedSharing.connection === connection &&
+    (props.cachedSharing.connection === connection || connection === "checking") &&
     props.cachedSharing.sharesRevision === props.sharesRevision
       ? props.cachedSharing
       : null;
@@ -2370,6 +2374,7 @@ export function SharingView(props: {
   }, [workspaceId]);
   const granted = useSharingLane(workspaceId, "granted", props.notices, refresh, {
     sessionEpoch,
+    sessionChanging,
     initialView: cachedSharing?.granted?.status === "ready" ? cachedSharing.granted : undefined,
     preReadCached: onSharingSnapshot !== undefined,
     onSettled: onSharingSnapshot
@@ -2386,6 +2391,7 @@ export function SharingView(props: {
   });
   const received = useSharingLane(workspaceId, "received", props.notices, refresh, {
     sessionEpoch,
+    sessionChanging,
     initialView: cachedSharing?.received?.status === "ready" ? cachedSharing.received : undefined,
     preReadCached: onSharingSnapshot !== undefined,
     onSettled: onSharingSnapshot

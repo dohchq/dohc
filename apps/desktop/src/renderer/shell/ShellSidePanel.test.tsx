@@ -458,7 +458,9 @@ describe("instant sidebar tab switching", () => {
     });
     const requestAccessRefresh = vi.fn(async () => ({ status: "requested" as const }));
     const listSharingAccess = vi.fn(async ({ lane }: { lane: "granted" | "received" }) =>
-      lane === "granted" ? sharingAnswer("granted", "account-a-doc.md") : sharingAnswer("received"),
+      lane === "granted"
+        ? { ...sharingAnswer("granted", "account-a-doc.md"), nextCursor: "page-2" }
+        : sharingAnswer("received"),
     );
     Object.assign(bridge, { requestAccessRefresh, listSharingAccess });
 
@@ -473,18 +475,43 @@ describe("instant sidebar tab switching", () => {
     const refreshesBefore = requestAccessRefresh.mock.calls.length;
     const readsBefore = listSharingAccess.mock.calls.length;
 
-    // Same-account transition start: keep visible rows and ask main for nothing while credentials rotate.
+    // Stall cloudStatus so useCloudPresence drops to "checking" during "changing".
+    const statusGate = deferred<{
+      connected: boolean;
+      workspaceSynced: boolean;
+      workspaceSyncConnected: boolean;
+      sessionKey: string;
+    }>();
+    bridge.cloudStatus.mockReturnValue(statusGate.promise);
+
+    // Same-account transition start: keep visible rows and ask main for nothing
+    // while credentials rotate — including Show more and switching away and back
+    // while cloud status is still "checking".
     act(() => {
       for (const listener of [...sessionListeners]) {
         listener({ sessionKey: "account-a", phase: "changing" });
       }
     });
     expect(within(panel).getByText("account-a-doc")).toBeTruthy();
+    await user.click(within(panel).getByRole("button", { name: "Show more" }));
+    expect(requestAccessRefresh.mock.calls.length).toBe(refreshesBefore);
+    expect(listSharingAccess.mock.calls.length).toBe(readsBefore);
+
+    await user.click(screen.getByTestId("activity-explorer"));
+    await user.click(screen.getByTestId("activity-sharing"));
+    expect(within(panel).getByText("account-a-doc")).toBeTruthy();
     expect(requestAccessRefresh.mock.calls.length).toBe(refreshesBefore);
     expect(listSharingAccess.mock.calls.length).toBe(readsBefore);
 
     // Same-account adoption end: keep rows visible and run one revalidation.
-    act(() => {
+    await act(async () => {
+      statusGate.resolve({
+        connected: true,
+        workspaceSynced: true,
+        workspaceSyncConnected: true,
+        sessionKey: "account-a",
+      });
+      await Promise.resolve();
       for (const listener of [...sessionListeners]) {
         listener({ sessionKey: "account-a", phase: "ready" });
       }
