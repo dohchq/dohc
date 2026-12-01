@@ -25,7 +25,7 @@ export function nextKeptPinnedApps(
     (root) => root !== shown && pinned.includes(root) && !notApps.has(root),
   );
   if (shown !== null) recent.push(shown);
-  const room = Math.min(KEPT_PINNED_APPS, APP_VIEWS_PER_WINDOW - keptTabs);
+  const room = Math.min(KEPT_PINNED_APPS, APP_VIEWS_PER_WINDOW - 1 - keptTabs);
   const count = Math.max(shown === null ? 0 : 1, room);
   const keep = recent.slice(Math.max(0, recent.length - count));
   const order = sameVersion ? kept.order : [];

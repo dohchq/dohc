@@ -35,8 +35,8 @@ describe("nextKeptPinnedApps", () => {
   });
 
   it("leaves room in the window's app views for open app tabs", () => {
-    expect(visit(["a", "b", "c"], { keptTabs: 6 }).order).toEqual(["b", "c"]);
-    expect(visit(["a", "b"], { keptTabs: 8 }).order).toEqual(["b"]);
+    expect(visit(["a", "b", "c"], { keptTabs: 5 }).order).toEqual(["b", "c"]);
+    expect(visit(["a", "b"], { keptTabs: 7 }).order).toEqual(["b"]);
     expect(visit(["a", null], { keptTabs: 8 }).order).toEqual([]);
   });
 

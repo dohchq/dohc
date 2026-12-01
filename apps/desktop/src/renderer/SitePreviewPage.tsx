@@ -318,8 +318,8 @@ export function SitePreviewPage(props: {
   const modes = useMemo(() => (needsPublication ? [] : rawModes), [needsPublication, rawModes]);
   const onRunsAppView = props.onRunsAppView;
   useEffect(() => {
-    if (site) onRunsAppView?.(needsPublication);
-  }, [onRunsAppView, site, needsPublication]);
+    if (load.status !== "loading") onRunsAppView?.(needsPublication);
+  }, [onRunsAppView, load.status, needsPublication]);
   const [forMembers, setForMembers] = useState(false);
   const promoted = useRef(false);
   if (props.reviewForMembers) promoted.current = true;
@@ -887,7 +887,7 @@ export function SitePreviewPage(props: {
               }
               showStatus={needsPublication && (props.visible ?? true)}
               disabled={versionPending}
-              open={reviewOpen && !versionPending}
+              open={reviewOpen && !versionPending && (props.visible ?? true)}
               forMembers={forMembers}
               onOpenChange={(next) => {
                 if (!next) setForMembers(false);

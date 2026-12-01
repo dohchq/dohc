@@ -286,6 +286,29 @@ describe("an owner app in its tab", () => {
     expect(guest.focus.mock.contexts.at(-1)).toBe(webview());
   });
 
+  it("shows the review only while its page is visible", async () => {
+    approved = false;
+    const { rerender } = render(<Page />);
+    await userEvent
+      .setup()
+      .click(await screen.findByRole("button", { name: "Review and open app" }));
+    await screen.findByTestId("app-publication-dialog");
+    rerender(<Page visible={false} />);
+    expect(screen.queryByTestId("app-publication-dialog")).toBeNull();
+    rerender(<Page visible />);
+    expect(await screen.findByTestId("app-publication-dialog")).toBeTruthy();
+  });
+
+  it("says whether it runs an app view once its app loads or fails to", async () => {
+    const onRunsAppView = vi.fn();
+    render(<Page onRunsAppView={onRunsAppView} />);
+    await waitFor(() => expect(onRunsAppView).toHaveBeenLastCalledWith(true));
+    cleanup();
+    api.getSitePackage.mockRejectedValueOnce(new Error("folder gone"));
+    render(<Page onRunsAppView={onRunsAppView} />);
+    await waitFor(() => expect(onRunsAppView).toHaveBeenLastCalledWith(false));
+  });
+
   it("fails on a main-frame load error or a crash, and ignores aborts and subframes", async () => {
     render(<Page />);
     await openedView();
