@@ -7,17 +7,22 @@ import {
 } from "@dohc/security-contract/app-publication";
 import { badRequest, notFound, relayError } from "./errors";
 import { ticketRecord } from "./liveTicketInputs";
-import { parseShareId } from "./requestInputs";
+import { parseShareId, parseString } from "./requestInputs";
 import type { SyncRelayStorage } from "./storage";
 import { readCurrentShareGrant } from "./storage/currentShareGrant";
 import { getWorkspaceMembership } from "./storage/workspaceMembers";
+import {
+  reportUnsentApps,
+  UNSENT_APPS_PER_REPORT,
+  type UnsentAppReport,
+} from "./storage/ownerAppSendFailures";
 import type { StorageContext } from "./storage/context";
 import { MAX_PAYLOAD_JSON_BYTES } from "./wireLimits";
 import { validateUserWritePath } from "@dohc/workspace-core";
 import { classifyEngineFilePath } from "@dohc/security-contract/engine-path-floor";
 
 export type OwnerAppPublicationRoute = { route: "owner-app-publication"; workspaceId: string } & (
-  | { action: "publish" }
+  | { action: "publish" | "unsent" }
   | { action: "read" | "withdraw" | "reactivate" | "collection-approval"; publicationId: string }
 );
 
@@ -40,6 +45,14 @@ function record(value: unknown, fields: string[], optional: string[] = []) {
   } catch {
     throw badRequest("Invalid publication fields.");
   }
+}
+
+function parseAppRoot(appRoot: unknown): string {
+  if (typeof appRoot !== "string") throw badRequest("Invalid app root.");
+  const path = validateUserWritePath(appRoot);
+  if (!path.ok || path.normalized !== appRoot || classifyEngineFilePath(appRoot).kind !== "tracked")
+    throw badRequest("Invalid app root.");
+  return appRoot;
 }
 
 export function createOwnerAppPublicationRoutes(options: {
@@ -87,15 +100,7 @@ export function createOwnerAppPublicationRoutes(options: {
         appRoot = query.get("appRoot") ?? undefined;
       if (cursor !== undefined && !/^[0-9a-f]{64}$/.test(cursor))
         throw badRequest("Invalid publication cursor.");
-      if (appRoot !== undefined) {
-        const path = validateUserWritePath(appRoot);
-        if (
-          !path.ok ||
-          path.normalized !== appRoot ||
-          classifyEngineFilePath(appRoot).kind !== "tracked"
-        )
-          throw badRequest("Invalid app root.");
-      }
+      if (appRoot !== undefined) parseAppRoot(appRoot);
       return response(
         storage.listAppPublications({
           workspaceId: route.workspaceId,
@@ -119,8 +124,11 @@ export function createOwnerAppPublicationRoutes(options: {
           }
         : null;
     if (route.action === "read") return response(storage.readAppPublication(lookup!));
-    if (route.action === "collection-approval" && new URL(request.url).search)
-      throw badRequest("Collection approval does not accept a query.");
+    if (
+      (route.action === "collection-approval" || route.action === "unsent") &&
+      new URL(request.url).search
+    )
+      throw badRequest("This request does not accept a query.");
     if (
       request.headers.get("content-type")?.split(";", 1)[0]?.trim().toLowerCase() !==
       "application/json"
@@ -137,6 +145,36 @@ export function createOwnerAppPublicationRoutes(options: {
     }
     signal.throwIfAborted();
     if (!storage.workspaceIsOwnedBy(route.workspaceId, ownerUserId)) throw notFound();
+    if (route.action === "unsent") {
+      const input = record(raw, ["installId", "apps"]);
+      if (!Array.isArray(input.apps)) throw badRequest("Invalid unsent apps.");
+      if (input.apps.length > UNSENT_APPS_PER_REPORT)
+        throw badRequest(
+          `A report lists at most ${UNSENT_APPS_PER_REPORT} unsent apps; this one lists ${input.apps.length}.`,
+        );
+      const apps = input.apps.map((app: unknown): UnsentAppReport["apps"][number] => {
+        const { appRoot, newest } = record(app, ["appRoot", "newest"]);
+        if (typeof appRoot !== "string" || appRoot.length > 4096)
+          throw badRequest("Invalid app root.");
+        if (newest === null) return { appRoot: parseAppRoot(appRoot), newest };
+        const { publicationId, ownerState } = record(newest, ["publicationId", "ownerState"]);
+        if (typeof publicationId !== "string" || !/^[0-9a-f]{64}$/.test(publicationId))
+          throw badRequest("Invalid newest publication.");
+        if (ownerState !== "pending" && ownerState !== "current")
+          throw badRequest("Invalid newest publication.");
+        return { appRoot: parseAppRoot(appRoot), newest: { publicationId, ownerState } };
+      });
+      if (new Set(apps.map((app) => app.appRoot)).size !== apps.length)
+        throw badRequest("Each unsent app is listed once.");
+      const skipped = reportUnsentApps(storage as StorageContext, {
+        workspaceId: route.workspaceId,
+        ownerUserId,
+        installId: parseString(input.installId, "installId", 256),
+        apps,
+        nowMs: options.nowMs(),
+      });
+      return response({ skipped });
+    }
     if (
       route.action === "withdraw" ||
       route.action === "reactivate" ||

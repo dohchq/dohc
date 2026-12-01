@@ -109,6 +109,7 @@ it("refuses the owner's phone on every workspace route, as if it had no sign-in"
     ["GET", "/sync/trip/datasets"],
     ["POST", `/sync/trip/datasets/${DATASET}/binding`, {}],
     ["POST", "/sync/trip/app-publications", {}],
+    ["POST", "/sync/trip/app-publications/unsent", { installId: "i", apps: [] }],
     ["POST", `/sync/trip/app-publications/${PUBLICATION}/withdraw`, {}],
     ["POST", `/sync/trip/app-publications/${PUBLICATION}/reactivate`, {}],
     ["POST", `/sync/trip/app-publications/${PUBLICATION}/backend/invoke`, {}],

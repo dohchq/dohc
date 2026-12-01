@@ -65,6 +65,7 @@ import {
 import { initializeLiveRoomSchema } from "./liveRoomEdits";
 import { initializeLiveRoomPauseSchema } from "./liveRoomPauses";
 import { initializePhoneAppSchema } from "./phoneApps";
+import { initializeOwnerAppSendFailureSchema } from "./ownerAppSendFailures";
 import { initializeShareInvitationEmailSchema } from "./shareInvitationEmails";
 import {
   initializeWorkspaceLevelChanges,
@@ -1722,6 +1723,7 @@ export function initializeSyncRelaySchema(db: SqliteDb): void {
   initializeLiveRoomSchema(db);
   initializeLiveRoomPauseSchema(db);
   initializePhoneAppSchema(db);
+  initializeOwnerAppSendFailureSchema(db);
   initializeShareInvitationEmailSchema(db);
   initializeAccountNames(db);
   initializeWorkspaceLevelChanges(db);

@@ -156,6 +156,8 @@ export function appTeardown(...runners: readonly Ends[]) {
 
 export interface AppsState {
   readonly apps: readonly PhoneApp[] | null;
+  /** Root folders of the owner's apps their computer couldn't send, as the last server read listed them. */
+  readonly unsent: readonly string[];
   readonly problem: ReadProblem | null;
   readonly failures: number;
   readonly serverReads: number;
@@ -220,7 +222,13 @@ export function createWorkspaceApps(options: {
   const reads = requestGenerations();
   const listeners = new Set<() => void>();
   const saved = cachedList(options.cache, signIn, workspaceId, views.apps, options.role);
-  let state: AppsState = { apps: saved.value(), problem: null, failures: 0, serverReads: 0 };
+  let state: AppsState = {
+    apps: saved.value(),
+    unsent: [],
+    problem: null,
+    failures: 0,
+    serverReads: 0,
+  };
   const isLive = () => !signal.aborted && signIn.isCurrent() && (options.open?.() ?? true);
   const mine = (publicationId?: string) => (scope: AppScope) =>
     scope.signIn === signIn &&
@@ -277,7 +285,7 @@ export function createWorkspaceApps(options: {
         reading = null;
         warmed = false;
         clearReviews();
-        set({ apps: null, problem: null, failures: 0, serverReads: 0 });
+        set({ apps: null, unsent: [], problem: null, failures: 0, serverReads: 0 });
       },
     },
   );
@@ -286,8 +294,8 @@ export function createWorkspaceApps(options: {
     const request = reads.next();
     const lands = () => isLive() && reads.isLatest(request);
     const active = { promise: Promise.resolve(), report };
-    const read = Promise.all([operations.list(), saved.restored]).then(
-      ([apps]) => {
+    const read = Promise.all([operations.catalog(), saved.restored]).then(
+      ([{ apps, unsent }]) => {
         if (reads.isLatest(request)) reading = null;
         if (!lands()) return;
         saved.save(apps);
@@ -316,7 +324,13 @@ export function createWorkspaceApps(options: {
           apps.some((app) => app.audience === "owner" && app.appRoot === running.appRoot);
         if (running && mine()(running) && (listed ? !listed.approved : !replaced))
           runner.end((scope) => scope === running);
-        set({ apps, problem: null, failures: state.failures, serverReads: state.serverReads + 1 });
+        set({
+          apps,
+          unsent,
+          problem: null,
+          failures: state.failures,
+          serverReads: state.serverReads + 1,
+        });
       },
       (error: unknown) => {
         if (reads.isLatest(request)) reading = null;

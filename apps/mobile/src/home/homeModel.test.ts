@@ -8,6 +8,7 @@ import {
   homeRows,
   replacingReview,
   revealedPages,
+  unsentOnly,
 } from "./homeModel";
 
 const file = (path: string): WorkspaceFile => ({
@@ -192,6 +193,16 @@ describe("Home's apps", () => {
       rows(appGroups([version(A, true), version(B, false, "events/signup", "workspace")])),
     ).toEqual([["events/signup", B, true]]);
     expect(rows(appGroups([version(A), version(B)]))).toEqual([["events/signup", A, false]]);
+  });
+
+  it("give an app the owner's computer couldn't send a row of its own only when no app row shares its folder", () => {
+    const groups = appGroups([
+      owned(A, true, 1),
+      version(B, true, "trip", "workspace"),
+      memberVersion(C, "current", true),
+    ]);
+    expect(unsentOnly(groups, ["events/signup", "trip", "app", "notes"])).toEqual(["app", "notes"]);
+    expect(unsentOnly(appGroups([]), ["notes"])).toEqual(["notes"]);
   });
 
   it("give Try again the app's own row, or for the owner's replaced app the row Home shows", () => {

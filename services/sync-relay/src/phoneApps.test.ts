@@ -1004,3 +1004,127 @@ it("shows a Member the workspace's official apps, never the owner's link apps, a
   expect(await r.descriptor(launchId)).toBe(404);
   expect((await r.op("phone:cara", "apps", {})).status).toBe(404);
 });
+
+it("lists on the owner's phone the apps a computer couldn't send, until a copy reaches the phones", async () => {
+  const r = await relay();
+  const report = (
+    installId: string,
+    apps: readonly (string | [string, string, "pending" | "current"])[],
+    who = "ana",
+    path = "/sync/trip/app-publications/unsent",
+  ) =>
+    r.h(
+      request(
+        who,
+        path,
+        jsonBody({
+          installId,
+          apps: apps.map((app) =>
+            typeof app === "string"
+              ? { appRoot: app, newest: null }
+              : { appRoot: app[0], newest: { publicationId: app[1], ownerState: app[2] } },
+          ),
+        }),
+      ),
+    );
+  const unsent = async (who = "phone:ana") =>
+    (await r.op(who, "apps", {})).body.result.unsent as { appRoot: string }[] | undefined;
+  const roots = async () => (await unsent())?.map((app) => app.appRoot) ?? [];
+
+  expect(await unsent()).toBeUndefined();
+  expect((await report("desk-a", ["docs/app", "docs/other"])).status).toBe(200);
+  r.tick(1);
+  expect((await report("desk-b", ["docs/b"])).status).toBe(200);
+  expect(await unsent()).toEqual([
+    { appRoot: "docs/b", reason: "send_failed" },
+    { appRoot: "docs/app", reason: "send_failed" },
+    { appRoot: "docs/other", reason: "send_failed" },
+  ]);
+  expect(await unsent("user:ana")).toBeUndefined();
+  expect((await report("desk-a", ["docs/app"], "bob")).status).toBe(404);
+
+  expect((await report("desk-a", [])).status).toBe(200);
+  expect(await roots()).toEqual(["docs/b"]);
+
+  const pending = await r.publishOwner("1".repeat(64), null, [capability]);
+  expect((await report("desk-a", ["docs/app"])).status).toBe(200);
+  expect(await roots()).toEqual(["docs/b"]);
+  expect((await report("desk-a", [["docs/app", pending, "pending"]])).status).toBe(200);
+  expect(await roots()).toEqual(["docs/app", "docs/b"]);
+  expect((await r.withdraw(pending)).status).toBe(200);
+  expect(await roots()).toEqual(["docs/b"]);
+  const stale = await report("desk-a", [["docs/app", pending, "pending"]]);
+  expect(await stale.json()).toEqual({ skipped: 1 });
+  expect(await roots()).toEqual(["docs/b"]);
+
+  const first = await r.publishOwner("2".repeat(64), null, [capability]);
+  expect((await report("desk-a", [["docs/app", first, "pending"]])).status).toBe(200);
+  r.activateOwner(first);
+  expect(await roots()).toEqual(["docs/b"]);
+  expect((await report("desk-a", [["docs/app", first, "pending"]])).status).toBe(200);
+  expect(await roots()).toEqual(["docs/b"]);
+  r.tick(1);
+  expect((await report("desk-a", [["docs/app", first, "current"]])).status).toBe(200);
+  expect(await roots()).toEqual(["docs/app", "docs/b"]);
+  const second = await r.publishOwner("3".repeat(64), first, []);
+  expect(await roots()).toEqual(["docs/b"]);
+  expect((await report("desk-a", [["docs/app", second, "current"]])).status).toBe(200);
+  expect(await roots()).toEqual(["docs/app", "docs/b"]);
+  expect((await r.withdraw(second)).status).toBe(200);
+  expect(await roots()).toEqual(["docs/b"]);
+
+  const approved = await r.publishOwner("4".repeat(64), null, []);
+  expect((await r.approve(1, approved)).status).toBe(200);
+  const update = await r.publishOwner("5".repeat(64), approved, []);
+  expect((await report("desk-a", [["docs/app", update, "current"]])).status).toBe(200);
+  expect(await roots()).toEqual(["docs/app", "docs/b"]);
+
+  r.tick(14 * 24 * 60 * 60_000);
+  expect(await unsent()).toBeUndefined();
+
+  for (const [index, installId] of ["d1", "d2", "d3", "d4", "d5"].entries()) {
+    r.tick(1);
+    const apps = Array.from({ length: 50 }, (_, app) => `docs/${installId}/${app}`);
+    expect((await report(installId, apps)).status, installId).toBe(200);
+    expect(await roots()).toHaveLength(Math.min(200, 50 * (index + 1)));
+  }
+  expect(await roots()).not.toContain("docs/d1/0");
+  expect(await roots()).toContain("docs/d5/0");
+
+  const refused = async (response: Response) => ({
+    status: response.status,
+    body: await response.text(),
+  });
+  const tooMany = Array.from({ length: 51 }, (_, app) => `docs/${app}`);
+  expect(await refused(await report("desk-a", tooMany))).toMatchObject({
+    status: 400,
+    body: expect.stringContaining("at most 50 unsent apps; this one lists 51"),
+  });
+  for (const apps of [["docs/a", "docs/a"], ["../docs"], ["docs/private.env"], ["docs/.git"]])
+    expect((await report("desk-a", apps)).status, apps.join()).toBe(400);
+  expect((await report("", ["docs/a"])).status).toBe(400);
+  expect((await report("desk-a", [["docs/a", "nope", "current"]])).status).toBe(400);
+  expect((await report("desk-a", [`docs/${"a".repeat(4100)}`])).status).toBe(400);
+  expect(
+    (await report("desk-a", ["docs/a"], "ana", "/sync/trip/app-publications/unsent?x=1")).status,
+  ).toBe(400);
+  expect(
+    (
+      await r.h(
+        request(
+          "ana",
+          "/sync/trip/app-publications/unsent",
+          jsonBody({ installId: "desk-a", apps: [], extra: 1 }),
+        ),
+      )
+    ).status,
+  ).toBe(400);
+  expect(await roots()).toContain("docs/d5/0");
+
+  const { db } = r.storage as StorageContext;
+  const count = () =>
+    Number(db.prepare("SELECT count(*) AS n FROM sync_relay_owner_app_send_failures").get()!.n);
+  expect(count()).toBe(200);
+  db.prepare("DELETE FROM sync_relay_workspaces WHERE workspace_id='trip'").run();
+  expect(count()).toBe(0);
+});

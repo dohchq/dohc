@@ -53,6 +53,7 @@ function harness(input: { files: string[]; revisions: Record<string, string>; de
   const owner = new Map<string, Row>();
   const pending = new Map<string, Row>();
   const posts: Array<{ path: string; body: Record<string, unknown> }> = [];
+  const reports: Array<{ installId: string; apps: unknown[] }> = [];
   let next = 1;
   const state = {
     enabled: true,
@@ -69,6 +70,11 @@ function harness(input: { files: string[]; revisions: Record<string, string>; de
     signOutOnList: false,
     publishReportsCurrent: false,
     failAfterOpen: false,
+    reportFails: false,
+    reportUnsupported: false,
+    reportSkips: 0,
+    signOutOnReport: false,
+    activateFails: false,
     files: input.files,
     revisions: input.revisions,
     sourcePaths: {} as Record<string, string[]>,
@@ -93,6 +99,11 @@ function harness(input: { files: string[]; revisions: Record<string, string>; de
         nextCursor: null,
       };
     const body = JSON.parse(String(init.body)) as Record<string, unknown>;
+    if (path.endsWith("/app-publications/unsent")) {
+      if (state.reportFails) throw new Error("dohc could not reach the server.");
+      reports.push(body as (typeof reports)[number]);
+      return { skipped: state.reportSkips };
+    }
     posts.push({ path, body });
     const id = path.split("/").at(path.endsWith("/backend/activate") ? -3 : -2);
     if (path.endsWith("/withdraw")) {
@@ -110,6 +121,7 @@ function harness(input: { files: string[]; revisions: Record<string, string>; de
       return { publicationId: id, active: false };
     }
     if (path.endsWith("/backend/activate")) {
+      if (state.activateFails) throw new Error("dohc could not reach the server.");
       for (const [root, held] of pending) {
         if (held.publicationId !== id) continue;
         if (state.refuseNextActivate) {
@@ -155,9 +167,15 @@ function harness(input: { files: string[]; revisions: Record<string, string>; de
     sender.pulled("ws", false);
     return state.atHead;
   });
+  const reportSignOut = (): void => {
+    if (!state.signOutOnReport) return;
+    state.signOutOnReport = false;
+    sender.credentialsChanged();
+  };
   const sender = createPhoneAppSender<{ workspaceId: string }>({
-    open: async (workspaceId, work) => {
-      if (state.enabled && state.signedIn)
+    installId: "this-computer",
+    open: async (workspaceId, work, clearing) => {
+      if ((state.enabled || clearing) && state.signedIn)
         await work({ workspaceId }, new AbortController().signal, credentials);
       if (!state.failAfterOpen) return;
       sender.close(workspaceId);
@@ -178,16 +196,20 @@ function harness(input: { files: string[]; revisions: Record<string, string>; de
         signal.addEventListener("abort", () => reject(signal.reason)),
       ),
     relayJson,
-    relayJsonOrUnavailable: async (_credentials, path, init) =>
-      state.unavailable
-        ? { kind: "unavailable" as const }
-        : { kind: "success" as const, body: await relayJson(credentials, path, init) },
+    relayJsonOrUnavailable: async (_credentials, path, init) => {
+      if (state.unavailable) return { kind: "unavailable" as const };
+      if (state.reportUnsupported && path.endsWith("/unsent")) {
+        reportSignOut();
+        return { kind: "unavailable" as const };
+      }
+      return { kind: "success" as const, body: await relayJson(credentials, path, init) };
+    },
     upload,
     changed,
     ...(input.delayMs === undefined ? {} : { delayMs: input.delayMs }),
     timeoutMs: 50,
   });
-  return { sender, owner, pending, posts, state, upload, changed, relayJson, sync };
+  return { sender, owner, pending, posts, reports, state, upload, changed, relayJson, sync };
 }
 
 beforeEach(() => {
@@ -449,6 +471,137 @@ describe("createPhoneAppSender", () => {
     await test.sender.retry("ws", "apps/trip");
     expect(prepare).toHaveBeenCalledTimes(2);
     expect(test.sender.notSent("ws")).toEqual([]);
+  });
+
+  it("tells the phones which apps it couldn't send, once per change, naming the newest copy it saw", async () => {
+    const test = harness({
+      files: html("apps/trip", "apps/books", ".hidden/app"),
+      revisions: { "apps/trip": "r1", "apps/books": "r1", ".hidden/app": "r1" },
+    });
+    await test.sender.run("ws");
+    expect(test.reports).toEqual([{ installId: "this-computer", apps: [] }]);
+
+    test.state.revisions = { "apps/trip": "r2", "apps/books": "r2", ".hidden/app": "r1" };
+    prepare.mockImplementation(async (selection) =>
+      selection.appRoot === "apps/books"
+        ? prepared("apps/books", "r2", { capabilities: [{ kind: "dataset" }] })
+        : Promise.reject(new Error("index.html has a syntax error.")),
+    );
+    test.state.activateFails = true;
+    await test.sender.run("ws");
+    await test.sender.run("ws");
+    expect(test.reports.slice(1)).toEqual([
+      {
+        installId: "this-computer",
+        apps: [
+          { appRoot: "apps/books", newest: { publicationId: "p3", ownerState: "pending" } },
+          { appRoot: "apps/trip", newest: { publicationId: "p1", ownerState: "current" } },
+        ],
+      },
+    ]);
+
+    prepare.mockImplementation(async (selection) =>
+      prepared(selection.appRoot, test.state.revisions[selection.appRoot]!),
+    );
+    await test.sender.retry("ws", "apps/trip");
+    expect(test.reports.at(-1)?.apps).toEqual([
+      { appRoot: "apps/books", newest: { publicationId: "p3", ownerState: "pending" } },
+    ]);
+  });
+
+  it("retries only the report after it fails, and stops asking a server without it", async () => {
+    vi.useFakeTimers();
+    const test = harness({ files: html("apps/trip"), revisions: { "apps/trip": "r1" } });
+    prepare.mockRejectedValueOnce(new Error("index.html has a syntax error."));
+    test.state.reportFails = true;
+    await test.sender.run("ws");
+    expect(test.reports).toEqual([]);
+
+    test.state.reportFails = false;
+    test.sender.pulled("ws", false);
+    await vi.waitFor(() => expect(test.reports).toHaveLength(1));
+    expect(readSource).toHaveBeenCalledTimes(1);
+    test.sender.pulled("ws", false);
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(test.reports).toHaveLength(1);
+
+    await vi.advanceTimersByTimeAsync(24 * 60 * 60_000);
+    test.sender.pulled("ws", false);
+    await vi.waitFor(() => expect(test.reports).toHaveLength(2));
+    expect(readSource).toHaveBeenCalledTimes(1);
+
+    const switched = harness({ files: html("apps/trip"), revisions: { "apps/trip": "r1" } });
+    switched.state.reportFails = true;
+    await switched.sender.run("ws");
+    switched.state.reportFails = false;
+    switched.state.reportUnsupported = true;
+    switched.state.signOutOnReport = true;
+    switched.sender.pulled("ws", false);
+    await vi.waitFor(() => expect(switched.state.signOutOnReport).toBe(false));
+    switched.state.reportUnsupported = false;
+    await switched.sender.run("ws");
+    expect(switched.reports).toEqual([{ installId: "this-computer", apps: [] }]);
+
+    const old = harness({ files: html("apps/trip"), revisions: { "apps/trip": "r1" } });
+    old.state.reportUnsupported = true;
+    prepare.mockRejectedValueOnce(new Error("index.html has a syntax error."));
+    await old.sender.run("ws");
+    old.sender.pulled("ws", false);
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(old.relayJson.mock.calls.filter(([, path]) => path.endsWith("/unsent"))).toEqual([]);
+  });
+
+  it("clears its report when sending turns off, even if the last one may not have landed", async () => {
+    const test = harness({ files: html("apps/trip"), revisions: { "apps/trip": "r1" } });
+    prepare.mockRejectedValueOnce(new Error("index.html has a syntax error."));
+    test.state.reportFails = true;
+    await test.sender.run("ws");
+    test.sender.settingChanged(false);
+    test.state.enabled = false;
+    await test.sender.run("ws");
+    expect(test.reports).toEqual([]);
+
+    test.state.reportFails = false;
+    test.sender.pulled("ws", true);
+    test.sender.pulled("ws", false);
+    await vi.waitFor(() =>
+      expect(test.reports).toEqual([{ installId: "this-computer", apps: [] }]),
+    );
+    test.sender.pulled("ws", false);
+    await test.sender.run("ws");
+    expect(test.reports).toHaveLength(1);
+  });
+
+  it("checks again with a full pass when the server finds its report out of date", async () => {
+    vi.useFakeTimers();
+    const test = harness({ files: html("apps/trip"), revisions: { "apps/trip": "r1" } });
+    prepare.mockRejectedValue(new Error("index.html has a syntax error."));
+    test.state.reportSkips = 1;
+    await test.sender.run("ws");
+    expect(test.reports).toHaveLength(1);
+    test.state.reportSkips = 0;
+    test.owner.set("apps/trip", row("from-another-computer", "r0"));
+    await vi.advanceTimersByTimeAsync(10_000);
+    await vi.waitFor(() =>
+      expect(test.reports.at(-1)?.apps).toEqual([
+        {
+          appRoot: "apps/trip",
+          newest: { publicationId: "from-another-computer", ownerState: "current" },
+        },
+      ]),
+    );
+    expect(prepare).toHaveBeenCalledTimes(1);
+  });
+
+  it("reports nothing from a pass that scheduled another", async () => {
+    const test = harness({ files: html("apps/trip"), revisions: { "apps/trip": "r1" } });
+    prepare.mockImplementationOnce(async () => {
+      test.sender.filesChanged("ws", ["apps/trip/index.html"]);
+      throw new Error("index.html has a syntax error.");
+    });
+    await test.sender.run("ws");
+    expect(test.reports).toEqual([]);
+    test.sender.close("ws");
   });
 
   it("files the server's refusal of an app with outside calls", async () => {

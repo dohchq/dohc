@@ -470,7 +470,13 @@ describe("the catalog", () => {
     const reading = apps.refresh();
     cache.drop(cacheScope(signIn, "ws-1"));
     appTeardown(ends).hide("ws-1");
-    expect(apps.state()).toEqual({ apps: null, problem: null, failures: 0, serverReads: 0 });
+    expect(apps.state()).toEqual({
+      apps: null,
+      unsent: [],
+      problem: null,
+      failures: 0,
+      serverReads: 0,
+    });
     late.resolve(page([version(B)]));
     await reading;
     expect(apps.state().apps).toBeNull();
@@ -614,7 +620,13 @@ describe("the catalog", () => {
     server.on("POST", "/sync/ws-1/ops/apps", { status: 503 });
     await apps.warm();
     expect(server.paths().some((p) => p.endsWith("/apps"))).toBe(true);
-    expect(apps.state()).toEqual({ apps: null, problem: null, failures: 0, serverReads: 0 });
+    expect(apps.state()).toEqual({
+      apps: null,
+      unsent: [],
+      problem: null,
+      failures: 0,
+      serverReads: 0,
+    });
 
     // A second warm() after failure does not burst the server again.
     await apps.warm();

@@ -78,9 +78,16 @@ import { EmptyLine, HoldRow, NoWorkspace, RetryRow } from "../workspace/ListStat
 import { useFailureNotice, useView } from "../workspace/useView";
 import { useFileLifecycle } from "./FileNameSheet";
 import { QuickCaptureSheet } from "./QuickCaptureSheet";
-import { appGroups, homeRows, revealedPages, type FirstFiles, type HomeRow } from "./homeModel";
+import {
+  appGroups,
+  homeRows,
+  revealedPages,
+  unsentOnly,
+  type FirstFiles,
+  type HomeRow,
+} from "./homeModel";
 
-const NO_APPS: AppsState = { apps: null, problem: null, failures: 0, serverReads: 0 };
+const NO_APPS: AppsState = { apps: null, unsent: [], problem: null, failures: 0, serverReads: 0 };
 const NO_COLLECTIONS: CollectionsState = { collections: null, problem: null, failures: 0 };
 const nothing = () => () => undefined;
 
@@ -522,6 +529,10 @@ function Files({
     () => (appsState.apps ? appGroups(appsState.apps) : null),
     [appsState.apps],
   );
+  const unsentApps = useMemo(
+    () => (groupedApps ? unsentOnly(groupedApps, appsState.unsent) : []),
+    [groupedApps, appsState.unsent],
+  );
   const focused = useIsFocused();
   useEffect(() => {
     if (focused) void apps?.check();
@@ -654,20 +665,26 @@ function Files({
         ) : (
           <HoldRow />
         )
-      ) : !groupedApps || groupedApps.length === 0 ? (
+      ) : !groupedApps || groupedApps.length + unsentApps.length === 0 ? (
         <EmptyLine text={appWords.noApps} />
       ) : (
-        groupedApps.map(({ key, app, update, approvedBefore }) => (
-          <AppRow
-            key={key}
-            app={app}
-            update={update}
-            name={appName(app)}
-            approvedBefore={approvedBefore}
-            onPressIn={prefetchApp}
-            actions={openApp}
-          />
-        ))
+        <>
+          {groupedApps.map(({ key, app, update, approvedBefore }) => (
+            <AppRow
+              key={key}
+              app={app}
+              update={update}
+              name={appName(app)}
+              approvedBefore={approvedBefore}
+              unsent={!app.member && appsState.unsent.includes(key)}
+              onPressIn={prefetchApp}
+              actions={openApp}
+            />
+          ))}
+          {unsentApps.map((appRoot) => (
+            <UnsentRow key={`unsent:${appRoot}`} name={appName({ appRoot, member: null })} />
+          ))}
+        </>
       )}
       <SectionHeader
         title={workspaceWords.pages}
@@ -826,10 +843,12 @@ const AppRow = memo(function AppRow(props: {
   update: PhoneApp | null;
   name: string;
   approvedBefore: boolean;
+  unsent: boolean;
   onPressIn(publicationId: string): void;
   actions: ReturnType<typeof useOpenApp>;
 }) {
   const { update, name, approvedBefore, onPressIn, actions } = props;
+  const note = props.unsent ? appWords.notSentLatest : null;
   const theme = useTheme();
   const opens = opensFromHome(props.app, canOpenApps);
   const app = opens ? props.app : (update ?? props.app);
@@ -851,7 +870,7 @@ const AppRow = memo(function AppRow(props: {
         pressed ? { backgroundColor: theme.panel2 } : null,
       ]}
       accessibilityRole="button"
-      accessibilityLabel={[name, ...(made ? [made] : []), ...(state ? [state] : [])].join(", ")}
+      accessibilityLabel={[name, made, note, state].filter(Boolean).join(", ")}
     >
       <AppWindow size={18} color={theme.ink} strokeWidth={1.9} />
       <View style={styles.names}>
@@ -861,6 +880,11 @@ const AppRow = memo(function AppRow(props: {
         {made ? (
           <Text style={[styles.made, { color: theme.subtle }]} numberOfLines={1}>
             {made}
+          </Text>
+        ) : null}
+        {note ? (
+          <Text style={[styles.made, { color: theme.subtle }]} numberOfLines={1}>
+            {note}
           </Text>
         ) : null}
       </View>
@@ -905,6 +929,26 @@ const AppRow = memo(function AppRow(props: {
     main
   );
 });
+
+/** An app the owner's computer couldn't send to their phones, which the phone can't open or review. */
+function UnsentRow({ name }: { name: string }) {
+  const theme = useTheme();
+  return (
+    <View
+      style={[styles.row, styles.app]}
+      accessible
+      accessibilityLabel={`${name}, ${appWords.notSent}`}
+    >
+      <AppWindow size={18} color={theme.subtle} strokeWidth={1.9} />
+      <View style={styles.names}>
+        <Text style={[styles.name, { color: theme.muted }]} numberOfLines={1}>
+          {name}
+        </Text>
+        <Text style={[styles.made, { color: theme.subtle }]}>{appWords.notSent}</Text>
+      </View>
+    </View>
+  );
+}
 
 const Row = memo(function Row({
   row,

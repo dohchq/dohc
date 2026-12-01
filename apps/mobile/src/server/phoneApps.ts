@@ -38,6 +38,12 @@ export interface PhoneApp {
 
 export type AppAudience = "owner" | "workspace" | "link";
 
+export interface PhoneCatalog {
+  readonly apps: readonly PhoneApp[];
+  /** Root folders of the owner's apps one of their computers couldn't send to their phones. */
+  readonly unsent: readonly string[];
+}
+
 export interface AppOperation {
   readonly name: string;
   readonly readOnly: boolean;
@@ -140,6 +146,7 @@ function readVersion(item: unknown, member: boolean): PhoneApp | null {
   };
 }
 const readApp = (item: unknown) => readVersion(item, false);
+const readUnsent = (item: unknown) => (isFields(item) && text(item.appRoot) ? item.appRoot : null);
 const readMemberApp = (item: unknown) => readVersion(item, true);
 
 function readOperation(item: unknown): AppOperation | null {
@@ -277,15 +284,24 @@ export function appOperations(client: ServerClient, workspaceId: string, signal:
     authorityRevision: app.authorityRevision,
   });
 
+  /**
+   * Every app the phone can open: the owner's own, then the Member apps within reach. With them, the root folders of
+   * the owner's apps one of their computers couldn't send to their phones, which a server without them leaves out.
+   */
+  const catalog = async (): Promise<PhoneCatalog> => {
+    let unsent: readonly string[] = [];
+    const [own, member] = await Promise.all([
+      all("apps", CATALOG_PAGES, readApp, isPublication, (result) => {
+        unsent = [...new Set(each(result.unsent, readUnsent) ?? [])];
+      }),
+      all("memberApps", CATALOG_PAGES, readMemberApp, isPublication),
+    ]);
+    return { apps: [...own, ...member], unsent };
+  };
+
   return {
-    /** Every app the phone can open: the owner's own, then the Member apps within reach. */
-    list: async (): Promise<readonly PhoneApp[]> => {
-      const [own, member] = await Promise.all([
-        all("apps", CATALOG_PAGES, readApp, isPublication),
-        all("memberApps", CATALOG_PAGES, readMemberApp, isPublication),
-      ]);
-      return [...own, ...member];
-    },
+    catalog,
+    list: async (): Promise<readonly PhoneApp[]> => (await catalog()).apps,
 
     review: (publicationId: string) =>
       run("appReview", { publicationId }, (result) => readReview(result, publicationId)),

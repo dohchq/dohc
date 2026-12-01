@@ -31,6 +31,7 @@ import {
   type PhoneAppBinding,
   type PhoneAppLaunchScope,
 } from "./storage/phoneApps";
+import { unsentApps } from "./storage/ownerAppSendFailures";
 import { publicationAudience, publicationLinkIsCurrent } from "./storage/publications";
 
 /** How long the phone has to hand a grant to share-web. */
@@ -415,6 +416,10 @@ export function createPhoneApps(options: {
           ...(cursor === undefined ? {} : { cursor }),
           ...(caller.clientKind === "phone" ? { audience: "all" as const } : {}),
         });
+        const unsent =
+          caller.clientKind === "phone" && cursor === undefined
+            ? unsentApps(context, workspaceId, options.nowMs()).filter((root) => !hiddenFile(root))
+            : [];
         return {
           apps: page.publications.flatMap((row) =>
             row.manifestUnavailable ||
@@ -430,6 +435,9 @@ export function createPhoneApps(options: {
               : [listed(row)],
           ),
           nextCursor: page.nextCursor,
+          ...(unsent.length
+            ? { unsent: unsent.map((appRoot) => ({ appRoot, reason: "send_failed" })) }
+            : {}),
         };
       }
       const body = args(
