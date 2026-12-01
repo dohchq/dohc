@@ -734,7 +734,9 @@ export function registerChatsIpcHandlers<
     // Refresh joined shared channels before reading, so opening
     // Chats shows other members' latest messages. Offline, local rows
     // still answer.
-    const rowsUncovered = await syncRendererWorkspaceSharedChannels(operation);
+    const rowsUncovered = input.localOnly
+      ? 0
+      : await syncRendererWorkspaceSharedChannels(operation);
     operation.assertCurrent();
     // First chat use auto-creates General.
     if (kind === "workspace")

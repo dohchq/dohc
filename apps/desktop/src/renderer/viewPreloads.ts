@@ -4,7 +4,14 @@ import { LazySourceCodeEditor } from "./LazySourceCodeEditor";
 import { preloadMarkdownEditor } from "./editor/LazyMarkdownEditor";
 import { preloadMarkdownReadView } from "./markdown/LazyMarkdownReadView";
 import { preloadDesktopSettings } from "./settings/LazyDesktopSettings";
-import { LazyCollectionPage } from "./shell/lazyViews";
+import {
+  LazyChatsView,
+  LazyCollectionPage,
+  LazyGraphView,
+  LazySharingView,
+  LazySitePreviewPage,
+} from "./shell/lazyViews";
+import { parseAppViewId, SHARING_VIEW_ID, type ActivityViewId } from "./workbench/workbenchState";
 
 /** Starts loading the code that shows a file, for a file someone is about to
  *  open: one they point at, or one a tab opens. */
@@ -38,6 +45,13 @@ export function preloadViewForPath(path: string): void {
 export function preloadRowView(path: string, collection: boolean): void {
   if (collection) void LazyCollectionPage.preload();
   else preloadViewForPath(path);
+}
+
+export function preloadSidebarView(view: ActivityViewId): void {
+  if (view === "chats") void LazyChatsView.preload();
+  else if (view === "graph") void LazyGraphView.preload();
+  else if (view === SHARING_VIEW_ID) void LazySharingView.preload();
+  else if (parseAppViewId(view) !== null) void LazySitePreviewPage.preload();
 }
 
 // Small views people open soon after launch, in order. Each starts in an

@@ -387,6 +387,14 @@ export function runnerProgram(command: string): string {
 
 export type ChatErrorNotice = Pick<ShellError, "action" | "title" | "identity">;
 
+export interface ChatsSidebarSnapshot {
+  workspaceId: string;
+  channels: ChatChannelRecord[];
+  fileThreads: FileChatThreadRecord[];
+  shares: ShareListing | null;
+  shareReadFailure: ShareReadFailure | null;
+}
+
 export function ChatsView(props: {
   workspaceId: string;
   // Jump a file-linked Chat to where it lives: the file's side rail.
@@ -530,6 +538,8 @@ export function ChatsView(props: {
   // While a reveal is owed, each row that stands for a share reports its share
   // id when it mounts, and again for each newer reveal.
   onShareRowMounted?: (shareId: string) => void;
+  cachedOverview?: ChatsSidebarSnapshot | null;
+  onOverviewSnapshot?: (snapshot: ChatsSidebarSnapshot) => void;
 }) {
   const { workspaceId, onNavChange, onDraftsChange, onThreadRead } = props;
   const inJoinedWorkspace = props.joinedWorkspace !== undefined;
@@ -571,6 +581,14 @@ export function ChatsView(props: {
     [workspaceId],
   );
   const variant = props.variant ?? "panel";
+  const sidebarNavigator = variant === "panel" && props.onOpenInTab !== undefined;
+  const hasOverviewSnapshot = props.onOverviewSnapshot !== undefined;
+  const cachedOverviewRef = useRef(props.cachedOverview ?? null);
+  cachedOverviewRef.current = props.cachedOverview ?? null;
+  const onOverviewSnapshotRef = useRef(props.onOverviewSnapshot);
+  onOverviewSnapshotRef.current = props.onOverviewSnapshot;
+  const initialCachedOverview =
+    props.cachedOverview?.workspaceId === workspaceId ? props.cachedOverview : null;
   // A direct conversation's page, or New message's. Direct messages live on
   // the account's server, so this page neither reads nor waits for the
   // workspace's own chats, which main refuses where nothing records.
@@ -585,7 +603,17 @@ export function ChatsView(props: {
   const pageColumn = variant === "page" ? "mx-auto w-full max-w-[640px]" : "";
   // Feed posts by personal agents name them from the roster.
   const personalNames = usePersonalAgentNames();
-  const [overview, setOverview] = useState<OverviewState>({ status: "loading" });
+  const [overview, setOverview] = useState<OverviewState>(() =>
+    initialCachedOverview
+      ? {
+          status: "ready",
+          channels: initialCachedOverview.channels,
+          fileThreads: initialCachedOverview.fileThreads,
+        }
+      : { status: "loading" },
+  );
+  const hasReadyOverviewRef = useRef(overview.status === "ready");
+  hasReadyOverviewRef.current = overview.status === "ready";
   const [nav, setNav] = useState<ChatsNav>({ level: "channels" });
   // For openChannel and openThread: an agent's chat opened without its agent
   // takes the listed chat (withListedAgent).
@@ -648,7 +676,9 @@ export function ChatsView(props: {
   // Shared channels. null means the sharing surface is unavailable (signed
   // out or listing failed) and every sharing affordance stays hidden, so the
   // solo view is unchanged.
-  const [channelShares, setChannelShares] = useState<ShareListing | null>(null);
+  const [channelShares, setChannelShares] = useState<ShareListing | null>(
+    () => initialCachedOverview?.shares ?? null,
+  );
   // Why the last committed share read did not produce rows, or null when it
   // did. The rows above are what dohc knows; this is what stopped it knowing.
   // Separate facts: a relay that did not answer commits no rows and keeps the
@@ -659,14 +689,18 @@ export function ChatsView(props: {
   // The two reasons owe the user different things. An outage owes a retry.
   // A listing over dohc's own cap owes the count, the limit, and no retry at
   // all — the same request will answer the same way forever.
-  const [shareReadFailure, setShareReadFailure] = useState<ShareReadFailure | null>(null);
+  const [shareReadFailure, setShareReadFailure] = useState<ShareReadFailure | null>(
+    () => initialCachedOverview?.shareReadFailure ?? null,
+  );
   // The workspace `channelShares` was last DEFINITIVELY resolved for (even when
   // that resolution is `null` — signed out / listing failed). Presence stays
   // dormant until this equals the current workspaceId, so a conversation's
   // SCOPE (which for a joined channel is derived from channelShares) is never
   // computed from not-yet-loaded share state, and a workspace switch can never
   // publish under the previous workspace's scope. Reset on every switch.
-  const [sharesWorkspaceId, setSharesWorkspaceId] = useState<string | null>(null);
+  const [sharesWorkspaceId, setSharesWorkspaceId] = useState<string | null>(() =>
+    initialCachedOverview?.shares ? workspaceId : null,
+  );
   const [sharePanelOpen, setSharePanelOpen] = useState(false);
   const [groupSettingsFor, setGroupSettingsFor] = useState<ChatChannelRecord | null>(null);
   // The session the members dialog opened in. Its adds stop once the account
@@ -1033,8 +1067,16 @@ export function ChatsView(props: {
   const refreshOverview = useCallback(
     async (options?: { background?: boolean }): Promise<void> => {
       const token = options?.background ? liveToken.current : ++liveToken.current;
+      const localFirst =
+        sidebarNavigator &&
+        hasOverviewSnapshot &&
+        !options?.background &&
+        !hasReadyOverviewRef.current;
+      const localTicket = localFirst ? takeCommitTicket() : 0;
       const ticket = takeCommitTicket();
       const session = sessionGeneration.current;
+      const readChannels = (localOnly?: boolean) =>
+        bridge().listChatChannels(localOnly ? { workspaceId, localOnly: true } : { workspaceId });
       // A refresh nobody asked for never changes what the surface says until
       // it has an answer — and this runs before it knows anything. Taking an
       // error card down here left no Try again to press, and by the rule in
@@ -1043,13 +1085,33 @@ export function ChatsView(props: {
         setOverview((current) => (current.status === "ready" ? current : { status: "loading" }));
       }
       try {
+        if (localFirst) {
+          const local = await readChannels(true);
+          if (token !== liveToken.current) return;
+          if (claimLanes(["overview"], localTicket)) {
+            hasReadyOverviewRef.current = true;
+            setOverview({
+              status: "ready",
+              channels: local.channels,
+              fileThreads: local.fileThreads,
+            });
+          }
+        }
         // The channel listing first, and not beside the share read: the share
         // read now has to be told which channels this surface is showing, and
         // that is what the listing answers. The listing also syncs joined
         // shared channels before it reads, so a channel a sync just pulled is
         // in the declaration rather than missing from it for a whole cycle.
-        const result = await bridge().listChatChannels({ workspaceId });
+        const result = await readChannels(false);
         if (token !== liveToken.current) return;
+        if (sidebarNavigator && claimLanes(["overview"], ticket)) {
+          hasReadyOverviewRef.current = true;
+          setOverview({
+            status: "ready",
+            channels: result.channels,
+            fileThreads: result.fileThreads,
+          });
+        }
         // Sharing is OPTIONAL: solo / signed-out workspaces simply render
         // without the sharing affordances. Whether the lookup failed is kept
         // separate from what it returned — null is not an answer, it is the
@@ -1074,7 +1136,7 @@ export function ChatsView(props: {
         // list rendered while the joined lane is still unknown is a list of
         // locked channels, and the flash back to writable is worse than
         // holding the load a moment longer.
-        if (claimLanes(["overview"], ticket)) {
+        if (!sidebarNavigator && claimLanes(["overview"], ticket)) {
           setOverview({
             status: "ready",
             channels: result.channels,
@@ -1099,7 +1161,15 @@ export function ChatsView(props: {
         });
       }
     },
-    [claimLanes, commitShareListing, noteListing, takeCommitTicket, workspaceId],
+    [
+      claimLanes,
+      commitShareListing,
+      hasOverviewSnapshot,
+      noteListing,
+      sidebarNavigator,
+      takeCommitTicket,
+      workspaceId,
+    ],
   );
 
   // The sidebar shows each agent's chat, which dohc makes for each agent it can start.
@@ -1316,9 +1386,11 @@ export function ChatsView(props: {
     setNewThreadBody("");
     setNewThreadPoll(null);
     resetGroupForm();
-    setChannelShares(null);
-    setShareReadFailure(null);
-    setSharesWorkspaceId(null);
+    const cached =
+      cachedOverviewRef.current?.workspaceId === workspaceId ? cachedOverviewRef.current : null;
+    setChannelShares(cached?.shares ?? null);
+    setShareReadFailure(cached?.shareReadFailure ?? null);
+    setSharesWorkspaceId(cached?.shares ? workspaceId : null);
     // Nothing is committed for the new workspace yet. Tickets stay monotonic:
     // an in-flight response from the old workspace holds an older ticket and
     // fails the token check. The session generation moves too, because
@@ -1336,7 +1408,12 @@ export function ChatsView(props: {
     setJoiningShareId(null);
     setBookmarks([]);
     setBookmarkBusy(new Set());
-    setOverview({ status: "loading" });
+    hasReadyOverviewRef.current = cached !== null;
+    setOverview(
+      cached
+        ? { status: "ready", channels: cached.channels, fileThreads: cached.fileThreads }
+        : { status: "loading" },
+    );
     if (!directPage) {
       void refreshOverview();
       void refreshBookmarks();
@@ -1356,7 +1433,19 @@ export function ChatsView(props: {
     refreshOverview,
     resetForWorkspace,
     resetGroupForm,
+    workspaceId,
   ]);
+
+  useEffect(() => {
+    if (overview.status !== "ready") return;
+    onOverviewSnapshotRef.current?.({
+      workspaceId,
+      channels: overview.channels,
+      fileThreads: overview.fileThreads,
+      shares: sharesWorkspaceId === workspaceId ? channelShares : null,
+      shareReadFailure: sharesWorkspaceId === workspaceId ? shareReadFailure : null,
+    });
+  }, [channelShares, overview, shareReadFailure, sharesWorkspaceId, workspaceId]);
 
   const bookmarkFor = useCallback(
     (targetKind: "message" | "thread", targetId: string) =>
@@ -3966,7 +4055,9 @@ export function ChatsView(props: {
   }
 
   if (overview.status === "loading") {
-    return <SkeletonRows inSlot layout="panel" label="Loading Chats…" />;
+    return variant === "panel" ? null : (
+      <SkeletonRows inSlot layout="panel" label="Loading Chats…" />
+    );
   }
 
   if (overview.status === "unavailable") {

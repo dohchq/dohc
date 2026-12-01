@@ -3171,6 +3171,7 @@ export type FileChatThreadRecord = z.infer<typeof FileChatThreadRecord>;
 
 export const ListChatChannelsPayload = z.object({
   workspaceId: WORKSPACE_ID,
+  localOnly: z.boolean().optional(),
 });
 export type ListChatChannelsPayload = z.infer<typeof ListChatChannelsPayload>;
 

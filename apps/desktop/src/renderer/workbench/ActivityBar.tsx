@@ -17,6 +17,7 @@ function RailButton(props: {
   active?: boolean;
   badge?: "danger" | "success";
   onClick?: () => void;
+  onPoint?: () => void;
   onContextMenu?: () => void;
   // A node, not a component: dohc's views draw a lucide glyph and a pinned
   // app draws its initial.
@@ -59,6 +60,8 @@ function RailButton(props: {
           title={props.title ?? props.label}
           aria-label={props.label}
           aria-current={props.active ? "page" : undefined}
+          onPointerEnter={props.onPoint}
+          onFocus={props.onPoint}
           onClick={props.onClick}
           onContextMenu={
             props.onContextMenu
@@ -91,6 +94,7 @@ export function ActivityBar(props: {
   pinnedApps?: readonly PinnedApp[];
   onPinnedAppMenu?: (appRoot: string) => void;
   onSelectView: (view: ActivityViewId) => void;
+  onViewPointed?: (view: ActivityViewId) => void;
   onOpenSettings?: () => void;
   notices?: ReactNode;
   viewsDisabled?: boolean;
@@ -101,6 +105,8 @@ export function ActivityBar(props: {
   const settingsKey = shortcutText("settings", platform);
   const pinnedApps = props.pinnedApps ?? [];
   const conflictOnSharing = props.showSharing !== false;
+  const pointFor = (view: ActivityViewId) =>
+    props.onViewPointed && !props.viewsDisabled ? () => props.onViewPointed?.(view) : undefined;
   return (
     <nav
       aria-label="Activity bar"
@@ -131,6 +137,7 @@ export function ActivityBar(props: {
                   ? "danger"
                   : undefined
               }
+              onPoint={pointFor(view)}
               onClick={() => props.onSelectView(view)}
               icon={<RailGlyph Icon={VIEW_IDENTITY[view].Icon} />}
             />
@@ -149,6 +156,7 @@ export function ActivityBar(props: {
               label={app.label}
               title={active ? `${app.label} (${sidebarKey})` : app.label}
               active={active}
+              onPoint={pointFor(viewId)}
               onClick={() => props.onSelectView(viewId)}
               onContextMenu={
                 props.onPinnedAppMenu ? () => props.onPinnedAppMenu?.(app.root) : undefined
@@ -181,6 +189,7 @@ export function ActivityBar(props: {
               }
               active={props.sidebarVisible && props.activeView === SHARING_VIEW_ID}
               badge={props.hasConflict ? "danger" : undefined}
+              onPoint={pointFor(SHARING_VIEW_ID)}
               onClick={() => props.onSelectView(SHARING_VIEW_ID)}
               icon={<RailGlyph Icon={Users} />}
             />

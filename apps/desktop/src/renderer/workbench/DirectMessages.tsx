@@ -145,7 +145,7 @@ export function DirectPeopleSection(
     at: { x: number; y: number };
     fromKeyboard: boolean;
   } | null>(null);
-  if (state.status === "signed-out") return null;
+  if (state.status === "signed-out" || state.status === "loading") return null;
   const ready = state.status === "ready" ? state : null;
   const menuConversation =
     menu && ready
@@ -167,14 +167,7 @@ export function DirectPeopleSection(
           </SectionActionButton>
         ) : null}
       </div>
-      {state.status === "loading" ? (
-        <SkeletonRows
-          rows={2}
-          label="Loading people…"
-          testId="chats-dms-loading"
-          className="px-3 py-2"
-        />
-      ) : state.status === "failed" ? (
+      {state.status === "failed" ? (
         <RetryRow testId="chats-dms-retry" onRetry={() => void store.refresh()}>
           {state.message}
         </RetryRow>

@@ -108,6 +108,13 @@ import { FileCommentsReader } from "./workbench/FileCommentsReader";
 import { onFileCommentRequest } from "./workbench/fileComments";
 import { SIDE_PANEL_VIEWS } from "./shell/sidePanelViews";
 import { ShellSidePanel } from "./shell/ShellSidePanel";
+import {
+  clearAccountScopedSidebarCache,
+  emptySidebarPanelCache,
+  type ChatsSidebarSnapshot,
+  type GraphSidebarSnapshot,
+  type SidebarPanelCache,
+} from "./shell/sidebarCache";
 import { ShellTitlebar } from "./shell/ShellTitlebar";
 import { useWorkspaceTrust } from "./useWorkspaceTrust";
 import { RestrictedAgentsBand, TRUST_READ_FAILED_MESSAGE } from "./RestrictedMode";
@@ -238,7 +245,12 @@ import { FileInspector } from "./FileInspector";
 import { fileKindForPath } from "@dohc/workspace-contracts/kinds";
 import type { HeadingTarget, ScrollTarget } from "./MarkdownView";
 import { preloadMarkdownEditor } from "./editor/LazyMarkdownEditor";
-import { preloadRowView, preloadViewForPath, scheduleIdleViewPreloads } from "./viewPreloads";
+import {
+  preloadRowView,
+  preloadSidebarView,
+  preloadViewForPath,
+  scheduleIdleViewPreloads,
+} from "./viewPreloads";
 import { sendToFocusedEditor } from "./editor/editorMenuCommands";
 import { NewFileDialog } from "./NewFileDialog";
 import { PersonalAppsDialog } from "./PersonalAppsDialog";
@@ -790,8 +802,8 @@ export function DesktopWorkspaceShell(props: Parameters<typeof WorkspaceShell>[0
   );
 }
 
-// Each split shows its active tab, so its view loads with the file.
 function preloadActiveFileViews(state: WorkbenchState): void {
+  if (state.sidebarVisible) preloadSidebarView(state.activeView);
   for (const group of state.editorGroups) {
     if (group.activeTab !== null && !TAB_KINDS[parseTab(group.activeTab).kind].virtual)
       preloadViewForPath(group.activeTab);
@@ -7907,9 +7919,7 @@ function WorkspaceShell(props: {
           Try again
         </button>
       </div>
-    ) : (
-      <SkeletonRows layout="panel" label="Loading History…" />
-    )
+    ) : null
   ) : (
     // One line, per the empty-state recipe (copy.md): what is missing plus
     // the next step this surface really has, chosen by the established cause.
@@ -8094,12 +8104,100 @@ function WorkspaceShell(props: {
   const chatsTabIsLive = wb.editorGroups.some(
     (group) => parseTab(group.activeTab)?.kind === "chat",
   );
+  const sidebarCacheRef = useRef<{ workspaceId: string; cache: SidebarPanelCache }>({
+    workspaceId,
+    cache: emptySidebarPanelCache(),
+  });
+  if (sidebarCacheRef.current.workspaceId !== workspaceId) {
+    sidebarCacheRef.current = { workspaceId, cache: emptySidebarPanelCache() };
+  }
+  const sidebarCache = sidebarCacheRef.current.cache;
+  const cloudSessionRef = useRef<{ key: string | null | undefined; epoch: number }>({
+    key: undefined,
+    epoch: 0,
+  });
+  const sidebarAccountKey = cloudStatus === null ? undefined : (cloudStatus.sessionKey ?? null);
+  if (cloudSessionRef.current.key === undefined && sidebarAccountKey !== undefined) {
+    cloudSessionRef.current.key = sidebarAccountKey;
+  }
+  const [cloudSession, setCloudSession] = useState<{
+    epoch: number;
+    changing: boolean;
+    readyCount: number;
+  }>({ epoch: 0, changing: false, readyCount: 0 });
+  useEffect(
+    () =>
+      bridge().onCloudSessionChanged(({ sessionKey, phase }) => {
+        if (cloudSessionRef.current.key !== sessionKey) {
+          cloudSessionRef.current = {
+            key: sessionKey,
+            epoch: cloudSessionRef.current.epoch + 1,
+          };
+          clearAccountScopedSidebarCache(sidebarCacheRef.current.cache);
+        }
+        const epoch = cloudSessionRef.current.epoch;
+        setCloudSession((current) => ({
+          epoch,
+          changing: phase === "changing",
+          readyCount: phase === "ready" ? current.readyCount + 1 : current.readyCount,
+        }));
+      }),
+    [],
+  );
+  const saveChatsSidebarSnapshot = useCallback((snapshot: ChatsSidebarSnapshot) => {
+    if (snapshot.workspaceId === sidebarCacheRef.current.workspaceId) {
+      sidebarCacheRef.current.cache.chats = snapshot;
+    }
+  }, []);
+  const saveGraphSidebarSnapshot = useCallback((snapshot: GraphSidebarSnapshot) => {
+    if (snapshot.workspaceId === sidebarCacheRef.current.workspaceId) {
+      sidebarCacheRef.current.cache.graph = snapshot;
+    }
+  }, []);
+  const saveSharingSidebarSnapshot = useCallback(
+    (
+      snapshotWorkspaceId: string,
+      snapshotSessionEpoch: number,
+      lane: "granted" | "received",
+      connection: string,
+      revision: number,
+      view: NonNullable<SidebarPanelCache["sharing"]>["granted"],
+    ) => {
+      if (
+        snapshotWorkspaceId !== sidebarCacheRef.current.workspaceId ||
+        snapshotSessionEpoch !== cloudSessionRef.current.epoch
+      ) {
+        return;
+      }
+      const current = sidebarCacheRef.current.cache.sharing;
+      const base =
+        current &&
+        current.workspaceId === snapshotWorkspaceId &&
+        current.cloudSessionEpoch === snapshotSessionEpoch &&
+        current.connection === connection &&
+        current.sharesRevision === revision
+          ? current
+          : {
+              workspaceId: snapshotWorkspaceId,
+              cloudSessionEpoch: snapshotSessionEpoch,
+              connection,
+              sharesRevision: revision,
+              granted: null,
+              received: null,
+            };
+      sidebarCacheRef.current.cache.sharing = { ...base, [lane]: view };
+    },
+    [],
+  );
+
   // The Chats view is a navigator, like the Explorer: it lists Home, the groups,
   // people and agents, and every click opens that conversation's editor tab.
   // It never shows a conversation itself, so it holds no presence lease
   // and never seeds or reports a destination.
   const chatsNavigatorProps = {
     workspaceId,
+    cachedOverview: sidebarCache.chats,
+    onOverviewSnapshot: saveChatsSidebarSnapshot,
     serverNamed: chatsServerNamed,
     selectedNav: selectedChatsNav ?? undefined,
     readRevision: chatsReadRevision,
@@ -9075,6 +9173,7 @@ function WorkspaceShell(props: {
                             sidebarVisible={wb.sidebarVisible}
                             hasConflict={syncStatus?.state === "conflict"}
                             onSelectView={(view) => mutateWb((state) => setView(state, view))}
+                            onViewPointed={preloadSidebarView}
                             onOpenSettings={() => openSettings()}
                             viewsDisabled={!workbenchRestored || workspaceStopped}
                             notices={
@@ -9157,6 +9256,8 @@ function WorkspaceShell(props: {
                                 activeDocumentPath={activeDocumentPath}
                                 focusedTabPath={focusedTabPath}
                                 graphKey={graphKey}
+                                cachedGraph={sidebarCache.graph}
+                                onGraphSnapshot={saveGraphSidebarSnapshot}
                                 openPathWithHeading={openPathWithHeading}
                                 openGraphChatThread={openGraphChatThread}
                                 captureAvailable={captureAvailable}
@@ -9172,6 +9273,9 @@ function WorkspaceShell(props: {
                                 historyTimeline={historyTimeline}
                                 sharing={{
                                   workspaceId,
+                                  cloudSession,
+                                  cachedSharing: sidebarCache.sharing,
+                                  onSharingSnapshot: saveSharingSidebarSnapshot,
                                   shareView: isShareView,
                                   context: aboutAccessContext,
                                   notices: aboutNotices,

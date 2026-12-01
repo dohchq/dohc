@@ -227,6 +227,7 @@ function View(props: {
   open?: boolean;
   focus?: SharingFocus;
   notSentWhileOpen?: string[];
+  cloudSession?: { epoch: number; changing: boolean; readyCount: number };
 }) {
   const [sharesRevision, sharesChanged] = useReducer((revision: number) => revision + 1, 0);
   // The shell: showing Sharing on a row sets its focus until the view has used it.
@@ -279,6 +280,7 @@ function View(props: {
           onOpenTaken={openTaken}
           onShare={callbacks.onShare}
           onOpenShare={callbacks.onOpenShare}
+          cloudSession={props.cloudSession}
         />
       </WorkspaceSessionProvider>
     </ShellNoticeClear.Provider>
@@ -1703,6 +1705,63 @@ describe("copying a share's code or invitation", () => {
       expect(row.querySelector("[data-sharing-row-focus]")!.hasAttribute("tabindex")).toBe(false);
     }
   });
+
+  it("keeps a Settings search target pending when a cached snapshot misses it until the refresh settles", async () => {
+    const refreshGate = deferred<{ status: "requested" }>();
+    bridgeMock.requestAccessRefresh.mockReturnValue(refreshGate.promise);
+    bridgeMock.listSharingAccess.mockImplementation(async ({ lane }) =>
+      lane === "granted" ? answer("granted", { rows: ROWS }) : answer("received"),
+    );
+    const staleGranted = answer("granted", { rows: ROWS.filter((r) => r.shareId !== "share-dep") });
+    render(
+      <ShellNoticeClear.Provider value={clearNotice}>
+        <WorkspaceSessionProvider workspaceId="workspace-a">
+          <SharingView
+            workspaceId="workspace-a"
+            shareView={false}
+            context={contextFor(SYNCED)}
+            notices={notices}
+            conflictCount={null}
+            onReviewConflicts={callbacks.onReviewConflicts}
+            proposals={[]}
+            onReviewChanges={callbacks.onReviewChanges}
+            mounts={[]}
+            onMountsChanged={callbacks.onMountsChanged}
+            onUnmount={callbacks.onUnmount}
+            shareRemovals={shareRemovals}
+            sharesRevision={0}
+            reportError={callbacks.reportError}
+            focus={{ lane: "granted", shareId: "share-dep" }}
+            onFocused={callbacks.onFocused}
+            onOpenMembership={callbacks.onOpenMembership}
+            onShowSharing={callbacks.onShowSharing}
+            onOpenTaken={vi.fn()}
+            cachedSharing={{
+              workspaceId: "workspace-a",
+              cloudSessionEpoch: 0,
+              connection: "true:true:true",
+              sharesRevision: 0,
+              granted: { status: "ready", answer: staleGranted },
+              received: { status: "ready", answer: answer("received") },
+            }}
+            onSharingSnapshot={vi.fn()}
+          />
+        </WorkspaceSessionProvider>
+      </ShellNoticeClear.Provider>,
+    );
+
+    expect(screen.getAllByTestId("sharing-granted-row").length).toBeGreaterThan(0);
+    expect(callbacks.onFocused).not.toHaveBeenCalled();
+
+    await act(async () => {
+      refreshGate.resolve({ status: "requested" });
+      await Promise.resolve();
+    });
+    const dependent = await rowOf("share-dep");
+    const target = dependent.querySelector<HTMLElement>("[data-sharing-row-focus]")!;
+    await waitFor(() => expect(document.activeElement).toBe(target));
+    expect(callbacks.onFocused).toHaveBeenCalledOnce();
+  });
 });
 
 describe("mounts and their skipped changes", () => {
@@ -3043,6 +3102,70 @@ describe("Shared with me, by who shared", () => {
     const ended = screen.getByTestId("sharing-received-row");
     expect(ended.dataset.status).toBe("removed");
     expect(within(ended).getByRole("button").textContent).toBe("Remove from list");
+  });
+
+  it("does not let a previous account's ended-share removal cancel the new account's Received read", async () => {
+    const unmountGate = deferred<undefined>();
+    callbacks.onUnmount.mockReturnValue(unmountGate.promise);
+    const accountBReceived = deferred<AccessAnswer>();
+    let accountBActive = false;
+    bridgeMock.listSharingAccess.mockImplementation(({ lane }) => {
+      if (accountBActive && lane === "received") return accountBReceived.promise;
+      if (lane === "received") {
+        return Promise.resolve(
+          answer("received", {
+            rows: [received({ status: "removed", selector: null, access: null })],
+          }),
+        );
+      }
+      return Promise.resolve(answer(lane));
+    });
+    const mount: ShareMount = {
+      shareId: "in-1",
+      label: "funnel",
+      granterEmail: "sam@example.com",
+      access: "view",
+      ended: true,
+    };
+    const { rerender } = render(
+      <View mounts={[mount]} cloudSession={{ epoch: 0, changing: false, readyCount: 0 }} />,
+    );
+    await showLane("received");
+    await openEnded("received");
+    await userEvent.click(
+      within(screen.getByTestId("sharing-received-row")).getByRole("button", {
+        name: "Remove from workspace",
+      }),
+    );
+    expect(callbacks.onUnmount).toHaveBeenCalledOnce();
+
+    accountBActive = true;
+    const readsBeforeSwitch = bridgeMock.listSharingAccess.mock.calls.length;
+    rerender(<View mounts={[]} cloudSession={{ epoch: 1, changing: false, readyCount: 1 }} />);
+    await waitFor(() =>
+      expect(bridgeMock.listSharingAccess.mock.calls.length).toBeGreaterThan(readsBeforeSwitch),
+    );
+
+    await act(async () => {
+      unmountGate.resolve(undefined);
+      await Promise.resolve();
+    });
+
+    await act(async () => {
+      accountBReceived.resolve(
+        answer("received", {
+          rows: [
+            received({
+              shareId: "in-b",
+              grantId: "g-b",
+              selector: { paths: ["account-b-brief.md"], versionId: null },
+            }),
+          ],
+        }),
+      );
+      await Promise.resolve();
+    });
+    expect(await screen.findByText("account-b-brief")).toBeTruthy();
   });
 
   it("shows a copy's level from the list its actions go by, and from the copy's record only without one", async () => {

@@ -1803,6 +1803,7 @@ function Lane(props: {
   empty: boolean;
   local?: ReactNode;
   ended?: ReactNode;
+  hideLoadingSkeleton?: boolean;
   children: ReactNode;
 }) {
   const { lane, view, actions } = props;
@@ -1812,7 +1813,9 @@ function Lane(props: {
       {props.heading}
       <div className="px-1 pb-1">
         {view.status === "loading" ? (
-          <SkeletonLines rows={2} className="px-2 py-1" />
+          props.hideLoadingSkeleton ? null : (
+            <SkeletonLines rows={2} className="px-2 py-1" />
+          )
         ) : view.status === "failed" ? (
           <>
             <RetryRow testId={`sharing-${lane}-failed`} onRetry={() => actions.retry(lane)}>
@@ -1907,6 +1910,9 @@ export function SharingPanel(props: {
   onLaneShown?: (lane: SharingLane) => void;
   initialLane?: SharingLane;
   initialOpen?: readonly string[];
+  hideLoadingSkeleton?: boolean;
+  grantedRefreshing?: boolean;
+  receivedRefreshing?: boolean;
 }) {
   const { actions, focus, onFocused, onLaneShown } = props;
   const panel = useRef<HTMLDivElement>(null);
@@ -1938,6 +1944,11 @@ export function SharingPanel(props: {
   );
 
   const focusView = focus ? (focus.lane === "granted" ? props.granted : props.received) : null;
+  const focusRefreshing = focus
+    ? focus.lane === "granted"
+      ? props.grantedRefreshing === true
+      : props.receivedRefreshing === true
+    : false;
   const focusEnded =
     focus?.shareId != null &&
     (focus.lane === "granted"
@@ -1967,6 +1978,7 @@ export function SharingPanel(props: {
               .includes(focus.shareId!),
           );
     const rowTarget = row?.querySelector<HTMLElement>("[data-sharing-row-focus]");
+    if (focus.shareId !== null && !rowTarget && focusRefreshing) return;
     const target =
       rowTarget ??
       root?.querySelector<HTMLElement>(`[data-sharing-lane-focus="${focus.lane}"]`) ??
@@ -1981,7 +1993,7 @@ export function SharingPanel(props: {
     target?.focus({ preventScroll: true });
     target?.scrollIntoView?.({ block: "nearest" });
     onFocused?.();
-  }, [endedOpen, focus, focusEnded, focusView, lane, onFocused]);
+  }, [endedOpen, focus, focusEnded, focusRefreshing, focusView, lane, onFocused]);
 
   const count = (which: SharingLane) => {
     const view = which === "granted" ? props.granted : props.received;
@@ -2071,6 +2083,7 @@ export function SharingPanel(props: {
           actions={actions}
           heading={null}
           empty={granted.items.length === 0 && granted.ended.length === 0}
+          hideLoadingSkeleton={props.hideLoadingSkeleton}
           ended={
             <EndedGroup
               lane="granted"
@@ -2120,6 +2133,7 @@ export function SharingPanel(props: {
           view={props.received}
           setup={props.receivedSetup}
           actions={actions}
+          hideLoadingSkeleton={props.hideLoadingSkeleton}
           heading={
             props.granted ? null : (
               <h3
@@ -2157,45 +2171,104 @@ function useSharingLane(
   lane: SharingLane,
   notices: AboutNotices,
   refresh: () => Promise<Refreshed>,
+  options?: {
+    sessionEpoch?: number;
+    sessionChanging?: boolean;
+    initialView?: SharingLaneView;
+    preReadCached?: boolean;
+    onSettled?: (view: SharingLaneView) => void;
+  },
 ) {
+  const sessionEpoch = options?.sessionEpoch ?? 0;
+  const laneKey = `${workspaceId}\0${lane}\0${sessionEpoch}`;
   const read = useSectionRead<SharingLaneView>(
-    `${workspaceId}\0${lane}`,
+    laneKey,
     `sharing-${lane}`,
     notices,
+    options?.initialView,
   );
   const { begin, cancel } = read;
+  const [settledKey, setSettledKey] = useState<string | null>(null);
+  const onSettledRef = useRef(options?.onSettled);
+  onSettledRef.current = options?.onSettled;
+  const sessionChangingRef = useRef(options?.sessionChanging === true);
+  sessionChangingRef.current = options?.sessionChanging === true;
+  const hasReadyViewRef = useRef(read.view.status === "ready");
+  hasReadyViewRef.current = read.view.status === "ready";
+  const preReadCached = options?.preReadCached === true;
   const load = useCallback(
-    async (options: { refreshed?: Promise<Refreshed>; after?: AccessAnswer }) => {
+    async (loadOptions: { refreshed?: Promise<Refreshed>; after?: AccessAnswer }) => {
+      if (sessionChangingRef.current) return;
       const request = begin();
-      try {
-        let checked: Promise<boolean> | null = null;
-        if (options.refreshed) {
-          checked = (await options.refreshed)?.checked ?? null;
-          if (!request.current()) return;
-        }
-        const cursor = options.after?.nextCursor ?? undefined;
-        const answer = await bridge().listSharingAccess({
+      if (!request.current()) return;
+      if (!loadOptions.after) setSettledKey(null);
+      const readAccess = (cursor?: string) =>
+        bridge().listSharingAccess({
           workspaceId,
           lane,
           ...(cursor ? { cursor } : {}),
         });
+      let settledMain = false;
+      try {
+        if (
+          loadOptions.refreshed &&
+          !loadOptions.after &&
+          preReadCached &&
+          !hasReadyViewRef.current
+        ) {
+          void readAccess()
+            .then((cached) => {
+              if (
+                !settledMain &&
+                request.current() &&
+                cached.freshness !== "unknown" &&
+                cached.coverage.kind !== "unavailable"
+              ) {
+                const readyView: SharingLaneView = { status: "ready", answer: cached };
+                request.fill(readyView);
+                onSettledRef.current?.(readyView);
+              }
+            })
+            .catch(() => undefined);
+        }
+        let checked: Promise<boolean> | null = null;
+        if (loadOptions.refreshed) {
+          checked = (await loadOptions.refreshed)?.checked ?? null;
+          if (!request.current()) return;
+        }
+        const cursor = loadOptions.after?.nextCursor ?? undefined;
+        const answer = await readAccess(cursor);
         // Main refuses a cursor from a listing that changed: read from the start.
-        if (options.after && answer.coverage.kind === "unavailable") {
+        if (loadOptions.after && answer.coverage.kind === "unavailable") {
+          settledMain = true;
           if (request.current()) void load({});
           return;
         }
-        request.settle({
+        const settled: SharingLaneView = {
           status: "ready",
-          answer: options.after
-            ? appendAccessPage(options.after, answer)
+          answer: loadOptions.after
+            ? appendAccessPage(loadOptions.after, answer)
             : checked
               ? awaitingCheck(answer)
               : answer,
-        });
+        };
+        settledMain = true;
+        if (request.current()) {
+          request.settle(settled);
+          onSettledRef.current?.(settled);
+          if (!checked) setSettledKey(laneKey);
+        }
         // As About's Access: when main's next check ends, read again in place.
-        if (checked && (await checked) && request.current()) void load({});
+        if (checked) {
+          const changed = await checked;
+          if (!request.current()) return;
+          if (changed) void load({});
+          else setSettledKey(laneKey);
+        }
       } catch (error) {
-        const after = options.after;
+        settledMain = true;
+        const after = loadOptions.after;
+        if (request.current()) setSettledKey(laneKey);
         request.fail(
           after ? { status: "ready", answer: after, moreFailed: true } : { status: "failed" },
           ipcErrorMessage(error, after ? LANE[lane].moreFailed : LANE[lane].failed),
@@ -2204,9 +2277,18 @@ function useSharingLane(
         );
       }
     },
-    [begin, lane, refresh, workspaceId],
+    [begin, lane, laneKey, preReadCached, refresh, workspaceId],
   );
-  return { view: read.view, load, cancel };
+  return { view: read.view, refreshing: settledKey !== laneKey, load, cancel };
+}
+
+export interface SharingSidebarSnapshot {
+  workspaceId: string;
+  cloudSessionEpoch: number;
+  connection: string;
+  sharesRevision: number;
+  granted: SharingLaneView | null;
+  received: SharingLaneView | null;
 }
 
 export function SharingView(props: {
@@ -2243,14 +2325,54 @@ export function SharingView(props: {
   onOpenTaken: () => void;
   onShare?: (target: RelayShareTarget) => void;
   onOpenShare?: (share: OpenedShare) => void;
+  cloudSession?: { epoch: number; changing: boolean; readyCount: number };
+  cachedSharing?: SharingSidebarSnapshot | null;
+  onSharingSnapshot?: (
+    workspaceId: string,
+    cloudSessionEpoch: number,
+    lane: SharingLane,
+    connection: string,
+    sharesRevision: number,
+    view: SharingLaneView,
+  ) => void;
 }) {
-  const { workspaceId, context, focus, onShare, onOpenShare } = props;
+  const { workspaceId, context, focus, onShare, onOpenShare, onSharingSnapshot } = props;
   const { facts, openSyncSettings, connect } = context;
+  const sessionEpoch = props.cloudSession?.epoch ?? 0;
+  const sessionChanging = props.cloudSession?.changing ?? false;
+  const sessionReadyCount = props.cloudSession?.readyCount ?? 0;
+  const connection =
+    typeof facts.cloud === "string"
+      ? facts.cloud
+      : `${facts.cloud.connected}:${facts.cloud.workspaceSynced}:${facts.cloud.workspaceSyncConnected}`;
+  const connectionKey = `${connection}\0${sessionEpoch}\0${sessionReadyCount}`;
+  const cachedSharing =
+    props.cachedSharing?.workspaceId === workspaceId &&
+    props.cachedSharing.cloudSessionEpoch === sessionEpoch &&
+    (sessionChanging ||
+      props.cachedSharing.connection === connection ||
+      connection === "checking") &&
+    props.cachedSharing.sharesRevision === props.sharesRevision
+      ? props.cachedSharing
+      : null;
+  const sessionChangingRef = useRef(sessionChanging);
+  sessionChangingRef.current = sessionChanging;
+  // Mount-only, so StrictMode's replay sets it again before any async work answers.
+  const mounted = useRef(false);
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+    };
+  }, []);
   const refresh = useCallback(async (): Promise<Refreshed> => {
+    if (!mounted.current || sessionChangingRef.current) return null;
     const refreshed = await bridge()
       .requestAccessRefresh({ workspaceId, reason: "sharing-open" })
       .catch(() => undefined);
-    if (refreshed?.status !== "paced") return null;
+    if (!mounted.current || sessionChangingRef.current || refreshed?.status !== "paced") {
+      return null;
+    }
     // One wait for both lists.
     return {
       checked: bridge()
@@ -2261,8 +2383,40 @@ export function SharingView(props: {
         ),
     };
   }, [workspaceId]);
-  const granted = useSharingLane(workspaceId, "granted", props.notices, refresh);
-  const received = useSharingLane(workspaceId, "received", props.notices, refresh);
+  const granted = useSharingLane(workspaceId, "granted", props.notices, refresh, {
+    sessionEpoch,
+    sessionChanging,
+    initialView: cachedSharing?.granted?.status === "ready" ? cachedSharing.granted : undefined,
+    preReadCached: onSharingSnapshot !== undefined,
+    onSettled: onSharingSnapshot
+      ? (view) =>
+          onSharingSnapshot(
+            workspaceId,
+            sessionEpoch,
+            "granted",
+            connection,
+            props.sharesRevision,
+            view,
+          )
+      : undefined,
+  });
+  const received = useSharingLane(workspaceId, "received", props.notices, refresh, {
+    sessionEpoch,
+    sessionChanging,
+    initialView: cachedSharing?.received?.status === "ready" ? cachedSharing.received : undefined,
+    preReadCached: onSharingSnapshot !== undefined,
+    onSettled: onSharingSnapshot
+      ? (view) =>
+          onSharingSnapshot(
+            workspaceId,
+            sessionEpoch,
+            "received",
+            connection,
+            props.sharesRevision,
+            view,
+          )
+      : undefined,
+  });
   const [confirmKey, setConfirmKey] = useState<string | null>(null);
   const confirmNow = useRef(confirmKey);
   confirmNow.current = confirmKey;
@@ -2357,17 +2511,9 @@ export function SharingView(props: {
   // only the answer's yes or no is kept, never the link.
   const [invitations, setInvitations] = useState(false);
   const probed = useRef(false);
-  // Mount-only, so StrictMode's replay sets it again before the probe answers.
-  const mounted = useRef(false);
-  useEffect(() => {
-    mounted.current = true;
-    return () => {
-      mounted.current = false;
-    };
-  }, []);
   const grantedView = granted.view;
   useEffect(() => {
-    if (probed.current || grantedView.status !== "ready") return;
+    if (sessionChanging || probed.current || grantedView.status !== "ready") return;
     const grant = grantedView.answer.rows.find(
       (row): row is AccessShareRow => row.kind === "share" && invitable(row),
     );
@@ -2383,23 +2529,20 @@ export function SharingView(props: {
         },
         () => undefined,
       );
-  }, [grantedView]);
+  }, [grantedView, sessionChanging]);
 
   // As About's Access: ask main to check again when the view opens, and when
   // the server connection it was asked under changes.
-  const connection =
-    typeof facts.cloud === "string"
-      ? facts.cloud
-      : `${facts.cloud.connected}:${facts.cloud.workspaceSynced}:${facts.cloud.workspaceSyncConnected}`;
   const refreshedUnder = useRef<string | null>(null);
   const loadGranted = granted.load,
     loadReceived = received.load;
   const cancelGranted = granted.cancel,
     cancelReceived = received.cancel;
   useEffect(() => {
+    if (sessionChanging) return;
     const checking = connection === "checking";
-    const refreshed = !checking && refreshedUnder.current !== connection ? refresh() : undefined;
-    if (!checking) refreshedUnder.current = connection;
+    const refreshed = !checking && refreshedUnder.current !== connectionKey ? refresh() : undefined;
+    if (!checking) refreshedUnder.current = connectionKey;
     if (!props.shareView) void loadGranted({ refreshed });
     void loadReceived({ refreshed });
     return () => {
@@ -2410,10 +2553,12 @@ export function SharingView(props: {
     cancelGranted,
     cancelReceived,
     connection,
+    connectionKey,
     loadGranted,
     loadReceived,
     props.shareView,
     refresh,
+    sessionChanging,
   ]);
   // A share ended or came back while the view was open, from any surface or
   // from a Notices Try again or Undo.
@@ -2735,6 +2880,9 @@ export function SharingView(props: {
       focus={props.focus}
       onFocused={props.onFocused}
       onLaneShown={openLookups.next}
+      hideLoadingSkeleton
+      grantedRefreshing={granted.refreshing}
+      receivedRefreshing={received.refreshing}
     />
   );
 }

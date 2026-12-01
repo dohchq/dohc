@@ -408,12 +408,27 @@ const LOADING = { status: "loading" } as const;
 // is the newest read for the file still on screen. A failure files one
 // Notices row, and the row goes when the file leaves About, so every row
 // left has a Try again that reads.
-export function useSectionRead<View>(key: string, identity: string, notices: AboutNotices) {
-  const [state, setState] = useState<Keyed<View | typeof LOADING>>({ key: "", view: LOADING });
+export function useSectionRead<View>(
+  key: string,
+  identity: string,
+  notices: AboutNotices,
+  initialView?: View,
+) {
+  const [state, setState] = useState<Keyed<View | typeof LOADING>>(() =>
+    initialView !== undefined ? { key, view: initialView } : { key: "", view: LOADING },
+  );
   const token = useRef(0);
   const currentKey = useRef(key);
   currentKey.current = key;
   const begin = useCallback(() => {
+    if (currentKey.current !== key) {
+      return {
+        current: () => false,
+        settle() {},
+        fail() {},
+        fill() {},
+      };
+    }
     const request = ++token.current;
     const current = () => request === token.current && currentKey.current === key;
     return {
