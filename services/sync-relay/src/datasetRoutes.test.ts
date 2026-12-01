@@ -1246,8 +1246,13 @@ it("answers a busy Collection as busy and one that changed under a call as a con
   await expect(
     response(() => {
       throw deadline.reason;
-    }),
+    }, deadline),
   ).rejects.toMatchObject({ code: "server_busy", statusCode: 503 });
+  await expect(
+    response(() => {
+      throw deadline.reason;
+    }),
+  ).rejects.toBe(deadline.reason);
   const changed = response(() => {
     throw new DatasetChangedError("The Collection changed while dohc read it. Try again.");
   });

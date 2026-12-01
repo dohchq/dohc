@@ -233,7 +233,7 @@ async function json(
     throw badRequest("Invalid dataset JSON.");
   }
 }
-export async function response(run: () => unknown): Promise<Response> {
+export async function response(run: () => unknown, deadline?: AbortSignal): Promise<Response> {
   try {
     const value = await run();
     return value instanceof Response ? value : Response.json(value, { headers });
@@ -261,8 +261,7 @@ export async function response(run: () => unknown): Promise<Response> {
           },
         },
       );
-    if (error instanceof DOMException && error.name === "TimeoutError")
-      throw relayError("server_busy");
+    if (deadline?.aborted && error === deadline.reason) throw relayError("server_busy");
     if (error instanceof JournalError)
       throw relayError(error.code === "invalid" ? "bad_request" : "conflict");
     if (
@@ -471,11 +470,8 @@ export function createDatasetRoutes(
       (query.has("includeArchived") && !["true", "false"].includes(query.get("includeArchived")!))
     )
       throw badRequest("Invalid dataset query.");
-    const signal = AbortSignal.any([
-      request.signal,
-      storage.unavailable,
-      AbortSignal.timeout(30_000),
-    ]);
+    const deadline = AbortSignal.timeout(30_000);
+    const signal = AbortSignal.any([request.signal, storage.unavailable, deadline]);
     const scope = { workspaceId: route.workspaceId, datasetId: route.datasetId! };
     // Read before admission, so a slow sender holds no slot.
     const owner = !auth.grantId && storage.workspaceIsOwnedBy(scope.workspaceId, auth.userId);
@@ -929,7 +925,7 @@ export function createDatasetRoutes(
         }
         host.setDataGrant(auth, { ...scope, grantId: text(body.grantId), grant });
         return { ok: true };
-      });
+      }, deadline);
     } catch (error) {
       if (
         error instanceof RelayError &&
@@ -1071,11 +1067,8 @@ export function createDatasetAppRoutes(
         ...host.externalPublication(auth, route.publicationId),
       };
       if (!options.publications && !served.local) throw notFound();
-      const signal = AbortSignal.any([
-        request.signal,
-        storage.unavailable,
-        AbortSignal.timeout(30_000),
-      ]);
+      const deadline = AbortSignal.timeout(30_000);
+      const signal = AbortSignal.any([request.signal, storage.unavailable, deadline]);
       const { raw } = await json(request, signal, APP_BACKEND_REQUEST_BYTES);
       const stillServed = async () => {
         if (auth.kind === "named") await auth.launch?.recheck();
@@ -1087,7 +1080,7 @@ export function createDatasetAppRoutes(
       };
       await stillServed();
       const call = options.external;
-      return response(() => call(served, raw, stillServed, signal));
+      return response(() => call(served, raw, stillServed, signal), deadline);
     }
     const reviewing =
       route.action === "summary" || route.action === "consent" || route.action === "blob";
@@ -1104,11 +1097,8 @@ export function createDatasetAppRoutes(
       throw notFound();
     const { authority, workspaceId, authorityRevision, capabilities } = published;
     const owner = authority.caller.kind === "owner";
-    const signal = AbortSignal.any([
-      request.signal,
-      storage.unavailable,
-      AbortSignal.timeout(30_000),
-    ]);
+    const deadline = AbortSignal.timeout(30_000);
+    const signal = AbortSignal.any([request.signal, storage.unavailable, deadline]);
     // Read before admission, so a slow sender holds no slot.
     const { raw, requestBytes } =
       get || request.method !== "POST"
@@ -1385,7 +1375,7 @@ export function createDatasetAppRoutes(
             signal,
           }),
         );
-      });
+      }, deadline);
     } finally {
       release();
     }
