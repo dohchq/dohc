@@ -54,11 +54,17 @@ const publishedOn = (ms: number) => {
   return publishedDate.format(ms);
 };
 export function AppReviewScreen() {
-  const { id } = useLocalSearchParams<{ id?: string }>();
+  const { id, root } = useLocalSearchParams<{ id?: string; root?: string }>();
   const { apps, runner } = useAccount();
   if (!apps || !id) return <ScreenFailure text={appWords.reviewFailed} />;
   return (
-    <Review key={`${apps.workspaceId}:${id}`} apps={apps} runner={runner} publicationId={id} />
+    <Review
+      key={`${apps.workspaceId}:${id}`}
+      apps={apps}
+      runner={runner}
+      publicationId={id}
+      root={root}
+    />
   );
 }
 
@@ -116,10 +122,12 @@ function Review({
   apps,
   runner,
   publicationId,
+  root,
 }: {
   apps: WorkspaceApps;
   runner: AppRunner;
   publicationId: string;
+  root?: string;
 }) {
   const theme = useTheme();
   const router = useRouter();
@@ -136,13 +144,18 @@ function Review({
   const catalog = useSyncExternalStore(apps.subscribe, apps.state);
   const listed = catalog.apps?.find((app) => app.publicationId === publicationId);
   const review = state.value;
-  const shown = useRef(review ?? listed);
+  const shown = useRef(
+    review ??
+      listed ??
+      (root ? { publicationId, appRoot: root, audience: "owner" as const } : null),
+  );
   shown.current = review ?? listed ?? shown.current;
   const gone = useIsFocused() && catalog.serverReads > 0 && !listed;
   useEffect(() => {
     if (!gone) return;
     const id = shown.current ? replacingReview(catalog.apps ?? [], shown.current) : null;
-    if (id) router.replace({ pathname: "/app-review", params: { id } });
+    if (id)
+      router.replace({ pathname: "/app-review", params: { id, root: shown.current?.appRoot } });
     else if (router.canGoBack()) router.back();
   }, [gone]);
   const waiting = busy || !state.fresh;

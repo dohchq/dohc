@@ -36,8 +36,11 @@ export function useOpenApp(apps: WorkspaceApps | null, runner: AppRunner) {
     readonly source: PhoneApp;
     readonly name: string;
   } | null>(null);
-  const review = (publicationId: string) =>
-    router.push({ pathname: "/app-review", params: { id: publicationId } });
+  const review = (app: PhoneApp) =>
+    router.push({
+      pathname: "/app-review",
+      params: { id: app.publicationId, ...(app.audience === "owner" ? { root: app.appRoot } : {}) },
+    });
   const fail = (failed: PhoneApp, name: string, title: string, body?: string) => {
     const id = idOf(failed.publicationId);
     reported.current.add(id);
@@ -46,12 +49,12 @@ export function useOpenApp(apps: WorkspaceApps | null, runner: AppRunner) {
       const now = currentApp(apps?.state().apps ?? [], failed);
       if (!now) return;
       if (opensFromHome(now, canOpenApps)) void latest.current.open(now, name);
-      else review(now.publicationId);
+      else review(now);
     });
   };
 
   const open = async (app: PhoneApp, name: string) => {
-    if (!opensFromHome(app, canOpenApps)) return review(app.publicationId);
+    if (!opensFromHome(app, canOpenApps)) return review(app);
     if (!apps || busy.current || leaving.signal.aborted || runner.launching()) return;
     busy.current = true;
     clear(idOf(app.publicationId));
@@ -76,7 +79,7 @@ export function useOpenApp(apps: WorkspaceApps | null, runner: AppRunner) {
   latest.current = { open, review };
   const [actions] = useState(() => ({
     open: (app: PhoneApp, name: string) => latest.current.open(app, name),
-    review: (publicationId: string) => latest.current.review(publicationId),
+    review: (app: PhoneApp) => latest.current.review(app),
   }));
 
   const stopped = useSyncExternalStore(runner.subscribe, runner.stopped);
