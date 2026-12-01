@@ -204,17 +204,6 @@ function settlementText(
   }
 }
 
-function appliedText(state: "pending" | "settled" | "not-accepted" | "absent"): string {
-  switch (state) {
-    case "pending":
-      return "Applied by you · Awaiting the shared host";
-    case "not-accepted":
-      return "Applied by you · Not accepted by the shared host";
-    default:
-      return "Applied by you";
-  }
-}
-
 function runSummary(run: Run): string {
   if (run.undoUnfinished) return "Undo unfinished";
   if (run.undoSettlementNotAccepted) return "Reversal not accepted";
@@ -469,11 +458,14 @@ function RunRow(props: {
                 {write.unconfirmed && run.state !== "running" && run.state !== "pending"
                   ? " · May not be saved"
                   : null}
-                {write.kind === "field" && write.applied
-                  ? ` · ${appliedText(write.applied)}`
-                  : write.kind === "field" && settlementText(write.sharedFileUpdateState)
-                    ? ` · ${settlementText(write.sharedFileUpdateState)}`
-                    : null}
+                {write.kind === "field"
+                  ? [
+                      write.applied && "Applied by you",
+                      settlementText(write.applied ?? write.sharedFileUpdateState),
+                    ]
+                      .filter(Boolean)
+                      .map((text) => ` · ${text}`)
+                  : null}
                 {applicable && write.kind === "field" ? (
                   <SecondaryButton
                     size="compact"
