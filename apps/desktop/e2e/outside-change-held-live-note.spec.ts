@@ -259,6 +259,16 @@ for (const variant of ["relay-down", "relay-up"] as const) {
           path: testInfo.outputPath("open-note-took-agent-save.png"),
         });
         await record("3-open-taken", { disk: await disk(), status: await status() });
+
+        // The agent puts back the text it saved first: the note takes it again.
+        await writeFile(join(temp.rootPath, PATH), OUTSIDE);
+        await expect(editor(page)).toContainText("AGENT-1", { timeout: 60_000 });
+        await expect(editor(page)).not.toContainText("AGENT-2");
+        await expect.poll(pending, { timeout: 120_000, intervals: [1_000] }).toBe(0);
+        await expect(page.getByTestId("changed-outside-notice")).toHaveCount(0);
+        expect(await held()).toEqual([]);
+        expect(await disk()).toBe(OUTSIDE);
+        await record("4-open-taken-again", { disk: await disk(), status: await status() });
         return;
       }
       await expect.poll(held, { timeout: 60_000, intervals: [500] }).toEqual([PATH]);
