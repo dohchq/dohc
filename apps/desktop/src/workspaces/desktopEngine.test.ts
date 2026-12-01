@@ -2136,6 +2136,54 @@ describe("server owner peer lifecycle", () => {
     }
   });
 
+  it("records the server's answer, and reports the failure, when the server's saves can't be read", async () => {
+    const { f, credentials, binding, workspace } = await quarantinedOwner([]);
+    quarantineMock.read.mockResolvedValue([]);
+    const unreadable = new Error("The server's saves could not be read.");
+    journalMock.catchUp.mockRejectedValueOnce(unreadable);
+    f.client.respond = async (request) => ({
+      id: request.id,
+      result:
+        request.method === "ydoc.ownerStop.release"
+          ? {
+              stops: [
+                {
+                  ...releasedStop,
+                  binding,
+                  state: "requested",
+                  answered: true,
+                  materialized: false,
+                },
+              ],
+            }
+          : request.method === "ydoc.ownerStop.list"
+            ? { stops: [{ ...releasedStop, binding, state: "requested", retirementOwed: true }] }
+            : request.method === "workspace.open"
+              ? { workspace: "workspace-handle", localStateReady: true }
+              : request.method === "engine.ping"
+                ? { ok: true }
+                : null,
+    });
+    try {
+      expect(await f.engine.start()).toBe(true);
+      const owner = await workspace();
+      await expect(
+        f.engine.releaseOwnerLiveStop(
+          { ...owner, kind: "personal", mode: "local-first" },
+          binding,
+          9,
+        ),
+      ).rejects.toBe(unreadable);
+      expect(f.client.requests.map((request) => request.method)).toContain(
+        "ydoc.ownerStop.release",
+      );
+    } finally {
+      credentials.abort();
+      await f.close();
+      quarantineMock.read.mockReset();
+    }
+  });
+
   it("refuses a release and a save of a queue the engine cannot read, keeps its row, and reads it again on Try again", async () => {
     const { f, credentials, binding, workspace } = await quarantinedOwner([]);
     const refused = new EngineRequestError(1, {

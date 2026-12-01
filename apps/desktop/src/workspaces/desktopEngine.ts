@@ -578,6 +578,7 @@ export function createDesktopEngine<State extends EngineAuthorityState>(
     signal?: AbortSignal,
     journal?: OwnerJournalRead,
   ) {
+    let behind: unknown;
     if (journal) {
       const request = { id: 0, workspace: workspaceHandle, deadlineMs: 30_000 };
       const stop = (await client.ownerYDocStopList(request, signal)).find((row) =>
@@ -592,6 +593,9 @@ export function createDesktopEngine<State extends EngineAuthorityState>(
           read: journal,
           signal: signal ?? AbortSignal.any([]),
           through: acceptedCursor,
+        }).catch((error: unknown) => {
+          if (signal?.aborted) throw error;
+          behind = error;
         });
     }
     // Only the queue of the generation this release takes. If the engine refuses
@@ -652,7 +656,7 @@ export function createDesktopEngine<State extends EngineAuthorityState>(
       signal,
     );
     // A release that waits leaves the edits in their queue, whose row hides the record until it ends.
-    if (released.state !== "released") throw new OwnerJournalPending();
+    if (released.state !== "released") throw behind ?? new OwnerJournalPending();
     // A written file ends the record of the edits this release took.
     if (released.materialized === true)
       await dependencies.ownerLiveReleases.written(workspaceId, binding.objectId, {

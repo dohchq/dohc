@@ -3096,7 +3096,7 @@ async fn stop_waits_behind_the_relays_cursor_and_finishes_once_caught_up() {
     );
     assert!(stop_action(&actor, &f, "list").await.unwrap()[0].answered);
     let done = stop_action(&actor, &f, "release").await.unwrap().remove(0);
-    assert_eq!(done.state, "released");
+    assert_eq!((done.state.as_str(), done.answered), ("released", false));
     assert_eq!(f.store.table_row_count("ydoc_owner_bindings").unwrap(), 0);
     assert_eq!(
         f.store.table_row_count("owner_live_stops").unwrap(),

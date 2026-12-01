@@ -382,8 +382,28 @@ describe("LiveDocumentsDialog", () => {
       within(stopping).getByRole("button", { name: "Stop live editing for stopping.md" }),
     );
     await vi.waitFor(() =>
-      expect(h.stop).toHaveBeenCalledWith("ws", "stopping.md", "object:stopping.md"),
+      expect(h.stop).toHaveBeenCalledWith("ws", "stopping.md", "object:stopping.md", {
+        objectId: "object:stopping.md",
+        recovery: "stopping",
+      }),
     );
+  });
+  it("shows a Stop that finished outside the open list", async () => {
+    const h = harness();
+    h.load.mockResolvedValueOnce(
+      page([row("stopping.md", { status: "retired", stopped: true, stopping: true })]),
+    );
+    h.load.mockResolvedValue(page([row("stopping.md", { status: "retired", stopped: true })]));
+    const view = render(<LiveDocumentsDialog workspaceId="ws" {...h} stopsFinished={0} />);
+    const stopping = await screen.findByTestId("live-document-row-stopping.md");
+    expect(stopping.children[1]?.textContent).toBe("Stopping");
+    view.rerender(<LiveDocumentsDialog workspaceId="ws" {...h} stopsFinished={1} />);
+    await vi.waitFor(() =>
+      expect(screen.getByTestId("live-document-row-stopping.md").children[1]?.textContent).not.toBe(
+        "Stopping",
+      ),
+    );
+    expect(actions("stopping.md")).toEqual([]);
   });
   it("reports a Stop with no answer through Notices by its error name, with its title and document, and keeps its retry available", async () => {
     const h = harness();

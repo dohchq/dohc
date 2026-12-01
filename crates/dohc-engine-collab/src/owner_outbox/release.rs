@@ -491,6 +491,7 @@ pub fn release_in_tx(
         delete_binary_blob_if_unreferenced(tx, digest)?;
     }
     stop.state = "released".into();
+    stop.answered = false;
     stop.retirement_owed = false;
     save_in_tx(tx, &key, &stop, now_ms)?;
     Ok(stop)

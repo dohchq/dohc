@@ -130,6 +130,8 @@ export type LiveDocumentsDialogProps = {
   ) => void;
   /** The Stop still running from this or an earlier opening, kept by the shell. */
   stopRunning?: RefObject<LiveDocumentStopRunning | null>;
+  /** Counts Stops that finished outside the dialog, so an open list shows them. */
+  stopsFinished?: number;
   /** The row a notice opened this dialog for. */
   reveal?: string;
   /** Writes the kept edits a row shows next to its file, settling when the save ends. The shell reports the result. */
@@ -416,6 +418,7 @@ export function LiveDocumentsDialog({
   onStopped,
   onStopPending,
   stopRunning,
+  stopsFinished,
   reveal,
   saveRecoveryCopy,
   readKeptEdits,
@@ -748,6 +751,10 @@ export function LiveDocumentsDialog({
     };
   }, [workspaceId]);
 
+  useEffect(() => {
+    if (stopsFinished) perform({ kind: "reload" });
+  }, [stopsFinished]);
+
   useLayoutEffect(() => {
     if (busy !== null || focusStopRetry.current === null) return;
     const row = [
@@ -934,7 +941,14 @@ export function LiveDocumentsDialog({
                     }
                     aria-label={`${pendingStops.has(row.objectId) ? "Try again to stop" : "Stop"} live editing for ${row.path}`}
                     onClick={() =>
-                      perform({ kind: "stop", path: row.path, objectId: row.objectId })
+                      perform({
+                        kind: "stop",
+                        path: row.path,
+                        objectId: row.objectId,
+                        ...(row.stopping
+                          ? { again: { objectId: row.objectId, recovery: "stopping" } }
+                          : {}),
+                      })
                     }
                   >
                     {pendingStops.has(row.objectId) ? "Try again" : "Stop live editing"}

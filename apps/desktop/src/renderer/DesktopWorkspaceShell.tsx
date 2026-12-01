@@ -922,6 +922,7 @@ function WorkspaceShell(props: {
   const [liveDocumentsReveal, setLiveDocumentsReveal] = useState<string | null>(null);
   // The list's Stop until it answers, so the list shows it again after a reopen.
   const liveStopRunning = useRef<LiveDocumentStopRunning | null>(null);
+  const [liveStopsFinished, setLiveStopsFinished] = useState(0);
   const openLiveDocuments = useCallback((id: string, reveal: string | null = null) => {
     setLiveDocumentsReveal(reveal);
     setLiveDocumentsWorkspaceId(id);
@@ -6775,6 +6776,7 @@ function WorkspaceShell(props: {
       ) {
         clearIdentity(`live-stop-edits-pending:${event.liveDocumentStopped}`);
         clearIdentity(`live-stop-waiting:${workspaceId}:${event.liveDocumentStopped}`);
+        setLiveStopsFinished((count) => count + 1);
       }
       const paths = event.workspaceId === workspaceId ? event.paths : undefined;
       if (
@@ -11039,6 +11041,7 @@ function WorkspaceShell(props: {
                             onStopped={liveDocumentStopped}
                             onStopPending={reportPendingLiveStop}
                             stopRunning={liveStopRunning}
+                            stopsFinished={liveStopsFinished}
                             saveRecoveryCopy={saveLiveRecoveryCopyFromDialog}
                             readKeptEdits={readKeptEdits}
                             makeCopy={makeLiveCopy}
