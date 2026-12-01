@@ -3084,6 +3084,7 @@ async fn stop_waits_behind_the_relays_cursor_and_finishes_once_caught_up() {
     supervisor.close_all().unwrap();
     let restarted = WorkspaceSupervisor::new();
     let actor = restarted.open(&f.db, 50).unwrap().actor;
+    support::configure_witness_reader(&actor, &f.root).await;
     let pressed = stop_action(&actor, &f, "request").await.unwrap().remove(0);
     assert_eq!(
         (

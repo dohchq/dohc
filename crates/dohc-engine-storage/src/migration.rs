@@ -7899,7 +7899,8 @@ mod tests {
         assert_eq!(BASELINE_MIGRATIONS[before].ordinal, 118);
         run_migrations(&mut conn, &BASELINE_MIGRATIONS[..before], &ctx, &NoFaults).unwrap();
         conn.execute_batch(
-            "INSERT INTO ydoc_docs(workspace_id,version_id,object_id,updated_at_ms) VALUES ('ws','main','put-off',0),('ws','main','released',0);
+            "INSERT INTO file_objects(workspace_id,object_id,created_at_ms) VALUES ('ws','put-off',0),('ws','released',0);
+             INSERT INTO ydoc_docs(workspace_id,version_id,object_id,updated_at_ms) VALUES ('ws','main','put-off',0),('ws','main','released',0);
              INSERT INTO owner_live_stops(workspace_id,main_version_id,object_id,relay_database_namespace,state,binding_json,requested_at_ms,updated_at_ms) VALUES
              ('ws','main','put-off','relay','released','{\"state\":\"released\",\"retirementOwed\":false,\"binding\":{\"objectId\":\"put-off\"},\"deferred\":{\"unsentEdits\":3}}',1,2),
              ('ws','main','released','relay','released','{\"state\":\"released\",\"retirementOwed\":false}',1,2);",
