@@ -609,6 +609,13 @@ fn an_untitled_post_shows_its_opening_line_once() {
     );
     send(&mut store, "th-1", "th-1-msg-1", "another quokka reply", 25);
     start_thread(&mut store, "chan-2", "th-2", "spaced   wombat", 30);
+    start_thread(
+        &mut store,
+        "chan-3",
+        "th-3",
+        "find   i\u{307}tem find \u{130}tem",
+        35,
+    );
 
     let hits = |store: &EngineStore, query: &str| -> Vec<(usize, String)> {
         run_search(store, &root, query)
@@ -629,6 +636,11 @@ fn an_untitled_post_shows_its_opening_line_once() {
             hits(store, "spaced wombat"),
             vec![(1, "spaced wombat".to_owned())],
             "a title that only the header row matches stays findable"
+        );
+        assert_eq!(
+            hits(store, "find i\u{307}tem"),
+            vec![(1, "find i\u{307}tem find \u{130}tem".to_owned())],
+            "a header match SQLite finds only in the title stays findable"
         );
     };
     check(&store);

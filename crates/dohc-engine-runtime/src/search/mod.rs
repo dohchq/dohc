@@ -504,7 +504,7 @@ pub fn search_workspace_page(
                     workspace_id,
                     &thread_id,
                     &message_id,
-                    &normalized,
+                    query,
                     chat_projection_offsets
                         .get(&thread_id)
                         .and_then(|offsets| offsets.get(&message_id))
@@ -736,7 +736,10 @@ fn hydrate_chat_search_fragment(
             && first_body
                 .as_deref()
                 .and_then(|body| split_lines(body).next())
-                .is_some_and(|line| line.to_lowercase().contains(query))
+                .is_some_and(|line| {
+                    line.to_ascii_lowercase()
+                        .contains(&query.trim_matches(is_js_trim_ws).to_ascii_lowercase())
+                })
             && first_message_bytes
                 .and_then(|bytes| usize::try_from(bytes).ok())
                 .is_some_and(|bytes| {
