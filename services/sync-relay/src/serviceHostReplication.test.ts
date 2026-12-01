@@ -1,3 +1,4 @@
+import { FORMAT_TWO_NOTES_HEADER } from "@dohc/workspace-contracts/relay-values";
 import { DiscussionActivityHub } from "./discussionActivity";
 import { afterEach, expect, it } from "vitest";
 import nativeAuthoredSettlement from "./testing/fixtures/nativeAuthoredSettlement.json";
@@ -119,6 +120,42 @@ it("gives the service host credential 404 on every ordinary replication route", 
     streamIdentity: "stream",
   });
 });
+
+it.each([
+  [true, "1"],
+  [false, null],
+])(
+  "vouches for format-2 notes to the service host when the relay does: %s",
+  async (formatTwoNotes, vouches) => {
+    const f = await fixture();
+    const enrollment = f.storage.ensureOwnedLiveDocument({
+      intent: "share",
+      workspaceId: scope.workspaceId,
+      ownerUserId: "owner-1",
+      shareId: scope.shareId,
+      path: binding.currentPath,
+      nowMs: 10,
+      guard() {},
+    });
+    const handle = createServiceHostReplication({
+      activity: new DiscussionActivityHub(),
+      storage: f.storage,
+      prefix: "dohc-service-v1.",
+      hostedFeed: true,
+      formatTwoNotes,
+      authorize: (input) => authorizeServiceHostReplication(f.storage, { key, namespace, ...input }),
+    });
+    const answer = await handle(
+      new Request(`https://relay.test/sync/${scope.workspaceId}/hosted/bootstrap`, {
+        headers: {
+          authorization: `Bearer ${deriveServiceHostBearer(enrollment, { key, namespace })}`,
+        },
+      }),
+    );
+    expect(answer.status).toBe(200);
+    expect(answer.headers.get(FORMAT_TWO_NOTES_HEADER)).toBe(vouches);
+  },
+);
 
 // An empty push to the hosted log is the session host's origin probe.
 // It stores nothing and answers the highest position the relay holds at that origin.
