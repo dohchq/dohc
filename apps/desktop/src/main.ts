@@ -2043,6 +2043,7 @@ const credentialSessionCache = new CredentialSessionCache<CloudSessionCredential
   (snapshot, settled) => {
     ownerDeliveryCredentialLifetime.abort();
     ownerDeliveryCredentialLifetime = new AbortController();
+    phoneAppSender?.credentialsChanged();
     const buttonAccountChanged =
       chatShareSessionKey(cachedCredentials) !== chatShareSessionKey(snapshot.credentials);
     cachedCredentials = snapshot.credentials;
@@ -7988,6 +7989,7 @@ async function signedOutHome(
           origin,
           ownerKey,
           lifetime,
+          signal,
           assertOwner: () => {
             if (cachedCredentials) throw new Error("Your server session changed. Try again.");
           },
@@ -8017,6 +8019,7 @@ async function ownerCopyData(
       origin,
       ownerKey,
       lifetime,
+      signal,
       assertOwner: () => {
         if (!cachedCredentials || datasetCopyOwnerKey(cachedCredentials) !== ownerKey)
           throw new Error("Sign in as this Collection's owner.");

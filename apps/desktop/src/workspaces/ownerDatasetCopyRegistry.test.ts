@@ -11,6 +11,7 @@ import {
   symlink,
   writeFile,
 } from "node:fs/promises";
+import { getEventListeners } from "node:events";
 import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
@@ -243,6 +244,38 @@ it("waits for an opening copy to close before the previous account can reopen it
   await reopened;
   expect(close).toHaveBeenCalledOnce();
   expect(mocks.open).toHaveBeenCalledTimes(2);
+});
+
+it("stops waiting for an account change's cleanup when the request's signal ends", async () => {
+  const f = await fixture(),
+    closing = deferred<void>();
+  mocks.open.mockImplementationOnce(async (options) => ({
+    close: () => closing.promise,
+    assertOwner: options.assertOwner,
+    data: vi.fn(),
+  }));
+  await f.registry.get(f.input);
+  const switching = f.registry.credentialsChanged(other);
+  const back = f.registry.credentialsChanged(f.input.ownerKey);
+  const request = new AbortController();
+  const waiting = f.registry.get({ ...f.input, signal: request.signal });
+  request.abort(new Error("The request timed out."));
+  await expect(waiting).rejects.toThrow("The request timed out.");
+  closing.resolve();
+  await switching;
+  await back;
+});
+
+it("keeps a copy usable after the request that opened it ends, and leaves no listener on a long-lived signal", async () => {
+  const f = await fixture(),
+    request = new AbortController(),
+    workspace = new AbortController();
+  await f.registry.get({ ...f.input, signal: request.signal });
+  request.abort(new Error("The request timed out."));
+  expect(() => mocks.open.mock.calls[0]![0].assertOwner()).not.toThrow();
+  await f.registry.get({ ...f.input, signal: workspace.signal });
+  await f.registry.get({ ...f.input, signal: workspace.signal });
+  expect(getEventListeners(workspace.signal, "abort")).toHaveLength(0);
 });
 
 it("keeps each copy in .dohc/local/dataset-copies, private, and ignores the old folder", async () => {

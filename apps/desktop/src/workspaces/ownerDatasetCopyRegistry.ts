@@ -474,6 +474,7 @@ export function createOwnerDatasetCopyRegistry(options: {
       rootPath: string;
       attachmentId?: symbol;
       lifetime: AbortSignal;
+      signal?: AbortSignal;
       datasetId: string;
       origin: string;
       ownerKey: string;
@@ -503,14 +504,31 @@ export function createOwnerDatasetCopyRegistry(options: {
       // cleanup left for another account never holds it. It waits only for a
       // cleanup still running.
       current();
-      await barrier.catch(() => undefined);
+      const until = async <T>(wait: Promise<T>) => {
+        const signal = input.signal;
+        if (!signal) return wait;
+        signal.throwIfAborted();
+        let stop = () => {};
+        const stopped = new Promise<never>((_, reject) => {
+          stop = () => reject(signal.reason);
+          signal.addEventListener("abort", stop, { once: true });
+        });
+        try {
+          const value = await Promise.race([wait, stopped]);
+          signal.throwIfAborted();
+          return value;
+        } finally {
+          signal.removeEventListener("abort", stop);
+        }
+      };
+      await until(barrier.catch(() => undefined));
       current();
       // Its old copies go at the next account change, even if this one never opens.
       requested.add(input.rootPath);
       const key = `${ownerTag(input.ownerKey)}-${hash([resolve(input.rootPath), input.workspaceId, input.datasetId, origin.origin, input.ownerKey]).slice(0, 16)}`;
       let entry = entries.get(key);
       if (entry && (entry.closed || entry.lifetime !== input.lifetime)) {
-        await close(entry);
+        await until(close(entry));
         current();
         if (entries.get(key) === entry) entries.delete(key);
         entry = entries.get(key);
@@ -581,7 +599,7 @@ export function createOwnerDatasetCopyRegistry(options: {
         });
         entry = next;
       }
-      const copy = await entry.opening;
+      const copy = await until(entry.opening);
       current();
       if (entry.closed) throw Error("This Collection copy is closed. Reopen the workspace.");
       return copy;
