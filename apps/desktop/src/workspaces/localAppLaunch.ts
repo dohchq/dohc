@@ -32,6 +32,7 @@ const BULK_INVOKE_REPLY_BYTES = APP_BACKEND_BULK_LIMITS.resultBytes + 4096;
 export type LocalAppAction = "invoke" | "query" | "upload" | "attempt" | "list" | "create";
 /** The workspace engine cannot answer now. The app may retry; this is not a refusal. */
 export class LocalAppUnavailableError extends Error {}
+export class LocalAppNeedsApprovalError extends Error {}
 export interface LocalAppLaunchBackend {
   browserPublication(publicationId: string): {
     authorityRevision: number;
@@ -282,11 +283,20 @@ export async function createLocalAppLaunchHost(options: {
           });
         stageReleased = false;
         const { authorityRevision, files } = options.backend.browserPublication(publicationId);
-        await options.backend.checkBrowserPublication?.(
-          publicationId,
-          authorityRevision,
-          AbortSignal.any([signal, options.lifetime, AbortSignal.timeout(15_000)]),
-        );
+        const checkSignal = AbortSignal.any([
+          signal,
+          options.lifetime,
+          AbortSignal.timeout(15_000),
+        ]);
+        await options.backend
+          .checkBrowserPublication?.(publicationId, authorityRevision, checkSignal)
+          .catch((error: unknown) => {
+            if (checkSignal.aborted || error instanceof LocalAppUnavailableError) throw error;
+            throw new LocalAppNeedsApprovalError(
+              error instanceof Error ? error.message : String(error),
+              { cause: error },
+            );
+          });
         const document = createAppDocument(files, {
           maxBundleBytes: APP_PUBLICATION_MAX_BUNDLE_BYTES,
           maxDocumentBytes: APP_PUBLICATION_MAX_DOCUMENT_BYTES,

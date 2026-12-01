@@ -12,6 +12,7 @@ import { app, BrowserWindow, session, type IpcMainInvokeEvent, type WebContents 
 import { appViewOperations, AppViewRequest } from "../ipc/bridgeContract";
 import { CHANNELS } from "../ipc/channels";
 import { registerOperations } from "../ipc/operationTable";
+import { LocalAppNeedsApprovalError } from "../workspaces/localAppLaunch";
 import { appViewPartition, installAppViewEmbedder, registerAppViews } from "./appViews";
 
 let nextId = 1000;
@@ -74,9 +75,12 @@ function fixture() {
       } | null,
   );
   let handler!: (event: IpcMainInvokeEvent, payload: unknown) => Promise<unknown>;
-  const manager = registerAppViews({
-    activePublication,
-    launch: vi.fn(async (_operation, _publicationId, notice) => {
+  const launch = vi.fn(
+    async (
+      _operation: unknown,
+      _publicationId: string,
+      notice: (notice: { message: string; detail?: string }) => void,
+    ) => {
       const ended = new AbortController();
       const launch = {
         notice,
@@ -90,8 +94,9 @@ function fixture() {
       };
       launches.push(launch);
       return launch;
-    }),
-  });
+    },
+  );
+  const manager = registerAppViews({ activePublication, launch });
   // Calls go through the row, as main registers it, in a window whose open workspace is "w".
   registerOperations<typeof appViewOperations, IpcMainInvokeEvent, typeof operation>(
     {
@@ -113,7 +118,18 @@ function fixture() {
     Promise.resolve(handler({ sender } as unknown as IpcMainInvokeEvent, payload));
   const open = (viewId = "one") =>
     invoke({ action: "open", workspaceId: "w", appRoot: "app", viewId, colorScheme: "dark" });
-  return { manager, owner, window, isolated, activePublication, launches, lifetime, invoke, open };
+  return {
+    manager,
+    owner,
+    window,
+    isolated,
+    activePublication,
+    launch,
+    launches,
+    lifetime,
+    invoke,
+    open,
+  };
 }
 it("opens the version's approved app in that version's partition", async () => {
   const f = fixture();
@@ -215,6 +231,11 @@ it("creates no launch or guest authorization without an active approval", async 
   const event = { preventDefault: vi.fn() };
   f.owner.emit("will-attach-webview", event, {}, { src: "http://127.0.0.1:43000/bootstrap" });
   expect(event.preventDefault).toHaveBeenCalledOnce();
+});
+it("reports an app whose approval no longer holds as unapproved", async () => {
+  const f = fixture();
+  f.launch.mockRejectedValueOnce(new LocalAppNeedsApprovalError("The Collection schema changed."));
+  expect(await f.open()).toEqual({ kind: "unapproved", viewId: "one" });
 });
 it("opens dohc's tab session only for a workspace window's own page, never for an app's view or a frame inside one", async () => {
   const f = fixture();

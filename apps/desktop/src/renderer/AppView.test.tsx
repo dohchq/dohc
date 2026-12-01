@@ -381,6 +381,25 @@ describe("an owner app in its tab", () => {
     expect(screen.queryByText("This app's approval ended. Review it to open again.")).toBeNull();
   });
 
+  it("moves focus into a version approved here once the open one's approval ends", async () => {
+    const user = userEvent.setup();
+    render(<Page />);
+    await openedView();
+    await user.click(screen.getByTestId("app-view-review"));
+    const approve = (await screen.findByRole("button", {
+      name: /^Approve/,
+    })) as HTMLButtonElement;
+    await waitFor(() => expect(approve.disabled).toBe(false));
+    await user.click(approve);
+    await waitFor(() => expect(screen.queryByTestId("app-publication-dialog")).toBeNull());
+    guest.focus.mockClear();
+    emit({ viewId: viewIdOf(), kind: "approval-ended" });
+    await waitFor(() => expect(opens()).toBe(2));
+    await openedView();
+    await waitFor(() => expect(guest.focus).toHaveBeenCalled());
+    expect(guest.focus.mock.contexts.at(-1)).toBe(webview());
+  });
+
   it("checks a hidden app's approval again when it shows", async () => {
     const { rerender } = render(<Page visible={false} />);
     await openedView();

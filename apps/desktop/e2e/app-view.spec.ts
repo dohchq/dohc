@@ -722,7 +722,9 @@ test("@app-view a pinned app keeps its page while hidden, and opens a newer appr
     await ready(page);
     const [guestId] = await guestIds(electronApp);
     await expect
-      .poll(() => inFrame(electronApp, guestId!, "!!document.getElementById('counter')"))
+      .poll(() =>
+        inFrame(electronApp, guestId!, "!!document.getElementById('counter')").catch(() => false),
+      )
       .toBe(true);
     await clickApp(electronApp, guestId!, "#counter");
     await clickApp(electronApp, guestId!, "#counter");
@@ -745,9 +747,9 @@ test("@app-view a pinned app keeps its page while hidden, and opens a newer appr
     await hidden(view);
     await pinned.nth(0).click();
     await kept();
-    await page.keyboard.press("Control+B");
+    await page.keyboard.press("ControlOrMeta+b");
     await hidden(view);
-    await page.keyboard.press("Control+B");
+    await page.keyboard.press("ControlOrMeta+b");
     await kept();
 
     await explorer.click();
@@ -858,7 +860,11 @@ test("@app-view an app keeps its page when its tab moves to another editor group
     await expect.poll(async () => (await guestIds(electronApp)).length).toBe(1);
     const guestId = (await guestIds(electronApp))[0]!;
     await expect
-      .poll(() => inFrame(electronApp, guestId, "document.querySelector('h1')?.textContent"))
+      .poll(() =>
+        inFrame(electronApp, guestId, "document.querySelector('h1')?.textContent").catch(
+          () => null,
+        ),
+      )
       .toBe("App isolation fixture");
 
     const typed = "lisbon";

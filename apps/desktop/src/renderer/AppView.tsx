@@ -271,7 +271,8 @@ export function useAppView(options: {
         setLoading(false);
         const wasOpen = stateRef.current.status === "open";
         setState({ status: "unapproved", ended: true });
-        if (wasOpen && latest.current.visible) void launchRef.current();
+        if (wasOpen && latest.current.visible && approvalsSeen.current === latest.current.approvals)
+          void launchRef.current();
       } else if (event.kind === "session-ended") {
         // Never tear down a page the person is using. A hidden one opens again when it shows.
         if (!latest.current.visible) {

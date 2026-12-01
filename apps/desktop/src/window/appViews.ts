@@ -18,7 +18,11 @@ import {
 } from "../ipc/bridgeContract";
 import { CHANNELS } from "../ipc/channels";
 import { matchesShortcut } from "../shortcuts/shortcutRegistry";
-import type { AppNotice, LocalAppLaunchSession } from "../workspaces/localAppLaunch";
+import {
+  LocalAppNeedsApprovalError,
+  type AppNotice,
+  type LocalAppLaunchSession,
+} from "../workspaces/localAppLaunch";
 
 type ColorScheme = "light" | "dark";
 // One partition per app: every launch is on 127.0.0.1, so apps sharing one would share its cache and cookies.
@@ -583,6 +587,8 @@ export function registerAppViews<Workspace extends { workspaceId: string }>(depe
         };
       } catch (error) {
         await close(entry);
+        if (error instanceof LocalAppNeedsApprovalError)
+          return { kind: "unapproved", viewId: input.viewId };
         if (
           error instanceof Error &&
           error.message === "Close another app before opening this one."
