@@ -177,7 +177,7 @@ import {
 import { automationServerLabel, startAutomationServer } from "./automationServer";
 import { isPublicHttpsOrigin, removeAutomationReplicas } from "./automationReplicas";
 import { tombstoneSettledOperations } from "./operationPublication";
-import { sweepChatWakesInBatches } from "./chatWakes";
+import { sweepInBatches } from "./chatWakes";
 import { startServerCopies, type ServerCopies } from "./serverCopies";
 import { untilRelayAnswers } from "./relayAnswers";
 import {
@@ -1170,7 +1170,8 @@ function presentsValidRelayExchangeKey(headers: Headers): boolean {
 
 // Presses from shared views go when their retention ends, whether or not
 // more arrive or any host lists them. Settled phone writes become tombstones,
-// chat wakes end and go, and expired phone sign-ins' alerts end, on the same schedule.
+// chat wakes end and go, expired phone sign-ins' alerts end, and replaced phone app versions no launch
+// still runs go, on the same schedule.
 const AUTOMATION_PRESS_PRUNE_INTERVAL_MS = 60 * 60 * 1000;
 startRelayMainThreadTiming();
 setInterval(() => {
@@ -1195,8 +1196,12 @@ setInterval(() => {
   tombstoneSettledOperations(storage, Date.now()).catch((error: unknown) => {
     console.error("[sync-relay] account operation tombstones failed:", serverLogLine(error));
   });
-  sweepChatWakesInBatches(storage, Date.now()).catch((error: unknown) => {
+  const nowMs = Date.now();
+  sweepInBatches(() => storage.sweepChatWakes(nowMs)).catch((error: unknown) => {
     console.error("[sync-relay] chat wake sweep failed:", serverLogLine(error));
+  });
+  sweepInBatches(() => storage.reclaimOwnerPublicationBatch(nowMs)).catch((error: unknown) => {
+    console.error("[sync-relay] replaced owner app sweep failed:", serverLogLine(error));
   });
 }, AUTOMATION_PRESS_PRUNE_INTERVAL_MS).unref();
 

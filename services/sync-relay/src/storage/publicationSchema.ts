@@ -212,5 +212,7 @@ export function initializeOwnerAppPublications(db: SqliteDb): void {
   }
   assertPublicationSchema(db, OWNER_SQL);
   db.exec(`CREATE INDEX IF NOT EXISTS idx_sync_relay_owner_publications
-    ON ${PUBLICATIONS}(workspace_id, owner_user_id, app_root) WHERE audience = 'owner'`);
+    ON ${PUBLICATIONS}(workspace_id, owner_user_id, app_root) WHERE audience = 'owner';
+    CREATE INDEX IF NOT EXISTS idx_sync_relay_ended_owner_publications
+    ON ${PUBLICATIONS}(workspace_id) WHERE audience='owner' AND (active=0 OR owner_state='replaced')`);
 }

@@ -147,7 +147,11 @@ export function createOwnerAppPublicationRoutes(options: {
         route.action === "collection-approval"
           ? ["expectedAuthorityRevision", "capability"]
           : ["expectedAuthorityRevision"],
-        route.action === "reactivate" ? ["agent"] : [],
+        route.action === "reactivate"
+          ? ["agent"]
+          : route.action === "withdraw"
+            ? ["expectedCreatedAtMs"]
+            : [],
       );
       if (
         !Number.isSafeInteger(input.expectedAuthorityRevision) ||
@@ -180,9 +184,13 @@ export function createOwnerAppPublicationRoutes(options: {
       if (route.action === "reactivate" && storage.readAppPublication(lookup!).candidate.external)
         await desktopOnly(fromDesktop);
       if (route.action === "withdraw") {
+        const created = input.expectedCreatedAtMs;
+        if (created !== undefined && (!Number.isSafeInteger(created) || Number(created) < 0))
+          throw badRequest("Invalid publication creation time.");
         const { publication, launchHashes } = storage.withdrawAppPublication({
           ...lookup!,
           expectedAuthorityRevision: Number(input.expectedAuthorityRevision),
+          ...(created === undefined ? {} : { expectedCreatedAtMs: Number(created) }),
         });
         if (launchHashes.length) options.endShareWebLaunches?.(launchHashes);
         return response(publication);

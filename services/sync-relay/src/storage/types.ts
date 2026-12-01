@@ -1302,6 +1302,7 @@ export interface SyncRelayStorage {
   listLinkAppPublications(
     input: import("./publications").ListLinkAppPublicationsInput,
   ): ReturnType<typeof import("./publications").listLinkAppPublications>;
+  reclaimOwnerPublicationBatch(nowMs: number): number;
   withdrawAppPublication(
     input: import("./publications").WithdrawAppPublicationInput,
   ): ReturnType<typeof import("./publications").withdrawAppPublication>;

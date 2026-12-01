@@ -277,15 +277,14 @@ export function operationWakeChange(
   };
 }
 
-/** Ends expired wakes and deletes long-ended ones, a batch at a time, yielding between batches. Answers how many rows changed. */
-export async function sweepChatWakesInBatches(
-  storage: Pick<SyncRelayStorage, "sweepChatWakes">,
-  nowMs: number,
+/** Runs a sweep a batch at a time, yielding between batches, until a batch changes nothing. Answers how many rows changed. */
+export async function sweepInBatches(
+  sweep: () => number,
   pause: () => Promise<void> = () => new Promise((resolve) => setImmediate(resolve)),
 ): Promise<number> {
   let total = 0;
   for (;;) {
-    const changed = storage.sweepChatWakes(nowMs);
+    const changed = sweep();
     total += changed;
     if (changed === 0) return total;
     await pause();
