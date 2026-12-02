@@ -374,9 +374,7 @@ pub fn capture_imported_owner_activation(
         let (cursor, epoch, stream) = committed_position(tx, key)?;
         integer(cursor, 0, SAFE)?;
         if origin.relay_seq.is_some_and(|seq| seq > cursor) { return Err(ApplicationError::Conflict); }
-        // What the owner holds for its service host is never applied, so it
-        // is no document input; the end of its binding decides it.
-        let pending: bool = tx.query_row("SELECT EXISTS(SELECT 1 FROM ydoc_deferred_updates WHERE workspace_id=?1 AND version_id=?2 AND object_id=?3 AND deferred_while_bound=0)",
+        let pending: bool = tx.query_row("SELECT EXISTS(SELECT 1 FROM ydoc_deferred_updates WHERE workspace_id=?1 AND version_id=?2 AND object_id=?3)",
             params![key.workspace_id,key.version_id,key.object_id], |row| row.get(0)).map_err(read_sql)?;
         if pending { return Err(invalid("ordinary activation has deferred document input")); }
         let (moment, source_digest, source_length): (String,String,i64) = tx.query_row(

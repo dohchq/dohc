@@ -4540,8 +4540,11 @@ fn a_parked_hosted_document_resumes_its_activation_after_it_returns() {
     assert_eq!(resumed.full_state, activation.full_state);
 }
 
+/// A service host journals a note's edits only from the note's live journal,
+/// and its owner, bound to that journal, takes them as carried by it, before
+/// its feed reaches them: nothing waits and nothing is refused.
 #[test]
-fn a_held_update_on_a_shared_journal_waits_for_its_events_cursor() {
+fn a_hosted_replica_journals_note_edits_only_from_the_live_journal() {
     use dohc_engine_collab::live_update_application::{
         AdmittedLiveUpdate, AdmittedLiveUpdateMetadata, ApplicationError, ApplicationResult,
         LiveUpdateReceipt, RelayAcceptedLiveUpdate, ServerDerivedLiveUpdateAuthority,
@@ -4555,9 +4558,52 @@ fn a_held_update_on_a_shared_journal_waits_for_its_events_cursor() {
     use dohc_engine_storage::TxnOutcome;
     const HOST: &str = "service-host:host";
     let mut host = fixture_of_origin(true, None, 0, HOST);
+    host.store
+        .write_with(&NoFaults, |tx| {
+            tx.execute_batch(
+                "INSERT INTO hosted_replicas(workspace_id,scope_generation,created_at_ms, \
+                   main_cursor,last_outbound_seq) \
+                 SELECT 'ws',1,0,0,MAX(origin_seq) FROM replication_log WHERE workspace_id='ws'; \
+                 INSERT INTO hosted_documents(workspace_id,object_id,path,state,scope_generation) \
+                 VALUES ('ws','object','note.md','ready',1);",
+            )
+            .map_err(SyncError::persist)
+        })
+        .unwrap();
     let host_operations =
         |store: &EngineStore| crate::list_replication_ops(store, "ws", HOST, -1, 500).unwrap();
     bootstrap(&mut host, false).unwrap();
+    let edit = dohc_engine_collab::Ydoc::wire();
+    edit.apply(&host.bytes).unwrap();
+    let edit = edit.richdoc_append_paragraph("Not from the live journal.");
+    let refused = host.store.write_with(&NoFaults, |tx| {
+        let digest = put_binary_blob(tx, &edit)?;
+        crate::journal_local_op_in_tx(
+            tx,
+            "ws",
+            "ydoc.update",
+            &crate::ydoc_update_payload(
+                &DocKey::new("ws", "main", "object").unwrap(),
+                "note.md",
+                ContentKind::Richdoc,
+                &digest,
+                &host.binding.lineage_claim_id,
+                None,
+                None,
+                false,
+            ),
+            300,
+        )
+    });
+    assert!(
+        matches!(
+            refused,
+            Err(SyncError::InvalidInput {
+                reason: dohc_engine_domain::HOSTED_REPLICA_WRITE_REFUSED
+            })
+        ),
+        "{refused:?}"
+    );
     let event = |binding: &LiveObjectBinding, cursor: i64, update: Vec<u8>| AdmittedLiveUpdate {
         metadata: AdmittedLiveUpdateMetadata {
             accepted: RelayAcceptedLiveUpdate {
@@ -4732,25 +4778,6 @@ fn a_held_update_on_a_shared_journal_waits_for_its_events_cursor() {
         observed.native_head_sequence = result.native_head_sequence;
         observed.accepted_cursor = result.accepted_cursor;
     };
-    let held = |owner: &EngineStore| {
-        owner
-            .read_with(|conn| {
-                conn.prepare(
-                    "SELECT origin_seq FROM ydoc_deferred_updates WHERE origin_id=?1 \
-                     AND deferred_while_bound=1 ORDER BY origin_seq",
-                )?
-                .query_map([HOST], |row| row.get(0))?
-                .collect::<Result<Vec<i64>, _>>()
-            })
-            .unwrap()
-    };
-    let decide = |owner: &mut EngineStore, cache: &mut WriterDocCache| {
-        let decided =
-            crate::ydoc_apply::decide_owner_holds_in_workspace(owner, cache, "ws", &NoFaults)
-                .unwrap();
-        assert!(decided.waiting.is_none());
-        decided.refusals
-    };
     let [first_update, first_audit, second_update, second_audit] = &ops[published..] else {
         panic!(
             "each delivery journals its update and then its audit: {:?}",
@@ -4758,49 +4785,19 @@ fn a_held_update_on_a_shared_journal_waits_for_its_events_cursor() {
         );
     };
     assert_eq!(second_audit.payload["eventCount"], json!(2));
-
-    assert!(matches!(
-        apply(&mut owner, &mut cache, first_update),
-        ApplyDisposition::Applied(_)
-    ));
-    assert_eq!(held(&owner), [first_update.origin_seq]);
-    assert!(matches!(
-        apply(&mut owner, &mut cache, first_audit),
-        ApplyDisposition::Applied(_)
-    ));
-    assert!(decide(&mut owner, &mut cache).is_empty());
-    assert_eq!(held(&owner), [first_update.origin_seq]);
+    for op in [first_update, first_audit, second_update, second_audit] {
+        assert!(
+            matches!(
+                apply(&mut owner, &mut cache, op),
+                ApplyDisposition::Applied(_)
+            ),
+            "{}",
+            op.op_kind
+        );
+    }
+    assert_eq!(count(&owner, "ydoc_deferred_updates"), 0);
+    assert_eq!(count(&owner, "replication_pending_refusals"), 0);
     feed(&mut owner, &first, 3);
-    assert!(decide(&mut owner, &mut cache).is_empty());
-    assert!(held(&owner).is_empty());
-
-    // The second event: the feed has passed cursor 3, above the event's
-    // count of 2, and has not reached cursor 6.
-    assert!(matches!(
-        apply(&mut owner, &mut cache, second_update),
-        ApplyDisposition::Applied(_)
-    ));
-    assert_eq!(held(&owner), [second_update.origin_seq]);
-    assert!(matches!(
-        apply(&mut owner, &mut cache, second_audit),
-        ApplyDisposition::Applied(_)
-    ));
-    assert!(
-        decide(&mut owner, &mut cache).is_empty(),
-        "the feed has not reached cursor 6"
-    );
-    assert_eq!(held(&owner), [second_update.origin_seq]);
     feed(&mut owner, &second, 6);
-    assert!(decide(&mut owner, &mut cache).is_empty());
-    assert!(held(&owner).is_empty());
-    let refused: i64 = owner
-        .read_with(|conn| {
-            conn.query_row(
-                "SELECT COUNT(*) FROM replication_pending_refusals WHERE origin_id=?1",
-                [HOST],
-                |row| row.get(0),
-            )
-        })
-        .unwrap();
-    assert_eq!(refused, 0, "both leave as echoes");
+    assert_eq!(observed.accepted_cursor, 6);
 }
