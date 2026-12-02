@@ -125,6 +125,28 @@ export function createLocalOwnerAppPublicationHandler<
     }
   >();
   const preparing = new Set<string>();
+  const MAX_PENDING_PER_CALLER = 2;
+  const pruneCallerPending = (
+    callerKey: string,
+    workspaceId: string,
+    appRoot: string,
+    versionId: string,
+  ) => {
+    const others: Array<{ clear(): void }> = [];
+    for (const entry of pending.values()) {
+      if (entry.callerKey !== callerKey) continue;
+      if (
+        entry.workspaceId === workspaceId &&
+        entry.prepared.candidate.appRoot === appRoot &&
+        entry.prepared.candidate.versionId === versionId
+      ) {
+        entry.clear();
+      } else {
+        others.push(entry);
+      }
+    }
+    while (others.length >= MAX_PENDING_PER_CALLER) others.shift()?.clear();
+  };
   const handle = async (
     input: OwnerAppPublicationRequest,
     callerKey: string,
@@ -455,7 +477,7 @@ export function createLocalOwnerAppPublicationHandler<
     }
     if (preparing.has(callerKey))
       throw new Error("This caller is already preparing an app. Wait for it to finish.");
-    for (const entry of pending.values()) if (entry.callerKey === callerKey) entry.clear();
+    pruneCallerPending(callerKey, workspaceId, input.appRoot, versionId);
     if (pending.size + preparing.size >= 8)
       throw new Error("Too many apps await approval. Cancel another preparation and try again.");
     preparing.add(callerKey);

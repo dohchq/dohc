@@ -140,6 +140,25 @@ export function createOwnerAppPublicationHandler<
     }
   >();
   const preparing = new Map<string, symbol>();
+  const MAX_PENDING_PER_CALLER = 2;
+  const pruneCallerPending = (
+    callerKey: string,
+    workspaceId: string,
+    appRoot: string,
+    versionId?: string,
+  ) => {
+    const others: Array<{ clear(): void }> = [];
+    for (const entry of pending.values()) {
+      if (entry.callerKey !== callerKey) continue;
+      const sameApp =
+        entry.input.workspaceId === workspaceId &&
+        entry.prepared.candidate.appRoot === appRoot &&
+        (versionId === undefined || entry.prepared.candidate.versionId === versionId);
+      if (sameApp) entry.clear();
+      else others.push(entry);
+    }
+    while (others.length >= MAX_PENDING_PER_CALLER) others.shift()?.clear();
+  };
   const bearerWarning = (access: string) =>
     `This URL is a bearer credential at ${access} access, usable by anyone who holds it.`;
   const clearExpired = () => {
@@ -378,7 +397,12 @@ export function createOwnerAppPublicationHandler<
         );
         session.assertCurrent();
         operation.signal.throwIfAborted();
-        for (const entry of pending.values()) if (entry.callerKey === callerKey) entry.clear();
+        pruneCallerPending(
+          callerKey,
+          selection.workspaceId,
+          candidate.appRoot,
+          candidate.versionId,
+        );
         if (pending.size >= 8)
           throw new Error(
             "Too many apps await publication. Cancel another preparation and try again.",
@@ -851,10 +875,9 @@ export function createOwnerAppPublicationHandler<
           );
         return finishPublication(row.publicationId, row.authorityRevision);
       }
-      // A window holds one prepared bundle. Replacement releases its old bytes.
       if (preparing.has(callerKey))
         throw new Error("This caller is already preparing an app. Wait for it to finish.");
-      for (const entry of pending.values()) if (entry.callerKey === callerKey) entry.clear();
+      pruneCallerPending(callerKey, input.workspaceId, input.appRoot);
       if (pending.size + preparing.size >= 8)
         throw new Error(
           "Too many apps await publication. Cancel another preparation and try again.",
