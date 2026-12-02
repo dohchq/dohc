@@ -3,6 +3,8 @@ import {
   chmodSync,
   closeSync,
   constants,
+  existsSync,
+  lstatSync,
   fchmodSync,
   mkdirSync,
   openSync,
@@ -11,12 +13,14 @@ import {
   writeSync,
 } from "node:fs";
 import { readFile } from "node:fs/promises";
-import { delimiter, dirname, isAbsolute, join, resolve, win32 } from "node:path";
+import { homedir } from "node:os";
+import { delimiter, dirname, isAbsolute, join, relative, resolve, win32 } from "node:path";
 import { execFile, spawn, type ChildProcess, type SpawnOptions } from "node:child_process";
 import { killChildTreeWin32, resolveSpawnCommand } from "../process/windowsSpawn";
 import { MAX_ADMISSION_BYTES, ownerEnvironment, type WindowsProbeOwner } from "./agentProbeProcess";
 import {
   agentProfileArguments,
+  OPENCODE_RUN_NAME,
   ownFlagsProblem,
   tokenizeRunnerCommand,
   type AgentLaunchProfile,
@@ -264,23 +268,31 @@ function tomlString(value: string): string {
 // Packaged launchers use dohc's own Node. Codex starts the server in cli-bin;
 // Claude Code starts it in the workspace. Keep the workspace executable-search
 // protections for the agent and its other commands.
-function replyServerArguments(input: {
-  tool: AgentLaunchProfile["tool"];
+type ReplyServerInput = {
   dohcTools: RunDohcTools;
   cliBin: string;
   platform: NodeJS.Platform;
   rootPath: string;
   stateDir: string;
-  logPath: string;
-}): string[] {
-  const command = join(input.cliBin, input.platform === "win32" ? "dohc-mcp.cmd" : "dohc-mcp");
-  const args = [
-    "--workspace",
-    input.rootPath,
-    "--home",
-    input.stateDir,
-    ...(input.dohcTools === "reply" ? ["--tool", "dohc_reply_to_chat"] : []),
-  ];
+};
+
+function replyServer(input: ReplyServerInput): { command: string; args: string[] } {
+  return {
+    command: join(input.cliBin, input.platform === "win32" ? "dohc-mcp.cmd" : "dohc-mcp"),
+    args: [
+      "--workspace",
+      input.rootPath,
+      "--home",
+      input.stateDir,
+      ...(input.dohcTools === "reply" ? ["--tool", "dohc_reply_to_chat"] : []),
+    ],
+  };
+}
+
+function replyServerArguments(
+  input: ReplyServerInput & { tool: "claude" | "codex"; logPath: string },
+): string[] {
+  const { command, args } = replyServer(input);
   if (input.tool === "claude") {
     const configPath = `${input.logPath}.mcp.json`;
     writeFileSync(
@@ -301,6 +313,146 @@ function replyServerArguments(input: {
     // including one added later, is approved.
     "mcp_servers.dohc.default_tools_approval_mode='approve'",
   ].flatMap((entry) => ["--config", entry]);
+}
+
+function spellings(name: string): string[] {
+  return [...name].reduce<string[]>(
+    (names, letter) =>
+      names.flatMap((start) =>
+        [...new Set([letter.toLowerCase(), letter.toUpperCase()])].map((next) => start + next),
+      ),
+    [""],
+  );
+}
+
+// The workspace folder as OpenCode's edit rules name it: relative to the Git
+// checkout it sits in, which OpenCode treats as inside the project, or "" at
+// the checkout's top or outside any checkout.
+function openCodeEditFolder(rootPath: string): string {
+  for (let folder = resolve(rootPath); ; folder = dirname(folder)) {
+    if (existsSync(join(folder, ".git")))
+      return relative(folder, resolve(rootPath)).replaceAll("\\", "/");
+    if (dirname(folder) === folder) return "";
+  }
+}
+
+/**
+ * What an OpenCode run reads from its environment: dohc's MCP server, and an
+ * agent whose rules match a Claude Code run's. The run refuses anything that
+ * would ask, so each rule allows or denies, and the last that matches wins.
+ * The workspace folder's own instructions stay out, and startRunner refuses a
+ * folder with OpenCode settings of its own (refuseOpenCodeSettings).
+ * `others` names the person's own servers a reply-only run turns off.
+ */
+export function openCodeRunEnvironment(
+  input: ReplyServerInput & { shell: boolean; others?: readonly string[] },
+): NodeJS.ProcessEnv {
+  const name = OPENCODE_RUN_NAME;
+  const readOnly = input.dohcTools === "reply";
+  const { command, args } = replyServer(input);
+  const folder = openCodeEditFolder(input.rootPath);
+  const edit = {
+    "*": folder ? "deny" : "allow",
+    ...(folder ? { [`${folder}/*`]: "allow" } : {}),
+    // In every letter case: a Mac disk reads .DOHC as .dohc, and OpenCode
+    // ignores case only on Windows.
+    ...Object.fromEntries(
+      [".dohc", ".codex"].flatMap(spellings).flatMap((name) => [
+        [`${name}/*`, "deny"],
+        [`*/${name}/*`, "deny"],
+      ]),
+    ),
+    // Settings that would load the workspace's own plugins on the next run.
+    ...Object.fromEntries(
+      OPENCODE_WORKSPACE_SETTINGS.flatMap((name) => {
+        const pattern = name === ".opencode" ? `${name}/*` : name;
+        return [
+          [pattern, "deny"],
+          [`*/${pattern}`, "deny"],
+        ];
+      }),
+    ),
+  };
+  const config = {
+    mcp: {
+      ...Object.fromEntries((input.others ?? []).map((other) => [other, { enabled: false }])),
+      // Started in cli-bin, as Codex starts it, away from the workspace's programs.
+      [name]: { type: "local", command: [command, ...args], cwd: input.cliBin, enabled: true },
+    },
+    // Language servers and formatters can start programs from the workspace.
+    ...(readOnly || !input.shell ? { lsp: false, formatter: false } : {}),
+    agent: {
+      [name]: {
+        mode: "primary",
+        disable: false,
+        permission: {
+          "*": "deny",
+          read: { "*": "allow", "mcp:*": "deny" },
+          glob: "allow",
+          grep: "allow",
+          ...(readOnly ? {} : { todowrite: "allow", edit, bash: input.shell ? "allow" : "deny" }),
+          [`${name}_*`]: "allow",
+        },
+      },
+    },
+  };
+  return {
+    OPENCODE_CONFIG_CONTENT: JSON.stringify(config),
+    OPENCODE_DISABLE_PROJECT_CONFIG: "1",
+    // Code mode hides MCP tools behind one tool of its own.
+    OPENCODE_EXPERIMENTAL_CODE_MODE: "0",
+    // OpenCode takes its folder from PWD before its working directory.
+    PWD: input.rootPath,
+    // Skips the person's own plugins and keeps no session, as a reply-only
+    // Claude Code or Codex run does.
+    ...(readOnly ? { OPENCODE_PURE: "1", OPENCODE_DB: ":memory:" } : {}),
+  };
+}
+
+// OpenCode 1.19.6 still loads these, with their plugins, agents and permission
+// policies, when project config is off. It looks in the folder it runs in and
+// each folder above it, up to the Git checkout's top, or the drive's root when
+// Git can't say.
+const OPENCODE_WORKSPACE_SETTINGS = [".opencode", "opencode.json", "opencode.jsonc"] as const;
+
+// Refuses a run while OpenCode could find any of them, up to the drive's root,
+// since a shared parent workspace could supply one too. OpenCode's installer
+// keeps its own files in the home folder's .opencode, which is the person's,
+// unless the workspace sits inside it.
+function refuseOpenCodeSettings(rootPath: string, agentName: string): void {
+  const root = resolve(rootPath);
+  const installed = join(homedir(), ".opencode");
+  const insideInstalled = !relative(installed, root).startsWith("..");
+  for (let folder = root; ; folder = dirname(folder)) {
+    for (const name of OPENCODE_WORKSPACE_SETTINGS) {
+      const path = join(folder, name);
+      // relative() ignores letter case on Windows.
+      if (relative(installed, path) === "" && !insideInstalled) continue;
+      try {
+        lstatSync(path);
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code === "ENOENT") continue;
+      }
+      throw new Error(
+        `dohc did not start ${agentName}. OpenCode would load \`${folder === root ? name : path}\` and the plugins it names. Move it to use OpenCode here.`,
+      );
+    }
+    if (dirname(folder) === folder) return;
+  }
+}
+
+// A relative OpenCode config or data path would be read from the workspace.
+function withoutRelativeOpenCodeConfig(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
+  const kept = { ...env };
+  // Windows reads a variable's name in any case.
+  for (const key of Object.keys(kept))
+    if (
+      /^(OPENCODE_CONFIG|OPENCODE_CONFIG_DIR|XDG_CONFIG_HOME|XDG_DATA_HOME)$/iu.test(key) &&
+      kept[key] &&
+      !isAbsolute(kept[key])
+    )
+      delete kept[key];
+  return kept;
 }
 
 export interface ChatRunnerProcessOptions {
@@ -507,13 +659,29 @@ export function createChatRunnerProcess(
       isPackaged: options.isPackaged(),
       resourcesPath: options.resourcesPath?.(),
     });
-    const env = runnerEnvironment({
+    const shared = runnerEnvironment({
       cliBin,
       threadId: input.threadId,
       runId: input.runId,
       runSecret: input.runSecret,
       profile: input.profile,
     });
+    const server = {
+      dohcTools: input.dohcTools,
+      cliBin,
+      platform,
+      rootPath: input.rootPath,
+      stateDir: options.stateDir(),
+    };
+    const shell = input.shell === true;
+    const openCode = input.profile?.tool === "opencode";
+    if (openCode) refuseOpenCodeSettings(input.rootPath, input.agentName);
+    let env = openCode
+      ? {
+          ...withoutRelativeOpenCodeConfig(shared),
+          ...openCodeRunEnvironment({ ...server, shell }),
+        }
+      : shared;
     // An npm-installed Codex starts behind cmd.exe, which can't carry double quotes.
     const codexBehindCmd =
       input.profile?.tool === "codex" &&
@@ -526,30 +694,24 @@ export function createChatRunnerProcess(
           ? options.codexConfigFiles()
           : codexConfigFiles(process.env, platform)
         : null;
-    const runArguments = input.profile
-      ? [
-          ...replyServerArguments({
-            tool: input.profile.tool,
-            dohcTools: input.dohcTools,
-            cliBin,
-            platform,
-            rootPath: input.rootPath,
-            stateDir: options.stateDir(),
-            logPath: input.logPath,
-          }),
-          ...(input.profile.tool === "codex"
-            ? codexRunConfig({
-                rootPath: input.rootPath,
-                runId: input.runId,
-                platform,
-                files: codexFiles,
-                behindCmd: codexBehindCmd,
-                readOnly,
-                replyOnly: input.dohcTools === "reply",
-              })
-            : []),
-        ]
-      : [];
+    const tool = input.profile?.tool;
+    const runArguments =
+      tool === "claude" || tool === "codex"
+        ? [
+            ...replyServerArguments({ ...server, tool, logPath: input.logPath }),
+            ...(tool === "codex"
+              ? codexRunConfig({
+                  rootPath: input.rootPath,
+                  runId: input.runId,
+                  platform,
+                  files: codexFiles,
+                  behindCmd: codexBehindCmd,
+                  readOnly,
+                  replyOnly: input.dohcTools === "reply",
+                })
+              : []),
+          ]
+        : [];
     const commandParts = input.profile
       ? [
           input.profile.executable,
@@ -557,7 +719,7 @@ export function createChatRunnerProcess(
             input.profile,
             runArguments,
             readOnly,
-            input.shell === true,
+            shell,
             readOnly ? undefined : input.memory,
           ),
         ]
@@ -606,6 +768,24 @@ export function createChatRunnerProcess(
       }
       await checkCodexServers(executable, runArguments, env, input.rootPath);
     }
+    if (readOnly && openCode) {
+      const others = Object.keys(await openCodeServers(executable, env, input.rootPath)).filter(
+        (name) => name !== OPENCODE_RUN_NAME,
+      );
+      env = { ...env, ...openCodeRunEnvironment({ ...server, shell, others }) };
+      // An organization's settings load after dohc's and can turn a server back on.
+      const on = others.length
+        ? Object.entries(await openCodeServers(executable, env, input.rootPath)).find(
+            ([name, entry]) =>
+              name !== OPENCODE_RUN_NAME &&
+              (entry as { enabled?: unknown } | null)?.enabled !== false,
+          )
+        : undefined;
+      if (on)
+        throw new Error(
+          `OpenCode would also start \`${on[0]}\`, so dohc did not start it. Your organization's OpenCode settings keep it on.`,
+        );
+    }
     try {
       const runtime: ReplyRuntimeAvailability =
         bundledNode !== null
@@ -614,6 +794,9 @@ export function createChatRunnerProcess(
       writeFileSync(`${input.logPath}.node`, `${JSON.stringify(runtime)}\n`, { mode: 0o600 });
     } catch {}
     input.assertMayStart();
+    // Again, as close to the start as dohc can: sync may have added one since.
+    // OpenCode reads them a moment later, so a narrow gap remains.
+    if (openCode) refuseOpenCodeSettings(input.rootPath, input.agentName);
     const child = spawnRunner(resolved.command, resolved.args, {
       cwd: input.rootPath,
       env,
@@ -667,6 +850,40 @@ export function createChatRunnerProcess(
         `Codex would also start ${others.map((name) => `\`${name}\``).join(", ")}, so dohc did not start it. dohc turns off only the MCP servers named in your Codex config.toml.`,
       );
     }
+  }
+
+  // The person's own MCP servers in OpenCode's settings for the run, which a
+  // reply-only run turns off by name, as OpenCode has no other way.
+  async function openCodeServers(
+    executable: string,
+    env: NodeJS.ProcessEnv,
+    rootPath: string,
+  ): Promise<Record<string, unknown>> {
+    const check = resolveSpawnCommand(executable, ["debug", "config"], {
+      env,
+      platform,
+      cwd: rootPath,
+    });
+    let servers: unknown;
+    try {
+      const stdout = await (options.runCodexCheck ?? codexCheckWithTimeout(CODEX_CHECK_TIMEOUT_MS))(
+        check.command,
+        check.args,
+        {
+          cwd: rootPath,
+          env,
+          ...(check.windowsVerbatimArguments ? { windowsVerbatimArguments: true } : {}),
+        },
+      );
+      servers = (JSON.parse(stdout) as { mcp?: unknown }).mcp ?? {};
+    } catch {
+      throw new Error(
+        "OpenCode could not read its settings, so dohc did not start it. Run `opencode debug config` to see why.",
+      );
+    }
+    if (typeof servers !== "object" || servers === null)
+      throw new Error("OpenCode did not list its MCP servers, so dohc did not start it.");
+    return servers as Record<string, unknown>;
   }
 
   function signalOwnedProcess(processHandle: RunnerProcess, signal: NodeJS.Signals): void {

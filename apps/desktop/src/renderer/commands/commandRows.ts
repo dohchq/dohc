@@ -292,7 +292,7 @@ export const COMMAND_ROWS = {
     availability: "always",
     group: "Settings & app",
     icon: "agent",
-    keywords: ["prefs", "preferences", "mcp", "ai", "claude", "codex"],
+    keywords: ["prefs", "preferences", "mcp", "ai", "claude", "codex", "opencode"],
   },
   "check-updates": {
     label: "Check for updates",

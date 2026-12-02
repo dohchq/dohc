@@ -1108,7 +1108,10 @@ describe("chatDispatchService", () => {
         ? call.args.slice(at, at + 1)
         : call.args.slice(at, at + 2);
     };
-    const memoryFixture = (options: FixtureOptions = {}, tool: "claude" | "codex" = "claude") =>
+    const memoryFixture = (
+      options: FixtureOptions = {},
+      tool: "claude" | "codex" | "opencode" = "claude",
+    ) =>
       createFixture({
         ...options,
         runner: {
@@ -1341,6 +1344,60 @@ describe("chatDispatchService", () => {
       expect(codexFlags(second.call)).toEqual([]);
     });
 
+    it("resumes the session OpenCode named in its first run, and starts a new one once OpenCode has lost it", async () => {
+      const fixture = await memoryFixture({}, "opencode");
+      await activate(fixture);
+      const sessionFlag = (call: SpawnCall) => {
+        const at = call.args.indexOf("--session");
+        return at === -1 ? [] : call.args.slice(at, at + 2);
+      };
+      const first = await answer(fixture, "Plan the trip.");
+      expect(sessionFlag(first.call)).toEqual([]);
+      const session = "ses_0123456789abcdefghijABCDEF";
+      // The run's log starts with OpenCode's first JSON event, which names its session.
+      await writeFile(
+        join(fixture.stateRoot, "run-logs", `${first.run.run.runId}.log`),
+        `${JSON.stringify({ type: "step_start", timestamp: 1, sessionID: session, part: {} })}\n`,
+      );
+      await end(fixture, first.call, 0);
+      const second = await answer(fixture, "Pack the bags.", false);
+      expect(sessionFlag(second.call)).toEqual(["--session", session]);
+      await writeFile(
+        join(fixture.stateRoot, "run-logs", `${second.run.run.runId}.log`),
+        "Error: Session not found\n",
+      );
+      await end(fixture, second.call, 1);
+      await vi.waitFor(async () =>
+        expect(
+          (await fixture.service.dispatchStateForThread(WORKSPACE_ID, second.asked.threadId))
+            .failedRun?.words,
+        ).toBe(
+          "Nova did not reply. Its thread in this workspace was gone, so it starts a new one. Try again.",
+        ),
+      );
+      const third = await answer(fixture, "Book the hotel.", false);
+      expect(sessionFlag(third.call)).toEqual([]);
+    });
+
+    it("keeps an OpenCode session whose run said Session not found after it had started", async () => {
+      const fixture = await memoryFixture({}, "opencode");
+      await activate(fixture);
+      const first = await answer(fixture, "Plan the trip.");
+      const session = "ses_0123456789abcdefghijABCDEF";
+      const started = `${JSON.stringify({ type: "step_start", timestamp: 1, sessionID: session, part: {} })}\n`;
+      await writeFile(join(fixture.stateRoot, "run-logs", `${first.run.run.runId}.log`), started);
+      await end(fixture, first.call, 0);
+      const second = await answer(fixture, "Pack the bags.", false);
+      // A tool's output can say the words too, once the session is running.
+      await writeFile(
+        join(fixture.stateRoot, "run-logs", `${second.run.run.runId}.log`),
+        `${started}Session not found\n`,
+      );
+      await end(fixture, second.call, 1);
+      const third = await answer(fixture, "Book the hotel.", false);
+      expect(third.call.args.slice(-2)).toEqual(["--session", session]);
+    });
+
     it("starts fresh, once, when Claude Code no longer has the session", async () => {
       const fixture = await memoryFixture();
       await activate(fixture);
@@ -1405,7 +1462,7 @@ describe("chatDispatchService", () => {
       expect(fixture.readDispatch(wake.message.id, wake.thread.id)).toMatchObject({
         state: "failed",
         failureReason:
-          "runner failed to start: an automation can start only an agent that uses Claude Code or Codex",
+          "runner failed to start: an automation can start only an agent that uses Claude Code, Codex, or OpenCode",
       }),
     );
     expect(fixture.spawnCalls).toEqual([]);

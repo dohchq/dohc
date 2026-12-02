@@ -30,6 +30,66 @@ describe("agent launch profiles", () => {
     }
     expect(supportsAgentProfile("codex", "0.155.1")).toBe(true);
     expect(supportsAgentProfile("opencode", "1.18.31")).toBe(false);
+    expect(supportsAgentProfile("opencode", "1.19.5")).toBe(false);
+    expect(supportsAgentProfile("opencode", "1.19.6")).toBe(true);
+    expect(supportsAgentProfile("opencode", null)).toBe(false);
+  });
+  it("runs OpenCode as dohc's own agent, and continues an OpenCode session by its id", () => {
+    const own = ["--model", "anthropic/claude-sonnet-5-5"];
+    const profile: AgentLaunchProfile = {
+      tool: "opencode",
+      executable: "/usr/local/bin/opencode",
+      arguments: own,
+    };
+    const session = "ses_0123456789abcdefghijABCDEF";
+    const tail = ["--format", "json", "--agent", "dohc-run"];
+    expect(agentProfileArguments(profile)).toEqual(["run", ...own, ...tail]);
+    // A reply-only run leaves the person's own flags out.
+    expect(agentProfileArguments(profile, [], true)).toEqual(["run", ...tail]);
+    expect(
+      agentProfileArguments(profile, [], false, false, { sessionId: session, resume: false }),
+    ).toEqual(["run", ...own, ...tail]);
+    expect(
+      agentProfileArguments(profile, [], false, false, { sessionId: session, resume: true }),
+    ).toEqual(["run", ...own, ...tail, "--session", session]);
+    expect(AgentLaunch.parse(profile)).toEqual(profile);
+  });
+  it("lets an OpenCode agent's own flags choose only its model", () => {
+    for (const flags of [
+      ["--model", "openai/gpt-5"],
+      ["-m", "openai/gpt-5", "--variant", "high", "--thinking"],
+      ["--model=openai/gpt-5", "--variant=high"],
+    ])
+      expect(ownFlagsProblem({ tool: "opencode", arguments: flags })).toBeNull();
+    // yargs keeps a repeated flag as a list, so a later --agent of dohc's would not win.
+    for (const flags of [
+      ["--agent", "build"],
+      ["-m", "--agent", "build"],
+      ["--model", "x", "--dangerously-skip-permissions"],
+      ["--session=ses_0123456789abcdefghijABCDEF"],
+      ["--format", "default"],
+      ["--modelx", "y"],
+    ])
+      expect(ownFlagsProblem({ tool: "opencode", arguments: flags })).toBe(
+        "Its flags can only be --model, --variant, and --thinking.",
+      );
+    expect(ownFlagsProblem({ tool: "opencode", arguments: ["--thinking", "--model"] })).toBe(
+      "Its last flag needs a value after it.",
+    );
+    for (const flags of [
+      ["--model", "a/b", "--model", "c/d"],
+      ["-m", "a/b", "--model=c/d"],
+    ])
+      expect(ownFlagsProblem({ tool: "opencode", arguments: flags })).toBe(
+        "Each of its flags can appear only once.",
+      );
+    expect(
+      AgentLaunchProfile.safeParse({
+        tool: "opencode",
+        executable: "/bin/opencode",
+        arguments: ["--agent", "build"],
+      }).success,
+    ).toBe(false);
   });
   it("uses stdin, the run's own sandbox, no Git requirement, and no persistent Codex session", () => {
     const profile = { tool: "codex", executable: "C:\\Program Files\\Codex\\codex.exe" } as const;
@@ -461,6 +521,9 @@ describe("a typed command", () => {
     );
     expect(launchCommandHint({ tool: "codex", executable: "/bin/codex" })).toBe(
       "dohc adds its reply tool and sandbox. The conversation arrives through stdin. Flags you add apply only to runs you start, and can change what dohc adds.",
+    );
+    expect(launchCommandHint({ tool: "opencode", executable: "/bin/opencode" })).toBe(
+      "dohc adds its reply tool and permissions. The conversation arrives through stdin. Flags you add apply only to runs you start.",
     );
     expect(launchCommandHint({ command: "node agent.mjs" })).toBe(
       "dohc runs this command as typed. The conversation arrives through stdin.",

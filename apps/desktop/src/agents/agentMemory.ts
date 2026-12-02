@@ -3,12 +3,13 @@ import { mkdir, readFile, rename } from "node:fs/promises";
 import { dirname } from "node:path";
 import { z } from "zod";
 import { atomicWriteFile, type DurableFileOperations } from "../atomicReplaceFile";
+import { ToolSessionId, type ProfileTool } from "./agentToolCatalog";
 
 const Memory = z.object({
   workspaceId: z.string(),
   agentId: z.string(),
   memoryId: z.string(),
-  sessionId: z.uuid(),
+  sessionId: ToolSessionId,
   given: z.array(z.string()),
   busy: z.string().optional(),
   // The person picked this session in Settings, so its first message resumes it.
@@ -23,7 +24,7 @@ type Memory = z.infer<typeof Memory>;
  */
 export function agentMemoryId(
   memory: string | undefined,
-  profile: { tool: "claude" | "codex"; arguments?: readonly string[] },
+  profile: { tool: ProfileTool; arguments?: readonly string[] },
   rootPath: string,
 ): string {
   return profile.tool === "codex"
@@ -39,7 +40,7 @@ export interface MemoryTurn {
 }
 
 /**
- * Each agent's Claude Code or Codex session per workspace, kept only on this computer.
+ * Each agent's Claude Code, Codex, or OpenCode session per workspace, kept only on this computer.
  * A new `memory` id in the agent's settings starts a new session.
  */
 export interface AgentMemory {

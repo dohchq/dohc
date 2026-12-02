@@ -12,9 +12,23 @@ const CLAUDE_PATH_FLAGS = new Set([
   "--debug-file",
 ]);
 
+// The tools dohc starts with its own flags.
+export const PROFILE_TOOLS = ["claude", "codex", "opencode"] as const;
+export type ProfileTool = (typeof PROFILE_TOOLS)[number];
+
+// The only flags of the person's own an OpenCode run takes. OpenCode keeps
+// every copy of a repeated flag, so one that dohc sets too would break the run.
+const OPENCODE_OWN_FLAG = /^(-m|--model|--variant|--thinking)(=|$)/u;
+// A tool's own id for a conversation: a UUID in Claude Code and Codex, and
+// `ses_` and 26 letters and digits in OpenCode.
+export const ToolSessionId = z.union([z.uuid(), z.string().regex(/^ses_[0-9A-Za-z]{26}$/u)]);
+// The name of the MCP server and the agent an OpenCode run gets. A person's
+// own `dohc` server, from adding dohc to OpenCode, keeps its name.
+export const OPENCODE_RUN_NAME = "dohc-run";
+
 export const AgentLaunchProfile = z
   .object({
-    tool: z.enum(["claude", "codex"]),
+    tool: z.enum(PROFILE_TOOLS),
     executable: z
       .string()
       .min(1)
@@ -48,6 +62,19 @@ export function ownFlagsProblem(profile: {
   if (flags.includes("--")) return "Its flags cannot include a bare --.";
   if (profile.tool === "claude" && CLAUDE_PATH_FLAGS.has(flags.at(-1) ?? ""))
     return "Its last flag needs a file or folder after it.";
+  if (
+    profile.tool === "opencode" &&
+    flags.some((flag) => flag.startsWith("-") && !OPENCODE_OWN_FLAG.test(flag))
+  )
+    return "Its flags can only be --model, --variant, and --thinking.";
+  if (profile.tool === "opencode" && /^(-m|--model|--variant)$/u.test(flags.at(-1) ?? ""))
+    return "Its last flag needs a value after it.";
+  // OpenCode reads a repeated flag as a list, and a run then fails.
+  const names = flags
+    .filter((flag) => flag.startsWith("-"))
+    .map((flag) => flag.split("=")[0]!.replace(/^-m$/u, "--model"));
+  if (profile.tool === "opencode" && new Set(names).size < names.length)
+    return "Each of its flags can appear only once.";
   return null;
 }
 
@@ -96,6 +123,19 @@ export function launchFromCommand(
   return profile.success ? profile.data : { command: trimmed };
 }
 
+/** Why a typed command that starts the tool's own program can't keep its profile, or null. */
+export function commandFlagsProblem(command: string, current?: AgentLaunchProfile): string | null {
+  if (!current) return null;
+  try {
+    const [executable, ...flags] = tokenizeRunnerCommand(command.trim());
+    return executable === current.executable
+      ? ownFlagsProblem({ tool: current.tool, arguments: flags })
+      : null;
+  } catch {
+    return null;
+  }
+}
+
 const OWN_FLAGS_HINT = "Flags you add apply only to runs you start, and can change what dohc adds.";
 
 /** The line under a command field: what dohc adds when it starts the command. */
@@ -103,9 +143,11 @@ export function launchCommandHint(launch: AgentLaunch | null): string {
   const tool = launch ? launchProfile(launch)?.tool : undefined;
   return tool === "claude"
     ? `dohc adds its reply tool. The conversation arrives through stdin. ${OWN_FLAGS_HINT}`
-    : tool === "codex"
-      ? `dohc adds its reply tool and sandbox. The conversation arrives through stdin. ${OWN_FLAGS_HINT}`
-      : "dohc runs this command as typed. The conversation arrives through stdin.";
+    : tool === "opencode"
+      ? "dohc adds its reply tool and permissions. The conversation arrives through stdin. Flags you add apply only to runs you start."
+      : tool === "codex"
+        ? `dohc adds its reply tool and sandbox. The conversation arrives through stdin. ${OWN_FLAGS_HINT}`
+        : "dohc runs this command as typed. The conversation arrives through stdin.";
 }
 export type AgentToolId = "claude" | "codex" | "opencode" | "cursor";
 
@@ -114,21 +156,22 @@ export type AgentToolId = "claude" | "codex" | "opencode" | "cursor";
 export const AGENTS_RESTRICTED_MESSAGE =
   "In Restricted Mode, dohc does not start agents in this workspace.";
 
-// The oldest Claude Code dohc starts. dohc checks it in Settings and again
-// before each run.
-export const CLAUDE_MIN_VERSION = "2.1.316";
+// The oldest Claude Code and OpenCode dohc starts. dohc checks it in Settings
+// and again before each run. OpenCode's is the one whose settings and
+// permissions dohc's runs were checked against.
+export const MIN_VERSIONS: Partial<Record<AgentToolId, string>> = {
+  claude: "2.1.316",
+  opencode: "1.19.6",
+};
 
 export function supportsAgentProfile(tool: AgentToolId, version: string | null): boolean {
   if (tool === "codex") return version !== null;
-  if (tool !== "claude" || !version) return false;
+  const least = MIN_VERSIONS[tool];
+  if (!least || !version) return false;
   const match = /^(\d+)\.(\d+)\.(\d+)$/u.exec(version);
   if (!match) return false;
   const [major, minor, patch] = match.slice(1).map(Number) as [number, number, number];
-  const [minMajor, minMinor, minPatch] = CLAUDE_MIN_VERSION.split(".").map(Number) as [
-    number,
-    number,
-    number,
-  ];
+  const [minMajor, minMinor, minPatch] = least.split(".").map(Number) as [number, number, number];
   return major !== minMajor
     ? major > minMajor
     : minor !== minMinor
@@ -157,7 +200,8 @@ export const AGENT_TOOLS = [
     name: "OpenCode",
     command: "opencode",
     authArgs: ["auth", "list", "--pure"],
-    permissions: "Not supported in dohc yet",
+    permissions:
+      "Edits workspace files and uses dohc's tools without asking. Commands follow the Commands setting. Other actions are refused.",
   },
   {
     id: "cursor",
@@ -219,6 +263,19 @@ export function agentProfileArguments(
         "Edit(/.dohc/**)",
         "Edit(/.codex/**)",
       ];
+  // An OpenCode run gets its server and rules through its environment
+  // (chatRunnerProcess.ts). Each event it prints names its session.
+  if (profile.tool === "opencode")
+    return [
+      "run",
+      ...own,
+      "--format",
+      "json",
+      "--agent",
+      OPENCODE_RUN_NAME,
+      ...(memory?.resume ? ["--session", memory.sessionId] : []),
+      ...runArguments,
+    ];
   // Codex prints events with --json. Its other output repeats the prompt, the whole thread, into the run log.
   return profile.tool === "claude"
     ? [

@@ -93,6 +93,7 @@ export const SETTINGS_SECTIONS = [
       "mcp",
       "claude",
       "codex",
+      "opencode",
       "server",
       "runner",
       "dispatch",

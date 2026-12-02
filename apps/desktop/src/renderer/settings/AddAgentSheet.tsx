@@ -6,7 +6,12 @@ import {
 } from "@dohc/workspace-contracts/chat-identity-values";
 import type { AgentHue } from "@dohc/workspace-contracts/agent-hues";
 import type { ActorPresentation, T3CodeModelChoice } from "../../ipc/bridgeContract";
-import { AGENT_TOOLS, type AgentLaunch } from "../../agents/agentToolCatalog";
+import {
+  AGENT_TOOLS,
+  PROFILE_TOOLS,
+  type AgentLaunch,
+  type ProfileTool,
+} from "../../agents/agentToolCatalog";
 import {
   agentHandle,
   agentNameTaken,
@@ -35,7 +40,7 @@ const TILE_STATE: Record<ToolTileState["status"], { text: string; tone: Readines
   "not-found": { text: "Not found", tone: "unknown" },
 };
 
-export type RunsWith = "claude" | "codex" | "t3-code" | "mcp" | "link";
+export type RunsWith = ProfileTool | "t3-code" | "mcp" | "link";
 
 /**
  * The Agent link choice: none without a server account; while dohc reads the
@@ -57,7 +62,7 @@ export type NewAgent = {
   // The agent's own thread in its tool. dohc forwards to it and never starts it.
   thread?: AgentThread;
   startThread?: { projectId: string; requestId: string; model?: T3CodeModelChoice };
-  // A Claude Code or Codex agent keeps its thread in each workspace under this
+  // A Claude Code, Codex, or OpenCode agent keeps its thread in each workspace under this
   // id, and continues `toolThread` in this one, or starts one with its next message.
   memory?: string;
   toolThread?: string;
@@ -158,10 +163,11 @@ export function agentLinkCloudWarning(linkUrl: string): string | null {
   return null;
 }
 
-const HAS_SETUP: ReadonlySet<RunsWith> = new Set(["claude", "codex", "t3-code", "mcp", "link"]);
+const HAS_SETUP: ReadonlySet<RunsWith> = new Set([...PROFILE_TOOLS, "t3-code", "mcp", "link"]);
+const isProfileTool = (choice: RunsWith | null): choice is ProfileTool =>
+  (PROFILE_TOOLS as readonly (RunsWith | null)[]).includes(choice);
 const RUNS_WITH_LINE: Partial<Record<RunsWith, string>> = {
-  claude: baseName("claude"),
-  codex: baseName("codex"),
+  ...Object.fromEntries(PROFILE_TOOLS.map((tool) => [tool, baseName(tool)])),
   "t3-code": T3_CODE,
   mcp: "Another agent, through MCP",
 };
@@ -176,7 +182,7 @@ export function AddAgentSheet(props: {
   workspaceId: string;
   agents: DesktopUserSettings["agents"];
   // Each tool's readiness, or null while dohc looks or when it could not.
-  toolState: (tool: "claude" | "codex") => ToolTileState | null;
+  toolState: (tool: ProfileTool) => ToolTileState | null;
   detectionFailed: boolean;
   hue: AgentHue;
   mcpConfig: (agentId: string) => string | null;
@@ -192,7 +198,7 @@ export function AddAgentSheet(props: {
   onAdd: (agent: NewAgent) => void;
   onCancel: () => void;
 }) {
-  const tools = ["claude", "codex"] as const;
+  const tools = PROFILE_TOOLS;
   const looking = !props.detectionFailed && tools.some((tool) => props.toolState(tool) === null);
   const readyTool = tools.find((tool) => props.toolState(tool)?.status === "ready");
   const [typed, setTyped] = useState<string | null>(null);
@@ -265,7 +271,7 @@ export function AddAgentSheet(props: {
     setThreadMissing(false);
   }, []);
   const startIds = useRef(new Map<string, string>());
-  // A Claude Code or Codex conversation to continue, or null for a new thread.
+  // A Claude Code, Codex, or OpenCode conversation to continue, or null for a new thread.
   // Kept with its tool, so another tool's choice never carries over.
   const [pickedThread, setPickedThread] = useState<{
     tool: RunsWith;
@@ -273,8 +279,7 @@ export function AddAgentSheet(props: {
   } | null>(null);
   const toolThread = pickedThread?.tool === choice ? pickedThread.thread : null;
   const [memory] = useState(() => crypto.randomUUID());
-  const named =
-    choice === "t3-code" ? thread : choice === "claude" || choice === "codex" ? toolThread : null;
+  const named = choice === "t3-code" ? thread : isProfileTool(choice) ? toolThread : null;
   const threadName = named?.title.trim().slice(0, MAX_PREFERRED_NAME_LENGTH).trim() ?? "";
   const name =
     typed ??
@@ -286,7 +291,7 @@ export function AddAgentSheet(props: {
   const error = problem === "Another agent has this name." || shownError ? problem : null;
   const handle = problem ? "" : agentHandle(name.trim());
   const config = choice === "mcp" ? props.mcpConfig(props.mcpAgentId) : null;
-  const tool = choice === "claude" || choice === "codex" ? choice : null;
+  const tool = isProfileTool(choice) ? choice : null;
   const state = tool ? props.toolState(tool) : null;
   const link = props.agentLink;
   const cloudWarning =
