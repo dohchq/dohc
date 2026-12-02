@@ -2708,6 +2708,93 @@ it("publishes a two-Collection app to the workspace's members, and refuses one t
   expect(await refused.text()).toMatch(/only on a link/);
 });
 
+it("tells the owner what a workspace app gives each member now, and no one else", async () => {
+  const { f, multiCandidate } = await multiCollectionFixture();
+  f.storage.inviteWorkspaceMember({
+    workspaceId: "w",
+    actorUserId: "owner",
+    workspaceName: "Team",
+    email: "ana@dohc.test",
+    recipientUserId: "ana",
+    newMemberId: () => "ana-entry",
+    newGrantId: () => "ana-grant",
+    newShareId: () => "members",
+    nowMs: 5,
+  });
+  const app = (await (
+    await f.http("w/app-publications", { audience: "workspace", candidate: multiCandidate })
+  ).json()) as { publicationId: string; authorityRevision: number };
+  const path = `w/app-publications/${app.publicationId}/readiness`;
+  const readiness = async (query = "") => {
+    const answer = await f.http(`${path}${query}`);
+    expect(answer.status).toBe(200);
+    return answer.json();
+  };
+  const ana = (operations: [string[], string[]], extra: object = {}) => ({
+    memberId: "ana-entry",
+    name: null,
+    ...extra,
+    collections: [
+      { datasetId: id(1), access: "comment", operations: operations[0] },
+      { datasetId: id(101), access: "comment", operations: operations[1] },
+    ],
+  });
+  const states = (state: string) => [
+    { datasetId: id(1), alias: "expenses", name: "Requests", state },
+    { datasetId: id(101), alias: "workouts", name: "Workouts", state },
+  ];
+
+  expect(await readiness()).toMatchObject({
+    state: "active",
+    collections: states("unbound"),
+    members: [ana([[], []], { opens: false, reason: "app-unavailable" })],
+  });
+  expect(
+    (
+      await f.http(`w/app-publications/${app.publicationId}/backend/activate`, {
+        authorityRevision: app.authorityRevision,
+      })
+    ).status,
+  ).toBe(200);
+  expect(await readiness()).toMatchObject({
+    collections: states("ready"),
+    members: [ana([[], []], { opens: true })],
+  });
+  expect(
+    (
+      await f.http(`w/datasets/${id(1)}/grants`, {
+        defaults: {
+          view: [],
+          comment: [id(6)],
+          edit: [id(5), id(6)],
+          revision: 1,
+          revisionSha256: revision.revisionSha256,
+        },
+      })
+    ).status,
+  ).toBe(200);
+  expect((await readiness("?memberId=ana-entry")).members).toEqual([
+    ana([["read"], []], { opens: true }),
+  ]);
+
+  expect((await readiness("?memberId=nobody")).members).toEqual([]);
+  expect((await f.http(`${path}?other=1`)).status).toBe(400);
+  expect((await f.http(path, {})).status).toBe(405);
+  expect((await f.http(path, undefined, { authorization: "Bearer helper" })).status).toBe(404);
+
+  expect(
+    (
+      await f.http(`w/app-publications/${app.publicationId}/withdraw`, {
+        expectedAuthorityRevision: app.authorityRevision,
+      })
+    ).status,
+  ).toBe(200);
+  expect(await readiness()).toMatchObject({
+    state: "withdrawn",
+    members: [ana([[], []], { opens: false, reason: "app-unavailable" })],
+  });
+});
+
 it("publishes, activates, invokes, withdraws, and deletes a two-Collection link app", async () => {
   const { f, multiCandidate, basePub } = await multiCollectionFixture();
   const owner = basePub.owner as { shareId: string; grantId: string; generation: number };

@@ -490,6 +490,8 @@ export function parseRoute(request: Pick<Request, "url">): SyncRelayRoute {
       return { route: "owner-app-publication", workspaceId, publicationId, action: "read" };
     if (parts.length === 5 && parts[4] === "withdraw")
       return { route: "owner-app-publication", workspaceId, publicationId, action: "withdraw" };
+    if (parts.length === 5 && parts[4] === "readiness")
+      return { route: "owner-app-publication", workspaceId, publicationId, action: "readiness" };
     if (parts.length === 5 && parts[4] === "reactivate")
       return { route: "owner-app-publication", workspaceId, publicationId, action: "reactivate" };
     if (parts.length === 5 && parts[4] === "collection-approval")

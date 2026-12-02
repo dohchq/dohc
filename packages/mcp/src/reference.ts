@@ -103,6 +103,7 @@ export const DATASET_RESULTS: Record<DatasetAction, DatasetKind[]> = {
 // localOwnerAppPublication.ts answer with.
 export const APP_RESULTS: Record<AppAction, AppKind[]> = {
   verifyFrontend: ["frontendVerified"],
+  readiness: ["readiness"],
   createLink: ["linkCreated", "urlUnavailable"],
   personalFolder: ["personalFolder"],
   listLocal: ["localListed"],

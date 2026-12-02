@@ -181,6 +181,7 @@ import {
   localOwnerCliCaller,
 } from "./ipc/localOwnerAppPublication";
 import { verifyLocalAppFrontend } from "./workspaces/appFrontendVerifier";
+import { loadServedWorkspaceApp } from "./workspaces/servedWorkspaceApp";
 import { runAppFrontendBrowserVerification } from "./window/appFrontendVerifyBrowser";
 import {
   adoptLocalDatasetStore,
@@ -12256,6 +12257,29 @@ function registerIpcHandlers(): void {
           (await localDatasetHostFor(workspace, operation.signal)).apps.verificationPublication(
             publicationId,
           ),
+        hasLocalPublication: async (publicationId) =>
+          (await localDatasetHostFor(workspace, operation.signal)).apps.has(publicationId),
+        workspacePublication: async (publicationId, memberId) => {
+          const remote = await remoteForWorkspace(workspace);
+          return loadServedWorkspaceApp({
+            workspaceId: workspace.workspaceId,
+            ownerUserId: remote.credentials.userId,
+            publicationId,
+            memberId,
+            relayJson: (path) =>
+              relayShareJsonWithCredentials(remote.credentials, path, {
+                signal: operation.signal,
+              }),
+            relayBytes: async (path) => {
+              const response = await relayShareResponseWithCredentials(remote.credentials, path, {
+                signal: operation.signal,
+              });
+              if (!response.ok)
+                throw new Error(`dohc could not download this app's files (${response.status}).`);
+              return new Uint8Array(await response.arrayBuffer());
+            },
+          });
+        },
         runBrowser: runAppFrontendBrowserVerification,
       }),
   });

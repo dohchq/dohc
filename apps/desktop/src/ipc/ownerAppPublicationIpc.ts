@@ -11,6 +11,7 @@ import {
   APP_PUBLICATION_MAX_REQUEST_BYTES,
 } from "@dohc/security-contract/app-publication";
 import { createHash, randomUUID } from "node:crypto";
+import { AppReadiness } from "@dohc/cli/app-publication";
 import { CHANNELS } from "./channels";
 import { localOwnerCliCaller } from "./localOwnerAppPublication";
 import { isShareablePath } from "@dohc/security-contract/share-selector";
@@ -545,6 +546,23 @@ export function createOwnerAppPublicationHandler<
         )
           throw new Error("The publication list belongs to another app.");
         return result;
+      }
+      if (input.action === "readiness") {
+        const query = input.memberId ? `?${new URLSearchParams({ memberId: input.memberId })}` : "";
+        const parsed = AppReadiness.safeParse(
+          await session.run(() =>
+            dependencies.relayJson(
+              remote.credentials,
+              `/sync/${encodeURIComponent(input.workspaceId)}/app-publications/${input.publicationId}/readiness${query}`,
+              { signal: operation.signal },
+            ),
+          ),
+        );
+        if (!parsed.success || parsed.data.publicationId !== input.publicationId)
+          throw new Error(
+            "dohc could not read this app's readiness. dohc or the server needs an update.",
+          );
+        return parsed.data;
       }
       if (input.action === "withdraw") {
         const raw = await session.run(() =>

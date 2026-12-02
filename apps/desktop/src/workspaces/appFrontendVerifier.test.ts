@@ -12,7 +12,13 @@ import {
   unmatchedExpectations,
   type AppFrontendBrowserVerifyInput,
 } from "../window/appFrontendVerifyBrowser";
-import { createDiagnosticScrubber, verifyLocalAppFrontend } from "./appFrontendVerifier";
+import type { AppReadiness } from "@dohc/cli/app-publication";
+import {
+  createDiagnosticScrubber,
+  verifyLocalAppFrontend,
+  type VerifyLocalAppFrontendDeps,
+} from "./appFrontendVerifier";
+import { prepareLocalAppPublication } from "./ownerAppPublication";
 import { compileClosedApp } from "./closedAppCompiler";
 
 const sha = (value: string | Uint8Array) => createHash("sha256").update(value).digest("hex");
@@ -251,6 +257,8 @@ describe("verifyLocalAppFrontend", () => {
         operationSource: WORKSHOP_BACKEND,
         active: true,
       }),
+      hasLocalPublication: async () => true,
+      workspacePublication: vi.fn(),
       verificationPublication: vi.fn(),
       runBrowser,
     });
@@ -480,6 +488,8 @@ describe("verifyLocalAppFrontend", () => {
                 operationSource: notesBackend,
                 active: true,
               },
+        hasLocalPublication: async () => true,
+        workspacePublication: vi.fn(),
         verificationPublication: vi.fn(),
         runBrowser: async (browserInput) => {
           const started = await browserInput.startSession();
@@ -615,6 +625,8 @@ describe("verifyLocalAppFrontend", () => {
           operationSource: WORKSHOP_BACKEND,
           active: true,
         }),
+        hasLocalPublication: async () => true,
+        workspacePublication: vi.fn(),
         verificationPublication: vi.fn(),
         runBrowser: async (browserInput: AppFrontendBrowserVerifyInput) => {
           const started = await browserInput.startSession();
@@ -730,6 +742,172 @@ describe("verifyLocalAppFrontend", () => {
     expect(result.target).toMatchObject({ kind: "candidate", appRoot: "apps/booking" });
   });
 
+  it("verifies a workspace app's served bundle as one member, and stops when members cannot open it", async () => {
+    const controller = new AbortController();
+    const files: Record<string, string> = {
+      "workshop/dataset.json": JSON.stringify(WORKSHOP_DEF),
+      "apps/booking/app.publish.json": JSON.stringify({
+        version: 1,
+        entryPath: "index.html",
+        inputs: ["index.html", "app.js"],
+        packageMap: {},
+        dataset: {
+          kind: "dataset",
+          datasetPath: "workshop/dataset.json",
+          revision: 1,
+          revisionSha256: WORKSHOP_REVISION.revisionSha256,
+          operationIds: [BOOK_OP_ID, LIST_OP_ID],
+        },
+      }),
+      "apps/booking/index.html": '<!doctype html><script type="module" src="./app.js"></script>',
+      "apps/booking/app.js": "console.log('ready');",
+    };
+    const approvedArtifacts = async () => ({
+      revision: WORKSHOP_REVISION,
+      schemaSql: WORKSHOP_SCHEMA,
+      operationSource: WORKSHOP_BACKEND,
+      active: true,
+    });
+    const served = await prepareLocalAppPublication(
+      { workspaceId: "ws-1", appRoot: "apps/booking", versionId: "main" },
+      {
+        deferredWrites: [],
+        adapter: makeMemoryAdapter(files),
+        signal: controller.signal,
+        assertCurrent: () => {},
+        compile: (req) => compileClosedApp(req),
+        resolveDatasetRevision: async () => WORKSHOP_REVISION,
+      },
+    );
+    const publicationId = sha("workspace-booking");
+    const readiness = (
+      collectionState: "ready" | "unbound",
+      members: AppReadiness["members"],
+    ): AppReadiness => ({
+      kind: "readiness",
+      publicationId,
+      authorityRevision: 3,
+      appRoot: "apps/booking",
+      sourceRevision: served.candidate.sourceRevision,
+      state: "active",
+      collections: [
+        { datasetId: WORKSHOP_DEF.datasetId, name: "Workshop", state: collectionState },
+      ],
+      members,
+    });
+    const ana = (opens: boolean): AppReadiness["members"][number] => ({
+      memberId: "ana",
+      name: "Ana",
+      opens,
+      ...(opens ? {} : { reason: "no-collection-access" as const }),
+      collections: opens
+        ? [{ datasetId: WORKSHOP_DEF.datasetId, access: "edit", operations: ["bookSeat"] }]
+        : [],
+    });
+    const verify = (
+      workspacePublication: VerifyLocalAppFrontendDeps["workspacePublication"],
+      memberId: string | undefined,
+      runBrowser: VerifyLocalAppFrontendDeps["runBrowser"] = vi.fn(),
+    ) =>
+      verifyLocalAppFrontend(
+        {
+          action: "verifyFrontend",
+          workspaceId: "ws-1",
+          publicationId,
+          versionId: "main",
+          ...(memberId ? { memberId } : {}),
+        },
+        {
+          workspaceId: "ws-1",
+          workspaceRoot: "C:\\workspace",
+          signal: controller.signal,
+          assertCurrent: () => {},
+          flushCapture: async () => ({ deferredWrites: [] }),
+          withAdapter: vi.fn(),
+          compile: vi.fn(),
+          compileDataset: (src, path) => compileDatasetOperations(src, path),
+          datasetRuntime: {},
+          approvedArtifacts,
+          hasLocalPublication: async () => false,
+          workspacePublication,
+          verificationPublication: vi.fn(),
+          runBrowser,
+        },
+      );
+
+    const unbound = await verify(async () => ({ readiness: readiness("unbound", []) }), undefined);
+    expect(unbound).toMatchObject({
+      ok: false,
+      stage: "compile",
+      target: { kind: "publication", publicationId, audience: "workspace" },
+      diagnostics: [{ code: "publication_not_ready", detail: 'Collection "Workshop" is unbound.' }],
+    });
+
+    const shut = await verify(async () => ({ readiness: readiness("ready", [ana(false)]) }), "ana");
+    expect(shut).toMatchObject({
+      ok: false,
+      target: { memberId: "ana" },
+      diagnostics: [{ code: "member_cannot_open", detail: "Reason: no-collection-access." }],
+    });
+    const unknown = await verify(async () => ({ readiness: readiness("ready", []) }), "bo");
+    expect(unknown.diagnostics).toMatchObject([
+      { code: "member_cannot_open", detail: "No current member has this memberId." },
+    ]);
+
+    const asAna = await verify(
+      async (_id, memberId) => {
+        expect(memberId).toBe("ana");
+        return {
+          readiness: readiness("ready", [ana(true)]),
+          served: { authorityRevision: 3, candidate: served.candidate, files: served.files },
+        };
+      },
+      "ana",
+      async (browserInput: AppFrontendBrowserVerifyInput) => {
+        const started = await browserInput.startSession();
+        try {
+          const { backend } = await exchangeLaunchProof(started.url);
+          const booked = await backend({
+            id: "r1",
+            op: "backend.invoke",
+            operation: "bookSeat",
+            idempotencyKey: "k1",
+            input: { name: "Ana", seats: 1 },
+          });
+          expect(booked.status).toBe(200);
+          const listed = await backend({
+            id: "r2",
+            op: "backend.invoke",
+            operation: "listBookings",
+            idempotencyKey: "k2",
+            input: {},
+          });
+          expect(listed.status).toBe(404);
+          expect(browserInput.consumeBackendHint("backend.invoke", "listBookings")).toMatchObject({
+            reasonCode: "operation_not_approved",
+          });
+        } finally {
+          await started.stop();
+        }
+        return {
+          ok: true,
+          stage: "complete",
+          startupOk: true,
+          stepsOk: true,
+          handshake: { delivered: true, messageCount: 1 },
+          brokerCalls: [],
+          steps: [],
+          diagnostics: [],
+          externalRequestsBlocked: 0,
+        };
+      },
+    );
+    expect(asAna).toMatchObject({
+      ok: true,
+      target: { kind: "publication", authorityRevision: 3, audience: "workspace", memberId: "ana" },
+    });
+  });
+
   it("supports in-memory document Collection dry-run and unconnected refusal", async () => {
     const controller = new AbortController();
     const collectionYaml = "version: 1\nname: Signups\nfields:\n  Name:\n    type: text\n";
@@ -772,6 +950,8 @@ describe("verifyLocalAppFrontend", () => {
         compileDataset: (src, path) => compileDatasetOperations(src, path),
         datasetRuntime: {},
         approvedArtifacts: vi.fn(),
+        hasLocalPublication: async () => true,
+        workspacePublication: vi.fn(),
         verificationPublication: vi.fn(),
         runBrowser: async (browserInput) => {
           const started = await browserInput.startSession();
@@ -831,6 +1011,8 @@ describe("verifyLocalAppFrontend", () => {
         compileDataset: (src, path) => compileDatasetOperations(src, path),
         datasetRuntime: {},
         approvedArtifacts: vi.fn(),
+        hasLocalPublication: async () => true,
+        workspacePublication: vi.fn(),
         verificationPublication: vi.fn(),
         runBrowser: async (browserInput) => {
           const started = await browserInput.startSession();
@@ -887,6 +1069,8 @@ describe("verifyLocalAppFrontend", () => {
         compileDataset: (src, path) => compileDatasetOperations(src, path),
         datasetRuntime: {},
         approvedArtifacts: vi.fn(),
+        hasLocalPublication: async () => true,
+        workspacePublication: vi.fn(),
         verificationPublication: vi.fn(),
         runBrowser: async (browserInput) => {
           const started = await browserInput.startSession();
@@ -1051,6 +1235,8 @@ describe("verifyLocalAppFrontend", () => {
           operationSource: formBackend,
           active: true,
         }),
+        hasLocalPublication: async () => true,
+        workspacePublication: vi.fn(),
         verificationPublication: vi.fn(),
         runBrowser: async (browserInput) => {
           const started = await browserInput.startSession();
@@ -1271,6 +1457,8 @@ describe("verifyLocalAppFrontend", () => {
           operationSource: revBackend,
           active: true,
         }),
+        hasLocalPublication: async () => true,
+        workspacePublication: vi.fn(),
         verificationPublication: vi.fn(),
         runBrowser: async (browserInput) => {
           const started = await browserInput.startSession();
@@ -1393,6 +1581,8 @@ describe("verifyLocalAppFrontend", () => {
         compileDataset: (src, path) => compileDatasetOperations(src, path),
         datasetRuntime: {},
         approvedArtifacts: vi.fn(),
+        hasLocalPublication: async () => true,
+        workspacePublication: vi.fn(),
         verificationPublication: vi.fn(),
         runBrowser: okBrowser,
       },
@@ -1440,6 +1630,8 @@ describe("verifyLocalAppFrontend", () => {
         compileDataset: (src, path) => compileDatasetOperations(src, path),
         datasetRuntime: {},
         approvedArtifacts: vi.fn(),
+        hasLocalPublication: async () => true,
+        workspacePublication: vi.fn(),
         verificationPublication: vi.fn(),
         runBrowser: okBrowser,
       },
@@ -1467,6 +1659,8 @@ describe("verifyLocalAppFrontend", () => {
         compileDataset: vi.fn(),
         datasetRuntime: {},
         approvedArtifacts: vi.fn(),
+        hasLocalPublication: async () => true,
+        workspacePublication: vi.fn(),
         verificationPublication: async () => ({
           publicationId: pubId,
           authorityRevision: 1,

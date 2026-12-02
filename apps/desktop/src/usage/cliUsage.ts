@@ -108,6 +108,7 @@ const APP_PUBLICATION_WRITE_ACTIONS: Readonly<
   Record<keyof typeof APP_PUBLICATION_CAPABILITIES, boolean>
 > = {
   verifyFrontend: false,
+  readiness: false,
   createLink: true,
   personalFolder: false,
   listLocal: false,

@@ -50,6 +50,7 @@
   "app.publication.list",
   "app.publication.prepare",
   "app.publication.reactivation.review",
+  "app.publication.readiness",
   "app.publication.withdraw",
   "app.recognition.read",
   "app.responses.list",

@@ -214,6 +214,7 @@
     ],
     "appPublication": [
       "app.frontend.verify",
+      "app.publication.readiness",
       "app.link.create",
       "app.personal.folder",
       "app.local.list",
@@ -503,6 +504,7 @@
     "app listLocal": "app.local.list",
     "app checkLocal": "app.local.check",
     "app prepareLocal": "app.local.prepare",
+    "app readiness": "app.publication.readiness",
     "app stage": "app.local.stage",
     "app listStaged": "app.local.staged.list",
     "app approveStaged": "app.local.staged.approve",
