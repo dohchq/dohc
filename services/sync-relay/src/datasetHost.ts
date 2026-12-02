@@ -2447,7 +2447,8 @@ export async function createRelayDatasetHost(options: RelayDatasetHostOptions) {
             (value): value is AppDatasetCapability => value.kind === "dataset",
           );
           const collectionState = (datasetId: string) => {
-            if (!collectionFilePaths(storage, workspaceId, datasetId)) return "missing";
+            const files = collectionFilePaths(storage, workspaceId, datasetId);
+            if (!files) return "missing";
             const head = storage.db
               .prepare(
                 "SELECT active FROM dohc_dataset_journals WHERE workspace_id=? AND dataset_id=?",
@@ -2460,7 +2461,7 @@ export async function createRelayDatasetHost(options: RelayDatasetHostOptions) {
               )
               .get(workspaceId, datasetId);
             if (lifecycle?.archived === 1) return "archived";
-            if (!collectionFilePresent(storage, workspaceId, datasetId, nowMs())) return "missing";
+            if (files.current === null && !files.unnamed) return "missing";
             try {
               capability(candidate, workspaceId, datasetId);
             } catch (error) {
@@ -2498,7 +2499,6 @@ export async function createRelayDatasetHost(options: RelayDatasetHostOptions) {
               `SELECT member_id,user_id,grant_id FROM sync_relay_workspace_members WHERE workspace_id=? AND state='active' AND user_id IS NOT NULL${input.memberId === undefined ? "" : " AND member_id=?"} ORDER BY COALESCE(joined_at_ms, invited_at_ms), member_id LIMIT ${MAX_READINESS_MEMBERS + 1}`,
             )
             .all(workspaceId, ...(input.memberId === undefined ? [] : [input.memberId]));
-          if (input.memberId !== undefined && rows.length === 0) throw notFound();
           const members = rows.slice(0, MAX_READINESS_MEMBERS).map((member) => {
             const userId = String(member.user_id),
               grantId = workspaceMemberGrantId(storage, workspaceId, userId);
@@ -2528,16 +2528,19 @@ export async function createRelayDatasetHost(options: RelayDatasetHostOptions) {
               };
             });
             const reached = access.every((entry) => entry.reach !== null);
+            const opens = reached && servable;
             return {
               ...identity,
-              opens: reached && servable,
+              opens,
               ...(!reached
                 ? { reason: "no-collection-access" }
                 : servable
                   ? {}
                   : { reason: "app-unavailable" }),
               collections: access.flatMap(({ datasetId, reach, operations }) =>
-                reach ? [{ datasetId, access: reach.access, operations }] : [],
+                reach
+                  ? [{ datasetId, access: reach.access, operations: opens ? operations : [] }]
+                  : [],
               ),
             };
           });

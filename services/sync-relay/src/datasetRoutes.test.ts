@@ -2777,7 +2777,7 @@ it("tells the owner what a workspace app gives each member now, and no one else"
     ana([["read"], []], { opens: true }),
   ]);
 
-  expect((await f.http(`${path}?memberId=nobody`)).status).toBe(404);
+  expect((await readiness("?memberId=nobody")).members).toEqual([]);
   expect((await f.http(`${path}?other=1`)).status).toBe(400);
   expect((await f.http(path, {})).status).toBe(405);
   expect((await f.http(path, undefined, { authorization: "Bearer helper" })).status).toBe(404);
@@ -2791,7 +2791,7 @@ it("tells the owner what a workspace app gives each member now, and no one else"
   ).toBe(200);
   expect(await readiness()).toMatchObject({
     state: "withdrawn",
-    members: [{ memberId: "ana-entry", opens: false, reason: "app-unavailable" }],
+    members: [ana([[], []], { opens: false, reason: "app-unavailable" })],
   });
 });
 

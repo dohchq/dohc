@@ -7,7 +7,8 @@ const publicationId = sha("pub");
 const bundle = new TextEncoder().encode("console.log(1);");
 const base = `/sync/w/app-publications/${publicationId}`;
 
-const readiness = (state: "ready" | "unbound") => ({
+const ana = (opens: boolean) => ({ memberId: "ana", name: "Ana", opens, collections: [] });
+const readiness = (state: "ready" | "unbound", members: ReturnType<typeof ana>[] = []) => ({
   kind: "readiness",
   publicationId,
   authorityRevision: 2,
@@ -15,7 +16,7 @@ const readiness = (state: "ready" | "unbound") => ({
   sourceRevision: sha("src"),
   state: "active",
   collections: [{ datasetId: "b9000000-0000-4000-8000-000000000001", name: "Books", state }],
-  members: [],
+  members,
 });
 
 const candidate = {
@@ -77,10 +78,20 @@ describe("loadServedWorkspaceApp", () => {
     const { asked, result } = load({ [`${base}/readiness`]: readiness("unbound") }, bundle);
     expect(await result).toEqual({ readiness: expect.objectContaining({ state: "active" }) });
     expect(asked).toEqual([`${base}/readiness`]);
+    const shut = load(
+      { [`${base}/readiness?memberId=ana`]: readiness("ready", [ana(false)]) },
+      bundle,
+      "ana",
+    );
+    expect((await shut.result).served).toBeUndefined();
+    expect(shut.asked).toEqual([`${base}/readiness?memberId=ana`]);
   });
 
   it("downloads the bundle members load and checks it against the manifest", async () => {
-    const json = { [`${base}/readiness?memberId=ana`]: readiness("ready"), [base]: row };
+    const json = {
+      [`${base}/readiness?memberId=ana`]: readiness("ready", [ana(true)]),
+      [base]: row,
+    };
     const { asked, result } = load(json, bundle, "ana");
     const loaded = await result;
     expect(loaded.served?.authorityRevision).toBe(2);

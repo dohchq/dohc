@@ -23,7 +23,9 @@ export async function loadServedWorkspaceApp(input: {
     );
   if (
     readiness.state !== "active" ||
-    readiness.collections.some((collection) => collection.state !== "ready")
+    readiness.collections.some((collection) => collection.state !== "ready") ||
+    (input.memberId !== undefined &&
+      !readiness.members.some((member) => member.memberId === input.memberId && member.opens))
   )
     return { readiness };
   const row = parseShareLinkPublication(
