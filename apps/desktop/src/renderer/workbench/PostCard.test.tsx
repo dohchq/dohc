@@ -1,10 +1,15 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { ChannelThreadRecord } from "../../ipc/bridgeContract";
+import type { ChannelThreadRecord, WorkReferenceView } from "../../ipc/bridgeContract";
+import { bridge } from "../bridge";
 import { formatChatTime, formatShortTime } from "../time";
+import { WorkspaceSessionProvider } from "../workspace/workspaceSession";
 import { PostCard, type PostData } from "./PostCard";
+import { createWorkReferenceLinks, WorkReferences } from "./workReferences";
+
+vi.mock("../bridge", () => ({ bridge: vi.fn() }));
 
 afterEach(cleanup);
 
@@ -75,7 +80,9 @@ describe("PostCard for an automation's post", () => {
     );
     expect(screen.queryByRole("button", { name: "Open automation" })).toBeNull();
     fireEvent.focus(screen.getByTestId("chats-post-automation-badge"));
-    expect(screen.getByRole("tooltip").textContent).toContain("Ran on Ana's computer");
+    expect(screen.getByRole("tooltip", { hidden: true }).textContent).toContain(
+      "Ran on Ana's computer",
+    );
   });
 });
 
@@ -274,9 +281,11 @@ describe("PostCard as a feed row", () => {
     // Inside the row's own box: the list paints each row in its own box.
     expect(classes).toEqual(expect.arrayContaining(["top-1", "right-9"]));
     // The row's keyboard focus is drawn inside it, for the same reason.
-    expect(screen.getByTestId("chats-post-card").className.split(" ")).toContain("dohc-focus-row");
+    expect(screen.getByTestId("chats-post-card").className.split(" ")).toContain("dohc-row-open");
     await user.tab();
-    expect(document.activeElement).toBe(screen.getByTestId("chats-post-card"));
+    const openTarget = screen.getByTestId("chats-post-open");
+    expect(openTarget.className.split(" ")).toContain("dohc-row-open-target");
+    expect(document.activeElement).toBe(openTarget);
     for (const id of ["chats-post-like", "chats-post-comment", "chats-post-bookmark"]) {
       await user.tab();
       expect(document.activeElement).toBe(screen.getByTestId(id));
@@ -284,5 +293,127 @@ describe("PostCard as a feed row", () => {
     }
     await user.tab();
     expect(document.activeElement).toBe(document.body);
+  });
+
+  it("lets interactive WorkRef chips in title and excerpt peek and open without opening the post", async () => {
+    const user = userEvent.setup();
+    const pageRef = "P".repeat(43);
+    const groupRef = "G".repeat(43);
+    const missingRef = "M".repeat(43);
+    const openWork = vi.fn();
+    const onOpenPost = vi.fn();
+    vi.mocked(bridge).mockReturnValue({
+      readWorkspaceText: vi.fn(async () => ({
+        text: "---\ntitle: Kyoto itinerary\n---\n\nMorning train at 08:30.\n",
+        truncated: false,
+      })),
+    } as unknown as ReturnType<typeof bridge>);
+    const views: Record<string, WorkReferenceView> = {
+      [pageRef]: {
+        reference: pageRef,
+        kind: "file",
+        label: "plans/trip.md",
+        open: { to: "file", path: "plans/trip.md" },
+      },
+      [groupRef]: {
+        reference: groupRef,
+        kind: "chat",
+        label: "Trip",
+        open: { to: "chat-channel", channel: "c-trip" },
+      },
+      [missingRef]: {
+        reference: missingRef,
+        kind: null,
+        label: "",
+        open: null,
+      },
+    };
+    const links = createWorkReferenceLinks(
+      "ws-1",
+      { open: openWork, failed: vi.fn() },
+      async (refs) => refs.map((id) => views[id]!),
+    );
+
+    render(
+      <WorkspaceSessionProvider workspaceId="ws-1">
+        <WorkReferences.Provider value={links}>
+          <PostCard
+            thread={{
+              ...thread,
+              unreadCount: 0,
+              title: `Plans in @[work:${groupRef}]`,
+            }}
+            data={{
+              openingMessage: {
+                ...sam,
+                bodySnippet: `Plans in @[work:${groupRef}]\nCheck @[work:${pageRef}] and @[work:${missingRef}]`,
+              },
+              reactions: [],
+              viewerAuthorId: "ice",
+            }}
+            reactionControls={{ reactions: [], viewerAuthorId: "ice", onToggle: vi.fn() }}
+            onOpen={onOpenPost}
+            poll={<button type="button">Vote Friday</button>}
+          />
+        </WorkReferences.Provider>
+      </WorkspaceSessionProvider>,
+    );
+
+    const groupChip = await waitFor(() => screen.getByRole("button", { name: "Open Trip" }));
+    const pageChip = await waitFor(() => screen.getByRole("button", { name: "Open trip.md" }));
+    const unavailable = await waitFor(() => screen.getByText("Unavailable"));
+    expect(unavailable.closest("button")).toBeNull();
+
+    // Focusing the Page chip opens its peek card without opening the post.
+    fireEvent.focus(pageChip);
+    const peek = await waitFor(() => screen.getByTestId("work-ref-peek-card"));
+    await waitFor(() => expect(peek.textContent).toContain("Kyoto itinerary"));
+    expect(onOpenPost).not.toHaveBeenCalled();
+
+    // Clicking either interactive chip opens the referenced work and never opens the post.
+    await user.click(groupChip);
+    await waitFor(() =>
+      expect(openWork).toHaveBeenCalledWith({ to: "chat-channel", channel: "c-trip" }),
+    );
+    expect(onOpenPost).not.toHaveBeenCalled();
+
+    await user.click(pageChip);
+    await waitFor(() =>
+      expect(openWork).toHaveBeenCalledWith({ to: "file", path: "plans/trip.md" }),
+    );
+    expect(onOpenPost).not.toHaveBeenCalled();
+
+    // Poll stays above the stretch and clicking it does not open the post.
+    expect(screen.getByTestId("chats-post-poll").hasAttribute("data-row-above")).toBe(true);
+    await user.click(screen.getByRole("button", { name: "Vote Friday" }));
+    expect(onOpenPost).not.toHaveBeenCalled();
+
+    // Clicking an unavailable chip or the post-open control opens the post once.
+    await user.click(unavailable);
+    expect(onOpenPost).toHaveBeenCalledTimes(1);
+
+    await user.click(screen.getByTestId("chats-post-open"));
+    expect(onOpenPost).toHaveBeenCalledTimes(2);
+  });
+
+  it("keeps deleted posts keyboard-openable through the stretched open button", async () => {
+    const user = userEvent.setup();
+    const onOpenPost = vi.fn();
+    render(
+      <PostCard
+        thread={thread}
+        data={{
+          openingMessage: { ...sam, bodySnippet: "", deletedAtMs: at + 1 },
+          reactions: [],
+          viewerAuthorId: "ice",
+        }}
+        reactionControls={{ reactions: [], viewerAuthorId: "ice", onToggle: vi.fn() }}
+        onOpen={onOpenPost}
+      />,
+    );
+    const openTarget = screen.getByTestId("chats-post-open");
+    openTarget.focus();
+    await user.keyboard("{Enter}");
+    expect(onOpenPost).toHaveBeenCalledTimes(1);
   });
 });

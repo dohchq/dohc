@@ -1511,9 +1511,99 @@ export function TableView({
     }
   };
 
+  const selectedCellLinks = () => {
+    const cell = scrollRef.current?.querySelector<HTMLElement>(
+      '[role="gridcell"][aria-selected="true"]',
+    );
+    return cell ? [...cell.querySelectorAll<HTMLElement>('[role="link"]')] : [];
+  };
+
+  const onCellLinkKeyDown = (
+    event: KeyboardEvent<HTMLDivElement>,
+    links: HTMLElement[],
+    linkIndex: number,
+  ) => {
+    if (!at || at.row === newRowIndex) return;
+    const record = rows[at.row]?.original;
+    const field = fields[at.column];
+    if (!record || !field) return;
+    const { key } = event;
+    const opens = (event.ctrlKey || event.metaKey) && key === "Enter";
+    if (opens) {
+      event.preventDefault();
+      event.stopPropagation();
+      return onOpenRecord?.(record);
+    }
+    if (event.altKey || event.ctrlKey || event.metaKey) return;
+    if (key === "Escape") {
+      event.preventDefault();
+      event.stopPropagation();
+      scrollRef.current?.focus({ preventScroll: true });
+      return;
+    }
+    if (key === "F2") {
+      event.preventDefault();
+      event.stopPropagation();
+      if (onCellChange && editsAt(record, field) && hasEditor(field)) {
+        startEdit(record.id, at.column);
+      }
+      return;
+    }
+    if (key === "ArrowLeft" || key === "ArrowRight") {
+      event.preventDefault();
+      event.stopPropagation();
+      const step = key === "ArrowRight" ? 1 : -1;
+      const nextLink = links[linkIndex + step];
+      if (nextLink) {
+        nextLink.focus({ preventScroll: true });
+        return;
+      }
+      const nextColumn = clamp(at.column + step, fields.length);
+      if (nextColumn !== at.column) select(at.row, nextColumn);
+      return;
+    }
+    if (key === "ArrowUp" || key === "ArrowDown") {
+      event.preventDefault();
+      event.stopPropagation();
+      select(clamp(at.row + (key === "ArrowDown" ? 1 : -1), rowCount), at.column);
+      return;
+    }
+    if (key === "Tab") {
+      const nextLink = links[linkIndex + (event.shiftKey ? -1 : 1)];
+      if (nextLink) {
+        event.preventDefault();
+        event.stopPropagation();
+        nextLink.focus({ preventScroll: true });
+        return;
+      }
+      if (!event.shiftKey) {
+        const action = noteRef.current?.querySelector<HTMLElement>("button");
+        if (action) {
+          event.preventDefault();
+          event.stopPropagation();
+          action.focus();
+          return;
+        }
+      }
+      const to = beside(at.row, at.column, event.shiftKey);
+      if (!to) return;
+      event.preventDefault();
+      event.stopPropagation();
+      select(...to);
+    }
+  };
+
   const onGridKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
-    // Header buttons, row controls, and the open editor keep their own keys.
-    if (event.target !== event.currentTarget || composing(event)) return;
+    if (composing(event)) return;
+    if (event.target !== event.currentTarget) {
+      if (at && at.row !== newRowIndex && !editorRef.current && event.target instanceof Element) {
+        const links = selectedCellLinks();
+        const link = event.target.closest<HTMLElement>('[role="link"]');
+        const linkIndex = link ? links.indexOf(link) : -1;
+        if (linkIndex >= 0) onCellLinkKeyDown(event, links, linkIndex);
+      }
+      return;
+    }
     const { key } = event;
     // Ctrl+Enter, or ⌘ on a Mac, opens the record. Other shortcuts are the app's.
     const opens = (event.ctrlKey || event.metaKey) && key === "Enter";
@@ -1567,9 +1657,30 @@ export function TableView({
       event.preventDefault();
       return select(clamp(at.row + arrow[0], rowCount), clamp(at.column + arrow[1], fields.length));
     }
-    // Space scrolls a focused scroller. Here it only ticks a checkbox.
-    if (key === " ") event.preventDefault();
-    if (!onCellChange || !editsAt(record, field)) return;
+    if (key === " ") {
+      event.preventDefault();
+      if (field.type === "relation" || field.type === "url") {
+        const links = selectedCellLinks();
+        if (links.length > 0) {
+          links[0]!.focus({ preventScroll: true });
+          return;
+        }
+      }
+    }
+    const canEdit = onCellChange !== undefined && editsAt(record, field);
+    if (!canEdit) {
+      if (key === "Enter" && (field.type === "relation" || field.type === "url")) {
+        const links = selectedCellLinks();
+        if (links.length === 1) {
+          event.preventDefault();
+          links[0]!.click();
+        } else if (links.length > 1) {
+          event.preventDefault();
+          links[0]!.focus({ preventScroll: true });
+        }
+      }
+      return;
+    }
     const cell = { recordId: record.id, recordPath: record.path, field: field.name };
     const status = statuses.get(record.id, field.name);
     const value = status
@@ -1581,6 +1692,19 @@ export function TableView({
     }
     if (key === " ") return;
     if (key === "Enter") {
+      event.preventDefault();
+      if (hasEditor(field)) {
+        startEdit(record.id, at.column);
+        return;
+      }
+      if (field.type === "relation") {
+        const links = selectedCellLinks();
+        if (links.length === 1) links[0]!.click();
+        else if (links.length > 1) links[0]!.focus({ preventScroll: true });
+      }
+      return;
+    }
+    if (key === "F2") {
       event.preventDefault();
       if (hasEditor(field)) startEdit(record.id, at.column);
       return;

@@ -632,6 +632,154 @@ describe("selection and keys", () => {
     expect(document.querySelector("[data-cell-editor]")).toBeNull();
   });
 
+  it("lets keyboard users focus, cycle, peek, and open relation chips from a selected cell while keeping Enter and F2 for editing", () => {
+    const relationSchema = makeSchema([
+      { name: "title", type: "text" },
+      { name: "project", type: "relation", collection: "projects", many: false },
+      { name: "blocks", type: "relation", collection: "tasks", many: true },
+      { name: "link", type: "url" },
+    ]);
+    const relationRecords = [
+      makeRecord("rec-a", [
+        indexedValue("title", "Ship login"),
+        indexedValue("project", "rec-proj", {
+          resolvedRelations: [{ recordId: "rec-proj", label: "Q4 Launch" }],
+        }),
+        indexedValue("blocks", ["rec-1", "rec-2"], {
+          resolvedRelations: [
+            { recordId: "rec-1", label: "Auth spec" },
+            { recordId: "rec-2", label: "Billing API" },
+          ],
+        }),
+        indexedValue("link", "https://dohc.dev"),
+      ]),
+      makeRecord("rec-b", [indexedValue("title", "Write docs")]),
+    ];
+    const onOpenRelation = vi.fn();
+    const onOpenLink = vi.fn();
+    const onOpenRecord = vi.fn();
+    const relationExecutor = vi.fn(async () => makeQueryResult([]));
+    const hostEscape = vi.fn();
+    const view = render(
+      <div
+        onKeyDown={(event) => {
+          if (event.key === "Escape") hostEscape();
+        }}
+      >
+        <TableView
+          schema={relationSchema}
+          records={relationRecords}
+          onCellChange={vi.fn(() => 1)}
+          onOpenRelation={onOpenRelation}
+          onOpenLink={onOpenLink}
+          onOpenRecord={onOpenRecord}
+          relationExecutor={relationExecutor}
+        />
+      </div>,
+    );
+    const grid = screen.getByRole("grid");
+    const pressGrid = (key: string, mods = {}) => fireEvent.keyDown(grid, { key, ...mods });
+
+    // The table stays a single Tab stop even with interactive relation chips and links.
+    const rowLinks = [
+      ...grid.querySelectorAll<HTMLElement>('[role="row"][data-index] [role="link"]'),
+    ];
+    expect(rowLinks).toHaveLength(4);
+    expect(rowLinks.every((el) => el.tabIndex === -1)).toBe(true);
+
+    // Navigate to single-relation cell (0, 1). Space focuses the chip; Enter/Space opens it.
+    grid.focus();
+    pressGrid("ArrowDown");
+    pressGrid("ArrowRight");
+    expect(pressGrid(" ")).toBe(false);
+    const projectChip = screen.getByRole("link", { name: "Q4 Launch" });
+    expect(document.activeElement).toBe(projectChip);
+    expect(document.querySelector("[data-cell-editor]")).toBeNull();
+
+    // Pressing Escape on the chip returns focus to the grid cell without bubbling to the host.
+    fireEvent.keyDown(projectChip, { key: "Escape" });
+    expect(document.activeElement).toBe(grid);
+    expect(hostEscape).not.toHaveBeenCalled();
+
+    // Re-enter with Space and activate with Enter.
+    pressGrid(" ");
+    expect(document.activeElement).toBe(projectChip);
+    fireEvent.keyDown(projectChip, { key: "Enter" });
+    expect(onOpenRelation).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ recordId: "rec-proj", label: "Q4 Launch" }),
+      relationRecords[0],
+    );
+
+    // Ctrl+Enter from a focused chip still opens the row's own record.
+    fireEvent.keyDown(projectChip, { key: "Enter", ctrlKey: true });
+    expect(onOpenRecord).toHaveBeenCalledExactlyOnceWith(relationRecords[0]);
+
+    // Enter and F2 from the grid cell still open RelationPicker when editable.
+    fireEvent.keyDown(projectChip, { key: "Escape" });
+    pressGrid("F2");
+    expect(document.querySelector("[data-cell-editor]")).not.toBeNull();
+    pressGrid("Escape");
+    expect(document.querySelector("[data-cell-editor]")).toBeNull();
+
+    // Multi-relation cell (0, 2): Space focuses chip 1, arrows/Tab cycle to chip 2, Space opens it.
+    pressGrid("ArrowRight");
+    pressGrid(" ");
+    const chip1 = screen.getByRole("link", { name: "Auth spec" });
+    const chip2 = screen.getByRole("link", { name: "Billing API" });
+    expect(document.activeElement).toBe(chip1);
+    fireEvent.keyDown(chip1, { key: "ArrowRight" });
+    expect(document.activeElement).toBe(chip2);
+    fireEvent.keyDown(chip2, { key: " " });
+    expect(onOpenRelation).toHaveBeenCalledTimes(2);
+    expect(onOpenRelation).toHaveBeenLastCalledWith(
+      expect.objectContaining({ recordId: "rec-2", label: "Billing API" }),
+      relationRecords[0],
+    );
+
+    // ArrowLeft cycles back to chip 1; Tab moves to chip 2; Tab past chip 2 moves to next cell (0, 3).
+    fireEvent.keyDown(chip2, { key: "ArrowLeft" });
+    expect(document.activeElement).toBe(chip1);
+    fireEvent.keyDown(chip1, { key: "Tab" });
+    expect(document.activeElement).toBe(chip2);
+    fireEvent.keyDown(chip2, { key: "Tab" });
+    expect(document.activeElement).toBe(grid);
+
+    // Selected cell is now URL cell (0, 3): Space focuses link and Enter opens it.
+    pressGrid(" ");
+    const urlLink = screen.getByRole("link", { name: "https://dohc.dev" });
+    expect(document.activeElement).toBe(urlLink);
+    fireEvent.keyDown(urlLink, { key: "Enter" });
+    expect(onOpenLink).toHaveBeenCalledExactlyOnceWith("https://dohc.dev");
+
+    // Read-only table: Enter on single-relation cell opens directly; Enter on multi-relation focuses first chip.
+    onOpenRelation.mockClear();
+    view.rerender(
+      <div
+        onKeyDown={(event) => {
+          if (event.key === "Escape") hostEscape();
+        }}
+      >
+        <TableView
+          schema={relationSchema}
+          records={relationRecords}
+          onOpenRelation={onOpenRelation}
+          onOpenLink={onOpenLink}
+        />
+      </div>,
+    );
+    grid.focus();
+    pressGrid("ArrowLeft");
+    pressGrid("ArrowLeft");
+    pressGrid("Enter");
+    expect(onOpenRelation).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ recordId: "rec-proj", label: "Q4 Launch" }),
+      relationRecords[0],
+    );
+    pressGrid("ArrowRight");
+    pressGrid("Enter");
+    expect(document.activeElement).toBe(screen.getByRole("link", { name: "Auth spec" }));
+  });
+
   it("keeps a number editor that cannot save open, even when another cell is clicked", () => {
     const { cell, selection, editorInput, onCellChange, grid, press } = setup();
     fireEvent.click(cell(0, 1));

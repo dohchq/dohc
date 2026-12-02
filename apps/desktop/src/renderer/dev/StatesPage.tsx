@@ -1512,14 +1512,18 @@ const CHAT_POSTS = [
 const CHAT_FEED_SPECIMENS: {
   key: string;
   post: (typeof CHAT_POSTS)[number];
-  force?: { row?: string; button?: string };
+  force?: { row?: string; open?: string; button?: string };
   last?: boolean;
 }[] = [
   { key: "titled", post: CHAT_POSTS[0]! },
   { key: "unkeyed", post: CHAT_POSTS[3]! },
   { key: "hovered", post: CHAT_POSTS[1]!, force: { row: "hover" } },
   { key: "poll", post: CHAT_POSTS[2]! },
-  { key: "row-focus", post: CHAT_POSTS[0]!, force: { row: "focus focus-visible" } },
+  {
+    key: "row-focus",
+    post: CHAT_POSTS[0]!,
+    force: { row: "focus-within", open: "focus focus-visible" },
+  },
   {
     key: "toolbar-focus",
     post: CHAT_POSTS[0]!,
@@ -4959,16 +4963,21 @@ function Pane(props: { theme: "light" | "dark" }) {
                   data-force-target='[data-testid="chats-post-card"]'
                 >
                   <div
-                    data-force-state={force?.button}
-                    data-force-target='[data-testid="chats-post-comment"]'
+                    data-force-state={force?.open}
+                    data-force-target='[data-testid="chats-post-open"]'
                   >
-                    <PostCard
-                      thread={post.thread}
-                      data={post.data}
-                      reactionControls={CHAT_REACTIONS}
-                      onOpen={noop}
-                      onToggleBookmark={noop}
-                    />
+                    <div
+                      data-force-state={force?.button}
+                      data-force-target='[data-testid="chats-post-comment"]'
+                    >
+                      <PostCard
+                        thread={post.thread}
+                        data={post.data}
+                        reactionControls={CHAT_REACTIONS}
+                        onOpen={noop}
+                        onToggleBookmark={noop}
+                      />
+                    </div>
                   </div>
                 </div>
               </div>

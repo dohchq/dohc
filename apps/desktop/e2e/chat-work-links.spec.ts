@@ -83,7 +83,7 @@ test("an agent links a Group, a thread, and a file in a message, and each chip o
     const openPost = async () => {
       await page.getByTestId("chats-channel").filter({ hasText: "Notes" }).click();
       await expect(async () => {
-        if (await card.isVisible()) await card.click();
+        if (await card.isVisible()) await card.getByTestId("chats-post-open").click();
         else if (!(await thread.textContent())?.includes("Plans live in"))
           await main.getByRole("button", { name: "Back" }).click();
         await expect(thread).toContainText("Plans live in", { timeout: 1_000 });
@@ -96,8 +96,12 @@ test("an agent links a Group, a thread, and a file in a message, and each chip o
     await expect(chips.nth(0)).toContainText("Trip");
     await expect(chips.nth(1)).toContainText("Flights");
     await expect(chips.nth(2)).toContainText("trip");
-    await expect(card.getByRole("button", { name: "Open Trip", exact: true })).toHaveCount(0);
+    const cardTripChip = card.getByRole("button", { name: "Open Trip", exact: true });
+    await expect(cardTripChip).toBeVisible();
     await shoot(page, "a-post");
+    await cardTripChip.click();
+    await expect(main.getByTestId("chats-channel-title")).toHaveText("Trip");
+    await expect(thread).toBeHidden();
 
     await openPost();
     await expect(thread.getByRole("button", { name: "Open Flights", exact: true })).toBeVisible();
@@ -186,7 +190,7 @@ test("an agent links an app and a data Collection by their folders, and each chi
     const openPost = async () => {
       await page.getByTestId("chats-channel").filter({ hasText: "Notes" }).click();
       await expect(async () => {
-        if (await card.isVisible()) await card.click();
+        if (await card.isVisible()) await card.getByTestId("chats-post-open").click();
         else if (!(await thread.textContent())?.includes("The tracker is"))
           await main.getByRole("button", { name: "Back" }).click();
         await expect(thread).toContainText("The tracker is", { timeout: 1_000 });
