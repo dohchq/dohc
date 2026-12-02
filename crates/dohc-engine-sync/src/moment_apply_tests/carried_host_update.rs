@@ -332,20 +332,22 @@ fn an_update_from_another_origin_the_checkpoint_lacks_is_still_refused() {
     assert!(!text(&owner).contains("never accepted"));
 }
 
-/// With no binding the host's update is ordinary sync: it applies to the
-/// note.
+/// With no binding the host's update is ordinary sync: it ends, and leaves
+/// the note, exactly as the same update from any other origin.
 #[test]
 fn a_host_update_to_an_unbound_note_applies_as_ordinary_sync() {
-    let mut owner = unbound_restore_owner();
-    let mut cache = WriterDocCache::new();
-    let [edit] = host_edits(&owner, ["synced to an unbound note"]);
-    let update = host_update(&owner, 0, &edit);
-    assert!(matches!(
-        arrive(&mut owner, &mut cache, &update),
-        ApplyDisposition::Applied(result)
-            if !result.deferred && result.reason != Some(LIVE_JOURNAL_CARRIED)
-    ));
-    assert!(text(&owner).contains("synced to an unbound note"));
+    let ends = |origin: &str| {
+        let mut owner = unbound_restore_owner();
+        let mut cache = WriterDocCache::new();
+        let [edit] = host_edits(&owner, ["synced to an unbound note"]);
+        let lineage = owner.observed.binding.lineage_claim_id.clone();
+        let update = update_from(&owner, origin, 0, &edit, &lineage, false);
+        let ended = outcome(arrive(&mut owner, &mut cache, &update));
+        (ended, text(&owner))
+    };
+    let from_host = ends(HOST);
+    assert!(!from_host.0.contains(LIVE_JOURNAL_CARRIED), "{from_host:?}");
+    assert_eq!(from_host, ends("peer"));
 }
 
 /// The host's updates are carried while the feed lags, the feed catches up,
