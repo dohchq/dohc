@@ -82,8 +82,10 @@ describe("agent badge", () => {
     fireEvent.focus(badge);
     fireEvent.mouseLeave(badge.parentElement!);
     expect(screen.getByRole("tooltip", { hidden: true })).not.toBeNull();
+    expect(badge.closest('[data-chat-escape-local="true"]')).not.toBeNull();
     fireEvent.keyDown(badge, { key: "Escape" });
     expect(screen.queryByRole("tooltip", { hidden: true })).toBeNull();
+    expect(badge.closest('[data-chat-escape-local="true"]')).toBeNull();
   });
 
   it("opens its details without opening the containing post", () => {

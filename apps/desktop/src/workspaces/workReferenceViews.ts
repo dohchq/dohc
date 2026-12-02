@@ -16,6 +16,7 @@ export function workReferenceView(
   reference: string,
   resolution: WorkReferenceResolution | null,
   datasetPath: string | null = null,
+  activeVersionId: string | null = null,
 ): WorkReferenceView {
   const unavailable: WorkReferenceView = { reference, kind: null, label: "", open: null };
   if (resolution?.status !== "found" || resolution.state === "deleted") return unavailable;
@@ -41,6 +42,7 @@ export function workReferenceView(
     case "app": {
       // An app link names a file that marks its folder as an app.
       if (path === undefined) return unavailable;
+      if (activeVersionId !== null && target.versionId !== activeVersionId) return unavailable;
       const folder = folderOf(path);
       return {
         reference,
@@ -53,6 +55,7 @@ export function workReferenceView(
     case "documentRecord":
     case "documentCollection": {
       if (path === undefined) return unavailable;
+      if (activeVersionId !== null && target.versionId !== activeVersionId) return unavailable;
       const kind =
         target.kind === "documentRecord"
           ? "record"

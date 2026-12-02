@@ -6,7 +6,7 @@ import {
   type ReactNode,
   type RefObject,
 } from "react";
-import { ChevronDown, ChevronsRight, ChevronUp, Maximize2, Plus } from "lucide-react";
+import { ArrowLeft, ChevronDown, ChevronsRight, ChevronUp, Maximize2, Plus } from "lucide-react";
 import { GhostButton, IconButton, SecondaryButton } from "../ui/controls";
 import { isComposingKey } from "../ui/keys";
 import { Menu, type MenuItem } from "../ui/Menu";
@@ -82,6 +82,9 @@ export interface RecordPanelProps {
    */
   onNameAbandoned?: (text: string) => void;
   nameNote?: ReactNode;
+  /** Returns to the prior record after following a relation chip. */
+  onBack?: () => void;
+  backLabel?: string;
   /** Opens the record as a page. Absent, the record has no page. */
   onOpenAsPage?: () => void;
   /** Steps to the previous record in the current view. */
@@ -359,6 +362,15 @@ export function RecordPanel(props: RecordPanelProps) {
         <IconButton aria-label="Close record" title="Close record" onClick={onClose}>
           <ChevronsRight size={14} strokeWidth={1.9} aria-hidden />
         </IconButton>
+        {props.onBack ? (
+          <IconButton
+            aria-label={props.backLabel ?? "Back"}
+            title={props.backLabel ?? "Back"}
+            onClick={props.onBack}
+          >
+            <ArrowLeft size={14} strokeWidth={1.9} aria-hidden />
+          </IconButton>
+        ) : null}
         {props.onOpenAsPage && unavailable === undefined ? (
           <IconButton aria-label="Open as page" title="Open as page" onClick={props.onOpenAsPage}>
             <Maximize2 size={13} strokeWidth={1.9} aria-hidden />

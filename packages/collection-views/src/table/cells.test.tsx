@@ -381,6 +381,85 @@ describe("FieldCell editing", () => {
     expect(screen.queryByRole("link")).toBeNull();
   });
 
+  it("opens a related record from its chip while leaving empty space and the edit button to edit", () => {
+    const onOpenRelation = vi.fn();
+    const onCellClick = vi.fn();
+    const blocks = indexedValue("blocks", ["rec-a", "rec-b"], {
+      resolvedRelations: [
+        { recordId: "rec-a", label: "Design" },
+        { recordId: "rec-b", label: "Build" },
+      ],
+    });
+    const view = render(
+      <div onClick={onCellClick}>
+        <FieldCell
+          field={field("blocks")}
+          indexed={blocks}
+          editable
+          tabStop
+          onOpenRelation={onOpenRelation}
+          wrapRelationChip={(target, renderChip) => (
+            <span data-wrapped={target.recordId}>
+              {renderChip({ "aria-describedby": `peek-${target.recordId}` })}
+            </span>
+          )}
+        />
+      </div>,
+    );
+    const designLink = screen.getByRole("link", { name: "Design" });
+    expect(designLink.getAttribute("aria-describedby")).toBe("peek-rec-a");
+    fireEvent.click(designLink);
+    expect(onOpenRelation).toHaveBeenCalledExactlyOnceWith({
+      field: field("blocks"),
+      collectionPath: "tasks",
+      recordId: "rec-a",
+      label: "Design",
+      missing: false,
+    });
+    expect(onCellClick).not.toHaveBeenCalled();
+
+    fireEvent.keyDown(screen.getByRole("link", { name: "Build" }), { key: "Enter" });
+    expect(onOpenRelation).toHaveBeenCalledTimes(2);
+    expect(onOpenRelation).toHaveBeenLastCalledWith(
+      expect.objectContaining({ recordId: "rec-b", label: "Build" }),
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: "Edit blocks" }));
+    expect(onCellClick).toHaveBeenCalledOnce();
+    expect(onOpenRelation).toHaveBeenCalledTimes(2);
+
+    const missingId = "rec_aaaaaaaaaaaaaaaaaaaaaaaaaa";
+    view.rerender(
+      <FieldCell
+        field={field("blocks")}
+        indexed={indexedValue("blocks", [missingId], {
+          resolvedRelations: [{ recordId: missingId, label: missingId }],
+        })}
+        editable
+        onOpenRelation={onOpenRelation}
+      />,
+    );
+    const unavailable = screen.getByRole("link", { name: "Unavailable" });
+    expect(unavailable.getAttribute("data-missing")).toBe("true");
+    fireEvent.click(unavailable);
+    expect(onOpenRelation).toHaveBeenLastCalledWith(
+      expect.objectContaining({ recordId: missingId, label: "Unavailable", missing: true }),
+    );
+
+    view.rerender(
+      <FieldCell
+        field={field("blocks")}
+        indexed={indexedValue("blocks", ["rec-next"], {
+          resolvedRelations: [{ recordId: "rec-old", label: "Stale" }],
+        })}
+        editable
+        onOpenRelation={onOpenRelation}
+      />,
+    );
+    expect(screen.queryByRole("link", { name: "Stale" })).toBeNull();
+    expect(screen.getByRole("link", { name: "rec-next" })).toBeDefined();
+  });
+
   it("toggles a checkbox directly", () => {
     const onChange = vi.fn();
     render(

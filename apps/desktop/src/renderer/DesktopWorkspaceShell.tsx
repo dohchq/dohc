@@ -266,7 +266,12 @@ import { NewPage, type NewPageFile } from "./NewPage";
 import { displayFrontmatterValue, parseFrontmatter } from "./markdown/frontmatter";
 import { registerPendingEditorDraft } from "./pendingEditorDrafts";
 import { nextPagePath, pageFileStem } from "./workbench/new-file-name";
-import type { NewRecordOptions } from "./CollectionPage";
+import type {
+  CollectionRecordFocus,
+  CollectionRecordReturn,
+  NewRecordOptions,
+  OpenRelatedRecordRequest,
+} from "./CollectionPage";
 import { NewCollectionDialog } from "./collections/NewCollectionDialog";
 import { QuickCaptureDialog, type QuickCaptureOutcome } from "./QuickCaptureDialog";
 import { INBOX_COLLECTION_PATH } from "@dohc/workspace-contracts/inbox";
@@ -4661,8 +4666,14 @@ function WorkspaceShell(props: {
     [clearIdentity, reportShellFailure, reportAppNotice, openAppTab],
   );
   const openVirtualTab = useCallback(
-    (path: string, recent = false, open: typeof openTab = openTab): boolean => {
-      const targetGroupId = wbRef.current.activeEditorGroup;
+    (
+      path: string,
+      recent = false,
+      open: typeof openTab = openTab,
+      groupId?: string,
+      after?: (next: WorkbenchState) => WorkbenchState,
+    ): boolean => {
+      const targetGroupId = groupId ?? wbRef.current.activeEditorGroup;
       invalidateDeferredFileOpen(targetGroupId);
       const current = wbRef.current;
       const next = open(current, path, targetGroupId);
@@ -4674,7 +4685,8 @@ function WorkspaceShell(props: {
         return false;
       }
       clearTabLimitError();
-      mutateWb(() => (recent ? recordRecentFile(next, path) : next));
+      const recorded = recent ? recordRecentFile(next, path) : next;
+      mutateWb(() => (after ? after(recorded) : recorded));
       return true;
     },
     [clearTabLimitError, invalidateDeferredFileOpen, mutateWb, showTabLimitError],
@@ -4998,10 +5010,15 @@ function WorkspaceShell(props: {
     },
     [openAppTab, openVirtualTab],
   );
-  const workReferenceLinks = useWorkReferenceLinks(workspaceId, {
-    open: openWorkReference,
-    failed: (error, retry) => reportShellError(WORK_LINK_LOOKUP_FAILED_NOTE, error, retry),
-  });
+  const workReferenceLinks = useWorkReferenceLinks(
+    workspaceId,
+    {
+      open: openWorkReference,
+      failed: (error, retry) => reportShellError(WORK_LINK_LOOKUP_FAILED_NOTE, error, retry),
+      isCollectionFolder: (folder) => collectionFoldersRef.current.has(folder),
+    },
+    versionEpoch,
+  );
   // A work link clicked in a chat or a document opens its message here, or
   // in the workspace on this computer that holds it. A link none holds, or
   // one main could not look up, goes to the browser. Only the newest link
@@ -5043,6 +5060,77 @@ function WorkspaceShell(props: {
     for (const path of openedFromOs) openFile(path);
   }, [openFile, openedFromOs, workspaceIsReady]);
   const clearAutomationFocus = useCallback(() => setAutomationFocus(null), []);
+  const [collectionRecordFocus, setCollectionRecordFocus] = useState<
+    (CollectionRecordFocus & { groupId: string; collectionPath: string }) | null
+  >(null);
+  const [collectionBackTrails, setCollectionBackTrails] = useState<
+    Record<string, { recordId: string; trail: readonly CollectionRecordReturn[] }>
+  >({});
+  const collectionRecordFocusSeq = useRef(0);
+  useEffect(() => {
+    setCollectionRecordFocus(null);
+    setCollectionBackTrails({});
+  }, [workspaceId, versionEpoch]);
+  const setCollectionBackTrail = useCallback(
+    (
+      groupId: string,
+      collectionPath: string,
+      recordId: string | null,
+      trail: readonly CollectionRecordReturn[],
+    ) => {
+      const key = `${groupId}\0${collectionPath}`;
+      setCollectionBackTrails((current) => {
+        if (trail.length === 0 || recordId === null) {
+          if (!(key in current)) return current;
+          const { [key]: _removed, ...rest } = current;
+          return rest;
+        }
+        return { ...current, [key]: { recordId, trail } };
+      });
+    },
+    [],
+  );
+  const openRelatedRecord = useCallback(
+    (groupId: string, request: OpenRelatedRecordRequest): boolean => {
+      if (!collectionFoldersRef.current.has(request.collectionPath)) {
+        reportShellError(
+          "That Collection is not available in this workspace.",
+          new Error("Collection unavailable"),
+          null,
+        );
+        return false;
+      }
+      const path = collectionTabPath(request.collectionPath);
+      if (
+        !openVirtualTab(path, true, openTab, groupId, (next) =>
+          setCollectionOpenRecord(next, path, request.recordId),
+        )
+      ) {
+        return false;
+      }
+      setCollectionBackTrail(
+        groupId,
+        request.collectionPath,
+        request.recordId,
+        request.returnTrail ?? [],
+      );
+      collectionRecordFocusSeq.current += 1;
+      setCollectionRecordFocus({
+        groupId,
+        collectionPath: request.collectionPath,
+        recordId: request.recordId,
+        seq: collectionRecordFocusSeq.current,
+        ...(request.returnTrail && request.returnTrail.length > 0
+          ? { returnTrail: request.returnTrail }
+          : {}),
+      });
+      return true;
+    },
+    [openVirtualTab, reportShellError, setCollectionBackTrail],
+  );
+  const clearCollectionRecordFocus = useCallback((seq: number) => {
+    setCollectionRecordFocus((current) => (current?.seq === seq ? null : current));
+  }, []);
   const recordHistory = useRecordHistory(workspaceId, {
     reportShellError,
     clearKind,
@@ -10452,6 +10540,45 @@ function WorkspaceShell(props: {
                                                               : null
                                                           }
                                                           onAutomationFocused={clearAutomationFocus}
+                                                          onOpenRelatedRecord={(request) =>
+                                                            openRelatedRecord(
+                                                              editorGroup.id,
+                                                              request,
+                                                            )
+                                                          }
+                                                          recordFocus={
+                                                            collectionRecordFocus?.groupId ===
+                                                              editorGroup.id &&
+                                                            collectionRecordFocus.collectionPath ===
+                                                              groupCollectionPath
+                                                              ? collectionRecordFocus
+                                                              : null
+                                                          }
+                                                          onRecordFocused={
+                                                            clearCollectionRecordFocus
+                                                          }
+                                                          initialBackTrail={(() => {
+                                                            const savedRecord =
+                                                              tabPath === null
+                                                                ? null
+                                                                : (wb.openRecords[tabPath] ?? null);
+                                                            const savedTrail =
+                                                              collectionBackTrails[
+                                                                `${editorGroup.id}\0${groupCollectionPath}`
+                                                              ];
+                                                            return savedRecord !== null &&
+                                                              savedTrail?.recordId === savedRecord
+                                                              ? savedTrail.trail
+                                                              : undefined;
+                                                          })()}
+                                                          onBackTrailChange={(trail, recordId) =>
+                                                            setCollectionBackTrail(
+                                                              editorGroup.id,
+                                                              groupCollectionPath,
+                                                              recordId,
+                                                              trail,
+                                                            )
+                                                          }
                                                           onQuickCapture={
                                                             shareView
                                                               ? undefined

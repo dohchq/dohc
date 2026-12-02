@@ -11,7 +11,13 @@ export { useCollectionStore } from "./useCollectionStore";
 export { deriveColumns } from "./columns";
 export { recordLabel } from "./recordLabel";
 export { RelationPicker, type RelationPickerProps } from "./relation/RelationPicker";
-export { FieldCell, fieldDisplayText, type FieldCellProps } from "./table/cells";
+export {
+  FieldCell,
+  fieldDisplayText,
+  type FieldCellProps,
+  type RelationChipTarget,
+  type RelationChipWrapper,
+} from "./table/cells";
 export {
   TableView,
   type CollectionCellChange,

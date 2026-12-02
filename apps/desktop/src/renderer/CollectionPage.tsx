@@ -31,11 +31,12 @@ import {
   useCollectionStore,
   type CollectionCellChange,
   type CollectionOptionCreate,
+  type RelationChipTarget,
+  type RelationChipWrapper,
   type TableAbandonedDraft,
   type TableNewRecord,
 } from "@dohc/collection-views";
 import type {
-  CollectionQueryCursor,
   CollectionQueryParams,
   CollectionQueryResult,
   CollectionRecord,
@@ -101,6 +102,12 @@ import { RecordButton } from "./collections/RecordButton";
 import { CalendarNeedsDateField } from "./collections/CalendarNeedsDateField";
 import { useAutomationButtons, useButtonStates } from "./collections/useAutomationButtons";
 import { RecordPanel, type RecordPanelCommand } from "./collections/RecordPanel";
+import {
+  findCollectionRecord,
+  RelationPeekCard,
+  type RecordPlace,
+  type SameCollectionPeekContext,
+} from "./collections/RelationPeekCard";
 import { useRecordPanel, type RecordPanelHost } from "./collections/useRecordPanel";
 import type { RecordHistoryTarget } from "./collections/useRecordHistory";
 
@@ -116,19 +123,11 @@ import type { RecordHistoryTarget } from "./collections/useRecordHistory";
 // queries and mount them all. Exported for CollectionPage.test.tsx.
 export const DRAIN_RECORD_LIMIT = 1000;
 
-// A record open in the panel that is not among the records the page holds is
-// looked for by its id, a query at a time, in the Collection's own order: the
-// engine reads no record by its id. The search stops at the record, at the
-// last record, or once it has read this many. Exported for CollectionPage.recordPanel.test.tsx.
-export const FIND_RECORD_PAGE = 500;
-export const FIND_RECORD_LIMIT = 5000;
 const RECORD_GONE = "This record is no longer in this Collection.";
 const RECORD_NOT_FOUND =
   "dohc could not find this record in the first 5,000 records. Close it, then open it from its view.";
 const RECORD_NOT_READ = "dohc could not read this record. Close it, then open it again.";
 
-/** Where a record is in the Collection's own order: the cursor that reads from it on. Undefined for the first record. */
-type RecordPlace = CollectionQueryCursor | undefined;
 type FoundRecord =
   | { record: CollectionRecord; place: RecordPlace }
   | { record: null; problem: string };
@@ -138,32 +137,17 @@ async function findRecord(
   read: (params: CollectionQueryParams) => Promise<CollectionQueryResult>,
   collectionPath: string,
   recordId: string,
-  // The record's place when it was last found, which one read of one record checks first.
   known: { place: RecordPlace } | null,
   superseded: () => boolean,
 ): Promise<FoundRecord | null> {
-  const page = (cursor: RecordPlace, limit: number) =>
-    read({ collectionPath, resolveRelations: true, limit, ...(cursor ? { cursor } : {}) });
-  if (known) {
-    const record = (await page(known.place, 1)).records[0];
-    if (record?.id === recordId) return { record, place: known.place };
-  }
-  let cursor: RecordPlace;
-  for (let seen = 0; seen < FIND_RECORD_LIMIT; seen += FIND_RECORD_PAGE) {
-    if (superseded()) return null;
-    const result = await page(cursor, FIND_RECORD_PAGE);
-    const at = result.records.findIndex((entry) => entry.id === recordId);
-    // The cursor a page ending at the record before it would give: the Collection's own order sorts by no field.
-    const before = result.records[at - 1];
-    if (at >= 0)
-      return {
-        record: result.records[at]!,
-        place: before ? { sortValues: [], recordPath: before.path, recordId: before.id } : cursor,
-      };
-    if (result.nextCursor === null) return { record: null, problem: RECORD_GONE };
-    cursor = result.nextCursor;
-  }
-  return { record: null, problem: RECORD_NOT_FOUND };
+  const result = await findCollectionRecord(read, collectionPath, recordId, {
+    known,
+    resolveRelations: true,
+    superseded,
+  });
+  if (!result) return null;
+  if (result.status === "found") return { record: result.record, place: result.place };
+  return { record: null, problem: result.status === "gone" ? RECORD_GONE : RECORD_NOT_FOUND };
 }
 
 /**
@@ -224,6 +208,24 @@ function nameFieldOf(schema: CollectionSchema): FieldDefinition | undefined {
   return undefined;
 }
 
+export interface CollectionRecordReturn {
+  collectionPath: string;
+  recordId: string;
+  label: string;
+}
+
+export interface CollectionRecordFocus {
+  recordId: string;
+  seq: number;
+  returnTrail?: readonly CollectionRecordReturn[];
+}
+
+export interface OpenRelatedRecordRequest {
+  collectionPath: string;
+  recordId: string;
+  returnTrail?: readonly CollectionRecordReturn[];
+}
+
 export interface CollectionPageProps extends RecordPanelHost {
   readOnly?: boolean;
   accessEnded?: boolean;
@@ -268,6 +270,11 @@ export interface CollectionPageProps extends RecordPanelHost {
   onAutomationFocused: () => void;
   onQuickCapture?: () => void;
   onDropToInbox?: (files: File[]) => void;
+  onOpenRelatedRecord?: (request: OpenRelatedRecordRequest) => boolean | void;
+  recordFocus?: CollectionRecordFocus | null;
+  onRecordFocused?: (seq: number) => void;
+  initialBackTrail?: readonly CollectionRecordReturn[];
+  onBackTrailChange?: (trail: readonly CollectionRecordReturn[], recordId: string | null) => void;
 }
 
 const openCellLink = (url: string) => void openLink(url);
@@ -293,6 +300,11 @@ export function CollectionPage({
   onAutomationFocused,
   onQuickCapture,
   onDropToInbox,
+  onOpenRelatedRecord,
+  recordFocus,
+  onRecordFocused,
+  initialBackTrail,
+  onBackTrailChange,
   initialOpenRecord,
   onOpenRecordChange,
   initialRecordPanelWidth,
@@ -446,6 +458,15 @@ export function CollectionPage({
   const [closeAsk, setCloseAsk] = useState(0);
   // What runs once the ⚡ panel has closed at the record panel's asking.
   const afterAutomationsClose = useRef<(() => void) | null>(null);
+  const [backTrail, setBackTrailState] = useState<CollectionRecordReturn[]>(() =>
+    initialBackTrail ? [...initialBackTrail] : [],
+  );
+  const onBackTrailChangeRef = useRef(onBackTrailChange);
+  onBackTrailChangeRef.current = onBackTrailChange;
+  const setBackTrail = useCallback((next: CollectionRecordReturn[], recordId: string | null) => {
+    setBackTrailState(next);
+    onBackTrailChangeRef.current?.(next, recordId);
+  }, []);
   // The open record's panel: which record it shows, by its id, where focus goes, and what the shell keeps with the tab.
   const recordPanel = useRecordPanel({
     initialOpenRecord,
@@ -453,6 +474,7 @@ export function CollectionPage({
     initialRecordPanelWidth,
     onRecordPanelWidthChange,
     settle: settleRecordBody,
+    onClose: () => setBackTrail([], null),
     automations: {
       open: automationsOpen,
       // The ⚡ panel may hold a draft, so it is asked to close, and the record opens once it has.
@@ -465,6 +487,8 @@ export function CollectionPage({
   const openRecordId = recordPanel.openKey;
   // What takes the open record's body off the page waits until what the body holds is saved.
   const afterBodySaved = recordPanel.afterSettled;
+  const afterBodySavedRef = useRef(afterBodySaved);
+  afterBodySavedRef.current = afterBodySaved;
   const showAutomations = () => afterBodySaved(() => setAutomationsOpen(true));
   useEffect(() => {
     if (!automationFocus) return;
@@ -472,6 +496,20 @@ export function CollectionPage({
     showAutomations();
     onAutomationFocused();
   }, [automationFocus?.seq]);
+  const neverLoaded =
+    (state.status === "loading" || state.status === "idle") && state.collection === null;
+  const panelReady = details !== null && !neverLoaded;
+  const lastRecordFocusSeq = useRef(0);
+  useEffect(() => {
+    if (!panelReady || !recordFocus || recordFocus.seq === lastRecordFocusSeq.current) return;
+    lastRecordFocusSeq.current = recordFocus.seq;
+    const trail = recordFocus.returnTrail ? [...recordFocus.returnTrail] : [];
+    const targetId = recordFocus.recordId;
+    recordPanel.open(targetId, () => {
+      setBackTrail(trail, targetId);
+    });
+    onRecordFocused?.(recordFocus.seq);
+  }, [panelReady, recordFocus?.seq]);
   // With the panel closed, only a change to automations.yaml re-reads them;
   // with it open, any change here may be a run, so the last-run marks read
   // again too.
@@ -882,10 +920,13 @@ export function CollectionPage({
   // Stable, so opening or closing a record builds no column of the table again.
   const openInPanel = useRef(recordPanel.open);
   openInPanel.current = recordPanel.open;
-  const openRecord = useCallback((record: CollectionRecord) => openInPanel.current(record.id), []);
+  const openRecord = useCallback(
+    (record: CollectionRecord) => openInPanel.current(record.id, () => setBackTrail([], record.id)),
+    [setBackTrail],
+  );
   openMade.current = (recordId) => {
     setJustMade(recordId);
-    openInPanel.current(recordId);
+    openInPanel.current(recordId, () => setBackTrail([], recordId));
   };
 
   const [sought, setSought] = useState<({ id: string } & FoundRecord) | null>(null);
@@ -902,6 +943,81 @@ export function CollectionPage({
   if (heldRecord ?? found?.record) lastRecord.current = heldRecord ?? found?.record ?? null;
   else if (lastRecord.current?.id !== openRecordId || found !== null) lastRecord.current = null;
   const shownRecord = lastRecord.current;
+  const relationNavRef = useRef({ collectionPath, shownRecord, backTrail, onOpenRelatedRecord });
+  relationNavRef.current = { collectionPath, shownRecord, backTrail, onOpenRelatedRecord };
+  const openRelation = useCallback(
+    (target: RelationChipTarget, sourceRecord?: CollectionRecord) => {
+      const {
+        collectionPath: currentPath,
+        shownRecord: panelRecord,
+        backTrail: currentTrail,
+        onOpenRelatedRecord: openCross,
+      } = relationNavRef.current;
+      const origin = sourceRecord ?? panelRecord;
+      const returnTo: CollectionRecordReturn | undefined = origin
+        ? { collectionPath: currentPath, recordId: origin.id, label: recordLabel(origin) }
+        : undefined;
+      const nextTrail =
+        sourceRecord && sourceRecord.id !== panelRecord?.id
+          ? returnTo
+            ? [returnTo]
+            : []
+          : returnTo
+            ? [...currentTrail, returnTo]
+            : currentTrail;
+      if (target.collectionPath === currentPath) {
+        openInPanel.current(target.recordId, (changed) => {
+          if (changed) setBackTrail(nextTrail, target.recordId);
+        });
+        return;
+      }
+      if (!openCross) return;
+      afterBodySavedRef.current(() => {
+        openCross({
+          collectionPath: target.collectionPath,
+          recordId: target.recordId,
+          ...(nextTrail.length > 0 ? { returnTrail: nextTrail } : {}),
+        });
+      });
+    },
+    [],
+  );
+  const sameCollectionPeekRef = useRef<SameCollectionPeekContext | null>(null);
+  sameCollectionPeekRef.current = details
+    ? {
+        schema: details.schema,
+        findLoaded: (id) =>
+          state.records.find((entry) => entry.id === id) ??
+          state.groups?.flatMap((group) => group.records).find((entry) => entry.id === id),
+        personLabel,
+      }
+    : null;
+  const renderRelationPeek = useCallback(
+    (
+      includeExcerpt: boolean,
+      target: RelationChipTarget,
+      renderChip: Parameters<RelationChipWrapper>[1],
+    ) => (
+      <RelationPeekCard
+        workspaceId={workspaceId}
+        target={target}
+        getSameCollection={
+          target.collectionPath === collectionPath ? () => sameCollectionPeekRef.current : undefined
+        }
+        includeExcerpt={includeExcerpt}
+        renderChip={renderChip}
+      />
+    ),
+    [workspaceId, collectionPath],
+  );
+  const wrapPanelRelationChip: RelationChipWrapper = useCallback(
+    (target, renderChip) => renderRelationPeek(true, target, renderChip),
+    [renderRelationPeek],
+  );
+  const wrapTableRelationChip: RelationChipWrapper = useCallback(
+    (target, renderChip) => renderRelationPeek(false, target, renderChip),
+    [renderRelationPeek],
+  );
   useEffect(() => {
     if (justMade !== null && justMade === openRecordId && shownRecord !== null) setJustMade(null);
   }, [justMade, openRecordId, shownRecord]);
@@ -1311,8 +1427,6 @@ export function CollectionPage({
   // Only the first load shows a placeholder. A refresh keeps the current
   // data on screen: unmounting the views would close open cell editors and
   // flicker every view on every activity event.
-  const neverLoaded =
-    (state.status === "loading" || state.status === "idle") && state.collection === null;
   if (details === null || neverLoaded) {
     return <SkeletonRows inSlot layout="panel" label="Loading Collection…" />;
   }
@@ -1562,11 +1676,33 @@ export function CollectionPage({
         </SecondaryButton>
       </div>
     ) : undefined;
+    const backTarget = backTrail.at(-1);
+    const goBack = backTarget
+      ? () => {
+          const nextTrail = backTrail.slice(0, -1);
+          if (backTarget.collectionPath === collectionPath) {
+            openInPanel.current(backTarget.recordId, () =>
+              setBackTrail(nextTrail, backTarget.recordId),
+            );
+          } else if (onOpenRelatedRecord) {
+            afterBodySaved(() => {
+              const accepted = onOpenRelatedRecord({
+                collectionPath: backTarget.collectionPath,
+                recordId: backTarget.recordId,
+                ...(nextTrail.length > 0 ? { returnTrail: nextTrail } : {}),
+              });
+              if (accepted !== false) setBackTrail([], null);
+            });
+          }
+        }
+      : undefined;
     return (
       <RecordPanel
         key={openRecordId}
         panelRef={recordPanel.element}
         collectionName={name}
+        onBack={goBack}
+        backLabel={backTarget ? `Back to ${backTarget.label}` : undefined}
         name={record === null ? "" : recordLabel(record)}
         nameText={nameField ? storedText : undefined}
         nameField={nameField?.name}
@@ -1640,6 +1776,8 @@ export function CollectionPage({
               people={people}
               personLabel={personLabel}
               onOpenLink={openCellLink}
+              onOpenRelation={openRelation}
+              wrapRelationChip={wrapPanelRelationChip}
               relationExecutor={executor}
               fieldMarks={tableFieldMarks}
               renderButton={readOnly ? undefined : renderButton}
@@ -1897,6 +2035,8 @@ export function CollectionPage({
             people={people}
             personLabel={personLabel}
             onOpenLink={openCellLink}
+            onOpenRelation={openRelation}
+            wrapRelationChip={wrapTableRelationChip}
             onOpenRecord={openRecord}
             openRecordId={openRecordId}
             relationExecutor={executor}
