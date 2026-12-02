@@ -16,7 +16,7 @@ import {
   type VerifiedOrdinaryActivationCut,
 } from "./ordinaryActivationSource";
 import { SERVICE_ACTIVATIONS } from "./serviceActivationSchema";
-import { openServiceActivationRetirement } from "./serviceActivationRetirement";
+import { currentIdentity, openServiceActivationRetirement } from "./serviceActivationRetirement";
 import { LIVE_ROOM_EDITS } from "./liveRoomEdits";
 import { LIVE_ROOM_PAUSES } from "./liveRoomPauses";
 import { beginsLineage, readOrdinaryActivationBasis } from "./ordinaryActivationBasis";
@@ -1704,6 +1704,20 @@ export function relayLiveNotes(
     notes.set(objectId, note);
   }
   return [...notes.values()];
+}
+
+export function workspaceHasLiveNote(storage: StorageContext, workspaceId: string): boolean {
+  const live = storage.db
+    .prepare(`SELECT 1 FROM ${SERVICE_ACTIVATIONS} WHERE workspace_id=? AND main_version_id='main'
+        AND retired_at_ms IS NULL AND ${currentIdentity(SERVICE_ACTIVATIONS)}
+      UNION ALL SELECT 1 FROM ${LIVE_ROOM_EDITS} WHERE workspace_id=? AND main_version_id='main'
+      UNION ALL SELECT 1 FROM ${LIVE_ROOM_PAUSES} WHERE workspace_id=? AND main_version_id='main' AND copy_bytes IS NOT NULL
+      UNION ALL SELECT 1 FROM ${SERVICE_HOST_ENROLLMENTS} e JOIN sync_relay_workspaces w USING(workspace_id)
+        WHERE e.workspace_id=? AND (e.state<>'off' OR e.host_drained_at_ms IS NULL)
+          AND e.replication_epoch=w.replication_epoch AND e.stream_identity=w.stream_identity
+      LIMIT 1`)
+    .get(workspaceId, workspaceId, workspaceId, workspaceId);
+  return live !== undefined;
 }
 
 function lastLineageEnding(

@@ -11,6 +11,7 @@ import {
   type SyncRelayHandler,
 } from "./server";
 import { stableJsonStringify } from "./canonicalJson";
+import { liveEditors } from "./liveEditors";
 import { openSyncRelayStorage, referencedBlobShas, type SyncRelayStorage } from "./storage";
 import {
   keyEnvelopeHistory,
@@ -3833,5 +3834,54 @@ describe("MU-C0 verified chat authorship", () => {
     expect(madeUp.status).toBe(403);
     expect(await json(madeUp)).toMatchObject({ ok: false, code: "unknown_chat_op" });
     expect(await logOps(h)).toEqual([]);
+  });
+});
+
+describe("an identity change while a note is live", () => {
+  it("is refused until no note is live, and only the owner learns why", async () => {
+    const storage = await testStorage();
+    const h = handler(storage);
+    await createWorkspace(h);
+    expect(
+      (
+        await h(
+          request(
+            "a",
+            "/sync/workspace-a/log",
+            jsonBody(withIdentity({ originId: "origin-a", ops: [op(0)] })),
+          ),
+        )
+      ).status,
+    ).toBe(200);
+    const rotate = (userId = "a") =>
+      h(
+        request(
+          userId,
+          "/sync/workspace-a/epoch",
+          jsonBody({ replicationEpoch: EPOCH_2, streamIdentity: STREAM_2 }),
+        ),
+      );
+    const note = { workspaceId: "workspace-a", objectId: "note" };
+    const close = liveEditors(storage).acquire(note);
+
+    const refused = await rotate();
+    expect(refused.status).toBe(409);
+    expect(await json(refused)).toMatchObject({
+      code: "edits-pending",
+      error:
+        "Stop live editing on every note in this workspace first. The workspace identity did not change.",
+    });
+    expect(
+      await json(await h(request("a", "/sync/workspace-a/bootstrap", { method: "GET" }))),
+    ).toMatchObject({ replicationEpoch: EPOCH_1, streamIdentity: STREAM_1 });
+    expect((await rotate("b")).status).toBe(404);
+
+    close();
+    expect(await json(await rotate())).toMatchObject({ ok: true, rotated: true });
+    liveEditors(storage).acquire(note);
+    expect(await json(await rotate()), "a retry of a change already made").toMatchObject({
+      ok: true,
+      rotated: false,
+    });
   });
 });
