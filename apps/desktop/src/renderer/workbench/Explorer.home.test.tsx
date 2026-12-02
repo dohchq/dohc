@@ -1553,7 +1553,6 @@ describe("Explorer Home Collection grouping", () => {
           name: "drive-waitlist",
         },
       ],
-      collectionsGroupBy: "app",
       onCollectionsGroupByChange: vi.fn(),
       ...overrides,
     });

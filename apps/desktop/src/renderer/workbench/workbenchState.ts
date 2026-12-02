@@ -563,7 +563,7 @@ export function defaultWorkbenchState(): WorkbenchState {
     pinned: [],
     recentFiles: [],
     explorerMode: "home",
-    collectionsGroupBy: "none",
+    collectionsGroupBy: "app",
     collectionViews: {},
     openRecords: {},
     recordPanelWidth: RECORD_PANEL_DEFAULT_WIDTH,

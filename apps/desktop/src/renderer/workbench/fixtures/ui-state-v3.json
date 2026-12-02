@@ -47,7 +47,7 @@
     "notes/旅.md"
   ],
   "explorerMode": "home",
-  "collectionsGroupBy": "none",
+  "collectionsGroupBy": "app",
   "collectionViews": {
     "notes/旅": "board"
   },

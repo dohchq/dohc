@@ -213,7 +213,7 @@ export function ExplorerHome(props: ExplorerHomeProps) {
   const appsStatus = apps?.state.status;
   const refusal = explorer.collectionsRefusal ?? null;
   const collectionsUnknown = refusal ? undefined : explorer.collectionsUnknown;
-  const collectionsGroupBy = explorer.shareView ? "none" : (explorer.collectionsGroupBy ?? "none");
+  const collectionsGroupBy = explorer.shareView ? "none" : (explorer.collectionsGroupBy ?? "app");
   const collectionsCount = (dataCollections?.length ?? 0) + explorer.collectionFolders.size;
   const waitingForApps =
     collectionsGroupBy === "app" &&
