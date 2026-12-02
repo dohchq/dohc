@@ -107,8 +107,6 @@ describe("collectionBackTrails pruning", () => {
     fireEvent.contextMenu(within(secondary).getByRole("tab", { name: "People" }));
     await waitFor(() => expect(screen.queryByTestId("editor-group-secondary")).toBeNull());
 
-    // Moving People from primary into a new group that reuses id "secondary" must not resurrect
-    // the closed group's back trail.
     const uuidSpy = vi
       .spyOn(crypto, "randomUUID")
       .mockReturnValueOnce("secondary" as `${string}-${string}-${string}-${string}-${string}`);
@@ -121,7 +119,6 @@ describe("collectionBackTrails pruning", () => {
       uuidSpy.mockRestore();
     }
 
-    // Primary's own Projects back trail must remain intact.
     fireEvent.click(within(primary).getByRole("tab", { name: "Projects" }));
     expect((await within(primary).findByTestId("trail-Projects")).textContent).toBe("Trip");
   });

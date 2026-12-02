@@ -867,7 +867,7 @@ describe("owner app publication", () => {
     const prepared = await first;
     await h.invoke({ action: "cancel", workspaceId: "w", approvalId: prepared.approvalId });
   });
-  it("keeps a paused app's prepared candidate when another app prepares and cancels in the same window", async () => {
+  const multiAppPreparationHarness = () => {
     const h = harness();
     h.grant.selector = { paths: ["app", "budget", "third"], versionId: null };
     for (const root of ["budget", "third"]) {
@@ -891,12 +891,14 @@ describe("owner app publication", () => {
       if (result.kind !== "prepared") throw new Error(`expected prepared for ${appRoot}`);
       return result;
     };
-
+    return { h, prepareRoot };
+  };
+  it("keeps a paused app's prepared candidate for its own window when another app prepares and cancels", async () => {
+    const { h, prepareRoot } = multiAppPreparationHarness();
     const trip = await prepareRoot("app");
     const budget = await prepareRoot("budget");
     await h.invoke({ action: "cancel", workspaceId: "w", approvalId: budget.approvalId });
 
-    // Cross-window approval is still refused.
     await expect(
       h.invoke(
         {
@@ -910,11 +912,13 @@ describe("owner app publication", () => {
     ).rejects.toThrow("expired");
 
     expect(await h.approve(trip)).toMatchObject({ kind: "published", authorityRevision: 1 });
-
-    // Re-preparing the same app replaces its previous candidate; a third distinct app evicts the oldest.
+  });
+  it("replaces a same-app preparation and evicts the oldest candidate when a window prepares a third app", async () => {
+    const { h, prepareRoot } = multiAppPreparationHarness();
     const first = await prepareRoot("app");
     const replaced = await prepareRoot("app");
     await expect(h.approve(first)).rejects.toThrow("expired");
+
     const second = await prepareRoot("budget");
     const third = await prepareRoot("third");
     await expect(h.approve(replaced)).rejects.toThrow("expired");

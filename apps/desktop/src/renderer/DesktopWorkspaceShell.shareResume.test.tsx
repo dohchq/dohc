@@ -955,7 +955,6 @@ describe("Move 3 shell regressions", () => {
     );
 
     await waitFor(() => expect(screen.getByTestId("workspace-shell").dataset.ready).toBe("true"));
-    // Visit all 7 app tabs so every one holds a live native app view.
     for (let i = 0; i < tabApps.length; i += 1) {
       const tab = await screen.findByRole("tab", {
         name: new RegExp(`Tab app ${i + 1}|tab-${i + 1}`),
@@ -984,9 +983,6 @@ describe("Move 3 shell regressions", () => {
     await screen.findByTestId("app-review-return-bar");
     expect(screen.queryByTestId("app-publication-dialog")).toBeNull();
 
-    // Opening another native pinned app under the 7-tab cap must evict Trip planner's native view
-    // without exceeding APP_VIEWS_PER_WINDOW and without cancelling or losing its paused review,
-    // even if the user opens and closes the other pinned app's Review app dialog first.
     await user.click(await screen.findByRole("button", { name: "Budget tracker" }));
     await waitFor(() => expect(closedApps).toContain("apps/trip"));
     await waitFor(() => expect([...openViews.values()]).toContain("apps/budget"));
