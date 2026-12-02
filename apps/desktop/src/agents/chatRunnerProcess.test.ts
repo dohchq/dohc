@@ -900,12 +900,23 @@ describe("chat runner process", () => {
 describe("OpenCode runs", () => {
   const opencode = { tool: "opencode", executable: process.execPath } as const;
   const config = (env: NodeJS.ProcessEnv) => JSON.parse(env.OPENCODE_CONFIG_CONTENT!);
+  // Each letter-case spelling of a name, as bit masks over its letters.
+  const cases = (name: string) =>
+    Array.from({ length: 2 ** (name.length - 1) }, (_, mask) =>
+      [...name]
+        .map((letter, index) =>
+          index > 0 && mask & (1 << (index - 1)) ? letter.toUpperCase() : letter,
+        )
+        .join(""),
+    );
   const edit = {
     "*": "allow",
-    ".dohc/*": "deny",
-    "*/.dohc/*": "deny",
-    ".codex/*": "deny",
-    "*/.codex/*": "deny",
+    ...Object.fromEntries(
+      [".dohc", ".codex"].flatMap(cases).flatMap((name) => [
+        [`${name}/*`, "deny"],
+        [`*/${name}/*`, "deny"],
+      ]),
+    ),
     ".opencode/*": "deny",
     "*/.opencode/*": "deny",
     "opencode.json": "deny",
@@ -1140,6 +1151,40 @@ describe("OpenCode runs", () => {
       ].permission.edit;
     expect(permission(rootPath)).toEqual({ ...edit, "*": "deny", "team/notes/*": "allow" });
     expect(permission(checkout)).toEqual(edit);
+  });
+
+  it("keeps an OpenCode run out of .dohc and .codex in any letter case, as a Mac disk reads them", async () => {
+    const checkout = await createTestScratch("dohc-opencode-case-");
+    mkdirSync(join(checkout, ".git"));
+    const rootPath = join(checkout, "notes");
+    mkdirSync(rootPath);
+    const rules: Record<string, string> = config(
+      openCodeRunEnvironment({
+        cliBin: checkout,
+        platform: "linux",
+        stateDir: checkout,
+        shell: false,
+        rootPath,
+        dohcTools: "all",
+      }),
+    ).agent["dohc-run"].permission.edit;
+    // OpenCode 1.19.6's Wildcard.match off Windows, where the last rule that matches wins.
+    const decides = (path: string) =>
+      Object.entries(rules).findLast(([pattern]) =>
+        new RegExp(
+          `^${pattern
+            .replace(/[.+^${}()|[\]\\]/gu, "\\$&")
+            .replaceAll("*", ".*")
+            .replaceAll("?", ".")}$`,
+          "su",
+        ).test(path),
+      )?.[1];
+    for (const path of ["notes/.DOHC/engine/store", "notes/.Dohc/x", "notes/.CoDeX/config.toml"]) {
+      expect(decides(path), path).toBe("deny");
+    }
+    for (const path of ["notes/ok.txt", "notes/.dohcx/a", "notes/sub/.DOHCs"]) {
+      expect(decides(path), path).toBe("allow");
+    }
   });
 });
 

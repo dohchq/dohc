@@ -315,6 +315,16 @@ function replyServerArguments(
   ].flatMap((entry) => ["--config", entry]);
 }
 
+function spellings(name: string): string[] {
+  return [...name].reduce<string[]>(
+    (names, letter) =>
+      names.flatMap((start) =>
+        [...new Set([letter.toLowerCase(), letter.toUpperCase()])].map((next) => start + next),
+      ),
+    [""],
+  );
+}
+
 // The workspace folder as OpenCode's edit rules name it: relative to the Git
 // checkout it sits in, which OpenCode treats as inside the project, or "" at
 // the checkout's top or outside any checkout.
@@ -344,10 +354,14 @@ export function openCodeRunEnvironment(
   const edit = {
     "*": folder ? "deny" : "allow",
     ...(folder ? { [`${folder}/*`]: "allow" } : {}),
-    ".dohc/*": "deny",
-    "*/.dohc/*": "deny",
-    ".codex/*": "deny",
-    "*/.codex/*": "deny",
+    // In every letter case: a Mac disk reads .DOHC as .dohc, and OpenCode
+    // ignores case only on Windows.
+    ...Object.fromEntries(
+      [".dohc", ".codex"].flatMap(spellings).flatMap((name) => [
+        [`${name}/*`, "deny"],
+        [`*/${name}/*`, "deny"],
+      ]),
+    ),
     // Settings that would load the workspace's own plugins on the next run.
     ...Object.fromEntries(
       OPENCODE_WORKSPACE_SETTINGS.flatMap((name) => {
