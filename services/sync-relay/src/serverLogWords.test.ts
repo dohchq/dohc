@@ -1,10 +1,17 @@
+import { fileURLToPath } from "node:url";
 import { DaemonRefusalError } from "@dohc/workspace-engine-client";
 import { EngineClientError, EngineRequestError } from "@dohc/workspace-engine-client/daemon";
 import { JournalError } from "@dohc/app-backend-runtime/journal";
 import { PersistentRuntimeError } from "@dohc/app-backend-runtime/persistent";
 import { expect, it } from "vitest";
 import { RelayError } from "./errors";
-import { childStderrLog, serverLogLine, ServerLogError, shortObjectId } from "./serverLogWords";
+import {
+  childStderrLog,
+  serverLogLine,
+  ServerLogError,
+  serverLogSite,
+  shortObjectId,
+} from "./serverLogWords";
 
 const secret = "notes/secret plan.md";
 const refusal = (code: string, message: string, method?: string) =>
@@ -126,6 +133,21 @@ it("a relay failure built from fixed words logs whole", () => {
   expect(
     serverLogLine(new ServerLogError("Hosted publication is waiting for owner admission.")),
   ).toBe("ServerLogError: Hosted publication is waiting for owner admission.");
+});
+
+it("a failure's site is its first frame in the relay's own files, never a line of its message", () => {
+  const root = fileURLToPath(new URL("..", import.meta.url)).replaceAll("\\", "/");
+  const thrown = new Error(`open ${secret}\n    at read (${root}notes/secret.ts:1:1)`);
+  expect(serverLogSite(thrown)).toMatch(/^src\/serverLogWords\.test\.ts:\d+:\d+$/);
+  const elsewhere = Object.assign(new Error("closed"), {
+    stack: "Error: closed\n    at next (node:internal/streams:9:9)\n    at /opt/other/x.js:2:2",
+  });
+  expect(serverLogSite(elsewhere)).toBeUndefined();
+  const bundled = Object.assign(new Error("closed"), {
+    stack: `Error: closed\n    at next (node:internal/streams:9:9)\n    at async ${new URL("..", import.meta.url).href}dist/chunk-L0G.js:1:28`,
+  });
+  expect(serverLogSite(bundled)).toBe("dist/chunk-L0G.js:1:28");
+  expect(serverLogSite("not an error")).toBeUndefined();
 });
 
 it("child stderr forwards only the engine's internal refusal lines and counts the rest", () => {

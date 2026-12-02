@@ -1,3 +1,4 @@
+import { fileURLToPath } from "node:url";
 import { DaemonRefusalError } from "@dohc/workspace-engine-client";
 import {
   ENGINE_CLIENT_ERROR_CODES,
@@ -177,6 +178,33 @@ export function serverLogLine(error: unknown): string {
     ? ` (errcode ${fault.errcode as number})`
     : "";
   return code === undefined ? name : `${name}: ${code}${errcode}`;
+}
+
+// The relay package's folder as a stack names it: a file URL in the built bundle, a path under the test runner.
+const PACKAGE = new URL("..", import.meta.url);
+const PACKAGE_ROOTS = [PACKAGE.href, fileURLToPath(PACKAGE).replaceAll("\\", "/")];
+// `at fn (file:1:2)`, `at file:1:2` or `at async file:1:2`. A test checkout's folder can hold a space.
+const STACK_FRAME = /^\s+at (?:async )?(?:.*? \()?(.+?):(\d+):(\d+)\)?$/u;
+const CODE_FILE = /^[\w@+-]+(?:\/[\w@+.-]+)*\.[cm]?[jt]s$/u;
+
+/**
+ * Where a failure was thrown, for the server log: the first stack frame in the relay package's own files, as the
+ * file inside the package, line and column. A frame there names relay code, never a user's file. The stack's first
+ * lines repeat the message, which can name a file, so they are skipped.
+ */
+export function serverLogSite(error: unknown): string | undefined {
+  if (!(error instanceof Error) || typeof error.stack !== "string") return undefined;
+  const frames = error.stack.split("\n").slice(String(error.message).split("\n").length);
+  for (const frame of frames) {
+    const [, file, line, column] = STACK_FRAME.exec(frame) ?? [];
+    if (file === undefined) continue;
+    const path = file.replaceAll("\\", "/");
+    const root = PACKAGE_ROOTS.find((candidate) => path.startsWith(candidate));
+    if (root === undefined) continue;
+    const inPackage = path.slice(root.length);
+    return CODE_FILE.test(inPackage) ? `${inPackage}:${line}:${column}` : undefined;
+  }
+  return undefined;
 }
 
 // The engine's own line for an internal refusal: its wire code and code word. See internal_refusal in

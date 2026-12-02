@@ -37,15 +37,21 @@ describe("an unexpected failure", () => {
       }),
       "Error: ENOENT",
     ],
-  ])("logs %s by its class and codes only, and answers a generic 500", async (_, error, line) => {
-    const log = vi.spyOn(console, "error").mockImplementation(() => {});
-    try {
-      const response = errorResponse(error);
-      expect(response.status).toBe(500);
-      expect(JSON.stringify(await response.json())).not.toContain("secret");
-      expect(log.mock.calls).toEqual([["[sync-relay] unhandled error", line]]);
-    } finally {
-      log.mockRestore();
-    }
-  });
+  ])(
+    "logs %s by its class, codes and site only, and answers a generic 500",
+    async (_, error, line) => {
+      const log = vi.spyOn(console, "error").mockImplementation(() => {});
+      try {
+        const response = errorResponse(error);
+        expect(response.status).toBe(500);
+        expect(JSON.stringify(await response.json())).not.toContain("secret");
+        expect(log.mock.calls).toEqual([["[sync-relay] unhandled error", expect.any(String)]]);
+        const shown: string = log.mock.calls[0]![1];
+        expect(shown.startsWith(`${line} at `)).toBe(true);
+        expect(shown.slice(line.length)).toMatch(/^ at src\/errors\.test\.ts:\d+:\d+$/);
+      } finally {
+        log.mockRestore();
+      }
+    },
+  );
 });
