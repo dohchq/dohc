@@ -1,7 +1,6 @@
 import { expect, test } from "@playwright/test";
 import { cp, mkdir, writeFile } from "node:fs/promises";
 import { basename, join, resolve } from "node:path";
-import { activityPin } from "../src/testPins";
 import { readmeShotsChats, readmeShotsSeed } from "./fixtures/readmeShotsSeed";
 import { desktopRoot, launchDesktopApp } from "./helpers/desktopApp";
 import { runDohcCli } from "./helpers/dohcCli";
@@ -9,6 +8,7 @@ import {
   cleanupDesktopWorkspace,
   createTempWorkspace,
   openExplorerHome,
+  openGraphView,
   openWorkspaceFromFirstRun,
   trustOpenWorkspace,
   waitForWorkspaceFile,
@@ -140,7 +140,7 @@ test("@readme-shots capture the README screenshots", async () => {
     await expect.poll(appText, { timeout: 30_000 }).toContain("LIVE");
     await shoot(desktop, "app");
 
-    await page.getByTestId(activityPin("graph")).click();
+    await openGraphView(page);
     await page.getByTestId("graph-open-tab").click();
     await page.getByTestId("titlebar-primary-sidebar").click();
     const graph = page.getByTestId("editor-group-primary").getByTestId("graph-view");

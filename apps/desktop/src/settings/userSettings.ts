@@ -516,7 +516,7 @@ export type SidebarSettings = z.infer<typeof SidebarSettings>;
 
 export const DEFAULT_SIDEBAR_SETTINGS: SidebarSettings = {
   order: [],
-  hidden: [],
+  hidden: ["graph"],
   pinnedApps: {},
   archivedChats: {},
   hiddenChats: {},

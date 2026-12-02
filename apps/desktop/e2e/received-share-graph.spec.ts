@@ -4,12 +4,11 @@ import { join } from "node:path";
 import { createInterface } from "node:readline";
 import type { DohcDesktopBridge } from "../src/ipc/bridgeContract";
 import { RelayFilePeer } from "../src/testing/relayFilePeer";
-import { activityPin } from "../src/testPins";
 import { desktopRoot, launchDesktopApp } from "./helpers/desktopApp";
 import { runDohcCli, waitForCliEndpoint } from "./helpers/dohcCli";
 import { claimRelayWorkspace, relayJson } from "./helpers/relayPeer";
 import { spawnSyncRelay, type SyncRelayHandle } from "./helpers/syncRelay";
-import { createTempWorkspace, seedCloudCredentials } from "./helpers/workspace";
+import { createTempWorkspace, openGraphView, seedCloudCredentials } from "./helpers/workspace";
 
 const OWNER = "test:e2e-graph-granter";
 const RECIPIENT = "test:e2e-graph-recipient";
@@ -199,7 +198,7 @@ test("a standalone received share's Graph shows its Collections and Relations at
     expect(await mcpConnections(mcp.args)).toEqual(desktopAnswer);
 
     await page.emulateMedia({ reducedMotion: "reduce" });
-    await page.getByTestId(activityPin("graph")).click();
+    await openGraphView(page);
     const row = (path: string) =>
       page.locator(`[data-testid="graph-file-row"][data-path="${path}"]`);
     await expect(row("collection:trip/Tasks")).toBeVisible({ timeout: 60_000 });

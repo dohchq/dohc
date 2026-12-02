@@ -19,6 +19,7 @@ import {
   createTempWorkspace,
   explorerRow,
   openExplorerHome,
+  openGraphView,
   openWorkspaceFromFirstRun,
   revealExplorerPath,
   writeWorkspaceFiles,
@@ -287,7 +288,7 @@ test("@ui-audit capture baseline screenshots", async () => {
     // Back to Search so later shots keep their earlier composition.
     await page.getByTestId(activityPin("search")).click();
 
-    await page.getByTestId(activityPin("graph")).click();
+    await openGraphView(page);
     await expect(page.getByTestId("graph-file-row").first()).toBeVisible({ timeout: 10_000 });
     await expect(page.getByTestId("graph-canvas")).toHaveAttribute("data-settled", "true", {
       timeout: 10_000,
@@ -477,7 +478,7 @@ test("@ui-audit capture baseline screenshots", async () => {
 
     await revealExplorerPath(page, "README.md");
     await explorerRow(page, "README.md").click();
-    await page.getByTestId(activityPin("graph")).click();
+    await openGraphView(page);
     await expect(page.getByTestId("graph-file-row")).toHaveCount(1, { timeout: 10_000 });
     await expect(page.getByTestId("graph-canvas")).toHaveAttribute("data-settled", "true", {
       timeout: 10_000,

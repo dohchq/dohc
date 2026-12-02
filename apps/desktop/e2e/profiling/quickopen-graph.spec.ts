@@ -1,5 +1,5 @@
 import { expect, test } from "@playwright/test";
-import { activityPin, desktopPins } from "../../src/testPins";
+import { activityPin, desktopPins, settingsNavPin } from "../../src/testPins";
 import { startLongTaskObserver, stopLongTaskObserver } from "./cdpCapture";
 import { launchFixture, readRendererMarks, writeProfileArtifact } from "./harness";
 
@@ -7,6 +7,12 @@ test("profiles eight Quick Open keystrokes and Graph construction", async () => 
   const context = await launchFixture("large-flat", "profile-quickopen-graph");
   try {
     const { page, manifest } = context;
+    await page.getByTestId(activityPin("settings")).click();
+    await page.getByTestId(settingsNavPin("appearance")).click();
+    await page.getByRole("switch", { name: "Show Graph" }).click();
+    await page.getByRole("button", { name: "Close settings" }).click();
+    await expect(page.getByTestId(activityPin("graph"))).toBeVisible();
+
     await startLongTaskObserver(page);
     await page.keyboard.press("ControlOrMeta+p");
     const palette = page.getByTestId("quick-open");

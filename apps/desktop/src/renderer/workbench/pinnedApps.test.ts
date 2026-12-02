@@ -2,6 +2,7 @@
 import { cleanup, configure, renderHook, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { SitePackageInfo } from "../../ipc/bridgeContract";
+import { DEFAULT_SIDEBAR_SETTINGS } from "../../settings/userSettings";
 import { pinnedAppInitial, usePinnedApps } from "./pinnedApps";
 import {
   appViewId,
@@ -37,6 +38,12 @@ describe("sidebar views", () => {
       "chats",
       "search",
       "graph",
+      "history",
+    ]);
+    expect(sidebarViews(DEFAULT_SIDEBAR_SETTINGS)).toEqual([
+      "explorer",
+      "chats",
+      "search",
       "history",
     ]);
   });

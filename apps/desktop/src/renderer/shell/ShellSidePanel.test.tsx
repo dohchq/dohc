@@ -19,6 +19,7 @@ import { describe, expect, it, vi } from "vitest";
 import type { AccessAnswer } from "@dohc/workspace-contracts/access";
 import type { SitePackageInfo } from "../../ipc/bridgeContract";
 import { DEFAULT_USER_SETTINGS } from "../../settings/userSettings";
+import { defaultWorkbenchState, serializeUiState, setView } from "../workbench/workbenchState";
 import {
   DesktopWorkspaceShell,
   WORKSPACE,
@@ -236,7 +237,22 @@ describe("instant sidebar tab switching", () => {
       listSharingAccess,
     });
 
-    renderShell(bridge);
+    vi.stubGlobal("dohcDesktop", bridge);
+    render(
+      <DesktopWorkspaceShell
+        workspace={WORKSPACE}
+        workspaces={[WORKSPACE]}
+        {...shellBootstrapProps(bridge)}
+        userSettings={{
+          settings: {
+            ...DEFAULT_USER_SETTINGS,
+            sidebar: { ...DEFAULT_USER_SETTINGS.sidebar, hidden: [] },
+          },
+          source: "stored",
+        }}
+        onSwitchWorkspace={() => {}}
+      />,
+    );
     const shell = await screen.findByTestId("workspace-shell");
     await waitFor(() => expect(shell.dataset.ready).toBe("true"));
 
@@ -532,6 +548,54 @@ describe("instant sidebar tab switching", () => {
     await waitFor(() => expect(listSharingAccess.mock.calls.length).toBeGreaterThan(readsBefore));
     await waitFor(() =>
       expect(getShareCopyDetails.mock.calls.length).toBeGreaterThan(probesBeforeReopen),
+    );
+  });
+});
+
+describe("default sidebar rail hides Graph", () => {
+  it("hides Graph on the default rail, falls back from a persisted graph activeView, and opens Graph via Command Palette", async () => {
+    const user = userEvent.setup();
+    const persisted = serializeUiState(setView(defaultWorkbenchState(), "graph"));
+    const bridge = Object.assign(makeBridge(Promise.resolve(persisted)), {
+      linksEdges: vi.fn(async () => ({
+        versionId: "v1",
+        files: [{ objectId: "obj-1", path: "notes.md", title: "Notes" }],
+        entries: [],
+        unchecked: [],
+        complete: true,
+        indexBuilding: false,
+        mountsCovered: true,
+        nextCursor: null,
+      })),
+    });
+
+    renderShell(bridge);
+    const shell = await screen.findByTestId("workspace-shell");
+    await waitFor(() => expect(shell.dataset.ready).toBe("true"));
+
+    expect(screen.queryByTestId("activity-graph")).toBeNull();
+    for (const view of ["explorer", "chats", "search", "history", "sharing"]) {
+      expect(screen.getByTestId(`activity-${view}`)).toBeTruthy();
+    }
+    await waitFor(() =>
+      expect(screen.getByTestId("activity-explorer").getAttribute("aria-current")).toBe("page"),
+    );
+
+    await user.keyboard("{Control>}k{/Control}");
+    const palette = await screen.findByTestId("command-palette");
+    await user.click(within(palette).getByRole("button", { name: "Show Graph" }));
+
+    const panel = screen.getByTestId("side-panel");
+    await waitFor(() =>
+      expect(within(panel).getByTestId("graph-view").getAttribute("data-state")).toBe("ready"),
+    );
+    expect(screen.queryByTestId("activity-graph")).toBeNull();
+
+    await user.click(within(panel).getByTestId("graph-open-tab"));
+    await waitFor(() =>
+      expect(
+        within(screen.getByTestId("editor-group-primary")).getByTestId("graph-view"),
+      ).toBeTruthy(),
     );
   });
 });
