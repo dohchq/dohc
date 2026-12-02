@@ -328,9 +328,10 @@ export function AccountProvider({ children }: { children: ReactNode }) {
             store: kept,
             native: nativeAlerts,
             environment: __DEV__ ? "sandbox" : "production",
+            onWorkspaceMissing: () => list?.reload(),
           })
         : null,
-    [signIn, kept],
+    [signIn, kept, list],
   );
   useEffect(() => {
     if (!alerts) return;

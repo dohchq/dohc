@@ -16,6 +16,7 @@ import {
 } from "./httpHeaders";
 import { RECORD_ID_FRONTMATTER_KEY } from "./collection";
 import { isNormalizedRelativePath, yamlKeyText } from "./collectionValues";
+import { isTimeZoneName } from "./timeZone";
 import { WORKSPACE_SECRET_NAME_PATTERN, validateSecretHttpUrl } from "./workspaceSecrets";
 
 // The on-disk contract for `automations.yaml`, the file in a Collection's
@@ -1146,17 +1147,6 @@ function readHttpBody(
   }
   issues.push({ code: "expected-mapping", path });
   return undefined;
-}
-
-// A name or alias Intl knows, in any letter case. Intl resolves every fixed
-// offset it accepts, however it is spelled, to "+HH:MM" or "-HH:MM".
-function isTimeZoneName(value: string): boolean {
-  try {
-    const { timeZone } = new Intl.DateTimeFormat(undefined, { timeZone: value }).resolvedOptions();
-    return !timeZone.startsWith("+") && !timeZone.startsWith("-");
-  } catch {
-    return false;
-  }
 }
 
 // Days in calendar order, whatever order the file lists them in.

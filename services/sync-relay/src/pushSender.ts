@@ -32,6 +32,11 @@ import {
   type PushDelivery,
 } from "./storage/pushDeliveries";
 import { readLivePushDevice, removeUnregisteredPushDevice } from "./storage/pushDevices";
+import {
+  phoneAlertAllowed,
+  phoneAlertCategory,
+  readPushNotificationPreferences,
+} from "./storage/pushPreferences";
 import { noticeIsListed } from "./storage/notices";
 import {
   readPushSubscription,
@@ -225,6 +230,19 @@ function alertLabel(
   );
 }
 
+function privateAlertBody(category: ChatMessageReason): string {
+  switch (category) {
+    case "mention":
+      return "New mention";
+    case "dm":
+      return "New direct message";
+    case "reply":
+      return "New reply";
+    case "agent":
+      return "New agent answer";
+  }
+}
+
 export function createPushSender(options: {
   storage: StorageContext;
   config: PushConfig | undefined;
@@ -291,8 +309,12 @@ export function createPushSender(options: {
       (!isOwnAgentMessage(message, delivery.userId) ||
         (noticeId !== null && !noticeIsListed(storage, delivery.userId, noticeId, nowMs)));
     if (agentAlertWithdrawn) return null;
+    const preferences = readPushNotificationPreferences(storage, delivery.userId, nowMs);
+    const category = phoneAlertCategory(message, delivery.userId, delivery.reason);
+    if (!phoneAlertAllowed(preferences, { workspaceId: message.workspaceId, category, nowMs }))
+      return null;
     const access = pushMessageAccess(storage, message, delivery.userId);
-    return access ? { binding, message, access, noticeId } : null;
+    return access ? { binding, message, access, noticeId, preferences, category } : null;
   };
 
   const attemptNative = async (
@@ -303,9 +325,10 @@ export function createPushSender(options: {
     const before = storage.readTx(() => currentNative(delivery, client));
     if (!before) return drop(delivery);
     const stream = await client.open(before.binding.environment, signal);
-    const accountName = before.message.authorUserId
-      ? await options.lookupAccountName(before.message.authorUserId, signal)
-      : null;
+    const accountName =
+      before.preferences.showPreviews && before.message.authorUserId
+        ? await options.lookupAccountName(before.message.authorUserId, signal)
+        : null;
     signal.throwIfAborted();
     const valid = await options.sessionIsValid(before.binding, signal);
     signal.throwIfAborted();
@@ -320,7 +343,8 @@ export function createPushSender(options: {
       expiration <= Math.floor(nowMs / 1000)
     )
       return drop(delivery);
-    const { binding, message, noticeId } = fresh;
+    const { binding, message, noticeId, preferences, category } = fresh;
+    const showPreviews = before.preferences.showPreviews && preferences.showPreviews;
     const threadKey = createHash("sha256")
       .update(JSON.stringify([binding.generation, message.workspaceId, message.threadId]))
       .digest("base64url")
@@ -335,16 +359,17 @@ export function createPushSender(options: {
         "apns-collapse-id": threadKey,
       },
       apnsPayload({
-        title: alertLabel(fresh, delivery.reason, accountName, true),
-        body: apnsText(message.body),
+        title: showPreviews ? alertLabel(fresh, delivery.reason, accountName, true) : "dohc",
+        body: showPreviews ? apnsText(message.body) : privateAlertBody(category),
         threadKey,
+        sound: preferences.sound,
         data: {
           generation: binding.generation,
           workspaceId: message.workspaceId,
           threadId: message.threadId,
           messageId: message.messageId,
           deliveryId: delivery.deliveryId,
-          ...(noticeId === null ? {} : { noticeId }),
+          ...(showPreviews && noticeId !== null ? { noticeId } : {}),
         },
       }),
       signal,

@@ -67,11 +67,16 @@ export function apnsPayload(input: {
   title: string;
   body: string;
   threadKey: string;
+  sound?: boolean;
   data: Record<string, string | number>;
 }): string {
   const build = (body: string) =>
     JSON.stringify({
-      aps: { alert: { title: input.title, body }, sound: "default", "thread-id": input.threadKey },
+      aps: {
+        alert: { title: input.title, body },
+        ...(input.sound === false ? {} : { sound: "default" }),
+        "thread-id": input.threadKey,
+      },
       ...input.data,
     });
   const whole = build(input.body);

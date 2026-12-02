@@ -4,7 +4,7 @@ import { accountDisplayNameOf } from "@dohc/security-contract/share-discussion";
 import { useRouter } from "expo-router";
 import { Bell, BellOff, Bot, Globe, Inbox, Smartphone } from "lucide-react-native";
 import { useCallback, useMemo, useState, useSyncExternalStore } from "react";
-import { Linking, Platform, Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
+import { Platform, Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
 import { useAccount, useSignIn } from "../src/account/AccountProvider";
 import { Mark } from "../src/account/SettingsButton";
 import { useAccountName } from "../src/account/useAccountName";
@@ -12,9 +12,9 @@ import { workspaceName } from "../src/chats/workspaceName";
 import { confirm } from "../src/confirm";
 import { recoveryRows } from "../src/conversation/outboxMessages";
 import { useOutboxState } from "../src/conversation/useOutbox";
-import { ActionPill } from "../src/notices/ActionPill";
 import { pageTimings, timingOwner } from "../src/pages/pageTimings";
-import type { Alerts } from "../src/push/alerts";
+import { alertsSummary, type Alerts, type AlertsSummaryKind } from "../src/push/alerts";
+import { useAlertsNow } from "../src/push/useAlertsNow";
 import { signedInOnly } from "../src/sampleOnly";
 import type { AccountWorkspace } from "../src/server/api";
 import { serverName } from "../src/server/origin";
@@ -30,12 +30,24 @@ import {
   SettingsRow,
   settingsStyles,
   SettingsSwitch,
+  SettingsWorkspaceMark,
 } from "../src/settings/SettingsChrome";
 import { launchTimings, type LaunchStep } from "../src/startup";
 import { useLineClamp } from "../src/textScale";
-import { markColor, useTheme } from "../src/theme";
+import { useTheme } from "../src/theme";
 import { ripple, TOUCH } from "../src/touch";
 import { EmptyLine, HoldRow } from "../src/workspace/ListStates";
+
+const ALERT_STATUS_LABEL: Record<AlertsSummaryKind, string> = {
+  on: accountWords.alertsStatus.on,
+  off: accountWords.alertsStatus.off,
+  paused: accountWords.alertsStatus.paused,
+  "quiet-hours": accountWords.alertsStatus.quietHours,
+  muted: accountWords.alertsStatus.muted,
+  blocked: accountWords.alertsStatus.blocked,
+  "needs-attention": accountWords.alertsStatus.needsAttention,
+  unavailable: accountWords.alertsStatus.unavailable,
+};
 
 const LAUNCH_STEPS: readonly (readonly [LaunchStep, string])[] = [
   ["keychain", "Keychain read"],
@@ -63,6 +75,15 @@ function SettingsScreen() {
     });
     return rows.length + unreadable.length;
   }, [outboxState, signIn]);
+  const ownedShownIds = useMemo(
+    () =>
+      workspaces.status === "ready"
+        ? workspaces.workspaces
+            .filter((w) => w.role === "owner" && w.showOnPhone)
+            .map((w) => w.workspaceId)
+        : [],
+    [workspaces],
+  );
 
   const [signOutFailed, setSignOutFailed] = useState<string | null>(null);
   const leave = useCallback(() => {
@@ -132,7 +153,13 @@ function SettingsScreen() {
         onChange={setShowOnPhone}
       />
 
-      {alerts ? <AlertsSection alerts={alerts} server={server} /> : null}
+      {alerts ? (
+        <AlertsLinkSection
+          alerts={alerts}
+          ownedShownIds={ownedShownIds}
+          onOpen={() => router.push("/settings-notifications")}
+        />
+      ) : null}
 
       <SettingsGroup title={accountWords.access} inset={58}>
         <SettingsLinkRow
@@ -269,9 +296,18 @@ function WorkspacesSection({ workspaces, server, onRetry, onChange }: Workspaces
   );
 }
 
-function AlertsSection({ alerts, server }: { alerts: Alerts; server: string }) {
+function AlertsLinkSection({
+  alerts,
+  ownedShownIds,
+  onOpen,
+}: {
+  alerts: Alerts;
+  ownedShownIds: readonly string[];
+  onOpen(): void;
+}) {
   const theme = useTheme();
   const state = useSyncExternalStore(alerts.subscribe, alerts.state);
+  const now = useAlertsNow(state);
   if (state.status === "loading")
     return (
       <SettingsGroup>
@@ -280,49 +316,20 @@ function AlertsSection({ alerts, server }: { alerts: Alerts; server: string }) {
         </View>
       </SettingsGroup>
     );
-  if (state.status === "unavailable")
-    return (
-      <SettingsGroup>
-        <SettingsRow
-          lead={<SettingsIconWell icon={BellOff} color={theme.muted} />}
-          title={accountWords.alerts}
-          detail={accountWords.alertsUnavailable(server)}
-        />
-      </SettingsGroup>
-    );
-  const alertProblem =
-    state.problem === "kept"
-      ? accountWords.alertsNotSaved
-      : state.problem
-        ? accountWords.problem(state.problem, server)
-        : null;
+  const summary = alertsSummary(state, ownedShownIds, now);
+  const warning = summary === "blocked" || summary === "needs-attention";
+  const offIcon =
+    summary === "off" || summary === "blocked" || summary === "muted" || summary === "unavailable";
+  const iconColor = warning ? theme.danger : summary === "unavailable" ? theme.muted : theme.ink;
   return (
-    <SettingsGroup footer={state.denied ? undefined : accountWords.alertsDetail}>
-      {alertProblem ? <SettingsProblem text={alertProblem} onRetry={alerts.retry} /> : null}
-      <SettingsRow
-        lead={
-          <SettingsIconWell
-            icon={state.denied ? BellOff : Bell}
-            color={state.denied ? theme.warning : theme.ink}
-          />
-        }
+    <SettingsGroup>
+      <SettingsLinkRow
+        icon={offIcon ? BellOff : Bell}
+        iconColor={iconColor}
         title={accountWords.alerts}
-        detail={state.denied ? accountWords.alertsDenied : undefined}
-        trailing={
-          state.denied ? (
-            <ActionPill
-              label={accountWords.openSettings}
-              onPress={() => void Linking.openSettings()}
-            />
-          ) : (
-            <SettingsSwitch
-              value={state.on}
-              disabled={state.busy}
-              onValueChange={(on) => (on ? alerts.turnOn() : alerts.turnOff())}
-              accessibilityLabel={accountWords.alerts}
-            />
-          )
-        }
+        value={summary ? ALERT_STATUS_LABEL[summary] : undefined}
+        valueDanger={warning}
+        onPress={onOpen}
       />
     </SettingsGroup>
   );
@@ -341,20 +348,11 @@ function ShowOnPhoneRow({ workspace, pending, onChange }: WorkspaceRowProps) {
   return (
     <SettingsRow
       lead={
-        <View
-          accessible={false}
-          accessibilityElementsHidden
-          importantForAccessibility="no-hide-descendants"
-          style={[
-            styles.workspaceMark,
-            { backgroundColor: markColor(workspace.workspaceId) },
-            !workspace.canOpen ? styles.dimmed : null,
-          ]}
-        >
-          <Text style={styles.workspaceInitial} allowFontScaling={false}>
-            {[...name][0]?.toUpperCase() ?? ""}
-          </Text>
-        </View>
+        <SettingsWorkspaceMark
+          workspaceId={workspace.workspaceId}
+          name={name}
+          dimmed={!workspace.canOpen}
+        />
       }
       title={name}
       detail={roleLabel ?? notSynced}
@@ -377,15 +375,6 @@ const styles = StyleSheet.create({
   profileName: { fontSize: 20, lineHeight: 25, fontWeight: "600" },
   profileEmail: { fontSize: 15, lineHeight: 20 },
   splitSection: { gap: 12 },
-  workspaceMark: {
-    width: 32,
-    height: 32,
-    borderRadius: 8,
-    alignItems: "center",
-    justifyContent: "center",
-  },
-  workspaceInitial: { color: "#fff", fontSize: 15, fontWeight: "700" },
-  dimmed: { opacity: 0.45 },
   signOut: {
     minHeight: Math.max(52, TOUCH),
     alignItems: "center",

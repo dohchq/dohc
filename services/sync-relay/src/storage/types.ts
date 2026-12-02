@@ -1019,6 +1019,13 @@ export interface SyncRelayStorage {
     input: import("./pushDevices").PushSessionFence & { revokedExpiresAtMs: number | null },
   ): void;
   sweepExpiredPushDevices(nowMs: number): void;
+  readPushNotificationPreferences(
+    userId: string,
+    nowMs: number,
+  ): import("@dohc/workspace-contracts/push-subscriptions").PushNotificationPreferences;
+  updatePushNotificationPreferences(
+    input: import("./pushPreferences").UpdatePushPreferencesInput,
+  ): import("@dohc/workspace-contracts/push-subscriptions").PushNotificationPreferences;
   postNotice(input: import("./notices").PostNoticeInput): void;
   postAutomationWake(
     input: import("./notices").PostAutomationWakeInput,

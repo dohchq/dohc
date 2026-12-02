@@ -257,6 +257,12 @@ export function fenceAccount(
       .prepare("DELETE FROM sync_relay_push_revoked_sessions WHERE account_user_id=?")
       .run(userId);
     storage.db
+      .prepare("DELETE FROM sync_relay_phone_alert_preferences WHERE account_user_id=?")
+      .run(userId);
+    storage.db
+      .prepare("DELETE FROM sync_relay_phone_muted_workspaces WHERE account_user_id=?")
+      .run(userId);
+    storage.db
       .prepare("INSERT INTO sync_relay_account_deletions VALUES(?,'fenced',?)")
       .run(accountHash, JSON.stringify(manifest));
     return { phase: "fenced", manifest };

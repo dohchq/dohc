@@ -36,7 +36,10 @@ import { createLinkAppCollectionRoutes, type AppCollectionPolicy } from "./appCo
 import { createNamedRecipientChat } from "./namedRecipientChat";
 import { createPushRoutes } from "./pushRoutes";
 import { createPushDeviceRoutes } from "./pushDeviceRoutes";
-import { PUSH_DEVICES_PATH } from "@dohc/workspace-contracts/push-subscriptions";
+import {
+  PUSH_DEVICE_PREFERENCES_PATH,
+  PUSH_DEVICES_PATH,
+} from "@dohc/workspace-contracts/push-subscriptions";
 import type { ApnsConfig } from "./pushConfig";
 import { createNamedRecipientDocuments } from "./namedRecipientDocuments";
 import { TokenBucketLimiter, type DeclaredHttpsTransport } from "@dohc/service-http";
@@ -1521,7 +1524,10 @@ export function createSyncRelayHandler({
       if (pathname.startsWith("/sync/named-chat/")) {
         return namedChat ? await namedChat(request) : errorResponse(notFound());
       }
-      if (pathname === `/sync${PUSH_DEVICES_PATH}`) {
+      if (
+        pathname === `/sync${PUSH_DEVICES_PATH}` ||
+        pathname === `/sync${PUSH_DEVICE_PREFERENCES_PATH}`
+      ) {
         return pushDevices ? await pushDevices(request) : errorResponse(notFound());
       }
       if (pathname.startsWith("/sync/push/")) {
