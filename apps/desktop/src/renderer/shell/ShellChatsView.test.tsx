@@ -114,4 +114,51 @@ describe("Chats in the left side panel", () => {
     );
     expect(screen.getAllByTestId(/^tab-dohc:\/\/chats/)).toHaveLength(3);
   });
+
+  it("keeps a Group's chosen Chat lane when switching to another tab and returning", async () => {
+    const bridge = makeBridge(Promise.resolve(null));
+    bridge.listChatChannels.mockResolvedValue({
+      channels: [
+        { ...channel("channel-1", "General", 1_700_000_000_000), type: "both" as const },
+        { ...channel("channel-2", "random", 1_700_000_000_001), type: "both" as const },
+      ],
+      fileThreads: [],
+    });
+    Object.assign(bridge, {
+      listChatChannelShares: vi.fn(async () => ({
+        joined: [],
+        sessionKey: null,
+        relay: { state: "answered", granted: [], received: [], removed: [] },
+      })),
+    });
+    const user = userEvent.setup();
+    renderShell(bridge);
+
+    await user.click(await screen.findByTestId("activity-chats"));
+    const panel = await screen.findByTestId("side-panel");
+    const channels = await within(panel).findAllByTestId("chats-channel");
+    await user.click(channels[0]!);
+    expect(
+      (await screen.findByTestId("chats-group-lane-posts")).getAttribute("aria-selected"),
+    ).toBe("true");
+
+    await user.click(screen.getByTestId("chats-group-lane-chat"));
+    expect(screen.getByTestId("chats-group-lane-chat").getAttribute("aria-selected")).toBe("true");
+    expect(await screen.findByTestId("chats-lane")).toBeTruthy();
+
+    await user.click(within(panel).getAllByTestId("chats-channel")[1]!);
+    await waitFor(() =>
+      expect(screen.getByTestId("chats-channel-title").textContent).toBe("random"),
+    );
+    expect(screen.getByTestId("chats-group-lane-posts").getAttribute("aria-selected")).toBe("true");
+
+    await user.click(
+      screen.getByTestId(`tab-dohc://chats/channel/${encodeURIComponent("channel-1")}`),
+    );
+    await waitFor(() =>
+      expect(screen.getByTestId("chats-channel-title").textContent).toBe("General"),
+    );
+    expect(screen.getByTestId("chats-group-lane-chat").getAttribute("aria-selected")).toBe("true");
+    expect(await screen.findByTestId("chats-lane")).toBeTruthy();
+  });
 });

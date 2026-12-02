@@ -1,7 +1,13 @@
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
-import { X } from "lucide-react";
+import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
+import { ChevronDown, ChevronRight, X } from "lucide-react";
 import { datasetColumnFields, type DatasetDescription } from "@dohc/security-contract/dataset";
 import { DatasetSchemaChange, type DatasetMigrationPreparation } from "@dohc/cli/dataset";
+import {
+  formatCalendarDate,
+  formatDatePreview,
+  formatIsoDate,
+  parseDateInput,
+} from "@dohc/collection-views/calendar-dates";
 import { Overlay } from "./Overlay";
 import {
   CollectionMigrationReviewDialog,
@@ -15,7 +21,12 @@ import {
   SecondaryButton,
   SectionLabel,
 } from "./ui/controls";
-import { inputClass, selectClass, parseOptionsText } from "./collections/FieldForm";
+import {
+  inputClass,
+  NO_OPTIONS_PROBLEM,
+  parseOptionsText,
+  selectClass,
+} from "./collections/FieldForm";
 
 export interface CollectionFieldsDialogProps {
   workspaceId: string;
@@ -42,6 +53,16 @@ export interface CollectionFieldsDialogProps {
   reviewer?: CollectionMigrationReviewDialogProps["reviewer"];
 }
 type FieldType = Extract<DatasetSchemaChange, { kind: "changeField" }>["type"];
+type DialogErrorTarget = "name" | "options" | "rules-default" | "rules-unique" | "default" | "form";
+type DialogError = { target: DialogErrorTarget; message: string };
+type RuleDraft = {
+  type: FieldType;
+  required: boolean;
+  unique: boolean;
+  options: string;
+  hasDefault: boolean;
+  defaultText: string;
+};
 const types: Array<[FieldType, string]> = [
   ["text", "Text"],
   ["number", "Number"],
@@ -53,6 +74,42 @@ const types: Array<[FieldType, string]> = [
   ["attachment", "File"],
 ];
 
+function validUrlDefault(value: string): boolean {
+  if (value.trim() !== value || /\s/u.test(value)) return false;
+  try {
+    return ["http:", "https:"].includes(new URL(value).protocol);
+  } catch {
+    return false;
+  }
+}
+
+function ruleSummary(draft: RuleDraft, today: Date): string {
+  const parts: string[] = [];
+  if (draft.required && draft.type !== "attachment") parts.push("Required");
+  if (draft.unique && draft.type !== "attachment" && draft.type !== "multi-select")
+    parts.push("Unique");
+  if (draft.hasDefault && draft.type !== "attachment") {
+    let label = draft.defaultText.trim();
+    if (draft.type === "checkbox") label = draft.defaultText === "true" ? "Checked" : "Unchecked";
+    else if (draft.type === "date") {
+      const parsed = parseDateInput(draft.defaultText, today, { allowRelative: false });
+      label = parsed ? formatCalendarDate(parsed) : "";
+    } else if (
+      draft.type === "select" &&
+      !parseOptionsText(draft.options).includes(draft.defaultText)
+    ) {
+      label = "";
+    } else if (draft.type === "multi-select") {
+      const valid = parseOptionsText(draft.options);
+      label = parseOptionsText(draft.defaultText)
+        .filter((entry) => valid.includes(entry))
+        .join(", ");
+    }
+    parts.push(label ? `Default: ${label}` : "Default");
+  }
+  return parts.join(", ");
+}
+
 export function CollectionFieldsDialog(props: CollectionFieldsDialogProps) {
   return (
     <ScopedFields
@@ -62,6 +119,7 @@ export function CollectionFieldsDialog(props: CollectionFieldsDialogProps) {
   );
 }
 function ScopedFields(props: CollectionFieldsDialogProps) {
+  const [today] = useState(() => new Date());
   const table = props.dataset.tables.find((table) => table.tableId === props.tableId);
   // Buttons get their own controls. Names stay unique across every field.
   const columns = table ? datasetColumnFields(table) : [];
@@ -71,7 +129,8 @@ function ScopedFields(props: CollectionFieldsDialogProps) {
     [type, setType] = useState<FieldType>(props.addType ?? "text");
   const [required, setRequired] = useState(false),
     [unique, setUnique] = useState(false),
-    [hasDefault, setHasDefault] = useState(false);
+    [hasDefault, setHasDefault] = useState(false),
+    [rulesOpen, setRulesOpen] = useState(false);
   const [defaultText, setDefaultText] = useState(""),
     [options, setOptions] = useState("");
   const [review, setReview] = useState<{
@@ -89,17 +148,23 @@ function ScopedFields(props: CollectionFieldsDialogProps) {
       )
     : [];
   const [pending, setPending] = useState(false),
-    [invalid, setInvalid] = useState<string | null>(null);
+    [error, setError] = useState<DialogError | null>(null);
+  const id = useId();
+  const controls = useRef<Partial<Record<DialogErrorTarget, HTMLElement | null>>>({});
   const lifetime = useRef<AbortController | null>(null),
     active = useRef(true),
     locked = useRef(false);
   const selectedField = columns.find((field) => field.fieldId === fieldId);
-  function selectField(id: string) {
-    const field = columns.find((field) => field.fieldId === id);
-    setFieldId(id);
+  const setControlRef = (target: DialogErrorTarget, element: HTMLElement | null) => {
+    controls.current[target] = element;
+  };
+  function selectField(nextId: string) {
+    const field = columns.find((entry) => entry.fieldId === nextId);
+    setFieldId(nextId);
     setName(field?.name ?? "");
     setType(field?.type ?? "text");
     setRequired(field?.required ?? false);
+    setError(null);
   }
   useLayoutEffect(() => {
     active.current = true;
@@ -108,62 +173,175 @@ function ScopedFields(props: CollectionFieldsDialogProps) {
       lifetime.current?.abort();
     };
   }, []);
-  function changeFromDraft(): DatasetSchemaChange {
-    if (kind === "changeField")
-      return DatasetSchemaChange.parse({ kind, tableId: props.tableId, fieldId, type, required });
+  useEffect(() => {
+    if (!error || error.target === "form") return;
+    controls.current[error.target]?.focus();
+  }, [error]);
+  function failValidation(next: DialogError) {
+    if (
+      next.target === "default" ||
+      next.target === "rules-default" ||
+      next.target === "rules-unique"
+    ) {
+      setRulesOpen(true);
+    }
+    setError(next);
+  }
+  function parseSchemaChange(
+    raw: unknown,
+  ): { ok: true; change: DatasetSchemaChange } | { ok: false; error: DialogError } {
+    try {
+      return { ok: true, change: DatasetSchemaChange.parse(raw) };
+    } catch {
+      return { ok: false, error: { target: "form", message: "Check the field values." } };
+    }
+  }
+  function validateDraft():
+    | { ok: true; change: DatasetSchemaChange }
+    | { ok: false; error: DialogError } {
+    if (kind === "changeField") {
+      return parseSchemaChange({ kind, tableId: props.tableId, fieldId, type, required });
+    }
     const label = name.trim();
-    if (!label) throw new Error("Enter a name.");
-    if (kind === "renameCollection") return DatasetSchemaChange.parse({ kind, name: label });
-    if (kind === "renameTable")
-      return DatasetSchemaChange.parse({ kind, tableId: props.tableId, name: label });
+    if (!label) return { ok: false, error: { target: "name", message: "Enter a name." } };
+    if (label.length > 128) {
+      return {
+        ok: false,
+        error: { target: "name", message: "Shorten the name to 128 characters or less." },
+      };
+    }
+    if (kind === "renameCollection") {
+      return parseSchemaChange({ kind, name: label });
+    }
+    if (kind === "renameTable") {
+      return parseSchemaChange({ kind, tableId: props.tableId, name: label });
+    }
     if (
       table?.fields.some(
         (field) =>
           field.name.toLocaleLowerCase() === label.toLocaleLowerCase() &&
           (kind === "addField" || field.fieldId !== fieldId),
       )
-    )
-      throw new Error("A field already uses this name. Choose another name.");
-    if (kind === "renameField")
-      return DatasetSchemaChange.parse({ kind, tableId: props.tableId, fieldId, name: label });
-    if (type === "relation") throw new Error("Choose a field type.");
+    ) {
+      return {
+        ok: false,
+        error: { target: "name", message: "A field already uses this name. Choose another name." },
+      };
+    }
+    if (kind === "renameField") {
+      return parseSchemaChange({ kind, tableId: props.tableId, fieldId, name: label });
+    }
+    if (type === "relation") {
+      return { ok: false, error: { target: "form", message: "Choose a field type." } };
+    }
     const field: Extract<DatasetSchemaChange, { kind: "addField" }>["field"] = {
       name: label,
       type,
-      required,
-      unique,
+      required: type === "attachment" ? false : required,
+      unique: type === "attachment" || type === "multi-select" ? false : unique,
     };
     if (type === "select" || type === "multi-select") {
-      field.options = parseOptionsText(options);
-      if (!field.options.length) throw new Error("Enter at least one option.");
+      const parsedOptions = parseOptionsText(options);
+      if (!parsedOptions.length) {
+        return { ok: false, error: { target: "options", message: NO_OPTIONS_PROBLEM } };
+      }
+      if (parsedOptions.length > 100 || parsedOptions.some((option) => option.length > 128)) {
+        return {
+          ok: false,
+          error: {
+            target: "options",
+            message: "Use up to 100 options, each 128 characters or less.",
+          },
+        };
+      }
+      field.options = parsedOptions;
     }
-    if (hasDefault) {
+    const appliesDefault = hasDefault && type !== "attachment";
+    if (field.required && !appliesDefault) {
+      return {
+        ok: false,
+        error: {
+          target: "rules-default",
+          message: "A new required field needs a default for existing records.",
+        },
+      };
+    }
+    if (field.unique && appliesDefault) {
+      return {
+        ok: false,
+        error: {
+          target: "rules-unique",
+          message: "A unique field cannot have a default value.",
+        },
+      };
+    }
+    if (appliesDefault) {
       if (type === "number") {
-        if (!defaultText.trim() || !Number.isFinite(Number(defaultText)))
-          throw new Error("Enter a number for the default.");
+        if (!defaultText.trim() || !Number.isFinite(Number(defaultText))) {
+          return {
+            ok: false,
+            error: { target: "default", message: "Enter a number for the default." },
+          };
+        }
         field.default = Number(defaultText);
-      } else if (type === "checkbox") field.default = defaultText === "true";
-      else if (type === "multi-select") field.default = parseOptionsText(defaultText);
-      else field.default = defaultText;
+      } else if (type === "checkbox") {
+        field.default = defaultText === "true";
+      } else if (type === "date") {
+        const parsed = parseDateInput(defaultText, today, { allowRelative: false });
+        if (!parsed) {
+          return {
+            ok: false,
+            error: {
+              target: "default",
+              message: parseDateInput(defaultText, today)
+                ? "Default dates are fixed. Enter a calendar date, such as 2026-12-05 or Dec 5."
+                : "Enter a date, such as 2026-12-05 or Dec 5.",
+            },
+          };
+        }
+        field.default = formatIsoDate(parsed);
+      } else if (type === "select") {
+        if (!field.options?.includes(defaultText)) {
+          return {
+            ok: false,
+            error: { target: "default", message: `Choose one of ${label}'s options.` },
+          };
+        }
+        field.default = defaultText;
+      } else if (type === "multi-select") {
+        const chosen = parseOptionsText(defaultText);
+        if (chosen.some((entry) => !field.options?.includes(entry))) {
+          return {
+            ok: false,
+            error: { target: "default", message: "Use only options listed above." },
+          };
+        }
+        field.default = chosen;
+      } else if (type === "url") {
+        if (!validUrlDefault(defaultText)) {
+          return {
+            ok: false,
+            error: { target: "default", message: "Enter an http:// or https:// URL." },
+          };
+        }
+        field.default = defaultText;
+      } else {
+        field.default = defaultText;
+      }
     }
-    if (required && !hasDefault)
-      throw new Error("A new required field needs a default for existing records.");
-    if (unique && hasDefault) throw new Error("A unique field cannot have a default value.");
-    return DatasetSchemaChange.parse({ kind, tableId: props.tableId, field });
+    return parseSchemaChange({ kind, tableId: props.tableId, field });
   }
   function prepare(button?: string) {
     if (locked.current || !active.current) return;
-    let change: DatasetSchemaChange;
-    try {
-      change = button
-        ? DatasetSchemaChange.parse({ kind: "addButton", tableId: props.tableId, name: button })
-        : changeFromDraft();
-      setInvalid(null);
-    } catch (error) {
-      setInvalid(error instanceof Error ? error.message : "Check the field values.");
+    const result = button
+      ? parseSchemaChange({ kind: "addButton", tableId: props.tableId, name: button })
+      : validateDraft();
+    if (!result.ok) {
+      failValidation(result.error);
       return;
     }
-    void prepareChange(change);
+    setError(null);
+    void prepareChange(result.change);
   }
   async function prepareChange(change: DatasetSchemaChange) {
     if (locked.current || !active.current) return;
@@ -227,9 +405,40 @@ function ScopedFields(props: CollectionFieldsDialogProps) {
         onError={props.onError}
       />
     );
+  const nameError = error?.target === "name" ? error.message : null;
+  const optionsError = error?.target === "options" ? error.message : null;
+  const rulesDefaultError = error?.target === "rules-default" ? error.message : null;
+  const rulesUniqueError = error?.target === "rules-unique" ? error.message : null;
+  const rulesError = rulesDefaultError ?? rulesUniqueError;
+  const defaultError = error?.target === "default" ? error.message : null;
+  const formError = error?.target === "form" ? error.message : null;
+  const nameId = `${id}-name`;
+  const nameErrorId = `${id}-name-error`;
+  const optionsId = `${id}-options`;
+  const optionsErrorId = `${id}-options-error`;
+  const rulesId = `${id}-rules`;
+  const summaryId = `${id}-rules-summary`;
+  const rulesErrorId = `${id}-rules-error`;
+  const defaultId = `${id}-default`;
+  const defaultErrorId = `${id}-default-error`;
+  const formErrorId = `${id}-form-error`;
+  const selectOptions = type === "select" ? parseOptionsText(options) : [];
+  const selectedDefault = selectOptions.includes(defaultText) ? defaultText : "";
+  const parsedDateDefault =
+    type === "date" && hasDefault
+      ? parseDateInput(defaultText, today, { allowRelative: false })
+      : null;
+  const summary =
+    kind === "addField"
+      ? ruleSummary({ type, required, unique, options, hasDefault, defaultText }, today)
+      : "";
+  const clearTargets = (...targets: DialogErrorTarget[]) => {
+    if (error && (targets.includes(error.target) || error.target === "form")) setError(null);
+  };
   return (
     <Overlay onClose={pending ? undefined : props.onClose}>
       <form
+        noValidate
         role="dialog"
         aria-modal="true"
         aria-labelledby="collection-fields-title"
@@ -244,7 +453,7 @@ function ScopedFields(props: CollectionFieldsDialogProps) {
             Fields and names
           </h2>
           <IconButton aria-label="Close" title="Close" disabled={pending} onClick={props.onClose}>
-            <X size={14} aria-hidden />
+            <X size={14} strokeWidth={1.9} aria-hidden />
           </IconButton>
         </div>
         <label className="text-[12px] text-muted">
@@ -257,7 +466,7 @@ function ScopedFields(props: CollectionFieldsDialogProps) {
             onChange={(event) => {
               const next = event.target.value as DatasetSchemaChange["kind"];
               setKind(next);
-              setInvalid(null);
+              setError(null);
               if (next === "changeField") {
                 selectField(fieldId);
                 return;
@@ -265,6 +474,11 @@ function ScopedFields(props: CollectionFieldsDialogProps) {
               if (next === "addField") {
                 setType("text");
                 setRequired(false);
+                setUnique(false);
+                setHasDefault(false);
+                setDefaultText("");
+                setOptions("");
+                setRulesOpen(false);
               }
               setName(
                 next === "renameTable"
@@ -303,17 +517,27 @@ function ScopedFields(props: CollectionFieldsDialogProps) {
           </label>
         )}
         {kind !== "changeField" && (
-          <label className="text-[12px] text-muted">
-            Name
+          <div className="flex flex-col gap-1">
+            <label htmlFor={nameId} className="text-[12px] text-muted">
+              Name
+            </label>
             <input
+              id={nameId}
+              ref={(element) => setControlRef("name", element)}
               aria-label="Name"
               autoFocus
-              className={`${inputClass} mt-1`}
+              aria-invalid={nameError ? true : undefined}
+              aria-describedby={nameError ? nameErrorId : undefined}
+              className={inputClass}
               disabled={pending}
               value={name}
-              onChange={(event) => setName(event.target.value)}
+              onChange={(event) => {
+                setName(event.target.value);
+                clearTargets("name");
+              }}
             />
-          </label>
+            {nameError ? <FieldError id={nameErrorId}>{nameError}</FieldError> : null}
+          </div>
         )}
         {kind === "changeField" && (
           <>
@@ -366,11 +590,14 @@ function ScopedFields(props: CollectionFieldsDialogProps) {
                 disabled={pending}
                 value={type}
                 onChange={(event) => {
-                  setType(event.target.value as FieldType);
+                  const nextType = event.target.value as FieldType;
+                  setType(nextType);
                   setRequired(false);
                   setUnique(false);
                   setHasDefault(false);
                   setDefaultText("");
+                  if (nextType === "attachment") setRulesOpen(false);
+                  clearTargets("options", "rules-default", "rules-unique", "default");
                 }}
               >
                 {types.map(([value, label]) => (
@@ -381,73 +608,176 @@ function ScopedFields(props: CollectionFieldsDialogProps) {
               </select>
             </label>
             {(type === "select" || type === "multi-select") && (
-              <label className="text-[12px] text-muted">
-                Options
+              <div className="flex flex-col gap-1">
+                <label htmlFor={optionsId} className="text-[12px] text-muted">
+                  Options
+                </label>
                 <input
+                  id={optionsId}
+                  ref={(element) => setControlRef("options", element)}
                   aria-label="Options"
-                  className={`${inputClass} mt-1`}
+                  aria-invalid={optionsError ? true : undefined}
+                  aria-describedby={optionsError ? optionsErrorId : undefined}
+                  className={inputClass}
                   disabled={pending}
                   value={options}
                   placeholder="Todo, Doing, Done"
-                  onChange={(event) => setOptions(event.target.value)}
+                  onChange={(event) => {
+                    setOptions(event.target.value);
+                    clearTargets("options", "default");
+                  }}
                 />
-              </label>
+                {optionsError ? <FieldError id={optionsErrorId}>{optionsError}</FieldError> : null}
+              </div>
             )}
-            <div className="flex flex-wrap gap-3 text-[12px] text-muted">
-              <label className="flex items-center gap-1">
-                <input
-                  type="checkbox"
-                  checked={required}
-                  disabled={pending || type === "attachment"}
-                  onChange={(event) => setRequired(event.target.checked)}
-                />
-                Required
-              </label>
-              <label className="flex items-center gap-1">
-                <input
-                  type="checkbox"
-                  checked={unique}
-                  disabled={pending || type === "attachment" || type === "multi-select"}
-                  onChange={(event) => setUnique(event.target.checked)}
-                />
-                Unique
-              </label>
-              <label className="flex items-center gap-1">
-                <input
-                  type="checkbox"
-                  checked={hasDefault}
-                  disabled={pending || type === "attachment"}
-                  onChange={(event) => setHasDefault(event.target.checked)}
-                />
-                Default value
-              </label>
-            </div>
-            {hasDefault && (
-              <label className="text-[12px] text-muted">
-                Default
-                {type === "checkbox" ? (
-                  <select
-                    aria-label="Default"
-                    className={`${selectClass} mt-1 w-full`}
-                    disabled={pending}
-                    value={defaultText || "false"}
-                    onChange={(event) => setDefaultText(event.target.value)}
-                  >
-                    <option value="false">Unchecked</option>
-                    <option value="true">Checked</option>
-                  </select>
-                ) : (
-                  <input
-                    aria-label="Default"
-                    className={`${inputClass} mt-1`}
-                    type={type === "number" ? "number" : type === "date" ? "date" : "text"}
-                    disabled={pending}
-                    value={defaultText}
-                    onChange={(event) => setDefaultText(event.target.value)}
-                  />
-                )}
-              </label>
-            )}
+            {type !== "attachment" ? (
+              <div className="flex flex-col gap-2">
+                <button
+                  type="button"
+                  aria-expanded={rulesOpen}
+                  aria-controls={rulesId}
+                  aria-label="Rules"
+                  aria-describedby={summary ? summaryId : undefined}
+                  disabled={pending}
+                  onClick={() => setRulesOpen((open) => !open)}
+                  className="inline-flex h-6 max-w-full items-center gap-1 self-start rounded-md px-1 text-[12px] text-muted transition-colors duration-75 hover:bg-hover hover:text-ink disabled:text-subtle"
+                >
+                  {rulesOpen ? (
+                    <ChevronDown size={12} strokeWidth={1.9} aria-hidden className="shrink-0" />
+                  ) : (
+                    <ChevronRight size={12} strokeWidth={1.9} aria-hidden className="shrink-0" />
+                  )}
+                  <span className="shrink-0">Rules</span>
+                  {summary ? (
+                    <span id={summaryId} className="truncate text-ink">
+                      {summary}
+                    </span>
+                  ) : null}
+                </button>
+                {rulesOpen ? (
+                  <div id={rulesId} className="flex flex-col gap-2 pl-4">
+                    <div className="flex flex-wrap gap-3 text-[12px] text-muted">
+                      <label className="flex items-center gap-1">
+                        <input
+                          type="checkbox"
+                          checked={required}
+                          disabled={pending}
+                          onChange={(event) => {
+                            setRequired(event.target.checked);
+                            clearTargets("rules-default", "rules-unique");
+                          }}
+                        />
+                        Required
+                      </label>
+                      {type !== "multi-select" ? (
+                        <label className="flex items-center gap-1">
+                          <input
+                            ref={(element) => setControlRef("rules-unique", element)}
+                            type="checkbox"
+                            checked={unique}
+                            disabled={pending}
+                            aria-invalid={rulesUniqueError ? true : undefined}
+                            aria-describedby={rulesUniqueError ? rulesErrorId : undefined}
+                            onChange={(event) => {
+                              setUnique(event.target.checked);
+                              clearTargets("rules-unique");
+                            }}
+                          />
+                          Unique
+                        </label>
+                      ) : null}
+                      <label className="flex items-center gap-1">
+                        <input
+                          ref={(element) => setControlRef("rules-default", element)}
+                          type="checkbox"
+                          checked={hasDefault}
+                          disabled={pending}
+                          aria-invalid={rulesDefaultError ? true : undefined}
+                          aria-describedby={rulesDefaultError ? rulesErrorId : undefined}
+                          onChange={(event) => {
+                            setHasDefault(event.target.checked);
+                            clearTargets("rules-default", "rules-unique", "default");
+                          }}
+                        />
+                        Default value
+                      </label>
+                    </div>
+                    {rulesError ? <FieldError id={rulesErrorId}>{rulesError}</FieldError> : null}
+                    {hasDefault ? (
+                      <div className="flex flex-col gap-1">
+                        <label htmlFor={defaultId} className="text-[12px] text-muted">
+                          Default
+                        </label>
+                        {type === "checkbox" || type === "select" ? (
+                          <select
+                            id={defaultId}
+                            ref={(element) => setControlRef("default", element)}
+                            aria-label="Default"
+                            aria-invalid={defaultError ? true : undefined}
+                            aria-describedby={defaultError ? defaultErrorId : undefined}
+                            className={selectClass}
+                            disabled={pending}
+                            value={type === "checkbox" ? defaultText || "false" : selectedDefault}
+                            onChange={(event) => {
+                              setDefaultText(event.target.value);
+                              clearTargets("default");
+                            }}
+                          >
+                            {type === "checkbox" ? (
+                              <>
+                                <option value="false">Unchecked</option>
+                                <option value="true">Checked</option>
+                              </>
+                            ) : (
+                              <>
+                                <option value="">Choose an option</option>
+                                {selectOptions.map((option) => (
+                                  <option key={option} value={option}>
+                                    {option}
+                                  </option>
+                                ))}
+                              </>
+                            )}
+                          </select>
+                        ) : (
+                          <input
+                            id={defaultId}
+                            ref={(element) => setControlRef("default", element)}
+                            aria-label="Default"
+                            aria-invalid={defaultError ? true : undefined}
+                            aria-describedby={defaultError ? defaultErrorId : undefined}
+                            type={type === "number" ? "number" : "text"}
+                            step={type === "number" ? "any" : undefined}
+                            placeholder={
+                              type === "date"
+                                ? "2026-12-05 or Dec 5"
+                                : type === "url"
+                                  ? "https://example.com"
+                                  : undefined
+                            }
+                            className={inputClass}
+                            disabled={pending}
+                            value={defaultText}
+                            onChange={(event) => {
+                              setDefaultText(event.target.value);
+                              clearTargets("default");
+                            }}
+                          />
+                        )}
+                        {defaultError ? (
+                          <FieldError id={defaultErrorId}>{defaultError}</FieldError>
+                        ) : parsedDateDefault ? (
+                          <p className="m-0 text-[12px] text-muted">
+                            New records start on{" "}
+                            {formatDatePreview(parsedDateDefault, today, { includeYear: true })}
+                          </p>
+                        ) : null}
+                      </div>
+                    ) : null}
+                  </div>
+                ) : null}
+              </div>
+            ) : null}
             <p className="m-0 text-[12px] text-muted">
               New fields do not change shared access. Edit custom rules in source to use a new
               field.
@@ -493,7 +823,7 @@ function ScopedFields(props: CollectionFieldsDialogProps) {
             ))}
           </section>
         ) : null}
-        {invalid ? <FieldError id="collection-fields-invalid">{invalid}</FieldError> : null}
+        {formError ? <FieldError id={formErrorId}>{formError}</FieldError> : null}
         <div className="flex flex-wrap items-center justify-end gap-2">
           <SecondaryButton type="button" disabled={pending} onClick={props.onReviewSource}>
             Review source change

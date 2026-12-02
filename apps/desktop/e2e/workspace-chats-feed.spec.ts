@@ -151,7 +151,7 @@ test("feed comments, reactions, and CLI decisions persist across relaunch", asyn
     await expect(nestedComment).toBeVisible();
     await expect(nestedComment).toHaveAttribute("data-thread-depth", "1");
     await expect(nestedComment).toHaveAttribute("data-parent-message-id", firstCommentId);
-    await expect(nestedComment.getByTestId("chats-reply-context")).toHaveText("↳ replying to You");
+    await expect(nestedComment.getByTestId("chats-reply-context")).toHaveText("↳ Replying to You");
 
     const openingMessage = view.locator('article[data-testid="chats-message"]');
     await addReaction(openingMessage, "👍", openingMessage);
@@ -185,7 +185,7 @@ test("feed comments, reactions, and CLI decisions persist across relaunch", asyn
     await expect(agentComment).toHaveAttribute("data-author-kind", "agent");
     await expect(ownBubble(agentComment).getByTestId("chats-message-author")).toHaveText("Agent");
     await expect(ownBubble(agentComment).getByTestId("chats-comment-agent-badge")).toHaveText(
-      "agent",
+      "Connected agent",
     );
     await expect(ownBubble(agentComment).getByTestId("chats-comment-decision-open")).toHaveText(
       "Unanswered",
@@ -255,7 +255,7 @@ test("feed comments, reactions, and CLI decisions persist across relaunch", asyn
     await expect(view.getByTestId("chats-message-body")).toHaveCount(6);
     await expect(
       commentWithBody(view, nestedCommentBody).getByTestId("chats-reply-context"),
-    ).toHaveText("↳ replying to You");
+    ).toHaveText("↳ Replying to You");
 
     const persistedOpening = view.locator('article[data-testid="chats-message"]');
     await expect(reactionPill(persistedOpening, "👍")).toHaveAttribute("data-mine", "true");
@@ -265,7 +265,7 @@ test("feed comments, reactions, and CLI decisions persist across relaunch", asyn
     const persistedAgentComment = commentWithBody(view, decisionBody);
     await expect(
       ownBubble(persistedAgentComment).getByTestId("chats-comment-agent-badge"),
-    ).toHaveText("agent");
+    ).toHaveText("Connected agent");
     await expect(
       ownBubble(persistedAgentComment).getByTestId("chats-comment-decision-resolved"),
     ).toHaveText("Answered");
