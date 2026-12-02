@@ -143,6 +143,10 @@ it("a failure's site is its first frame in the relay's own files, never a line o
     stack: "Error: closed\n    at next (node:internal/streams:9:9)\n    at /opt/other/x.js:2:2",
   });
   expect(serverLogSite(elsewhere)).toBeUndefined();
+  const bundled = Object.assign(new Error("closed"), {
+    stack: `Error: closed\n    at next (node:internal/streams:9:9)\n    at async ${new URL("..", import.meta.url).href}dist/chunk-L0G.js:1:28`,
+  });
+  expect(serverLogSite(bundled)).toBe("dist/chunk-L0G.js:1:28");
   expect(serverLogSite("not an error")).toBeUndefined();
 });
 

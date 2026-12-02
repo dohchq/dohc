@@ -183,7 +183,8 @@ export function serverLogLine(error: unknown): string {
 // The relay package's folder as a stack names it: a file URL in the built bundle, a path under the test runner.
 const PACKAGE = new URL("..", import.meta.url);
 const PACKAGE_ROOTS = [PACKAGE.href, fileURLToPath(PACKAGE).replaceAll("\\", "/")];
-const STACK_FRAME = /^\s+at (?:.*\()?([^()\s]+):(\d+):(\d+)\)?$/u;
+// `at fn (file:1:2)`, `at file:1:2` or `at async file:1:2`. A test checkout's folder can hold a space.
+const STACK_FRAME = /^\s+at (?:async )?(?:.*? \()?(.+?):(\d+):(\d+)\)?$/u;
 const CODE_FILE = /^[\w@+-]+(?:\/[\w@+.-]+)*\.[cm]?[jt]s$/u;
 
 /**
