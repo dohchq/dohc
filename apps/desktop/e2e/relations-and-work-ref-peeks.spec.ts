@@ -21,6 +21,7 @@ const REC_PROJECT = "rec_projlaunch2222222222222222";
 const REC_LOGIN = "rec_tasklogin22222222222222222";
 const REC_AUTH = "rec_taskauth222222222222222222";
 const REC_DOCS = "rec_taskdocs222222222222222222";
+const REC_BILLING = "rec_taskbill222222222222222222";
 const REC_MISSING = "rec_missingrecord2222222222222";
 const REC_HOTEL = "rec_bookhotel22222222222222222";
 
@@ -145,6 +146,19 @@ test("relation chips peek in place, open related records with Back navigation, a
         ].join("\n"),
       },
       {
+        path: "Tasks/Billing integration checklist.md",
+        contents: [
+          "---",
+          `id: ${REC_BILLING}`,
+          "title: Billing integration checklist",
+          "status: Todo",
+          "---",
+          "",
+          "Verify invoice webhook retries.",
+          "",
+        ].join("\n"),
+      },
+      {
         path: "Archive/Retired.md",
         contents: ["---", `id: ${REC_MISSING}`, "title: Retired spec", "---", ""].join("\n"),
       },
@@ -156,7 +170,7 @@ test("relation chips peek in place, open related records with Back navigation, a
           "title: Ship login",
           "status: Doing",
           `Project: ${REC_PROJECT}`,
-          `Depends on: [${REC_AUTH}, ${REC_DOCS}]`,
+          `Depends on: [${REC_AUTH}, ${REC_DOCS}, ${REC_BILLING}]`,
           `Archived: ${REC_MISSING}`,
           "---",
           "",
@@ -199,6 +213,7 @@ test("relation chips peek in place, open related records with Back navigation, a
     await page.keyboard.press("ArrowRight");
     await page.keyboard.press("Space");
     await expect(tableProjectChip).toBeFocused();
+    await expect(page.locator("html")).toHaveAttribute("data-keyboard-nav", "");
     await expect(peek).toBeVisible({ timeout: 10_000 });
     await expect(peek).toContainText("Q4 Launch");
     await expectUnclippedPeek(page, "relation-peek-card");
@@ -211,22 +226,38 @@ test("relation chips peek in place, open related records with Back navigation, a
     await page.keyboard.press("Escape");
     await expect(grid).toBeFocused();
 
-    // Multi-relation cell: Space focuses the first chip, ArrowRight cycles to the second, Enter opens it.
+    // Overflowing multi-relation cell: Space focuses the first chip, ArrowRight reveals and cycles
+    // to the clipped third chip inside the 200px column, and Enter opens it.
     await page.keyboard.press("ArrowRight");
     await page.keyboard.press("Space");
     const authChip = row.getByRole("link", { name: "Auth spec" });
     const docsChip = row.getByRole("link", { name: "Docs spec" });
+    const billingChip = row.getByRole("link", { name: "Billing integration checklist" });
     await expect(authChip).toBeFocused();
     await expect(peek).toBeVisible({ timeout: 10_000 });
     await expect(peek).toContainText("Auth spec");
     await page.keyboard.press("ArrowRight");
     await expect(docsChip).toBeFocused();
     await expect(peek).toContainText("Docs spec", { timeout: 10_000 });
+    await page.keyboard.press("ArrowRight");
+    await expect(billingChip).toBeFocused();
+    await expect(peek).toContainText("Billing integration checklist", { timeout: 10_000 });
+    const dependsCell = row.locator('[role="gridcell"][aria-selected="true"]');
+    const [cellBox, chipBox] = await Promise.all([
+      dependsCell.boundingBox(),
+      billingChip.boundingBox(),
+    ]);
+    expect(cellBox).not.toBeNull();
+    expect(chipBox).not.toBeNull();
+    expect(chipBox!.x).toBeGreaterThanOrEqual(cellBox!.x - 1);
+    expect(chipBox!.x).toBeLessThan(cellBox!.x + cellBox!.width);
     await page.keyboard.press("Enter");
 
     const panel = page.getByTestId("collection-record-panel");
     await expect(panel).toBeVisible({ timeout: 15_000 });
-    await expect(panel).toHaveAttribute("aria-label", "Docs spec", { timeout: 15_000 });
+    await expect(panel).toHaveAttribute("aria-label", "Billing integration checklist", {
+      timeout: 15_000,
+    });
     await panel.getByRole("button", { name: "Back to Ship login" }).click();
     await expect(panel).toHaveAttribute("aria-label", "Ship login", { timeout: 15_000 });
 
@@ -422,10 +453,22 @@ test("interactive chat WorkRef chips show contextual peeks for Pages, records, a
     });
     await expect(main.getByTestId("chats-thread-view")).toBeHidden();
 
-    // Return to Planning and click the stretched open control to open the post thread.
+    // Return to Planning, drag across post title text to verify selection works without opening the post.
     await page.getByTestId("chats-channel").filter({ hasText: "Planning" }).click();
     await expect(card).toBeVisible({ timeout: 20_000 });
-    await card.getByTestId("chats-post-open").click();
+    const titleBox = await card.getByTestId("chats-post-title").boundingBox();
+    expect(titleBox).not.toBeNull();
+    await page.mouse.move(titleBox!.x + 4, titleBox!.y + titleBox!.height / 2);
+    await page.mouse.down();
+    await page.mouse.move(titleBox!.x + 60, titleBox!.y + titleBox!.height / 2, { steps: 5 });
+    await page.mouse.up();
+    const selectedText = await page.evaluate(() => window.getSelection()?.toString() ?? "");
+    expect(selectedText.trim().length).toBeGreaterThan(0);
+    await expect(main.getByTestId("chats-thread-view")).toBeHidden();
+    await page.evaluate(() => window.getSelection()?.removeAllRanges());
+
+    // Clicking chats-thread directly opens the post without pointer interception.
+    await card.getByTestId("chats-thread").click();
 
     const thread = main.getByTestId("chats-thread-view");
     const body = thread.getByTestId("chats-message-body");

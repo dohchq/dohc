@@ -744,12 +744,31 @@ describe("selection and keys", () => {
     fireEvent.keyDown(chip2, { key: "Tab" });
     expect(document.activeElement).toBe(grid);
 
-    // Selected cell is now URL cell (0, 3): Space focuses link and Enter opens it.
+    // Selected cell is now URL cell (0, 3): Space focuses link, keeps data-keyboard-nav for the focus halo, and Enter opens it.
+    document.documentElement.removeAttribute("data-keyboard-nav");
     pressGrid(" ");
     const urlLink = screen.getByRole("link", { name: "https://dohc.dev" });
     expect(document.activeElement).toBe(urlLink);
+    expect(document.documentElement.hasAttribute("data-keyboard-nav")).toBe(true);
     fireEvent.keyDown(urlLink, { key: "Enter" });
     expect(onOpenLink).toHaveBeenCalledExactlyOnceWith("https://dohc.dev");
+
+    // Overflowing multi-relation cell reveals clipped chips inside the cell before focusing, and resets scroll on Escape.
+    pressGrid("ArrowLeft");
+    const strip = screen.getByRole("link", { name: "Auth spec" }).parentElement!.parentElement!;
+    Object.defineProperty(strip, "clientWidth", { configurable: true, value: 160 });
+    Object.defineProperty(strip, "scrollWidth", { configurable: true, value: 360 });
+    vi.spyOn(strip, "getBoundingClientRect").mockReturnValue(new DOMRect(100, 0, 160, 32));
+    const chip2El = screen.getByRole("link", { name: "Billing API" });
+    vi.spyOn(chip2El, "getBoundingClientRect").mockReturnValue(new DOMRect(280, 6, 120, 20));
+    pressGrid(" ");
+    fireEvent.keyDown(screen.getByRole("link", { name: "Auth spec" }), { key: "ArrowRight" });
+    expect(document.activeElement).toBe(chip2El);
+    expect(strip.scrollLeft).toBeGreaterThan(0);
+    fireEvent.keyDown(chip2El, { key: "Escape" });
+    expect(strip.scrollLeft).toBe(0);
+    expect(document.activeElement).toBe(grid);
+    pressGrid("ArrowRight");
 
     // Read-only table: Enter on single-relation cell opens directly; Enter on multi-relation focuses first chip.
     onOpenRelation.mockClear();

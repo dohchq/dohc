@@ -583,7 +583,6 @@ export function FieldCell({
                 <span
                   role="link"
                   tabIndex={tabStop ? 0 : -1}
-                  data-relation-chip=""
                   data-missing={item.missing || undefined}
                   aria-describedby={aria["aria-describedby"]}
                   onKeyDown={(event) => {

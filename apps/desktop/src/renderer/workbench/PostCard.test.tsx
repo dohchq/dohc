@@ -392,8 +392,60 @@ describe("PostCard as a feed row", () => {
     await user.click(unavailable);
     expect(onOpenPost).toHaveBeenCalledTimes(1);
 
+    // chats-post-open lives inside chats-thread so existing chats-thread click locators hit a descendant.
+    expect(screen.getByTestId("chats-thread").contains(screen.getByTestId("chats-post-open"))).toBe(
+      true,
+    );
     await user.click(screen.getByTestId("chats-post-open"));
     expect(onOpenPost).toHaveBeenCalledTimes(2);
+
+    // Title and excerpt stay above the stretch for drag-selection, and a click ending a selection does not open the post.
+    const titleEl = screen.getByTestId("chats-post-title");
+    const excerptEl = screen.getByTestId("chats-post-excerpt");
+    expect(titleEl.hasAttribute("data-row-above")).toBe(true);
+    expect(excerptEl.hasAttribute("data-row-above")).toBe(true);
+    const range = document.createRange();
+    range.selectNodeContents(titleEl.firstChild!);
+    const sel = window.getSelection()!;
+    sel.removeAllRanges();
+    sel.addRange(range);
+    fireEvent.click(titleEl, { detail: 1 });
+    expect(onOpenPost).toHaveBeenCalledTimes(2);
+    sel.removeAllRanges();
+    fireEvent.click(titleEl, { detail: 1 });
+    expect(onOpenPost).toHaveBeenCalledTimes(3);
+  });
+
+  it("gives a post titled with a single WorkRef a distinct accessible name from its chip", async () => {
+    const pageRef = "Q".repeat(43);
+    const links = createWorkReferenceLinks("ws-1", { open: vi.fn(), failed: vi.fn() }, async () => [
+      {
+        reference: pageRef,
+        kind: "file",
+        label: "plans/trip.md",
+        open: { to: "file", path: "plans/trip.md" },
+      },
+    ]);
+    render(
+      <WorkspaceSessionProvider workspaceId="ws-1">
+        <WorkReferences.Provider value={links}>
+          <PostCard
+            thread={{ ...thread, title: `@[work:${pageRef}]` }}
+            data={{
+              openingMessage: { ...sam, bodySnippet: `@[work:${pageRef}]` },
+              reactions: [],
+              viewerAuthorId: "ice",
+            }}
+            reactionControls={{ reactions: [], viewerAuthorId: "ice", onToggle: vi.fn() }}
+            onOpen={vi.fn()}
+          />
+        </WorkReferences.Provider>
+      </WorkspaceSessionProvider>,
+    );
+    const chip = await waitFor(() => screen.getByRole("button", { name: "Open trip.md" }));
+    const openPost = screen.getByTestId("chats-post-open");
+    expect(openPost.getAttribute("aria-label")).toBe("Open post");
+    expect(screen.getAllByRole("button", { name: "Open trip.md" })).toEqual([chip]);
   });
 
   it("keeps deleted posts keyboard-openable through the stretched open button", async () => {

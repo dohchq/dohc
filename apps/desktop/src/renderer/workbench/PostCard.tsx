@@ -2,7 +2,7 @@ import { AgentBadge } from "./AgentBadge";
 import { AutomationBadge } from "./AutomationBadge";
 import { Bookmark, CircleHelp, FileText, MessageSquare } from "lucide-react";
 import { extractChatWorkReferenceTokens } from "@dohc/workspace-contracts/chat-mentions";
-import { useId, type ReactNode } from "react";
+import type { ReactNode } from "react";
 import type {
   ChannelThreadRecord,
   ChatBookmarkRecord,
@@ -42,6 +42,28 @@ export function stripPostMarkdown(text: string): string {
   if (!text) return "";
   const atoms = extractChatWorkReferenceTokens(text);
   return stripMarkdown(text, atoms).text.trim();
+}
+
+function plainPostLabel(text: string): string {
+  const tokens = extractChatWorkReferenceTokens(text);
+  let plain = "";
+  let at = 0;
+  for (const token of tokens) {
+    plain += text.slice(at, token.start);
+    at = token.end;
+  }
+  plain = (plain + text.slice(at)).replace(/\s+/gu, " ").trim();
+  return /^[\p{P}\p{S}\s]*$/u.test(plain) ? "" : plain;
+}
+
+function selecting(element: Element): boolean {
+  const selection = window.getSelection();
+  return (
+    selection !== null &&
+    !selection.isCollapsed &&
+    selection.anchorNode !== null &&
+    element.contains(selection.anchorNode)
+  );
 }
 
 // A feed row: an inset hairline under each row except the last, hidden on
@@ -178,7 +200,6 @@ export function PostCard(props: {
   // The post's poll choices, under its words.
   poll?: ReactNode;
 }) {
-  const titleId = useId();
   const message = props.data.openingMessage;
   const isAgent = message ? isAgentAuthor(message) : false;
   const createdAtMs = message?.createdAtMs ?? props.thread.createdAtMs;
@@ -226,8 +247,12 @@ export function PostCard(props: {
     </>
   );
 
-  const hasHeading = !deleted && heading.trim() !== "";
-  const openLabel = deleted ? "Open deleted post" : "Open post";
+  const plainTitle = deleted ? "" : plainPostLabel(heading);
+  const openLabel = deleted
+    ? "Open deleted post"
+    : plainTitle
+      ? `Open post: ${plainTitle}`
+      : "Open post";
 
   return (
     <div
@@ -241,30 +266,31 @@ export function PostCard(props: {
         if (
           !(target instanceof Element) ||
           !event.currentTarget.contains(target) ||
-          target.closest('button, a, [data-row-above], [role="button"], [role="link"]') !== null
+          target.closest('button, a, [role="button"], [role="link"]') !== null ||
+          (event.detail !== 0 && selecting(event.currentTarget))
         ) {
           return;
         }
         props.onOpen();
       }}
-      className={`${FEED_ROW} dohc-row-open text-left has-[.dohc-row-open-target:focus-visible]:rounded-lg`}
+      className={`${FEED_ROW} dohc-row-open cursor-pointer text-left has-[.dohc-row-open-target:focus-visible]:rounded-lg`}
     >
-      <button
-        type="button"
-        data-testid="chats-post-open"
-        aria-label={hasHeading ? undefined : openLabel}
-        aria-labelledby={hasHeading ? titleId : undefined}
-        onClick={(event) => {
-          event.stopPropagation();
-          props.onOpen();
-        }}
-        className="dohc-row-open-target absolute inset-0 border-0 bg-transparent p-0"
-      />
       <div
         data-testid="chats-thread"
         data-thread-id={props.thread.id}
         className="flex items-start gap-3"
       >
+        <button
+          type="button"
+          data-testid="chats-post-open"
+          aria-label={openLabel}
+          onClick={(event) => {
+            event.stopPropagation();
+            const card = event.currentTarget.closest('[data-testid="chats-post-card"]');
+            if (event.detail === 0 || !selecting(card ?? event.currentTarget)) props.onOpen();
+          }}
+          className="dohc-row-open-target absolute inset-0 border-0 bg-transparent p-0"
+        />
         <ChatAvatar
           presentation={message?.presentation ?? neutralPresentation}
           name={message?.authorDisplayName ?? "?"}
@@ -332,8 +358,8 @@ export function PostCard(props: {
           ) : (
             <>
               <span
-                id={titleId}
                 data-testid="chats-post-title"
+                data-row-above=""
                 className={`mt-0.5 line-clamp-3 whitespace-pre-wrap break-words text-ink ${
                   plain ? "text-[14px] leading-[21px]" : "text-[14px] font-semibold leading-5"
                 }`}
@@ -343,6 +369,7 @@ export function PostCard(props: {
               {excerpt ? (
                 <span
                   data-testid="chats-post-excerpt"
+                  data-row-above=""
                   className="mt-px line-clamp-3 whitespace-pre-wrap break-words text-[13px] leading-5 text-muted"
                 >
                   <WorkLinkText text={excerpt} interactive testId="chats-post-excerpt" />

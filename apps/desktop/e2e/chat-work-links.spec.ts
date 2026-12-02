@@ -83,7 +83,7 @@ test("an agent links a Group, a thread, and a file in a message, and each chip o
     const openPost = async () => {
       await page.getByTestId("chats-channel").filter({ hasText: "Notes" }).click();
       await expect(async () => {
-        if (await card.isVisible()) await card.getByTestId("chats-post-open").click();
+        if (await card.isVisible()) await card.getByTestId("chats-post-author").click();
         else if (!(await thread.textContent())?.includes("Plans live in"))
           await main.getByRole("button", { name: "Back" }).click();
         await expect(thread).toContainText("Plans live in", { timeout: 1_000 });
@@ -190,7 +190,7 @@ test("an agent links an app and a data Collection by their folders, and each chi
     const openPost = async () => {
       await page.getByTestId("chats-channel").filter({ hasText: "Notes" }).click();
       await expect(async () => {
-        if (await card.isVisible()) await card.getByTestId("chats-post-open").click();
+        if (await card.isVisible()) await card.getByTestId("chats-post-author").click();
         else if (!(await thread.textContent())?.includes("The tracker is"))
           await main.getByRole("button", { name: "Back" }).click();
         await expect(thread).toContainText("The tracker is", { timeout: 1_000 });

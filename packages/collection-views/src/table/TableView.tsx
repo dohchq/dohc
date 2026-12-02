@@ -1511,15 +1511,49 @@ export function TableView({
     }
   };
 
-  const selectedCellLinks = () => {
-    const cell = scrollRef.current?.querySelector<HTMLElement>(
-      '[role="gridcell"][aria-selected="true"]',
-    );
-    return cell ? [...cell.querySelectorAll<HTMLElement>('[role="link"]')] : [];
+  const selectedCellElement = () =>
+    scrollRef.current?.querySelector<HTMLElement>('[role="gridcell"][aria-selected="true"]') ??
+    null;
+
+  const selectedCellLinks = (cell = selectedCellElement()) =>
+    cell ? [...cell.querySelectorAll<HTMLElement>('[role="link"]')] : [];
+
+  const keyboardRoot = (element: HTMLElement): Element | null => {
+    const root = element.getRootNode();
+    return root instanceof ShadowRoot
+      ? root.firstElementChild
+      : element.ownerDocument.documentElement;
+  };
+
+  const revealCellLink = (cell: HTMLElement, link: HTMLElement) => {
+    for (let node = link.parentElement; node && node !== cell; node = node.parentElement) {
+      if (node.scrollWidth <= node.clientWidth) continue;
+      const box = node.getBoundingClientRect();
+      const rect = link.getBoundingClientRect();
+      if (rect.left < box.left) {
+        node.scrollLeft = Math.max(0, node.scrollLeft - (box.left - rect.left));
+      } else if (rect.right > box.right) {
+        node.scrollLeft += Math.min(rect.right - box.right + 2, rect.left - box.left);
+      }
+    }
+  };
+
+  const resetCellLinkScroll = (cell: HTMLElement | null) => {
+    if (!cell) return;
+    for (const node of cell.querySelectorAll<HTMLElement>("*")) {
+      if (node.scrollLeft !== 0) node.scrollLeft = 0;
+    }
+  };
+
+  const focusCellLink = (cell: HTMLElement, link: HTMLElement) => {
+    revealCellLink(cell, link);
+    keyboardRoot(link)?.toggleAttribute("data-keyboard-nav", true);
+    link.focus({ preventScroll: true });
   };
 
   const onCellLinkKeyDown = (
     event: KeyboardEvent<HTMLDivElement>,
+    cell: HTMLElement,
     links: HTMLElement[],
     linkIndex: number,
   ) => {
@@ -1538,6 +1572,7 @@ export function TableView({
     if (key === "Escape") {
       event.preventDefault();
       event.stopPropagation();
+      resetCellLinkScroll(cell);
       scrollRef.current?.focus({ preventScroll: true });
       return;
     }
@@ -1545,6 +1580,7 @@ export function TableView({
       event.preventDefault();
       event.stopPropagation();
       if (onCellChange && editsAt(record, field) && hasEditor(field)) {
+        resetCellLinkScroll(cell);
         startEdit(record.id, at.column);
       }
       return;
@@ -1555,16 +1591,20 @@ export function TableView({
       const step = key === "ArrowRight" ? 1 : -1;
       const nextLink = links[linkIndex + step];
       if (nextLink) {
-        nextLink.focus({ preventScroll: true });
+        focusCellLink(cell, nextLink);
         return;
       }
       const nextColumn = clamp(at.column + step, fields.length);
-      if (nextColumn !== at.column) select(at.row, nextColumn);
+      if (nextColumn !== at.column) {
+        resetCellLinkScroll(cell);
+        select(at.row, nextColumn);
+      }
       return;
     }
     if (key === "ArrowUp" || key === "ArrowDown") {
       event.preventDefault();
       event.stopPropagation();
+      resetCellLinkScroll(cell);
       select(clamp(at.row + (key === "ArrowDown" ? 1 : -1), rowCount), at.column);
       return;
     }
@@ -1573,7 +1613,7 @@ export function TableView({
       if (nextLink) {
         event.preventDefault();
         event.stopPropagation();
-        nextLink.focus({ preventScroll: true });
+        focusCellLink(cell, nextLink);
         return;
       }
       if (!event.shiftKey) {
@@ -1581,6 +1621,7 @@ export function TableView({
         if (action) {
           event.preventDefault();
           event.stopPropagation();
+          resetCellLinkScroll(cell);
           action.focus();
           return;
         }
@@ -1589,6 +1630,7 @@ export function TableView({
       if (!to) return;
       event.preventDefault();
       event.stopPropagation();
+      resetCellLinkScroll(cell);
       select(...to);
     }
   };
@@ -1597,10 +1639,11 @@ export function TableView({
     if (composing(event)) return;
     if (event.target !== event.currentTarget) {
       if (at && at.row !== newRowIndex && !editorRef.current && event.target instanceof Element) {
-        const links = selectedCellLinks();
+        const cell = selectedCellElement();
+        const links = selectedCellLinks(cell);
         const link = event.target.closest<HTMLElement>('[role="link"]');
         const linkIndex = link ? links.indexOf(link) : -1;
-        if (linkIndex >= 0) onCellLinkKeyDown(event, links, linkIndex);
+        if (cell && linkIndex >= 0) onCellLinkKeyDown(event, cell, links, linkIndex);
       }
       return;
     }
@@ -1660,9 +1703,10 @@ export function TableView({
     if (key === " ") {
       event.preventDefault();
       if (field.type === "relation" || field.type === "url") {
-        const links = selectedCellLinks();
-        if (links.length > 0) {
-          links[0]!.focus({ preventScroll: true });
+        const cell = selectedCellElement();
+        const links = selectedCellLinks(cell);
+        if (cell && links.length > 0) {
+          focusCellLink(cell, links[0]!);
           return;
         }
       }
@@ -1670,13 +1714,14 @@ export function TableView({
     const canEdit = onCellChange !== undefined && editsAt(record, field);
     if (!canEdit) {
       if (key === "Enter" && (field.type === "relation" || field.type === "url")) {
-        const links = selectedCellLinks();
+        const cell = selectedCellElement();
+        const links = selectedCellLinks(cell);
         if (links.length === 1) {
           event.preventDefault();
           links[0]!.click();
-        } else if (links.length > 1) {
+        } else if (cell && links.length > 1) {
           event.preventDefault();
-          links[0]!.focus({ preventScroll: true });
+          focusCellLink(cell, links[0]!);
         }
       }
       return;
@@ -1698,9 +1743,10 @@ export function TableView({
         return;
       }
       if (field.type === "relation") {
-        const links = selectedCellLinks();
+        const selectedCell = selectedCellElement();
+        const links = selectedCellLinks(selectedCell);
         if (links.length === 1) links[0]!.click();
-        else if (links.length > 1) links[0]!.focus({ preventScroll: true });
+        else if (selectedCell && links.length > 1) focusCellLink(selectedCell, links[0]!);
       }
       return;
     }
