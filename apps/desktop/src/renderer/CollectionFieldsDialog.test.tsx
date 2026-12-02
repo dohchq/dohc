@@ -194,6 +194,7 @@ it("validates required defaults before capture and keeps retry on Notices", asyn
     .mockResolvedValue(preparation());
   const { props } = setup({ onPrepare });
   fireEvent.change(screen.getByLabelText("Name"), { target: { value: "Note" } });
+  fireEvent.click(screen.getByRole("button", { name: "Rules" }));
   fireEvent.click(screen.getByRole("checkbox", { name: "Required" }));
   fireEvent.click(screen.getByRole("button", { name: "Review change" }));
   expect(screen.getByRole("alert").textContent).toContain("needs a default");
@@ -341,6 +342,146 @@ it("opens on a new field of the type it is given", async () => {
         kind: "addField",
         tableId: id(2),
         field: { name: "Visit on", type: "date", required: false, unique: false },
+      },
+      expect.any(AbortSignal),
+    ),
+  );
+});
+
+it("tucks field rules behind a Rules disclosure with an aria-describedby summary", () => {
+  setup();
+  expect(screen.queryByRole("checkbox", { name: "Required" })).toBeNull();
+  expect(screen.queryByRole("checkbox", { name: "Unique" })).toBeNull();
+  expect(screen.queryByRole("checkbox", { name: "Default value" })).toBeNull();
+
+  const rules = screen.getByRole("button", { name: "Rules" });
+  expect(rules.getAttribute("aria-expanded")).toBe("false");
+  expect(rules.getAttribute("aria-describedby")).toBeNull();
+
+  fireEvent.click(rules);
+  expect(rules.getAttribute("aria-expanded")).toBe("true");
+  fireEvent.click(screen.getByRole("checkbox", { name: "Required" }));
+  fireEvent.click(screen.getByRole("checkbox", { name: "Default value" }));
+  fireEvent.change(screen.getByLabelText("Default"), { target: { value: "Pending" } });
+  fireEvent.click(rules);
+  expect(screen.queryByRole("checkbox", { name: "Required" })).toBeNull();
+
+  const summaryId = rules.getAttribute("aria-describedby");
+  expect(summaryId).toBeTruthy();
+  expect(document.getElementById(summaryId!)?.textContent).toBe("Required, Default: Pending");
+
+  fireEvent.change(screen.getByLabelText("Type"), { target: { value: "attachment" } });
+  expect(screen.queryByRole("button", { name: "Rules" })).toBeNull();
+
+  fireEvent.change(screen.getByLabelText("Type"), { target: { value: "multi-select" } });
+  fireEvent.click(screen.getByRole("button", { name: "Rules" }));
+  expect(screen.queryByRole("checkbox", { name: "Unique" })).toBeNull();
+  expect(screen.getByRole("checkbox", { name: "Required" })).toBeTruthy();
+  expect(screen.getByRole("checkbox", { name: "Default value" })).toBeTruthy();
+});
+
+it("routes inline field, options, rules, and default validation errors with focus and aria-invalid", async () => {
+  const { props } = setup();
+  const nameInput = screen.getByLabelText("Name") as HTMLInputElement;
+
+  fireEvent.click(screen.getByRole("button", { name: "Review change" }));
+  expect(nameInput.getAttribute("aria-invalid")).toBe("true");
+  const nameAlert = screen.getByRole("alert");
+  expect(nameInput.getAttribute("aria-describedby")).toBe(nameAlert.id);
+  expect(document.activeElement).toBe(nameInput);
+
+  fireEvent.change(nameInput, { target: { value: "Status" } });
+  expect(nameInput.hasAttribute("aria-invalid")).toBe(false);
+
+  fireEvent.change(screen.getByLabelText("Type"), { target: { value: "select" } });
+  fireEvent.click(screen.getByRole("button", { name: "Review change" }));
+  const optionsInput = screen.getByLabelText("Options") as HTMLInputElement;
+  expect(optionsInput.getAttribute("aria-invalid")).toBe("true");
+  expect(optionsInput.getAttribute("aria-describedby")).toBe(screen.getByRole("alert").id);
+  expect(document.activeElement).toBe(optionsInput);
+
+  fireEvent.change(optionsInput, { target: { value: "New, Done" } });
+  fireEvent.click(screen.getByRole("button", { name: "Rules" }));
+  fireEvent.click(screen.getByRole("checkbox", { name: "Default value" }));
+  const defaultSelect = screen.getByLabelText("Default") as HTMLSelectElement;
+  fireEvent.change(defaultSelect, { target: { value: "New" } });
+  fireEvent.change(optionsInput, { target: { value: "Done" } });
+  expect(defaultSelect.value).toBe("");
+  fireEvent.click(screen.getByRole("button", { name: "Rules" }));
+  fireEvent.click(screen.getByRole("button", { name: "Review change" }));
+  const reopenedSelect = (await screen.findByLabelText("Default")) as HTMLSelectElement;
+  expect(reopenedSelect.getAttribute("aria-invalid")).toBe("true");
+  expect(reopenedSelect.getAttribute("aria-describedby")).toBe(screen.getByRole("alert").id);
+  expect(document.activeElement).toBe(reopenedSelect);
+
+  fireEvent.change(reopenedSelect, { target: { value: "Done" } });
+  fireEvent.click(screen.getByRole("checkbox", { name: "Unique" }));
+  fireEvent.click(screen.getByRole("button", { name: "Rules" }));
+  fireEvent.click(screen.getByRole("button", { name: "Review change" }));
+  const uniqueBox = (await screen.findByRole("checkbox", { name: "Unique" })) as HTMLInputElement;
+  expect(uniqueBox.getAttribute("aria-invalid")).toBe("true");
+  expect(screen.getByRole("alert").textContent).toContain("cannot have a default");
+  expect(document.activeElement).toBe(uniqueBox);
+
+  fireEvent.click(uniqueBox);
+  fireEvent.click(screen.getByRole("checkbox", { name: "Default value" }));
+  fireEvent.click(screen.getByRole("checkbox", { name: "Required" }));
+  fireEvent.click(screen.getByRole("button", { name: "Rules" }));
+  fireEvent.click(screen.getByRole("button", { name: "Review change" }));
+  const defaultBox = (await screen.findByRole("checkbox", {
+    name: "Default value",
+  })) as HTMLInputElement;
+  expect(defaultBox.getAttribute("aria-invalid")).toBe("true");
+  expect(screen.getByRole("alert").textContent).toContain("needs a default");
+  expect(document.activeElement).toBe(defaultBox);
+
+  fireEvent.change(screen.getByLabelText("Type"), { target: { value: "url" } });
+  fireEvent.click(screen.getByRole("checkbox", { name: "Default value" }));
+  fireEvent.change(screen.getByLabelText("Default"), { target: { value: "not-a-url" } });
+  fireEvent.click(screen.getByRole("button", { name: "Review change" }));
+  const urlInput = screen.getByLabelText("Default") as HTMLInputElement;
+  expect(urlInput.getAttribute("aria-invalid")).toBe("true");
+  expect(screen.getByRole("alert").textContent).toContain("http:// or https://");
+  expect(document.activeElement).toBe(urlInput);
+  expect(props.onPrepare).not.toHaveBeenCalled();
+});
+
+it("uses a fixed-date text input with live preview and submits ISO dates", async () => {
+  const { props } = setup({ addType: "date" });
+  fireEvent.change(screen.getByLabelText("Name"), { target: { value: "Due" } });
+  fireEvent.click(screen.getByRole("button", { name: "Rules" }));
+  fireEvent.click(screen.getByRole("checkbox", { name: "Default value" }));
+
+  const defaultInput = screen.getByLabelText("Default") as HTMLInputElement;
+  expect(defaultInput.type).toBe("text");
+
+  fireEvent.change(defaultInput, { target: { value: "today" } });
+  expect(screen.getByRole("button", { name: "Rules" }).textContent).not.toContain("today");
+  fireEvent.click(screen.getByRole("button", { name: "Review change" }));
+  expect(defaultInput.getAttribute("aria-invalid")).toBe("true");
+  expect(screen.getByRole("alert").textContent).toContain("Default dates are fixed");
+  expect(document.activeElement).toBe(defaultInput);
+  expect(props.onPrepare).not.toHaveBeenCalled();
+
+  fireEvent.change(defaultInput, { target: { value: "Dec 5 2026" } });
+  expect(screen.getByText("New records start on Sat, Dec 5, 2026")).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: "Rules" }));
+  const summaryId = screen.getByRole("button", { name: "Rules" }).getAttribute("aria-describedby");
+  expect(document.getElementById(summaryId!)?.textContent).toBe("Default: Dec 5, 2026");
+
+  fireEvent.click(screen.getByRole("button", { name: "Review change" }));
+  await waitFor(() =>
+    expect(props.onPrepare).toHaveBeenCalledWith(
+      {
+        kind: "addField",
+        tableId: id(2),
+        field: {
+          name: "Due",
+          type: "date",
+          required: false,
+          unique: false,
+          default: "2026-12-05",
+        },
       },
       expect.any(AbortSignal),
     ),

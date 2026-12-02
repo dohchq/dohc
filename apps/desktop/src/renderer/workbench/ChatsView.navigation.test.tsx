@@ -518,4 +518,176 @@ describe("ChatsView expand-to-tab", () => {
     expect(newButton.getAttribute("aria-pressed")).toBe("false");
     expect((newButton as HTMLButtonElement).disabled).toBe(false);
   });
+
+  it("remembers a Group's chosen Posts or Chat lane across tab remounts", async () => {
+    const user = userEvent.setup();
+    const planning = channel({ id: "channel-1", name: "planning", type: "both" });
+    bridgeMock.listChatChannels.mockResolvedValue({ channels: [planning], fileThreads: [] });
+    const viewCache = emptyChatViewCache("workspace-a");
+    const tabPath = chatTabPath({ kind: "channel", id: planning.id });
+
+    const first = renderView(vi.fn(), vi.fn(), {
+      variant: "page",
+      initialNav: { level: "channel", channel: planning },
+      editorTabPath: tabPath,
+      viewCache,
+    });
+    expect(
+      (await screen.findByTestId("chats-group-lane-posts")).getAttribute("aria-selected"),
+    ).toBe("true");
+    await user.click(screen.getByTestId("chats-group-lane-chat"));
+    expect(screen.getByTestId("chats-group-lane-chat").getAttribute("aria-selected")).toBe("true");
+    expect(await screen.findByTestId("chats-lane")).toBeTruthy();
+    first.unmount();
+
+    const second = renderView(vi.fn(), vi.fn(), {
+      variant: "page",
+      initialNav: { level: "channel", channel: planning },
+      editorTabPath: tabPath,
+      viewCache,
+    });
+    expect((await screen.findByTestId("chats-group-lane-chat")).getAttribute("aria-selected")).toBe(
+      "true",
+    );
+    expect(await screen.findByTestId("chats-lane")).toBeTruthy();
+    await user.click(screen.getByTestId("chats-group-lane-posts"));
+    expect(screen.getByTestId("chats-group-lane-posts").getAttribute("aria-selected")).toBe("true");
+    second.unmount();
+
+    renderView(vi.fn(), vi.fn(), {
+      variant: "page",
+      initialNav: { level: "channel", channel: planning },
+      editorTabPath: tabPath,
+      viewCache,
+    });
+    expect(
+      (await screen.findByTestId("chats-group-lane-posts")).getAttribute("aria-selected"),
+    ).toBe("true");
+  });
+
+  it("clears a seeded chat-lane command when switching back to Posts", async () => {
+    const user = userEvent.setup();
+    const planning = channel({ id: "channel-1", name: "planning", type: "both" });
+    bridgeMock.listChatChannels.mockResolvedValue({ channels: [planning], fileThreads: [] });
+    const viewCache = emptyChatViewCache("workspace-a");
+    const onNavChange = vi.fn();
+
+    const first = renderView(vi.fn(), vi.fn(), {
+      variant: "page",
+      initialNav: {
+        level: "channel",
+        channel: planning,
+        lane: "chat",
+        focusMessageId: "message-1",
+      },
+      editorTabPath: chatTabPath({ kind: "channel", id: planning.id }),
+      onNavChange,
+      viewCache,
+    });
+    expect((await screen.findByTestId("chats-group-lane-chat")).getAttribute("aria-selected")).toBe(
+      "true",
+    );
+    await user.click(screen.getByTestId("chats-group-lane-posts"));
+    await waitFor(() =>
+      expect(onNavChange).toHaveBeenLastCalledWith({
+        level: "channel",
+        channel: expect.objectContaining({ id: planning.id }),
+      }),
+    );
+    const savedNav = onNavChange.mock.lastCall?.[0];
+    first.unmount();
+
+    renderView(vi.fn(), vi.fn(), {
+      variant: "page",
+      initialNav: savedNav,
+      editorTabPath: chatTabPath({ kind: "channel", id: planning.id }),
+      viewCache,
+    });
+    expect(
+      (await screen.findByTestId("chats-group-lane-posts")).getAttribute("aria-selected"),
+    ).toBe("true");
+  });
+
+  it("keeps lanes separate per Group and never leaks chosen lanes across workspaces", async () => {
+    const user = userEvent.setup();
+    const groupA = channel({ id: "channel-1", name: "alpha", type: "both" });
+    const groupB = channel({ id: "channel-2", name: "beta", type: "both" });
+    bridgeMock.listChatChannels.mockResolvedValue({
+      channels: [groupA, groupB],
+      fileThreads: [],
+    });
+    const viewCacheA = emptyChatViewCache("workspace-a");
+
+    const first = render(
+      <ChatsView
+        workspaceId="workspace-a"
+        variant="page"
+        initialNav={{ level: "channel", channel: groupA }}
+        editorTabPath={chatTabPath({ kind: "channel", id: groupA.id })}
+        viewCache={viewCacheA}
+        onOpenFileChat={vi.fn()}
+        onError={vi.fn()}
+      />,
+    );
+    await user.click(await screen.findByTestId("chats-group-lane-chat"));
+    expect(screen.getByTestId("chats-group-lane-chat").getAttribute("aria-selected")).toBe("true");
+    first.unmount();
+
+    const otherGroup = render(
+      <ChatsView
+        workspaceId="workspace-a"
+        variant="page"
+        initialNav={{ level: "channel", channel: groupB }}
+        editorTabPath={chatTabPath({ kind: "channel", id: groupB.id })}
+        viewCache={viewCacheA}
+        onOpenFileChat={vi.fn()}
+        onError={vi.fn()}
+      />,
+    );
+    expect(
+      (await screen.findByTestId("chats-group-lane-posts")).getAttribute("aria-selected"),
+    ).toBe("true");
+    otherGroup.unmount();
+
+    const otherWorkspace = render(
+      <ChatsView
+        workspaceId="workspace-b"
+        variant="page"
+        initialNav={{ level: "channel", channel: groupA }}
+        editorTabPath={chatTabPath({ kind: "channel", id: groupA.id })}
+        viewCache={viewCacheA}
+        onOpenFileChat={vi.fn()}
+        onError={vi.fn()}
+      />,
+    );
+    expect(
+      (await screen.findByTestId("chats-group-lane-posts")).getAttribute("aria-selected"),
+    ).toBe("true");
+    otherWorkspace.unmount();
+
+    const inPlace = render(
+      <ChatsView workspaceId="workspace-a" onOpenFileChat={vi.fn()} onError={vi.fn()} />,
+    );
+    await user.click((await screen.findAllByTestId("chats-channel"))[0]!);
+    await user.click(await screen.findByTestId("chats-group-lane-chat"));
+    expect(screen.getByTestId("chats-group-lane-chat").getAttribute("aria-selected")).toBe("true");
+    await user.click(screen.getByTestId("chats-channel-back"));
+    await user.click((await screen.findAllByTestId("chats-channel"))[1]!);
+    expect(
+      (await screen.findByTestId("chats-group-lane-posts")).getAttribute("aria-selected"),
+    ).toBe("true");
+    await user.click(screen.getByTestId("chats-channel-back"));
+    await user.click((await screen.findAllByTestId("chats-channel"))[0]!);
+    expect((await screen.findByTestId("chats-group-lane-chat")).getAttribute("aria-selected")).toBe(
+      "true",
+    );
+
+    inPlace.rerender(
+      <ChatsView workspaceId="workspace-b" onOpenFileChat={vi.fn()} onError={vi.fn()} />,
+    );
+    await user.click((await screen.findAllByTestId("chats-channel"))[0]!);
+    expect(
+      (await screen.findByTestId("chats-group-lane-posts")).getAttribute("aria-selected"),
+    ).toBe("true");
+  });
 });

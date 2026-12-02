@@ -67,7 +67,7 @@ import {
 } from "./chatShareLanes";
 import { EmptyState, SecondaryButton, SectionLabel } from "../ui/controls";
 import { SkeletonRows } from "../ui/SkeletonRows";
-import { chatViews, keepChatView, type ChatViewCache } from "./chatViewCache";
+import { chatViews, keepChatView, type ChatViewCache, type GroupLane } from "./chatViewCache";
 import { AgentGlyph } from "../ui/KindGlyph";
 import { EMPTY_ART } from "./EmptyArt";
 import { formatChatTime, formatShortTime } from "../time";
@@ -624,6 +624,34 @@ export function ChatsView(props: {
   const hasReadyOverviewRef = useRef(overview.status === "ready");
   hasReadyOverviewRef.current = overview.status === "ready";
   const [nav, setNav] = useState<ChatsNav>({ level: "channels" });
+  const [groupLanes, setGroupLanes] = useState<{
+    workspaceId: string;
+    lanes: Record<string, GroupLane>;
+  }>(() => ({ workspaceId, lanes: {} }));
+  const chooseGroupLane = useCallback(
+    (channelId: string, next: GroupLane) => {
+      if (viewCache) keepChatView(viewCache.groupLanes, channelId, next, 100);
+      setGroupLanes((current) => {
+        const lanes = current.workspaceId === workspaceId ? current.lanes : {};
+        if (lanes[channelId] === next) {
+          return current.workspaceId === workspaceId ? current : { workspaceId, lanes };
+        }
+        return { workspaceId, lanes: { ...lanes, [channelId]: next } };
+      });
+    },
+    [viewCache, workspaceId],
+  );
+  const selectGroupLane = useCallback(
+    (channelId: string, next: GroupLane) => {
+      chooseGroupLane(channelId, next);
+      setNav((current) => {
+        if (current.level !== "channel" || current.channel.id !== channelId) return current;
+        if (current.lane === undefined && current.focusMessageId === undefined) return current;
+        return { level: "channel", channel: current.channel };
+      });
+    },
+    [chooseGroupLane],
+  );
   // For openChannel and openThread: an agent's chat opened without its agent
   // takes the listed chat (withListedAgent).
   const latestChannels = useRef<readonly ChatChannelRecord[]>([]);
@@ -1378,6 +1406,7 @@ export function ChatsView(props: {
     bookmarkMutationGeneration.current += 1;
     bookmarkMutationByKey.current.clear();
     setNav({ level: "channels" });
+    setGroupLanes({ workspaceId, lanes: {} });
     setChannelThreads([]);
     setFeedPosts({});
     setMessages([]);
@@ -1624,16 +1653,19 @@ export function ChatsView(props: {
   }, []);
 
   const openChannel = useCallback(
-    async (channel: ChatChannelRecord, lane?: "chat", focusMessageId?: string) => {
+    async (channel: ChatChannelRecord, lane?: GroupLane, focusMessageId?: string) => {
       const token = ++liveToken.current;
       const refreshSeq = ++channelRefreshSeq.current;
+      const listed = withListedAgent(channel, latestChannels.current);
       setNav({
         level: "channel",
-        channel: withListedAgent(channel, latestChannels.current),
-        ...(lane ? { lane } : {}),
+        channel: listed,
+        ...(lane === "chat" ? { lane } : {}),
         ...(focusMessageId ? { focusMessageId } : {}),
       });
-      if (lane) setGroupLane(lane);
+      if (lane && listed.kind !== "agent" && listed.type === "both") {
+        chooseGroupLane(listed.id, lane);
+      }
       setSharePanelOpen(false);
       setGroupSettingsFor(null);
       // The posts it last showed, until they read again.
@@ -1656,7 +1688,7 @@ export function ChatsView(props: {
         }
       }
     },
-    [applyChannelSnapshot, loadChannelSnapshot, props.onError, viewCache],
+    [applyChannelSnapshot, chooseGroupLane, loadChannelSnapshot, props.onError, viewCache],
   );
 
   const loadThreadSnapshot = useCallback(
@@ -3682,8 +3714,6 @@ export function ChatsView(props: {
       })
     : [];
 
-  // Which lane a "both" group shows.
-  const [groupLane, setGroupLane] = useState<"posts" | "chat">("posts");
   // The new group dialog's create. A failure stays in the dialog.
   const createChannel = useCallback(
     async (input: {
@@ -3796,7 +3826,7 @@ export function ChatsView(props: {
     if (nav.level === "thread") {
       // Re-open the channel so thread ordering/badges reflect what happened
       // inside the thread.
-      void openChannel(nav.channel);
+      void openChannel(nav.channel, nav.channel.type === "both" ? "posts" : undefined);
     } else if (nav.level === "channel" || nav.level === "feed") {
       setNav({ level: "channels" });
       setChannelThreads([]);
@@ -4750,8 +4780,10 @@ export function ChatsView(props: {
     // An agent DM is one conversation, with threads. A group keeps its kind.
     const agentDm = nav.channel.kind === "agent";
     const groupType = agentDm ? "chat" : (nav.channel.type ?? "posts");
-    const lane = groupLane;
-    const setLane = setGroupLane;
+    const localLane =
+      groupLanes.workspaceId === workspaceId ? groupLanes.lanes[nav.channel.id] : undefined;
+    const lane: GroupLane = localLane ?? viewCache?.groupLanes.get(nav.channel.id) ?? "posts";
+    const setLane = (next: GroupLane) => selectGroupLane(nav.channel.id, next);
     const showLane = groupType === "chat" || (groupType === "both" && lane === "chat");
     // Only when the agent can't answer: what's wrong, and the fix. An agent
     // you run has no launch; it answers whenever it's connected. One with a
