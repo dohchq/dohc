@@ -1572,7 +1572,6 @@ export function TableView({
     if (key === "Escape") {
       event.preventDefault();
       event.stopPropagation();
-      resetCellLinkScroll(cell);
       scrollRef.current?.focus({ preventScroll: true });
       return;
     }
@@ -1580,7 +1579,6 @@ export function TableView({
       event.preventDefault();
       event.stopPropagation();
       if (onCellChange && editsAt(record, field) && hasEditor(field)) {
-        resetCellLinkScroll(cell);
         startEdit(record.id, at.column);
       }
       return;
@@ -1595,16 +1593,12 @@ export function TableView({
         return;
       }
       const nextColumn = clamp(at.column + step, fields.length);
-      if (nextColumn !== at.column) {
-        resetCellLinkScroll(cell);
-        select(at.row, nextColumn);
-      }
+      if (nextColumn !== at.column) select(at.row, nextColumn);
       return;
     }
     if (key === "ArrowUp" || key === "ArrowDown") {
       event.preventDefault();
       event.stopPropagation();
-      resetCellLinkScroll(cell);
       select(clamp(at.row + (key === "ArrowDown" ? 1 : -1), rowCount), at.column);
       return;
     }
@@ -1621,7 +1615,6 @@ export function TableView({
         if (action) {
           event.preventDefault();
           event.stopPropagation();
-          resetCellLinkScroll(cell);
           action.focus();
           return;
         }
@@ -1630,7 +1623,6 @@ export function TableView({
       if (!to) return;
       event.preventDefault();
       event.stopPropagation();
-      resetCellLinkScroll(cell);
       select(...to);
     }
   };
@@ -1874,8 +1866,19 @@ export function TableView({
       className={`isolate h-full overflow-auto ${at ? "outline-none" : "focus-visible:-outline-offset-2"}`}
       onKeyDown={onGridKeyDown}
       onBlur={(event) => {
-        // Focus that a key moved out of the table, as F6 does, leaves the new row. A press is taken as it lands.
+        const from = event.target;
         const to = event.relatedTarget;
+        if (from instanceof Element) {
+          const fromCell = from.closest<HTMLElement>('[role="gridcell"]');
+          if (
+            fromCell &&
+            from.closest('[role="link"]') !== null &&
+            (!(to instanceof Element) || !fromCell.contains(to))
+          ) {
+            resetCellLinkScroll(fromCell);
+          }
+        }
+        // Focus that a key moved out of the table, as F6 does, leaves the new row. A press is taken as it lands.
         if (
           !hasDraft ||
           !(to instanceof Element) ||

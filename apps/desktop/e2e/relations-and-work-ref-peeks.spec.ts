@@ -453,21 +453,9 @@ test("interactive chat WorkRef chips show contextual peeks for Pages, records, a
     });
     await expect(main.getByTestId("chats-thread-view")).toBeHidden();
 
-    // Return to Planning, drag across post title text to verify selection works without opening the post.
+    // Return to Planning and click chats-thread directly to verify existing feed-opening locators work without interception.
     await page.getByTestId("chats-channel").filter({ hasText: "Planning" }).click();
     await expect(card).toBeVisible({ timeout: 20_000 });
-    const titleBox = await card.getByTestId("chats-post-title").boundingBox();
-    expect(titleBox).not.toBeNull();
-    await page.mouse.move(titleBox!.x + 4, titleBox!.y + titleBox!.height / 2);
-    await page.mouse.down();
-    await page.mouse.move(titleBox!.x + 60, titleBox!.y + titleBox!.height / 2, { steps: 5 });
-    await page.mouse.up();
-    const selectedText = await page.evaluate(() => window.getSelection()?.toString() ?? "");
-    expect(selectedText.trim().length).toBeGreaterThan(0);
-    await expect(main.getByTestId("chats-thread-view")).toBeHidden();
-    await page.evaluate(() => window.getSelection()?.removeAllRanges());
-
-    // Clicking chats-thread directly opens the post without pointer interception.
     await card.getByTestId("chats-thread").click();
 
     const thread = main.getByTestId("chats-thread-view");

@@ -753,7 +753,8 @@ describe("selection and keys", () => {
     fireEvent.keyDown(urlLink, { key: "Enter" });
     expect(onOpenLink).toHaveBeenCalledExactlyOnceWith("https://dohc.dev");
 
-    // Overflowing multi-relation cell reveals clipped chips inside the cell before focusing, and resets scroll on Escape.
+    // Overflowing multi-relation cell reveals clipped chips inside the cell before focusing,
+    // and resets scroll whenever focus leaves the cell's links (Escape, native Tab, or pointer blur).
     pressGrid("ArrowLeft");
     const strip = screen.getByRole("link", { name: "Auth spec" }).parentElement!.parentElement!;
     Object.defineProperty(strip, "clientWidth", { configurable: true, value: 160 });
@@ -768,6 +769,14 @@ describe("selection and keys", () => {
     fireEvent.keyDown(chip2El, { key: "Escape" });
     expect(strip.scrollLeft).toBe(0);
     expect(document.activeElement).toBe(grid);
+
+    // Native blur leaving the cell (such as Tab out of the last cell or pointer click outside) also resets scroll.
+    pressGrid(" ");
+    fireEvent.keyDown(screen.getByRole("link", { name: "Auth spec" }), { key: "ArrowRight" });
+    expect(strip.scrollLeft).toBeGreaterThan(0);
+    fireEvent.blur(chip2El, { relatedTarget: document.body });
+    expect(strip.scrollLeft).toBe(0);
+    grid.focus();
     pressGrid("ArrowRight");
 
     // Read-only table: Enter on single-relation cell opens directly; Enter on multi-relation focuses first chip.
