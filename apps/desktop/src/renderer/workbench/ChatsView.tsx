@@ -2340,10 +2340,12 @@ export function ChatsView(props: {
         ...(options ? { needsDecision: true, options } : {}),
         ...(resolvingMessageId
           ? {
-              resolves: {
-                messageId: resolvingMessageId,
-                ...(chosenOption ? { chosenOption } : {}),
-              },
+              resolves: [
+                {
+                  messageId: resolvingMessageId,
+                  ...(chosenOption ? { chosenOption } : {}),
+                },
+              ],
             }
           : {}),
         ...(extractChatFileReferences(body).length > 0
@@ -2358,17 +2360,18 @@ export function ChatsView(props: {
       if (!("failure" in result)) {
         if (result.waitsForTrust) props.onAgentWaitsForTrust?.(workspaceId);
         showSent(result);
-        if (result.resolved) showResolved(nav.thread.id, result.resolved);
+        for (const resolved of result.resolved ?? []) showResolved(nav.thread.id, resolved);
       }
       // A message that saved leaves the composer, and a reply whose answer
       // failed leaves the mode, so retrying cannot silently post either twice.
       clearMatchingComposer();
       threadEndRef.current?.scrollIntoView({ block: "end" });
-      if (resolvingMessageId !== null && result.resolveFailure) {
+      const resolveFailure = result.resolveFailures?.[0];
+      if (resolvingMessageId !== null && resolveFailure) {
         if ("failure" in result) refreshForActivity();
         reportStillOpen(
           "Sent your reply. dohc could not mark the question answered.",
-          result.resolveFailure,
+          resolveFailure.failure,
           sendContextKey,
           {
             threadId: nav.thread.id,

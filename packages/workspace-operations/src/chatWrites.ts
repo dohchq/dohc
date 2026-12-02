@@ -70,9 +70,21 @@ export type AnswerOutcome =
   | { state: "failed"; message: ChatMessage; failure: unknown };
 export type Answered = Exclude<AnswerOutcome, { state: "failed" }>;
 
+export type DecisionResolveResult =
+  | { state: "resolved"; messageId: string; decision: ChatDecision }
+  | { state: "lost"; messageId: string; decision: ChatDecision }
+  | { state: "failed"; messageId: string; failure: unknown };
+
+export interface BatchAnswerOutcome {
+  message: ChatMessage;
+  results: DecisionResolveResult[];
+}
+
 // An answer's read of its question. The host runs it once it has admitted
-// the caller and before any row, so a refused caller reads nothing.
-export type TargetCheck = () => Promise<void>;
+// the caller and before any row, so a refused caller reads nothing. Returns
+// any validated preset choices so the host can keep them literal when
+// scanning user-written text for mentions or file links.
+export type TargetCheck = () => Promise<readonly string[] | void>;
 
 // Both stages run under the one admission the host made for the answer.
 export interface AnswerStages {
@@ -105,6 +117,11 @@ export interface ChatWriteHost {
     checkTargets: TargetCheck,
     use: (stages: AnswerStages) => Promise<AnswerOutcome>,
   ): Promise<AnswerOutcome>;
+  answerMany?(
+    command: ReplyCommand,
+    checkTargets: TargetCheck,
+    use: (stages: AnswerStages) => Promise<BatchAnswerOutcome>,
+  ): Promise<BatchAnswerOutcome>;
   answerWith(
     command: { threadId: string; questionId: string; replyId: string },
     use: (stages: AnswerWithStages) => Promise<Answered>,
@@ -133,10 +150,20 @@ export interface ReplyInput extends MessageInput {
   parentMessageId?: string;
 }
 
+export interface ResolveTarget {
+  messageId: string;
+  chosenOption?: string;
+  idempotencyKey?: string;
+}
+
 export interface AnswerInput extends ReplyInput {
-  resolves: { messageId: string; chosenOption?: string; idempotencyKey?: string };
+  resolves: ResolveTarget;
   // The question as the caller already read it, so the answer reads it once.
   question?: ChatDecision;
+}
+
+export interface BatchAnswerInput extends ReplyInput {
+  resolves: readonly ResolveTarget[];
 }
 
 export interface AnswerWithInput {
@@ -223,14 +250,15 @@ function idsOf(input: ChatMessageIds): ChatMessageIds {
   };
 }
 
-// A poll's answer names one of its choices. A bare question takes none.
+// A poll answer may name one of its choices or omit chosenOption for a
+// free-form reply or decline. A bare question takes no choice.
 function checkedChoice(options: readonly string[], chosen: string | undefined): string | undefined {
   const choice = chosen === undefined ? undefined : engineTrim(chosen) || undefined;
   if (options.length === 0) {
     if (choice !== undefined) throw new Error("This question has no choices to pick from.");
     return undefined;
   }
-  if (choice === undefined || !options.includes(choice))
+  if (choice !== undefined && !options.includes(choice))
     throw new Error("Pick one of the poll's choices.");
   return choice;
 }
@@ -320,14 +348,16 @@ export async function answerDecision(
   // The question must be checked before the reply, so a host that never
   // ran the check can't write a reply to a question it didn't read.
   let checked = Boolean(input.question);
-  const checkTargets = async () => {
-    if (input.question) return;
-    chosenOption = choose(
-      (await host.store.listThreadDecisions(host.workspaceId, input.threadId)).find(
-        (decision) => decision.messageId === input.resolves.messageId,
-      ),
-    );
-    checked = true;
+  const checkTargets = async (): Promise<readonly string[]> => {
+    if (!input.question) {
+      chosenOption = choose(
+        (await host.store.listThreadDecisions(host.workspaceId, input.threadId)).find(
+          (decision) => decision.messageId === input.resolves.messageId,
+        ),
+      );
+      checked = true;
+    }
+    return chosenOption !== undefined ? [chosenOption] : [];
   };
   return await host.answer(command, checkTargets, async ({ reply, resolve }) => {
     if (!checked) throw new Error("The question wasn't checked before the reply.");
@@ -348,6 +378,83 @@ export async function answerDecision(
     } catch (failure) {
       return { state: "failed", message, failure };
     }
+  });
+}
+
+export async function answerDecisions(
+  host: ChatWriteHost,
+  input: BatchAnswerInput,
+): Promise<BatchAnswerOutcome> {
+  if (input.resolves.length === 0) throw new Error("Choose at least one question to answer.");
+  const seen = new Set<string>();
+  for (const target of input.resolves) {
+    if (seen.has(target.messageId))
+      throw new Error(`Duplicate question target: ${target.messageId}`);
+    seen.add(target.messageId);
+  }
+  if (!host.answerMany) throw new Error("This host cannot answer multiple questions at once.");
+  const command = replyCommand(input);
+  await checkInThread(host, input.parentMessageId, input.threadId);
+  let checked = false;
+  let validated: Array<{
+    messageId: string;
+    chosenOption?: string;
+    idempotencyKey?: string;
+  }> = [];
+  const checkTargets = async (): Promise<readonly string[]> => {
+    const byId = new Map(
+      (await host.store.listThreadDecisions(host.workspaceId, input.threadId)).map((decision) => [
+        decision.messageId,
+        decision,
+      ]),
+    );
+    validated = input.resolves.map((target) => {
+      const question = byId.get(target.messageId);
+      if (!question || question.threadId !== input.threadId) {
+        throw new OperationError(`no such question in this thread: ${target.messageId}`);
+      }
+      const chosenOption = checkedChoice(question.options ?? [], target.chosenOption);
+      return {
+        messageId: target.messageId,
+        ...(chosenOption !== undefined ? { chosenOption } : {}),
+        ...(target.idempotencyKey ? { idempotencyKey: target.idempotencyKey } : {}),
+      };
+    });
+    checked = true;
+    return validated.flatMap((entry) =>
+      entry.chosenOption !== undefined ? [entry.chosenOption] : [],
+    );
+  };
+  return await host.answerMany(command, checkTargets, async ({ reply, resolve }) => {
+    if (!checked) throw new Error("The questions weren't checked before the reply.");
+    const message = await reply();
+    const results: DecisionResolveResult[] = [];
+    for (const target of validated) {
+      try {
+        const outcome = answerOutcome(
+          message,
+          await resolve({
+            threadId: input.threadId,
+            messageId: target.messageId,
+            resolvedByMessageId: message.id,
+            ...(target.chosenOption !== undefined ? { chosenOption: target.chosenOption } : {}),
+            ...(target.idempotencyKey ? { idempotencyKey: target.idempotencyKey } : {}),
+          }),
+        );
+        if (outcome.state === "resolved" || outcome.state === "lost") {
+          results.push({
+            state: outcome.state,
+            messageId: target.messageId,
+            decision: outcome.decision,
+          });
+        } else {
+          results.push({ state: "failed", messageId: target.messageId, failure: outcome.failure });
+        }
+      } catch (failure) {
+        results.push({ state: "failed", messageId: target.messageId, failure });
+      }
+    }
+    return { message, results };
   });
 }
 

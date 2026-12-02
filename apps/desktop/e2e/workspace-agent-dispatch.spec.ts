@@ -141,7 +141,7 @@ test("Add an agent in Chats opens the Settings sheet, each installed tool replie
   }
 });
 
-type RunnerMode = "report" | "silent-fail" | "ask" | "write-report" | "react";
+type RunnerMode = "report" | "silent-fail" | "ask" | "multi-ask" | "write-report" | "react";
 
 function runnerCommand(mode: RunnerMode): string {
   return `node "${fakeRunner.replaceAll('"', '\\"')}" ${mode}`;
@@ -591,6 +591,94 @@ test("an agent's question with choices is a poll; picking one answers it and the
     // the taken choice out of the conversation and reports it back.
     await expect(
       page.getByTestId("chats-lane-message").filter({ hasText: "going with Monday" }),
+    ).toHaveCount(1);
+  } finally {
+    await cleanupDesktopWorkspace(desktop, temp);
+  }
+});
+
+test("multiple polls batch into one paginated dock with free-form answers, notes, and decline", async () => {
+  const temp = await createTempWorkspace();
+  let desktop: Awaited<ReturnType<typeof launchDesktopApp>> | null = null;
+  const workspaceId = "agent-dispatch-multi-poll-e2e";
+
+  try {
+    await seedWorkspaceManifest(temp, workspaceId);
+    await seedRunnerSettings(temp, "multi-ask");
+    desktop = await launchDesktopApp({ workspace: temp });
+    await openWorkspaceFromFirstRun(desktop.page, temp);
+    await trustOpenWorkspace(desktop);
+    const page = desktop.page;
+    await openMyAgent(page);
+    const shoot = async (name: string) => {
+      if (!process.env.UI_AUDIT_SHOT_DIR) return;
+      await mkdir(process.env.UI_AUDIT_SHOT_DIR, { recursive: true });
+      for (const theme of ["light", "dark"]) {
+        await page.evaluate(
+          (value) => document.documentElement.setAttribute("data-theme", value),
+          theme,
+        );
+        await waitForVisibleAnimations(page);
+        await page.screenshot({
+          path: join(process.env.UI_AUDIT_SHOT_DIR, `${name}-${theme}.png`),
+        });
+      }
+    };
+
+    await page.getByTestId("chats-lane-composer").fill("build money");
+    await page.getByTestId("chats-lane-composer").press("Enter");
+
+    const dock = page.getByTestId("chats-lane-multi-poll");
+    await expect(dock).toBeVisible();
+    await expect(dock.getByTestId("chats-lane-multi-poll-step")).toHaveText("1 of 3");
+    await expect(dock.getByTestId("chats-lane-multi-poll-progress")).toHaveText("0 of 3 answered");
+    await shoot("multi-poll-open");
+
+    // Pick Q1 choice: stages without sending or waking the agent, and advances to Q2.
+    await dock.getByRole("button", { name: "What you use + main screens" }).click();
+    await expect(dock.getByTestId("chats-lane-multi-poll-step")).toHaveText("2 of 3");
+    await expect(dock.getByTestId("chats-lane-multi-poll-progress")).toHaveText("1 of 3 answered");
+    await expect(page.getByTestId("chats-lane-message")).toHaveCount(4);
+
+    // Answer Q2 with a free-form custom answer.
+    await dock.getByTestId("chats-lane-multi-poll-other").click();
+    await dock.getByTestId("chats-lane-multi-poll-note").fill("Dark mode with compact cards");
+    await expect(dock.getByTestId("chats-lane-multi-poll-progress")).toHaveText("2 of 3 answered");
+    await dock.getByTestId("chats-lane-multi-poll-next").click();
+
+    // Answer Q3 with a choice plus an optional note; prompt shows the full multi-line body.
+    await expect(dock.getByTestId("chats-lane-multi-poll-step")).toHaveText("3 of 3");
+    await expect(dock.getByTestId("chats-lane-multi-poll-prompt")).toContainText(
+      "what feels unpleasant about the current app?",
+    );
+    await dock.getByRole("button", { name: "Synced Money workspace" }).click();
+    await dock.getByTestId("chats-lane-multi-poll-note").fill("Slow startup and cramped filters");
+    await expect(dock.getByTestId("chats-lane-multi-poll-submit")).toHaveText("Send 3 answers");
+    await shoot("multi-poll-ready");
+
+    // Submit once: resolves all 3 polls in one message and wakes the agent once.
+    await dock.getByTestId("chats-lane-multi-poll-submit").click();
+    await expect(dock).toHaveCount(0);
+    await expect(page.getByTestId("chats-lane-decision-resolved")).toHaveCount(3);
+    await expect(
+      page.getByTestId("chats-lane-message").filter({ hasText: "batch received: all 3 answers" }),
+    ).toHaveCount(1);
+    await expect(page.getByTestId("chats-lane-working")).toHaveCount(0);
+    await shoot("multi-poll-answered");
+
+    // Trigger a second batch and decline it so polls do not stay hanging.
+    await page.getByTestId("chats-lane-composer").fill("decline money");
+    await page.getByTestId("chats-lane-composer").press("Enter");
+    await expect(dock).toBeVisible();
+    await expect(dock.getByTestId("chats-lane-multi-poll-step")).toHaveText("1 of 2");
+    await dock.getByTestId("chats-lane-multi-poll-decline").click();
+    await expect(dock).toHaveCount(0);
+    await expect(page.getByTestId("chats-lane-decision-resolved")).toHaveCount(5);
+    await expect(
+      page.getByTestId("chats-lane-decision-resolved").filter({ hasText: "Declined" }),
+    ).toHaveCount(2);
+    await expect(
+      page.getByTestId("chats-lane-message").filter({ hasText: "batch declined" }),
     ).toHaveCount(1);
   } finally {
     await cleanupDesktopWorkspace(desktop, temp);

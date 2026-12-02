@@ -885,7 +885,7 @@ describe("shared channels (MU-C4)", () => {
         }),
       ),
     );
-    expect(noChoice.status).toBe(403);
+    expect(noChoice.status).toBe(200);
     const goodChoice = await h(
       request(
         MEMBER_A,
@@ -895,7 +895,7 @@ describe("shared channels (MU-C4)", () => {
           ops: [
             {
               ...decision("msg-a-1", { options: ["Friday", "Monday"], chosenOption: "Friday" }),
-              originSeq: 5,
+              originSeq: 6,
             },
           ],
         }),

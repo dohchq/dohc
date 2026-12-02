@@ -38,6 +38,7 @@ import type {
   AnswerStages,
   Answered,
   AnswerWithStages,
+  BatchAnswerOutcome,
   ChatMessageContent,
   ChatMessageIds,
   ChatWriteHost,
@@ -134,6 +135,12 @@ type TargetPlace = { group: string } | { objectId: string } | null;
 
 type ChatAttachments = NonNullable<Parameters<LinkedChatStore["sendMessage"]>[0]["attachments"]>;
 
+export interface ChatSavedNotice {
+  message: ChatMessage;
+  failure?: unknown;
+  resolveFailures?: readonly { messageId: string; failure: unknown }[];
+}
+
 interface ChatMessageInput {
   writer: ChatWriter;
   body: string;
@@ -152,8 +159,8 @@ interface ChatMessageInput {
   signal?: AbortSignal;
   // Hears of the message once the store holds it, before the work that
   // follows the write, so a caller whose later step fails knows it saved.
-  // An answer's `failure` says why its question stays open.
-  onSaved?(saved: { message: ChatMessage; failure?: unknown }): void;
+  // An answer's `failure` or `resolveFailures` says why a question stays open.
+  onSaved?(saved: ChatSavedNotice): void;
   // An answer's read of its question, run once the write is admitted.
   checkTargets?: TargetCheck;
 }
@@ -164,7 +171,27 @@ export interface ChatHostBinding {
   writer: PersonWriter;
   work?: ChatWorkReport;
   resolveAttachments?(): Promise<ChatAttachments>;
-  onSaved?(saved: { message: ChatMessage; failure?: unknown }): void;
+  onSaved?(saved: ChatSavedNotice): void;
+}
+
+function bodyWithoutPresetChoices(body: string, presetChoices: readonly string[]): string {
+  if (presetChoices.length === 0) return body;
+  const remaining = new Map<string, number>();
+  for (const choice of presetChoices) remaining.set(choice, (remaining.get(choice) ?? 0) + 1);
+  const take = (key: string) => {
+    const count = remaining.get(key) ?? 0;
+    if (count <= 0) return false;
+    remaining.set(key, count - 1);
+    return true;
+  };
+  return body
+    .split("\n")
+    .filter((line) => {
+      const numbered = /^\d+\.\s+(.+)$/u.exec(line)?.[1];
+      if (numbered !== undefined && take(numbered)) return false;
+      return !take(line);
+    })
+    .join("\n");
 }
 
 export function createChatWrites(dependencies: {
@@ -565,18 +592,19 @@ export function createChatWrites(dependencies: {
     ) {
       throw new AutomationChatSessionWait();
     }
+    const presetChoices = (await input.checkTargets?.()) ?? [];
+    const userText = bodyWithoutPresetChoices(body, presetChoices);
     await checkFileLinks(place, admission, [
-      body,
+      userText,
       ...(input.options ?? []),
       ...(input.optionDetails ?? []).filter((detail) => detail !== null),
       ...(input.title ? [input.title] : []),
     ]);
-    await input.checkTargets?.();
     const actor = await actorFor(input.writer);
     const wakeAgentIds =
       input.writer.via === "renderer"
         ? await agentIdsToWake(
-            body,
+            userText,
             await dmAgentIdOf(place, admission),
             "threadId" in target
               ? await answeredAgentIdOf(place, target.threadId, input.parentMessageId)
@@ -872,15 +900,15 @@ export function createChatWrites(dependencies: {
     return reaction;
   }
 
-  // A reply that answers a question or poll, under one admission. The shared
-  // command orders its stages and judges who won. The reply and the answer
-  // land between dispatch scans, so no agent reads the reply while its
-  // question still looks open.
-  async function answer(
+  // A reply that answers one or more questions or polls, under one admission.
+  // The reply and its resolutions land between dispatch scans, so no agent
+  // reads the reply while its questions still look open.
+  async function runAnswer<Outcome>(
     place: ChatWritePlace,
     input: ReplyInput,
-    use: (stages: AnswerStages) => Promise<AnswerOutcome>,
-  ) {
+    use: (stages: AnswerStages) => Promise<Outcome>,
+    savedOf: (outcome: Outcome) => ChatSavedNotice,
+  ): Promise<Outcome> {
     const target = { threadId: input.threadId };
     const prepared = await prepareMessage(place, target, input);
     const answered = await betweenDispatchScans(place.workspaceId, async () => {
@@ -894,15 +922,38 @@ export function createChatWrites(dependencies: {
             }),
           ),
       });
-      input.onSaved?.(
-        outcome.state === "failed"
-          ? { message: outcome.message, failure: outcome.failure }
-          : { message: outcome.message },
-      );
+      input.onSaved?.(savedOf(outcome));
       return outcome;
     });
     afterWrite(place.workspaceId, target, true, input.writer);
     return answered;
+  }
+
+  function answer(
+    place: ChatWritePlace,
+    input: ReplyInput,
+    use: (stages: AnswerStages) => Promise<AnswerOutcome>,
+  ) {
+    return runAnswer(place, input, use, (outcome) =>
+      outcome.state === "failed"
+        ? { message: outcome.message, failure: outcome.failure }
+        : { message: outcome.message },
+    );
+  }
+
+  function answerMany(
+    place: ChatWritePlace,
+    input: ReplyInput,
+    use: (stages: AnswerStages) => Promise<BatchAnswerOutcome>,
+  ) {
+    return runAnswer(place, input, use, (outcome) => {
+      const resolveFailures = outcome.results
+        .filter((entry) => entry.state === "failed")
+        .map(({ messageId, failure }) => ({ messageId, failure }));
+      return resolveFailures.length > 0
+        ? { message: outcome.message, resolveFailures }
+        : { message: outcome.message };
+    });
   }
 
   // Answers a question with a reply that already saved, when the answer
@@ -995,6 +1046,16 @@ export function createChatWrites(dependencies: {
         }),
       answer: (command, checkTargets, use) =>
         answer(
+          place,
+          {
+            ...message(command, checkTargets),
+            threadId: command.threadId,
+            parentMessageId: command.parentMessageId,
+          },
+          use,
+        ),
+      answerMany: (command, checkTargets, use) =>
+        answerMany(
           place,
           {
             ...message(command, checkTargets),

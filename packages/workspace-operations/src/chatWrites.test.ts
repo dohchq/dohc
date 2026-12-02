@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   answerDecision,
+  answerDecisions,
   answerOutcome,
   answerWithReply,
   postToGroup,
@@ -398,8 +399,25 @@ describe("answer", () => {
     });
   });
 
+  it("allows resolving a poll without a preset choice for free-form answers or decline", async () => {
+    const { store, host } = trip();
+    asked(store, ["Monday", "Tuesday"]);
+    const outcome = await answerDecision(host, {
+      threadId: "thread-plan",
+      body: "Neither, let's do Wednesday",
+      resolves: { messageId: "question" },
+    });
+    expect(outcome).toMatchObject({
+      state: "resolved",
+      message: { body: "Neither, let's do Wednesday" },
+      decision: { state: "resolved", resolvedByMessageId: outcome.message.id },
+    });
+    expect(
+      outcome.state === "resolved" ? outcome.decision.chosenOption : undefined,
+    ).toBeUndefined();
+  });
+
   it.each([
-    ["no choice for a poll", ["Monday", "Tuesday"], undefined, "Pick one of the poll's choices."],
     ["a choice the poll lacks", ["Monday", "Tuesday"], "Friday", "Pick one of the poll's choices."],
     [
       "a choice for a bare question",
@@ -444,6 +462,140 @@ describe("answer", () => {
       }),
     ).rejects.toThrow("dohc: no such question in this thread: missing");
     expect(store.log).not.toContain("reply");
+  });
+
+  describe("multiple questions in one reply", () => {
+    it("resolves preset and free-form polls together with one reply", async () => {
+      const { store, host } = trip();
+      store.addThread({ id: "thread-plan", channelId: "channel-trip", lane: "chat" });
+      store.addMessage({ id: "q1", threadId: "thread-plan", body: "1. Day?" });
+      store.addMessage({ id: "q2", threadId: "thread-plan", body: "2. Place?" });
+      store.decisions.set("thread-plan", [
+        {
+          workspaceId: "ws-trip",
+          threadId: "thread-plan",
+          messageId: "q1",
+          state: "open",
+          atMs: 1,
+          options: ["Friday", "Monday"],
+        },
+        {
+          workspaceId: "ws-trip",
+          threadId: "thread-plan",
+          messageId: "q2",
+          state: "open",
+          atMs: 2,
+          options: ["Home", "Office"],
+        },
+      ]);
+      store.log.length = 0;
+      const outcome = await answerDecisions(host, {
+        threadId: "thread-plan",
+        body: "1. Monday\n2. Coffee shop",
+        resolves: [{ messageId: "q1", chosenOption: " Monday " }, { messageId: "q2" }],
+      });
+      expect(store.log).toEqual(["admit", "listThreadDecisions", "reply", "resolve", "resolve"]);
+      expect(outcome.results).toMatchObject([
+        {
+          state: "resolved",
+          messageId: "q1",
+          decision: { resolvedByMessageId: outcome.message.id, chosenOption: "Monday" },
+        },
+        {
+          state: "resolved",
+          messageId: "q2",
+          decision: { resolvedByMessageId: outcome.message.id },
+        },
+      ]);
+      expect(
+        outcome.results[1]?.state === "resolved" ? outcome.results[1].decision.chosenOption : "bad",
+      ).toBeUndefined();
+    });
+
+    it("refuses duplicate or invalid targets before writing a reply", async () => {
+      const { store, host } = trip();
+      asked(store, ["Monday", "Tuesday"]);
+      await expect(
+        answerDecisions(host, {
+          threadId: "thread-plan",
+          body: "Monday",
+          resolves: [
+            { messageId: "question", chosenOption: "Monday" },
+            { messageId: "question", chosenOption: "Tuesday" },
+          ],
+        }),
+      ).rejects.toThrow("Duplicate question target: question");
+      await expect(
+        answerDecisions(host, {
+          threadId: "thread-plan",
+          body: "Friday",
+          resolves: [{ messageId: "question", chosenOption: "Friday" }],
+        }),
+      ).rejects.toThrow("Pick one of the poll's choices.");
+      expect(store.log).not.toContain("reply");
+    });
+
+    it("continues resolving remaining targets when one fails or loses a race", async () => {
+      const { store, host } = trip();
+      store.addThread({ id: "thread-plan", channelId: "channel-trip", lane: "chat" });
+      store.addMessage({ id: "q1", threadId: "thread-plan", body: "1?" });
+      store.addMessage({ id: "q2", threadId: "thread-plan", body: "2?" });
+      store.addMessage({ id: "q3", threadId: "thread-plan", body: "3?" });
+      store.addMessage({ id: "earlier", threadId: "thread-plan", body: "Earlier" });
+      store.decisions.set("thread-plan", [
+        {
+          workspaceId: "ws-trip",
+          threadId: "thread-plan",
+          messageId: "q1",
+          state: "resolved",
+          resolvedByMessageId: "earlier",
+          atMs: 1,
+          options: ["A", "B"],
+          chosenOption: "A",
+        },
+        {
+          workspaceId: "ws-trip",
+          threadId: "thread-plan",
+          messageId: "q2",
+          state: "open",
+          atMs: 2,
+          options: ["A", "B"],
+        },
+        {
+          workspaceId: "ws-trip",
+          threadId: "thread-plan",
+          messageId: "q3",
+          state: "open",
+          atMs: 3,
+          options: ["A", "B"],
+        },
+      ]);
+      const original = host.answerMany!;
+      host.answerMany = (command, checkTargets, use) =>
+        original(command, checkTargets, (stages) =>
+          use({
+            ...stages,
+            resolve: async (cmd) => {
+              if (cmd.messageId === "q2") throw new Error("Transient store failure");
+              return await stages.resolve(cmd);
+            },
+          }),
+        );
+      const outcome = await answerDecisions(host, {
+        threadId: "thread-plan",
+        body: "1. B\n2. A\n3. B",
+        resolves: [
+          { messageId: "q1", chosenOption: "B" },
+          { messageId: "q2", chosenOption: "A" },
+          { messageId: "q3", chosenOption: "B" },
+        ],
+      });
+      expect(outcome.results).toMatchObject([
+        { state: "lost", messageId: "q1", decision: { resolvedByMessageId: "earlier" } },
+        { state: "failed", messageId: "q2", failure: { message: "Transient store failure" } },
+        { state: "resolved", messageId: "q3", decision: { chosenOption: "B" } },
+      ]);
+    });
   });
 
   describe("with a reply that saved", () => {

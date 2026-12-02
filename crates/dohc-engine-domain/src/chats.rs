@@ -8776,21 +8776,17 @@ pub fn decode_poll_option_details(raw: Option<&str>) -> Result<Vec<Option<String
     })
 }
 
-/// The answer to a poll names one of its choices. A bare question takes
-/// no choice.
+/// A poll answer may pick one of its choices or omit `chosen_option` for a
+/// free-form reply or decline. A bare question takes no choice.
 fn validate_chosen_option(
     options: &[String],
     chosen: Option<&str>,
 ) -> Result<Option<String>, DomainError> {
     match (options.is_empty(), chosen.map(str::trim)) {
-        (true, None) | (true, Some("")) => Ok(None),
+        (_, None) | (_, Some("")) => Ok(None),
         (true, Some(_)) => Err(DomainError::chat(
             "invalid-poll-choice",
             "This question has no choices to pick from.",
-        )),
-        (false, None) | (false, Some("")) => Err(DomainError::chat(
-            "invalid-poll-choice",
-            "Pick one of the poll's choices.",
         )),
         (false, Some(value)) => {
             if options.iter().any(|option| option == value) {

@@ -1693,9 +1693,10 @@ function shareReadDecision(
 // to the read filter.
 // The poll rules the engine applies (`normalize_poll_options` and
 // `validate_chosen_option`): up to 12 distinct non-empty choices of at most
-// 200 UTF-16 units, and a resolved poll names exactly one of them. A member
-// append that breaks them would be stored here and refused by every
-// replica, so it is refused here instead.
+// 200 UTF-16 units, and a resolved poll either names one of them or omits
+// chosenOption for a free-form reply or decline. A member append that breaks
+// them would be stored here and refused by every replica, so it is refused
+// here instead.
 const MAX_POLL_OPTIONS = 12;
 const MAX_POLL_OPTION_UNITS = 200;
 const MAX_POLL_OPTION_DETAIL_UNITS = 300;
@@ -1749,8 +1750,6 @@ function decisionPollFieldsValid(payload: unknown): boolean {
     if (typeof chosen !== "string" || record.state !== "resolved" || normalized.length === 0)
       return false;
     if (!normalized.includes(chosen)) return false;
-  } else if (record.state === "resolved" && normalized.length > 0) {
-    return false;
   }
   return true;
 }

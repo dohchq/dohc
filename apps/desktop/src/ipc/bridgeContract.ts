@@ -2925,6 +2925,20 @@ export const GetChatThreadRevisionResult = z.object({
 });
 export type GetChatThreadRevisionResult = z.infer<typeof GetChatThreadRevisionResult>;
 
+export const CHAT_RESOLVES_MAX = 50;
+
+export const ChatResolveTarget = z.object({
+  messageId: OPAQUE_ID,
+  chosenOption: z.string().min(1).max(200).optional(),
+});
+export type ChatResolveTarget = z.infer<typeof ChatResolveTarget>;
+
+export const ChatResolveFailure = z.object({
+  messageId: OPAQUE_ID,
+  failure: z.string(),
+});
+export type ChatResolveFailure = z.infer<typeof ChatResolveFailure>;
+
 export const SendChatMessagePayload = z.object({
   workspaceId: WORKSPACE_ID,
   threadId: OPAQUE_ID,
@@ -2934,11 +2948,17 @@ export const SendChatMessagePayload = z.object({
   // A poll's choices. Implies needsDecision. The engine normalizes them.
   options: z.array(z.string().max(200)).max(12).optional(),
   fileReferences: z.array(ChatFileReferenceInput).max(CHAT_FILE_REFERENCES_MAX).optional(),
-  // The question or poll this message answers, and the choice it picks.
+  // The questions or polls this message answers, and each chosen option if picked.
   resolves: z
-    .object({
-      messageId: OPAQUE_ID,
-      chosenOption: z.string().min(1).max(200).optional(),
+    .array(ChatResolveTarget)
+    .min(1)
+    .superRefine((targets, ctx) => {
+      if (targets.length > CHAT_RESOLVES_MAX) {
+        ctx.addIssue({
+          code: "custom",
+          message: `A message can answer at most ${CHAT_RESOLVES_MAX} questions (got ${targets.length}).`,
+        });
+      }
     })
     .optional(),
 });
@@ -2977,14 +2997,14 @@ export const SendChatMessageResult = z.union([
     // The question or poll the message asked, read back after the write.
     // Absent when it asked none, or when that read failed.
     decision: ChatDecisionRecord.optional(),
-    // The question or poll the message answered. One another message resolved
+    // The questions or polls the message answered. One another message resolved
     // first comes back as that message left it.
-    resolved: ChatDecisionRecord.optional(),
-    // Why the answer failed. The message landed and the question stays open.
-    resolveFailure: z.string().optional(),
+    resolved: z.array(ChatDecisionRecord).optional(),
+    // Questions that stayed open after the reply landed, with why each failed.
+    resolveFailures: z.array(ChatResolveFailure).optional(),
   }),
-  // As above, an answer whose question stays open also names why.
-  SavedChatMessage.extend({ resolveFailure: z.string().optional() }),
+  // As above, answers whose questions stayed open also name why.
+  SavedChatMessage.extend({ resolveFailures: z.array(ChatResolveFailure).optional() }),
 ]);
 export type SendChatMessageResult = z.infer<typeof SendChatMessageResult>;
 

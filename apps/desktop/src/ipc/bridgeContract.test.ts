@@ -3859,13 +3859,29 @@ describe("engine history and linked Chats IPC contract", () => {
     expect(
       SendChatMessageResult.parse({
         ...saved,
-        resolveFailure: "Error: Your server session changed. Try again.",
+        resolveFailures: [
+          { messageId: "q1", failure: "Error: Your server session changed. Try again." },
+        ],
       }),
     ).toEqual({
       message: { id: "message-1", threadId: "thread-1" },
       failure: saved.failure,
-      resolveFailure: "Error: Your server session changed. Try again.",
+      resolveFailures: [
+        { messageId: "q1", failure: "Error: Your server session changed. Try again." },
+      ],
     });
+    const overLimit = SendChatMessagePayload.safeParse({
+      workspaceId: "ws-engine",
+      threadId: "thread-1",
+      body: "answers",
+      resolves: Array.from({ length: 51 }, (_, index) => ({ messageId: `q-${index}` })),
+    });
+    expect(overLimit.success).toBe(false);
+    if (!overLimit.success) {
+      expect(overLimit.error.issues[0]?.message).toBe(
+        "A message can answer at most 50 questions (got 51).",
+      );
+    }
     expect(StartChannelThreadResult.parse({ ...saved, viewerAuthorId: "owner" })).toEqual({
       message: { id: "message-1", threadId: "thread-1" },
       failure: saved.failure,

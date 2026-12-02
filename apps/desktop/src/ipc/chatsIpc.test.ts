@@ -606,7 +606,7 @@ const mutations = [
       workspaceId: "workspace",
       threadId: "thread",
       body: "Monday",
-      resolves: { messageId: "question", chosenOption: "Monday" },
+      resolves: [{ messageId: "question", chosenOption: "Monday" }],
     },
     method: "resolveChatDecision",
   },
@@ -1013,7 +1013,7 @@ describe("registered chat writes", () => {
       payload: {
         threadId: "thread",
         body: "Monday",
-        resolves: { messageId: "question", chosenOption: "Monday" },
+        resolves: [{ messageId: "question", chosenOption: "Monday" }],
       },
       method: "sendMessage",
     },
@@ -1108,12 +1108,14 @@ describe("registered chat writes", () => {
         workspaceId: "workspace",
         threadId: "thread",
         body: "Monday",
-        resolves: { messageId: "question", chosenOption: "Monday" },
+        resolves: [{ messageId: "question", chosenOption: "Monday" }],
       }),
     ).resolves.toEqual({
       message: { id: "message", threadId: "thread" },
       failure: "Error: The credential store is busy.",
-      resolveFailure: "Error: Pick one of the poll's choices.",
+      resolveFailures: [
+        { messageId: "question", failure: "Error: Pick one of the poll's choices." },
+      ],
     });
   });
   it.each(sends)(
@@ -2100,7 +2102,7 @@ describe("poll IPC writes", () => {
     workspaceId: "workspace",
     threadId: "thread",
     body: "Monday",
-    resolves: { messageId: "question", chosenOption: "Monday" },
+    resolves: [{ messageId: "question", chosenOption: "Monday" }],
   };
   it("resolves the question a reply answers in the same send", async () => {
     const test = fixture();
@@ -2116,19 +2118,68 @@ describe("poll IPC writes", () => {
       resolvedByMessageId: result.message.id,
       chosenOption: "Monday",
     });
-    expect(result.resolved).toMatchObject({
-      messageId: "question",
-      state: "resolved",
-      chosenOption: "Monday",
-    });
-    expect(result).not.toHaveProperty("resolveFailure");
+    expect(result.resolved).toMatchObject([
+      {
+        messageId: "question",
+        state: "resolved",
+        chosenOption: "Monday",
+      },
+    ]);
+    expect(result).not.toHaveProperty("resolveFailures");
+  });
+  it("resolves multiple questions in one send and reports partial failures per target", async () => {
+    const test = fixture();
+    test.storeMethods.listThreadDecisions.mockResolvedValue([
+      {
+        workspaceId: "workspace",
+        threadId: "thread",
+        messageId: "q1",
+        state: "open",
+        atMs: 1,
+        options: ["Monday", "Tuesday"],
+      },
+      {
+        workspaceId: "workspace",
+        threadId: "thread",
+        messageId: "q2",
+        state: "open",
+        atMs: 2,
+        options: ["Home", "Office"],
+      },
+    ]);
+    test.storeMethods.resolveChatDecision
+      .mockResolvedValueOnce({
+        workspaceId: "workspace",
+        threadId: "thread",
+        messageId: "q1",
+        state: "resolved",
+        resolvedByMessageId: "message",
+        chosenOption: "Monday",
+        atMs: 3,
+      })
+      .mockRejectedValueOnce(new Error("Engine busy"));
+    const result = shown(
+      SendChatMessageResult.parse(
+        await test.invoke(chatOperations.sendChatMessage.channel, {
+          workspaceId: "workspace",
+          threadId: "thread",
+          body: "1. Monday\n2. Coffee shop",
+          resolves: [{ messageId: "q1", chosenOption: "Monday" }, { messageId: "q2" }],
+        }),
+      ),
+    );
+    expect(test.storeMethods.sendMessage).toHaveBeenCalledOnce();
+    expect(result.resolved).toMatchObject([
+      { messageId: "q1", state: "resolved", chosenOption: "Monday" },
+    ]);
+    expect(result.resolveFailures).toEqual([{ messageId: "q2", failure: "Error: Engine busy" }]);
   });
   it("refuses a choice the poll lacks before the reply", async () => {
     const test = fixture();
     await expect(
       test.invoke(chatOperations.sendChatMessage.channel, {
         ...answer,
-        resolves: { messageId: "question", chosenOption: "Friday" },
+        resolves: [{ messageId: "question", chosenOption: "Friday" }],
       }),
     ).rejects.toThrow("Pick one of the poll's choices.");
     expect(test.storeMethods.sendMessage).not.toHaveBeenCalled();
@@ -2146,7 +2197,9 @@ describe("poll IPC writes", () => {
     );
     expect(result.message.body).toBe("Monday");
     expect(result).not.toHaveProperty("resolved");
-    expect(result.resolveFailure).toBe("Error: Pick one of the poll's choices.");
+    expect(result.resolveFailures).toEqual([
+      { messageId: "question", failure: "Error: Pick one of the poll's choices." },
+    ]);
   });
 });
 
@@ -2487,16 +2540,18 @@ describe("marking a question answered with a reply that saved", () => {
               workspaceId: "workspace",
               threadId,
               body: "Tuesday",
-              resolves: { messageId: questionId, chosenOption: "Tuesday" },
+              resolves: [{ messageId: questionId, chosenOption: "Tuesday" }],
             }),
           ),
         );
-        expect(late.resolved).toMatchObject({
-          state: "resolved",
-          resolvedByMessageId: replyId,
-          chosenOption: "Monday",
-        });
-        expect(late).not.toHaveProperty("resolveFailure");
+        expect(late.resolved).toMatchObject([
+          {
+            state: "resolved",
+            resolvedByMessageId: replyId,
+            chosenOption: "Monday",
+          },
+        ]);
+        expect(late).not.toHaveProperty("resolveFailures");
         expect(await decision()).toMatchObject({ state: "resolved", resolvedByMessageId: replyId });
         expect(await messageIds(threadId)).toEqual([questionId, replyId, late.message.id]);
       },

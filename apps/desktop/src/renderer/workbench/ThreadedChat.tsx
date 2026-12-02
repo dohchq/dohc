@@ -92,6 +92,7 @@ export function ThreadedChat(props: {
     message: ChatMessageRecord,
     answer: () => void,
     place: "stream" | "thread",
+    revealStream?: () => void,
   ) => ReactNode;
   // The run behind each agent reply, by message, for its Run details.
   runs?: Readonly<Record<string, ChatRunRecord>>;
@@ -334,11 +335,16 @@ export function ThreadedChat(props: {
       // A deleted message keeps only its line.
       message.deletedAtMs !== undefined ? null : (
         <>
-          {renderMessageFooter?.(message, () => answer(message.id), "thread")}
+          {renderMessageFooter?.(
+            message,
+            () => answer(message.id),
+            "thread",
+            streamShown ? undefined : closeThread,
+          )}
           {runDetails(message)}
         </>
       ),
-    [answer, renderMessageFooter, runDetails],
+    [answer, closeThread, renderMessageFooter, runDetails, streamShown],
   );
   const renderStreamFooter = useCallback(
     (message: ChatMessageRecord) => {

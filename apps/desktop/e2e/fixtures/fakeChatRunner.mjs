@@ -485,6 +485,58 @@ if (profileTool) {
     ],
     true,
   );
+} else if (mode === "multi-ask") {
+  const fixtureDir = dirname(fileURLToPath(import.meta.url));
+  const repoRoot = resolve(fixtureDir, "../../../..");
+  const cliBin = resolve(repoRoot, "packages/cli/bin/dohc.js");
+  const reply = (args, body) => {
+    const out = spawnSync(
+      process.execPath,
+      [cliBin, "chat", "reply", threadId, "--as-agent", ...args, "-"],
+      {
+        cwd: process.cwd(),
+        env: process.env,
+        input: body,
+        encoding: "utf8",
+        stdio: ["pipe", "inherit", "inherit"],
+      },
+    );
+    if (out.status !== 0) process.exit(out.status ?? 1);
+  };
+  if (prompt.includes("Declined.")) {
+    reply([], "batch declined");
+  } else if (prompt.includes("decline money")) {
+    reply(["--needs-decision", "--option", "Yes", "--option", "No"], "4. Import CSV?");
+    reply(["--needs-decision", "--option", "Yes", "--option", "No"], "5. Set a budget alert?");
+  } else if (prompt.includes("Slow startup and cramped filters")) {
+    const hasQ1 = prompt.includes("- [x] What you use + main screens");
+    const hasQ2 = prompt.includes("Dark mode with compact cards");
+    const hasQ3 = prompt.includes("- [x] Synced Money workspace");
+    if (!hasQ1 || !hasQ2 || !hasQ3) {
+      console.error("multi-ask missing expected answers in prompt", { hasQ1, hasQ2, hasQ3 });
+      process.exit(2);
+    }
+    reply([], "batch received: all 3 answers");
+  } else {
+    reply(
+      [
+        "--needs-decision",
+        "--option",
+        "What you use + main screens",
+        "--option",
+        "Only what you use",
+      ],
+      "1. How much of Wallet should Money match?\nA (Recommended). Everything you use, plus Wallet's main screens.",
+    );
+    reply(
+      ["--needs-decision", "--option", "Feel like Wallet", "--option", "A fresh look"],
+      "2. How should Money look?",
+    );
+    reply(
+      ["--needs-decision", "--option", "Synced Money workspace", "--option", "This computer only"],
+      "3. Where should your real money data live?\nAlso, in a sentence or two: what feels unpleasant about the current app?",
+    );
+  }
 } else {
   if (mode !== "report" && mode !== "ask" && mode !== "react") {
     console.error(`unknown fake chat runner mode: ${mode ?? "missing"}`);

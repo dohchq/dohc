@@ -34,6 +34,7 @@ import { agentMentionId } from "../../settings/userSettings";
 import { useAgentOffer } from "./AgentOffer";
 import { AgentThreadLines } from "./AgentThreadLines";
 import { DecisionStatus } from "./ChatPosts";
+import { DECLINE_POLL_BODY, MultiPollDock, useBatchPolls } from "./MultiPollDock";
 import { COLLECTION_CHANGE_FILE } from "../collections/collectionChangeFlow";
 import { CollectionChangeCard } from "./CollectionChangeCard";
 import { ComposerNotice, DispatchAnnouncement, dispatchAnnouncement } from "./ChatsControls";
@@ -396,44 +397,56 @@ export function ChatLane(props: {
     [load, onError],
   );
 
-  // An answer whose reply saved while its question stayed open. Try again
-  // marks the question answered with that reply, while this lane still shows
-  // it, and never posts the reply again. A failed try offers Try again again.
+  const applyResolvedDecisions = useCallback((resolved: readonly ChatDecisionRecord[]) => {
+    if (resolved.length === 0) return;
+    const byId = new Map(resolved.map((entry) => [entry.messageId, entry]));
+    setDecisions((existing) => existing.map((entry) => byId.get(entry.messageId) ?? entry));
+  }, []);
+
+  // An answer whose reply saved while one or more questions stayed open.
+  // Try again marks every remaining question answered with that reply, while
+  // this lane still shows it, and never posts the reply again.
   const reportStillOpen = useCallback(
     (
       words: string,
       failure: unknown,
-      answer: {
+      answers: readonly {
         threadId: string;
         messageId: string;
         resolvedByMessageId: string;
         chosenOption?: string;
-      },
+      }[],
     ) => {
+      if (answers.length === 0) return;
       const current = token.current;
-      const report = (cause: unknown) =>
+      const report = (cause: unknown, pending: typeof answers) =>
         onError(words, cause, () => {
           if (current !== token.current) return;
-          void bridge()
-            .resolveChatDecision({ workspaceId, ...answer })
-            .then(
-              ({ resolved }) => {
-                if (current !== token.current) return;
-                setDecisions((existing) =>
-                  existing.map((entry) =>
-                    entry.messageId === resolved.messageId ? resolved : entry,
-                  ),
-                );
-                void load(true);
-              },
-              (error: unknown) => {
-                if (current === token.current) report(error);
-              },
-            );
+          void (async () => {
+            const resolved: ChatDecisionRecord[] = [];
+            const remaining: (typeof answers)[number][] = [];
+            let lastError: unknown;
+            for (const entry of pending) {
+              try {
+                const { resolved: done } = await bridge().resolveChatDecision({
+                  workspaceId,
+                  ...entry,
+                });
+                resolved.push(done);
+              } catch (error) {
+                remaining.push(entry);
+                lastError = error;
+              }
+            }
+            if (current !== token.current) return;
+            applyResolvedDecisions(resolved);
+            if (resolved.length > 0) void load(true);
+            if (remaining.length > 0) report(lastError, remaining);
+          })();
         });
-      report(failure);
+      report(failure, answers);
     },
-    [load, onError, workspaceId],
+    [applyResolvedDecisions, load, onError, workspaceId],
   );
 
   const viewCache = useRef(props.viewCache);
@@ -644,7 +657,7 @@ export function ChatLane(props: {
           body,
           ...(post ? {} : { parentMessageId: rootId }),
           ...(references.length > 0 ? { fileReferences: references } : {}),
-          ...(answers ? { resolves: { messageId: answers } } : {}),
+          ...(answers ? { resolves: [{ messageId: answers }] } : {}),
         });
         if (current !== token.current) return false;
         if (!("failure" in result)) {
@@ -654,21 +667,20 @@ export function ChatLane(props: {
           setMessages((existing) =>
             existing.some((message) => message.id === reply.id) ? existing : [...existing, reply],
           );
-          const resolved = result.resolved;
-          if (resolved)
-            setDecisions((existing) =>
-              existing.map((entry) => (entry.messageId === resolved.messageId ? resolved : entry)),
-            );
+          applyResolvedDecisions(result.resolved ?? []);
         }
-        if (answers && result.resolveFailure) {
+        const resolveFailure = result.resolveFailures?.[0];
+        if (answers && resolveFailure) {
           reportStillOpen(
             "Sent your reply. dohc could not mark the question answered.",
-            result.resolveFailure,
-            {
-              threadId: target,
-              messageId: answers,
-              resolvedByMessageId: result.message.id,
-            },
+            resolveFailure.failure,
+            [
+              {
+                threadId: target,
+                messageId: answers,
+                resolvedByMessageId: result.message.id,
+              },
+            ],
           );
         } else if ("failure" in result)
           reportUnshown("Sent your reply. dohc could not show it yet.", result.failure);
@@ -681,6 +693,7 @@ export function ChatLane(props: {
       }
     },
     [
+      applyResolvedDecisions,
       load,
       messages,
       onError,
@@ -694,26 +707,31 @@ export function ChatLane(props: {
     ],
   );
 
-  const chooseOption = useCallback(
-    async (decision: ChatDecisionRecord, option: string) => {
-      // The answer goes where the poll is: its thread, or its earlier post.
-      const asked = messages.find((message) => message.id === decision.messageId);
-      const post = asked && postThreadIds.includes(asked.threadId) ? asked.threadId : undefined;
-      const target = asked?.threadId ?? threadId;
-      if (!target || sending || loading || props.locked) return;
-      const parentMessageId = post ? undefined : asked?.parentMessageId;
+  const sendPollAnswers = useCallback(
+    async (input: {
+      threadId: string;
+      body: string;
+      parentMessageId?: string;
+      resolves: readonly { messageId: string; chosenOption?: string }[];
+      fileScanText?: string;
+      words: { stillOpen: string; unshown: string; failed: string };
+      onSaved?: () => void;
+    }): Promise<boolean> => {
+      if (input.resolves.length === 0 || sending || loading || props.locked) return false;
+      const references = input.fileScanText ? extractChatFileReferences(input.fileScanText) : [];
       const current = token.current;
-      const input = {
-        workspaceId,
-        threadId: target,
-        body: option,
-        ...(parentMessageId ? { parentMessageId } : {}),
-        resolves: { messageId: decision.messageId, chosenOption: option },
-      };
       setSending(true);
       try {
-        const result = await bridge().sendChatMessage(input);
-        if (current !== token.current) return;
+        const result = await bridge().sendChatMessage({
+          workspaceId,
+          threadId: input.threadId,
+          body: input.body,
+          ...(input.parentMessageId ? { parentMessageId: input.parentMessageId } : {}),
+          ...(references.length > 0 ? { fileReferences: references } : {}),
+          resolves: [...input.resolves],
+        });
+        if (current !== token.current) return false;
+        input.onSaved?.();
         if (!("failure" in result)) {
           if (result.waitsForTrust) props.onAgentWaitsForTrust?.(workspaceId);
           loadSequence.current += 1;
@@ -723,29 +741,32 @@ export function ChatLane(props: {
               ? existing
               : [...existing, result.message],
           );
-          const resolved = result.resolved;
-          if (resolved)
-            setDecisions((existing) =>
-              existing.map((entry) => (entry.messageId === decision.messageId ? resolved : entry)),
-            );
+          applyResolvedDecisions(result.resolved ?? []);
         }
-        if (result.resolveFailure) {
-          reportStillOpen(
-            "Sent your choice. dohc could not mark the question answered.",
-            result.resolveFailure,
-            {
-              threadId: target,
-              messageId: decision.messageId,
-              resolvedByMessageId: result.message.id,
-              chosenOption: option,
-            },
+        if (result.resolveFailures && result.resolveFailures.length > 0) {
+          const choiceById = new Map(
+            input.resolves.map((entry) => [entry.messageId, entry.chosenOption]),
           );
-        } else if ("failure" in result)
-          reportUnshown("Sent your choice. dohc could not show it yet.", result.failure);
+          reportStillOpen(
+            input.words.stillOpen,
+            result.resolveFailures[0]!.failure,
+            result.resolveFailures.map((failed) => {
+              const chosenOption = choiceById.get(failed.messageId);
+              return {
+                threadId: input.threadId,
+                messageId: failed.messageId,
+                resolvedByMessageId: result.message.id,
+                ...(chosenOption !== undefined ? { chosenOption } : {}),
+              };
+            }),
+          );
+        } else if ("failure" in result) {
+          reportUnshown(input.words.unshown, result.failure);
+        }
+        return true;
       } catch (error) {
-        // A choice that saved answers, so a refused one saved nothing.
-        if (current === token.current)
-          onError(ipcErrorMessage(error, "dohc could not send that choice."), error);
+        if (current === token.current) onError(ipcErrorMessage(error, input.words.failed), error);
+        return false;
       } finally {
         if (current === token.current) {
           setSending(false);
@@ -754,19 +775,67 @@ export function ChatLane(props: {
       }
     },
     [
-      threadId,
-      sending,
+      applyResolvedDecisions,
+      load,
       loading,
+      onError,
       props.locked,
       props.onAgentWaitsForTrust,
-      workspaceId,
-      onError,
-      load,
-      messages,
-      postThreadIds,
       reportStillOpen,
       reportUnshown,
+      sending,
+      workspaceId,
     ],
+  );
+
+  const answerSinglePoll = useCallback(
+    (
+      decision: ChatDecisionRecord,
+      body: string,
+      options: { chosenOption?: string; scanFiles?: boolean; label: string },
+    ) => {
+      const asked = messages.find((message) => message.id === decision.messageId);
+      const post = asked && postThreadIds.includes(asked.threadId) ? asked.threadId : undefined;
+      const target = asked?.threadId ?? threadId;
+      if (!target) return Promise.resolve(false);
+      const parentMessageId = post ? undefined : asked?.parentMessageId;
+      return sendPollAnswers({
+        threadId: target,
+        body,
+        ...(parentMessageId ? { parentMessageId } : {}),
+        ...(options.scanFiles ? { fileScanText: body } : {}),
+        resolves: [
+          {
+            messageId: decision.messageId,
+            ...(options.chosenOption !== undefined ? { chosenOption: options.chosenOption } : {}),
+          },
+        ],
+        words: {
+          stillOpen: `Sent your ${options.label}. dohc could not mark the question answered.`,
+          unshown: `Sent your ${options.label}. dohc could not show it yet.`,
+          failed: `dohc could not send that ${options.label}.`,
+        },
+      });
+    },
+    [messages, postThreadIds, sendPollAnswers, threadId],
+  );
+
+  const chooseOption = useCallback(
+    (decision: ChatDecisionRecord, option: string) =>
+      answerSinglePoll(decision, option, { chosenOption: option, label: "choice" }),
+    [answerSinglePoll],
+  );
+
+  const answerPollFreeForm = useCallback(
+    (decision: ChatDecisionRecord, body: string) =>
+      answerSinglePoll(decision, body, { scanFiles: true, label: "answer" }),
+    [answerSinglePoll],
+  );
+
+  const declinePoll = useCallback(
+    (decision: ChatDecisionRecord) =>
+      answerSinglePoll(decision, DECLINE_POLL_BODY, { label: "reply" }),
+    [answerSinglePoll],
   );
 
   // Applying or undoing a change answers in the change's own place, as the person who clicked.
@@ -786,7 +855,7 @@ export function ChatLane(props: {
         threadId: target,
         body: input.body,
         ...(parentMessageId ? { parentMessageId } : {}),
-        ...(input.resolves ? { resolves: { messageId: asked.id } } : {}),
+        ...(input.resolves ? { resolves: [{ messageId: asked.id }] } : {}),
         ...(input.attach || !input.resolves
           ? { fileReferences: [{ path: input.attach ?? path }] }
           : {}),
@@ -800,22 +869,19 @@ export function ChatLane(props: {
             ? existing
             : [...existing, result.message],
         );
-        const resolved = result.resolved;
-        if (resolved)
-          setDecisions((existing) =>
-            existing.map((entry) => (entry.messageId === asked.id ? resolved : entry)),
-          );
+        applyResolvedDecisions(result.resolved ?? []);
       }
-      if (result.resolveFailure)
+      const resolveFailure = result.resolveFailures?.[0];
+      if (resolveFailure)
         onError(
-          ipcErrorMessage(result.resolveFailure, "dohc could not mark this message answered."),
-          result.resolveFailure,
+          ipcErrorMessage(resolveFailure.failure, "dohc could not mark this message answered."),
+          resolveFailure.failure,
         );
       else if ("failure" in result)
         reportUnshown("Sent your reply. dohc could not show it yet.", result.failure);
       void load(true);
     },
-    [load, onError, postThreadIds, reportUnshown, workspaceId],
+    [applyResolvedDecisions, load, onError, postThreadIds, reportUnshown, workspaceId],
   );
 
   const liveRunId = dispatch?.liveRunId ?? null;
@@ -944,6 +1010,63 @@ export function ChatLane(props: {
     () => new Map(decisions.map((decision) => [decision.messageId, decision])),
     [decisions],
   );
+  const isExcludedFromBatch = useCallback(
+    (message: ChatMessageRecord) =>
+      changeFileOf(message) !== undefined || postThreadIds.includes(message.threadId),
+    [postThreadIds],
+  );
+  const batch = useBatchPolls({
+    resetKey: `${workspaceId}:${channelId}`,
+    locked: props.locked,
+    messages,
+    decisionsByMessage,
+    isExcluded: isExcludedFromBatch,
+  });
+  const {
+    polls: batchPolls,
+    format: formatBatch,
+    clear: clearBatch,
+    changeSingleOtherText,
+  } = batch;
+
+  const submitBatchPolls = useCallback(() => {
+    const first = batchPolls[0];
+    if (!first) return;
+    const formatted = formatBatch();
+    if (!formatted) return;
+    const resolvedIds = new Set(formatted.resolves.map((entry) => entry.messageId));
+    void sendPollAnswers({
+      threadId: first.message.threadId,
+      body: formatted.body,
+      resolves: formatted.resolves,
+      fileScanText: formatted.userNotesText,
+      words: {
+        stillOpen: "Sent your answers. dohc could not mark a question answered.",
+        unshown: "Sent your answers. dohc could not show them yet.",
+        failed: "dohc could not send your answers.",
+      },
+      onSaved: () => clearBatch(resolvedIds),
+    });
+  }, [batchPolls, clearBatch, formatBatch, sendPollAnswers]);
+
+  const declineBatchPolls = useCallback(() => {
+    const first = batchPolls[0];
+    if (!first) return;
+    const resolves = batchPolls.map((poll) => ({ messageId: poll.message.id }));
+    const resolvedIds = new Set(resolves.map((entry) => entry.messageId));
+    void sendPollAnswers({
+      threadId: first.message.threadId,
+      body: DECLINE_POLL_BODY,
+      resolves,
+      words: {
+        stillOpen: "Sent your reply. dohc could not mark a question answered.",
+        unshown: "Sent your reply. dohc could not show it yet.",
+        failed: "dohc could not send that reply.",
+      },
+      onSaved: () => clearBatch(resolvedIds),
+    });
+  }, [batchPolls, clearBatch, sendPollAnswers]);
+
   const failedEnd = useMemo(
     () => (failedRun ? failedRunEnd(failedRun, runs, messages) : null),
     [failedRun, messages, runs],
@@ -960,7 +1083,12 @@ export function ChatLane(props: {
     else composerHandle.current?.focus();
   }, []);
   const renderFooter = useCallback(
-    (message: ChatMessageRecord, answer: () => void, place: "stream" | "thread") => {
+    (
+      message: ChatMessageRecord,
+      answer: () => void,
+      place: "stream" | "thread",
+      revealStream?: () => void,
+    ) => {
       const decision = decisionsByMessage.get(message.id);
       const asked = decision ? changeFileOf(message) : undefined;
       const appliedBy =
@@ -982,15 +1110,42 @@ export function ChatLane(props: {
                   changeFileOf(reply) === changeFile,
               )
               .at(-1);
+      const inBatch = batch.pollIds.has(message.id);
+      const stagedDraft = batch.drafts.get(message.id);
+      const selectedOption =
+        inBatch && stagedDraft?.mode === "option" ? stagedDraft.option : undefined;
+      const declined =
+        decision?.state === "resolved" &&
+        (decision.options?.length ?? 0) > 0 &&
+        !decision.chosenOption &&
+        appliedBy?.body.trim() === DECLINE_POLL_BODY;
       const resolve = props.locked
         ? undefined
         : !decision?.options?.length
           ? answer
           : sending
             ? undefined
-            : (option?: string) => {
-                if (option) void chooseOption(decision, option);
-              };
+            : inBatch
+              ? (option?: string) => {
+                  if (!option) return;
+                  batch.pickOption(message.id, option);
+                  revealStream?.();
+                }
+              : (option?: string) => {
+                  if (option) void chooseOption(decision, option);
+                };
+      const singlePollActions =
+        !props.locked &&
+        !inBatch &&
+        decision?.state === "open" &&
+        (decision.options?.length ?? 0) > 0
+          ? {
+              otherDraft: stagedDraft?.mode === "other" ? stagedDraft.text : "",
+              onOtherDraftChange: (text: string) => changeSingleOtherText(message.id, text),
+              onFreeForm: (body: string) => answerPollFreeForm(decision, body),
+              onDecline: () => void declinePoll(decision),
+            }
+          : {};
       return (
         <>
           {changeFile !== undefined ? (
@@ -1012,8 +1167,12 @@ export function ChatLane(props: {
           ) : decision ? (
             <DecisionStatus
               decision={decision}
+              selectedOption={selectedOption}
+              declined={declined}
+              sending={sending}
               testIdPrefix="chats-lane"
               {...(resolve ? { onResolve: resolve } : {})}
+              {...singlePollActions}
             />
           ) : null}
           {message.work ? <WorkStatus testIdPrefix="chats-lane" work={message.work} /> : null}
@@ -1055,7 +1214,13 @@ export function ChatLane(props: {
       replyPlace,
       replyToChange,
       sending,
+      batch.pollIds,
+      batch.drafts,
+      batch.pickOption,
+      changeSingleOtherText,
       chooseOption,
+      answerPollFreeForm,
+      declinePoll,
       failedRun,
       failedEnd,
       retrying,
@@ -1107,33 +1272,53 @@ export function ChatLane(props: {
               {props.lockedLine ?? "This Group is read-only for you."}
             </ComposerNotice>
           ) : (
-            <MentionComposer
-              pinned
-              testIdPrefix="chats-lane"
-              composerId="chats-lane-composer"
-              value={composer}
-              sending={sending}
-              disabled={loading}
-              placeholder={
-                agentDm
-                  ? `Message ${props.agentName ?? "your agent"}`
-                  : `Message #${props.channel.name}`
-              }
-              sendLabel="Send message"
-              candidates={props.mentionCandidates}
-              fileCandidates={props.fileCandidates}
-              loadFileHeadings={props.loadFileHeadings}
-              onAddFiles={props.onAddFiles}
-              onChange={setComposer}
-              poll={poll}
-              onPollChange={setPoll}
-              onSend={() => void send()}
-              onRosterPick={agentOffer.onRosterPick}
-              rosterScope={agentOffer.scope}
-              agentOffer={agentOffer.offer}
-              inset={inset}
-              handle={composerHandle}
-            />
+            <>
+              {batch.active && batch.polls.length > 0 ? (
+                <MultiPollDock
+                  testIdPrefix="chats-lane"
+                  inset={inset}
+                  polls={batch.polls}
+                  drafts={batch.drafts}
+                  activeMessageId={batch.activeId}
+                  collapsed={batch.collapsed}
+                  sending={sending}
+                  onSelectPage={batch.setActiveId}
+                  onCollapsedChange={batch.setCollapsed}
+                  onPickOption={batch.pickOption}
+                  onSelectOther={batch.selectOther}
+                  onTextChange={batch.changeText}
+                  onSubmit={submitBatchPolls}
+                  onDecline={declineBatchPolls}
+                />
+              ) : null}
+              <MentionComposer
+                pinned
+                testIdPrefix="chats-lane"
+                composerId="chats-lane-composer"
+                value={composer}
+                sending={sending}
+                disabled={loading}
+                placeholder={
+                  agentDm
+                    ? `Message ${props.agentName ?? "your agent"}`
+                    : `Message #${props.channel.name}`
+                }
+                sendLabel="Send message"
+                candidates={props.mentionCandidates}
+                fileCandidates={props.fileCandidates}
+                loadFileHeadings={props.loadFileHeadings}
+                onAddFiles={props.onAddFiles}
+                onChange={setComposer}
+                poll={poll}
+                onPollChange={setPoll}
+                onSend={() => void send()}
+                onRosterPick={agentOffer.onRosterPick}
+                rosterScope={agentOffer.scope}
+                agentOffer={agentOffer.offer}
+                inset={inset}
+                handle={composerHandle}
+              />
+            </>
           )
         }
         replyNotice={
