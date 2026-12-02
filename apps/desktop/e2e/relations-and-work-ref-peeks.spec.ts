@@ -20,6 +20,8 @@ const SHOT_DIR = process.env.UI_AUDIT_SHOT_DIR ?? "";
 const REC_PROJECT = "rec_projlaunch2222222222222222";
 const REC_LOGIN = "rec_tasklogin22222222222222222";
 const REC_AUTH = "rec_taskauth222222222222222222";
+const REC_DOCS = "rec_taskdocs222222222222222222";
+const REC_BILLING = "rec_taskbill222222222222222222";
 const REC_MISSING = "rec_missingrecord2222222222222";
 const REC_HOTEL = "rec_bookhotel22222222222222222";
 
@@ -131,6 +133,32 @@ test("relation chips peek in place, open related records with Back navigation, a
         ].join("\n"),
       },
       {
+        path: "Tasks/Docs spec.md",
+        contents: [
+          "---",
+          `id: ${REC_DOCS}`,
+          "title: Docs spec",
+          "status: Todo",
+          "---",
+          "",
+          "Document the workspace sign-in flow.",
+          "",
+        ].join("\n"),
+      },
+      {
+        path: "Tasks/Billing integration checklist.md",
+        contents: [
+          "---",
+          `id: ${REC_BILLING}`,
+          "title: Billing integration checklist",
+          "status: Todo",
+          "---",
+          "",
+          "Verify invoice webhook retries.",
+          "",
+        ].join("\n"),
+      },
+      {
         path: "Archive/Retired.md",
         contents: ["---", `id: ${REC_MISSING}`, "title: Retired spec", "---", ""].join("\n"),
       },
@@ -142,7 +170,7 @@ test("relation chips peek in place, open related records with Back navigation, a
           "title: Ship login",
           "status: Doing",
           `Project: ${REC_PROJECT}`,
-          `Depends on: [${REC_AUTH}]`,
+          `Depends on: [${REC_AUTH}, ${REC_DOCS}, ${REC_BILLING}]`,
           `Archived: ${REC_MISSING}`,
           "---",
           "",
@@ -173,13 +201,65 @@ test("relation chips peek in place, open related records with Back navigation, a
     await expect(peek).toContainText("Active");
     await page.keyboard.press("Escape");
     await expect(peek).toBeHidden();
+    await page.mouse.move(0, 0);
 
-    await row.hover();
-    await row.getByRole("button", { name: "Open Ship login" }).click();
+    // Keyboard navigation in TableView: Space focuses the relation chip & opens its peek,
+    // ArrowRight cycles multi-relation chips, and Enter opens the focused record.
+    const grid = page.getByRole("grid");
+    const shipIndex = Number(await row.getAttribute("data-index"));
+    await grid.focus();
+    for (let step = 0; step <= shipIndex; step += 1) await page.keyboard.press("ArrowDown");
+    await page.keyboard.press("ArrowRight");
+    await page.keyboard.press("ArrowRight");
+    await page.keyboard.press("Space");
+    await expect(tableProjectChip).toBeFocused();
+    await expect(page.locator("html")).toHaveAttribute("data-keyboard-nav", "");
+    await expect(peek).toBeVisible({ timeout: 10_000 });
+    await expect(peek).toContainText("Q4 Launch");
+    await expectUnclippedPeek(page, "relation-peek-card");
+    await shoot(page, "followup2-table-relation-kbd-peek");
+
+    // First Escape closes the peek while keeping focus on the chip; second returns to the grid.
+    await page.keyboard.press("Escape");
+    await expect(peek).toBeHidden();
+    await expect(tableProjectChip).toBeFocused();
+    await page.keyboard.press("Escape");
+    await expect(grid).toBeFocused();
+
+    // Overflowing multi-relation cell: Space focuses the first chip, ArrowRight reveals and cycles
+    // to the clipped third chip inside the 200px column, and Enter opens it.
+    await page.keyboard.press("ArrowRight");
+    await page.keyboard.press("Space");
+    const authChip = row.getByRole("link", { name: "Auth spec" });
+    const docsChip = row.getByRole("link", { name: "Docs spec" });
+    const billingChip = row.getByRole("link", { name: "Billing integration checklist" });
+    await expect(authChip).toBeFocused();
+    await expect(peek).toBeVisible({ timeout: 10_000 });
+    await expect(peek).toContainText("Auth spec");
+    await page.keyboard.press("ArrowRight");
+    await expect(docsChip).toBeFocused();
+    await expect(peek).toContainText("Docs spec", { timeout: 10_000 });
+    await page.keyboard.press("ArrowRight");
+    await expect(billingChip).toBeFocused();
+    await expect(peek).toContainText("Billing integration checklist", { timeout: 10_000 });
+    const dependsCell = row.locator('[role="gridcell"][aria-selected="true"]');
+    const [cellBox, chipBox] = await Promise.all([
+      dependsCell.boundingBox(),
+      billingChip.boundingBox(),
+    ]);
+    expect(cellBox).not.toBeNull();
+    expect(chipBox).not.toBeNull();
+    expect(chipBox!.x).toBeGreaterThanOrEqual(cellBox!.x - 1);
+    expect(chipBox!.x).toBeLessThan(cellBox!.x + cellBox!.width);
+    await page.keyboard.press("Enter");
 
     const panel = page.getByTestId("collection-record-panel");
-    await expect(panel).toBeVisible();
-    await expect(panel).toHaveAttribute("aria-label", "Ship login");
+    await expect(panel).toBeVisible({ timeout: 15_000 });
+    await expect(panel).toHaveAttribute("aria-label", "Billing integration checklist", {
+      timeout: 15_000,
+    });
+    await panel.getByRole("button", { name: "Back to Ship login" }).click();
+    await expect(panel).toHaveAttribute("aria-label", "Ship login", { timeout: 15_000 });
 
     const projectChip = panel.getByRole("link", { name: "Q4 Launch" });
     await expect(projectChip).toBeVisible({ timeout: 30_000 });
@@ -262,9 +342,25 @@ test("interactive chat WorkRef chips show contextual peeks for Pages, records, a
           "  status:",
           "    type: select",
           "    options: [Todo, Doing, Done]",
+          "  Announce:",
+          "    type: button",
           "views:",
           "  - name: Table",
           "    kind: table",
+          "",
+        ].join("\n"),
+      },
+      {
+        path: "Tasks/automations.yaml",
+        contents: [
+          "version: 1",
+          "automations:",
+          "  - id: announce",
+          "    name: Announce task",
+          "    when: { button: Announce }",
+          "    do:",
+          "      - post: 'Shipped {record.title}'",
+          "        group: Planning",
           "",
         ].join("\n"),
       },
@@ -310,11 +406,57 @@ test("interactive chat WorkRef chips show contextual peeks for Pages, records, a
       `Review ${pageLink.link}, ${recordLink.link}, and ${appLink.link}.`,
     );
 
+    await explorerRow(page, "Tasks").click();
+    const taskRow = page.locator('[role="row"][data-index]').filter({ hasText: "Book hotel" });
+    await expect(taskRow).toBeVisible({ timeout: 30_000 });
+    await taskRow.getByRole("button", { name: "Announce" }).click();
+
     await page.getByTestId(activityPin("chats")).click();
     await page.getByTestId("chats-channel").filter({ hasText: "Planning" }).click();
     const card = main.getByTestId("chats-post-card").filter({ hasText: "Trip review" });
     await expect(card).toBeVisible({ timeout: 30_000 });
-    await card.click();
+
+    // Interactive WorkRef chips directly inside PostCard peek and open without opening the post.
+    const cardPageChip = card.getByRole("button", { name: "Open trip.md", exact: true });
+    await expect(cardPageChip).toBeVisible({ timeout: 20_000 });
+    await cardPageChip.hover();
+    const peek = page.getByTestId("work-ref-peek-card");
+    await expect(peek).toBeVisible({ timeout: 10_000 });
+    await expect(peek).toContainText("Kyoto itinerary");
+    await expect(peek).toContainText("Morning train leaves at 08:30 from Tokyo station.");
+    await expectUnclippedPeek(page, "work-ref-peek-card");
+    await shoot(page, "followup2-postcard-workref-peek");
+    await page.keyboard.press("Escape");
+    await expect(peek).toBeHidden();
+
+    // AutomationBadge on the automation's post uses top-layer PeekCard and opens automations.yaml without opening the post.
+    const autoCard = main.getByTestId("chats-post-card").filter({ hasText: "Shipped Book hotel" });
+    await expect(autoCard).toBeVisible({ timeout: 30_000 });
+    const autoBadge = autoCard.getByTestId("chats-post-automation-badge");
+    await autoBadge.hover();
+    const autoTooltip = page.getByRole("tooltip");
+    await expect(autoTooltip).toBeVisible({ timeout: 10_000 });
+    await expect(autoTooltip).toContainText("Announce task");
+    await expect(autoTooltip).toContainText("Ran on your computer");
+    await shoot(page, "followup2-automation-peek");
+    await page.keyboard.press("Escape");
+    await expect(autoTooltip).toBeHidden();
+    await autoBadge.click();
+    await expect(page.getByText("name: Announce task")).toBeVisible({ timeout: 20_000 });
+
+    // Return to Planning, verify clicking WorkRef chip inside PostCard opens the file directly without opening the post.
+    await page.getByTestId("chats-channel").filter({ hasText: "Planning" }).click();
+    await expect(cardPageChip).toBeVisible({ timeout: 20_000 });
+    await cardPageChip.click();
+    await expect(page.getByText("Morning train leaves at 08:30 from Tokyo station.")).toBeVisible({
+      timeout: 20_000,
+    });
+    await expect(main.getByTestId("chats-thread-view")).toBeHidden();
+
+    // Return to Planning and click chats-thread directly to verify existing feed-opening locators work without interception.
+    await page.getByTestId("chats-channel").filter({ hasText: "Planning" }).click();
+    await expect(card).toBeVisible({ timeout: 20_000 });
+    await card.getByTestId("chats-thread").click();
 
     const thread = main.getByTestId("chats-thread-view");
     const body = thread.getByTestId("chats-message-body");
@@ -323,7 +465,6 @@ test("interactive chat WorkRef chips show contextual peeks for Pages, records, a
 
     // Page WorkRef peek.
     await pageChip.hover();
-    const peek = page.getByTestId("work-ref-peek-card");
     await expect(peek).toBeVisible({ timeout: 10_000 });
     await expect(peek).toContainText("Kyoto itinerary");
     await expect(peek).toContainText("Morning train leaves at 08:30 from Tokyo station.");

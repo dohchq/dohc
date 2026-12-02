@@ -542,14 +542,14 @@ export function FieldCell({
           tabIndex={tabStop ? 0 : -1}
           // The link stays above the stretched edit control beside it.
           data-row-above={tabStop ? "" : undefined}
-          onKeyDown={
-            tabStop
-              ? (event) => {
-                  if (event.key === "Enter") onOpenLink(value);
-                }
-              : undefined
-          }
-          className={`cursor-pointer underline decoration-line underline-offset-[3px] transition-colors duration-75 hover:decoration-ink ${wrap ? "break-all" : "truncate"}`}
+          onKeyDown={(event) => {
+            if (event.ctrlKey || event.metaKey || event.altKey) return;
+            if (event.key !== "Enter" && event.key !== " ") return;
+            event.preventDefault();
+            event.stopPropagation();
+            onOpenLink(value);
+          }}
+          className={`cursor-pointer rounded underline decoration-line underline-offset-[3px] transition-colors duration-75 hover:decoration-ink ${wrap ? "break-all" : "truncate"}`}
           onClick={(event) => {
             // The click opens the link. It neither selects nor edits the cell.
             event.stopPropagation();
@@ -585,16 +585,13 @@ export function FieldCell({
                   tabIndex={tabStop ? 0 : -1}
                   data-missing={item.missing || undefined}
                   aria-describedby={aria["aria-describedby"]}
-                  onKeyDown={
-                    tabStop
-                      ? (event) => {
-                          if (event.key !== "Enter") return;
-                          event.preventDefault();
-                          event.stopPropagation();
-                          onOpenRelation(item);
-                        }
-                      : undefined
-                  }
+                  onKeyDown={(event) => {
+                    if (event.ctrlKey || event.metaKey || event.altKey) return;
+                    if (event.key !== "Enter" && event.key !== " ") return;
+                    event.preventDefault();
+                    event.stopPropagation();
+                    onOpenRelation(item);
+                  }}
                   onClick={(event) => {
                     event.stopPropagation();
                     onOpenRelation(item);

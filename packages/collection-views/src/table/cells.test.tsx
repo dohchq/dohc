@@ -458,6 +458,25 @@ describe("FieldCell editing", () => {
     );
     expect(screen.queryByRole("link", { name: "Stale" })).toBeNull();
     expect(screen.getByRole("link", { name: "rec-next" })).toBeDefined();
+
+    // Even with tabStop={false} (TableView), a focused relation chip still activates on Enter or Space.
+    onOpenRelation.mockClear();
+    view.rerender(
+      <FieldCell
+        field={field("blocks")}
+        indexed={blocks}
+        editable
+        onOpenRelation={onOpenRelation}
+      />,
+    );
+    const tableChip = screen.getByRole("link", { name: "Design" });
+    expect(tableChip.tabIndex).toBe(-1);
+    fireEvent.keyDown(tableChip, { key: "Enter" });
+    fireEvent.keyDown(tableChip, { key: " " });
+    expect(onOpenRelation).toHaveBeenCalledTimes(2);
+    expect(onOpenRelation).toHaveBeenLastCalledWith(
+      expect.objectContaining({ recordId: "rec-a", label: "Design" }),
+    );
   });
 
   it("toggles a checkbox directly", () => {

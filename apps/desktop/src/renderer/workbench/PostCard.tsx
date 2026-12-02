@@ -44,6 +44,28 @@ export function stripPostMarkdown(text: string): string {
   return stripMarkdown(text, atoms).text.trim();
 }
 
+function plainPostLabel(text: string): string {
+  const tokens = extractChatWorkReferenceTokens(text);
+  let plain = "";
+  let at = 0;
+  for (const token of tokens) {
+    plain += text.slice(at, token.start);
+    at = token.end;
+  }
+  plain = (plain + text.slice(at)).replace(/\s+/gu, " ").trim();
+  return /^[\p{P}\p{S}\s]*$/u.test(plain) ? "" : plain;
+}
+
+function selecting(element: Element): boolean {
+  const selection = window.getSelection();
+  return (
+    selection !== null &&
+    !selection.isCollapsed &&
+    selection.anchorNode !== null &&
+    element.contains(selection.anchorNode)
+  );
+}
+
 // A feed row: an inset hairline under each row except the last, hidden on
 // hover so the rounded hover fill never collides with adjacent hairlines.
 export const FEED_ROW =
@@ -225,6 +247,13 @@ export function PostCard(props: {
     </>
   );
 
+  const plainTitle = deleted ? "" : plainPostLabel(heading);
+  const openLabel = deleted
+    ? "Open deleted post"
+    : plainTitle
+      ? `Open post: ${plainTitle}`
+      : "Open post";
+
   return (
     <div
       // The card shows the post's own message, not its comments.
@@ -232,23 +261,36 @@ export function PostCard(props: {
       data-testid="chats-post-card"
       data-thread-id={props.thread.id}
       data-author-kind={message?.authorKind ?? "unknown"}
-      role="button"
-      tabIndex={0}
-      onClick={props.onOpen}
-      onKeyDown={(event) => {
-        if (event.target !== event.currentTarget) return;
-        if (event.key === "Enter" || event.key === " ") {
-          event.preventDefault();
-          props.onOpen();
+      onClick={(event) => {
+        const target = event.target;
+        if (
+          !(target instanceof Element) ||
+          !event.currentTarget.contains(target) ||
+          target.closest('button, a, [role="button"], [role="link"]') !== null ||
+          (event.detail !== 0 && selecting(event.currentTarget))
+        ) {
+          return;
         }
+        props.onOpen();
       }}
-      className={`${FEED_ROW} cursor-pointer text-left dohc-focus-row focus-visible:rounded-lg`}
+      className={`${FEED_ROW} dohc-row-open cursor-pointer text-left has-[.dohc-row-open-target:focus-visible]:rounded-lg`}
     >
       <div
         data-testid="chats-thread"
         data-thread-id={props.thread.id}
         className="flex items-start gap-3"
       >
+        <button
+          type="button"
+          data-testid="chats-post-open"
+          aria-label={openLabel}
+          onClick={(event) => {
+            event.stopPropagation();
+            const card = event.currentTarget.closest('[data-testid="chats-post-card"]');
+            if (event.detail === 0 || !selecting(card ?? event.currentTarget)) props.onOpen();
+          }}
+          className="dohc-row-open-target absolute inset-0 border-0 bg-transparent p-0"
+        />
         <ChatAvatar
           presentation={message?.presentation ?? neutralPresentation}
           name={message?.authorDisplayName ?? "?"}
@@ -276,22 +318,26 @@ export function PostCard(props: {
             </span>
             {message ? <AgentPerson author={message} testId="chats-post-person" /> : null}
             {isAgent ? (
-              <AgentBadge
-                testIdPrefix="chats-post"
-                author={message!}
-                presentation={message!.presentation}
-              />
+              <span data-row-above="" className="inline-flex">
+                <AgentBadge
+                  testIdPrefix="chats-post"
+                  author={message!}
+                  presentation={message!.presentation}
+                />
+              </span>
             ) : null}
             {message?.authorKind === "link" ? (
               <LinkHolderMark testId="chats-post-link-holder" />
             ) : null}
             {message?.authorKind === "automation" ? (
-              <AutomationBadge
-                testIdPrefix="chats-post"
-                author={message}
-                viewerAuthorId={props.data.viewerAuthorId}
-                onOpenPath={props.onOpenPath}
-              />
+              <span data-row-above="" className="inline-flex">
+                <AutomationBadge
+                  testIdPrefix="chats-post"
+                  author={message}
+                  viewerAuthorId={props.data.viewerAuthorId}
+                  onOpenPath={props.onOpenPath}
+                />
+              </span>
             ) : null}
             {props.groupLabel ? (
               <span className="truncate text-[12px] tabular-nums text-subtle">
@@ -313,23 +359,26 @@ export function PostCard(props: {
             <>
               <span
                 data-testid="chats-post-title"
+                data-row-above=""
                 className={`mt-0.5 line-clamp-3 whitespace-pre-wrap break-words text-ink ${
                   plain ? "text-[14px] leading-[21px]" : "text-[14px] font-semibold leading-5"
                 }`}
               >
-                <WorkLinkText text={heading} interactive={false} testId="chats-post-title" />
+                <WorkLinkText text={heading} interactive testId="chats-post-title" />
               </span>
               {excerpt ? (
                 <span
                   data-testid="chats-post-excerpt"
+                  data-row-above=""
                   className="mt-px line-clamp-3 whitespace-pre-wrap break-words text-[13px] leading-5 text-muted"
                 >
-                  <WorkLinkText text={excerpt} interactive={false} testId="chats-post-excerpt" />
+                  <WorkLinkText text={excerpt} interactive testId="chats-post-excerpt" />
                 </span>
               ) : null}
               {props.poll ? (
                 <div
                   data-testid="chats-post-poll"
+                  data-row-above=""
                   className="mt-2 max-w-md"
                   onClick={(event) => event.stopPropagation()}
                 >
