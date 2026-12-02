@@ -86,8 +86,7 @@ type Operation<W extends Workspace> = {
   assertCurrent(): void;
 };
 
-// Why this computer can't list the Collections, or null for any other error.
-export function tablesWithoutReadWarnings(definition: DatasetDefinition): { warnings?: string[] } {
+function tablesWithoutReadWarnings(definition: DatasetDefinition): { warnings?: string[] } {
   const warnings = definition.tables
     .filter(
       (table) =>
@@ -101,6 +100,7 @@ export function tablesWithoutReadWarnings(definition: DatasetDefinition): { warn
     );
   return warnings.length > 0 ? { warnings } : {};
 }
+// Why this computer can't list the Collections, or null for any other error.
 function listRefusalOf(error: unknown): DatasetListRefusal | null {
   if (!(error instanceof CollectionsRefusalError)) return null;
   const { refusal, message: words } = error;
