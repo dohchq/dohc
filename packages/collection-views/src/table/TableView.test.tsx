@@ -770,7 +770,13 @@ describe("selection and keys", () => {
     expect(strip.scrollLeft).toBe(0);
     expect(document.activeElement).toBe(grid);
 
-    // Native blur leaving the cell (such as Tab out of the last cell or pointer click outside) also resets scroll.
+    // Native blur leaving the cell or moving to the cell's edit button also resets scroll.
+    pressGrid(" ");
+    fireEvent.keyDown(screen.getByRole("link", { name: "Auth spec" }), { key: "ArrowRight" });
+    expect(strip.scrollLeft).toBeGreaterThan(0);
+    fireEvent.blur(chip2El, { relatedTarget: screen.getByRole("button", { name: "Edit blocks" }) });
+    expect(strip.scrollLeft).toBe(0);
+
     pressGrid(" ");
     fireEvent.keyDown(screen.getByRole("link", { name: "Auth spec" }), { key: "ArrowRight" });
     expect(strip.scrollLeft).toBeGreaterThan(0);

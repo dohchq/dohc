@@ -1873,7 +1873,9 @@ export function TableView({
           if (
             fromCell &&
             from.closest('[role="link"]') !== null &&
-            (!(to instanceof Element) || !fromCell.contains(to))
+            (!(to instanceof Element) ||
+              !fromCell.contains(to) ||
+              to.closest('[role="link"]') === null)
           ) {
             resetCellLinkScroll(fromCell);
           }
