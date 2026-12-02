@@ -128,9 +128,9 @@ export function parseServiceActivationConfig(value: unknown) {
     maxBytesPerDrain: positive(row.maxBytesPerDrain),
     maxDocumentsPerPass: positive(row.maxDocumentsPerPass),
     pollIntervalMs: positive(row.pollIntervalMs),
-    // The longest an idle host goes without a pass. A pass visits maxDocumentsPerPass awake documents, so its longest
-    // pause is this divided by the passes that visit them all, and never less than pollIntervalMs: while the same
-    // documents stay awake, each is visited at least this often, apart from the passes' own time.
+    // The longest an idle host goes without a pass, and never less than pollIntervalMs. Every pass checks every
+    // hosted document's authority. A pass visits maxDocumentsPerPass awake documents, so while the same documents
+    // stay awake, each is visited once in as many of these pauses as it takes to visit them all.
     idlePollIntervalMs: positive(row.idlePollIntervalMs),
     passDeadlineMs: positive(row.passDeadlineMs),
     idleUnloadMs: positive(row.idleUnloadMs),

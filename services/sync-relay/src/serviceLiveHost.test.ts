@@ -7090,8 +7090,8 @@ type Paced = ReturnType<typeof pacedPasses>;
 // Measures: the passes and engine requests of one simulated minute for one, five and twenty ready, quiet notes,
 // at an idle interval equal to the poll interval, which runs a pass every poll whether or not the last one found
 // anything, and at the live profile's two seconds.
-// Proves: an idle host's pause grows until a rotation through its notes takes its idle interval, and the recovery
-// probe still pulls every 30 s. Twenty notes take three passes, so their pause stops at a third of the interval.
+// Proves: an idle host's pause grows to its idle interval whatever the number of notes, and the recovery probe still
+// pulls every 30 s. Twenty notes take three passes a rotation, and their pause still reaches the interval.
 it.each(
   [1, 5, 20].flatMap((notes): [number, number][] => [
     [notes, 250],
@@ -7109,7 +7109,7 @@ it.each(
     cleanup.push(() => host.close());
     await vi.waitFor(() => h.caughtUp("workspace"));
     for (let pass = 0; pass < 8; pass++) await paced.step(h.f);
-    const longest = Math.max(250, Math.floor(idlePollIntervalMs / Math.ceil(notes / 8)));
+    const longest = Math.max(250, idlePollIntervalMs);
     await paced.until(h.f, () => paced.resting() === longest);
     const before = h.sent(),
       pulls = host.hostedPulls("workspace").total;
@@ -7128,22 +7128,23 @@ it.each(
     expect(host.hostedPulls("workspace").reasons.probe).toBeGreaterThanOrEqual(2);
     if (idlePollIntervalMs === 250) expect(passes).toBe(240);
     else {
-      // No pause is longer than a rotation's share of the idle interval, and a probe that brings nothing leaves the
-      // pause as it is: 30 passes for up to eight notes, and about 90 for twenty.
+      // No pause is longer than the idle interval, and a probe that brings nothing leaves the pause as it is: about
+      // 30 passes, for twenty notes as for one.
       expect(passes).toBeGreaterThanOrEqual(Math.floor(60_000 / longest));
       expect(passes).toBeLessThanOrEqual(Math.floor(60_000 / longest) + 2);
     }
   },
 );
 
-// A pass visits eight awake notes, so twenty-four take three passes. With every pause at the idle interval, a note
-// was visited once in three of them.
-// Proves: while the same notes stay awake, an idle host visits each within its idle interval. An edit queued for
-// the note the host visited last, which no notice, nudge or wake announces, meets its visit within that interval.
+// A pass visits eight awake notes, so twenty-four take three passes. Every pause lasts the idle interval, so a note
+// is visited once in three of them.
+// Proves: while the same notes stay awake, an idle host rests its whole idle interval and visits each note within a
+// rotation of such pauses. An edit queued for the note the host visited first in its last pass, which no notice,
+// nudge or wake announces, meets its visit within three idle intervals.
 // The activation here is a stand-in that marks the visit and is never quiet. A real note whose last visit found
 // nothing waits for a request that could queue it an edit, at the latest the recovery probe's pull, as the one-note
 // tests show through the real delivery.
-it("visits a note with an edit no signal announced within the idle interval on an idle host of twenty-four notes", async () => {
+it("rests an idle host of twenty-four notes its whole idle interval and visits a note with an edit no signal announced within a rotation", async () => {
   const paced = pacedPasses(),
     h = await readyHostedHost(["workspace"], {
       notes: 24,
@@ -7154,9 +7155,9 @@ it("visits a note with an edit no signal announced within the idle interval on a
   await vi.waitFor(() => h.caughtUp("workspace"));
   // Long enough for the pause to stop growing.
   for (let pass = 0; pass < 12; pass++) await paced.step(h.f);
-  const pause = paced.resting()!;
+  expect(paced.resting()).toBe(paced.ceiling);
   await paced.step(h.f);
-  expect(paced.resting()).toBe(pause);
+  expect(paced.resting()).toBe(paced.ceiling);
   // The first note of the pass that just ended waits a whole rotation for its next visit.
   const note = h.visited.at(-8)!,
     queued = paced.clock.nowMs();
@@ -7164,9 +7165,9 @@ it("visits a note with an edit no signal announced within the idle interval on a
   await paced.until(h.f, () => h.drained.includes(note));
   expect(h.drained).toEqual([note]);
   console.info(
-    `Idle host, 24 notes: pause ${pause} ms, the note with an unannounced edit visited after ${paced.clock.nowMs() - queued} ms`,
+    `Idle host, 24 notes: pause ${paced.ceiling} ms, the note with an unannounced edit visited after ${paced.clock.nowMs() - queued} ms`,
   );
-  expect(paced.clock.nowMs() - queued).toBeLessThanOrEqual(paced.ceiling);
+  expect(paced.clock.nowMs() - queued).toBeLessThanOrEqual(3 * paced.ceiling);
 });
 
 // A pass stops visiting at the first note that fails. The turn has to move on with each visit, or the next pass

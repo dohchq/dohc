@@ -148,10 +148,10 @@ export function selfHostLiveProfile() {
         // Each bound here leaves out the passes' own time. An idle host starts a pass no later than this after
         // the last one ended, and each pass checks every hosted document's authority: a Pause, a Stop or a
         // revocation another process wrote to the relay database, which no signal announces, waits no longer
-        // than this for that pass. While the same documents stay awake, an idle host also visits each of them
-        // at least this often. When more wake during a long pause, a document can wait that pause and then one
-        // rotation of the awake documents at pollIntervalMs: under four seconds with the 64 documents a host
-        // may hold.
+        // than this for that pass. While the same documents stay awake, an idle host visits eight of them a pass,
+        // so each once in 16 seconds with the 64 documents a host may hold. A relay write notice ends that rest. When
+        // more wake during a long pause, a document can wait that pause and then one rotation of the awake
+        // documents at pollIntervalMs: under four seconds with 64 documents.
         idlePollIntervalMs: 2_000,
       },
       // Copying and migrating an earlier store for its owner's recovery copy

@@ -3410,14 +3410,15 @@ export async function startServiceLiveHost(options: {
           };
           // How long the next pause lasts, and how many passes in a row were idle. A pass is idle when no step failed,
           // no idle sweep ran, it sent the engine nothing but what an idle pass sends, nothing asked for a pass since
-          // the last one ended, and nothing is left to do. Once idle passes have visited every document, each pause
-          // lasts twice the one before, and ends by the next recovery probe. A pass visits maxDocumentsPerPass awake
-          // documents, so the longest pause is idlePollIntervalMs divided by the passes that visit them all: while the
-          // same documents stay awake, an idle host visits each within idlePollIntervalMs, apart from the passes' own
-          // time. Any other pass puts the pause back to pollIntervalMs, and the pause grows again only after that many
-          // idle passes in a row. When documents wake during a long pause, the passes that follow visit from where the
-          // last one stopped, so a document can wait that pause and then one rotation of the larger set at
-          // pollIntervalMs. The host schedules no pause shorter than pollIntervalMs. A wake can still end one sooner.
+          // the last one ended, and nothing is left to do. A pass visits maxDocumentsPerPass awake documents. Once idle
+          // passes in a row have visited every document, each pause lasts twice the one before, up to
+          // idlePollIntervalMs, and ends by the next recovery probe. Every pass checks every hosted document's
+          // authority, so an idle host sees a Pause, a Stop or a revocation within idlePollIntervalMs, apart from the
+          // passes' own time, and visits each awake document once in a rotation of such pauses. Any other pass puts
+          // the pause back to pollIntervalMs, and the pause grows again only after a rotation of idle passes. When
+          // documents wake during a long pause, the passes that follow visit from where the last one stopped, so a
+          // document can wait that pause and then one rotation of the larger set at pollIntervalMs. The host
+          // schedules no pause shorter than pollIntervalMs. A wake can still end one sooner.
           let rest = config.activation.pollIntervalMs,
             doubled = rest,
             idlePasses = 0;
@@ -3435,7 +3436,7 @@ export async function startServiceLiveHost(options: {
               return idle;
             }
             doubled = Math.min(
-              Math.max(bounds.pollIntervalMs, Math.floor(bounds.idlePollIntervalMs / rotation)),
+              Math.max(bounds.pollIntervalMs, bounds.idlePollIntervalMs),
               doubled * 2,
             );
             let probe = Infinity;
