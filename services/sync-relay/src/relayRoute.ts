@@ -482,6 +482,8 @@ export function parseRoute(request: Pick<Request, "url">): SyncRelayRoute {
   if (parts[2] === "app-publications") {
     if (parts.length === 3)
       return { route: "owner-app-publication", workspaceId, action: "publish" };
+    if (parts.length === 4 && parts[3] === "unsent")
+      return { route: "owner-app-publication", workspaceId, action: "unsent" };
     const publicationId = parts[3];
     if (!publicationId || !/^[0-9a-f]{64}$/.test(publicationId)) throw notFound();
     if (parts.length === 4)

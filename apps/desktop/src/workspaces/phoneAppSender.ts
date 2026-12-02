@@ -10,6 +10,8 @@ import type { createOwnerAppPublicationHandler } from "../ipc/ownerAppPublicatio
 import type { CloudCredentials } from "./cloudCredentialStore";
 import type { CloudSyncSnapshot } from "./relaySyncEngine";
 import { prepareOwnerAppPublication, readLocalAppSource } from "./ownerAppPublication";
+import { classifyEngineFilePath } from "@dohc/security-contract/engine-path-floor";
+import { validateUserWritePath } from "@dohc/workspace-core";
 
 const SIGNALS = new Set(SITE_DISCOVERY_FILE_NAMES);
 
@@ -63,18 +65,54 @@ const OwnerPage = z.object({
 type OwnerRow = z.infer<typeof OwnerPage>["publications"][number];
 type Version = Pick<OwnerRow, "publicationId" | "authorityRevision" | "ownerState">;
 type Versions = { current?: OwnerRow; pending?: OwnerRow };
-type Failure = { revision: string | null; reason: string };
+type Seen = { publicationId: string; ownerState: "pending" | "current" } | null;
+type Failure = { revision: string | null; reason: string; seen?: Seen };
+type Unsent = { appRoot: string; newest: Seen };
 type Watch = {
   timer?: ReturnType<typeof setTimeout>;
   pass?: AbortController;
   queued?: boolean;
   pulled?: boolean;
   parked?: boolean;
+  rescheduled?: boolean;
+  clearing?: boolean;
+  reporting?: boolean;
+  skippedKey?: string;
+  forgotten: number;
   roots: string[];
   inputs: Set<string>;
   failures: Map<string, Failure>;
+  unsent?: Unsent[];
+  reported?: { key: string; atMs: number } | "unsupported";
 };
+const REPORT_REFRESH_MS = 24 * 60 * 60_000;
+const REPORT_MAX_APPS = 50;
+const REPORT_MAX_BYTES = 200_000;
 const newest = (versions: Versions | undefined) => versions?.pending ?? versions?.current;
+const seenOf = (version: Version | null | undefined): Seen =>
+  version
+    ? { publicationId: version.publicationId, ownerState: version.ownerState ?? "current" }
+    : null;
+const reportable = (appRoot: string) => {
+  const path = validateUserWritePath(appRoot);
+  return (
+    appRoot.length <= 4096 &&
+    path.ok &&
+    path.normalized === appRoot &&
+    classifyEngineFilePath(appRoot).kind === "tracked"
+  );
+};
+function unsentApps(failures: ReadonlyMap<string, Failure>): Unsent[] {
+  const apps: Unsent[] = [];
+  let bytes = 0;
+  for (const appRoot of [...failures.keys()].filter(reportable).sort()) {
+    const app: Unsent = { appRoot, newest: failures.get(appRoot)!.seen ?? null };
+    bytes += Buffer.byteLength(JSON.stringify(app)) + 1;
+    if (apps.length === REPORT_MAX_APPS || bytes > REPORT_MAX_BYTES) break;
+    apps.push(app);
+  }
+  return apps;
+}
 const reasonOf = (error: unknown) => (error instanceof Error ? error.message : String(error));
 
 type Publishing = Required<
@@ -92,6 +130,7 @@ type Publishing = Required<
 export interface PhoneAppSenderDependencies<
   Workspace extends { workspaceId: string },
 > extends Publishing {
+  /** Runs `work` while the workspace can send to phones, or with `clearing`, whatever the setting says. */
   open(
     workspaceId: string,
     work: (
@@ -99,7 +138,9 @@ export interface PhoneAppSenderDependencies<
       signal: AbortSignal,
       credentials: CloudCredentials,
     ) => Promise<void>,
+    clearing?: boolean,
   ): Promise<void>;
+  installId: string;
   admitted(workspace: Workspace, credentials: CloudCredentials): Promise<boolean>;
   sync(workspace: Workspace): Promise<boolean>;
   synced(workspace: Workspace): boolean;
@@ -117,7 +158,10 @@ export function createPhoneAppSender<Workspace extends { workspaceId: string }>(
   const watch = (workspaceId: string) => {
     let entry = watches.get(workspaceId);
     if (!entry)
-      watches.set(workspaceId, (entry = { roots: [], inputs: new Set(), failures: new Map() }));
+      watches.set(
+        workspaceId,
+        (entry = { roots: [], inputs: new Set(), failures: new Map(), forgotten: 0 }),
+      );
     return entry;
   };
   const settle = (workspaceId: string, appRoot: string, failure: Failure | null) => {
@@ -130,14 +174,76 @@ export function createPhoneAppSender<Workspace extends { workspaceId: string }>(
   };
   const forget = (workspaceId: string, entry: Watch) => {
     clearTimeout(entry.timer);
+    entry.timer = undefined;
     entry.pass?.abort();
     const filed = entry.failures.size > 0;
     entry.failures.clear();
+    entry.unsent = undefined;
+    entry.reported = undefined;
+    entry.clearing = false;
+    entry.skippedKey = undefined;
+    entry.forgotten++;
     if (filed) deps.changed(workspaceId);
+  };
+  const reportDue = (entry: Watch) =>
+    !!entry.unsent &&
+    entry.reported !== "unsupported" &&
+    (entry.reported?.key !== JSON.stringify(entry.unsent) ||
+      (entry.unsent.length > 0 && Date.now() - entry.reported.atMs >= REPORT_REFRESH_MS));
+  const report = async (
+    workspaceId: string,
+    entry: Watch,
+    credentials: CloudCredentials,
+    signal: AbortSignal,
+  ) => {
+    const apps = entry.unsent;
+    if (!apps || !reportDue(entry)) return;
+    entry.reported = undefined;
+    const { clearing, forgotten } = entry;
+    const answer = await deps
+      .relayJsonOrUnavailable(
+        credentials,
+        `/sync/${encodeURIComponent(workspaceId)}/app-publications/unsent`,
+        {
+          method: "POST",
+          signal: AbortSignal.any([signal, AbortSignal.timeout(deps.timeoutMs ?? 120_000)]),
+          body: JSON.stringify({ installId: deps.installId, apps }),
+        },
+      )
+      .catch(() => null);
+    signal.throwIfAborted();
+    if (entry.forgotten !== forgotten) return;
+    const key = JSON.stringify(apps);
+    const skipped = answer?.kind === "success" && !!(answer.body as { skipped?: unknown }).skipped;
+    if (answer?.kind === "unavailable") entry.reported = "unsupported";
+    else if (skipped && entry.skippedKey !== key) {
+      entry.skippedKey = key;
+      later(workspaceId);
+    } else if (answer) {
+      entry.reported = { key, atMs: Date.now() };
+      if (!skipped) entry.skippedKey = undefined;
+    }
+    if (answer && clearing) entry.clearing = false;
+  };
+  const reportOnly = (workspaceId: string) => {
+    const entry = watch(workspaceId);
+    if (entry.reporting) return;
+    entry.reporting = true;
+    running = running.then(() => {
+      entry.reporting = false;
+      return deps
+        .open(
+          workspaceId,
+          (_workspace, signal, credentials) => report(workspaceId, entry, credentials, signal),
+          entry.clearing,
+        )
+        .catch(() => undefined);
+    });
   };
   const later = (workspaceId: string) => {
     if (!sending) return;
     const entry = watch(workspaceId);
+    entry.rescheduled = true;
     clearTimeout(entry.timer);
     entry.timer = setTimeout(() => {
       entry.timer = undefined;
@@ -174,6 +280,7 @@ export function createPhoneAppSender<Workspace extends { workspaceId: string }>(
     entry: Watch,
   ) {
     const { workspaceId } = workspace;
+    entry.rescheduled = false;
     const base = `/sync/${encodeURIComponent(workspaceId)}/app-publications`;
     const deadline = () =>
       AbortSignal.any([signal, AbortSignal.timeout(deps.timeoutMs ?? 120_000)]);
@@ -249,6 +356,7 @@ export function createPhoneAppSender<Workspace extends { workspaceId: string }>(
         if (!(await moved(appRoot, expected))) throw error;
         return null;
       });
+      if (row) seen = seenOf(row);
       if (row?.ownerState === "pending") await activate(appRoot, row);
     };
 
@@ -275,9 +383,12 @@ export function createPhoneAppSender<Workspace extends { workspaceId: string }>(
         entry.inputs.add(path);
       }
     };
+    let seen: Seen = null;
     for (const appRoot of apps) {
       await admit();
       let revision: string | null = null;
+      const head = newest(published.get(appRoot));
+      seen = seenOf(head);
       try {
         revision = (
           await engine((adapter) =>
@@ -287,16 +398,19 @@ export function createPhoneAppSender<Workspace extends { workspaceId: string }>(
             ),
           )
         ).sourceRevision;
-        const head = newest(published.get(appRoot));
         if (head?.sourceRevision !== revision || head.ownerState === "pending") {
-          if (entry.failures.get(appRoot)?.revision === revision) continue;
+          const kept = entry.failures.get(appRoot);
+          if (kept?.revision === revision) {
+            kept.seen = seen;
+            continue;
+          }
           if (head?.sourceRevision === revision) await activate(appRoot, head);
           else await send(appRoot, revision, head?.publicationId ?? null);
         }
         settle(workspaceId, appRoot, null);
       } catch (error) {
         signal.throwIfAborted();
-        settle(workspaceId, appRoot, { revision, reason: reasonOf(error) });
+        settle(workspaceId, appRoot, { revision, reason: reasonOf(error), seen });
       }
     }
     entry.inputs = inputs;
@@ -316,6 +430,9 @@ export function createPhoneAppSender<Workspace extends { workspaceId: string }>(
         if (!(await moved(appRoot, row.publicationId))) throw error;
       });
     }
+    if (entry.rescheduled) return;
+    entry.unsent = unsentApps(entry.failures);
+    await report(workspaceId, entry, credentials, signal);
   }
 
   return {
@@ -331,8 +448,13 @@ export function createPhoneAppSender<Workspace extends { workspaceId: string }>(
     },
     pulled(workspaceId: string, applied: boolean) {
       const entry = watch(workspaceId);
-      if (applied || (!entry.pass && (!entry.pulled || entry.parked || entry.failures.has(""))))
+      if (
+        sending &&
+        (applied || (!entry.pass && (!entry.pulled || entry.parked || entry.failures.has(""))))
+      )
         later(workspaceId);
+      else if (!entry.pass && !entry.queued && entry.timer === undefined && reportDue(entry))
+        reportOnly(workspaceId);
       entry.pulled = true;
     },
     schedule: later,
@@ -344,8 +466,18 @@ export function createPhoneAppSender<Workspace extends { workspaceId: string }>(
       if (enabled === sending) return;
       sending = enabled;
       for (const [workspaceId, entry] of watches) {
+        if (enabled && entry.clearing) {
+          entry.clearing = false;
+          entry.unsent = undefined;
+        }
         if (enabled && entry.pulled) later(workspaceId);
-        if (!enabled) forget(workspaceId, entry);
+        if (enabled) continue;
+        const clear = entry.reported !== "unsupported";
+        forget(workspaceId, entry);
+        if (!clear) continue;
+        entry.unsent = [];
+        entry.clearing = true;
+        reportOnly(workspaceId);
       }
     },
     credentialsChanged() {

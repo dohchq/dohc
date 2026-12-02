@@ -23,6 +23,7 @@ import {
   targetVersionId,
 } from "../shareFilter";
 import { getWorkspaceMembership } from "./workspaceMembers";
+import { clearUnsentApp } from "./ownerAppSendFailures";
 import { notFound, badRequest, relayError, RelayError } from "../errors";
 import { assertWorkspaceQuota } from "./workspaces";
 import type { StorageContext } from "./context";
@@ -501,6 +502,7 @@ function placeOwnerPublication(
       AND a.workspace_id=p.workspace_id AND a.user_id=p.owner_user_id AND a.authority_revision=p.authority_revision
     )))`)
     .run(publicationId, state, owner.workspaceId, owner.ownerUserId, appRoot);
+  if (state === "current") clearUnsentApp(storage, owner.workspaceId, appRoot);
   reclaimOwnerPublications(storage, owner.workspaceId, nowMs);
 }
 
@@ -776,6 +778,8 @@ export function withdrawAppPublication(
         AND (created_at_ms,rowid)<(SELECT created_at_ms,rowid FROM sync_relay_app_publications WHERE publication_id=?3)))
         RETURNING publication_id`)
       .all(input.workspaceId, input.ownerUserId, input.publicationId, row.app_root ?? null);
+    if (row.audience === "owner" && row.app_root)
+      clearUnsentApp(storage, input.workspaceId, String(row.app_root));
     const launchHashes =
       row.audience === "owner"
         ? withdrawn.flatMap(({ publication_id }) =>

@@ -35,6 +35,10 @@ export const appWords = {
   /** Home's button beside an approved app, which opens its newer version's review. */
   updateThis: (app: string) => `Update ${app}`,
   updateAndOpen: "Update and open",
+  /** Home's note on an app whose newer changes the owner's computer couldn't send to their phones. */
+  notSentLatest: "Latest changes not sent",
+  /** Home's row for an app the owner's computer couldn't send to their phones at all. */
+  notSent: "Not sent from your computer. Open dohc there to see why.",
   approveChanges: "Approve changes",
   approveChangesAndOpen: "Approve changes and open",
   // A newer version of the owner's app, by the server's exact comparison with the version the phones approved.

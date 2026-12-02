@@ -12387,12 +12387,13 @@ function registerIpcHandlers(): void {
   phoneAppSender = createPhoneAppSender<PhoneAppWorkspace>({
     ...ownerPublicationDependencies,
     resolveDatasetRevision,
-    open: async (workspaceId, work) => {
+    installId: localInstallationId(),
+    open: async (workspaceId, work, clearing) => {
       await warmCredentialCache();
       const entry = findWorkspace(workspaceId);
       const credentials = cachedCredentials;
       if (
-        !(await sendsToPhones()) ||
+        (!clearing && !(await sendsToPhones())) ||
         !entry?.remote ||
         shareViewIsPresent(entry.shareView) ||
         !credentials ||

@@ -53,6 +53,39 @@ describe("the phone's app operations", () => {
     }
   });
 
+  it("reads the apps the owner's computer couldn't send from the first page, and none from an older server", async () => {
+    const { server, ops } = setup();
+    const first = page([version(A, true)], A);
+    const withUnsent = (answer: Answer, unsent: unknown): Answer => {
+      const { status, body } = answer as { status: number; body: { result: object } };
+      return { status, body: { ok: true, result: { ...body.result, unsent } } };
+    };
+    const unsent = [
+      { appRoot: "apps/trip", reason: "send_failed" },
+      { appRoot: "apps/books", reason: "something_newer" },
+      { appRoot: "apps/trip", reason: "send_failed" },
+    ];
+    server.on(
+      "POST",
+      "/sync/ws-1/ops/apps",
+      withUnsent(first, unsent),
+      withUnsent(page([]), unsent.slice(1, 2)),
+    );
+    server.on("POST", "/sync/ws-1/ops/memberApps", memberPage([]));
+    expect(await ops.catalog()).toEqual({
+      apps: [version(A, true)],
+      unsent: ["apps/trip", "apps/books"],
+    });
+
+    for (const broken of [undefined, "apps/trip", [{ appRoot: "" }], [{ root: "apps/trip" }]]) {
+      server.on("POST", "/sync/ws-1/ops/apps", withUnsent(page([version(A, true)]), broken));
+      expect(await ops.catalog(), JSON.stringify(broken)).toEqual({
+        apps: [version(A, true)],
+        unsent: [],
+      });
+    }
+  });
+
   it("reads the owner's apps and Member apps together, keeping owner apps first", async () => {
     const { server, ops } = setup();
     const C = "c".repeat(64);

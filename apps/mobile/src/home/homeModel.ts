@@ -97,6 +97,9 @@ export function appGroups(apps: readonly PhoneApp[]) {
   });
 }
 
+export const unsentOnly = (groups: ReturnType<typeof appGroups>, unsent: readonly string[]) =>
+  unsent.filter((root) => !groups.some((group) => !group.app.member && group.key === root));
+
 type Listed = Pick<PhoneApp, "publicationId" | "appRoot" | "audience">;
 
 const ownerGroup = (apps: readonly PhoneApp[], app: Listed) => {

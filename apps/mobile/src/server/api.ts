@@ -54,6 +54,7 @@ export function accountOperations(client: ServerClient, workspaceId: string, sig
       pages: number,
       item: (value: unknown) => T | null,
       isCursor: (value: unknown) => value is string,
+      first?: (result: Fields) => void,
     ): Promise<T[]> {
       const items: T[] = [];
       const seen = new Set<string>();
@@ -65,6 +66,7 @@ export function accountOperations(client: ServerClient, workspaceId: string, sig
           (result) => {
             const listed = isFields(result) ? each(result[name], item) : null;
             const next = isFields(result) ? result.nextCursor : undefined;
+            if (page === 0 && listed && isFields(result)) first?.(result);
             return listed && (next === null || isCursor(next)) ? { items: listed, next } : null;
           },
         );
