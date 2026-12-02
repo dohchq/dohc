@@ -8,6 +8,11 @@ import {
   type PushMessage,
 } from "../chatMessageInterest";
 import type { StorageContext } from "./context";
+import {
+  phoneAlertAllowed,
+  phoneAlertCategory,
+  readPushNotificationPreferences,
+} from "./pushPreferences";
 import type { SqliteDb } from "./types";
 
 export const PUSH_DELIVERY_EXPIRY_MS = 15 * 60_000;
@@ -249,10 +254,21 @@ export function recordPushArrival(
   storage.db
     .prepare("DELETE FROM sync_relay_push_arrivals WHERE arrived_at_ms <= ?")
     .run(nowMs - PUSH_DELIVERY_EXPIRY_MS);
-  storage.db
-    .prepare(`INSERT OR IGNORE INTO sync_relay_push_arrivals
-      (workspace_id, thread_id, message_id, relay_seq, arrived_at_ms) VALUES (?, ?, ?, ?, ?)`)
-    .run(workspaceId, threadId, messageId, relaySeq, nowMs);
+  const suppressedOwnAgentArrival =
+    message.authorKind === "agent" &&
+    message.authorUserId !== null &&
+    storage.workspaceIsOwnedBy(workspaceId, message.authorUserId) &&
+    !phoneAlertAllowed(readPushNotificationPreferences(storage, message.authorUserId, nowMs), {
+      workspaceId,
+      category: "agent",
+      nowMs,
+    });
+  if (!suppressedOwnAgentArrival) {
+    storage.db
+      .prepare(`INSERT OR IGNORE INTO sync_relay_push_arrivals
+        (workspace_id, thread_id, message_id, relay_seq, arrived_at_ms) VALUES (?, ?, ?, ?, ?)`)
+      .run(workspaceId, threadId, messageId, relaySeq, nowMs);
+  }
   for (const row of storage.db
     .prepare(`SELECT delivery_id, account_user_id, generation, expires_at_ms, state FROM ${TABLE}
       WHERE workspace_id = ? AND thread_id = ? AND message_id = ? AND relay_seq IS NULL`)
@@ -264,7 +280,12 @@ export function recordPushArrival(
       Number(row.expires_at_ms) <= nowMs ||
       !isOwnAgentMessage(message, userId) ||
       !pushMessageAccess(storage, message, userId) ||
-      !phoneCanShow(storage, userId, workspaceId, threadId)
+      !phoneCanShow(storage, userId, workspaceId, threadId) ||
+      !phoneAlertAllowed(readPushNotificationPreferences(storage, userId, nowMs), {
+        workspaceId,
+        category: "agent",
+        nowMs,
+      })
     ) {
       storage.db.prepare(`DELETE FROM ${TABLE} WHERE delivery_id = ?`).run(deliveryId);
       continue;
@@ -296,7 +317,13 @@ export function recordPushDeliveries(
   const { pushConfigured, apnsConfigured } = storage.options;
   const { workspaceId, threadId, messageId, relaySeq } = message;
   const native =
-    apnsConfigured && phoneCanShow(storage, userId, workspaceId, threadId)
+    apnsConfigured &&
+    phoneCanShow(storage, userId, workspaceId, threadId) &&
+    phoneAlertAllowed(readPushNotificationPreferences(storage, userId, nowMs), {
+      workspaceId,
+      category: phoneAlertCategory(message, userId, reason),
+      nowMs,
+    })
       ? storage.db
           .prepare(`SELECT generation FROM sync_relay_push_subscriptions
           WHERE kind = 'apns' AND account_user_id = ? AND expires_at_ms > ?`)
@@ -371,6 +398,14 @@ export function recordNoticePushDeliveries(
   } else if (firstAppendSeq(storage, workspaceId, threadId, messageId) !== undefined) {
     return;
   }
+  if (
+    !phoneAlertAllowed(readPushNotificationPreferences(storage, userId, nowMs), {
+      workspaceId,
+      category: "agent",
+      nowMs,
+    })
+  )
+    return;
   for (const binding of bindings)
     insertDelivery(
       storage,

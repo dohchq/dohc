@@ -148,6 +148,7 @@ import * as appCollectionStorage from "./storage/appCollections";
 import * as noticeStorage from "./storage/notices";
 import * as pushStorage from "./storage/pushSubscriptions";
 import * as pushDeviceStorage from "./storage/pushDevices";
+import * as pushPreferencesStorage from "./storage/pushPreferences";
 import {
   beginAccountNameLookup,
   recordAccountName,
@@ -1067,6 +1068,16 @@ class SqliteSyncRelayStorage implements SyncRelayStorage {
 
   sweepExpiredPushDevices(nowMs: number): void {
     pushDeviceStorage.sweepExpiredPushDevices(this, nowMs);
+  }
+
+  readPushNotificationPreferences(userId: string, nowMs: number) {
+    return this.readTx(() =>
+      pushPreferencesStorage.readPushNotificationPreferences(this, userId, nowMs),
+    );
+  }
+
+  updatePushNotificationPreferences(input: pushPreferencesStorage.UpdatePushPreferencesInput) {
+    return pushPreferencesStorage.updatePushNotificationPreferences(this, input);
   }
 
   postNotice(input: noticeStorage.PostNoticeInput): void {

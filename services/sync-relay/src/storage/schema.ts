@@ -49,6 +49,7 @@ import {
   initializePushSchema,
 } from "./pushSchema";
 import { initializeNativePushDeliveries, initializePushDeliveries } from "./pushDeliveries";
+import { initializePushPreferencesSchema } from "./pushPreferences";
 import {
   LINK_DISCUSSION_NAME_CODE_POINT_LIMIT,
   LINK_DISCUSSION_NAME_BYTE_LIMIT,
@@ -1713,6 +1714,7 @@ export function initializeSyncRelaySchema(db: SqliteDb): void {
   initializePushDeviceSchema(db);
   initializePushRevokedSessionSchema(db);
   initializeNativePushDeliveries(db);
+  initializePushPreferencesSchema(db);
   initializeLiveClaimIndex(db);
   initializeServiceHostFeedIndex(db);
   initializeAgentConnectionSchema(db);

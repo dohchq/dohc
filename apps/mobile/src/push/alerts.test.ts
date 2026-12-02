@@ -1,3 +1,7 @@
+import {
+  DEFAULT_PUSH_NOTIFICATION_PREFERENCES,
+  type PushNotificationPreferences,
+} from "@dohc/workspace-contracts/push-subscriptions";
 import { describe, expect, it, vi } from "vitest";
 import type { SignIn } from "../server/account";
 import { createServerClient } from "../server/client";
@@ -8,8 +12,10 @@ import { deferred, testServer, type Answer } from "../server/testServer";
 import { createReadCache } from "../server/workspaceData";
 import { createWorkspaceList } from "../server/workspaceList";
 import {
+  alertsSummary,
   alertTarget,
   createAlerts,
+  nextAlertsBoundaryMs,
   openTap,
   tapData,
   type NativeAlerts,
@@ -18,11 +24,19 @@ import {
 
 const TOKEN = "ab".repeat(32);
 const PATH = "/sync/push/devices";
+const PREFS_PATH = "/sync/push/devices/preferences";
 const OWNER = { origin: "https://dohc.example.com", userId: "u-1" };
 const off = { status: 200, body: { ok: true, available: true, enabled: false, generation: null } };
 const on = (generation: number) => ({
   status: 200,
   body: { ok: true, available: true, enabled: true, generation },
+});
+const prefsAnswer = (
+  preferences: PushNotificationPreferences = DEFAULT_PUSH_NOTIFICATION_PREFERENCES,
+  serverNowMs = Date.now(),
+) => ({
+  status: 200,
+  body: { ok: true, available: true, preferences, serverNowMs },
 });
 
 function fakeNative(initial: Permission = "undetermined") {
@@ -67,11 +81,24 @@ function fakeNative(initial: Permission = "undetermined") {
   };
 }
 
-function setup(options: { disk?: KeptDisk; permission?: Permission } = {}) {
+function setup(
+  options: {
+    disk?: KeptDisk;
+    permission?: Permission;
+    tokenError?: Error;
+    onWorkspaceMissing?: () => void;
+  } = {},
+) {
   const server = testServer();
   const disk = options.disk ?? keptDisk();
   const store = disk.launch();
   const device = fakeNative(options.permission);
+  if (options.tokenError) {
+    const err = options.tokenError;
+    device.native.token = async () => {
+      throw err;
+    };
+  }
   let current = true;
   const signIn: SignIn = {
     origin: OWNER.origin,
@@ -86,7 +113,13 @@ function setup(options: { disk?: KeptDisk; permission?: Permission } = {}) {
       signal: new AbortController().signal,
     }),
   };
-  const alerts = createAlerts({ signIn, store, native: device.native, environment: "production" });
+  const alerts = createAlerts({
+    signIn,
+    store,
+    native: device.native,
+    environment: "production",
+    onWorkspaceMissing: options.onWorkspaceMissing,
+  });
   const end = () => (current = false);
   return { server, disk, store, device, alerts, end };
 }
@@ -107,12 +140,12 @@ describe("alerts", () => {
     alerts.sync();
     expect(await ready(alerts)).toMatchObject({ status: "ready", on: false });
     expect(device.asked).toEqual([]);
-    expect(server.paths()).toEqual([`GET ${PATH}`]);
+    expect(server.paths().filter((p) => p.endsWith(PATH))).toEqual([`GET ${PATH}`]);
 
     alerts.turnOn();
     await vi.waitFor(() => expect(alerts.state()).toMatchObject({ on: true, busy: false }));
     expect(device.asked).toEqual(["undetermined"]);
-    expect(server.calls.at(-1)).toMatchObject({
+    expect(server.calls.filter((c) => c.path === PATH).at(-1)).toMatchObject({
       method: "PUT",
       body: { token: TOKEN, environment: "production" },
     });
@@ -141,7 +174,10 @@ describe("alerts", () => {
     await vi.waitFor(() => expect(alerts.state()).toMatchObject({ on: true }));
     alerts.turnOff();
     await vi.waitFor(() => expect(alerts.state()).toMatchObject({ on: false, busy: false }));
-    expect(server.calls.at(-1)).toMatchObject({ method: "DELETE", body: { generation: 3 } });
+    expect(server.calls.filter((c) => c.path === PATH).at(-1)).toMatchObject({
+      method: "DELETE",
+      body: { generation: 3 },
+    });
     expect(await readRegistration(store, OWNER)).toMatchObject({ alerts: false, generation: null });
   });
 
@@ -153,16 +189,30 @@ describe("alerts", () => {
     server.on("DELETE", PATH, off);
     alerts.sync();
     expect(await ready(alerts)).toMatchObject({ on: false, denied: true });
-    expect(server.paths()).toEqual([`GET ${PATH}`, `DELETE ${PATH}`]);
+    expect(server.paths().filter((p) => p.endsWith(PATH))).toEqual([
+      `GET ${PATH}`,
+      `DELETE ${PATH}`,
+    ]);
   });
 
-  it("say the server sends none, before any prompt", async () => {
+  it("say the server sends none before prompting, and recover when enabled later", async () => {
     const { server, device, alerts } = setup();
     server.on("GET", PATH, { status: 200, body: { ok: true, available: false } });
-    alerts.sync();
-    expect(await ready(alerts)).toEqual({ status: "unavailable" });
+    await alerts.sync();
+    expect(alerts.state()).toEqual({ status: "unavailable" });
     alerts.turnOn();
     expect(device.asked).toEqual([]);
+
+    server.on("GET", PATH, off);
+    server.on("GET", PREFS_PATH, prefsAnswer());
+    await alerts.sync();
+    expect(alerts.state()).toMatchObject({
+      status: "ready",
+      on: false,
+      confirmed: true,
+      preferences: DEFAULT_PUSH_NOTIFICATION_PREFERENCES,
+      preferencesProblem: null,
+    });
   });
 
   it("fetch the token once per sync, though each fetch announces it again", async () => {
@@ -173,7 +223,12 @@ describe("alerts", () => {
     await alerts.sync();
     await alerts.sync();
     expect(device.fetches()).toBe(2);
-    expect(server.paths()).toEqual([`GET ${PATH}`, `PUT ${PATH}`, `GET ${PATH}`, `PUT ${PATH}`]);
+    expect(server.paths().filter((p) => p.endsWith(PATH))).toEqual([
+      `GET ${PATH}`,
+      `PUT ${PATH}`,
+      `GET ${PATH}`,
+      `PUT ${PATH}`,
+    ]);
   });
 
   it("bind a new token when the system replaces it, without fetching it again", async () => {
@@ -185,7 +240,7 @@ describe("alerts", () => {
     device.newToken("cd".repeat(32));
     await vi.waitFor(() => expect(alerts.generation()).toBe(2));
     expect(device.fetches()).toBe(1);
-    expect(server.calls.at(-1)!.body).toEqual({
+    expect(server.calls.filter((c) => c.path === PATH).at(-1)!.body).toEqual({
       token: "cd".repeat(32),
       environment: "production",
     });
@@ -200,7 +255,14 @@ describe("alerts", () => {
     server.on("DELETE", PATH, off);
     await alerts.sync();
     device.newToken("cd".repeat(32));
-    await vi.waitFor(() => expect(server.paths().at(-1)).toBe(`PUT ${PATH}`));
+    await vi.waitFor(() =>
+      expect(
+        server
+          .paths()
+          .filter((p) => p.endsWith(PATH))
+          .at(-1),
+      ).toBe(`PUT ${PATH}`),
+    );
     const writes = vi.spyOn(store, "transaction");
     const turn = deferred<void>();
     const held = store.transaction(() => turn.promise);
@@ -214,7 +276,12 @@ describe("alerts", () => {
     turn.resolve();
     await held;
     await vi.waitFor(() => expect(alerts.state()).toMatchObject({ on: false, busy: false }));
-    expect(server.paths().at(-1)).toBe(`DELETE ${PATH}`);
+    expect(
+      server
+        .paths()
+        .filter((p) => p.endsWith(PATH))
+        .at(-1),
+    ).toBe(`DELETE ${PATH}`);
     expect(await readRegistration(store, OWNER)).toMatchObject({ alerts: false, generation: null });
   });
 
@@ -283,6 +350,370 @@ describe("alerts", () => {
     expect(server.paths()).not.toContain(`PUT ${PATH}`);
     expect(alerts.generation()).toBe(5);
     expect(await readRegistration(store, OWNER)).toMatchObject({ generation: 5 });
+  });
+
+  it("reports denied honestly while offline and stays off when turned off offline", async () => {
+    const { server, store, device, alerts } = setup({ permission: "denied" });
+    await saveRegistration(store, OWNER, true, 4);
+    server.on("GET", PATH, "offline");
+    alerts.sync();
+    expect(await ready(alerts)).toMatchObject({
+      on: false,
+      confirmed: false,
+      denied: true,
+      problem: "offline",
+    });
+    expect(alertsSummary(alerts.state(), [], 1000)).toBe("blocked");
+
+    alerts.turnOff();
+    await vi.waitFor(() =>
+      expect(alerts.state()).toMatchObject({
+        on: false,
+        confirmed: false,
+        denied: false,
+        busy: false,
+        problem: "offline",
+      }),
+    );
+
+    server.on("GET", PATH, off);
+    server.on("GET", PREFS_PATH, prefsAnswer());
+    alerts.retry();
+    await vi.waitFor(() =>
+      expect(alerts.state()).toMatchObject({
+        on: false,
+        confirmed: true,
+        denied: false,
+        busy: false,
+        problem: null,
+      }),
+    );
+    expect(device.asked).toEqual([]);
+    expect(await readRegistration(store, OWNER)).toMatchObject({ alerts: false });
+  });
+
+  it("reflects saved opt-in while offline so the user can turn alerts back off", async () => {
+    const { server, store, alerts } = setup();
+    server.on("GET", PATH, off);
+    server.on("GET", PREFS_PATH, prefsAnswer());
+    await alerts.sync();
+    expect(alerts.state()).toMatchObject({ on: false, confirmed: true });
+
+    server.on("GET", PATH, "offline");
+    alerts.turnOn();
+    await vi.waitFor(() =>
+      expect(alerts.state()).toMatchObject({
+        on: true,
+        confirmed: false,
+        busy: false,
+        problem: "offline",
+      }),
+    );
+    expect(await readRegistration(store, OWNER)).toMatchObject({ alerts: true });
+
+    alerts.turnOff();
+    await vi.waitFor(() =>
+      expect(alerts.state()).toMatchObject({
+        on: false,
+        confirmed: false,
+        busy: false,
+        problem: "offline",
+      }),
+    );
+    expect(await readRegistration(store, OWNER)).toMatchObject({ alerts: false });
+  });
+
+  it("loads and serializes preference updates and reloads on 404", async () => {
+    const onWorkspaceMissing = vi.fn();
+    const { server, alerts } = setup({ permission: "granted", onWorkspaceMissing });
+    const initial: PushNotificationPreferences = {
+      ...DEFAULT_PUSH_NOTIFICATION_PREFERENCES,
+      mutedWorkspaceIds: ["gone"],
+    };
+    server.on("GET", PATH, off);
+    server.on("GET", PREFS_PATH, prefsAnswer(initial));
+    await alerts.sync();
+    expect(alerts.state()).toMatchObject({
+      status: "ready",
+      on: false,
+      preferences: initial,
+    });
+
+    const firstPatch = deferred<Answer>();
+    const afterFirst: PushNotificationPreferences = {
+      ...initial,
+      showPreviews: false,
+    };
+    const afterSecond: PushNotificationPreferences = {
+      ...afterFirst,
+      sound: false,
+    };
+    server.on("PATCH", PREFS_PATH, () => firstPatch.promise, prefsAnswer(afterSecond));
+    alerts.updatePreferences("showPreviews", { showPreviews: false });
+    alerts.updatePreferences("sound", { sound: false });
+    expect(alerts.state()).toMatchObject({
+      preferencesBusy: new Set(["showPreviews", "sound"]),
+    });
+    firstPatch.resolve(prefsAnswer(afterFirst));
+    await vi.waitFor(() =>
+      expect(alerts.state()).toMatchObject({
+        preferences: afterSecond,
+        preferencesBusy: new Set(),
+        preferencesProblem: null,
+      }),
+    );
+
+    const getsBefore = server.calls.filter(
+      (c) => c.method === "GET" && c.path === PREFS_PATH,
+    ).length;
+    const cleaned: PushNotificationPreferences = { ...afterSecond, mutedWorkspaceIds: [] };
+    server.on("PATCH", PREFS_PATH, { status: 404, body: { ok: false } });
+    server.on("GET", PREFS_PATH, prefsAnswer(cleaned));
+    alerts.updatePreferences("ws:gone", { workspaceMute: { workspaceId: "gone", muted: false } });
+    await vi.waitFor(() =>
+      expect(alerts.state()).toMatchObject({
+        preferences: cleaned,
+        preferencesBusy: new Set(),
+        preferencesProblem: null,
+      }),
+    );
+    expect(server.calls.filter((c) => c.method === "GET" && c.path === PREFS_PATH).length).toBe(
+      getsBefore + 1,
+    );
+    expect(onWorkspaceMissing).toHaveBeenCalledTimes(1);
+  });
+
+  it("retries a failed preference PATCH on Try again until it succeeds or changes", async () => {
+    const { server, alerts } = setup({ permission: "granted" });
+    server.on("GET", PATH, off);
+    server.on("GET", PREFS_PATH, prefsAnswer());
+    await alerts.sync();
+
+    server.on("PATCH", PREFS_PATH, "offline");
+    alerts.updatePreferences("showPreviews", { showPreviews: false });
+    await vi.waitFor(() =>
+      expect(alerts.state()).toMatchObject({
+        preferences: DEFAULT_PUSH_NOTIFICATION_PREFERENCES,
+        preferencesBusy: new Set(),
+        preferencesProblem: "offline",
+      }),
+    );
+
+    const getsBefore = server.calls.filter(
+      (c) => c.method === "GET" && c.path === PREFS_PATH,
+    ).length;
+    const retryAnswer = deferred<Answer>();
+    const updated: PushNotificationPreferences = {
+      ...DEFAULT_PUSH_NOTIFICATION_PREFERENCES,
+      showPreviews: false,
+    };
+    server.on("PATCH", PREFS_PATH, () => retryAnswer.promise);
+    alerts.retryPreferences();
+    expect(alerts.state()).toMatchObject({
+      preferencesBusy: new Set(["showPreviews"]),
+      preferencesProblem: "offline",
+    });
+    retryAnswer.resolve(prefsAnswer(updated));
+    await vi.waitFor(() =>
+      expect(alerts.state()).toMatchObject({
+        preferences: updated,
+        preferencesBusy: new Set(),
+        preferencesProblem: null,
+      }),
+    );
+    expect(server.calls.filter((c) => c.method === "GET" && c.path === PREFS_PATH).length).toBe(
+      getsBefore,
+    );
+    expect(
+      server.calls.filter((c) => c.method === "PATCH" && c.path === PREFS_PATH).at(-1),
+    ).toMatchObject({
+      body: { showPreviews: false },
+    });
+
+    server.on("PATCH", PREFS_PATH, "offline");
+    alerts.updatePreferences("sound", { sound: false });
+    await vi.waitFor(() => expect(alerts.state()).toMatchObject({ preferencesProblem: "offline" }));
+    const soundOn: PushNotificationPreferences = { ...updated, sound: true };
+    server.on("PATCH", PREFS_PATH, prefsAnswer(soundOn));
+    alerts.updatePreferences("sound", { sound: true });
+    await vi.waitFor(() =>
+      expect(alerts.state()).toMatchObject({
+        preferences: soundOn,
+        preferencesProblem: null,
+      }),
+    );
+  });
+
+  it("loads and edits account preferences even when native token lookup fails", async () => {
+    const { server, store, alerts } = setup({
+      permission: "granted",
+      tokenError: new Error("APNs token unavailable"),
+    });
+    await saveRegistration(store, OWNER, true, 2);
+    server.on("GET", PATH, on(2));
+    server.on("GET", PREFS_PATH, prefsAnswer());
+    await alerts.sync();
+    expect(alerts.state()).toMatchObject({
+      status: "ready",
+      on: true,
+      confirmed: false,
+      problem: "kept",
+      preferences: DEFAULT_PUSH_NOTIFICATION_PREFERENCES,
+      preferencesProblem: null,
+    });
+
+    const updated: PushNotificationPreferences = {
+      ...DEFAULT_PUSH_NOTIFICATION_PREFERENCES,
+      showPreviews: false,
+    };
+    server.on("PATCH", PREFS_PATH, prefsAnswer(updated));
+    alerts.updatePreferences("showPreviews", { showPreviews: false });
+    await vi.waitFor(() =>
+      expect(alerts.state()).toMatchObject({
+        problem: "kept",
+        preferences: updated,
+        preferencesProblem: null,
+      }),
+    );
+  });
+
+  it("recovers from a non-retryable 400 preference error without wedging sync", async () => {
+    const { server, alerts } = setup({ permission: "granted" });
+    server.on("GET", PATH, off);
+    server.on("GET", PREFS_PATH, prefsAnswer());
+    await alerts.sync();
+
+    server.on("PATCH", PREFS_PATH, { status: 400, body: { ok: false, error: "bad_request" } });
+    alerts.updatePreferences("quiet", {
+      quietHours: { startMinute: 22 * 60, endMinute: 8 * 60, timeZone: "Future/Zone" },
+    });
+    await vi.waitFor(() =>
+      expect(alerts.state()).toMatchObject({
+        preferencesBusy: new Set(),
+        preferencesProblem: "refused",
+      }),
+    );
+
+    const getsBefore = server.calls.filter(
+      (c) => c.method === "GET" && c.path === PREFS_PATH,
+    ).length;
+    server.on("GET", PREFS_PATH, prefsAnswer());
+    alerts.retryPreferences();
+    await vi.waitFor(() => expect(alerts.state()).toMatchObject({ preferencesProblem: null }));
+    expect(server.calls.filter((c) => c.method === "GET" && c.path === PREFS_PATH).length).toBe(
+      getsBefore + 1,
+    );
+
+    // Two offline failures stay queued by key, and a 400 on another key does not erase them.
+    server.on("PATCH", PREFS_PATH, "offline", "offline", {
+      status: 400,
+      body: { ok: false, error: "bad_request" },
+    });
+    alerts.updatePreferences("showPreviews", { showPreviews: false });
+    alerts.updatePreferences("sound", { sound: false });
+    alerts.updatePreferences("quiet", {
+      quietHours: { startMinute: 22 * 60, endMinute: 8 * 60, timeZone: "Future/Zone" },
+    });
+    await vi.waitFor(() =>
+      expect(alerts.state()).toMatchObject({
+        preferencesBusy: new Set(),
+        preferencesProblem: "refused",
+      }),
+    );
+
+    const noPreviews: PushNotificationPreferences = {
+      ...DEFAULT_PUSH_NOTIFICATION_PREFERENCES,
+      showPreviews: false,
+    };
+    const bothOff: PushNotificationPreferences = { ...noPreviews, sound: false };
+    server.on("PATCH", PREFS_PATH, prefsAnswer(noPreviews), prefsAnswer(bothOff));
+    alerts.retryPreferences();
+    await vi.waitFor(() =>
+      expect(alerts.state()).toMatchObject({
+        preferences: bothOff,
+        preferencesBusy: new Set(),
+        preferencesProblem: null,
+      }),
+    );
+  });
+
+  it("computes honest summary labels and next boundary times for pause and quiet hours", () => {
+    const base = {
+      status: "ready" as const,
+      on: true,
+      confirmed: true,
+      denied: false,
+      busy: false,
+      problem: null,
+      preferences: DEFAULT_PUSH_NOTIFICATION_PREFERENCES,
+      clockOffsetMs: 0,
+      preferencesBusy: new Set<string>(),
+      preferencesProblem: null,
+    };
+    const now = Date.UTC(2026, 5, 15, 14, 30); // 22:30 Asia/Singapore
+    expect(alertsSummary({ status: "loading" }, ["w1"], now)).toBeNull();
+    expect(alertsSummary({ status: "unavailable" }, ["w1"], now)).toBe("unavailable");
+    expect(alertsSummary({ ...base, denied: true }, ["w1"], now)).toBe("blocked");
+    expect(alertsSummary({ ...base, confirmed: false }, ["w1"], now)).toBe("needs-attention");
+    expect(alertsSummary({ ...base, on: false }, ["w1"], now)).toBe("off");
+    expect(alertsSummary(base, ["w1"], now)).toBe("on");
+    expect(
+      alertsSummary(
+        { ...base, preferences: { ...base.preferences, pausedUntilMs: now + 60_000 } },
+        ["w1"],
+        now,
+      ),
+    ).toBe("paused");
+    expect(
+      alertsSummary(
+        {
+          ...base,
+          preferences: {
+            ...base.preferences,
+            quietHours: { startMinute: 22 * 60, endMinute: 8 * 60, timeZone: "Asia/Singapore" },
+          },
+        },
+        ["w1"],
+        now,
+      ),
+    ).toBe("quiet-hours");
+    expect(
+      alertsSummary(
+        {
+          ...base,
+          preferences: {
+            ...base.preferences,
+            categories: { mention: false, dm: false, reply: false, agent: false },
+          },
+        },
+        ["w1"],
+        now,
+      ),
+    ).toBe("muted");
+    expect(
+      alertsSummary(
+        { ...base, preferences: { ...base.preferences, mutedWorkspaceIds: ["w1"] } },
+        ["w1"],
+        now,
+      ),
+    ).toBe("muted");
+    expect(
+      nextAlertsBoundaryMs(
+        { ...base, preferences: { ...base.preferences, pausedUntilMs: now + 5_000 } },
+        now,
+      ),
+    ).toBe(now + 5_000);
+
+    // Phone clock 1 hour ahead of relay still reports a 30-minute pause and wakes at relay expiry.
+    const serverNow = now - 60 * 60_000;
+    const skewed = {
+      ...base,
+      clockOffsetMs: serverNow - now,
+      preferences: { ...base.preferences, pausedUntilMs: serverNow + 30 * 60_000 },
+    };
+    expect(alertsSummary(skewed, ["w1"], now)).toBe("paused");
+    expect(nextAlertsBoundaryMs(skewed, now)).toBe(now + 30 * 60_000);
+    expect(alertsSummary(skewed, ["w1"], now + 30 * 60_000)).toBe("on");
   });
 });
 

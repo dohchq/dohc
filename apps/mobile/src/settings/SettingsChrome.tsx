@@ -6,9 +6,10 @@ import { Children, Fragment, isValidElement, type ReactNode } from "react";
 import { Platform, Pressable, StyleSheet, Switch, Text, View } from "react-native";
 import { ProblemLine } from "../account/ProblemLine";
 import { countText } from "../chats/chatLabels";
+import { ActionPill } from "../notices/ActionPill";
 import { symbolFallback } from "../symbolFallback";
 import { useAccessibilityTextSize } from "../textScale";
-import { useTheme, type Theme } from "../theme";
+import { markColor, useTheme, type Theme } from "../theme";
 import { ripple, TOUCH } from "../touch";
 import { HoldRow } from "../workspace/ListStates";
 import type { ServerLoad } from "./useServerList";
@@ -22,9 +23,15 @@ const decorative = {
 export const cardPressFill = (theme: Theme) =>
   theme.raised === theme.panel2 ? theme.line : theme.panel2;
 
-type GroupProps = { title?: string; footer?: string; inset?: number; children: ReactNode };
+type GroupProps = {
+  title?: string;
+  footer?: string;
+  footerAction?: { label: string; disabled?: boolean; onPress(): void };
+  inset?: number;
+  children: ReactNode;
+};
 
-export function SettingsGroup({ title, footer, inset = 16, children }: GroupProps) {
+export function SettingsGroup({ title, footer, footerAction, inset = 16, children }: GroupProps) {
   const theme = useTheme();
   const items = Children.toArray(children);
   if (items.length === 0) return null;
@@ -48,6 +55,15 @@ export function SettingsGroup({ title, footer, inset = 16, children }: GroupProp
         ))}
       </View>
       {footer ? <Text style={[styles.footer, { color: theme.subtle }]}>{footer}</Text> : null}
+      {footerAction ? (
+        <View style={styles.footerAction}>
+          <ActionPill
+            label={footerAction.label}
+            disabled={footerAction.disabled}
+            onPress={footerAction.onPress}
+          />
+        </View>
+      ) : null}
     </View>
   );
 }
@@ -154,16 +170,55 @@ export function SettingsRow(props: RowProps) {
   );
 }
 
-type LinkRowProps = { icon: LucideIcon; title: string; badge?: number; onPress(): void };
+export function SettingsWorkspaceMark({
+  workspaceId,
+  name,
+  dimmed,
+}: {
+  workspaceId: string;
+  name: string;
+  dimmed?: boolean;
+}) {
+  return (
+    <View
+      {...decorative}
+      style={[
+        styles.workspaceMark,
+        { backgroundColor: markColor(workspaceId) },
+        dimmed ? styles.dimmed : null,
+      ]}
+    >
+      <Text style={styles.workspaceInitial} allowFontScaling={false}>
+        {[...name][0]?.toUpperCase() ?? ""}
+      </Text>
+    </View>
+  );
+}
+
+type LinkRowProps = {
+  icon?: LucideIcon;
+  iconColor?: string;
+  title: string;
+  value?: string;
+  valueDanger?: boolean;
+  badge?: number;
+  disabled?: boolean;
+  onPress(): void;
+};
 
 export function SettingsLinkRow(props: LinkRowProps) {
   const theme = useTheme();
+  const roomy = useAccessibilityTextSize();
   const pressedFill = cardPressFill(theme);
   const shownBadge = props.badge && props.badge > 0 ? countText(props.badge) : null;
+  const label = [props.title, props.value, shownBadge].filter(Boolean).join(", ");
+  const valueColor = props.disabled ? theme.subtle : props.valueDanger ? theme.danger : theme.muted;
   return (
     <Pressable
       accessibilityRole="button"
-      accessibilityLabel={shownBadge ? `${props.title}, ${shownBadge}` : props.title}
+      accessibilityLabel={label}
+      accessibilityState={{ disabled: props.disabled }}
+      disabled={props.disabled}
       android_ripple={ripple(theme)}
       onPress={props.onPress}
       style={({ pressed }) => [
@@ -171,8 +226,21 @@ export function SettingsLinkRow(props: LinkRowProps) {
         pressed && Platform.OS === "ios" ? { backgroundColor: pressedFill } : null,
       ]}
     >
-      <SettingsIconWell icon={props.icon} />
-      <Text style={[styles.title, styles.fill, { color: theme.ink }]}>{props.title}</Text>
+      {props.icon ? <SettingsIconWell icon={props.icon} color={props.iconColor} /> : null}
+      <View style={roomy ? styles.rowText : styles.linkTextRow}>
+        <Text
+          style={[
+            styles.title,
+            roomy ? null : styles.fill,
+            { color: props.disabled ? theme.subtle : theme.ink },
+          ]}
+        >
+          {props.title}
+        </Text>
+        {props.value ? (
+          <Text style={[styles.value, { color: valueColor }]}>{props.value}</Text>
+        ) : null}
+      </View>
       {shownBadge ? (
         <View style={[styles.badge, { backgroundColor: theme.ink }]}>
           <Text style={[styles.badgeText, { color: theme.bg }]}>{shownBadge}</Text>
@@ -202,6 +270,7 @@ const styles = StyleSheet.create({
   card: { borderRadius: 16, borderWidth: StyleSheet.hairlineWidth, overflow: "hidden" },
   divider: { height: StyleSheet.hairlineWidth },
   footer: { fontSize: 13, lineHeight: 18, paddingHorizontal: 16 },
+  footerAction: { paddingHorizontal: 16, alignItems: "flex-start" },
   problem: { paddingHorizontal: 16, paddingVertical: 6 },
   iconWell: {
     width: 30,
@@ -211,6 +280,15 @@ const styles = StyleSheet.create({
     alignItems: "center",
     justifyContent: "center",
   },
+  workspaceMark: {
+    width: 32,
+    height: 32,
+    borderRadius: 8,
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  workspaceInitial: { color: "#fff", fontSize: 15, fontWeight: "700" },
+  dimmed: { opacity: 0.45 },
   row: {
     flexDirection: "row",
     alignItems: "center",
@@ -221,10 +299,18 @@ const styles = StyleSheet.create({
   },
   roomyRow: { flexDirection: "column", alignItems: "flex-start" },
   rowMain: { flexDirection: "row", alignItems: "center", gap: 12 },
+  linkTextRow: {
+    flex: 1,
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+    gap: 12,
+  },
   fill: { flex: 1 },
   stretch: { alignSelf: "stretch" },
   rowText: { flex: 1, gap: 2 },
   title: { fontSize: 17, lineHeight: 22 },
+  value: { fontSize: 16, lineHeight: 21, flexShrink: 1 },
   detail: { fontSize: 14, lineHeight: 19 },
   secondDetail: { fontSize: 13, lineHeight: 18 },
   badge: {

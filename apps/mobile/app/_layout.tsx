@@ -213,6 +213,10 @@ export default function RootLayout() {
               }}
             />
             <Stack.Screen
+              name="settings-notifications"
+              options={{ title: accountWords.alerts, headerShadowVisible: false }}
+            />
+            <Stack.Screen
               name="settings-sessions"
               options={{ title: accountWords.sessions, headerShadowVisible: false }}
             />

@@ -482,6 +482,10 @@ Each phone sign-in holds at most one binding, so no request names a device or an
 - `PUT` takes `{token, environment}`: the APNs device token in lowercase hex, and `sandbox` or `production`.
 - `DELETE` takes `{generation}` and removes the binding only while it still has that generation.
 
+Account-wide phone alert preferences live at `/sync/push/devices/preferences` under the same phone-only Bearer authentication:
+- `GET` returns `{ok: true, available: false}` without APNs configuration, or `{ok: true, available: true, preferences, serverNowMs}`.
+- `PATCH` updates categories, message previews, sound, pause duration (`pauseForMs`), quiet hours, or a workspace mute (`workspaceMute`) for owned workspaces.
+
 Configure all five relay values:
 - `DOHC_RELAY_APNS_TOPIC`: the app's bundle ID.
 - `DOHC_RELAY_APNS_ENVIRONMENTS`: a comma-separated list of the environments phones may register in.
