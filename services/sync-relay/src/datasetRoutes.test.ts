@@ -1122,7 +1122,10 @@ it("answers a dataset read its client closed as closed, without an error line, a
     expect(errors).not.toHaveBeenCalled();
     // A connection the server closed itself, as at shutdown, is not a client leaving: it logs and answers 500.
     expect((await read(f.handler)).status).toBe(500);
-    expect(errors).toHaveBeenCalledWith("[sync-relay] unhandled error", "AbortError");
+    expect(errors).toHaveBeenCalledWith(
+      "[sync-relay] unhandled error",
+      expect.stringMatching(/^AbortError( at src\/\S+)?$/),
+    );
     errors.mockClear();
     const failing = createSyncRelayHandler({
       storage: f.storage,
@@ -1135,7 +1138,10 @@ it("answers a dataset read its client closed as closed, without an error line, a
       },
     });
     expect((await read(failing, new ClientClosedRequest())).status).toBe(500);
-    expect(errors).toHaveBeenCalledWith("[sync-relay] unhandled error", "Error");
+    expect(errors).toHaveBeenCalledWith(
+      "[sync-relay] unhandled error",
+      expect.stringMatching(/^Error( at src\/\S+)?$/),
+    );
   } finally {
     errors.mockRestore();
   }

@@ -110,7 +110,10 @@ describe("relay response cancellation lifetime", () => {
       expect(errors).not.toHaveBeenCalled();
       // A connection the server closed itself, as at shutdown, is not a client leaving.
       expect((await send(answers)).status).toBe(500);
-      expect(errors).toHaveBeenCalledWith("[sync-relay] unhandled error", "AbortError");
+      expect(errors).toHaveBeenCalledWith(
+      "[sync-relay] unhandled error",
+      expect.stringMatching(/^AbortError( at src\/\S+)?$/),
+    );
       errors.mockClear();
       // Another request's close, reaching a request whose client still waits, is a fault.
       const foreign = async () => errorResponse(new ClientClosedRequest());

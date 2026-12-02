@@ -225,12 +225,18 @@ it("answers a live documents list its client closed quietly, and still logs any 
   expect(errors).not.toHaveBeenCalled();
   // A connection the server closed itself, as at shutdown, is not a client leaving.
   expect((await handle(closed(undefined))).status).toBe(500);
-  expect(errors).toHaveBeenCalledWith("[sync-relay] unhandled error", "AbortError");
+  expect(errors).toHaveBeenCalledWith(
+      "[sync-relay] unhandled error",
+      expect.stringMatching(/^AbortError( at src\/\S+)?$/),
+    );
   errors.mockClear();
   // Only the close itself is quiet: another failure after the client left still logs.
   f.resolveActor.mockRejectedValueOnce(new Error("actor lookup failed"));
   expect((await handle(closed(new ClientClosedRequest()))).status).toBe(500);
-  expect(errors).toHaveBeenCalledWith("[sync-relay] unhandled error", "Error");
+  expect(errors).toHaveBeenCalledWith(
+      "[sync-relay] unhandled error",
+      expect.stringMatching(/^Error( at src\/\S+)?$/),
+    );
 });
 
 it("refuses the owner's phone session on every live-host route, and serves the owner's computer", async () => {
