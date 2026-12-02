@@ -1277,11 +1277,6 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
     automations: props.automations,
     onClose: () => {
       openRecordRead.current?.abort();
-      if (openKeyRef.current !== null) {
-        rememberedFieldLookups.delete(
-          fieldLookupScopeKey(workspaceId, dataset.datasetId, tableId, openKeyRef.current),
-        );
-      }
       setDetails(null);
       setDetailsUnavailable(null);
       setPendingLookup(null);

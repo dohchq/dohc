@@ -3009,6 +3009,142 @@ describe("relation label resolution through connected resolver", () => {
     );
     expect(memberReads).toEqual([{ limit: 100 }, { limit: 20, search: "Al" }]);
   });
+
+  it("resolves fractional unique number relations on non-primary fields and still rejects fractional primary keys", async () => {
+    const releasesTableId = id(201);
+    const pkId = id(202);
+    const versionId = id(203);
+    const labelId = id(204);
+    const baseByVersionFieldId = id(205);
+    const baseByPkFieldId = id(206);
+    const readReleasesOpId = id(207);
+    const fractionalDataset: DatasetDescription = {
+      datasetId: id(1),
+      name: "Versions",
+      revision: 1,
+      revisionSha256: "b".repeat(64),
+      tables: [
+        {
+          tableId: releasesTableId,
+          name: "Releases",
+          primaryKeyFieldId: pkId,
+          fields: [
+            { fieldId: pkId, name: "ID", type: "number", required: true, unique: true },
+            { fieldId: versionId, name: "Version", type: "number", required: true, unique: true },
+            { fieldId: labelId, name: "Label", type: "text", required: true, unique: false },
+            {
+              fieldId: baseByVersionFieldId,
+              name: "Base version",
+              type: "relation",
+              required: false,
+              unique: false,
+              relation: {
+                datasetId: id(1),
+                tableId: releasesTableId,
+                fieldId: versionId,
+                many: false,
+              },
+            },
+            {
+              fieldId: baseByPkFieldId,
+              name: "Base record",
+              type: "relation",
+              required: false,
+              unique: false,
+              relation: {
+                datasetId: id(1),
+                tableId: releasesTableId,
+                fieldId: pkId,
+                many: false,
+              },
+            },
+          ],
+        },
+      ],
+      operations: [
+        {
+          operationId: readReleasesOpId,
+          name: "listReleases",
+          label: "List releases",
+          tableId: releasesTableId,
+          kind: "read",
+          access: "owner",
+          readOnly: true,
+          fieldIds: [pkId, versionId, labelId, baseByVersionFieldId, baseByPkFieldId],
+        },
+      ],
+    };
+    let returnFractionalPk = false;
+    backend.dataset.mockImplementation(async (input: { action: string }) => {
+      if (input.action === "describe") return { kind: "description", dataset: fractionalDataset };
+      if (input.action === "invoke") {
+        return {
+          kind: "invoked",
+          result: {
+            rows: [
+              {
+                id: 50,
+                version: 1,
+                values: {
+                  [pkId]: returnFractionalPk ? 1.5 : 50,
+                  [versionId]: 1.5,
+                  [labelId]: "Milestone 1.5",
+                  [baseByVersionFieldId]: null,
+                  [baseByPkFieldId]: null,
+                },
+              },
+            ],
+            nextCursor: null,
+          },
+          revision: 1,
+          replayed: false,
+        };
+      }
+      return { kind: "grant-updated" };
+    });
+    render(
+      <ConnectedTransactionalCollection
+        workspaceId="workspace-a"
+        datasetPath="data/dataset.json"
+        tableId={releasesTableId}
+        onError={vi.fn()}
+        onNotice={vi.fn()}
+        onFormCreated={vi.fn()}
+        onOpenFile={vi.fn()}
+        onOpenScheduleSettings={vi.fn()}
+      />,
+    );
+    await screen.findByLabelText("Collection view state");
+    const nonPk = await pageResolveRelation.current!(
+      {
+        workspaceId: "workspace-a",
+        datasetId: id(1),
+        revision: 1,
+        revisionSha256: "b".repeat(64),
+        fieldId: baseByVersionFieldId,
+        search: "",
+        limit: 100,
+      },
+      new AbortController().signal,
+    );
+    expect(nonPk.options).toEqual([{ value: 1.5, label: "Milestone 1.5" }]);
+
+    returnFractionalPk = true;
+    await expect(
+      pageResolveRelation.current!(
+        {
+          workspaceId: "workspace-a",
+          datasetId: id(1),
+          revision: 1,
+          revisionSha256: "b".repeat(64),
+          fieldId: baseByPkFieldId,
+          search: "",
+          limit: 100,
+        },
+        new AbortController().signal,
+      ),
+    ).rejects.toThrow("The related Collection returned an invalid identity.");
+  });
 });
 
 describe("who approved a Collection's rules", () => {

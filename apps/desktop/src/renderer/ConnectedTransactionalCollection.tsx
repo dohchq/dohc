@@ -901,13 +901,16 @@ function ScopedCollection({
                 field.fieldId !== relation.fieldId &&
                 field.type === "text",
             );
+            const isPrimaryKey = relation.fieldId === target.primaryKeyFieldId;
             return {
               options: page.rows.map((row) => {
                 const value = row.values[relation.fieldId];
                 if (
                   !(
                     typeof value === "string" ||
-                    (typeof value === "number" && Number.isSafeInteger(value))
+                    (typeof value === "number" &&
+                      Number.isFinite(value) &&
+                      (!isPrimaryKey || Number.isSafeInteger(value)))
                   )
                 )
                   throw Error("The related Collection returned an invalid identity.");

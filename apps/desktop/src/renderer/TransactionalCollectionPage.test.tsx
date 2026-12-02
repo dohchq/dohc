@@ -5864,12 +5864,12 @@ describe("what a change that did not save leaves for the person", () => {
         lookup: { kind: "field", fieldId: id(11), value: "T-OFFPAGE" },
       });
     });
-    await new Promise((resolve) => setTimeout(resolve, 10));
     expect(screen.getByTestId("collection-record-panel").getAttribute("aria-label")).toBe(
       "Ship peeks",
     );
 
-    // Tab switch remount: off-page non-PK record 99 stays readable after unmount + remount with initialOpenRecord="99".
+    // Tab switch remount + Split right: closing the record panel in one split copy must not wipe the
+    // remembered non-PK lookup for a surviving copy that later remounts with initialOpenRecord="99".
     clearRememberedFieldLookupsForTests();
     fireEvent.click(screen.getAllByRole("link", { name: "Open T-OFFPAGE" })[0]!);
     await waitFor(() =>
@@ -5877,6 +5877,19 @@ describe("what a change that did not save leaves for the person", () => {
         "Epic Spec",
       ),
     );
+    const secondCopy = render(<TransactionalCollectionPage {...props} initialOpenRecord="99" />);
+    await waitFor(() =>
+      expect(
+        within(secondCopy.container)
+          .getByTestId("collection-record-panel")
+          .getAttribute("aria-label"),
+      ).toBe("Epic Spec"),
+    );
+    fireEvent.click(within(secondCopy.container).getByRole("button", { name: "Close record" }));
+    await waitFor(() =>
+      expect(within(secondCopy.container).queryByTestId("collection-record-panel")).toBeNull(),
+    );
+    secondCopy.unmount();
     unmount();
     const restored = render(<TransactionalCollectionPage {...props} initialOpenRecord="99" />);
     await waitFor(() =>
@@ -5967,7 +5980,6 @@ describe("what a change that did not save leaves for the person", () => {
         lookup: { kind: "key", recordKey: "2" },
       });
     });
-    await new Promise((resolve) => setTimeout(resolve, 20));
     const leftGroup = view.container.querySelector<HTMLElement>('[data-editor-group-id="left"]')!;
     expect(within(leftGroup).queryByTestId("collection-record-panel")).toBeNull();
 
