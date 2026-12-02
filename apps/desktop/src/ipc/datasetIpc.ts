@@ -87,6 +87,20 @@ type Operation<W extends Workspace> = {
 };
 
 // Why this computer can't list the Collections, or null for any other error.
+export function tablesWithoutReadWarnings(definition: DatasetDefinition): { warnings?: string[] } {
+  const warnings = definition.tables
+    .filter(
+      (table) =>
+        !definition.operations.some(
+          (operation) => operation.tableId === table.tableId && operation.kind === "read",
+        ),
+    )
+    .map(
+      (table) =>
+        `The table "${table.name}" has no read operation, so dohc can't open it as a table. Add a "read" operation for it that takes and returns the generated read shape.`,
+    );
+  return warnings.length > 0 ? { warnings } : {};
+}
 function listRefusalOf(error: unknown): DatasetListRefusal | null {
   if (!(error instanceof CollectionsRefusalError)) return null;
   const { refusal, message: words } = error;
@@ -813,6 +827,7 @@ export function createDatasetHandler<
               ...(await discoverBoundApps(prepared.revision.datasetId, prepared.revision, {
                 previousRevision: prepared.previousRevision,
               })),
+              ...tablesWithoutReadWarnings(prepared.revision.definition),
             }),
           });
           const textsAt = async (paths: string[]) => {
@@ -1584,7 +1599,11 @@ export function createDatasetHandler<
               approvalAgent,
             });
             current();
-            return { kind: "approved" as const, revision: approved };
+            return {
+              kind: "approved" as const,
+              revision: approved,
+              ...tablesWithoutReadWarnings(approved.definition),
+            };
           }
           const host = await localHost();
           if (input.action === "approve") {
@@ -1596,7 +1615,11 @@ export function createDatasetHandler<
               }),
             );
             current();
-            return { kind: "approved" as const, revision };
+            return {
+              kind: "approved" as const,
+              revision,
+              ...tablesWithoutReadWarnings(revision.definition),
+            };
           }
           let descriptorPath: string;
           let expectedRevision: string | undefined;
@@ -1626,7 +1649,13 @@ export function createDatasetHandler<
           });
           current();
           if (input.action === "prepare")
-            return { kind: "prepared" as const, ...DatasetPreparation.parse(prepared) };
+            return {
+              kind: "prepared" as const,
+              ...DatasetPreparation.parse({
+                ...prepared,
+                ...tablesWithoutReadWarnings(prepared.revision.definition),
+              }),
+            };
           if (prepared.revision.revisionSha256 !== expectedRevision) {
             host.discard(prepared.preparationId);
             throw new Error(
@@ -1643,7 +1672,11 @@ export function createDatasetHandler<
             }),
           );
           current();
-          return { kind: "approved" as const, revision };
+          return {
+            kind: "approved" as const,
+            revision,
+            ...tablesWithoutReadWarnings(revision.definition),
+          };
         },
       );
     } catch (error) {

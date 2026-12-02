@@ -181,6 +181,7 @@ export interface TransactionalCollectionPageProps extends CollectionResources, R
   /** Rises when records changed outside this page, as an automation changes them; the page reads them again in place. */
   recordsChanged?: number;
   workspaceId: string;
+  owner?: boolean;
   dataset: TransactionalDatasetDescription;
   tableId: string;
   datasetPath?: string;
@@ -2234,7 +2235,9 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
   if (!table || !read)
     return (
       <section aria-label="Collection" className="p-4 text-sm text-muted">
-        This Collection is unavailable. Ask its owner for access.
+        {table && props.owner
+          ? "This table has no table view yet. Ask the agent that built this Collection to add a read operation for it."
+          : "This Collection is unavailable. Ask its owner for access."}
       </section>
     );
   // Why the panel's new record can't be made, or why its buttons wait, over them.

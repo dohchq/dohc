@@ -591,6 +591,25 @@ describe("a Data Collection's table", () => {
     expect(within(openPanel()).queryByRole("button", { name: "Record actions" })).toBeNull();
   });
 
+  it("tells the owner a table without a read has no table view, and anyone else to ask for access", () => {
+    const actionsOnly = {
+      ...dataset(),
+      operations: dataset().operations.filter((operation) => operation.kind !== "read"),
+    };
+    const owner = setup({ owner: true, dataset: actionsOnly });
+    screen.getByText(
+      /This table has no table view yet\. Ask the agent that built this Collection to add a read operation for it\./,
+    );
+    expect(screen.queryByText(/Ask its owner for access/)).toBeNull();
+    expect(owner.invoke).not.toHaveBeenCalled();
+    cleanup();
+    setup({ dataset: actionsOnly });
+    screen.getByText("This Collection is unavailable. Ask its owner for access.");
+    cleanup();
+    setup({ owner: true, tableId: id(99) });
+    screen.getByText("This Collection is unavailable. Ask its owner for access.");
+  });
+
   it("pages 50 records at a time with Previous and Next, outside the table", async () => {
     const invoke = vi.fn(
       async (request: TransactionalInvoke): Promise<{ result: AppBackendJson }> => ({

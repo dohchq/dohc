@@ -735,8 +735,14 @@ export const DatasetRequest = z.discriminatedUnion("action", DATASET_REQUEST_OPT
       : undefined,
 });
 export type DatasetRequest = z.infer<typeof DatasetRequest>;
+const preparationWarnings = z.array(z.string().min(1).max(512)).max(64).optional();
 export const DatasetPreparation = z
-  .object({ preparationId: identity, revision, sourceDigest: sha256 })
+  .object({
+    preparationId: identity,
+    revision,
+    sourceDigest: sha256,
+    warnings: preparationWarnings,
+  })
   .strict();
 export type DatasetPreparation = z.infer<typeof DatasetPreparation>;
 export const DatasetBoundApp = z
@@ -774,6 +780,7 @@ export const DatasetMigrationPreparation = z
     expiresAtMs: z.number().int().positive(),
     boundApps: z.array(DatasetBoundApp).max(100).optional(),
     boundAppsIncomplete: z.literal(true).optional(),
+    warnings: preparationWarnings,
   })
   .strict();
 export type DatasetMigrationPreparation = z.infer<typeof DatasetMigrationPreparation>;
@@ -1087,7 +1094,7 @@ export const DatasetResult = z.discriminatedUnion("kind", [
     })
     .strict(),
   DatasetPreparation.extend({ kind: z.literal("prepared") }).strict(),
-  z.object({ kind: z.literal("approved"), revision }).strict(),
+  z.object({ kind: z.literal("approved"), revision, warnings: preparationWarnings }).strict(),
   DatasetInvocationResult.safeExtend({
     kind: z.literal("invoked"),
     place: DatasetPlace.optional(),

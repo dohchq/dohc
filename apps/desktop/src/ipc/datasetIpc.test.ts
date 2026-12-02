@@ -2039,6 +2039,57 @@ it("reads who approved a Collection's rules, and lets only its Owner confirm the
   expect(localHost).not.toHaveBeenCalled();
 });
 
+it("warns, without refusing, when a created Collection has a table no read operation covers", async () => {
+  const activate = vi.fn(async ({ revision }: { revision: DatasetRevision }) => revision);
+  const named = { governance: () => ({ workspaceId: "owner-workspace", data: { activate } }) };
+  const f = fixture(
+    undefined,
+    named as unknown as NamedDatasetData,
+    undefined,
+    undefined,
+    undefined,
+    {
+      writeSharedSources: vi.fn(async () => undefined),
+    },
+  );
+  f.workspace.shareView = { shareId: "s" };
+  const definition = {
+    ...f.revision.definition,
+    datasetId: "00000000-0000-4000-8000-000000000043",
+  };
+  const created = await f.handler("cli", {
+    workspaceId: "workspace",
+    action: "create",
+    definition,
+  });
+  expect(DatasetResult.parse(created)).toMatchObject({
+    kind: "approved",
+    warnings: [
+      `The table "Responses" has no read operation, so dohc can't open it as a table. Add a "read" operation for it that takes and returns the generated read shape.`,
+    ],
+  });
+  const table = definition.tables[0]!;
+  const withRead = {
+    ...definition,
+    operations: [
+      ...definition.operations,
+      {
+        operationId: "00000000-0000-4000-8000-000000000044",
+        name: "list",
+        label: "Read",
+        tableId: table.tableId,
+        kind: "read" as const,
+        access: "owner" as const,
+        readOnly: true,
+        fieldIds: table.fields.map((field) => field.fieldId),
+      },
+    ],
+  };
+  expect(
+    await f.handler("cli", { workspaceId: "workspace", action: "create", definition: withRead }),
+  ).not.toHaveProperty("warnings");
+});
+
 it("creates an Admin's Collection on the joined workspace's server from the rule files it sends", async () => {
   const activate = vi.fn(async ({ revision }: { revision: DatasetRevision }) => revision);
   const localHost = vi.fn(async (): Promise<LocalDatasetHost> => {
