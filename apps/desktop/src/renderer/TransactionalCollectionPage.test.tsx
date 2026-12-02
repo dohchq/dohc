@@ -6173,4 +6173,85 @@ describe("what a change that did not save leaves for the person", () => {
       "New record",
     );
   });
+
+  it("refuses a narrower ID-only fallback read operation that omits displayed panel fields", async () => {
+    clearTransactionalRecordFocus();
+    clearRememberedFieldLookupsForTests();
+    const narrowFallbackDataset: TransactionalDatasetDescription = {
+      datasetId: id(1),
+      name: "Notes",
+      revision: 1,
+      revisionSha256: "f".repeat(64),
+      tables: [
+        {
+          tableId: id(2),
+          name: "Notes",
+          primaryKeyFieldId: id(10),
+          fields: [
+            { fieldId: id(10), name: "ID", type: "number", required: true, unique: true },
+            { fieldId: id(11), name: "Name", type: "text", required: true, unique: false },
+            { fieldId: id(12), name: "Notes", type: "text", required: false, unique: false },
+          ],
+        },
+      ],
+      operations: [
+        {
+          operationId: id(30),
+          name: "listDisplay",
+          label: "List display",
+          tableId: id(2),
+          kind: "read",
+          access: "owner",
+          readOnly: true,
+          fieldIds: [id(11), id(12)],
+        },
+        {
+          operationId: id(31),
+          name: "listIdsOnly",
+          label: "List IDs only",
+          tableId: id(2),
+          kind: "read",
+          access: "owner",
+          readOnly: true,
+          fieldIds: [id(10)],
+        },
+      ],
+    };
+    const invoke = vi.fn(async (req: TransactionalInvoke) => {
+      if (req.operationId === id(31)) {
+        return {
+          result: { rows: [{ id: 99, version: 1, values: { [id(10)]: 99 } }], nextCursor: null },
+        };
+      }
+      return {
+        result: {
+          rows: [{ id: 1, version: 1, values: { [id(11)]: "Page note", [id(12)]: "Visible" } }],
+          nextCursor: null,
+        },
+      };
+    });
+
+    render(
+      <TransactionalCollectionPage
+        workspaceId="workspace-narrow"
+        dataset={narrowFallbackDataset}
+        tableId={id(2)}
+        datasetPath="Notes/dataset.json"
+        initialOpenRecord="99"
+        invoke={invoke}
+        onError={vi.fn()}
+      />,
+    );
+    await screen.findByText("Page note");
+    const panel = await screen.findByTestId("collection-record-panel");
+    await waitFor(() =>
+      expect(panel.textContent).toContain(
+        "This record is no longer in this view. Close it, then search for it.",
+      ),
+    );
+    expect(invoke).not.toHaveBeenCalledWith(
+      expect.objectContaining({ operationId: id(31) }),
+      expect.anything(),
+    );
+  });
 });

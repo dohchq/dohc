@@ -21,7 +21,11 @@ import {
   requestTransactionalRecordFocus,
 } from "../collections/transactionalRecordFocus";
 import { basenameOf, dirnameOf } from "../path";
-import { parsePage, transactionalDescription } from "../transactionalCollectionModel";
+import {
+  isGeneratedRecordIdField,
+  parsePage,
+  transactionalDescription,
+} from "../transactionalCollectionModel";
 import { KindGlyph, ObjectGlyph, type ObjectKind } from "../ui/KindGlyph";
 import { PeekCard } from "../ui/PeekCard";
 import { Ref } from "../ui/Ref";
@@ -345,7 +349,9 @@ function WorkRefPeekBody(props: {
         const pk = table.primaryKeyFieldId;
         const readOp = (pk ? reads.find((op) => op.fieldIds.includes(pk)) : undefined) ?? reads[0];
         if (!readOp) return { status: "unavailable" };
-        const visibleFields = table.fields.filter((f) => readOp.fieldIds.includes(f.fieldId));
+        const visibleFields = table.fields.filter(
+          (f) => readOp.fieldIds.includes(f.fieldId) && !isGeneratedRecordIdField(f),
+        );
         const folder = dirnameOf(datasetPath);
         if (recordKey === undefined) {
           return {

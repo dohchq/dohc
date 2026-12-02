@@ -8,6 +8,7 @@ import { stripMarkdown } from "../markdown/stripMarkdown";
 import { basenameOf, dirnameOf, sharedNameFolders } from "../path";
 import {
   display,
+  isGeneratedRecordIdField,
   type TransactionalField,
   type TransactionalRow,
 } from "../transactionalCollectionModel";
@@ -171,14 +172,16 @@ export function summarizeTransactionalRecord(
   visibleFields: readonly TransactionalField[],
   row: TransactionalRow,
 ): { name: string; fields: PeekFieldRow[] } {
-  const nameFieldId = visibleFields.find(
+  const nonGenerated = visibleFields.filter((field) => !isGeneratedRecordIdField(field));
+  const summaryFields = nonGenerated.length > 0 ? nonGenerated : visibleFields;
+  const nameFieldId = summaryFields.find(
     (f) =>
       f.type === "text" &&
       typeof row.values[f.fieldId] === "string" &&
       String(row.values[f.fieldId]).trim() !== "",
   )?.fieldId;
   const rows: PeekFieldRow[] = [];
-  for (const field of visibleFields) {
+  for (const field of summaryFields) {
     if (rows.length >= MAX_SUMMARY_FIELDS) break;
     if (field.fieldId === nameFieldId || field.type === "attachment" || field.type === "relation")
       continue;
@@ -194,7 +197,7 @@ export function summarizeTransactionalRecord(
         : null);
     if (formatted) rows.push({ label: field.name, value: formatted });
   }
-  return { name: recordName(row, visibleFields), fields: rows };
+  return { name: recordName(row, summaryFields), fields: rows };
 }
 
 export function formatDeclaredCollections(declared?: {

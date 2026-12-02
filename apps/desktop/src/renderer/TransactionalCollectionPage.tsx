@@ -1158,7 +1158,11 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
         : read.fieldIds.includes(fieldId)
           ? read
           : operations.find(
-              (op) => op.kind === "read" && op.readOnly && op.fieldIds.includes(fieldId),
+              (op) =>
+                op.kind === "read" &&
+                op.readOnly &&
+                op.fieldIds.includes(fieldId) &&
+                fields.every((field) => op.fieldIds.includes(field.fieldId)),
             );
     const resolvingField = key.startsWith(FIELD_LOOKUP_PREFIX) && lookup?.kind === "field";
     let filterFieldId: string | undefined;
@@ -2065,8 +2069,9 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
         targetTable,
         targetFieldId: relation.fieldId,
         targetRead,
-        visibleFields: targetTable.fields.filter((candidate) =>
-          targetRead.fieldIds.includes(candidate.fieldId),
+        visibleFields: targetTable.fields.filter(
+          (candidate) =>
+            targetRead.fieldIds.includes(candidate.fieldId) && !isGeneratedRecordIdField(candidate),
         ),
       });
     }
