@@ -23,8 +23,12 @@ import type {
   OwnerAppPublicationResult,
 } from "../ipc/ownerAppPublicationContract";
 import { deferred } from "../testing/deferred";
-import { AppReviewCollectionContext, type AppReviewReturn } from "./appReviewCollectionContext";
-import { OwnerAppPublication as Control, appLinkUrl } from "./OwnerAppPublication";
+import type { AppReviewCollectionTarget } from "./appReviewCollectionContext";
+import {
+  OwnerAppPublication as Control,
+  OwnerAppReviewDialog,
+  appLinkUrl,
+} from "./OwnerAppPublication";
 import { formatDayClock } from "./time";
 import { WorkspaceSessionProvider } from "./workspace/workspaceSession";
 
@@ -2624,24 +2628,45 @@ describe("appLinkUrl and Copy app link", () => {
         ? { kind: "listed", publications: [datasetRow], nextCursor: null }
         : answer(request),
     );
-    let capturedReturn: AppReviewReturn | null = null;
-    const openCollection = vi.fn(
-      (
-        target: { datasetPath: string; tableId: string },
-        review: Omit<AppReviewReturn, "datasetPath">,
-      ) => {
-        capturedReturn = { ...review, datasetPath: target.datasetPath };
-        return true;
-      },
-    );
-    const clearReturn = vi.fn();
+    const openCollection = vi.fn((_target: AppReviewCollectionTarget) => true);
+
+    function HostedReview() {
+      const [open, setOpen] = useState(false);
+      const [paused, setPaused] = useState(false);
+      return (
+        <>
+          <button type="button" onClick={() => setOpen(true)}>
+            Review app
+          </button>
+          {paused ? (
+            <button type="button" onClick={() => setPaused(false)}>
+              Back to Review app
+            </button>
+          ) : null}
+          {open ? (
+            <OwnerAppReviewDialog
+              workspaceId="ws-trip"
+              appRoot="trip"
+              visible={!paused}
+              onOpenCollection={(target) => {
+                if (openCollection(target)) setPaused(true);
+              }}
+              onClose={() => {
+                setPaused(false);
+                setOpen(false);
+              }}
+              onReopen={() => {
+                setPaused(false);
+                setOpen(true);
+              }}
+            />
+          ) : null}
+        </>
+      );
+    }
 
     try {
-      render(
-        <AppReviewCollectionContext.Provider value={{ openCollection, clearReturn }}>
-          <OwnerAppPublication workspaceId="ws-trip" appRoot="trip" />
-        </AppReviewCollectionContext.Provider>,
-      );
+      render(<HostedReview />);
 
       await user.click(screen.getByRole("button", { name: "Review app" }));
       await screen.findByText("Approved Collection access");
@@ -2653,18 +2678,14 @@ describe("appLinkUrl and Copy app link", () => {
 
       await user.click(door);
       await waitFor(() =>
-        expect(openCollection).toHaveBeenCalledWith(
-          { datasetPath: "data/orders/dataset.json", tableId },
-          expect.objectContaining({
-            workspaceId: "ws-trip",
-            appRoot: "trip",
-            versionId: "main",
-          }),
-        ),
+        expect(openCollection).toHaveBeenCalledWith({
+          datasetPath: "data/orders/dataset.json",
+          tableId,
+        }),
       );
       expect(screen.queryByRole("dialog")).toBeNull();
 
-      act(() => capturedReturn!.onReturn());
+      await user.click(screen.getByRole("button", { name: "Back to Review app" }));
       await screen.findByRole("dialog");
       expect(await screen.findByTestId("app-review-open-collection")).toBeTruthy();
     } finally {
@@ -2714,25 +2735,46 @@ describe("appLinkUrl and Copy app link", () => {
     });
 
     let allowOpen = false;
-    let capturedReturn: AppReviewReturn | null = null;
-    const openCollection = vi.fn(
-      (
-        target: { datasetPath: string; tableId: string },
-        review: Omit<AppReviewReturn, "datasetPath">,
-      ) => {
-        if (!allowOpen) return false;
-        capturedReturn = { ...review, datasetPath: target.datasetPath };
-        return true;
-      },
-    );
+    const openCollection = vi.fn((_target: AppReviewCollectionTarget) => allowOpen);
+
+    function HostedReview() {
+      const [open, setOpen] = useState(false);
+      const [paused, setPaused] = useState(false);
+      return (
+        <>
+          <button type="button" onClick={() => setOpen(true)}>
+            Review app
+          </button>
+          {paused ? (
+            <button type="button" onClick={() => setPaused(false)}>
+              Back to Review app
+            </button>
+          ) : null}
+          {open ? (
+            <OwnerAppReviewDialog
+              workspaceId="ws-trip"
+              appRoot="trip"
+              visible={!paused}
+              onOpenCollection={(target) => {
+                if (openCollection(target)) setPaused(true);
+              }}
+              onClose={() => {
+                setPaused(false);
+                setOpen(false);
+              }}
+              onReopen={() => {
+                setPaused(false);
+                setOpen(true);
+              }}
+            />
+          ) : null}
+        </>
+      );
+    }
 
     api.publishOwnerApp.mockClear();
     try {
-      render(
-        <AppReviewCollectionContext.Provider value={{ openCollection, clearReturn: vi.fn() }}>
-          <OwnerAppPublication workspaceId="ws-trip" appRoot="trip" />
-        </AppReviewCollectionContext.Provider>,
-      );
+      render(<HostedReview />);
 
       await user.click(screen.getByRole("button", { name: "Review app" }));
       await user.selectOptions(
@@ -2756,7 +2798,7 @@ describe("appLinkUrl and Copy app link", () => {
       await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
       expect(api.publishOwnerApp.mock.calls.some(([req]) => req.action === "cancel")).toBe(false);
 
-      act(() => capturedReturn!.onReturn());
+      await user.click(screen.getByRole("button", { name: "Back to Review app" }));
       const resumedCheckbox = await screen.findByRole<HTMLInputElement>("checkbox", {
         name: "Let anyone with the link use listOrders",
       });
@@ -2796,12 +2838,29 @@ describe("appLinkUrl and Copy app link", () => {
     });
     const openCollection = vi.fn(() => true);
 
-    try {
-      render(
-        <AppReviewCollectionContext.Provider value={{ openCollection, clearReturn: vi.fn() }}>
-          <OwnerAppPublication workspaceId="ws-trip" appRoot="trip" />
-        </AppReviewCollectionContext.Provider>,
+    function HostedReview() {
+      const [open, setOpen] = useState(false);
+      return (
+        <>
+          <button type="button" onClick={() => setOpen(true)}>
+            Review app
+          </button>
+          {open ? (
+            <OwnerAppReviewDialog
+              workspaceId="ws-trip"
+              appRoot="trip"
+              visible
+              onOpenCollection={openCollection}
+              onClose={() => setOpen(false)}
+              onReopen={() => setOpen(true)}
+            />
+          ) : null}
+        </>
       );
+    }
+
+    try {
+      render(<HostedReview />);
 
       await user.click(screen.getByRole("button", { name: "Review app" }));
       await user.selectOptions(

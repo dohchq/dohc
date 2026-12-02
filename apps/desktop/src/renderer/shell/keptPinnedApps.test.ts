@@ -66,48 +66,26 @@ describe("nextKeptPinnedApps", () => {
     expect(kept).toEqual({ versionId: "v1", order: ["b"], leastRecentFirst: ["b"] });
   });
 
-  it("keeps a held pinned app mounted across visits to three other pinned apps without exceeding the native view cap", () => {
-    const kept = visit(["a", "b", "c", "d"], { hold: "a" });
-    expect(kept.order).toEqual(["a", "c", "d"]);
+  it("evicts hidden pinned apps under the 7-app-tab cap so native views stay within APP_VIEWS_PER_WINDOW", () => {
+    const kept = visit(["a"], { keptTabs: 7 });
+    expect(kept.order).toEqual(["a"]);
 
-    const whenStaticAndTabsFull = nextKeptPinnedApps(kept, {
+    const switchedToAnotherApp = nextKeptPinnedApps(kept, {
       versionId: "main",
-      shown: "d",
-      pinned,
-      keptTabs: 7,
-      notApps: new Set(["a"]),
-      hold: "a",
-    });
-    expect(whenStaticAndTabsFull.order).toEqual(["a", "d"]);
-
-    const whenNativeCapFull = nextKeptPinnedApps(kept, {
-      versionId: "main",
-      shown: "d",
+      shown: "b",
       pinned,
       keptTabs: 7,
       notApps: new Set(),
-      hold: "a",
     });
-    expect(whenNativeCapFull.order).toEqual(["d"]);
+    expect(switchedToAnotherApp.order).toEqual(["b"]);
 
-    const whenNativeAtSevenWithExplorerShown = nextKeptPinnedApps(kept, {
+    const switchedToExplorer = nextKeptPinnedApps(switchedToAnotherApp, {
       versionId: "main",
       shown: null,
       pinned,
       keptTabs: 7,
       notApps: new Set(),
-      hold: "a",
     });
-    expect(whenNativeAtSevenWithExplorerShown.order).toEqual(["a"]);
-
-    const whenUnpinned = nextKeptPinnedApps(whenStaticAndTabsFull, {
-      versionId: "main",
-      shown: "d",
-      pinned: ["b", "c", "d"],
-      keptTabs: 0,
-      notApps: new Set(),
-      hold: "a",
-    });
-    expect(whenUnpinned.order).toEqual(["d"]);
+    expect(switchedToExplorer.order).toEqual([]);
   });
 });

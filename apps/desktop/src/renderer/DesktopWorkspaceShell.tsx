@@ -358,7 +358,9 @@ import {
   remapOrphanedDraftPaths,
   useOrphanedDraftPaths,
 } from "./orphanedDrafts";
-import { useFocusReturn, useFocusSurface } from "./ui/focusReturn";
+import { focusSurface, useFocusReturn, useFocusSurface } from "./ui/focusReturn";
+import { resumeKeyboardMark } from "./keyboardNavigation";
+import { preloadableLazy } from "./preloadableLazy";
 import { countInput, inputCount } from "./ui/inputCount";
 import { CUSTOMIZE_TARGETS, CustomizeContext, type CustomizePart } from "./settings/customize";
 import { NoticeCenter, type WorkspaceErrorNotice } from "./workbench/NoticeCenter";
@@ -486,8 +488,9 @@ import {
 import type { AboutNotices } from "./workbench/About";
 import {
   AppReviewCollectionContext,
-  type AppReviewCollectionHost,
-  type AppReviewReturn,
+  type AppReviewCollectionTarget,
+  type AppReviewHost,
+  type AppReviewOpenRequest,
 } from "./appReviewCollectionContext";
 import { accessReasonForLane, type AccessContext } from "./workbench/accessReason";
 import type { SharingFocus } from "./workbench/SharingView";
@@ -592,9 +595,52 @@ const EMPTY_SHARE_MOUNTS: NonNullable<Workspace["shareMounts"]> = [];
 const LazyRelayShareDialog = lazy(() =>
   import("./RelayShareDialog").then((mod) => ({ default: mod.RelayShareDialog })),
 );
+const LazyOwnerAppReviewDialog = preloadableLazy(() =>
+  import("./OwnerAppPublication").then((mod) => mod.OwnerAppReviewDialog),
+);
 const LazyRecordHistoryDialog = lazy(() =>
   import("./collections/RecordHistoryDialog").then((mod) => ({ default: mod.RecordHistoryDialog })),
 );
+
+type ActiveAppReview = AppReviewOpenRequest & {
+  instance: number;
+  surface: "tab" | "panel";
+  forMembers: boolean;
+  paused: {
+    datasetPath: string;
+    groupId: string;
+    focusSeq: number;
+  } | null;
+};
+
+type CollectionBackTrailEntry = {
+  recordId: string;
+  trail: readonly CollectionRecordReturn[];
+};
+
+export function pruneCollectionBackTrails(
+  trails: Record<string, CollectionBackTrailEntry>,
+  editorGroups: WorkbenchState["editorGroups"],
+): Record<string, CollectionBackTrailEntry> {
+  const keys = Object.keys(trails);
+  if (keys.length === 0) return trails;
+  const liveKeys = new Set<string>();
+  for (const group of editorGroups) {
+    for (const tab of group.tabs) {
+      const parsed = parseTab(tab.path);
+      if (parsed?.kind === "collection" && parsed.collectionPath !== null) {
+        liveKeys.add(`${group.id}\0${parsed.collectionPath}`);
+      }
+    }
+  }
+  let changed = false;
+  const next: Record<string, CollectionBackTrailEntry> = {};
+  for (const key of keys) {
+    if (liveKeys.has(key)) next[key] = trails[key]!;
+    else changed = true;
+  }
+  return changed ? next : trails;
+}
 const MARKDOWN_PRELOAD_IDLE_DELAY_MS = 150;
 
 // How often an open workspace re-reads the share state only the relay knows:
@@ -972,11 +1018,12 @@ function WorkspaceShell(props: {
   const settlePendingShareOnCloseRef = useRef<
     (statusPromise: Promise<CloudStatusResult | null>) => void
   >(() => undefined);
-  const [appReviewReturn, setAppReviewReturn] = useState<
-    (AppReviewReturn & { surface: "tab" | "panel" }) | null
-  >(null);
-  const appReviewReturnRef = useRef(appReviewReturn);
-  appReviewReturnRef.current = appReviewReturn;
+  const [activeAppReview, setActiveAppReview] = useState<ActiveAppReview | null>(null);
+  const appReviewInstanceRef = useRef(0);
+  const appReviewReturnFocusSeqRef = useRef(0);
+  const handledAppReviewReturnFocusSeqRef = useRef(0);
+  const appReviewReturnButtonRef = useRef<HTMLButtonElement | null>(null);
+  const [localAppApprovals, setLocalAppApprovals] = useState<Readonly<Record<string, number>>>({});
   const [openShare, setOpenShare] = useState<NoticeShare | "blank" | null>(null);
   const openSharePath =
     openShare && openShare !== "blank" ? (openShare.path ?? undefined) : undefined;
@@ -1005,6 +1052,12 @@ function WorkspaceShell(props: {
   );
   // Inline folder creates routed INTO the explorer (palette/menu).
   const [newFolderRequest, setNewFolderRequest] = useState<number | null>(null);
+  const [collectionRecordFocus, setCollectionRecordFocus] = useState<
+    (CollectionRecordFocus & { groupId: string; collectionPath: string }) | null
+  >(null);
+  const [collectionBackTrails, setCollectionBackTrails] = useState<
+    Record<string, CollectionBackTrailEntry>
+  >({});
   const [wb, setWbState] = useState<WorkbenchState>(defaultWorkbenchState);
   // wbRef holds the newest workbench, set with each write rather than after
   // commit. Handlers read it to choose what to act on, and a keydown can
@@ -1013,6 +1066,16 @@ function WorkspaceShell(props: {
   const writeWb = useCallback((next: WorkbenchState) => {
     wbRef.current = next;
     setWbState(next);
+    setCollectionBackTrails((current) => pruneCollectionBackTrails(current, next.editorGroups));
+    setCollectionRecordFocus((current) => {
+      if (!current) return current;
+      const path = collectionTabPath(current.collectionPath);
+      return next.editorGroups.some(
+        (group) => group.id === current.groupId && group.tabs.some((tab) => tab.path === path),
+      )
+        ? current
+        : null;
+    });
   }, []);
 
   // The Cloud and Live documents dialogs open above Settings. Settings asked
@@ -4704,28 +4767,39 @@ function WorkspaceShell(props: {
     (path: string): boolean => openVirtualTab(collectionTabPath(path), true),
     [openVirtualTab],
   );
-  const makeAppReviewCollectionHost = useCallback(
-    (surface: "tab" | "panel"): AppReviewCollectionHost => ({
-      openCollection: (target, review) => {
-        if (
-          !openVirtualTab(transactionalCollectionTabPath(target.datasetPath, target.tableId), true)
-        ) {
-          return false;
-        }
-        const previous = appReviewReturnRef.current;
-        if (
-          previous &&
-          (previous.appRoot !== review.appRoot ||
-            previous.versionId !== review.versionId ||
-            previous.surface !== surface)
-        ) {
-          previous.onDismiss();
-        }
-        setAppReviewReturn({ ...review, datasetPath: target.datasetPath, surface });
-        return true;
+  const makeAppReviewHost = useCallback(
+    (surface: "tab" | "panel"): AppReviewHost => ({
+      openReview: (request) => {
+        void LazyOwnerAppReviewDialog.preload();
+        setActiveAppReview((current) => {
+          const promote = request.forMembers ?? false;
+          if (
+            current &&
+            current.workspaceId === request.workspaceId &&
+            current.versionId === request.versionId &&
+            current.appRoot === request.appRoot &&
+            current.surface === surface &&
+            (!promote || current.forMembers)
+          ) {
+            return {
+              ...current,
+              title: request.title,
+              localApproval: request.localApproval,
+              paused: null,
+            };
+          }
+          appReviewInstanceRef.current += 1;
+          return {
+            ...request,
+            instance: appReviewInstanceRef.current,
+            surface,
+            forMembers: promote,
+            paused: null,
+          };
+        });
       },
-      clearReturn: (appRoot, versionId) => {
-        setAppReviewReturn((current) =>
+      closeReview: (appRoot, versionId) => {
+        setActiveAppReview((current) =>
           current &&
           current.appRoot === appRoot &&
           current.versionId === versionId &&
@@ -4734,16 +4808,42 @@ function WorkspaceShell(props: {
             : current,
         );
       },
+      isReviewOpen: (appRoot, versionId) =>
+        Boolean(
+          activeAppReview &&
+          activeAppReview.workspaceId === workspaceId &&
+          activeAppReview.appRoot === appRoot &&
+          activeAppReview.versionId === versionId &&
+          activeAppReview.surface === surface &&
+          activeAppReview.paused === null,
+        ),
+      localApprovals: (appRoot, versionId) =>
+        localAppApprovals[`${surface}\0${versionId}\0${appRoot}`] ?? 0,
     }),
-    [openVirtualTab],
+    [activeAppReview, localAppApprovals, workspaceId],
   );
-  const appReviewCollectionHost = useMemo(
-    () => makeAppReviewCollectionHost("tab"),
-    [makeAppReviewCollectionHost],
-  );
+  const appReviewCollectionHost = useMemo(() => makeAppReviewHost("tab"), [makeAppReviewHost]);
   const pinnedAppReviewCollectionHost = useMemo(
-    () => makeAppReviewCollectionHost("panel"),
-    [makeAppReviewCollectionHost],
+    () => makeAppReviewHost("panel"),
+    [makeAppReviewHost],
+  );
+  const pauseActiveAppReviewForCollection = useCallback(
+    (target: AppReviewCollectionTarget) => {
+      if (
+        !openVirtualTab(transactionalCollectionTabPath(target.datasetPath, target.tableId), true)
+      ) {
+        return;
+      }
+      const groupId = wbRef.current.activeEditorGroup;
+      appReviewReturnFocusSeqRef.current += 1;
+      const focusSeq = appReviewReturnFocusSeqRef.current;
+      setActiveAppReview((current) =>
+        current
+          ? { ...current, paused: { datasetPath: target.datasetPath, groupId, focusSeq } }
+          : current,
+      );
+    },
+    [openVirtualTab],
   );
   // Open automation, from a notice: the automation's Collection opens with
   // the ⚡ panel on its runs, at the run it names, or on its switch when it
@@ -5060,12 +5160,6 @@ function WorkspaceShell(props: {
     for (const path of openedFromOs) openFile(path);
   }, [openFile, openedFromOs, workspaceIsReady]);
   const clearAutomationFocus = useCallback(() => setAutomationFocus(null), []);
-  const [collectionRecordFocus, setCollectionRecordFocus] = useState<
-    (CollectionRecordFocus & { groupId: string; collectionPath: string }) | null
-  >(null);
-  const [collectionBackTrails, setCollectionBackTrails] = useState<
-    Record<string, { recordId: string; trail: readonly CollectionRecordReturn[] }>
-  >({});
   const collectionRecordFocusSeq = useRef(0);
   useEffect(() => {
     setCollectionRecordFocus(null);
@@ -8629,7 +8723,8 @@ function WorkspaceShell(props: {
   useEffect(() => {
     setStoreDetailsOpen(false);
     cancelPendingShare();
-    setAppReviewReturn(null);
+    setActiveAppReview(null);
+    setLocalAppApprovals({});
   }, [cancelPendingShare, workspaceId]);
   // A stopped workspace or a failed open shows in place of the opening cover.
   openingCoverShown.current =
@@ -8658,7 +8753,7 @@ function WorkspaceShell(props: {
     setPaletteOpen(false);
     setShareTarget(null);
     cancelPendingShare();
-    setAppReviewReturn(null);
+    setActiveAppReview(null);
     setOpenShare(null);
     setLiveDocumentsWorkspaceId(null);
   }, [cancelPendingShare, workspaceStopped]);
@@ -8765,6 +8860,7 @@ function WorkspaceShell(props: {
     const owner = workspaceId;
     const target = pending.target;
     const token = ++pendingShareTokenRef.current;
+    pendingShareResumeRef.current = null;
     setPendingShareResume(null);
     if (workspaceStoppedRef.current || isShareView) return;
     void statusPromise.then((status) => {
@@ -8801,6 +8897,7 @@ function WorkspaceShell(props: {
       return;
     const token = ++pendingShareTokenRef.current;
     const target = pendingShareResume.target;
+    pendingShareResumeRef.current = null;
     setPendingShareResume(null);
     setCloudOpen(false);
     setCloudRetryServerUrl("");
@@ -9281,21 +9378,73 @@ function WorkspaceShell(props: {
       ),
     [],
   );
-  const pausedPinnedApp =
-    appReviewReturn &&
-    appReviewReturn.surface === "panel" &&
-    appReviewReturn.workspaceId === workspaceId &&
-    appReviewReturn.versionId === (versionPreview?.id ?? "main")
-      ? appReviewReturn.appRoot
-      : null;
+  const currentVersionId = versionPreview?.id ?? "main";
+  const activeAppReviewValid = Boolean(
+    activeAppReview &&
+    activeAppReview.workspaceId === workspaceId &&
+    activeAppReview.versionId === currentVersionId &&
+    !versionPending &&
+    !shareView &&
+    !workspaceStopped &&
+    (activeAppReview.surface === "panel"
+      ? pinnedRoots.includes(activeAppReview.appRoot) &&
+        (activeAppReview.paused !== null ||
+          (wb.sidebarVisible && selectedAppRoot === activeAppReview.appRoot))
+      : allTabs(wb).some((entry) => entry.path === siteTabPath(activeAppReview.appRoot)) &&
+        (activeAppReview.paused !== null ||
+          wb.editorGroups.some(
+            (group) => group.activeTab === siteTabPath(activeAppReview.appRoot),
+          ))),
+  );
+  useEffect(() => {
+    if (activeAppReview && !activeAppReviewValid) {
+      setActiveAppReview(null);
+    }
+  }, [activeAppReview, activeAppReviewValid]);
+  const pausedAppReview = activeAppReviewValid ? (activeAppReview?.paused ?? null) : null;
+  useLayoutEffect(() => {
+    if (!pausedAppReview) return;
+    if (handledAppReviewReturnFocusSeqRef.current === pausedAppReview.focusSeq) return;
+    const button = appReviewReturnButtonRef.current;
+    if (!button) return;
+    handledAppReviewReturnFocusSeqRef.current = pausedAppReview.focusSeq;
+    focusSurface(button);
+    resumeKeyboardMark();
+  }, [pausedAppReview, wb.editorGroups]);
+  const reopenAppReview = useCallback(
+    (review: ActiveAppReview) => {
+      if (
+        workspaceIdRef.current !== review.workspaceId ||
+        workspaceStoppedRef.current ||
+        isShareView
+      ) {
+        return;
+      }
+      if (review.surface === "panel") {
+        if (!pinnedRoots.includes(review.appRoot)) return;
+        mutateWb((state) => showView(state, appViewId(review.appRoot)));
+      } else {
+        const path = siteTabPath(review.appRoot);
+        if (!allTabs(wbRef.current).some((entry) => entry.path === path)) return;
+        openVirtualTab(path, false, openTabOnce);
+      }
+      setActiveAppReview((current) => {
+        if (current && current.instance === review.instance) {
+          return { ...current, paused: null };
+        }
+        appReviewInstanceRef.current += 1;
+        return { ...review, instance: appReviewInstanceRef.current, paused: null };
+      });
+    },
+    [isShareView, mutateWb, openVirtualTab, pinnedRoots],
+  );
   const keptPinned = useRef<KeptPinnedApps>({ versionId: "main", order: [], leastRecentFirst: [] });
   keptPinned.current = nextKeptPinnedApps(keptPinned.current, {
-    versionId: versionPreview?.id ?? "main",
+    versionId: currentVersionId,
     shown: wb.sidebarVisible ? selectedAppRoot : null,
     pinned: pinnedRoots,
     keptTabs: keptApps.length,
     notApps: new Set([...pinnedAppRuns].filter(([, runs]) => !runs).map(([root]) => root)),
-    hold: pausedPinnedApp,
   });
   const keptPinnedApps = keptPinned.current.order;
   useEffect(() => {
@@ -10276,9 +10425,9 @@ function WorkspaceShell(props: {
                                                 case "transactionalCollection":
                                                   return (
                                                     <div className="flex min-h-0 flex-1 flex-col">
-                                                      {appReviewReturn &&
-                                                      appReviewReturn.workspaceId === workspaceId &&
-                                                      appReviewReturn.datasetPath ===
+                                                      {activeAppReviewValid &&
+                                                      activeAppReview?.paused &&
+                                                      activeAppReview.paused.datasetPath ===
                                                         groupTab.datasetPath ? (
                                                         <div
                                                           data-testid="app-review-return-bar"
@@ -10291,15 +10440,20 @@ function WorkspaceShell(props: {
                                                               className="shrink-0"
                                                             />
                                                             <span className="truncate">
-                                                              Reviewing {appReviewReturn.title}
+                                                              Reviewing {activeAppReview.title}
                                                             </span>
                                                           </span>
                                                           <SecondaryButton
+                                                            ref={
+                                                              editorGroup.id ===
+                                                              activeAppReview.paused.groupId
+                                                                ? appReviewReturnButtonRef
+                                                                : undefined
+                                                            }
                                                             size="compact"
                                                             data-testid="app-review-return-button"
                                                             onClick={() => {
-                                                              const target = appReviewReturn;
-                                                              setAppReviewReturn(null);
+                                                              const target = activeAppReview;
                                                               if (target.surface === "panel") {
                                                                 if (
                                                                   pinnedRoots.includes(
@@ -10326,7 +10480,12 @@ function WorkspaceShell(props: {
                                                                   openTabOnce,
                                                                 );
                                                               }
-                                                              target.onReturn();
+                                                              setActiveAppReview((current) =>
+                                                                current &&
+                                                                current.instance === target.instance
+                                                                  ? { ...current, paused: null }
+                                                                  : current,
+                                                              );
                                                             }}
                                                           >
                                                             Back to Review app
@@ -11528,11 +11687,17 @@ function WorkspaceShell(props: {
                               onConnected={() => {
                                 setCloudOpen(false);
                                 setCloudRetryServerUrl("");
-                                void refreshCloudStatus();
+                                const statusPromise = refreshCloudStatus();
                                 // A renewed sign-in resumes sync by itself: nothing in Settings
                                 // is left to do.
-                                if (cloudRenew) setCloudRenew(false);
-                                else openSettings("cloud");
+                                if (cloudRenew) {
+                                  setCloudRenew(false);
+                                  if (settingsSection !== "cloud") {
+                                    settlePendingShareOnCloseRef.current(statusPromise);
+                                  }
+                                } else {
+                                  openSettings("cloud");
+                                }
                               }}
                               onConnectionError={
                                 cloudRenew ? reportRenewalError : reportConnectionError
@@ -11600,6 +11765,36 @@ function WorkspaceShell(props: {
                               />
                             </Suspense>
                           </Overlay>
+                        ) : null}
+                        {activeAppReviewValid && activeAppReview ? (
+                          <Suspense fallback={null}>
+                            <LazyOwnerAppReviewDialog
+                              key={`${activeAppReview.workspaceId}\0${activeAppReview.versionId}\0${activeAppReview.surface}\0${activeAppReview.appRoot}\0${activeAppReview.instance}`}
+                              workspaceId={workspaceId}
+                              appRoot={activeAppReview.appRoot}
+                              version={versionPreview}
+                              title={activeAppReview.title}
+                              localApproval={activeAppReview.localApproval}
+                              forMembers={activeAppReview.forMembers}
+                              visible={activeAppReview.paused === null}
+                              reportError={reportShellError}
+                              access={appAccess}
+                              onLocalChange={() => {
+                                const approvalKey = `${activeAppReview.surface}\0${activeAppReview.versionId}\0${activeAppReview.appRoot}`;
+                                setLocalAppApprovals((current) => ({
+                                  ...current,
+                                  [approvalKey]: (current[approvalKey] ?? 0) + 1,
+                                }));
+                              }}
+                              onCollectionsChange={() => {
+                                void refreshCollections();
+                                retryCollectionsList();
+                              }}
+                              onOpenCollection={pauseActiveAppReviewForCollection}
+                              onClose={() => setActiveAppReview(null)}
+                              onReopen={() => reopenAppReview(activeAppReview)}
+                            />
+                          </Suspense>
                         ) : null}
                         {handoffStatus.status !== "idle" ? (
                           <Overlay onClose={leaveHandoff}>

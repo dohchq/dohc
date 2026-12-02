@@ -28,6 +28,16 @@ export function useCloudPresence(
   const [presenceClientId] = useState(() => crypto.randomUUID());
 
   const cloudStatusToken = useRef(0);
+  const pendingRefresh = useRef<{
+    promise: Promise<CloudStatusResult | null>;
+    resolve: (status: CloudStatusResult | null) => void;
+  } | null>(null);
+  const settlePendingRefresh = useCallback((status: CloudStatusResult | null) => {
+    const pending = pendingRefresh.current;
+    if (!pending) return;
+    pendingRefresh.current = null;
+    pending.resolve(status);
+  }, []);
   // A workspace still taking in files is busy, not unreadable: its refusal
   // keeps the last status, and the next workspace activity reads again. An
   // activity that arrived while the refused read was out reads again at once.
@@ -35,31 +45,47 @@ export function useCloudPresence(
   const activityCount = useRef(0);
   const refreshCloudStatus = useCallback((): Promise<CloudStatusResult | null> => {
     const token = ++cloudStatusToken.current;
-    if (!workspaceIsReady) return Promise.resolve(null);
+    if (!workspaceIsReady) {
+      settlePendingRefresh(null);
+      return Promise.resolve(null);
+    }
     const activityAtRead = activityCount.current;
-    return bridge()
+    if (!pendingRefresh.current) {
+      let resolve!: (status: CloudStatusResult | null) => void;
+      const promise = new Promise<CloudStatusResult | null>((done) => {
+        resolve = done;
+      });
+      pendingRefresh.current = { promise, resolve };
+    }
+    const promise = pendingRefresh.current.promise;
+    void bridge()
       .cloudStatus({ workspaceId })
       .then((status) => {
-        if (token !== cloudStatusToken.current) return null;
+        if (token !== cloudStatusToken.current) return;
         setScopedStatus({ workspaceId, status });
         setUnreadableFor(null);
-        return status;
+        settlePendingRefresh(status);
       })
       .catch((error: unknown) => {
-        if (token !== cloudStatusToken.current) return null;
+        if (token !== cloudStatusToken.current) return;
         if (isWorkspaceUpdatingError(error)) {
-          if (activityCount.current !== activityAtRead) return refreshCloudStatus();
+          if (activityCount.current !== activityAtRead) {
+            void refreshCloudStatus();
+            return;
+          }
           readAgainOnActivity.current = true;
-          return null;
+          settlePendingRefresh(null);
+          return;
         }
         setScopedStatus(null);
         setUnreadableFor(workspaceId);
+        settlePendingRefresh(null);
         onStatusUnavailable(() => {
           if (token === cloudStatusToken.current) void refreshCloudStatus();
         });
-        return null;
       });
-  }, [workspaceId, onStatusUnavailable, workspaceIsReady]);
+    return promise;
+  }, [workspaceId, onStatusUnavailable, workspaceIsReady, settlePendingRefresh]);
   useEffect(() => {
     setScopedStatus(null);
     readAgainOnActivity.current = false;
@@ -67,8 +93,9 @@ export function useCloudPresence(
     return () => {
       // A pending response after unmount / switch must never repaint.
       cloudStatusToken.current += 1;
+      settlePendingRefresh(null);
     };
-  }, [refreshCloudStatus]);
+  }, [refreshCloudStatus, settlePendingRefresh]);
   // The session signal reaches the SHELL too: cloudStatus derives the
   // presence collaboration, so a sign-out must tear the old account's
   // presence down now — dropping the status rebuilds the collaboration

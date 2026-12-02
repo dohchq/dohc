@@ -309,56 +309,23 @@ function useReviewStatus(props: ControlProps): ReviewStatus {
   return props.showStatus ? status : null;
 }
 
+export function OwnerAppReviewDialog(
+  props: PublicationProps & {
+    visible: boolean;
+    onOpenCollection?: (target: AppReviewCollectionTarget) => void;
+    onClose: () => void;
+    onReopen: () => void;
+  },
+) {
+  return <PublicationDialog {...props} />;
+}
+
 function PublicationControl(props: ControlProps) {
   const status = useReviewStatus(props);
-  const collectionHost = useContext(AppReviewCollectionContext);
-  const collectionHostRef = useRef(collectionHost);
-  collectionHostRef.current = collectionHost;
-  const versionId = props.version?.id ?? "main";
-  const [pausedForCollection, setPausedForCollection] = useState(false);
-  const wasOpen = useRef(props.open);
-  useEffect(() => {
-    const returned = !wasOpen.current && props.open;
-    wasOpen.current = props.open;
-    if (returned && pausedForCollection) {
-      setPausedForCollection(false);
-      collectionHostRef.current?.clearReturn(props.appRoot, versionId);
-    }
-  }, [pausedForCollection, props.appRoot, props.open, versionId]);
-  useEffect(() => {
-    if (!props.disabled || !pausedForCollection) return;
-    setPausedForCollection(false);
-    collectionHostRef.current?.clearReturn(props.appRoot, versionId);
-  }, [pausedForCollection, props.appRoot, props.disabled, versionId]);
-  useEffect(
-    () => () => {
-      setPausedForCollection(false);
-      collectionHostRef.current?.clearReturn(props.appRoot, versionId);
-    },
-    [props.appRoot, versionId],
-  );
-  const openCollection = collectionHost
-    ? (target: AppReviewCollectionTarget) => {
-        const opened = collectionHost.openCollection(target, {
-          workspaceId: props.workspaceId,
-          appRoot: props.appRoot,
-          versionId,
-          title: props.title || props.appRoot.split("/").pop() || props.appRoot,
-          onReturn: () => setPausedForCollection(false),
-          onDismiss: () => {
-            setPausedForCollection(false);
-            props.onOpenChange(false);
-          },
-        });
-        if (opened) setPausedForCollection(true);
-      }
-    : undefined;
+  const reviewHost = useContext(AppReviewCollectionContext);
   const closeDialog = () => {
-    setPausedForCollection(false);
-    collectionHost?.clearReturn(props.appRoot, versionId);
     props.onOpenChange(false);
   };
-  const keepMounted = !props.disabled && (props.open || pausedForCollection);
   return (
     <>
       {props.hideTrigger ? null : (
@@ -369,13 +336,7 @@ function PublicationControl(props: ControlProps) {
           title={status ? "Review app" : undefined}
           className="inline-flex items-center gap-1"
           disabled={props.disabled}
-          onClick={() => {
-            if (pausedForCollection) {
-              setPausedForCollection(false);
-              collectionHost?.clearReturn(props.appRoot, versionId);
-            }
-            props.onOpenChange(true);
-          }}
+          onClick={() => props.onOpenChange(true)}
         >
           {status === "approved" ? (
             <>
@@ -392,17 +353,12 @@ function PublicationControl(props: ControlProps) {
           )}
         </SecondaryButton>
       )}
-      {keepMounted ? (
+      {!reviewHost && props.open && !props.disabled ? (
         <PublicationDialog
           {...props}
-          visible={props.open && !pausedForCollection}
-          onOpenCollection={openCollection}
+          visible={props.open}
           onClose={closeDialog}
-          onReopen={() => {
-            setPausedForCollection(false);
-            collectionHost?.clearReturn(props.appRoot, versionId);
-            props.onOpenChange(true);
-          }}
+          onReopen={() => props.onOpenChange(true)}
         />
       ) : null}
     </>
