@@ -868,66 +868,72 @@ describe("Move 3 shell regressions", () => {
           ],
           independentGrants: [],
         })),
-        publishOwnerApp: vi.fn(async (request: { action: string; appRoot?: string }) => {
-          if (request.action === "list") {
-            return { kind: "listed" as const, publications: [], nextCursor: null };
-          }
-          if (request.action === "listLocal") {
-            return { kind: "localListed" as const, publications: [] };
-          }
-          if (request.action === "listStaged") {
-            return { kind: "stagedListed" as const, stages: [] };
-          }
-          if (request.action === "prepareLocal") {
-            return {
-              kind: "prepared" as const,
-              local: true,
-              approvalId: "bf28e679-fb6e-4b69-b852-c6f643e5d7ac",
-              candidateDigest: "a".repeat(64),
-              appRoot: "apps/trip",
-              versionId: "main",
-              sourceRevision: "b".repeat(64),
-              sourcePaths: ["apps/trip/index.html", "apps/trip/app.publish.json"],
-              likelySecrets: [],
-              capabilities: [],
-              externalNetwork: true as const,
-            };
-          }
-          if (request.action === "prepare") {
-            return {
-              kind: "prepared" as const,
-              approvalId,
-              candidateDigest: "a".repeat(64),
-              appRoot: "apps/trip",
-              versionId: "main",
-              sourceRevision: "b".repeat(64),
-              sourcePaths: ["apps/trip/index.html", "apps/trip/app.publish.json"],
-              likelySecrets: [],
-              capabilities: [
-                {
-                  kind: "dataset" as const,
-                  name: "Orders",
-                  datasetId,
-                  revision: 1,
-                  revisionSha256: "a".repeat(64),
-                  operationIds: [opId],
-                  operations: [
-                    {
-                      operationId: opId,
-                      name: "listOrders",
-                      access: "helper" as const,
-                      readOnly: true,
-                      fields: [{ fieldId, name: "Title" }],
-                      display: { kind: "read" as const, label: "List", fields: ["Title"] },
-                    },
-                  ],
-                },
-              ],
-              externalNetwork: true as const,
-            };
-          }
-          return { kind: "cancelled" as const };
-        }),
+        publishOwnerApp: vi.fn(
+          async (request: { action: string; appRoot?: string; approvalId?: string }) => {
+            if (request.action === "list") {
+              return { kind: "listed" as const, publications: [], nextCursor: null };
+            }
+            if (request.action === "listLocal") {
+              return { kind: "localListed" as const, publications: [] };
+            }
+            if (request.action === "listStaged") {
+              return { kind: "stagedListed" as const, stages: [] };
+            }
+            if (request.action === "prepareLocal") {
+              const targetRoot = request.appRoot ?? "apps/trip";
+              return {
+                kind: "prepared" as const,
+                local: true,
+                approvalId:
+                  targetRoot === "apps/budget"
+                    ? "cf28e679-fb6e-4b69-b852-c6f643e5d7ac"
+                    : "bf28e679-fb6e-4b69-b852-c6f643e5d7ac",
+                candidateDigest: "a".repeat(64),
+                appRoot: targetRoot,
+                versionId: "main",
+                sourceRevision: "b".repeat(64),
+                sourcePaths: [`${targetRoot}/index.html`, `${targetRoot}/app.publish.json`],
+                likelySecrets: [],
+                capabilities: [],
+                externalNetwork: true as const,
+              };
+            }
+            if (request.action === "prepare") {
+              return {
+                kind: "prepared" as const,
+                approvalId,
+                candidateDigest: "a".repeat(64),
+                appRoot: "apps/trip",
+                versionId: "main",
+                sourceRevision: "b".repeat(64),
+                sourcePaths: ["apps/trip/index.html", "apps/trip/app.publish.json"],
+                likelySecrets: [],
+                capabilities: [
+                  {
+                    kind: "dataset" as const,
+                    name: "Orders",
+                    datasetId,
+                    revision: 1,
+                    revisionSha256: "a".repeat(64),
+                    operationIds: [opId],
+                    operations: [
+                      {
+                        operationId: opId,
+                        name: "listOrders",
+                        access: "helper" as const,
+                        readOnly: true,
+                        fields: [{ fieldId, name: "Title" }],
+                        display: { kind: "read" as const, label: "List", fields: ["Title"] },
+                      },
+                    ],
+                  },
+                ],
+                externalNetwork: true as const,
+              };
+            }
+            return { kind: "cancelled" as const };
+          },
+        ),
       },
     );
     const settings = {
@@ -979,7 +985,8 @@ describe("Move 3 shell regressions", () => {
     expect(screen.queryByTestId("app-publication-dialog")).toBeNull();
 
     // Opening another native pinned app under the 7-tab cap must evict Trip planner's native view
-    // without exceeding APP_VIEWS_PER_WINDOW and without cancelling or losing its paused review.
+    // without exceeding APP_VIEWS_PER_WINDOW and without cancelling or losing its paused review,
+    // even if the user opens and closes the other pinned app's Review app dialog first.
     await user.click(await screen.findByRole("button", { name: "Budget tracker" }));
     await waitFor(() => expect(closedApps).toContain("apps/trip"));
     await waitFor(() => expect([...openViews.values()]).toContain("apps/budget"));
@@ -987,6 +994,25 @@ describe("Move 3 shell regressions", () => {
     expect(bridge.publishOwnerApp.mock.calls.some(([request]) => request.action === "cancel")).toBe(
       false,
     );
+    expect(screen.getByTestId("app-review-return-bar")).toBeTruthy();
+
+    await user.click(await within(panel).findByTestId("app-view-review"));
+    const budgetDialog = await screen.findByTestId("app-publication-dialog");
+    expect(within(budgetDialog).getByRole("heading", { name: "Budget tracker" })).toBeTruthy();
+    await waitFor(() =>
+      expect(
+        bridge.publishOwnerApp.mock.calls.some(
+          ([request]) => request.action === "prepareLocal" && request.appRoot === "apps/budget",
+        ),
+      ).toBe(true),
+    );
+    await user.keyboard("{Escape}");
+    await waitFor(() => expect(screen.queryByTestId("app-publication-dialog")).toBeNull());
+    expect(
+      bridge.publishOwnerApp.mock.calls.some(
+        ([request]) => request.action === "cancel" && request.approvalId === approvalId,
+      ),
+    ).toBe(false);
     expect(screen.getByTestId("app-review-return-bar")).toBeTruthy();
 
     await user.click(screen.getByTestId("app-review-return-button"));

@@ -602,15 +602,16 @@ const LazyRecordHistoryDialog = lazy(() =>
   import("./collections/RecordHistoryDialog").then((mod) => ({ default: mod.RecordHistoryDialog })),
 );
 
-type ActiveAppReview = AppReviewOpenRequest & {
+type AppReviewSession = AppReviewOpenRequest & {
   instance: number;
   surface: "tab" | "panel";
   forMembers: boolean;
-  paused: {
-    datasetPath: string;
-    groupId: string;
-    focusSeq: number;
-  } | null;
+};
+
+type PausedAppReview = AppReviewSession & {
+  datasetPath: string;
+  groupId: string;
+  focusSeq: number;
 };
 
 type CollectionBackTrailEntry = {
@@ -1018,7 +1019,12 @@ function WorkspaceShell(props: {
   const settlePendingShareOnCloseRef = useRef<
     (statusPromise: Promise<CloudStatusResult | null>) => void
   >(() => undefined);
-  const [activeAppReview, setActiveAppReview] = useState<ActiveAppReview | null>(null);
+  const [openAppReview, setOpenAppReview] = useState<AppReviewSession | null>(null);
+  const openAppReviewRef = useRef(openAppReview);
+  openAppReviewRef.current = openAppReview;
+  const [pausedAppReview, setPausedAppReview] = useState<PausedAppReview | null>(null);
+  const pausedAppReviewRef = useRef(pausedAppReview);
+  pausedAppReviewRef.current = pausedAppReview;
   const appReviewInstanceRef = useRef(0);
   const appReviewReturnFocusSeqRef = useRef(0);
   const handledAppReviewReturnFocusSeqRef = useRef(0);
@@ -4768,67 +4774,96 @@ function WorkspaceShell(props: {
     [openVirtualTab],
   );
   const makeAppReviewHost = useCallback(
-    (surface: "tab" | "panel"): AppReviewHost => ({
-      openReview: (request) => {
-        void LazyOwnerAppReviewDialog.preload();
-        setActiveAppReview((current) => {
+    (surface: "tab" | "panel"): AppReviewHost => {
+      const sameSlot = (
+        candidate: AppReviewSession | null,
+        request: AppReviewOpenRequest,
+      ): candidate is AppReviewSession =>
+        Boolean(
+          candidate &&
+          candidate.workspaceId === request.workspaceId &&
+          candidate.versionId === request.versionId &&
+          candidate.appRoot === request.appRoot &&
+          candidate.surface === surface,
+        );
+      return {
+        openReview: (request) => {
+          void LazyOwnerAppReviewDialog.preload();
           const promote = request.forMembers ?? false;
-          if (
-            current &&
-            current.workspaceId === request.workspaceId &&
-            current.versionId === request.versionId &&
-            current.appRoot === request.appRoot &&
-            current.surface === surface &&
-            (!promote || current.forMembers)
-          ) {
-            return {
-              ...current,
+          const currentOpen = openAppReviewRef.current;
+          if (sameSlot(currentOpen, request) && (!promote || currentOpen.forMembers)) {
+            const updated: AppReviewSession = {
+              ...currentOpen,
               title: request.title,
               localApproval: request.localApproval,
-              paused: null,
             };
+            openAppReviewRef.current = updated;
+            setOpenAppReview(updated);
+            return;
+          }
+          const currentPaused = pausedAppReviewRef.current;
+          if (sameSlot(currentPaused, request)) {
+            pausedAppReviewRef.current = null;
+            setPausedAppReview(null);
+            if (!promote || currentPaused.forMembers) {
+              const resumed: AppReviewSession = {
+                workspaceId: currentPaused.workspaceId,
+                appRoot: currentPaused.appRoot,
+                versionId: currentPaused.versionId,
+                title: request.title,
+                localApproval: request.localApproval,
+                instance: currentPaused.instance,
+                surface: currentPaused.surface,
+                forMembers: currentPaused.forMembers,
+              };
+              openAppReviewRef.current = resumed;
+              setOpenAppReview(resumed);
+              return;
+            }
           }
           appReviewInstanceRef.current += 1;
-          return {
+          const created: AppReviewSession = {
             ...request,
             instance: appReviewInstanceRef.current,
             surface,
             forMembers: promote,
-            paused: null,
           };
-        });
-      },
-      closeReview: (appRoot, versionId) => {
-        setActiveAppReview((current) =>
-          current &&
-          current.appRoot === appRoot &&
-          current.versionId === versionId &&
-          current.surface === surface
-            ? null
-            : current,
-        );
-      },
-      isReviewOpen: (appRoot, versionId) =>
-        Boolean(
-          activeAppReview &&
-          activeAppReview.workspaceId === workspaceId &&
-          activeAppReview.appRoot === appRoot &&
-          activeAppReview.versionId === versionId &&
-          activeAppReview.surface === surface &&
-          activeAppReview.paused === null,
-        ),
-      localApprovals: (appRoot, versionId) =>
-        localAppApprovals[`${surface}\0${versionId}\0${appRoot}`] ?? 0,
-    }),
-    [activeAppReview, localAppApprovals, workspaceId],
+          openAppReviewRef.current = created;
+          setOpenAppReview(created);
+        },
+        closeReview: (appRoot, versionId) => {
+          const currentOpen = openAppReviewRef.current;
+          if (
+            currentOpen &&
+            currentOpen.appRoot === appRoot &&
+            currentOpen.versionId === versionId &&
+            currentOpen.surface === surface
+          ) {
+            openAppReviewRef.current = null;
+            setOpenAppReview(null);
+          }
+        },
+        isReviewOpen: (appRoot, versionId) =>
+          Boolean(
+            openAppReview &&
+            openAppReview.workspaceId === workspaceId &&
+            openAppReview.appRoot === appRoot &&
+            openAppReview.versionId === versionId &&
+            openAppReview.surface === surface,
+          ),
+        localApprovals: (appRoot, versionId) =>
+          localAppApprovals[`${surface}\0${versionId}\0${appRoot}`] ?? 0,
+      };
+    },
+    [localAppApprovals, openAppReview, workspaceId],
   );
   const appReviewCollectionHost = useMemo(() => makeAppReviewHost("tab"), [makeAppReviewHost]);
   const pinnedAppReviewCollectionHost = useMemo(
     () => makeAppReviewHost("panel"),
     [makeAppReviewHost],
   );
-  const pauseActiveAppReviewForCollection = useCallback(
-    (target: AppReviewCollectionTarget) => {
+  const pauseAppReviewForCollection = useCallback(
+    (review: AppReviewSession, target: AppReviewCollectionTarget) => {
       if (
         !openVirtualTab(transactionalCollectionTabPath(target.datasetPath, target.tableId), true)
       ) {
@@ -4837,14 +4872,31 @@ function WorkspaceShell(props: {
       const groupId = wbRef.current.activeEditorGroup;
       appReviewReturnFocusSeqRef.current += 1;
       const focusSeq = appReviewReturnFocusSeqRef.current;
-      setActiveAppReview((current) =>
-        current
-          ? { ...current, paused: { datasetPath: target.datasetPath, groupId, focusSeq } }
-          : current,
-      );
+      if (openAppReviewRef.current?.instance === review.instance) {
+        openAppReviewRef.current = null;
+        setOpenAppReview(null);
+      }
+      const paused: PausedAppReview = {
+        ...review,
+        datasetPath: target.datasetPath,
+        groupId,
+        focusSeq,
+      };
+      pausedAppReviewRef.current = paused;
+      setPausedAppReview(paused);
     },
     [openVirtualTab],
   );
+  const closeAppReviewSession = useCallback((instance: number) => {
+    if (openAppReviewRef.current?.instance === instance) {
+      openAppReviewRef.current = null;
+      setOpenAppReview(null);
+    }
+    if (pausedAppReviewRef.current?.instance === instance) {
+      pausedAppReviewRef.current = null;
+      setPausedAppReview(null);
+    }
+  }, []);
   // Open automation, from a notice: the automation's Collection opens with
   // the ⚡ panel on its runs, at the run it names, or on its switch when it
   // was switched off. The page takes the ask once and clears it; the
@@ -8723,7 +8775,10 @@ function WorkspaceShell(props: {
   useEffect(() => {
     setStoreDetailsOpen(false);
     cancelPendingShare();
-    setActiveAppReview(null);
+    openAppReviewRef.current = null;
+    pausedAppReviewRef.current = null;
+    setOpenAppReview(null);
+    setPausedAppReview(null);
     setLocalAppApprovals({});
   }, [cancelPendingShare, workspaceId]);
   // A stopped workspace or a failed open shows in place of the opening cover.
@@ -8753,7 +8808,10 @@ function WorkspaceShell(props: {
     setPaletteOpen(false);
     setShareTarget(null);
     cancelPendingShare();
-    setActiveAppReview(null);
+    openAppReviewRef.current = null;
+    pausedAppReviewRef.current = null;
+    setOpenAppReview(null);
+    setPausedAppReview(null);
     setOpenShare(null);
     setLiveDocumentsWorkspaceId(null);
   }, [cancelPendingShare, workspaceStopped]);
@@ -9379,40 +9437,44 @@ function WorkspaceShell(props: {
     [],
   );
   const currentVersionId = versionPreview?.id ?? "main";
-  const activeAppReviewValid = Boolean(
-    activeAppReview &&
-    activeAppReview.workspaceId === workspaceId &&
-    activeAppReview.versionId === currentVersionId &&
-    !versionPending &&
-    !shareView &&
-    !workspaceStopped &&
-    (activeAppReview.surface === "panel"
-      ? pinnedRoots.includes(activeAppReview.appRoot) &&
-        (activeAppReview.paused !== null ||
-          (wb.sidebarVisible && selectedAppRoot === activeAppReview.appRoot))
-      : allTabs(wb).some((entry) => entry.path === siteTabPath(activeAppReview.appRoot)) &&
-        (activeAppReview.paused !== null ||
-          wb.editorGroups.some(
-            (group) => group.activeTab === siteTabPath(activeAppReview.appRoot),
-          ))),
-  );
+  const isAppReviewValid = (review: AppReviewSession | null, isPaused: boolean): boolean =>
+    Boolean(
+      review &&
+      review.workspaceId === workspaceId &&
+      review.versionId === currentVersionId &&
+      !versionPending &&
+      !shareView &&
+      !workspaceStopped &&
+      (review.surface === "panel"
+        ? pinnedRoots.includes(review.appRoot) &&
+          (isPaused || (wb.sidebarVisible && selectedAppRoot === review.appRoot))
+        : allTabs(wb).some((entry) => entry.path === siteTabPath(review.appRoot)) &&
+          (isPaused ||
+            wb.editorGroups.some((group) => group.activeTab === siteTabPath(review.appRoot)))),
+    );
+  const validOpenAppReview = isAppReviewValid(openAppReview, false) ? openAppReview : null;
+  const validPausedAppReview = isAppReviewValid(pausedAppReview, true) ? pausedAppReview : null;
   useEffect(() => {
-    if (activeAppReview && !activeAppReviewValid) {
-      setActiveAppReview(null);
+    if (openAppReview && !validOpenAppReview) {
+      openAppReviewRef.current = null;
+      setOpenAppReview(null);
     }
-  }, [activeAppReview, activeAppReviewValid]);
-  const pausedAppReview = activeAppReviewValid ? (activeAppReview?.paused ?? null) : null;
+    if (pausedAppReview && !validPausedAppReview) {
+      pausedAppReviewRef.current = null;
+      setPausedAppReview(null);
+    }
+  }, [openAppReview, pausedAppReview, validOpenAppReview, validPausedAppReview]);
   useLayoutEffect(() => {
-    if (!pausedAppReview) return;
-    if (handledAppReviewReturnFocusSeqRef.current === pausedAppReview.focusSeq) return;
+    if (!validPausedAppReview) return;
+    if (handledAppReviewReturnFocusSeqRef.current === validPausedAppReview.focusSeq) return;
     const button = appReviewReturnButtonRef.current;
     if (!button) return;
-    handledAppReviewReturnFocusSeqRef.current = pausedAppReview.focusSeq;
+    handledAppReviewReturnFocusSeqRef.current = validPausedAppReview.focusSeq;
     focusSurface(button);
     resumeKeyboardMark();
-  }, [pausedAppReview, wb.editorGroups]);
+  }, [validPausedAppReview, wb.editorGroups]);
   const reopenAppReview = useCallback(
-    (review: ActiveAppReview) => {
+    (review: AppReviewSession) => {
       if (
         workspaceIdRef.current !== review.workspaceId ||
         workspaceStoppedRef.current ||
@@ -9428,16 +9490,50 @@ function WorkspaceShell(props: {
         if (!allTabs(wbRef.current).some((entry) => entry.path === path)) return;
         openVirtualTab(path, false, openTabOnce);
       }
-      setActiveAppReview((current) => {
-        if (current && current.instance === review.instance) {
-          return { ...current, paused: null };
-        }
-        appReviewInstanceRef.current += 1;
-        return { ...review, instance: appReviewInstanceRef.current, paused: null };
-      });
+      const session: AppReviewSession = {
+        workspaceId: review.workspaceId,
+        appRoot: review.appRoot,
+        versionId: review.versionId,
+        title: review.title,
+        localApproval: review.localApproval,
+        instance: review.instance,
+        surface: review.surface,
+        forMembers: review.forMembers,
+      };
+      if (pausedAppReviewRef.current?.instance === review.instance) {
+        pausedAppReviewRef.current = null;
+        setPausedAppReview(null);
+        openAppReviewRef.current = session;
+        setOpenAppReview(session);
+        return;
+      }
+      if (openAppReviewRef.current?.instance === review.instance) {
+        return;
+      }
+      const currentPaused = pausedAppReviewRef.current;
+      if (
+        currentPaused &&
+        currentPaused.workspaceId === review.workspaceId &&
+        currentPaused.versionId === review.versionId &&
+        currentPaused.appRoot === review.appRoot &&
+        currentPaused.surface === review.surface
+      ) {
+        pausedAppReviewRef.current = null;
+        setPausedAppReview(null);
+      }
+      appReviewInstanceRef.current += 1;
+      const reopened: AppReviewSession = { ...session, instance: appReviewInstanceRef.current };
+      openAppReviewRef.current = reopened;
+      setOpenAppReview(reopened);
     },
     [isShareView, mutateWb, openVirtualTab, pinnedRoots],
   );
+  const mountedAppReviews = [
+    ...(validOpenAppReview ? [{ review: validOpenAppReview, visible: true }] : []),
+    ...(validPausedAppReview && validPausedAppReview.instance !== validOpenAppReview?.instance
+      ? [{ review: validPausedAppReview, visible: false }]
+      : []),
+  ].sort((a, b) => a.review.instance - b.review.instance);
   const keptPinned = useRef<KeptPinnedApps>({ versionId: "main", order: [], leastRecentFirst: [] });
   keptPinned.current = nextKeptPinnedApps(keptPinned.current, {
     versionId: currentVersionId,
@@ -10425,9 +10521,8 @@ function WorkspaceShell(props: {
                                                 case "transactionalCollection":
                                                   return (
                                                     <div className="flex min-h-0 flex-1 flex-col">
-                                                      {activeAppReviewValid &&
-                                                      activeAppReview?.paused &&
-                                                      activeAppReview.paused.datasetPath ===
+                                                      {validPausedAppReview &&
+                                                      validPausedAppReview.datasetPath ===
                                                         groupTab.datasetPath ? (
                                                         <div
                                                           data-testid="app-review-return-bar"
@@ -10440,52 +10535,20 @@ function WorkspaceShell(props: {
                                                               className="shrink-0"
                                                             />
                                                             <span className="truncate">
-                                                              Reviewing {activeAppReview.title}
+                                                              Reviewing {validPausedAppReview.title}
                                                             </span>
                                                           </span>
                                                           <SecondaryButton
                                                             ref={
                                                               editorGroup.id ===
-                                                              activeAppReview.paused.groupId
+                                                              validPausedAppReview.groupId
                                                                 ? appReviewReturnButtonRef
                                                                 : undefined
                                                             }
                                                             size="compact"
                                                             data-testid="app-review-return-button"
                                                             onClick={() => {
-                                                              const target = activeAppReview;
-                                                              if (target.surface === "panel") {
-                                                                if (
-                                                                  pinnedRoots.includes(
-                                                                    target.appRoot,
-                                                                  )
-                                                                ) {
-                                                                  mutateWb((state) =>
-                                                                    showView(
-                                                                      state,
-                                                                      appViewId(target.appRoot),
-                                                                    ),
-                                                                  );
-                                                                }
-                                                              } else if (
-                                                                allTabs(wbRef.current).some(
-                                                                  (entry) =>
-                                                                    entry.path ===
-                                                                    siteTabPath(target.appRoot),
-                                                                )
-                                                              ) {
-                                                                openVirtualTab(
-                                                                  siteTabPath(target.appRoot),
-                                                                  false,
-                                                                  openTabOnce,
-                                                                );
-                                                              }
-                                                              setActiveAppReview((current) =>
-                                                                current &&
-                                                                current.instance === target.instance
-                                                                  ? { ...current, paused: null }
-                                                                  : current,
-                                                              );
+                                                              reopenAppReview(validPausedAppReview);
                                                             }}
                                                           >
                                                             Back to Review app
@@ -11766,21 +11829,20 @@ function WorkspaceShell(props: {
                             </Suspense>
                           </Overlay>
                         ) : null}
-                        {activeAppReviewValid && activeAppReview ? (
-                          <Suspense fallback={null}>
+                        {mountedAppReviews.map(({ review, visible }) => (
+                          <Suspense key={review.instance} fallback={null}>
                             <LazyOwnerAppReviewDialog
-                              key={`${activeAppReview.workspaceId}\0${activeAppReview.versionId}\0${activeAppReview.surface}\0${activeAppReview.appRoot}\0${activeAppReview.instance}`}
                               workspaceId={workspaceId}
-                              appRoot={activeAppReview.appRoot}
+                              appRoot={review.appRoot}
                               version={versionPreview}
-                              title={activeAppReview.title}
-                              localApproval={activeAppReview.localApproval}
-                              forMembers={activeAppReview.forMembers}
-                              visible={activeAppReview.paused === null}
+                              title={review.title}
+                              localApproval={review.localApproval}
+                              forMembers={review.forMembers}
+                              visible={visible}
                               reportError={reportShellError}
                               access={appAccess}
                               onLocalChange={() => {
-                                const approvalKey = `${activeAppReview.surface}\0${activeAppReview.versionId}\0${activeAppReview.appRoot}`;
+                                const approvalKey = `${review.surface}\0${review.versionId}\0${review.appRoot}`;
                                 setLocalAppApprovals((current) => ({
                                   ...current,
                                   [approvalKey]: (current[approvalKey] ?? 0) + 1,
@@ -11790,12 +11852,14 @@ function WorkspaceShell(props: {
                                 void refreshCollections();
                                 retryCollectionsList();
                               }}
-                              onOpenCollection={pauseActiveAppReviewForCollection}
-                              onClose={() => setActiveAppReview(null)}
-                              onReopen={() => reopenAppReview(activeAppReview)}
+                              onOpenCollection={(target) =>
+                                pauseAppReviewForCollection(review, target)
+                              }
+                              onClose={() => closeAppReviewSession(review.instance)}
+                              onReopen={() => reopenAppReview(review)}
                             />
                           </Suspense>
-                        ) : null}
+                        ))}
                         {handoffStatus.status !== "idle" ? (
                           <Overlay onClose={leaveHandoff}>
                             <ShareHandoffSurface
