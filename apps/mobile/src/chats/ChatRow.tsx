@@ -77,14 +77,20 @@ export const ChatRow = memo(function ChatRow({
 function Leading({ row, theme, pressed }: { row: ChatRowData; theme: Theme; pressed: boolean }) {
   if (row.kind === "group" || row.kind === "comment") {
     const tone = textTone(row, theme);
+    const bold = row.unread && !row.muted;
     return (
       <View style={styles.lead}>
         <SymbolView
           name={row.kind === "group" ? "number" : "doc.text"}
           size={17}
-          weight={row.unread && !row.muted ? "bold" : "regular"}
+          weight={bold ? "bold" : "regular"}
           tintColor={tone}
-          fallback={symbolFallback(row.kind === "group" ? "number" : "doc.text", 17, tone)}
+          fallback={symbolFallback(
+            row.kind === "group" ? "number" : "doc.text",
+            17,
+            tone,
+            bold ? 2.75 : 2,
+          )}
         />
       </View>
     );
