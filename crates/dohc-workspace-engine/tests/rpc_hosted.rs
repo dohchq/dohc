@@ -755,27 +755,37 @@ fn head_path(scratch: &ScratchDir, object_id: &str) -> Option<String> {
     .ok()
 }
 
-/// Journal a live Y.Doc update of `object_id` as its session would.
+/// Journal a live Y.Doc update of `object_id` as its session's live journal
+/// would.
 fn journal_live_update(scratch: &ScratchDir, object_id: &str, path: &str, update: &[u8]) -> i64 {
     let mut conn = Connection::open(engine_db_path(scratch).expect("db path")).expect("open db");
     let tx = conn.transaction().expect("transaction");
     let sha256 = dohc_engine_storage::put_binary_blob(&tx, update).expect("update blob");
     let key = dohc_engine_collab::DocKey::new(WORKSPACE, "main", object_id).expect("doc key");
-    let seq = dohc_engine_sync::journal_local_op_in_tx(
-        &tx,
-        WORKSPACE,
-        "ydoc.update",
-        &dohc_engine_sync::ydoc_update_payload(
-            &key,
-            path,
-            dohc_engine_collab::ContentKind::Richdoc,
-            &sha256,
-            &"0".repeat(64),
-            None,
-            None,
-            false,
-        ),
-        3_000,
+    let payload = dohc_engine_sync::ydoc_update_payload(
+        &key,
+        path,
+        dohc_engine_collab::ContentKind::Richdoc,
+        &sha256,
+        &"0".repeat(64),
+        None,
+        None,
+        false,
+    );
+    let seq: i64 = tx
+        .query_row(
+            "UPDATE hosted_replicas SET last_outbound_seq=last_outbound_seq+1 \
+             WHERE workspace_id=?1 RETURNING last_outbound_seq",
+            [WORKSPACE],
+            |row| row.get(0),
+        )
+        .expect("next outbound sequence");
+    tx.execute(
+        "INSERT INTO replication_log \
+         (workspace_id,origin_id,origin_seq,op_kind,payload_json,recorded_at_ms,imported) \
+         SELECT workspace_id,origin_id,?2,'ydoc.update',?3,3000,0 FROM sync_identity \
+         WHERE workspace_id=?1",
+        rusqlite::params![WORKSPACE, seq, payload.to_string()],
     )
     .expect("journal live update");
     tx.commit().expect("commit");

@@ -145,6 +145,10 @@ pub fn workspace_journals_file_moments_in_tx(
 /// `ydoc.update` delta: blob-before-log holds because the CRDT append stored
 /// the blob earlier in this transaction). This requires an existing sync
 /// identity. An exact replicated lineage cannot exist without one.
+///
+/// A hosted replica journals a note's edit only from the note's live
+/// journal ([`journal_live_update_in_tx`]), so an owner can take its service
+/// host's edits as carried by that journal.
 pub fn journal_local_op_in_tx(
     tx: &rusqlite::Transaction<'_>,
     workspace_id: &str,
@@ -152,10 +156,36 @@ pub fn journal_local_op_in_tx(
     payload: &serde_json::Value,
     now_ms: i64,
 ) -> Result<i64, SyncError> {
+    if op_kind == "ydoc.update"
+        && payload["contentKind"] == "richdoc"
+        && payload["isBaseState"] != true
+        && crate::hosted::is_hosted(tx, workspace_id)?
+    {
+        return Err(SyncError::InvalidInput {
+            reason: dohc_engine_domain::HOSTED_REPLICA_WRITE_REFUSED,
+        });
+    }
     let payload_json = serde_json::to_string(payload).map_err(|_| SyncError::InvalidInput {
         reason: "payload is not valid JSON",
     })?;
     journal_local_payload_json_in_tx(tx, workspace_id, op_kind, &payload_json, now_ms)
+}
+
+/// Journal `payload`, a `ydoc.update` of an edit the note's live journal
+/// accepted.
+pub(crate) fn journal_live_update_in_tx(
+    tx: &rusqlite::Transaction<'_>,
+    workspace_id: &str,
+    payload: &serde_json::Value,
+    now_ms: i64,
+) -> Result<i64, SyncError> {
+    journal_local_payload_json_in_tx(
+        tx,
+        workspace_id,
+        "ydoc.update",
+        &payload.to_string(),
+        now_ms,
+    )
 }
 
 /// Append an already serialized payload without changing its bytes.

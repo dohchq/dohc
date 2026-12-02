@@ -1272,10 +1272,9 @@ pub fn journal_live_event_in_tx(
             &binding.object_id,
         )
         .map_err(SyncError::corrupt)?;
-        let seq = journal_local_op_in_tx(
+        let seq = crate::journal::journal_live_update_in_tx(
             tx,
             &binding.workspace_id,
-            "ydoc.update",
             &crate::ydoc_update_payload(
                 &key,
                 &path,
