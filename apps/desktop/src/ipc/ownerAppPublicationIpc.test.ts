@@ -867,6 +867,64 @@ describe("owner app publication", () => {
     const prepared = await first;
     await h.invoke({ action: "cancel", workspaceId: "w", approvalId: prepared.approvalId });
   });
+  const multiAppPreparationHarness = () => {
+    const h = harness();
+    h.grant.selector = { paths: ["app", "budget", "third"], versionId: null };
+    for (const root of ["budget", "third"]) {
+      h.source.set(
+        `${root}/app.publish.json`,
+        Buffer.from(JSON.stringify({ entryPath: "index.js", inputs: ["index.js"] })),
+      );
+      h.source.set(
+        `${root}/index.js`,
+        Buffer.from(`document.body.textContent=${JSON.stringify(root)};`),
+      );
+    }
+    const prepareRoot = async (appRoot: string) => {
+      const result = await h.invoke({
+        action: "prepare",
+        workspaceId: "w",
+        appRoot,
+        shareId: "s",
+        grantId: "g",
+      });
+      if (result.kind !== "prepared") throw new Error(`expected prepared for ${appRoot}`);
+      return result;
+    };
+    return { h, prepareRoot };
+  };
+  it("keeps a paused app's prepared candidate for its own window when another app prepares and cancels", async () => {
+    const { h, prepareRoot } = multiAppPreparationHarness();
+    const trip = await prepareRoot("app");
+    const budget = await prepareRoot("budget");
+    await h.invoke({ action: "cancel", workspaceId: "w", approvalId: budget.approvalId });
+
+    await expect(
+      h.invoke(
+        {
+          action: "approve",
+          workspaceId: "w",
+          approvalId: trip.approvalId,
+          candidateDigest: trip.candidateDigest,
+        },
+        2,
+      ),
+    ).rejects.toThrow("expired");
+
+    expect(await h.approve(trip)).toMatchObject({ kind: "published", authorityRevision: 1 });
+  });
+  it("replaces a same-app preparation and evicts the oldest candidate when a window prepares a third app", async () => {
+    const { h, prepareRoot } = multiAppPreparationHarness();
+    const first = await prepareRoot("app");
+    const replaced = await prepareRoot("app");
+    await expect(h.approve(first)).rejects.toThrow("expired");
+
+    const second = await prepareRoot("budget");
+    const third = await prepareRoot("third");
+    await expect(h.approve(replaced)).rejects.toThrow("expired");
+    expect(await h.approve(second)).toMatchObject({ kind: "published", authorityRevision: 1 });
+    expect(await h.approve(third)).toMatchObject({ kind: "published", authorityRevision: 1 });
+  });
   it("rejects received shares before credentials, capture, or compilation", async () => {
     const h = harness();
     h.workspace.shareView = { shareId: "received" };

@@ -15,7 +15,15 @@ import {
   X,
 } from "lucide-react";
 import { needsBuiltArtifact } from "@dohc/workspace-core";
-import { useCallback, useEffect, useMemo, useRef, useState, type ComponentProps } from "react";
+import {
+  useCallback,
+  useContext,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ComponentProps,
+} from "react";
 import { EmptyState, IconButton, Pill, PrimaryButton, SecondaryButton } from "./ui/controls";
 import { CopyButton } from "./ui/CopyButton";
 import { Menu, type MenuEntry } from "./ui/Menu";
@@ -32,6 +40,7 @@ import { matchesShortcut, shortcutText } from "../shortcuts/shortcutRegistry";
 import { openLinkExternally } from "./linkActivation";
 import { isLoopbackOrigin } from "../security/loopback";
 import { APP_CHECK_FALLBACK_MESSAGE } from "./appCopy";
+import { AppReviewCollectionContext } from "./appReviewCollectionContext";
 import { OwnerAppPublication } from "./OwnerAppPublication";
 import { AppInspectorDrawer } from "./AppInspectorDrawer";
 import { AppViewBody, useAppView, type AppViewNotices } from "./AppView";
@@ -215,13 +224,8 @@ export function SitePreviewPage(props: {
   }, []);
   const siteContext = `${props.workspaceId}\0${versionId}\0${props.siteRoot}`;
   siteContextRef.current = siteContext;
-  // The app whose review is open. Another app or workspace never shows it.
+  const reviewHost = useContext(AppReviewCollectionContext);
   const [reviewFor, setReviewFor] = useState<string | null>(null);
-  const reviewOpen = reviewFor === siteContext;
-  const setReviewOpen = useCallback(
-    (open: boolean) => setReviewFor(open ? siteContext : null),
-    [siteContext],
-  );
 
   const reloadSite = useCallback(async () => {
     const request = ++loadRequestRef.current;
@@ -324,12 +328,45 @@ export function SitePreviewPage(props: {
   const promoted = useRef(false);
   if (props.reviewForMembers) promoted.current = true;
   const reviewable = !props.sharedView && site?.authority.kind === "workspace" && !versionPending;
+  const reviewOpen = reviewHost
+    ? reviewHost.isReviewOpen(props.siteRoot, versionId)
+    : reviewFor === siteContext;
+  const setReviewOpen = useCallback(
+    (open: boolean, promoteForMembers = false) => {
+      if (reviewHost) {
+        if (!open) {
+          reviewHost.closeReview(props.siteRoot, versionId);
+        } else if (site) {
+          reviewHost.openReview({
+            workspaceId: props.workspaceId,
+            appRoot: props.siteRoot,
+            versionId,
+            title: site.title,
+            localApproval: needsPublication ? "tab" : declaresApp ? "browser" : null,
+            forMembers: promoteForMembers,
+          });
+        }
+        return;
+      }
+      setReviewFor(open ? siteContext : null);
+    },
+    [
+      declaresApp,
+      needsPublication,
+      props.siteRoot,
+      props.workspaceId,
+      reviewHost,
+      site,
+      siteContext,
+      versionId,
+    ],
+  );
   useEffect(() => {
     if (!props.reviewForMembers || !reviewable || props.visible === false) return;
     setForMembers(true);
-    setReviewOpen(true);
+    setReviewOpen(true, true);
     props.onReviewForMembersOpened?.();
-  }, [props.reviewForMembers, reviewable, props.visible]);
+  }, [props.reviewForMembers, reviewable, props.visible, setReviewOpen]);
   const previewUrlAllowed = preview ? isLoopbackOrigin(preview.url) : false;
 
   useEffect(() => {
@@ -727,7 +764,7 @@ export function SitePreviewPage(props: {
     visible: props.visible ?? true,
     focused: props.focused ?? false,
     focusRequest: props.focusRequest ?? 0,
-    approvals: localApprovals,
+    approvals: localApprovals + (reviewHost?.localApprovals(props.siteRoot, versionId) ?? 0),
     holdFocus: reviewOpen,
     notices: props.notices,
     reportError: props.reportError,

@@ -5,22 +5,20 @@ export type AppReviewCollectionTarget = {
   tableId: string;
 };
 
-export type AppReviewReturn = {
+export type AppReviewOpenRequest = {
   workspaceId: string;
   appRoot: string;
   versionId: string;
   title: string;
-  datasetPath: string;
-  onReturn: () => void;
-  onDismiss: () => void;
+  localApproval: "tab" | "browser" | null;
+  forMembers?: boolean;
 };
 
-export type AppReviewCollectionHost = {
-  openCollection: (
-    target: AppReviewCollectionTarget,
-    review: Omit<AppReviewReturn, "datasetPath">,
-  ) => boolean;
-  clearReturn: (appRoot: string, versionId: string) => void;
+export type AppReviewHost = {
+  openReview: (request: AppReviewOpenRequest) => void;
+  closeReview: (appRoot: string, versionId: string) => void;
+  isReviewOpen: (appRoot: string, versionId: string) => boolean;
+  localApprovals: (appRoot: string, versionId: string) => number;
 };
 
-export const AppReviewCollectionContext = createContext<AppReviewCollectionHost | null>(null);
+export const AppReviewCollectionContext = createContext<AppReviewHost | null>(null);

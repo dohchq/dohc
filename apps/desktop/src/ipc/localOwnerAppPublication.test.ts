@@ -589,4 +589,62 @@ describe("local apps in a workspace whose Collections another computer keeps", (
     expect(out).toMatchObject({ kind: "frontendVerified", ok: true });
     expect(verifyFrontend).toHaveBeenCalledTimes(1);
   });
+
+  it("keeps a paused app's local candidate when another app prepares and cancels for the same caller", async () => {
+    const h = harness();
+    vi.mocked(prepareLocalAppPublication).mockImplementation(async (input) => ({
+      candidate: {
+        ...candidate,
+        appRoot: input.appRoot,
+        sourceRevision: hash,
+        capabilities: [],
+      },
+      files: [],
+      likelySecrets: [],
+    }));
+    const prepareRoot = async (appRoot: string) => {
+      const out = await h.handler(
+        { action: "prepareLocal", workspaceId: "w", appRoot },
+        "caller",
+        h.operation,
+      );
+      if (!out || out.kind !== "prepared") throw new Error(`expected prepared for ${appRoot}`);
+      return out;
+    };
+    const approveReview = (review: Awaited<ReturnType<typeof prepareRoot>>, caller = "caller") =>
+      h.handler(
+        {
+          action: "approve",
+          workspaceId: "w",
+          approvalId: review.approvalId,
+          candidateDigest: review.candidateDigest,
+        },
+        caller,
+        h.operation,
+      );
+
+    const trip = await prepareRoot("app");
+    const budget = await prepareRoot("budget");
+    await h.handler(
+      { action: "cancel", workspaceId: "w", approvalId: budget.approvalId },
+      "caller",
+      h.operation,
+    );
+    await expect(approveReview(trip, "other")).rejects.toThrow();
+    expect(await approveReview(trip)).toEqual({
+      kind: "published",
+      publicationId: hash,
+      authorityRevision: 1,
+      local: true,
+    });
+
+    const first = await prepareRoot("app");
+    const replaced = await prepareRoot("app");
+    expect(await approveReview(first)).toBeNull();
+    const second = await prepareRoot("budget");
+    const third = await prepareRoot("third");
+    expect(await approveReview(replaced)).toBeNull();
+    expect(await approveReview(second)).toMatchObject({ kind: "published", local: true });
+    expect(await approveReview(third)).toMatchObject({ kind: "published", local: true });
+  });
 });

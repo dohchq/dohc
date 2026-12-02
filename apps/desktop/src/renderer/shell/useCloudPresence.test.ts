@@ -220,3 +220,106 @@ it("does not read cloud status before workspace admission", async () => {
   });
   expect(bridgeMock.cloudStatus).toHaveBeenCalledExactlyOnceWith({ workspaceId: "workspace" });
 });
+
+it("resolves a superseded refreshCloudStatus caller with the newest concurrent refresh result", async () => {
+  const first = deferred<CloudStatusResult>();
+  const second = deferred<CloudStatusResult>();
+  bridgeMock.cloudStatus
+    .mockResolvedValueOnce({ connected: true, workspaceSynced: false })
+    .mockReturnValueOnce(first.promise)
+    .mockReturnValueOnce(second.promise);
+
+  const { result } = renderHook(() => useCloudPresence("ws-1", onStatusUnavailable, true));
+  await waitFor(() => expect(bridgeMock.cloudStatus).toHaveBeenCalledTimes(1));
+
+  let firstResult: CloudStatusResult | null | undefined;
+  let secondResult: CloudStatusResult | null | undefined;
+  act(() => {
+    void result.current.refreshCloudStatus().then((status) => {
+      firstResult = status;
+    });
+    void result.current.refreshCloudStatus().then((status) => {
+      secondResult = status;
+    });
+  });
+
+  await act(async () => {
+    first.resolve({ connected: true, workspaceSynced: false });
+    await first.promise;
+  });
+  expect(firstResult).toBeUndefined();
+
+  const fresh: CloudStatusResult = {
+    connected: true,
+    workspaceSynced: true,
+    workspaceSyncConnected: true,
+  };
+  await act(async () => {
+    second.resolve(fresh);
+    await second.promise;
+  });
+  expect(firstResult).toEqual(fresh);
+  expect(secondResult).toEqual(fresh);
+  expect(result.current.workspaceSynced).toBe(true);
+});
+
+it("resolves an in-flight refresh with a superseding session-change refresh, and settles null on workspace switch", async () => {
+  let onSessionChanged: (() => void) | null = null;
+  bridgeMock.onCloudSessionChanged.mockImplementation((listener) => {
+    onSessionChanged = listener;
+    return () => {
+      onSessionChanged = null;
+    };
+  });
+  const slowFirst = deferred<CloudStatusResult>();
+  const fastSessionRefresh = deferred<CloudStatusResult>();
+  const switchedPending = deferred<CloudStatusResult>();
+  bridgeMock.cloudStatus
+    .mockResolvedValueOnce({ connected: false, workspaceSynced: false })
+    .mockReturnValueOnce(slowFirst.promise)
+    .mockReturnValueOnce(fastSessionRefresh.promise)
+    .mockReturnValueOnce(switchedPending.promise)
+    .mockResolvedValue({ connected: true, workspaceSynced: true });
+
+  const { result, rerender } = renderHook(
+    ({ workspaceId }) => useCloudPresence(workspaceId, onStatusUnavailable, true),
+    { initialProps: { workspaceId: "ws-1" } },
+  );
+  await waitFor(() => expect(bridgeMock.cloudStatus).toHaveBeenCalledTimes(1));
+
+  let firstResult: CloudStatusResult | null | undefined;
+  act(() => {
+    void result.current.refreshCloudStatus().then((status) => {
+      firstResult = status;
+    });
+    onSessionChanged?.();
+  });
+
+  const synced: CloudStatusResult = {
+    connected: true,
+    workspaceSynced: true,
+    workspaceSyncConnected: true,
+  };
+  await act(async () => {
+    fastSessionRefresh.resolve(synced);
+    await fastSessionRefresh.promise;
+  });
+  expect(firstResult).toEqual(synced);
+
+  await act(async () => {
+    slowFirst.resolve({ connected: false, workspaceSynced: false });
+    await slowFirst.promise;
+  });
+  expect(result.current.workspaceSynced).toBe(true);
+
+  let switchedResult: CloudStatusResult | null | undefined;
+  act(() => {
+    void result.current.refreshCloudStatus().then((status) => {
+      switchedResult = status;
+    });
+  });
+  await act(async () => {
+    rerender({ workspaceId: "ws-2" });
+  });
+  expect(switchedResult).toBeNull();
+});
