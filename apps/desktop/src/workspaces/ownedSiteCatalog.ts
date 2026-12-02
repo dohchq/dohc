@@ -20,6 +20,7 @@ export interface OwnedSiteCatalog<Workspace> {
     workspace: Workspace,
     path: string,
     effectiveMode: SitePreviewMode | null | undefined,
+    options?: { includeDeclaredCollections?: boolean },
   ): Promise<SitePackageInfo | null>;
 }
 
@@ -37,7 +38,7 @@ export function createOwnedSiteCatalog<
 
   return {
     list: listOwnedPackages,
-    async get(workspace, path, effectiveMode) {
+    async get(workspace, path, effectiveMode, options) {
       const lookup = await input.reads(workspace).prepareLookup();
       const roots = new Set(["."]);
       for (let i = path.indexOf("/"); i !== -1; i = path.indexOf("/", i + 1)) {
@@ -77,7 +78,10 @@ export function createOwnedSiteCatalog<
       if (!selected || (!selected.root && path.startsWith(".dohc/"))) return null;
       // The selected app's complete source inventory is part of its result.
       const inventory = await lookup.listFiles({ path: selected.root || "." });
-      return getDetectedSitePackage(workspace.rootPath, selected, inventory.files, effectiveMode);
+      return getDetectedSitePackage(workspace.rootPath, selected, inventory.files, effectiveMode, {
+        skipDeclaredCollections:
+          !options?.includeDeclaredCollections || shareViewIsPresent(workspace.shareView),
+      });
     },
   };
 }

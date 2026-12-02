@@ -1406,6 +1406,7 @@ export const ReloadRendererRequestPayload = z.object({
 export const ReadWorkspaceTextPayload = z.object({
   workspaceId: WORKSPACE_ID,
   relativePath: PATH_STRING,
+  expectedVersionId: z.string().min(1).max(200).optional(),
 });
 export type ReadWorkspaceTextPayload = z.infer<typeof ReadWorkspaceTextPayload>;
 
@@ -4316,6 +4317,8 @@ export const SitePackagePayload = z.object({
   // back to the dohc.json pin alone, matching every other caller (site
   // listings, etc.) that has no single "current tab" to report.
   effectivePreviewMode: SitePreviewMode.nullable().optional(),
+  includeDeclaredCollections: z.boolean().optional(),
+  expectedVersionId: z.string().min(1).max(200).optional(),
 });
 export type SitePackagePayload = z.infer<typeof SitePackagePayload>;
 
@@ -8034,14 +8037,48 @@ export type DescribeWorkReferencesPayload = z.infer<typeof DescribeWorkReference
 // workspace holds no such work, or holds it no longer. `label` is a chat's
 // name, a thread's title, or the path of a file, app, record, or Collection.
 // `open` is null when nothing here opens it.
+const MAX_TRANSACTIONAL_RECORD_ID_CHARS = 1024;
+const MAX_TRANSACTIONAL_RECORD_KEY_CHARS = 4096;
+
+function isSupportedTransactionalRecordId(value: unknown): value is string | number {
+  return (
+    (typeof value === "string" &&
+      value.length > 0 &&
+      value.length <= MAX_TRANSACTIONAL_RECORD_ID_CHARS) ||
+    (typeof value === "number" && Number.isSafeInteger(value))
+  );
+}
+
+export function encodeTransactionalRecordKey(recordId: unknown): string | undefined {
+  if (!isSupportedTransactionalRecordId(recordId)) return undefined;
+  const encoded = JSON.stringify(recordId);
+  return encoded.length <= MAX_TRANSACTIONAL_RECORD_KEY_CHARS ? encoded : undefined;
+}
+
+export function parseTransactionalRecordKey(recordKey: string): string | number | null {
+  if (recordKey.length === 0 || recordKey.length > MAX_TRANSACTIONAL_RECORD_KEY_CHARS) return null;
+  try {
+    const parsed: unknown = JSON.parse(recordKey);
+    return isSupportedTransactionalRecordId(parsed) ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
 export const WorkReferenceOpen = z.discriminatedUnion("to", [
   z.object({ to: z.literal("file"), path: z.string().min(1) }).strict(),
   z.object({ to: z.literal("collection"), path: z.string().min(1) }).strict(),
   // An app by its folder.
   z.object({ to: z.literal("app"), path: z.string().min(1) }).strict(),
-  // A data Collection's table, by its dataset.json.
+  // A data Collection's table or record, by its dataset.json.
   z
-    .object({ to: z.literal("data"), datasetPath: z.string().min(1), tableId: z.string().min(1) })
+    .object({
+      to: z.literal("data"),
+      datasetPath: z.string().min(1),
+      tableId: z.string().min(1),
+      datasetId: z.string().min(1).max(128).optional(),
+      recordKey: z.string().min(1).max(4096).optional(),
+    })
     .strict(),
   z.object({ to: z.literal("chat-channel"), channel: OPAQUE_ID }).strict(),
   z
@@ -8062,6 +8099,7 @@ export const WorkReferenceView = z
       .nullable(),
     label: z.string().max(4_096),
     open: WorkReferenceOpen.nullable(),
+    versionId: z.string().min(1).max(200).optional(),
   })
   .strict();
 export type WorkReferenceView = z.infer<typeof WorkReferenceView>;

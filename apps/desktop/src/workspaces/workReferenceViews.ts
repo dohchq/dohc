@@ -1,5 +1,5 @@
 import type { VersionedLiveAdapter } from "@dohc/workspace-engine-client";
-import type { WorkReferenceView } from "../ipc/bridgeContract";
+import { encodeTransactionalRecordKey, type WorkReferenceView } from "../ipc/bridgeContract";
 
 type WorkReferenceResolution = Awaited<ReturnType<VersionedLiveAdapter["resolveWorkReference"]>>;
 
@@ -9,8 +9,7 @@ const folderOf = (path: string) => path.slice(0, Math.max(0, path.lastIndexOf("/
  * What a chat message's work link shows and where it opens, from the
  * engine's resolution of its reference. Work this workspace does not hold, or
  * no longer holds, opens nothing. `datasetPath` is the dataset.json of a data
- * Collection the link names, when this workspace has exactly one. A row has
- * no place to open yet.
+ * Collection or record the link names, when this workspace has exactly one.
  */
 export function workReferenceView(
   reference: string,
@@ -40,7 +39,6 @@ export function workReferenceView(
       return { reference, kind: target.kind, label: title ?? "", open };
     }
     case "app": {
-      // An app link names a file that marks its folder as an app.
       if (path === undefined) return unavailable;
       if (activeVersionId !== null && target.versionId !== activeVersionId) return unavailable;
       const folder = folderOf(path);
@@ -49,6 +47,7 @@ export function workReferenceView(
         kind: "app",
         label: folder,
         open: folder ? { to: "app", path: folder } : null,
+        ...(activeVersionId !== null ? { versionId: activeVersionId } : {}),
       };
     }
     case "file":
@@ -67,6 +66,7 @@ export function workReferenceView(
         kind,
         label: path,
         open: { to: kind === "collection" ? "collection" : "file", path },
+        ...(activeVersionId !== null ? { versionId: activeVersionId } : {}),
       };
     }
     case "transactionalCollection":
@@ -76,9 +76,28 @@ export function workReferenceView(
             reference,
             kind: "data",
             label: folderOf(datasetPath),
-            open: { to: "data", datasetPath, tableId: target.tableId },
+            open: {
+              to: "data",
+              datasetPath,
+              tableId: target.tableId,
+              datasetId: target.datasetId,
+            },
           };
-    case "transactionalRecord":
-      return { reference, kind: "data", label: "", open: null };
+    case "transactionalRecord": {
+      if (datasetPath === null) return { reference, kind: "data", label: "", open: null };
+      const recordKey = encodeTransactionalRecordKey(target.recordId);
+      return {
+        reference,
+        kind: "data",
+        label: folderOf(datasetPath),
+        open: {
+          to: "data",
+          datasetPath,
+          tableId: target.tableId,
+          datasetId: target.datasetId,
+          ...(recordKey !== undefined ? { recordKey } : {}),
+        },
+      };
+    }
   }
 }

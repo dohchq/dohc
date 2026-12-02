@@ -60,7 +60,7 @@ import {
 } from "./ipc/bridgeContract";
 import { stoppedWorkspaceCall } from "./ipc/stoppedWorkspaceCalls";
 import { createWorkLinkActivations, createWorkLinks } from "./workspaces/workLinks";
-import { workReferenceView } from "./workspaces/workReferenceViews";
+import { createDescribeWorkReferencesHandler } from "./ipc/workLinksIpc";
 import { parseWorkLinkUrl } from "@dohc/workspace-contracts/work-links";
 import { shownAgentName } from "@dohc/workspace-contracts/actor-presentation";
 import { recordHistoryPersonIsNamed } from "./ipc/recordHistoryIpc";
@@ -77,7 +77,6 @@ import {
 import { describeAutomationDataset } from "./workspaces/automationDatasetDescription";
 import {
   addressDatasets,
-  datasetPathOf,
   invalidateDatasetAddresses,
   isDatasetDescriptor,
   unclaimedDatasetFolders,
@@ -11051,6 +11050,27 @@ function registerIpcHandlers(): void {
     showItemInFolder: (path) => shell.showItemInFolder(path),
   });
 
+  const withWorkspaceVersionLock = async <T>(
+    workspace: Pick<CreatedWorkspace, "workspaceId" | "rootPath">,
+    work: () => Promise<T>,
+  ): Promise<T> => {
+    const capture = activity.engineCaptureFor(workspace.workspaceId, workspace.rootPath);
+    return capture ? await capture.withVersionLock(work) : await work();
+  };
+  const withActiveVersionLock = <T>(
+    workspace: CreatedWorkspace,
+    work: (activeVersionId: string | null) => Promise<T>,
+  ): Promise<T> =>
+    withWorkspaceVersionLock(workspace, async () => {
+      const activeVersionId =
+        (
+          await withEngineAdapter(workspace, (adapter) =>
+            adapter.getActiveVersion({ workspaceId: workspace.workspaceId }),
+          )
+        )?.id ?? null;
+      return await work(activeVersionId);
+    });
+
   const workspaceFilesIpc = createWorkspaceFilesIpc<
     WebContents,
     IpcMainInvokeEvent,
@@ -11074,6 +11094,7 @@ function registerIpcHandlers(): void {
     ensureOwnedProjectionCurrent,
     renderHtmlToPdf,
     notifyRenderer,
+    withVersionLock: withActiveVersionLock,
   });
   registerOperations(operationBoundary, workspaceFileOperations, workspaceFilesIpc);
 
@@ -13153,6 +13174,7 @@ function registerIpcHandlers(): void {
   const siteIpcHandlers = createSitesIpcHandlers({
     authority: senderWorkspaceAuthority,
     catalog: ownedSiteCatalog,
+    withVersionLock: withActiveVersionLock,
   });
   handleIpc(CHANNELS.listSites, siteIpcHandlers.listSites);
   handleIpc(CHANNELS.getSitePackage, siteIpcHandlers.getSitePackage);
@@ -13208,37 +13230,9 @@ function registerIpcHandlers(): void {
       const link = parseWorkLinkUrl(url);
       return link ? await workLinks.resolve(link, workspaceId) : null;
     },
-    describeWorkReferences: async ({ workspaceId, references }, { operation }) => {
-      const views = await withEngineAdapter(operation.workspace, async (adapter) => {
-        const activeVersionId = (await adapter.getActiveVersion({ workspaceId }))?.id ?? null;
-        return await Promise.all(
-          references.map(async (reference) => {
-            const resolution = await adapter.resolveWorkReference({
-              workspaceId,
-              reference,
-              signal: operation.signal,
-            });
-            if (
-              resolution?.status !== "found" ||
-              resolution.target.kind !== "transactionalCollection"
-            )
-              return workReferenceView(reference, resolution, null, activeVersionId);
-            // A data Collection opens at its dataset.json. One this
-            // workspace can't place shows, but opens nothing. A failed
-            // lookup fails the read, so a click reports it.
-            const datasetPath = await datasetPathOf(
-              adapter,
-              workspaceId,
-              resolution.target.datasetId,
-              operation.signal,
-            );
-            return workReferenceView(reference, resolution, datasetPath, activeVersionId);
-          }),
-        );
-      });
-      if (views === null) throw new Error("The workspace engine is not running.");
-      return views;
-    },
+    describeWorkReferences: createDescribeWorkReferencesHandler({
+      withEngineAdapter,
+    }),
   });
 
   registerOperations(

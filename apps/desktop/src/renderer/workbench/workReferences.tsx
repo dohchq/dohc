@@ -9,22 +9,42 @@ import {
 } from "react";
 import { extractChatWorkReferenceTokens } from "@dohc/workspace-contracts/chat-mentions";
 import { fileDisplayName, fileKindForPath } from "@dohc/workspace-contracts/kinds";
-import type { WorkReferenceOpen, WorkReferenceView } from "../../ipc/bridgeContract";
+import {
+  parseTransactionalRecordKey,
+  type WorkReferenceOpen,
+  type WorkReferenceView,
+} from "../../ipc/bridgeContract";
+import { isTransientPeekReadError } from "../../ipc/errorWords";
 import { bridge } from "../bridge";
+import {
+  clearTransactionalRecordFocus,
+  requestTransactionalRecordFocus,
+} from "../collections/transactionalRecordFocus";
 import { basenameOf, dirnameOf } from "../path";
+import {
+  isGeneratedRecordIdField,
+  parsePage,
+  transactionalDescription,
+} from "../transactionalCollectionModel";
 import { KindGlyph, ObjectGlyph, type ObjectKind } from "../ui/KindGlyph";
 import { PeekCard } from "../ui/PeekCard";
 import { Ref } from "../ui/Ref";
+import { useReopenKey } from "../documentVersionKey";
 import { useWorkspaceQuery } from "../workspace/useWorkspaceQuery";
 import { useShownWorkspaceId, useWorkspaceSession } from "../workspace/workspaceSession";
 import {
   collectionDisplayName,
   extractMarkdownPeek,
+  formatDeclaredCollections,
   frontmatterValueMap,
+  MAX_PEEK_COLLECTIONS,
   PeekLoading,
+  PeekReadError,
   PeekRecordContent,
   PeekUnavailable,
   summarizeRecordFields,
+  summarizeTransactionalRecord,
+  useTransientPeekError,
   type PeekFieldRow,
 } from "./peekSummary";
 
@@ -41,6 +61,7 @@ export interface WorkReferenceLinks {
   want(reference: string): void;
   subscribe(listener: () => void): () => void;
   open(reference: string): Promise<void>;
+  openTarget(target: WorkReferenceOpen): boolean;
   describeOne(reference: string): Promise<WorkReferenceView | null>;
   isCollectionFolder(folder: string): boolean;
 }
@@ -56,7 +77,7 @@ const UNAVAILABLE_FRESH_MS = 10_000;
 const BATCH = 64;
 
 export interface WorkReferenceHandlers {
-  open(target: WorkReferenceOpen): void;
+  open(target: WorkReferenceOpen): boolean | void;
   failed(error: unknown, retry: () => void): void;
   isCollectionFolder?: (folder: string) => boolean;
 }
@@ -73,6 +94,7 @@ export function createWorkReferenceLinks(
   const listeners = new Set<() => void>();
   // The newest read of each link, so an older answer cannot replace a newer one.
   const newest = new Map<string, number>();
+  const focusOwner = Symbol("work-reference-links");
   let reads = 0;
   let scheduled = false;
   let disposed = false;
@@ -137,7 +159,23 @@ export function createWorkReferenceLinks(
         return;
       }
       const target = answer.find((view) => view.reference === reference)?.open;
-      if (!disposed && ticket === latestOpen && target) handlers.open(target);
+      if (!disposed && ticket === latestOpen && target) {
+        const opened = handlers.open(target);
+        if (opened !== false && target.to === "data" && target.recordKey !== undefined) {
+          requestTransactionalRecordFocus({
+            workspaceId,
+            datasetPath: target.datasetPath,
+            expectedDatasetId: target.datasetId,
+            tableId: target.tableId,
+            lookup: { kind: "key", recordKey: target.recordKey },
+            owner: focusOwner,
+          });
+        }
+      }
+    },
+    openTarget(target) {
+      if (disposed) return false;
+      return handlers.open(target) !== false;
     },
     async describeOne(reference) {
       if (disposed) return null;
@@ -149,6 +187,7 @@ export function createWorkReferenceLinks(
     dispose() {
       disposed = true;
       listeners.clear();
+      clearTransactionalRecordFocus(workspaceId, focusOwner);
     },
   };
   return links;
@@ -198,7 +237,12 @@ const FALLBACK_NAMES: Partial<Record<NonNullable<WorkReferenceView["kind"]>, str
   data: "Collection",
 };
 
-const PEEKABLE_KINDS = new Set<NonNullable<WorkReferenceView["kind"]>>(["file", "record", "app"]);
+const PEEKABLE_KINDS = new Set<NonNullable<WorkReferenceView["kind"]>>([
+  "file",
+  "record",
+  "app",
+  "data",
+]);
 
 type WorkRefPeekData =
   | { status: "unavailable" }
@@ -209,8 +253,10 @@ type WorkRefPeekData =
       collectionName: string;
       fields: PeekFieldRow[];
       excerpt: string;
+      hint?: string;
     }
-  | { status: "app"; title: string; origin: string; folder: string };
+  | { status: "dataCollection"; name: string; folder: string; fieldNames: string[] }
+  | { status: "app"; title: string; origin: string; folder: string; collections: string[] };
 
 function WorkRefPeekBody(props: {
   workspaceId: string;
@@ -219,10 +265,12 @@ function WorkRefPeekBody(props: {
 }) {
   const { workspaceId, reference, links } = props;
   const session = useWorkspaceSession();
+  const reopenKey = useReopenKey(workspaceId);
+  const queryKey = JSON.stringify([workspaceId, links.scope, reopenKey, reference]);
   const query = useWorkspaceQuery<WorkRefPeekData>(session, {
-    key: JSON.stringify([workspaceId, links.scope, reference]),
+    key: queryKey,
     load: async (signal) => {
-      const fresh = await links.describeOne(reference).catch(() => null);
+      const fresh = await links.describeOne(reference);
       if (signal.aborted || !fresh || fresh.kind === null || !fresh.open) {
         return { status: "unavailable" };
       }
@@ -238,13 +286,18 @@ function WorkRefPeekBody(props: {
         const isRecord =
           fresh.kind === "record" || (folder !== "" && links.isCollectionFolder(folder));
         const [read, collection] = await Promise.all([
-          bridge()
-            .readWorkspaceText({ workspaceId, relativePath: path })
-            .catch(() => null),
+          bridge().readWorkspaceText({
+            workspaceId,
+            relativePath: path,
+            ...(fresh.versionId ? { expectedVersionId: fresh.versionId } : {}),
+          }),
           isRecord && folder
             ? bridge()
                 .getCollection({ workspaceId, collectionPath: folder })
-                .catch(() => null)
+                .catch((error: unknown) => {
+                  if (isTransientPeekReadError(error)) throw error;
+                  return null;
+                })
             : Promise.resolve(null),
         ]);
         if (signal.aborted || !read) return { status: "unavailable" };
@@ -262,21 +315,95 @@ function WorkRefPeekBody(props: {
       }
       if (fresh.kind === "app") {
         const folder = fresh.open.to === "app" ? fresh.open.path : fresh.label;
-        const site = await bridge()
-          .getSitePackage({ workspaceId, path: folder })
-          .catch(() => null);
+        const site = await bridge().getSitePackage({
+          workspaceId,
+          path: folder,
+          includeDeclaredCollections: true,
+          ...(fresh.versionId ? { expectedVersionId: fresh.versionId } : {}),
+        });
         if (signal.aborted || !site || site.root !== folder) return { status: "unavailable" };
         return {
           status: "app",
           title: site.title,
           origin: site.authority.kind === "share" ? "Shared app" : "Workspace app",
           folder,
+          collections: formatDeclaredCollections(site.declaredCollections),
+        };
+      }
+      if (fresh.kind === "data" && fresh.open.to === "data") {
+        const { datasetPath, tableId, datasetId, recordKey } = fresh.open;
+        const described = await bridge().dataset({
+          workspaceId,
+          datasetPath,
+          ...(datasetId ? { expectedDatasetId: datasetId } : {}),
+          action: "describe",
+        });
+        if (signal.aborted || described.kind !== "description" || described.dataset.archived)
+          return { status: "unavailable" };
+        const model = transactionalDescription(described.dataset);
+        const table = model.tables.find((candidate) => candidate.tableId === tableId);
+        if (!table) return { status: "unavailable" };
+        const reads = model.operations.filter(
+          (op) => op.tableId === table.tableId && op.kind === "read" && op.readOnly,
+        );
+        const pk = table.primaryKeyFieldId;
+        const readOp = (pk ? reads.find((op) => op.fieldIds.includes(pk)) : undefined) ?? reads[0];
+        if (!readOp) return { status: "unavailable" };
+        const visibleFields = table.fields.filter(
+          (f) => readOp.fieldIds.includes(f.fieldId) && !isGeneratedRecordIdField(f),
+        );
+        const folder = dirnameOf(datasetPath);
+        if (recordKey === undefined) {
+          return {
+            status: "dataCollection",
+            name: table.name,
+            folder,
+            fieldNames: visibleFields.slice(0, 3).map((f) => f.name),
+          };
+        }
+        const recordId = parseTransactionalRecordKey(recordKey);
+        if (recordId === null) return { status: "unavailable" };
+        if (!pk || !readOp.fieldIds.includes(pk)) {
+          return {
+            status: "record",
+            name: table.name,
+            collectionName: folder || "Collection",
+            fields: [],
+            excerpt: "",
+            hint: "Open to view details",
+          };
+        }
+        const invoked = await bridge().dataset({
+          workspaceId,
+          datasetPath,
+          expectedDatasetId: model.datasetId,
+          action: "invoke",
+          revision: model.revision,
+          revisionSha256: model.revisionSha256,
+          operationId: readOp.operationId,
+          input: { limit: 1, filters: [{ fieldId: pk, value: recordId }] },
+          idempotencyKey: crypto.randomUUID(),
+        });
+        if (signal.aborted || invoked.kind !== "invoked") return { status: "unavailable" };
+        const row = parsePage(invoked.result, readOp.fieldIds, 1).rows.find(
+          (candidate) => JSON.stringify(candidate.id) === recordKey,
+        );
+        if (!row) return { status: "unavailable" };
+        return {
+          status: "record",
+          ...summarizeTransactionalRecord(visibleFields, row),
+          collectionName: table.name,
+          excerpt: "",
         };
       }
       return { status: "unavailable" };
     },
   });
 
+  const transientError = useTransientPeekError(queryKey, query);
+  if (transientError) {
+    return <PeekReadError retrying={query.pending} onRetry={() => void query.retry()} />;
+  }
   if (query.pending && !query.value) return <PeekLoading />;
   const data = query.value;
   if (!data || query.error || data.status === "unavailable") {
@@ -303,9 +430,28 @@ function WorkRefPeekBody(props: {
         collectionName={data.collectionName}
         fields={data.fields}
         excerpt={data.excerpt}
+        hint={data.hint}
       />
     );
   }
+  if (data.status === "dataCollection") {
+    return (
+      <>
+        <span className="inline-flex items-center gap-1.5 font-medium text-ink">
+          <ObjectGlyph kind="collection" size={12} className="text-muted" />
+          <span className="truncate">{data.name}</span>
+        </span>
+        {data.folder && data.folder !== data.name ? (
+          <span className="truncate text-subtle">{data.folder}</span>
+        ) : null}
+        {data.fieldNames.length > 0 ? (
+          <span className="truncate text-muted">{data.fieldNames.join(", ")}</span>
+        ) : null}
+      </>
+    );
+  }
+  const visibleCollections = data.collections.slice(0, MAX_PEEK_COLLECTIONS);
+  const hiddenCollections = data.collections.length - visibleCollections.length;
   return (
     <>
       <span className="inline-flex items-center gap-1.5 font-medium text-ink">
@@ -315,6 +461,19 @@ function WorkRefPeekBody(props: {
       <span className="text-muted">{data.origin}</span>
       {data.folder && data.folder !== data.title ? (
         <span className="truncate text-subtle">{data.folder}</span>
+      ) : null}
+      {visibleCollections.length > 0 ? (
+        <span className="mt-0.5 flex flex-col gap-0.5">
+          {visibleCollections.map((collection) => (
+            <span key={collection} className="inline-flex items-center gap-1.5 text-muted">
+              <ObjectGlyph kind="collection" size={12} className="shrink-0 text-subtle" />
+              <span className="truncate">{collection}</span>
+            </span>
+          ))}
+          {hiddenCollections > 0 ? (
+            <span className="text-subtle">+{hiddenCollections} more</span>
+          ) : null}
+        </span>
       ) : null}
     </>
   );

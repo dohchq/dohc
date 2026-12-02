@@ -198,4 +198,44 @@ describe("sites IPC handlers", () => {
       }),
     ).rejects.toThrow();
   });
+
+  it("forwards includeDeclaredCollections only when requested and enforces expectedVersionId under withVersionLock", async () => {
+    let activeVersionId: string | null = "ver-1";
+    const test = harness();
+    const lockCalls: Array<string | null> = [];
+    const handlers = createSitesIpcHandlers<TestEvent, TestSender, TestWorkspace>({
+      authority: {
+        requireTrustedSender: (event) => ({ senderId: event.senderId }),
+        withActiveWorkspace: (_sender, _workspaceId, _subject, work) => work(test.workspace),
+      },
+      catalog: { list: test.list, get: test.get },
+      withVersionLock: async (_ws, work) => {
+        lockCalls.push(activeVersionId);
+        return await work(activeVersionId);
+      },
+    });
+
+    await handlers.getSitePackage(trustedEvent, {
+      workspaceId: "workspace-1",
+      path: "money",
+      includeDeclaredCollections: true,
+      expectedVersionId: "ver-1",
+    });
+    expect(lockCalls).toEqual(["ver-1"]);
+    expect(test.get).toHaveBeenCalledWith(test.workspace, "money", undefined, {
+      includeDeclaredCollections: true,
+    });
+
+    test.get.mockClear();
+    activeVersionId = "ver-2";
+    await expect(
+      handlers.getSitePackage(trustedEvent, {
+        workspaceId: "workspace-1",
+        path: "money",
+        includeDeclaredCollections: true,
+        expectedVersionId: "ver-1",
+      }),
+    ).resolves.toBeNull();
+    expect(test.get).not.toHaveBeenCalled();
+  });
 });

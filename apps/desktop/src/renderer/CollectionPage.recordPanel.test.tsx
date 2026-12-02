@@ -27,7 +27,7 @@ import type {
   WorkspaceActivityEvent,
 } from "../ipc/bridgeContract";
 import { CollectionPage, type CollectionPageProps } from "./CollectionPage";
-import { FIND_RECORD_LIMIT, FIND_RECORD_PAGE } from "./collections/RelationPeekCard";
+import { FIND_RECORD_LIMIT, FIND_RECORD_PAGE } from "./collections/findCollectionRecord";
 import { resetAutomationButtonsForTests } from "./collections/useAutomationButtons";
 import {
   beginCollectionWriteOperation,

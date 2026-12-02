@@ -1106,3 +1106,65 @@ export function shouldRecheckShareAccess(error: unknown): boolean {
     message,
   );
 }
+
+export const PEEK_VERSION_MISMATCH_CODE = "peek_version_mismatch";
+export function peekVersionMismatchError(): Error {
+  return Object.assign(new Error("This workspace version changed."), {
+    code: PEEK_VERSION_MISMATCH_CODE,
+  });
+}
+
+const wordSet = (words: string) => new Set(words.split(" "));
+const TRANSIENT_PEEK_DAEMON_CODES = wordSet(
+  "DEADLINE_EXCEEDED CANCELLED OVERLOADED SESSION_EXPIRED WORKSPACE_UNAVAILABLE CONFLICT RELAY_NO_PROGRESS PRESENCE_CAPACITY INTERNAL",
+);
+const TRANSIENT_PEEK_DAEMON_MESSAGES = new Set([
+  "Workspace is still updating. Try again.",
+  "History is still updating. Try again.",
+  "dohc has not read this file yet. Open it again once dohc has read it.",
+  "file-locked",
+  "ydoc-session-busy",
+  "relay-server-busy",
+]);
+const TRANSIENT_PEEK_FS_CODES = wordSet(
+  "EBUSY EAGAIN EIO EMFILE ENFILE ETIMEDOUT ECONNRESET ECONNREFUSED ENOTFOUND EPIPE",
+);
+const FATAL_ENGINE_UNAVAILABLE = new Set([
+  "Rust engine lifecycle is already stopping.",
+  "Rust engine binary not found",
+  "Electron resources path is unavailable for the packaged Rust engine.",
+]);
+const TRANSIENT_PEEK_NAMES = wordSet(
+  "EngineRequestDeadlineError EngineWorkspaceRetryDeadlineError EngineWorkspaceRebuildingError EngineWorkspaceFolderTimeoutError EngineRequestError EngineClientError PersistentRuntimeError CollectionServerUnreachableError DatasetReopenWaitError CollectionMoveUnfinishedError RelayUnreachableError RelayWorkspaceUnavailableError TimeoutError NetworkError",
+);
+const PERMANENT_PEEK_MESSAGE =
+  /\b(?:outside\b.*(?:shared|scope|workspace)|no longer available|not found|does not exist|no such file|forbidden|unauthorized|permission|access (?:denied|ended|changed|refused)|not permitted|not allowed|owner only|open the original workspace|not a (?:detected )?app|collection reference broken|collection source unavailable|version changed)\b/i;
+const TRANSIENT_PEEK_PLAIN_EXACT = new Set([
+  "This file changed while dohc was reading it. Try again.",
+  "dohc could not confirm this is the same file. Try again.",
+]);
+const TRANSIENT_PEEK_PLAIN_MESSAGE =
+  /^The workspace engine is not running\.?$|^The workspace engine is unavailable\.?|\b(?:timed? ?out|timeout|overloaded|network(?: error| request failed| failure)?|fetch failed|failed to fetch|temporarily unavailable|ECONN\w*|ETIMEDOUT|EBUSY|EAGAIN)\b/i;
+
+export function isTransientPeekReadError(error: unknown): boolean {
+  const { name, code, message } = parse(error);
+  const lead = message.split(": ")[0] ?? "";
+  if (name === "EngineDaemonUnavailableError")
+    return !FATAL_ENGINE_UNAVAILABLE.has(message) && !FATAL_ENGINE_UNAVAILABLE.has(lead);
+  if (TRANSIENT_PEEK_NAMES.has(name)) return true;
+  if (name === "DaemonRefusalError") {
+    return (
+      TRANSIENT_PEEK_DAEMON_MESSAGES.has(message) ||
+      TRANSIENT_PEEK_DAEMON_MESSAGES.has(lead) ||
+      (code !== undefined && TRANSIENT_PEEK_DAEMON_CODES.has(code))
+    );
+  }
+  if (name === "Error") {
+    if (code !== undefined) return TRANSIENT_PEEK_FS_CODES.has(code);
+    if (TRANSIENT_PEEK_PLAIN_EXACT.has(message) || TRANSIENT_PEEK_PLAIN_EXACT.has(lead)) {
+      return true;
+    }
+    return !PERMANENT_PEEK_MESSAGE.test(message) && TRANSIENT_PEEK_PLAIN_MESSAGE.test(message);
+  }
+  return false;
+}

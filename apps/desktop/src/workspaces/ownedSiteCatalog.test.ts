@@ -263,4 +263,18 @@ it("reads declaredCollections on workspace list() and skips them on share views 
   expect(sharedListed[0]?.declaredCollections).toBeUndefined();
   const single = await catalog.get({ rootPath: root }, "money", undefined);
   expect(single?.declaredCollections).toBeUndefined();
+  const singleIncluded = await catalog.get({ rootPath: root }, "money", undefined, {
+    includeDeclaredCollections: true,
+  });
+  expect(singleIncluded?.declaredCollections).toEqual({
+    datasetPaths: ["accounts/dataset.json"],
+    collectionPaths: [],
+  });
+  const sharedSingleIncluded = await catalog.get(
+    { rootPath: root, shareView: { shareId: "s-1" } },
+    "money",
+    undefined,
+    { includeDeclaredCollections: true },
+  );
+  expect(sharedSingleIncluded?.declaredCollections).toBeUndefined();
 });
