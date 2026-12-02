@@ -933,26 +933,40 @@ describe("OpenCode runs", () => {
     },
   );
 
-  it("looks for OpenCode's settings in the folders above the workspace, up to the Git checkout's top, skipping the home folder", async () => {
+  it("looks for OpenCode's settings in every folder above the workspace, skipping only the folder OpenCode installs into", async () => {
     const { calls, root, spawn } = await runnerFixture("linux");
     const team = join(root, "team");
     const notes = join(team, "notes");
     mkdirSync(notes, { recursive: true });
+    // Git can't vouch for a checkout's top, so OpenCode may look past it.
+    mkdirSync(join(team, ".git"));
     mkdirSync(join(root, ".opencode"));
+    const refused = (path: string) => `OpenCode would load \`${path}\` and the plugins it names.`;
     // A shared parent workspace could supply them.
     await expect(spawn("", () => undefined, opencode, "all", false, notes)).rejects.toThrow(
-      `OpenCode would load \`${join(root, ".opencode")}\` and the plugins it names.`,
+      refused(join(root, ".opencode")),
     );
     vi.stubEnv("HOME", root);
     vi.stubEnv("USERPROFILE", root);
     try {
+      // The home folder's .opencode holds OpenCode's own files.
       await spawn("", () => undefined, opencode, "all", false, notes);
+      expect(calls).toHaveLength(1);
+      // Unless the workspace is inside it.
+      const inside = join(root, ".opencode", "notes");
+      mkdirSync(inside);
+      await expect(spawn("", () => undefined, opencode, "all", false, inside)).rejects.toThrow(
+        refused(join(root, ".opencode")),
+      );
+      // The home folder's opencode.json is read as a project's.
+      writeFileSync(join(root, "opencode.json"), "{}");
+      await expect(spawn("", () => undefined, opencode, "all", false, notes)).rejects.toThrow(
+        refused(join(root, "opencode.json")),
+      );
     } finally {
       vi.unstubAllEnvs();
     }
-    mkdirSync(join(team, ".git"));
-    await spawn("", () => undefined, opencode, "all", false, notes);
-    expect(calls).toHaveLength(2);
+    expect(calls).toHaveLength(1);
   });
 
   it("checks for OpenCode's settings again just before the run starts", async () => {

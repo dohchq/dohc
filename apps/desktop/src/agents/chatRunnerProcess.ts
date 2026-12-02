@@ -397,27 +397,33 @@ export function openCodeRunEnvironment(
 
 // OpenCode 1.19.6 still loads these, with their plugins, agents and permission
 // policies, when project config is off. It looks in the folder it runs in and
-// each folder above it, up to the Git checkout's top or the drive's root.
+// each folder above it, up to the Git checkout's top, or the drive's root when
+// Git can't say.
 const OPENCODE_WORKSPACE_SETTINGS = [".opencode", "opencode.json", "opencode.jsonc"] as const;
 
-// Refuses a run while OpenCode would find any of them. A shared parent
-// workspace could supply one too. The home folder's are the person's own.
+// Refuses a run while OpenCode could find any of them, up to the drive's root,
+// since a shared parent workspace could supply one too. OpenCode's installer
+// keeps its own files in the home folder's .opencode, which is the person's,
+// unless the workspace sits inside it.
 function refuseOpenCodeSettings(rootPath: string, agentName: string): void {
   const root = resolve(rootPath);
+  const installed = join(homedir(), ".opencode");
+  const insideInstalled = !relative(installed, root).startsWith("..");
   for (let folder = root; ; folder = dirname(folder)) {
-    if (folder === root || folder !== resolve(homedir()))
-      for (const name of OPENCODE_WORKSPACE_SETTINGS) {
-        const path = join(folder, name);
-        try {
-          lstatSync(path);
-        } catch (error) {
-          if ((error as NodeJS.ErrnoException).code === "ENOENT") continue;
-        }
-        throw new Error(
-          `dohc did not start ${agentName}. OpenCode would load \`${folder === root ? name : path}\` and the plugins it names. Move it to use OpenCode here.`,
-        );
+    for (const name of OPENCODE_WORKSPACE_SETTINGS) {
+      const path = join(folder, name);
+      // relative() ignores letter case on Windows.
+      if (relative(installed, path) === "" && !insideInstalled) continue;
+      try {
+        lstatSync(path);
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code === "ENOENT") continue;
       }
-    if (existsSync(join(folder, ".git")) || dirname(folder) === folder) return;
+      throw new Error(
+        `dohc did not start ${agentName}. OpenCode would load \`${folder === root ? name : path}\` and the plugins it names. Move it to use OpenCode here.`,
+      );
+    }
+    if (dirname(folder) === folder) return;
   }
 }
 
