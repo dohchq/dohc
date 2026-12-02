@@ -228,6 +228,8 @@ removed by hand ends its connection at once.
 Direct Edit also requires stop and restore. Before they close the note, stop
 and restore save every edit the relay accepted, or keep it in the note's copy
 when the note pauses.
+The relay refuses to change a workspace's identity until every note live there
+has stopped.
 Restore creates a forward change and preserves legitimate unsynced work.
 It cannot promise selective removal of one author's interleaved edits or recovery
 of work already deleted before the restore point.

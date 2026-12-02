@@ -19,6 +19,8 @@ import type { StorageContext } from "./storage/context";
 import { workspaceUsageBytes } from "./storage/workspaces";
 import { retireUncoveredServiceActivations } from "./storage/serviceHostEnrollment";
 import { appendLiveRoomEdit } from "./storage/liveRoomEdits";
+import { recordLiveRoomCopyWritten } from "./storage/liveRoomPauses";
+import { liveEditors } from "./liveEditors";
 import * as Yjs from "yjs";
 import nativeAuthoredSettlement from "./testing/fixtures/nativeAuthoredSettlement.json";
 import {
@@ -1282,6 +1284,20 @@ async function expectMissingUntilUploaded(f: Awaited<ReturnType<typeof fixture>>
 
 it("after an epoch rotation hosts only documents enrolled again from above the floor, and serves them from there", async () => {
   const f = await fixture();
+  f.storage.setServiceHostEnrollmentEnabled({
+    workspaceId: ws,
+    path: "docs/a.md",
+    ownerUserId: "owner-1",
+    enabled: false,
+    retire: true,
+    nowMs: 38,
+    guard() {},
+  });
+  f.storage.releaseServiceHostEnrollment({
+    workspaceId: ws,
+    objectId: binding.objectId,
+    nowMs: 39,
+  });
   expect(
     f.storage.rotateWorkspaceIdentity({
       workspaceId: ws,
@@ -1343,8 +1359,8 @@ it("after an epoch rotation hosts only documents enrolled again from above the f
   };
   const { scope: current } = await page("");
   expect(f.storage.readServiceHostEnrollment(ws, "docs/a.md")).toMatchObject({
-    enabled: true,
-    retired: false,
+    enabled: false,
+    retired: true,
     replicationEpoch: "epoch",
   });
   expect(current.documents).toEqual([{ objectId: "object-new", path: "docs/new.md" }]);
@@ -1435,6 +1451,75 @@ it("cuts a paused document's reads at once and keeps its writes until the sessio
   expect((await f.request("GET", `log?${identity}`)).status).toBe(404);
 });
 
+it("keeps the workspace identity while any note is live, and changes it once every note has stopped", async () => {
+  const f = await fixture();
+  const rotate = () =>
+    f.storage.rotateWorkspaceIdentity({
+      workspaceId: ws,
+      ownerUserId: "owner-1",
+      replicationEpoch: "epoch-2",
+      streamIdentity: "stream-2",
+      rotatedAtMs: 40,
+    });
+  expect(rotate(), "the server hosts a note").toBe("live-notes");
+  f.storage.setServiceHostEnrollmentEnabled({
+    workspaceId: ws,
+    path: "docs/a.md",
+    ownerUserId: "owner-1",
+    enabled: false,
+    retire: true,
+    nowMs: 20,
+    guard() {},
+  });
+  expect(rotate(), "the server has not let go of the note").toBe("live-notes");
+  f.storage.releaseServiceHostEnrollment({
+    workspaceId: ws,
+    objectId: binding.objectId,
+    nowMs: 21,
+  });
+
+  const document = [ws, "main", binding.objectId, binding.lineageClaimId];
+  f.raw
+    .prepare(`INSERT INTO sync_relay_live_room_edits(workspace_id,main_version_id,object_id,lineage_claim_id,
+      sender_snapshot_json,update_bytes,received_at_ms,storage_bytes) VALUES (?,?,?,?,'{}',x'01',22,1)`)
+    .run(...document);
+  expect(rotate(), "an edit is not saved yet").toBe("live-notes");
+  f.raw.prepare("DELETE FROM sync_relay_live_room_edits").run();
+
+  f.raw
+    .prepare(`INSERT INTO sync_relay_live_room_pauses(pause_id,workspace_id,main_version_id,object_id,lineage_claim_id,
+      paused_at_ms,saved_cursor,cause,refusal,named_json,copy_bytes,copy_sha256,storage_bytes)
+      VALUES ('pause',?,?,?,?,23,0,'failing',NULL,'[]',x'01','copy',1)`)
+    .run(...document);
+  expect(rotate(), "the owner has not written the paused note's copy").toBe("live-notes");
+  expect(
+    recordLiveRoomCopyWritten(f.storage as unknown as StorageContext, ws, "pause", "copy"),
+  ).toBe("recorded");
+
+  const close = liveEditors(f.storage).acquire({ workspaceId: ws, objectId: "object-b" });
+  expect(rotate(), "someone has a note open").toBe("live-notes");
+  close();
+  expect(rotate()).toBe("rotated");
+});
+
+it("changes the identity past a note left live under an identity an older build replaced", async () => {
+  const f = await fixture();
+  f.raw
+    .prepare(
+      "UPDATE sync_relay_workspaces SET replication_epoch='epoch-1',stream_identity='stream-1' WHERE workspace_id=?",
+    )
+    .run(ws);
+  expect(
+    f.storage.rotateWorkspaceIdentity({
+      workspaceId: ws,
+      ownerUserId: "owner-1",
+      replicationEpoch: "epoch-2",
+      streamIdentity: "stream-2",
+      rotatedAtMs: 40,
+    }),
+  ).toBe("rotated");
+});
+
 it("keeps the hosted credential alive for an undrained Stop and then drops it, never granting ordinary routes", async () => {
   const f = await fixture();
   const ordinary = () =>
@@ -1521,15 +1606,22 @@ it("keeps the hosted credential alive for an undrained Stop and then drops it, n
     nowMs: 23,
     guard() {},
   });
-  expect(
+  const rotate = () =>
     f.storage.rotateWorkspaceIdentity({
       workspaceId: ws,
       ownerUserId: "owner-1",
       replicationEpoch: "epoch-2",
       streamIdentity: "stream-2",
       rotatedAtMs: 24,
-    }),
-  ).toBe("rotated");
+    });
+  expect(rotate(), "the host has not drained the Stop").toBe("live-notes");
+  expect(hosted()).toBe("owner-1");
+  f.storage.releaseServiceHostEnrollment({
+    workspaceId: ws,
+    objectId: binding.objectId,
+    nowMs: 24,
+  });
+  expect(rotate()).toBe("rotated");
   expect(hosted()).toBeNull();
 });
 

@@ -11,6 +11,7 @@ import { accountIsFenced, workspaceIsDeleted } from "./accountDeletion";
 import { SyncRelayQuotaExceededError } from "./errors";
 import { forgetCollectionFilePresence } from "./collectionFilePresence";
 import { forgetSupersededOrdinaryCheckpoints } from "./ordinaryActivationCheckpoint";
+import { workspaceHasLiveNote } from "./liveDocumentAuthority";
 
 function workspaceIdentityFromRow(row: Record<string, unknown>): WorkspaceSyncIdentity | null {
   const replicationEpoch = row.replication_epoch;
@@ -205,6 +206,7 @@ export function rotateWorkspaceIdentity(
     streamIdentity: string;
     rotatedAtMs: number;
   },
+  liveSessions: ReadonlySet<string>,
 ): RotateWorkspaceIdentityResult {
   return storage.tx(() => {
     const row = storage.db
@@ -250,6 +252,8 @@ export function rotateWorkspaceIdentity(
     if (targetEpochWasSuperseded) {
       return "epoch-superseded";
     }
+    if (liveSessions.size > 0 || workspaceHasLiveNote(storage, input.workspaceId))
+      return "live-notes";
     if (typeof replicationEpoch === "string" && typeof streamIdentity === "string") {
       const alreadyRecorded =
         storage.db

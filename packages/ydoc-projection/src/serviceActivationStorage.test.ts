@@ -2291,6 +2291,13 @@ it("refuses a successor under a changed workspace identity or from another basel
       "successor has another baseline",
     );
     expect(activations(f)).toHaveLength(1);
+    f.storage.setServiceHostEnrollmentEnabled({
+      ...enrollment,
+      enabled: false,
+      retire: true,
+      nowMs: 25,
+    });
+    f.storage.releaseServiceHostEnrollment({ ...f.document, nowMs: 26 });
     expect(
       f.storage.rotateWorkspaceIdentity({
         workspaceId: "workspace",

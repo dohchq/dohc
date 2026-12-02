@@ -187,6 +187,7 @@ import * as currentFilesStorage from "./storage/currentFiles";
 import { captureSqliteReadRevisionMatches } from "./storage/readRevision";
 import type { LiveTicketScope } from "./liveBrowserContext";
 import * as liveDocumentAuthorityStorage from "./storage/liveDocumentAuthority";
+import { liveEditors } from "./liveEditors";
 import type { RedeemedLiveTicket } from "@dohc/live-session-contract/live-ticket";
 import type { DeviceHostCredential } from "./deviceHostCredential";
 
@@ -983,7 +984,11 @@ class SqliteSyncRelayStorage implements SyncRelayStorage {
     streamIdentity: string;
     rotatedAtMs: number;
   }): RotateWorkspaceIdentityResult {
-    return workspacesStorage.rotateWorkspaceIdentity(this, input);
+    return workspacesStorage.rotateWorkspaceIdentity(
+      this,
+      input,
+      liveEditors(this).liveObjects(input.workspaceId),
+    );
   }
 
   workspaceIsOwnedBy(workspaceId: string, ownerUserId: string): boolean {

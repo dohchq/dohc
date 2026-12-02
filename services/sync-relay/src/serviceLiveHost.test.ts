@@ -2570,12 +2570,46 @@ it("keeps a frozen seed's stopped document until its owner copies the accepted s
   expect(k.row()).toBeNull();
 });
 
+it("keeps a hosted workspace's identity until Stop finishes on its note", async () => {
+  const o = await enrolledServiceHost();
+  const rotate = () =>
+    o.f.storage.rotateWorkspaceIdentity({
+      workspaceId: "workspace",
+      ownerUserId: "owner",
+      replicationEpoch: "epoch-2",
+      streamIdentity: "stream-2",
+      rotatedAtMs: 30,
+    });
+  o.acceptEdit("recipient");
+  expect(rotate()).toBe("live-notes");
+  o.stop();
+  await o.depart();
+  await o.nextPull();
+  expect(rotate(), "the note's last edit is not saved yet").toBe("live-notes");
+  o.settlement.materialized = true;
+  await vi.waitFor(() => expect(o.host.drained("workspace")).toBe(true));
+  expect(rotate(), "the relay has not released the note").toBe("live-notes");
+  o.f.storage.releaseServiceHostEnrollment({
+    workspaceId: "workspace",
+    objectId: "object",
+    nowMs: 29,
+  });
+  expect(rotate()).toBe("rotated");
+});
+
+function leaveStopUnfinished(storage: StorageContext) {
+  storage.db
+    .exec(`UPDATE sync_relay_service_activations SET retired_at_ms=20,retired_boundary_json='null',state_bytes=NULL WHERE retired_at_ms IS NULL;
+    UPDATE sync_relay_service_host_enrollments SET host_drained_at_ms=20 WHERE host_drained_at_ms IS NULL`);
+}
+
 async function rotatedServiceHost() {
   const o = await enrolledServiceHost(),
     k = keptEdits(o);
   vi.spyOn(console, "error").mockImplementation(() => {});
   await o.host.close();
   o.stop();
+  leaveStopUnfinished(o.f.storage as StorageContext);
   expect(
     o.f.storage.rotateWorkspaceIdentity({
       workspaceId: "workspace",
@@ -2615,6 +2649,7 @@ it("reads an earlier store's kept edits through one recovery handle, and closes 
   await o.host.close();
   o.stop();
   k.other("second-outbox", false);
+  leaveStopUnfinished(o.f.storage as StorageContext);
   const older = { replicationEpoch: "epoch-0", streamIdentity: "stream-0" };
   o.f.storage.recordServiceKeptEdits({
     identity: older,
@@ -4847,7 +4882,7 @@ function manualClock() {
 // Proves: a diverged replica stops and detaches, its documents stay retained,
 // and no later update attaches its store again on this daemon. A new
 // identity's store is another store, so it attaches.
-it("detaches a diverged workspace for good and retains its documents", async () => {
+it("detaches a diverged workspace for good, retains its documents, and keeps its identity", async () => {
   const o = await emptyServiceHost(),
     workspaces = [o.workspace];
   await o.host.update({ workspaces, documents: [o.sibling], ...stay });
@@ -4866,8 +4901,6 @@ it("detaches a diverged workspace for good and retains its documents", async () 
   expect(o.membership).toEqual([o.attach, o.detach]);
   expect(o.host.diverged()).toEqual([{ workspaceId: "workspace", root: o.workspace.root }]);
   expect(o.host.isDocumentReady(o.document)).toBe(false);
-  const rotatedRoot = join(o.f.root, "workspace-rotated");
-  await mkdir(rotatedRoot);
   expect(
     o.f.storage.rotateWorkspaceIdentity({
       workspaceId: "workspace",
@@ -4876,34 +4909,8 @@ it("detaches a diverged workspace for good and retains its documents", async () 
       streamIdentity: "stream-2",
       rotatedAtMs: 10,
     }),
-  ).toBe("rotated");
-  await o.host.update({
-    workspaces: [
-      {
-        ...o.workspace,
-        root: rotatedRoot,
-        hostedReplication: {
-          ...o.workspace.hostedReplication!,
-          identity: { replicationEpoch: "epoch-2", streamIdentity: "stream-2" },
-        },
-      },
-    ],
-    documents: [],
-    ...stay,
-  });
-  expect(o.membership).toEqual([
-    o.attach,
-    o.detach,
-    { ...o.attach, params: { ...o.attach.params, root: rotatedRoot } },
-  ]);
-  // A second divergence, under the new identity, keeps the first store's.
-  o.replies.diverge = true;
-  await vi.waitFor(() =>
-    expect(o.host.diverged()).toEqual([
-      { workspaceId: "workspace", root: o.workspace.root },
-      { workspaceId: "workspace", root: rotatedRoot },
-    ]),
-  );
+    "Stop can't finish on a diverged store, so its note stays live",
+  ).toBe("live-notes");
 });
 
 // Proves: deleting an account's workspace detaches it at once, unloading
@@ -4931,68 +4938,25 @@ it("detaches a deleted workspace at once and removes its store", async () => {
   expect(o.host.automationLedger("workspace-2")).not.toBeNull();
 });
 
-it.each([false, true])(
-  "detaches a workspace at once when its identity changes, leaving its pending document unsettled (new documents at once: %s)",
-  async (newAtOnce) => {
-    const o = await emptyServiceHost();
-    const siblingRoot = join(o.f.root, "workspace-2"),
-      rotatedRoot = join(o.f.root, "workspace-rotated");
-    await mkdir(siblingRoot);
-    await mkdir(rotatedRoot);
-    const sibling = { ...o.workspace, root: siblingRoot, workspaceId: "workspace-2" },
-      siblingDocument = { ...o.other, workspaceId: "workspace-2" };
-    const rotated = {
-      ...o.workspace,
-      root: rotatedRoot,
-      hostedReplication: {
-        ...o.workspace.hostedReplication!,
-        identity: { replicationEpoch: "epoch-2", streamIdentity: "stream-2" },
-      },
-    };
-    await o.host.update({
-      workspaces: [o.workspace, sibling],
-      documents: [o.other, siblingDocument],
-      ...stay,
-    });
-    expect(o.host.retains(o.other)).toBe(true);
-    o.membership.splice(0);
-    // Settlement under the old identity is refused, so an unload would stay pending forever.
-    o.unloads.push({ status: "pending", reason: "settlement-pending" });
-    expect(
-      o.f.storage.rotateWorkspaceIdentity({
-        workspaceId: "workspace",
-        ownerUserId: "owner",
-        replicationEpoch: "epoch-2",
-        streamIdentity: "stream-2",
-        rotatedAtMs: 10,
-      }),
-    ).toBe("rotated");
-    const attach = { ...o.attach, params: { ...o.attach.params, root: rotatedRoot } };
-    const rotatedSet = {
-      workspaces: [rotated, sibling],
-      documents: [o.other, siblingDocument],
-      ...stay,
-    };
-    if (!newAtOnce) {
-      await o.host.update({ workspaces: [sibling], documents: [siblingDocument], ...stay });
-      expect(o.membership).toEqual([o.detach]);
-      expect(o.host.settled(o.other)).toBe(false);
-      expect(o.host.automationLedger("workspace")).toBeNull();
-      // Nothing is left to retry.
-      await o.host.update({ workspaces: [sibling], documents: [siblingDocument], ...stay });
-      expect(o.membership).toEqual([o.detach]);
-    }
-    await o.host.update(rotatedSet);
-    expect(o.membership).toEqual([o.detach, attach]);
-    expect(o.host.retains(o.other)).toBe(true);
-    // The sibling workspace keeps its attachment and document throughout.
-    expect(o.host.retains(siblingDocument)).toBe(true);
-    expect(o.host.automationLedger("workspace-2")).not.toBeNull();
-    expect(o.membership.every((row) => row.workspace !== "attached-workspace-2")).toBe(true);
-    expect(o.spawned()).toBe(1);
-    expect(o.client().close).not.toHaveBeenCalled();
-  },
-);
+it("keeps a workspace's identity while its document is still settling", async () => {
+  const o = await emptyServiceHost();
+  await o.host.update({ workspaces: [o.workspace], documents: [o.other], ...stay });
+  expect(o.host.retains(o.other)).toBe(true);
+  o.membership.splice(0);
+  o.unloads.push({ status: "pending", reason: "settlement-pending" });
+  expect(
+    o.f.storage.rotateWorkspaceIdentity({
+      workspaceId: "workspace",
+      ownerUserId: "owner",
+      replicationEpoch: "epoch-2",
+      streamIdentity: "stream-2",
+      rotatedAtMs: 10,
+    }),
+  ).toBe("live-notes");
+  await o.host.update({ workspaces: [o.workspace], documents: [o.other], ...stay });
+  expect(o.membership).toEqual([]);
+  expect(o.host.retains(o.other)).toBe(true);
+});
 
 it("removes a detached configured root after restart and keeps unrelated roots", async () => {
   const root = await mkdtemp(join(tmpdir(), "dohc-configured-root-deletion-"));

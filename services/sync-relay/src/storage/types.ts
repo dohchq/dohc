@@ -579,7 +579,8 @@ export type RotateWorkspaceIdentityResult =
   | "rotated"
   | "not-owner"
   | "unchanged"
-  | "epoch-superseded";
+  | "epoch-superseded"
+  | "live-notes";
 
 export interface AppendLogBatchGuardContext {
   enforceWorkspaceIdentity(identity: WorkspaceSyncIdentity | null): EnforceWorkspaceIdentityResult;

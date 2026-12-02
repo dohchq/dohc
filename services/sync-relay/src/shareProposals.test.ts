@@ -764,34 +764,6 @@ describe("a proposal on a note being edited live", () => {
     ).toEqual(["object-in"]);
   });
 
-  it("is accepted once the workspace's identity has moved on from the live editing", async () => {
-    const storage = await testStorage();
-    const h = handler(storage);
-    await claimWorkspace(h);
-    const granter = new Granter(h);
-    const head = await granter.write("object-in", "docs/in.md", "granter one");
-    const shareId = await createShare(h, "edit");
-    await uploadShareBlob(h, shareId, "recipient two");
-    const submitted = await submit(h, shareId, [change({ basedOnBlobSha256: head.blobSha256 })]);
-    const proposalId = (await json(submitted)).proposalId as string;
-    hostForLiveEditing(storage, "object-in", "docs/in.md");
-    expect((await settle(h, proposalId, "accept")).status).toBe(409);
-
-    expect(
-      storage.rotateWorkspaceIdentity({
-        workspaceId: WORKSPACE,
-        ownerUserId: GRANTER,
-        replicationEpoch: "epoch-rotated",
-        streamIdentity: "stream-rotated",
-        rotatedAtMs: 10,
-      }),
-    ).toBe("rotated");
-    expect(
-      (await settle(h, proposalId, "accept")).status,
-      "Stop can't reach live editing from an earlier identity, so it must not hold the accept",
-    ).toBe(200);
-  });
-
   it("names how many files are being edited live", async () => {
     const storage = await testStorage();
     const h = handler(storage);

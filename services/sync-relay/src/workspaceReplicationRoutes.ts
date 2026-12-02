@@ -154,6 +154,11 @@ export function createWorkspaceReplicationRoutes(
       });
       if (result === "not-owner") throw notFound();
       if (result === "epoch-superseded") throw relayError("epoch_superseded");
+      if (result === "live-notes")
+        throw relayError(
+          "edits-pending",
+          "Stop live editing on every note in this workspace first. The workspace identity did not change.",
+        );
       return jsonResponse({
         ok: true,
         rotated: result === "rotated",

@@ -291,6 +291,50 @@ test("@stop-and-restore-live Stop and restore ends one Edit link of a live note 
     expect(final, "the ended link can no longer write").not.toContain(refused.trim());
     expect(shared.failures).toEqual([]);
     expect(owner.logs.filter((entry) => entry.level === "pageerror")).toEqual([]);
+
+    await test.step("the workspace identity changes only once live editing has stopped", async () => {
+      const cloud = JSON.parse(await readFile(join(temp.homeDir, "dohc-cloud.json"), "utf8")) as {
+        token: string;
+      };
+      const token = cloud.token.startsWith("plain:")
+        ? cloud.token.slice("plain:".length)
+        : await owner!.app.evaluate(
+            ({ safeStorage }, sealed) => safeStorage.decryptString(Buffer.from(sealed, "base64")),
+            cloud.token.slice("enc:".length),
+          );
+      const changeIdentity = () =>
+        fetch(`${stack!.relayInnerUrl}/sync/${workspaceId}/epoch`, {
+          method: "POST",
+          headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
+          body: JSON.stringify({
+            replicationEpoch: "epoch-after-stop",
+            streamIdentity: "stream-after-stop",
+          }),
+        });
+      const whileLive = await changeIdentity();
+      expect(whileLive.status, "the identity stays while the note is live").toBe(409);
+      expect(await whileLive.json()).toMatchObject({
+        code: "edits-pending",
+        error:
+          "Stop live editing on every note in this workspace first. The workspace identity did not change.",
+      });
+      await Promise.all([ended, kept, again].map(({ linkPage }) => linkPage.close()));
+      await page.evaluate(
+        ({ workspaceId, path }) =>
+          (window as unknown as { dohcDesktop: Api }).dohcDesktop.stopOwnerLiveDocument({
+            workspaceId,
+            path,
+          }),
+        { workspaceId, path: live },
+      );
+      await expect
+        .poll(async () => (await changeIdentity()).status, {
+          message: "the identity changes once Stop finishes",
+          timeout: 120_000,
+          intervals: [1000],
+        })
+        .toBe(200);
+    });
   } catch (error) {
     bodyFailure = { error };
     throw error;
