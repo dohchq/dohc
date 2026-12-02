@@ -146,9 +146,8 @@ pub fn workspace_journals_file_moments_in_tx(
 /// the blob earlier in this transaction). This requires an existing sync
 /// identity. An exact replicated lineage cannot exist without one.
 ///
-/// A hosted replica journals a note's edit only from the note's live
-/// journal ([`journal_live_update_in_tx`]), so an owner can take its service
-/// host's edits as carried by that journal.
+/// On a hosted replica it refuses a rich-text `ydoc.update` that is not a
+/// base: those come only from the note's live journal.
 pub fn journal_local_op_in_tx(
     tx: &rusqlite::Transaction<'_>,
     workspace_id: &str,
@@ -171,8 +170,6 @@ pub fn journal_local_op_in_tx(
     journal_local_payload_json_in_tx(tx, workspace_id, op_kind, &payload_json, now_ms)
 }
 
-/// Journal `payload`, a `ydoc.update` of an edit the note's live journal
-/// accepted.
 pub(crate) fn journal_live_update_in_tx(
     tx: &rusqlite::Transaction<'_>,
     workspace_id: &str,

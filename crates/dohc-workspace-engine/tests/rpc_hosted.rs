@@ -755,8 +755,6 @@ fn head_path(scratch: &ScratchDir, object_id: &str) -> Option<String> {
     .ok()
 }
 
-/// Journal a live Y.Doc update of `object_id` as its session's live journal
-/// would.
 fn journal_live_update(scratch: &ScratchDir, object_id: &str, path: &str, update: &[u8]) -> i64 {
     let mut conn = Connection::open(engine_db_path(scratch).expect("db path")).expect("open db");
     let tx = conn.transaction().expect("transaction");

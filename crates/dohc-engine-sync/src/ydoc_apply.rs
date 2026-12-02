@@ -258,10 +258,6 @@ fn live_ordinary_classification(
     Ok(Some(applied))
 }
 
-/// Whether `payload`, from `origin_id`, is a service host's update of the
-/// lineage this owner follows through the note's live journal. The host
-/// journals such an update only from that journal, so the journal carries it
-/// here; the relay takes the service-host origin only from a service host.
 fn carried_by_live_journal(
     conn: &Connection,
     key: &DocKey,

@@ -8,8 +8,6 @@ fn key() -> DocKey {
     DocKey::new("ws", "main", "object").unwrap()
 }
 
-/// The host's update `bytes` of the owner's lineage at `seq`, as ordinary
-/// sync delivers it.
 fn host_update(owner: &RestoreOwner, seq: i64, bytes: &[u8]) -> ReplicationEnvelope {
     let lineage = owner.observed.binding.lineage_claim_id.clone();
     update_from(owner, HOST, seq, bytes, &lineage, false)
@@ -66,7 +64,6 @@ fn assert_carried(disposition: ApplyDisposition<crate::YdocApplyResult>) {
     );
 }
 
-/// How `disposition` ends, without the origin it names.
 fn outcome(disposition: ApplyDisposition<crate::YdocApplyResult>) -> String {
     match disposition {
         ApplyDisposition::Applied(result) => {
@@ -77,7 +74,6 @@ fn outcome(disposition: ApplyDisposition<crate::YdocApplyResult>) -> String {
     }
 }
 
-/// The host's queued updates, in arrival order.
 fn queued(owner: &RestoreOwner) -> Vec<i64> {
     owner
         .store
@@ -108,7 +104,6 @@ fn refused(owner: &RestoreOwner) -> Vec<(i64, String)> {
         .unwrap()
 }
 
-/// The bytes the owner keeps for the refused update from `origin` at `seq`.
 fn kept(owner: &RestoreOwner, origin: &str, seq: i64) -> Option<String> {
     owner
         .store
@@ -124,7 +119,6 @@ fn kept(owner: &RestoreOwner, origin: &str, seq: i64) -> Option<String> {
         .unwrap()
 }
 
-/// The note's text, as its durable Y.Doc projects it.
 fn text(owner: &RestoreOwner) -> String {
     dohc_engine_collab::load_persisted(&owner.store, &key())
         .unwrap()
@@ -135,16 +129,12 @@ fn text(owner: &RestoreOwner) -> String {
         .content
 }
 
-/// A host whose next edits append `paragraphs` to the owner's note: each
-/// paragraph's update bytes, in order.
 fn host_edits<const N: usize>(owner: &RestoreOwner, paragraphs: [&str; N]) -> [Vec<u8>; N] {
     let host = Ydoc::wire();
     host.apply(&owner.checkpoint).unwrap();
     paragraphs.map(|paragraph| host.richdoc_append_paragraph(paragraph))
 }
 
-/// The host's `update`, queued as a session lease or an unbound note queues
-/// it.
 fn queued_for_another_reason(owner: &mut RestoreOwner, update: &ReplicationEnvelope) {
     let lineage = owner.observed.binding.lineage_claim_id.clone();
     let relay_seq = update.relay_seq.unwrap();
@@ -173,8 +163,6 @@ fn bind(
         .map(|_| ())
 }
 
-/// The owner's Stop, at the cursor its feed reached, releases the note and
-/// ends its binding.
 fn stop(owner: &mut RestoreOwner) {
     use dohc_engine_collab::owner_outbox::release;
     let binding = owner.observed.binding.clone();
@@ -209,10 +197,6 @@ fn drain(owner: &mut RestoreOwner, cache: &mut WriterDocCache) -> crate::YdocDra
         .unwrap()
 }
 
-/// Ten editors type for minutes while the owner's feed lags: the host's
-/// updates of their edits reach the owner first, however many there are.
-/// The owner takes each as carried by the note's live journal: nothing waits,
-/// nothing is refused, every one is applied, and the note follows the feed.
 #[test]
 fn a_bound_owner_takes_any_number_of_host_updates_ahead_of_its_feed_as_carried() {
     let mut owner = restore_owner();
@@ -243,9 +227,6 @@ fn a_bound_owner_takes_any_number_of_host_updates_ahead_of_its_feed_as_carried()
     assert!(text(&owner).contains("edit 64"));
 }
 
-/// A restore fence stops the owner's echo check, so before, an update the
-/// feed had already accepted was refused. The journal carries it all the
-/// same.
 #[test]
 fn a_host_update_is_carried_while_a_restore_fence_is_up() {
     let mut owner = restore_owner();
@@ -270,8 +251,6 @@ fn a_host_update_is_carried_while_a_restore_fence_is_up() {
     assert!(refused(&owner).is_empty());
 }
 
-/// The host's update queued before the note bound drains, once it binds, as
-/// carried.
 #[test]
 fn a_host_update_queued_before_the_note_binds_drains_as_carried() {
     let mut owner = unbound_restore_owner();
@@ -285,9 +264,6 @@ fn a_host_update_queued_before_the_note_binds_drains_as_carried() {
     assert!(refused(&owner).is_empty());
 }
 
-/// Only the host's ordinary update of the bound lineage is carried. Its
-/// update of another lineage, and its base of the bound one, end exactly as
-/// the same update from any other origin ends.
 #[test]
 fn a_host_update_of_another_lineage_or_a_host_base_takes_the_ordinary_path() {
     let fixture: Value = serde_json::from_str(include_str!(
@@ -315,8 +291,6 @@ fn a_host_update_of_another_lineage_or_a_host_base_takes_the_ordinary_path() {
     }
 }
 
-/// An update from another origin that the owner's accepted state lacks is
-/// still refused on a live-bound note, and its bytes are kept.
 #[test]
 fn an_update_from_another_origin_the_checkpoint_lacks_is_still_refused() {
     let mut owner = restore_owner();
@@ -332,8 +306,6 @@ fn an_update_from_another_origin_the_checkpoint_lacks_is_still_refused() {
     assert!(!text(&owner).contains("never accepted"));
 }
 
-/// With no binding the host's update is ordinary sync: it ends, and leaves
-/// the note, exactly as the same update from any other origin.
 #[test]
 fn a_host_update_to_an_unbound_note_applies_as_ordinary_sync() {
     let ends = |origin: &str| {
@@ -350,9 +322,6 @@ fn a_host_update_to_an_unbound_note_applies_as_ordinary_sync() {
     assert_eq!(from_host, ends("peer"));
 }
 
-/// The host's updates are carried while the feed lags, the feed catches up,
-/// and the owner stops. The note keeps every edit, and the host's later save
-/// of the same text applies with no conflict and no refusal.
 #[test]
 fn carried_host_updates_survive_stop_and_the_host_settlement_applies() {
     let mut owner = restore_owner();
@@ -392,8 +361,6 @@ fn carried_host_updates_survive_stop_and_the_host_settlement_applies() {
     assert!(refused(&owner).is_empty());
 }
 
-/// An older build marked the host's queued update as held. It drains as
-/// carried, and the note binds again over it.
 #[test]
 fn a_row_an_older_build_marked_held_drains_as_carried_and_the_note_binds() {
     let mut owner = unbound_restore_owner();

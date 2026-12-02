@@ -4540,9 +4540,6 @@ fn a_parked_hosted_document_resumes_its_activation_after_it_returns() {
     assert_eq!(resumed.full_state, activation.full_state);
 }
 
-/// A service host journals a note's edits only from the note's live journal,
-/// and its owner, bound to that journal, takes them as carried by it, before
-/// its feed reaches them: nothing waits and nothing is refused.
 #[test]
 fn a_hosted_replica_journals_note_edits_only_from_the_live_journal() {
     use dohc_engine_collab::live_update_application::{
