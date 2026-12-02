@@ -1263,6 +1263,8 @@ it("classifies transient peek read errors separately from permanent refusals and
     across(Object.assign(new Error("EBUSY: busy"), { code: "EBUSY" })),
     across(new Error("The workspace engine is not running.")),
     across(new Error("network request failed")),
+    across(new Error("This file changed while dohc was reading it. Try again.")),
+    across(new Error("dohc could not confirm this is the same file. Try again.")),
   ]) {
     expect(isTransientPeekReadError(transient), transient.message).toBe(true);
   }

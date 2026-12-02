@@ -568,6 +568,33 @@ interface Live {
 const FIELD_LOOKUP_PREFIX = "__field__:";
 const fieldLookupKey = (fieldId: string, value: string | number) =>
   `${FIELD_LOOKUP_PREFIX}${fieldId}:${JSON.stringify(value)}`;
+const MAX_REMEMBERED_FIELD_LOOKUPS = 32;
+const rememberedFieldLookups = new Map<
+  string,
+  Extract<TransactionalRecordLookup, { kind: "field" }>
+>();
+const fieldLookupScopeKey = (
+  workspaceId: string,
+  datasetId: string,
+  tableId: string,
+  recordKey: string,
+) => JSON.stringify([workspaceId, datasetId, tableId, recordKey]);
+
+function rememberFieldLookup(
+  scopeKey: string,
+  lookup: Extract<TransactionalRecordLookup, { kind: "field" }>,
+): void {
+  rememberedFieldLookups.delete(scopeKey);
+  rememberedFieldLookups.set(scopeKey, lookup);
+  if (rememberedFieldLookups.size > MAX_REMEMBERED_FIELD_LOOKUPS) {
+    const oldest = rememberedFieldLookups.keys().next().value;
+    if (oldest !== undefined) rememberedFieldLookups.delete(oldest);
+  }
+}
+
+export function clearRememberedFieldLookupsForTests(): void {
+  rememberedFieldLookups.clear();
+}
 function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
   const { workspaceId, dataset, tableId, invoke, onError, confirmDelete, onCustomAction } = props;
   const offline = props.copy?.offline ?? false;
@@ -639,10 +666,6 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
   const [pendingLookup, setPendingLookup] = useState<TransactionalRecordLookup | null>(null);
   const pendingLookupRef = useRef(pendingLookup);
   pendingLookupRef.current = pendingLookup;
-  const openFieldLookup = useRef<{
-    key: string;
-    lookup: Extract<TransactionalRecordLookup, { kind: "field" }>;
-  } | null>(null);
   const editorRef = useRef(editor);
   editorRef.current = editor;
   const readingOpenKey = useRef<string | null>(null);
@@ -1156,13 +1179,16 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
         return;
       }
       const pkOp = findReadWith(table?.primaryKeyFieldId);
+      const remembered = rememberedFieldLookups.get(
+        fieldLookupScopeKey(workspaceId, dataset.datasetId, tableId, key),
+      );
       if (pkOp && table?.primaryKeyFieldId) {
         filterFieldId = table.primaryKeyFieldId;
         filterValue = id;
         lookupOp = pkOp;
-      } else if (openFieldLookup.current?.key === key) {
-        filterFieldId = openFieldLookup.current.lookup.fieldId;
-        filterValue = openFieldLookup.current.lookup.value;
+      } else if (remembered) {
+        filterFieldId = remembered.fieldId;
+        filterValue = remembered.value;
         lookupOp = findReadWith(filterFieldId);
       }
     }
@@ -1204,12 +1230,23 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
       }
       if (resolvingField) {
         const realKey = JSON.stringify(found.id);
-        openFieldLookup.current = { key: realKey, lookup };
+        rememberFieldLookup(
+          fieldLookupScopeKey(workspaceId, dataset.datasetId, tableId, realKey),
+          lookup,
+        );
         recordPanel.open(realKey, () => {
           setDetails(found);
           setDetailsUnavailable(null);
         });
       } else {
+        const scopeKey = fieldLookupScopeKey(workspaceId, dataset.datasetId, tableId, key);
+        const remembered = rememberedFieldLookups.get(scopeKey);
+        if (remembered) {
+          const nextValue = found.values[remembered.fieldId];
+          if (typeof nextValue === "string" || typeof nextValue === "number") {
+            rememberFieldLookup(scopeKey, { ...remembered, value: nextValue });
+          }
+        }
         setDetails(found);
         setDetailsUnavailable(null);
       }
@@ -1240,10 +1277,14 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
     automations: props.automations,
     onClose: () => {
       openRecordRead.current?.abort();
+      if (openKeyRef.current !== null) {
+        rememberedFieldLookups.delete(
+          fieldLookupScopeKey(workspaceId, dataset.datasetId, tableId, openKeyRef.current),
+        );
+      }
       setDetails(null);
       setDetailsUnavailable(null);
       setPendingLookup(null);
-      openFieldLookup.current = null;
     },
   });
   const { openKey, openKeyRef, automationsOpen } = recordPanel,
@@ -1253,7 +1294,12 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
     fieldLookup: Extract<TransactionalRecordLookup, { kind: "field" }> | null = null,
   ): void {
     const key = JSON.stringify(row.id);
-    openFieldLookup.current = fieldLookup ? { key, lookup: fieldLookup } : null;
+    if (fieldLookup) {
+      rememberFieldLookup(
+        fieldLookupScopeKey(workspaceId, dataset.datasetId, tableId, key),
+        fieldLookup,
+      );
+    }
     setPendingLookup(null);
     recordPanel.open(key, (changed) => {
       setDetails(row);
@@ -1938,7 +1984,7 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
                 ((typeof option.value === "string" &&
                   option.value.length > 0 &&
                   option.value.length <= 1024) ||
-                  (typeof option.value === "number" && Number.isSafeInteger(option.value))) &&
+                  (typeof option.value === "number" && Number.isFinite(option.value))) &&
                 typeof option.label === "string" &&
                 option.label.length <= 2000
               ) {
@@ -2139,7 +2185,6 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
     }
     const targetKey =
       lookup.kind === "key" ? lookup.recordKey : fieldLookupKey(lookup.fieldId, lookup.value);
-    openFieldLookup.current = null;
     setPendingLookup(lookup);
     recordPanel.open(targetKey, (changed) => {
       if (changed) openRecordRead.current?.abort();
@@ -2155,9 +2200,12 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
       tableId,
       datasetId: dataset.datasetId,
     };
+    const groupId = () =>
+      pageAnchorRef.current?.closest<HTMLElement>("[data-editor-group-id]")?.dataset
+        .editorGroupId ?? null;
     const tryConsume = () => {
       if (editorRef.current !== null) return false;
-      const pending = consumeTransactionalRecordFocus(focusScope);
+      const pending = consumeTransactionalRecordFocus({ ...focusScope, groupId: groupId() });
       if (!pending) return false;
       applyFocusRef.current(pending);
       return true;
@@ -2165,11 +2213,7 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
     tryConsume();
     return subscribeTransactionalRecordFocus(focusScope, {
       tryConsume,
-      isVisible: () => (pageAnchorRef.current?.getClientRects().length ?? 0) > 0,
-      isActive: () =>
-        pageAnchorRef.current !== null &&
-        document.activeElement !== null &&
-        pageAnchorRef.current.contains(document.activeElement),
+      groupId,
     });
   }, [workspaceId, props.datasetPath, tableId, dataset.datasetId]);
   useEffect(() => {
@@ -2264,17 +2308,20 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
     relationPeek: (field) => {
       const admitted = admittedRelations.get(field.fieldId);
       if (!admitted) return undefined;
+      const isPrimaryKey = admitted.targetFieldId === admitted.targetTable.primaryKeyFieldId;
       const sameTable = admitted.targetTable.tableId === table.tableId;
       const canOpenCross = !sameTable && !!props.datasetPath && !!props.onOpenRelatedTable;
       const onOpen =
         sameTable || canOpenCross
           ? (value: string | number) => {
               if (live.current?.held) return;
-              const lookup: TransactionalRecordLookup = {
-                kind: "field",
-                fieldId: admitted.targetFieldId,
-                value,
-              };
+              const lookup: TransactionalRecordLookup = isPrimaryKey
+                ? { kind: "key", recordKey: JSON.stringify(value) }
+                : {
+                    kind: "field",
+                    fieldId: admitted.targetFieldId,
+                    value,
+                  };
               if (sameTable) {
                 applyFocusRef.current({
                   workspaceId,
@@ -2305,6 +2352,7 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
         workspaceId,
         tableName: admitted.targetTable.name,
         readOperationId: admitted.targetRead.operationId,
+        isPrimaryKey,
         visibleFields: admitted.visibleFields,
         ...(sameTable
           ? {

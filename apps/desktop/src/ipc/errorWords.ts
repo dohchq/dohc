@@ -1139,6 +1139,10 @@ const TRANSIENT_PEEK_NAMES = wordSet(
 );
 const PERMANENT_PEEK_MESSAGE =
   /\b(?:outside\b.*(?:shared|scope|workspace)|no longer available|not found|does not exist|no such file|forbidden|unauthorized|permission|access (?:denied|ended|changed|refused)|not permitted|not allowed|owner only|open the original workspace|not a (?:detected )?app|collection reference broken|collection source unavailable|version changed)\b/i;
+const TRANSIENT_PEEK_PLAIN_EXACT = new Set([
+  "This file changed while dohc was reading it. Try again.",
+  "dohc could not confirm this is the same file. Try again.",
+]);
 const TRANSIENT_PEEK_PLAIN_MESSAGE =
   /^The workspace engine is not running\.?$|^The workspace engine is unavailable\.?|\b(?:timed? ?out|timeout|overloaded|network(?: error| request failed| failure)?|fetch failed|failed to fetch|temporarily unavailable|ECONN\w*|ETIMEDOUT|EBUSY|EAGAIN)\b/i;
 
@@ -1157,6 +1161,9 @@ export function isTransientPeekReadError(error: unknown): boolean {
   }
   if (name === "Error") {
     if (code !== undefined) return TRANSIENT_PEEK_FS_CODES.has(code);
+    if (TRANSIENT_PEEK_PLAIN_EXACT.has(message) || TRANSIENT_PEEK_PLAIN_EXACT.has(lead)) {
+      return true;
+    }
     return !PERMANENT_PEEK_MESSAGE.test(message) && TRANSIENT_PEEK_PLAIN_MESSAGE.test(message);
   }
   return false;

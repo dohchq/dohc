@@ -9,7 +9,11 @@ import {
 } from "react";
 import { extractChatWorkReferenceTokens } from "@dohc/workspace-contracts/chat-mentions";
 import { fileDisplayName, fileKindForPath } from "@dohc/workspace-contracts/kinds";
-import type { WorkReferenceOpen, WorkReferenceView } from "../../ipc/bridgeContract";
+import {
+  parseTransactionalRecordKey,
+  type WorkReferenceOpen,
+  type WorkReferenceView,
+} from "../../ipc/bridgeContract";
 import { isTransientPeekReadError } from "../../ipc/errorWords";
 import { bridge } from "../bridge";
 import {
@@ -86,6 +90,7 @@ export function createWorkReferenceLinks(
   const listeners = new Set<() => void>();
   // The newest read of each link, so an older answer cannot replace a newer one.
   const newest = new Map<string, number>();
+  const focusOwner = Symbol("work-reference-links");
   let reads = 0;
   let scheduled = false;
   let disposed = false;
@@ -159,6 +164,7 @@ export function createWorkReferenceLinks(
             expectedDatasetId: target.datasetId,
             tableId: target.tableId,
             lookup: { kind: "key", recordKey: target.recordKey },
+            owner: focusOwner,
           });
         }
       }
@@ -177,6 +183,7 @@ export function createWorkReferenceLinks(
     dispose() {
       disposed = true;
       listeners.clear();
+      clearTransactionalRecordFocus(workspaceId, focusOwner);
     },
   };
   return links;
@@ -204,7 +211,6 @@ export function useWorkReferenceLinks(
     [workspaceId, versionEpoch],
   );
   useEffect(() => () => links.dispose(), [links]);
-  useEffect(() => () => clearTransactionalRecordFocus(workspaceId), [workspaceId]);
   return links;
 }
 
@@ -349,17 +355,8 @@ function WorkRefPeekBody(props: {
             fieldNames: visibleFields.slice(0, 3).map((f) => f.name),
           };
         }
-        let recordId: unknown;
-        try {
-          recordId = JSON.parse(recordKey);
-        } catch {}
-        if (
-          !(
-            (typeof recordId === "string" && recordId.length > 0 && recordId.length <= 1024) ||
-            (typeof recordId === "number" && Number.isSafeInteger(recordId))
-          )
-        )
-          return { status: "unavailable" };
+        const recordId = parseTransactionalRecordKey(recordKey);
+        if (recordId === null) return { status: "unavailable" };
         if (!pk || !readOp.fieldIds.includes(pk)) {
           return {
             status: "record",

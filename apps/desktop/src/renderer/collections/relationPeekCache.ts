@@ -31,7 +31,7 @@ interface StoredEntry {
   workspaceId: string;
   collectionPath: string;
   value: CachedRelationPeekEntry | null;
-  place: RecordPlace | null;
+  knownPlace: { place: RecordPlace } | null;
   at: number;
   generation: number;
 }
@@ -159,9 +159,9 @@ export function readRelationPeekCache(scope: RelationPeekScope): {
     cache.entries.set(key, stored);
     return { hit: stored.value, knownPlace: null };
   }
-  if (stored.place && stored.workspaceId === scope.workspaceId) {
+  if (stored.knownPlace && stored.workspaceId === scope.workspaceId) {
     stored.value = null;
-    return { hit: null, knownPlace: { place: stored.place } };
+    return { hit: null, knownPlace: stored.knownPlace };
   }
   cache.entries.delete(key);
   return { hit: null, knownPlace: null };
@@ -171,18 +171,20 @@ export function writeRelationPeekCache(
   scope: RelationPeekScope,
   generation: number,
   value: CachedRelationPeekEntry,
+  options?: { preserveAt?: boolean },
 ): void {
   if (generation !== relationPeekGeneration(scope.workspaceId, scope.collectionPath)) return;
   const cache = getCache(scope.session, scope.versionEpoch);
   if (scope.versionEpoch < cache.highestEpoch) return;
   const key = entryKey(scope);
+  const existing = cache.entries.get(key);
   cache.entries.delete(key);
   cache.entries.set(key, {
     workspaceId: scope.workspaceId,
     collectionPath: scope.collectionPath,
     value,
-    place: value.status === "found" ? value.place : null,
-    at: Date.now(),
+    knownPlace: value.status === "found" ? { place: value.place } : null,
+    at: options?.preserveAt && existing ? existing.at : Date.now(),
     generation,
   });
   while (cache.entries.size > MAX_ENTRIES) {

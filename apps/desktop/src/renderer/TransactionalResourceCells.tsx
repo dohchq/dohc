@@ -34,6 +34,7 @@ export interface TransactionalRelationPeekTarget {
   workspaceId: string;
   tableName: string;
   readOperationId: string;
+  isPrimaryKey?: boolean;
   visibleFields: readonly TransactionalField[];
   findLoaded?: (value: string | number) => TransactionalRow | undefined;
   loadRow: (value: string | number, signal: AbortSignal) => Promise<TransactionalRow | null>;
@@ -43,12 +44,17 @@ export interface TransactionalRelationPeekTarget {
 const RELATION_CHIP_CLASS =
   "inline-flex h-5 max-w-full min-w-0 shrink-0 items-center gap-1 rounded border border-line bg-panel-2 px-1.5 text-[12px] text-ink";
 
-function relationValues(value: AppBackendJson | undefined): Array<string | number> {
+function relationValues(
+  value: AppBackendJson | undefined,
+  isPrimaryKey = false,
+): Array<string | number> {
   if (value === undefined || value === null) return [];
   return (Array.isArray(value) ? value : [value]).filter(
     (entry): entry is string | number =>
       (typeof entry === "string" && entry !== "") ||
-      (typeof entry === "number" && Number.isSafeInteger(entry)),
+      (typeof entry === "number" &&
+        Number.isFinite(entry) &&
+        (!isPrimaryKey || Number.isSafeInteger(entry))),
   );
 }
 
@@ -71,12 +77,18 @@ function TransactionalRelationPeekBody({
   const targetRef = useRef(target);
   targetRef.current = target;
   const encoded = JSON.stringify(value);
+  const scopeKey = JSON.stringify([target.workspaceId, target.readOperationId, encoded, reopenKey]);
+  const lastScopeRef = useRef(scopeKey);
 
   useEffect(() => {
     if (loaded) return;
+    const scopeChanged = lastScopeRef.current !== scopeKey;
+    lastScopeRef.current = scopeKey;
     const abort = new AbortController();
     setRetrying(true);
-    setState((current) => (current.status === "error" ? current : { status: "loading" }));
+    setState((current) =>
+      !scopeChanged && current.status === "error" ? current : { status: "loading" },
+    );
     void targetRef.current
       .loadRow(value, abort.signal)
       .then((row) => {
@@ -98,7 +110,7 @@ function TransactionalRelationPeekBody({
         if (!abort.signal.aborted) setRetrying(false);
       });
     return () => abort.abort();
-  }, [loaded, target.workspaceId, target.readOperationId, encoded, reopenKey, retryTick, value]);
+  }, [loaded, scopeKey, retryTick, value]);
 
   if (loaded) {
     return (
@@ -153,7 +165,10 @@ export function ResourceCell(props: {
   const stop = props.tabStop ? undefined : -1,
     target = props.tabStop ? " dohc-row-open-target" : "";
   if (field.type !== "attachment") {
-    const entries = props.relationPeek && !props.unconfirmed ? relationValues(value) : [];
+    const entries =
+      props.relationPeek && !props.unconfirmed
+        ? relationValues(value, props.relationPeek.isPrimaryKey)
+        : [];
     if (props.relationPeek && entries.length > 0) {
       const peek = props.relationPeek;
       const open = peek.onOpen;

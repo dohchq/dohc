@@ -168,7 +168,6 @@ async function createRealHostHarness() {
             listTextFileMetadata: async () => ({ files: [], nextAfterPath: null }) as never,
             workspace: workspace as never,
           }),
-        withVersionLock: (_ws, work) => withVersionLock(work),
       }),
     },
   );

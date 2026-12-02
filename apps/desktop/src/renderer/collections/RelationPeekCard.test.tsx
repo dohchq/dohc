@@ -436,4 +436,48 @@ describe("RelationPeekCard caching, invalidation, and error handling", () => {
     );
     expect(queryCollectionRecords.mock.calls.length).toBeGreaterThanOrEqual(2);
   });
+
+  it("does not extend TTL on cache hits and keeps the first record start cursor on expiry", async () => {
+    let now = 1_000;
+    const nowSpy = vi.spyOn(Date, "now").mockImplementation(() => now);
+    try {
+      const mock = makePaginatedMock(10);
+      vi.mocked(bridge).mockReturnValue({
+        ...mock,
+        onWorkspaceActivity: vi.fn(() => () => {}),
+      } as unknown as ReturnType<typeof bridge>);
+
+      const view = renderChip({ recordId: "rec_0", label: "Project 0" });
+      const chip = view.getByRole("button", { name: "Project 0" });
+      fireEvent.focus(chip);
+      await waitFor(() =>
+        expect(view.getByTestId("relation-peek-card").textContent).toContain("Project 0"),
+      );
+      expect(mock.queryCollectionRecords).toHaveBeenCalledTimes(1);
+      fireEvent.blur(chip);
+
+      // Reopen at 20s: pure cache hit must NOT renew the original 30s TTL.
+      now = 21_000;
+      fireEvent.focus(chip);
+      await waitFor(() =>
+        expect(view.getByTestId("relation-peek-card").textContent).toContain("Project 0"),
+      );
+      expect(mock.queryCollectionRecords).toHaveBeenCalledTimes(1);
+      fireEvent.blur(chip);
+
+      // At 32s (past original 30s TTL, only 11s after hit): entry expires and probes start cursor with limit: 1.
+      now = 32_000;
+      mock.queryCollectionRecords.mockClear();
+      fireEvent.focus(chip);
+      await waitFor(() => expect(mock.queryCollectionRecords).toHaveBeenCalledTimes(1));
+      expect(mock.queryCollectionRecords).toHaveBeenCalledWith({
+        workspaceId: "ws-1",
+        collectionPath: "Projects",
+        resolveRelations: false,
+        limit: 1,
+      });
+    } finally {
+      nowSpy.mockRestore();
+    }
+  });
 });

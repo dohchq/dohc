@@ -239,7 +239,6 @@ test("interactive chat WorkRef chips show contextual peeks for Pages, records, a
   let desktop: Awaited<ReturnType<typeof launchDesktopApp>> | null = null;
 
   try {
-    await seedWorkspaceManifest(temp, "work-ref-peeks");
     await mkdir(join(temp.rootPath, "plans"), { recursive: true });
     await writeFile(
       join(temp.rootPath, "plans", "trip.md"),
@@ -253,7 +252,6 @@ test("interactive chat WorkRef chips show contextual peeks for Pages, records, a
     await writeFile(
       join(temp.rootPath, "Workouts", "app.publish.json"),
       JSON.stringify({
-        version: 1,
         entryPath: "index.html",
         dataset: {
           kind: "dataset",

@@ -8037,6 +8037,34 @@ export type DescribeWorkReferencesPayload = z.infer<typeof DescribeWorkReference
 // workspace holds no such work, or holds it no longer. `label` is a chat's
 // name, a thread's title, or the path of a file, app, record, or Collection.
 // `open` is null when nothing here opens it.
+const MAX_TRANSACTIONAL_RECORD_ID_CHARS = 1024;
+const MAX_TRANSACTIONAL_RECORD_KEY_CHARS = 4096;
+
+function isSupportedTransactionalRecordId(value: unknown): value is string | number {
+  return (
+    (typeof value === "string" &&
+      value.length > 0 &&
+      value.length <= MAX_TRANSACTIONAL_RECORD_ID_CHARS) ||
+    (typeof value === "number" && Number.isSafeInteger(value))
+  );
+}
+
+export function encodeTransactionalRecordKey(recordId: unknown): string | undefined {
+  if (!isSupportedTransactionalRecordId(recordId)) return undefined;
+  const encoded = JSON.stringify(recordId);
+  return encoded.length <= MAX_TRANSACTIONAL_RECORD_KEY_CHARS ? encoded : undefined;
+}
+
+export function parseTransactionalRecordKey(recordKey: string): string | number | null {
+  if (recordKey.length === 0 || recordKey.length > MAX_TRANSACTIONAL_RECORD_KEY_CHARS) return null;
+  try {
+    const parsed: unknown = JSON.parse(recordKey);
+    return isSupportedTransactionalRecordId(parsed) ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
 export const WorkReferenceOpen = z.discriminatedUnion("to", [
   z.object({ to: z.literal("file"), path: z.string().min(1) }).strict(),
   z.object({ to: z.literal("collection"), path: z.string().min(1) }).strict(),

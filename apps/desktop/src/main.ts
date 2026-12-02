@@ -13232,7 +13232,6 @@ function registerIpcHandlers(): void {
     },
     describeWorkReferences: createDescribeWorkReferencesHandler({
       withEngineAdapter,
-      withVersionLock: withWorkspaceVersionLock,
     }),
   });
 

@@ -79,6 +79,7 @@ function RelationPeekBody(props: {
       let record: CollectionRecord | undefined;
       let place: RecordPlace;
       let cachedExcerpt: string | undefined;
+      let hadCacheHit = false;
       let knownPlace: { place: RecordPlace } | null = null;
       if (sameCollection) {
         schema = sameCollection.schema;
@@ -86,6 +87,7 @@ function RelationPeekBody(props: {
       } else {
         const cached = readRelationPeekCache(scope);
         if (cached.hit) {
+          hadCacheHit = true;
           if (cached.hit.status === "limit") {
             return {
               status: "limited",
@@ -131,15 +133,20 @@ function RelationPeekBody(props: {
           excerpt = extractMarkdownPeek(read.text, name).excerpt;
         }
       }
-      if (!sameCollection) {
+      if (!sameCollection && (!hadCacheHit || (includeExcerpt && cachedExcerpt === undefined))) {
         const nextExcerpt = includeExcerpt ? excerpt : cachedExcerpt;
-        writeRelationPeekCache(scope, readGen, {
-          status: "found",
-          schema,
-          record,
-          place,
-          ...(nextExcerpt !== undefined ? { excerpt: nextExcerpt } : {}),
-        });
+        writeRelationPeekCache(
+          scope,
+          readGen,
+          {
+            status: "found",
+            schema,
+            record,
+            place,
+            ...(nextExcerpt !== undefined ? { excerpt: nextExcerpt } : {}),
+          },
+          hadCacheHit ? { preserveAt: true } : undefined,
+        );
       }
       return { status: "ready", name, collectionName, fields, excerpt };
     },

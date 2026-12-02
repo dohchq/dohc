@@ -384,6 +384,10 @@ export function CollectionPage({
     () => createCollectionStore({ collectionPath, executor }),
     [collectionPath, executor],
   );
+  const refreshStore = useCallback(() => {
+    invalidateRelationPeekCache(workspaceId, collectionPath);
+    return store.refresh();
+  }, [workspaceId, collectionPath, store]);
   const state = useCollectionStore(store);
   // The ⚡ on each field an automation sets: one read per Collection, again
   // only when main's automations change.
@@ -546,14 +550,13 @@ export function CollectionPage({
   const refreshCoalescer = useMemo(
     () =>
       createActivityCoalescer(() => {
-        invalidateRelationPeekCache(workspaceId, collectionPath);
-        void store.refresh();
+        void refreshStore();
         void refreshDetails();
         if (automationsOpenRef.current || automationsTouched.current) void reloadAutomations();
         automationsTouched.current = false;
         void buttons?.refresh();
       }),
-    [workspaceId, collectionPath, store, refreshDetails, reloadAutomations, buttons],
+    [refreshStore, refreshDetails, reloadAutomations, buttons],
   );
   // Stable while the store is, so the table keeps each cell's element.
   const renderButton = useCallback(
@@ -730,12 +733,12 @@ export function CollectionPage({
             if (pageOpen.current && panelShows.current === asked) openMade.current(record.recordId);
           };
           // The view reads its records first, so the panel finds the new one among them.
-          if (pageOpen.current) void store.refresh().then(show, show);
+          if (pageOpen.current) void refreshStore().then(show, show);
         },
         { open: false },
       );
     },
-    [onNewRecord, collectionPath, enqueueCellChange, store],
+    [onNewRecord, collectionPath, enqueueCellChange, refreshStore],
   );
   const newRecord = useCallback(
     () => (tableSide.current ? tableSide.current.start() : makeRecord()),
@@ -830,7 +833,7 @@ export function CollectionPage({
           rowsDue.current = true;
           setRowsRead((count) => count + 1);
         };
-        void store.refresh().then(read, read);
+        void refreshStore().then(read, read);
       };
       now.onNewRecord(
         collectionPath,
@@ -1064,9 +1067,8 @@ export function CollectionPage({
   }, [openRecordId, held, state.status, state.records, state.groups, executor, collectionPath]);
   /** Reads the Collection's records again because a person asked, which looks again for a record an earlier search did not find. */
   const readAgain = () => {
-    invalidateRelationPeekCache(workspaceId, collectionPath);
     setSought(null);
-    void store.refresh();
+    void refreshStore();
   };
   const recordDrafts = [
     ...new Map(
@@ -1159,7 +1161,7 @@ export function CollectionPage({
     try {
       await bridge().pushShareDirectWrites({ workspaceId });
       if (!draftActions.isCurrent(request)) return;
-      await store.refresh();
+      await refreshStore();
     } catch (error) {
       if (draftActions.isCurrent(request))
         onError("dohc could not send the record drafts.", error, () => void retryDrafts());
@@ -1187,7 +1189,7 @@ export function CollectionPage({
       if (draft.truncated) throw new Error("This record draft is too large to discard with Undo.");
       await bridge().deleteWorkspacePath({ workspaceId, relativePath: record.path });
       if (!draftActions.isCurrent(request)) return;
-      await store.refresh();
+      await refreshStore();
       if (draftActions.isCurrent(request))
         onNotice("Record draft discarded on this device", () => {
           if (!draftActions.isCurrent(request)) return;
@@ -1198,7 +1200,7 @@ export function CollectionPage({
               initialText: draft.text,
             })
             .then(() => {
-              if (draftActions.isCurrent(request)) void store.refresh();
+              if (draftActions.isCurrent(request)) void refreshStore();
             })
             .catch((error) => {
               if (draftActions.isCurrent(request))
@@ -1245,9 +1247,8 @@ export function CollectionPage({
       });
       if (!schemaWrites.isCurrent(request)) return null;
       if (result.status === "written") {
-        invalidateRelationPeekCache(workspaceId, collectionPath);
         void refreshDetails();
-        void store.refresh();
+        void refreshStore();
         return null;
       }
       let failure: string;
@@ -1573,7 +1574,7 @@ export function CollectionPage({
         .inboxArchive({ workspaceId, item: target.path })
         .then((result) => {
           if (!pageOpen.current) return;
-          void store.refresh();
+          void refreshStore();
           onNotice(
             `Archived "${label}"`,
             result.changed
@@ -1585,7 +1586,7 @@ export function CollectionPage({
                       previousStatus: result.previousStatus,
                     })
                     .then(() => {
-                      if (pageOpen.current) void store.refresh();
+                      if (pageOpen.current) void refreshStore();
                     })
                     .catch((error) => {
                       onError("dohc could not undo archiving this Inbox item.", error);
@@ -2059,7 +2060,7 @@ export function CollectionPage({
           onMoved={(moved, targetFolder) => {
             setMovingInboxRecord(null);
             recordPanel.close("opener");
-            void store.refresh();
+            void refreshStore();
             const destination = targetFolder || "Workspace root";
             onNotice(`Moved to ${destination}`, () => {
               void bridge()
@@ -2071,7 +2072,7 @@ export function CollectionPage({
                   attachments: moved.attachments,
                 })
                 .then(() => {
-                  if (pageOpen.current) void store.refresh();
+                  if (pageOpen.current) void refreshStore();
                 })
                 .catch((error) => {
                   onError("dohc could not undo this move.", error);
