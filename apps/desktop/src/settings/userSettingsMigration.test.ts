@@ -158,6 +158,7 @@ describe("version 1 settings", () => {
     expect(read.agentProblems ?? []).toEqual([]);
     expect(read.settings.profile).toEqual({ preferredName: "Sam" });
     expect(read.settings.appearance.yourColor).toBe("teal");
+    expect(read.settings.sidebar.hidden).toEqual([]);
     expect(read.settings.agents).toEqual({
       default: {
         name: "Nova",

@@ -5,6 +5,7 @@ import {
   cleanupDesktopWorkspace,
   createTempWorkspace,
   explorerRow,
+  openGraphView,
   openWorkspaceFromFirstRun,
   writeWorkspaceFiles,
 } from "./helpers/workspace";
@@ -82,9 +83,10 @@ test("aggressive click-around keeps the shell mounted with no renderer errors", 
 
       await page.keyboard.press("ControlOrMeta+b");
       await page.keyboard.press("ControlOrMeta+b");
-      for (const view of ["search", "graph", "history", "explorer"]) {
-        await page.getByTestId(activityPin(view)).click();
-      }
+      await page.getByTestId(activityPin("search")).click();
+      await openGraphView(page);
+      await page.getByTestId(activityPin("history")).click();
+      await page.getByTestId(activityPin("explorer")).click();
       const railToggle = page.getByTestId("history-collapse");
       if (await railToggle.isVisible()) {
         await railToggle.click();

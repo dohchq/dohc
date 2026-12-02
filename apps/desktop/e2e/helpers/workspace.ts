@@ -487,6 +487,13 @@ export async function openChatsView(page: Page): Promise<Locator> {
   return panel;
 }
 
+export async function openGraphView(page: Page): Promise<void> {
+  await page.keyboard.press("ControlOrMeta+k");
+  const palette = page.getByTestId("command-palette");
+  await expect(palette).toBeVisible();
+  await palette.getByRole("option", { name: "Show Graph", exact: true }).click();
+}
+
 export async function expectVisibleContent(page: Page, text: string | RegExp): Promise<void> {
   await expect(page.getByText(text).first()).toBeVisible();
 }

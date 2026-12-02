@@ -779,6 +779,44 @@ describe("SettingsDialog", () => {
     await waitFor(() => expect(within(row).queryByTitle("Modified")).toBeNull());
   });
 
+  it("hides Graph by default in Sidebar settings and resets back to hidden after enabling it", async () => {
+    const user = userEvent.setup();
+    render(
+      <SettingsDialog
+        workspaceIsReady
+        workspaceId="ws-1"
+        workspacePath="/x"
+        initialSection="appearance"
+        onClose={() => {}}
+      />,
+    );
+
+    const row = await screen.findByTestId("settings-row-sidebar");
+    const graphSwitch = within(row).getByRole("switch", { name: "Show Graph" });
+    expect(graphSwitch.getAttribute("aria-checked")).toBe("false");
+    expect(within(row).queryByTitle("Modified")).toBeNull();
+    expect(within(row).queryByRole("button", { name: "Reset" })).toBeNull();
+
+    await user.click(graphSwitch);
+    await waitFor(() => expect(within(row).getByTitle("Modified")).toBeTruthy());
+    expect(bridge.setUserSettings).toHaveBeenLastCalledWith({
+      base: expect.any(Object),
+      settings: expect.objectContaining({
+        sidebar: expect.objectContaining({ hidden: [] }),
+      }),
+    });
+
+    await user.click(within(row).getByRole("button", { name: "Reset" }));
+    expect(bridge.setUserSettings).toHaveBeenLastCalledWith({
+      base: expect.any(Object),
+      settings: expect.objectContaining({
+        sidebar: expect.objectContaining({ hidden: ["graph"] }),
+      }),
+    });
+    await waitFor(() => expect(within(row).queryByTitle("Modified")).toBeNull());
+    expect(graphSwitch.getAttribute("aria-checked")).toBe("false");
+  });
+
   it("a broadcast during the initial load is not painted over by it", async () => {
     const onWorkspaceSettingsRead = vi.fn();
     let pushUserSettings: ((result: DesktopUserSettingsResult) => void) | undefined;
