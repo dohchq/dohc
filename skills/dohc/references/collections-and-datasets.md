@@ -36,6 +36,7 @@ Every transactional Collection is defined by `dataset.json`, a SQLite schema (`s
   - `edit`: `{ id, expectedVersion, values: { "<fieldId>": value } }` (`expectedVersion` is `row.version` from `read`).
   - `delete`: `{ id, expectedVersion }` (no `values`).
 - **Custom business rules (`backend.ts` or `operations.js`)**: Write `dataset.json`, `schema.sql`, and `backend.ts` with `dohc_write_file`, then call `prepare` followed by `approve`.
+- **Table view needs a read**: dohc's desktop table view opens a table only through a `kind: "read"` operation on that table that takes the generated `read` input above and returns `{ rows: [{ id, version, values: { "<fieldId>": value } }], nextCursor: { id, value } | null }`, or `{ groupBy, groups, nextGroupCursor: { value } | null }` when the input has `groupBy`. A table with only `"action"` operations can't be browsed, even by its owner. Add one such read per table the owner should browse (`access: "owner"` is fine), or use generated CRUD. `prepare`, `prepareMigration`, and `create` return `warnings` naming each table without a read.
 - **App + Collection created or changed together**: Use `dohc_publish_app` `stage` -> `approveStaged` to review and apply the Collection changes and activate the local app in one approval. Staging activates only the local app and does not update live share-link publications; share-link apps still require `prepare` + `approve`.
 
 ### Exact `dataset.json` rules

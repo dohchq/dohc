@@ -691,6 +691,19 @@ describe("CollectionMigrationReviewDialog", () => {
     setup({ initialPreparation: incompleteOnly });
     expect(screen.getByText(/Some connected apps could not be checked right now/)).toBeTruthy();
   });
+  it("shows the preparation's warnings, and none when it has none", () => {
+    const warned = prep();
+    warned.warnings = [
+      'The table "Ledger" has no read operation, so dohc can’t open it as a table.',
+    ];
+    setup({ initialPreparation: warned });
+    expect(screen.getByRole("list", { name: "Warnings" }).textContent).toContain(
+      'The table "Ledger" has no read operation',
+    );
+    cleanup();
+    setup({ initialPreparation: prep() });
+    expect(screen.queryByRole("list", { name: "Warnings" })).toBeNull();
+  });
   it("does not claim apps keep working on a rename-only change when pre-existing stale apps exist", () => {
     const staleRename = prep();
     staleRename.revision.definition = structuredClone(staleRename.previousRevision.definition);

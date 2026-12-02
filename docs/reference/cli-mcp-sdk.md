@@ -2603,7 +2603,7 @@ Set `targetRevisionSha256` to `entries[].schema.previousRevisionHash` from `hist
 - `targetRevisionSha256`: `SHA-256 hex`. Required.
 - `changedRevisionSha256`: `SHA-256 hex`. Required.
 
-Returns `{ kind: "migration-prepared", preparationId, previousRevision, revision, expected: { workspaceId, datasetId, hostEpoch, approvedRevisionHash, revision, digest }, candidate: { candidateId, expected, approvedRevisionHash, checkpointSha256, changeSha256, expiresAtMs, preview }, sourceDigest, approvalDigest, schemaSql, operationSource, migrationSql, expiresAtMs, boundApps?: { scope, publicationId, authorityRevision, appRoot, alias?, shareId?, grantId?, pinnedRevision, pinnedRevisionSha256, operationIds, status, reasons? }[], boundAppsIncomplete?: true }`.
+Returns `{ kind: "migration-prepared", preparationId, previousRevision, revision, expected: { workspaceId, datasetId, hostEpoch, approvedRevisionHash, revision, digest }, candidate: { candidateId, expected, approvedRevisionHash, checkpointSha256, changeSha256, expiresAtMs, preview }, sourceDigest, approvalDigest, schemaSql, operationSource, migrationSql, expiresAtMs, boundApps?: { scope, publicationId, authorityRevision, appRoot, alias?, shareId?, grantId?, pinnedRevision, pinnedRevisionSha256, operationIds, status, reasons? }[], boundAppsIncomplete?: true, warnings? }`.
 
 #### `dohc dataset permissions`
 
@@ -2887,7 +2887,7 @@ Review the result, then approve it with approveMigration.
 - `fieldId`: `UUID`. Required.
 - `labelFieldId`: `UUID`. Required.
 
-Returns `{ kind: "migration-prepared", preparationId, previousRevision, revision, expected: { workspaceId, datasetId, hostEpoch, approvedRevisionHash, revision, digest }, candidate: { candidateId, expected, approvedRevisionHash, checkpointSha256, changeSha256, expiresAtMs, preview }, sourceDigest, approvalDigest, schemaSql, operationSource, migrationSql, expiresAtMs, boundApps?: { scope, publicationId, authorityRevision, appRoot, alias?, shareId?, grantId?, pinnedRevision, pinnedRevisionSha256, operationIds, status, reasons? }[], boundAppsIncomplete?: true }`.
+Returns `{ kind: "migration-prepared", preparationId, previousRevision, revision, expected: { workspaceId, datasetId, hostEpoch, approvedRevisionHash, revision, digest }, candidate: { candidateId, expected, approvedRevisionHash, checkpointSha256, changeSha256, expiresAtMs, preview }, sourceDigest, approvalDigest, schemaSql, operationSource, migrationSql, expiresAtMs, boundApps?: { scope, publicationId, authorityRevision, appRoot, alias?, shareId?, grantId?, pinnedRevision, pinnedRevisionSha256, operationIds, status, reasons? }[], boundAppsIncomplete?: true, warnings? }`.
 
 #### `dohc dataset create`
 
@@ -2898,7 +2898,7 @@ definition is a dataset.json descriptor: formatVersion (1 or 2), name, schemaPat
 - `workspaceId`: `string`. Required.
 - `definition`: `any JSON`. Required.
 
-Returns `{ kind: "approved", revision }`.
+Returns `{ kind: "approved", revision, warnings? }`.
 
 #### `dohc dataset prepare`
 
@@ -2907,7 +2907,7 @@ Capture existing Collection source for review.
 - `workspaceId`: `string`. Required.
 - `descriptorPath`: `string`. Required.
 
-Returns `{ kind: "prepared", preparationId, revision, sourceDigest }`.
+Returns `{ kind: "prepared", preparationId, revision, sourceDigest, warnings? }`.
 
 #### `dohc dataset approve`
 
@@ -2920,7 +2920,7 @@ Take preparationId and revisionSha256 from the reviewed preparation. agentLabel 
 - `preparationId`: `UUID`. Required.
 - `revisionSha256`: `SHA-256 hex`. Required.
 
-Returns `{ kind: "approved", revision }`.
+Returns `{ kind: "approved", revision, warnings? }`.
 
 #### `dohc dataset discard`
 
@@ -2942,7 +2942,7 @@ Read more changed records with migrationPreviewPage. Review the result, then app
 - `expectedDatasetId`: `UUID`
 - `migrationPath`: `string | null`
 
-Returns `{ kind: "migration-prepared", preparationId, previousRevision, revision, expected: { workspaceId, datasetId, hostEpoch, approvedRevisionHash, revision, digest }, candidate: { candidateId, expected, approvedRevisionHash, checkpointSha256, changeSha256, expiresAtMs, preview }, sourceDigest, approvalDigest, schemaSql, operationSource, migrationSql, expiresAtMs, boundApps?: { scope, publicationId, authorityRevision, appRoot, alias?, shareId?, grantId?, pinnedRevision, pinnedRevisionSha256, operationIds, status, reasons? }[], boundAppsIncomplete?: true }`.
+Returns `{ kind: "migration-prepared", preparationId, previousRevision, revision, expected: { workspaceId, datasetId, hostEpoch, approvedRevisionHash, revision, digest }, candidate: { candidateId, expected, approvedRevisionHash, checkpointSha256, changeSha256, expiresAtMs, preview }, sourceDigest, approvalDigest, schemaSql, operationSource, migrationSql, expiresAtMs, boundApps?: { scope, publicationId, authorityRevision, appRoot, alias?, shareId?, grantId?, pinnedRevision, pinnedRevisionSha256, operationIds, status, reasons? }[], boundAppsIncomplete?: true, warnings? }`.
 
 #### `dohc dataset askToApply`
 
@@ -2982,7 +2982,7 @@ change.kind is one of renameCollection, renameTable, renameField, changeField, a
 - `revisionSha256`: `SHA-256 hex`. Required.
 - `change`: `{ kind: "renameCollection", name: string } | { kind: "renameTable", tableId: UUID, name: string } | { kind: "renameField", tableId: UUID, fieldId: UUID, name: string } | { kind: "changeField", tableId: UUID, fieldId: UUID, type: "text" | "number" | "checkbox" | "date" | "select" | "multi-select" | "url" | "attachment" | "relation", required: boolean } | { kind: "addButton", tableId: UUID, name: string } | { kind: "addField", tableId: UUID, field: { name: string, type: "text" | "number" | "checkbox" | "date" | "select" | "multi-select" | "url" | "attachment", required: boolean, unique: boolean, default?: any JSON, options?: string[] } }`. Required.
 
-Returns `{ kind: "migration-prepared", preparationId, previousRevision, revision, expected: { workspaceId, datasetId, hostEpoch, approvedRevisionHash, revision, digest }, candidate: { candidateId, expected, approvedRevisionHash, checkpointSha256, changeSha256, expiresAtMs, preview }, sourceDigest, approvalDigest, schemaSql, operationSource, migrationSql, expiresAtMs, boundApps?: { scope, publicationId, authorityRevision, appRoot, alias?, shareId?, grantId?, pinnedRevision, pinnedRevisionSha256, operationIds, status, reasons? }[], boundAppsIncomplete?: true }`.
+Returns `{ kind: "migration-prepared", preparationId, previousRevision, revision, expected: { workspaceId, datasetId, hostEpoch, approvedRevisionHash, revision, digest }, candidate: { candidateId, expected, approvedRevisionHash, checkpointSha256, changeSha256, expiresAtMs, preview }, sourceDigest, approvalDigest, schemaSql, operationSource, migrationSql, expiresAtMs, boundApps?: { scope, publicationId, authorityRevision, appRoot, alias?, shareId?, grantId?, pinnedRevision, pinnedRevisionSha256, operationIds, status, reasons? }[], boundAppsIncomplete?: true, warnings? }`.
 
 #### `dohc dataset approveMigration`
 

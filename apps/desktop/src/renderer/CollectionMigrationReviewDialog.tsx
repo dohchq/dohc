@@ -711,6 +711,19 @@ function ScopedMigrationReview(props: CollectionMigrationReviewDialogProps) {
                 </div>
               </div>
             ) : null}
+            {preparation.warnings?.length ? (
+              <ul
+                aria-label="Warnings"
+                className="m-0 flex list-none flex-col gap-1 rounded-lg border border-warning/50 bg-panel-2 p-3 text-[12px] text-ink"
+              >
+                {preparation.warnings.map((warning) => (
+                  <li key={warning} className="flex items-start gap-2">
+                    <TriangleAlert size={14} aria-hidden className="mt-0.5 shrink-0 text-warning" />
+                    <span className="min-w-0">{warning}</span>
+                  </li>
+                ))}
+              </ul>
+            ) : null}
             {hasAffectedBoundApps || preparation.boundAppsIncomplete ? (
               <section
                 aria-label="Connected apps"

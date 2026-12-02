@@ -781,6 +781,7 @@ function ScopedCollection({
           recordsVersion={recordsVersion}
           recordsChanged={recordsChanged}
           workspaceId={workspaceId}
+          owner={owner}
           dataset={columns}
           tableId={tableId}
           datasetPath={datasetPath}
