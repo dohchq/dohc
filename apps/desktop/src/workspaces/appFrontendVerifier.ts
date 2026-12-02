@@ -14,6 +14,7 @@ import {
   OwnerAppPublicationRequest,
   OwnerAppPublicationResult,
   type AppFrontendDiagnostic,
+  type AppReadiness,
 } from "@dohc/cli/app-publication";
 import { parseAppBackendInvokeRequest } from "@dohc/security-contract/app-backend";
 import {
@@ -80,6 +81,18 @@ export interface VerifyLocalAppFrontendDeps {
     resourceId: string;
     candidate: AppPublicationCandidate;
     files: ClosedAppBuild["files"];
+  }>;
+  hasLocalPublication(publicationId: string): Promise<boolean>;
+  workspacePublication(
+    publicationId: string,
+    memberId: string | undefined,
+  ): Promise<{
+    readiness: AppReadiness;
+    served?: {
+      authorityRevision: number;
+      candidate: AppPublicationCandidate;
+      files: ClosedAppBuild["files"];
+    };
   }>;
   runBrowser: typeof runAppFrontendBrowserVerification;
 }
@@ -217,6 +230,34 @@ function outsideAppRootDiagnostics(candidate: AppPublicationCandidate): AppFront
   }));
 }
 
+function readinessDiagnostic(
+  readiness: AppReadiness,
+  memberId: string | undefined,
+  member: AppReadiness["members"][number] | undefined,
+): AppFrontendDiagnostic | null {
+  const notReady = readiness.collections.find((entry) => entry.state !== "ready");
+  if (readiness.state !== "active" || notReady)
+    return {
+      code: "publication_not_ready",
+      severity: "error",
+      detail: notReady
+        ? `Collection "${notReady.name}" is ${notReady.state}.`
+        : `This app is ${readiness.state}.`,
+      remedy:
+        "No member can open this app now. Run app readiness, then publish or approve the app again.",
+    };
+  if (memberId === undefined || member?.opens) return null;
+  return {
+    code: "member_cannot_open",
+    severity: "error",
+    detail: member
+      ? `Reason: ${member.reason ?? "unknown"}.`
+      : "No current member has this memberId.",
+    remedy:
+      "Give the member access to the app folder and every Collection it uses, or pick a memberId from members list.",
+  };
+}
+
 export async function verifyLocalAppFrontend(
   input: VerifyFrontendRequest,
   deps: VerifyLocalAppFrontendDeps,
@@ -237,8 +278,56 @@ export async function verifyLocalAppFrontend(
   >;
   const resolvedDatasets = new Map<string, ApprovedDatasetArtifacts>();
   let collectionSchemaText: string | undefined;
+  let member: AppReadiness["members"][number] | undefined;
 
-  if (input.publicationId !== undefined) {
+  const workspace =
+    input.publicationId === undefined ||
+    (input.memberId === undefined && (await deps.hasLocalPublication(input.publicationId)))
+      ? null
+      : await deps.workspacePublication(input.publicationId, input.memberId);
+  current();
+  if (workspace) {
+    const { readiness, served } = workspace;
+    member = readiness.members.find((entry) => entry.memberId === input.memberId);
+    target = {
+      kind: "publication",
+      publicationId: readiness.publicationId,
+      appRoot: readiness.appRoot,
+      authorityRevision: readiness.authorityRevision,
+      audience: "workspace",
+      ...(input.memberId === undefined ? {} : { memberId: input.memberId }),
+    };
+    const blocked = readinessDiagnostic(readiness, input.memberId, member);
+    if (blocked || !served)
+      return OwnerAppPublicationResult.parse({
+        kind: "frontendVerified",
+        ok: false,
+        stage: "compile",
+        target,
+        startupOk: false,
+        stepsOk: false,
+        handshake: { delivered: false, messageCount: 0 },
+        brokerCalls: [],
+        steps: [],
+        diagnostics: [
+          blocked ?? {
+            code: "publication_not_ready",
+            severity: "error",
+            remedy: "Run app readiness to see why members cannot open this app.",
+          },
+        ],
+        externalRequestsBlocked: 0,
+      }) as VerifyFrontendResult;
+    ({ authorityRevision, candidate, files } = served);
+    publicationId = readiness.publicationId;
+    for (const cap of candidate.capabilities) {
+      if (cap.kind !== "dataset" || resolvedDatasets.has(cap.datasetId)) continue;
+      const approved = await deps.approvedArtifacts(cap.datasetId);
+      current();
+      if (!approved.active) throw new Error("This Collection is unavailable on this device.");
+      resolvedDatasets.set(cap.datasetId, approved);
+    }
+  } else if (input.publicationId !== undefined) {
     const pub = await deps.verificationPublication(input.publicationId);
     current();
     ({ publicationId, authorityRevision, candidate, files } = pub);
@@ -555,6 +644,19 @@ export async function verifyLocalAppFrontend(
             previewWrite ? PREVIEW_READ_ONLY : "This action is not approved for the app.",
           );
         }
+        const held = member?.collections.find(
+          (entry) => entry.datasetId === selectedCapability.datasetId,
+        );
+        if (member && !held?.operations.includes(operation.name)) {
+          failBackend(
+            "backend.invoke",
+            parsed.operation,
+            "operation_not_approved",
+            `This member cannot run "${parsed.operation}".`,
+            "Grant the action to the member's level in the Collection's workspace defaults or with a data grant, or keep the app from calling it for members. Owner-only actions never run for members.",
+            "This action is not approved for the app.",
+          );
+        }
         const restricted = selectedCapability.createFields?.find(
           (entry) => entry.operationId === operation.operationId,
         );
@@ -607,7 +709,15 @@ export async function verifyLocalAppFrontend(
                 {
                   source: datasetState.compiledSource,
                   operation: operation.name,
-                  caller: { kind: "owner", userId: "verify-owner" },
+                  caller: held
+                    ? {
+                        kind: "named",
+                        userId: "verify-member",
+                        grantId: "verify-member-grant",
+                        access: held.access,
+                        helper: held.operations.length > 0,
+                      }
+                    : { kind: "owner", userId: "verify-owner" },
                   input: parsed.input,
                   nowMs: Date.now(),
                   requestId: nextRequestId(),

@@ -96,6 +96,7 @@ const ownerPrincipalKey = (workspaceId: string) =>
   hash(JSON.stringify(["dohc-dataset-owner-v1", workspaceId]));
 // A moved folder can reach the server as a delete and a later write, and a deleted file can come straight back.
 const COLLECTION_MISSING_GRACE_MS = 120_000;
+const MAX_READINESS_MEMBERS = 100;
 export interface RelayDatasetHostOptions {
   storage: StorageContext;
   directory: string;
@@ -2405,6 +2406,153 @@ export async function createRelayDatasetHost(options: RelayDatasetHostOptions) {
             },
           );
         return written!;
+      },
+      /**
+       * What the owner's workspace app gives each member now, read from the same facts a member's launch checks.
+       * It builds no member authority that could run anything.
+       */
+      publicationReadiness(input: {
+        workspaceId: string;
+        ownerUserId: string;
+        publicationId: string;
+        memberId?: string;
+      }) {
+        current();
+        const { workspaceId, publicationId } = input;
+        return storage.readTx(() => {
+          if (!storage.workspaceIsOwnedBy(workspaceId, input.ownerUserId)) throw notFound();
+          const row = storage.db
+            .prepare(
+              "SELECT * FROM sync_relay_app_publications p WHERE workspace_id=? AND publication_id=? AND owner_user_id=? AND audience='workspace' AND NOT EXISTS (SELECT 1 FROM sync_relay_member_apps m WHERE m.publication_id=p.publication_id)",
+            )
+            .get(workspaceId, publicationId, input.ownerUserId);
+          const bytes = row && storage.getBlob(workspaceId, String(row.manifest_sha256));
+          if (!row || !bytes || hash(bytes) !== row.manifest_sha256) throw notFound();
+          const candidate = parseAppPublicationCandidate(
+            JSON.parse(Buffer.from(bytes).toString("utf8")),
+            limits,
+          );
+          const authorityRevision = Number(row.authority_revision);
+          const takenDown = storage.db
+            .prepare("SELECT 1 FROM sync_relay_app_publication_takedowns WHERE publication_id=?")
+            .get(publicationId);
+          const state = takenDown
+            ? "taken-down"
+            : row.active !== 1
+              ? "withdrawn"
+              : getWorkspaceMembership(storage, workspaceId)?.shareId !== row.share_id
+                ? "membership-changed"
+                : "active";
+          const declared = candidate.capabilities.filter(
+            (value): value is AppDatasetCapability => value.kind === "dataset",
+          );
+          const collectionState = (datasetId: string) => {
+            if (!collectionFilePaths(storage, workspaceId, datasetId)) return "missing";
+            const head = storage.db
+              .prepare(
+                "SELECT active FROM dohc_dataset_journals WHERE workspace_id=? AND dataset_id=?",
+              )
+              .get(workspaceId, datasetId);
+            if (!head || head.active !== 1) return "inactive";
+            const lifecycle = storage.db
+              .prepare(
+                "SELECT archived FROM dohc_dataset_lifecycle WHERE workspace_id=? AND dataset_id=?",
+              )
+              .get(workspaceId, datasetId);
+            if (lifecycle?.archived === 1) return "archived";
+            if (!collectionFilePresent(storage, workspaceId, datasetId, nowMs())) return "missing";
+            try {
+              capability(candidate, workspaceId, datasetId);
+            } catch (error) {
+              if (error instanceof DatasetHostError || error instanceof RelayError)
+                return "needs-approval";
+              throw error;
+            }
+            const bound = storage.db
+              .prepare(
+                "SELECT 1 FROM dohc_dataset_bindings WHERE workspace_id=? AND dataset_id=? AND app_id=?",
+              )
+              .get(workspaceId, datasetId, publicationId);
+            return bound ? "ready" : "unbound";
+          };
+          const collections = declared.map((cap) => ({
+            datasetId: cap.datasetId,
+            ...(cap.alias !== undefined ? { alias: cap.alias } : {}),
+            name: cap.name,
+            state: collectionState(cap.datasetId),
+          }));
+          const servable =
+            state === "active" && collections.every((entry) => entry.state === "ready");
+          const paths = [candidate.appRoot, ...candidate.inputs.map((file) => file.path)];
+          const reaches = (grantId: string, userId: string, datasetId?: string) => {
+            try {
+              named(workspaceId, grantId, userId, datasetId, { paths, authorityRevision });
+              return true;
+            } catch (error) {
+              if (error instanceof DatasetHostError || error instanceof RelayError) return false;
+              throw error;
+            }
+          };
+          const rows = storage.db
+            .prepare(
+              `SELECT member_id,user_id,grant_id FROM sync_relay_workspace_members WHERE workspace_id=? AND state='active' AND user_id IS NOT NULL${input.memberId === undefined ? "" : " AND member_id=?"} ORDER BY COALESCE(joined_at_ms, invited_at_ms), member_id LIMIT ${MAX_READINESS_MEMBERS + 1}`,
+            )
+            .all(workspaceId, ...(input.memberId === undefined ? [] : [input.memberId]));
+          if (input.memberId !== undefined && rows.length === 0) throw notFound();
+          const members = rows.slice(0, MAX_READINESS_MEMBERS).map((member) => {
+            const userId = String(member.user_id),
+              grantId = workspaceMemberGrantId(storage, workspaceId, userId);
+            const identity = {
+              memberId: String(member.member_id),
+              name: accountName(storage, userId),
+            };
+            if (!grantId || !reaches(grantId, userId))
+              return { ...identity, opens: false, reason: "outside-app-folder", collections: [] };
+            const access = declared.map((cap) => {
+              const reach = reaches(grantId, userId, cap.datasetId)
+                ? memberReach(workspaceId, userId, cap.datasetId)
+                : null;
+              return {
+                datasetId: cap.datasetId,
+                reach,
+                operations: reach
+                  ? cap.operations
+                      .filter(
+                        (operation) =>
+                          operation.access !== "owner" &&
+                          (reach.access === "edit" || operation.readOnly) &&
+                          (!reach.operationIds || reach.operationIds.has(operation.operationId)),
+                      )
+                      .map((operation) => operation.name)
+                  : [],
+              };
+            });
+            const reached = access.every((entry) => entry.reach !== null);
+            return {
+              ...identity,
+              opens: reached && servable,
+              ...(!reached
+                ? { reason: "no-collection-access" }
+                : servable
+                  ? {}
+                  : { reason: "app-unavailable" }),
+              collections: access.flatMap(({ datasetId, reach, operations }) =>
+                reach ? [{ datasetId, access: reach.access, operations }] : [],
+              ),
+            };
+          });
+          return {
+            kind: "readiness" as const,
+            publicationId,
+            authorityRevision,
+            appRoot: candidate.appRoot,
+            sourceRevision: candidate.sourceRevision,
+            state,
+            collections,
+            members,
+            ...(rows.length > MAX_READINESS_MEMBERS ? { membersIncomplete: true as const } : {}),
+          };
+        });
       },
       /**
        * The official Workspace Publications this person can open, then the Member apps they can open. The Owner and

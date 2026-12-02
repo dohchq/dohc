@@ -1647,7 +1647,7 @@ const LISTED_CAPABILITIES = {
       "Cancel a running Collection request in the workspace, identified by its invocationId. Shared profiles omit the multiplexed tool.",
   }),
   "app.frontend.verify": capability(
-    "Verify a candidate or approved local app frontend in dohc's sandbox against an empty ephemeral Collection.",
+    "Verify a candidate, a local app, or a workspace app's served bundle in dohc's sandbox against an empty ephemeral Collection.",
     {
       ipcReason:
         "Hand-registered IPC channel publishOwnerApp dispatches this action without an operation-table row.",
@@ -1724,6 +1724,14 @@ const LISTED_CAPABILITIES = {
       "Hand-registered IPC channel publishOwnerApp dispatches this action without an operation-table row.",
     mcp: publishAppTool,
   }),
+  "app.publication.readiness": capability(
+    "Read what a workspace app gives each member now: whether it opens and which actions they can run.",
+    {
+      ipcReason:
+        "Hand-registered IPC channel publishOwnerApp dispatches this action without an operation-table row.",
+      mcp: publishAppTool,
+    },
+  ),
   "app.publication.prepare": capability("Prepare an app for a share link.", {
     ipcReason:
       "Hand-registered IPC channel publishOwnerApp dispatches this action without an operation-table row.",

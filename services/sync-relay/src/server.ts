@@ -1468,6 +1468,7 @@ export function createSyncRelayHandler({
     limits: appPublicationLimits,
     collectionsEnabled: appCollectionPolicy !== undefined,
     endShareWebLaunches: endShareWebAppLaunches,
+    ...(datasetHost ? { readiness: datasetHost.publicationReadiness } : {}),
     nowMs,
   });
   const respondToMemberApps = datasetHost
@@ -1778,7 +1779,12 @@ export function createSyncRelayHandler({
           fromDesktop(request, actor.userId),
         );
         // Withdrawing, reactivating, and changing Collection approval each move the authority revision.
-        if (answer.ok && "publicationId" in route && route.action !== "read")
+        if (
+          answer.ok &&
+          "publicationId" in route &&
+          route.action !== "read" &&
+          route.action !== "readiness"
+        )
           for (const scope of [{ userId: actor.userId }, { joined: true as const }])
             phoneApps.end({
               ...scope,

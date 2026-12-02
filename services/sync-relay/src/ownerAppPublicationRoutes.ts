@@ -23,7 +23,10 @@ import { classifyEngineFilePath } from "@dohc/security-contract/engine-path-floo
 
 export type OwnerAppPublicationRoute = { route: "owner-app-publication"; workspaceId: string } & (
   | { action: "publish" | "unsent" }
-  | { action: "read" | "withdraw" | "reactivate" | "collection-approval"; publicationId: string }
+  | {
+      action: "read" | "readiness" | "withdraw" | "reactivate" | "collection-approval";
+      publicationId: string;
+    }
 );
 
 function response(value: unknown) {
@@ -60,6 +63,12 @@ export function createOwnerAppPublicationRoutes(options: {
   limits?: AppPublicationLimits;
   collectionsEnabled?: boolean;
   endShareWebLaunches?(launchHashes: readonly string[]): void;
+  readiness?(input: {
+    workspaceId: string;
+    ownerUserId: string;
+    publicationId: string;
+    memberId?: string;
+  }): unknown;
   nowMs(): number;
 }) {
   const limits = options.limits && { ...options.limits };
@@ -112,8 +121,27 @@ export function createOwnerAppPublicationRoutes(options: {
         }),
       );
     }
-    if (request.method !== (route.action === "read" ? "GET" : "POST"))
-      throw relayError("method_not_allowed");
+    const reads = route.action === "read" || route.action === "readiness";
+    if (request.method !== (reads ? "GET" : "POST")) throw relayError("method_not_allowed");
+    if (route.action === "readiness") {
+      const query = new URL(request.url).searchParams;
+      const memberId = query.get("memberId") ?? undefined;
+      if (
+        [...query.keys()].some((key) => key !== "memberId") ||
+        query.getAll("memberId").length > 1 ||
+        (memberId !== undefined && (memberId.length < 1 || memberId.length > 128))
+      )
+        throw badRequest("Invalid readiness query.");
+      if (!options.readiness) throw notFound();
+      return response(
+        options.readiness({
+          workspaceId: route.workspaceId,
+          ownerUserId,
+          publicationId: route.publicationId,
+          ...(memberId === undefined ? {} : { memberId }),
+        }),
+      );
+    }
     const lookup =
       "publicationId" in route
         ? {

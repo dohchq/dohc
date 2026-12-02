@@ -2215,13 +2215,25 @@ const versionNote =
 const APP_HELP: Record<OwnerAppPublicationRequest["action"], JsonVerbHelp> = {
   verifyFrontend: {
     summary:
-      "Verify a candidate or approved local app frontend in dohc's sandbox against an empty ephemeral Collection.",
+      "Verify a candidate, a local app, or a workspace app's served bundle in dohc's sandbox against an empty ephemeral Collection.",
     notes: [
-      "Pass exactly one of appRoot (compile candidate without preparing an approval) or publicationId (verify an active local publication's pinned bundle).",
+      "Pass exactly one of appRoot (compile candidate without preparing an approval) or publicationId (verify an active local publication's pinned bundle, or the bundle the server serves for a workspace app).",
+      "For a workspace app, verifyFrontend first runs readiness and stops with publication_not_ready or member_cannot_open. Optional memberId, from dohc members list, limits backend calls to the actions that member can run; owner-only actions fail with operation_not_approved.",
       "Runs in an isolated offline sandbox against a fresh empty ephemeral database; live Collection records and workspace files are never read or mutated.",
       "Optional expectStartupBackend checks calls fired on load. Optional steps run waitFor (selector, optional textIncludes), fill (selector, value), and click (selector, optional expectBackend matched against calls triggered by that click).",
       "dohc_test_app only checks folder detection; verifyFrontend compiles and executes the app under dohc's real CSP and dohc-app-channel broker.",
       versionNote,
+    ],
+  },
+  readiness: {
+    summary:
+      "Show whether a workspace app opens for each member now, and which actions each can run.",
+    notes: [
+      "Owner only. Reads the server's current state and changes nothing. Pass publicationId from dohc app list.",
+      "state is active, withdrawn, taken-down, or membership-changed. Each Collection is ready, needs-approval, unbound, archived, inactive, or missing. The app opens only when state is active and every Collection is ready.",
+      "Each member shows opens, a reason when it doesn't (outside-app-folder, no-collection-access, app-unavailable), and per Collection the access and actions they can run. Owner-only actions never appear for members.",
+      "Optional memberId, from dohc members list, returns one member. Lists stop at 100 members and set membersIncomplete.",
+      "Before you say a workspace app works for members, run dohc workspace status, then readiness, then verifyFrontend with publicationId and memberId.",
     ],
   },
   createLink: {

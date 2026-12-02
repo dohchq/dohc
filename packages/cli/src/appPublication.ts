@@ -11,6 +11,7 @@ import {
 } from "@dohc/security-contract/dataset";
 
 const id = z.string().min(1).max(200);
+const memberId = z.string().min(1).max(128);
 const hash = z.string().regex(/^[a-f0-9]{64}$/);
 export const PublicationAgent = z.object({
   kind: z.literal("agent"),
@@ -294,6 +295,8 @@ export const AppFrontendDiagnostic = z
       "compile_error",
       "dataset_binding_error",
       "collection_schema_error",
+      "publication_not_ready",
+      "member_cannot_open",
       "csp_violation",
       "page_exception",
       "unhandled_rejection",
@@ -351,14 +354,26 @@ const APP_PUBLICATION_REQUEST_OPTIONS = [
     workspaceId: id,
     appRoot: z.string().min(1).max(1024).optional(),
     publicationId: hash.optional(),
+    memberId: memberId.optional(),
     versionId: id.optional(),
     expectStartupBackend: z.array(AppFrontendBackendExpectation).max(8).optional(),
     steps: z.array(AppFrontendStep).max(20).optional(),
     timeoutMs: z.number().int().min(1000).max(30_000).optional(),
-  }).refine(
-    (value) => (value.appRoot !== undefined) !== (value.publicationId !== undefined),
-    'Specify exactly one of "appRoot" or "publicationId" for verifyFrontend.',
-  ),
+  })
+    .refine(
+      (value) => (value.appRoot !== undefined) !== (value.publicationId !== undefined),
+      'Specify exactly one of "appRoot" or "publicationId" for verifyFrontend.',
+    )
+    .refine(
+      (value) => value.memberId === undefined || value.publicationId !== undefined,
+      'Specify "memberId" only with the "publicationId" of a workspace app.',
+    ),
+  appPublicationAction({
+    action: z.literal("readiness"),
+    workspaceId: id,
+    publicationId: hash,
+    memberId: memberId.optional(),
+  }),
   appPublicationAction({
     action: z.literal("createLink"),
     workspaceId: id,
@@ -513,6 +528,63 @@ export const PERSONAL_APP_ACTIONS: ReadonlySet<OwnerAppPublicationRequest["actio
   "launchLocal",
   "withdraw",
 ]);
+const collectionAccess = z.enum(["view", "comment", "edit"]);
+export const AppReadiness = z
+  .object({
+    kind: z.literal("readiness"),
+    publicationId: hash,
+    authorityRevision: z.number().int().positive(),
+    appRoot: z.string().min(1).max(1024),
+    sourceRevision: hash,
+    state: z.enum(["active", "withdrawn", "taken-down", "membership-changed"]),
+    collections: z
+      .array(
+        z
+          .object({
+            datasetId: z.string().uuid(),
+            alias: z.string().min(1).max(64).optional(),
+            name: z.string().min(1).max(256),
+            state: z.enum([
+              "ready",
+              "needs-approval",
+              "unbound",
+              "archived",
+              "inactive",
+              "missing",
+            ]),
+          })
+          .strict(),
+      )
+      .max(APP_DATASET_MAX_BINDINGS),
+    members: z
+      .array(
+        z
+          .object({
+            memberId,
+            name: z.string().max(256).nullable(),
+            opens: z.boolean(),
+            reason: z
+              .enum(["outside-app-folder", "no-collection-access", "app-unavailable"])
+              .optional(),
+            collections: z
+              .array(
+                z
+                  .object({
+                    datasetId: z.string().uuid(),
+                    access: collectionAccess,
+                    operations: z.array(z.string().min(1).max(128)).max(128),
+                  })
+                  .strict(),
+              )
+              .max(APP_DATASET_MAX_BINDINGS),
+          })
+          .strict(),
+      )
+      .max(100),
+    membersIncomplete: z.literal(true).optional(),
+  })
+  .strict();
+export type AppReadiness = z.infer<typeof AppReadiness>;
 export const OwnerAppPublicationResult = z.discriminatedUnion("kind", [
   z
     .object({
@@ -533,6 +605,8 @@ export const OwnerAppPublicationResult = z.discriminatedUnion("kind", [
             publicationId: hash,
             appRoot: z.string().min(1).max(1024),
             authorityRevision: z.number().int().positive(),
+            audience: z.literal("workspace").optional(),
+            memberId: memberId.optional(),
           })
           .strict(),
       ]),
@@ -586,6 +660,7 @@ export const OwnerAppPublicationResult = z.discriminatedUnion("kind", [
     nextCursor: hash.nullable(),
   }),
   z.object({ kind: z.literal("listUnavailable") }).strict(),
+  AppReadiness,
   z
     .object({
       kind: z.literal("prepared"),
