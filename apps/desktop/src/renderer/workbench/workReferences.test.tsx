@@ -2,7 +2,12 @@
 import { act, cleanup, fireEvent, render, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { WorkReferenceView } from "../../ipc/bridgeContract";
+import { peekVersionMismatchError } from "../../ipc/errorWords";
 import { bridge } from "../bridge";
+import {
+  clearTransactionalRecordFocus,
+  consumeTransactionalRecordFocus,
+} from "../collections/transactionalRecordFocus";
 import { WorkspaceSessionProvider } from "../workspace/workspaceSession";
 import { ChatMarkdown } from "./ChatMarkdown";
 import { ChatHeader } from "./ChatsControls";
@@ -12,6 +17,7 @@ vi.mock("../bridge", () => ({ bridge: vi.fn() }));
 
 afterEach(() => {
   cleanup();
+  clearTransactionalRecordFocus();
   vi.useRealTimers();
 });
 
@@ -587,5 +593,237 @@ describe("a work link in a chat message", () => {
     await waitFor(() => expect(nextCard.textContent).toContain("Unavailable"));
     expect(getSitePackage).not.toHaveBeenCalled();
     expect(readWorkspaceText).not.toHaveBeenCalled();
+  });
+
+  it("shows declaredCollections in app peeks with folder disambiguation and +N more overflow", async () => {
+    const getSitePackage = vi.fn(async () => ({
+      root: "Budget",
+      title: "Family budget",
+      authority: { kind: "workspace" as const },
+      declaredCollections: {
+        datasetPaths: [
+          "Expenses/dataset.json",
+          "Travel/Expenses/dataset.json",
+          "Accounts/dataset.json",
+          "Receipts/dataset.json",
+        ],
+        collectionPaths: ["Notes"],
+      },
+    }));
+    vi.mocked(bridge).mockReturnValue({
+      getSitePackage,
+    } as unknown as ReturnType<typeof bridge>);
+    const links = createWorkReferenceLinks("ws", handlers(), async () => [
+      {
+        reference: ref("D"),
+        kind: "app",
+        label: "Budget",
+        open: { to: "app", path: "Budget" },
+        versionId: "main",
+      },
+    ]);
+    const view = render(
+      <WorkspaceSessionProvider workspaceId="ws">
+        <WorkReferences.Provider value={links}>
+          <ChatMarkdown
+            body={`Check @[work:${ref("D")}]`}
+            candidates={[]}
+            testId="body"
+            onOpenPath={vi.fn()}
+          />
+        </WorkReferences.Provider>
+      </WorkspaceSessionProvider>,
+    );
+    const chip = await waitFor(() => view.getByRole("button", { name: "Open Budget" }));
+    fireEvent.focus(chip);
+    const card = await waitFor(() => view.getByTestId("work-ref-peek-card"));
+    await waitFor(() => expect(card.textContent).toContain("Family budget"));
+    expect(getSitePackage).toHaveBeenCalledWith({
+      workspaceId: "ws",
+      path: "Budget",
+      includeDeclaredCollections: true,
+      expectedVersionId: "main",
+    });
+    expect(card.textContent).toContain("Accounts");
+    expect(card.textContent).toContain("Expenses");
+    expect(card.textContent).toContain("+2 more");
+  });
+
+  it("peeks transactional Collection and record WorkRefs, enforces permissions, and arms focus only when open succeeds", async () => {
+    const dataset = vi.fn(async (payload: { action: string; input?: unknown }) => {
+      if (payload.action === "describe") {
+        return {
+          kind: "description",
+          dataset: {
+            datasetId: "ds-1",
+            name: "Expenses",
+            revision: 3,
+            revisionSha256: "a".repeat(64),
+            archived: false,
+            tables: [
+              {
+                tableId: "tbl-1",
+                name: "Receipts",
+                primaryKeyFieldId: "f-id",
+                fields: [
+                  { fieldId: "f-id", name: "ID", type: "number", required: true },
+                  { fieldId: "f-title", name: "Merchant", type: "text", required: true },
+                  { fieldId: "f-amount", name: "Amount", type: "number", required: false },
+                  { fieldId: "f-secret", name: "Internal", type: "text", required: false },
+                ],
+              },
+            ],
+            operations: [
+              {
+                operationId: "op-read",
+                name: "list",
+                label: "List",
+                tableId: "tbl-1",
+                kind: "read",
+                readOnly: true,
+                fieldIds: ["f-id", "f-title", "f-amount"],
+              },
+            ],
+          },
+        };
+      }
+      return {
+        kind: "invoked",
+        result: {
+          rows: [
+            {
+              id: 42,
+              version: 1,
+              values: {
+                "f-id": 42,
+                "f-title": "Kyoto Rail",
+                "f-amount": 180,
+                "f-secret": "HIDDEN_SECRET",
+              },
+            },
+          ],
+          nextCursor: null,
+        },
+      };
+    });
+    vi.mocked(bridge).mockReturnValue({
+      dataset,
+    } as unknown as ReturnType<typeof bridge>);
+
+    const recordView: WorkReferenceView = {
+      reference: ref("T"),
+      kind: "data",
+      label: "Expenses",
+      open: {
+        to: "data",
+        datasetPath: "Expenses/dataset.json",
+        tableId: "tbl-1",
+        datasetId: "ds-1",
+        recordKey: "42",
+      },
+    };
+    const open = vi.fn(() => true);
+    const links = createWorkReferenceLinks("ws", handlers(open), async () => [recordView]);
+    const view = render(
+      <WorkspaceSessionProvider workspaceId="ws">
+        <WorkReferences.Provider value={links}>
+          <ChatMarkdown
+            body={`Receipt @[work:${ref("T")}]`}
+            candidates={[]}
+            testId="body"
+            onOpenPath={vi.fn()}
+          />
+        </WorkReferences.Provider>
+      </WorkspaceSessionProvider>,
+    );
+    const chip = await waitFor(() => view.getByRole("button", { name: "Open Expenses" }));
+    fireEvent.focus(chip);
+    const card = await waitFor(() => view.getByTestId("work-ref-peek-card"));
+    await waitFor(() => expect(card.textContent).toContain("Kyoto Rail"));
+    expect(card.textContent).toContain("Receipts");
+    expect(card.textContent).toContain("180");
+    expect(card.textContent).not.toContain("HIDDEN_SECRET");
+    expect(dataset).toHaveBeenCalledWith(
+      expect.objectContaining({
+        action: "describe",
+        datasetPath: "Expenses/dataset.json",
+        expectedDatasetId: "ds-1",
+      }),
+    );
+
+    // Click arms transactionalRecordFocus when open succeeds.
+    await act(async () => chip.click());
+    expect(open).toHaveBeenCalledWith(recordView.open);
+    expect(
+      consumeTransactionalRecordFocus({
+        workspaceId: "ws",
+        datasetPath: "Expenses/dataset.json",
+        tableId: "tbl-1",
+        datasetId: "ds-1",
+      }),
+    ).toMatchObject({ lookup: { kind: "key", recordKey: "42" } });
+
+    // When open returns false (e.g. MAX_OPEN_TABS), focus is NOT armed.
+    open.mockReturnValueOnce(false);
+    await act(async () => chip.click());
+    expect(
+      consumeTransactionalRecordFocus({
+        workspaceId: "ws",
+        datasetPath: "Expenses/dataset.json",
+        tableId: "tbl-1",
+        datasetId: "ds-1",
+      }),
+    ).toBeNull();
+  });
+
+  it("shows Try again for transient WorkRef peek failures and Unavailable for version mismatch or refusal", async () => {
+    const readWorkspaceText = vi
+      .fn()
+      .mockRejectedValueOnce(new Error("The workspace engine is not running."))
+      .mockResolvedValueOnce({ text: "# Recovered\n\nFresh text.", truncated: false })
+      .mockRejectedValueOnce(peekVersionMismatchError());
+    vi.mocked(bridge).mockReturnValue({
+      readWorkspaceText,
+    } as unknown as ReturnType<typeof bridge>);
+
+    const pageView: WorkReferenceView = {
+      reference: ref("E"),
+      kind: "file",
+      label: "notes.md",
+      open: { to: "file", path: "notes.md" },
+      versionId: "ver-1",
+    };
+    const links = createWorkReferenceLinks("ws", handlers(), async () => [pageView]);
+    const view = render(
+      <WorkspaceSessionProvider workspaceId="ws">
+        <WorkReferences.Provider value={links}>
+          <ChatMarkdown
+            body={`Read @[work:${ref("E")}]`}
+            candidates={[]}
+            testId="body"
+            onOpenPath={vi.fn()}
+          />
+        </WorkReferences.Provider>
+      </WorkspaceSessionProvider>,
+    );
+    const chip = await waitFor(() => view.getByRole("button", { name: "Open notes.md" }));
+    fireEvent.focus(chip);
+    const card = await waitFor(() => view.getByTestId("work-ref-peek-card"));
+    await waitFor(() => expect(view.getByTestId("peek-read-error")).toBeTruthy());
+    expect(card.getAttribute("role")).toBe("region");
+
+    const retry = view.getByRole("button", { name: "Try again", hidden: true });
+    retry.focus();
+    fireEvent.click(retry);
+    await waitFor(() => expect(card.textContent).toContain("Fresh text."));
+    expect(card.getAttribute("role")).toBe("tooltip");
+    expect(document.activeElement).toBe(chip);
+
+    // Version mismatch collapses cleanly to Unavailable with no Try again button.
+    fireEvent.blur(chip);
+    fireEvent.focus(chip);
+    const mismatchCard = await waitFor(() => view.getByTestId("work-ref-peek-card"));
+    await waitFor(() => expect(mismatchCard.textContent).toContain("Unavailable"));
+    expect(view.queryByRole("button", { name: "Try again", hidden: true })).toBeNull();
   });
 });

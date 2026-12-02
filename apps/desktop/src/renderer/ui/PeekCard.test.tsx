@@ -1,7 +1,8 @@
 // @vitest-environment jsdom
+import { useState } from "react";
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { PeekCard } from "./PeekCard";
+import { PeekCard, usePeekCardInteractive } from "./PeekCard";
 
 afterEach(() => {
   cleanup();
@@ -142,5 +143,52 @@ describe("PeekCard", () => {
     expect(screen.getByRole("tooltip", { hidden: true })).not.toBeNull();
     fireEvent.pointerDown(screen.getByRole("button", { name: "Elsewhere" }));
     expect(screen.queryByRole("tooltip", { hidden: true })).toBeNull();
+  });
+
+  it("switches to an accessible region when content is interactive and restores trigger focus on recovery", () => {
+    function InteractiveBody({ onRecover }: { onRecover: () => void }) {
+      usePeekCardInteractive(true);
+      return (
+        <button type="button" onClick={onRecover}>
+          Try again
+        </button>
+      );
+    }
+    function Host() {
+      const [failed, setFailed] = useState(true);
+      return (
+        <PeekCard
+          cardTestId="peek"
+          content={() =>
+            failed ? (
+              <InteractiveBody onRecover={() => setFailed(false)} />
+            ) : (
+              <span>Recovered preview</span>
+            )
+          }
+        >
+          {({ descriptionId }) => (
+            <button type="button" aria-describedby={descriptionId}>
+              Chip
+            </button>
+          )}
+        </PeekCard>
+      );
+    }
+    render(<Host />);
+    const trigger = screen.getByRole("button", { name: "Chip" });
+    fireEvent.focus(trigger);
+    const card = screen.getByTestId("peek");
+    expect(card.getAttribute("role")).toBe("region");
+    expect(card.getAttribute("aria-label")).toBe("Preview");
+    expect(trigger.getAttribute("aria-describedby")).toBeNull();
+
+    const retry = screen.getByRole("button", { name: "Try again", hidden: true });
+    retry.focus();
+    fireEvent.click(retry);
+    expect(card.getAttribute("role")).toBe("tooltip");
+    expect(card.textContent).toBe("Recovered preview");
+    expect(trigger.getAttribute("aria-describedby")).toBe(card.id);
+    expect(document.activeElement).toBe(trigger);
   });
 });

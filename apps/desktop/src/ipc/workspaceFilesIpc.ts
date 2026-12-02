@@ -1,4 +1,5 @@
 import { CHANNELS } from "./channels";
+import { peekVersionMismatchError } from "./errorWords";
 import { ListWorkspaceHeadingsPayload, ListWorkspaceHeadingsResult } from "./bridgeContract";
 import { extractWorkspaceHeadings, workspaceHeadingRecords } from "../workspaces/workspaceHeadings";
 import { basename, isAbsolute } from "node:path";
@@ -99,6 +100,10 @@ export function createWorkspaceFilesIpc<
   ensureOwnedProjectionCurrent(workspace: Workspace, path: string): Promise<void>;
   renderHtmlToPdf(html: string): Promise<Uint8Array>;
   notifyRenderer(input: { workspaceId: string }): void;
+  withVersionLock?: <Result>(
+    workspace: Workspace,
+    work: (activeVersionId: string | null) => Promise<Result>,
+  ) => Promise<Result>;
 }) {
   const {
     app,
@@ -118,6 +123,7 @@ export function createWorkspaceFilesIpc<
     ensureOwnedProjectionCurrent,
     renderHtmlToPdf,
     notifyRenderer,
+    withVersionLock,
   } = dependencies;
   // Native dialogs cannot be driven by Playwright, so every dialog-backed IPC
   // gets one seam of the same shape: a DOHC_TEST_* env var holding a JSON array
@@ -501,9 +507,18 @@ export function createWorkspaceFilesIpc<
     },
 
     readWorkspaceText: async (input, { operation }) => {
-      return ReadWorkspaceTextResult.parse(
-        await readOwnedWorkspaceTextFor(operation.workspace, input.relativePath),
-      );
+      const read = () => readOwnedWorkspaceTextFor(operation.workspace, input.relativePath);
+      if (input.expectedVersionId !== undefined && withVersionLock) {
+        return ReadWorkspaceTextResult.parse(
+          await withVersionLock(operation.workspace, async (activeVersionId) => {
+            if (activeVersionId !== input.expectedVersionId) {
+              throw peekVersionMismatchError();
+            }
+            return await read();
+          }),
+        );
+      }
+      return ReadWorkspaceTextResult.parse(await read());
     },
 
     writeWorkspaceText: (input, { event }) => workspaceFileMutations.writeText(event, input),

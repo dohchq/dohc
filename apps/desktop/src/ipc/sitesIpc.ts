@@ -24,6 +24,10 @@ export interface SitesIpcDependencies<Event, Sender, Workspace> {
     ): Promise<Result>;
   };
   catalog: OwnedSiteCatalog<Workspace>;
+  withVersionLock?: <Result>(
+    workspace: Workspace,
+    work: (activeVersionId: string | null) => Promise<Result>,
+  ) => Promise<Result>;
 }
 
 export function createSitesIpcHandlers<Event, Sender, Workspace>(
@@ -57,8 +61,21 @@ export function createSitesIpcHandlers<Event, Sender, Workspace>(
     }),
     getSitePackage: handle({
       parse: SitePackagePayload.parse,
-      run: (workspace, payload) =>
-        dependencies.catalog.get(workspace, payload.path, payload.effectivePreviewMode),
+      run: (workspace, payload) => {
+        const readSite = () =>
+          payload.includeDeclaredCollections
+            ? dependencies.catalog.get(workspace, payload.path, payload.effectivePreviewMode, {
+                includeDeclaredCollections: true,
+              })
+            : dependencies.catalog.get(workspace, payload.path, payload.effectivePreviewMode);
+        if (payload.expectedVersionId !== undefined && dependencies.withVersionLock) {
+          return dependencies.withVersionLock(workspace, async (activeVersionId) => {
+            if (activeVersionId !== payload.expectedVersionId) return null;
+            return await readSite();
+          });
+        }
+        return readSite();
+      },
       validate: SitePackageResult.parse,
     }),
   };

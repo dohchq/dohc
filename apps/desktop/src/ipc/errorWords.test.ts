@@ -48,6 +48,8 @@ import {
   collectionsRefusalError,
   ERROR_WORDS,
   GROUP_NAME_TAKEN_ERROR,
+  isTransientPeekReadError,
+  peekVersionMismatchError,
   HistoryStillPausedError,
   ipcWireError,
   isGroupNameTaken,
@@ -1242,4 +1244,47 @@ it("names the Collection in a stopped move's words, as written, and leaves any o
   expect(waitedForCollectionMove(namingCollectionMove(stopped, "Orders"))).toBe(true);
   const other = acrossIpc(new Error("Sharing failed (502)."), "dohc:dataset");
   expect(namingCollectionMove(other, "Orders")).toBe(other);
+});
+
+it("classifies transient peek read errors separately from permanent refusals and missing targets", () => {
+  const across = (error: Error) => acrossIpc(error, "desktop:read-workspace-text");
+  for (const transient of [
+    across(refusal("OVERLOADED", "engine-store-busy")),
+    across(refusal("DEADLINE_EXCEEDED", "request timed out")),
+    across(refusal("INVALID_PARAMS", "file-locked")),
+    across(refusal("INVALID_PARAMS", "Workspace is still updating. Try again.")),
+    across(new EngineWorkspaceFolderTimeoutError("workspace-1", 2_000)),
+    across(
+      new PersistentRuntimeError("worker_deadline", "The dataset worker exceeded its deadline."),
+    ),
+    across(new DatasetReopenWaitError(500)),
+    across(new RelayUnreachableError("https://sync.example.test")),
+    across(Object.assign(new Error("Daemon restarting"), { name: "EngineDaemonUnavailableError" })),
+    across(Object.assign(new Error("EBUSY: busy"), { code: "EBUSY" })),
+    across(new Error("The workspace engine is not running.")),
+    across(new Error("network request failed")),
+  ]) {
+    expect(isTransientPeekReadError(transient), transient.message).toBe(true);
+  }
+
+  for (const permanent of [
+    across(peekVersionMismatchError()),
+    across(refusal("FORBIDDEN", "denied")),
+    across(refusal("INVALID_PARAMS", "missing")),
+    across(new RelayUnauthorizedError("https://sync.example.test")),
+    across(new ShareUnavailableError("https://sync.example.test")),
+    across(new CollectionsRefusalError({ kind: "unclaimed" })),
+    across(
+      Object.assign(new Error("Rust engine binary not found"), {
+        name: "EngineDaemonUnavailableError",
+      }),
+    ),
+    across(Object.assign(new Error("ENOENT: no such file"), { code: "ENOENT" })),
+    across(Object.assign(new Error("EACCES: permission denied"), { code: "EACCES" })),
+    across(new Error("Outside shared scope.")),
+    across(new Error("This file does not exist.")),
+    across(new Error("Something unexpected happened.")),
+  ]) {
+    expect(isTransientPeekReadError(permanent), permanent.message).toBe(false);
+  }
 });

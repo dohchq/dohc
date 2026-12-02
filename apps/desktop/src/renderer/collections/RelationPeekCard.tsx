@@ -1,13 +1,9 @@
 import type { ReactNode } from "react";
-import { recordLabel, type RelationChipTarget } from "@dohc/collection-views";
-import type {
-  CollectionQueryCursor,
-  CollectionQueryParams,
-  CollectionQueryResult,
-  CollectionRecord,
-  CollectionSchema,
-} from "@dohc/workspace-contracts";
+import { recordLabel } from "@dohc/collection-views/record-label";
+import type { RelationChipTarget } from "@dohc/collection-views";
+import type { CollectionRecord, CollectionSchema } from "@dohc/workspace-contracts";
 import { bridge } from "../bridge";
+import { useReopenKey } from "../documentVersionKey";
 import { PeekCard } from "../ui/PeekCard";
 import { useWorkspaceQuery } from "../workspace/useWorkspaceQuery";
 import { useWorkspaceSession } from "../workspace/workspaceSession";
@@ -15,65 +11,20 @@ import {
   collectionDisplayName,
   extractMarkdownPeek,
   PeekLoading,
+  PeekReadError,
   PeekRecordContent,
   PeekUnavailable,
   summarizeRecordFields,
+  useTransientPeekError,
   type PeekFieldRow,
 } from "../workbench/peekSummary";
-
-export const FIND_RECORD_PAGE = 500;
-export const FIND_RECORD_LIMIT = 5000;
-
-export type RecordPlace = CollectionQueryCursor | undefined;
-export type CollectionRecordSearch =
-  | { status: "found"; record: CollectionRecord; place: RecordPlace }
-  | { status: "gone" }
-  | { status: "limit" };
-
-export async function findCollectionRecord(
-  read: (params: CollectionQueryParams) => Promise<CollectionQueryResult | null>,
-  collectionPath: string,
-  recordId: string,
-  options: {
-    known?: { place: RecordPlace } | null;
-    resolveRelations: boolean;
-    superseded: () => boolean;
-  },
-): Promise<CollectionRecordSearch | null> {
-  const page = (cursor: RecordPlace, limit: number) =>
-    read({
-      collectionPath,
-      resolveRelations: options.resolveRelations,
-      limit,
-      ...(cursor ? { cursor } : {}),
-    });
-  if (options.known) {
-    const first = await page(options.known.place, 1);
-    if (!first || options.superseded()) return null;
-    const record = first.records[0];
-    if (record?.id === recordId) {
-      return { status: "found", record, place: options.known.place };
-    }
-  }
-  let cursor: RecordPlace;
-  for (let seen = 0; seen < FIND_RECORD_LIMIT; seen += FIND_RECORD_PAGE) {
-    if (options.superseded()) return null;
-    const result = await page(cursor, FIND_RECORD_PAGE);
-    if (!result || options.superseded()) return null;
-    const at = result.records.findIndex((entry) => entry.id === recordId);
-    if (at >= 0) {
-      const before = result.records[at - 1];
-      return {
-        status: "found",
-        record: result.records[at]!,
-        place: before ? { sortValues: [], recordPath: before.path, recordId: before.id } : cursor,
-      };
-    }
-    if (result.nextCursor === null) return { status: "gone" };
-    cursor = result.nextCursor;
-  }
-  return { status: "limit" };
-}
+import { findCollectionRecord, type RecordPlace } from "./findCollectionRecord";
+import {
+  readRelationPeekCache,
+  relationPeekGeneration,
+  useRelationPeekGeneration,
+  writeRelationPeekCache,
+} from "./relationPeekCache";
 
 export interface SameCollectionPeekContext {
   schema: CollectionSchema;
@@ -100,54 +51,104 @@ function RelationPeekBody(props: {
 }) {
   const { workspaceId, target, getSameCollection, includeExcerpt } = props;
   const session = useWorkspaceSession();
+  const versionEpoch = useReopenKey(workspaceId);
+  const generation = useRelationPeekGeneration(workspaceId, target.collectionPath);
+  const queryKey = JSON.stringify([
+    workspaceId,
+    versionEpoch,
+    generation,
+    target.collectionPath,
+    target.recordId,
+    includeExcerpt,
+  ]);
   const query = useWorkspaceQuery<RelationPeekState>(session, {
-    key: JSON.stringify([workspaceId, target.collectionPath, target.recordId, includeExcerpt]),
+    key: queryKey,
     load: async (signal) => {
       const sameCollection = getSameCollection?.() ?? null;
+      const scope = {
+        session,
+        workspaceId,
+        versionEpoch,
+        collectionPath: target.collectionPath,
+        recordId: target.recordId,
+      };
+      const readGen = sameCollection
+        ? 0
+        : relationPeekGeneration(workspaceId, target.collectionPath);
       let schema: CollectionSchema;
       let record: CollectionRecord | undefined;
+      let place: RecordPlace;
+      let cachedExcerpt: string | undefined;
+      let knownPlace: { place: RecordPlace } | null = null;
       if (sameCollection) {
         schema = sameCollection.schema;
         record = sameCollection.findLoaded(target.recordId);
       } else {
-        const details = await bridge()
-          .getCollection({ workspaceId, collectionPath: target.collectionPath })
-          .catch(() => null);
-        if (signal.aborted || !details) return { status: "unavailable" };
-        schema = details.schema;
+        const cached = readRelationPeekCache(scope);
+        if (cached.hit) {
+          if (cached.hit.status === "limit") {
+            return {
+              status: "limited",
+              name: target.label,
+              collectionName: collectionDisplayName(cached.hit.schema, target.collectionPath),
+            };
+          }
+          ({ schema, record, place, excerpt: cachedExcerpt } = cached.hit);
+        } else {
+          knownPlace = cached.knownPlace;
+          const details = await bridge().getCollection({
+            workspaceId,
+            collectionPath: target.collectionPath,
+          });
+          if (signal.aborted) return { status: "unavailable" };
+          schema = details.schema;
+        }
       }
       const collectionName = collectionDisplayName(schema, target.collectionPath);
       if (!record) {
         const found = await findCollectionRecord(
-          (params) =>
-            bridge()
-              .queryCollectionRecords({ workspaceId, ...params })
-              .catch(() => null),
+          (params) => bridge().queryCollectionRecords({ workspaceId, ...params }),
           target.collectionPath,
           target.recordId,
-          { resolveRelations: false, superseded: () => signal.aborted },
+          { known: knownPlace, resolveRelations: false, superseded: () => signal.aborted },
         );
-        if (!found || found.status === "gone") return { status: "unavailable" };
+        if (signal.aborted || !found || found.status === "gone") return { status: "unavailable" };
         if (found.status === "limit") {
+          if (!sameCollection) writeRelationPeekCache(scope, readGen, { status: "limit", schema });
           return { status: "limited", name: target.label, collectionName };
         }
-        record = found.record;
+        ({ record, place } = found);
       }
       const name = recordLabel(record);
       const valueMap = new Map(record.values.map((entry) => [entry.field, entry.value]));
       const fields = summarizeRecordFields(schema, valueMap, sameCollection?.personLabel);
       let excerpt = "";
       if (includeExcerpt) {
-        const read = await bridge()
-          .readWorkspaceText({ workspaceId, relativePath: record.path })
-          .catch(() => null);
-        if (signal.aborted) return { status: "unavailable" };
-        if (read) excerpt = extractMarkdownPeek(read.text, name).excerpt;
+        if (cachedExcerpt !== undefined) excerpt = cachedExcerpt;
+        else {
+          const read = await bridge().readWorkspaceText({ workspaceId, relativePath: record.path });
+          if (signal.aborted) return { status: "unavailable" };
+          excerpt = extractMarkdownPeek(read.text, name).excerpt;
+        }
+      }
+      if (!sameCollection) {
+        const nextExcerpt = includeExcerpt ? excerpt : cachedExcerpt;
+        writeRelationPeekCache(scope, readGen, {
+          status: "found",
+          schema,
+          record,
+          place,
+          ...(nextExcerpt !== undefined ? { excerpt: nextExcerpt } : {}),
+        });
       }
       return { status: "ready", name, collectionName, fields, excerpt };
     },
   });
 
+  const transientError = useTransientPeekError(queryKey, query);
+  if (transientError) {
+    return <PeekReadError retrying={query.pending} onRetry={() => void query.retry()} />;
+  }
   if (query.pending && !query.value) return <PeekLoading />;
   const data = query.value;
   if (!data || query.error || data.status === "unavailable") {

@@ -1,7 +1,11 @@
 import {
+  createContext,
+  useCallback,
+  useContext,
   useEffect,
   useId,
   useLayoutEffect,
+  useMemo,
   useRef,
   useState,
   type FocusEvent,
@@ -17,6 +21,23 @@ import {
   type FloatingMenuPosition,
 } from "../editor/floatingMenuPosition";
 import { isComposingKey } from "./keys";
+
+const PeekCardInteraction = createContext<{
+  setInteractive: (interactive: boolean) => void;
+  restoreTriggerFocus: () => void;
+} | null>(null);
+
+export function usePeekCardInteractive(interactive: boolean): void {
+  const host = useContext(PeekCardInteraction);
+  useLayoutEffect(() => {
+    if (!host || !interactive) return;
+    host.setInteractive(true);
+    return () => {
+      host.setInteractive(false);
+      host.restoreTriggerFocus();
+    };
+  }, [host, interactive]);
+}
 
 export interface PeekCardProps {
   children: ReactNode | ((trigger: { descriptionId: string | undefined }) => ReactNode);
@@ -38,6 +59,7 @@ export function PeekCard({
   const [hovered, setHovered] = useState(false);
   const [focused, setFocused] = useState(false);
   const [clicked, setClicked] = useState(false);
+  const [interactive, setInteractive] = useState(false);
   const [place, setPlace] = useState<FloatingMenuPosition | null>(null);
   const descriptionId = useId();
   const wrapperRef = useRef<HTMLSpanElement>(null);
@@ -48,6 +70,35 @@ export function PeekCard({
   const pressedRef = useRef(false);
   const restoringFocusRef = useRef(false);
   const open = hovered || focused || clicked;
+  const openRef = useRef(open);
+  openRef.current = open;
+  const cardHadFocusRef = useRef(false);
+
+  const focusTriggerIfInside = useCallback(() => {
+    const active = document.activeElement;
+    const inside = cardRef.current !== null && active !== null && cardRef.current.contains(active);
+    const dropped = cardHadFocusRef.current && (active === null || active === document.body);
+    cardHadFocusRef.current = false;
+    if (!inside && !dropped) return;
+    const target = Array.from(
+      wrapperRef.current?.querySelectorAll<HTMLElement>(
+        'button:not(:disabled), a[href], [tabindex]:not([tabindex="-1"])',
+      ) ?? [],
+    ).find((element) => !cardRef.current?.contains(element));
+    if (!target) return;
+    restoringFocusRef.current = true;
+    target.focus({ preventScroll: true });
+    restoringFocusRef.current = false;
+  }, []);
+
+  const restoreTriggerFocus = useCallback(() => {
+    if (openRef.current) focusTriggerIfInside();
+  }, [focusTriggerIfInside]);
+
+  const interaction = useMemo(
+    () => ({ setInteractive, restoreTriggerFocus }),
+    [restoreTriggerFocus],
+  );
 
   const clearHoverTimer = () => {
     if (hoverTimerRef.current !== null) {
@@ -58,21 +109,13 @@ export function PeekCard({
 
   const close = (restoreFocus = false) => {
     clearHoverTimer();
+    openRef.current = false;
     setHovered(false);
     setFocused(false);
     setClicked(false);
-    const card = cardRef.current;
-    const wrapper = wrapperRef.current;
-    if (!restoreFocus || !card || !wrapper || !card.contains(document.activeElement)) return;
-    const target = Array.from(
-      wrapper.querySelectorAll<HTMLElement>(
-        'button:not(:disabled), a[href], [tabindex]:not([tabindex="-1"])',
-      ),
-    ).find((element) => !card.contains(element));
-    if (!target) return;
-    restoringFocusRef.current = true;
-    target.focus({ preventScroll: true });
-    restoringFocusRef.current = false;
+    setInteractive(false);
+    if (restoreFocus) focusTriggerIfInside();
+    else cardHadFocusRef.current = false;
   };
 
   const closeRef = useRef(close);
@@ -183,7 +226,10 @@ export function PeekCard({
         window.addEventListener("pointercancel", reset, true);
         if (!openOnClick) close();
       }}
-      onFocusCapture={() => {
+      onFocusCapture={(event: FocusEvent<HTMLSpanElement>) => {
+        if (cardRef.current?.contains(event.target as Node)) {
+          cardHadFocusRef.current = true;
+        }
         if (restoringFocusRef.current) return;
         if (pressedRef.current) {
           pressedRef.current = false;
@@ -193,7 +239,11 @@ export function PeekCard({
       }}
       onBlurCapture={(event: FocusEvent<HTMLSpanElement>) => {
         const next = event.relatedTarget;
-        if (next instanceof Node && event.currentTarget.contains(next)) return;
+        if (next instanceof Node && event.currentTarget.contains(next)) {
+          if (!cardRef.current?.contains(next)) cardHadFocusRef.current = false;
+          return;
+        }
+        cardHadFocusRef.current = false;
         setFocused(false);
         setClicked(false);
       }}
@@ -206,7 +256,7 @@ export function PeekCard({
       }}
     >
       {typeof children === "function"
-        ? children({ descriptionId: open ? descriptionId : undefined })
+        ? children({ descriptionId: open && !interactive ? descriptionId : undefined })
         : children}
       {open ? (
         <span
@@ -214,7 +264,8 @@ export function PeekCard({
           id={descriptionId}
           data-testid={cardTestId}
           popover="manual"
-          role="tooltip"
+          role={interactive ? "region" : "tooltip"}
+          aria-label={interactive ? "Preview" : undefined}
           onClick={(event) => event.stopPropagation()}
           onPointerDown={(event) => event.stopPropagation()}
           style={{
@@ -235,7 +286,9 @@ export function PeekCard({
             className="dohc-popover dohc-pop-in flex w-max max-w-72 flex-col overflow-y-auto rounded-xl border border-line bg-panel p-3 text-left text-[12px] font-normal text-ink"
           >
             <span ref={contentRef} className="flex flex-col gap-1">
-              {content()}
+              <PeekCardInteraction.Provider value={interaction}>
+                {content()}
+              </PeekCardInteraction.Provider>
             </span>
           </span>
         </span>

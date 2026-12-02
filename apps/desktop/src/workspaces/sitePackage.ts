@@ -3667,13 +3667,14 @@ export async function getDetectedSitePackage(
   site: WorkspaceSite,
   files: WorkspaceFileEntry[],
   effectiveMode?: SitePackageInfo["configuredPreviewMode"],
+  options?: { skipDeclaredCollections?: boolean },
 ): Promise<SitePackageInfo> {
   const mapped = await mapWorkspaceSite(
     rootPath,
     site,
     files,
     await configuredScriptsForSite(rootPath, site),
-    { skipDeclaredCollections: true },
+    { skipDeclaredCollections: options?.skipDeclaredCollections ?? true },
   );
   if (effectiveMode === undefined) return mapped;
   const { shareManifest: _previous, ...info } = mapped;

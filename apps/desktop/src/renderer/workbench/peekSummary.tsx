@@ -1,13 +1,25 @@
+import { useRef } from "react";
 import type { CollectionSchema, CollectionValue, FieldDefinition } from "@dohc/workspace-contracts";
 import { groupedNumber, shortDate } from "@dohc/collection-views/values";
+import { TriangleAlert } from "lucide-react";
+import { isTransientPeekReadError } from "../../ipc/errorWords";
 import { displayFrontmatterValue, parseFrontmatter } from "../markdown/frontmatter";
 import { stripMarkdown } from "../markdown/stripMarkdown";
-import { basenameOf } from "../path";
+import { basenameOf, dirnameOf, sharedNameFolders } from "../path";
+import {
+  display,
+  type TransactionalField,
+  type TransactionalRow,
+} from "../transactionalCollectionModel";
+import { recordName } from "../transactionalVisualQueries";
+import { SecondaryButton } from "../ui/controls";
 import { ObjectGlyph } from "../ui/KindGlyph";
+import { usePeekCardInteractive } from "../ui/PeekCard";
 
 const MAX_EXCERPT_CHARS = 160;
 const MAX_FIELD_VALUE_CHARS = 60;
 const MAX_SUMMARY_FIELDS = 3;
+export const MAX_PEEK_COLLECTIONS = 3;
 
 export interface PeekFieldRow {
   label: string;
@@ -116,6 +128,92 @@ export function PeekUnavailable({ message }: { message: string }) {
       <span className="text-muted">{message}</span>
     </>
   );
+}
+
+export function PeekReadError(props: {
+  message?: string;
+  retrying?: boolean;
+  onRetry: () => void;
+}) {
+  usePeekCardInteractive(true);
+  const retrying = props.retrying === true;
+  return (
+    <span className="flex flex-col items-start gap-2" data-testid="peek-read-error">
+      <span className="inline-flex items-start gap-1.5 text-[12px] leading-4 text-muted">
+        <TriangleAlert size={12} aria-hidden className="mt-0.5 shrink-0 text-danger" />
+        <span>{props.message ?? "dohc could not load this preview."}</span>
+      </span>
+      <SecondaryButton
+        size="row"
+        aria-disabled={retrying || undefined}
+        onClick={() => {
+          if (!retrying) props.onRetry();
+        }}
+      >
+        {retrying ? "Trying again…" : "Try again"}
+      </SecondaryButton>
+    </span>
+  );
+}
+
+export function useTransientPeekError(
+  key: string,
+  query: { error: unknown; pending: boolean; value: unknown },
+): boolean {
+  const ref = useRef({ key, active: false });
+  if (ref.current.key !== key) ref.current = { key, active: false };
+  if (query.error) ref.current.active = isTransientPeekReadError(query.error);
+  else if (!query.pending) ref.current.active = false;
+  return ref.current.active;
+}
+
+export function summarizeTransactionalRecord(
+  visibleFields: readonly TransactionalField[],
+  row: TransactionalRow,
+): { name: string; fields: PeekFieldRow[] } {
+  const nameFieldId = visibleFields.find(
+    (f) =>
+      f.type === "text" &&
+      typeof row.values[f.fieldId] === "string" &&
+      String(row.values[f.fieldId]).trim() !== "",
+  )?.fieldId;
+  const rows: PeekFieldRow[] = [];
+  for (const field of visibleFields) {
+    if (rows.length >= MAX_SUMMARY_FIELDS) break;
+    if (field.fieldId === nameFieldId || field.type === "attachment" || field.type === "relation")
+      continue;
+    const raw = row.values[field.fieldId];
+    if (raw === undefined || raw === null) continue;
+    const formatted =
+      formatSummaryValue(
+        { name: field.name, type: field.type } as FieldDefinition,
+        raw as CollectionValue,
+      ) ??
+      (typeof raw === "object" && !Array.isArray(raw)
+        ? truncate(display(raw).trim(), MAX_FIELD_VALUE_CHARS)
+        : null);
+    if (formatted) rows.push({ label: field.name, value: formatted });
+  }
+  return { name: recordName(row, visibleFields), fields: rows };
+}
+
+export function formatDeclaredCollections(declared?: {
+  datasetPaths: readonly string[];
+  collectionPaths: readonly string[];
+}): string[] {
+  if (!declared) return [];
+  const rawPaths = new Set<string>([
+    ...declared.datasetPaths.map((path) => dirnameOf(path) || "Workspace"),
+    ...declared.collectionPaths.filter(Boolean),
+  ]);
+  const items = [...rawPaths]
+    .sort()
+    .map((path) => ({ path, name: path === "Workspace" ? path : basenameOf(path) || path }));
+  const shared = sharedNameFolders(items);
+  return items.map((item) => {
+    const folder = shared.get(item.path);
+    return folder ? `${item.name} (${folder})` : item.name;
+  });
 }
 
 export function PeekRecordContent(props: {

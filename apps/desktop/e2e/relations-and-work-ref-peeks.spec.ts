@@ -250,6 +250,18 @@ test("interactive chat WorkRef chips show contextual peeks for Pages, records, a
       join(temp.rootPath, "Workouts", "index.html"),
       "<!doctype html><title>Workout tracker</title><main>Log sets.</main>",
     );
+    await writeFile(
+      join(temp.rootPath, "Workouts", "app.publish.json"),
+      JSON.stringify({
+        version: 1,
+        entryPath: "index.html",
+        dataset: {
+          kind: "dataset",
+          datasetPath: "Workout log/dataset.json",
+          operations: ["list"],
+        },
+      }),
+    );
     await writeWorkspaceFiles(temp, [
       {
         path: "Tasks/collection.yaml",
@@ -286,12 +298,28 @@ test("interactive chat WorkRef chips show contextual peeks for Pages, records, a
     desktop = await launchDesktopApp({ workspace: temp });
     const page = desktop.page;
     const main = page.locator("main");
-    await openWorkspaceFromFirstRun(page, temp);
+    const { workspaceId } = await openWorkspaceFromFirstRun(page, temp);
     await expect(explorerRow(page, "Tasks")).toHaveAttribute("data-collection", "true", {
       timeout: 20_000,
     });
     await trustOpenWorkspace(desktop);
     await waitForCliEndpoint(temp.homeDir);
+
+    await desktop.app.evaluate(({ BrowserWindow }) =>
+      BrowserWindow.getAllWindows()[0]!.webContents.send("desktop:menu-command", "new-collection"),
+    );
+    const create = page.getByTestId("new-collection-dialog");
+    await create.getByLabel("Collection name").fill("Workout log");
+    await create.getByTestId("new-collection-create").click();
+    await expect(create).toBeHidden();
+    const listed = await page.evaluate(
+      async (id) => window.dohcDesktop!.dataset({ workspaceId: id, action: "list" }),
+      workspaceId,
+    );
+    if (listed.kind !== "list" || !listed.datasets[0]?.datasetPath) {
+      throw Error("Expected the new Collection.");
+    }
+    const dataFolder = listed.datasets[0].datasetPath.replace(/\/?dataset\.json$/u, "");
 
     const cli = async (...args: string[]) =>
       JSON.parse((await runDohcCli(temp, [...args, "--as-agent", "--json"])).stdout);
@@ -299,6 +327,7 @@ test("interactive chat WorkRef chips show contextual peeks for Pages, records, a
     const pageLink = await cli("chat", "link", "--path", "plans/trip.md");
     const recordLink = await cli("chat", "link", "--path", "Tasks/Book hotel.md");
     const appLink = await cli("chat", "link", "--path", "Workouts");
+    const dataLink = await cli("chat", "link", "--path", dataFolder);
     await cli(
       "chat",
       "post",
@@ -307,7 +336,7 @@ test("interactive chat WorkRef chips show contextual peeks for Pages, records, a
       "Nova",
       "--title",
       "Trip review",
-      `Review ${pageLink.link}, ${recordLink.link}, and ${appLink.link}.`,
+      `Review ${pageLink.link}, ${recordLink.link}, ${appLink.link}, and ${dataLink.link}.`,
     );
 
     await page.getByTestId(activityPin("chats")).click();
@@ -348,12 +377,25 @@ test("interactive chat WorkRef chips show contextual peeks for Pages, records, a
     await page.keyboard.press("Escape");
     await expect(peek).toBeHidden();
 
-    // App WorkRef peek.
+    // App WorkRef peek with declaredCollections.
     const appChip = body.getByRole("button", { name: "Open Workouts", exact: true });
     await appChip.hover();
     await expect(peek).toBeVisible({ timeout: 10_000 });
     await expect(peek).toContainText("Workouts");
     await expect(peek).toContainText("Workspace app");
+    await expect(peek).toContainText("Workout log");
+    await expectUnclippedPeek(page, "work-ref-peek-card");
+    await shoot(page, "peek-app-declared-collections");
+    await page.keyboard.press("Escape");
+    await expect(peek).toBeHidden();
+
+    // Transactional Collection (data) WorkRef peek.
+    const dataChip = body.getByRole("button", { name: "Open Workout log", exact: true });
+    await dataChip.hover();
+    await expect(peek).toBeVisible({ timeout: 10_000 });
+    await expect(peek).toContainText("Workout log");
+    await expectUnclippedPeek(page, "work-ref-peek-card");
+    await shoot(page, "peek-data-collection");
     await page.keyboard.press("Escape");
     await expect(peek).toBeHidden();
 

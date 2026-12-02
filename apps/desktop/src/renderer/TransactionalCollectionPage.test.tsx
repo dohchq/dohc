@@ -24,6 +24,11 @@ import {
   type TransactionalDatasetDescription,
   type TransactionalInvoke,
 } from "./TransactionalCollectionPage";
+import {
+  clearTransactionalRecordFocus,
+  consumeTransactionalRecordFocus,
+  requestTransactionalRecordFocus,
+} from "./collections/transactionalRecordFocus";
 
 const id = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, "0")}`;
 const name = id(3),
@@ -5594,5 +5599,226 @@ describe("what a change that did not save leaves for the person", () => {
     });
     expect(retryingResolve).toHaveBeenCalledTimes(2);
     expect(onSettled).toHaveBeenCalledWith(`collection-relation-labels:${id(1)}:${id(2)}`);
+  });
+
+  it("peeks and directly opens admitted same-table non-PK relations, cross-table relations, and transactionalRecordFocus", async () => {
+    clearTransactionalRecordFocus();
+    const datasetWithRelations: TransactionalDatasetDescription = {
+      datasetId: id(1),
+      name: "Project Tracker",
+      revision: 2,
+      revisionSha256: "b".repeat(64),
+      tables: [
+        {
+          tableId: id(2),
+          name: "Tasks",
+          primaryKeyFieldId: id(10),
+          fields: [
+            { fieldId: id(10), name: "ID", type: "number", required: true, unique: true },
+            { fieldId: id(12), name: "Title", type: "text", required: true, unique: false },
+            { fieldId: id(11), name: "Code", type: "text", required: true, unique: true },
+            {
+              fieldId: id(13),
+              name: "Parent",
+              type: "relation",
+              required: false,
+              unique: false,
+              relation: { datasetId: id(1), tableId: id(2), fieldId: id(11), many: false },
+            },
+            {
+              fieldId: id(14),
+              name: "Owner",
+              type: "relation",
+              required: false,
+              unique: false,
+              relation: { datasetId: id(1), tableId: id(3), fieldId: id(20), many: false },
+            },
+          ],
+        },
+        {
+          tableId: id(3),
+          name: "People",
+          primaryKeyFieldId: id(20),
+          fields: [
+            { fieldId: id(20), name: "ID", type: "text", required: true, unique: true },
+            { fieldId: id(21), name: "Name", type: "text", required: true, unique: false },
+            { fieldId: id(22), name: "Role", type: "text", required: false, unique: false },
+          ],
+        },
+      ],
+      operations: [
+        // Deliberately omits primaryKeyFieldId (id(10)) from the Tasks read op to verify non-PK field lookup works!
+        {
+          operationId: id(30),
+          name: "listTasks",
+          label: "List tasks",
+          tableId: id(2),
+          kind: "read",
+          access: "owner",
+          readOnly: true,
+          fieldIds: [id(11), id(12), id(13), id(14)],
+        },
+        {
+          operationId: id(31),
+          name: "listPeople",
+          label: "List people",
+          tableId: id(3),
+          kind: "read",
+          access: "owner",
+          readOnly: true,
+          fieldIds: [id(20), id(21), id(22)],
+        },
+      ],
+    };
+
+    let failOwnerOnce = true;
+    const invoke = vi.fn(async (req: TransactionalInvoke) => {
+      const filters = (req.input as { filters?: Array<{ fieldId: string; value: unknown }> })
+        ?.filters;
+      if (req.operationId === id(30)) {
+        if (filters?.[0]?.fieldId === id(11) && filters[0].value === "T-OFFPAGE") {
+          return {
+            result: {
+              rows: [
+                {
+                  id: 99,
+                  version: 1,
+                  values: {
+                    [id(11)]: "T-OFFPAGE",
+                    [id(12)]: "Epic Spec",
+                    [id(13)]: null,
+                    [id(14)]: null,
+                  },
+                },
+              ],
+              nextCursor: null,
+            },
+          };
+        }
+        return {
+          result: {
+            rows: [
+              {
+                id: 1,
+                version: 1,
+                values: {
+                  [id(11)]: "T-1",
+                  [id(12)]: "Ship peeks",
+                  [id(13)]: "T-OFFPAGE",
+                  [id(14)]: "p-1",
+                },
+              },
+            ],
+            nextCursor: null,
+          },
+        };
+      }
+      if (req.operationId === id(31)) {
+        if (failOwnerOnce) {
+          failOwnerOnce = false;
+          throw new Error("The workspace engine is not running.");
+        }
+        return {
+          result: {
+            rows: [
+              {
+                id: "p-1",
+                version: 1,
+                values: { [id(20)]: "p-1", [id(21)]: "Ada", [id(22)]: "Engineer" },
+              },
+            ],
+            nextCursor: null,
+          },
+        };
+      }
+      return { result: { rows: [], nextCursor: null } };
+    });
+
+    const onOpenRelatedTable = vi.fn(() => true);
+    setup({
+      dataset: datasetWithRelations,
+      datasetPath: "Tracker/dataset.json",
+      onOpenRelatedTable,
+      invoke,
+    });
+    await screen.findByText("Ship peeks");
+
+    // Hover cross-table relation chip: transient error shows Try again, retry succeeds with People fields.
+    const ownerChip = screen.getByRole("link", { name: "Open p-1" });
+    fireEvent.mouseEnter(ownerChip.parentElement!);
+    await waitFor(() => expect(screen.getByTestId("peek-read-error")).toBeTruthy());
+    fireEvent.click(screen.getByRole("button", { name: "Try again", hidden: true }));
+    const ownerCard = await waitFor(() => screen.getByTestId("relation-peek-card"));
+    await waitFor(() => expect(ownerCard.textContent).toContain("Ada"));
+    expect(ownerCard.textContent).toContain("Engineer");
+    fireEvent.keyDown(ownerChip, { key: "Escape" });
+
+    // Click cross-table relation chip opens target table and arms transactionalRecordFocus (only when open succeeds).
+    fireEvent.click(ownerChip);
+    expect(onOpenRelatedTable).toHaveBeenCalledWith({
+      datasetPath: "Tracker/dataset.json",
+      tableId: id(3),
+      datasetId: id(1),
+    });
+    expect(
+      consumeTransactionalRecordFocus({
+        workspaceId: "workspace-A",
+        datasetPath: "Tracker/dataset.json",
+        tableId: id(3),
+        datasetId: id(1),
+      }),
+    ).toMatchObject({ lookup: { kind: "field", fieldId: id(20), value: "p-1" } });
+
+    onOpenRelatedTable.mockReturnValueOnce(false);
+    fireEvent.click(ownerChip);
+    expect(
+      consumeTransactionalRecordFocus({
+        workspaceId: "workspace-A",
+        datasetPath: "Tracker/dataset.json",
+        tableId: id(3),
+        datasetId: id(1),
+      }),
+    ).toBeNull();
+
+    // Click same-table off-page non-PK relation chip opens Epic Spec directly even though read omits primaryKeyFieldId!
+    const parentChip = screen.getByRole("link", { name: "Open T-OFFPAGE" });
+    fireEvent.click(parentChip);
+    await waitFor(() =>
+      expect(screen.getByTestId("collection-record-panel").getAttribute("aria-label")).toBe(
+        "Epic Spec",
+      ),
+    );
+    expect(screen.getByTestId("collection-record-panel").textContent).toContain("T-OFFPAGE");
+
+    // Switching open record via transactionalRecordFocus clears old record and opens target cleanly.
+    act(() => {
+      requestTransactionalRecordFocus({
+        workspaceId: "workspace-A",
+        datasetPath: "Tracker/dataset.json",
+        expectedDatasetId: id(1),
+        tableId: id(2),
+        lookup: { kind: "key", recordKey: "1" },
+      });
+    });
+    await waitFor(() =>
+      expect(screen.getByTestId("collection-record-panel").getAttribute("aria-label")).toBe(
+        "Ship peeks",
+      ),
+    );
+
+    // Mismatched expectedDatasetId is ignored cleanly.
+    act(() => {
+      requestTransactionalRecordFocus({
+        workspaceId: "workspace-A",
+        datasetPath: "Tracker/dataset.json",
+        expectedDatasetId: id(99),
+        tableId: id(2),
+        lookup: { kind: "field", fieldId: id(11), value: "T-OFFPAGE" },
+      });
+    });
+    expect(screen.getByTestId("collection-record-panel").getAttribute("aria-label")).toBe(
+      "Ship peeks",
+    );
+    clearTransactionalRecordFocus();
   });
 });

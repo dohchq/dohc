@@ -92,15 +92,57 @@ describe("what a work link shows and opens", () => {
     });
   });
 
-  it("opens a data Collection at its dataset.json, and shows one it can't place", () => {
+  it("opens a data Collection and transactional record at dataset.json, and shows unplaced ones without open", () => {
     const table = found({ kind: "transactionalCollection", datasetId: "d", tableId: "t" });
     expect(workReferenceView(REF, table, "Workout log/dataset.json")).toEqual({
       reference: REF,
       kind: "data",
       label: "Workout log",
-      open: { to: "data", datasetPath: "Workout log/dataset.json", tableId: "t" },
+      open: { to: "data", datasetPath: "Workout log/dataset.json", tableId: "t", datasetId: "d" },
     });
     expect(workReferenceView(REF, table)).toEqual({
+      reference: REF,
+      kind: "data",
+      label: "",
+      open: null,
+    });
+    const record = found({
+      kind: "transactionalRecord",
+      datasetId: "d",
+      tableId: "t",
+      recordId: 42,
+    });
+    expect(workReferenceView(REF, record, "Expenses/dataset.json")).toEqual({
+      reference: REF,
+      kind: "data",
+      label: "Expenses",
+      open: {
+        to: "data",
+        datasetPath: "Expenses/dataset.json",
+        tableId: "t",
+        datasetId: "d",
+        recordKey: "42",
+      },
+    });
+    const strRecord = found({
+      kind: "transactionalRecord",
+      datasetId: "d",
+      tableId: "t",
+      recordId: "row-7",
+    });
+    expect(workReferenceView(REF, strRecord, "dataset.json")).toEqual({
+      reference: REF,
+      kind: "data",
+      label: "",
+      open: {
+        to: "data",
+        datasetPath: "dataset.json",
+        tableId: "t",
+        datasetId: "d",
+        recordKey: '"row-7"',
+      },
+    });
+    expect(workReferenceView(REF, record)).toEqual({
       reference: REF,
       kind: "data",
       label: "",
@@ -132,9 +174,13 @@ describe("what a work link shows and opens", () => {
     expect(workReferenceView(REF, file, null, "main")).toEqual(unavailable);
     expect(workReferenceView(REF, record, null, "main")).toEqual(unavailable);
     expect(workReferenceView(REF, app, null, "main")).toEqual(unavailable);
-    expect(workReferenceView(REF, file, null, "draft-1").open).toEqual({
-      to: "file",
-      path: "notes.md",
+    expect(workReferenceView(REF, file, null, "draft-1")).toEqual({
+      reference: REF,
+      kind: "file",
+      label: "notes.md",
+      open: { to: "file", path: "notes.md" },
+      versionId: "draft-1",
     });
+    expect(workReferenceView(REF, app, null, "draft-1").versionId).toBe("draft-1");
   });
 });

@@ -1,6 +1,7 @@
-import { useLayoutEffect, useRef, useState } from "react";
-import { Paperclip } from "lucide-react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { Link2, Paperclip, Pencil } from "lucide-react";
 import type { AppBackendJson } from "@dohc/security-contract/app-backend";
+import { isTransientPeekReadError } from "../ipc/errorWords";
 import {
   CollectionAttachmentCell,
   CollectionAttachmentInput,
@@ -8,12 +9,114 @@ import {
 } from "./CollectionResourceInputs";
 import { IconButton, PrimaryButton, SecondaryButton } from "./ui/controls";
 import { isComposingKey } from "./ui/keys";
-import { display, type TransactionalField } from "./transactionalCollectionModel";
+import { PeekCard } from "./ui/PeekCard";
+import {
+  display,
+  type TransactionalField,
+  type TransactionalRow,
+} from "./transactionalCollectionModel";
 import type {
   CollectionResourceError,
   CollectionResourceScope,
   CollectionResources,
 } from "./transactionalCollectionResources";
+import {
+  PeekLoading,
+  PeekReadError,
+  PeekRecordContent,
+  PeekUnavailable,
+  summarizeTransactionalRecord,
+  type PeekFieldRow,
+} from "./workbench/peekSummary";
+import { useReopenKey } from "./documentVersionKey";
+
+export interface TransactionalRelationPeekTarget {
+  workspaceId: string;
+  tableName: string;
+  readOperationId: string;
+  visibleFields: readonly TransactionalField[];
+  findLoaded?: (value: string | number) => TransactionalRow | undefined;
+  loadRow: (value: string | number, signal: AbortSignal) => Promise<TransactionalRow | null>;
+  onOpen?: (value: string | number) => void;
+}
+
+const RELATION_CHIP_CLASS =
+  "inline-flex h-5 max-w-full min-w-0 shrink-0 items-center gap-1 rounded border border-line bg-panel-2 px-1.5 text-[12px] text-ink";
+
+function relationValues(value: AppBackendJson | undefined): Array<string | number> {
+  if (value === undefined || value === null) return [];
+  return (Array.isArray(value) ? value : [value]).filter(
+    (entry): entry is string | number =>
+      (typeof entry === "string" && entry !== "") ||
+      (typeof entry === "number" && Number.isSafeInteger(entry)),
+  );
+}
+
+type TransactionalPeekState =
+  | { status: "loading" | "unavailable" | "error" }
+  | { status: "record"; name: string; fields: PeekFieldRow[] };
+
+function TransactionalRelationPeekBody({
+  target,
+  value,
+}: {
+  target: TransactionalRelationPeekTarget;
+  value: string | number;
+}) {
+  const loaded = target.findLoaded?.(value);
+  const reopenKey = useReopenKey(target.workspaceId);
+  const [retryTick, setRetryTick] = useState(0);
+  const [state, setState] = useState<TransactionalPeekState>({ status: "loading" });
+  const [retrying, setRetrying] = useState(false);
+  const targetRef = useRef(target);
+  targetRef.current = target;
+  const encoded = JSON.stringify(value);
+
+  useEffect(() => {
+    if (loaded) return;
+    const abort = new AbortController();
+    setRetrying(true);
+    setState((current) => (current.status === "error" ? current : { status: "loading" }));
+    void targetRef.current
+      .loadRow(value, abort.signal)
+      .then((row) => {
+        if (abort.signal.aborted) return;
+        setState(
+          row
+            ? {
+                status: "record",
+                ...summarizeTransactionalRecord(targetRef.current.visibleFields, row),
+              }
+            : { status: "unavailable" },
+        );
+      })
+      .catch((error: unknown) => {
+        if (!abort.signal.aborted)
+          setState({ status: isTransientPeekReadError(error) ? "error" : "unavailable" });
+      })
+      .finally(() => {
+        if (!abort.signal.aborted) setRetrying(false);
+      });
+    return () => abort.abort();
+  }, [loaded, target.workspaceId, target.readOperationId, encoded, reopenKey, retryTick, value]);
+
+  if (loaded) {
+    return (
+      <PeekRecordContent
+        {...summarizeTransactionalRecord(target.visibleFields, loaded)}
+        collectionName={target.tableName}
+      />
+    );
+  }
+  if (state.status === "loading") return <PeekLoading />;
+  if (state.status === "error")
+    return <PeekReadError retrying={retrying} onRetry={() => setRetryTick((n) => n + 1)} />;
+  if (state.status !== "record")
+    return <PeekUnavailable message="This record is not available in this workspace." />;
+  return (
+    <PeekRecordContent name={state.name} collectionName={target.tableName} fields={state.fields} />
+  );
+}
 
 // A Data Collection's file and relation cells. The shared table knows neither
 // kind of value, so the page draws them and their editor here, with the
@@ -35,6 +138,7 @@ export function ResourceCell(props: {
   field: TransactionalField;
   value: AppBackendJson | undefined;
   relationLabels?: ReadonlyMap<string, string>;
+  relationPeek?: TransactionalRelationPeekTarget;
   /** The value is a change the host has not confirmed, so a file has nothing to download yet. */
   unconfirmed: boolean;
   editable: boolean;
@@ -49,6 +153,86 @@ export function ResourceCell(props: {
   const stop = props.tabStop ? undefined : -1,
     target = props.tabStop ? " dohc-row-open-target" : "";
   if (field.type !== "attachment") {
+    const entries = props.relationPeek && !props.unconfirmed ? relationValues(value) : [];
+    if (props.relationPeek && entries.length > 0) {
+      const peek = props.relationPeek;
+      const open = peek.onOpen;
+      return (
+        <span className="group/relation flex w-full min-w-0 items-center gap-1 text-[13px]">
+          <span
+            className={`flex min-w-0 items-center gap-1 ${props.tabStop ? "flex-wrap py-1" : "overflow-hidden"}`}
+          >
+            {entries.map((entry, index) => {
+              const encoded = JSON.stringify(entry);
+              const label = props.relationLabels?.get(encoded) ?? display(entry);
+              return (
+                <span
+                  key={`${encoded}:${index}`}
+                  data-row-above={props.tabStop ? "" : undefined}
+                  className="inline-flex max-w-full min-w-0 shrink-0"
+                >
+                  <PeekCard
+                    hoverDelayMs={180}
+                    cardTestId="relation-peek-card"
+                    content={() => <TransactionalRelationPeekBody target={peek} value={entry} />}
+                  >
+                    {({ descriptionId }) => (
+                      <span
+                        role={open ? "link" : undefined}
+                        tabIndex={props.tabStop ? 0 : -1}
+                        aria-label={open ? `Open ${label}` : undefined}
+                        aria-describedby={descriptionId}
+                        onKeyDown={
+                          open && props.tabStop
+                            ? (event) => {
+                                if (event.key !== "Enter") return;
+                                event.preventDefault();
+                                event.stopPropagation();
+                                open(entry);
+                              }
+                            : undefined
+                        }
+                        onClick={
+                          open
+                            ? (event) => {
+                                event.stopPropagation();
+                                open(entry);
+                              }
+                            : undefined
+                        }
+                        className={
+                          open
+                            ? `${RELATION_CHIP_CLASS} cursor-pointer transition-colors duration-75 hover:bg-hover`
+                            : RELATION_CHIP_CLASS
+                        }
+                      >
+                        <Link2
+                          size={12}
+                          strokeWidth={1.9}
+                          aria-hidden
+                          className="shrink-0 text-subtle"
+                        />
+                        <span className="truncate">{label}</span>
+                      </span>
+                    )}
+                  </PeekCard>
+                </span>
+              );
+            })}
+          </span>
+          {editable ? (
+            <IconButton
+              tabIndex={stop}
+              className={`ml-auto shrink-0 opacity-0 transition-opacity duration-75 group-hover/relation:opacity-100 focus-visible:opacity-100${target}`}
+              aria-label={`Edit ${field.name}`}
+              title={`Edit ${field.name}`}
+            >
+              <Pencil size={12} strokeWidth={1.9} aria-hidden />
+            </IconButton>
+          ) : null}
+        </span>
+      );
+    }
     const shown = relationDisplay(value, props.relationLabels);
     const text = <span className="truncate">{shown}</span>;
     // A button, so assistive technology hears that the cell opens. In the table the grid is the Tab stop.

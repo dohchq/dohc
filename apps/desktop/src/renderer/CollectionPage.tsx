@@ -102,12 +102,9 @@ import { RecordButton } from "./collections/RecordButton";
 import { CalendarNeedsDateField } from "./collections/CalendarNeedsDateField";
 import { useAutomationButtons, useButtonStates } from "./collections/useAutomationButtons";
 import { RecordPanel, type RecordPanelCommand } from "./collections/RecordPanel";
-import {
-  findCollectionRecord,
-  RelationPeekCard,
-  type RecordPlace,
-  type SameCollectionPeekContext,
-} from "./collections/RelationPeekCard";
+import { findCollectionRecord, type RecordPlace } from "./collections/findCollectionRecord";
+import { invalidateRelationPeekCache } from "./collections/relationPeekCache";
+import { RelationPeekCard, type SameCollectionPeekContext } from "./collections/RelationPeekCard";
 import { useRecordPanel, type RecordPanelHost } from "./collections/useRecordPanel";
 import type { RecordHistoryTarget } from "./collections/useRecordHistory";
 
@@ -549,13 +546,14 @@ export function CollectionPage({
   const refreshCoalescer = useMemo(
     () =>
       createActivityCoalescer(() => {
+        invalidateRelationPeekCache(workspaceId, collectionPath);
         void store.refresh();
         void refreshDetails();
         if (automationsOpenRef.current || automationsTouched.current) void reloadAutomations();
         automationsTouched.current = false;
         void buttons?.refresh();
       }),
-    [store, refreshDetails, reloadAutomations, buttons],
+    [workspaceId, collectionPath, store, refreshDetails, reloadAutomations, buttons],
   );
   // Stable while the store is, so the table keeps each cell's element.
   const renderButton = useCallback(
@@ -1066,6 +1064,7 @@ export function CollectionPage({
   }, [openRecordId, held, state.status, state.records, state.groups, executor, collectionPath]);
   /** Reads the Collection's records again because a person asked, which looks again for a record an earlier search did not find. */
   const readAgain = () => {
+    invalidateRelationPeekCache(workspaceId, collectionPath);
     setSought(null);
     void store.refresh();
   };
@@ -1246,6 +1245,7 @@ export function CollectionPage({
       });
       if (!schemaWrites.isCurrent(request)) return null;
       if (result.status === "written") {
+        invalidateRelationPeekCache(workspaceId, collectionPath);
         void refreshDetails();
         void store.refresh();
         return null;

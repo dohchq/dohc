@@ -1,5 +1,5 @@
 import { CreationPartialError } from "@dohc/cli/creation";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
 import { RecordButton } from "./collections/RecordButton";
 import { useAutomationButtons, useButtonStates } from "./collections/useAutomationButtons";
 import { buttonAutomation } from "./collections/automationDraft";
@@ -56,6 +56,7 @@ import {
 } from "./collections/CollectionCustomizeDialog";
 import { display, parsePage, type TransactionalRow } from "./transactionalCollectionModel";
 import { CollectionApprovedBy, ConfirmApprovalNotice } from "./collections/CollectionApproval";
+import { WorkReferences } from "./workbench/workReferences";
 
 export interface ConnectedTransactionalCollectionProps {
   /** An Admin also changes the Collection's rules. A member uses its records. */
@@ -122,6 +123,7 @@ function ScopedCollection({
   const owner = role === "owner",
     governs = role !== "member",
     reviewer = owner ? "owner" : governs ? "admin" : "former-admin";
+  const workReferences = useContext(WorkReferences);
   const [dataset, setDataset] = useState<DatasetDescription | null>(null);
   const datasetId = dataset?.datasetId ?? "";
   // A request that only waited for this Collection's move, which stopped,
@@ -781,6 +783,12 @@ function ScopedCollection({
           workspaceId={workspaceId}
           dataset={columns}
           tableId={tableId}
+          datasetPath={datasetPath}
+          onOpenRelatedTable={
+            workReferences
+              ? (target) => workReferences.openTarget({ to: "data", ...target })
+              : undefined
+          }
           onError={onError}
           onSettled={onSettled}
           buttons={buttonColumns}
