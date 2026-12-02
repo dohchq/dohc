@@ -231,6 +231,31 @@ describe("formatBatchPollReply", () => {
     };
     expect(agentIdsToWake(settings, formatted!.body, null)).toEqual([]);
   });
+
+  it("does not append a closing fence for triple-backtick inline code or four-space-indented markers", () => {
+    const polls = [
+      pollItem("q1", "1. First?", ["A", "B"]),
+      pollItem("q2", "2. Second?", ["C", "D"]),
+      pollItem("q3", "3. Third?", ["E", "F"]),
+    ];
+    const drafts = new Map<string, BatchPollDraft>([
+      ["q1", { mode: "other", text: "Look:\n```inline```" }],
+      ["q2", { mode: "other", text: "Example:\n\n    ~~~" }],
+      ["q3", { mode: "other", text: "```inline```" }],
+    ]);
+    const formatted = formatBatchPollReply(polls, drafts);
+    expect(formatted?.body).toBe(
+      "1. Look:\n   ```inline```\n\n2. Example:\n\n       ~~~\n\n3. ```inline```",
+    );
+    const parsed = parseChatMarkdown(formatted!.body, []);
+    const preCount = (node: unknown): number => {
+      if (!node || typeof node !== "object") return 0;
+      const elem = node as { type?: string; tagName?: string; children?: unknown[] };
+      const self = elem.type === "element" && elem.tagName === "pre" ? 1 : 0;
+      return self + (elem.children?.reduce<number>((sum, child) => sum + preCount(child), 0) ?? 0);
+    };
+    expect(preCount(parsed.tree)).toBe(1);
+  });
 });
 
 describe("MultiPollDock", () => {

@@ -157,7 +157,9 @@ export function nextUnansweredPollId(
   return null;
 }
 
-const FENCE_RE = /^[ \t]*(`{3,}|~{3,})/;
+const OPEN_FENCE_RE = /^ {0,3}(`{3,}|~{3,})(.*)$/;
+const CLOSE_FENCE_RE = /^ {0,3}(`{3,}|~{3,})[ \t\r]*$/;
+const SCANNER_FENCE_RE = /^[ \t]*(`{3,}|~{3,})/;
 
 const indentLines = (text: string, width: number) => {
   const pad = " ".repeat(width);
@@ -167,22 +169,40 @@ const indentLines = (text: string, width: number) => {
     .join("\n");
 };
 
+function openingFence(line: string): { char: string; len: number } | null {
+  const match = OPEN_FENCE_RE.exec(line);
+  if (!match) return null;
+  const marker = match[1]!;
+  if (marker[0] === "`" && match[2]!.includes("`")) return null;
+  return { char: marker[0]!, len: marker.length };
+}
+
 function closeUnmatchedFence(text: string): string {
-  let open: { char: string; len: number } | null = null;
+  let markdownOpen: { char: string; len: number } | null = null;
+  let scannerOpen: { char: string; len: number } | null = null;
   for (const line of text.split("\n")) {
-    const marker = FENCE_RE.exec(line)?.[1];
-    if (!open) {
-      if (marker) open = { char: marker[0]!, len: marker.length };
+    if (!markdownOpen) {
+      markdownOpen = openingFence(line);
+    } else {
+      const close = CLOSE_FENCE_RE.exec(line)?.[1];
+      if (close && close[0] === markdownOpen.char && close.length >= markdownOpen.len) {
+        markdownOpen = null;
+      }
+    }
+    const marker = SCANNER_FENCE_RE.exec(line)?.[1];
+    if (!scannerOpen) {
+      if (marker) scannerOpen = { char: marker[0]!, len: marker.length };
     } else if (
       marker &&
-      marker[0] === open.char &&
-      marker.length >= open.len &&
+      marker[0] === scannerOpen.char &&
+      marker.length >= scannerOpen.len &&
       line.trim() === marker
     ) {
-      open = null;
+      scannerOpen = null;
     }
   }
-  return open ? `${text}\n${open.char.repeat(open.len)}` : text;
+  if (!markdownOpen || !scannerOpen || markdownOpen.char !== scannerOpen.char) return text;
+  return `${text}\n${markdownOpen.char.repeat(Math.max(markdownOpen.len, scannerOpen.len))}`;
 }
 
 export function formatBatchPollReply(
@@ -219,7 +239,7 @@ export function formatBatchPollReply(
       resolves.push({ messageId: poll.message.id });
       userNotes.push(note);
       const [first, ...rest] = formattedNote.split("\n");
-      const startsWithFence = FENCE_RE.test(first!);
+      const startsWithFence = openingFence(first!) !== null;
       if (formattedNote.includes("\n") || startsWithFence) hasMultiLine = true;
       entries.push(
         single
