@@ -2002,7 +2002,7 @@ fn journal_live_update(store: &mut EngineStore, object_id: &str, update: &[u8]) 
                 None,
                 false,
             );
-            journal_local_op_in_tx(tx, "ws", "ydoc.update", &payload, 3_000)
+            crate::journal::journal_live_update_in_tx(tx, "ws", &payload, 3_000)
         })
         .unwrap();
     let TxnOutcome::Committed(seq) = outcome else {

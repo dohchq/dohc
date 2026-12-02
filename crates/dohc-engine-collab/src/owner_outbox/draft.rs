@@ -617,20 +617,6 @@ pub fn install_observed_binding_in_tx(
         return Err(OwnerOutboxError::ParentMismatch);
     }
     require_ordinary_write(tx, &key).map_err(collab)?;
-    // The end of a binding decides every service-host update queued under it
-    // (`unbind_owner_in_tx`), so one left here is an undecided row a new
-    // binding would hold as its own.
-    let undecided: bool = tx
-        .query_row(
-            "SELECT EXISTS(SELECT 1 FROM ydoc_deferred_updates WHERE workspace_id=?1 \
-             AND version_id=?2 AND object_id=?3 AND lineage_claim_id=?4 AND deferred_while_bound=1)",
-            params![b.workspace_id, b.main_version_id, b.object_id, b.lineage_claim_id],
-            |row| row.get(0),
-        )
-        .map_err(read_sql)?;
-    if undecided {
-        return Err(OwnerOutboxError::Corrupt);
-    }
     put_binary_blob_with_sha(tx, &bytes, &observed.checkpoint_digest)?;
     tx.execute(
         "INSERT INTO ydoc_owner_bindings VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12)",
@@ -3468,13 +3454,7 @@ mod tests {
         let mut input = pause_input(&observed);
         (input.applied_cursor, input.row_cursor) = (7, 6);
         assert!(matches!(
-            super::super::release::pause_cached(
-                &mut store,
-                &mut cache,
-                &input,
-                &NoFaults,
-                |tx, pause| pause(tx),
-            ),
+            super::super::release::pause_cached(&mut store, &mut cache, &input, &NoFaults,),
             Err(OwnerOutboxError::AcceptedStateIncomplete)
         ));
         assert_eq!(put(&store, &mut cache, 6, &second), OwnerRowOutcome::Added);
@@ -3484,14 +3464,7 @@ mod tests {
         // A pause here names the note's cursor, 7, above its last row, 6.
         let mut input = pause_input(&observed);
         (input.applied_cursor, input.row_cursor) = (7, 6);
-        super::super::release::pause_cached(
-            &mut store,
-            &mut cache,
-            &input,
-            &NoFaults,
-            |tx, pause| pause(tx),
-        )
-        .unwrap();
+        super::super::release::pause_cached(&mut store, &mut cache, &input, &NoFaults).unwrap();
         let copy = copy_text(&store).unwrap();
         assert!(copy.contains("Saved row") && copy.contains("Unsaved row"));
     }
@@ -3677,14 +3650,7 @@ mod tests {
             .accepted_cursor;
         let mut input = pause_input(&observed);
         (input.applied_cursor, input.row_cursor) = (accepted, 5);
-        super::super::release::pause_cached(
-            &mut store,
-            &mut cache,
-            &input,
-            &NoFaults,
-            |tx, pause| pause(tx),
-        )
-        .unwrap();
+        super::super::release::pause_cached(&mut store, &mut cache, &input, &NoFaults).unwrap();
         let copy = copy_text(&store).unwrap();
         assert!(copy.contains("Taken head") && copy.contains("Second edit"));
         assert_eq!(taken_rows(&store), 0);
@@ -3953,14 +3919,8 @@ mod tests {
         );
         let mut input = pause_input(&observed);
         input.row_cursor = input.applied_cursor;
-        let stop = super::super::release::pause_cached(
-            &mut store,
-            &mut cache,
-            &input,
-            &NoFaults,
-            |tx, pause| pause(tx),
-        )
-        .unwrap();
+        let stop =
+            super::super::release::pause_cached(&mut store, &mut cache, &input, &NoFaults).unwrap();
         assert_eq!(stop.paused.map(|paused| paused.applied_cursor), Some(0));
         assert!(stored_text(&store).contains("Typed after the pause"));
         let key = DocKey::new("workspace", "main", "object").unwrap();
@@ -4050,21 +4010,12 @@ mod tests {
         let mut input = pause_input(&observed);
         input.row_cursor = input.applied_cursor;
         assert!(matches!(
-            release::pause_cached(
-                &mut store,
-                &mut cache,
-                &input,
-                &NoFaults,
-                |tx, pause| pause(tx)
-            ),
+            release::pause_cached(&mut store, &mut cache, &input, &NoFaults,),
             Err(OwnerOutboxError::AcceptedStateIncomplete)
         ));
         input.room_copy = Some(room.encode_full_state());
 
-        let stop = release::pause_cached(&mut store, &mut cache, &input, &NoFaults, |tx, pause| {
-            pause(tx)
-        })
-        .unwrap();
+        let stop = release::pause_cached(&mut store, &mut cache, &input, &NoFaults).unwrap();
         assert!(!stop.paused.unwrap().left_out);
         let copy = copy_text(&store).unwrap();
         assert!(copy.contains("Owner says: Committed by a collaborator"));
@@ -4092,10 +4043,7 @@ mod tests {
         let mut input = pause_input(&observed);
         input.row_cursor = 7;
 
-        let stop = release::pause_cached(&mut store, &mut cache, &input, &NoFaults, |tx, pause| {
-            pause(tx)
-        })
-        .unwrap();
+        let stop = release::pause_cached(&mut store, &mut cache, &input, &NoFaults).unwrap();
         assert!(stop.paused.unwrap().left_out);
         let copy = copy_text(&store).unwrap();
         assert!(copy.contains("Owner says: Committed by a collaborator"));
@@ -4155,18 +4103,13 @@ mod tests {
         // The pause frees the refused bytes, so they must be kept edits first.
         let mut input = pause_input(&observed);
         assert!(matches!(
-            release::pause_cached(&mut store, &mut cache, &input, &NoFaults, |tx, pause| {
-                pause(tx)
-            }),
+            release::pause_cached(&mut store, &mut cache, &input, &NoFaults),
             Err(OwnerOutboxError::StopConflict)
         ));
         assert!(entry_count(&store) > 0);
 
         input.kept_snapshot = Some("kept-edits".into());
-        let stop = release::pause_cached(&mut store, &mut cache, &input, &NoFaults, |tx, pause| {
-            pause(tx)
-        })
-        .unwrap();
+        let stop = release::pause_cached(&mut store, &mut cache, &input, &NoFaults).unwrap();
         assert_eq!(stop.kept_snapshot.as_deref(), Some("kept-edits"));
         assert_eq!(entry_count(&store), 0);
     }
@@ -4184,37 +4127,20 @@ mod tests {
         let mut early = pause_input(&observed);
         early.applied_cursor = 3;
         assert!(matches!(
-            release::pause_cached(
-                &mut store,
-                &mut cache,
-                &early,
-                &NoFaults,
-                |tx, pause| pause(tx)
-            ),
+            release::pause_cached(&mut store, &mut cache, &early, &NoFaults,),
             Err(OwnerOutboxError::AcceptedStateIncomplete)
         ));
         // So does one whose last row the layer does not hold.
         let mut missing_row = pause_input(&observed);
         missing_row.row_cursor = 6;
         assert!(matches!(
-            release::pause_cached(
-                &mut store,
-                &mut cache,
-                &missing_row,
-                &NoFaults,
-                |tx, pause| pause(tx)
-            ),
+            release::pause_cached(&mut store, &mut cache, &missing_row, &NoFaults,),
             Err(OwnerOutboxError::AcceptedStateIncomplete)
         ));
 
-        let stop = release::pause_cached(
-            &mut store,
-            &mut cache,
-            &pause_input(&observed),
-            &NoFaults,
-            |tx, pause| pause(tx),
-        )
-        .unwrap();
+        let stop =
+            release::pause_cached(&mut store, &mut cache, &pause_input(&observed), &NoFaults)
+                .unwrap();
         let paused = stop.paused.clone().unwrap();
         assert_eq!((paused.applied_cursor, paused.row_cursor), (0, 5));
         assert!(!paused.copy_written);
@@ -4236,15 +4162,9 @@ mod tests {
 
         // The pause, Stop and an ordinary release leave a paused row as it is.
         assert_eq!(
-            release::pause_cached(
-                &mut store,
-                &mut cache,
-                &pause_input(&observed),
-                &NoFaults,
-                |tx, pause| pause(tx)
-            )
-            .unwrap()
-            .paused,
+            release::pause_cached(&mut store, &mut cache, &pause_input(&observed), &NoFaults,)
+                .unwrap()
+                .paused,
             Some(paused.clone())
         );
         let stopped = committed(
@@ -4342,7 +4262,6 @@ mod tests {
                 &mut cache,
                 &pause_input(&observed),
                 &Crash(point),
-                |tx, pause| pause(tx)
             )
             .is_err());
             if point == FaultPoint::StorageBeforePersist {
@@ -4361,14 +4280,9 @@ mod tests {
             }
             // Running the road again ends paused with one copy holding the
             // owner's text, never a note holding a row above A.
-            let stop = release::pause_cached(
-                &mut store,
-                &mut cache,
-                &pause_input(&observed),
-                &NoFaults,
-                |tx, pause| pause(tx),
-            )
-            .unwrap();
+            let stop =
+                release::pause_cached(&mut store, &mut cache, &pause_input(&observed), &NoFaults)
+                    .unwrap();
             assert!(stop.paused.is_some());
             let copy = copy_text(&store).unwrap();
             assert!(copy.contains("Owner says: Committed by a collaborator"));

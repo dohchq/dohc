@@ -890,7 +890,12 @@ fn adopted_native_agent_edit_declares_its_recorded_agent() {
     }
 }
 
-fn apply_recipient_edit(f: &mut Fixture, other: &Ydoc, cursor: i64, text: &str) -> ApplicationResult {
+fn apply_recipient_edit(
+    f: &mut Fixture,
+    other: &Ydoc,
+    cursor: i64,
+    text: &str,
+) -> ApplicationResult {
     apply_recipient_update(f, other, cursor, text, false)
 }
 
@@ -923,7 +928,11 @@ fn recipient_update(
 ) -> AdmittedLiveUpdate {
     let before = other.state_vector();
     let edit = other.richdoc_append_paragraph(text);
-    let bytes = if full_state { other.encode_full_state() } else { edit };
+    let bytes = if full_state {
+        other.encode_full_state()
+    } else {
+        edit
+    };
     let mut first_seen: Vec<_> = other
         .state_vector()
         .iter()
@@ -973,7 +982,11 @@ fn recipient_update(
 
 fn seed_outbox(f: &Fixture) -> String {
     f.store
-        .read_with(|conn| conn.query_row("SELECT outbox_id FROM owner_ydoc_outboxes", [], |r| r.get(0)))
+        .read_with(|conn| {
+            conn.query_row("SELECT outbox_id FROM owner_ydoc_outboxes", [], |r| {
+                r.get(0)
+            })
+        })
         .unwrap()
 }
 
@@ -1008,7 +1021,9 @@ fn read_recovery_checkpoint(
         };
         header.extend(part.bytes);
         match part.next_cursor {
-            Some(next) if next.part == owner_outbox::OwnerOutboxReadPart::Header => cursor = Some(next),
+            Some(next) if next.part == owner_outbox::OwnerOutboxReadPart::Header => {
+                cursor = Some(next)
+            }
             next => {
                 cursor = next;
                 break;
@@ -1027,11 +1042,17 @@ fn read_recovery_checkpoint(
         let owner_outbox::OwnerOutboxPageResult::Page(part) = read(Some(at)) else {
             return None;
         };
-        assert_eq!(Some(part.digest.as_str()), header["checkpointDigest"].as_str());
+        assert_eq!(
+            Some(part.digest.as_str()),
+            header["checkpointDigest"].as_str()
+        );
         checkpoint.extend(part.bytes);
         cursor = part.next_cursor;
     }
-    assert_eq!(Some(hex_sha256(&checkpoint).as_str()), header["checkpointDigest"].as_str());
+    assert_eq!(
+        Some(hex_sha256(&checkpoint).as_str()),
+        header["checkpointDigest"].as_str()
+    );
     Some((header, checkpoint))
 }
 
@@ -1054,7 +1075,9 @@ fn a_recovery_copy_of_a_refused_seed_holds_every_accepted_edit_after_it() {
         ApplicationResult::Applied(..)
     ));
     refuse_seed(&mut f, &outbox);
-    let prepare = |f: &mut Fixture| owner_outbox::prepare_recovery_checkpoint(&mut f.store, "workspace", &outbox);
+    let prepare = |f: &mut Fixture| {
+        owner_outbox::prepare_recovery_checkpoint(&mut f.store, "workspace", &outbox)
+    };
     let recorded = |f: &Fixture| -> (Option<String>, Option<i64>) {
         f.store
             .read_with(|conn| {
@@ -1085,7 +1108,8 @@ fn a_recovery_copy_of_a_refused_seed_holds_every_accepted_edit_after_it() {
     let header_cursor = owner_outbox::OwnerOutboxReadCursor {
         snapshot: {
             let owner_outbox::OwnerOutboxPageResult::Page(page) =
-                owner_outbox::read_pending_page(&f.store, "workspace", &outbox, None, 4096).unwrap()
+                owner_outbox::read_pending_page(&f.store, "workspace", &outbox, None, 4096)
+                    .unwrap()
             else {
                 panic!("unchanged queue");
             };
@@ -1114,14 +1138,24 @@ fn a_recovery_copy_of_a_refused_seed_holds_every_accepted_edit_after_it() {
     assert_ne!(second.0, first.0);
     assert_eq!(second.0.as_deref(), header["checkpointDigest"].as_str());
     let text = checkpoint_text(&checkpoint);
-    assert!(text.contains("Recipient text") && text.contains("Second recipient text"), "{text}");
+    assert!(
+        text.contains("Recipient text") && text.contains("Second recipient text"),
+        "{text}"
+    );
     let replaced: i64 = f
         .store
         .read_with(|conn| {
-            conn.query_row("SELECT count(*) FROM binary_blobs WHERE sha256=?1", [first.0.as_deref().unwrap()], |r| r.get(0))
+            conn.query_row(
+                "SELECT count(*) FROM binary_blobs WHERE sha256=?1",
+                [first.0.as_deref().unwrap()],
+                |r| r.get(0),
+            )
         })
         .unwrap();
-    assert_eq!(replaced, 0, "the older checkpoint's bytes go once nothing names them");
+    assert_eq!(
+        replaced, 0,
+        "the older checkpoint's bytes go once nothing names them"
+    );
     f.store
         .write_with(&NoFaults, |tx| {
             tx.execute(
@@ -1136,28 +1170,11 @@ fn a_recovery_copy_of_a_refused_seed_holds_every_accepted_edit_after_it() {
         owner_outbox::read_pending_page(&f.store, "workspace", &outbox, None, 4096),
         Err(owner_outbox::OwnerOutboxError::AcceptedStateIncomplete)
     ));
-    assert!(matches!(prepare(&mut f), Err(owner_outbox::OwnerOutboxError::AcceptedStateIncomplete)));
+    assert!(matches!(
+        prepare(&mut f),
+        Err(owner_outbox::OwnerOutboxError::AcceptedStateIncomplete)
+    ));
     assert_eq!(recorded(&f), second);
-    // An update the owner holds for its service host is never applied, so the
-    // copy proceeds past it and the row stays held for the binding's end.
-    f.store
-        .write_with(&NoFaults, |tx| {
-            tx.execute(
-                "UPDATE ydoc_deferred_updates SET origin_id='service-host:host',deferred_while_bound=1",
-                [],
-            )
-            .map_err(write_sql)
-        })
-        .unwrap();
-    prepare(&mut f).unwrap();
-    let (header, checkpoint) = read_recovery_checkpoint(&f, &outbox, 4096).unwrap();
-    assert_eq!(second.0.as_deref(), header["checkpointDigest"].as_str());
-    assert!(checkpoint_text(&checkpoint).contains("Second recipient text"));
-    let held: i64 = f
-        .store
-        .read_with(|conn| conn.query_row("SELECT count(*) FROM ydoc_deferred_updates WHERE deferred_while_bound=1", [], |r| r.get(0)))
-        .unwrap();
-    assert_eq!(held, 1);
 }
 
 #[test]
@@ -1234,8 +1251,11 @@ fn a_storage_failure_keeps_the_binding_until_the_earlier_seeds_final_state_is_ke
     let store_bytes = |f: &mut Fixture, bytes: &[u8]| {
         f.store
             .write_with(&NoFaults, |tx| {
-                tx.execute("UPDATE binary_blobs SET bytes=?1 WHERE sha256=?2", params![bytes, digest])
-                    .map_err(write_sql)
+                tx.execute(
+                    "UPDATE binary_blobs SET bytes=?1 WHERE sha256=?2",
+                    params![bytes, digest],
+                )
+                .map_err(write_sql)
             })
             .unwrap();
     };
@@ -1249,18 +1269,29 @@ fn a_storage_failure_keeps_the_binding_until_the_earlier_seeds_final_state_is_ke
     let lineage = |f: &Fixture| -> String {
         f.store
             .read_with(|conn| {
-                conn.query_row("SELECT lineage_claim_id FROM live_device_application_bindings", [], |r| r.get(0))
+                conn.query_row(
+                    "SELECT lineage_claim_id FROM live_device_application_bindings",
+                    [],
+                    |r| r.get(0),
+                )
             })
             .unwrap()
     };
     let refused = f
         ._owner
-        .register(&mut f.store, namespace.clone(), coordinate.clone(), moved.clone())
+        .register(
+            &mut f.store,
+            namespace.clone(),
+            coordinate.clone(),
+            moved.clone(),
+        )
         .err();
     assert!(
         matches!(
             refused,
-            Some(ApplicationError::Storage(dohc_engine_storage::StorageError::BlobIntegrity { .. }))
+            Some(ApplicationError::Storage(
+                dohc_engine_storage::StorageError::BlobIntegrity { .. }
+            ))
         ),
         "{refused:?}"
     );
@@ -1272,7 +1303,10 @@ fn a_storage_failure_keeps_the_binding_until_the_earlier_seeds_final_state_is_ke
     assert_eq!(lineage(&f), "c".repeat(64));
     let (header, checkpoint) = read_recovery_checkpoint(&f, &outbox, 4096).unwrap();
     assert_eq!(header["frozenAtRefusedSeed"], serde_json::json!(false));
-    assert_eq!(header["recoveryCheckpointDigest"], header["checkpointDigest"]);
+    assert_eq!(
+        header["recoveryCheckpointDigest"],
+        header["checkpointDigest"]
+    );
     let text = checkpoint_text(&checkpoint);
     assert!(text.contains("Recipient text"), "{text}");
     assert!(!text.contains("edited before connecting"), "{text}");
@@ -1321,7 +1355,11 @@ fn a_new_settlement_refuses_an_equal_cursor_interval() {
     assert_eq!(f.store.table_row_count("moments").unwrap(), 1);
 }
 
-fn prepare_and_read_recovery(f: &mut Fixture, outbox: &str, page: usize) -> (serde_json::Value, Vec<u8>) {
+fn prepare_and_read_recovery(
+    f: &mut Fixture,
+    outbox: &str,
+    page: usize,
+) -> (serde_json::Value, Vec<u8>) {
     owner_outbox::prepare_recovery_checkpoint(&mut f.store, "workspace", outbox).unwrap();
     read_recovery_checkpoint(f, outbox, page).expect("unchanged queue")
 }

@@ -4688,9 +4688,9 @@ fn a_losing_base_that_splits_an_emoji_raises_no_notice() {
 #[path = "moment_apply_tests/owner_retirement.rs"]
 mod owner_retirement;
 
+#[path = "moment_apply_tests/carried_host_update.rs"]
+mod carried_host_update;
 #[path = "moment_apply_tests/drained_admission.rs"]
 mod drained_admission;
-#[path = "moment_apply_tests/held_host_update.rs"]
-mod held_host_update;
 #[path = "moment_apply_tests/owner_capture_admission.rs"]
 mod owner_capture_admission;

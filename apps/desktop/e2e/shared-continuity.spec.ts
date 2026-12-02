@@ -1344,26 +1344,8 @@ test("@self-host-activation-typing typing continues through self-host activation
         { timeout: 120_000, intervals: [1_000] },
       )
       .toBe(true);
-    // The owner refuses some of the service host's activation updates
-    // with this reason. Every other refusal still fails the test.
-    const refused = noticedRefusals(ownerTemp.rootPath, workspaceId);
-    expect(
-      refused.filter((row) => row.reason !== "ordinary update has no native live admission"),
-    ).toEqual([]);
-    expect(
-      (await ownerNotices()).filter(
-        (notice) =>
-          notice.kind === "sync-refusal" &&
-          !notice.refusalCoordinates?.every(
-            (coordinate) =>
-              "originId" in coordinate &&
-              refused.some(
-                (row) =>
-                  row.originId === coordinate.originId && row.originSeq === coordinate.originSeq,
-              ),
-          ),
-      ),
-    ).toEqual([]);
+    expect(noticedRefusals(ownerTemp.rootPath, workspaceId)).toEqual([]);
+    expect((await ownerNotices()).filter((notice) => notice.kind === "sync-refusal")).toEqual([]);
     expect(refusedSettlementChecks(stack.relayOutput())).toEqual([]);
     await attachScreen(testInfo, recipient.page, "both people's typing reached the shared note");
   } catch (error) {
