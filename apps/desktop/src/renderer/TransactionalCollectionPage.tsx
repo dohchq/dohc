@@ -565,8 +565,9 @@ interface Live {
   relationPeek(field: TransactionalField): TransactionalRelationPeekTarget | undefined;
   onError: TransactionalCollectionPageProps["onError"];
 }
+const FIELD_LOOKUP_PREFIX = "__field__:";
 const fieldLookupKey = (fieldId: string, value: string | number) =>
-  `__field__:${fieldId}:${JSON.stringify(value)}`;
+  `${FIELD_LOOKUP_PREFIX}${fieldId}:${JSON.stringify(value)}`;
 function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
   const { workspaceId, dataset, tableId, invoke, onError, confirmDelete, onCustomAction } = props;
   const offline = props.copy?.offline ?? false;
@@ -638,7 +639,12 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
   const [pendingLookup, setPendingLookup] = useState<TransactionalRecordLookup | null>(null);
   const pendingLookupRef = useRef(pendingLookup);
   pendingLookupRef.current = pendingLookup;
-  const lastLookupRef = useRef(new Map<string, TransactionalRecordLookup>());
+  const openFieldLookup = useRef<{
+    key: string;
+    lookup: Extract<TransactionalRecordLookup, { kind: "field" }>;
+  } | null>(null);
+  const editorRef = useRef(editor);
+  editorRef.current = editor;
   const readingOpenKey = useRef<string | null>(null);
   const pageAnchorRef = useRef<HTMLDivElement | null>(null);
   const openRecordRead = useRef<AbortController | null>(null);
@@ -1069,11 +1075,10 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
     // This read is newer than a by-key read still in flight, which then changes nothing.
     openRecordRead.current?.abort();
     const lookup = pendingLookupRef.current;
-    if (lookup?.kind === "field") {
+    if (key.startsWith(FIELD_LOOKUP_PREFIX) && lookup?.kind === "field") {
       const matched = rows.find((row) => row.values[lookup.fieldId] === lookup.value);
       if (matched) {
-        lastLookupRef.current.set(JSON.stringify(matched.id), lookup);
-        openPanel(matched);
+        openPanel(matched, lookup);
         return;
       }
       void readOpenRecord(key, lookup);
@@ -1081,7 +1086,7 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
     }
     const found = rows.find((row) => JSON.stringify(row.id) === key);
     if (!found) {
-      void readOpenRecord(key, lookup ?? lastLookupRef.current.get(key) ?? null);
+      void readOpenRecord(key, lookup);
       return;
     }
     setPendingLookup(null);
@@ -1124,10 +1129,22 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
     lookup: TransactionalRecordLookup | null = null,
   ): Promise<void> {
     if (!read || !alive.current || locked.current) return;
-    let filterFieldId = lookup?.kind === "field" ? lookup.fieldId : table?.primaryKeyFieldId;
+    const findReadWith = (fieldId: string | undefined) =>
+      fieldId === undefined
+        ? undefined
+        : read.fieldIds.includes(fieldId)
+          ? read
+          : operations.find(
+              (op) => op.kind === "read" && op.readOnly && op.fieldIds.includes(fieldId),
+            );
+    const resolvingField = key.startsWith(FIELD_LOOKUP_PREFIX) && lookup?.kind === "field";
+    let filterFieldId: string | undefined;
     let filterValue: string | number | undefined;
-    if (lookup?.kind === "field") {
+    let lookupOp: DatasetOperation | undefined;
+    if (resolvingField) {
+      filterFieldId = lookup.fieldId;
       filterValue = lookup.value;
+      lookupOp = findReadWith(filterFieldId);
     } else {
       let id: unknown;
       try {
@@ -1138,17 +1155,18 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
         setDetailsUnavailable({ id: key, text: "This record is no longer in this Collection." });
         return;
       }
-      filterValue = id;
+      const pkOp = findReadWith(table?.primaryKeyFieldId);
+      if (pkOp && table?.primaryKeyFieldId) {
+        filterFieldId = table.primaryKeyFieldId;
+        filterValue = id;
+        lookupOp = pkOp;
+      } else if (openFieldLookup.current?.key === key) {
+        filterFieldId = openFieldLookup.current.lookup.fieldId;
+        filterValue = openFieldLookup.current.lookup.value;
+        lookupOp = findReadWith(filterFieldId);
+      }
     }
-    const lookupOp =
-      filterFieldId === undefined
-        ? undefined
-        : read.fieldIds.includes(filterFieldId)
-          ? read
-          : operations.find(
-              (op) => op.kind === "read" && op.readOnly && op.fieldIds.includes(filterFieldId!),
-            );
-    if (filterFieldId === undefined || !lookupOp) {
+    if (filterFieldId === undefined || filterValue === undefined || !lookupOp) {
       setPendingLookup(null);
       setDetailsUnavailable({
         id: key,
@@ -1176,18 +1194,17 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
       );
       if (!current()) return;
       const rowsFound = parsePage(response.result, lookupOp.fieldIds).rows;
-      const found =
-        lookup?.kind === "field"
-          ? rowsFound.find((row) => row.values[lookup.fieldId] === lookup.value)
-          : rowsFound.find((row) => JSON.stringify(row.id) === key);
+      const found = resolvingField
+        ? rowsFound.find((row) => row.values[lookup.fieldId] === lookup.value)
+        : rowsFound.find((row) => JSON.stringify(row.id) === key);
       setPendingLookup(null);
       if (!found) {
         setDetailsUnavailable({ id: key, text: "This record is no longer in this Collection." });
         return;
       }
-      const realKey = JSON.stringify(found.id);
-      if (lookup?.kind === "field") lastLookupRef.current.set(realKey, lookup);
-      if (realKey !== key) {
+      if (resolvingField) {
+        const realKey = JSON.stringify(found.id);
+        openFieldLookup.current = { key: realKey, lookup };
         recordPanel.open(realKey, () => {
           setDetails(found);
           setDetailsUnavailable(null);
@@ -1212,7 +1229,12 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
   // The open record's panel: which record it shows, by its key, where focus goes, and what the host keeps with the tab.
   const recordPanel = useRecordPanel({
     initialOpenRecord: props.initialOpenRecord,
-    onOpenRecordChange: props.onOpenRecordChange,
+    onOpenRecordChange: props.onOpenRecordChange
+      ? (record) => {
+          if (record !== null && record.startsWith(FIELD_LOOKUP_PREFIX)) return;
+          props.onOpenRecordChange!(record);
+        }
+      : undefined,
     initialRecordPanelWidth: props.initialRecordPanelWidth,
     onRecordPanelWidthChange: props.onRecordPanelWidthChange,
     automations: props.automations,
@@ -1221,13 +1243,19 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
       setDetails(null);
       setDetailsUnavailable(null);
       setPendingLookup(null);
+      openFieldLookup.current = null;
     },
   });
   const { openKey, openKeyRef, automationsOpen } = recordPanel,
     closePanel = recordPanel.close;
-  function openPanel(row: TransactionalRow): void {
+  function openPanel(
+    row: TransactionalRow,
+    fieldLookup: Extract<TransactionalRecordLookup, { kind: "field" }> | null = null,
+  ): void {
+    const key = JSON.stringify(row.id);
+    openFieldLookup.current = fieldLookup ? { key, lookup: fieldLookup } : null;
     setPendingLookup(null);
-    recordPanel.open(JSON.stringify(row.id), (changed) => {
+    recordPanel.open(key, (changed) => {
       setDetails(row);
       setDetailsUnavailable(null);
       // A by-key read of the record this one replaces changes nothing now.
@@ -1843,19 +1871,19 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
   relationOnSettledRef.current = props.onSettled;
   const activeRelationLabels =
     relationLabelsState.scope === relationScope ? relationLabelsState.byField : null;
+  const admittedRelationRead = (relation: NonNullable<TransactionalField["relation"]>) =>
+    dataset.operations.find(
+      (operation) =>
+        operation.tableId === relation.tableId &&
+        operation.kind === "read" &&
+        operation.readOnly &&
+        operation.fieldIds.includes(relation.fieldId),
+    );
   const relationFields = useMemo(() => {
     const byId = new Map<string, TransactionalField>();
     for (const field of [...fields, ...createFields]) {
       if (field.type !== "relation" || field.relation?.datasetId !== dataset.datasetId) continue;
-      const relation = field.relation;
-      const readable = dataset.operations.some(
-        (operation) =>
-          operation.tableId === relation.tableId &&
-          operation.kind === "read" &&
-          operation.readOnly &&
-          operation.fieldIds.includes(relation.fieldId),
-      );
-      if (readable) byId.set(field.fieldId, field);
+      if (admittedRelationRead(field.relation)) byId.set(field.fieldId, field);
     }
     return [...byId.values()];
   }, [fields, createFields, dataset.datasetId, dataset.operations]);
@@ -1990,13 +2018,7 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
         (candidate) => candidate.tableId === relation.tableId,
       );
       if (!targetTable) continue;
-      const targetRead = dataset.operations.find(
-        (operation) =>
-          operation.tableId === relation.tableId &&
-          operation.kind === "read" &&
-          operation.readOnly &&
-          operation.fieldIds.includes(relation.fieldId),
-      );
+      const targetRead = admittedRelationRead(relation);
       if (!targetRead) continue;
       map.set(field.fieldId, {
         targetTable,
@@ -2104,8 +2126,7 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
   );
   const applyFocusRef = useRef<(focusRequest: TransactionalRecordFocusRequest) => void>(() => {});
   applyFocusRef.current = ({ lookup }) => {
-    if (!table || !read) return;
-    if (editor !== null && !formDisabled) closeEditor();
+    if (!table || !read || editorRef.current !== null) return;
     const candidateRows = live.current?.rows ?? rows;
     const found =
       lookup.kind === "key"
@@ -2114,11 +2135,11 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
             (r) => r.id !== NEW_RECORD && r.values[lookup.fieldId] === lookup.value,
           );
     if (found && found.id !== NEW_RECORD) {
-      if (lookup.kind === "field") lastLookupRef.current.set(JSON.stringify(found.id), lookup);
-      return openPanel(found);
+      return openPanel(found, lookup.kind === "field" ? lookup : null);
     }
     const targetKey =
       lookup.kind === "key" ? lookup.recordKey : fieldLookupKey(lookup.fieldId, lookup.value);
+    openFieldLookup.current = null;
     setPendingLookup(lookup);
     recordPanel.open(targetKey, (changed) => {
       if (changed) openRecordRead.current?.abort();
@@ -2135,6 +2156,7 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
       datasetId: dataset.datasetId,
     };
     const tryConsume = () => {
+      if (editorRef.current !== null) return false;
       const pending = consumeTransactionalRecordFocus(focusScope);
       if (!pending) return false;
       applyFocusRef.current(pending);
@@ -2144,6 +2166,10 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
     return subscribeTransactionalRecordFocus(focusScope, {
       tryConsume,
       isVisible: () => (pageAnchorRef.current?.getClientRects().length ?? 0) > 0,
+      isActive: () =>
+        pageAnchorRef.current !== null &&
+        document.activeElement !== null &&
+        pageAnchorRef.current.contains(document.activeElement),
     });
   }, [workspaceId, props.datasetPath, tableId, dataset.datasetId]);
   useEffect(() => {
@@ -2243,6 +2269,7 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
       const onOpen =
         sameTable || canOpenCross
           ? (value: string | number) => {
+              if (live.current?.held) return;
               const lookup: TransactionalRecordLookup = {
                 kind: "field",
                 fieldId: admitted.targetFieldId,

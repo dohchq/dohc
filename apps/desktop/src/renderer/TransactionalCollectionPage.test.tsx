@@ -5735,10 +5735,12 @@ describe("what a change that did not save leaves for the person", () => {
     });
 
     const onOpenRelatedTable = vi.fn(() => true);
-    setup({
+    const onOpenRecordChange = vi.fn();
+    const { rerender, props } = setup({
       dataset: datasetWithRelations,
       datasetPath: "Tracker/dataset.json",
       onOpenRelatedTable,
+      onOpenRecordChange,
       invoke,
     });
     await screen.findByText("Ship peeks");
@@ -5780,7 +5782,8 @@ describe("what a change that did not save leaves for the person", () => {
       }),
     ).toBeNull();
 
-    // Click same-table off-page non-PK relation chip opens Epic Spec directly even though read omits primaryKeyFieldId!
+    // Click same-table off-page non-PK relation chip opens Epic Spec directly even though read omits primaryKeyFieldId,
+    // and never persists a temporary __field__: key to onOpenRecordChange!
     const parentChip = screen.getByRole("link", { name: "Open T-OFFPAGE" });
     fireEvent.click(parentChip);
     await waitFor(() =>
@@ -5789,6 +5792,50 @@ describe("what a change that did not save leaves for the person", () => {
       ),
     );
     expect(screen.getByTestId("collection-record-panel").textContent).toContain("T-OFFPAGE");
+    expect(
+      onOpenRecordChange.mock.calls.some(
+        ([arg]) => typeof arg === "string" && arg.startsWith("__field__:"),
+      ),
+    ).toBe(false);
+    expect(onOpenRecordChange).toHaveBeenCalledWith("99");
+
+    // If a refresh reassigns T-OFFPAGE to a different record id (100), refresh refuses to switch the open panel!
+    invoke.mockImplementationOnce(async () => ({
+      result: {
+        rows: [
+          {
+            id: 1,
+            version: 1,
+            values: {
+              [id(11)]: "T-1",
+              [id(12)]: "Ship peeks",
+              [id(13)]: "T-OFFPAGE",
+              [id(14)]: "p-1",
+            },
+          },
+        ],
+        nextCursor: null,
+      },
+    }));
+    invoke.mockImplementationOnce(async () => ({
+      result: {
+        rows: [
+          {
+            id: 100,
+            version: 1,
+            values: { [id(11)]: "T-OFFPAGE", [id(12)]: "Hijacked", [id(13)]: null, [id(14)]: null },
+          },
+        ],
+        nextCursor: null,
+      },
+    }));
+    rerender(<TransactionalCollectionPage {...props} recordsVersion={2} />);
+    await waitFor(() =>
+      expect(screen.getByTestId("collection-record-panel").textContent).toContain(
+        "This record is no longer in this Collection.",
+      ),
+    );
+    expect(screen.getByTestId("collection-record-panel").textContent).not.toContain("Hijacked");
 
     // Switching open record via transactionalRecordFocus clears old record and opens target cleanly.
     act(() => {
@@ -5816,9 +5863,108 @@ describe("what a change that did not save leaves for the person", () => {
         lookup: { kind: "field", fieldId: id(11), value: "T-OFFPAGE" },
       });
     });
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    expect(screen.getByTestId("collection-record-panel").getAttribute("aria-label")).toBe(
+      "Ship peeks",
+    );
+
+    // Split-pane handoff: pending focus is not synchronously stolen by an already-mounted pane before a newly mounted pane consumes it.
+    act(() => {
+      requestTransactionalRecordFocus({
+        workspaceId: "workspace-A",
+        datasetPath: "Tracker/dataset.json",
+        expectedDatasetId: id(1),
+        tableId: id(2),
+        lookup: { kind: "field", fieldId: id(11), value: "T-OFFPAGE" },
+      });
+    });
+    // Newly mounted pane consumes synchronously on mount before the async timer notifies the existing pane.
+    const consumedByNewPane = consumeTransactionalRecordFocus({
+      workspaceId: "workspace-A",
+      datasetPath: "Tracker/dataset.json",
+      tableId: id(2),
+      datasetId: id(1),
+    });
+    expect(consumedByNewPane).toMatchObject({
+      lookup: { kind: "field", fieldId: id(11), value: "T-OFFPAGE" },
+    });
+    await new Promise((resolve) => setTimeout(resolve, 10));
     expect(screen.getByTestId("collection-record-panel").getAttribute("aria-label")).toBe(
       "Ship peeks",
     );
     clearTransactionalRecordFocus();
+  });
+
+  it("does not discard an unsaved new-record draft when a same-table relation chip is clicked", async () => {
+    clearTransactionalRecordFocus();
+    const datasetWithCreate: TransactionalDatasetDescription = {
+      datasetId: id(1),
+      name: "Project Tracker",
+      revision: 1,
+      revisionSha256: "c".repeat(64),
+      tables: [
+        {
+          tableId: id(2),
+          name: "Tasks",
+          primaryKeyFieldId: id(10),
+          fields: [
+            { fieldId: id(10), name: "ID", type: "number", required: true, unique: true },
+            { fieldId: id(11), name: "Title", type: "text", required: true, unique: false },
+            { fieldId: id(13), name: "Notes", type: "text", required: true, unique: false },
+            {
+              fieldId: id(12),
+              name: "Parent",
+              type: "relation",
+              required: false,
+              unique: false,
+              relation: { datasetId: id(1), tableId: id(2), fieldId: id(10), many: false },
+            },
+          ],
+        },
+      ],
+      operations: [
+        {
+          operationId: id(30),
+          name: "listTasks",
+          label: "List tasks",
+          tableId: id(2),
+          kind: "read",
+          access: "owner",
+          readOnly: true,
+          fieldIds: [id(10), id(11), id(12)],
+        },
+        {
+          operationId: id(31),
+          name: "createTask",
+          label: "New record",
+          tableId: id(2),
+          kind: "create",
+          access: "owner",
+          readOnly: false,
+          fieldIds: [id(11), id(13)],
+        },
+      ],
+    };
+    const invoke = vi.fn(async () => ({
+      result: {
+        rows: [
+          { id: 1, version: 1, values: { [id(10)]: 1, [id(11)]: "Root", [id(12)]: null } },
+          { id: 2, version: 1, values: { [id(10)]: 2, [id(11)]: "Child", [id(12)]: 1 } },
+        ],
+        nextCursor: null,
+      },
+    }));
+    setup({ dataset: datasetWithCreate, invoke });
+    await screen.findByText("Child");
+
+    fireEvent.click(screen.getByRole("button", { name: "New record" }));
+    const draftPanel = await screen.findByTestId("collection-record-panel");
+    expect(draftPanel.getAttribute("aria-label")).toBe("New record");
+
+    // Clicking a same-table relation chip in a saved row must not close the new-record draft.
+    fireEvent.click(screen.getByRole("link", { name: "Open 1" }));
+    expect(screen.getByTestId("collection-record-panel").getAttribute("aria-label")).toBe(
+      "New record",
+    );
   });
 });

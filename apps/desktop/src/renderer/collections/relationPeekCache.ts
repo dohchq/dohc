@@ -43,8 +43,13 @@ interface SessionCache {
 
 const sessions = new WeakMap<WorkspaceSession, SessionCache>();
 const activeSessions = new Set<WeakRef<WorkspaceSession>>();
+const activeTargets = new Map<
+  string,
+  { workspaceId: string; collectionPath: string; count: number }
+>();
 const collectionGenerations = new Map<string, number>();
 const listeners = new Set<() => void>();
+let nextGeneration = 0;
 let globalGeneration = 0;
 let unsubscribeActivity: (() => void) | null = null;
 
@@ -88,14 +93,17 @@ function ensureActivitySubscription(): void {
       if (!paths?.length || paths.some((p) => POLICY_PATHS.has(p)))
         return invalidateRelationPeekCache(event.workspaceId);
       const touched = new Set<string>();
-      eachCache((cache) => {
-        for (const e of cache.entries.values()) {
-          if (
-            e.workspaceId === event.workspaceId &&
-            paths.some((p) => p === e.collectionPath || p.startsWith(`${e.collectionPath}/`))
-          )
-            touched.add(e.collectionPath);
+      const check = (workspaceId: string, collectionPath: string) => {
+        if (
+          workspaceId === event.workspaceId &&
+          paths.some((p) => p === collectionPath || p.startsWith(`${collectionPath}/`))
+        ) {
+          touched.add(collectionPath);
         }
+      };
+      for (const target of activeTargets.values()) check(target.workspaceId, target.collectionPath);
+      eachCache((cache) => {
+        for (const e of cache.entries.values()) check(e.workspaceId, e.collectionPath);
       });
       for (const path of touched) invalidateRelationPeekCache(event.workspaceId, path);
     });
@@ -103,6 +111,7 @@ function ensureActivitySubscription(): void {
 }
 
 export function relationPeekGeneration(workspaceId: string, collectionPath: string): number {
+  ensureActivitySubscription();
   return Math.max(
     globalGeneration,
     collectionGenerations.get(targetKey(workspaceId, collectionPath)) ?? 0,
@@ -112,8 +121,20 @@ export function relationPeekGeneration(workspaceId: string, collectionPath: stri
 export function useRelationPeekGeneration(workspaceId: string, collectionPath: string): number {
   return useSyncExternalStore(
     (listener) => {
+      ensureActivitySubscription();
+      const key = targetKey(workspaceId, collectionPath);
+      const current = activeTargets.get(key);
+      if (current) current.count += 1;
+      else activeTargets.set(key, { workspaceId, collectionPath, count: 1 });
       listeners.add(listener);
-      return () => listeners.delete(listener);
+      return () => {
+        listeners.delete(listener);
+        const entry = activeTargets.get(key);
+        if (entry) {
+          entry.count -= 1;
+          if (entry.count <= 0) activeTargets.delete(key);
+        }
+      };
     },
     () => relationPeekGeneration(workspaceId, collectionPath),
   );
@@ -123,6 +144,7 @@ export function readRelationPeekCache(scope: RelationPeekScope): {
   hit: CachedRelationPeekEntry | null;
   knownPlace: { place: RecordPlace } | null;
 } {
+  ensureActivitySubscription();
   const cache = getCache(scope.session, scope.versionEpoch);
   const key = entryKey(scope);
   const stored = cache.entries.get(key);
@@ -172,7 +194,7 @@ export function writeRelationPeekCache(
 
 export function invalidateRelationPeekCache(workspaceId?: string, collectionPath?: string): void {
   if (workspaceId === undefined || collectionPath === undefined) {
-    globalGeneration += 1;
+    globalGeneration = ++nextGeneration;
     if (workspaceId === undefined) collectionGenerations.clear();
     else {
       const prefix = `[${JSON.stringify(workspaceId)},`;
@@ -181,10 +203,7 @@ export function invalidateRelationPeekCache(workspaceId?: string, collectionPath
       }
     }
   } else {
-    collectionGenerations.set(
-      targetKey(workspaceId, collectionPath),
-      relationPeekGeneration(workspaceId, collectionPath) + 1,
-    );
+    collectionGenerations.set(targetKey(workspaceId, collectionPath), ++nextGeneration);
   }
   eachCache((cache) => {
     for (const [key, entry] of cache.entries) {
@@ -201,8 +220,10 @@ export function invalidateRelationPeekCache(workspaceId?: string, collectionPath
 export function clearRelationPeekCacheForTests(): void {
   unsubscribeActivity?.();
   unsubscribeActivity = null;
+  nextGeneration = 0;
   globalGeneration = 0;
   collectionGenerations.clear();
+  activeTargets.clear();
   eachCache((cache) => cache.entries.clear());
   activeSessions.clear();
 }

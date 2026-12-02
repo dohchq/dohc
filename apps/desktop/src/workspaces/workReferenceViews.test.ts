@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { WorkReferenceResolution } from "@dohc/workspace-engine-client/daemon";
+import { WorkReferenceView } from "../ipc/bridgeContract";
 import { workReferenceView } from "./workReferenceViews";
 
 const REF = "A".repeat(43);
@@ -147,6 +148,24 @@ describe("what a work link shows and opens", () => {
       kind: "data",
       label: "",
       open: null,
+    });
+    const longRecord = found({
+      kind: "transactionalRecord",
+      datasetId: "d",
+      tableId: "t",
+      recordId: "x".repeat(4_096),
+    });
+    const longView = workReferenceView(REF, longRecord, "Expenses/dataset.json");
+    expect(WorkReferenceView.parse(longView)).toEqual({
+      reference: REF,
+      kind: "data",
+      label: "Expenses",
+      open: {
+        to: "data",
+        datasetPath: "Expenses/dataset.json",
+        tableId: "t",
+        datasetId: "d",
+      },
     });
   });
 

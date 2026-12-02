@@ -20,24 +20,55 @@ export interface TransactionalRecordFocusScope {
 interface Subscriber {
   tryConsume(): boolean;
   isVisible(): boolean;
+  isActive(): boolean;
 }
 
 const FOCUS_TTL_MS = 5_000;
-const pending = new Map<string, { request: TransactionalRecordFocusRequest; expiresAt: number }>();
+const pending = new Map<
+  string,
+  {
+    request: TransactionalRecordFocusRequest;
+    expiresAt: number;
+    timer?: ReturnType<typeof setTimeout>;
+  }
+>();
 const subscribers = new Map<string, Set<Subscriber>>();
 const keyOf = (s: Pick<TransactionalRecordFocusScope, "workspaceId" | "datasetPath" | "tableId">) =>
   `${s.workspaceId}\0${s.datasetPath}\0${s.tableId}`;
 
+function cancelPending(key: string): void {
+  const entry = pending.get(key);
+  if (entry?.timer !== undefined) clearTimeout(entry.timer);
+  pending.delete(key);
+}
+
 export function requestTransactionalRecordFocus(request: TransactionalRecordFocusRequest): void {
   const key = keyOf(request);
-  pending.set(key, { request, expiresAt: Date.now() + FOCUS_TTL_MS });
-  const list = [...(subscribers.get(key) ?? [])];
-  for (const subscriber of [
-    ...list.filter((s) => s.isVisible()),
-    ...list.filter((s) => !s.isVisible()),
-  ]) {
-    if (subscriber.tryConsume()) return;
-  }
+  cancelPending(key);
+  const existing = [...(subscribers.get(key) ?? [])];
+  const initiallyVisible = new Set(existing.filter((s) => s.isVisible()));
+  const entry: {
+    request: TransactionalRecordFocusRequest;
+    expiresAt: number;
+    timer?: ReturnType<typeof setTimeout>;
+  } = { request, expiresAt: Date.now() + FOCUS_TTL_MS };
+  entry.timer = setTimeout(() => {
+    entry.timer = undefined;
+    if (pending.get(key) !== entry) return;
+    const list = [...(subscribers.get(key) ?? [])];
+    const newlyVisible = list.filter((s) => s.isVisible() && !initiallyVisible.has(s));
+    const active = list.filter((s) => s.isActive() && !newlyVisible.includes(s));
+    const visible = list.filter(
+      (s) => s.isVisible() && !newlyVisible.includes(s) && !active.includes(s),
+    );
+    const rest = list.filter(
+      (s) => !newlyVisible.includes(s) && !active.includes(s) && !visible.includes(s),
+    );
+    for (const subscriber of [...newlyVisible, ...active, ...visible, ...rest]) {
+      if (subscriber.tryConsume()) return;
+    }
+  }, 0);
+  pending.set(key, entry);
 }
 
 export function consumeTransactionalRecordFocus(
@@ -46,7 +77,7 @@ export function consumeTransactionalRecordFocus(
   const key = keyOf(scope);
   const entry = pending.get(key);
   if (!entry) return null;
-  pending.delete(key);
+  cancelPending(key);
   if (Date.now() > entry.expiresAt) return null;
   if (
     entry.request.expectedDatasetId !== undefined &&
@@ -72,9 +103,8 @@ export function subscribeTransactionalRecordFocus(
 }
 
 export function clearTransactionalRecordFocus(workspaceId?: string): void {
-  if (workspaceId === undefined) return pending.clear();
-  const prefix = `${workspaceId}\0`;
-  for (const key of pending.keys()) {
-    if (key.startsWith(prefix)) pending.delete(key);
+  const prefix = workspaceId === undefined ? null : `${workspaceId}\0`;
+  for (const key of [...pending.keys()]) {
+    if (prefix === null || key.startsWith(prefix)) cancelPending(key);
   }
 }

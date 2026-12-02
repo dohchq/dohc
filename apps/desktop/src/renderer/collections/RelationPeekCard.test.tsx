@@ -7,7 +7,11 @@ import { bridge } from "../bridge";
 import { advanceReopenKey } from "../documentVersionKey";
 import { WorkspaceSessionProvider } from "../workspace/workspaceSession";
 import { FIND_RECORD_LIMIT, FIND_RECORD_PAGE } from "./findCollectionRecord";
-import { clearRelationPeekCacheForTests, invalidateRelationPeekCache } from "./relationPeekCache";
+import {
+  clearRelationPeekCacheForTests,
+  invalidateRelationPeekCache,
+  relationPeekGeneration,
+} from "./relationPeekCache";
 import { RelationPeekCard } from "./RelationPeekCard";
 
 vi.mock("../bridge", () => ({ bridge: vi.fn() }));
@@ -377,5 +381,59 @@ describe("RelationPeekCard caching, invalidation, and error handling", () => {
     view.rerender(renderId("rec_0"));
     fireEvent.focus(view.getByRole("button", { name: "Chip" }));
     await waitFor(() => expect(mock.queryCollectionRecords).toHaveBeenCalledTimes(1));
+  });
+
+  it("catches workspace activity during the very first scan and strictly advances generation across collection and visibility invalidations", async () => {
+    let activityHandler: ((event: WorkspaceActivityEvent) => void) | null = null;
+    let releaseFirstScan!: () => void;
+    let scanCount = 0;
+    const mock = makePaginatedMock(3);
+    const queryCollectionRecords = vi.fn(
+      async (params: Parameters<typeof mock.queryCollectionRecords>[0]) => {
+        scanCount += 1;
+        if (scanCount === 1) {
+          await new Promise<void>((resolve) => {
+            releaseFirstScan = resolve;
+          });
+        }
+        return mock.queryCollectionRecords(params);
+      },
+    );
+    vi.mocked(bridge).mockReturnValue({
+      ...mock,
+      queryCollectionRecords,
+      onWorkspaceActivity: vi.fn((cb: (event: WorkspaceActivityEvent) => void) => {
+        activityHandler = cb;
+        return () => {
+          activityHandler = null;
+        };
+      }),
+    } as unknown as ReturnType<typeof bridge>);
+
+    const view = renderChip({ recordId: "rec_1", label: "Project 1" });
+    fireEvent.focus(view.getByRole("button", { name: "Project 1" }));
+    await waitFor(() => expect(releaseFirstScan).toBeDefined());
+    expect(activityHandler).not.toBeNull();
+
+    // Edit arrives during the first scan before anything is cached.
+    const genBefore = relationPeekGeneration("ws-1", "Projects");
+    act(() => {
+      activityHandler!({ workspaceId: "ws-1", paths: ["Projects/item-1.md"] });
+    });
+    const genAfterCol = relationPeekGeneration("ws-1", "Projects");
+    expect(genAfterCol).toBeGreaterThan(genBefore);
+
+    // Visibility policy change immediately after a per-collection invalidation strictly advances generation.
+    act(() => {
+      activityHandler!({ workspaceId: "ws-1", paths: [".dohc/visibility.toml"] });
+    });
+    const genAfterVis = relationPeekGeneration("ws-1", "Projects");
+    expect(genAfterVis).toBeGreaterThan(genAfterCol);
+
+    releaseFirstScan();
+    await waitFor(() =>
+      expect(view.getByTestId("relation-peek-card").textContent).toContain("Project 1"),
+    );
+    expect(queryCollectionRecords.mock.calls.length).toBeGreaterThanOrEqual(2);
   });
 });
