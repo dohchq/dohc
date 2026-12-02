@@ -3373,7 +3373,8 @@ export async function startServiceLiveHost(options: {
           // recovers, unloads or is kept, none that moved away is still listed, every activation finished, blocked or waits
           // out a backoff, and every workspace is checked and quiet with its relay state read and its recovery probe not
           // due, ready apart from documents waiting out a backoff, and fully pushed.
-          // A pause ends within idlePollIntervalMs, so a document tries again within that of its wait lapsing.
+          // A pause ends within idlePollIntervalMs, so a document tries again within that of its wait lapsing, and one
+          // rotation of the awake documents at pollIntervalMs.
           const settled = () => {
             if (
               leaving.size ||
