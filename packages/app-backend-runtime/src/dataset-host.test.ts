@@ -1763,7 +1763,7 @@ it("confines approved reads to their own table after a full-table operation", as
   });
 });
 
-it("refuses an approved read whose record no longer fits its field as a conflict the owner's trace shows", async () => {
+it("refuses an approved read whose record no longer fits its field, as the owner's trace shows", async () => {
   const f = await linkReadFixture();
   f.host.setBinding("owner", { ...scope, appId: "form", binding: f.approved });
   await f.invoke("owner", id(6), { values: { [id(4)]: "First" } }, false);
@@ -1775,12 +1775,15 @@ it("refuses an approved read whose record no longer fits its field as a conflict
     return answer;
   });
   const refused = await f.invoke("friend", id(7)).catch((error: unknown) => error);
-  expect(refused).toMatchObject({ name: "DatasetHostError", code: "conflict" });
+  expect(refused).toMatchObject({
+    name: "AppBackendRuntimeError",
+    refusal: { code: "record_mismatch" },
+  });
   expect(String((refused as Error).message)).not.toContain("stored-as-text");
   expect(f.host.trace("owner", scope).entries[0]).toMatchObject({
     callerKind: "link",
     status: "refused",
-    refusalCode: "conflict",
+    refusalCode: "record_mismatch",
   });
 });
 
