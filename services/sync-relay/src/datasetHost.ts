@@ -640,7 +640,12 @@ export async function createRelayDatasetHost(options: RelayDatasetHostOptions) {
       ...owner(auth, auth.workspaceId),
       authorityToken: String(authorityRevision),
     };
-    return { candidate, authorityRevision, resolveAuthority: () => authority };
+    return {
+      candidate,
+      authorityRevision,
+      resolveAuthority: () => authority,
+      ...(row.owner_state === "replaced" ? { replaced: true } : {}),
+    };
   }
   function memberReach(workspaceId: string, userId: string, datasetId: string | undefined) {
     const role = workspaceRoleOf(storage, workspaceId, userId)?.role;
@@ -835,6 +840,7 @@ export async function createRelayDatasetHost(options: RelayDatasetHostOptions) {
     authorityRevision: number;
     resolveAuthority: (datasetId?: string) => DatasetAuthority;
     member?: ReturnType<typeof memberPublication>["member"];
+    replaced?: boolean;
   } {
     const row = storage.db
       .prepare(
@@ -1072,6 +1078,7 @@ export async function createRelayDatasetHost(options: RelayDatasetHostOptions) {
         candidate: published.candidate,
         authorityRevision: published.result.descriptor.authorityRevision,
         local: false,
+        replaced: false,
         resolveAuthority(datasetId?: string): DatasetAuthority {
           if (linkWriteRefusal(published.enrollment)) throw notFound();
           return {
@@ -1104,6 +1111,7 @@ export async function createRelayDatasetHost(options: RelayDatasetHostOptions) {
       candidate: published.candidate,
       authorityRevision: published.authorityRevision,
       local: own !== null,
+      replaced: "replaced" in published && Boolean(published.replaced),
       resolveAuthority: published.resolveAuthority,
       member: "member" in published ? published.member : undefined,
     };
@@ -1177,7 +1185,7 @@ export async function createRelayDatasetHost(options: RelayDatasetHostOptions) {
       authorities.push(loaded.resolveAuthority(cap.datasetId));
       capabilities.push(capability(loaded.candidate, loaded.workspaceId, cap.datasetId));
       requireCollectionFile(loaded.workspaceId, cap.datasetId);
-      if (loaded.local && requested.length > 1)
+      if ((loaded.local && requested.length > 1) || loaded.replaced)
         requireDatasetLiveAndBound(loaded.workspaceId, cap.datasetId, publicationId);
     }
     return {

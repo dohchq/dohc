@@ -188,6 +188,8 @@ export interface WorkspaceApps {
   approve(
     app: Pick<PhoneApp, "publicationId" | "authorityRevision"> & {
       readonly scopeDigest?: string | null;
+      readonly restorable?: boolean;
+      readonly expectedApprovedPublicationId?: string | null;
     },
   ): Promise<void>;
   /** The app, and each other approved copy the last catalog lists for its root folder unless it is a Member app. */
@@ -304,6 +306,7 @@ export function createWorkspaceApps(options: {
         for (const id of new Set([...reviews.keys(), ...reviewReads.keys()])) {
           const entry = byId.get(id);
           const cached = reviews.get(id);
+          if (!entry && cached?.restorable) continue;
           const prior = priorById.get(id);
           const baseline = cached ?? prior;
           if (

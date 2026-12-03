@@ -63,6 +63,7 @@ export const publicationAudience = (owner: PublicationOwner) =>
     : "shareId" in owner
       ? ("workspace" as const)
       : ("owner" as const);
+export const MAX_RETAINED_OWNER_ROLLBACK = 3;
 const OWNER_STATES = ["pending", "current", "replaced"] as const;
 export type OwnerPublicationState = (typeof OWNER_STATES)[number];
 const PUBLICATION_DOMAINS = {
@@ -110,8 +111,9 @@ export interface AppPublicationRow {
   candidate: AppPublicationCandidate;
   owner: PublicationOwner;
   active: boolean;
-  /** Pending until its Collections are bound; once replaced, kept only for the launch still running it. */
+  /** Pending until its Collections are bound; once replaced, kept only for the launch still running it or rollback. */
   ownerState?: OwnerPublicationState;
+  lastApprovedAtMs?: number;
   authorityRevision: number;
   createdAtMs: number;
 }
@@ -291,7 +293,12 @@ function header(
           : { workspaceId, ownerUserId },
     active: row.active === 1,
     ...(row.audience === "owner"
-      ? { ownerState: OWNER_STATES.find((state) => state === row.owner_state)! }
+      ? {
+          ownerState: OWNER_STATES.find((state) => state === row.owner_state)!,
+          ...(typeof row.last_approved_at_ms === "number"
+            ? { lastApprovedAtMs: Number(row.last_approved_at_ms) }
+            : {}),
+        }
       : {}),
     authorityRevision: Number(row.authority_revision),
     createdAtMs: Number(row.created_at_ms),
@@ -528,7 +535,15 @@ const RECLAIMABLE_OWNER_PUBLICATION = `audience='owner' AND (active=0 OR owner_s
     AND (active=0 OR NOT EXISTS (SELECT 1 FROM sync_relay_phone_app_launches l
       WHERE l.publication_id=p.publication_id AND l.authority_revision=p.authority_revision
       AND l.launch_host IS NOT NULL AND l.expires_at_ms>?))
-    AND NOT EXISTS (SELECT 1 FROM sync_relay_app_publication_takedowns t WHERE t.publication_id=p.publication_id)`;
+    AND NOT EXISTS (SELECT 1 FROM sync_relay_app_publication_takedowns t WHERE t.publication_id=p.publication_id)
+    AND (active=0 OR owner_state<>'replaced' OR last_approved_at_ms IS NULL OR (
+      SELECT COUNT(*) FROM sync_relay_app_publications newer
+      WHERE newer.workspace_id=p.workspace_id AND newer.owner_user_id=p.owner_user_id
+        AND newer.app_root=p.app_root AND newer.audience='owner'
+        AND newer.active=1 AND newer.owner_state='replaced' AND newer.last_approved_at_ms IS NOT NULL
+        AND NOT EXISTS (SELECT 1 FROM sync_relay_app_publication_takedowns nt WHERE nt.publication_id=newer.publication_id)
+        AND (newer.last_approved_at_ms, newer.created_at_ms, newer.rowid) > (p.last_approved_at_ms, p.created_at_ms, p.rowid)
+    ) >= ${MAX_RETAINED_OWNER_ROLLBACK})`;
 
 /** The workspace's Owner Publications that are withdrawn, or replaced with no launch left, so their blobs can go. */
 export function reclaimableOwnerPublications(
@@ -592,10 +607,11 @@ export function readAppPublication(
   storage: StorageContext,
   input: ReadAppPublicationInput,
 ): AppPublicationRow & { linkCurrent: boolean } {
-  return storage.readTx(() => {
+  const read = () => {
     const row = withOperatorTakedown(storage, stored(storage, input));
     return { ...row, linkCurrent: publicationLinkIsCurrent(storage, row.owner) };
-  });
+  };
+  return storage.db.isTransaction ? read() : storage.readTx(read);
 }
 
 export interface ListAppPublicationsInput {
@@ -778,6 +794,22 @@ export function withdrawAppPublication(
         AND (created_at_ms,rowid)<(SELECT created_at_ms,rowid FROM sync_relay_app_publications WHERE publication_id=?3)))
         RETURNING publication_id`)
       .all(input.workspaceId, input.ownerUserId, input.publicationId, row.app_root ?? null);
+    if (
+      row.audience === "owner" &&
+      row.app_root &&
+      !storage.db
+        .prepare(
+          `SELECT 1 FROM sync_relay_app_publications WHERE workspace_id=? AND owner_user_id=? AND audience='owner' AND app_root=? AND active=1 AND owner_state IN ('pending','current') LIMIT 1`,
+        )
+        .get(input.workspaceId, input.ownerUserId, row.app_root)
+    )
+      withdrawn.push(
+        ...storage.db
+          .prepare(
+            `UPDATE sync_relay_app_publications SET active=0,authority_revision=authority_revision+1 WHERE active=1 AND workspace_id=? AND owner_user_id=? AND audience='owner' AND app_root=? AND owner_state='replaced' RETURNING publication_id`,
+          )
+          .all(input.workspaceId, input.ownerUserId, row.app_root),
+      );
     if (row.audience === "owner" && row.app_root)
       clearUnsentApp(storage, input.workspaceId, String(row.app_root));
     const launchHashes =

@@ -572,4 +572,61 @@ describe("discoverDatasetBoundApps", () => {
     });
     expect(stalled).toEqual({ boundApps: [], boundAppsIncomplete: true });
   });
+
+  it("parses ownerState and skips replaced owner publications in boundApps discovery", async () => {
+    const cap = resolveAppDatasetCapability(
+      {
+        kind: "dataset",
+        datasetId: rev1.datasetId,
+        revision: 1,
+        revisionSha256: rev1.revisionSha256,
+        operationIds: [id(10)],
+      },
+      rev1,
+    );
+    const currentId = sha("owner-current");
+    const replacedId = sha("owner-replaced");
+    const badId = sha("owner-bad");
+    expect(
+      parseShareLinkPublication("w", "owner", badId, {
+        publicationId: badId,
+        active: true,
+        ownerState: "unknown",
+        authorityRevision: 1,
+        owner: { workspaceId: "w", ownerUserId: "owner" },
+        candidate: makeCandidate("apps/money", [cap]),
+      }),
+    ).toBeNull();
+    const result = await discoverDatasetBoundApps({
+      datasetId: rev1.datasetId,
+      targetRevision: rev2,
+      previousRevision: rev1,
+      permissionsPage: async () => ({
+        permissions: [currentId, replacedId].map((principal) => ({
+          kind: "app" as const,
+          principal,
+          current: true,
+          metadata: {
+            kind: "dataset" as const,
+            datasetId: rev1.datasetId,
+            revision: 1,
+            revisionSha256: rev1.revisionSha256,
+            operationIds: [id(10)],
+          },
+        })),
+        nextCursor: null,
+      }),
+      readShareLinkPublication: async (pubId) =>
+        parseShareLinkPublication("w", "owner", pubId, {
+          publicationId: pubId,
+          active: true,
+          ownerState: pubId === replacedId ? "replaced" : "current",
+          authorityRevision: 1,
+          owner: { workspaceId: "w", ownerUserId: "owner" },
+          candidate: makeCandidate("apps/money", [cap]),
+        }),
+      signal: new AbortController().signal,
+    });
+    expect(result.boundApps.map((entry) => entry.publicationId)).toEqual([currentId]);
+  });
 });

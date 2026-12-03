@@ -62,10 +62,19 @@ export interface AppCapabilityChange {
   readonly addedOperationNames: Readonly<Record<string, readonly string[]>>;
 }
 
+export interface PreviousAppVersion {
+  readonly publicationId: string;
+  readonly sourceRevision: string;
+  readonly approvedAtMs: number;
+}
+
 export interface AppReview extends PhoneApp {
   readonly createdAtMs: number;
-  /** Null unless it is a newer copy of an app the phones approved. */
+  /** Null unless it is a newer copy of an app the phones approved, or a restorable earlier version. */
   readonly capabilityChange: AppCapabilityChange | null;
+  readonly restorable: boolean;
+  readonly expectedApprovedPublicationId: string | null;
+  readonly previousVersions: readonly PreviousAppVersion[];
   /** Null when no agent published it; an agent's label, or null when it gave none. */
   readonly agent: { readonly label: string | null } | null;
   /** Each Collection it can use. A Member app lists only what both its author and the viewer can do, at their lower level. */
@@ -237,7 +246,34 @@ function readReview(result: unknown, publicationId: string): AppReview | null {
     isFields(item) && text(item.path) ? item.path : null,
   );
   const capabilityChange = readCapabilityChange(result.capabilityChange);
-  return reach && sources && agent !== undefined && capabilityChange !== undefined
+  const restorable = result.restorable ?? false;
+  const expected = result.expectedApprovedPublicationId ?? null;
+  if (
+    typeof restorable !== "boolean" ||
+    (expected !== null && !isPublication(expected)) ||
+    (restorable && !("expectedApprovedPublicationId" in result))
+  )
+    return null;
+  const previousVersions =
+    result.previousVersions === undefined
+      ? []
+      : each(result.previousVersions, (item) =>
+          isFields(item) &&
+          isPublication(item.publicationId) &&
+          text(item.sourceRevision, 128) &&
+          revision(item.approvedAtMs)
+            ? {
+                publicationId: item.publicationId,
+                sourceRevision: item.sourceRevision,
+                approvedAtMs: item.approvedAtMs,
+              }
+            : null,
+        );
+  return reach &&
+    sources &&
+    agent !== undefined &&
+    capabilityChange !== undefined &&
+    previousVersions
     ? {
         publicationId,
         authorityRevision: result.authorityRevision,
@@ -248,6 +284,9 @@ function readReview(result: unknown, publicationId: string): AppReview | null {
         member,
         createdAtMs: result.createdAtMs,
         capabilityChange,
+        restorable,
+        expectedApprovedPublicationId: expected,
+        previousVersions,
         agent,
         reach,
         sources,
@@ -317,10 +356,22 @@ export function appOperations(client: ServerClient, workspaceId: string, signal:
       }),
 
     /** A changed app refuses with code `conflict`. A Member app is allowed for exactly the reviewed `scopeDigest`. */
-    approve: (app: Version & { readonly scopeDigest?: string | null }) =>
+    approve: (
+      app: Version & {
+        readonly scopeDigest?: string | null;
+        readonly restorable?: boolean;
+        readonly expectedApprovedPublicationId?: string | null;
+      },
+    ) =>
       run(
         "appApprove",
-        { ...version(app), ...(app.scopeDigest ? { scopeDigest: app.scopeDigest } : {}) },
+        {
+          ...version(app),
+          ...(app.scopeDigest ? { scopeDigest: app.scopeDigest } : {}),
+          ...(app.restorable
+            ? { expectedApprovedPublicationId: app.expectedApprovedPublicationId ?? null }
+            : {}),
+        },
         (result) => (isFields(result) && text(result.approvalId, 128) ? true : null),
       ),
 

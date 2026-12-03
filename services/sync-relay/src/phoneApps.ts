@@ -22,17 +22,25 @@ import {
 import {
   approvedOwnerAppPredecessor,
   approvePhoneApp,
+  currentApprovedOwnerApp,
   endPhoneAppLaunches,
   issuePhoneAppGrant,
   phoneAppApproval,
   phoneAppLaunch,
   redeemPhoneAppGrant,
+  retainedOwnerRollbackCandidates,
   revokePhoneApp,
   type PhoneAppBinding,
   type PhoneAppLaunchScope,
 } from "./storage/phoneApps";
 import { unsentApps } from "./storage/ownerAppSendFailures";
-import { publicationAudience, publicationLinkIsCurrent } from "./storage/publications";
+import {
+  assertPublishingNotHeld,
+  MAX_RETAINED_OWNER_ROLLBACK,
+  publicationAudience,
+  publicationLinkIsCurrent,
+  reclaimOwnerPublications,
+} from "./storage/publications";
 
 /** How long the phone has to hand a grant to share-web. */
 export const PHONE_APP_GRANT_MS = 30_000;
@@ -145,13 +153,14 @@ export function createPhoneApps(options: {
 
   // Active, not taken down, its share still current, not under a hidden path, and over one transactional
   // Collection or nothing in the workspace. An Owner Publication reaches only a phone, and while not current only
-  // the launch still running it, which started while it was current and bound.
+  // the launch still running it or a retained approved rollback while reviewing or restoring.
   function publication(
     userId: string,
     workspaceId: string,
     id: string,
     phone: boolean,
     running = false,
+    allowRestorable = false,
   ) {
     if (!options.limits) throw notFound();
     let row;
@@ -166,17 +175,29 @@ export function createPhoneApps(options: {
       if (error instanceof RelayError) throw notFound();
       throw error;
     }
+    const restorable =
+      allowRestorable && row.ownerState === "replaced" && row.lastApprovedAtMs !== undefined;
     if (
       !row.active ||
       row.operatorTakedown ||
       hiddenFile(row.candidate.appRoot) ||
-      (row.ownerState !== undefined && row.ownerState !== "current" && !running) ||
+      (row.ownerState !== undefined && row.ownerState !== "current" && !running && !restorable) ||
       row.candidate.capabilities.some((capability) => capability.kind !== "dataset") ||
       !publicationLinkIsCurrent(storage as StorageContext, row.owner) ||
       !servable(userId, workspaceId, id, phone)
     )
       throw notFound();
     return row;
+  }
+
+  function readRestorable(userId: string, workspaceId: string, id: string, phone: boolean) {
+    try {
+      const row = publication(userId, workspaceId, id, phone, false, true);
+      return row.ownerState === "replaced" ? row : null;
+    } catch (error) {
+      if (error instanceof RelayError) return null;
+      throw error;
+    }
   }
 
   function workspaceApp(userId: string, workspaceId: string, id: string) {
@@ -247,11 +268,12 @@ export function createPhoneApps(options: {
     reviewing: boolean,
     phone = false,
     running = false,
+    allowRestorable = false,
   ) =>
     isMemberApp(workspaceId, id)
       ? memberApp(userId, workspaceId, id, reviewing)
       : storage.workspaceIsOwnedBy(workspaceId, userId)
-        ? publication(userId, workspaceId, id, phone, running)
+        ? publication(userId, workspaceId, id, phone, running, allowRestorable)
         : workspaceApp(userId, workspaceId, id);
   // The sign-in, read from the session table, then the rest after that wait, and the publication in full.
   async function recheck(binding: PhoneAppBinding, launchHash: string): Promise<void> {
@@ -447,10 +469,19 @@ export function createPhoneApps(options: {
           : operation === "appApprove" || operation === "appLaunch"
             ? ["publicationId", "authorityRevision"]
             : ["publicationId"],
-        operation === "appApprove" ? ["scopeDigest"] : [],
+        operation === "appApprove" ? ["scopeDigest", "expectedApprovedPublicationId"] : [],
       );
       const id = publicationId(body.publicationId);
+      const hasExpectedApproved = "expectedApprovedPublicationId" in body;
       if (!isMemberApp(workspaceId, id) && body.scopeDigest !== undefined)
+        throw badRequest("Invalid app arguments.");
+      if (
+        hasExpectedApproved &&
+        (isMemberApp(workspaceId, id) ||
+          (body.expectedApprovedPublicationId !== null &&
+            (typeof body.expectedApprovedPublicationId !== "string" ||
+              !PUBLICATION.test(body.expectedApprovedPublicationId))))
+      )
         throw badRequest("Invalid app arguments.");
       if (operation === "appRevoke") {
         const { revoked, launchHashes } = revokePhoneApp(storage, {
@@ -467,17 +498,26 @@ export function createPhoneApps(options: {
         id,
         operation !== "appLaunch",
         caller.clientKind === "phone",
+        false,
+        operation === "appReview" ||
+          operation === "appSource" ||
+          (operation === "appApprove" && hasExpectedApproved),
       );
+      const restorable = "ownerState" in row && row.ownerState === "replaced";
       const approval = phoneAppApproval(storage, { userId, workspaceId, publicationId: id });
       const approved =
         "member" in row
           ? allowed(approval, row)
-          : approval?.authorityRevision === row.authorityRevision;
+          : !restorable && approval?.authorityRevision === row.authorityRevision;
       if (operation === "appReview") {
         const { candidate } = row;
         const provenance = "member" in row ? undefined : row.approvalProvenance;
-        const previousPublicationId =
-          !approved && "ownerState" in row && row.ownerState === "current"
+        const expectedApprovedPublicationId = restorable
+          ? currentApprovedOwnerApp(storage, { userId, workspaceId, appRoot: candidate.appRoot })
+          : null;
+        const previousPublicationId = restorable
+          ? expectedApprovedPublicationId
+          : !approved && "ownerState" in row && row.ownerState === "current"
             ? approvedOwnerAppPredecessor(storage, { userId, workspaceId, publicationId: id })
             : null;
         let capabilityChange;
@@ -497,12 +537,41 @@ export function createPhoneApps(options: {
             if (!(error instanceof RelayError)) throw error;
           }
         }
+        const previousVersions =
+          !restorable && "ownerState" in row
+            ? retainedOwnerRollbackCandidates(storage, {
+                userId,
+                workspaceId,
+                appRoot: candidate.appRoot,
+                excludePublicationId: id,
+              })
+                .flatMap((pid) => {
+                  const found = readRestorable(
+                    userId,
+                    workspaceId,
+                    pid,
+                    caller.clientKind === "phone",
+                  );
+                  return found
+                    ? [
+                        {
+                          publicationId: pid,
+                          sourceRevision: found.candidate.sourceRevision,
+                          approvedAtMs: found.lastApprovedAtMs!,
+                        },
+                      ]
+                    : [];
+                })
+                .slice(0, MAX_RETAINED_OWNER_ROLLBACK)
+            : [];
         return {
           publicationId: id,
           audience: "owner" in row ? publicationAudience(row.owner) : ("workspace" as const),
           authorityRevision: row.authorityRevision,
           createdAtMs: row.createdAtMs,
           ...(capabilityChange ? { capabilityChange } : {}),
+          ...(restorable ? { restorable: true, expectedApprovedPublicationId } : {}),
+          ...(previousVersions.length ? { previousVersions } : {}),
           appRoot: candidate.appRoot,
           entryPath: candidate.entryPath,
           sourceRevision: candidate.sourceRevision,
@@ -564,13 +633,23 @@ export function createPhoneApps(options: {
       if (row.authorityRevision !== authorityRevision)
         throw relayError("conflict", "This app changed. Review it again.");
       if (operation === "appApprove") {
+        if (!restorable && hasExpectedApproved)
+          throw "ownerState" in row
+            ? relayError("conflict", "This app changed. Review it again.")
+            : badRequest("Invalid app arguments.");
         if ("member" in row && body.scopeDigest !== row.member.digest)
           throw "scopeDigest" in body
             ? relayError("conflict", "This app changed. Review it again.")
             : badRequest("Invalid app arguments.");
         if ("member" in row && row.member.consent !== "current")
           end({ userId, workspaceId, publicationId: id });
+        const now = options.nowMs();
         const { approval, launchHashes } = context.tx(() => {
+          if (restorable) {
+            assertPublishingNotHeld(context, userId);
+            if (!readRestorable(userId, workspaceId, id, true))
+              throw relayError("conflict", "This app changed. Review it again.");
+          }
           if ("member" in row)
             recordMemberAppConsent(context, {
               workspaceId,
@@ -581,16 +660,24 @@ export function createPhoneApps(options: {
                 datasetId,
                 operationIds,
               })),
-              nowMs: options.nowMs(),
+              nowMs: now,
             });
-          return approvePhoneApp(storage, {
+          const result = approvePhoneApp(storage, {
             userId,
             workspaceId,
             publicationId: id,
             authorityRevision,
             newApprovalId: randomBytes(16).toString("hex"),
-            nowMs: options.nowMs(),
+            nowMs: now,
+            ...(restorable && {
+              restore: {
+                appRoot: row.candidate.appRoot,
+                expectedApprovedPublicationId: body.expectedApprovedPublicationId as string | null,
+              },
+            }),
           });
+          if (restorable) reclaimOwnerPublications(context, workspaceId, now);
+          return result;
         });
         ended(launchHashes);
         return approval;

@@ -14,6 +14,7 @@ export interface ShareLinkPublication {
   active: boolean;
   linkCurrent?: boolean;
   operatorTakedown?: boolean;
+  ownerState?: "pending" | "current" | "replaced";
   authorityRevision: number;
   /** The share; null for an Owner Publication. */
   shareId: string | null;
@@ -32,10 +33,15 @@ export function parseShareLinkPublication(
   const owner = row?.owner as Record<string, unknown> | undefined;
   const own =
     owner?.shareId === undefined && owner?.grantId === undefined && row?.ownerState !== undefined;
+  const ownerState =
+    row?.ownerState === "pending" || row?.ownerState === "current" || row?.ownerState === "replaced"
+      ? row.ownerState
+      : undefined;
   return !row ||
     row.publicationId !== publicationId ||
     typeof row.active !== "boolean" ||
     (row.linkCurrent !== undefined && typeof row.linkCurrent !== "boolean") ||
+    (own && ownerState === undefined) ||
     !Number.isSafeInteger(row.authorityRevision) ||
     (row.authorityRevision as number) < 1 ||
     owner?.workspaceId !== workspaceId ||
@@ -52,6 +58,7 @@ export function parseShareLinkPublication(
         active: row.active,
         linkCurrent: row.linkCurrent !== false,
         operatorTakedown: Boolean(row.operatorTakedown),
+        ...(ownerState ? { ownerState } : {}),
         authorityRevision: row.authorityRevision as number,
         shareId: typeof owner.shareId === "string" ? owner.shareId : null,
         ...(typeof owner.grantId === "string" ? { grantId: owner.grantId } : {}),
@@ -222,7 +229,13 @@ export async function discoverDatasetBoundApps(input: {
         incomplete = true;
         continue;
       }
-      if (!found.active || found.operatorTakedown || found.linkCurrent === false) continue;
+      if (
+        !found.active ||
+        found.operatorTakedown ||
+        found.linkCurrent === false ||
+        found.ownerState === "replaced"
+      )
+        continue;
       try {
         const cand = parseAppPublicationCandidate(found.candidate, APP_PUBLICATION_LIMITS);
         const cap = capFor(cand.capabilities, input.datasetId);

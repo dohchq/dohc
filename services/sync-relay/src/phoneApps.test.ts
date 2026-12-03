@@ -1171,3 +1171,102 @@ it("flags unservable Collection-bound owner publications with needsRefresh on GE
     (await listOwner()).publications.find((p) => p.publicationId === refreshedId)?.needsRefresh,
   ).toBeUndefined();
 });
+
+it("lists up to 3 restorable earlier approved versions, reviews and restores atomically without phoneAppSender loop, and enforces conflicts and holds", async () => {
+  const r = await relay();
+  const review = (publicationId: string) => r.op("phone:ana", "appReview", { publicationId });
+  const restore = (
+    publicationId: string,
+    expectedApprovedPublicationId: string | null,
+    authorityRevision = 1,
+  ) =>
+    r.op("phone:ana", "appApprove", {
+      publicationId,
+      authorityRevision,
+      expectedApprovedPublicationId,
+    });
+
+  const v1 = await r.publishOwner("1".repeat(64), null, []);
+  expect((await r.approve(1, v1)).status).toBe(200);
+  r.tick(10);
+  const draft = await r.publishOwner("d".repeat(64), v1, []);
+  r.tick(10);
+  const v2 = await r.publishOwner("2".repeat(64), draft, []);
+  expect((await r.approve(1, v2)).status).toBe(200);
+  r.tick(10);
+  const v3 = await r.publishOwner("3".repeat(64), v2, []);
+  expect((await r.approve(1, v3)).status).toBe(200);
+  r.tick(10);
+  const v4 = await r.publishOwner("4".repeat(64), v3, []);
+  expect((await r.approve(1, v4)).status).toBe(200);
+  r.tick(10);
+  const v5 = await r.publishOwner("5".repeat(64), v4, [capability]);
+  r.activateOwner(v5);
+  expect((await r.approve(1, v5)).status).toBe(200);
+  const v5Launch = await r.launch(v5);
+  expect(await r.descriptor(v5Launch, v5)).toBe(200);
+
+  const curReview = await review(v5);
+  expect(curReview.status).toBe(200);
+  expect(
+    (curReview.body.result.previousVersions as Array<{ publicationId: string }>).map(
+      (entry) => entry.publicationId,
+    ),
+  ).toEqual([v4, v3, v2]);
+
+  const restReview = await review(v4);
+  expect(restReview.status).toBe(200);
+  expect(restReview.body.result).toMatchObject({
+    publicationId: v4,
+    restorable: true,
+    expectedApprovedPublicationId: v5,
+    revocable: false,
+    approval: null,
+    capabilityChange: { previousPublicationId: v5, unchanged: false },
+  });
+  expect(restReview.body.result).not.toHaveProperty("previousVersions");
+  expect(
+    (await r.op("phone:ana", "appLaunch", { publicationId: v4, authorityRevision: 1 })).status,
+  ).toBe(404);
+  expect(
+    (await r.op("phone:ana", "appSource", { publicationId: v4, path: "docs/app/index.ts" })).status,
+  ).toBe(200);
+
+  expect((await restore(v4, v3)).status).toBe(409);
+
+  const { db } = r.storage as StorageContext;
+  db.prepare(
+    "INSERT INTO sync_relay_app_publishing_holds(publication_id,owner_user_id,held_at_ms) VALUES('hold-1','ana',1)",
+  ).run();
+  const held = await restore(v4, v5);
+  expect(held.status).toBe(409);
+  expect(String((held.body as { error?: string }).error)).toContain("publishing apps");
+  db.prepare("DELETE FROM sync_relay_app_publishing_holds WHERE publication_id='hold-1'").run();
+
+  expect((await restore(v4, v5)).status).toBe(200);
+  expect(r.ended).toEqual([digest(v5Launch)]);
+  expect(await r.descriptor(v5Launch, v5)).toBe(404);
+  expect(await r.descriptor(await r.launch(v4), v4)).toBe(200);
+  expect((await restore(v4, v5)).status).toBe(409);
+
+  const ownerHead = await r.ownerPage();
+  expect(ownerHead.publications.map((p: { publicationId: string }) => p.publicationId)).toEqual([
+    v5,
+  ]);
+
+  expect((await r.op("phone:ana", "appRevoke", { publicationId: v4 })).status).toBe(200);
+  expect((await review(v4)).status).toBe(404);
+
+  const a = await r.publishOwner("a".repeat(64), v5, []);
+  expect((await r.approve(1, a)).status).toBe(200);
+  r.tick(10);
+  const b = await r.publishOwner("b".repeat(64), a, []);
+  expect((await r.approve(1, b)).status).toBe(200);
+  r.tick(10);
+  expect((await restore(a, b)).status).toBe(200);
+  expect(await r.publishOwner("a".repeat(64), b, [])).toBe(a);
+  expect((await r.withdraw(a)).status).toBe(200);
+  expect((await r.ownerPage()).publications).toEqual([]);
+  expect((await review(b)).status).toBe(404);
+  expect((await restore(b, null)).status).toBe(404);
+});
