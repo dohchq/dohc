@@ -26,6 +26,7 @@ import {
 import { selectsRepositoryTests } from "./selection.mjs";
 import {
   BROWSER_TEST_FILES,
+  JS_LINT_TASK_ID,
   JS_SHARDS,
   SELF_HOST_BROWSER_FILES,
   assertTaskCoverage,
@@ -203,7 +204,23 @@ export async function runJavascript(
       return;
     }
     const [task] = group.tasks;
-    if (task.kind === "command") {
+    if (task.id === JS_LINT_TASK_ID) {
+      const cwd = resolve(repoRoot, task.cwd);
+      const env = { ...process.env, GOMEMLIMIT: "4GiB" };
+      const renderer = "apps/desktop/src/renderer";
+      await step(task.id, async () => {
+        for (const [scope, selector] of [
+          ["renderer", renderer],
+          ["rest", `--ignore-pattern=${renderer}/**`],
+        ]) {
+          await executeCommand(...pnpm([...task.args, selector]), {
+            cwd,
+            env,
+            log: join(directory, `lint-${scope}.log`),
+          });
+        }
+      });
+    } else if (task.kind === "command") {
       const [executable, args] =
         task.command === "pnpm"
           ? pnpm(task.args)

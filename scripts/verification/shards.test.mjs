@@ -25,7 +25,7 @@ import {
   completedGateTiming,
   verifyCompletedCloud,
 } from "./cloud-aggregate.mjs";
-import { JS_SHARDS } from "./cloud.mjs";
+import { JS_SHARDS, runJavascript } from "./cloud.mjs";
 import {
   RUST_ARCHIVE_PROOFS,
   RUST_POLICY_STEPS,
@@ -208,6 +208,14 @@ test("package typechecks and native proofs stay complete when changed files sele
   );
   const split = native.get("services/share-web/src/selfHostedLiveNative.integration.ts") ?? [];
   assert.ok(split.length > 1);
+  const shards = partitionJavascript(javascriptGroups(tasks));
+  const lintShard = shards.find((shard) =>
+    shard.some((group) => group.id === "repository:pnpm lint"),
+  );
+  assert.deepEqual(
+    lintShard.map((group) => group.id),
+    ["repository:pnpm lint"],
+  );
   for (const task of split) assert.equal(task.id, `self-host-native:${task.name}`);
   for (const file of [
     "services/share-web/src/namedRecipientAuthenticatedNative.integration.ts",
@@ -342,7 +350,7 @@ test("execution groups preserve files, projects, native prerequisites, and comma
   assert.deepEqual(javascriptGroups(tasks.toReversed()), groups);
   assertTaskCoverage(
     tasks,
-    partitionJavascript(groups, JS_SHARDS).map((groups, part) => ({
+    partitionJavascript(groups).map((groups, part) => ({
       part,
       verdict: "PASS",
       completed: groups.flatMap((group) => group.tasks.map((task) => task.id)),
@@ -350,7 +358,7 @@ test("execution groups preserve files, projects, native prerequisites, and comma
   );
 });
 
-test("only browser groups reserve two slots without changing their wall time", () => {
+test("browser groups reserve two slots without changing their wall time", () => {
   const tasks = ["desktop", "accounts", "self-host-native", "command"].map((kind) => ({
     id: kind,
     kind,
@@ -368,6 +376,56 @@ test("only browser groups reserve two slots without changing their wall time", (
   const vitest = groups.find((group) => group.kind === "vitest");
   assert.equal(vitest.weight, 24);
   assert.equal(vitest.slots, undefined);
+});
+
+test("lint runs alone before and after native preparation completes", () => {
+  const groups = javascriptGroups([
+    { id: "repository:pnpm lint", kind: "command", weight: 60 },
+    { id: "projection", kind: "vitest", package: "@dohc/ydoc-projection", weight: 30 },
+    { id: "native", kind: "command", native: true, weight: 20 },
+  ]);
+  const { steps } = simulateJavascript(groups, { inventory: 0, nativeReady: 10 });
+  const lint = steps.find((step) => step.id === "repository:pnpm lint");
+  assert.equal(lint.startedAt, 0);
+  assert.equal(lint.finishedAt, 60);
+  assert.ok(steps.filter((step) => step !== lint).every((step) => step.startedAt >= 60));
+});
+
+test("the cloud worker reports one lint task after both bounded passes", async () => {
+  const tasks = [
+    {
+      id: "repository:pnpm lint",
+      kind: "command",
+      command: "pnpm",
+      args: ["lint"],
+      cwd: "",
+      weight: 60,
+    },
+    {
+      id: "another-task",
+      kind: "command",
+      command: "node",
+      args: ["other.mjs"],
+      cwd: "",
+      weight: 10,
+    },
+  ];
+  const lint = [];
+  let otherLimit;
+  const record = { steps: [], completed: [] };
+  await runJavascript(javascriptGroups(tasks), record, () => {}, null, {
+    executeCommand: async (_command, args, { env }) => {
+      if (args.includes("lint")) lint.push([args.at(-1), env?.GOMEMLIMIT]);
+      else otherLimit = (env ?? process.env).GOMEMLIMIT;
+    },
+  });
+  assert.deepEqual(lint, [
+    ["apps/desktop/src/renderer", "4GiB"],
+    ["--ignore-pattern=apps/desktop/src/renderer/**", "4GiB"],
+  ]);
+  assert.equal(otherLimit, process.env.GOMEMLIMIT);
+  assert.equal(record.steps.filter((step) => step.name === "repository:pnpm lint").length, 1);
+  assert.equal(record.completed.filter((id) => id === "repository:pnpm lint").length, 1);
 });
 
 test("simulation admits pure work before preparation and widens to three slots afterward", () => {
@@ -483,6 +541,38 @@ test("partitioning spreads desktop browser groups, projection tests, lint, and d
       verdict: "PASS",
       completed: shard.flatMap((group) => group.tasks.map((task) => task.id)),
     })),
+  );
+});
+
+test("the full matrix reserves a worker just for lint and assigns every other group once", () => {
+  const lint = { id: "repository:pnpm lint", weight: 90, slots: 3 };
+  const groups = [
+    lint,
+    ...Array.from({ length: JS_SHARDS * 2 }, (_, index) => ({
+      id: `group-${index}`,
+      pkg: index % 2 ? "@dohc/desktop" : "@dohc/share-web",
+      kind: "vitest",
+      resource: index % 2 ? null : "postgres",
+      native: index % 2 === 0,
+      weight: 80,
+    })),
+  ];
+  const shards = partitionJavascript(groups);
+  assert.equal(shards.length, JS_SHARDS);
+  assert.deepEqual(
+    shards.find((shard) => shard.includes(lint)),
+    [lint],
+  );
+  assert.deepEqual(
+    shards
+      .flat()
+      .map((group) => group.id)
+      .sort(),
+    groups.map((group) => group.id).sort(),
+  );
+  assert.deepEqual(
+    partitionJavascript(groups, 1)[0],
+    groups.toSorted((a, b) => b.weight - a.weight || a.id.localeCompare(b.id)),
   );
 });
 
@@ -835,12 +925,21 @@ test("Rust time refresh records per-test medians and estimates the remaining wor
   assert.throws(() => recordedRustTimes([]), /No passed/u);
 });
 
+function adaptTimingFixture(jobs, recordedJsShards) {
+  const worker = jobs.find((job) => job.name === "JS worker 4");
+  const extraWorkers = Array.from({ length: JS_SHARDS - recordedJsShards }, (_, index) => ({
+    ...worker,
+    name: `JS worker ${recordedJsShards + index}`,
+  }));
+  const active = new Set(Object.values(CLOUD_JOB_GRAPH).flatMap((node) => node.names));
+  return [...jobs, ...extraWorkers].filter((job) => active.has(job.name));
+}
+
 function passingCloudJobs() {
   const { jobs } = JSON.parse(
     readFileSync(new URL("./fixtures/passing-cloud-jobs.json", import.meta.url), "utf8"),
   );
-  const active = new Set(Object.values(CLOUD_JOB_GRAPH).flatMap((node) => node.names));
-  return jobs.filter((job) => active.has(job.name));
+  return adaptTimingFixture(jobs, 12);
 }
 
 const apiEnv = {
@@ -925,8 +1024,7 @@ test("run 43478162335 adapted to the current graph retains its span", () => {
   const { jobs } = JSON.parse(
     readFileSync(new URL("./fixtures/folded-passing-run.json", import.meta.url), "utf8"),
   );
-  const active = new Set(Object.values(CLOUD_JOB_GRAPH).flatMap((node) => node.names));
-  const filtered = jobs.filter((job) => active.has(job.name));
+  const filtered = adaptTimingFixture(jobs, 13);
   for (const [scope, seconds] of [
     ["js", 280],
     ["rust", 432],
@@ -1865,9 +1963,7 @@ test("delayed job creation in run 43235841741 is unmeasured", async (t) => {
   );
   const origin = Date.parse(fixture.origin),
     commit = fixture.headSha;
-  const active = new Set(Object.values(CLOUD_JOB_GRAPH).flatMap((node) => node.names));
-  const recorded = fixture.jobs.filter(([name]) => active.has(name));
-  const jobs = recorded.map(([name, created, started, completed]) => ({
+  const recorded = fixture.jobs.map(([name, created, started, completed]) => ({
     name,
     head_sha: commit,
     status: "completed",
@@ -1880,6 +1976,7 @@ test("delayed job creation in run 43235841741 is unmeasured", async (t) => {
       ]),
     ),
   }));
+  const jobs = adaptTimingFixture(recorded, 13);
   assert.ok(jobs.every((job) => Date.parse(job.started_at) - Date.parse(job.created_at) <= 30_000));
   t.mock.method(console, "log", () => {});
   const warn = t.mock.method(console, "warn", () => {});
