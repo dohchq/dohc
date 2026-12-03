@@ -133,7 +133,8 @@ export interface DatasetRoute {
     | "cancel-attempt"
     | "delete-preview"
     | "delete"
-    | "deletion-status";
+    | "deletion-status"
+    | "trace";
 }
 const headers = {
   "cache-control": "private, no-store",
@@ -445,6 +446,7 @@ export function createDatasetRoutes(
       "pending-attempts",
       "delete-preview",
       "deletion-status",
+      "trace",
     ].includes(route.action);
     if (request.method !== (read ? "GET" : "POST")) throw relayError("method_not_allowed");
     const query = new URL(request.url).searchParams;
@@ -462,7 +464,9 @@ export function createDatasetRoutes(
                   route.action === "pending-attempts" ||
                   route.action === "delete-preview"
                 ? ["after", "limit"]
-                : [];
+                : route.action === "trace"
+                  ? ["limit"]
+                  : [];
     if (
       [...query.keys()].some((key) => !allowedQuery.includes(key)) ||
       allowedQuery.some((key) => query.getAll(key).length > 1) ||
@@ -514,6 +518,10 @@ export function createDatasetRoutes(
         if (route.action === "list")
           return host.list(auth, { workspaceId: route.workspaceId, ...page, includeArchived });
         if (route.action === "describe") return host.describe(auth, { ...scope, includeArchived });
+        if (route.action === "trace") {
+          if (!owner) throw notFound();
+          return host.trace(auth, { ...scope, limit: page.limit });
+        }
         if (route.action === "deletion-status") {
           if (!storage.workspaceIsOwnedBy(scope.workspaceId, auth.userId)) throw notFound();
           return host.deletionStatus(auth, scope);

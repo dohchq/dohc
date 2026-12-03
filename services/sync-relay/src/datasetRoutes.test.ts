@@ -1317,6 +1317,49 @@ it("creates and manages one dataset through authenticated routes and the public 
   expect((await f.http(publicPath, body, f.publicHeaders)).status).toBe(404);
 });
 
+it("shows a Collection's trace, with a link app's refusal, to its owner alone and without its values", async () => {
+  const f = await httpFixture();
+  await f.activate();
+  const publicationId = f.publish(),
+    publicPath = `link/app-publications/${publicationId}/backend/invoke`;
+  await f.http(`${f.path}/binding`, { publicationId, enabled: true });
+  const body = { authorityRevision: 1, operation: "submit", idempotencyKey: "submission" };
+  expect(
+    (await f.http(publicPath, { ...body, input: { name: "Friend" } }, f.publicHeaders)).status,
+  ).toBe(200);
+  expect(
+    (await f.http(publicPath, { ...body, input: {}, idempotencyKey: "missing" }, f.publicHeaders))
+      .status,
+  ).toBe(409);
+  const response = await f.http(`${f.path}/trace?limit=2`);
+  expect(response.status).toBe(200);
+  const trace = await response.json();
+  expect(trace).toMatchObject({
+    limit: 2,
+    entries: [
+      { operation: "submit", callerKind: "link", status: "refused", refusalCode: "missing_name" },
+      { operation: "submit", callerKind: "link", status: "ok", refusalCode: null },
+    ],
+  });
+  expect(JSON.stringify(trace)).not.toMatch(/Friend|submission/);
+  f.storage.tx(() =>
+    f.storage.db
+      .prepare(`INSERT INTO sync_relay_share_grants(grant_id,share_id,principal_kind,principal_user_id,principal_email,access,generation,status,created_at_ms,revoked_at_ms,parent_grant_id)
+    VALUES('owner-grant','s','user','owner',NULL,'view',1,'active',1,NULL,NULL)`)
+      .run(),
+  );
+  for (const headers of <Record<string, string>[]>[
+    { authorization: "Bearer helper" },
+    { authorization: "Bearer stranger" },
+    { "x-dohc-dataset-grant": "owner-grant" },
+    f.publicHeaders,
+  ])
+    expect((await f.http(`${f.path}/trace`, undefined, headers)).status).toBe(404);
+  for (const query of ["limit=0", "limit=201", "after=x", "limit=1&limit=2"])
+    expect((await f.http(`${f.path}/trace?${query}`)).status).toBe(400);
+  expect((await f.http(`${f.path}/trace`, {})).status).toBe(405);
+});
+
 it("archives and restores a dataset with its rows, app bindings, and retry receipts intact", async () => {
   const f = await httpFixture();
   await f.activate();

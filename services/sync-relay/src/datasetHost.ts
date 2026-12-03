@@ -1927,6 +1927,7 @@ export async function createRelayDatasetHost(options: RelayDatasetHostOptions) {
       deletePreview: host.deletePreview,
       deleteDataset: host.deleteDataset,
       deletionStatus: host.deletionStatus,
+      trace: host.trace,
       pendingAttempts: host.pendingAttempts,
       reconcileAttempt: host.reconcileAttempt,
       cancelAttempt: host.cancelAttempt,

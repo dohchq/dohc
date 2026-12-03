@@ -189,7 +189,8 @@ export async function createOwnerDatasetCopy(
     ...replicaOptions
   } = options;
   const replica = await createDatasetReplica(replicaOptions);
-  const traces = createDatasetTraceBuffer();
+  const writes = createDatasetTraceBuffer(),
+    reads = createDatasetTraceBuffer();
   // The replica removes a leftover work- folder when it opens, so an update's spool never outlives a crash.
   const replicaRoot = resolve(options.directory);
   let denied = false,
@@ -592,7 +593,7 @@ export async function createOwnerDatasetCopy(
             result = await remote.invoke({ ...input, after });
           } catch (error) {
             authorize(signal);
-            traces.record(options.scope.datasetId, traceFailure(opName, "owner", started, error));
+            writes.record(options.scope.datasetId, traceFailure(opName, "owner", started, error));
             if (neverSent(error)) {
               unreachableNow();
               throw offline(host);
@@ -613,7 +614,7 @@ export async function createOwnerDatasetCopy(
           } else reachable = true;
           authorize(signal);
           const { catchUp, ...committed } = result;
-          traces.record(
+          writes.record(
             options.scope.datasetId,
             traceSuccess(opName, "owner", started, committed.revision),
           );
@@ -736,14 +737,14 @@ export async function createOwnerDatasetCopy(
           try {
             result = await replica.read(input);
           } catch (error) {
-            traces.record(
+            reads.record(
               options.scope.datasetId,
               traceFailure(operation.name, "owner", started, error),
             );
             throw error;
           }
           authorize(signal);
-          traces.record(
+          reads.record(
             options.scope.datasetId,
             traceSuccess(operation.name, "owner", started, result.revision, result.metrics),
           );
@@ -778,7 +779,22 @@ export async function createOwnerDatasetCopy(
           const limit = input.limit ?? 50;
           if (!Number.isSafeInteger(limit) || limit < 1 || limit > DATASET_TRACE_CAPACITY)
             throw Error(`Choose a trace limit from 1 to ${DATASET_TRACE_CAPACITY}.`);
-          return { entries: traces.list(options.scope.datasetId, limit), limit };
+          const local = () => writes.list(options.scope.datasetId, limit);
+          const recorded =
+            remote.trace && !signedOut
+              ? await remote.trace(input).then(
+                  (page) => page.entries,
+                  (error: unknown) => {
+                    if (error instanceof TypeError) return local();
+                    throw error;
+                  },
+                )
+              : local();
+          authorize(signal);
+          const entries = [...recorded, ...reads.list(options.scope.datasetId, limit)]
+            .sort((a, b) => b.atMs - a.atMs)
+            .slice(0, limit);
+          return { entries, limit };
         },
       };
     },
