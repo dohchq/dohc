@@ -309,6 +309,10 @@ test("@two-client a member builds, approves, opens, and shares a Personal app on
     // --- Ana can share it only once the owner lets members share apps -------
     const share = dialog.getByRole("button", { name: "Share", exact: true });
     await share.click();
+    await expect(dialog.getByRole("heading", { name: "Share trip-board" })).toBeVisible();
+    await expect(dialog.getByTestId("app-access")).toContainText("Trips");
+    await dialog.screenshot({ path: shot("share-review-light") });
+    await share.click();
     await expect(dialog.getByRole("alert")).toContainText(
       "Members can't share apps in this workspace",
     );

@@ -425,7 +425,7 @@ describe("the Sharing view's two lists", () => {
       within(rows.find((row) => row.dataset.shareId === shareId)!).queryByTestId("sharing-row-note")
         ?.textContent ?? null;
     expect(note("share-1")).toBe(
-      "This note has not been sent yet. Leave it or close its tab to send it.",
+      "This note has not been sent yet. It is sent when you next edit it or leave it.",
     );
     expect(note("share-2")).toBeNull();
     // An ended share has no link left to show the note.

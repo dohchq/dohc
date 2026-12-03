@@ -109,3 +109,99 @@ it("opens the folder, reviews an app's access and likely secrets, approves it, a
   );
   expect(requests.map((request) => request.action)).not.toContain("cancel");
 });
+
+it("shows what a Personal app reaches before sharing it, and shares only what the person saw", async () => {
+  let reach = [capability];
+  const requests: OwnerAppPublicationRequest[] = [];
+  const publishOwnerApp = vi.fn(async (request: OwnerAppPublicationRequest) => {
+    requests.push(request);
+    switch (request.action) {
+      case "personalFolder":
+        return {
+          kind: "personalFolder",
+          path: "/state/personal-apps/w",
+          apps: [{ appRoot: "trip" }],
+        };
+      case "listLocal":
+        return { kind: "localListed", publications: [] };
+      case "prepareLocal":
+        return {
+          kind: "prepared",
+          approvalId: `00000000-0000-4000-8000-00000000000${requests.length % 10}`,
+          candidateDigest: hash("e"),
+          appRoot: "trip",
+          versionId: "main",
+          sourceRevision: hash("d"),
+          sourcePaths: ["trip/main.ts"],
+          likelySecrets: [],
+          capabilities: reach,
+          externalNetwork: false,
+          local: true,
+        };
+      case "cancel":
+        return { kind: "cancelled" };
+      default:
+        throw new Error(`Unexpected ${request.action}`);
+    }
+  });
+  const memberAppShare = vi.fn(async () => ({ publicationId: hash("c"), slug: "trip" }));
+  vi.stubGlobal("dohcDesktop", { publishOwnerApp, memberAppShare });
+  const user = userEvent.setup();
+  render(<PersonalAppsDialog workspaceId="w" onClose={vi.fn()} reportError={vi.fn()} />);
+
+  await user.click(await screen.findByRole("button", { name: "Share" }));
+  expect(await screen.findByRole("heading", { name: "Share trip" })).toBeTruthy();
+  expect(screen.getByTestId("app-access").textContent).toContain("Trips");
+  expect(memberAppShare).not.toHaveBeenCalled();
+  await user.click(screen.getByRole("button", { name: "Cancel" }));
+  expect(await screen.findByRole("heading", { name: "Personal apps" })).toBeTruthy();
+  expect(memberAppShare).not.toHaveBeenCalled();
+
+  await user.click(screen.getByRole("button", { name: "Share" }));
+  await screen.findByRole("heading", { name: "Share trip" });
+  reach = [{ ...capability, name: "Expenses" }];
+  await user.click(screen.getByRole("button", { name: "Share" }));
+  expect((await screen.findByRole("alert")).textContent).toBe(
+    "This app changed. Check what it reaches again.",
+  );
+  expect(screen.getByTestId("app-access").textContent).toContain("Expenses");
+  expect(memberAppShare).not.toHaveBeenCalled();
+
+  await user.click(screen.getByRole("button", { name: "Share" }));
+  expect(
+    (
+      await screen.findByText(
+        "Shared trip with the workspace's members. They allow it in their browser.",
+      )
+    ).className,
+  ).toContain("text-muted");
+  expect(memberAppShare).toHaveBeenCalledExactlyOnceWith({ workspaceId: "w", personalApp: "trip" });
+  const prepared = requests.filter((request) => request.action === "prepareLocal").length;
+  const cancelled = requests.filter((request) => request.action === "cancel").length;
+  expect(prepared).toBe(4);
+  expect(cancelled).toBe(prepared);
+});
+
+it.each(["share", "approve"])("closes while an app named %s is being prepared", async (appRoot) => {
+  const publishOwnerApp = vi.fn(async (request: OwnerAppPublicationRequest) => {
+    switch (request.action) {
+      case "personalFolder":
+        return { kind: "personalFolder", path: "/state/personal-apps/w", apps: [{ appRoot }] };
+      case "listLocal":
+        return { kind: "localListed", publications: [] };
+      case "prepareLocal":
+        return new Promise<never>(() => {});
+      default:
+        throw new Error(`Unexpected ${request.action}`);
+    }
+  });
+  vi.stubGlobal("dohcDesktop", { publishOwnerApp });
+  const user = userEvent.setup();
+  const onClose = vi.fn();
+  render(<PersonalAppsDialog workspaceId="w" onClose={onClose} reportError={vi.fn()} />);
+
+  await user.click(await screen.findByRole("button", { name: "Review" }));
+  expect(screen.getByRole("button", { name: "Preparing…" })).toBeTruthy();
+  await user.click(screen.getByRole("button", { name: "Close" }));
+  expect(onClose).toHaveBeenCalledOnce();
+});

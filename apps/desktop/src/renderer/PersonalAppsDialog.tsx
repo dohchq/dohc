@@ -18,6 +18,7 @@ import {
 import { PendingState } from "./ui/PendingState";
 
 type Prepared = Extract<OwnerAppPublicationResult, { kind: "prepared" }>;
+type Review = Prepared & { share?: true };
 type Row = {
   appRoot: string;
   approved: { publicationId: string; authorityRevision: number } | null;
@@ -36,21 +37,34 @@ export function PersonalAppsDialog(props: {
   const [reload, setReload] = useState(0);
   const [busy, setBusy] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [review, setReview] = useState<Prepared | null>(null);
+  const [review, setReview] = useState<Review | null>(null);
   const [shared, setShared] = useState<string | null>(null);
-  const reviewing = useRef<Prepared | null>(null);
+  const reviewing = useRef<Review | null>(null);
   const alive = useRef(true);
   const titleId = useId(),
     errorId = useId();
   reviewing.current = review;
   const changed = () => setReload((value) => value + 1);
 
-  const cancel = (prepared: Prepared | null) => {
-    if (prepared)
+  const cancel = (prepared: Review | null) => {
+    if (prepared && !prepared.share)
       void api
         .publishOwnerApp({ action: "cancel", workspaceId, approvalId: prepared.approvalId })
         .catch(() => undefined);
   };
+  const prepare = async (appRoot: string) => {
+    const prepared = await api.publishOwnerApp({ action: "prepareLocal", workspaceId, appRoot });
+    if (prepared.kind !== "prepared")
+      throw new Error("dohc could not read what this app can reach.");
+    return prepared;
+  };
+  const prepareShare = async (appRoot: string): Promise<Review> => {
+    const prepared = await prepare(appRoot);
+    cancel(prepared);
+    return { ...prepared, share: true };
+  };
+  const reach = (prepared: Prepared) =>
+    JSON.stringify([prepared.capabilities, prepared.likelySecrets]);
   useEffect(() => {
     alive.current = true;
     return () => {
@@ -102,10 +116,11 @@ export function PersonalAppsDialog(props: {
     setReview(null);
     props.onClose();
   };
+  const confirming = busy === "approve" || busy === "share";
 
   return (
     <Overlay
-      onClose={busy === "approve" ? undefined : close}
+      onClose={confirming ? undefined : close}
       panelProps={{
         role: "dialog",
         "aria-modal": true,
@@ -116,19 +131,19 @@ export function PersonalAppsDialog(props: {
       <div className="dohc-elevated flex w-130 max-w-[90vw] flex-col gap-4 rounded-xl border border-line bg-panel p-5">
         <div className="flex items-center justify-between gap-2">
           <h2 id={titleId} className="m-0 truncate text-base font-semibold text-ink">
-            {review ? `Approve ${review.appRoot}` : "Personal apps"}
+            {review ? `${review.share ? "Share" : "Approve"} ${review.appRoot}` : "Personal apps"}
           </h2>
-          <IconButton
-            aria-label="Close"
-            title="Close"
-            disabled={busy === "approve"}
-            onClick={close}
-          >
+          <IconButton aria-label="Close" title="Close" disabled={confirming} onClick={close}>
             <X size={14} aria-hidden />
           </IconButton>
         </div>
         {review ? (
           <>
+            {review.share ? (
+              <p className="m-0 text-[13px] text-muted">
+                The workspace's members get this app. They allow it in their browser before it runs.
+              </p>
+            ) : null}
             {review.likelySecrets.length > 0 ? (
               <LikelySecretsWarning secrets={review.likelySecrets} />
             ) : null}
@@ -181,18 +196,15 @@ export function PersonalAppsDialog(props: {
                       onClick={() =>
                         void run(
                           `share:${row.appRoot}`,
-                          `dohc could not share ${row.appRoot}.`,
+                          `dohc could not prepare ${row.appRoot}.`,
                           async () => {
-                            const result = await api.memberAppShare({
-                              workspaceId,
-                              personalApp: row.appRoot,
-                            });
-                            if (alive.current) setShared(result.slug);
+                            const prepared = await prepareShare(row.appRoot);
+                            if (alive.current) setReview(prepared);
                           },
                         )
                       }
                     >
-                      {busy === `share:${row.appRoot}` ? "Sharing…" : "Share"}
+                      {busy === `share:${row.appRoot}` ? "Preparing…" : "Share"}
                     </SecondaryButton>
                     {row.approved ? (
                       <>
@@ -201,7 +213,7 @@ export function PersonalAppsDialog(props: {
                           disabled={busy !== null}
                           onClick={() =>
                             void run(
-                              row.appRoot,
+                              `app:${row.appRoot}`,
                               `dohc could not remove ${row.appRoot}'s approval.`,
                               async () => {
                                 await api.publishOwnerApp({
@@ -221,13 +233,16 @@ export function PersonalAppsDialog(props: {
                           size="compact"
                           disabled={busy !== null}
                           onClick={() =>
-                            void run(row.appRoot, `dohc could not open ${row.appRoot}.`, () =>
-                              openLocalApp(
-                                api,
-                                workspaceId,
-                                row.approved!.publicationId,
-                                () => alive.current,
-                              ),
+                            void run(
+                              `app:${row.appRoot}`,
+                              `dohc could not open ${row.appRoot}.`,
+                              () =>
+                                openLocalApp(
+                                  api,
+                                  workspaceId,
+                                  row.approved!.publicationId,
+                                  () => alive.current,
+                                ),
                             )
                           }
                         >
@@ -240,23 +255,17 @@ export function PersonalAppsDialog(props: {
                         disabled={busy !== null}
                         onClick={() =>
                           void run(
-                            row.appRoot,
+                            `app:${row.appRoot}`,
                             `dohc could not prepare ${row.appRoot}.`,
                             async () => {
-                              const prepared = await api.publishOwnerApp({
-                                action: "prepareLocal",
-                                workspaceId,
-                                appRoot: row.appRoot,
-                              });
-                              if (prepared.kind !== "prepared")
-                                throw new Error("dohc could not read what this app can reach.");
+                              const prepared = await prepare(row.appRoot);
                               if (alive.current) setReview(prepared);
                               else cancel(prepared);
                             },
                           )
                         }
                       >
-                        {busy === row.appRoot ? "Preparing…" : "Review"}
+                        {busy === `app:${row.appRoot}` ? "Preparing…" : "Review"}
                       </SecondaryButton>
                     )}
                   </li>
@@ -268,7 +277,7 @@ export function PersonalAppsDialog(props: {
           </>
         )}
         {shared ? (
-          <p role="status" className="m-0 text-[13px] text-success">
+          <p role="status" className="m-0 text-[13px] text-muted">
             Shared {shared} with the workspace's members. They allow it in their browser.
           </p>
         ) : null}
@@ -276,7 +285,7 @@ export function PersonalAppsDialog(props: {
         {review ? (
           <div className="flex justify-end gap-2">
             <SecondaryButton
-              disabled={busy === "approve"}
+              disabled={confirming}
               onClick={() => {
                 cancel(review);
                 setReview(null);
@@ -285,23 +294,47 @@ export function PersonalAppsDialog(props: {
             >
               Cancel
             </SecondaryButton>
-            <PrimaryButton
-              disabled={busy === "approve"}
-              onClick={() =>
-                void run("approve", `dohc could not approve ${review.appRoot}.`, async () => {
-                  await api.publishOwnerApp({
-                    action: "approve",
-                    workspaceId,
-                    approvalId: review.approvalId,
-                    candidateDigest: review.candidateDigest,
-                  });
-                  setReview(null);
-                  changed();
-                })
-              }
-            >
-              {busy === "approve" ? "Approving…" : "Approve"}
-            </PrimaryButton>
+            {review.share ? (
+              <PrimaryButton
+                disabled={confirming}
+                onClick={() =>
+                  void run("share", `dohc could not share ${review.appRoot}.`, async () => {
+                    const again = await prepareShare(review.appRoot);
+                    if (reach(again) !== reach(review)) {
+                      if (alive.current) setReview(again);
+                      throw new Error("This app changed. Check what it reaches again.");
+                    }
+                    const result = await api.memberAppShare({
+                      workspaceId,
+                      personalApp: review.appRoot,
+                    });
+                    if (!alive.current) return;
+                    setReview(null);
+                    setShared(result.slug);
+                  })
+                }
+              >
+                {busy === "share" ? "Sharing…" : "Share"}
+              </PrimaryButton>
+            ) : (
+              <PrimaryButton
+                disabled={confirming}
+                onClick={() =>
+                  void run("approve", `dohc could not approve ${review.appRoot}.`, async () => {
+                    await api.publishOwnerApp({
+                      action: "approve",
+                      workspaceId,
+                      approvalId: review.approvalId,
+                      candidateDigest: review.candidateDigest,
+                    });
+                    setReview(null);
+                    changed();
+                  })
+                }
+              >
+                {busy === "approve" ? "Approving…" : "Approve"}
+              </PrimaryButton>
+            )}
           </div>
         ) : null}
       </div>

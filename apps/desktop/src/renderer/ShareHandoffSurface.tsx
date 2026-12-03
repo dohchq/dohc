@@ -2,16 +2,18 @@ import type { RelayShareReceivedRow } from "../ipc/bridgeContract";
 import { useMouseBackButton } from "./useMouseBackButton";
 import { useRequestSequence } from "./useRequestSequence";
 import { ArrowLeft } from "lucide-react";
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useId, useRef, useState, type ReactNode } from "react";
 import type { ShareHandoffStatus } from "../ipc/bridgeContract";
 import { bridge } from "./bridge";
 import { CloudLogin } from "./CloudLogin";
 import type { Workspace } from "./DesktopWorkspaceShell";
+import { ipcErrorMessage } from "./ipcError";
 import { OpenSharedView, shareLevel, type MountedShare } from "./OpenSharedView";
 import type { ConnectionNoticeHost } from "./shell/connectionNotices";
 import { CopyButton } from "./ui/CopyButton";
-import { IconButton, PrimaryButton, SecondaryButton } from "./ui/controls";
+import { FieldError, IconButton, PrimaryButton, SecondaryButton } from "./ui/controls";
 import { inputCount } from "./ui/inputCount";
+import { PendingState } from "./ui/PendingState";
 
 const REFUSED_COPY =
   "dohc could not open this share link. It may have expired or already been used. Go back to the share page in your browser and choose Open in dohc again.";
@@ -71,6 +73,14 @@ function HandoffCard(props: { title: string; onBack?: () => void; children?: Rea
   );
 }
 
+function OpeningCard(props: { onBack: () => void }) {
+  return (
+    <HandoffCard title="Opening share…" onBack={props.onBack}>
+      <PendingState label="Waiting for the server…" />
+    </HandoffCard>
+  );
+}
+
 export function ShareHandoffSurface(
   props: {
     status: ShareHandoffStatus;
@@ -97,6 +107,18 @@ export function ShareHandoffSurface(
     kind: "idle",
   });
   const lookupRequest = useRequestSequence();
+  const errorId = useId();
+  const [failedCall, setFailedCall] = useState<{ key: string; message: string } | null>(null);
+  const statusKey =
+    props.status.status === "idle" ? "idle" : `${props.status.status}:${props.status.statusId}`;
+  const callError = failedCall?.key === statusKey ? failedCall.message : null;
+  const call = (send: () => Promise<unknown>) => {
+    const key = statusKey;
+    setFailedCall(null);
+    void send().catch((error: unknown) =>
+      setFailedCall({ key, message: ipcErrorMessage(error, "dohc could not open this share.") }),
+    );
+  };
   // The acceptance card has no Back control; Cancel is its way out, so the
   // mouse's back button follows Cancel there.
   useMouseBackButton(props.status.status === "waiting-for-acceptance" ? props.onBack : undefined);
@@ -180,6 +202,7 @@ export function ShareHandoffSurface(
           <p className="m-0">Signed in as {acceptanceStatus.email}.</p>
           <p className="m-0">Opening this share shows that email to the person who shared it.</p>
         </div>
+        {callError ? <FieldError id={errorId}>{callError}</FieldError> : null}
         <div className="flex items-center justify-end gap-2">
           <SecondaryButton type="button" onClick={props.onBack}>
             Cancel
@@ -187,9 +210,7 @@ export function ShareHandoffSurface(
           <PrimaryButton
             type="button"
             onClick={() =>
-              void bridge()
-                .acceptShareHandoff({ statusId: acceptanceStatus.statusId })
-                .catch(() => undefined)
+              call(() => bridge().acceptShareHandoff({ statusId: acceptanceStatus.statusId }))
             }
           >
             Open share
@@ -200,7 +221,7 @@ export function ShareHandoffSurface(
   }
 
   if (props.status.status === "redeeming") {
-    return <HandoffCard title="Opening share…" onBack={props.onBack} />;
+    return <OpeningCard onBack={props.onBack} />;
   }
 
   if (props.status.status === "failed-wrong-server") {
@@ -217,9 +238,12 @@ export function ShareHandoffSurface(
   if (props.status.status === "failed-refused") {
     return (
       <HandoffCard title="Open a share" onBack={props.onBack}>
-        <p role="alert" className="m-0 text-xs leading-relaxed text-danger">
-          {REFUSED_COPY}
-        </p>
+        <div className="flex items-start gap-2">
+          <p role="alert" className="m-0 min-w-0 flex-1 text-xs leading-relaxed text-danger">
+            {REFUSED_COPY}
+          </p>
+          <CopyButton label="Copy" pinName iconOnly getText={() => REFUSED_COPY} />
+        </div>
       </HandoffCard>
     );
   }
@@ -228,16 +252,9 @@ export function ShareHandoffSurface(
     return (
       <HandoffCard title="Open a share" onBack={props.onBack}>
         <p role="alert" className="m-0 text-xs leading-relaxed text-danger">
-          {props.status.status === "failed-busy" ? BUSY_COPY : NETWORK_COPY}
+          {callError ?? (props.status.status === "failed-busy" ? BUSY_COPY : NETWORK_COPY)}
         </p>
-        <SecondaryButton
-          type="button"
-          onClick={() =>
-            void bridge()
-              .retryShareHandoff()
-              .catch(() => undefined)
-          }
-        >
+        <SecondaryButton type="button" onClick={() => call(() => bridge().retryShareHandoff())}>
           Try again
         </SecondaryButton>
       </HandoffCard>
@@ -330,5 +347,5 @@ export function ShareHandoffSurface(
     );
   }
 
-  return <HandoffCard title="Opening share…" onBack={props.onBack} />;
+  return <OpeningCard onBack={props.onBack} />;
 }
