@@ -241,6 +241,48 @@ async function fixture(overrides: Partial<DatasetHostOptions<Context>> = {}) {
   return { host, db, journal, supervisor, activate, invoke, binding, transaction };
 }
 
+it("restores automation and owner History after editing and re-exporting a restored Collection", async () => {
+  const source = await fixture({
+    resolveAuthority(context) {
+      return context === "owner"
+        ? { principalKey: "owner", caller: { kind: "owner", userId: "owner" } }
+        : {
+            principalKey: "automation",
+            caller: { kind: "automation", automationId: "collection:orders#stamp" },
+            chainDepth: 1,
+          };
+    },
+  });
+  async function restore(host: typeof source.host) {
+    const archive = await host.exportRecovery("owner", scope);
+    try {
+      const target = await fixture();
+      const transfer = {
+        ...scope,
+        transferId: "backup",
+        manifestSha256: recoveryManifestSha256(archive.manifest, {
+          maxTotalBytes: 16 * 1024 * 1024,
+        }),
+        sourceCursor: archive.manifest.cursor,
+      };
+      await target.host.importRecovery("owner", { ...transfer, stream: archive.stream() });
+      await target.host.claimRecovery("owner", { ...transfer, oldHostStopped: true });
+      return target;
+    } finally {
+      await archive.dispose();
+    }
+  }
+  await source.activate();
+  await source.invoke("helper", id(6), { value: "Created by automation" });
+  const restored = await restore(source.host);
+  await restored.invoke("owner", id(6), { value: "Created after restore" });
+  const copied = await restore(restored.host);
+  expect(copied.host.history("owner", scope).entries).toMatchObject([
+    { by: { kind: "person", name: "Owner · From recovery file" } },
+    { automation: { depth: 1, name: "From recovery file · stamp" } },
+  ]);
+});
+
 it("commits an owner bulk import and restores its receipts and 10,000 journal lines", async () => {
   const f = await fixture();
   const bulkDefinition = {

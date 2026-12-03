@@ -265,7 +265,7 @@ async function validateRecovery(
   const maxRecords = recoveryInteger(options.maxRecords ?? 1_000_000, 1),
     maxEvent = recoveryInteger(options.maxEventBytes ?? 16 * CHUNK, 1, 128 * CHUNK);
   let count = 0,
-    authorCount = 0,
+    authorCounts = { roles: 0, automations: 0 },
     frameCount = 0,
     attemptBytes = 0,
     catalog: RecoveryCatalog | undefined,
@@ -321,7 +321,8 @@ async function validateRecovery(
   async function addJournal(record: RecoveryJournalRecord, blob: RecoveryBlob) {
     authorize();
     const c = record.cursor;
-    if (record.author && ++authorCount > 2 * DATASET_AUTOMATION_ATTRIBUTED_REVISIONS)
+    const authorType = record.author && ("role" in record.author ? "roles" : "automations");
+    if (authorType && ++authorCounts[authorType] > DATASET_AUTOMATION_ATTRIBUTED_REVISIONS)
       fail("too many retained authors.");
     if (
       ++count > maxRecords ||
