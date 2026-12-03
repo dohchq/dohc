@@ -131,4 +131,5 @@ it("tells the owner a Stop waits for History on a note whose History is behind, 
   expect(liveStopMessage(refusal)).toBe(LIVE_STOP_HISTORY_HELD);
   expect(liveStopAction(refusal)).toBe("retry");
   expect(readLiveStopRefusal(liveStopError(refusal))).toEqual(refusal);
+  expect(liveStopRefusalForRow(refusal, { canResume: false })).toEqual(refusal);
 });

@@ -604,8 +604,10 @@ it("keeps a held History save outstanding without failing the push, and remember
       sharingDeclined: [],
       ownerAdmissionPending: [held],
     });
+    expect(f.driver.pushed).toBe(false);
     expect(await f.driver.push()).toEqual({ pushed: 0, hasMore: true, sharingDeclined: [] });
     expect(f.driver.pushedAll).toBe(false);
+    expect(f.driver.pushed).toBe(true);
     expect(f.driver.historyHeld).toEqual({
       objectId: "doc",
       since: 1_000,

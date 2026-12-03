@@ -3795,9 +3795,10 @@ export async function startServiceLiveHost(options: {
            * it drains the document within its budgets, then prepares that
            * activation for this connection. `waiting` while edits or a Try again
            * remain, or once this connection ends before the fence, with nothing
-           * blocked or fenced. `waiting` too while its History save is held: its
-           * retirement would wait for that save, and only live edits let it through
-           * (#4988). With no activation to retire, as
+           * blocked or fenced. `waiting` too while its History save is held, or
+           * before this replica's first push says whether it is: its retirement
+           * would wait for that save, and only live edits let it through (#4988).
+           * With no activation to retire, as
            * after a first Stop, or none this host holds, `fence` runs unprepared,
            * and the relay refuses an activation that needs a preparation. The block
            * ends unless the fence recorded that activation's retirement.
@@ -3816,7 +3817,9 @@ export async function startServiceLiveHost(options: {
             // Nothing to retire needs no registration: a host that hasn't hosted a note yet has none.
             if (!candidate) return fence();
             check();
-            if (attached?.hosted.historyHeld?.objectId === document.objectId) return "waiting";
+            const hosted = attached?.hosted;
+            if (hosted && (!hosted.pushed || hosted.historyHeld?.objectId === document.objectId))
+              return "waiting";
             if (!attached || hostedKey(document) === undefined || !driver) {
               return stopWithoutSessionHost(
                 document,

@@ -1421,13 +1421,13 @@ it("waits to stop a hosted document until its pending edit is delivered, then re
 });
 
 // Proves: Stop has the note's live room save every edit it took before it retires, and waits,
-// fencing nothing, while the room can't save them yet.
+// fencing nothing, while the room can't save them yet. A Stop that waits keeps the room open while the note is hosted.
 it("saves a live room's taken edits before Stop retires the note", async () => {
   const notes: unknown[] = [];
   let saved = false;
   const rooms: Pick<LiveRooms, "saveFirst"> = {
-    async saveFirst(note, then) {
-      notes.push(note);
+    async saveFirst(note, then, _signal, options) {
+      notes.push({ ...note, ...options });
       if (!saved) throw new LiveRoomUnsavedError();
       return then();
     },
@@ -1451,8 +1451,8 @@ it("saves a live room's taken edits before Stop retires the note", async () => {
   expect(await (await stop()).json()).toMatchObject({ ok: true, status: "retired" });
   expect(f.storage.serviceHostDocumentEnabled(enrolled)).toBe(false);
   expect(notes).toEqual([
-    { workspaceId: scope.workspaceId, objectId: binding.objectId },
-    { workspaceId: scope.workspaceId, objectId: binding.objectId },
+    { workspaceId: scope.workspaceId, objectId: binding.objectId, whileHosted: true },
+    { workspaceId: scope.workspaceId, objectId: binding.objectId, whileHosted: true },
   ]);
 });
 

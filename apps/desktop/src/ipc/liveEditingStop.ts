@@ -54,7 +54,8 @@ export function liveStopRefusalForRow(
   refusal: LiveStopRefusal,
   row?: LiveStopRow,
 ): LiveStopRefusal {
-  if (refusal.code !== "edits-pending" || row === undefined) return refusal;
+  if (refusal.code !== "edits-pending" || row === undefined || refusal.pending === "history-held")
+    return refusal;
   const { resume: _resume, pending: _pending, ...base } = refusal;
   return {
     ...base,

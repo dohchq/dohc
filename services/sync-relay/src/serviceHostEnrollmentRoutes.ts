@@ -878,7 +878,9 @@ export function createServiceHostEnrollmentRoutes(options: {
         const rooms = objectId === undefined ? undefined : options.rooms?.();
         const row = rooms
           ? await rooms
-              .saveFirst({ workspaceId, objectId: objectId! }, stop, request.signal)
+              .saveFirst({ workspaceId, objectId: objectId! }, stop, request.signal, {
+                whileHosted: true,
+              })
               .catch((error: unknown) => {
                 if (error instanceof LiveRoomUnsavedError) return "waiting" as const;
                 throw error;
