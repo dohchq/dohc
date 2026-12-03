@@ -2632,7 +2632,7 @@ pub(super) fn ydoc_open_state_on_store(
     let seed = (content_kind != ContentKind::Scene && !lineage_existing)
         .then_some(head.as_ref())
         .flatten();
-    let seed_schema_version = if doc_cache.relay_vouches_format_two {
+    let seed_schema_version = if writes_new_notes_in_format_two(store, doc_cache, workspace_id)? {
         dohc_engine_collab::new_note_schema_version(content_kind)
     } else {
         1
@@ -4777,6 +4777,17 @@ fn materialized_seed_proof(
     Ok(on_disk.then_some(seed_source))
 }
 
+fn writes_new_notes_in_format_two(
+    store: &EngineStore,
+    cache: &WriterDocCache,
+    workspace_id: &str,
+) -> Result<bool, RuntimeError> {
+    if cache.relay_vouches_format_two {
+        return Ok(true);
+    }
+    Ok(store.read_with(|conn| dohc_engine_sync::workspace_is_local_only(conn, workspace_id))?)
+}
+
 struct OpenElsewhere<'a>(&'a HashSet<String>);
 
 impl dohc_engine_sync::LeaseProbe for OpenElsewhere<'_> {
@@ -4810,6 +4821,8 @@ pub(crate) fn convert_notes_on_store(
             &unchecked
         }
     };
+    let new_notes_in_format_two = writes_new_notes_in_format_two(store, cache, workspace_id)?
+        && dohc_engine_collab::new_note_schema_version(ContentKind::Richdoc) == 2;
     let pass = dohc_engine_sync::convert_notes_to_format_two(
         store,
         workspace_id,
@@ -4819,8 +4832,7 @@ pub(crate) fn convert_notes_on_store(
         here,
         &OpenElsewhere(elsewhere),
         &|store, key, path| materialized_seed_proof(store, key, path, root_dir),
-        cache.relay_vouches_format_two
-            && dohc_engine_collab::new_note_schema_version(ContentKind::Richdoc) == 2,
+        new_notes_in_format_two,
         &NoFaults,
         now_ms,
     );

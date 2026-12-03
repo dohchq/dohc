@@ -274,8 +274,9 @@ pub struct WriterDocCache {
     /// Not cached state: [`Self::clear`] leaves it too.
     retirement_preparations: crate::live_update_application::RetirementPreparations,
     /// Whether the workspace's relay said on its last log page that every
-    /// engine it serves reads format-2 notes. A new note is written in format
-    /// 2 only while it is set, and a reopened workspace starts without it.
+    /// engine it serves reads format-2 notes. A workspace a relay has taken
+    /// writes a new note in format 2 only while it is set, and a reopened
+    /// workspace starts without it.
     pub relay_vouches_format_two: bool,
 }
 

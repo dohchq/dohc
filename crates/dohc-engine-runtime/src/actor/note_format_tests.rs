@@ -69,6 +69,22 @@ fn settled_local_note(
     key
 }
 
+fn with_sync_identity(store: &mut EngineStore) {
+    with_sync_identity_claimed(store, None);
+}
+
+fn with_sync_identity_claimed(store: &mut EngineStore, claim_state: Option<&str>) {
+    store
+        .write_with(&NoFaults, |tx| {
+            tx.execute(
+                "INSERT OR REPLACE INTO sync_identity(workspace_id,origin_id,replication_epoch,stream_identity,created_at_ms,claim_state) VALUES('ws','local','epoch','stream',1,?1)",
+                [claim_state],
+            )
+            .map_err(StorageError::corrupt_public)
+        })
+        .unwrap();
+}
+
 #[test]
 fn converting_a_note_forgets_only_its_writer_cache_entry() {
     let scratch = ScratchDir::new().unwrap();
@@ -113,11 +129,99 @@ fn converting_a_note_forgets_only_its_writer_cache_entry() {
 }
 
 #[test]
-fn a_local_note_keeps_its_format_until_new_notes_here_are_written_in_format_two() {
+fn a_workspace_no_relay_has_taken_converts_its_notes_without_a_relay() {
     let scratch = ScratchDir::new().unwrap();
     let mut store = EngineStore::open(&scratch.path().join("engine.db"), 0).unwrap();
     let mut cache = WriterDocCache::new();
     let key = settled_local_note(&mut store, &mut cache, ("object-a", "a.md"), "A note.\n");
+    with_sync_identity_claimed(&mut store, Some("pending"));
+    let here = LeaseRegistry::new().scoped(scratch.path());
+    let pass = writing_new_notes_in_format_two_here(|| {
+        reading_body_sequence_here(|| {
+            convert_notes_on_store(
+                &mut store,
+                &mut cache,
+                "ws",
+                None,
+                None,
+                10,
+                &here,
+                None,
+                scratch.path(),
+                21,
+            )
+        })
+    })
+    .unwrap();
+    assert_eq!(pass.converted, vec![key]);
+    assert_eq!(pass.skipped, Vec::new());
+    let reopened = writing_new_notes_in_format_two_here(|| {
+        reading_body_sequence_here(|| {
+            ydoc_open_state_on_store(
+                &mut store,
+                &mut cache,
+                "ws",
+                30,
+                true,
+                None,
+                "main",
+                "a.md",
+                Some(ContentKind::Richdoc),
+                true,
+                &crate::CancellationToken::new(),
+            )
+            .unwrap()
+        })
+    });
+    assert_eq!(reopened.seed_schema_version, 2);
+    assert_eq!(reopened.seed_content.as_deref(), Some("A note.\n"));
+}
+
+#[test]
+fn a_local_note_too_large_for_format_two_stays_in_format_one_with_its_text() {
+    let scratch = ScratchDir::new().unwrap();
+    let mut store = EngineStore::open(&scratch.path().join("engine.db"), 0).unwrap();
+    let mut cache = WriterDocCache::new();
+    let large = vec!["p"; 50_000].join("\n\n") + "\n";
+    let key = settled_local_note(&mut store, &mut cache, ("object-a", "a.md"), &large);
+    let here = LeaseRegistry::new().scoped(scratch.path());
+    let pass = writing_new_notes_in_format_two_here(|| {
+        reading_body_sequence_here(|| {
+            convert_notes_on_store(
+                &mut store,
+                &mut cache,
+                "ws",
+                None,
+                None,
+                10,
+                &here,
+                None,
+                scratch.path(),
+                21,
+            )
+        })
+    })
+    .unwrap();
+    assert_eq!(pass.converted, Vec::new());
+    let [(unfit, path, Some(over))] = pass.does_not_fit.as_slice() else {
+        panic!("{:?}", pass.does_not_fit);
+    };
+    assert_eq!((unfit, path.as_str()), (&key, "a.md"));
+    assert!(over.used > over.max, "{over:?}");
+    assert!(cache.contains_for_test(&key));
+    let doc = store
+        .read_with(|conn| dohc_engine_collab::load_doc_in(conn, &key))
+        .unwrap();
+    assert_eq!(doc.project(ContentKind::Richdoc).unwrap().content, large);
+}
+
+#[test]
+fn a_synced_note_keeps_its_format_until_its_relay_vouches_for_format_two() {
+    let scratch = ScratchDir::new().unwrap();
+    let mut store = EngineStore::open(&scratch.path().join("engine.db"), 0).unwrap();
+    let mut cache = WriterDocCache::new();
+    let key = settled_local_note(&mut store, &mut cache, ("object-a", "a.md"), "A note.\n");
+    with_sync_identity(&mut store);
     let here = LeaseRegistry::new().scoped(scratch.path());
     let mut convert = |cache: &mut WriterDocCache| {
         writing_new_notes_in_format_two_here(|| {
@@ -193,7 +297,7 @@ fn a_replicating_workspace_without_a_relay_check_is_refused() {
 }
 
 #[test]
-fn a_new_note_is_seeded_in_format_two_only_while_its_relay_vouches_for_it() {
+fn a_synced_note_is_seeded_in_format_two_only_while_its_relay_vouches_for_it() {
     let scratch = ScratchDir::new().unwrap();
     let mut store = EngineStore::open(&scratch.path().join("engine.db"), 0).unwrap();
     let mut versions = VersionedTextStore::new(&mut store);
@@ -219,11 +323,11 @@ fn a_new_note_is_seeded_in_format_two_only_while_its_relay_vouches_for_it() {
             &NoFaults,
         )
         .unwrap();
-    let mut seeded_in = |cache: &mut WriterDocCache| {
+    let seeded_in = |store: &mut EngineStore, cache: &mut WriterDocCache| {
         writing_new_notes_in_format_two_here(|| {
             reading_body_sequence_here(|| {
                 ydoc_open_state_on_store(
-                    &mut store,
+                    store,
                     cache,
                     "ws",
                     20,
@@ -241,12 +345,16 @@ fn a_new_note_is_seeded_in_format_two_only_while_its_relay_vouches_for_it() {
         })
     };
     let mut cache = WriterDocCache::new();
-    assert_eq!(seeded_in(&mut cache), 1);
+    assert_eq!(seeded_in(&mut store, &mut cache), 2);
+    with_sync_identity_claimed(&mut store, Some("pending"));
+    assert_eq!(seeded_in(&mut store, &mut cache), 2);
+    with_sync_identity(&mut store);
+    assert_eq!(seeded_in(&mut store, &mut cache), 1);
     cache.relay_vouches_format_two = true;
-    assert_eq!(seeded_in(&mut cache), 2);
-    assert_eq!(seeded_in(&mut WriterDocCache::new()), 1);
+    assert_eq!(seeded_in(&mut store, &mut cache), 2);
+    assert_eq!(seeded_in(&mut store, &mut WriterDocCache::new()), 1);
     cache.relay_vouches_format_two = false;
-    assert_eq!(seeded_in(&mut cache), 1);
+    assert_eq!(seeded_in(&mut store, &mut cache), 1);
 }
 
 #[test]
@@ -276,6 +384,7 @@ fn a_note_opened_before_capture_records_its_file_starts_in_the_format_a_recorded
             &NoFaults,
         )
         .unwrap();
+    with_sync_identity(&mut store);
     let mut first_state = |cache: &mut WriterDocCache, path: &str, kind: ContentKind| {
         writing_new_notes_in_format_two_here(|| {
             reading_body_sequence_here(|| {
