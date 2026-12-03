@@ -504,17 +504,26 @@
       <div class="download-grid reveal d1">
         <a class="download-card" data-download-card="windows-x64" href="https://github.com/dohchq/dohc/releases">
           <svg class="download-card-icon" aria-hidden="true"><use href="#os-windows"/></svg>
-          <strong>Windows</strong>
+          <span class="download-card-heading">
+            <strong>Windows</strong>
+            <span class="download-card-spec">x64 · unsigned</span>
+          </span>
           <span class="download-card-action">Download <svg viewBox="0 0 24 24" aria-hidden="true" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v12m0 0 5-5m-5 5-5-5M5 21h14"/></svg></span>
         </a>
         <a class="download-card" data-download-card="mac" href="https://github.com/dohchq/dohc/releases">
           <svg class="download-card-icon" aria-hidden="true"><use href="#os-apple"/></svg>
-          <strong>macOS</strong>
+          <span class="download-card-heading">
+            <strong>macOS</strong>
+            <span class="download-card-spec">Apple silicon · .dmg</span>
+          </span>
           <span class="download-card-action">Download <svg viewBox="0 0 24 24" aria-hidden="true" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v12m0 0 5-5m-5 5-5-5M5 21h14"/></svg></span>
         </a>
         <a class="download-card" data-download-card="linux-x64" href="https://github.com/dohchq/dohc/releases">
           <svg class="download-card-icon" aria-hidden="true"><use href="#os-linux"/></svg>
-          <strong>Linux .deb</strong>
+          <span class="download-card-heading">
+            <strong>Linux</strong>
+            <span class="download-card-spec">x64 · .deb</span>
+          </span>
           <span class="download-card-action">Download <svg viewBox="0 0 24 24" aria-hidden="true" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v12m0 0 5-5m-5 5-5-5M5 21h14"/></svg></span>
         </a>
       </div>
@@ -526,6 +535,11 @@
         <span aria-hidden="true">·</span>
         <a href="https://github.com/dohchq/dohc/releases">View all releases</a>
       </div>
+
+      <details class="downloads-help reveal d2">
+        <summary>Windows shows a warning?</summary>
+        <p>Nightly Windows builds are not code-signed yet. On SmartScreen, select More info, then Run anyway.</p>
+      </details>
     </div>
   </section>
 
@@ -548,6 +562,8 @@
     <a href="#drive">Drive</a>
     <a href="#downloads">Downloads</a>
     <a href="https://github.com/dohchq/dohc">GitHub</a>
+    <a href="/discord">Discord</a>
+    <a href="https://github.com/dohchq/dohc/discussions">Discussions</a>
     <a href="/privacy">Privacy</a>
   </nav>
   <p class="footer-line">© 2026</p>
