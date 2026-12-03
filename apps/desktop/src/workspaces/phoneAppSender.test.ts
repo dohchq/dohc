@@ -935,4 +935,46 @@ describe("createPhoneAppSender", () => {
     await vi.waitFor(() => expect(prepare).toHaveBeenCalledTimes(2));
     expect(test.sender.notSent("ws")).toEqual([]);
   });
+
+  it("checks published apps on rate-limited idle pulls and bounds retries of failed stale sends", async () => {
+    vi.useFakeTimers();
+    const test = harness({ files: html("apps/money"), revisions: { "apps/money": "r1" } });
+    test.owner.set("apps/money", row("money-1", "r1"));
+    await test.sender.run("ws");
+    expect(prepare).not.toHaveBeenCalled();
+
+    test.owner.set("apps/money", row("money-1", "r1", 1, true));
+    test.sender.pulled("ws", false);
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(prepare).not.toHaveBeenCalled();
+
+    await vi.advanceTimersByTimeAsync(5 * 60_000);
+    test.sender.pulled("ws", false);
+    await vi.advanceTimersByTimeAsync(10_000);
+    await vi.waitFor(() => expect(prepare).toHaveBeenCalledTimes(1));
+    expect(test.owner.get("apps/money")?.publicationId).not.toBe("money-1");
+
+    prepare.mockClear();
+    test.owner.set("apps/money", row("money-stale", "r1", 2, true));
+    prepare.mockRejectedValue(new Error("Collection operation removed."));
+    await vi.advanceTimersByTimeAsync(5 * 60_000);
+    test.sender.pulled("ws", false);
+    await vi.advanceTimersByTimeAsync(10_000);
+    await vi.waitFor(() => expect(prepare).toHaveBeenCalledTimes(1));
+
+    await vi.advanceTimersByTimeAsync(5 * 60_000);
+    test.sender.pulled("ws", false);
+    await vi.advanceTimersByTimeAsync(10_000);
+    await vi.waitFor(() => expect(prepare).toHaveBeenCalledTimes(2));
+
+    await vi.advanceTimersByTimeAsync(5 * 60_000);
+    test.sender.pulled("ws", false);
+    await vi.advanceTimersByTimeAsync(10_000);
+    await vi.waitFor(() => expect(prepare).toHaveBeenCalledTimes(3));
+
+    await vi.advanceTimersByTimeAsync(5 * 60_000);
+    test.sender.pulled("ws", false);
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(prepare).toHaveBeenCalledTimes(3);
+  });
 });
