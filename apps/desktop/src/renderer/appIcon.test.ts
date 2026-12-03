@@ -39,6 +39,15 @@ describe("writeAppIcon", () => {
     });
   });
 
+  it("reports why a create failed when there is no file to change either", async () => {
+    backend.createWorkspaceFile.mockRejectedValue(new Error("permission denied"));
+    backend.readWorkspaceText.mockRejectedValue(new Error("The file is not there anymore."));
+    await expect(
+      writeAppIcon({ workspaceId: "w", root: "trip", icon: "🌱", listed: false }),
+    ).rejects.toThrow("permission denied");
+    expect(backend.writeWorkspaceText).not.toHaveBeenCalled();
+  });
+
   it("passes on a read that failed, writing nothing", async () => {
     backend.readWorkspaceText.mockRejectedValue(new Error("permission denied"));
     await expect(

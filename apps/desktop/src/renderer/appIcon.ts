@@ -14,6 +14,7 @@ export async function writeAppIcon(options: {
 }): Promise<void> {
   const { workspaceId, icon } = options;
   const relativePath = options.root === "." ? "dohc.json" : `${options.root}/dohc.json`;
+  let createError: unknown = null;
   if (!options.listed) {
     if (icon === undefined) return;
     try {
@@ -24,12 +25,17 @@ export async function writeAppIcon(options: {
         exclusive: true,
       });
       return;
-    } catch {
-      // The listing lagged a new file: change it in place below. A create
-      // that failed for another reason fails the read too, and says why.
+    } catch (error) {
+      // The listing may have lagged a new file: change it in place below.
+      createError = error;
     }
   }
-  const read = await bridge().readWorkspaceText({ workspaceId, relativePath });
+  const read = await bridge()
+    .readWorkspaceText({ workspaceId, relativePath })
+    .catch((error: unknown) => {
+      // No file to change either: the create's failure says why.
+      throw createError ?? error;
+    });
   if (read.truncated)
     throw new Error("dohc.json is too large for dohc to change. Add the icon to the file by hand.");
   let config: unknown;
