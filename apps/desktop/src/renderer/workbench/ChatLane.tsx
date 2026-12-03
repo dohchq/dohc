@@ -940,7 +940,6 @@ export function ChatLane(props: {
       new Set((dispatch?.pausedOtherThreadIds ?? []).filter((id) => postThreadIds.includes(id))),
     [dispatch?.pausedOtherThreadIds, postThreadIds],
   );
-  const resumeTopTarget = computerPausedStrip ? undefined : (pausedLaneThreadId ?? undefined);
   const stopRun = useCallback(async () => {
     if (liveRunId === null || stopping) return;
     const current = token.current;
@@ -1313,15 +1312,27 @@ export function ChatLane(props: {
         loading={loading}
         emptyLabel={agentDm ? "No messages yet." : `No messages in #${props.channel.name} yet.`}
         place={place}
-        header={props.header}
+        header={
+          <>
+            {props.header}
+            {!computerPausedStrip && pausedLaneThreadId !== null ? (
+              <PausedDispatchLine
+                testIdPrefix="chats-lane"
+                locked={props.locked}
+                resuming={resuming}
+                onResume={() => void resumeDispatch(pausedLaneThreadId)}
+              />
+            ) : null}
+          </>
+        }
         banner={
-          computerPausedStrip || pausedLaneThreadId !== null ? (
+          computerPausedStrip ? (
             <PausedDispatchLine
               testIdPrefix="chats-lane"
-              computer={computerPausedStrip}
+              computer
               locked={props.locked}
               resuming={resuming}
-              onResume={() => void resumeDispatch(resumeTopTarget)}
+              onResume={() => void resumeDispatch()}
             />
           ) : null
         }

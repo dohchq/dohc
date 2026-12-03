@@ -1783,5 +1783,82 @@ describe("ChatLane", () => {
         globalThis.ResizeObserver = OriginalResizeObserver;
       }
     });
+
+    it("keeps lane-specific Resume out of the narrow thread panel when both the lane and folded post are paused", async () => {
+      let notifyWidth: ((width: number) => void) | null = null;
+      const OriginalResizeObserver = globalThis.ResizeObserver;
+      class FakeResizeObserver {
+        callback: ResizeObserverCallback;
+        constructor(callback: ResizeObserverCallback) {
+          this.callback = callback;
+        }
+        observe(target: Element) {
+          if (target.getAttribute("data-testid") === "chats-lane") {
+            notifyWidth = (width: number) =>
+              this.callback(
+                [{ contentRect: { width } } as ResizeObserverEntry],
+                this as unknown as ResizeObserver,
+              );
+          }
+        }
+        unobserve() {}
+        disconnect() {}
+      }
+      globalThis.ResizeObserver = FakeResizeObserver as unknown as typeof ResizeObserver;
+      try {
+        bridgeMock.listChannelThreads.mockImplementation(async ({ lane: laneName }) => ({
+          threads:
+            laneName === "posts"
+              ? [thread({ id: "post-paused", title: "Paused post" })]
+              : [thread({ id: "chat-main" })],
+        }));
+        bridgeMock.listChatMessages.mockImplementation(async ({ threadId }) => ({
+          messages:
+            threadId === "post-paused"
+              ? [
+                  message({
+                    id: "p1",
+                    threadId: "post-paused",
+                    body: "Paused root",
+                    createdAtMs: 1,
+                  }),
+                  message({
+                    id: "p2",
+                    threadId: "post-paused",
+                    body: "Paused reply",
+                    createdAtMs: 2,
+                  }),
+                ]
+              : [message({ id: "c1", threadId: "chat-main", body: "Main chat", createdAtMs: 3 })],
+        }));
+        bridgeMock.chatDispatchStateForThread.mockResolvedValue({
+          liveRunId: null,
+          liveTriggerMessageId: null,
+          pendingCount: 1,
+          postPending: true,
+          paused: true,
+          pausedOtherThreadIds: ["post-paused"],
+        });
+        bridgeMock.resumeThreadDispatch.mockResolvedValue(undefined);
+
+        render(lane("agent-dm", "workspace-a", "agent"));
+        await screen.findByTestId("chats-lane-dispatch-status");
+        act(() => notifyWidth?.(480));
+        fireEvent.click(await screen.findByTestId("chats-lane-thread-summary"));
+
+        const panel = await screen.findByTestId("chats-lane-thread-panel");
+        expect(screen.queryByTestId("chats-lane-dispatch-status")).toBeNull();
+        expect(within(panel).getAllByRole("button", { name: "Resume" })).toHaveLength(1);
+        fireEvent.click(within(panel).getByTestId("chats-lane-resume-post"));
+        await waitFor(() =>
+          expect(bridgeMock.resumeThreadDispatch).toHaveBeenCalledExactlyOnceWith({
+            workspaceId: "workspace-a",
+            threadId: "post-paused",
+          }),
+        );
+      } finally {
+        globalThis.ResizeObserver = OriginalResizeObserver;
+      }
+    });
   });
 });
