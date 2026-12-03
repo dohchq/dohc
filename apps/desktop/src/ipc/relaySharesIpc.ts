@@ -508,7 +508,13 @@ export function createOwnerLiveDocumentActions<
             operation.assertCurrent();
             const refusal = readLiveStopRefusal(error);
             if (refusal) {
-              if (refusal.code === "edits-pending") throw liveStopError({ code: "edits-pending" });
+              if (refusal.code === "edits-pending") {
+                const { pending } = await stopAnswer(operation, input.objectId, refusal);
+                throw liveStopError({
+                  code: "edits-pending",
+                  ...(pending === "history-held" ? { pending } : {}),
+                });
+              }
               const copy = liveStopHostCopy(refusal.code, refusal.sessionHost, refusal.path);
               console.warn(`[desktop] ${copy}`);
               throw liveStopError(refusal);

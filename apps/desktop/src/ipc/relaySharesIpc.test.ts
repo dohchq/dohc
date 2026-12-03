@@ -7,6 +7,7 @@ import { createPresencePollRegistry } from "../collab/presencePollRegistry";
 import { createRendererWorkspaceOperationRunner } from "../window/rendererWorkspaceOperation";
 import type { CloudCredentials } from "../workspaces/cloudCredentialStore";
 import { deferred } from "../testing/deferred";
+import { LIVE_STOP_HISTORY_HELD, liveStopError } from "./liveEditingStop";
 
 type Sender = { id: number };
 type Event = { sender: Sender };
@@ -1142,6 +1143,36 @@ describe("Stop on a note whose file changed outside dohc", () => {
     expect(h.keepOutsideChange).toHaveBeenCalledOnce();
     expect(h.ownerLiveStop).not.toHaveBeenCalled();
     expect(h.request).not.toHaveBeenCalled();
+  });
+});
+
+describe("Stop on a note whose History is behind", () => {
+  // Proves: the Stop the window, the CLI and MCP share says History is why it did not stop, and keeps no Stop to send again.
+  it("refuses with the History words and clears this computer's Stop", async () => {
+    const h = harness();
+    h.request.mockImplementation(async (_credentials, path, init) => {
+      if (init?.method === "DELETE") throw liveStopError({ code: "edits-pending" });
+      return path.includes("retired=1")
+        ? { ok: true, documents: [], nextCursor: null }
+        : {
+            ok: true,
+            documents: [
+              {
+                path: "live.md",
+                objectId: "object",
+                status: "ready",
+                historyHeld: { since: "2026-11-13T01:00:00.000Z", limitBytes: 10 },
+              },
+            ],
+          };
+    });
+    await expect(
+      h.invoke(relayShareOperations.stopOwnerLiveDocument.channel, {
+        workspaceId,
+        path: "live.md",
+      }),
+    ).rejects.toThrow(LIVE_STOP_HISTORY_HELD);
+    expect(h.ownerLiveStop.mock.calls.map(([, action]) => action)).toEqual(["request", "clear"]);
   });
 });
 

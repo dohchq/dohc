@@ -5757,6 +5757,41 @@ it("waits to stop when the host does not answer Stop's drain in time, and fences
   stillLive(o);
 });
 
+// Proves: Stop waits, and prepares and fences nothing, while the note's History save is held. A fenced note takes
+// no live edits, and only those let the held save through. Once a push gets it through, Stop retires the note.
+it("waits to stop while the note's History save is held, then stops once History catches up", async () => {
+  const polls = heldPolls(),
+    o = await enrolledServiceHost({ polls });
+  vi.spyOn(console, "error").mockImplementation(() => {});
+  o.replies.push = {
+    hasMore: true,
+    ownerAdmissionPending: [
+      {
+        workspaceId: "workspace",
+        originId: "origin",
+        originSeq: 3,
+        versionId: "main",
+        objectId: "object",
+        path: o.sibling.path,
+        historyHeld: { limitBytes: 10 },
+      },
+    ],
+  };
+  const edit = o.acceptEdit("held-history");
+  await o.host.drain(o.document);
+  expect(o.applied.has(edit.deliveryId)).toBe(true);
+  await o.host.settle(o.document);
+  await polls.until(o.f, () => o.host.historyHeld(o.document) !== undefined);
+  expect(o.host.historyHeld(o.document)).toMatchObject({ limitBytes: 10 });
+  await expect(hostStop(o)).resolves.toBe("waiting");
+  expect(engineParams(o, "liveApplication.prepareRetirement")).toEqual([]);
+  stillLive(o);
+  o.replies.push = {};
+  await polls.until(o.f, () => o.host.historyHeld(o.document) === undefined);
+  expect(o.host.historyHeld(o.document)).toBeUndefined();
+  await expect(hostStop(o)).resolves.toMatchObject({ enabled: false, retired: true });
+});
+
 // Proves: a relay failure after the engine prepared releases the block, and
 // a release that fails ends the host's connection, which ends the block.
 it("releases the block when the fence fails after preparation, and closes the host when the release fails", async () => {

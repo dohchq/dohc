@@ -6,6 +6,8 @@ export const LIVE_STOP_WAITING =
 /** A server-only document's Stop the server can't prepare yet, such as during a restore. Nothing sends it again. */
 export const LIVE_STOP_SERVER_NOT_READY =
   "The server is not ready to stop live editing yet. Try again in a moment.";
+export const LIVE_STOP_HISTORY_HELD =
+  "Live editing did not stop. History is behind on this document, and it catches up only while live editing is on. Try again once History catches up.";
 export const LIVE_STOP_EDITS_PENDING_RESUME =
   "Live editing did not stop. Recent edits have not reached the server yet. Resume live editing to send them, then stop it.";
 
@@ -44,9 +46,9 @@ export type LiveStopRefusal = {
   sessionHost?: string;
   path?: string;
   resume?: true;
-  pending?: "conflict-parent-withheld";
+  pending?: "conflict-parent-withheld" | "history-held";
 };
-type LiveStopRow = { canResume: boolean; reason?: string };
+type LiveStopRow = { canResume: boolean; reason?: string; historyHeld?: unknown };
 
 export function liveStopRefusalForRow(
   refusal: LiveStopRefusal,
@@ -56,11 +58,13 @@ export function liveStopRefusalForRow(
   const { resume: _resume, pending: _pending, ...base } = refusal;
   return {
     ...base,
-    ...(row.canResume
-      ? { resume: true as const }
-      : row.reason === "conflict-parent-withheld"
-        ? { pending: "conflict-parent-withheld" as const }
-        : {}),
+    ...(row.historyHeld
+      ? { pending: "history-held" as const }
+      : row.canResume
+        ? { resume: true as const }
+        : row.reason === "conflict-parent-withheld"
+          ? { pending: "conflict-parent-withheld" as const }
+          : {}),
   };
 }
 
@@ -91,6 +95,7 @@ export function liveStopMessage(refusal: LiveStopRefusal, row?: LiveStopRow): st
     if (refusal.resume) return LIVE_STOP_EDITS_PENDING_RESUME;
     if (refusal.pending === "conflict-parent-withheld")
       return "Live editing did not stop. A conflict was resolved in this document, so the server cannot resume live editing for it.";
+    if (refusal.pending === "history-held") return LIVE_STOP_HISTORY_HELD;
     return LIVE_STOP_EDITS_PENDING;
   }
   const message = HOST_STOP_REFUSALS[refusal.code].message;
@@ -158,7 +163,7 @@ function stopRefusal(data: unknown): LiveStopRefusal | null {
     return {
       code,
       ...(Reflect.get(data, "resume") === true ? { resume: true } : {}),
-      ...(pending === "conflict-parent-withheld" ? { pending } : {}),
+      ...(pending === "conflict-parent-withheld" || pending === "history-held" ? { pending } : {}),
     };
   }
   if (!isHostStopCode(code)) return null;
