@@ -77,18 +77,37 @@ describe("where a work link's message opens", () => {
   it("opens a Group's chat lane at the message, reading only that Group", async () => {
     await expect(findNoticeChat("notes", linkTo("group-1-chat", "group-1"))).resolves.toEqual({
       open: "chats",
-      nav: {
-        level: "channel",
-        channel: group,
-        lane: "chat",
-        focusThreadId: "group-1-chat",
-        focusMessageId: "m-1",
-      },
+      nav: { level: "channel", channel: group, lane: "chat", focusMessageId: "m-1" },
     });
     expect(listChannelThreads.mock.calls.map(([payload]) => payload.channelId)).toEqual([
       "group-1",
       "group-1",
     ]);
+  });
+
+  it("carries focusThreadId only when a Group's chat lane holds multiple synced threads", async () => {
+    listChannelThreads.mockImplementation(
+      async ({ channelId, lane }: { channelId: string; lane: "chat" | "posts" }) => ({
+        threads:
+          lane === "chat"
+            ? [
+                record(`${channelId}-chat-old`, channelId),
+                record(`${channelId}-chat-new`, channelId),
+              ]
+            : [],
+      }),
+    );
+    await expect(
+      findNoticeChat("notes", { to: "chat", channel: "group-1", thread: "group-1-chat-new" }),
+    ).resolves.toEqual({
+      open: "chats",
+      nav: {
+        level: "channel",
+        channel: group,
+        lane: "chat",
+        focusThreadId: "group-1-chat-new",
+      },
+    });
   });
 
   it("opens a post as its thread at the message", async () => {
@@ -140,7 +159,7 @@ describe("where a work link's message opens", () => {
       findNoticeChat("notes", { to: "chat", channel: "agent-1", thread: "agent-1-chat" }),
     ).resolves.toEqual({
       open: "chats",
-      nav: { level: "channel", channel: agentDm, lane: "chat", focusThreadId: "agent-1-chat" },
+      nav: { level: "channel", channel: agentDm, lane: "chat" },
     });
     await expect(
       findNoticeChat("notes", { to: "chat", channel: "agent-1", thread: "agent-1-posts" }),
@@ -170,13 +189,7 @@ describe("a notice that names no chat", () => {
     const target = { to: "chat" as const, thread: "group-2-chat", message: "m-1" };
     await expect(findNoticeChat("notes", target)).resolves.toEqual({
       open: "chats",
-      nav: {
-        level: "channel",
-        channel: otherGroup,
-        lane: "chat",
-        focusThreadId: "group-2-chat",
-        focusMessageId: "m-1",
-      },
+      nav: { level: "channel", channel: otherGroup, lane: "chat", focusMessageId: "m-1" },
     });
     expect(new Set(listChannelThreads.mock.calls.map(([payload]) => payload.channelId))).toEqual(
       new Set(["group-1", "group-2"]),

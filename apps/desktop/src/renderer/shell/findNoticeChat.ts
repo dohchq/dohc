@@ -59,7 +59,13 @@ export async function findNoticeChat(
       open: "chats",
       nav:
         lane === "chat"
-          ? { level: "channel", channel, lane, focusThreadId: thread.id, ...at }
+          ? {
+              level: "channel",
+              channel,
+              lane,
+              ...(threads.length > 1 ? { focusThreadId: thread.id } : {}),
+              ...at,
+            }
           : canonicalChatsNav({ level: "thread", channel, thread, ...at }),
     };
   }

@@ -1313,29 +1313,17 @@ export function ChatLane(props: {
         loading={loading}
         emptyLabel={agentDm ? "No messages yet." : `No messages in #${props.channel.name} yet.`}
         place={place}
-        header={
-          <>
-            {props.header}
-            {computerPausedStrip || pausedLaneThreadId !== null ? (
-              <PausedDispatchLine
-                testIdPrefix="chats-lane"
-                computer={computerPausedStrip}
-                locked={props.locked}
-                resuming={resuming}
-                onResume={() => void resumeDispatch(resumeTopTarget)}
-              />
-            ) : null}
-            <DispatchAnnouncement
-              testId="chats-lane-dispatch-announcement"
-              text={
-                computerPausedStrip || pausedLaneThreadId !== null || pausedPostThreadIds.size > 0
-                  ? pausedDispatchWords(computerPausedStrip)
-                  : dispatch && liveRunId !== null
-                    ? dispatchAnnouncement(true, dispatch.pendingCount)
-                    : ""
-              }
+        header={props.header}
+        banner={
+          computerPausedStrip || pausedLaneThreadId !== null ? (
+            <PausedDispatchLine
+              testIdPrefix="chats-lane"
+              computer={computerPausedStrip}
+              locked={props.locked}
+              resuming={resuming}
+              onResume={() => void resumeDispatch(resumeTopTarget)}
             />
-          </>
+          ) : null
         }
         belowList={
           <AgentThreadLines
@@ -1420,6 +1408,18 @@ export function ChatLane(props: {
         listRef={listRef}
         firstUnreadMessageId={firstUnreadMessageId}
         flashMessageId={flashMessageId}
+      />
+      <DispatchAnnouncement
+        testId="chats-lane-dispatch-announcement"
+        text={
+          computerPausedStrip || pausedLaneThreadId !== null
+            ? pausedDispatchWords(computerPausedStrip)
+            : dispatch && liveRunId !== null
+              ? dispatchAnnouncement(true, dispatch.pendingCount)
+              : pausedPostThreadIds.size > 0
+                ? pausedDispatchWords(false)
+                : ""
+        }
       />
       {messageDelete.dialog}
     </>

@@ -441,6 +441,7 @@ export function ChatThreadPanel(props: {
   listRef?: RefObject<ChatMessageListHandle | null>;
   flashMessageId?: string | null;
   working?: ChatWorking | null;
+  banner?: ReactNode;
   composer: ReactNode;
 }) {
   const root = useRef<HTMLElement | null>(null);
@@ -539,6 +540,7 @@ export function ChatThreadPanel(props: {
           </button>
         )}
       </header>
+      {props.banner}
       <ChatMessageList
         testIdPrefix={`${props.testIdPrefix}-thread`}
         messages={messages}
