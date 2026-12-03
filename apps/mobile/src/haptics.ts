@@ -1,44 +1,20 @@
 import * as Haptics from "expo-haptics";
-import { Platform } from "react-native";
 
-const { AndroidHaptics } = Haptics;
-
-// Android plays its system haptics, which follow its touch feedback setting; expo-haptics' other calls run the
-// vibrator there. A constant newer than the device's SDK throws, so each moment names an older stand-in.
-const androidSdk = Platform.OS === "android" ? Number(Platform.Version) : 0;
-const ANDROID_11 = 30;
-const ANDROID_14 = 34;
-
-function play(ios: () => Promise<void>, android: Haptics.AndroidHaptics) {
-  const played = Platform.OS === "android" ? Haptics.performAndroidHapticsAsync(android) : ios();
+function play(played: Promise<void>) {
   played.catch(() => {});
 }
 
 export const haptics = {
-  /** A choice changed: a lane, a table, a workspace, a folded section, a poll option. */
+  /** A choice changed: a lane, a table, a workspace, a folded section, an option, a switch. */
   tick() {
-    play(
-      Haptics.selectionAsync,
-      androidSdk >= ANDROID_14 ? AndroidHaptics.Segment_Tick : AndroidHaptics.Clock_Tick,
-    );
-  },
-  /** A switch or a checked option flipped. */
-  toggled(on: boolean) {
-    const android14 = on ? AndroidHaptics.Toggle_On : AndroidHaptics.Toggle_Off;
-    play(Haptics.selectionAsync, androidSdk >= ANDROID_14 ? android14 : AndroidHaptics.Clock_Tick);
+    play(Haptics.selectionAsync());
   },
   /** The person's own action took effect: copied, kept. One light beat, since it plays often. */
   landed() {
-    play(
-      () => Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light),
-      androidSdk >= ANDROID_11 ? AndroidHaptics.Confirm : AndroidHaptics.Context_Click,
-    );
+    play(Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light));
   },
   /** The action was refused, as a field that won't save. */
   refused() {
-    play(
-      () => Haptics.notificationAsync(Haptics.NotificationFeedbackType.Error),
-      androidSdk >= ANDROID_11 ? AndroidHaptics.Reject : AndroidHaptics.Long_Press,
-    );
+    play(Haptics.notificationAsync(Haptics.NotificationFeedbackType.Error));
   },
 };

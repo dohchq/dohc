@@ -130,7 +130,7 @@ export function SettingsSwitch(props: SwitchProps) {
       value={props.value}
       disabled={props.disabled}
       onValueChange={(next) => {
-        haptics.toggled(next);
+        haptics.tick();
         props.onValueChange(next);
       }}
       accessibilityLabel={props.accessibilityLabel}
