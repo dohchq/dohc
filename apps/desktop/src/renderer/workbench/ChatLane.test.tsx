@@ -1482,5 +1482,54 @@ describe("ChatLane", () => {
       );
       expect(bridgeMock.sendChatMessage).not.toHaveBeenCalled();
     });
+
+    it("does not echo a multi-poll batch reply as an individual poll's custom answer, while still showing batch Decline", async () => {
+      const { messages, decisions } = threePolls();
+      const batchReply = message({
+        id: "batch-ans",
+        body: "1. Monthly\n2. Only accounts and budgets",
+        createdAtMs: 50,
+      });
+      bridgeMock.listChatMessages.mockResolvedValue({
+        messages: [messages[0]!, messages[1]!, batchReply],
+      });
+      bridgeMock.listChatThreadDecisions.mockResolvedValue({
+        decisions: [
+          {
+            ...decisions[0]!,
+            state: "resolved",
+            chosenOption: "Monthly",
+            resolvedByMessageId: "batch-ans",
+          },
+          { ...decisions[1]!, state: "resolved", resolvedByMessageId: "batch-ans" },
+        ],
+      });
+
+      const view = render(lane("agent-dm", "workspace-a", "agent"));
+      await waitFor(() =>
+        expect(screen.getAllByTestId("chats-lane-decision-resolved")).toHaveLength(2),
+      );
+      expect(screen.queryByTestId("chats-lane-poll-other-answer")).toBeNull();
+      view.unmount();
+
+      const declineReply = message({ id: "batch-decline", body: "Declined.", createdAtMs: 51 });
+      bridgeMock.listChatMessages.mockResolvedValue({
+        messages: [messages[0]!, messages[1]!, declineReply],
+      });
+      bridgeMock.listChatThreadDecisions.mockResolvedValue({
+        decisions: [
+          { ...decisions[0]!, state: "resolved", resolvedByMessageId: "batch-decline" },
+          { ...decisions[1]!, state: "resolved", resolvedByMessageId: "batch-decline" },
+        ],
+      });
+
+      render(lane("agent-dm", "workspace-a", "agent"));
+      await waitFor(() =>
+        expect(
+          screen.getAllByTestId("chats-lane-decision-resolved").map((node) => node.textContent),
+        ).toEqual(["Declined", "Declined"]),
+      );
+      expect(screen.queryByTestId("chats-lane-poll-other-answer")).toBeNull();
+    });
   });
 });

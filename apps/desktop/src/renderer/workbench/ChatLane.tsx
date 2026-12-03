@@ -1076,6 +1076,15 @@ export function ChatLane(props: {
     () => (failedRun ? failedRunEnd(failedRun, runs, messages) : null),
     [failedRun, messages, runs],
   );
+  const resolvedByCounts = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const entry of decisionsByMessage.values()) {
+      if (entry.state === "resolved" && entry.resolvedByMessageId) {
+        counts.set(entry.resolvedByMessageId, (counts.get(entry.resolvedByMessageId) ?? 0) + 1);
+      }
+    }
+    return counts;
+  }, [decisionsByMessage]);
   // Under a message: its question, and why the agent didn't answer it. A
   // choice answers at once. Answer starts a reply in the question's thread.
   // Where a change card's reply posts, as a reply that fails to post names it.
@@ -1172,7 +1181,12 @@ export function ChatLane(props: {
               decision={decision}
               selectedOption={selectedOption}
               declined={declined}
-              resolvedBody={appliedBy?.body}
+              resolvedBody={
+                decision.resolvedByMessageId &&
+                resolvedByCounts.get(decision.resolvedByMessageId) === 1
+                  ? appliedBy?.body
+                  : undefined
+              }
               sending={sending}
               testIdPrefix="chats-lane"
               {...(resolve ? { onResolve: resolve } : {})}
@@ -1207,6 +1221,7 @@ export function ChatLane(props: {
     },
     [
       decisionsByMessage,
+      resolvedByCounts,
       messages,
       workspaceId,
       props.locked,

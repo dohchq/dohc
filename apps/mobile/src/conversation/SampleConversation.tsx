@@ -268,21 +268,25 @@ export function SampleConversation() {
       problems: chooser.problems,
       choose: (message, option) => {
         const ask = sampleAsks.get(message.id);
-        if (ask)
-          chooser.choose(answerPlace(ask, parentOf, { post: false, poll: true }), ask.id, option);
+        return ask
+          ? chooser.choose(answerPlace(ask, parentOf, { post: false, poll: true }), ask.id, option)
+          : Promise.resolve(false);
       },
       answerFreeForm: (message, body) => {
         const ask = sampleAsks.get(message.id);
-        if (ask)
-          chooser.answerFreeForm(
-            answerPlace(ask, parentOf, { post: false, poll: true }),
-            ask.id,
-            body,
-          );
+        return ask
+          ? chooser.answerFreeForm(
+              answerPlace(ask, parentOf, { post: false, poll: true }),
+              ask.id,
+              body,
+            )
+          : Promise.resolve(false);
       },
       decline: (message) => {
         const ask = sampleAsks.get(message.id);
-        if (ask) chooser.decline(answerPlace(ask, parentOf, { post: false, poll: true }), ask.id);
+        return ask
+          ? chooser.decline(answerPlace(ask, parentOf, { post: false, poll: true }), ask.id)
+          : Promise.resolve(false);
       },
       answer: (message) => {
         const ask = sampleAsks.get(message.id);

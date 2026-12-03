@@ -24,10 +24,79 @@ export type Asked = Pick<
   | "resolvedByMessageId"
 >;
 
-/** A message the screen's read shows, by ID, to name a winning answer. */
-export type Shown = (id: string) => Pick<ChatMessage, "authorName" | "body"> | undefined;
+/** A message the screen's read shows, by ID, to name a winning or resolving answer. */
+export type Shown = (
+  id: string,
+) => (Pick<ChatMessage, "authorName" | "body"> & { readonly sharedResolver?: boolean }) | undefined;
 
 const nothingShown: Shown = () => undefined;
+
+export interface UnresolvedPostPoll {
+  readonly threadId: string;
+  readonly resolvedByMessageId: string;
+}
+
+/**
+ * Post threads whose resolved poll has no preset choice and whose resolving reply lives in the thread rather than in
+ * the stream's opening messages.
+ */
+export function unresolvedPostPollThreads(
+  items: readonly { readonly lane: "posts" | "chat"; readonly message: Asked }[],
+): readonly UnresolvedPostPoll[] {
+  const byThread = new Map<string, string>();
+  for (const item of items) {
+    const { message } = item;
+    if (
+      item.lane === "posts" &&
+      message.decisionState === "resolved" &&
+      message.options.length > 0 &&
+      message.chosenOption === null &&
+      message.resolvedByMessageId !== null &&
+      !byThread.has(message.threadId)
+    ) {
+      byThread.set(message.threadId, message.resolvedByMessageId);
+    }
+  }
+  return [...byThread].map(([threadId, resolvedByMessageId]) => ({
+    threadId,
+    resolvedByMessageId,
+  }));
+}
+
+/**
+ * Looks up a message across the screen's messages and any loaded post threads, marking replies that resolved more than
+ * one decision (such as a multi-poll batch reply) so one poll never echoes the whole batch message as its own answer.
+ */
+export function shownById(
+  messages: readonly ChatMessage[],
+  extraThreads: readonly (readonly ChatMessage[])[] = [],
+): Shown {
+  const byId = new Map<string, ChatMessage>();
+  for (const message of messages) byId.set(message.id, message);
+  for (const thread of extraThreads) {
+    for (const message of thread) {
+      if (!byId.has(message.id)) byId.set(message.id, message);
+    }
+  }
+  const resolverCounts = new Map<string, number>();
+  for (const message of byId.values()) {
+    if (message.decisionState === "resolved" && message.resolvedByMessageId !== null) {
+      resolverCounts.set(
+        message.resolvedByMessageId,
+        (resolverCounts.get(message.resolvedByMessageId) ?? 0) + 1,
+      );
+    }
+  }
+  return (id) => {
+    const entry = byId.get(id);
+    if (!entry) return undefined;
+    return {
+      authorName: entry.authorName,
+      body: entry.body,
+      ...((resolverCounts.get(id) ?? 0) > 1 ? { sharedResolver: true } : {}),
+    };
+  };
+}
 
 /** The account's answers in one workspace that the outbox keeps, by the question each answers, oldest first. */
 export function answerRecords(
@@ -64,10 +133,12 @@ function freeFormMeta(
   options: readonly string[],
   chosen: string | null,
   body: string | undefined,
+  sharedResolver = false,
 ): { readonly answerBody?: string; readonly declined?: true } {
   if (options.length === 0 || chosen !== null || body === undefined) return {};
   const trimmed = body.trim();
   if (trimmed === chatWords.declineBody) return { declined: true };
+  if (sharedResolver) return {};
   return trimmed.length > 0 ? { answerBody: trimmed } : {};
 }
 
@@ -125,7 +196,7 @@ export function decisionOf(
       state: {
         kind: "answered",
         chosen: serverChosen,
-        ...freeFormMeta(options, serverChosen, resolver?.body),
+        ...freeFormMeta(options, serverChosen, resolver?.body, resolver?.sharedResolver === true),
       },
     };
   }

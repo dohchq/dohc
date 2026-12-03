@@ -185,12 +185,12 @@ export interface AnswerActions {
   readonly blocked: boolean;
   /** A choice the outbox couldn't keep, by question, shown under its card. */
   readonly problems: ReadonlyMap<string, string>;
-  /** Sends a poll's choice as its answer. */
-  choose(message: Message, option: string): void;
-  /** Sends a free-form answer to a poll without picking a preset choice. */
-  answerFreeForm?(message: Message, body: string): void;
-  /** Declines an open poll. */
-  decline?(message: Message): void;
+  /** Sends a poll's choice as its answer; resolves false when nothing was kept. */
+  choose(message: Message, option: string): Promise<boolean> | void;
+  /** Sends a free-form answer to a poll without picking a preset choice; resolves false when nothing was kept. */
+  answerFreeForm?(message: Message, body: string): Promise<boolean> | void;
+  /** Declines an open poll; resolves false when nothing was kept. */
+  decline?(message: Message): Promise<boolean> | void;
   /** Starts a reply that answers a question without choices, in the composer. */
   answer(message: Message): void;
 }
@@ -199,15 +199,16 @@ export interface AnswerActions {
 export function useChoose(writes: ConversationWrites, workspaceId: string | null) {
   const [problems, setProblem] = useProblems();
   const send = useCallback(
-    (place: AnswerPlace, questionId: string, body: string, option?: string) => {
+    async (place: AnswerPlace, questionId: string, body: string, option?: string) => {
       const write = answerWrite(place, questionId, body, option);
-      if (workspaceId === null || write === null) return;
+      if (workspaceId === null || write === null) return false;
       setProblem(questionId, null);
-      void writes.submit(workspaceId, write).then((outcome) => {
-        if (outcome.kind !== "not-kept") return;
+      const outcome = await writes.submit(workspaceId, write);
+      if (outcome.kind === "not-kept") {
         setProblem(questionId, chatWords.notKept);
         AccessibilityInfo.announceForAccessibility(chatWords.notKept);
-      });
+      }
+      return outcome.kind === "kept" || outcome.kind === "withheld";
     },
     [writes, workspaceId, setProblem],
   );

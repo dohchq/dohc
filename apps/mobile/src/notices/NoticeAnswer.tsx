@@ -65,14 +65,15 @@ export function NoticeAnswer({ answer }: { answer: NoticeAnswerView }) {
     }
     return outcome;
   };
-  const submitChoice = (body: string, option?: string) => {
+  const submitChoice = async (body: string, option?: string): Promise<boolean> => {
     setProblem(null);
-    void answer.submit(body, option).then((outcome) => {
-      settle(outcome);
-      if (outcome.kind !== "not-kept") return;
+    const outcome = await answer.submit(body, option);
+    settle(outcome);
+    if (outcome.kind === "not-kept") {
       setProblem(chatWords.notKept);
       AccessibilityInfo.announceForAccessibility(chatWords.notKept);
-    });
+    }
+    return outcome.kind === "kept" || outcome.kind === "withheld";
   };
   const choices: AnswerActions = {
     blocked: !answer.answerable || actions.blocked,

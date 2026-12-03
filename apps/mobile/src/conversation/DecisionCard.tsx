@@ -49,13 +49,25 @@ export function DecisionCard({
   const [selection, setSelection] = useState<PollSelection | null>(null);
   const [otherText, setOtherText] = useState("");
   const [otherError, setOtherError] = useState<string | null>(null);
+  const [submitting, setSubmitting] = useState(false);
+  const mountedRef = useRef(true);
+  const messageIdRef = useRef(message.id);
+  messageIdRef.current = message.id;
   const reveal = useContext(RevealAboveComposer);
   const actionsRef = useRef<ViewInstance>(null);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
 
   useEffect(() => {
     setSelection(null);
     setOtherText("");
     setOtherError(null);
+    setSubmitting(false);
   }, [message.id, state.kind]);
 
   const stagedOption = selection?.kind === "option" ? selection.option : null;
@@ -78,6 +90,7 @@ export function DecisionCard({
     (state.kind === "answering" || state.kind === "answered");
 
   const selectOption = (option: string) => {
+    if (submitting) return;
     void Haptics.selectionAsync();
     setOtherError(null);
     setSelection((current) =>
@@ -86,6 +99,7 @@ export function DecisionCard({
   };
 
   const toggleOther = () => {
+    if (submitting) return;
     void Haptics.selectionAsync();
     setOtherError(null);
     if (otherSelected && otherText.trim().length === 0) {
@@ -97,19 +111,29 @@ export function DecisionCard({
   };
 
   const cancelSelection = () => {
+    if (submitting) return;
     setSelection(null);
     setOtherText("");
     setOtherError(null);
     Keyboard.dismiss();
   };
 
-  const submitAnswer = () => {
-    if (!canAnswer || selection === null) return;
+  const submitAnswer = async () => {
+    if (!canAnswer || submitting || selection === null) return;
+    const messageId = message.id;
     if (selection.kind === "option") {
-      Keyboard.dismiss();
-      void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
-      answers.choose(message, selection.option);
-      setSelection(null);
+      setSubmitting(true);
+      try {
+        const sent = await answers.choose(message, selection.option);
+        if (!mountedRef.current || messageIdRef.current !== messageId) return;
+        if (sent !== false) {
+          Keyboard.dismiss();
+          void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
+          setSelection(null);
+        }
+      } finally {
+        if (mountedRef.current && messageIdRef.current === messageId) setSubmitting(false);
+      }
       return;
     }
     const trimmed = otherText.trim();
@@ -117,11 +141,40 @@ export function DecisionCard({
       setOtherError(chatWords.writeAnswerFirst);
       return;
     }
-    Keyboard.dismiss();
-    void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
-    answers.answerFreeForm?.(message, trimmed);
-    setSelection(null);
-    setOtherError(null);
+    if (!answers.answerFreeForm) return;
+    setSubmitting(true);
+    try {
+      const sent = await answers.answerFreeForm(message, trimmed);
+      if (!mountedRef.current || messageIdRef.current !== messageId) return;
+      if (sent !== false) {
+        Keyboard.dismiss();
+        void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
+        setSelection(null);
+        setOtherText("");
+        setOtherError(null);
+      }
+    } finally {
+      if (mountedRef.current && messageIdRef.current === messageId) setSubmitting(false);
+    }
+  };
+
+  const declinePoll = async () => {
+    if (!canAnswer || submitting || !answers.decline) return;
+    const messageId = message.id;
+    setSubmitting(true);
+    try {
+      const sent = await answers.decline(message);
+      if (!mountedRef.current || messageIdRef.current !== messageId) return;
+      if (sent !== false) {
+        Keyboard.dismiss();
+        void Haptics.selectionAsync();
+        setSelection(null);
+        setOtherText("");
+        setOtherError(null);
+      }
+    } finally {
+      if (mountedRef.current && messageIdRef.current === messageId) setSubmitting(false);
+    }
   };
 
   return (
@@ -150,11 +203,15 @@ export function DecisionCard({
             return (
               <Pressable
                 key={option}
-                disabled={!canAnswer}
+                disabled={!canAnswer || submitting}
                 onPress={() => selectOption(option)}
                 accessibilityRole="button"
                 accessibilityLabel={detail ? `${option}. ${detail}` : option}
-                accessibilityState={{ selected, busy: pending, disabled: !canAnswer }}
+                accessibilityState={{
+                  selected,
+                  busy: pending || submitting,
+                  disabled: !canAnswer || submitting,
+                }}
                 style={({ pressed }) => [
                   styles.option,
                   {
@@ -212,10 +269,11 @@ export function DecisionCard({
           })}
           {hasFreeForm ? (
             <Pressable
+              disabled={submitting}
               onPress={toggleOther}
               accessibilityRole="button"
               accessibilityLabel={chatWords.yourOwnAnswer}
-              accessibilityState={{ selected: otherSelected }}
+              accessibilityState={{ selected: otherSelected, disabled: submitting }}
               style={({ pressed }) => [
                 styles.option,
                 {
@@ -254,6 +312,7 @@ export function DecisionCard({
             <View style={styles.otherField}>
               <TextInput
                 value={otherText}
+                editable={!submitting}
                 onChangeText={(value) => {
                   setOtherText(value);
                   if (otherError) setOtherError(null);
@@ -324,16 +383,11 @@ export function DecisionCard({
               <View style={styles.pollActionsSide}>
                 {hasDecline ? (
                   <Pressable
-                    onPress={() => {
-                      Keyboard.dismiss();
-                      void Haptics.selectionAsync();
-                      answers.decline?.(message);
-                      setSelection(null);
-                      setOtherText("");
-                      setOtherError(null);
-                    }}
+                    disabled={submitting}
+                    onPress={() => void declinePoll()}
                     accessibilityRole="button"
                     accessibilityLabel={chatWords.decline}
+                    accessibilityState={{ disabled: submitting }}
                     style={({ pressed }) => [
                       styles.quietButton,
                       pressed && { backgroundColor: theme.panel2 },
@@ -348,9 +402,11 @@ export function DecisionCard({
               <View style={styles.pollActionsSide}>
                 {selection !== null ? (
                   <Pressable
+                    disabled={submitting}
                     onPress={cancelSelection}
                     accessibilityRole="button"
                     accessibilityLabel={chatWords.cancel}
+                    accessibilityState={{ disabled: submitting }}
                     style={({ pressed }) => [
                       styles.quietButton,
                       pressed && { backgroundColor: theme.panel2 },
@@ -362,16 +418,19 @@ export function DecisionCard({
                   </Pressable>
                 ) : null}
                 <Pressable
-                  disabled={selection === null}
-                  onPress={submitAnswer}
+                  disabled={submitting || selection === null}
+                  onPress={() => void submitAnswer()}
                   accessibilityRole="button"
                   accessibilityLabel={chatWords.sendAnswer}
-                  accessibilityState={{ disabled: selection === null }}
+                  accessibilityState={{
+                    disabled: submitting || selection === null,
+                    busy: submitting,
+                  }}
                   style={({ pressed }) => [
                     styles.submitButton,
                     {
                       backgroundColor: theme.accent,
-                      opacity: selection === null ? 0.45 : pressed ? 0.85 : 1,
+                      opacity: submitting || selection === null ? 0.45 : pressed ? 0.85 : 1,
                     },
                   ]}
                 >

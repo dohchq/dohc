@@ -265,6 +265,8 @@ export interface ChatsDrafts {
   // conversation it belongs to.
   poll: ThreadPollDraft | null;
   newThreadPoll: PostPollDraft | null;
+  pollOptionsSelected?: ReadonlyArray<readonly [string, string]>;
+  pollOtherDrafts?: ReadonlyArray<readonly [string, string]>;
 }
 
 // A drafted poll, open or removed, with the conversation it was drafted in:
@@ -2714,6 +2716,8 @@ export function ChatsView(props: {
       resolveTargetMessageId,
       poll,
       newThreadPoll,
+      ...(pollOptionsSelected.size > 0 ? { pollOptionsSelected: [...pollOptionsSelected] } : {}),
+      ...(pollOtherDrafts.size > 0 ? { pollOtherDrafts: [...pollOtherDrafts] } : {}),
     });
   }, [
     composer,
@@ -2721,6 +2725,8 @@ export function ChatsView(props: {
     newThreadPoll,
     onDraftsChange,
     poll,
+    pollOptionsSelected,
+    pollOtherDrafts,
     replyTarget,
     resolveTargetMessageId,
   ]);
@@ -2787,6 +2793,8 @@ export function ChatsView(props: {
       setResolveTargetMessageId(drafts.resolveTargetMessageId);
       setPoll(drafts.poll);
       setNewThreadPoll(drafts.newThreadPoll);
+      setPollOptionsSelected(new Map(drafts.pollOptionsSelected ?? []));
+      setPollOtherDrafts(new Map(drafts.pollOtherDrafts ?? []));
     }
     if (seed?.level === "thread" && seed.answer) answerPost(seed.thread, seed.answer);
     // After the open has taken the live token, so the open does not drop this read.

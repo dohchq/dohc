@@ -246,7 +246,9 @@ export function DecisionStatus(props: {
   testIdPrefix: string;
 }) {
   const [ownSelectedOption, setOwnSelectedOption] = useState<string | undefined>(undefined);
-  const [otherOpen, setOtherOpen] = useState(false);
+  const [otherOpen, setOtherOpen] = useState(() =>
+    Boolean(props.otherDraft && !props.selectedOption),
+  );
   const [ownOtherText, setOwnOtherText] = useState("");
   const [otherError, setOtherError] = useState<string | null>(null);
   const otherInputRef = useRef<HTMLTextAreaElement | null>(null);
@@ -980,6 +982,15 @@ export const ThreadMessages = memo(function ThreadMessages(props: {
   }
   const commentTree = buildThreadCommentTree(openingMessage.id, messages.slice(1));
   const messagesById = new Map(messages.map((message) => [message.id, message]));
+  const resolvedByCounts = new Map<string, number>();
+  for (const entry of decisionsByMessage.values()) {
+    if (entry.state === "resolved" && entry.resolvedByMessageId) {
+      resolvedByCounts.set(
+        entry.resolvedByMessageId,
+        (resolvedByCounts.get(entry.resolvedByMessageId) ?? 0) + 1,
+      );
+    }
+  }
   const renderDecision = (
     message: ChatMessageRecord,
     decision: ChatDecisionRecord,
@@ -988,6 +999,10 @@ export const ThreadMessages = memo(function ThreadMessages(props: {
     const resolvedBy =
       decision.state === "resolved" && decision.resolvedByMessageId
         ? messagesById.get(decision.resolvedByMessageId)
+        : undefined;
+    const singleResolvedBody =
+      decision.resolvedByMessageId && resolvedByCounts.get(decision.resolvedByMessageId) === 1
+        ? resolvedBy?.body
         : undefined;
     const hasOptions = (decision.options?.length ?? 0) > 0;
     const declined =
@@ -1000,7 +1015,7 @@ export const ThreadMessages = memo(function ThreadMessages(props: {
       <DecisionStatus
         decision={decision}
         declined={declined}
-        resolvedBody={resolvedBy?.body}
+        resolvedBody={singleResolvedBody}
         testIdPrefix={testIdPrefix}
         {...(interactivePoll
           ? {

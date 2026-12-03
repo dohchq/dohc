@@ -4,6 +4,7 @@ import { act, fireEvent, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 import { deferred } from "../../testing/deferred";
+import type { ChatsDrafts, ChatsNav } from "./ChatsView";
 import { bridgeMock, message, renderView, thread } from "./ChatsView.testHarness";
 
 const decision = {
@@ -228,6 +229,77 @@ describe("ChatsView polls", () => {
     bridgeMock.listChatThreadDecisions.mockResolvedValue({ decisions: [decision] });
     (onError.mock.lastCall?.[2] as () => void)();
     expect(await screen.findAllByTestId("chats-post-poll-option")).toHaveLength(2);
+  });
+
+  it("keeps a staged poll choice and Your own answer draft across an editor tab unmount and remount", async () => {
+    const user = userEvent.setup();
+    const asking = thread({
+      openDecisionCount: 1,
+      openingMessage: {
+        id: "message-1",
+        presentation: { group: "fixture", hue: null, self: false },
+        authorKind: "human",
+        authorDisplayName: "Ada",
+        createdAtMs: 1,
+        bodySnippet: "Lunch?",
+        reactions: [],
+      },
+    });
+    bridgeMock.listChannelThreads.mockResolvedValue({ threads: [asking] });
+    bridgeMock.listChatMessages.mockResolvedValue({
+      messages: [message({ authorDisplayName: "Ada", body: "Lunch?" })],
+    });
+    bridgeMock.listChatThreadDecisions.mockResolvedValue({ decisions: [decision] });
+
+    let savedNav: ChatsNav | undefined;
+    let savedDrafts: ChatsDrafts | undefined;
+    const first = renderView(undefined, undefined, {
+      onNavChange: (nav) => {
+        savedNav = nav;
+      },
+      onDraftsChange: (drafts) => {
+        savedDrafts = drafts;
+      },
+    });
+    await user.click(await screen.findByTestId("chats-channel"));
+    await user.click((await screen.findAllByTestId("chats-post-poll-option"))[1]!);
+    await waitFor(() =>
+      expect(screen.getAllByTestId("chats-message-poll-option")[1]!.dataset.chosen).toBe("true"),
+    );
+    await waitFor(() => expect(savedDrafts?.pollOptionsSelected).toEqual([["message-1", "Salad"]]));
+    first.unmount();
+
+    const second = renderView(undefined, undefined, {
+      initialNav: savedNav,
+      initialDrafts: savedDrafts,
+      onNavChange: (nav) => {
+        savedNav = nav;
+      },
+      onDraftsChange: (drafts) => {
+        savedDrafts = drafts;
+      },
+    });
+    await waitFor(() =>
+      expect(screen.getAllByTestId("chats-message-poll-option")[1]!.dataset.chosen).toBe("true"),
+    );
+
+    await user.click(screen.getByTestId("chats-message-poll-other"));
+    await user.type(screen.getByTestId("chats-message-poll-other-input"), "Ramen nearby");
+    await waitFor(() =>
+      expect(savedDrafts?.pollOtherDrafts).toEqual([["message-1", "Ramen nearby"]]),
+    );
+    second.unmount();
+
+    renderView(undefined, undefined, {
+      initialNav: savedNav,
+      initialDrafts: savedDrafts,
+    });
+    expect(
+      ((await screen.findByTestId("chats-message-poll-other-input")) as HTMLTextAreaElement).value,
+    ).toBe("Ramen nearby");
+    expect((screen.getByTestId("chats-message-poll-send") as HTMLButtonElement).disabled).toBe(
+      false,
+    );
   });
 });
 
