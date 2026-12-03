@@ -1468,7 +1468,28 @@ export function createSyncRelayHandler({
     limits: appPublicationLimits,
     collectionsEnabled: appCollectionPolicy !== undefined,
     endShareWebLaunches: endShareWebAppLaunches,
-    ...(datasetHost ? { readiness: datasetHost.publicationReadiness } : {}),
+    ...(datasetHost
+      ? {
+          readiness: datasetHost.publicationReadiness,
+          isOwnerPublicationServable(
+            workspaceId: string,
+            ownerUserId: string,
+            publicationId: string,
+          ) {
+            try {
+              const served = datasetHost.servedPublication(
+                { kind: "named", workspaceId, userId: ownerUserId, device: "phone" },
+                publicationId,
+                false,
+              );
+              return !!served && !served.local;
+            } catch (error) {
+              if (storage.unavailable.aborted) throw error;
+              return false;
+            }
+          },
+        }
+      : {}),
     nowMs,
   });
   const respondToMemberApps = datasetHost

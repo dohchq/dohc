@@ -42,11 +42,22 @@ const prepared = (appRoot: string, sourceRevision: string, extra: object = {}): 
   likelySecrets: [],
 });
 
-type Row = { publicationId: string; authorityRevision: number; sourceRevision: string };
-const row = (publicationId: string, sourceRevision: string, authorityRevision = 1): Row => ({
+type Row = {
+  publicationId: string;
+  authorityRevision: number;
+  sourceRevision: string;
+  needsRefresh?: boolean;
+};
+const row = (
+  publicationId: string,
+  sourceRevision: string,
+  authorityRevision = 1,
+  needsRefresh?: boolean,
+): Row => ({
   publicationId,
   authorityRevision,
   sourceRevision,
+  ...(needsRefresh ? { needsRefresh } : {}),
 });
 
 function harness(input: { files: string[]; revisions: Record<string, string>; delayMs?: number }) {
@@ -884,5 +895,44 @@ describe("createPhoneAppSender", () => {
     test.sender.filesChanged("ws", ["shared/theme.css"]);
     await vi.advanceTimersByTimeAsync(10_000);
     await vi.waitFor(() => expect(test.owner.get("apps/trip")?.sourceRevision).toBe("r2"));
+  });
+
+  it("re-sends untouched apps when the server marks them needsRefresh on current or pending heads, deduplicates failures, and retries after datasetsChanged", async () => {
+    vi.useFakeTimers();
+    const test = harness({ files: html("apps/money"), revisions: { "apps/money": "r1" } });
+    test.owner.set("apps/money", row("money-old", "r1", 1, true));
+    await test.sender.run("ws");
+    expect(prepare).toHaveBeenCalledTimes(1);
+    expect(test.posts[0]).toMatchObject({
+      path: "/sync/ws/app-publications",
+      body: { expectedCurrentPublicationId: "money-old" },
+    });
+    expect(test.owner.get("apps/money")?.publicationId).not.toBe("money-old");
+
+    test.posts.length = 0;
+    prepare.mockClear();
+    test.pending.set("apps/money", row("money-stale-pending", "r1", 1, true));
+    await test.sender.run("ws");
+    expect(prepare).toHaveBeenCalledTimes(1);
+    expect(test.posts[0]).toMatchObject({
+      path: "/sync/ws/app-publications",
+      body: { expectedCurrentPublicationId: "money-stale-pending" },
+    });
+
+    test.posts.length = 0;
+    prepare.mockClear();
+    test.owner.set("apps/money", row("money-broken", "r1", 1, true));
+    prepare.mockRejectedValueOnce(new Error("Collection operation removed."));
+    await test.sender.run("ws");
+    expect(test.sender.notSent("ws")).toEqual([
+      { appRoot: "apps/money", reason: "Collection operation removed." },
+    ]);
+    await test.sender.run("ws");
+    expect(prepare).toHaveBeenCalledTimes(1);
+
+    test.sender.datasetsChanged("ws");
+    await vi.advanceTimersByTimeAsync(10_000);
+    await vi.waitFor(() => expect(prepare).toHaveBeenCalledTimes(2));
+    expect(test.sender.notSent("ws")).toEqual([]);
   });
 });

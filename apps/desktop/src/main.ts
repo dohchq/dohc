@@ -1433,6 +1433,7 @@ function notifyCollectionAutomationsChanged(workspaceId: string): void {
 // workspace read that Collection again where they show it.
 function notifyCollectionRulesChanged(workspaceId: string, datasetId: string): void {
   notifyWorkspaceWindows(workspaceId, CHANNELS.collectionRulesChanged, { datasetId });
+  phoneAppSender?.datasetsChanged(workspaceId);
 }
 
 // This computer's copy of a syncing workspace's Collection, or its saved
@@ -1453,6 +1454,7 @@ function notifyCollectionCopyChanged(
       .get(workspaceId)
       ?.notifyExternalDatasetChanged(datasetId, revision);
   }
+  phoneAppSender?.datasetsChanged(workspaceId);
 }
 
 function notifyWorkspaceWindows(
@@ -8245,7 +8247,10 @@ const localDatasetHostFor = async (
           automations?.notifyClaimed();
           if (failed) automations?.failuresChanged();
         },
-        onDatasetsChanged: () => collectionAutomationsOf(workspace.workspaceId)?.datasetsChanged(),
+        onDatasetsChanged: () => {
+          collectionAutomationsOf(workspace.workspaceId)?.datasetsChanged();
+          phoneAppSender?.datasetsChanged(workspace.workspaceId);
+        },
         onAppsChanged: () =>
           notifyWorkspaceWindows(workspace.workspaceId, CHANNELS.localAppsChanged),
         collectionEngine: () => {
@@ -12218,10 +12223,12 @@ function registerIpcHandlers(): void {
             throw new Error("Collection rule changes are unavailable on this host.");
           return data.prepareMigrationCandidate(input);
         },
-        approveMigrationCandidate: (input) => {
+        approveMigrationCandidate: async (input) => {
           if (!data.approveMigrationCandidate)
             throw new Error("Collection rule changes are unavailable on this host.");
-          return data.approveMigrationCandidate(input);
+          const approved = await data.approveMigrationCandidate(input);
+          phoneAppSender?.datasetsChanged(workspace.workspaceId);
+          return approved;
         },
         discardMigrationCandidate: (input) => {
           if (!data.discardMigrationCandidate)

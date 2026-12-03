@@ -58,6 +58,7 @@ const OwnerPage = z.object({
       appRoot: z.string().optional(),
       sourceRevision: z.string().optional(),
       ownerState: z.enum(["pending", "current"]).optional(),
+      needsRefresh: z.boolean().optional(),
     }),
   ),
   nextCursor: z.string().nullable(),
@@ -66,7 +67,13 @@ type OwnerRow = z.infer<typeof OwnerPage>["publications"][number];
 type Version = Pick<OwnerRow, "publicationId" | "authorityRevision" | "ownerState">;
 type Versions = { current?: OwnerRow; pending?: OwnerRow };
 type Seen = { publicationId: string; ownerState: "pending" | "current" } | null;
-type Failure = { revision: string | null; reason: string; seen?: Seen };
+type Failure = {
+  revision: string | null;
+  epoch?: number;
+  needsRefresh?: boolean;
+  reason: string;
+  seen?: Seen;
+};
 type Unsent = { appRoot: string; newest: Seen };
 type Watch = {
   timer?: ReturnType<typeof setTimeout>;
@@ -79,6 +86,7 @@ type Watch = {
   reporting?: boolean;
   skippedKey?: string;
   forgotten: number;
+  datasetEpoch: number;
   roots: string[];
   inputs: Set<string>;
   failures: Map<string, Failure>;
@@ -160,7 +168,13 @@ export function createPhoneAppSender<Workspace extends { workspaceId: string }>(
     if (!entry)
       watches.set(
         workspaceId,
-        (entry = { roots: [], inputs: new Set(), failures: new Map(), forgotten: 0 }),
+        (entry = {
+          roots: [],
+          inputs: new Set(),
+          failures: new Map(),
+          forgotten: 0,
+          datasetEpoch: 0,
+        }),
       );
     return entry;
   };
@@ -362,6 +376,7 @@ export function createPhoneAppSender<Workspace extends { workspaceId: string }>(
 
     await admit();
     if (!(await deps.sync(workspace))) return void (entry.parked = true);
+    const datasetEpoch = entry.datasetEpoch;
     const published = await listed();
     if (!published) return;
     if (!(await deps.sync(workspace))) return void (entry.parked = true);
@@ -398,19 +413,30 @@ export function createPhoneAppSender<Workspace extends { workspaceId: string }>(
             ),
           )
         ).sourceRevision;
-        if (head?.sourceRevision !== revision || head.ownerState === "pending") {
+        const stale = head?.needsRefresh === true;
+        if (head?.sourceRevision !== revision || head.ownerState === "pending" || stale) {
           const kept = entry.failures.get(appRoot);
-          if (kept?.revision === revision) {
+          if (
+            kept?.revision === revision &&
+            (kept.epoch ?? 0) === datasetEpoch &&
+            Boolean(kept.needsRefresh) === stale
+          ) {
             kept.seen = seen;
             continue;
           }
-          if (head?.sourceRevision === revision) await activate(appRoot, head);
+          if (!stale && head?.sourceRevision === revision) await activate(appRoot, head);
           else await send(appRoot, revision, head?.publicationId ?? null);
         }
         settle(workspaceId, appRoot, null);
       } catch (error) {
         signal.throwIfAborted();
-        settle(workspaceId, appRoot, { revision, reason: reasonOf(error), seen });
+        settle(workspaceId, appRoot, {
+          revision,
+          epoch: datasetEpoch,
+          needsRefresh: head?.needsRefresh === true,
+          reason: reasonOf(error),
+          seen,
+        });
       }
     }
     entry.inputs = inputs;
@@ -458,6 +484,10 @@ export function createPhoneAppSender<Workspace extends { workspaceId: string }>(
       entry.pulled = true;
     },
     schedule: later,
+    datasetsChanged(workspaceId: string) {
+      watch(workspaceId).datasetEpoch++;
+      later(workspaceId);
+    },
     versionSwitched(workspaceId: string) {
       watches.get(workspaceId)?.pass?.abort();
       later(workspaceId);
