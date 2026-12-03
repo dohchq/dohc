@@ -1198,8 +1198,10 @@ it("queues concurrent relay requests per dataset at max 3, translates 429/503/40
   );
   let active = 0,
     peak = 0,
-    approveCalls = 0;
+    approveCalls = 0,
+    holdRequests = false;
   let releaseApprove: (() => void) | null = null;
+  const heldRequests: Array<() => void> = [];
   let nextError: unknown = null;
   const server = {
     activate: async () => revision,
@@ -1225,7 +1227,7 @@ it("queues concurrent relay requests per dataset at max 3, translates 429/503/40
       }
       active++;
       peak = Math.max(peak, active);
-      await new Promise((r) => setTimeout(r, 30));
+      if (holdRequests) await new Promise<void>((resolve) => heldRequests.push(resolve));
       active--;
       return { result: [], revision: 1, replayed: false };
     },
@@ -1247,7 +1249,8 @@ it("queues concurrent relay requests per dataset at max 3, translates 429/503/40
     input: {},
   });
 
-  // 8 concurrent reads are bounded to max 3 in flight, and an aborted waiter doesn't leak a slot.
+  // 8 concurrent reads are bounded to max 3 in flight, and an aborted waiter rejects while queued without leaking a slot.
+  holdRequests = true;
   const abortWaiter = new AbortController();
   const batch = Array.from({ length: 8 }, (_, i) =>
     host.apps.request(
@@ -1257,9 +1260,18 @@ it("queues concurrent relay requests per dataset at max 3, translates 429/503/40
       i === 5 ? abortWaiter.signal : undefined,
     ),
   );
+  await expect.poll(() => heldRequests.length).toBe(3);
+  expect(peak).toBe(3);
   abortWaiter.abort(new Error("caller gone"));
+  await expect(batch[5]!).rejects.toThrow("caller gone");
+  for (const release of heldRequests.splice(0)) release();
+  await expect.poll(() => heldRequests.length).toBe(3);
+  for (const release of heldRequests.splice(0)) release();
+  await expect.poll(() => heldRequests.length).toBe(1);
+  holdRequests = false;
+  for (const release of heldRequests.splice(0)) release();
   const settled = await Promise.allSettled(batch);
-  expect(peak).toBeLessThanOrEqual(3);
+  expect(peak).toBe(3);
   expect(settled[5]!.status).toBe("rejected");
   expect(settled.filter((s) => s.status === "fulfilled")).toHaveLength(7);
 
