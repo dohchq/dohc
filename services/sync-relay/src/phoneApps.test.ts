@@ -1256,4 +1256,17 @@ it("lists up to 3 restorable earlier approved versions, reviews and restores ato
 
   expect((await r.op("phone:ana", "appRevoke", { publicationId: v4 })).status).toBe(200);
   expect((await review(v4)).status).toBe(404);
+
+  const a = await r.publishOwner("a".repeat(64), v5, []);
+  expect((await r.approve(1, a)).status).toBe(200);
+  r.tick(10);
+  const b = await r.publishOwner("b".repeat(64), a, []);
+  expect((await r.approve(1, b)).status).toBe(200);
+  r.tick(10);
+  expect((await restore(a, b)).status).toBe(200);
+  expect(await r.publishOwner("a".repeat(64), b, [])).toBe(a);
+  expect((await r.withdraw(a)).status).toBe(200);
+  expect((await r.ownerPage()).publications).toEqual([]);
+  expect((await review(b)).status).toBe(404);
+  expect((await restore(b, null)).status).toBe(404);
 });

@@ -295,9 +295,7 @@ describe("the phone's app operations", () => {
       });
     }
 
-    const previous = [
-      { publicationId: A, sourceRevision: "1".repeat(64), createdAtMs: 1000, approvedAtMs: 2000 },
-    ];
+    const previous = [{ publicationId: A, sourceRevision: "1".repeat(64), approvedAtMs: 2000 }];
     server.on("POST", "/sync/ws-1/ops/appReview", {
       status: 200,
       body: { ok: true, result: { ...review, previousVersions: previous } },
@@ -322,9 +320,7 @@ describe("the phone's app operations", () => {
       { restorable: true },
       { restorable: true, expectedApprovedPublicationId: "bad" },
       {
-        previousVersions: [
-          { publicationId: "bad", sourceRevision: "1", createdAtMs: 1, approvedAtMs: 1 },
-        ],
+        previousVersions: [{ publicationId: "bad", sourceRevision: "1", approvedAtMs: 1 }],
       },
     ]) {
       server.on("POST", "/sync/ws-1/ops/appReview", {

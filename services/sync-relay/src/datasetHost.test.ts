@@ -3115,6 +3115,37 @@ it("binds Collections before an owner can review an update and retires the old l
     expectedApprovedPublicationId: newest,
   });
   await expect(open(app)).rejects.toMatchObject({ code: "not_found" });
+
+  // Archiving the Collection hides the replaced version and blocks restoring it.
+  f.storage.db
+    .prepare(
+      "INSERT INTO dohc_dataset_lifecycle(workspace_id,dataset_id,archived,generation,reason,archived_at_ms) VALUES('w',?,1,1,'test',1) ON CONFLICT(workspace_id,dataset_id) DO UPDATE SET archived=1",
+    )
+    .run(memberRevision.datasetId);
+  await expect(run("appReview", { publicationId: app })).rejects.toMatchObject({
+    code: "not_found",
+  });
+  await expect(
+    run("appApprove", {
+      publicationId: app,
+      authorityRevision: 1,
+      expectedApprovedPublicationId: newest,
+    }),
+  ).rejects.toMatchObject({ code: "not_found" });
+  expect(await run("appReview", { publicationId: newest })).not.toHaveProperty("previousVersions");
+  f.storage.db
+    .prepare("UPDATE dohc_dataset_lifecycle SET archived=0 WHERE workspace_id='w' AND dataset_id=?")
+    .run(memberRevision.datasetId);
+
+  // Restoring against the live Collection succeeds and writes through the Collection.
+  await run("appApprove", {
+    publicationId: app,
+    authorityRevision: 1,
+    expectedApprovedPublicationId: newest,
+  });
+  expect((await add(await open(app), app, "restored-write")).revision).toBeGreaterThan(0);
+  await run("appApprove", { publicationId: newest, authorityRevision: 1 });
+
   f.storage.db
     .prepare("DELETE FROM dohc_dataset_bindings WHERE workspace_id='w' AND app_id=?")
     .run(app);

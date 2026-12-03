@@ -794,6 +794,22 @@ export function withdrawAppPublication(
         AND (created_at_ms,rowid)<(SELECT created_at_ms,rowid FROM sync_relay_app_publications WHERE publication_id=?3)))
         RETURNING publication_id`)
       .all(input.workspaceId, input.ownerUserId, input.publicationId, row.app_root ?? null);
+    if (
+      row.audience === "owner" &&
+      row.app_root &&
+      !storage.db
+        .prepare(
+          `SELECT 1 FROM sync_relay_app_publications WHERE workspace_id=? AND owner_user_id=? AND audience='owner' AND app_root=? AND active=1 AND owner_state IN ('pending','current') LIMIT 1`,
+        )
+        .get(input.workspaceId, input.ownerUserId, row.app_root)
+    )
+      withdrawn.push(
+        ...storage.db
+          .prepare(
+            `UPDATE sync_relay_app_publications SET active=0,authority_revision=authority_revision+1 WHERE active=1 AND workspace_id=? AND owner_user_id=? AND audience='owner' AND app_root=? AND owner_state='replaced' RETURNING publication_id`,
+          )
+          .all(input.workspaceId, input.ownerUserId, row.app_root),
+      );
     if (row.audience === "owner" && row.app_root)
       clearUnsentApp(storage, input.workspaceId, String(row.app_root));
     const launchHashes =

@@ -65,7 +65,6 @@ export interface AppCapabilityChange {
 export interface PreviousAppVersion {
   readonly publicationId: string;
   readonly sourceRevision: string;
-  readonly createdAtMs: number;
   readonly approvedAtMs: number;
 }
 
@@ -262,12 +261,10 @@ function readReview(result: unknown, publicationId: string): AppReview | null {
           isFields(item) &&
           isPublication(item.publicationId) &&
           text(item.sourceRevision, 128) &&
-          revision(item.createdAtMs) &&
           revision(item.approvedAtMs)
             ? {
                 publicationId: item.publicationId,
                 sourceRevision: item.sourceRevision,
-                createdAtMs: item.createdAtMs,
                 approvedAtMs: item.approvedAtMs,
               }
             : null,

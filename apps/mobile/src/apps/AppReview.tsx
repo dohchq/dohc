@@ -142,11 +142,19 @@ function Review({
   );
   shown.current = review ?? listed ?? shown.current;
   const [readsAtOpen] = useState(() => apps.state().serverReads);
+  const focused = useIsFocused();
   const gone =
-    useIsFocused() &&
+    focused &&
     catalog.serverReads > readsAtOpen &&
     !listed &&
     !(review ? review.restorable : params.restorable === "1");
+  const stale =
+    !gone && focused && !busy && state.fresh && !!review && !apps.cachedReview(publicationId);
+  useEffect(() => {
+    if (!stale) return;
+    invalidate();
+    load();
+  }, [stale, invalidate, load]);
   useEffect(() => {
     if (!gone) return;
     const app = shown.current;

@@ -151,27 +151,6 @@ export function createPhoneApps(options: {
     }
   }
 
-  function datasetBindingsLive(
-    workspaceId: string,
-    id: string,
-    capabilities: readonly { kind: string; datasetId?: string }[],
-  ): boolean {
-    const ids = capabilities.flatMap((c) =>
-      c.kind === "dataset" && c.datasetId ? [c.datasetId] : [],
-    );
-    if (
-      !ids.length ||
-      !context.db
-        .prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='dohc_dataset_bindings'")
-        .get()
-    )
-      return true;
-    const bound = context.db.prepare(
-      "SELECT 1 FROM dohc_dataset_bindings WHERE workspace_id=? AND dataset_id=? AND app_id=?",
-    );
-    return ids.every((datasetId) => Boolean(bound.get(workspaceId, datasetId, id)));
-  }
-
   // Active, not taken down, its share still current, not under a hidden path, and over one transactional
   // Collection or nothing in the workspace. An Owner Publication reaches only a phone, and while not current only
   // the launch still running it or a retained approved rollback while reviewing or restoring.
@@ -197,10 +176,7 @@ export function createPhoneApps(options: {
       throw error;
     }
     const restorable =
-      allowRestorable &&
-      row.ownerState === "replaced" &&
-      row.lastApprovedAtMs !== undefined &&
-      datasetBindingsLive(workspaceId, id, row.candidate.capabilities);
+      allowRestorable && row.ownerState === "replaced" && row.lastApprovedAtMs !== undefined;
     if (
       !row.active ||
       row.operatorTakedown ||
@@ -581,7 +557,6 @@ export function createPhoneApps(options: {
                         {
                           publicationId: pid,
                           sourceRevision: found.candidate.sourceRevision,
-                          createdAtMs: found.createdAtMs,
                           approvedAtMs: found.lastApprovedAtMs!,
                         },
                       ]
