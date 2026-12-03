@@ -1,5 +1,3 @@
-// A note the server's own copy of a workspace opens first is written in format 2 when the server
-// runs every format-2 setting, as a self-hosted server does.
 import { randomBytes } from "node:crypto";
 import { mkdir, mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -64,7 +62,6 @@ test("the server's copy writes a note it opens first in format 2", async () => {
       }
     };
 
-    // The owner's computer sends a Collection and one of its records as text, and never opens the record.
     const workspaceRoot = join(root, "workspace");
     await mkdir(join(workspaceRoot, "Projects"), { recursive: true });
     const daemon = await openLiveDaemonWorkspace({
@@ -125,7 +122,6 @@ test("the server's copy writes a note it opens first in format 2", async () => {
       ).map((row) => JSON.parse(row.payload_json) as { updateBlobSha256: string });
     expect(baseStates()).toEqual([]);
 
-    // A phone changes the record's field. The server's copy opens the note for the first time to write it.
     const edited = await fetch(
       `${relay.baseUrl}/sync/${WORKSPACE_ID}/ops/editDocumentRecordFields`,
       {
