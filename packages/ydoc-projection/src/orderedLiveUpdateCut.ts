@@ -3679,6 +3679,15 @@ function decodeCompleteState(
   return frontier;
 }
 
+/**
+ * Yjs deletes formatting items no row names after each change from elsewhere, and has no setting
+ * to stop it; the engine's replay does not. Making the transaction's flag read false stops it, as
+ * `keepBodySequenceFormatting` does for a format-2 note.
+ */
+function keepFormatting(transaction: Y.Transaction): void {
+  Object.defineProperty(transaction, "_needFormattingCleanup", { get: () => false, set() {} });
+}
+
 interface CompleteProof {
   readonly stateUpdate: Uint8Array;
   readonly stateVector: Uint8Array;
@@ -4071,6 +4080,7 @@ function validateCut(
       fail("invalid-update", lastStage);
 
     const document = new Y.Doc({ gc: false });
+    document.on("beforeObserverCalls", keepFormatting);
     if (projectionMode !== undefined) projectionDocument = document;
     document.getXmlFragment("body");
     document.getMap("frontmatter");

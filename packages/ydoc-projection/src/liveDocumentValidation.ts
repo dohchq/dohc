@@ -1369,7 +1369,9 @@ function xmlFingerprint(
         validateMarkAttributes(name, attribute);
       }
     }
-    runs.push({ insert: run.insert, attributes: entries });
+    const previous = runs.at(-1);
+    if (previous && semanticEqual(previous.attributes, entries)) previous.insert += run.insert;
+    else runs.push({ insert: run.insert, attributes: entries });
   }
   return { kind: "text", delta: runs };
 }
