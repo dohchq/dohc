@@ -232,6 +232,7 @@ import {
 import {
   createServerCollectionsTransport,
   type ServerCollectionsTransport,
+  type ServerOwnerDatasetCopy,
 } from "./workspaces/serverDatasetApps";
 import { localStateOpened, LocalStateUnavailableError } from "./workspaces/workspaceLocalState";
 import { createRemoteDatasetReplicaSource } from "./workspaces/remoteDatasetReplica";
@@ -2545,7 +2546,11 @@ async function relayShareJsonWithCredentials<T>(
           response,
           datasetRoute,
           init?.signal ?? new AbortController().signal,
-        )
+        ).catch((error: unknown) => {
+          init?.signal?.throwIfAborted();
+          if (!response.ok && (response.status === 429 || response.status >= 500)) return null;
+          throw error;
+        })
       : await response.json().catch(() => null)
   ) as {
     ok?: boolean;
@@ -2581,7 +2586,14 @@ async function relayShareJsonWithCredentials<T>(
     }
     const failure =
       liveStopRelayError(data) ?? new Error(relayShareErrorCopy(response.status, data));
-    throw datasetRoute ? markDatasetServerNotFound(failure, response.status, data) : failure;
+    throw datasetRoute
+      ? markDatasetServerNotFound(
+          failure,
+          response.status,
+          data,
+          response.headers.get("retry-after"),
+        )
+      : failure;
   }
   if (options) return { kind: "success", body: data as T };
   return data as T;
@@ -8052,14 +8064,14 @@ async function signedOutHome(
 // A Collection on a server as its owner uses it here: through this
 // computer's kept copy, which reads offline. If `.dohc/local` isn't ready,
 // the server holds the Collection, so it works online without the copy.
-async function ownerCopyData(
+async function openOwnerCopy(
   workspace: { workspaceId: string; rootPath: string },
   remote: { credentials: CloudSessionCredentials; credentialGeneration: number },
   origin: string,
   datasetId: string,
-  data: OwnerDatasetData,
   signal: AbortSignal,
-): Promise<OwnerDatasetData> {
+  sourceSignal = signal,
+) {
   const ownerKey = datasetCopyOwnerKey(remote.credentials);
   const copy = await withCopyWorkspace(workspace, signal, (copyWorkspace, lifetime) =>
     ownerDatasetCopies.get({
@@ -8081,19 +8093,31 @@ async function ownerCopyData(
     if (error instanceof LocalStateUnavailableError) return null;
     throw error;
   });
-  if (copy === null) return data;
+  if (copy === null) return null;
   const source = createRemoteDatasetReplicaSource({
     workspaceId: workspace.workspaceId,
     datasetId,
     origin,
     ...remote,
-    signal,
+    signal: sourceSignal,
     currentCredentialGeneration: () => credentialCacheGeneration,
-    assertCurrent: () => signal.throwIfAborted(),
+    assertCurrent: () => sourceSignal.throwIfAborted(),
     relayResponse: relayShareResponseWithCredentials,
     onAccessLost: () => copy.accessLost(),
+    onCollectionFileMissing: (missing) => copy.setCollectionFileMissing(missing),
   });
-  return copy.data(data, source, signal);
+  return { copy, source };
+}
+async function ownerCopyData(
+  workspace: { workspaceId: string; rootPath: string },
+  remote: { credentials: CloudSessionCredentials; credentialGeneration: number },
+  origin: string,
+  datasetId: string,
+  data: OwnerDatasetData,
+  signal: AbortSignal,
+): Promise<OwnerDatasetData> {
+  const opened = await openOwnerCopy(workspace, remote, origin, datasetId, signal);
+  return opened ? opened.copy.data(data, opened.source, signal) : data;
 }
 // A syncing workspace's Collections, on its server, as this computer's
 // signed-in owner uses them. Paused sync keeps them there.
@@ -8170,6 +8194,50 @@ function serverCollectionsTransport(workspaceId: string): ServerCollectionsTrans
   };
   return createServerCollectionsTransport(workspaceId, post);
 }
+function ownerAppCopyFor(
+  workspace: { workspaceId: string; rootPath: string },
+  attachmentId: symbol,
+  lifetime: AbortSignal,
+): ServerOwnerDatasetCopy {
+  const open = async (datasetId: string, signal: AbortSignal) => {
+    const entry = findWorkspace(workspace.workspaceId);
+    if (!entry || !collectionsServer(entry)) return null;
+    const session = await remoteForWorkspace(entry, { allowPaused: true }).catch(() => null);
+    if (!session?.credentials.relayUrl) return null;
+    const sent = withWorkspaceAttachment(
+      { workspaceId: workspace.workspaceId, attachmentId },
+      (lease) => lease.state.collectionsSendUp.sent(datasetId, signal),
+    );
+    if (sent === undefined) return null;
+    await sent;
+    const origin = new URL(session.credentials.relayUrl).origin,
+      bgSignal = AbortSignal.any([lifetime, ownerDeliveryCredentialLifetime.signal]);
+    const opened = await openOwnerCopy(workspace, session, origin, datasetId, signal, bgSignal);
+    if (!opened) return null;
+    const data = createRemoteDatasetData({
+      workspaceId: workspace.workspaceId,
+      ...session,
+      signal: bgSignal,
+      currentCredentialGeneration: () => credentialCacheGeneration,
+      assertCurrent: () => bgSignal.throwIfAborted(),
+      relayJson: (credentials, path, init) =>
+        relayShareJsonWithCredentials(credentials, path, { ...init, redirect: "error" }),
+    });
+    opened.copy.bindBackground(data, opened.source, bgSignal);
+    return { copy: opened.copy, ownerUserId: session.credentials.userId };
+  };
+  return {
+    async readIfReady(input) {
+      const found = await open(input.datasetId, input.signal);
+      return found ? found.copy.readIfReady({ ...input, ownerUserId: found.ownerUserId }) : null;
+    },
+    noteServerWrite(datasetId, revision) {
+      void open(datasetId, lifetime)
+        .then((found) => found?.copy.noteServerWrite(revision))
+        .catch(() => undefined);
+    },
+  };
+}
 // Every Collection the server holds for the workspace, archived ones too.
 async function serverDatasetIds(data: OwnerDatasetData): Promise<string[]> {
   const ids: string[] = [];
@@ -8204,7 +8272,12 @@ const localDatasetHostFor = async (
         attachment = {
           workspaceId: workspace.workspaceId,
           attachmentId: operation.workspace.attachmentId,
-        };
+        },
+        ownerCopy = ownerAppCopyFor(
+          { workspaceId: workspace.workspaceId, rootPath: workspaceRoot },
+          attachment.attachmentId,
+          operation.signal,
+        );
       pending = createLocalDatasetHost({
         workspaceId: workspace.workspaceId,
         workspaceRoot,
@@ -8212,6 +8285,10 @@ const localDatasetHostFor = async (
         localPersonId: localUserId,
         holder: collectionsHolderCheck(workspace.workspaceId),
         collectionsServer: () => serverCollectionsTransport(workspace.workspaceId),
+        ownerCopy: () => {
+          const entry = findWorkspace(workspace.workspaceId);
+          return entry && collectionsServer(entry) ? ownerCopy : null;
+        },
         // Made here as the workspace started syncing: the send that started then has already looked.
         keptAfterSyncStarted: () => {
           const entry = findWorkspace(workspace.workspaceId);

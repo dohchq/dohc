@@ -3,6 +3,11 @@ import { createReadStream } from "node:fs";
 import { lstat, mkdtemp, open, readdir, realpath, rm } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
+import {
+  APP_BACKEND_BULK_LIMITS,
+  APP_BACKEND_INPUT_BYTES,
+  parseAppBackendJson,
+} from "@dohc/security-contract/app-backend";
 import { parseDatasetRevision, type DatasetRevision } from "@dohc/security-contract/dataset";
 import {
   JOURNAL_RECORD_BYTES,
@@ -469,6 +474,7 @@ export async function createDatasetReplica(options: {
       revision: number;
       revisionSha256: string;
       input: JsonValue;
+      ownerUserId?: string;
       signal?: AbortSignal;
     }) {
       return enqueue(async () => {
@@ -482,17 +488,27 @@ export async function createDatasetReplica(options: {
         if (
           approved.revision !== input.revision ||
           approved.revisionSha256 !== input.revisionSha256 ||
-          !operation?.readOnly
+          !operation?.readOnly ||
+          (operation.profile === "bulk" && operation.access !== "owner")
         )
           throw Error("This Collection copy is read-only. Reconnect to make changes.");
+        const parsedInput = parseAppBackendJson(
+          input.input,
+          operation.profile === "bulk"
+            ? APP_BACKEND_BULK_LIMITS.inputBytes
+            : APP_BACKEND_INPUT_BYTES,
+          operation.profile,
+        );
         return withReadWorker(state, input.signal, async (active) => {
           const value = await active.prepare({
             expected: state.cursor,
             source: state.checkpoint.source,
             operation: operation.name,
             profile: operation.profile,
-            caller: { kind: "owner" },
-            input: input.input,
+            caller: input.ownerUserId
+              ? { kind: "owner", userId: input.ownerUserId }
+              : { kind: "owner" },
+            input: parsedInput,
             nowMs: Date.now(),
             requestId: randomUUID(),
             readOnly: true,

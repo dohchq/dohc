@@ -836,12 +836,29 @@ export function datasetOwnerOnlyError(): Error {
 export function isDatasetOwnerOnly(error: unknown): boolean {
   return parse(error).code === DATASET_OWNER_ONLY;
 }
+export interface DatasetServerErrorInfo {
+  readonly status: number;
+  readonly retryAfterMs?: number;
+}
+const datasetServerErrors = new WeakMap<Error, DatasetServerErrorInfo>();
+export function readDatasetServerError(error: unknown): DatasetServerErrorInfo | undefined {
+  return error instanceof Error ? datasetServerErrors.get(error) : undefined;
+}
 /** Gives a Collection route's 404 "not found", its Owner's-computer answer, and its 403 role refusal their codes, so callers can name the cause. Their words stay. */
 export function markDatasetServerNotFound(
   failure: Error,
   status: number,
   body: { code?: unknown } | null | undefined,
+  retryAfterHeader?: string | null,
 ): Error {
+  const retryText = retryAfterHeader?.trim() ?? "";
+  const retrySec = /^\d{1,4}$/.test(retryText) ? Number(retryText) : null;
+  const retryAfterMs =
+    retrySec !== null && retrySec >= 1 && retrySec <= 3600 ? retrySec * 1000 : undefined;
+  datasetServerErrors.set(failure, {
+    status,
+    ...(retryAfterMs !== undefined ? { retryAfterMs } : {}),
+  });
   if (status === 404 && body?.code === "not_found")
     return Object.assign(failure, { code: DATASET_SERVER_NOT_FOUND });
   if (status === 404 && body?.code === DATASET_SERVER_KEPT_BY_OWNER)

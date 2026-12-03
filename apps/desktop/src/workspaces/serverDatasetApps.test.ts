@@ -1,22 +1,39 @@
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, expect, it } from "vitest";
+import { afterEach, expect, it, vi } from "vitest";
 import { openedLocalState } from "../testing/preparedLocalState";
 import { sourceCaptureAdapter } from "../testing/sourceCaptureAdapter";
 import { createDatasetFixtureCompiler } from "../testing/datasetFixtureCompiler";
 import { unguardedCollections } from "../testing/collectionsHolder";
-import { parseAppPublicationCandidate } from "@dohc/security-contract/app-publication";
+import {
+  parseAppPublicationCandidate,
+  type AppPublicationCandidate,
+} from "@dohc/security-contract/app-publication";
 import { AppBackendRuntimeError } from "@dohc/app-backend-runtime";
+import { AppBackendLimitError } from "@dohc/security-contract/app-backend";
 import { datasetResponseAction, readDatasetResponse } from "../ipc/readDatasetResponse";
-import { isDatasetServerNotFound, markDatasetServerNotFound } from "../ipc/errorWords";
+import {
+  CollectionServerUnreachableError,
+  isDatasetServerNotFound,
+  markDatasetServerNotFound,
+} from "../ipc/errorWords";
 import { compileClosedApp } from "./closedAppCompiler";
 import { APP_PUBLICATION_LIMITS } from "./ownerAppPublication";
 import { generateDatasetFormSources } from "./datasetFormGenerator";
 import { createLocalDatasetHost } from "./localDatasetHost";
+import {
+  LocalAppConflictError,
+  LocalAppRateLimitError,
+  LocalAppUnavailableError,
+} from "./localAppLaunch";
 import { prepareLocalAppPublication } from "./ownerAppPublication";
 import { sendCollectionsUp } from "./collectionMove";
-import { createServerCollectionsTransport } from "./serverDatasetApps";
+import {
+  createServerCollectionsTransport,
+  localDatasetAppId,
+  type ServerOwnerDatasetCopy,
+} from "./serverDatasetApps";
 import {
   sealWorkspaceSecret,
   workspaceSecretKeyring,
@@ -1021,4 +1038,365 @@ it("restores an archived local app on a synced workspace, rejects stale root rev
       input: { values: { [id(4)]: "SyncedRestored" } },
     }),
   ).toMatchObject({ replayed: false });
+});
+
+it("serves single-Collection warm reads via ownerCopy, falls back on null/operational failure, rethrows deterministic errors, and fences writes synchronously", async () => {
+  const f = await computerWithApp();
+  const appFiles = new Map([
+    ["data/dataset.json", JSON.stringify(definition)],
+    [
+      "app/app.publish.json",
+      JSON.stringify({
+        version: 1,
+        entryPath: "main.ts",
+        inputs: ["main.ts"],
+        dataset: { kind: "dataset", datasetPath: "data/dataset.json", operations: ["add", "read"] },
+      }),
+    ],
+    ["app/main.ts", "export {};"],
+  ]);
+  const readWriteApp = await prepareLocalAppPublication(
+    { workspaceId: "w", appRoot: "app", versionId: "main" },
+    {
+      deferredWrites: [],
+      adapter: sourceCaptureAdapter(appFiles),
+      compile: compileClosedApp,
+      signal: new AbortController().signal,
+      assertCurrent() {},
+      resolveDatasetRevision: async () => revision,
+    },
+  );
+  const seenReads: Array<{ minRevision?: number; op: string }> = [];
+  const notedWrites: Array<{ datasetId: string; revision?: number }> = [];
+  let copyMode: "warm" | "cold" | "operational" | "runtime" | "limit" = "warm";
+  let copyRevision = 0;
+  const ownerCopy: ServerOwnerDatasetCopy = {
+    async readIfReady(input) {
+      seenReads.push({ minRevision: input.minRevision, op: input.operationId });
+      if (copyMode === "cold") return null;
+      if (copyMode === "operational") throw new Error("Replica pool temporarily busy.");
+      if (copyMode === "runtime")
+        throw new AppBackendRuntimeError({ code: "refused", message: "Bad query." });
+      if (copyMode === "limit") throw new AppBackendLimitError("Input too large.");
+      if (input.minRevision !== undefined && copyRevision < input.minRevision) return null;
+      return { result: { source: "local-copy" }, revision: copyRevision, replayed: false };
+    },
+    noteServerWrite(datasetId, rev) {
+      notedWrites.push({ datasetId, revision: rev });
+    },
+  };
+  const workspaceRoot = await mkdtemp(join(tmpdir(), "dohc-server-copy-fast-"));
+  cleanups.push(() => rm(workspaceRoot, { recursive: true, force: true }));
+  await openedLocalState({ workspaceId: "w", rootPath: workspaceRoot });
+  const host = await createLocalDatasetHost({
+    holder: unguardedCollections,
+    localPersonId: () => "person-local",
+    workspaceId: "w",
+    workspaceRoot,
+    compile: createDatasetFixtureCompiler(),
+    collectionsServer: () => f.server,
+    ownerCopy: () => ownerCopy,
+  });
+  cleanups.push(() => host.close());
+  const published = await host.apps.activate(readWriteApp, new AbortController().signal);
+  const readReq = {
+    authorityRevision: published.authorityRevision,
+    operation: "read",
+    idempotencyKey: "r-1",
+    input: {},
+  };
+
+  // Warm local read uses zero relay invoke trips.
+  f.trips.length = 0;
+  expect(await host.apps.request(published.publicationId, "query", readReq)).toEqual({
+    result: { source: "local-copy" },
+    revision: 0,
+    replayed: false,
+  });
+  expect(f.trips).toEqual([]);
+
+  // Cold (null) and operational errors fall back to the server.
+  copyMode = "cold";
+  expect(await host.apps.request(published.publicationId, "query", readReq)).toMatchObject({
+    result: [],
+  });
+  expect(f.trips.some((t) => t.endsWith("invoke"))).toBe(true);
+
+  f.trips.length = 0;
+  copyMode = "operational";
+  expect(await host.apps.request(published.publicationId, "query", readReq)).toMatchObject({
+    result: [],
+  });
+  expect(f.trips.some((t) => t.endsWith("invoke"))).toBe(true);
+
+  // Deterministic app/limit errors rethrow without falling back to the server.
+  f.trips.length = 0;
+  copyMode = "runtime";
+  await expect(host.apps.request(published.publicationId, "query", readReq)).rejects.toThrow(
+    "Bad query.",
+  );
+  copyMode = "limit";
+  await expect(host.apps.request(published.publicationId, "query", readReq)).rejects.toBeInstanceOf(
+    AppBackendLimitError,
+  );
+  expect(f.trips).toEqual([]);
+
+  // Write commits notify ownerCopy and fence immediate reads until copyRevision catches up.
+  copyMode = "warm";
+  const written = (await host.apps.request(published.publicationId, "invoke", {
+    ...f.submit("Ada"),
+    authorityRevision: published.authorityRevision,
+  })) as { revision: number };
+  expect(notedWrites).toEqual([{ datasetId: id(1), revision: written.revision }]);
+
+  f.trips.length = 0;
+  const afterWrite = (await host.apps.request(published.publicationId, "query", readReq)) as {
+    result: unknown[];
+  };
+  expect(seenReads.at(-1)?.minRevision).toBe(written.revision);
+  expect(afterWrite.result).toHaveLength(1);
+  expect(f.trips.some((t) => t.endsWith("invoke"))).toBe(true);
+
+  // Once copy catches up, reads return to the local fast path with zero server trips.
+  copyRevision = written.revision;
+  f.trips.length = 0;
+  expect(await host.apps.request(published.publicationId, "query", readReq)).toEqual({
+    result: { source: "local-copy" },
+    revision: written.revision,
+    replayed: false,
+  });
+  expect(f.trips).toEqual([]);
+});
+
+it("queues concurrent relay requests per dataset at max 3, translates 429/503/409 errors, and isolates shared approval aborts", async () => {
+  const workspaceRoot = await mkdtemp(join(tmpdir(), "dohc-server-queue-"));
+  cleanups.push(() => rm(workspaceRoot, { recursive: true, force: true }));
+  await openedLocalState({ workspaceId: "w", rootPath: workspaceRoot });
+  const files = new Map([
+    ["data/dataset.json", JSON.stringify(definition)],
+    [
+      "app/app.publish.json",
+      JSON.stringify({
+        version: 1,
+        entryPath: "main.ts",
+        inputs: ["main.ts"],
+        dataset: { kind: "dataset", datasetPath: "data/dataset.json", operations: ["read"] },
+      }),
+    ],
+    ["app/main.ts", "export {};"],
+  ]);
+  const app = await prepareLocalAppPublication(
+    { workspaceId: "w", appRoot: "app", versionId: "main" },
+    {
+      deferredWrites: [],
+      adapter: sourceCaptureAdapter(files),
+      compile: compileClosedApp,
+      signal: new AbortController().signal,
+      assertCurrent() {},
+      resolveDatasetRevision: async () => revision,
+    },
+  );
+  let active = 0,
+    peak = 0,
+    approveCalls = 0,
+    holdRequests = false;
+  let releaseApprove: (() => void) | null = null;
+  const heldRequests: Array<() => void> = [];
+  let nextError: unknown = null;
+  const server = {
+    activate: async () => revision,
+    approve: async (candidate: AppPublicationCandidate) => {
+      approveCalls++;
+      if (releaseApprove)
+        await new Promise<void>((resolve) => {
+          const done = releaseApprove;
+          releaseApprove = () => {
+            done?.();
+            resolve();
+          };
+        });
+      return { publicationId: localDatasetAppId("w", candidate), authorityRevision: approveCalls };
+    },
+    withdraw: async () => {},
+    owner: async () => ({ result: [], revision: 1, replayed: false }),
+    request: async () => {
+      if (nextError) {
+        const err = nextError;
+        nextError = null;
+        throw err;
+      }
+      active++;
+      peak = Math.max(peak, active);
+      if (holdRequests) await new Promise<void>((resolve) => heldRequests.push(resolve));
+      active--;
+      return { result: [], revision: 1, replayed: false };
+    },
+  };
+  const host = await createLocalDatasetHost({
+    holder: unguardedCollections,
+    localPersonId: () => "person-local",
+    workspaceId: "w",
+    workspaceRoot,
+    compile: createDatasetFixtureCompiler(),
+    collectionsServer: () => server,
+  });
+  cleanups.push(() => host.close());
+  const published = await host.apps.activate(app, new AbortController().signal);
+  const query = (k: string) => ({
+    authorityRevision: published.authorityRevision,
+    operation: "read",
+    idempotencyKey: k,
+    input: {},
+  });
+
+  // 8 concurrent reads are bounded to max 3 in flight, and an aborted waiter rejects while queued without leaking a slot.
+  holdRequests = true;
+  const abortWaiter = new AbortController();
+  const batch = Array.from({ length: 8 }, (_, i) =>
+    host.apps.request(
+      published.publicationId,
+      "query",
+      query(`q-${i}`),
+      i === 5 ? abortWaiter.signal : undefined,
+    ),
+  );
+  await expect.poll(() => heldRequests.length).toBe(3);
+  expect(peak).toBe(3);
+  abortWaiter.abort(new Error("caller gone"));
+  await expect(batch[5]!).rejects.toThrow("caller gone");
+  for (const release of heldRequests.splice(0)) release();
+  await expect.poll(() => heldRequests.length).toBe(3);
+  for (const release of heldRequests.splice(0)) release();
+  await expect.poll(() => heldRequests.length).toBe(1);
+  holdRequests = false;
+  for (const release of heldRequests.splice(0)) release();
+  const settled = await Promise.allSettled(batch);
+  expect(peak).toBe(3);
+  expect(settled[5]!.status).toBe("rejected");
+  expect(settled.filter((s) => s.status === "fulfilled")).toHaveLength(7);
+
+  // Error classification: 429 -> LocalAppRateLimitError, 503/unreachable/timeout -> LocalAppUnavailableError, 409 -> LocalAppConflictError.
+  nextError = markDatasetServerNotFound(
+    new Error("Slow down."),
+    429,
+    { code: "link_read_rate_limited" },
+    "4",
+  );
+  await expect(
+    host.apps.request(published.publicationId, "query", query("e-429")),
+  ).rejects.toSatisfy(
+    (err: unknown) => err instanceof LocalAppRateLimitError && err.retryAfterMs === 4000,
+  );
+
+  nextError = markDatasetServerNotFound(new Error("Busy."), 503, { code: "busy" });
+  await expect(
+    host.apps.request(published.publicationId, "query", query("e-503")),
+  ).rejects.toBeInstanceOf(LocalAppUnavailableError);
+
+  nextError = new CollectionServerUnreachableError("Offline.");
+  await expect(
+    host.apps.request(published.publicationId, "query", query("e-offline")),
+  ).rejects.toBeInstanceOf(LocalAppUnavailableError);
+
+  nextError = markDatasetServerNotFound(new Error("Archived."), 409, { code: "conflict" });
+  await expect(
+    host.apps.request(published.publicationId, "query", query("e-409")),
+  ).rejects.toBeInstanceOf(LocalAppConflictError);
+
+  // Shared approval after reopen survives caller #1 abort without failing caller #2.
+  await host.close();
+  releaseApprove = () => {};
+  const reopened = await createLocalDatasetHost({
+    holder: unguardedCollections,
+    localPersonId: () => "person-local",
+    workspaceId: "w",
+    workspaceRoot,
+    compile: createDatasetFixtureCompiler(),
+    collectionsServer: () => server,
+  });
+  cleanups.push(() => reopened.close());
+  const firstAbort = new AbortController();
+  const first = reopened.apps.request(
+    published.publicationId,
+    "query",
+    query("share-1"),
+    firstAbort.signal,
+  );
+  const second = reopened.apps.request(published.publicationId, "query", query("share-2"));
+  firstAbort.abort(new Error("tab 1 closed"));
+  await expect(first).rejects.toThrow("tab 1 closed");
+  const doneApprove = releaseApprove;
+  releaseApprove = null;
+  doneApprove();
+  await expect(second).resolves.toMatchObject({ revision: 1 });
+
+  // A request queued behind 3 active slots never reaches the server if the app is withdrawn while queued.
+  const releases: Array<() => void> = [];
+  let sentAfterWithdraw = false;
+  const origRequest = server.request;
+  let withdrawnNow = false;
+  server.request = async () => {
+    if (withdrawnNow) sentAfterWithdraw = true;
+    await new Promise<void>((resolve) => releases.push(resolve));
+    return { result: [], revision: 1, replayed: false };
+  };
+  const inFlight = [0, 1, 2].map((i) =>
+    reopened.apps.request(published.publicationId, "query", query(`fill-${i}`)),
+  );
+  await expect.poll(() => releases.length).toBe(3);
+  const queued = reopened.apps.request(published.publicationId, "query", query("queued-4"));
+  withdrawnNow = true;
+  await reopened.apps.withdraw(published.publicationId, published.authorityRevision);
+  for (const release of releases) release();
+  await Promise.allSettled(inFlight);
+  await expect(queued).rejects.toThrow(/approval changed|not permitted/i);
+  expect(sentAfterWithdraw).toBe(false);
+  server.request = origRequest;
+
+  // A stalled shared approval aborts its underlying transport on deadline so withdrawal is not blocked.
+  const reactivated = await reopened.apps.activate(app, new AbortController().signal);
+  await reopened.close();
+  let withdrawCount = 0;
+  let approveAbortSignal: AbortSignal | undefined;
+  const stalledServer = {
+    ...server,
+    approve: async (_candidate: AppPublicationCandidate, signal: AbortSignal) => {
+      approveAbortSignal = signal;
+      return await new Promise<{ publicationId: string; authorityRevision: number }>(
+        (_resolve, reject) => {
+          signal.addEventListener("abort", () => reject(signal.reason), { once: true });
+        },
+      );
+    },
+    withdraw: async () => {
+      withdrawCount++;
+    },
+  };
+  const stalledHost = await createLocalDatasetHost({
+    holder: unguardedCollections,
+    localPersonId: () => "person-local",
+    workspaceId: "w",
+    workspaceRoot,
+    compile: createDatasetFixtureCompiler(),
+    collectionsServer: () => stalledServer,
+  });
+  cleanups.push(() => stalledHost.close());
+  const origTimeout = AbortSignal.timeout;
+  const timeoutSpy = vi
+    .spyOn(AbortSignal, "timeout")
+    .mockImplementation(() => origTimeout.call(AbortSignal, 40));
+  try {
+    const stalledCall = stalledHost.apps.request(reactivated.publicationId, "query", {
+      authorityRevision: reactivated.authorityRevision,
+      operation: "read",
+      idempotencyKey: "stalled-approval",
+      input: {},
+    });
+    await expect(stalledCall).rejects.toBeInstanceOf(LocalAppUnavailableError);
+    expect(approveAbortSignal?.aborted).toBe(true);
+    await stalledHost.apps.withdraw(reactivated.publicationId, reactivated.authorityRevision);
+    await expect.poll(() => withdrawCount).toBe(1);
+  } finally {
+    timeoutSpy.mockRestore();
+  }
 });

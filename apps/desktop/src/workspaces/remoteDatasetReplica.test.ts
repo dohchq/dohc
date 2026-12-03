@@ -209,3 +209,20 @@ it("rejects another server before sending credentials", () => {
   );
   expect(f.relayResponse).not.toHaveBeenCalled();
 });
+it("reports collection file absence from the replica capture header", async () => {
+  const f = fixture();
+  const seen: boolean[] = [];
+  const source = createRemoteDatasetReplicaSource({
+    ...f.options,
+    onCollectionFileMissing: (missing) => seen.push(missing),
+  });
+  await source.capture();
+  f.relayResponse.mockResolvedValueOnce(
+    Response.json(
+      { head: f.head, checkpoint: f.checkpoint },
+      { headers: { "x-dohc-collection-file-missing": "1" } },
+    ),
+  );
+  await source.capture();
+  expect(seen).toEqual([false, true]);
+});

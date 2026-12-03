@@ -1949,6 +1949,8 @@ export async function createRelayDatasetHost(options: RelayDatasetHostOptions) {
         }
       },
       replicaCapture: host.replicaCapture,
+      collectionFilePresent: (scope: { workspaceId: string; datasetId: string }) =>
+        collectionFilePresent(storage, scope.workspaceId, scope.datasetId, nowMs()),
       replicaPage: host.replicaPage,
       replicaBlob: host.replicaBlob,
       invoke(auth: AppBackendAuth, input: Parameters<typeof host.invoke>[1]) {

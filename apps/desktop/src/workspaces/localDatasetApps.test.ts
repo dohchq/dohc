@@ -22,7 +22,14 @@ import { createDatasetHandler } from "../ipc/datasetIpc";
 import { DatasetResult } from "@dohc/cli/dataset";
 import { prepareLocalAppPublication } from "./ownerAppPublication";
 import { compileClosedApp } from "./closedAppCompiler";
-import { createLocalAppLaunchHost, type LocalAppLaunchHost } from "./localAppLaunch";
+import {
+  createLocalAppLaunchHost,
+  LocalAppUnavailableError,
+  type LocalAppLaunchHost,
+} from "./localAppLaunch";
+import { createLocalDatasetApps } from "./localDatasetApps";
+import { DatasetChangedError } from "@dohc/app-backend-runtime/dataset-error";
+import { LocalStateUnavailableError } from "./workspaceLocalState";
 import { createDatasetFixtureCompiler } from "../testing/datasetFixtureCompiler";
 import { unguardedCollections } from "../testing/collectionsHolder";
 import { recordNewCollectionsHolder, type CollectionsHolderCheck } from "./collectionsHolder";
@@ -1928,6 +1935,85 @@ describe("local app write attribution", () => {
           .get()!.bytes,
       );
       expect(budget).toBe(tracked);
+    } finally {
+      db.close();
+    }
+  });
+
+  it("translates transient worker and read-race failures into LocalAppUnavailableError while keeping deleted failures unchanged", async () => {
+    const f = await fixture();
+    const readApp = await f.prepareApp("app", [id(6), id(7)]);
+    let failWith: unknown = null;
+    const storeRow = {
+      publicationId: f.published.publicationId,
+      authorityRevision: f.published.authorityRevision,
+      kind: "dataset" as const,
+      resourceId: id(1),
+      appRoot: "app",
+      candidate: readApp.candidate,
+      createdAtMs: 1,
+    };
+    let withdrawn = false;
+    const db = new DatabaseSync(join(f.workspaceRoot, ".dohc/local/datasets/state.sqlite"));
+    try {
+      const localApps = createLocalDatasetApps({
+        db,
+        store: {
+          row: () => {
+            if (withdrawn) throw new Error("App access is not permitted.");
+            return storeRow;
+          },
+          held: () => true,
+          activate: () => {
+            throw new Error("unused");
+          },
+        } as unknown as Parameters<typeof createLocalDatasetApps>[0]["store"],
+        workspaceId: "w",
+        ownerId: "owner",
+        assertCurrent() {},
+        agentRun: () => null,
+        localPersonId: () => "person-local",
+        approved: () => ({ revision: f.revision, schemaSql: "", active: true }),
+        bind: (_ops, commit) => commit(),
+        invoke: async () => {
+          throw failWith;
+        },
+        upload: async () => {
+          throw failWith;
+        },
+        readFile: async () => {
+          throw failWith;
+        },
+        attempt: () => {
+          throw failWith;
+        },
+      });
+      const req = {
+        authorityRevision: f.published.authorityRevision,
+        operation: "list",
+        idempotencyKey: "k-1",
+        input: {},
+      };
+      failWith = new DatasetChangedError("The Collection changed while dohc read it. Try again.");
+      await expect(
+        localApps.request(f.published.publicationId, "query", req),
+      ).rejects.toBeInstanceOf(LocalAppUnavailableError);
+
+      failWith = new LocalStateUnavailableError("not-opened", "Local state unavailable.");
+      await expect(
+        localApps.request(f.published.publicationId, "query", req),
+      ).rejects.toBeInstanceOf(LocalAppUnavailableError);
+
+      failWith = new DatasetChangedError("This Collection was permanently deleted.");
+      await expect(
+        localApps.request(f.published.publicationId, "query", req),
+      ).rejects.toBeInstanceOf(DatasetChangedError);
+
+      withdrawn = true;
+      failWith = new DatasetChangedError("The Collection changed while dohc read it. Try again.");
+      await expect(localApps.request(f.published.publicationId, "query", req)).rejects.toThrow(
+        "App access is not permitted.",
+      );
     } finally {
       db.close();
     }

@@ -46,6 +46,7 @@ export function createRemoteDatasetReplicaSource(input: {
   assertCurrent(): void;
   relayResponse(credentials: CloudCredentials, path: string, init: RequestInit): Promise<Response>;
   onAccessLost(): void | Promise<void>;
+  onCollectionFileMissing?(missing: boolean): void;
 }): DatasetReplicaSource {
   z.string().uuid().parse(input.datasetId);
   const origin = new URL(input.origin);
@@ -130,16 +131,23 @@ export function createRemoteDatasetReplicaSource(input: {
     request(path, body, signal, (response) => readBoundedJson(response, max, signal));
   return {
     async capture(abort) {
-      const signal = signalFor(abort),
-        value = z
-          .object({ head: z.unknown(), checkpoint: z.unknown() })
-          .strict()
-          .parse(await json(`${base}/capture`, undefined, signal));
+      const signal = signalFor(abort);
+      let fileMissing = false;
+      const value = z
+        .object({ head: z.unknown(), checkpoint: z.unknown() })
+        .strict()
+        .parse(
+          await request(`${base}/capture`, undefined, signal, async (response) => {
+            fileMissing = response.headers.get("x-dohc-collection-file-missing") === "1";
+            return readBoundedJson(response, MAX_BYTES, signal);
+          }),
+        );
       const head = scoped(parseRecoveryCursor(value.head)),
         checkpoint = parseRecoveryJournalRecord(value.checkpoint);
       scoped(checkpoint.cursor);
       if (checkpoint.kind !== "checkpoint")
         throw Error("The server returned an invalid Collection checkpoint.");
+      input.onCollectionFileMissing?.(fileMissing);
       return { head, checkpoint };
     },
     async page(page) {

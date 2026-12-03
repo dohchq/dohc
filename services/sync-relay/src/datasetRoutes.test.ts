@@ -3102,3 +3102,125 @@ it("surfaces SQL parameter, journal change, migration preview, and worker memory
     ),
   });
 });
+
+it("skips pending-share email lookups for workspace owners on app-backend routes while still running them for non-owners", async () => {
+  const lookedUp: string[] = [];
+  const f = await httpFixture(undefined, true, limits, definition, {
+    lookupVerifiedUserEmail: async (userId) => {
+      lookedUp.push(userId);
+      return `${userId}@dohc.test`;
+    },
+  });
+  await f.activate();
+  const { candidate: published } = f.storage.readAppPublication({
+    workspaceId: "w",
+    publicationId: f.publicationId,
+    ownerUserId: "owner",
+    limits,
+  });
+  const capability = resolveAppDatasetCapability(
+    {
+      kind: "dataset",
+      datasetId: id(1),
+      revision: 1,
+      revisionSha256: revision.revisionSha256,
+      operationIds: [id(6)],
+    },
+    revision,
+  );
+  const approved = await f.http(`${f.path}/binding`, {
+    localApp: { ...published, capabilities: [capability] },
+  });
+  expect(approved.status).toBe(200);
+  const { publicationId, authorityRevision } = (await approved.json()) as {
+    publicationId: string;
+    authorityRevision: number;
+  };
+  lookedUp.length = 0;
+  const invoke = (as: string, key: string) =>
+    f.http(
+      `w/app-publications/${publicationId}/backend/invoke`,
+      {
+        authorityRevision,
+        operation: "read",
+        input: {},
+        idempotencyKey: key,
+        readOnly: true,
+      },
+      { authorization: `Bearer ${as}` },
+    );
+  expect((await invoke("owner", "owner-no-claim")).status).toBe(200);
+  expect(lookedUp).toEqual([]);
+  await invoke("helper", "helper-claim");
+  expect(lookedUp).toEqual(["helper"]);
+});
+
+it("marks replica capture when the Collection's dataset.json is missing from the synced workspace", async () => {
+  const f = await httpFixture();
+  await f.activate();
+  const present = await f.http(`${f.path}/replica/capture`);
+  expect(present.status).toBe(200);
+  expect(present.headers.get("x-dohc-collection-file-missing")).toBeNull();
+  pushFile(
+    f.storage,
+    "dataset-file",
+    { path: "data/dataset.json", text: JSON.stringify({ datasetId: id(1) }) },
+    null,
+  );
+  const missing = await f.http(`${f.path}/replica/capture`);
+  expect(missing.status).toBe(200);
+  expect(missing.headers.get("x-dohc-collection-file-missing")).toBe("1");
+});
+
+it("does not commit local-app approval when the request aborts during desktop session lookup", async () => {
+  let releaseSession!: () => void;
+  let sessionLookedUp!: () => void;
+  const lookedUp = new Promise<void>((resolve) => (sessionLookedUp = resolve));
+  const f = await httpFixture(undefined, true, limits, definition, {
+    resolveAccountSession: async () => {
+      sessionLookedUp();
+      await new Promise<void>((resolve) => (releaseSession = resolve));
+      return {
+        userId: "owner",
+        sessionId: "desktop",
+        expiresAtMs: Number.MAX_SAFE_INTEGER,
+        clientKind: "desktop",
+      };
+    },
+  });
+  await f.activate();
+  const { candidate: published } = f.storage.readAppPublication({
+    workspaceId: "w",
+    publicationId: f.publicationId,
+    ownerUserId: "owner",
+    limits,
+  });
+  const candidate = {
+    ...published,
+    capabilities: [],
+    external: parseAppExternalDeclaration({
+      events: {
+        method: "GET",
+        url: "https://us.posthog.com/api/events/",
+        secret: { name: "POSTHOG_KEY", header: "Authorization", prefix: "Bearer " },
+      },
+    }),
+  };
+  const abort = new AbortController();
+  const pending = f.handler(
+    new Request("https://relay/sync/w/local-apps", {
+      method: "POST",
+      headers: { authorization: "Bearer owner", "content-type": "application/json" },
+      body: JSON.stringify({ localApp: candidate }),
+      signal: abort.signal,
+    }),
+  );
+  await lookedUp;
+  abort.abort();
+  releaseSession();
+  await pending.catch(() => undefined);
+  const rows = f.storage.db
+    .prepare("SELECT app_id FROM sync_relay_local_dataset_apps WHERE workspace_id='w'")
+    .all();
+  expect(rows).toEqual([]);
+});

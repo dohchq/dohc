@@ -69,8 +69,15 @@ export function createDatasetReplicaRoutes(
     );
     try {
       signal.throwIfAborted();
-      if (route.action === "capture")
-        return Response.json(host.replicaCapture(auth, scope), { headers });
+      if (route.action === "capture") {
+        const captured = host.replicaCapture(auth, scope);
+        return Response.json(captured, {
+          headers:
+            host.collectionFilePresent?.(scope) === false
+              ? { ...headers, "x-dohc-collection-file-missing": "1" }
+              : headers,
+        });
+      }
       if (!body || typeof body !== "object" || Array.isArray(body))
         throw badRequest("Invalid Collection copy request.");
       const row = body as Record<string, unknown>;

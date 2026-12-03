@@ -4,7 +4,9 @@ import { afterEach, expect, it, vi } from "vitest";
 import { AppBackendRuntimeError } from "@dohc/app-backend-runtime";
 import {
   createLocalAppLaunchHost,
+  LocalAppConflictError,
   LocalAppNeedsApprovalError,
+  LocalAppRateLimitError,
   LocalAppUnavailableError,
   type AppNotice,
   type LocalAppLaunchHost,
@@ -1077,4 +1079,67 @@ it("returns structured 429 rate-limit limit, unit, usage, and retry timing on to
   expect(
     (await post("/backend", { ...invoke, id: "tok-after", readOnly: true }, headers)).status,
   ).toBe(200);
+});
+
+it("maps LocalAppRateLimitError to 429 JSON, LocalAppConflictError to 409, and request timeouts to 503 unless withdrawn", async () => {
+  const f = await fixture();
+  const { proof } = await f.open();
+  const headers = { origin: f.origin, "x-dohc-app-proof": proof };
+  const invoke = {
+    id: "req-1",
+    op: "backend.invoke",
+    operation: "list",
+    idempotencyKey: "k-1",
+    input: {},
+    readOnly: true,
+  };
+  f.backend.request.mockRejectedValueOnce(new LocalAppRateLimitError("Too busy right now.", 3000));
+  const rateLimited = await f.post("/backend", invoke, headers);
+  expect(rateLimited.status).toBe(429);
+  expect(rateLimited.headers.get("retry-after")).toBe("3");
+  expect(await rateLimited.json()).toEqual({
+    code: "rate_limited",
+    message: "Too busy right now.",
+    retryAfterMs: 3000,
+  });
+
+  f.backend.request.mockRejectedValueOnce(new LocalAppRateLimitError("Slow down."));
+  const noRetryAfter = await f.post("/backend", { ...invoke, id: "req-2" }, headers);
+  expect(noRetryAfter.status).toBe(429);
+  expect(noRetryAfter.headers.get("retry-after")).toBeNull();
+  expect(await noRetryAfter.json()).toEqual({
+    code: "rate_limited",
+    message: "Slow down.",
+  });
+
+  f.backend.request.mockRejectedValueOnce(new LocalAppConflictError("Collection archived."));
+  const conflict = await f.post("/backend", { ...invoke, id: "req-3" }, headers);
+  expect(conflict.status).toBe(409);
+
+  const origTimeout = AbortSignal.timeout;
+  const timeoutSpy = vi
+    .spyOn(AbortSignal, "timeout")
+    .mockImplementation(() => origTimeout.call(AbortSignal, 40));
+  try {
+    f.backend.request.mockImplementationOnce(
+      (_pub, _action, _body, signal) =>
+        new Promise((_resolve, reject) => {
+          signal?.addEventListener("abort", () => reject(signal.reason), { once: true });
+        }),
+    );
+    const timedOut = await f.post("/backend", { ...invoke, id: "req-4" }, headers);
+    expect(timedOut.status).toBe(503);
+
+    f.backend.request.mockImplementationOnce(
+      (_pub, _action, _body, signal) =>
+        new Promise((_resolve, reject) => {
+          f.share();
+          signal?.addEventListener("abort", () => reject(signal.reason), { once: true });
+        }),
+    );
+    const withdrawnTimeout = await f.post("/backend", { ...invoke, id: "req-5" }, headers);
+    expect(withdrawnTimeout.status).toBe(404);
+  } finally {
+    timeoutSpy.mockRestore();
+  }
 });
