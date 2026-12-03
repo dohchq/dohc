@@ -314,13 +314,18 @@ export function createDatasetRoutes(
     auth: Extract<AppBackendAuth, { kind: "named" }>,
     fromDesktop: () => Promise<boolean> = async () => false,
   ): Promise<Response> => {
-    const localApp = async (raw: object) => {
+    const localApp = async (raw: object, signal: AbortSignal) => {
       const candidate = record(raw, ["localApp"]).localApp;
-      if (Object.hasOwn(Object(candidate), "external") && !(await fromDesktop()))
-        throw relayError(
-          "conflict",
-          "Approve an app that calls outside services from the dohc desktop app.",
-        );
+      if (Object.hasOwn(Object(candidate), "external")) {
+        const desktop = await fromDesktop();
+        signal.throwIfAborted();
+        if (!desktop)
+          throw relayError(
+            "conflict",
+            "Approve an app that calls outside services from the dohc desktop app.",
+          );
+      }
+      signal.throwIfAborted();
       return candidate;
     };
     if (route.action === "import") {
@@ -854,7 +859,7 @@ export function createDatasetRoutes(
           if (raw && typeof raw === "object" && Object.hasOwn(raw, "localApp")) {
             return host.approveLocalAppWorkspace(auth, {
               workspaceId: route.workspaceId,
-              candidate: await localApp(raw),
+              candidate: await localApp(raw, signal),
             });
           }
           const body = record(raw, ["publicationId", "enabled"]);
@@ -870,7 +875,7 @@ export function createDatasetRoutes(
           if (raw && typeof raw === "object" && Object.hasOwn(raw, "localApp"))
             return host.approveLocalApp(auth, {
               ...scope,
-              candidate: await localApp(raw),
+              candidate: await localApp(raw, signal),
             });
           const body = record(raw, ["publicationId", "enabled"]);
           if (typeof body.enabled !== "boolean") throw badRequest("Invalid app binding.");

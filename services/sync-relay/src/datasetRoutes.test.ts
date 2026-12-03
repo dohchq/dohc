@@ -3171,3 +3171,56 @@ it("marks replica capture when the Collection's dataset.json is missing from the
   expect(missing.status).toBe(200);
   expect(missing.headers.get("x-dohc-collection-file-missing")).toBe("1");
 });
+
+it("does not commit local-app approval when the request aborts during desktop session lookup", async () => {
+  let releaseSession!: () => void;
+  let sessionLookedUp!: () => void;
+  const lookedUp = new Promise<void>((resolve) => (sessionLookedUp = resolve));
+  const f = await httpFixture(undefined, true, limits, definition, {
+    resolveAccountSession: async () => {
+      sessionLookedUp();
+      await new Promise<void>((resolve) => (releaseSession = resolve));
+      return {
+        userId: "owner",
+        sessionId: "desktop",
+        expiresAtMs: Number.MAX_SAFE_INTEGER,
+        clientKind: "desktop",
+      };
+    },
+  });
+  await f.activate();
+  const { candidate: published } = f.storage.readAppPublication({
+    workspaceId: "w",
+    publicationId: f.publicationId,
+    ownerUserId: "owner",
+    limits,
+  });
+  const candidate = {
+    ...published,
+    capabilities: [],
+    external: parseAppExternalDeclaration({
+      events: {
+        method: "GET",
+        url: "https://us.posthog.com/api/events/",
+        secret: { name: "POSTHOG_KEY", header: "Authorization", prefix: "Bearer " },
+      },
+    }),
+  };
+  const abort = new AbortController();
+  const pending = f.handler(
+    new Request("https://relay/sync/w/local-apps", {
+      method: "POST",
+      headers: { authorization: "Bearer owner", "content-type": "application/json" },
+      body: JSON.stringify({ localApp: candidate }),
+      signal: abort.signal,
+    }),
+  );
+  await lookedUp;
+  abort.abort();
+  releaseSession();
+  await pending.catch(() => undefined);
+  const rows = f.storage.db
+    .prepare("SELECT app_id FROM sync_relay_local_dataset_apps WHERE workspace_id='w'")
+    .all();
+  expect(rows).toEqual([]);
+});
