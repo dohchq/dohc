@@ -215,6 +215,20 @@ Plain paragraph text.
     expect(link?.textContent).toBe("manual");
   });
 
+  it.each(["- [ ]", "- [ ] Open item"])(
+    "reads link references under %j as the note does",
+    (firstLine) => {
+      const template = document.createElement("template");
+      template.innerHTML = renderSafeMarkdown(
+        `${firstLine}\n  [guide]: https://example.test/first\n\n  [manual][guide]\n\n[guide]: https://example.test/second\n`,
+      );
+
+      expect(template.content.querySelector(".task-body a")?.getAttribute("href")).toBe(
+        "https://example.test/second",
+      );
+    },
+  );
+
   it("renders highlights, Obsidian callouts, and wikilinks", () => {
     const html = renderSafeMarkdown(
       [

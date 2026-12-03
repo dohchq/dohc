@@ -1,6 +1,6 @@
 import { escapeHtml } from "@dohc/workspace-core/html";
 import DOMPurify, { type Config } from "dompurify";
-import { Lexer, Marked, type Tokens } from "marked";
+import { Marked, type Tokens } from "marked";
 
 // A link's session, or a signed-in account's `member.<grant>` or `owner.<workspace>`.
 const BLOB_IMAGE =
@@ -11,6 +11,7 @@ const MAILTO_LINK = /^mailto:/iu;
 const NON_FILE_LINK = /^(?:[a-z][a-z0-9+.-]*:|\/\/|#)/iu;
 const HEADING_ID = /^h-[\p{L}\p{M}\p{N}-]+$/u;
 const EMPTY_TASK = /^ {0,3}[-*+] {1,4}\[([ xX])\][ \t]*(?:\r?\n|$)/u;
+const BOX_LINE = /^\[[ xX]\][ \t]*(?:\n|$)/u;
 
 const ALLOWED_CLASS_TOKENS = new Set([
   "task-list",
@@ -201,6 +202,28 @@ function stripQuotePrefix(line: string): string {
 
 function encodeSharedPath(sharedPath: string): string {
   return `/${sharedPath.split("/").map(encodeURIComponent).join("/")}`;
+}
+
+function dropBoxLine(item: Tokens.ListItem): boolean {
+  const first = item.tokens[0] as Tokens.Generic | undefined;
+  const inline = first?.tokens;
+  const box = inline ? BOX_LINE.exec(String(first.text)) : null;
+  if (!inline || !box) return false;
+  let left = box[0].length;
+  let whole = 0;
+  while (whole < inline.length && inline[whole].raw.length <= left) {
+    left -= inline[whole].raw.length;
+    whole += 1;
+  }
+  const cut = inline[whole];
+  if (left > 0 && cut?.type !== "text") return false;
+  inline.splice(0, whole);
+  if (left > 0 && cut?.type === "text") {
+    cut.raw = cut.raw.slice(left);
+    cut.text = cut.text.slice(left);
+  }
+  if (inline.length === 0) item.tokens.shift();
+  return true;
 }
 
 export function renderSafeMarkdown(
@@ -423,20 +446,18 @@ export function renderSafeMarkdown(
       },
     },
   });
-  const tokens = parser.lexer(markdown);
-  void parser.walkTokens(tokens, (token) => {
-    if (token.type !== "list" || token.ordered) return;
-    for (const item of (token as Tokens.List).items) {
-      const box = item.task ? null : EMPTY_TASK.exec(item.raw);
-      if (!box) continue;
-      item.task = true;
-      item.checked = box[1] !== " ";
-      const lexer = new Lexer(parser.defaults);
-      Object.assign(lexer.tokens.links, tokens.links);
-      item.tokens = lexer.lex(item.text.replace(/^[^\n]*\n?/u, ""));
-    }
+  parser.use({
+    walkTokens(token) {
+      if (token.type !== "list" || token.ordered) return;
+      for (const item of (token as Tokens.List).items) {
+        const box = item.task ? null : EMPTY_TASK.exec(item.raw);
+        if (!box || !dropBoxLine(item)) continue;
+        item.task = true;
+        item.checked = box[1] !== " ";
+      }
+    },
   });
-  const rendered = parser.parser(tokens);
+  const rendered = parser.parse(markdown);
   if (typeof rendered !== "string") throw new Error("Markdown rendering must be synchronous.");
   const sanitized = String(DOMPurify.sanitize(rendered, MARKDOWN_SANITIZE_CONFIG));
   const template = document.createElement("template");
