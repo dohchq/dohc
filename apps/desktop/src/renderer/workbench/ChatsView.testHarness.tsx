@@ -120,6 +120,7 @@ export const fileThread: FileChatThreadRecord = {
 export const bridgeMock = {
   detectAgentTools: vi.fn(),
   listChatChannels: vi.fn(),
+  listChatUnread: vi.fn(),
   listChatChannelShares: vi.fn(),
   listJoinedSharedChannels: vi.fn(),
   shareChatChannel: vi.fn(),
@@ -278,6 +279,7 @@ beforeEach(() => {
     channels: [channel()],
     fileThreads: [],
   });
+  bridgeMock.listChatUnread.mockResolvedValue({ chats: [] });
   bridgeMock.listChatChannelShares.mockResolvedValue(shareListing());
   bridgeMock.listJoinedSharedChannels.mockResolvedValue({ joined: [] });
   bridgeMock.listChannelThreads.mockResolvedValue({ threads: [] });

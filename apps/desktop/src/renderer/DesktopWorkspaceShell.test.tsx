@@ -1066,7 +1066,7 @@ describe("a chat page archive refused for live editing", () => {
 });
 
 describe("sidebar Chats unread badge", () => {
-  it("shows active workspace chat unreads on the rail, ignores archived chats and file saves, and updates on activity", async () => {
+  it("numbers agent chat unreads, shows a dot for Group activity alone, ignores archived chats and file saves, and updates on activity", async () => {
     let unread: Array<{
       channelId: string;
       kind: "channel" | "agent";
@@ -1110,8 +1110,9 @@ describe("sidebar Chats unread badge", () => {
       </>,
     );
 
-    await waitFor(() => expect(screen.getByTestId("activity-chats-count").textContent).toBe("3"));
-    expect(screen.getByTestId("activity-chats").getAttribute("aria-label")).toBe("Chats, 3 unread");
+    await waitFor(() => expect(screen.getByTestId("activity-chats-count").textContent).toBe("1"));
+    expect(screen.getByTestId("activity-chats").getAttribute("aria-label")).toBe("Chats, 1 unread");
+    expect(screen.queryByTestId("activity-chats-dot")).toBeNull();
 
     const callsBeforeSave = bridge.listChatUnread.mock.calls.length;
     await act(async () => {
@@ -1125,15 +1126,100 @@ describe("sidebar Chats unread badge", () => {
     await act(async () =>
       bridge.emitWorkspaceActivity({ workspaceId: WORKSPACE.workspaceId, chatChanged: true }),
     );
-    await waitFor(() => expect(screen.getByTestId("activity-chats-count").textContent).toBe("9+"));
+    await waitFor(() => expect(screen.getByTestId("activity-chats-dot")).toBeTruthy());
+    expect(screen.queryByTestId("activity-chats-count")).toBeNull();
     expect(screen.getByTestId("activity-chats").getAttribute("aria-label")).toBe(
-      "Chats, 12 unread",
+      "Chats, unread messages",
+    );
+
+    unread = [
+      { channelId: "general", kind: "channel", unreadCount: 12 },
+      { channelId: "agent-nova", kind: "agent", agentId: "nova", unreadCount: 14 },
+    ];
+    await act(async () =>
+      bridge.emitWorkspaceActivity({ workspaceId: WORKSPACE.workspaceId, chatChanged: true }),
+    );
+    await waitFor(() => expect(screen.getByTestId("activity-chats-count").textContent).toBe("9+"));
+    expect(screen.queryByTestId("activity-chats-dot")).toBeNull();
+    expect(screen.getByTestId("activity-chats").getAttribute("aria-label")).toBe(
+      "Chats, 14 unread",
     );
 
     unread = [];
     await act(async () =>
       bridge.emitWorkspaceActivity({ workspaceId: WORKSPACE.workspaceId, chatChanged: true }),
     );
+    await waitFor(() => expect(screen.queryByTestId("activity-chats-count")).toBeNull());
+    expect(screen.queryByTestId("activity-chats-dot")).toBeNull();
+    expect(screen.getByTestId("activity-chats").getAttribute("aria-label")).toBe("Chats");
+  });
+
+  it("adds direct messages from people who aren't blocked to the number, with or without workspace unread", async () => {
+    let chats: Array<{ channelId: string; kind: "agent"; agentId: string; unreadCount: number }> = [
+      { channelId: "agent-nova", kind: "agent", agentId: "nova", unreadCount: 1 },
+    ];
+    const conversation = (id: string, unread: number, blocked: boolean) => ({
+      conversationId: id,
+      person: { personId: id, name: id, blocked },
+      last: {
+        seq: 3,
+        messageId: `m-${id}`,
+        authorId: id,
+        authorName: id,
+        body: "hi",
+        createdAtMs: 1,
+      },
+      unread,
+    });
+    let conversations = [conversation("bea", 2, false), conversation("cy", 4, true)];
+    let directChanged = () => {};
+    const bridge = makeBridge(Promise.resolve(null));
+    bridge.listChatUnread = vi.fn(async () => ({ chats }));
+    bridge.directConversations = vi.fn(async () => ({
+      available: true as const,
+      viewerId: "ana",
+      scope: "a".repeat(64),
+      conversations,
+    })) as never;
+    bridge.onDirectChanged = vi.fn((callback: () => void) => {
+      directChanged = callback;
+      return () => {};
+    }) as never;
+    vi.stubGlobal("dohcDesktop", bridge);
+    const base = shellBootstrapProps(bridge);
+    const nova = {
+      name: "Nova",
+      hue: "olive" as const,
+      enabled: true,
+      changesFiles: true,
+      timeoutMinutes: 10,
+    };
+    render(
+      <>
+        <CollectionFieldWriteHost />
+        <DesktopWorkspaceShell
+          workspace={WORKSPACE}
+          workspaces={[WORKSPACE]}
+          {...base}
+          userSettings={{
+            ...base.userSettings,
+            settings: { ...base.userSettings.settings, agents: { nova } },
+          }}
+          onSwitchWorkspace={() => {}}
+        />
+      </>,
+    );
+
+    await waitFor(() => expect(screen.getByTestId("activity-chats-count").textContent).toBe("3"));
+
+    chats = [];
+    await act(async () =>
+      bridge.emitWorkspaceActivity({ workspaceId: WORKSPACE.workspaceId, chatChanged: true }),
+    );
+    await waitFor(() => expect(screen.getByTestId("activity-chats-count").textContent).toBe("2"));
+
+    conversations = [conversation("bea", 0, false), conversation("cy", 4, true)];
+    await act(async () => directChanged());
     await waitFor(() => expect(screen.queryByTestId("activity-chats-count")).toBeNull());
     expect(screen.getByTestId("activity-chats").getAttribute("aria-label")).toBe("Chats");
   });
@@ -1156,5 +1242,6 @@ describe("sidebar Chats unread badge", () => {
     await act(async () => {});
     expect(bridge.listChatUnread).not.toHaveBeenCalled();
     expect(screen.queryByTestId("activity-chats-count")).toBeNull();
+    expect(screen.queryByTestId("activity-chats-dot")).toBeNull();
   });
 });

@@ -96,6 +96,7 @@ import { SyncedDeletionRevivalError } from "../workspaces/syncedDeletionRefusal"
 import { hasUnacknowledgedShareSkips, shareSkipNoticeLines } from "./shareSkipNotice";
 import { archivedChatsFor } from "../settings/archivedChats";
 import { countActiveChatUnreads } from "./workbench/agentChat";
+import { useDirectUnread } from "./workbench/directConversations";
 import { ChatUnreadWatcher, NO_CHAT_UNREAD } from "./shell/chatUnread";
 import { useChatEditorTabs } from "./shell/useChatEditorTabs";
 import {
@@ -8739,9 +8740,16 @@ function WorkspaceShell(props: {
     !workspaceStopped &&
     ((!(membershipView && shareViewEnded) && railViews.includes("chats")) || chatEditors.hasHidden);
   const personalRoster = knownPersonalAgents(personalAgents);
-  const chatsUnreadCount =
+  const directUnread = useDirectUnread(
+    workspaceIsReady &&
+      chatsAvailable &&
+      !workspaceStopped &&
+      openingSettled &&
+      railViews.includes("chats"),
+  );
+  const chatsUnread =
     !watchChatUnread || workspaceChatUnread.length === 0
-      ? 0
+      ? { addressed: 0, activity: false }
       : countActiveChatUnreads(workspaceChatUnread, {
           archivedIds: new Set(archivedChatsFor(props.userSettings?.settings, workspaceId)),
           inJoinedWorkspace: membershipView,
@@ -9885,7 +9893,8 @@ function WorkspaceShell(props: {
                             onPinnedAppMenu={(appRoot) => void showPinnedAppMenu(appRoot)}
                             sidebarVisible={wb.sidebarVisible}
                             hasConflict={syncStatus?.state === "conflict"}
-                            chatsUnreadCount={chatsUnreadCount}
+                            chatsUnreadCount={chatsUnread.addressed + directUnread}
+                            chatsActivity={chatsUnread.activity}
                             onSelectView={(view) => mutateWb((state) => setView(state, view))}
                             onViewPointed={preloadSidebarView}
                             onOpenSettings={() => openSettings()}

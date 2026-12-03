@@ -75,6 +75,7 @@ const bridgeMock = {
   readChatDispatchPaused: vi.fn(),
   onChatDispatchPaused: vi.fn(),
   listChatChannels: vi.fn(),
+  listChatUnread: vi.fn(),
   listChannelThreads: vi.fn(),
   listChatMessages: vi.fn(),
   listChatThreadDecisions: vi.fn(),
@@ -183,6 +184,7 @@ beforeEach(() => {
   bridgeMock.onCloudSessionChanged.mockReturnValue(() => undefined);
   bridgeMock.markChatThreadRead.mockResolvedValue({ lastReadSequence: 1, revision: 1 });
   bridgeMock.listChatReactions.mockResolvedValue({ reactions: [], viewerAuthorId: "you" });
+  bridgeMock.listChatUnread.mockResolvedValue({ chats: [] });
   // Solo/dormant default: no grants, nothing received, nothing joined — the
   // share load resolves so the overview reaches its ready state.
   bridgeMock.listChatChannelShares.mockResolvedValue({

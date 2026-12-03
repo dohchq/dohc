@@ -288,6 +288,17 @@ export function useDirectConversations(): { state: DirectListState; store: Direc
   return { state, store };
 }
 
+const noSubscription = () => () => {};
+
+export function useDirectUnread(enabled: boolean): number {
+  const store = directStore();
+  return useSyncExternalStore(enabled ? store.subscribe : noSubscription, () => {
+    const state = store.snapshot();
+    if (!enabled || state.status !== "ready") return 0;
+    return state.conversations.reduce((sum, c) => (c.person.blocked ? sum : sum + c.unread), 0);
+  });
+}
+
 export function directPersonName(person: Pick<DirectPerson, "name">): string {
   return person.name ?? "Someone";
 }
