@@ -1,5 +1,4 @@
 import type { ReportedAgent } from "../chats/agentCard";
-import type { OutboxPause } from "../server/outbox";
 import type { IdentityHue } from "../theme";
 
 // A conversation's messages as the phone draws them, from the server's reads, this phone's outbox, or the sample.
@@ -34,8 +33,7 @@ export type Segment =
  * `held`: a request failed, or it waits behind one that did. A saved one has `atMs` once the phone knows when.
  */
 export type LocalState =
-  | { readonly kind: "waiting" | "sending" | "stalled" | "withheld" }
-  | { readonly kind: "held"; readonly reason: OutboxPause }
+  | { readonly kind: "waiting" | "sending" | "held" | "stalled" | "withheld" }
   | { readonly kind: "saved"; readonly atMs?: number }
   | { readonly kind: "refused"; readonly reason: string }
   | { readonly kind: "missing" };

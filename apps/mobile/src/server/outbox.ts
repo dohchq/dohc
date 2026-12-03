@@ -484,7 +484,7 @@ export function createOutbox(options: {
       (other) =>
         other.dependsOn === record.operationId &&
         scopeOf(other) === scopeOf(record) &&
-        other.stage === "queued" &&
+        (other.stage === "queued" || other.stage === "refused") &&
         (unfinished(record) || record.stage === "refused" || needsThread(other)),
     );
 

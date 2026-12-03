@@ -45,7 +45,7 @@ export function localState(record: OutboxRecord): LocalState {
   if (record.result?.kind === "refused") return { kind: "refused", reason: record.result.reason };
   if (record.stage === "saved") return { kind: "saved", atMs: record.savedAtMs };
   if (record.withheld) return { kind: "withheld" };
-  if (record.held) return { kind: "held", reason: record.held };
+  if (record.held) return { kind: "held" };
   if (record.stage === "stalled") return { kind: "stalled" };
   if (record.stage === "sending") return { kind: "sending" };
   return { kind: "waiting" };

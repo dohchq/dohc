@@ -2567,6 +2567,37 @@ describe("discard", () => {
     stop();
   });
 
+  it("keeps a refused post while the reply it refused is still on the phone, so the reply keeps its chat", async () => {
+    const disk = keptDisk();
+    const refused = (reason: string) => ({
+      stage: "refused",
+      attempted: true,
+      result: { kind: "refused", reason, threadId: null, winnerMessageId: null },
+    });
+    placeRecord(disk, 1, {
+      operationId: "op-parent",
+      write: post("Plans"),
+      target: { kind: "stream", id: "group-1" },
+      ...refused("Couldn't send"),
+    });
+    placeRecord(disk, 2, {
+      operationId: "op-child",
+      write: reply("Yes", null),
+      dependsOn: "op-parent",
+      ...refused("The message it replies to wasn't sent"),
+      attempted: false,
+    });
+    const { outbox, stop } = launch(disk, testServer());
+    await ready(outbox);
+    await expect(outbox.discard({ kind: "record", operationId: "op-parent" })).rejects.toEqual(
+      new OutboxError("has-dependents"),
+    );
+    await outbox.discard({ kind: "record", operationId: "op-child" });
+    await outbox.discard({ kind: "record", operationId: "op-parent" });
+    expect(records(disk)).toEqual([]);
+    stop();
+  });
+
   it("refuses to delete a refused post while a withheld reply in its thread still waits, so a retried reply is refused too", async () => {
     const disk = keptDisk();
     placeRecord(disk, 1, {

@@ -151,8 +151,8 @@ describe("a stream's outbox rows", () => {
       { kind: "withheld" },
       { kind: "refused", reason: "too old" },
       { kind: "missing" },
-      { kind: "held", reason: "offline" },
-      { kind: "held", reason: "not-found" },
+      { kind: "held" },
+      { kind: "held" },
       { kind: "saved", atMs: 1_000 },
     ]);
   });
