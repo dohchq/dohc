@@ -591,6 +591,7 @@ export function createDatasetJournal(options: JournalOptions): DatasetJournal {
       byte_length INTEGER NOT NULL CHECK(byte_length>=0),sha256 TEXT NOT NULL,storage_bytes INTEGER NOT NULL CHECK(storage_bytes>=0),
       PRIMARY KEY(workspace_id,dataset_id)) STRICT;`),
   );
+  const stmt = (sql: string) => preparedStatement(db, sql);
   // Bounded per-journal cache of verified immutable checkpoint metadata (max 16 datasets, <= ~8 MiB worst case).
   type VerifiedHead = {
     head: Omit<StoredHead, "cursor" | "active">;
@@ -599,20 +600,21 @@ export function createDatasetJournal(options: JournalOptions): DatasetJournal {
   const verifiedHeads = new Map<string, VerifiedHead>();
   function notDeleted(key: DatasetScope): void {
     if (
-      preparedStatement(
-        db,
-        "SELECT 1 FROM dohc_dataset_deletions WHERE workspace_id=? AND dataset_id=?",
-      ).get(key.workspaceId, key.datasetId)
+      stmt("SELECT 1 FROM dohc_dataset_deletions WHERE workspace_id=? AND dataset_id=?").get(
+        key.workspaceId,
+        key.datasetId,
+      )
     )
       throw new JournalError("inactive", "This Collection was permanently deleted.");
   }
   function storedHead(key: DatasetScope): StoredHead {
     notDeleted(key);
-    const row = preparedStatement(
-      db,
-      `SELECT workspace_id,dataset_id,host_epoch,approved_revision_hash,source,schema_sql,definition_json,revision,digest,active,
-      capacity_bytes,checkpoint_id,checkpoint_sha256,checkpoint_revision,checkpoint_digest,checkpoint_previous_json FROM dohc_dataset_journals WHERE workspace_id=? AND dataset_id=?`,
-    ).get(key.workspaceId, key.datasetId);
+    const row =
+      stmt(`SELECT workspace_id,dataset_id,host_epoch,approved_revision_hash,source,schema_sql,definition_json,revision,digest,active,
+      capacity_bytes,checkpoint_id,checkpoint_sha256,checkpoint_revision,checkpoint_digest,checkpoint_previous_json FROM dohc_dataset_journals WHERE workspace_id=? AND dataset_id=?`).get(
+        key.workspaceId,
+        key.datasetId,
+      );
     if (!row) throw new JournalError("conflict", "This Collection is not set up yet.");
     const cacheKey = `${key.workspaceId}\0${key.datasetId}`;
     const cached = verifiedHeads.get(cacheKey);
@@ -751,8 +753,7 @@ export function createDatasetJournal(options: JournalOptions): DatasetJournal {
     idempotencyKey: string,
     payloadSha256: string,
   ): JournalReceipt | null {
-    const row = preparedStatement(
-      db,
+    const row = stmt(
       "SELECT payload_sha256,revision,result_json FROM dohc_dataset_receipts WHERE workspace_id=? AND dataset_id=? AND caller_key=? AND idempotency_key=?",
     ).get(key.workspaceId, key.datasetId, callerKey, idempotencyKey);
     if (!row) return null;
@@ -1710,10 +1711,7 @@ export function createDatasetJournal(options: JournalOptions): DatasetJournal {
             accountAndAttach(Object.freeze({ revision, bytes: storageBytes, attachedFileIds })),
           );
         callback(authorize);
-        preparedStatement(
-          db,
-          "INSERT INTO dohc_dataset_events VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
-        ).run(
+        stmt("INSERT INTO dohc_dataset_events VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)").run(
           expected.workspaceId,
           expected.datasetId,
           revision,
@@ -1735,7 +1733,7 @@ export function createDatasetJournal(options: JournalOptions): DatasetJournal {
         );
         if (recordCommit)
           callback(() => recordCommit(Object.freeze({ cursor: event.cursor, changeset })));
-        preparedStatement(db, "INSERT INTO dohc_dataset_receipts VALUES(?,?,?,?,?,?,?)").run(
+        stmt("INSERT INTO dohc_dataset_receipts VALUES(?,?,?,?,?,?,?)").run(
           expected.workspaceId,
           expected.datasetId,
           callerKey,
@@ -1744,20 +1742,18 @@ export function createDatasetJournal(options: JournalOptions): DatasetJournal {
           revision,
           resultJson,
         );
-        const updated = preparedStatement(
-          db,
-          `UPDATE dohc_dataset_journals SET revision=?,digest=? WHERE workspace_id=? AND dataset_id=?
-          AND revision=? AND digest=? AND host_epoch=? AND approved_revision_hash=? AND active=1`,
-        ).run(
-          revision,
-          event.cursor.digest,
-          expected.workspaceId,
-          expected.datasetId,
-          expected.revision,
-          expected.digest,
-          expected.hostEpoch,
-          expected.approvedRevisionHash,
-        );
+        const updated =
+          stmt(`UPDATE dohc_dataset_journals SET revision=?,digest=? WHERE workspace_id=? AND dataset_id=?
+          AND revision=? AND digest=? AND host_epoch=? AND approved_revision_hash=? AND active=1`).run(
+            revision,
+            event.cursor.digest,
+            expected.workspaceId,
+            expected.datasetId,
+            expected.revision,
+            expected.digest,
+            expected.hostEpoch,
+            expected.approvedRevisionHash,
+          );
         if (Number(updated.changes) !== 1)
           throw new JournalError(
             "conflict",

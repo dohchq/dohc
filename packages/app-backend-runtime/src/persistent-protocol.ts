@@ -89,7 +89,7 @@ export interface PreparedOperation {
    */
   columns: Record<string, string[]>;
 }
-export type PreparedOperationWire = Omit<PreparedOperation, "result"> & { resultJson: string };
+export type PreparedOperationWire = Omit<PreparedOperation, "result">;
 export interface FinalizeOperation extends DatasetCursor {
   proposalId: string;
   previousDigest: string;

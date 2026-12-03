@@ -962,7 +962,7 @@ export async function createDatasetSupervisor(options: DatasetSupervisorOptions)
     if (
       lane.worker &&
       (!sameAuthority(lane.worker.cursor, current.cursor) ||
-        JSON.stringify(lane.worker.tables) !== JSON.stringify(input.tables))
+        !sameTables(lane.worker.tables, input.tables))
     )
       await stopWorker(lane);
     // Waiting for a worker slot is admission, not reopening, so it earns no wait.

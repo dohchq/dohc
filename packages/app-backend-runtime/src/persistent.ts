@@ -79,7 +79,6 @@ export interface PersistentRuntimeOptions {
 }
 // How long a command waits for the worker by default. A loaded machine can take seconds to start a worker process.
 const WORKER_WAIT_MS = 30_000;
-const EMPTY_CHANGESET_SHA256 = digest(new Uint8Array(0));
 // SQLite's ceiling on columns in a table (SQLITE_MAX_COLUMN).
 const MAX_TABLE_COLUMNS = 32_767;
 // A plain object naming every approved table's columns, and nothing else.
@@ -540,12 +539,6 @@ export async function openPersistentAppBackend(
         },
       })) as PreparedOperationWire;
       try {
-        const expectedChangesetSha =
-          wire?.changeset instanceof Uint8Array && wire.changeset.byteLength === 0
-            ? EMPTY_CHANGESET_SHA256
-            : wire?.changeset instanceof Uint8Array
-              ? digest(wire.changeset)
-              : "";
         if (
           !wire ||
           typeof wire.proposalId !== "string" ||
@@ -554,7 +547,7 @@ export async function openPersistentAppBackend(
           typeof wire.resultJson !== "string" ||
           !(wire.changeset instanceof Uint8Array) ||
           wire.changeset.byteLength > config.limits.databaseBytes ||
-          expectedChangesetSha !== wire.changesetSha256 ||
+          digest(wire.changeset) !== wire.changesetSha256 ||
           !Array.isArray(wire.attachedFileIds) ||
           wire.attachedFileIds.length > 32 ||
           new Set(wire.attachedFileIds).size !== wire.attachedFileIds.length ||

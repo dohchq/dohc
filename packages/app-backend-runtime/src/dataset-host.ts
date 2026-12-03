@@ -674,9 +674,9 @@ export function createDatasetHost<Context>(options: DatasetHostOptions<Context>)
       approvedAtMs: Date.now(),
     });
   }
+  const stmt = (sql: string) => preparedStatement(db, sql);
   function revision(key: DatasetScope): DatasetRevision {
-    const row = preparedStatement(
-      db,
+    const row = stmt(
       "SELECT revision_json FROM dohc_dataset_catalog WHERE workspace_id=? AND dataset_id=?",
     ).get(key.workspaceId, key.datasetId);
     if (!row) denied();
@@ -686,15 +686,13 @@ export function createDatasetHost<Context>(options: DatasetHostOptions<Context>)
   // which then accepts no work. Lists and descriptions leave it out until then.
   function unclaimed(key: DatasetScope): boolean {
     return (
-      preparedStatement(
-        db,
+      stmt(
         "SELECT 1 FROM dohc_dataset_imports WHERE workspace_id=? AND dataset_id=? AND phase<>'claimed'",
       ).get(key.workspaceId, key.datasetId) !== undefined
     );
   }
   function lifecycle(key: DatasetScope): { archived: boolean; generation: number; reason: string } {
-    const row = preparedStatement(
-      db,
+    const row = stmt(
       "SELECT archived,generation,reason FROM dohc_dataset_lifecycle WHERE workspace_id=? AND dataset_id=?",
     ).get(key.workspaceId, key.datasetId);
     return row
@@ -713,8 +711,7 @@ export function createDatasetHost<Context>(options: DatasetHostOptions<Context>)
       );
   }
   function artifacts(key: DatasetScope): { schemaSql: string; operationSource: string } {
-    const row = preparedStatement(
-      db,
+    const row = stmt(
       "SELECT artifacts_json FROM dohc_dataset_catalog WHERE workspace_id=? AND dataset_id=?",
     ).get(key.workspaceId, key.datasetId);
     if (!row) denied();
@@ -768,8 +765,7 @@ export function createDatasetHost<Context>(options: DatasetHostOptions<Context>)
       createFields: AppDatasetBinding["createFields"],
       linkReads: AppDatasetBinding["linkReads"];
     if (through.kind === "app") {
-      const row = preparedStatement(
-        db,
+      const row = stmt(
         "SELECT binding_json,token FROM dohc_dataset_bindings WHERE workspace_id=? AND dataset_id=? AND app_id=?",
       ).get(key.workspaceId, key.datasetId, through.appId);
       if (!row) denied();
@@ -778,8 +774,7 @@ export function createDatasetHost<Context>(options: DatasetHostOptions<Context>)
       let dataToken = "",
         allowedHelperIds = new Set(verified.defaultOperationIds);
       if (verified.caller.kind === "named") {
-        const grant = preparedStatement(
-          db,
+        const grant = stmt(
           "SELECT grant_json,token FROM dohc_dataset_data_grants WHERE workspace_id=? AND dataset_id=? AND principal_key=?",
         ).get(key.workspaceId, key.datasetId, verified.principalKey);
         if (grant) {
@@ -810,8 +805,7 @@ export function createDatasetHost<Context>(options: DatasetHostOptions<Context>)
       createFields = binding.createFields;
       linkReads = binding.linkReads;
     } else if (verified.caller.kind !== "owner" && verified.caller.kind !== "automation") {
-      const row = preparedStatement(
-        db,
+      const row = stmt(
         "SELECT grant_json,token FROM dohc_dataset_data_grants WHERE workspace_id=? AND dataset_id=? AND principal_key=?",
       ).get(key.workspaceId, key.datasetId, verified.principalKey);
       const defaults = verified.defaultOperationIds ?? [],
