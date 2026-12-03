@@ -235,7 +235,6 @@ export function DecisionStatus(props: {
   selectedOption?: string;
   onSelectOption?: (option: string | undefined) => void;
   declined?: boolean;
-  resolvedBody?: string;
   sending?: boolean;
   otherDraft?: string;
   onOtherDraftChange?: (text: string) => void;
@@ -283,10 +282,6 @@ export function DecisionStatus(props: {
     if (otherOpen) otherInputRef.current?.focus();
   }, [otherOpen]);
   if (props.decision.state === "resolved") {
-    const customAnswer =
-      hasOptions && !props.decision.chosenOption && !props.declined
-        ? props.resolvedBody?.trim()
-        : undefined;
     return (
       <div className={frame}>
         <span
@@ -307,19 +302,7 @@ export function DecisionStatus(props: {
             </>
           )}
         </span>
-        <div className="flex flex-col">
-          <PollOptions decision={props.decision} testIdPrefix={props.testIdPrefix} />
-          {customAnswer ? (
-            <div className="-mx-2">
-              <PollChoiceRow
-                label={customAnswer}
-                selected
-                disabled
-                testId={`${props.testIdPrefix}-poll-other-answer`}
-              />
-            </div>
-          ) : null}
-        </div>
+        <PollOptions decision={props.decision} testIdPrefix={props.testIdPrefix} />
       </div>
     );
   }
@@ -982,15 +965,6 @@ export const ThreadMessages = memo(function ThreadMessages(props: {
   }
   const commentTree = buildThreadCommentTree(openingMessage.id, messages.slice(1));
   const messagesById = new Map(messages.map((message) => [message.id, message]));
-  const resolvedByCounts = new Map<string, number>();
-  for (const entry of decisionsByMessage.values()) {
-    if (entry.state === "resolved" && entry.resolvedByMessageId) {
-      resolvedByCounts.set(
-        entry.resolvedByMessageId,
-        (resolvedByCounts.get(entry.resolvedByMessageId) ?? 0) + 1,
-      );
-    }
-  }
   const renderDecision = (
     message: ChatMessageRecord,
     decision: ChatDecisionRecord,
@@ -999,10 +973,6 @@ export const ThreadMessages = memo(function ThreadMessages(props: {
     const resolvedBy =
       decision.state === "resolved" && decision.resolvedByMessageId
         ? messagesById.get(decision.resolvedByMessageId)
-        : undefined;
-    const singleResolvedBody =
-      decision.resolvedByMessageId && resolvedByCounts.get(decision.resolvedByMessageId) === 1
-        ? resolvedBy?.body
         : undefined;
     const hasOptions = (decision.options?.length ?? 0) > 0;
     const declined =
@@ -1015,7 +985,6 @@ export const ThreadMessages = memo(function ThreadMessages(props: {
       <DecisionStatus
         decision={decision}
         declined={declined}
-        resolvedBody={singleResolvedBody}
         testIdPrefix={testIdPrefix}
         {...(interactivePoll
           ? {

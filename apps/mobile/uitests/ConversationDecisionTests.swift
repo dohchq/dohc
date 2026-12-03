@@ -80,7 +80,7 @@ final class ConversationDecisionTests: XCTestCase {
     app.buttons["Send answer"].tap()
     let saved = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in answered.count > answeredBefore }, object: nil)
     XCTAssertEqual(XCTWaiter().wait(for: [saved], timeout: 15), .completed, "Submitting a custom answer should mark the poll Answered")
-    XCTAssertTrue(labelled(app, "Picnic at the park").waitForExistence(timeout: 15), "The custom answer should show on the poll")
+    XCTAssertTrue(labelled(app, "Picnic at the park").waitForExistence(timeout: 15), "The custom answer should show in the thread")
   }
 
   @MainActor

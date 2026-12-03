@@ -283,9 +283,10 @@ describe("ChatsView decisions", () => {
         resolves: [{ messageId: "message-1" }],
       }),
     );
-    expect((await screen.findByTestId("chats-message-poll-other-answer")).textContent).toBe(
-      "Wednesday after QA",
+    expect((await screen.findByTestId("chats-message-decision-resolved")).textContent).toBe(
+      "Answered",
     );
+    expect(await screen.findByText("Wednesday after QA")).toBeTruthy();
     expect((screen.getByTestId("chats-composer") as HTMLTextAreaElement).value).toBe(
       "Unrelated comment draft",
     );

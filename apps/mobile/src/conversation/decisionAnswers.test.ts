@@ -271,7 +271,7 @@ describe("a decision's card", () => {
     });
   });
 
-  it("shows a resolved poll's free-form answer and Declined state from the resolving reply or outbox", () => {
+  it("shows a resolved poll's Declined state from the resolving reply or outbox without repeating free-form replies", () => {
     const resolved = poll({
       decisionState: "resolved",
       chosenOption: null,
@@ -285,7 +285,6 @@ describe("a decision's card", () => {
     expect(freeForm?.state).toEqual({
       kind: "answered",
       chosen: null,
-      answerBody: "Faro by train",
     });
     expect(decisionWord(freeForm!)).toBe("Answered");
 
@@ -301,17 +300,17 @@ describe("a decision's card", () => {
     });
     expect(decisionWord(declined!)).toBe("Declined");
 
-    const pendingFreeForm = answer({
+    const pendingDecline = answer({
       stage: "queued",
       write: {
         operation: "reply",
-        args: { threadId: "thread-lane", body: "Faro by train", resolves: { messageId: "q-1" } },
+        args: { threadId: "thread-lane", body: "Declined.", resolves: { messageId: "q-1" } },
       },
     });
-    expect(decisionOf(poll(), [pendingFreeForm])?.state).toEqual({
+    expect(decisionOf(poll(), [pendingDecline])?.state).toEqual({
       kind: "answering",
       chosen: null,
-      answerBody: "Faro by train",
+      declined: true,
     });
 
     const savedDecline = answer({
@@ -348,16 +347,16 @@ describe("a decision's card", () => {
       },
       null,
       ["#000000"],
-      showing({ "m-9": { authorName: "Sam", body: "Faro by train" } }),
+      showing({ "m-9": { authorName: "Sam", body: "Declined." } }),
     );
     expect(rendered.decision?.state).toEqual({
       kind: "answered",
       chosen: null,
-      answerBody: "Faro by train",
+      declined: true,
     });
   });
 
-  it("resolves fresh Posts feed custom-answered and declined polls from loaded post threads, including read-only views", () => {
+  it("resolves fresh Posts feed declined polls from loaded post threads, including read-only views", () => {
     const postMessage = (fields: Partial<ChatMessage> = {}): ChatMessage => ({
       id: "p-1",
       threadId: "t-1",
@@ -443,7 +442,6 @@ describe("a decision's card", () => {
     expect(renderedCustom.decision?.state).toEqual({
       kind: "answered",
       chosen: null,
-      answerBody: "Faro by train",
     });
     expect(decisionWord(renderedCustom.decision!)).toBe("Answered");
 
@@ -461,7 +459,7 @@ describe("a decision's card", () => {
     expect(decisionWord(renderedDeclined.decision!)).toBe("Declined");
   });
 
-  it("omits answerBody when one batch reply resolved several polls, while preserving batch Declined", () => {
+  it("never echoes a batch reply onto an individual poll, while preserving batch Declined", () => {
     const entry = (fields: Partial<ChatMessage>): ChatMessage => ({
       id: "q-1",
       threadId: "t-1",
@@ -480,7 +478,7 @@ describe("a decision's card", () => {
       reactions: [],
       ...fields,
     });
-    const poll1 = entry({ id: "q-1", chosenOption: "Lisbon", resolvedByMessageId: "batch-1" });
+    // Even if only one resolved poll is visible (partial batch failure or stream page cutoff), the batch body is not echoed.
     const poll2 = entry({ id: "q-2", chosenOption: null, resolvedByMessageId: "batch-1" });
     const batchReply = entry({
       id: "batch-1",
@@ -492,7 +490,7 @@ describe("a decision's card", () => {
       options: [],
       resolvedByMessageId: null,
     });
-    const shown = shownById([poll1, poll2, batchReply]);
+    const shown = shownById([poll2, batchReply]);
     expect(decisionOf(poll2, [], shown)?.state).toEqual({ kind: "answered", chosen: null });
 
     const declined1 = entry({ id: "d-1", resolvedByMessageId: "batch-decline" });

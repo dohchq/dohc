@@ -1386,9 +1386,10 @@ describe("ChatLane", () => {
           resolves: [{ messageId: "q1" }],
         }),
       );
-      expect((await screen.findByTestId("chats-lane-poll-other-answer")).textContent).toBe(
-        "Wednesday works better",
+      expect((await screen.findByTestId("chats-lane-decision-resolved")).textContent).toBe(
+        "Answered",
       );
+      expect(await screen.findByText("Wednesday works better")).toBeTruthy();
 
       view.unmount();
       bridgeMock.sendChatMessage.mockClear();

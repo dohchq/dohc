@@ -40,10 +40,6 @@ export function DecisionCard({
   const open = state.kind === "open";
   const canAnswer = answers !== undefined && !answers.blocked && open;
   const chosen = "chosen" in state ? state.chosen : null;
-  const answerBody =
-    state.kind === "answering" || state.kind === "answered" ? (state.answerBody ?? null) : null;
-  const declined =
-    state.kind === "answering" || state.kind === "answered" ? state.declined === true : false;
   const status = statusOf(decision, theme);
   const problem = answers?.problems.get(message.id);
   const [selection, setSelection] = useState<PollSelection | null>(null);
@@ -81,13 +77,6 @@ export function DecisionCard({
     });
     return () => subscription.remove();
   }, [otherSelected, reveal]);
-  const showCustomResolved =
-    options.length > 0 &&
-    !canAnswer &&
-    chosen === null &&
-    !declined &&
-    answerBody !== null &&
-    (state.kind === "answering" || state.kind === "answered");
 
   const selectOption = (option: string) => {
     if (submitting) return;
@@ -336,40 +325,6 @@ export function DecisionCard({
                   {otherError}
                 </Text>
               ) : null}
-            </View>
-          ) : null}
-          {showCustomResolved ? (
-            <View
-              accessible
-              accessibilityLabel={answerBody}
-              style={[
-                styles.option,
-                {
-                  backgroundColor: state.kind === "answering" ? theme.mine : theme.accent,
-                  borderColor: theme.accent,
-                },
-                state.kind === "answering" && styles.pending,
-              ]}
-            >
-              {state.kind === "answered" ? (
-                <SymbolView
-                  name="checkmark"
-                  size={14}
-                  weight="bold"
-                  tintColor={theme.bg}
-                  fallback={symbolFallback("checkmark", 14, theme.bg)}
-                />
-              ) : null}
-              <View style={styles.optionWords}>
-                <Text
-                  style={[
-                    styles.optionText,
-                    { color: state.kind === "answering" ? theme.ink : theme.bg },
-                  ]}
-                >
-                  {answerBody}
-                </Text>
-              </View>
             </View>
           ) : null}
           {canAnswer ? (

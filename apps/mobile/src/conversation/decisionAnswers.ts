@@ -25,9 +25,7 @@ export type Asked = Pick<
 >;
 
 /** A message the screen's read shows, by ID, to name a winning or resolving answer. */
-export type Shown = (
-  id: string,
-) => (Pick<ChatMessage, "authorName" | "body"> & { readonly sharedResolver?: boolean }) | undefined;
+export type Shown = (id: string) => Pick<ChatMessage, "authorName" | "body"> | undefined;
 
 const nothingShown: Shown = () => undefined;
 
@@ -38,7 +36,7 @@ export interface UnresolvedPostPoll {
 
 /**
  * Post threads whose resolved poll has no preset choice and whose resolving reply lives in the thread rather than in
- * the stream's opening messages.
+ * the stream's opening messages (needed to tell a declined poll apart from a custom answer).
  */
 export function unresolvedPostPollThreads(
   items: readonly { readonly lane: "posts" | "chat"; readonly message: Asked }[],
@@ -63,10 +61,7 @@ export function unresolvedPostPollThreads(
   }));
 }
 
-/**
- * Looks up a message across the screen's messages and any loaded post threads, marking replies that resolved more than
- * one decision (such as a multi-poll batch reply) so one poll never echoes the whole batch message as its own answer.
- */
+/** Looks up a message across the screen's messages and any loaded post threads. */
 export function shownById(
   messages: readonly ChatMessage[],
   extraThreads: readonly (readonly ChatMessage[])[] = [],
@@ -78,23 +73,9 @@ export function shownById(
       if (!byId.has(message.id)) byId.set(message.id, message);
     }
   }
-  const resolverCounts = new Map<string, number>();
-  for (const message of byId.values()) {
-    if (message.decisionState === "resolved" && message.resolvedByMessageId !== null) {
-      resolverCounts.set(
-        message.resolvedByMessageId,
-        (resolverCounts.get(message.resolvedByMessageId) ?? 0) + 1,
-      );
-    }
-  }
   return (id) => {
     const entry = byId.get(id);
-    if (!entry) return undefined;
-    return {
-      authorName: entry.authorName,
-      body: entry.body,
-      ...((resolverCounts.get(id) ?? 0) > 1 ? { sharedResolver: true } : {}),
-    };
+    return entry ? { authorName: entry.authorName, body: entry.body } : undefined;
   };
 }
 
@@ -129,17 +110,13 @@ const chosenOf = (record: OutboxRecord) =>
 const bodyOf = (record: OutboxRecord) =>
   record.write.operation === "reply" ? record.write.args.body : undefined;
 
-function freeFormMeta(
+function declinedMeta(
   options: readonly string[],
   chosen: string | null,
   body: string | undefined,
-  sharedResolver = false,
-): { readonly answerBody?: string; readonly declined?: true } {
+): { readonly declined?: true } {
   if (options.length === 0 || chosen !== null || body === undefined) return {};
-  const trimmed = body.trim();
-  if (trimmed === chatWords.declineBody) return { declined: true };
-  if (sharedResolver) return {};
-  return trimmed.length > 0 ? { answerBody: trimmed } : {};
+  return body.trim() === chatWords.declineBody ? { declined: true } : {};
 }
 
 const latest = (records: readonly OutboxRecord[], test: (record: OutboxRecord) => boolean) =>
@@ -184,7 +161,7 @@ export function decisionOf(
     return {
       options,
       details,
-      state: { kind: "answering", chosen, ...freeFormMeta(options, chosen, bodyOf(sending)) },
+      state: { kind: "answering", chosen, ...declinedMeta(options, chosen, bodyOf(sending)) },
     };
   }
   if (resolved) {
@@ -196,7 +173,7 @@ export function decisionOf(
       state: {
         kind: "answered",
         chosen: serverChosen,
-        ...freeFormMeta(options, serverChosen, resolver?.body, resolver?.sharedResolver === true),
+        ...declinedMeta(options, serverChosen, resolver?.body),
       },
     };
   }
@@ -206,7 +183,7 @@ export function decisionOf(
     return {
       options,
       details,
-      state: { kind: "answered", chosen, ...freeFormMeta(options, chosen, bodyOf(saved)) },
+      state: { kind: "answered", chosen, ...declinedMeta(options, chosen, bodyOf(saved)) },
     };
   }
   if (answers.some((record) => unfinished(record) && record.withheld))

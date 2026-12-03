@@ -81,7 +81,6 @@ export type DecisionState =
   | {
       readonly kind: "answering" | "answered";
       readonly chosen: string | null;
-      readonly answerBody?: string | null;
       readonly declined?: boolean;
     }
   | {
