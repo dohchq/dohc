@@ -21,12 +21,12 @@ export const PRESS = "duration-(--dohc-duration-quick) active:duration-0";
 export const ROW_PRESS = `not-disabled:not-aria-disabled:active:bg-selected ${PRESS}`;
 const FILL_PRESS = `transition-[opacity,background-color] enabled:not-aria-disabled:hover:opacity-90 enabled:not-aria-disabled:active:opacity-100 ${PRESS}`;
 const primaryButtonClass = `h-fit min-h-8 rounded-md py-1 bg-accent px-3 text-[13px] font-medium text-bg ${FILL_PRESS} enabled:not-aria-disabled:active:bg-accent-press disabled:cursor-not-allowed disabled:bg-line disabled:text-subtle`;
-const secondaryButtonClass = `h-fit min-h-8 rounded-md py-1 border border-line bg-transparent px-3 text-[13px] text-muted transition-colors ${PRESS} enabled:hover:bg-hover enabled:hover:text-ink enabled:active:bg-selected enabled:active:text-ink disabled:text-subtle`;
+const secondaryButtonClass = `h-fit min-h-8 rounded-md py-1 border border-line bg-transparent px-3 text-[13px] text-muted transition-colors ${PRESS} enabled:hover:bg-hover enabled:hover:text-ink enabled:not-aria-disabled:active:bg-selected enabled:not-aria-disabled:active:text-ink disabled:text-subtle`;
 const iconButtonClass = `grid size-6 place-items-center rounded-md text-subtle transition-colors ${PRESS} hover:bg-hover hover:text-ink enabled:not-aria-disabled:active:bg-selected enabled:not-aria-disabled:active:text-ink disabled:pointer-events-none disabled:opacity-40`;
-const ghostButtonClass = `inline-flex h-6 items-center gap-2 whitespace-nowrap rounded-md px-2 text-[12px] text-muted transition-colors ${PRESS} enabled:hover:bg-hover enabled:hover:text-ink enabled:active:bg-selected enabled:active:text-ink disabled:text-subtle`;
+const ghostButtonClass = `inline-flex h-6 items-center gap-2 whitespace-nowrap rounded-md px-2 text-[12px] text-muted transition-colors ${PRESS} enabled:hover:bg-hover enabled:hover:text-ink enabled:not-aria-disabled:active:bg-selected enabled:not-aria-disabled:active:text-ink disabled:text-subtle`;
 // The ghost recipe at the default button height, for a page's toolbar beside
 // a PrimaryButton. Pressed, it takes the selected fill, as an active row does.
-const toolbarGhostButtonClass = `inline-flex h-8 items-center gap-2 whitespace-nowrap rounded-md px-2 text-[13px] text-muted transition-colors ${PRESS} enabled:hover:bg-hover enabled:hover:text-ink enabled:active:bg-selected enabled:active:text-ink disabled:text-subtle aria-pressed:bg-selected aria-pressed:text-ink`;
+const toolbarGhostButtonClass = `inline-flex h-8 items-center gap-2 whitespace-nowrap rounded-md px-2 text-[13px] text-muted transition-colors ${PRESS} enabled:hover:bg-hover enabled:hover:text-ink enabled:not-aria-disabled:active:bg-selected enabled:not-aria-disabled:active:text-ink disabled:text-subtle aria-pressed:bg-selected aria-pressed:text-ink`;
 
 type ActionButtonProps = NativeButtonProps & { size?: "default" | "compact" };
 type SecondaryButtonProps = NativeButtonProps & { size?: "default" | "compact" | "row" };
@@ -36,7 +36,7 @@ const compactPrimaryButtonClass = `h-fit min-h-7 cursor-pointer py-0.5 rounded-m
 // cell. `aria-disabled` keeps a button that says why it cannot run in the
 // tab order, where `disabled` would drop it.
 export const rowSecondaryButtonClass = `inline-flex h-fit min-h-6 max-w-full py-0.5 items-center gap-1 rounded-md border border-line bg-transparent px-2 text-[12px] text-muted transition-colors ${PRESS} enabled:not-aria-disabled:hover:bg-hover enabled:not-aria-disabled:hover:text-ink enabled:not-aria-disabled:active:bg-selected enabled:not-aria-disabled:active:text-ink disabled:text-subtle aria-disabled:cursor-default aria-disabled:text-subtle`;
-const compactSecondaryButtonClass = `h-fit min-h-7 cursor-pointer py-0.5 rounded-md border border-line px-2.5 text-[12px] text-muted transition-colors ${PRESS} enabled:hover:bg-hover enabled:hover:text-ink enabled:active:bg-selected enabled:active:text-ink disabled:cursor-wait disabled:text-subtle`;
+const compactSecondaryButtonClass = `h-fit min-h-7 cursor-pointer py-0.5 rounded-md border border-line px-2.5 text-[12px] text-muted transition-colors ${PRESS} enabled:hover:bg-hover enabled:hover:text-ink enabled:not-aria-disabled:active:bg-selected enabled:not-aria-disabled:active:text-ink disabled:cursor-wait disabled:text-subtle`;
 // The primary recipe on the danger fill, for the confirm of an action that
 // removes or revokes something. Its label clears AA at rest and on hover in
 // both themes (tokens.test.ts guards the pairs). Disabled, it looks like a

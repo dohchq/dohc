@@ -734,7 +734,7 @@ function NoticeText(props: {
             aria-expanded={more}
             aria-controls={props.body ? `${id}-title ${id}-body` : `${id}-title`}
             onClick={() => show(!more)}
-            className="-ml-1 mt-0.5 flex items-center gap-0.5 rounded-md px-1 text-[12px] text-muted transition-colors hover:bg-hover hover:text-ink"
+            className={`-ml-1 mt-0.5 flex items-center gap-0.5 rounded-md px-1 text-[12px] text-muted transition-colors hover:bg-hover hover:text-ink ${ROW_PRESS}`}
           >
             {more ? "Show less" : "Show more"}
             <ChevronDown
@@ -1166,17 +1166,16 @@ export function NoticesAllClear(props: { onRetry?: (() => void) | undefined }) {
 }
 
 type ToastFrameProps = Omit<HTMLAttributes<HTMLDivElement>, "className"> & {
-  fades?: boolean;
   hold?: boolean;
-  onHide?: () => void;
+  onFaded?: () => void;
 };
 
-function ToastFrame({ fades = false, hold = false, onHide, ...rest }: ToastFrameProps) {
+function ToastFrame({ hold = false, onFaded, ...rest }: ToastFrameProps) {
   const ref = useRef<HTMLDivElement>(null);
   const [pointer, setPointer] = useState(false);
   const [focus, setFocus] = useState(false);
-  const hide = useEffectEvent(() => onHide?.());
-  const timed = fades && onHide !== undefined;
+  const hide = useEffectEvent(() => onFaded?.());
+  const timed = onFaded !== undefined;
   const held = pointer || focus || hold;
   useLayoutEffect(() => {
     const el = ref.current;
@@ -1254,9 +1253,8 @@ export function WorkspaceErrorToast(props: {
     <ToastFrame
       data-testid={notice ? "workspace-shell-notice" : "workspace-shell-error"}
       role={notice ? "status" : "alert"}
-      fades={fadesAway(error)}
       hold={open}
-      onHide={onHide ? () => onHide(error.id) : undefined}
+      onFaded={fadesAway(error) && onHide ? () => onHide(error.id) : undefined}
     >
       <span className="flex h-6 shrink-0 items-center">
         {error.tone === "success" ? (
@@ -1367,7 +1365,7 @@ export function WorkspaceErrorToast(props: {
           type="button"
           aria-label={notice ? "Dismiss workspace notice" : "Dismiss workspace error"}
           onClick={() => props.onHide?.(error.id)}
-          className="grid size-6 shrink-0 place-items-center rounded-md text-subtle transition-colors hover:bg-hover hover:text-ink"
+          className={`grid size-6 shrink-0 place-items-center rounded-md text-subtle transition-colors hover:bg-hover hover:text-ink ${ROW_PRESS}`}
         >
           <X size={12} aria-hidden />
         </button>
@@ -2739,8 +2737,7 @@ export function NoticeCenter(props: {
                     <ToastFrame
                       data-testid="sent-notice-toast"
                       role={sentToastFades || isHeld(sentToast.notice) ? "status" : "alert"}
-                      fades={sentToastFades}
-                      onHide={hideSentToast}
+                      onFaded={sentToastFades ? hideSentToast : undefined}
                     >
                       {isHeld(sentToast.notice) ? (
                         <AlertTriangle
@@ -2805,7 +2802,7 @@ export function NoticeCenter(props: {
                           type="button"
                           aria-label="Close"
                           onClick={hideSentToast}
-                          className="grid size-6 shrink-0 place-items-center rounded-md text-subtle transition-colors hover:bg-hover hover:text-ink"
+                          className={`grid size-6 shrink-0 place-items-center rounded-md text-subtle transition-colors hover:bg-hover hover:text-ink ${ROW_PRESS}`}
                         >
                           <X size={12} aria-hidden />
                         </button>
@@ -2856,7 +2853,7 @@ export function NoticeCenter(props: {
                         type="button"
                         aria-label="Dismiss live editing notice"
                         onClick={() => setDismissedLiveDeliveryKey(liveDeliveryKey)}
-                        className="grid size-6 shrink-0 place-items-center rounded-md text-subtle transition-colors hover:bg-hover hover:text-ink"
+                        className={`grid size-6 shrink-0 place-items-center rounded-md text-subtle transition-colors hover:bg-hover hover:text-ink ${ROW_PRESS}`}
                       >
                         <X size={12} aria-hidden />
                       </button>
@@ -2907,7 +2904,7 @@ export function NoticeCenter(props: {
                         type="button"
                         aria-label="Dismiss live editing refusals notice"
                         onClick={() => setDismissedRefusalsKey(refusalsKey)}
-                        className="grid size-6 shrink-0 place-items-center rounded-md text-subtle transition-colors hover:bg-hover hover:text-ink"
+                        className={`grid size-6 shrink-0 place-items-center rounded-md text-subtle transition-colors hover:bg-hover hover:text-ink ${ROW_PRESS}`}
                       >
                         <X size={12} aria-hidden />
                       </button>
@@ -2964,7 +2961,7 @@ export function NoticeCenter(props: {
                         type="button"
                         aria-label={`Close notice for ${declineToast.path}`}
                         onClick={() => closeDecline(declineToast)}
-                        className="grid size-6 shrink-0 place-items-center rounded-md text-subtle transition-colors hover:bg-hover hover:text-ink"
+                        className={`grid size-6 shrink-0 place-items-center rounded-md text-subtle transition-colors hover:bg-hover hover:text-ink ${ROW_PRESS}`}
                       >
                         <X size={12} aria-hidden />
                       </button>
@@ -3011,7 +3008,7 @@ export function NoticeCenter(props: {
                         type="button"
                         aria-label="Close crash report notice"
                         onClick={props.onReadCrashReport}
-                        className="grid size-6 shrink-0 place-items-center rounded-md text-subtle transition-colors hover:bg-hover hover:text-ink"
+                        className={`grid size-6 shrink-0 place-items-center rounded-md text-subtle transition-colors hover:bg-hover hover:text-ink ${ROW_PRESS}`}
                       >
                         <X size={12} aria-hidden />
                       </button>

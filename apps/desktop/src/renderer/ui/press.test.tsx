@@ -2,7 +2,7 @@
 import { cleanup, render, screen } from "@testing-library/react";
 import { compile } from "tailwindcss";
 import { afterEach, expect, it } from "vitest";
-import { DangerButton, PrimaryButton, SecondaryButton } from "./controls";
+import { DangerButton, GhostButton, IconButton, PrimaryButton, SecondaryButton } from "./controls";
 import { MENU_ROW } from "./Menu";
 
 afterEach(cleanup);
@@ -57,6 +57,21 @@ it("presses filled buttons away from the surface only while they can act", async
     </>,
   );
   for (const name of ["Save", "Save now", "Delete", "Remove", "Open"]) {
+    expect(await pressesWith(screen.getByRole("button", { name })), name).toEqual(ONLY_ENABLED);
+  }
+});
+
+it("presses quiet buttons to the selected fill only while they can act", async () => {
+  render(
+    <>
+      <SecondaryButton>Cancel</SecondaryButton>
+      <SecondaryButton size="compact">Older changes</SecondaryButton>
+      <GhostButton>Change</GhostButton>
+      <GhostButton size="toolbar">Filter</GhostButton>
+      <IconButton aria-label="Close">x</IconButton>
+    </>,
+  );
+  for (const name of ["Cancel", "Older changes", "Change", "Filter", "Close"]) {
     expect(await pressesWith(screen.getByRole("button", { name })), name).toEqual(ONLY_ENABLED);
   }
 });

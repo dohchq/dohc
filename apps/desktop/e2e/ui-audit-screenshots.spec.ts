@@ -405,7 +405,7 @@ test("@ui-audit capture baseline screenshots", async () => {
     await shoot(page, "28-notices");
     await page.getByTestId("notice-center-toggle").click();
     await expect(notices).toHaveCount(0);
-    expect(await toast.count()).toBe(0);
+    await expect(toast).toHaveCount(0);
 
     await writeWorkspaceFiles(temp, [
       { path: "Budget.md", contents: BUDGET.replace("¥25,000 | ¥100,000", "¥30,000 | ¥120,000") },

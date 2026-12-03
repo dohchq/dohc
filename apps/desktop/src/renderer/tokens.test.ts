@@ -310,7 +310,8 @@ describe("the danger confirm", () => {
 });
 
 // Hover moves a filled button 10% toward its surface; press moves it away,
-// opaque, far enough to tell from hover, with its label still at AA.
+// opaque, far enough to tell from hover and from rest, with its label still
+// at AA.
 describe("pressed fills", () => {
   const css = readFileSync(new URL("./styles.css", import.meta.url), "utf8");
   const HOVER = 0.9;
@@ -330,6 +331,7 @@ describe("pressed fills", () => {
     expect(contrast(label, press), `label on ${name} pressed (${mode})`).toBeGreaterThanOrEqual(
       4.5,
     );
+    expect(contrast(press, fill), `${name} pressed vs rest (${mode})`).toBeGreaterThanOrEqual(1.1);
     for (const surface of SURFACES) {
       expect(
         contrast(press, t[surface]),
@@ -342,8 +344,8 @@ describe("pressed fills", () => {
     }
   };
 
-  it("mixes 85% of the accent with the press color", () => {
-    expect(ACCENT).toBe(0.85);
+  it("mixes 75% of the accent with the press color", () => {
+    expect(ACCENT).toBe(0.75);
   });
   for (const mode of ["light", "dark"] as const) {
     it(`${mode} accent, default and every identity hue, presses clear of hover`, () => {

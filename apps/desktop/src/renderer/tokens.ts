@@ -116,7 +116,7 @@ export const palette: Record<"light" | "dark", ThemeTokens> = {
     dangerTint: "#30241f",
     selection: "rgba(102, 148, 245, 0.30)",
     pressMix: "#ffffff",
-    dangerPress: "#ba4832",
+    dangerPress: "#bd4a34",
   },
 };
 

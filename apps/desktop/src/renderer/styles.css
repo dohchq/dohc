@@ -107,7 +107,7 @@
   --dohc-danger-tint: #30241f;
   --dohc-selection: rgba(102, 148, 245, 0.30);
   --dohc-press-mix: #ffffff;
-  --dohc-danger-press: #ba4832;
+  --dohc-danger-press: #bd4a34;
   --dohc-raised-line: color-mix(in srgb, var(--dohc-ink) 14%, transparent);
   --dohc-hue-rust: #dc9378;
   --dohc-hue-amber: #d9b05a;
@@ -141,7 +141,7 @@
   --color-danger-fill: var(--dohc-danger-fill);
   --color-on-danger: var(--dohc-on-danger);
   --color-danger-tint: var(--dohc-danger-tint);
-  --color-accent-press: color-mix(in srgb, var(--dohc-accent) 85%, var(--dohc-press-mix));
+  --color-accent-press: color-mix(in srgb, var(--dohc-accent) 75%, var(--dohc-press-mix));
   --color-danger-press: var(--dohc-danger-press);
   --color-raised-line: var(--dohc-raised-line);
   --default-transition-duration: var(--dohc-duration-quick);
