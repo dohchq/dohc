@@ -339,7 +339,7 @@ test(`${String(PEOPLE)} people make ordinary edits for ${String(MINUTES)} minute
   const stored = await readerLines();
   // The reader's page draws no boxes, so the ticks are compared with the stored file's.
   const fileBoxes = (markdown: string) =>
-    [...markdown.matchAll(/^\s*[-*+] \[([ xX])\] /gmu)]
+    [...markdown.matchAll(/^\s*[-*+] \[([ xX])\](?:[ \t]|$)/gmu)]
       .map((match) => (match[1] === " " ? "_" : "x"))
       .join("");
   await expect

@@ -171,6 +171,80 @@ Plain paragraph text.
     expect(items[1]!.querySelector("span.task-check.task-check-checked")).not.toBeNull();
   });
 
+  it("renders an empty to-do as a to-do, as the app reads it", () => {
+    const template = document.createElement("template");
+    template.innerHTML = renderSafeMarkdown("- [ ] Open item\n- [x]\n- [ ] \n  - child\n");
+
+    const items = [...template.content.querySelectorAll("ul.task-list > li")];
+    expect(items.map((item) => item.className)).toEqual([
+      "task-item",
+      "task-item task-item-checked",
+      "task-item",
+    ]);
+    expect(items.map((item) => item.querySelector(".task-body")?.textContent?.trim())).toEqual([
+      "Open item",
+      "",
+      "child",
+    ]);
+    expect(template.content.textContent).not.toContain("[");
+  });
+
+  it.each([
+    ["- [ ]\n\n  continued\n", "task-item", "continued"],
+    ["- [x]\n  continued\n", "task-item task-item-checked", "continued"],
+    ["- [X]\t\r\n", "task-item task-item-checked", ""],
+    ["-    [x]\n", "task-item task-item-checked", ""],
+  ])("renders an empty to-do with more of its item after it: %j", (markdown, className, body) => {
+    const template = document.createElement("template");
+    template.innerHTML = renderSafeMarkdown(markdown);
+
+    const item = template.content.querySelector("ul.task-list > li");
+    expect(item?.className).toBe(className);
+    expect(item?.querySelector(".task-body")?.textContent?.trim()).toBe(body);
+    expect(template.content.textContent).not.toContain("[");
+  });
+
+  it.each([
+    ["- [ ]\n  ---\n", "hr"],
+    ["- [x]\n  ===\n", "p"],
+    ["- [ ]\n      let x = 1\n", "pre > code"],
+    ["- [ ]\n  |---|\n  | row |\n", "p"],
+  ])("keeps the blocks under an empty to-do: %j", (markdown, block) => {
+    const template = document.createElement("template");
+    template.innerHTML = renderSafeMarkdown(markdown);
+
+    const body = template.content.querySelector("ul.task-list > li .task-body");
+    expect(body?.querySelector(block)).not.toBeNull();
+    expect(template.content.querySelector("th")).toBeNull();
+    expect(template.content.textContent).not.toContain("[");
+  });
+
+  it("keeps the note's link references in the rest of an empty to-do", () => {
+    const template = document.createElement("template");
+    template.innerHTML = renderSafeMarkdown(
+      "- [ ]\n\n  [manual][guide]\n\n[guide]: https://example.test/manual\n",
+    );
+
+    const link = template.content.querySelector(".task-body a");
+    expect(link?.getAttribute("href")).toBe("https://example.test/manual");
+    expect(link?.textContent).toBe("manual");
+  });
+
+  it.each(["- [ ]", "- [ ] Open item"])(
+    "reads link references under %j as the note does",
+    (firstLine) => {
+      const template = document.createElement("template");
+      template.innerHTML = renderSafeMarkdown(
+        `${firstLine}\n  [guide]: https://example.test/first\n\n  [manual][guide]\n\n[guide]: https://example.test/second\n`,
+      );
+
+      const manual = [...template.content.querySelectorAll(".task-body a")].find(
+        (link) => link.textContent === "manual",
+      );
+      expect(manual?.getAttribute("href")).toBe("https://example.test/second");
+    },
+  );
+
   it("renders highlights, Obsidian callouts, and wikilinks", () => {
     const html = renderSafeMarkdown(
       [
