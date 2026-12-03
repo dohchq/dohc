@@ -74,21 +74,20 @@ export function javascriptGroups(tasks) {
   groups.push(
     ...tasks
       .filter((task) => task.kind !== "vitest")
-      .map((task) => ({
-        id: task.id,
-        kind: task.kind,
-        tasks: [task],
-        native: Boolean(task.native),
-        resource: task.resource,
-        cpu: ["repository:pnpm lint", "typecheck:@dohc/desktop"].includes(task.id)
-          ? 2.5
-          : ["desktop", "accounts"].includes(task.kind)
-            ? 2
-            : 1,
-        ...(["desktop", "accounts"].includes(task.kind)
-          ? { slots: 2, weight: task.weight }
-          : { weight: task.weight }),
-      })),
+      .map((task) => {
+        const lint = task.id === "repository:pnpm lint";
+        const browser = task.kind === "desktop" || task.kind === "accounts";
+        return {
+          id: task.id,
+          kind: task.kind,
+          tasks: [task],
+          native: Boolean(task.native),
+          resource: task.resource,
+          cpu: lint || task.id === "typecheck:@dohc/desktop" ? 2.5 : browser ? 2 : 1,
+          slots: lint ? 3 : browser ? 2 : undefined,
+          weight: task.weight,
+        };
+      }),
   );
   return groups;
 }

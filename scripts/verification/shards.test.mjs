@@ -350,7 +350,7 @@ test("execution groups preserve files, projects, native prerequisites, and comma
   );
 });
 
-test("only browser groups reserve two slots without changing their wall time", () => {
+test("browser groups reserve two slots without changing their wall time", () => {
   const tasks = ["desktop", "accounts", "self-host-native", "command"].map((kind) => ({
     id: kind,
     kind,
@@ -368,6 +368,19 @@ test("only browser groups reserve two slots without changing their wall time", (
   const vitest = groups.find((group) => group.kind === "vitest");
   assert.equal(vitest.weight, 24);
   assert.equal(vitest.slots, undefined);
+});
+
+test("lint runs alone before and after native preparation completes", () => {
+  const groups = javascriptGroups([
+    { id: "repository:pnpm lint", kind: "command", weight: 60 },
+    { id: "projection", kind: "vitest", package: "@dohc/ydoc-projection", weight: 30 },
+    { id: "native", kind: "command", native: true, weight: 20 },
+  ]);
+  const { steps } = simulateJavascript(groups, { inventory: 0, nativeReady: 10 });
+  const lint = steps.find((step) => step.id === "repository:pnpm lint");
+  assert.equal(lint.startedAt, 0);
+  assert.equal(lint.finishedAt, 60);
+  assert.ok(steps.filter((step) => step !== lint).every((step) => step.startedAt >= 60));
 });
 
 test("simulation admits pure work before preparation and widens to three slots afterward", () => {
