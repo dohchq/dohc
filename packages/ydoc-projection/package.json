@@ -17,6 +17,7 @@
     "./removed-text": "./src/removedText.ts",
     "./engine-markdown-reader": "./src/engine-markdown-reader.ts",
     "./browser-editor": "./src/browser-editor.ts",
+    "./caret-before-remote-changes": "./src/caretBeforeRemoteChanges.ts",
     "./frontmatter": "./src/frontmatter.ts",
     "./frontmatter-map": "./src/frontmatter-map.ts",
     "./live-journal-validation": "./src/live-journal-validation.ts",

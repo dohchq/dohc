@@ -49,9 +49,11 @@ function setup(
     editable?: boolean;
     resolveImage?: (src: string) => string | null;
     bodySequence?: boolean;
+    doc?: Y.Doc;
   } = {},
 ) {
-  const doc = markdownToYDoc(markdown, { bodySequence: options.bodySequence ?? false });
+  const doc =
+    options.doc ?? markdownToYDoc(markdown, { bodySequence: options.bodySequence ?? false });
   const mount = document.createElement("div");
   document.body.append(mount);
   let editable = options.editable ?? true;
@@ -791,4 +793,135 @@ describe("mountLiveBodyEditor on a note in format 2", () => {
       ctx.cleanup();
     }
   });
+});
+
+describe("mountLiveBodyEditor with a change from someone else", () => {
+  beforeAll(() => admitBodySequenceNotes(true));
+  afterAll(() => admitBodySequenceNotes(false));
+
+  it.each([1, 2])(
+    "keeps a caret the browser moved just before the change arrived, in format %i",
+    (format) => {
+      const here = setup("Alpha line\n\nBravo line\n\nCharlie line\n", {
+        bodySequence: format === 2,
+      });
+      const elsewhere = new Y.Doc();
+      Y.applyUpdate(elsewhere, Y.encodeStateAsUpdate(here.doc));
+      const there = setup("", { doc: elsewhere });
+      const held: Uint8Array[] = [];
+      elsewhere.on("update", (update: Uint8Array) => held.push(update));
+      try {
+        there.setCaretAt(there.textbox.querySelector("p")!.firstChild!, 10);
+        there.paste(" Z");
+        const [, bravo, charlie] = here.textbox.querySelectorAll("p");
+        here.setCaretAt(charlie!.firstChild!, 12);
+
+        window.getSelection()!.collapse(bravo!.firstChild!, 0);
+        for (const update of held) Y.applyUpdate(here.doc, update);
+        document.dispatchEvent(new Event("selectionchange"));
+        here.dispatchKey("Backspace");
+
+        expect(yDocToMarkdown(here.doc)).toBe("Alpha line ZBravo line\n\nCharlie line\n");
+      } finally {
+        there.cleanup();
+        here.cleanup();
+      }
+    },
+  );
+
+  it.each([1, 2])(
+    "keeps typing the editor has not read yet when the change arrives, in format %i",
+    async (format) => {
+      const here = setup("Alpha line\n\nBravo line\n\nCharlie line\n", {
+        bodySequence: format === 2,
+      });
+      const elsewhere = new Y.Doc();
+      Y.applyUpdate(elsewhere, Y.encodeStateAsUpdate(here.doc));
+      const there = setup("", { doc: elsewhere });
+      const held: Uint8Array[] = [];
+      elsewhere.on("update", (update: Uint8Array) => held.push(update));
+      try {
+        there.setCaretAt(there.textbox.querySelector("p")!.firstChild!, 10);
+        there.paste(" Z");
+        const charlie = here.textbox.querySelectorAll("p")[2]!.firstChild as Text;
+        here.setCaretAt(charlie, 12);
+
+        charlie.data += "X";
+        window.getSelection()!.collapse(charlie, 13);
+        for (const update of held) Y.applyUpdate(here.doc, update);
+
+        await vi.waitFor(() =>
+          expect(yDocToMarkdown(here.doc)).toBe("Alpha line Z\n\nBravo line\n\nCharlie lineX\n"),
+        );
+      } finally {
+        there.cleanup();
+        here.cleanup();
+      }
+    },
+  );
+
+  it.each([1, 2])(
+    "keeps a caret moved right after Enter when the change arrives, in format %i",
+    (format) => {
+      const here = setup("Alpha line\n\nBravo line\n\nCharlie line\n", {
+        bodySequence: format === 2,
+      });
+      const elsewhere = new Y.Doc();
+      Y.applyUpdate(elsewhere, Y.encodeStateAsUpdate(here.doc));
+      const there = setup("", { doc: elsewhere });
+      const held: Uint8Array[] = [];
+      elsewhere.on("update", (update: Uint8Array) => held.push(update));
+      try {
+        there.setCaretAt(there.textbox.querySelector("p")!.firstChild!, 10);
+        there.paste(" Z");
+        const charlie = here.textbox.querySelectorAll("p")[2]!.firstChild!;
+        here.setCaretAt(charlie, 12);
+        here.dispatchKey("Enter", { keyCode: 13 });
+
+        window.getSelection()!.collapse(charlie, 0);
+        for (const update of held) Y.applyUpdate(here.doc, update);
+        document.dispatchEvent(new Event("selectionchange"));
+        here.dispatchKey("Backspace");
+
+        expect(yDocToMarkdown(here.doc)).toBe("Alpha line Z\n\nBravo lineCharlie line\n");
+      } finally {
+        there.cleanup();
+        here.cleanup();
+      }
+    },
+  );
+
+  const unmoved = (event: Event) => event.stopImmediatePropagation();
+
+  it.each([1, 2])(
+    "keeps an edit that left the caret in place when the change arrives, in format %i",
+    async (format) => {
+      const here = setup("Alpha line\n\nBravo line\n\nCharlie line\n", {
+        bodySequence: format === 2,
+      });
+      const elsewhere = new Y.Doc();
+      Y.applyUpdate(elsewhere, Y.encodeStateAsUpdate(here.doc));
+      const there = setup("", { doc: elsewhere });
+      const held: Uint8Array[] = [];
+      elsewhere.on("update", (update: Uint8Array) => held.push(update));
+      try {
+        there.setCaretAt(there.textbox.querySelector("p")!.firstChild!, 10);
+        there.paste(" Z");
+        const charlie = here.textbox.querySelectorAll("p")[2]!.firstChild as Text;
+        here.setCaretAt(charlie, 12);
+
+        document.addEventListener("selectionchange", unmoved, true);
+        charlie.replaceData(10, 1, "m");
+        for (const update of held) Y.applyUpdate(here.doc, update);
+
+        await vi.waitFor(() =>
+          expect(yDocToMarkdown(here.doc)).toBe("Alpha line Z\n\nBravo line\n\nCharlie lime\n"),
+        );
+      } finally {
+        document.removeEventListener("selectionchange", unmoved, true);
+        there.cleanup();
+        here.cleanup();
+      }
+    },
+  );
 });

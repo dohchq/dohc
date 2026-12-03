@@ -44,6 +44,7 @@ import {
 } from "y-prosemirror";
 import * as Y from "yjs";
 import { getDohcYDocBodyFragment } from "./body-fragment.js";
+import { caretBeforeRemoteChanges } from "./caretBeforeRemoteChanges.js";
 import {
   bodySequencePlugin,
   createBodySequenceHistory,
@@ -619,6 +620,7 @@ export function mountLiveBodyEditor(
               }),
             ]
           : []),
+        caretBeforeRemoteChanges(input.doc),
         buildMarkdownInputRules(schema, input.canEdit),
         keymap(formattingKeymap),
         keymap(baseKeymap),

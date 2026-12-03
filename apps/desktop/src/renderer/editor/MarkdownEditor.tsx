@@ -163,6 +163,7 @@ import {
   BODY_SEQUENCE_FIELD,
   readsBodySequence,
 } from "@dohc/ydoc-projection/body-sequence-yjs";
+import { caretBeforeRemoteChanges } from "@dohc/ydoc-projection/caret-before-remote-changes";
 import { ListConversions, parseMarkdownListClipboard } from "./listEditing";
 import { SkeletonRows } from "../ui/SkeletonRows";
 import { useAsyncResponseEffect } from "../useAsyncResponseEffect";
@@ -829,6 +830,10 @@ const MarkdownEditorInner = forwardRef<MarkdownEditorHandle, MarkdownEditorInner
                     yUndoOptions: { undoManager: collaborationHistory! },
                   }),
               CollaborationHistoryInput,
+              Extension.create({
+                name: "dohcCaretBeforeRemoteChanges",
+                addProseMirrorPlugins: () => [caretBeforeRemoteChanges(collabYDoc!)],
+              }),
               // Only wired when the caller hands us an Awareness
               // bound to this same ydoc (docPresence.ts's bindDocPresence).
               // No awareness (today's only caller, or a peer that dropped
