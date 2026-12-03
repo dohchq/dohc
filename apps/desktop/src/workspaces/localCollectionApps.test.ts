@@ -999,7 +999,7 @@ body`,
       const stored = Number(
         db
           .prepare(
-            "SELECT coalesce((SELECT sum(storage_bytes) FROM local_collection_apps),0)+coalesce((SELECT sum(storage_bytes) FROM local_unconnected_apps),0)+coalesce((SELECT sum(storage_bytes) FROM local_collection_creates),0) AS bytes",
+            "SELECT coalesce((SELECT sum(storage_bytes) FROM local_collection_apps),0)+coalesce((SELECT sum(storage_bytes) FROM local_unconnected_apps),0)+coalesce((SELECT sum(storage_bytes) FROM local_collection_creates),0)+coalesce((SELECT sum(storage_bytes) FROM local_app_history),0) AS bytes",
           )
           .get()!.bytes,
       );
