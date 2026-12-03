@@ -88,7 +88,7 @@ The runtime pins `quickjs-emscripten` to `0.32.0`.
 The inspected upstream source is [commit df4efb9ef2cb25c417ecb57986da462d11b244ed](https://github.com/justjake/quickjs-emscripten/tree/df4efb9ef2cb25c417ecb57986da462d11b244ed), the published package's `gitHead`.
 Its `runtime.ts` and `c/interface.c` implement explicit stack, interrupt, and module-loader controls.
 Its `context.ts` implements host callbacks through QuickJS handles.
-This package uses an explicit runtime and context for those controls, and instantiates the release build's Wasm with its own memory for each operation.
+This package uses an explicit runtime and context for those controls. One-shot snapshot evaluations instantiate the release build's Wasm with its own memory for each operation; persistent workers keep one Wasm instance per memory limit and restore its linear memory from a clean pre-operation snapshot before each operation.
 
 Focused tests cover candidate isolation, changesets, SQL access, read-only calls, loops, allocation pressure, serialization getters, native SQL timeouts, refusal, attachment scope, and cancellation.
 These tests do not establish shared commit, publication, or packaged desktop behavior.
@@ -150,7 +150,7 @@ The execution deadline starts on dispatch and kills blocked native SQL as well a
 Initialization keeps its separate eight-second deadline when the host lowers the subsequent operation deadline.
 `abort(reason)` immediately kills the worker and waits for process exit. Use it when authority is revoked or execution is cancelled.
 
-Each operation receives a new QuickJS instance and memory, as a snapshot evaluation does. Reused SQLite connections additionally deny `changes()`, `total_changes()`, and `last_insert_rowid()`.
+Persistent workers keep one QuickJS Wasm instance for the current memory limit and overwrite its entire linear memory from a clean pre-operation snapshot before each operation, reseeding `Math.random()` from host entropy so no operation observes memory or state left by an earlier one. A trapped, aborted, or memory-limit-changed instance is discarded and recreated; one-shot snapshot evaluations still instantiate a fresh Wasm instance per operation. Reused SQLite connections additionally deny `changes()`, `total_changes()`, and `last_insert_rowid()`.
 Use `ctx.db.execute(...).changes` for the current statement's affected row count.
 Journaled datasets reject `AUTOINCREMENT` because SQLite changesets omit its retained sequence state. Use an `INTEGER PRIMARY KEY` or an explicit ID.
 Implicit `rowid`, `oid`, and `_rowid_` reads are unavailable unless backed by a declared `INTEGER PRIMARY KEY`.
