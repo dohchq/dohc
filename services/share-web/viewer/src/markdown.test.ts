@@ -189,6 +189,20 @@ Plain paragraph text.
     expect(template.content.textContent).not.toContain("[");
   });
 
+  it.each([
+    ["- [ ]\n\n  continued\n", "task-item", "continued"],
+    ["- [x]\n  continued\n", "task-item task-item-checked", "continued"],
+    ["- [X]\t\r\n", "task-item task-item-checked", ""],
+  ])("renders an empty to-do with more of its item after it: %j", (markdown, className, body) => {
+    const template = document.createElement("template");
+    template.innerHTML = renderSafeMarkdown(markdown);
+
+    const item = template.content.querySelector("ul.task-list > li");
+    expect(item?.className).toBe(className);
+    expect(item?.querySelector(".task-body")?.textContent?.trim()).toBe(body);
+    expect(template.content.textContent).not.toContain("[");
+  });
+
   it("renders highlights, Obsidian callouts, and wikilinks", () => {
     const html = renderSafeMarkdown(
       [

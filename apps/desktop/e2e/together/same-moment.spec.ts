@@ -161,6 +161,15 @@ function nothingLost(end: Ending, ...words: string[]): void {
   nothingLostBoxes(end, "__", ...words);
 }
 
+function everyPageShowsOneOf(end: Ending, boxes: string, ...notes: string[][]): void {
+  everyoneStillEdits(end);
+  expect(notes).toContainEqual(end.one.lines);
+  for (const page of pages(end)) {
+    expect(page.lines).toEqual(end.one.lines);
+    expect(page.boxes).toBe(boxes);
+  }
+}
+
 for (const makerFirst of [true, false]) {
   const name = `same new empty line, the line's maker ${makerFirst ? "first" : "second"}`;
   test(name, async ({ scene }) => {
@@ -400,10 +409,13 @@ test("one starts a new line in a to-do while the other types at the end of it", 
   judge(
     "one starts a new line in a to-do while the other types at the end of it",
     await ending(scene, two),
-    (end) => {
-      nothingLostBoxes(end, "___", "NEWLINE", "TYPEDWORD");
-      expect(end.one.lines.filter((text) => text.startsWith("NEWLINE"))).toHaveLength(1);
-    },
+    (end) =>
+      everyPageShowsOneOf(
+        end,
+        "___",
+        [...START.slice(0, -2), "task Fig TYPEDWORD", "NEWLINE", ...START.slice(-1)],
+        [...START.slice(0, -2), "task Fig", "NEWLINE TYPEDWORD", ...START.slice(-1)],
+      ),
   );
 });
 
@@ -447,6 +459,19 @@ for (const [where, lastLine] of [
     // Its maker, who has not received any of that, types in it.
     await type(one, "MAKERWORD");
 
-    judge(name, await ending(scene, one), (end) => nothingLost(end, "MAKERWORD", "OTHERWORD"));
+    const after = START.indexOf(lastLine) + 1;
+    judge(name, await ending(scene, one), (end) =>
+      lastLine === "Omega ends the note."
+        ? nothingLost(end, "MAKERWORD", "OTHERWORD")
+        : everyPageShowsOneOf(
+            end,
+            "__",
+            ...["OTHERWORDMAKERWORD", "MAKERWORDOTHERWORD"].map((words) => [
+              ...START.slice(0, after),
+              words,
+              ...START.slice(after),
+            ]),
+          ),
+    );
   });
 }
