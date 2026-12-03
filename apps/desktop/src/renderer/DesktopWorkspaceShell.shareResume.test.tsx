@@ -221,6 +221,31 @@ describe("first Share resume after sync and server setup", () => {
     await act(async () => slowRefresh.resolve(SYNCED_READY));
   });
 
+  it("reopens Share on its setup band when Settings closes before sync is on, and when the status read fails", async () => {
+    const user = userEvent.setup();
+    const { bridge } = makeShareSetupBridge(SIGNED_IN_LOCAL);
+    renderShell(bridge);
+
+    const dialog = await openShareFromHeader(user);
+    await user.click(within(dialog).getByRole("button", { name: "Set up sync" }));
+    await screen.findByTestId("settings-section-cloud", undefined, { timeout: 5000 });
+    await user.keyboard("{Escape}");
+
+    const reopened = await screen.findByTestId("share-dialog", undefined, { timeout: 5000 });
+    expect(within(reopened).getByRole("heading", { name: "Share spec" })).toBeTruthy();
+    expect(within(reopened).getByTestId("share-setup").dataset.reason).toBe("not-synced");
+
+    await user.click(within(reopened).getByRole("button", { name: "Set up sync" }));
+    await screen.findByTestId("settings-section-cloud", undefined, { timeout: 5000 });
+    bridge.cloudStatus.mockRejectedValueOnce(new Error("The server did not answer in time."));
+    await user.keyboard("{Escape}");
+
+    const again = await screen.findByTestId("share-dialog", undefined, { timeout: 5000 });
+    expect(within(again).getByRole("heading", { name: "Share spec" })).toBeTruthy();
+    expect(bridge.createRelayShare).not.toHaveBeenCalled();
+    expect(bridge.createRelayShareLink).not.toHaveBeenCalled();
+  });
+
   it("clears pending Share on cancelled setup or leaving Sync and sharing, and never reopens after a workspace switch", async () => {
     const user = userEvent.setup();
     const { bridge, setCloud, emitCloudSessionChanged } = makeShareSetupBridge(SIGNED_IN_LOCAL);

@@ -8946,18 +8946,18 @@ describe("sharing that cannot work yet", () => {
     expect(band([])).toBeNull();
     expect(band(["docs/plan.md"])).toEqual([
       "This note has not been sent yet.",
-      "Leave it or close its tab to send it.",
+      "It is sent when you next edit it or leave it.",
     ]);
     // Another note, or one whose name only begins the same, is not this one.
     expect(band(["docs/other.md", "docs/plan.md.bak"])).toBeNull();
     const docs: RelayShareTarget = { kind: "paths", paths: ["docs"] };
     expect(band(["docs/plan.md", "docs-old/a.md"], docs)).toEqual([
       "1 open note has not been sent yet.",
-      "Leave it or close its tab to send it.",
+      "It is sent when you next edit it or leave it.",
     ]);
     expect(band(["docs/plan.md", "docs/a/b.md", "notes/c.md"], docs)).toEqual([
       "2 open notes have not been sent yet.",
-      "Leave them or close their tabs to send them.",
+      "They are sent when you next edit them or leave them.",
     ]);
     expect(band(["docs/plan.md"], { kind: "version", versionId: "version-7" })).toBeNull();
     // While sharing can't work, the dialog says why instead.

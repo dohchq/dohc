@@ -631,7 +631,7 @@ function ShareSetup(props: {
   }
 }
 
-// A link to a new note shows no file until the note's open editor is left.
+// A link to a new note shows no file until its open editor's next edit, or until it is left.
 function NotSent(props: { target: RelayShareTarget; notSent: readonly string[] }) {
   const words =
     props.target.kind === "paths" ? notSentWords(props.target.paths, props.notSent) : null;

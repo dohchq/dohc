@@ -2,6 +2,8 @@
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { ShareHandoffStatus } from "../ipc/bridgeContract";
+import { ipcErrorMessage } from "./ipcError";
 import { ShareHandoffSurface } from "./ShareHandoffSurface";
 import { deferred } from "../testing/deferred";
 
@@ -356,6 +358,56 @@ describe("ShareHandoffSurface", () => {
     await user.click(screen.getByRole("button", { name: "Try again" }));
     expect(bridgeMock.retryShareHandoff).toHaveBeenCalledOnce();
     expect(bridgeMock.retryShareHandoff.mock.calls[0]).toEqual([]);
+  });
+
+  it("shows a refused Open share or Try again above its button, only on the card that asked", async () => {
+    const user = userEvent.setup();
+    const refusal = new Error("Opening stopped because this window changed workspaces.");
+    const words = ipcErrorMessage(refusal, "dohc could not open this share.");
+    bridgeMock.acceptShareHandoff.mockRejectedValueOnce(refusal);
+    const card = (status: ShareHandoffStatus) => (
+      <ShareHandoffSurface
+        status={status}
+        onWorkspaceReady={() => {}}
+        onBack={() => {}}
+        onOpened={() => {}}
+      />
+    );
+    const { rerender } = render(
+      card({ status: "waiting-for-acceptance", statusId: "first", email: "sam@dohc.test" }),
+    );
+
+    await user.click(screen.getByRole("button", { name: "Open share" }));
+    expect((await screen.findByRole("alert")).textContent).toBe(words);
+    await user.click(screen.getByRole("button", { name: "Open share" }));
+    expect(bridgeMock.acceptShareHandoff).toHaveBeenCalledTimes(2);
+    await waitFor(() => expect(screen.queryByRole("alert")).toBeNull());
+
+    rerender(card({ status: "failed-network", statusId: "first" }));
+    const late = deferred<undefined>();
+    bridgeMock.retryShareHandoff.mockReturnValueOnce(late.promise);
+    await user.click(screen.getByRole("button", { name: "Try again" }));
+    rerender(card({ status: "failed-network", statusId: "second" }));
+    await act(async () => late.reject(refusal));
+    expect(screen.getByRole("alert").textContent).toBe(NETWORK_COPY);
+
+    bridgeMock.retryShareHandoff.mockRejectedValueOnce(refusal);
+    await user.click(screen.getByRole("button", { name: "Try again" }));
+    await waitFor(() => expect(screen.getByRole("alert").textContent).toBe(words));
+    expect(screen.getAllByRole("alert")).toHaveLength(1);
+  });
+
+  it("offers Copy beside a refused share link's words", async () => {
+    render(
+      <ShareHandoffSurface
+        status={{ status: "failed-refused", statusId: "refused" }}
+        onWorkspaceReady={() => {}}
+        onBack={() => {}}
+        onOpened={() => {}}
+      />,
+    );
+    expect(screen.getByRole("alert").textContent).toBe(REFUSED_COPY);
+    expect(screen.getByRole("button", { name: "Copy" })).toBeTruthy();
   });
 
   it("keeps completed login dependent on the next main-process status event", async () => {

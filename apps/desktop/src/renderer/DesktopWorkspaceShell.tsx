@@ -994,7 +994,6 @@ function WorkspaceShell(props: {
     token: number;
     owner: string;
     target: Extract<RelayShareTarget, { kind: "version" }>;
-    readyOverride: boolean;
   } | null>(null);
   const cancelPendingShare = useCallback(() => {
     pendingShareTokenRef.current += 1;
@@ -4604,6 +4603,7 @@ function WorkspaceShell(props: {
             }
             // Live documents may sit over Settings; both close so the copy shows.
             setLiveDocumentsWorkspaceId(null);
+            cancelPendingShare();
             closeSettings();
             openFile(copy.path);
           },
@@ -4616,7 +4616,7 @@ function WorkspaceShell(props: {
       liveCopies.current.set(key, copying);
       return copying;
     },
-    [closeSettings, openFile, reportShellError],
+    [cancelPendingShare, closeSettings, openFile, reportShellError],
   );
   const reportKeptCopyFailure = useCallback(
     (message: string, retry: () => void) => reportShellFailure({ message, retry }),
@@ -8814,8 +8814,6 @@ function WorkspaceShell(props: {
     !isShareView &&
     typeof accessContext.facts.cloud === "object" &&
     accessReasonForLane(accessContext.facts, "granted") === "unexplained";
-  const canResumeShareRef = useRef(canResumeShare);
-  canResumeShareRef.current = canResumeShare;
   const workspaceSession = useWorkspaceSession();
   const resumeVersionQuery = useWorkspaceQuery(workspaceSession, {
     key: pendingShareVersionCheck
@@ -8827,7 +8825,7 @@ function WorkspaceShell(props: {
   const handledVersionCheckRef = useRef<string | null>(null);
   useEffect(() => {
     if (!pendingShareVersionCheck || resumeVersionQuery.pending) return;
-    const { token, owner, target, readyOverride } = pendingShareVersionCheck;
+    const { token, owner, target } = pendingShareVersionCheck;
     const stillCurrent =
       pendingShareTokenRef.current === token &&
       workspaceIdRef.current === owner &&
@@ -8846,9 +8844,6 @@ function WorkspaceShell(props: {
         () => {
           if (pendingShareTokenRef.current !== token || workspaceIdRef.current !== owner) return;
           handledVersionCheckRef.current = null;
-          setPendingShareVersionCheck((current) =>
-            current && current.token === token ? { ...current, readyOverride: false } : current,
-          );
           void resumeVersionQuery.retry();
         },
       );
@@ -8860,10 +8855,10 @@ function WorkspaceShell(props: {
       showWarningNotice("That version is no longer in this workspace.");
       return;
     }
-    if (readyOverride || canResumeShareRef.current) setShareTarget(target);
+    setShareTarget(target);
   }, [pendingShareVersionCheck, reportShellError, resumeVersionQuery, showWarningNotice]);
   const resumePendingShare = useCallback(
-    async (target: RelayShareTarget, owner: string, token: number, readyOverride = false) => {
+    async (target: RelayShareTarget, owner: string, token: number) => {
       const stillCurrent = () =>
         pendingShareTokenRef.current === token &&
         workspaceIdRef.current === owner &&
@@ -8878,7 +8873,7 @@ function WorkspaceShell(props: {
           reportShellError(
             "dohc could not check the selection to resume sharing.",
             error,
-            () => void resumePendingShare(target, owner, token, false),
+            () => void resumePendingShare(target, owner, token),
           );
           return;
         }
@@ -8898,11 +8893,11 @@ function WorkspaceShell(props: {
           );
           return;
         }
-        if (readyOverride || canResumeShareRef.current) setShareTarget(target);
+        setShareTarget(target);
         return;
       }
       handledVersionCheckRef.current = null;
-      setPendingShareVersionCheck({ token, owner, target, readyOverride });
+      setPendingShareVersionCheck({ token, owner, target });
     },
     [refreshFiles, reportShellError, showWarningNotice],
   );
@@ -8915,28 +8910,14 @@ function WorkspaceShell(props: {
     pendingShareResumeRef.current = null;
     setPendingShareResume(null);
     if (workspaceStoppedRef.current || isShareView) return;
-    void statusPromise.then((status) => {
+    void statusPromise.then(() => {
       if (
-        !status ||
         pendingShareTokenRef.current !== token ||
         workspaceIdRef.current !== owner ||
         workspaceStoppedRef.current
       )
         return;
-      const ready =
-        accessReasonForLane(
-          {
-            cloud: {
-              connected: status.connected,
-              workspaceSynced: status.workspaceSynced === true,
-              workspaceSyncConnected: status.workspaceSyncConnected === true,
-            },
-            shareView: isShareView,
-          },
-          "granted",
-        ) === "unexplained";
-      if (!ready) return;
-      void resumePendingShare(target, owner, token, true);
+      void resumePendingShare(target, owner, token);
     });
   };
   useEffect(() => {
@@ -11650,6 +11631,7 @@ function WorkspaceShell(props: {
                           >
                             <LazyDesktopSettings
                               onMessageMember={(memberId) => {
+                                cancelPendingShare();
                                 closeSettings();
                                 openChatsNavInTab({ level: "direct-new", memberId });
                               }}
@@ -11685,6 +11667,7 @@ function WorkspaceShell(props: {
                               {...(settingsAgent ? { openAgent: settingsAgent } : {})}
                               onClose={closeSettings}
                               onOpenApp={(appRoot) => {
+                                cancelPendingShare();
                                 closeSettings();
                                 openAppTab(appRoot);
                               }}
