@@ -143,7 +143,6 @@ export function Toast({
   );
 }
 
-// Opacity only, so a toast that replaces another crossfades in place, and Reduce Motion keeps the fade.
 const FADE_IN = FadeIn.duration(QUICK_MS).reduceMotion(ReduceMotion.Never);
 const FADE_OUT = FadeOut.duration(QUICK_MS).reduceMotion(ReduceMotion.Never);
 

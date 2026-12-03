@@ -27,7 +27,7 @@ export const haptics = {
     const android14 = on ? AndroidHaptics.Toggle_On : AndroidHaptics.Toggle_Off;
     play(Haptics.selectionAsync, androidSdk >= ANDROID_14 ? android14 : AndroidHaptics.Clock_Tick);
   },
-  /** The person's own action took effect: copied, kept, done. One light beat, since it plays often. */
+  /** The person's own action took effect: copied, kept. One light beat, since it plays often. */
   landed() {
     play(
       () => Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light),
