@@ -204,6 +204,21 @@ Plain paragraph text.
     expect(template.content.textContent).not.toContain("[");
   });
 
+  it.each([
+    ["- [ ]\n  ---\n", "hr"],
+    ["- [x]\n  ===\n", "p"],
+    ["- [ ]\n      let x = 1\n", "pre > code"],
+    ["- [ ]\n  |---|\n  | row |\n", "p"],
+  ])("keeps the blocks under an empty to-do: %j", (markdown, block) => {
+    const template = document.createElement("template");
+    template.innerHTML = renderSafeMarkdown(markdown);
+
+    const body = template.content.querySelector("ul.task-list > li .task-body");
+    expect(body?.querySelector(block)).not.toBeNull();
+    expect(template.content.querySelector("th")).toBeNull();
+    expect(template.content.textContent).not.toContain("[");
+  });
+
   it("keeps the note's link references in the rest of an empty to-do", () => {
     const template = document.createElement("template");
     template.innerHTML = renderSafeMarkdown(
@@ -223,9 +238,10 @@ Plain paragraph text.
         `${firstLine}\n  [guide]: https://example.test/first\n\n  [manual][guide]\n\n[guide]: https://example.test/second\n`,
       );
 
-      expect(template.content.querySelector(".task-body a")?.getAttribute("href")).toBe(
-        "https://example.test/second",
+      const manual = [...template.content.querySelectorAll(".task-body a")].find(
+        (link) => link.textContent === "manual",
       );
+      expect(manual?.getAttribute("href")).toBe("https://example.test/second");
     },
   );
 
