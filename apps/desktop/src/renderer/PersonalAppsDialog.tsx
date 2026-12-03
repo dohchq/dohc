@@ -213,7 +213,7 @@ export function PersonalAppsDialog(props: {
                           disabled={busy !== null}
                           onClick={() =>
                             void run(
-                              row.appRoot,
+                              `app:${row.appRoot}`,
                               `dohc could not remove ${row.appRoot}'s approval.`,
                               async () => {
                                 await api.publishOwnerApp({
@@ -233,13 +233,16 @@ export function PersonalAppsDialog(props: {
                           size="compact"
                           disabled={busy !== null}
                           onClick={() =>
-                            void run(row.appRoot, `dohc could not open ${row.appRoot}.`, () =>
-                              openLocalApp(
-                                api,
-                                workspaceId,
-                                row.approved!.publicationId,
-                                () => alive.current,
-                              ),
+                            void run(
+                              `app:${row.appRoot}`,
+                              `dohc could not open ${row.appRoot}.`,
+                              () =>
+                                openLocalApp(
+                                  api,
+                                  workspaceId,
+                                  row.approved!.publicationId,
+                                  () => alive.current,
+                                ),
                             )
                           }
                         >
@@ -252,7 +255,7 @@ export function PersonalAppsDialog(props: {
                         disabled={busy !== null}
                         onClick={() =>
                           void run(
-                            row.appRoot,
+                            `app:${row.appRoot}`,
                             `dohc could not prepare ${row.appRoot}.`,
                             async () => {
                               const prepared = await prepare(row.appRoot);
@@ -262,7 +265,7 @@ export function PersonalAppsDialog(props: {
                           )
                         }
                       >
-                        {busy === row.appRoot ? "Preparing…" : "Review"}
+                        {busy === `app:${row.appRoot}` ? "Preparing…" : "Review"}
                       </SecondaryButton>
                     )}
                   </li>
