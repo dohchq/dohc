@@ -1067,7 +1067,7 @@ export const DatasetResult = z.discriminatedUnion("kind", [
       copy: DatasetCopyStatus.optional(),
     })
     .strict(),
-  DatasetTracePage.extend({ kind: z.literal("trace") }).strict(),
+  DatasetTracePage.extend({ kind: z.literal("trace") }),
   z
     .object({
       kind: z.literal("description"),

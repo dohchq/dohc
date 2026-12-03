@@ -17,8 +17,6 @@ import {
   seedWorkspaceRegistry,
 } from "./helpers/workspace";
 
-// A Collection on a server shows its owner the server's trace, with the calls
-// this computer never saw.
 test("@server-trace the owner of a Collection on a server sees the server's trace", async () => {
   test.setTimeout(300_000);
   const workspace = await createTempWorkspace(),
@@ -81,7 +79,6 @@ test("@server-trace the owner of a Collection on a server sees the server's trac
     const add = dataset.operations.find((operation) => operation.kind === "create")!;
     const name = dataset.tables[0]!.fields.find((field) => field.name === "Name")!;
 
-    // A change this computer never makes, straight to the server.
     const direct = await fetch(
       `${relay.baseUrl}/sync/${workspaceId}/datasets/${dataset.datasetId}/invoke`,
       {
@@ -98,8 +95,7 @@ test("@server-trace the owner of a Collection on a server sees the server's trac
     );
     expect(direct.status).toBe(200);
 
-    // Both creates, the one this computer made and the one it never saw.
-    const onServer = (entries: { operation: string; status: string }[]) =>
+    const bothCreates = (entries: { operation: string; status: string }[]) =>
       entries.filter((entry) => entry.operation === add.name && entry.status === "ok").length === 2;
     const fromWindow = await page.evaluate(
       ({ id, datasetPath }) =>
@@ -107,7 +103,7 @@ test("@server-trace the owner of a Collection on a server sees the server's trac
       { id: workspaceId, datasetPath: dataset.datasetPath! },
     );
     if (fromWindow.kind !== "trace") throw Error("Expected a trace.");
-    expect(onServer(fromWindow.entries)).toBe(true);
+    expect(bothCreates(fromWindow.entries)).toBe(true);
     expect(JSON.stringify(fromWindow)).not.toMatch(/First guest|Server guest/);
 
     await waitForCliEndpoint(workspace.homeDir);
@@ -129,7 +125,7 @@ test("@server-trace the owner of a Collection on a server sees the server's trac
       { stateDir: workspace.homeDir },
     )) as { kind: string; entries: { operation: string; status: string }[] };
     expect(fromCli.kind).toBe("trace");
-    expect(onServer(fromCli.entries)).toBe(true);
+    expect(bothCreates(fromCli.entries)).toBe(true);
   } finally {
     await relay?.stop();
     await cleanupDesktopWorkspace(desktop, workspace);

@@ -1342,9 +1342,16 @@ it("shows a Collection's trace, with a link app's refusal, to its owner alone an
     ],
   });
   expect(JSON.stringify(trace)).not.toMatch(/Friend|submission/);
-  for (const headers of [
+  f.storage.tx(() =>
+    f.storage.db
+      .prepare(`INSERT INTO sync_relay_share_grants(grant_id,share_id,principal_kind,principal_user_id,principal_email,access,generation,status,created_at_ms,revoked_at_ms,parent_grant_id)
+    VALUES('owner-grant','s','user','owner',NULL,'view',1,'active',1,NULL,NULL)`)
+      .run(),
+  );
+  for (const headers of <Record<string, string>[]>[
     { authorization: "Bearer helper" },
     { authorization: "Bearer stranger" },
+    { "x-dohc-dataset-grant": "owner-grant" },
     f.publicHeaders,
   ])
     expect((await f.http(`${f.path}/trace`, undefined, headers)).status).toBe(404);

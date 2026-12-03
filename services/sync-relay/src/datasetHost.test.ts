@@ -1920,6 +1920,8 @@ it("lets an Admin create a Collection and approve its rules as themselves, never
     role: "admin",
   });
   expect(() => f.host.archiveDataset(ana, scope)).toThrow(expect.objectContaining(refused));
+  expect(() => f.host.trace(ana, scope)).toThrow(expect.objectContaining(refused));
+  expect(f.host.trace(owner, scope).limit).toBe(50);
   const agent: AppBackendAuth = { ...ana, agent: { depth: 1, agentId: "agent" } };
   expect(() => f.host.approvedArtifacts(agent, scope)).toThrow(
     expect.objectContaining({ code: "not_found" }),
