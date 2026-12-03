@@ -342,7 +342,7 @@ test("execution groups preserve files, projects, native prerequisites, and comma
   assert.deepEqual(javascriptGroups(tasks.toReversed()), groups);
   assertTaskCoverage(
     tasks,
-    partitionJavascript(groups, JS_SHARDS).map((groups, part) => ({
+    partitionJavascript(groups).map((groups, part) => ({
       part,
       verdict: "PASS",
       completed: groups.flatMap((group) => group.tasks.map((task) => task.id)),
@@ -835,12 +835,21 @@ test("Rust time refresh records per-test medians and estimates the remaining wor
   assert.throws(() => recordedRustTimes([]), /No passed/u);
 });
 
+function adaptTimingFixture(jobs, recordedJsShards) {
+  const worker = jobs.find((job) => job.name === "JS worker 4");
+  const extraWorkers = Array.from({ length: JS_SHARDS - recordedJsShards }, (_, index) => ({
+    ...worker,
+    name: `JS worker ${recordedJsShards + index}`,
+  }));
+  const active = new Set(Object.values(CLOUD_JOB_GRAPH).flatMap((node) => node.names));
+  return [...jobs, ...extraWorkers].filter((job) => active.has(job.name));
+}
+
 function passingCloudJobs() {
   const { jobs } = JSON.parse(
     readFileSync(new URL("./fixtures/passing-cloud-jobs.json", import.meta.url), "utf8"),
   );
-  const active = new Set(Object.values(CLOUD_JOB_GRAPH).flatMap((node) => node.names));
-  return jobs.filter((job) => active.has(job.name));
+  return adaptTimingFixture(jobs, 12);
 }
 
 const apiEnv = {
@@ -925,8 +934,7 @@ test("run 43478162335 adapted to the current graph retains its span", () => {
   const { jobs } = JSON.parse(
     readFileSync(new URL("./fixtures/folded-passing-run.json", import.meta.url), "utf8"),
   );
-  const active = new Set(Object.values(CLOUD_JOB_GRAPH).flatMap((node) => node.names));
-  const filtered = jobs.filter((job) => active.has(job.name));
+  const filtered = adaptTimingFixture(jobs, 13);
   for (const [scope, seconds] of [
     ["js", 280],
     ["rust", 432],
@@ -1865,9 +1873,7 @@ test("delayed job creation in run 43235841741 is unmeasured", async (t) => {
   );
   const origin = Date.parse(fixture.origin),
     commit = fixture.headSha;
-  const active = new Set(Object.values(CLOUD_JOB_GRAPH).flatMap((node) => node.names));
-  const recorded = fixture.jobs.filter(([name]) => active.has(name));
-  const jobs = recorded.map(([name, created, started, completed]) => ({
+  const recorded = fixture.jobs.map(([name, created, started, completed]) => ({
     name,
     head_sha: commit,
     status: "completed",
@@ -1880,6 +1886,7 @@ test("delayed job creation in run 43235841741 is unmeasured", async (t) => {
       ]),
     ),
   }));
+  const jobs = adaptTimingFixture(recorded, 13);
   assert.ok(jobs.every((job) => Date.parse(job.started_at) - Date.parse(job.created_at) <= 30_000));
   t.mock.method(console, "log", () => {});
   const warn = t.mock.method(console, "warn", () => {});

@@ -6,7 +6,7 @@ import { desktopProofTags } from "./verify.mjs";
 
 const slash = (path) => path.replaceAll("\\", "/");
 const fileId = (path) => slash(relative(repoRoot, path));
-export const JS_SHARDS = 12;
+export const JS_SHARDS = 16;
 export const JS_NATIVE_READY_SECONDS = 100;
 const splitNativeFile = "services/share-web/src/selfHostedLiveNative.integration.ts";
 export const BROWSER_TEST_FILES = new Set(["examples/hex-tactics/hex-tactics.test.mts"]);
