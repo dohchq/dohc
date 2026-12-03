@@ -374,7 +374,22 @@ describe("tabs", () => {
     expect(allTabs(state).filter((tab) => tab.path === CHATS_TAB_PATH)).toHaveLength(1);
     expect(state.activeEditorGroup).toBe(DEFAULT_EDITOR_GROUP_ID);
     expect(activeTabPath(state)).toBe(CHATS_TAB_PATH);
-    expect(createEditorGroupRight(state, DEFAULT_EDITOR_GROUP_ID, "split")).toBe(state);
+  });
+
+  it.each([
+    ["Chats", CHATS_TAB_PATH],
+    ["site preview", siteTabPath("client-portal")],
+  ])("splits %s by moving it to the new group on the right", (_label, path) => {
+    const state = createEditorGroupRight(withTabs("a.md", path), DEFAULT_EDITOR_GROUP_ID, "split");
+
+    expect(
+      state.editorGroups.map((group) => [group.id, group.tabs.map((tab) => tab.path)]),
+    ).toEqual([
+      [DEFAULT_EDITOR_GROUP_ID, ["a.md"]],
+      ["split", [path]],
+    ]);
+    expect(state.activeEditorGroup).toBe("split");
+    expect(activeTabPath(state)).toBe(path);
   });
 
   it.each([["site preview", siteTabPath("client-portal"), "tab://app/%63lient-portal"]])(
@@ -389,7 +404,6 @@ describe("tabs", () => {
       expect(allTabs(state).some((tab) => tab.path === alias)).toBe(false);
       expect(state.activeEditorGroup).toBe(DEFAULT_EDITOR_GROUP_ID);
       expect(activeTabPath(state)).toBe(path);
-      expect(createEditorGroupRight(state, DEFAULT_EDITOR_GROUP_ID, "split")).toBe(state);
     },
   );
 

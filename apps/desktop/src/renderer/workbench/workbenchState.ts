@@ -1051,9 +1051,10 @@ export function createEditorGroupRight(
   ) {
     return state;
   }
-  const requestedSource = state.editorGroups.find((group) => group.id === sourceGroupId);
-  if (TAB_KINDS[parseTab(requestedSource?.activeTab ?? null)?.kind ?? "removed"].singleton)
-    return state;
+  // A chat or app shows in one group at a time, so splitting moves it to the new group.
+  const requestedTab = state.editorGroups.find((group) => group.id === sourceGroupId)?.activeTab;
+  if (requestedTab && TAB_KINDS[parseTab(requestedTab).kind].singleton)
+    return moveTabToNewGroup(state, sourceGroupId, requestedTab, newGroupId, activation);
   let base: WorkbenchState = {
     ...state,
     editorGroups: normalizeEditorGroupSizes(
