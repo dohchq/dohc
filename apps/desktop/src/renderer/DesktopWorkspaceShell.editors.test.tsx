@@ -202,10 +202,10 @@ describe("editor groups", () => {
     await user.type(await enterMarkdownSource(user, middle), "Middle draft");
     await waitFor(() =>
       expect(
-        screen
-          .getAllByTestId("tab-dirty")
-          .map((dot) => dot.closest('[role="tab"]')?.getAttribute("data-testid")),
-      ).toEqual(["tab-race-a.md", "tab-race-b.md"]),
+        [left, middle, right].map(
+          (group) => within(group).queryByTestId("markdown-save-state")?.dataset.state === "saving",
+        ),
+      ).toEqual([true, true, false]),
     );
 
     fireEvent.pointerDown(right);
@@ -825,7 +825,8 @@ describe("ui-state merge-on-load", () => {
 
     await screen.findByTestId("view-markdown");
     await user.type(await enterMarkdownSource(user), "Draft!");
-    await screen.findByTestId("tab-dirty");
+    const saveState = () => screen.getByTestId("markdown-save-state").dataset.state;
+    await waitFor(() => expect(saveState()).toBe("saving"));
     expect(bridge.writeWorkspaceText).not.toHaveBeenCalled();
 
     bridge.listWorkspaceFiles = vi.fn(async () => listing("b.md"));
@@ -836,7 +837,7 @@ describe("ui-state merge-on-load", () => {
 
     // The tab stays open, so the draft still has somewhere to live.
     expect(screen.getByTestId("tab-a.md")).toBeTruthy();
-    expect(screen.getByTestId("tab-dirty")).toBeTruthy();
+    expect(saveState()).toBe("saving");
 
     await waitFor(() => expect(bridge.writeWorkspaceText).toHaveBeenCalled());
     await waitFor(() => {

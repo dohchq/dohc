@@ -90,6 +90,20 @@ export function DrawingView({
     engine.engineMayHoldDocument ||
     engine.artifactAssetsInvalid ||
     engine.removalInProgress !== null;
+  const engineModeRef = useRef(engineMode);
+  engineModeRef.current = engineMode;
+  const flushEngineRef = useRef(engine.flushPendingLocalUpdates);
+  flushEngineRef.current = engine.flushPendingLocalUpdates;
+  const registerFlush = useMemo(
+    () =>
+      registerDraftFlush &&
+      ((flush: DraftFlush | null) =>
+        registerDraftFlush(
+          flush &&
+            ((options) => (engineModeRef.current ? flushEngineRef.current() : flush(options))),
+        )),
+    [registerDraftFlush],
+  );
   const editor = useAutosavedTextDraft({
     body,
     contentHash,
@@ -104,7 +118,7 @@ export function DrawingView({
     switchReadPending,
     switchUnresyncedRef,
     onSaveStateChange: engineMode || engine.opening ? undefined : onSaveStateChange,
-    registerDraftFlush,
+    registerDraftFlush: registerFlush,
     localBuffer,
   });
   const blankFile = !engineMode && editor.getDraft().trim() === "";

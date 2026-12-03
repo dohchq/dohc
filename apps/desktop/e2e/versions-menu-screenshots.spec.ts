@@ -66,15 +66,16 @@ function engineText(rootPath: string, versionName: string, path: string): string
 type InvokeHandler = (...args: unknown[]) => unknown;
 type ShotGate = { release(): void };
 
-// Holds or fails main's handler for the next call on one channel, the way
-// shared-continuity.spec.ts holds editor updates. Electron looks the handler
+// Holds, fails, or refuses main's handler for the next call on one channel, the
+// way shared-continuity.spec.ts holds editor updates. Electron looks the handler
 // up in ipcMain._invokeHandlers on each invoke, so the swap catches that call
 // and puts the original back for every call after it. A failure is the
-// engine going away, which the renderer words after what failed.
+// engine going away, which the renderer words after what failed. A refusal is
+// main turning an editor update away, which leaves the edit unsaved.
 async function interceptNext(
   desktop: Desktop,
   channel: string,
-  mode: "hold" | "fail" | "hold-then-fail",
+  mode: "hold" | "fail" | "hold-then-fail" | "refuse",
 ): Promise<void> {
   await desktop.app.evaluate(
     ({ ipcMain }, input) => {
@@ -94,6 +95,7 @@ async function interceptNext(
           });
         };
         if (input.mode === "fail") fail();
+        if (input.mode === "refuse") return { accepted: false, reason: "session-unavailable" };
         await gate;
         if (input.mode === "hold-then-fail") fail();
         return await original(...args);
@@ -569,16 +571,16 @@ test("@ui-audit the versions menu and what it opens", async () => {
     await explorerRow(page, "plan.md").click();
     const editor = page.getByTestId("markdown-editor");
     await expect(editor).toBeVisible({ timeout: 20_000 });
-    await interceptNext(desktop, "desktop:engine-ydoc-apply-update", "hold");
+    await interceptNext(desktop, "desktop:engine-ydoc-apply-update", "refuse");
     await editor.click();
     await page.keyboard.press("End");
     await page.keyboard.type(" More.");
+    await expect(page.getByTestId("tab-dirty")).toBeVisible({ timeout: 20_000 });
     await openMenu(page);
     await page.locator('[data-testid="version-item"][data-version-name="Main"]').click();
     await expect(page.getByTestId("version-switch-save-confirm")).toBeVisible({ timeout: 20_000 });
     await shootWindow(page, "save-first");
     await page.getByTestId("version-switch-save-cancel").click();
-    await releaseHeld(desktop);
   } finally {
     await cleanupDesktopWorkspace(desktop, temp);
   }

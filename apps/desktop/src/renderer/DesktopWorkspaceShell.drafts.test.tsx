@@ -7,11 +7,13 @@ import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { webcrypto } from "node:crypto";
 import type {
+  EngineMomentRecord,
   ListWorkspaceFilesResult,
   SwitchWorkspaceVersionResult,
   EngineYDocSaveStateEvent,
   WorkspaceUiState,
 } from "../ipc/bridgeContract";
+import { neutralHistoryPresentations, timelinePage } from "../testing/historyPageFixture";
 import type { Workspace } from "./DesktopWorkspaceShell";
 import { captureOrphanedDraft } from "./orphanedDrafts";
 import {
@@ -60,8 +62,14 @@ async function openDirtyMarkdown(bridge: ReturnType<typeof makeBridge>): Promise
   const editor = await enterMarkdownSource(user);
   await user.click(editor);
   await user.paste("Draft!");
-  await waitFor(() => expect(screen.queryAllByTestId("tab-dirty").length).toBeGreaterThan(0));
+  await waitFor(() => expect(savingEditors()).toHaveLength(1));
   return { user, editor };
+}
+
+function savingEditors() {
+  return screen
+    .queryAllByTestId("markdown-save-state")
+    .filter((chip) => chip.dataset.state === "saving");
 }
 
 describe("workspace switch admission", () => {
@@ -810,14 +818,14 @@ describe("dirty tab close boundaries", () => {
 
     await user.click(screen.getByRole("button", { name: "Close all editors" }));
     await waitFor(() => expect(heldPath).not.toBeNull());
-    await waitFor(() => expect(screen.getAllByTestId("tab-dirty")).toHaveLength(1));
+    await waitFor(() => expect(savingEditors()).toHaveLength(1));
 
     const firstEditor =
       firstPath === "a.md"
         ? within(left).getByTestId("markdown-editor").querySelector<HTMLElement>(".cm-content")!
         : within(right).getByTestId("markdown-editor").querySelector<HTMLElement>(".cm-content")!;
     await user.type(firstEditor, " changed again");
-    await waitFor(() => expect(screen.getAllByTestId("tab-dirty")).toHaveLength(2));
+    await waitFor(() => expect(savingEditors()).toHaveLength(2));
 
     const writesBeforeRelease = bridge.writeWorkspaceText.mock.calls.length;
     await act(async () => {
@@ -1162,9 +1170,7 @@ describe("set-aside draft recovery", () => {
     expect(screen.getByTestId("notice-center").textContent).toContain("All clear");
   });
 
-  it("does not set the draft aside when a failed switch never left the version", async () => {
-    const user = userEvent.setup();
-    const bridge = makeBridge(Promise.resolve(storedStateWithTabs(["a.md"], "a.md")));
+  function withTwoVersions(bridge: ReturnType<typeof makeBridge>) {
     bridge.listWorkspaceVersions = vi.fn(async () => ({
       versions: [
         {
@@ -1184,21 +1190,66 @@ describe("set-aside draft recovery", () => {
       ],
       activeVersionId: "main",
     }));
+    return bridge;
+  }
+
+  async function chooseSecondVersion(user: ReturnType<typeof userEvent.setup>) {
+    await user.click(await screen.findByTestId("version-menu-button"));
+    const item = (await screen.findAllByTestId("version-item")).find(
+      (candidate) => candidate.dataset.versionId === "v2",
+    );
+    await user.click(item!);
+  }
+
+  it("switches versions without asking while an edit is still saving", async () => {
+    const user = userEvent.setup();
+    const bridge = withTwoVersions(
+      makeBridge(Promise.resolve(storedStateWithTabs(["a.md"], "a.md"))),
+    );
+    renderShell(bridge);
+
+    await screen.findByTestId("view-markdown");
+    await user.type(await enterMarkdownSource(user), "Draft!");
+    await waitFor(() => expect(savingEditors()).toHaveLength(1));
+    expect(screen.queryByTestId("tab-dirty")).toBeNull();
+
+    await chooseSecondVersion(user);
+    await waitFor(() => expect(bridge.switchWorkspaceVersion).toHaveBeenCalled());
+    expect(screen.queryByTestId("version-switch-save-confirm")).toBeNull();
+    const write = bridge.writeWorkspaceText.mock.calls.findLastIndex(
+      ([payload]) => payload.relativePath === "a.md" && payload.text.includes("Draft!"),
+    );
+    expect(write).toBeGreaterThanOrEqual(0);
+    expect(bridge.writeWorkspaceText.mock.invocationCallOrder[write]).toBeLessThan(
+      bridge.switchWorkspaceVersion.mock.invocationCallOrder[0]!,
+    );
+  });
+
+  it("does not set the draft aside when a failed switch never left the version", async () => {
+    const user = userEvent.setup();
+    const bridge = withTwoVersions(
+      makeBridge(Promise.resolve(storedStateWithTabs(["a.md"], "a.md"))),
+    );
     bridge.writeWorkspaceText = vi.fn(async () => {
       throw new Error("disk full");
     });
     renderShell(bridge);
 
     await screen.findByTestId("view-markdown");
-    await user.type(await enterMarkdownSource(user), "Draft!");
-    await screen.findByTestId("tab-dirty");
+    const editor = await enterMarkdownSource(user);
+    await user.type(editor, "Draft!");
+    await screen.findByTestId("tab-dirty", {}, { timeout: 5_000 });
+    await user.type(editor, " more");
+    expect(
+      screen.getByTestId("tab-dirty"),
+      "sticky: let a saving report clear a failed save's mark. The dot then leaves on every key typed into a file that cannot save.",
+    ).toBeTruthy();
 
-    await user.click(await screen.findByTestId("version-menu-button"));
-    const item = (await screen.findAllByTestId("version-item")).find(
-      (candidate) => candidate.dataset.versionId === "v2",
+    await chooseSecondVersion(user);
+    expect((await screen.findByTestId("version-switch-save-confirm")).textContent).toContain(
+      "are not saved.",
     );
-    await user.click(item!);
-    await user.click(await screen.findByTestId("version-switch-save-continue"));
+    await user.click(screen.getByTestId("version-switch-save-continue"));
 
     await waitFor(() => expect(bridge.writeWorkspaceText).toHaveBeenCalled());
     expect(bridge.switchWorkspaceVersion).not.toHaveBeenCalled();
@@ -1213,5 +1264,80 @@ describe("set-aside draft recovery", () => {
     expect(
       screen.getByTestId("markdown-editor").querySelector<HTMLElement>(".cm-content")?.textContent,
     ).toContain("Draft!");
+  });
+});
+
+describe("agent run undo review", () => {
+  it("drops a file's unsaved-edits skip once its save lands while Undo run is open", async () => {
+    const user = userEvent.setup();
+    const bridge = makeBridge(Promise.resolve(storedStateWithTabs(["a.md"], "a.md")));
+    const author = {
+      kind: "agent" as const,
+      agentId: "rover",
+      onBehalfOf: "user-1",
+      agentRunId: "run-1",
+    };
+    const moment = (path: string, order: number): EngineMomentRecord => ({
+      id: `m-${order}`,
+      versionId: "main",
+      path,
+      recordedAtMs: order,
+      operation: "write",
+      origin: "local-file",
+      momentOrder: order,
+      agentAuthorName: "Rover",
+      authors: [author],
+      authorPresentations: neutralHistoryPresentations([author]),
+    });
+    bridge.listHistory = vi.fn(async () =>
+      timelinePage(
+        [moment("a.md", 2), moment("b.md", 1)].map((entry) => ({ kind: "file", moment: entry })),
+        { workspaceId: WORKSPACE.workspaceId },
+      ),
+    );
+    Object.assign(bridge, {
+      planUndoAgentRun: vi.fn(async () => ({
+        agentRunId: "run-1",
+        agentName: "Rover",
+        planToken: "plan-token",
+        truncated: false,
+        scannedChanges: 1,
+        restorable: [
+          {
+            objectId: "obj-a",
+            path: "a.md",
+            earliestMomentId: "m-2",
+            latestMomentId: "m-2",
+            momentCount: 1,
+            action: "restore" as const,
+          },
+        ],
+        skipped: [],
+      })),
+    });
+    const save = deferred<{ status: "written"; contentHash: string }>();
+    bridge.writeWorkspaceText = vi.fn(() => save.promise);
+    renderShell(bridge);
+
+    await screen.findByTestId("view-markdown");
+    await user.type(await enterMarkdownSource(user), "Draft!");
+    await waitFor(() => expect(bridge.writeWorkspaceText).toHaveBeenCalled(), { timeout: 5_000 });
+
+    await user.click(screen.getByTestId("activity-history"));
+    await user.click(await screen.findByTestId("engine-moment-group-toggle"));
+    await user.click(await screen.findByTestId("engine-moment-undo-run"));
+    expect((await screen.findByTestId("agent-run-undo-skipped")).textContent).toContain("a.md");
+
+    await act(async () => {
+      save.resolve({ status: "written", contentHash: "b".repeat(64) });
+      await save.promise;
+    });
+    await waitFor(() =>
+      expect(
+        screen.queryByTestId("agent-run-undo-skipped"),
+        "live review: read the in-flight paths only when Undo run opens. The skip then outlives the save.",
+      ).toBeNull(),
+    );
+    expect(screen.getByTestId("agent-run-undo-restorable").textContent).toContain("a.md");
   });
 });

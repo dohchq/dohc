@@ -1806,12 +1806,6 @@ export function MarkdownView(props: {
     return () => registerSourceToggle(null);
   }, [registerSourceToggle]);
 
-  // Lift the save state to the shell (smallest seam): the active editor tab
-  // shows a dirty dot while this is not "saved". When the engine owns the
-  // surface (engine mode) its in-flight/settling state is the authoritative
-  // dirty cue — the LOCAL saveState never leaves "saved" on the engine path,
-  // so without lifting the engine state the tab dot would be dead while the
-  // engine Y.Doc is still settling.
   useEffect(() => {
     if (!engine.available) {
       // The real save state only — a set-aside draft is deliberately not

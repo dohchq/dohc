@@ -90,7 +90,9 @@ async function typeInBody() {
   );
   const editor = await enterMarkdownSource(user, record());
   await user.type(editor, "Draft!");
-  await waitFor(() => expect(within(tab()).queryByTestId("tab-dirty")).not.toBeNull());
+  await waitFor(() =>
+    expect(within(record()).getByTestId("markdown-save-state").dataset.state).toBe("saving"),
+  );
   return { user, editor };
 }
 
@@ -177,6 +179,7 @@ it("marks the Collection's tab unsaved for text typed in the body, saves it befo
   );
   expect(editor.isConnected).toBe(true);
   expect(editor.textContent).toContain("Draft!");
+  expect(await within(tab()).findByTestId("tab-dirty")).toBeTruthy();
 
   const save = deferred<{ status: "written"; contentHash: string }>();
   const write = vi.fn(() => save.promise);

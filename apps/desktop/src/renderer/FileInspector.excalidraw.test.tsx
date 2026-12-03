@@ -65,6 +65,7 @@ vi.mock("./ExcalidrawCanvas", () => {
 import { FileInspector } from "./FileInspector";
 import { REPLACED_HISTORY_DRAFT_NOTICE } from "./fileInspectorUi";
 import { parseExcalidrawDocument } from "./excalidrawDocument";
+import type { DraftFlush } from "./useAutosavedTextDraft";
 
 const CONTENT_HASH = "a".repeat(64);
 const WRITTEN_HASH = "b".repeat(64);
@@ -647,5 +648,53 @@ describe("FileInspector Excalidraw view", () => {
       });
     });
     expect(screen.getByTestId("mock-excalidraw-canvas").dataset.source).toBe("second");
+  });
+
+  it("waits for a live drawing's scene edits to reach the engine when the shell flushes drafts", async () => {
+    const scene = new Y.Doc();
+    declareSceneRoots(scene);
+    const bridge = bridgeFor(drawing("disk"), scene);
+    let release!: () => void;
+    bridge.applyEngineYDocUpdate = vi.fn(
+      () =>
+        new Promise<{ accepted: true }>((resolve) => {
+          release = () => resolve({ accepted: true });
+        }),
+    );
+    vi.stubGlobal("dohcDesktop", bridge);
+    let flush: DraftFlush | null = null;
+    render(
+      <FileInspector
+        workspaceId="ws-1"
+        path="drawing.excalidraw"
+        registerDraftFlush={(registered) => {
+          flush = registered;
+        }}
+      />,
+    );
+    const view = await screen.findByTestId("mock-excalidraw-canvas");
+    await waitFor(() => expect(view.dataset.sceneDoc).toBe("true"));
+    await waitFor(() => expect(view.dataset.readOnly).toBe("false"));
+    const sceneDoc = canvas.props?.sceneDoc as Y.Doc;
+    sceneDoc.transact(() =>
+      insertElementRevision(sceneDoc, {
+        id: "drawn",
+        type: "rectangle",
+        version: 1,
+        versionNonce: 1,
+        isDeleted: false,
+        index: "a0",
+      }),
+    );
+
+    let flushed = false;
+    const flushing = flush!().then(() => {
+      flushed = true;
+    });
+    await act(async () => {});
+    expect(bridge.applyEngineYDocUpdate).toHaveBeenCalledTimes(1);
+    expect(flushed).toBe(false);
+    release();
+    await flushing;
   });
 });
