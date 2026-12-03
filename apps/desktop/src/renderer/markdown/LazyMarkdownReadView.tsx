@@ -1,7 +1,7 @@
 import { useCallback, useMemo, useState, type ComponentType } from "react";
 import { ErrorBoundary } from "../ErrorBoundary";
 import { PreloadableFallback, preloadableLazy } from "../preloadableLazy";
-import { SkeletonRows } from "../ui/SkeletonRows";
+import { PendingState } from "../ui/PendingState";
 import type { MarkdownReadViewProps } from "./IncrementalMarkdownDocument";
 
 type MarkdownReadViewLoader = () => Promise<{
@@ -37,7 +37,7 @@ export function LazyMarkdownReadView(
     <ErrorBoundary scope="markdown-read-view" resetKeys={[resetKey, attempt]} onRetry={retry}>
       <PreloadableFallback
         fallback={
-          <SkeletonRows
+          <PendingState
             testId="markdown-read-loading"
             label="Loading document…"
             className="min-h-48"

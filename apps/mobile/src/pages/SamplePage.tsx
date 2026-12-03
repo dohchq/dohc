@@ -3,7 +3,6 @@ import { Stack, useIsFocused, useLocalSearchParams, useRouter } from "expo-route
 import { AlertTriangle, Check, EllipsisVertical } from "lucide-react-native";
 import { useEffect, useMemo, useRef, useState, type ComponentRef } from "react";
 import { PixelRatio, Platform, Pressable, StyleSheet, Text, View } from "react-native";
-import { useReducedMotion } from "react-native-reanimated";
 import { Directory, File, Paths } from "expo-file-system";
 import { useKeyboardState } from "react-native-keyboard-controller";
 import { WebView } from "react-native-webview";
@@ -28,8 +27,8 @@ import { useTheme } from "../theme";
 import {
   explanationOf,
   labelOf,
-  LoadingLines,
   Mark,
+  PageLoading,
   pageStyles,
   Strip,
   type MarkKey,
@@ -130,7 +129,6 @@ export function SamplePage() {
   const mountAt = useRef(Date.now());
   // When the page's Inter faces had loaded, just before it drew: the part of the first text that waits for the font.
   const fontsAt = useRef<number | null>(null);
-  const reduceMotion = useReducedMotion();
   const focused = useIsFocused();
 
   const markKey: MarkKey | null = demo.deleted
@@ -430,7 +428,7 @@ export function SamplePage() {
               />
             </PageScrollTop>
           )}
-          {painted ? null : <LoadingLines theme={theme} reduceMotion={reduceMotion} />}
+          {painted ? null : <PageLoading theme={theme} />}
         </>
       ) : null}
       {explaining && markKey ? (

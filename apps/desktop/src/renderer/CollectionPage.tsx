@@ -52,7 +52,7 @@ import { createActivityCoalescer } from "./workspaceActivityCoalescer";
 import { useWorkspaceQuery } from "./workspace/useWorkspaceQuery";
 import { useWorkspaceSession } from "./workspace/workspaceSession";
 import { SecondaryButton } from "./ui/controls";
-import { SkeletonRows } from "./ui/SkeletonRows";
+import { PendingState } from "./ui/PendingState";
 import { TextNotSavedError } from "./shell/copyDetails";
 import {
   CollectionCustomizeDialog,
@@ -1429,7 +1429,7 @@ export function CollectionPage({
   // data on screen: unmounting the views would close open cell editors and
   // flicker every view on every activity event.
   if (details === null || neverLoaded) {
-    return <SkeletonRows inSlot layout="panel" label="Loading Collection…" />;
+    return <PendingState layout="panel" label="Loading Collection…" />;
   }
 
   const schema = details.schema;

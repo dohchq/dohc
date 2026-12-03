@@ -11,7 +11,7 @@ import { withErrorWords } from "../../ipc/errorWords";
 import { ConfirmDialog, ConfirmDialogCard, ConfirmEscape } from "../ui/ConfirmDialog";
 import { CopyButton } from "../ui/CopyButton";
 import { EmptyState, SecondaryButton } from "../ui/controls";
-import { SkeletonRows } from "../ui/SkeletonRows";
+import { PendingState } from "../ui/PendingState";
 import { unreadableNotice, unreadableWords } from "../shell/usageRecordStops";
 import { SwitchControl } from "./SettingRow";
 
@@ -250,9 +250,8 @@ export function UsageRecordCard(props: {
         </p>
       ) : null}
       {view.status === "loading" ? (
-        <SkeletonRows
+        <PendingState
           label="Loading the usage record…"
-          rows={4}
           className="p-4"
           testId="usage-record-loading"
         />

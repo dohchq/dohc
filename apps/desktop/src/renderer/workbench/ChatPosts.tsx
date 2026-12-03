@@ -32,7 +32,7 @@ import {
 } from "../collections/collectionChangeFlow";
 import { basenameOf } from "../path";
 import { Ref } from "../ui/Ref";
-import { SkeletonRows } from "../ui/SkeletonRows";
+import { PendingState } from "../ui/PendingState";
 import {
   EmptyState,
   FieldError,
@@ -953,7 +953,7 @@ export const ThreadMessages = memo(function ThreadMessages(props: {
     };
   };
   if (messagesLoading) {
-    return <SkeletonRows label="Loading…" className="pt-4" />;
+    return <PendingState label="Loading…" className="pt-4" />;
   }
   const openingMessage = messages[0] ?? null;
   if (openingMessage === null) {

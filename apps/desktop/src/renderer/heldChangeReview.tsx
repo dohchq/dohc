@@ -6,7 +6,7 @@ import { useWorkspaceQuery } from "./workspace/useWorkspaceQuery";
 import { useWorkspaceSession } from "./workspace/workspaceSession";
 import { Overlay } from "./Overlay";
 import { SecondaryButton } from "./ui/controls";
-import { SkeletonRows } from "./ui/SkeletonRows";
+import { PendingState } from "./ui/PendingState";
 import {
   DiffCounts,
   UnifiedDiffLines,
@@ -110,7 +110,7 @@ export function HeldChangeCard(props: {
         )}
       </div>
       <div className="min-h-0 flex-1 overflow-y-auto p-6">
-        {props.read.kind === "loading" ? <SkeletonRows label="Reading the held change…" /> : null}
+        {props.read.kind === "loading" ? <PendingState label="Reading the held change…" /> : null}
         {props.read.kind === "failed" ? (
           <ReadFailed testId="held-change-failed" onRetry={props.onRetry}>
             dohc could not read the held change.

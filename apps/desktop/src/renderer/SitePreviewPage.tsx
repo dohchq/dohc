@@ -27,7 +27,7 @@ import {
 import { EmptyState, IconButton, Pill, PrimaryButton, SecondaryButton } from "./ui/controls";
 import { CopyButton } from "./ui/CopyButton";
 import { Menu, type MenuEntry } from "./ui/Menu";
-import { SkeletonRows } from "./ui/SkeletonRows";
+import { PendingState } from "./ui/PendingState";
 import {
   previewRunsAppCode,
   type SitePackageInfo,
@@ -1067,7 +1067,7 @@ export function SitePreviewPage(props: {
 
       {load.status === "loading" ? (
         props.variant === "panel" ? null : (
-          <SkeletonRows layout="panel" label="Loading app…" />
+          <PendingState layout="panel" label="Loading app…" />
         )
       ) : load.status === "missing" ? (
         <AppGone words="dohc no longer detects an app in this folder." onUnpin={props.onUnpin} />

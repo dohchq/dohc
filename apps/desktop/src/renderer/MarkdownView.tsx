@@ -51,7 +51,7 @@ import {
 } from "../ipc/errorWords";
 import { sameFrontmatterValue } from "@dohc/ydoc-projection/frontmatter";
 import { frontmatterMapValues, setFrontmatterValue } from "@dohc/ydoc-projection/frontmatter-map";
-import { SkeletonRows } from "./ui/SkeletonRows";
+import { PendingState } from "./ui/PendingState";
 import {
   useCallback,
   useEffect,
@@ -293,7 +293,7 @@ function PropertiesFallback() {
   return (
     <div className={PROPERTIES_PANEL}>
       <div className={PROPERTIES_LINE}>
-        <SkeletonRows rows={1} label="Loading properties…" className="h-6 w-full justify-center" />
+        <div aria-hidden className="h-6 w-full" />
       </div>
     </div>
   );
@@ -2494,10 +2494,10 @@ export function MarkdownView(props: {
               getText={() => sourceMarkdown}
             />
             {sourceMarkdown === null ? (
-              <SkeletonRows layout="panel" label="Loading source…" />
+              <PendingState layout="panel" label="Loading source…" />
             ) : (
               <PreloadableFallback
-                fallback={<SkeletonRows layout="panel" label="Loading source…" />}
+                fallback={<PendingState layout="panel" label="Loading source…" />}
               >
                 <LazySourceCodeEditor
                   testId="markdown-source-view"
@@ -2769,11 +2769,11 @@ export function MarkdownView(props: {
             />
             {recordButtons}
           </TopMatter>
-          <SkeletonRows layout="document" label="Loading…" className="pt-12" />
+          <PendingState layout="document" label="Loading…" className="pt-12" />
         </div>
       ) : surfaceMode === "source" ? (
         <SourceCodeEditorCommitted
-          fallback={<SkeletonRows layout="panel" label="Loading editor…" />}
+          fallback={<PendingState layout="panel" label="Loading editor…" />}
           onRendered={onMarkdownRendered}
           testId="markdown-editor"
           value={draft}
@@ -2859,7 +2859,7 @@ export function MarkdownView(props: {
         // document surface regardless of which read representation owns it.
         <div data-testid="view-markdown" className="flex min-h-0 flex-1 flex-col">
           <SourceCodeEditorCommitted
-            fallback={<SkeletonRows layout="panel" label="Loading source…" />}
+            fallback={<PendingState layout="panel" label="Loading source…" />}
             onRendered={onMarkdownRendered}
             testId="markdown-source-view"
             value={props.body}

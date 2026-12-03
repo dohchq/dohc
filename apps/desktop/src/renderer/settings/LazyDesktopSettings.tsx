@@ -2,7 +2,7 @@ import { useCallback, useMemo, useState, type ComponentProps, type ComponentType
 import { X } from "lucide-react";
 import { ErrorBoundary } from "../ErrorBoundary";
 import { PreloadableFallback, preloadableLazy } from "../preloadableLazy";
-import { SkeletonRows } from "../ui/SkeletonRows";
+import { PendingState } from "../ui/PendingState";
 import type { SettingsDialog } from "./SettingsDialog";
 
 export type DesktopSettingsProps = ComponentProps<typeof SettingsDialog>;
@@ -41,7 +41,7 @@ function SettingsLoading(props: { onClose: () => void }) {
       data-testid="settings-loading"
       className="dohc-elevated relative flex h-[min(760px,calc(100vh-112px))] w-[min(1040px,calc(100vw-32px))] flex-col overflow-hidden rounded-xl border border-line bg-bg p-2"
     >
-      <SkeletonRows layout="panel" label="Loading settings…" />
+      <PendingState layout="panel" label="Loading settings…" />
       <CloseSettings onClose={props.onClose} />
     </div>
   );

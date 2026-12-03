@@ -23,7 +23,6 @@
   /* A danger confirm's fill and label. Dark has its own deeper fill, as on the desktop. */
   --viewer-danger-fill: #9d3c28;
   --viewer-on-danger: #faf9f5;
-  --viewer-skeleton: color-mix(in srgb, var(--viewer-ink) 11%, transparent);
   --viewer-scrim: rgba(28, 27, 24, 0.32);
   --viewer-shadow: 0 1px 2px rgba(28, 27, 24, 0.05), 0 8px 24px rgba(28, 27, 24, 0.12);
   --viewer-drawing: #ffffff;
@@ -69,7 +68,6 @@
     --viewer-danger-tint: #30241f;
     --viewer-danger-fill: #b04530;
     --viewer-on-danger: #f6f4ee;
-    --viewer-skeleton: color-mix(in srgb, var(--viewer-ink) 11%, transparent);
     --viewer-scrim: rgba(10, 9, 8, 0.56);
     --viewer-shadow: 0 1px 2px rgba(0, 0, 0, 0.3), 0 10px 28px rgba(0, 0, 0, 0.45);
     --viewer-drawing: #121212;
@@ -415,17 +413,12 @@ nav { padding: 24px 16px; border-right: 1px solid var(--viewer-line); background
 .state-page .state h1 { margin: 0; font-family: inherit; font-size: 16px; font-weight: 600; }
 .state-page .state p { max-width: 340px; margin: 0; color: var(--viewer-muted); }
 .state-page .state .tile { width: 40px; height: 40px; border-radius: 8px; }
-.state-page .state.opening { align-items: stretch; justify-content: flex-start; padding: 96px 32px 32px; }
-.skeleton { width: 100%; max-width: 720px; margin: 0 auto; animation: viewer-appear 1ms 150ms both; }
-.skeleton i { display: block; height: 12px; margin-bottom: 14px; border-radius: 4px; background: var(--viewer-skeleton); }
-.skeleton i:nth-child(1) { width: 46%; height: 30px; margin-bottom: 28px; }
-.skeleton i:nth-child(2) { width: 92%; }
-.skeleton i:nth-child(3) { width: 97%; }
-.skeleton i:nth-child(4) { width: 64%; margin-bottom: 40px; }
-.skeleton i:nth-child(5) { width: 88%; }
-.skeleton i:nth-child(6) { width: 94%; }
-.skeleton i:nth-child(7) { width: 41%; }
-@keyframes viewer-appear { from { opacity: 0; } to { opacity: 1; } }
+.state-page .state.opening { align-items: center; justify-content: center; padding: 24px; }
+.pending-state { display: inline-flex; align-items: center; gap: 8px; color: var(--viewer-muted); font-size: 13px; animation: viewer-appear 120ms ease-out 150ms backwards; }
+.pending-ring { width: 12px; height: 12px; flex: none; border: 1.5px solid var(--viewer-line-strong); border-top-color: var(--viewer-subtle); border-radius: 50%; animation: viewer-spin 900ms linear infinite; }
+@keyframes viewer-appear { from { opacity: 0; } }
+@keyframes viewer-spin { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) { .pending-state { animation-duration: 0.001ms; } .pending-ring { animation: none; } }
 
 @media (pointer: coarse), (max-width: 720px) {
   .comment-composer input, .comment-composer textarea, .collection-file-editor textarea, .named-sign-in input, .password-field input { font-size: 16px; }

@@ -268,14 +268,14 @@ describe("instant sidebar tab switching", () => {
     });
 
     const panel = screen.getByTestId("side-panel");
-    const expectNoSkeleton = () => {
-      expect(panel.querySelector(".bg-skeleton")).toBeNull();
+    const expectNoPendingState = () => {
+      expect(panel.querySelector("[data-pending-state]")).toBeNull();
     };
 
     await user.click(screen.getByTestId("activity-chats"));
-    expectNoSkeleton();
+    expectNoPendingState();
     expect((await within(panel).findByTestId("chats-channel-name")).textContent).toBe("General");
-    expectNoSkeleton();
+    expectNoPendingState();
     expect(within(panel).queryByTestId("chats-dms-loading")).toBeNull();
 
     await act(async () => {
@@ -295,20 +295,20 @@ describe("instant sidebar tab switching", () => {
     expect(await within(panel).findByText("Launch")).toBeTruthy();
 
     await user.click(screen.getByTestId("activity-graph"));
-    expectNoSkeleton();
+    expectNoPendingState();
     await waitFor(() =>
       expect(within(panel).getByTestId("graph-view").getAttribute("data-state")).toBe("ready"),
     );
-    expectNoSkeleton();
+    expectNoPendingState();
     const graphCallsAfterFirst = linksEdges.mock.calls.length;
 
     await user.click(screen.getByTestId("activity-history"));
-    expectNoSkeleton();
+    expectNoPendingState();
 
     await user.click(screen.getByTestId("activity-sharing"));
-    expectNoSkeleton();
+    expectNoPendingState();
     expect(await within(panel).findByText("project-plan")).toBeTruthy();
-    expectNoSkeleton();
+    expectNoPendingState();
     await act(async () => {
       refreshDeferred.resolve({ status: "requested" });
       await Promise.resolve();
@@ -322,17 +322,17 @@ describe("instant sidebar tab switching", () => {
     listSharingAccess.mockReturnValue(deferred<never>().promise);
 
     await user.click(screen.getByTestId("activity-chats"));
-    expectNoSkeleton();
+    expectNoPendingState();
     expect(within(panel).getByText("General")).toBeTruthy();
     expect(within(panel).getByText("Launch")).toBeTruthy();
 
     await user.click(screen.getByTestId("activity-graph"));
-    expectNoSkeleton();
+    expectNoPendingState();
     expect(within(panel).getByTestId("graph-view").getAttribute("data-state")).toBe("ready");
     expect(linksEdges.mock.calls.length).toBe(graphCallsAfterFirst);
 
     await user.click(screen.getByTestId("activity-sharing"));
-    expectNoSkeleton();
+    expectNoPendingState();
     expect(within(panel).getByText("project-plan")).toBeTruthy();
   });
 

@@ -43,7 +43,7 @@ import { ipcErrorMessage } from "../ipcError";
 import { formatChatTime, formatShortTime } from "../time";
 import { RetryRow, SecondaryButton } from "../ui/controls";
 import { KindGlyph, ObjectGlyph } from "../ui/KindGlyph";
-import { SkeletonLines } from "../ui/SkeletonRows";
+import { PendingState } from "../ui/PendingState";
 import { StateMark } from "../ui/StateMark";
 import { PresenceFaces } from "../collab/PresenceIndicators";
 import type { AboutConversation } from "./aboutConversation";
@@ -1055,7 +1055,7 @@ export function AboutLinksView(props: {
           dohc does not list links into files shared with you yet.
         </AboutNote>
       ) : links.status === "loading" ? (
-        <SkeletonLines rows={2} className="px-2 py-1" />
+        <PendingState className="px-2 py-1" />
       ) : links.status === "failed" ? (
         <RetryRow testId="about-links-failed" onRetry={props.onRetryLinks} />
       ) : (
@@ -1083,7 +1083,7 @@ export function AboutLinksView(props: {
         // Below rows already shown, chats that link here arrive without a
         // placeholder. With none shown, the section is still loading.
         linkRows !== null && linksCount(linkRows, null) === "0" ? (
-          <SkeletonLines rows={1} className="px-2 py-1" />
+          <PendingState className="px-2 py-1" />
         ) : null
       ) : chats.status === "failed" ? (
         <RetryRow testId="about-chat-links-failed" onRetry={props.onRetryChats} />
@@ -1294,7 +1294,7 @@ export function AboutHistoryView(props: {
       }
     >
       {view.status === "loading" ? (
-        <SkeletonLines rows={2} className="px-2 py-1" />
+        <PendingState className="px-2 py-1" />
       ) : view.status === "failed" ? (
         <RetryRow testId="about-history-failed" onRetry={view.retry} />
       ) : view.status === "untracked" ? (
@@ -1697,7 +1697,7 @@ function AboutMemberAccess(props: {
       onToggle={props.onToggle}
     >
       {people.status === "loading" ? (
-        <SkeletonLines rows={2} className="px-2 py-1" />
+        <PendingState className="px-2 py-1" />
       ) : people.status === "failed" ? (
         <RetryRow testId="about-access-failed" onRetry={props.onRetry}>
           dohc could not load Members.
@@ -1979,7 +1979,7 @@ export function AccessUnknown(props: {
   }
   switch (setup.reason) {
     case "checking":
-      return <SkeletonLines rows={2} className="px-2 py-1" />;
+      return <PendingState className="px-2 py-1" />;
     case "not-synced":
       return (
         <AboutNote
@@ -2110,7 +2110,7 @@ export function AboutAccessView(props: {
       }
     >
       {view.status === "loading" ? (
-        <SkeletonLines rows={2} className="px-2 py-1" />
+        <PendingState className="px-2 py-1" />
       ) : view.status === "failed" ? (
         <RetryRow testId="about-access-failed" onRetry={props.onRetry} />
       ) : (

@@ -342,7 +342,7 @@ test("switching back to a chat tab shows what it showed, without loading lines",
             for (const node of record.addedNodes) {
               if (
                 node instanceof Element &&
-                (node.matches(".bg-skeleton") || node.querySelector(".bg-skeleton"))
+                (node.matches("[data-pending-state]") || node.querySelector("[data-pending-state]"))
               ) {
                 state.loadingLines += 1;
               }

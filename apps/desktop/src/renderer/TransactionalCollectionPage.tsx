@@ -59,7 +59,7 @@ import type { CollectionTableView } from "./collectionTableViews";
 import { readCollectionReopenWait } from "../ipc/errorWords";
 import { EmptyState, FieldError, IconButton, PrimaryButton, SecondaryButton } from "./ui/controls";
 import { CopyButton } from "./ui/CopyButton";
-import { SkeletonRows } from "./ui/SkeletonRows";
+import { PendingState } from "./ui/PendingState";
 import { TextNotSavedError } from "./shell/copyDetails";
 import {
   AutomationFieldIcon,
@@ -2948,7 +2948,7 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
               Loading records…
             </p>
           ) : (
-            <SkeletonRows label="Loading records…" className="first:mt-3" />
+            <PendingState label="Loading records…" className="first:mt-3" />
           )
         ) : null}
         {visual && shownView?.kind === "calendar" && !shownView.dateField ? (
@@ -2958,7 +2958,7 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
           />
         ) : visual && shownView ? (
           <div className="flex min-h-0 flex-1 flex-col px-5 pb-3 first:pt-3">
-            <PreloadableFallback fallback={<SkeletonRows label="Opening view…" />}>
+            <PreloadableFallback fallback={<PendingState label="Opening view…" />}>
               <LazyTransactionalCollectionViews
                 key={JSON.stringify([activeViewKey, query.search, visualEpoch])}
                 view={shownView}

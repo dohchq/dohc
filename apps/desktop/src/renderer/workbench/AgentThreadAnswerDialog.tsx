@@ -9,7 +9,7 @@ import { withErrorWords } from "../../ipc/errorWords";
 import { bridge } from "../bridge";
 import { Overlay } from "../Overlay";
 import { FieldError, PrimaryButton, SecondaryButton } from "../ui/controls";
-import { SkeletonRows } from "../ui/SkeletonRows";
+import { PendingState } from "../ui/PendingState";
 import { useRequestSequence } from "../useRequestSequence";
 import { useWorkspaceQuery } from "../workspace/useWorkspaceQuery";
 import { useWorkspaceSession } from "../workspace/workspaceSession";
@@ -278,11 +278,7 @@ export function AgentThreadAnswerDialog(props: {
             ) : (
               // About the height of one question, so the dialog moves little when it comes.
               <div className="min-h-32">
-                <SkeletonRows
-                  testId="agent-thread-answer-loading"
-                  label="Loading the question…"
-                  rows={4}
-                />
+                <PendingState testId="agent-thread-answer-loading" label="Loading the question…" />
               </div>
             )}
             <div className="flex flex-col gap-3">

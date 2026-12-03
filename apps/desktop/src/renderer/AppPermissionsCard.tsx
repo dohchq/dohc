@@ -26,7 +26,7 @@ import type { AppCollectionCapability } from "@dohc/security-contract/app-public
 import { collectionsRefusalError } from "../ipc/errorWords";
 import { bridge } from "./bridge";
 import { Pill, RetryRow, SectionLabel } from "./ui/controls";
-import { SkeletonRows } from "./ui/SkeletonRows";
+import { PendingState } from "./ui/PendingState";
 import { useWorkspaceQuery } from "./workspace/useWorkspaceQuery";
 import { useWorkspaceSession } from "./workspace/workspaceSession";
 
@@ -522,7 +522,7 @@ export function AppAccessSummary({
             </RetryRow>
           </div>
         ) : (
-          <SkeletonRows rows={3} label="Loading what this app can reach…" className="p-3" />
+          <PendingState label="Loading what this app can reach…" className="p-3" />
         )}
       </div>
     </section>

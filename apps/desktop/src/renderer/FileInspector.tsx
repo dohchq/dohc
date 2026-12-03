@@ -57,7 +57,7 @@ import { useAuthorCapacityNotice } from "./collab/useAuthorCapacityNotice";
 import type { WikilinkFile } from "./editor/wikilinkPlugin";
 import { Layers, TriangleAlert } from "lucide-react";
 import { EmptyState, SecondaryButton } from "./ui/controls";
-import { SkeletonRows, SkeletonSlot } from "./ui/SkeletonRows";
+import { PendingState } from "./ui/PendingState";
 import type { ExcalidrawPresenceFactory } from "./collab/excalidrawPresence";
 import {
   acquireSharedLocalDocument,
@@ -962,10 +962,10 @@ export const FileInspector = memo(function FileInspector(props: FileInspectorPro
           // Where the title and the first lines land when the document opens:
           // in a pane that keeps its scrollbar's room, as the document's does.
           <div className="min-h-0 flex-1 overflow-auto [scrollbar-gutter:stable]">
-            <SkeletonRows layout="document" label="Loading…" className="pt-12" />
+            <PendingState layout="document" label="Loading…" className="pt-12" />
           </div>
         ) : (
-          <SkeletonRows layout="panel" label="Loading…" />
+          <PendingState layout="panel" label="Loading…" />
         )}
       </div>
     );
@@ -1198,28 +1198,24 @@ export const FileInspector = memo(function FileInspector(props: FileInspectorPro
       return (
         <>
           {recoveryNotices}
-          {/* The view opens its database under the same header, in the
-              place these lines stand, so its own lines take over. */}
-          <SkeletonSlot>
-            <PreloadableFallback
-              fallback={
-                <div className="flex min-h-0 flex-1 flex-col bg-bg" data-testid="file-inspector">
-                  <ViewActions onShare={onShareCurrentPath} />
-                  <SkeletonRows inSlot layout="panel" label="Loading database…" />
-                </div>
-              }
-            >
-              <LazyDatabaseStudioView
-                workspaceId={props.workspaceId}
-                path={props.path}
-                fileOpenStartMark={props.fileOpenStartMark}
-                refreshKey={props.refreshKey}
-                onSharePath={props.onSharePath}
-                readOnly={props.readOnly}
-                onError={props.onButtonError}
-              />
-            </PreloadableFallback>
-          </SkeletonSlot>
+          <PreloadableFallback
+            fallback={
+              <div className="flex min-h-0 flex-1 flex-col bg-bg" data-testid="file-inspector">
+                <ViewActions onShare={onShareCurrentPath} />
+                <PendingState layout="panel" label="Loading database…" />
+              </div>
+            }
+          >
+            <LazyDatabaseStudioView
+              workspaceId={props.workspaceId}
+              path={props.path}
+              fileOpenStartMark={props.fileOpenStartMark}
+              refreshKey={props.refreshKey}
+              onSharePath={props.onSharePath}
+              readOnly={props.readOnly}
+              onError={props.onButtonError}
+            />
+          </PreloadableFallback>
         </>
       );
     default:

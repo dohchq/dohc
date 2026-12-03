@@ -68,7 +68,7 @@ import {
   type ShareListing,
 } from "./chatShareLanes";
 import { EmptyState, SecondaryButton, SectionLabel } from "../ui/controls";
-import { SkeletonRows } from "../ui/SkeletonRows";
+import { PendingState } from "../ui/PendingState";
 import { chatViews, keepChatView, type ChatViewCache, type GroupLane } from "./chatViewCache";
 import { AgentGlyph } from "../ui/KindGlyph";
 import { EMPTY_ART } from "./EmptyArt";
@@ -4278,9 +4278,7 @@ export function ChatsView(props: {
   }
 
   if (overview.status === "loading") {
-    return variant === "panel" ? null : (
-      <SkeletonRows inSlot layout="panel" label="Loading Chats…" />
-    );
+    return variant === "panel" ? null : <PendingState layout="panel" label="Loading Chats…" />;
   }
 
   if (overview.status === "unavailable") {
@@ -4327,7 +4325,7 @@ export function ChatsView(props: {
           }
           footer={
             <>
-              {personalFeedLoading ? <SkeletonRows label="Loading…" className="py-5" /> : null}
+              {personalFeedLoading ? <PendingState label="Loading…" className="py-5" /> : null}
               {personalFeedNextCursor && !personalFeedLoading ? (
                 <SecondaryButton
                   data-testid="chats-feed-more"
@@ -5242,7 +5240,7 @@ export function ChatsView(props: {
               bottomPadding={12}
               empty={
                 threadsLoading ? (
-                  <SkeletonRows label="Loading…" className="pt-4" />
+                  <PendingState label="Loading…" className="pt-4" />
                 ) : (
                   <div className="flex flex-1 py-12">
                     <EmptyState

@@ -18,7 +18,6 @@ export interface ThemeTokens {
   ink: string;
   hover: string;
   selected: string;
-  skeleton: string;
   scrim: string;
   muted: string;
   subtle: string;
@@ -49,7 +48,6 @@ export const palette: Record<"light" | "dark", ThemeTokens> = {
     // selection (see the contrast test).
     hover: "color-mix(in srgb, var(--dohc-ink) 5%, transparent)",
     selected: "color-mix(in srgb, var(--dohc-ink) 14%, transparent)",
-    skeleton: "color-mix(in srgb, var(--dohc-ink) 11%, transparent)",
     scrim: "rgba(28, 27, 24, 0.32)",
     muted: "#55524a",
     // Decorative text must clear 3.0:1 on every surface it sits on —
@@ -93,7 +91,6 @@ export const palette: Record<"light" | "dark", ThemeTokens> = {
     ink: "#f6f4ee",
     hover: "color-mix(in srgb, var(--dohc-ink) 5%, transparent)",
     selected: "color-mix(in srgb, var(--dohc-ink) 14%, transparent)",
-    skeleton: "color-mix(in srgb, var(--dohc-ink) 11%, transparent)",
     // A dark page needs more dim than a paper one for the page behind a
     // dialog to recede.
     scrim: "rgba(10, 9, 8, 0.56)",
@@ -129,7 +126,6 @@ export const CSS_TOKEN_NAMES: Record<keyof ThemeTokens, string> = {
   ink: "--dohc-ink",
   hover: "--dohc-hover",
   selected: "--dohc-selected",
-  skeleton: "--dohc-skeleton",
   scrim: "--dohc-scrim",
   muted: "--dohc-muted",
   subtle: "--dohc-subtle",

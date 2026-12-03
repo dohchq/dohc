@@ -6,7 +6,7 @@ import { bridge } from "../bridge";
 import { Overlay } from "../Overlay";
 import { relativeTime } from "../relativeTime";
 import { SecondaryButton } from "../ui/controls";
-import { SkeletonLines } from "../ui/SkeletonRows";
+import { PendingState } from "../ui/PendingState";
 import { useRequestSequence } from "../useRequestSequence";
 import { HISTORY_READ_FAILED } from "./useRecordHistory";
 
@@ -496,7 +496,7 @@ export function RecordHistoryDialog(props: {
           ))}
         </ul>
       )}
-      {firstLoad ? <SkeletonLines rows={2} /> : null}
+      {firstLoad ? <PendingState /> : null}
       {/* One status line that stays mounted, so a screen reader hears each change of its words.
           While the first page loads, the lines above show it and the words are for the screen reader. */}
       <div className={status === "" || firstLoad ? "sr-only" : "flex items-center gap-2"}>

@@ -64,7 +64,6 @@ import type { MenuEntry } from "../ui/Menu";
 import { MoreMenu, type MoreMenuItem } from "../ui/MoreMenu";
 import { NameLine } from "../ui/NameLine";
 import { useRadioGroup } from "../ui/SegmentedControl";
-import { SkeletonLines } from "../ui/SkeletonRows";
 import { notSentWords } from "../notSentWords";
 import { useRequestSequence } from "../useRequestSequence";
 import { useWorkspaceQuery } from "../workspace/useWorkspaceQuery";
@@ -1803,7 +1802,6 @@ function Lane(props: {
   empty: boolean;
   local?: ReactNode;
   ended?: ReactNode;
-  hideLoadingSkeleton?: boolean;
   children: ReactNode;
 }) {
   const { lane, view, actions } = props;
@@ -1812,11 +1810,7 @@ function Lane(props: {
     <section data-testid={`sharing-${lane}`} aria-label={words.label}>
       {props.heading}
       <div className="px-1 pb-1">
-        {view.status === "loading" ? (
-          props.hideLoadingSkeleton ? null : (
-            <SkeletonLines rows={2} className="px-2 py-1" />
-          )
-        ) : view.status === "failed" ? (
+        {view.status === "loading" ? null : view.status === "failed" ? (
           <>
             <RetryRow testId={`sharing-${lane}-failed`} onRetry={() => actions.retry(lane)}>
               {words.failed}
@@ -1910,7 +1904,6 @@ export function SharingPanel(props: {
   onLaneShown?: (lane: SharingLane) => void;
   initialLane?: SharingLane;
   initialOpen?: readonly string[];
-  hideLoadingSkeleton?: boolean;
   grantedRefreshing?: boolean;
   receivedRefreshing?: boolean;
 }) {
@@ -2104,7 +2097,6 @@ export function SharingPanel(props: {
           actions={actions}
           heading={null}
           empty={granted.items.length === 0 && granted.ended.length === 0}
-          hideLoadingSkeleton={props.hideLoadingSkeleton}
           ended={
             <EndedGroup
               lane="granted"
@@ -2154,7 +2146,6 @@ export function SharingPanel(props: {
           view={props.received}
           setup={props.receivedSetup}
           actions={actions}
-          hideLoadingSkeleton={props.hideLoadingSkeleton}
           heading={
             props.granted ? null : (
               <h3
@@ -2901,7 +2892,6 @@ export function SharingView(props: {
       focus={props.focus}
       onFocused={props.onFocused}
       onLaneShown={openLookups.next}
-      hideLoadingSkeleton
       grantedRefreshing={granted.refreshing}
       receivedRefreshing={received.refreshing}
     />

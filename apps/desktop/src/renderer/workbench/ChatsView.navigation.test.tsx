@@ -193,7 +193,7 @@ describe("ChatsView expand-to-tab", () => {
 
     expect(screen.getByTestId("chats-thread-view")).toBeTruthy();
     expect(screen.getByTestId("chats-message-body").textContent).toContain("Shown before");
-    expect(document.querySelector(".bg-skeleton")).toBeNull();
+    expect(document.querySelector("[data-pending-state]")).toBeNull();
     // The list reads once, after the post opened, so the open does not drop it.
     await waitFor(() => expect(bridgeMock.listChatChannels).toHaveBeenCalledOnce());
     await waitFor(() =>

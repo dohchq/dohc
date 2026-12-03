@@ -4,7 +4,7 @@ import { desktopPins, settingsSectionPin } from "../../testPins";
 import { useRequestSequence } from "../useRequestSequence";
 import { CopyField } from "../ui/CopyButton";
 import { ConfirmDialog } from "../ui/ConfirmDialog";
-import { SkeletonRows } from "../ui/SkeletonRows";
+import { PendingState } from "../ui/PendingState";
 import { EmptyState, PrimaryButton, SecondaryButton } from "../ui/controls";
 import { StateMark } from "../ui/StateMark";
 import { AlertTriangle, RotateCcw, Search, X } from "lucide-react";
@@ -699,7 +699,7 @@ export function SettingsDialog(props: {
           </p>
         );
       }
-      return <SkeletonRows layout="panel" label="Loading settings…" />;
+      return <PendingState layout="panel" label="Loading settings…" />;
     }
 
     switch (activeSection) {
