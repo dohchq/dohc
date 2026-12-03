@@ -243,7 +243,7 @@ export function useSentNoticeProps(input: {
   const hideToast = sentNotices?.hideToast;
   useEffect(() => {
     if (!seenRun || !dismissNotice || !readNotices || !hideToast) return;
-    hideToast();
+    hideToast(seenRun.notice);
     // A dismiss or read that fails leaves the row in Notices, unread, which
     // is harmless.
     const ref = sentNoticeRef(seenRun.notice);
@@ -308,7 +308,7 @@ export function useSentNoticeProps(input: {
             seenMessage(notice),
         )
         .map(sentNoticeRef);
-      if (toastNotice && seenMessage(toastNotice)) hideToast();
+      if (toastNotice && seenMessage(toastNotice)) hideToast(toastNotice);
       if (refs.length === 0) return;
       for (const ref of refs) askedRead.current.add(`${ref.store}:${ref.noticeId}`);
       readNotices(refs).catch(() => undefined);

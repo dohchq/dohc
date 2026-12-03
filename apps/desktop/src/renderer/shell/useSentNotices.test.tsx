@@ -135,7 +135,9 @@ describe("sent notices in a window", () => {
 
     await arrive([notice("next"), ...listed]);
     expect(result.current.toast?.noticeId).toBe("next");
-    act(() => result.current.hideToast());
+    act(() => result.current.hideToast(notice("newest")));
+    expect(result.current.toast?.noticeId).toBe("next");
+    act(() => result.current.hideToast(notice("next")));
     expect(result.current.toast).toBeNull();
   });
 

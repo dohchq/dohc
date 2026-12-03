@@ -29,6 +29,7 @@ Token values live in `apps/desktop/src/renderer/styles.css`, mirrored in `tokens
 | `bg-danger-fill`, `text-on-danger` | A danger confirm's fill and label |
 | `bg-line` as a fill | A disabled primary or danger confirm |
 | `bg-danger-tint` | The tile behind a danger confirmation's glyph only |
+| `border-raised-line` | A part that joins a raised frame's edge, such as the first-run card's tab |
 
 Danger marks something that failed or is broken. Warning marks something partly loaded, held, or paused.
 
@@ -53,11 +54,11 @@ Text a person reads is 12px or larger, never a fraction. Only these go smaller, 
 | --- | --- |
 | Inline chips, kbd | `rounded` (4px) |
 | Buttons, inputs, list rows, menu items | `rounded-md` (6px) |
-| Cards, menus, dropdowns | `rounded-lg` (8px) |
+| Cards, menus, dropdowns, toasts | `rounded-lg` (8px) |
 | Popovers, dialogs, modals | `rounded-xl` (12px) |
 | Pills, dots, a person's avatar | `rounded-full` |
 
-Use `dohc-popover` for menus and floating chrome, `dohc-elevated` for dialogs, and `dohc-pop-in` as every floating surface's entrance. Flat panels get borders, not shadows.
+Use `dohc-popover` for menus and floating chrome, `dohc-elevated` for dialogs, and `dohc-pop-in` as every floating surface's entrance. Flat panels get borders, not shadows. In dark, a raised frame with `border-line` gets a stronger edge, `--dohc-raised-line` at 14% ink, and a 10% ink highlight along its top. Its fill stays the same, because a lighter fill drops menu and muted text below AA.
 
 ## Spacing
 
@@ -109,7 +110,26 @@ An agent's avatar is a rounded square. A person's is round. Shape tells them apa
 
 ## Motion
 
-- Hover and press: `transition-colors` at 75 to 100ms.
-- Movement: 120 to 180ms ease-out. Panels: 220 to 280ms. No bounce.
-- Only floating surfaces animate on mount, with `dohc-pop-in`.
+The tokens live in `styles.css`, mirrored in `MOTION` and `EASE` in `reducedMotion.ts`. A bare `transition-*` uses the quick duration and the settle curve.
+
+| Token | Value | Use |
+| --- | --- | --- |
+| `--dohc-duration-quick` | 100 ms | Color and opacity: hover, a press's release, small fades |
+| `--dohc-duration-enter` | 130 ms | A floating surface's entrance |
+| `--dohc-duration-exit` | 120 ms | A timed exit |
+| `--dohc-duration-move` | 160 ms | Movement, such as a chevron, a switch thumb, or a progress fill, and the landed beat |
+| `--dohc-ease-settle` | `cubic-bezier(0.2, 0.8, 0.3, 1)` | Everything except an exit. Also `ease-settle` |
+| `--dohc-ease-exit` | `cubic-bezier(0.4, 0, 1, 1)` | A timed exit |
+
+- Animate only transform and opacity. Panels take 220 to 280 ms. No bounce.
+- **Press.** Add `PRESS` from `ui/controls.tsx`. The pressed state shows on the frame of the press and releases over the quick duration. Never scale or move a control on press on desktop, because a transform blurs text under software rendering. Primary and danger fills press one step away from the surface, to `bg-accent-press` and `bg-danger-press`. A row presses to the selected fill with `ROW_PRESS`, never deeper. A muted label turns `text-ink` while pressed. A disabled or `aria-disabled` control does not press. The controls and `MENU_ROW` already do all of this.
+- **Landed beat.** Give the glyph a person just pressed, such as Copy's check, `dohc-landed`. It settles from 86% to full size over the move duration. Use it only for the person's own action, never on a failure. Change the glyph's `key` so a repeat plays again.
+- **Arrival.** Only floating surfaces animate on mount, with `dohc-pop-in`. Content that arrives, such as a new message, may fade in with `dohc-arrive`. Nothing else animates when it appears.
+- **Timed exit.** A toast that fades waits 6 s, fades out over the exit duration, and hides when the fade ends. The pointer, focus, or an open detail holds it, and its 6 s start again when they leave. Opening Notices ends it. `ToastFrame` in `workbench/NoticeCenter.tsx` does this for every toast.
+- **Impact frames.** Anything louder than a quiet beat, such as a flash, a shake, or a banner, is only for two cases: the workspace is down, or edits are at risk.
+- **Scripts.** Animate with `animate(el, keyframes, token)` from `reducedMotion.ts`. It returns `null` when motion is reduced, so then go straight to the end state. Wait `HOVER_INTENT_MS` before a hover opens something. Show a short answer, such as "Copied" or "Saved", for `ACK_MS`.
 - Reduced motion is handled globally. Never write an inline `animation` that bypasses it.
+
+## Optimistic paint
+
+Paint a write before it is confirmed only when the guess is safe and a rollback would show. These wait for their answer: link create and reset, invites, Protect and the passphrase, app approval, anything that grants access (including rejoining a share), and agent-run starts. Removals and End show at once and reverse through the relay receipt.

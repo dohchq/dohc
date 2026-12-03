@@ -20,7 +20,7 @@ export const sentNoticeRef = ({ store, noticeId, refusalCoordinates }: NoticeRef
 
 // A notice as the list of one account showed it. Another account's notice
 // with the same id has another key, so a mark or a toast never carries over.
-const noticeKey = (
+export const noticeKey = (
   account: string | null,
   { store, noticeId, refusalCoordinates }: NoticeRef,
 ): string => JSON.stringify([account, store, noticeId, refusalCoordinates]);
@@ -70,7 +70,7 @@ export interface SentNotices {
   listFailure: { error: unknown } | null;
   relist: () => void;
   toast: NoticeRow | null;
-  hideToast: () => void;
+  hideToast: (notice: NoticeRef) => void;
   // Both mark notices from the list on screen, for the account it shows.
   read: (refs: readonly NoticeRef[]) => Promise<void>;
   dismiss: (refs: readonly NoticeRef[]) => Promise<void>;
@@ -218,7 +218,11 @@ export function useSentNotices(enabled: boolean): SentNotices {
           ) ?? null),
     [listed.account, notices, toastKey],
   );
-  const hideToast = useCallback(() => setToastKey(null), []);
+  const hideToast = useCallback(
+    (notice: NoticeRef) =>
+      setToastKey((current) => (current === noticeKey(account, notice) ? null : current)),
+    [account],
+  );
 
   return useMemo(
     () => ({ account, notices, settled, listFailure, relist, toast, hideToast, read, dismiss }),

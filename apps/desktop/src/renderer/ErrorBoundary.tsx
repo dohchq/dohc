@@ -3,6 +3,7 @@ import { DohcMark } from "@dohc/brand";
 import { requestGuardedReload } from "./RecoveryCloseGuard";
 import { reportRendererError } from "./rendererErrorReport";
 import { TITLEBAR_HEIGHT_PX } from "./tokens";
+import { SecondaryButton } from "./ui/controls";
 
 // Crash containment for the renderer. React unmounts the entire tree when a
 // render/lifecycle error reaches the root with no boundary — the user sees a
@@ -101,14 +102,14 @@ export class ErrorBoundary extends Component<ErrorBoundaryProps, ErrorBoundarySt
             <>The rest of dohc keeps working. Switch to another file or view.</>
           )}
         </span>
-        <button
-          type="button"
+        <SecondaryButton
+          size="compact"
           data-testid={`error-boundary-${this.props.scope}-retry`}
           onClick={this.reset}
-          className="mt-1 cursor-pointer rounded border border-line px-3 py-1 text-xs text-muted hover:bg-hover hover:text-ink"
+          className="mt-1"
         >
           Try again
-        </button>
+        </SecondaryButton>
         {this.props.closeControl}
       </div>
     );
@@ -154,16 +155,16 @@ export class AppErrorBoundary extends Component<{ children: ReactNode }, AppErro
         <span className="max-w-lg text-[12px] text-subtle">
           Your files are saved on this computer. Reload to continue.
         </span>
-        <button
-          type="button"
+        <SecondaryButton
+          size="compact"
           data-testid="app-crash-reload"
           // Through the guard, so a blocked reload resumes as a reload. The
           // set-aside-draft warning must not turn it into an exit.
           onClick={requestGuardedReload}
-          className="mt-1 cursor-pointer rounded border border-line px-3 py-1 text-xs font-semibold text-muted hover:bg-hover hover:text-ink"
+          className="mt-1"
         >
           Reload dohc
-        </button>
+        </SecondaryButton>
       </div>
     );
   }

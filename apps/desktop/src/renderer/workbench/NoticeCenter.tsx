@@ -23,6 +23,7 @@ import {
 import {
   useCallback,
   useEffect,
+  useEffectEvent,
   useId,
   useLayoutEffect,
   useMemo,
@@ -46,7 +47,16 @@ import {
 } from "../../ipc/bridgeContract";
 import { RELAY_API_VERSION_CAUSE, type NoticeKind } from "@dohc/workspace-contracts/relay";
 import { historyHeldWords, noticesWords } from "@dohc/interface-words/notices";
-import { DangerButton, RetryRow, SecondaryButton, SectionLabel } from "../ui/controls";
+import {
+  DangerButton,
+  ROW_PRESS,
+  RetryRow,
+  SecondaryButton,
+  SectionLabel,
+  rowSecondaryButtonClass,
+} from "../ui/controls";
+import { animate } from "../reducedMotion";
+import { noticeKey } from "../shell/useSentNotices";
 import { useAllOrphanedDrafts } from "../orphanedDrafts";
 import { DismissDraftControls, RecoveryList } from "../RecoveryList";
 import { errorDetails } from "../shell/copyDetails";
@@ -321,7 +331,7 @@ const sentKey = (account: string | null, { store, noticeId }: NoticeRow): string
 // Arrow keys move between rows; a row is any element marked with this.
 const NOTICE_ROW = "[data-notice-row]";
 const ROW_CLASS =
-  "group/row dohc-pop-in flex gap-2 border-b border-line px-3 py-2 last:border-b-0 dohc-focus-row";
+  "group/row flex gap-2 border-b border-line px-3 py-2 last:border-b-0 dohc-focus-row";
 // A row's first line is as tall as its tallest control, so a title that
 // wraps leaves its controls where they were. It holds only icon controls;
 // worded actions get a line under the text, so they never squeeze the title.
@@ -329,9 +339,7 @@ const ROW_CONTROLS_CLASS = "ml-auto flex h-6 shrink-0 items-center gap-2";
 const ROW_ACTIONS_CLASS = "mt-1 flex flex-wrap items-center gap-1";
 // A worded action is a bordered button on a toast and on its row, so inside
 // a row that opens it still reads as its own target.
-const ACTION_CLASS =
-  "h-6 shrink-0 rounded border border-line px-2 text-[12px] text-muted transition-colors hover:bg-hover hover:text-ink";
-const ROW_ACTION_CLASS = `${ACTION_CLASS} disabled:opacity-50 aria-busy:opacity-50`;
+const ACTION_CLASS = `${rowSecondaryButtonClass} shrink-0 whitespace-nowrap aria-busy:cursor-wait`;
 
 // A row counts as read the moment the pointer or keyboard focus reaches it.
 type ReachHandlers = Pick<HTMLAttributes<HTMLElement>, "onPointerEnter" | "onFocus">;
@@ -410,7 +418,7 @@ function RowCorner(props: {
       data-testid={`${props.testId}-dismiss`}
       aria-label="Dismiss notice"
       onClick={props.onDismiss}
-      className="grid size-5 shrink-0 place-items-center rounded-md text-subtle transition-colors hover:bg-hover hover:text-ink"
+      className={`grid size-5 shrink-0 place-items-center rounded-md text-subtle transition-colors hover:bg-hover hover:text-ink ${ROW_PRESS}`}
     >
       <X size={11} aria-hidden />
     </button>
@@ -474,7 +482,6 @@ function useDetails(props: {
   // Which notice this is, such as when it happened. Details stays open only
   // for the revision it opened on, so a repeat that replaces it opens closed.
   revision?: NoticeRevision;
-  actionClass: string;
   testId: string;
   onOpenChange?: (open: boolean) => void;
 }): CopyControls {
@@ -507,14 +514,14 @@ function useDetails(props: {
         aria-expanded={open}
         aria-controls={blockId}
         onClick={toggle}
-        className={`flex items-center gap-0.5 ${props.actionClass}`}
+        className={ACTION_CLASS}
       >
         {open ? "Hide details" : "Details"}
         <ChevronDown
           size={12}
           strokeWidth={1.9}
           aria-hidden
-          className={`transition-transform duration-150 ease-out motion-reduce:transition-none${open ? " rotate-180" : ""}`}
+          className={`transition-transform duration-(--dohc-duration-move)${open ? " rotate-180" : ""}`}
         />
       </button>
     ),
@@ -575,7 +582,6 @@ function NoticeText(props: {
   onOpenChange?: (open: boolean) => void;
   copy?: NoticeCopy;
   revision?: NoticeRevision;
-  actionClass: string;
   testId: string;
   // The copy controls' test ids start with this. Default testId.
   copyTestId?: string;
@@ -597,7 +603,6 @@ function NoticeText(props: {
     copy: props.copy,
     shown: [props.title, props.lead, ...rows, props.body, ...paths, props.after],
     revision: props.revision,
-    actionClass: props.actionClass,
     testId: props.copyTestId ?? props.testId,
     onOpenChange: (details) => onOpenChange?.(details || more),
   });
@@ -729,14 +734,14 @@ function NoticeText(props: {
             aria-expanded={more}
             aria-controls={props.body ? `${id}-title ${id}-body` : `${id}-title`}
             onClick={() => show(!more)}
-            className="-ml-1 mt-0.5 flex items-center gap-0.5 rounded-md px-1 text-[12px] text-muted transition-colors duration-75 hover:bg-hover hover:text-ink"
+            className="-ml-1 mt-0.5 flex items-center gap-0.5 rounded-md px-1 text-[12px] text-muted transition-colors hover:bg-hover hover:text-ink"
           >
             {more ? "Show less" : "Show more"}
             <ChevronDown
               size={12}
               strokeWidth={1.9}
               aria-hidden
-              className={`transition-transform duration-150 ease-out${more ? " rotate-180" : ""}`}
+              className={`transition-transform duration-(--dohc-duration-move)${more ? " rotate-180" : ""}`}
             />
           </button>
         ) : null}
@@ -1105,8 +1110,7 @@ const TOAST_STACK_CLASS: Record<NoticeHostPlacement, string> = {
     "fixed bottom-[max(3.5rem,calc(var(--dohc-composer-room,0px)+0.75rem))] right-3 z-60 flex flex-col items-end gap-2",
 };
 
-const HEADER_ACTION_CLASS =
-  "shrink-0 rounded-md px-1.5 py-0.5 text-[12px] text-muted transition-colors hover:bg-hover hover:text-ink";
+const HEADER_ACTION_CLASS = `shrink-0 rounded-md px-1.5 py-0.5 text-[12px] text-muted transition-colors hover:bg-hover hover:text-ink ${ROW_PRESS}`;
 
 const PANEL_POSITION_CLASS: Record<NoticeHostPlacement, string> = {
   rail: "bottom-12 left-14 w-[min(360px,calc(100vw-68px))]",
@@ -1118,7 +1122,6 @@ const PANEL_POSITION_CLASS: Record<NoticeHostPlacement, string> = {
 // keeps them beside it while both fit. Copy and close stay top right.
 const TOAST_ACTIONS_CLASS = "mt-1.5 flex flex-wrap gap-1";
 const TOAST_INLINE_ACTIONS_CLASS = "flex shrink-0 flex-wrap gap-1";
-const TOAST_ACTION_CLASS = `${ACTION_CLASS} disabled:opacity-50`;
 
 function toneClass(tone: Notice["tone"]): string {
   if (tone === "danger") return "text-danger";
@@ -1133,6 +1136,7 @@ const retryingNow = (error: WorkspaceErrorNotice): boolean =>
 // A success has nothing to report, so it has nothing to copy.
 const shownCopy = (error: WorkspaceErrorNotice): NoticeCopy | undefined =>
   error.tone === "success" ? undefined : error.copy;
+const fadesAway = (error: WorkspaceErrorNotice) => error.tone === "success" && !error.stays;
 
 // Beside a Try again button, a message drops a closing "Try again." sentence,
 // so the notice says it once. A longer ending, such as "Try again later.",
@@ -1161,6 +1165,50 @@ export function NoticesAllClear(props: { onRetry?: (() => void) | undefined }) {
   );
 }
 
+type ToastFrameProps = Omit<HTMLAttributes<HTMLDivElement>, "className"> & {
+  fades?: boolean;
+  hold?: boolean;
+  onHide?: () => void;
+};
+
+function ToastFrame({ fades = false, hold = false, onHide, ...rest }: ToastFrameProps) {
+  const ref = useRef<HTMLDivElement>(null);
+  const [pointer, setPointer] = useState(false);
+  const [focus, setFocus] = useState(false);
+  const hide = useEffectEvent(() => onHide?.());
+  const timed = fades && onHide !== undefined;
+  const held = pointer || focus || hold;
+  useLayoutEffect(() => {
+    const el = ref.current;
+    if (!timed || held || !el) return;
+    let live = true;
+    let exit: Animation | null = null;
+    const timer = setTimeout(() => {
+      exit = animate(el, [{ opacity: 0 }], "exit");
+      if (exit) exit.onfinish = () => live && hide();
+      else hide();
+    }, FADING_TOAST_MS);
+    return () => {
+      live = false;
+      clearTimeout(timer);
+      exit?.cancel();
+    };
+  }, [timed, held]);
+  return (
+    <div
+      ref={ref}
+      {...rest}
+      onPointerEnter={() => setPointer(true)}
+      onPointerLeave={() => setPointer(false)}
+      onFocus={() => setFocus(true)}
+      onBlur={(event) => {
+        if (!event.currentTarget.contains(event.relatedTarget)) setFocus(false);
+      }}
+      className="dohc-popover dohc-pop-in relative flex w-[min(420px,calc(100vw-24px))] items-start gap-2 rounded-lg border border-line bg-panel px-3 py-2 text-xs text-pretty text-ink"
+    />
+  );
+}
+
 // The toast for the newest workspace error, or the notice that something
 // finished. The states page renders it too, so it is its own piece.
 export function WorkspaceErrorToast(props: {
@@ -1174,11 +1222,7 @@ export function WorkspaceErrorToast(props: {
   // A success or a warning is a notice: nothing failed.
   const notice = error.tone !== undefined;
   // A toast for something finished fades, but not while the person reads it.
-  const [pointer, setPointer] = useState(false);
-  const [focus, setFocus] = useState(false);
   const [open, setOpen] = useState(false);
-  const fades = error.tone === "success" && !error.stays;
-  const held = pointer || focus || open;
   const retry =
     error.canRetry && props.onRetry ? (
       <button
@@ -1188,7 +1232,7 @@ export function WorkspaceErrorToast(props: {
         aria-describedby={error.retryBlocked === undefined ? undefined : reasonId}
         aria-busy={retryingNow(error) || undefined}
         onClick={() => props.onRetry?.(error.id)}
-        className={TOAST_ACTION_CLASS}
+        className={ACTION_CLASS}
       >
         {retryingNow(error) ? "Trying again…" : "Try again"}
       </button>
@@ -1206,22 +1250,13 @@ export function WorkspaceErrorToast(props: {
     !error.paths?.length &&
     !error.lastLine &&
     !error.command;
-  useEffect(() => {
-    if (!fades || held || !onHide) return;
-    const timer = setTimeout(() => onHide(error.id), FADING_TOAST_MS);
-    return () => clearTimeout(timer);
-  }, [fades, held, onHide, error.id]);
   return (
-    <div
+    <ToastFrame
       data-testid={notice ? "workspace-shell-notice" : "workspace-shell-error"}
       role={notice ? "status" : "alert"}
-      onPointerEnter={() => setPointer(true)}
-      onPointerLeave={() => setPointer(false)}
-      onFocus={() => setFocus(true)}
-      onBlur={(event) => {
-        if (!event.currentTarget.contains(event.relatedTarget)) setFocus(false);
-      }}
-      className="dohc-popover dohc-pop-in relative flex w-[min(420px,calc(100vw-24px))] items-start gap-2 rounded-md border border-line bg-panel px-3 py-2 text-xs text-pretty text-ink"
+      fades={fadesAway(error)}
+      hold={open}
+      onHide={onHide ? () => onHide(error.id) : undefined}
     >
       <span className="flex h-6 shrink-0 items-center">
         {error.tone === "success" ? (
@@ -1245,7 +1280,6 @@ export function WorkspaceErrorToast(props: {
         onOpenChange={setOpen}
         copy={shownCopy(error)}
         revision={error.atMs}
-        actionClass={TOAST_ACTION_CLASS}
         testId="workspace-shell-toast"
         copyTestId="workspace-shell-error"
       >
@@ -1286,7 +1320,7 @@ export function WorkspaceErrorToast(props: {
                       disabled={error.actionBusy !== undefined}
                       aria-busy={error.actionBusy === 0 || undefined}
                       onClick={() => props.onAction?.(error.id)}
-                      className={TOAST_ACTION_CLASS}
+                      className={ACTION_CLASS}
                     >
                       {error.actionLabel}
                     </button>
@@ -1300,7 +1334,7 @@ export function WorkspaceErrorToast(props: {
                           disabled={error.actionBusy !== undefined}
                           aria-busy={error.actionBusy === index + 1 || undefined}
                           onClick={() => props.onAction?.(error.id, index + 1)}
-                          className={TOAST_ACTION_CLASS}
+                          className={ACTION_CLASS}
                         >
                           {label}
                         </button>
@@ -1338,7 +1372,7 @@ export function WorkspaceErrorToast(props: {
           <X size={12} aria-hidden />
         </button>
       ) : null}
-    </div>
+    </ToastFrame>
   );
 }
 
@@ -1385,7 +1419,6 @@ export function LocalNoticeRow(props: {
         onOpenRow={props.onOpen}
         copy={notice.copy}
         revision={notice.revision ?? notice.timeMs}
-        actionClass={ROW_ACTION_CLASS}
         testId={`notice-${notice.id}`}
       >
         {(text) => (
@@ -1452,7 +1485,7 @@ export function LocalNoticeRow(props: {
                       }
                       aria-busy={action.busy || undefined}
                       onClick={(event) => props.onAction(action, event.currentTarget)}
-                      className={ROW_ACTION_CLASS}
+                      className={ACTION_CLASS}
                     >
                       {action.label}
                     </button>
@@ -1579,7 +1612,7 @@ export function NoticeCenter(props: {
   // The newest sent notice that arrived while dohc was open. Its toast
   // fades; the row stays.
   sentNoticeToast?: SentNotice | null;
-  onHideSentNoticeToast?: () => void;
+  onHideSentNoticeToast?: (notice: NoticeRow) => void;
   // A list the panel shows has not answered yet: it shows no "All clear".
   listsLoading?: boolean;
   // A list Notices shows failed its last read: the empty panel offers Try again, not "All clear".
@@ -2553,7 +2586,7 @@ export function NoticeCenter(props: {
     if (shownErrorToastId !== null) onWorkspaceErrorShown?.(shownErrorToastId);
   }, [shownErrorToastId, onWorkspaceErrorShown]);
   const sentToast = props.sentNoticeToast ?? null;
-  const sentToastKey = sentToast ? sentKey(sentAccount, sentToast.notice) : null;
+  const sentToastKey = sentToast ? noticeKey(sentAccount, sentToast.notice) : null;
   const { onHideSentNoticeToast } = props;
   const sentToastFails = sentToast !== null && isFailure(sentToast.notice);
   const sentToastFades = sentToast !== null && !sentToastFails;
@@ -2563,16 +2596,16 @@ export function NoticeCenter(props: {
     Boolean(props.onRetrySentNotice);
   const sentToastOpens =
     sentToast !== null && sentToast.openable && Boolean(props.onOpenSentNotice);
-  const [sentToastPaused, setSentToastPaused] = useState(false);
-  useEffect(() => {
-    setSentToastPaused(false);
-  }, [sentToastKey]);
-  useEffect(() => {
-    if (sentToastKey === null || !sentToastFades || !onHideSentNoticeToast || sentToastPaused)
-      return;
-    const timer = setTimeout(onHideSentNoticeToast, FADING_TOAST_MS);
-    return () => clearTimeout(timer);
-  }, [sentToastKey, sentToastFades, onHideSentNoticeToast, sentToastPaused]);
+  const hideSentToast =
+    sentToast && onHideSentNoticeToast ? () => onHideSentNoticeToast(sentToast.notice) : undefined;
+  const endFadingToasts = useEffectEvent(() => {
+    for (const error of props.workspaceErrors ?? [])
+      if (!error.seen && fadesAway(error)) props.onHideWorkspaceError?.(error.id);
+    if (sentToastFades) hideSentToast?.();
+  });
+  useLayoutEffect(() => {
+    if (open) endFadingToasts();
+  }, [open]);
 
   const rowsNow = () => [...(centerRef.current?.querySelectorAll<HTMLElement>(NOTICE_ROW) ?? [])];
   // A step that runs in place keeps focus on its row while the row reads as
@@ -2700,21 +2733,14 @@ export function NoticeCenter(props: {
                   key={sentToastKey}
                   copy={sentToastFails ? { report: failureDetails(sentToast.notice) } : undefined}
                   shown={[sentToast.notice.title, sentToast.notice.body]}
-                  actionClass={TOAST_ACTION_CLASS}
                   testId="sent-notice-toast"
                 >
                   {(details) => (
-                    <div
+                    <ToastFrame
                       data-testid="sent-notice-toast"
                       role={sentToastFades || isHeld(sentToast.notice) ? "status" : "alert"}
-                      onPointerEnter={() => setSentToastPaused(true)}
-                      onPointerLeave={() => setSentToastPaused(false)}
-                      onFocusCapture={() => setSentToastPaused(true)}
-                      onBlurCapture={(event) => {
-                        if (!event.currentTarget.contains(event.relatedTarget as Node | null))
-                          setSentToastPaused(false);
-                      }}
-                      className="dohc-popover dohc-pop-in relative flex w-[min(420px,calc(100vw-24px))] items-start gap-2 rounded-md border border-line bg-panel px-3 py-2 text-xs text-pretty text-ink"
+                      fades={sentToastFades}
+                      onHide={hideSentToast}
                     >
                       {isHeld(sentToast.notice) ? (
                         <AlertTriangle
@@ -2747,10 +2773,10 @@ export function NoticeCenter(props: {
                                 type="button"
                                 data-testid="sent-notice-toast-retry"
                                 onClick={() => {
-                                  onHideSentNoticeToast?.();
+                                  hideSentToast?.();
                                   props.onRetrySentNotice?.(sentToast.notice);
                                 }}
-                                className={TOAST_ACTION_CLASS}
+                                className={ACTION_CLASS}
                               >
                                 Try again
                               </button>
@@ -2760,10 +2786,10 @@ export function NoticeCenter(props: {
                                 type="button"
                                 data-testid="sent-notice-toast-open"
                                 onClick={() => {
-                                  onHideSentNoticeToast?.();
+                                  hideSentToast?.();
                                   openSentNotice(sentToast.notice);
                                 }}
-                                className={TOAST_ACTION_CLASS}
+                                className={ACTION_CLASS}
                               >
                                 {isHeld(sentToast.notice) ? "Open note" : "Open"}
                               </button>
@@ -2778,13 +2804,13 @@ export function NoticeCenter(props: {
                         <button
                           type="button"
                           aria-label="Close"
-                          onClick={onHideSentNoticeToast}
+                          onClick={hideSentToast}
                           className="grid size-6 shrink-0 place-items-center rounded-md text-subtle transition-colors hover:bg-hover hover:text-ink"
                         >
                           <X size={12} aria-hidden />
                         </button>
                       ) : null}
-                    </div>
+                    </ToastFrame>
                   )}
                 </WithDetails>
               ) : null}
@@ -2793,15 +2819,13 @@ export function NoticeCenter(props: {
                   key={liveDeliveryKey}
                   copy={{ report: liveDeliveryDetails }}
                   shown={[`${liveDelivery.title}. ${liveDelivery.body}`]}
-                  actionClass={TOAST_ACTION_CLASS}
                   testId="owner-live-delivery-toast"
                 >
                   {(details) => (
-                    <div
+                    <ToastFrame
                       data-testid="owner-live-delivery-toast"
                       role="status"
                       aria-live="polite"
-                      className="dohc-popover dohc-pop-in relative flex w-[min(420px,calc(100vw-24px))] items-start gap-2 rounded-md border border-line bg-panel px-3 py-2 text-xs text-pretty text-ink"
                     >
                       <liveDelivery.Icon
                         size={14}
@@ -2818,7 +2842,7 @@ export function NoticeCenter(props: {
                               type="button"
                               data-testid="owner-live-delivery-toast-action"
                               onClick={liveDeliveryAction.onClick}
-                              className={TOAST_ACTION_CLASS}
+                              className={ACTION_CLASS}
                             >
                               {liveDeliveryAction.label}
                             </button>
@@ -2836,7 +2860,7 @@ export function NoticeCenter(props: {
                       >
                         <X size={12} aria-hidden />
                       </button>
-                    </div>
+                    </ToastFrame>
                   )}
                 </WithDetails>
               ) : null}
@@ -2845,15 +2869,13 @@ export function NoticeCenter(props: {
                   key={refusalsKey}
                   copy={{ report: refusalsDetails }}
                   shown={[`${OWNER_LIVE_REFUSALS_TITLE}. ${OWNER_LIVE_REFUSALS_BODY}`]}
-                  actionClass={TOAST_ACTION_CLASS}
                   testId="owner-live-refusals-toast"
                 >
                   {(details) => (
-                    <div
+                    <ToastFrame
                       data-testid="owner-live-refusals-toast"
                       role="status"
                       aria-live="polite"
-                      className="dohc-popover dohc-pop-in relative flex w-[min(420px,calc(100vw-24px))] items-start gap-2 rounded-md border border-line bg-panel px-3 py-2 text-xs text-pretty text-ink"
                     >
                       <AlertTriangle
                         size={14}
@@ -2870,7 +2892,7 @@ export function NoticeCenter(props: {
                               type="button"
                               data-testid="owner-live-refusals-toast-action"
                               onClick={onOpenLiveDocuments}
-                              className={TOAST_ACTION_CLASS}
+                              className={ACTION_CLASS}
                             >
                               Live documents
                             </button>
@@ -2889,7 +2911,7 @@ export function NoticeCenter(props: {
                       >
                         <X size={12} aria-hidden />
                       </button>
-                    </div>
+                    </ToastFrame>
                   )}
                 </WithDetails>
               ) : null}
@@ -2898,15 +2920,13 @@ export function NoticeCenter(props: {
                   key={sharingDeclinedKey(props.workspaceId, declineToast)}
                   copy={{ report: sharingDeclinedDetails(props.workspaceId, declineToast) }}
                   shown={[`${SHARING_DECLINED_TITLE}. ${sharingDeclinedBody(declineToast)}`]}
-                  actionClass={TOAST_ACTION_CLASS}
                   testId="sharing-declined-toast"
                 >
                   {(details) => (
-                    <div
+                    <ToastFrame
                       data-testid="sharing-declined-toast"
                       role="status"
                       aria-live="polite"
-                      className="dohc-popover dohc-pop-in relative flex w-[min(420px,calc(100vw-24px))] items-start gap-2 rounded-md border border-line bg-panel px-3 py-2 text-xs text-pretty text-ink"
                     >
                       <AlertTriangle
                         size={14}
@@ -2929,7 +2949,7 @@ export function NoticeCenter(props: {
                                   declineToast.objectId,
                                 );
                               }}
-                              className={TOAST_ACTION_CLASS}
+                              className={ACTION_CLASS}
                             >
                               Open document
                             </button>
@@ -2948,7 +2968,7 @@ export function NoticeCenter(props: {
                       >
                         <X size={12} aria-hidden />
                       </button>
-                    </div>
+                    </ToastFrame>
                   )}
                 </WithDetails>
               ) : null}
@@ -2957,15 +2977,10 @@ export function NoticeCenter(props: {
                   key={crashReport.revision}
                   copy={{ report: crashReport.text }}
                   shown={[crashReport.title]}
-                  actionClass={TOAST_ACTION_CLASS}
                   testId="crash-report-toast"
                 >
                   {(details) => (
-                    <div
-                      data-testid="crash-report-toast"
-                      role="alert"
-                      className="dohc-popover dohc-pop-in relative flex w-[min(420px,calc(100vw-24px))] items-start gap-2 rounded-md border border-line bg-panel px-3 py-2 text-xs text-pretty text-ink"
-                    >
+                    <ToastFrame data-testid="crash-report-toast" role="alert">
                       <AlertTriangle
                         size={14}
                         aria-hidden
@@ -2981,7 +2996,7 @@ export function NoticeCenter(props: {
                               type="button"
                               data-testid="crash-report-toast-send"
                               onClick={props.onSendCrashReport}
-                              className={TOAST_ACTION_CLASS}
+                              className={ACTION_CLASS}
                             >
                               Send report
                             </button>
@@ -3000,7 +3015,7 @@ export function NoticeCenter(props: {
                       >
                         <X size={12} aria-hidden />
                       </button>
-                    </div>
+                    </ToastFrame>
                   )}
                 </WithDetails>
               ) : null}
@@ -3288,7 +3303,6 @@ export function NoticeCenter(props: {
                                 onOpenRow={openRowNotice}
                                 copy={copies ? { report: failureDetails(notice) } : undefined}
                                 revision={notice.createdAtMs}
-                                actionClass={ROW_ACTION_CLASS}
                                 testId={`sent-notice-${notice.noticeId}`}
                               >
                                 {(text) => (
@@ -3336,7 +3350,7 @@ export function NoticeCenter(props: {
                                             aria-busy={running || undefined}
                                             disabled={runningKey !== null}
                                             onClick={runNow}
-                                            className={ROW_ACTION_CLASS}
+                                            className={ACTION_CLASS}
                                           >
                                             {running ? "Starting…" : "Run now"}
                                           </button>
@@ -3346,7 +3360,7 @@ export function NoticeCenter(props: {
                                             type="button"
                                             data-testid={`sent-notice-${notice.noticeId}-retry`}
                                             onClick={retry}
-                                            className={ROW_ACTION_CLASS}
+                                            className={ACTION_CLASS}
                                           >
                                             Try again
                                           </button>
@@ -3357,7 +3371,7 @@ export function NoticeCenter(props: {
                                             data-testid={`sent-notice-${notice.noticeId}-open`}
                                             aria-busy={busy || undefined}
                                             onClick={openNotice}
-                                            className={ROW_ACTION_CLASS}
+                                            className={ACTION_CLASS}
                                           >
                                             {busy
                                               ? "Opening…"
@@ -3392,7 +3406,7 @@ export function NoticeCenter(props: {
                           type="button"
                           data-testid="sent-notices-more"
                           onClick={() => setSentShown((shown) => shown + SENT_NOTICE_PAGE)}
-                          className="dohc-focus-row w-full border-t border-line px-3 py-2 text-left text-[12px] text-muted transition-colors hover:bg-hover hover:text-ink"
+                          className={`dohc-focus-row w-full border-t border-line px-3 py-2 text-left text-[12px] text-muted transition-colors hover:bg-hover hover:text-ink ${ROW_PRESS}`}
                         >
                           Show {Math.min(SENT_NOTICE_PAGE, sentHidden)} more
                         </button>
@@ -3414,7 +3428,7 @@ export function NoticeCenter(props: {
         aria-expanded={open}
         aria-haspopup="dialog"
         onClick={() => setOpen((value) => !value)}
-        className={`relative grid size-9 shrink-0 place-items-center rounded-lg transition-colors duration-100 ${
+        className={`relative grid size-9 shrink-0 place-items-center rounded-lg transition-colors ${ROW_PRESS} ${
           open ? "bg-selected text-ink" : "text-subtle hover:bg-hover hover:text-ink"
         }`}
       >

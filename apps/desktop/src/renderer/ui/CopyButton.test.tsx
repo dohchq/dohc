@@ -277,6 +277,37 @@ describe("CopyButton tone", () => {
   });
 });
 
+describe("CopyButton landed beat", () => {
+  const glyph = (id: string) => screen.getByTestId(id).querySelector("svg")!;
+
+  it("plays on each copy that lands, and not at rest or on a failure", async () => {
+    const writeText = vi.spyOn(navigator.clipboard, "writeText").mockResolvedValue(undefined);
+    render(
+      <>
+        <CopyButton iconOnly getText={() => "text"} testId="tile" />
+        <CopyButton primary getText={() => "text"} testId="primary" />
+      </>,
+    );
+    expect(glyph("tile").classList.contains("dohc-landed")).toBe(false);
+    await click(screen.getByTestId("tile"));
+    const first = glyph("tile");
+    expect(first.classList.contains("dohc-landed")).toBe(true);
+    await click(screen.getByTestId("tile"));
+    expect(glyph("tile").classList.contains("dohc-landed")).toBe(true);
+    expect(glyph("tile")).not.toBe(first);
+
+    await act(() => vi.advanceTimersByTimeAsync(COPY_FEEDBACK_MS));
+    expect(glyph("tile").classList.contains("dohc-landed")).toBe(false);
+    writeText.mockRejectedValue(refusal());
+    await click(screen.getByTestId("tile"));
+    await click(screen.getByTestId("primary"));
+    expect(screen.getByTestId("tile").getAttribute("title")).toBe("Could not copy");
+    expect(glyph("tile").getAttribute("class")).not.toContain("dohc-landed");
+    expect(screen.getByTestId("primary").textContent).toBe("Could not copy");
+    expect(glyph("primary").getAttribute("class")).not.toContain("text-danger");
+  });
+});
+
 describe("CopyButton failure", () => {
   it("says a refused copy in place and reports it, reason second, with a Try again that reads the text afresh", async () => {
     const writeText = vi.spyOn(navigator.clipboard, "writeText").mockRejectedValueOnce(refusal());

@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { afterEach, expect, it, vi } from "vitest";
-import { initReducedMotion, prefersReducedMotion } from "./reducedMotion";
+import { animate, initReducedMotion, prefersReducedMotion } from "./reducedMotion";
 import css from "./styles.css?raw";
 
 afterEach(() => {
@@ -20,6 +20,32 @@ function environment(matches: boolean, platform = "linux") {
   vi.stubGlobal("dohcDesktop", { platform, getSystemReducedMotion });
   return { visibility, media, getSystemReducedMotion };
 }
+
+it("animates with the token's duration and curve, and holds only an exit's last frame", () => {
+  const el = document.createElement("div");
+  const run = vi.fn(() => ({}) as Animation);
+  el.animate = run;
+  animate(el, [{ opacity: 0 }], "exit");
+  animate(el, [{ opacity: 0 }], "enter");
+  expect(run.mock.calls).toEqual([
+    [[{ opacity: 0 }], { duration: 120, easing: "cubic-bezier(0.4, 0, 1, 1)", fill: "forwards" }],
+    [[{ opacity: 0 }], { duration: 130, easing: "cubic-bezier(0.2, 0.8, 0.3, 1)", fill: "none" }],
+  ]);
+});
+
+it("does not animate under either reduced-motion source, or where the element cannot", () => {
+  const el = document.createElement("div");
+  expect(animate(el, [{ opacity: 0 }], "exit")).toBeNull();
+  const run = vi.fn(() => ({}) as Animation);
+  el.animate = run;
+  document.documentElement.dataset.systemReducedMotion = "true";
+  vi.stubGlobal("matchMedia", () => ({ matches: false }));
+  expect(animate(el, [{ opacity: 0 }], "exit")).toBeNull();
+  delete document.documentElement.dataset.systemReducedMotion;
+  vi.stubGlobal("matchMedia", () => ({ matches: true }));
+  expect(animate(el, [{ opacity: 0 }], "move")).toBeNull();
+  expect(run).not.toHaveBeenCalled();
+});
 
 it("honors live native changes in both directions when the media query is stale", async () => {
   const { media, getSystemReducedMotion } = environment(false);
