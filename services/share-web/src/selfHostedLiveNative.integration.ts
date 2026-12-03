@@ -2167,6 +2167,44 @@ async function openSelfHostProof(name: string) {
         validate,
       });
     };
+    type NamedViewer = {
+      kind: "named";
+      workspaceId: string;
+      shareId: string;
+      grantId: string;
+      userId: string;
+    };
+    const ticketFor = async (viewer: NamedViewer, object = objectId) => {
+      const captureNative = (...args: Parameters<ReturnType<typeof live>["captureNative"]>) =>
+        live().captureNative(...args);
+      const tickets = createLiveTickets({
+        storage,
+        audience,
+        key: ticketKey,
+        hostReports: createLiveHostReports({ storage, captureNative }),
+      });
+      const minted = await tickets.mint({ objectId: object }, viewer);
+      return minted ? ((await tickets.redeem(minted.token, viewer)) ?? undefined) : undefined;
+    };
+    const collaboratorFrameHost = async (document: typeof first.document) => {
+      const viewer = {
+        kind: "named" as const,
+        workspaceId: "workspace",
+        shareId: "share",
+        grantId: "grant",
+        userId: namedUser.id,
+      };
+      const ticket = await ticketFor(viewer, document.objectId);
+      if (!ticket) throw new Error("The collaborator's live ticket was refused.");
+      return captureNamedLiveFrameHost({
+        ticket,
+        actor: liveBrowserActor(viewer),
+        storage,
+        native: await live().captureNative(ticket.binding),
+        bounds: profile.namedLive.host,
+        validate,
+      });
+    };
     // A live view of a document through the session host: the owner's, or the
     // named collaborator's through a live ticket, as their browser redeems one.
     const frameHost = async <T>(
@@ -2174,37 +2212,10 @@ async function openSelfHostProof(name: string) {
       use: (host: ReturnType<typeof captureOwnerLiveFrameHost>, doc: Y.Doc) => Promise<T>,
       by: "owner" | "collaborator" = "owner",
     ) => {
-      let host: ReturnType<typeof captureOwnerLiveFrameHost>;
-      if (by === "collaborator") {
-        const viewer = {
-          kind: "named" as const,
-          workspaceId: "workspace",
-          shareId: "share",
-          grantId: "grant",
-          userId: namedUser.id,
-        };
-        const captureNative = (...args: Parameters<ReturnType<typeof live>["captureNative"]>) =>
-          live().captureNative(...args);
-        const tickets = createLiveTickets({
-          storage,
-          audience,
-          key: ticketKey,
-          hostReports: createLiveHostReports({ storage, captureNative }),
-        });
-        const minted = await tickets.mint({ objectId: document.objectId }, viewer),
-          ticket = minted && (await tickets.redeem(minted.token, viewer));
-        if (!ticket) throw new Error("The collaborator's live ticket was refused.");
-        host = captureNamedLiveFrameHost({
-          ticket,
-          actor: liveBrowserActor(viewer),
-          storage,
-          native: await live().captureNative(ticket.binding),
-          bounds: profile.namedLive.host,
-          validate,
-        });
-      } else {
-        host = await ownerFrameHost(document);
-      }
+      const host =
+        by === "collaborator"
+          ? await collaboratorFrameHost(document)
+          : await ownerFrameHost(document);
       const doc = new Y.Doc();
       try {
         const sync = await host.openSync(Y.encodeStateVector(doc), AbortSignal.timeout(30_000));
@@ -2261,6 +2272,9 @@ async function openSelfHostProof(name: string) {
       ownerFrameHost,
       validate,
       ownerEdit: first.edit,
+      frameHost,
+      collaboratorFrameHost,
+      ticketFor,
       ownerRename: async (fromPath: string, toPath: string) => {
         for (let page = 0; page < 8; page++) {
           const pulled = await rpc("sync.applyPull", {
@@ -3124,6 +3138,185 @@ it(
       expectParkedWith(proof, accepted.journalCursor, markdown);
       expect(proof.deliveryAt(accepted.journalCursor + 1).accepted).toBeUndefined();
       return { cursor: accepted.journalCursor, refused };
+    }),
+  120000,
+);
+
+it(
+  "keeps a collaborator's open live session editing while the owner's other device edits the note through sync",
+  () =>
+    withSelfHostProof("self-host-owner-device-edit", async (proof) => {
+      const { workspaceId, mainVersionId, objectId, lineageClaimId } = proof.activation()!.binding;
+      const document = { workspaceId, mainVersionId, objectId, lineageClaimId };
+      const activations = proof.activations().length,
+        captures = proof.started("captureOwnerActivation"),
+        registrations = proof.started("liveApplication.register");
+      const session = await proof.frameHost(
+        document,
+        async (host, doc) => {
+          const submit = (key: string) => {
+            const before = Y.encodeStateVector(doc);
+            doc.getMap("frontmatter").set(key, "collaborator");
+            const updateBytes = Y.encodeStateAsUpdate(doc, before);
+            return host
+              .submit(
+                { deliveryId: randomUUID(), updateDigest: hash(updateBytes), updateBytes },
+                AbortSignal.timeout(30_000),
+              )
+              .then(
+                (submitted) =>
+                  submitted.result === "success" ? "accepted" : JSON.stringify(submitted),
+                (error: Error) => error.message,
+              );
+          };
+          const beforeDevice = await submit("beforeDevice");
+          await proof.ownerEdit((owner) =>
+            owner.getMap("frontmatter").set("ownerDevice", "ordinary"),
+          );
+          await proof.settled();
+          const hosted = proof.hosted();
+          const afterDevice = await submit("afterDevice");
+          return { beforeDevice, hosted, afterDevice };
+        },
+        "collaborator",
+      );
+      expect(session).toEqual({
+        beforeDevice: "accepted",
+        hosted: { state: "ready", reason: null },
+        afterDevice: "accepted",
+      });
+      const reopened = await proof.liveEdit("reopened", "collaborator", document, "collaborator");
+      await vi.waitFor(
+        async () => {
+          const { markdown } = await proof.hostState();
+          for (const line of [
+            "beforeDevice: collaborator",
+            "ownerDevice: ordinary",
+            "afterDevice: collaborator",
+            "reopened: collaborator",
+          ])
+            expect(markdown).toContain(`\n${line}\n`);
+        },
+        { timeout: 30000 },
+      );
+      expect(proof.activations()).toHaveLength(activations);
+      expect(proof.started("captureOwnerActivation")).toBe(captures);
+      expect(proof.started("liveApplication.register")).toBe(registrations);
+      const viewer = {
+        kind: "named" as const,
+        workspaceId: "workspace",
+        shareId: "share",
+        grantId: "grant",
+      };
+      expect(await proof.ticketFor({ ...viewer, userId: "stranger" })).toBeUndefined();
+      expect(
+        await proof.ticketFor({ ...viewer, grantId: "grant-unknown", userId: "stranger" }),
+      ).toBeUndefined();
+      return { session, reopened };
+    }),
+  120000,
+);
+
+it(
+  "keeps a collaborator editing a live note in its room while the owner's other device edits the note through sync",
+  () =>
+    withSelfHostProof("self-host-owner-device-edit-room", async (proof) => {
+      const { workspaceId, mainVersionId, objectId, lineageClaimId } = proof.activation()!.binding;
+      const document = { workspaceId, mainVersionId, objectId, lineageClaimId };
+      const activations = proof.activations().length,
+        captures = proof.started("captureOwnerActivation"),
+        registrations = proof.started("liveApplication.register");
+      const rooms = createLiveRooms({
+        storage: proof.storage,
+        openSaver: proof.ownerFrameHost,
+        maxUpdateBytes: profile.namedLive.host.maxSubmissionBytes,
+        maxNoteBytes: profile.namedLive.host.maxAdmissionBytes,
+        maxAppliedBytes: profile.namedLive.host.maxAppliedUpdateBytes,
+        policy: profile.validation,
+        validate: proof.validate,
+      });
+      const doc = new Y.Doc();
+      const signal = AbortSignal.timeout(90_000);
+      try {
+        const room = rooms.join(await proof.collaboratorFrameHost(document));
+        try {
+          const sync = await room.openSync(Y.encodeStateVector(doc), signal);
+          const feed = new AbortController();
+          let feedError: unknown;
+          try {
+            Y.applyUpdate(doc, sync.missingStateUpdate);
+            void (async () => {
+              for (;;) {
+                const lease = await sync.nextApplied(AbortSignal.any([signal, feed.signal]));
+                try {
+                  Y.applyUpdate(doc, lease.value.updateBytes);
+                } finally {
+                  lease.release();
+                }
+              }
+            })().catch((error: unknown) => {
+              if (!feed.signal.aborted) feedError = error;
+            });
+            const submit = (key: string) => {
+              const before = Y.encodeStateVector(doc);
+              doc.getMap("frontmatter").set(key, "collaborator");
+              const updateBytes = Y.encodeStateAsUpdate(doc, before);
+              return room
+                .submit(
+                  { deliveryId: randomUUID(), updateDigest: hash(updateBytes), updateBytes },
+                  signal,
+                )
+                .then(
+                  (submitted) => submitted.result,
+                  (error: Error) => error.message,
+                );
+            };
+            const beforeDevice = await submit("beforeDevice");
+            await proof.ownerEdit((owner) =>
+              owner.getMap("frontmatter").set("ownerDevice", "ordinary"),
+            );
+            await proof.settled();
+            const hosted = proof.hosted();
+            const afterDevice = await submit("afterDevice");
+            expect({ beforeDevice, hosted, afterDevice }).toEqual({
+              beforeDevice: "success",
+              hosted: { state: "ready", reason: null },
+              afterDevice: "success",
+            });
+            await vi.waitFor(
+              () => {
+                expect(feedError).toBeUndefined();
+                expect(yDocToMarkdown(doc)).toContain("\nownerDevice: ordinary\n");
+              },
+              { timeout: 30000 },
+            );
+          } finally {
+            feed.abort();
+            sync.close();
+          }
+        } finally {
+          room.close();
+        }
+        await vi.waitFor(
+          async () => {
+            const { markdown } = await proof.hostState();
+            for (const line of [
+              "beforeDevice: collaborator",
+              "ownerDevice: ordinary",
+              "afterDevice: collaborator",
+            ])
+              expect(markdown).toContain(`\n${line}\n`);
+          },
+          { timeout: 30000 },
+        );
+      } finally {
+        doc.destroy();
+        await rooms.close();
+      }
+      expect(proof.activations()).toHaveLength(activations);
+      expect(proof.started("captureOwnerActivation")).toBe(captures);
+      expect(proof.started("liveApplication.register")).toBe(registrations);
+      return { markdown: (await proof.hostState()).markdown };
     }),
   120000,
 );
