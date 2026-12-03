@@ -717,14 +717,15 @@ Each server release serves a range of relay API versions, and `GET /ready` on th
 A desktop newer than that range tells its user that the server runs an older version of dohc.
 Upgrade the server to serve that desktop again.
 
-`DOHC_RELAY_ENGINE_API_MIN` in `.env.self-host` sets the oldest relay API version a desktop may sync with. It is 1 by default.
-Raise it to 2 and restart only once every desktop that uses the server is updated.
-An older desktop then stops syncing and asks its user to update dohc. Its changes stay on that computer.
+`DOHC_RELAY_ENGINE_API_MIN` in `.env.self-host` sets the oldest relay API version a desktop may sync with. It is 2 by default.
+A desktop older than that stops syncing and asks its user to update dohc. Its changes stay on that computer and sync once it is updated.
 Phones and share pages keep working. `GET /ready` reports the setting as `engineApiMin`.
 
-Desktops that sync at version 2 can convert notes to a newer format, so the server must accept that format first.
-Before you raise the floor, set `DOHC_RELAY_BODY_SEQUENCE_NOTES=1` and `DOHC_ENGINE_NOTE_BODY_SEQUENCE=1` in `.env.self-host` and restart.
-Check that `docker compose --env-file .env.self-host -f docker-compose.self-host.yml exec -T sync-relay env` prints both as 1, then raise the floor to 2.
+The server writes and accepts notes in the newer format by default, and desktops that sync with it start new notes in it.
+Owners move their older notes over with **Convert notes** in Settings.
+Three settings control the format: `DOHC_RELAY_BODY_SEQUENCE_NOTES`, `DOHC_ENGINE_NOTE_BODY_SEQUENCE` and `DOHC_ENGINE_NEW_NOTE_BODY_SEQUENCE`. Each is on unless set to `0`.
+Keep the first two on while the floor is 2, because desktops at version 2 convert notes to the newer format.
+To let a desktop older than version 2 sync for a while, set `DOHC_RELAY_ENGINE_API_MIN=1` and restart.
 
 Save an encrypted relay snapshot online while the deployment keeps running:
 

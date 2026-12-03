@@ -101,6 +101,26 @@ pub fn workspace_replicates_with_relay(
     .map_err(SyncError::corrupt)
 }
 
+/// Whether no relay has taken `workspace_id`'s notes or will hand it notes
+/// from elsewhere: it replicates with none, and its sync identity is absent
+/// or one minted here that no relay has accepted yet. A join records its
+/// identity accepted, so a joined workspace is never local before its first
+/// pull.
+pub fn workspace_is_local_only(
+    conn: &rusqlite::Connection,
+    workspace_id: &str,
+) -> Result<bool, SyncError> {
+    if workspace_replicates_with_relay(conn, workspace_id)? {
+        return Ok(false);
+    }
+    conn.query_row(
+        "SELECT NOT EXISTS(SELECT 1 FROM sync_identity            WHERE workspace_id = ?1 AND claim_state IS NOT 'pending')",
+        [workspace_id],
+        |row| row.get(0),
+    )
+    .map_err(SyncError::corrupt)
+}
+
 /// Whether `workspace_id` journals file moments for replication: the owner
 /// relay lane, or an Edit share view's proposal lane.
 ///
