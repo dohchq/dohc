@@ -2546,7 +2546,11 @@ async function relayShareJsonWithCredentials<T>(
           response,
           datasetRoute,
           init?.signal ?? new AbortController().signal,
-        )
+        ).catch((error: unknown) => {
+          init?.signal?.throwIfAborted();
+          if (!response.ok && (response.status === 429 || response.status >= 500)) return null;
+          throw error;
+        })
       : await response.json().catch(() => null)
   ) as {
     ok?: boolean;
@@ -8100,6 +8104,7 @@ async function openOwnerCopy(
     assertCurrent: () => sourceSignal.throwIfAborted(),
     relayResponse: relayShareResponseWithCredentials,
     onAccessLost: () => copy.accessLost(),
+    onCollectionFileMissing: (missing) => copy.setCollectionFileMissing(missing),
   });
   return { copy, source };
 }

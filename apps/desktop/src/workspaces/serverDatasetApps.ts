@@ -306,7 +306,6 @@ export function createServerDatasetApps(options: {
         const abort = () => {
           const i = slot!.queue.indexOf(wake);
           if (i >= 0) slot!.queue.splice(i, 1);
-          if (slot!.active === 0 && !slot!.queue.length) slots.delete(key);
           reject(stop.reason);
         };
         slot!.queue.push(wake);
@@ -408,9 +407,15 @@ export function createServerDatasetApps(options: {
       const authorityRevision = await serverRevision(row, signal);
       // The owner may have withdrawn the app while the server approved it.
       current(publicationId, expected);
-      return withSlot(slotKey, signal, () =>
-        options.server.request(publicationId, action, { ...body, authorityRevision }, signal),
-      );
+      return withSlot(slotKey, signal, () => {
+        current(publicationId, expected);
+        return options.server.request(
+          publicationId,
+          action,
+          { ...body, authorityRevision },
+          signal,
+        );
+      });
     };
     // The server forgets an approval another of the owner's computers replaced. Nothing ran, so approve it again once,
     // unless the owner withdrew it here: that withdrawal may be what the server answered.
@@ -439,8 +444,9 @@ export function createServerDatasetApps(options: {
     signal?: AbortSignal,
   ) {
     current(publicationId, expected);
-    const { catchUp: _, ...result } = (await callServer(cap.datasetId, signal, () =>
-      options.server.owner(
+    const { catchUp: _, ...result } = (await callServer(cap.datasetId, signal, () => {
+      current(publicationId, expected);
+      return options.server.owner(
         cap.datasetId,
         "invoke",
         {
@@ -451,8 +457,8 @@ export function createServerDatasetApps(options: {
           idempotencyKey: input.idempotencyKey,
         },
         signal,
-      ),
-    )) as Record<string, unknown>;
+      );
+    })) as Record<string, unknown>;
     signal?.throwIfAborted();
     current(publicationId, expected);
     return result;
@@ -484,14 +490,15 @@ export function createServerDatasetApps(options: {
       granted.fileId !== fileId
     )
       throw new Error("This action does not grant access to the file.");
-    const reply = (await callServer(cap.datasetId, signal, () =>
-      options.server.owner(
+    const reply = (await callServer(cap.datasetId, signal, () => {
+      current(publicationId, input.authorityRevision);
+      return options.server.owner(
         cap.datasetId,
         "file",
         { revision: cap.revision, revisionSha256: cap.revisionSha256, fileId },
         signal,
-      ),
-    )) as Record<string, unknown> | null;
+      );
+    })) as Record<string, unknown> | null;
     current(publicationId, input.authorityRevision);
     if (!reply || typeof reply.bytesBase64 !== "string")
       throw new Error("Invalid Collection file response.");
@@ -745,72 +752,65 @@ export function createServerDatasetApps(options: {
         (c) => c.name === input.operation && (action !== "query" || c.readOnly),
       );
       if (!found) throw new Error("This action is not approved for the app.");
-      const copy = found.readOnly && capabilities.length === 1 ? options.ownerCopy?.() : null;
-      if (copy)
-        return readLocalCopy(
-          copy,
+      const sendServer = () => {
+        if (options.preview) {
+          if (!found.readOnly) throw new Error(PREVIEW_READ_ONLY);
+          return ownerRead(publicationId, authorityRevision, cap, found.operationId, input, signal);
+        }
+        // While an agent run is active, a change is the run's, unless a person's
+        // click or key press in the app started it, as dohc's bootstrap reports.
+        const run = activated ? null : options.agentRun();
+        return send(
           publicationId,
           authorityRevision,
-          cap,
-          found.operationId,
-          input.input,
+          "invoke",
+          {
+            ...input,
+            ...(action === "query" ? { readOnly: true } : {}),
+            ...(run
+              ? {
+                  agent:
+                    run.agentId === undefined
+                      ? { depth: run.depth }
+                      : { depth: run.depth, agentId: run.agentId },
+                }
+              : {}),
+          },
           signal,
-          () =>
-            options.preview
-              ? ownerRead(publicationId, authorityRevision, cap, found.operationId, input, signal)
-              : send(
-                  publicationId,
-                  authorityRevision,
-                  "invoke",
-                  { ...input, ...(action === "query" ? { readOnly: true } : {}) },
-                  signal,
-                  cap.datasetId,
-                ),
+          cap.datasetId,
+          found.readOnly
+            ? undefined
+            : (result) => {
+                const rev =
+                  result && typeof result === "object"
+                    ? (result as Record<string, unknown>).revision
+                    : undefined;
+                const revision =
+                  typeof rev === "number" && Number.isSafeInteger(rev) ? rev : undefined;
+                if (revision !== undefined) {
+                  minRevisions.set(
+                    cap.datasetId,
+                    Math.max(minRevisions.get(cap.datasetId) ?? 0, revision),
+                  );
+                  options.onDatasetRevision?.(cap.datasetId, revision);
+                }
+                options.ownerCopy?.()?.noteServerWrite(cap.datasetId, revision);
+              },
         );
-      if (options.preview) {
-        if (!found.readOnly) throw new Error(PREVIEW_READ_ONLY);
-        return ownerRead(publicationId, authorityRevision, cap, found.operationId, input, signal);
-      }
-      // While an agent run is active, a change is the run's, unless a person's
-      // click or key press in the app started it, as dohc's bootstrap reports.
-      const run = activated ? null : options.agentRun();
-      return send(
-        publicationId,
-        authorityRevision,
-        "invoke",
-        {
-          ...input,
-          ...(action === "query" ? { readOnly: true } : {}),
-          ...(run
-            ? {
-                agent:
-                  run.agentId === undefined
-                    ? { depth: run.depth }
-                    : { depth: run.depth, agentId: run.agentId },
-              }
-            : {}),
-        },
-        signal,
-        cap.datasetId,
-        found.readOnly
-          ? undefined
-          : (result) => {
-              const rev =
-                result && typeof result === "object"
-                  ? (result as Record<string, unknown>).revision
-                  : undefined;
-              const revision =
-                typeof rev === "number" && Number.isSafeInteger(rev) ? rev : undefined;
-              if (revision !== undefined) {
-                minRevisions.set(
-                  cap.datasetId,
-                  Math.max(minRevisions.get(cap.datasetId) ?? 0, revision),
-                );
-                options.onDatasetRevision?.(cap.datasetId, revision);
-              }
-              options.ownerCopy?.()?.noteServerWrite(cap.datasetId, revision);
-            },
-      );
+      };
+      const copy = found.readOnly && capabilities.length === 1 ? options.ownerCopy?.() : null;
+      return copy
+        ? readLocalCopy(
+            copy,
+            publicationId,
+            authorityRevision,
+            cap,
+            found.operationId,
+            input.input,
+            signal,
+            sendServer,
+          )
+        : sendServer();
     },
     datasetRevisions: (publicationId: string, expected: number) =>
       Object.fromEntries(

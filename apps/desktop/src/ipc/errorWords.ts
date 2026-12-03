@@ -838,7 +838,6 @@ export function isDatasetOwnerOnly(error: unknown): boolean {
 }
 export interface DatasetServerErrorInfo {
   readonly status: number;
-  readonly code?: string;
   readonly retryAfterMs?: number;
 }
 const datasetServerErrors = new WeakMap<Error, DatasetServerErrorInfo>();
@@ -858,7 +857,6 @@ export function markDatasetServerNotFound(
     retrySec !== null && retrySec >= 1 && retrySec <= 3600 ? retrySec * 1000 : undefined;
   datasetServerErrors.set(failure, {
     status,
-    ...(typeof body?.code === "string" ? { code: body.code } : {}),
     ...(retryAfterMs !== undefined ? { retryAfterMs } : {}),
   });
   if (status === 404 && body?.code === "not_found")

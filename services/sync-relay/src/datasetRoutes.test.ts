@@ -3154,3 +3154,20 @@ it("skips pending-share email lookups for workspace owners on app-backend routes
   await invoke("helper", "helper-claim");
   expect(lookedUp).toEqual(["helper"]);
 });
+
+it("marks replica capture when the Collection's dataset.json is missing from the synced workspace", async () => {
+  const f = await httpFixture();
+  await f.activate();
+  const present = await f.http(`${f.path}/replica/capture`);
+  expect(present.status).toBe(200);
+  expect(present.headers.get("x-dohc-collection-file-missing")).toBeNull();
+  pushFile(
+    f.storage,
+    "dataset-file",
+    { path: "data/dataset.json", text: JSON.stringify({ datasetId: id(1) }) },
+    null,
+  );
+  const missing = await f.http(`${f.path}/replica/capture`);
+  expect(missing.status).toBe(200);
+  expect(missing.headers.get("x-dohc-collection-file-missing")).toBe("1");
+});

@@ -201,6 +201,7 @@ export async function createOwnerDatasetCopy(
     catchUps = 0,
     minRevision = 0,
     writes = 0,
+    collectionFileMissing = false,
     // Whether the server answered the last time the copy asked; null before it asks.
     reachable: boolean | null = null,
     // The server answered, but the last update could not bring the copy up to date.
@@ -586,6 +587,9 @@ export async function createOwnerDatasetCopy(
     bindBackground(remote: OwnerDatasetData, source: DatasetReplicaSource, signal: AbortSignal) {
       background = { remote, source, signal };
     },
+    setCollectionFileMissing(missing: boolean) {
+      collectionFileMissing = missing;
+    },
     noteServerWrite(revision?: number) {
       writes++;
       if (typeof revision === "number" && Number.isSafeInteger(revision) && revision > minRevision)
@@ -611,6 +615,7 @@ export async function createOwnerDatasetCopy(
         updateFailed ||
         slow ||
         archived !== null ||
+        collectionFileMissing ||
         catchUps > 0 ||
         !saved ||
         saved.cursor.revision < Math.max(minRevision, input.minRevision ?? 0) ||

@@ -1060,6 +1060,14 @@ it("serves warm app reads locally via readIfReady, survives short-lived IPC abor
         revision: committed.revision,
       });
 
+    // Missing dataset.json stops warm local reads until restored.
+    copy.setCollectionFileMissing(true);
+    expect(await copy.readIfReady(pinned)).toBeNull();
+    copy.setCollectionFileMissing(false);
+    expect(await copy.readIfReady(pinned)).toMatchObject({
+      result: { rows: [{ id: 1, name: "First" }] },
+    });
+
     // Archiving on server invalidates local reads on the next background update.
     host.archiveDataset(actor, scope);
     const capturesBefore = captureCount;

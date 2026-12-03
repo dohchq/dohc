@@ -1317,4 +1317,27 @@ it("queues concurrent relay requests per dataset at max 3, translates 429/503/40
   releaseApprove = null;
   doneApprove();
   await expect(second).resolves.toMatchObject({ revision: 1 });
+
+  // A request queued behind 3 active slots never reaches the server if the app is withdrawn while queued.
+  const releases: Array<() => void> = [];
+  let sentAfterWithdraw = false;
+  const origRequest = server.request;
+  let withdrawnNow = false;
+  server.request = async () => {
+    if (withdrawnNow) sentAfterWithdraw = true;
+    await new Promise<void>((resolve) => releases.push(resolve));
+    return { result: [], revision: 1, replayed: false };
+  };
+  const inFlight = [0, 1, 2].map((i) =>
+    reopened.apps.request(published.publicationId, "query", query(`fill-${i}`)),
+  );
+  await expect.poll(() => releases.length).toBe(3);
+  const queued = reopened.apps.request(published.publicationId, "query", query("queued-4"));
+  withdrawnNow = true;
+  await reopened.apps.withdraw(published.publicationId, published.authorityRevision);
+  for (const release of releases) release();
+  await Promise.allSettled(inFlight);
+  await expect(queued).rejects.toThrow(/approval changed|not permitted/i);
+  expect(sentAfterWithdraw).toBe(false);
+  server.request = origRequest;
 });
