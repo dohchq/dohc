@@ -604,6 +604,7 @@ export function createLocalCollectionApps(options: {
       signal: AbortSignal,
       agent: ApprovalAgent | null | undefined,
       displace: (displaced: LocalAppRow | undefined, commit: () => void) => void,
+      expectedAuthorityRevision?: number,
     ) {
       options.assertCurrent();
       signal.throwIfAborted();
@@ -624,6 +625,7 @@ export function createLocalCollectionApps(options: {
           publicationId,
           prepared,
           agent,
+          ...(expectedAuthorityRevision === undefined ? {} : { expectedAuthorityRevision }),
         },
         signal,
         (_previous, displaced, commit) => displace(displaced, commit),

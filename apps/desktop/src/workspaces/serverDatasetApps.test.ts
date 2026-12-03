@@ -945,3 +945,80 @@ it("sends a synced workspace's outside call through its server, which adds the s
   await host.apps.withdraw(updated.publicationId, updated.authorityRevision);
   await onServer(updated.publicationId).toBe("");
 });
+
+it("restores an archived local app on a synced workspace, rejects stale root revisions before server approval, and withdraws orphaned remote bindings on local commit conflict", async () => {
+  const f = await computerWithApp();
+  const signal = new AbortController().signal;
+  const onServer = (publicationId: string) =>
+    f.relay.storage.db
+      .prepare(
+        "SELECT candidate FROM sync_relay_local_dataset_apps WHERE workspace_id='w' AND app_id=?",
+      )
+      .get(publicationId)?.candidate;
+
+  const v1 = await f.host.apps.activate(await f.prepareApp(), signal);
+  f.files.set("app/frontend.js", `${f.files.get("app/frontend.js") ?? ""}\ndocument.title = "v2";`);
+  await f.host.apps.activate(await f.prepareApp(), signal);
+  await expect.poll(() => onServer(v1.publicationId)).toBe("");
+  expect(f.host.apps.history("app", "main").map((h) => h.publicationId)).toEqual([
+    v1.publicationId,
+  ]);
+
+  const staleStored = f.host.apps.readHistory(v1.publicationId)!;
+  f.files.set("app/frontend.js", `${f.files.get("app/frontend.js") ?? ""}\ndocument.title = "v3";`);
+  const v3 = await f.host.apps.activate(await f.prepareApp(), signal);
+  const tripsBefore = f.trips.length;
+  await expect(
+    f.host.apps.activate(staleStored.prepared, signal, null, staleStored.rootRevision),
+  ).rejects.toThrow("This app approval changed. Prepare the app again.");
+  expect(f.trips.length).toBe(tripsBefore);
+  expect(onServer(v1.publicationId)).toBe("");
+
+  const racingStored = f.host.apps.readHistory(v1.publicationId)!;
+  let releaseRace!: () => void;
+  let raceArrived!: () => void;
+  const raceWaiting = new Promise<void>((resolve) => {
+    raceArrived = resolve;
+  });
+  let interceptFirstBinding = true;
+  f.gate.before = async (trip) => {
+    if (trip === "binding" && interceptFirstBinding) {
+      interceptFirstBinding = false;
+      raceArrived();
+      await new Promise<void>((resolve) => {
+        releaseRace = resolve;
+      });
+    }
+  };
+  const racingRestore = f.host.apps.activate(
+    racingStored.prepared,
+    signal,
+    null,
+    racingStored.rootRevision,
+  );
+  await raceWaiting;
+  f.files.set("app/frontend.js", `${f.files.get("app/frontend.js") ?? ""}\ndocument.title = "v4";`);
+  const v4 = await f.host.apps.activate(await f.prepareApp(), signal);
+  f.gate.before = undefined;
+  releaseRace();
+  await expect(racingRestore).rejects.toThrow("This app approval changed. Prepare the app again.");
+  await expect.poll(() => onServer(v1.publicationId)).toBe("");
+  expect(v4.publicationId).not.toBe(v3.publicationId);
+
+  const freshStored = f.host.apps.readHistory(v1.publicationId)!;
+  const restored = await f.host.apps.activate(
+    freshStored.prepared,
+    signal,
+    null,
+    freshStored.rootRevision,
+  );
+  expect(restored.publicationId).toBe(v1.publicationId);
+  expect(
+    await f.host.apps.request(restored.publicationId, "invoke", {
+      authorityRevision: restored.authorityRevision,
+      operation: "add",
+      idempotencyKey: "synced-restored-1",
+      input: { values: { [id(4)]: "SyncedRestored" } },
+    }),
+  ).toMatchObject({ replayed: false });
+});

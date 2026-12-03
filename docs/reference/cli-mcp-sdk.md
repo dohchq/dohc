@@ -3126,7 +3126,7 @@ Optional versionId names a version from Versions. It defaults to the active vers
 - `appRoot`: `string`. Required.
 - `versionId`: `string`
 
-Returns `{ kind: "localListed", publications: ({ publicationId, authorityRevision, appRoot, sourceRevision, approved, active, versionId, external?, datasetCapability } | { publicationId, authorityRevision, appRoot, sourceRevision, approved, active, versionId, external?, datasetCapabilities } | { publicationId, authorityRevision, appRoot, sourceRevision, approved, active, versionId, external?, collectionCapability, pendingCreates } | { publicationId, authorityRevision, appRoot, sourceRevision, approved, active, versionId, external? })[] }`.
+Returns `{ kind: "localListed", publications: ({ publicationId, authorityRevision, appRoot, sourceRevision, approved, active, versionId, external?, datasetCapability } | { publicationId, authorityRevision, appRoot, sourceRevision, approved, active, versionId, external?, datasetCapabilities } | { publicationId, authorityRevision, appRoot, sourceRevision, approved, active, versionId, external?, collectionCapability, pendingCreates } | { publicationId, authorityRevision, appRoot, sourceRevision, approved, active, versionId, external? })[], history?: { publicationId, appRoot, sourceRevision, savedAtMs }[] }`.
 
 #### `dohc app checkLocal`
 

@@ -399,18 +399,19 @@ export async function createLocalDatasetHost(options: LocalDatasetHostOptions) {
       active.delete(result);
     }
   }
+  let appStore: LocalAppStore | undefined;
   /** Charges a Dataset's usage, or with null the ledger of apps outside a Dataset: Collection apps and apps that reach no workspace data. */
   function charge(datasetId: string | null, bytes: number) {
     if (!Number.isSafeInteger(bytes)) throw new Error("Invalid Collection storage allocation.");
-    const changed = db
-      .prepare(
-        "UPDATE local_dataset_budget SET bytes=bytes+? WHERE singleton=1 AND bytes+?>=0 AND bytes+?<=?",
-      )
-      .run(bytes, bytes, bytes, maxStoredBytes);
-    if (changed.changes !== 1)
-      throw new Error(
-        "Collection storage is full. Delete an unused Collection permanently to release storage. Exporting alone does not release storage.",
-      );
+    const update = db.prepare(
+      "UPDATE local_dataset_budget SET bytes=bytes+? WHERE singleton=1 AND bytes+?>=0 AND bytes+?<=?",
+    );
+    while (update.run(bytes, bytes, bytes, maxStoredBytes).changes !== 1) {
+      if (bytes <= 0 || !appStore?.evictOldestHistory())
+        throw new Error(
+          "Collection storage is full. Delete an unused Collection permanently to release storage. Exporting alone does not release storage.",
+        );
+    }
     if (datasetId === null) {
       db.prepare("UPDATE local_collection_app_usage SET bytes=bytes+? WHERE singleton=1").run(
         bytes,
@@ -560,7 +561,10 @@ export async function createLocalDatasetHost(options: LocalDatasetHostOptions) {
     let apps: ReturnType<typeof createLocalDatasetApps>;
     let previews: { datasets: ReturnType<typeof createLocalDatasetApps> };
     let onServer: { close(): Promise<void> };
-    let appStore: LocalAppStore;
+    const existingAppStore = () => {
+      if (!appStore) throw new Error("Local app store is not ready.");
+      return appStore;
+    };
     let localApps: ReturnType<typeof createLocalApps>;
     const exportDirectory = () => folderOnce("exports");
     const host = createDatasetHost<LocalContext>({
@@ -792,7 +796,7 @@ export async function createLocalDatasetHost(options: LocalDatasetHostOptions) {
           }
           charge(null, -Number(row.storage_bytes));
         }
-        appStore.deletePublications("dataset", affectedMultiIds);
+        existingAppStore().deletePublications("dataset", affectedMultiIds);
         const bytes = db
           .prepare("SELECT bytes FROM local_dataset_usage WHERE dataset_id=?")
           .get(key.datasetId);
@@ -804,7 +808,7 @@ export async function createLocalDatasetHost(options: LocalDatasetHostOptions) {
             workspaceId,
             key.datasetId,
           );
-        appStore.deleteResources("dataset", key.datasetId);
+        existingAppStore().deleteResources("dataset", key.datasetId);
       },
       operationResources(context, request) {
         const extra = resources?.operationResources?.(context, request);
@@ -1861,6 +1865,7 @@ export async function createLocalDatasetHost(options: LocalDatasetHostOptions) {
       transaction,
       charge: (kind, resourceId, bytes) =>
         charge(kind === "dataset" && resourceId ? resourceId : null, bytes),
+      maxHistoryBytes: Math.min(64 * 1024 * 1024, Math.floor(maxStoredBytes / 8)),
     });
     const appsOver = (store: LocalAppStore, preview: boolean) => {
       const collections = createLocalCollectionApps({

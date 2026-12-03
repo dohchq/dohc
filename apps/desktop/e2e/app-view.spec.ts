@@ -1199,3 +1199,116 @@ test("@app-view owner data inspector toggles, shows live trace, runs SQL and EXP
     await cleanupDesktopWorkspace(desktop, workspace);
   }
 });
+
+test("@app-view restores an earlier approved app version from Review app without editing workspace files", async () => {
+  test.setTimeout(180_000);
+  const workspace = await createTempWorkspace();
+  let desktop: Awaited<ReturnType<typeof launchDesktopApp>> | null = null;
+  try {
+    desktop = await launchDesktopApp({ workspace });
+    const { page, app: electronApp } = desktop;
+    const consoleErrors: string[] = [];
+    page.on("console", (message) => {
+      if (message.type() === "error") consoleErrors.push(message.text());
+    });
+    await page.emulateMedia({ reducedMotion: "reduce" });
+    await openWorkspaceFromFirstRun(page, workspace);
+    await createFormApp(electronApp, page, workspace);
+    const v1 = `document.body.innerHTML = '<main style="padding:24px;font-family:system-ui"><h1>Registrations v1</h1><p>Stable working release</p></main>';`;
+    const v2 = `document.body.innerHTML = '<main style="padding:24px;font-family:system-ui"><h1>Registrations v2</h1><p>Experimental update</p></main>';`;
+    await writeWorkspaceFiles(workspace, [{ path: `${appRoot}/frontend.js`, contents: v1 }]);
+
+    await openExplorerHome(page);
+    await page.locator(`[data-testid="sites-row"][data-root="${appRoot}"]`).click();
+    await page.getByTestId("app-view-review").click();
+    const review = page.getByTestId("app-publication-dialog");
+    await expect(review.getByTestId("app-publication-approve")).toBeEnabled();
+    await review.getByTestId("app-publication-approve").click();
+    await hidden(review);
+    await ready(page);
+    await expect
+      .poll(async () => {
+        const [id] = await guestIds(electronApp);
+        return id
+          ? inFrame(electronApp, id, "document.querySelector('h1')?.textContent").catch(() => "")
+          : "";
+      })
+      .toBe("Registrations v1");
+
+    await writeWorkspaceFiles(workspace, [{ path: `${appRoot}/frontend.js`, contents: v2 }]);
+    await page.getByTestId("app-view-review").click();
+    await expect(review).toBeVisible();
+    await expect(review.getByTestId("app-publication-approve")).toHaveText("Approve changes");
+    await expect(review.getByTestId("app-publication-approve")).toBeEnabled();
+    await review.getByTestId("app-publication-approve").click();
+    await hidden(review);
+    await ready(page);
+    await expect
+      .poll(async () => {
+        const [id] = await guestIds(electronApp);
+        return id
+          ? inFrame(electronApp, id, "document.querySelector('h1')?.textContent").catch(() => "")
+          : "";
+      })
+      .toBe("Registrations v2");
+
+    await page.getByTestId("app-view-review").click();
+    const earlier = review.getByTestId("app-earlier-versions");
+    await expect(earlier).toBeVisible();
+
+    const shotDir = process.env.DOHC_ROLLBACK_SHOT_DIR;
+    if (shotDir) {
+      await mkdir(shotDir, { recursive: true });
+      for (const theme of ["light", "dark"] as const) {
+        await page.evaluate((value) => {
+          document.documentElement.dataset.theme = value;
+        }, theme);
+        await review.screenshot({
+          animations: "disabled",
+          path: join(shotDir, `app-rollback-list-${theme}.png`),
+        });
+      }
+      await page.evaluate(() => {
+        document.documentElement.dataset.theme = "light";
+      });
+    }
+
+    await earlier.getByRole("button", { name: "Review" }).click();
+    await expect(review.getByText("Restore earlier version")).toBeVisible();
+    await expect(review.getByText(/Files in your workspace folder do not change\./)).toBeVisible();
+
+    if (shotDir) {
+      for (const theme of ["light", "dark"] as const) {
+        await page.evaluate((value) => {
+          document.documentElement.dataset.theme = value;
+        }, theme);
+        await review.screenshot({
+          animations: "disabled",
+          path: join(shotDir, `app-rollback-review-${theme}.png`),
+        });
+      }
+      await page.evaluate(() => {
+        document.documentElement.dataset.theme = "light";
+      });
+    }
+
+    await expect(review.getByTestId("app-publication-approve")).toHaveText("Restore version");
+    await review.getByTestId("app-publication-approve").click();
+    await hidden(review);
+    await ready(page);
+    await expect
+      .poll(async () => {
+        const [id] = await guestIds(electronApp);
+        return id
+          ? inFrame(electronApp, id, "document.querySelector('h1')?.textContent").catch(() => "")
+          : "";
+      })
+      .toBe("Registrations v1");
+
+    expect(await readFile(join(workspace.rootPath, appRoot, "frontend.js"), "utf8")).toBe(v2);
+    expect(consoleErrors).toEqual([]);
+    expect(desktop.logs.filter((entry) => entry.level === "pageerror")).toEqual([]);
+  } finally {
+    await cleanupDesktopWorkspace(desktop, workspace);
+  }
+});

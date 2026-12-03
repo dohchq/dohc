@@ -154,6 +154,14 @@ Pass `{ request: { action, ... } }` to `dohc_publish_app`:
 - **Combined app + Collection staging** (creates or migrates bound Collections and approves the local app in one review):
   1. `{ action: "stage", workspaceId, appRoot, migrations?: { "<datasetPath>": "<migration.sql>" } }` -> returns `stage.stageId` and `stage.reviewDigest`. Omit a Collection's entry from `migrations` (or omit `migrations`) for operations-only updates without schema SQL changes.
   2. `{ action: "approveStaged", workspaceId, stageId, reviewDigest }` -> applies Collection changes and activates the local app.
+- **Rolling back a local approval**:
+  1. `{ action: "listLocal", workspaceId, appRoot }` -> returns `publications` (active approval) and up to 3 earlier approved versions in `history` (newest first).
+  2. `{ action: "reviewReactivation", workspaceId, publicationId }` -> prepares the stored earlier bundle for review (re-binding Collection operations if the Collection changed without removing or changing those operations) and returns `approvalId`, `candidateDigest`. Restoring changes only the approved bundle, not the source files on disk.
+  3. `{ action: "approve", workspaceId, approvalId, candidateDigest }` -> switches this device back to the restored version.
+- **Iterating safely on a live app**:
+  - Do not use a workspace Version to iterate on an app; non-Main versions run read-only previews and refuse Collection schema or rule changes.
+  - For incremental edits, edit the app in place and rely on earlier versions in `listLocal` `history` to roll back if needed.
+  - For a side-by-side rewrite over the same Collection (for example `Money v3/` beside `Money/`), create a sibling app folder with its own `app.publish.json` pointing at the same `datasetPath`. When the new app needs different backend logic, add new Collection operations (for example `catalogGetV3`) rather than mutating operations the existing app depends on. Adding an operation changes the Collection's `operationsSha256`, so existing sibling apps still require re-approval (`dataset permissions` `boundApps` shows `needs-refresh`), but they remain re-approvable without changing their source code.
 
 ## Publishing to a share link (`dohc_publish_app`)
 

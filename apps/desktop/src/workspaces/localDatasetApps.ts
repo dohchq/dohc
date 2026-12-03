@@ -223,7 +223,12 @@ export function createLocalDatasetApps(options: {
   }
   const api = {
     current,
-    async activate(prepared: LocalAppPrepared, signal: AbortSignal, agent?: ApprovalAgent | null) {
+    async activate(
+      prepared: LocalAppPrepared,
+      signal: AbortSignal,
+      agent?: ApprovalAgent | null,
+      expectedAuthorityRevision?: number,
+    ) {
       options.assertCurrent();
       signal.throwIfAborted();
       const candidate = parseAppPublicationCandidate(prepared.candidate, APP_PUBLICATION_LIMITS);
@@ -261,7 +266,14 @@ export function createLocalDatasetApps(options: {
         return { datasetId: cap.datasetId, appId: publicationId, binding };
       });
       return options.store.activate(
-        { kind: "dataset", resourceId, publicationId, prepared, agent },
+        {
+          kind: "dataset",
+          resourceId,
+          publicationId,
+          prepared,
+          agent,
+          ...(expectedAuthorityRevision === undefined ? {} : { expectedAuthorityRevision }),
+        },
         signal,
         (existing, _displaced, commit) => {
           const retireBindings =
