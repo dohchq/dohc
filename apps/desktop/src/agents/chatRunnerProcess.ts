@@ -3,7 +3,6 @@ import {
   chmodSync,
   closeSync,
   constants,
-  existsSync,
   lstatSync,
   fchmodSync,
   mkdirSync,
@@ -12,10 +11,11 @@ import {
   writeFileSync,
   writeSync,
 } from "node:fs";
-import { readFile } from "node:fs/promises";
+import { access, readFile, realpath } from "node:fs/promises";
 import { homedir } from "node:os";
-import { delimiter, dirname, isAbsolute, join, relative, resolve, win32 } from "node:path";
+import { delimiter, dirname, isAbsolute, join, relative, resolve, sep, win32 } from "node:path";
 import { execFile, spawn, type ChildProcess, type SpawnOptions } from "node:child_process";
+import { promisify } from "node:util";
 import { killChildTreeWin32, resolveSpawnCommand } from "../process/windowsSpawn";
 import { MAX_ADMISSION_BYTES, ownerEnvironment, type WindowsProbeOwner } from "./agentProbeProcess";
 import {
@@ -325,14 +325,52 @@ function spellings(name: string): string[] {
   );
 }
 
-// The workspace folder as OpenCode's edit rules name it: relative to the Git
-// checkout it sits in, which OpenCode treats as inside the project, or "" at
-// the checkout's top or outside any checkout.
-function openCodeEditFolder(rootPath: string): string {
-  for (let folder = resolve(rootPath); ; folder = dirname(folder)) {
-    if (existsSync(join(folder, ".git")))
-      return relative(folder, resolve(rootPath)).replaceAll("\\", "/");
-    if (dirname(folder) === folder) return "";
+const execFileAsync = promisify(execFile);
+const AGENT_CHECK_TIMEOUT_MS = 15_000;
+
+// OpenCode asks Git from the closest .git entry's parent, and uses the
+// checkout Git reports as the base for its edit rules.
+async function openCodeEditFolder(rootPath: string, env: NodeJS.ProcessEnv): Promise<string> {
+  try {
+    const root = await realpath(rootPath);
+    let folder = root;
+    while (
+      !(await access(join(folder, ".git")).then(
+        () => true,
+        () => false,
+      ))
+    ) {
+      const parent = dirname(folder);
+      if (parent === folder) return "";
+      folder = parent;
+    }
+    const { command } = resolveSpawnCommand(process.platform === "win32" ? "git.exe" : "git", [], {
+      env,
+    });
+    if (process.platform === "win32" && !isAbsolute(command)) return "";
+    const revParse = (...args: string[]) =>
+      execFileAsync(command, ["-C", folder, "rev-parse", ...args], {
+        env: { ...env, DOHC_RUN_SECRET: undefined },
+        timeout: AGENT_CHECK_TIMEOUT_MS,
+        killSignal: "SIGKILL",
+        windowsHide: true,
+      });
+    const checkout = await revParse("--show-toplevel").then(
+      ({ stdout }) => stdout.replace(/[\r\n]+$/u, ""),
+      async (error: unknown) => {
+        if (!(error instanceof Error && "code" in error && typeof error.code === "number"))
+          throw error;
+        await revParse("--git-dir", "--git-common-dir");
+        return folder;
+      },
+    );
+    if (!isAbsolute(checkout)) return "";
+    const path = relative(await realpath(checkout), root);
+    return isAbsolute(path) || path === ".." || path.startsWith(`..${sep}`)
+      ? ""
+      : path.split(sep).join("/");
+  } catch {
+    return "";
   }
 }
 
@@ -344,13 +382,13 @@ function openCodeEditFolder(rootPath: string): string {
  * folder with OpenCode settings of its own (refuseOpenCodeSettings).
  * `others` names the person's own servers a reply-only run turns off.
  */
-export function openCodeRunEnvironment(
-  input: ReplyServerInput & { shell: boolean; others?: readonly string[] },
+function openCodeRunEnvironment(
+  input: ReplyServerInput & { shell: boolean; editFolder: string; others?: readonly string[] },
 ): NodeJS.ProcessEnv {
   const name = OPENCODE_RUN_NAME;
   const readOnly = input.dohcTools === "reply";
   const { command, args } = replyServer(input);
-  const folder = openCodeEditFolder(input.rootPath);
+  const folder = input.editFolder;
   const edit = {
     "*": folder ? "deny" : "allow",
     ...(folder ? { [`${folder}/*`]: "allow" } : {}),
@@ -477,8 +515,6 @@ export type CodexCheck = (
   args: string[],
   options: { cwd: string; env: NodeJS.ProcessEnv; windowsVerbatimArguments?: boolean },
 ) => Promise<string>;
-
-const CODEX_CHECK_TIMEOUT_MS = 15_000;
 
 // On Windows an npm-installed Codex runs behind cmd.exe, so a check that
 // takes too long ends the whole process tree, as stopping a run does.
@@ -676,18 +712,18 @@ export function createChatRunnerProcess(
     const shell = input.shell === true;
     const openCode = input.profile?.tool === "opencode";
     if (openCode) refuseOpenCodeSettings(input.rootPath, input.agentName);
-    let env = openCode
-      ? {
-          ...withoutRelativeOpenCodeConfig(shared),
-          ...openCodeRunEnvironment({ ...server, shell }),
-        }
-      : shared;
+    const readOnly = input.dohcTools === "reply";
+    let env = shared;
+    if (openCode) {
+      env = withoutRelativeOpenCodeConfig(shared);
+      const editFolder = readOnly ? "" : await openCodeEditFolder(input.rootPath, env);
+      env = { ...env, ...openCodeRunEnvironment({ ...server, shell, editFolder }) };
+    }
     // An npm-installed Codex starts behind cmd.exe, which can't carry double quotes.
     const codexBehindCmd =
       input.profile?.tool === "codex" &&
       resolveSpawnCommand(input.profile.executable, [], { env, platform, cwd: input.rootPath })
         .windowsVerbatimArguments === true;
-    const readOnly = input.dohcTools === "reply";
     const codexFiles =
       input.profile?.tool === "codex"
         ? options.codexConfigFiles
@@ -772,7 +808,7 @@ export function createChatRunnerProcess(
       const others = Object.keys(await openCodeServers(executable, env, input.rootPath)).filter(
         (name) => name !== OPENCODE_RUN_NAME,
       );
-      env = { ...env, ...openCodeRunEnvironment({ ...server, shell, others }) };
+      env = { ...env, ...openCodeRunEnvironment({ ...server, shell, editFolder: "", others }) };
       // An organization's settings load after dohc's and can turn a server back on.
       const on = others.length
         ? Object.entries(await openCodeServers(executable, env, input.rootPath)).find(
@@ -826,7 +862,7 @@ export function createChatRunnerProcess(
     });
     let stdout: string;
     try {
-      stdout = await (options.runCodexCheck ?? codexCheckWithTimeout(CODEX_CHECK_TIMEOUT_MS))(
+      stdout = await (options.runCodexCheck ?? codexCheckWithTimeout(AGENT_CHECK_TIMEOUT_MS))(
         check.command,
         check.args,
         {
@@ -866,7 +902,7 @@ export function createChatRunnerProcess(
     });
     let servers: unknown;
     try {
-      const stdout = await (options.runCodexCheck ?? codexCheckWithTimeout(CODEX_CHECK_TIMEOUT_MS))(
+      const stdout = await (options.runCodexCheck ?? codexCheckWithTimeout(AGENT_CHECK_TIMEOUT_MS))(
         check.command,
         check.args,
         {
