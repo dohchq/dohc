@@ -572,7 +572,6 @@ test("@dataset-collection Apply on a chat's change card gives the Collection the
       "Applied the change to Volunteers.",
     );
 
-    // A chat shows in one group at a time, so its Split right moves it to a new group.
     const second = page.getByRole("region", { name: "Editor group 2", exact: true });
     await second.getByTestId("create-editor-group-right").click();
     const third = page.getByRole("region", { name: "Editor group 3", exact: true });

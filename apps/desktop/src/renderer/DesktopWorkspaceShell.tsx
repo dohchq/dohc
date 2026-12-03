@@ -6785,7 +6785,6 @@ function WorkspaceShell(props: {
       const group = wbRef.current.editorGroups.find((candidate) => candidate.id === groupId);
       const tab = group?.tabs.find((candidate) => candidate.path === group.activeTab);
       if (!group || !tab) return;
-      // A chat or app shows in one group at a time, so splitting moves it.
       if (TAB_KINDS[parseTab(tab.path).kind].singleton) {
         moveTabIntoNewGroup(groupId, tab.path);
         return;

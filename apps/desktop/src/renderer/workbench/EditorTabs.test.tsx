@@ -1501,7 +1501,6 @@ describe("EditorTabs overlay scrollbar", () => {
     await user.click(screen.getByRole("menuitem", { name: "Split right" }));
     expect(onCreateGroupRight).toHaveBeenCalledWith("left");
 
-    // An app shows in one group at a time; its Split right moves it instead.
     rerender(group(siteTabPath("apps/trip")));
     await user.click(screen.getByTestId("tabs-overflow"));
     await user.click(screen.getByRole("menuitem", { name: "Split right" }));
