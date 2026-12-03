@@ -6,6 +6,7 @@ import {
   CircleCheck,
   CircleDashed,
   EyeOff,
+  History,
   Link as LinkIcon,
   LogIn,
   Smartphone,
@@ -59,6 +60,9 @@ type LocalPublication = Extract<
   OwnerAppPublicationResult,
   { kind: "localListed" }
 >["publications"][number];
+type LocalHistoryEntry = NonNullable<
+  Extract<OwnerAppPublicationResult, { kind: "localListed" }>["history"]
+>[number];
 type ActiveLink = RelayShareLinkRow & { selector: NonNullable<RelayShareLinkRow["selector"]> };
 
 const responses = (count: number) => `${count} ${count === 1 ? "response" : "responses"}`;
@@ -517,6 +521,7 @@ type LocalReview =
   | {
       status: "ready";
       rows: LocalPublication[];
+      history: LocalHistoryEntry[];
       approval: LocalPublication | null;
       source: Checked | null;
       staged: StagedProposal | null;
@@ -864,6 +869,7 @@ function PublicationDialog(
       if (!current) return;
       if (page.kind !== "localListed") throw new Error(checkFailed);
       const rows = page.publications.filter((row) => row.appRoot === props.appRoot);
+      const history = (page.history ?? []).filter((entry) => entry.appRoot === props.appRoot);
       const approval = rows.find((row) => row.approved) ?? null;
       // The approval is known even when its source check fails, so the dialog keeps it and treats the source as unchanged.
       // Without an approval, a failed check leaves preparation to report the problem.
@@ -895,7 +901,7 @@ function PublicationDialog(
           ? (listed.stages.find((entry) => entry.appRoot === props.appRoot) ?? null)
           : null;
       if (!current) return;
-      setLocalReview({ status: "ready", rows, approval, source, staged });
+      setLocalReview({ status: "ready", rows, history, approval, source, staged });
     })().catch((error) => {
       if (!current) return;
       setLocalReview({ status: "failed" });
@@ -1187,23 +1193,32 @@ function PublicationDialog(
         : undefined;
 
   const reviewReactivation = async (
-    publication: Publication,
+    publication: Publication | LocalHistoryEntry,
     replaces: Publication[] = [],
     note: string | null = null,
   ) => {
+    const localHistory = !("audience" in publication);
     if (
       busy ||
       responsesBusy ||
-      publication.manifestUnavailable ||
-      publication.active ||
-      !publication.linkCurrent
+      (localHistory
+        ? candidateState === "loading"
+        : publication.manifestUnavailable || publication.active || !publication.linkCurrent)
     )
       return;
     const mine = ++request.current;
+    if (localHistory) {
+      cancel(localCandidateRef.current);
+      localCandidateRef.current = null;
+      setLocalCandidate(null);
+    }
     setBusy("prepare");
     setBusyPublicationId(publication.publicationId);
     setError(null);
     setNotice(null);
+    const loadError = localHistory
+      ? "dohc could not load this earlier version."
+      : "dohc could not load this publication.";
     try {
       const result = await api.publishOwnerApp({
         action: "reviewReactivation",
@@ -1214,26 +1229,34 @@ function PublicationDialog(
         if (result.kind === "prepared") cancel(result);
         return;
       }
-      if (result.kind !== "prepared" || result.appRoot !== props.appRoot) {
+      if (
+        result.kind !== "prepared" ||
+        result.appRoot !== props.appRoot ||
+        Boolean(result.local) !== localHistory
+      ) {
         if (result.kind === "prepared") cancel(result);
-        throw new Error("dohc could not load this publication.");
+        throw new Error(loadError);
       }
       candidate.current = result;
-      const verified = verifiedPrepared(result);
-      setPrepared(verified);
+      setPrepared(verifiedPrepared(result));
       setReactivating(true);
-      setSupersedes(replaces);
-      setPreparedNote(note);
-      setPreparedForMembers(publication.audience === "workspace");
+      setSupersedes(localHistory ? [] : replaces);
+      setPreparedNote(localHistory ? null : note);
+      setPreparedForMembers(!localHistory && publication.audience === "workspace");
       setPreparedLink(
-        publication.audience === "workspace" ? MEMBERS_LABEL : `Link ${publication.grantId}`,
+        localHistory
+          ? ""
+          : publication.audience === "workspace"
+            ? MEMBERS_LABEL
+            : `Link ${publication.grantId}`,
       );
     } catch (cause) {
       if (alive.current && mine === request.current) {
         cancel(candidate.current);
         candidate.current = null;
-        setError(ipcErrorMessage(cause, "dohc could not load this publication."));
-        setPublicationsReload((value) => value + 1);
+        setError(ipcErrorMessage(cause, loadError));
+        if (localHistory) setLocalReload((value) => value + 1);
+        else setPublicationsReload((value) => value + 1);
       }
     } finally {
       if (alive.current && mine === request.current) {
@@ -1249,18 +1272,30 @@ function PublicationDialog(
     setBusy("approve");
     setError(null);
     try {
+      const localRestore = prepared.local === true;
       const result = await api.publishOwnerApp({
         action: "approve",
         workspaceId: props.workspaceId,
         approvalId: prepared.approvalId,
         candidateDigest: prepared.candidateDigest,
-        ...(!reactivating &&
+        ...(!localRestore &&
+        !reactivating &&
         !preparedForMembers &&
         prepared.capabilities.some((value) => value.kind === "dataset")
           ? { linkReads }
           : {}),
       });
       if (!alive.current || mine !== request.current) return;
+      if (localRestore) {
+        if (result.kind !== "published" || result.local !== true)
+          throw new Error("dohc could not confirm this approval.");
+        candidate.current = null;
+        setPrepared(null);
+        localChanged();
+        if (props.localApproval === "browser") await openApproved(result.publicationId);
+        if (alive.current && mine === request.current) props.onClose();
+        return;
+      }
       if (result.kind !== "published" || result.local === true)
         throw new Error("dohc could not confirm this publication.");
       candidate.current = null;
@@ -1962,6 +1997,49 @@ function PublicationDialog(
                     : setLocalReload((value) => value + 1)
                 }
               />
+              {!props.version && review && review.history.length > 0 ? (
+                <section aria-labelledby="app-history-title" data-testid="app-earlier-versions">
+                  <h3 id="app-history-title" className="m-0 mb-2 text-[13px] font-medium text-ink">
+                    Earlier versions
+                  </h3>
+                  <ul className="m-0 list-none divide-y divide-line rounded-lg border border-line bg-bg p-0">
+                    {review.history.map((entry) => (
+                      <li
+                        key={entry.publicationId}
+                        data-testid={`app-earlier-version-${entry.publicationId}`}
+                        className="flex items-center gap-2 px-3 py-2 text-[13px]"
+                      >
+                        <History size={14} aria-hidden className="shrink-0 text-muted" />
+                        <div className="min-w-0 flex-1">
+                          <p className="m-0 truncate tabular-nums text-ink">
+                            {entry.savedAtMs
+                              ? `Saved ${formatDayClock(entry.savedAtMs)}`
+                              : "Earlier version"}
+                          </p>
+                          <p
+                            className="m-0 truncate font-mono text-[12px] text-muted"
+                            title={entry.sourceRevision}
+                          >
+                            {entry.sourceRevision.slice(0, 7)}
+                          </p>
+                        </div>
+                        <SecondaryButton
+                          size="row"
+                          disabled={rowBusy}
+                          aria-busy={
+                            busy === "prepare" && busyPublicationId === entry.publicationId
+                          }
+                          onClick={() => void reviewReactivation(entry)}
+                        >
+                          {busy === "prepare" && busyPublicationId === entry.publicationId
+                            ? "Loading…"
+                            : "Review"}
+                        </SecondaryButton>
+                      </li>
+                    ))}
+                  </ul>
+                </section>
+              ) : null}
               {showLinks ? (
                 <section aria-labelledby="app-links-title">
                   <h3 id="app-links-title" className="m-0 mb-2 text-[13px] font-medium text-ink">
@@ -2132,6 +2210,66 @@ function PublicationDialog(
                   )}
                 </footer>
               </div>
+            </>
+          ) : prepared?.local ? (
+            <>
+              {status}
+              <div className="flex flex-col gap-1">
+                <h3
+                  ref={reviewHeading}
+                  tabIndex={-1}
+                  className="m-0 text-[13px] font-medium text-ink"
+                >
+                  Restore earlier version
+                </h3>
+                <p className="m-0 text-[13px] text-muted">
+                  Restores this previously approved version on this device. Files in your workspace
+                  folder do not change.
+                </p>
+              </div>
+              <AppAccessSummary
+                capabilities={prepared.capabilities}
+                approved={approval ? approvedCapabilities(approval) : null}
+                external={prepared.external ?? null}
+                approvedExternal={approval?.external ?? null}
+                onServer={synced === true}
+                failed={false}
+                onRetry={() => undefined}
+              />
+              <details className="text-[12px] text-muted">
+                <summary className="cursor-pointer">
+                  {prepared.sourcePaths.length === 1
+                    ? "1 file"
+                    : `${prepared.sourcePaths.length} files`}{" "}
+                  <span className="font-mono">{prepared.sourceRevision.slice(0, 7)}</span>
+                </summary>
+                <ul
+                  data-testid="app-publication-source-paths"
+                  className="mb-0 mt-2 max-h-40 list-none overflow-y-auto rounded-md border border-line bg-bg p-2 text-[12px] text-muted"
+                >
+                  {prepared.sourcePaths.map((path) => (
+                    <li key={path} className="break-all">
+                      {shown(path)}
+                    </li>
+                  ))}
+                </ul>
+              </details>
+              <footer className="flex justify-end gap-2">
+                <SecondaryButton disabled={!!busy || responsesBusy} onClick={back}>
+                  Back
+                </SecondaryButton>
+                <PrimaryButton
+                  data-testid="app-publication-approve"
+                  disabled={!!busy || responsesBusy}
+                  onClick={() => void approve()}
+                >
+                  {busy === "approve"
+                    ? "Restoring…"
+                    : props.localApproval === "browser"
+                      ? "Restore and open"
+                      : "Restore version"}
+                </PrimaryButton>
+              </footer>
             </>
           ) : prepared ? (
             <>

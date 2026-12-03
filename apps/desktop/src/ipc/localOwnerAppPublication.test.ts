@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { AppPublicationCandidate } from "@dohc/security-contract/app-publication";
+import { describeDatasetRevision } from "@dohc/security-contract/dataset-artifacts";
 import { prepareLocalAppPublication, readLocalAppSource } from "../workspaces/ownerAppPublication";
 import { parseAppExternalDeclaration } from "@dohc/security-contract/app-external";
 import {
@@ -11,10 +12,14 @@ import { mkdir, readdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { createTestScratch } from "../workspaces/testTemp";
 
-vi.mock("../workspaces/ownerAppPublication", () => ({
-  prepareLocalAppPublication: vi.fn(),
-  readLocalAppSource: vi.fn(),
-}));
+vi.mock("../workspaces/ownerAppPublication", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../workspaces/ownerAppPublication")>();
+  return {
+    ...actual,
+    prepareLocalAppPublication: vi.fn(),
+    readLocalAppSource: vi.fn(),
+  };
+});
 const hash = "a".repeat(64);
 const capability = {
   kind: "dataset" as const,
@@ -646,5 +651,350 @@ describe("local apps in a workspace whose Collections another computer keeps", (
     expect(await approveReview(replaced)).toBeNull();
     expect(await approveReview(second)).toMatchObject({ kind: "published", local: true });
     expect(await approveReview(third)).toMatchObject({ kind: "published", local: true });
+  });
+
+  it("lists Main history, re-binds compatible Collection updates on reviewReactivation, rejects incompatible rules and CLI external apps, and forwards expectedAuthorityRevision", async () => {
+    const historyId = "b".repeat(64);
+    const oldSourceRev = "c".repeat(64);
+    const datasetId = capability.datasetId;
+    const opId = capability.operationIds[0]!;
+    const tableId = "00000000-0000-4000-8000-000000000003";
+    const fieldId = "00000000-0000-4000-8000-000000000004";
+    const validFiles = [
+      {
+        path: "bundle.js",
+        sha256: hash,
+        byteLength: 1,
+        contentType: "text/javascript; charset=utf-8",
+      },
+    ];
+    const makeRevision = (
+      name: string,
+      operations: Array<{
+        operationId: string;
+        name: string;
+        label: string;
+        tableId: string;
+        kind: "read" | "create";
+        access: "owner" | "link";
+        readOnly: boolean;
+        fieldIds: string[];
+      }>,
+    ) =>
+      describeDatasetRevision({
+        revision: 2,
+        definition: {
+          formatVersion: 1,
+          datasetId,
+          name,
+          schemaPath: "data/schema.sql",
+          operationsPath: "data/operations.js",
+          tables: [
+            {
+              tableId,
+              name: "Orders",
+              sqlName: "orders",
+              primaryKey: "id",
+              fields: [
+                {
+                  fieldId: "00000000-0000-4000-8000-000000000005",
+                  name: "ID",
+                  sqlColumn: "id",
+                  type: "text",
+                  required: true,
+                  unique: true,
+                },
+                {
+                  fieldId,
+                  name: "Title",
+                  sqlColumn: "title",
+                  type: "text",
+                  required: true,
+                  unique: false,
+                },
+              ],
+            },
+          ],
+          operations,
+        },
+        schemaSql: "CREATE TABLE orders(id TEXT PRIMARY KEY, title TEXT NOT NULL);",
+        operationSource: "globalThis.operations = {};",
+      });
+    const rev2 = makeRevision("Orders Renamed", [
+      {
+        operationId: opId,
+        name: "list",
+        label: "List",
+        tableId,
+        kind: "read",
+        access: "owner",
+        readOnly: true,
+        fieldIds: [fieldId],
+      },
+      {
+        operationId: "00000000-0000-4000-8000-000000000009",
+        name: "listV2",
+        label: "List v2",
+        tableId,
+        kind: "read",
+        access: "owner",
+        readOnly: true,
+        fieldIds: [fieldId],
+      },
+    ]);
+    const historyEntry = {
+      publicationId: historyId,
+      appRoot: "app",
+      sourceRevision: oldSourceRev,
+      savedAtMs: 1_700_000_000_000,
+    };
+    let storedCandidate: AppPublicationCandidate = {
+      ...candidate,
+      sourceRevision: oldSourceRev,
+      files: validFiles,
+    };
+    const readHistory = vi.fn((id: string) =>
+      id === historyId
+        ? {
+            row: historyEntry,
+            prepared: { candidate: storedCandidate, files: [] },
+            rootRevision: 4,
+          }
+        : null,
+    );
+    const history = vi.fn((appRoot: string, versionId: string) =>
+      versionId === "main" && appRoot === "app" ? [historyEntry] : [],
+    );
+    const activate = vi.fn(async () => ({
+      publicationId: historyId,
+      authorityRevision: 5,
+    }));
+    const approvedArtifacts = vi.fn(async () => ({
+      revision: rev2,
+      schemaSql: "",
+      active: true,
+    }));
+    const h = harness();
+    const handler = createLocalOwnerAppPublicationHandler({
+      datasetForWorkspace: vi.fn(
+        async () =>
+          ({
+            apps: {
+              activate,
+              has: vi.fn(() => false),
+              withdraw: vi.fn(),
+              list: vi.fn(() => []),
+              history,
+              readHistory,
+            },
+          }) as unknown as Pick<LocalDatasetHost, "apps">,
+      ),
+      approvedArtifacts,
+      launchLocalDataset: h.launchLocalDataset,
+      flushCapture: h.flushCapture,
+      withAdapter: async (_workspace, work) => work(versionAdapter("feature")),
+      compile: vi.fn(),
+    });
+
+    expect(
+      await handler(
+        { action: "listLocal", workspaceId: "w", appRoot: "app", versionId: "main" },
+        "caller",
+        h.operation,
+      ),
+    ).toEqual({ kind: "localListed", publications: [], history: [historyEntry] });
+    expect(
+      await handler(
+        { action: "listLocal", workspaceId: "w", appRoot: "app", versionId: "feature" },
+        "caller",
+        h.operation,
+      ),
+    ).toEqual({ kind: "localListed", publications: [] });
+
+    expect(
+      await handler(
+        { action: "reviewReactivation", workspaceId: "w", publicationId: "9".repeat(64) },
+        "caller",
+        h.operation,
+      ),
+    ).toBeNull();
+
+    const reviewed = await handler(
+      { action: "reviewReactivation", workspaceId: "w", publicationId: historyId },
+      "caller",
+      h.operation,
+    );
+    expect(reviewed).toMatchObject({
+      kind: "prepared",
+      local: true,
+      appRoot: "app",
+      sourceRevision: oldSourceRev,
+      capabilities: [
+        {
+          kind: "dataset",
+          datasetId,
+          name: "Orders Renamed",
+          revision: 2,
+          revisionSha256: rev2.revisionSha256,
+        },
+      ],
+    });
+    if (!reviewed || reviewed.kind !== "prepared") throw new Error("expected prepared");
+    await handler(
+      {
+        action: "approve",
+        workspaceId: "w",
+        approvalId: reviewed.approvalId,
+        candidateDigest: reviewed.candidateDigest,
+      },
+      "caller",
+      h.operation,
+    );
+    expect(activate).toHaveBeenCalledWith(
+      expect.objectContaining({
+        candidate: expect.objectContaining({
+          capabilities: [
+            expect.objectContaining({ revision: 2, revisionSha256: rev2.revisionSha256 }),
+          ],
+        }),
+      }),
+      h.controller.signal,
+      null,
+      4,
+    );
+
+    approvedArtifacts.mockResolvedValueOnce({
+      revision: makeRevision("Orders", [
+        {
+          operationId: opId,
+          name: "list",
+          label: "List",
+          tableId,
+          kind: "create",
+          access: "owner",
+          readOnly: false,
+          fieldIds: [fieldId],
+        },
+      ]),
+      schemaSql: "",
+      active: true,
+    });
+    await expect(
+      handler(
+        { action: "reviewReactivation", workspaceId: "w", publicationId: historyId },
+        "caller",
+        h.operation,
+      ),
+    ).rejects.toThrow("Collection rules changed since this version was approved.");
+
+    storedCandidate = {
+      ...storedCandidate,
+      external: parseAppExternalDeclaration({
+        events: {
+          method: "GET",
+          url: "https://us.posthog.com/api/events/",
+          secret: { name: "POSTHOG_KEY", header: "Authorization", prefix: "Bearer " },
+        },
+      }),
+    };
+    await expect(
+      handler(
+        { action: "reviewReactivation", workspaceId: "w", publicationId: historyId },
+        localOwnerCliCaller("w"),
+        h.operation,
+      ),
+    ).rejects.toThrow(/outside services with a workspace secret/);
+  });
+
+  it("checks collection.yaml sha256 when restoring a document Collection app", async () => {
+    const historyId = "e".repeat(64);
+    const collection = {
+      kind: "collection-create" as const,
+      collectionPath: "app/responses",
+      schemaSha256: hash,
+      allowedFields: ["destination"],
+      requiredFields: ["destination"],
+      readFields: [],
+    };
+    let capturedSha = hash;
+    let deferredWrites: string[] = [];
+    const h = harness();
+    const handler = createLocalOwnerAppPublicationHandler({
+      datasetForWorkspace: vi.fn(
+        async () =>
+          ({
+            apps: {
+              activate: vi.fn(),
+              has: vi.fn(() => false),
+              withdraw: vi.fn(),
+              list: vi.fn(() => []),
+              history: vi.fn(() => []),
+              readHistory: vi.fn(() => ({
+                row: {
+                  publicationId: historyId,
+                  appRoot: "app",
+                  sourceRevision: hash,
+                  savedAtMs: 1_700_000_000_000,
+                },
+                prepared: {
+                  candidate: {
+                    ...candidate,
+                    files: [
+                      {
+                        path: "bundle.js",
+                        sha256: hash,
+                        byteLength: 1,
+                        contentType: "text/javascript; charset=utf-8",
+                      },
+                    ],
+                    capabilities: [collection],
+                  },
+                  files: [],
+                },
+                rootRevision: 2,
+              })),
+            },
+          }) as unknown as Pick<LocalDatasetHost, "apps">,
+      ),
+      approvedArtifacts: vi.fn(),
+      launchLocalDataset: h.launchLocalDataset,
+      flushCapture: vi.fn(async () => ({ deferredWrites })),
+      withAdapter: async (_workspace, work) =>
+        work({
+          getActiveVersion: async () => null,
+          listVersions: async () => [{ id: "main" }],
+          captureSourceMetadata: vi.fn(async () => ({
+            files: [{ path: "app/responses/collection.yaml", sha256: capturedSha }],
+          })),
+        } as never),
+      compile: vi.fn(),
+    });
+
+    expect(
+      await handler(
+        { action: "reviewReactivation", workspaceId: "w", publicationId: historyId },
+        "caller",
+        h.operation,
+      ),
+    ).toMatchObject({ kind: "prepared", local: true, capabilities: [collection] });
+
+    capturedSha = "f".repeat(64);
+    await expect(
+      handler(
+        { action: "reviewReactivation", workspaceId: "w", publicationId: historyId },
+        "caller",
+        h.operation,
+      ),
+    ).rejects.toThrow("The Collection schema changed. Prepare the app again.");
+
+    capturedSha = hash;
+    deferredWrites = ["app/responses/collection.yaml"];
+    await expect(
+      handler(
+        { action: "reviewReactivation", workspaceId: "w", publicationId: historyId },
+        "caller",
+        h.operation,
+      ),
+    ).rejects.toThrow("The Collection schema changed. Prepare the app again.");
   });
 });

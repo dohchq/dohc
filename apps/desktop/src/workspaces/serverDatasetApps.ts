@@ -403,7 +403,12 @@ export function createServerDatasetApps(options: {
       throw new Error("App access is not permitted.");
     },
     owns: () => false,
-    async activate(prepared: LocalAppPrepared, signal: AbortSignal, agent?: ApprovalAgent | null) {
+    async activate(
+      prepared: LocalAppPrepared,
+      signal: AbortSignal,
+      agent?: ApprovalAgent | null,
+      expectedAuthorityRevision?: number,
+    ) {
       options.assertCurrent();
       signal.throwIfAborted();
       const candidate = parseAppPublicationCandidate(prepared.candidate, APP_PUBLICATION_LIMITS);
@@ -415,23 +420,23 @@ export function createServerDatasetApps(options: {
       const capabilities = datasetCapabilitiesOf(candidate);
       const resourceId = capabilities.length === 1 ? capabilities[0]!.datasetId : "";
       const publicationId = localDatasetAppId(options.workspaceId, candidate);
+      if (expectedAuthorityRevision !== undefined)
+        options.store.assertRootRevision(candidate.appRoot, expectedAuthorityRevision);
       if (options.preview)
         return options.store.activate(
           { kind: "dataset", resourceId, publicationId, prepared, agent },
           signal,
           (_existing, _displaced, commit) => commit(),
         );
-      // A withdrawal of this app waits until this computer has committed the approval or given it up.
-      return approve(publicationId, candidate, signal, (approved) => {
-        if (approved.publicationId !== publicationId) throw new Error("Invalid app approval.");
-        approvals.set(publicationId, Promise.resolve(approved.authorityRevision));
-        return options.store.activate(
+      const commitLocal = () =>
+        options.store.activate(
           {
             kind: "dataset",
             resourceId,
             publicationId,
             prepared,
             agent,
+            expectedAuthorityRevision,
           },
           signal,
           (existing, displaced, commit) => {
@@ -441,6 +446,26 @@ export function createServerDatasetApps(options: {
               withdraw(displaced);
           },
         );
+      return approve(publicationId, candidate, signal, (approved) => {
+        if (approved.publicationId !== publicationId) throw new Error("Invalid app approval.");
+        try {
+          const committed = commitLocal();
+          approvals.set(publicationId, Promise.resolve(approved.authorityRevision));
+          return committed;
+        } catch (error) {
+          if (!approvedHere(publicationId))
+            withdraw({
+              kind: "dataset",
+              publicationId,
+              appRoot: candidate.appRoot,
+              resourceId,
+              authorityRevision: approved.authorityRevision,
+              candidate,
+              storageBytes: 0,
+              active: false,
+            });
+          throw error;
+        }
       });
     },
     external: (publicationId, input, signal) =>

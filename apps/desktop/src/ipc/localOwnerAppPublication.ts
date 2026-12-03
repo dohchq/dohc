@@ -12,8 +12,13 @@ import type {
   AppDatasetReference,
   DatasetRevision,
 } from "@dohc/security-contract/dataset";
-import { displayAppDatasetCapability } from "@dohc/security-contract/dataset-authorization";
 import {
+  displayAppDatasetCapability,
+  resolveAppDatasetCapability,
+} from "@dohc/security-contract/dataset-authorization";
+import { parseAppPublicationCandidate } from "@dohc/security-contract/app-publication";
+import {
+  APP_PUBLICATION_LIMITS,
   prepareLocalAppPublication,
   readLocalAppSource,
   type AppPublicationPreparationDependencies,
@@ -47,9 +52,10 @@ export function createLocalOwnerAppPublicationHandler<
     workspace: Workspace,
     signal: AbortSignal,
   ): Promise<
-    { apps: Pick<LocalDatasetHost["apps"], "activate" | "has" | "list" | "withdraw"> } & Partial<
-      Omit<LocalDatasetHost, "apps">
-    >
+    {
+      apps: Pick<LocalDatasetHost["apps"], "activate" | "has" | "list" | "withdraw"> &
+        Partial<Pick<LocalDatasetHost["apps"], "history" | "readHistory">>;
+    } & Partial<Omit<LocalDatasetHost, "apps">>
   >;
   /** The Collection's approved rules, from wherever the workspace keeps its Collections. */
   approvedArtifacts?(
@@ -121,6 +127,7 @@ export function createLocalOwnerAppPublicationHandler<
       scope: string;
       signal: AbortSignal;
       digest: string;
+      expectedAuthorityRevision?: number;
       clear(): void;
     }
   >();
@@ -167,7 +174,8 @@ export function createLocalOwnerAppPublicationHandler<
       input.action !== "approve" &&
       input.action !== "cancel" &&
       input.action !== "withdraw" &&
-      input.action !== "revokeCollection"
+      input.action !== "revokeCollection" &&
+      input.action !== "reviewReactivation"
     )
       return null;
     const current = () => {
@@ -431,7 +439,15 @@ export function createLocalOwnerAppPublicationHandler<
       entry.clear();
       const local = await deps.datasetForWorkspace(operation.workspace, operation.signal);
       current();
-      const result = await local.apps.activate(entry.prepared, operation.signal, agent);
+      const result =
+        entry.expectedAuthorityRevision === undefined
+          ? await local.apps.activate(entry.prepared, operation.signal, agent)
+          : await local.apps.activate(
+              entry.prepared,
+              operation.signal,
+              agent,
+              entry.expectedAuthorityRevision,
+            );
       current();
       return OwnerAppPublicationResult.parse({
         kind: "published",
@@ -440,16 +456,31 @@ export function createLocalOwnerAppPublicationHandler<
         local: true,
       });
     }
-    if (!isShareablePath(input.appRoot) || isSharedWithMePath(input.appRoot))
+    let storedHistory: ReturnType<NonNullable<LocalDatasetHost["apps"]["readHistory"]>> = null;
+    if (input.action === "reviewReactivation") {
+      if (deps.appSource) return null;
+      const local = await deps.datasetForWorkspace(operation.workspace, operation.signal);
+      current();
+      storedHistory = local.apps.readHistory?.(input.publicationId) ?? null;
+      if (!storedHistory) return null;
+    }
+    const appRoot = storedHistory
+      ? storedHistory.row.appRoot
+      : (input as { appRoot: string }).appRoot;
+    if (!storedHistory && (!isShareablePath(appRoot) || isSharedWithMePath(appRoot)))
       throw new Error("Choose an app in your workspace.");
-    const versionId = await resolveVersion(input.versionId);
+    const versionId = storedHistory
+      ? "main"
+      : await resolveVersion((input as { versionId?: string }).versionId);
     current();
     if (input.action === "listLocal") {
       const local = await deps.datasetForWorkspace(operation.workspace, operation.signal);
       current();
+      const history = deps.appSource ? [] : (local.apps.history?.(appRoot, versionId) ?? []);
       return OwnerAppPublicationResult.parse({
         kind: "localListed",
-        publications: local.apps.list(input.appRoot, versionId),
+        publications: local.apps.list(appRoot, versionId),
+        ...(history.length ? { history } : {}),
       });
     }
     if (input.action === "checkLocal") {
@@ -471,61 +502,127 @@ export function createLocalOwnerAppPublicationHandler<
         throw new Error("dohc could not read this app's source. Restart dohc and try again.");
       return OwnerAppPublicationResult.parse({
         kind: "localChecked",
-        appRoot: input.appRoot,
+        appRoot,
         ...source,
       });
     }
     if (preparing.has(callerKey))
       throw new Error("This caller is already preparing an app. Wait for it to finish.");
-    pruneCallerPending(callerKey, workspaceId, input.appRoot, versionId);
+    pruneCallerPending(callerKey, workspaceId, appRoot, versionId);
     if (pending.size + preparing.size >= 8)
       throw new Error("Too many apps await approval. Cancel another preparation and try again.");
     preparing.add(callerKey);
     try {
-      const capture = await deps.flushCapture(operation.workspace);
-      current();
       const datasets = new Map<string, { revision: DatasetRevision; schemaSql: string }>();
-      const prepared = await deps.withAdapter(operation.workspace, (adapter) =>
-        prepareLocalAppPublication(
-          { ...input, versionId },
-          {
-            adapter: appSource(adapter),
-            datasetAdapter: adapter,
-            signal: operation.signal,
-            assertCurrent: current,
-            compile: deps.compile,
-            deferredWrites: capture.deferredWrites,
-            ...(deps.datasetCapability
-              ? {
-                  resolveDatasetCapability: (reference, datasetId, alias) =>
-                    deps.datasetCapability!(
-                      operation.workspace,
-                      reference,
-                      datasetId,
-                      alias,
-                      operation.signal,
-                    ),
-                }
-              : {}),
-            resolveDatasetRevision: async (binding) => {
-              if (!deps.approvedArtifacts)
-                throw new Error(
-                  "This app's Collection is unavailable. Open the Collection and try again.",
-                );
-              const approved = await deps.approvedArtifacts(
-                operation.workspace,
-                binding.datasetId,
-                operation.signal,
+      const loadApprovedDataset = async (datasetId: string) => {
+        if (!deps.approvedArtifacts)
+          throw new Error(
+            "This app's Collection is unavailable. Open the Collection and try again.",
+          );
+        const approved = await deps.approvedArtifacts(
+          operation.workspace,
+          datasetId,
+          operation.signal,
+        );
+        current();
+        if (!approved.active) throw new Error("This Collection is unavailable on this device.");
+        datasets.set(datasetId, approved);
+        return approved.revision;
+      };
+      const expectedAuthorityRevision = storedHistory?.rootRevision;
+      const rebindHistory = async (
+        stored: NonNullable<typeof storedHistory>,
+      ): Promise<Prepared> => {
+        const capabilities: Prepared["candidate"]["capabilities"] = [];
+        for (const cap of stored.prepared.candidate.capabilities) {
+          if (cap.kind === "dataset") {
+            const revision = await loadApprovedDataset(cap.datasetId);
+            const changedError =
+              "Collection rules changed since this version was approved. Prepare the app from its current source instead.";
+            let rebound: AppDatasetCapability;
+            try {
+              const { operations: _, name: _name, ...binding } = cap;
+              rebound = resolveAppDatasetCapability(
+                {
+                  ...binding,
+                  revision: revision.revision,
+                  revisionSha256: revision.revisionSha256,
+                },
+                revision,
               );
-              current();
-              if (!approved.active)
-                throw new Error("This Collection is unavailable on this device.");
-              datasets.set(binding.datasetId, approved);
-              return approved.revision;
-            },
-          },
-        ),
-      );
+            } catch {
+              throw new Error(changedError);
+            }
+            if (
+              !cap.operations.every((prior) =>
+                rebound.operations.some(
+                  (next) =>
+                    next.operationId === prior.operationId &&
+                    next.name === prior.name &&
+                    next.readOnly === prior.readOnly,
+                ),
+              )
+            )
+              throw new Error(changedError);
+            capabilities.push(rebound);
+          } else {
+            const schemaPath = `${cap.collectionPath}/collection.yaml`;
+            const capture = await deps.flushCapture(operation.workspace);
+            current();
+            const meta = capture.deferredWrites.includes(schemaPath)
+              ? null
+              : await deps
+                  .withAdapter(operation.workspace, (adapter) =>
+                    adapter.captureSourceMetadata({
+                      workspaceId,
+                      versionId: "main",
+                      paths: [schemaPath],
+                      bounds: { maxInputFiles: 1, maxInputBytes: 64 * 1024 },
+                      signal: operation.signal,
+                    }),
+                  )
+                  .catch(() => (current(), null));
+            if (meta?.files[0]?.sha256 !== cap.schemaSha256)
+              throw new Error("The Collection schema changed. Prepare the app again.");
+            capabilities.push(cap);
+          }
+        }
+        const candidate = parseAppPublicationCandidate(
+          { ...stored.prepared.candidate, capabilities },
+          APP_PUBLICATION_LIMITS,
+        );
+        return { candidate, files: stored.prepared.files, likelySecrets: [] };
+      };
+      const capture = storedHistory ? null : await deps.flushCapture(operation.workspace);
+      if (capture) current();
+      const prepared = storedHistory
+        ? await rebindHistory(storedHistory)
+        : await deps.withAdapter(operation.workspace, (adapter) =>
+            prepareLocalAppPublication(
+              { ...(input as Extract<typeof input, { action: "prepareLocal" }>), versionId },
+              {
+                adapter: appSource(adapter),
+                datasetAdapter: adapter,
+                signal: operation.signal,
+                assertCurrent: current,
+                compile: deps.compile,
+                deferredWrites: capture!.deferredWrites,
+                ...(deps.datasetCapability
+                  ? {
+                      resolveDatasetCapability: (reference, datasetId, alias) =>
+                        deps.datasetCapability!(
+                          operation.workspace,
+                          reference,
+                          datasetId,
+                          alias,
+                          operation.signal,
+                        ),
+                    }
+                  : {}),
+                resolveDatasetRevision: (binding) => loadApprovedDataset(binding.datasetId),
+              },
+            ),
+          );
       current();
       if (!prepared)
         throw new Error("dohc could not capture this app. Restart dohc and try again.");
@@ -550,10 +647,10 @@ export function createLocalOwnerAppPublicationHandler<
         scope: operation.scope ?? callerKey,
         signal: operation.signal,
         digest,
+        expectedAuthorityRevision,
         clear,
       });
       operation.signal.addEventListener("abort", clear, { once: true });
-      // The digest binds the candidate. Review app also gets what each operation does, from the revision the candidate names.
       const shown = candidate.capabilities.map((capability) => {
         const dataset =
           capability.kind === "dataset" ? datasets.get(capability.datasetId) : undefined;

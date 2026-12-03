@@ -1861,6 +1861,7 @@ export async function createLocalDatasetHost(options: LocalDatasetHostOptions) {
       transaction,
       charge: (kind, resourceId, bytes) =>
         charge(kind === "dataset" && resourceId ? resourceId : null, bytes),
+      maxHistoryBytes: Math.min(64 * 1024 * 1024, Math.floor(maxStoredBytes / 8)),
     });
     const appsOver = (store: LocalAppStore, preview: boolean) => {
       const collections = createLocalCollectionApps({

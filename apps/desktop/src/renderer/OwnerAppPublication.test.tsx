@@ -2891,3 +2891,202 @@ describe("appLinkUrl and Copy app link", () => {
     }
   });
 });
+
+describe("Earlier versions rollback on this device", () => {
+  const prevId = "e".repeat(64);
+  const prevRev = "f".repeat(64);
+  const activeRev = "b".repeat(64);
+  const editedRev = "9".repeat(64);
+  const restoreApprovalId = "11111111-1111-4111-8111-111111111111";
+  const restoreDigest = "d".repeat(64);
+
+  it("disables Review while current source prepares, cancels stale local candidate, restores after review, and shows errors in place", async () => {
+    const user = userEvent.setup();
+    vi.stubGlobal("dohcDesktop", api);
+    const pendingPrepare = deferred<OwnerAppPublicationResult>();
+    const calls: OwnerAppPublicationRequest[] = [];
+    let failReactivation = false;
+    api.publishOwnerApp.mockImplementation(async (request) => {
+      calls.push(request);
+      if (request.action === "listLocal") {
+        return {
+          kind: "localListed",
+          publications: [
+            {
+              publicationId: published.publicationId,
+              authorityRevision: 2,
+              appRoot: "trip",
+              sourceRevision: activeRev,
+              approved: true,
+              active: true,
+              versionId: "main",
+            },
+          ],
+          history: [
+            {
+              publicationId: prevId,
+              appRoot: "trip",
+              sourceRevision: prevRev,
+              savedAtMs: 1_790_000_000_000,
+            },
+          ],
+        };
+      }
+      if (request.action === "checkLocal") {
+        return {
+          kind: "localChecked",
+          appRoot: "trip",
+          sourceRevision: editedRev,
+          sourcePaths: ["trip/main.tsx"],
+        };
+      }
+      if (request.action === "listStaged") return { kind: "stagedListed", stages: [] };
+      if (request.action === "prepareLocal") return pendingPrepare.promise;
+      if (request.action === "reviewReactivation") {
+        if (failReactivation)
+          throw new Error(
+            "Collection rules changed since this version was approved. Prepare the app from its current source instead.",
+          );
+        return {
+          ...prepared,
+          approvalId: restoreApprovalId,
+          candidateDigest: restoreDigest,
+          sourceRevision: prevRev,
+          capabilities: [datasetCapability],
+          local: true,
+        };
+      }
+      if (request.action === "approve") {
+        return { kind: "published", publicationId: prevId, authorityRevision: 3, local: true };
+      }
+      return answer(request);
+    });
+    const onLocalChange = vi.fn();
+    const onClose = vi.fn();
+    try {
+      render(
+        <OwnerAppReviewDialog
+          workspaceId="ws-trip"
+          appRoot="trip"
+          localApproval="tab"
+          visible
+          onLocalChange={onLocalChange}
+          onClose={onClose}
+          onReopen={() => undefined}
+        />,
+      );
+
+      const historySection = await screen.findByTestId("app-earlier-versions");
+      expect(historySection.textContent).toContain(`Saved ${formatDayClock(1_790_000_000_000)}`);
+      expect(historySection.textContent).toContain(prevRev.slice(0, 7));
+
+      const reviewBtn = within(historySection).getByRole<HTMLButtonElement>("button", {
+        name: "Review",
+      });
+      await waitFor(() => expect(reviewBtn.disabled).toBe(true));
+
+      await act(async () =>
+        pendingPrepare.resolve({
+          ...prepared,
+          sourceRevision: editedRev,
+          local: true,
+        }),
+      );
+      await waitFor(() => expect(reviewBtn.disabled).toBe(false));
+
+      failReactivation = true;
+      await user.click(reviewBtn);
+      expect((await screen.findByRole("alert")).textContent).toContain(
+        "Collection rules changed since this version was approved.",
+      );
+      expect(
+        calls.some((req) => req.action === "cancel" && req.approvalId === prepared.approvalId),
+      ).toBe(true);
+
+      failReactivation = false;
+      const retryBtn = within(await screen.findByTestId("app-earlier-versions")).getByRole(
+        "button",
+        { name: "Review" },
+      );
+      await user.click(retryBtn);
+      expect(await screen.findByText("Restore earlier version")).toBeTruthy();
+      expect(screen.getByText(/Files in your workspace folder do not change\./)).toBeTruthy();
+
+      await user.click(screen.getByRole("button", { name: "Back" }));
+      expect(
+        calls.some((req) => req.action === "cancel" && req.approvalId === restoreApprovalId),
+      ).toBe(true);
+
+      const secondReviewBtn = within(await screen.findByTestId("app-earlier-versions")).getByRole(
+        "button",
+        { name: "Review" },
+      );
+      await user.click(secondReviewBtn);
+      await screen.findByText("Restore earlier version");
+      await user.click(screen.getByTestId("app-publication-approve"));
+
+      await waitFor(() =>
+        expect(calls).toContainEqual({
+          action: "approve",
+          workspaceId: "ws-trip",
+          approvalId: restoreApprovalId,
+          candidateDigest: restoreDigest,
+        }),
+      );
+      expect(onLocalChange).toHaveBeenCalled();
+      expect(onClose).toHaveBeenCalled();
+    } finally {
+      cleanup();
+      vi.unstubAllGlobals();
+      api.publishOwnerApp.mockImplementation(answer);
+    }
+  });
+
+  it("hides Earlier versions on non-Main workspace versions", async () => {
+    vi.stubGlobal("dohcDesktop", api);
+    api.publishOwnerApp.mockImplementation(async (request) => {
+      if (request.action === "listLocal") {
+        return {
+          kind: "localListed",
+          publications: [],
+          history: [
+            {
+              publicationId: prevId,
+              appRoot: "trip",
+              sourceRevision: prevRev,
+              savedAtMs: 1_790_000_000_000,
+            },
+          ],
+        };
+      }
+      if (request.action === "checkLocal") {
+        return {
+          kind: "localChecked",
+          appRoot: "trip",
+          sourceRevision: activeRev,
+          sourcePaths: ["trip/main.tsx"],
+        };
+      }
+      return answer(request);
+    });
+    try {
+      render(
+        <OwnerAppReviewDialog
+          workspaceId="ws-trip"
+          appRoot="trip"
+          version={{ id: "feature", name: "Feature" }}
+          localApproval="tab"
+          visible
+          onClose={() => undefined}
+          onReopen={() => undefined}
+        />,
+      );
+      await screen.findByTestId("app-publication-dialog");
+      expect(screen.queryByTestId("app-earlier-versions")).toBeNull();
+    } finally {
+      cleanup();
+      vi.unstubAllGlobals();
+      api.publishOwnerApp.mockImplementation(answer);
+    }
+  });
+});

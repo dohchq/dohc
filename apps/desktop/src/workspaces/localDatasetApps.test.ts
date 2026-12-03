@@ -1697,4 +1697,235 @@ describe("local app write attribution", () => {
     expect(restoredFile.file.sha256).toBe(expectedSha);
     expect(hash(Buffer.from(restoredFile.bytesBase64, "base64"))).toBe(expectedSha);
   });
+
+  it("archives up to three replaced or withdrawn Main versions, restores across kinds, keeps budget exact, and cleans up on Collection delete", async () => {
+    const f = await fixture();
+    const signal = new AbortController().signal;
+    const assertBudgetExact = () => {
+      const db = new DatabaseSync(join(f.workspaceRoot, ".dohc/local/datasets/state.sqlite"));
+      try {
+        const budget = Number(
+          db.prepare("SELECT bytes FROM local_dataset_budget WHERE singleton=1").get()!.bytes,
+        );
+        const tracked = Number(
+          db
+            .prepare(
+              "SELECT coalesce(sum(bytes),0)+(SELECT bytes FROM local_collection_app_usage) AS bytes FROM local_dataset_usage",
+            )
+            .get()!.bytes,
+        );
+        expect(budget).toBe(tracked);
+        return {
+          budget,
+          historyCount: Number(db.prepare("SELECT count(*) AS c FROM local_app_history").get()!.c),
+        };
+      } finally {
+        db.close();
+      }
+    };
+    const prepareVersion = async (tag: string, unconnected = false, versionId = "main") => {
+      if (unconnected) {
+        f.files.set(
+          "app/app.publish.json",
+          JSON.stringify({ entryPath: "index.js", inputs: ["index.js"], packageMap: {} }),
+        );
+        f.files.set("app/index.js", `document.body.textContent = ${JSON.stringify(tag)};`);
+      } else {
+        await f.prepareApp("app", [id(6), id(7)], [id(4), id(5)], versionId);
+        const current = f.files.get("app/frontend.js") ?? "";
+        f.files.set("app/frontend.js", `${current}\ndocument.title = ${JSON.stringify(tag)};`);
+      }
+      return prepareLocalAppPublication(
+        { workspaceId: "w", appRoot: "app", versionId },
+        {
+          deferredWrites: [],
+          adapter: sourceAdapter(f.files),
+          compile: compileClosedApp,
+          signal,
+          assertCurrent() {},
+          async resolveDatasetRevision(binding) {
+            return f.host.approvedArtifacts(binding.datasetId).revision;
+          },
+        },
+      );
+    };
+
+    const v1 = f.published;
+    const v2 = await f.host.apps.activate(await prepareVersion("v2"), signal);
+    const v3 = await f.host.apps.activate(await prepareVersion("v3"), signal);
+    const v4 = await f.host.apps.activate(await prepareVersion("v4"), signal);
+    const v5 = await f.host.apps.activate(await prepareVersion("v5"), signal);
+
+    expect(f.host.apps.history("app", "main").map((h) => h.publicationId)).toEqual([
+      v4.publicationId,
+      v3.publicationId,
+      v2.publicationId,
+    ]);
+    expect(f.host.apps.history("app", "feature")).toEqual([]);
+    expect(() => f.host.apps.readHistory(v5.publicationId)).toThrow(/already approved/);
+    expect(f.host.apps.readHistory("0".repeat(64))).toBeNull();
+    expect(f.host.apps.readHistory(v1.publicationId)).toBeNull();
+    expect(assertBudgetExact().historyCount).toBe(3);
+
+    const preview = await f.host.apps.activate(
+      await prepareVersion("preview-1", false, "feature"),
+      signal,
+    );
+    await f.host.apps.withdraw(preview.publicationId, preview.authorityRevision);
+    expect(f.host.apps.history("app", "main").map((h) => h.publicationId)).toEqual([
+      v4.publicationId,
+      v3.publicationId,
+      v2.publicationId,
+    ]);
+
+    const storedV3 = f.host.apps.readHistory(v3.publicationId)!;
+    expect(storedV3.row.publicationId).toBe(v3.publicationId);
+    await expect(
+      f.host.apps.activate(storedV3.prepared, signal, null, storedV3.rootRevision - 1),
+    ).rejects.toThrow("This app approval changed. Prepare the app again.");
+
+    const restoredV3 = await f.host.apps.activate(
+      storedV3.prepared,
+      signal,
+      null,
+      storedV3.rootRevision,
+    );
+    expect(restoredV3.publicationId).toBe(v3.publicationId);
+    expect(f.host.apps.history("app", "main").map((h) => h.publicationId)).toEqual([
+      v5.publicationId,
+      v4.publicationId,
+      v2.publicationId,
+    ]);
+    expect(
+      await f.host.apps.request(restoredV3.publicationId, "invoke", {
+        authorityRevision: restoredV3.authorityRevision,
+        operation: "submit",
+        idempotencyKey: "after-restore-1",
+        input: { values: { [id(4)]: "Restored" } },
+      }),
+    ).toMatchObject({ replayed: false });
+
+    await f.host.apps.withdraw(restoredV3.publicationId, restoredV3.authorityRevision);
+    expect(f.host.apps.history("app", "main").map((h) => h.publicationId)).toEqual([
+      v3.publicationId,
+      v5.publicationId,
+      v4.publicationId,
+    ]);
+
+    const unconnected = await f.host.apps.activate(await prepareVersion("plain", true), signal);
+    const reStoredV3 = f.host.apps.readHistory(v3.publicationId)!;
+    const backToDataset = await f.host.apps.activate(
+      reStoredV3.prepared,
+      signal,
+      null,
+      reStoredV3.rootRevision,
+    );
+    expect(f.host.apps.history("app", "main")[0]?.publicationId).toBe(unconnected.publicationId);
+    expect(
+      await f.host.apps.request(backToDataset.publicationId, "invoke", {
+        authorityRevision: backToDataset.authorityRevision,
+        operation: "submit",
+        idempotencyKey: "after-cross-kind-restore",
+        input: { values: { [id(4)]: "BackAgain" } },
+      }),
+    ).toMatchObject({ replayed: false });
+    assertBudgetExact();
+
+    const db = new DatabaseSync(join(f.workspaceRoot, ".dohc/local/datasets/state.sqlite"));
+    try {
+      db.prepare("UPDATE local_app_history_artifacts SET content=X'00' WHERE publication_id=?").run(
+        v5.publicationId,
+      );
+    } finally {
+      db.close();
+    }
+    expect(() => f.host.apps.readHistory(v5.publicationId)).toThrow(
+      "App bundle integrity check failed.",
+    );
+
+    await f.host.archive({ datasetId: id(1) });
+    const deletion = await f.host.deletePreview({ datasetId: id(1) });
+    await f.host.deleteDataset({
+      datasetId: id(1),
+      expected: deletion.cursor,
+      reviewToken: deletion.reviewToken,
+      acknowledge: true,
+    });
+    expect(f.host.apps.history("app", "main").map((h) => h.publicationId)).toEqual([
+      unconnected.publicationId,
+    ]);
+    assertBudgetExact();
+  });
+
+  it("evicts oldest history globally under a tight cap and skips archiving without breaking approval when workspace budget is full", async () => {
+    const workspaceRoot = await mkdtemp(join(tmpdir(), "dohc-history-cap-"));
+    roots.push(workspaceRoot);
+    await openedLocalState({ workspaceId: "w", rootPath: workspaceRoot });
+    const host = await createLocalDatasetHost({
+      holder: unguardedCollections,
+      localPersonId: () => "person-local",
+      workspaceId: "w",
+      workspaceRoot,
+      maxStoredBytes: 40_000,
+      compile: compileFixture,
+    });
+    hosts.push(host);
+    const signal = new AbortController().signal;
+    const files = new Map<string, string>();
+    const makePlain = async (appRoot: string, payload: string) => {
+      files.set(
+        `${appRoot}/app.publish.json`,
+        JSON.stringify({ entryPath: "index.js", inputs: ["index.js"], packageMap: {} }),
+      );
+      files.set(`${appRoot}/index.js`, `window.__payload = ${JSON.stringify(payload)};`);
+      return prepareLocalAppPublication(
+        { workspaceId: "w", appRoot, versionId: "main" },
+        {
+          deferredWrites: [],
+          adapter: sourceAdapter(files),
+          compile: compileClosedApp,
+          signal,
+          assertCurrent() {},
+          resolveDatasetRevision: async () => {
+            throw new Error("unused");
+          },
+        },
+      );
+    };
+
+    const a1 = await host.apps.activate(await makePlain("app-a", "a".repeat(200)), signal);
+    await host.apps.activate(await makePlain("app-a", "a".repeat(220)), signal);
+    expect(host.apps.history("app-a", "main").map((h) => h.publicationId)).toEqual([
+      a1.publicationId,
+    ]);
+
+    const b1 = await host.apps.activate(await makePlain("app-b", "b".repeat(1500)), signal);
+    await host.apps.activate(await makePlain("app-b", "c".repeat(1500)), signal);
+    expect(host.apps.history("app-b", "main").map((h) => h.publicationId)).toEqual([
+      b1.publicationId,
+    ]);
+    expect(host.apps.history("app-a", "main")).toEqual([]);
+
+    const huge = await host.apps.activate(await makePlain("app-c", "x".repeat(8000)), signal);
+    const huge2 = await host.apps.activate(await makePlain("app-c", "y".repeat(8000)), signal);
+    expect(huge2.publicationId).not.toBe(huge.publicationId);
+    expect(host.apps.history("app-c", "main")).toEqual([]);
+
+    const db = new DatabaseSync(join(workspaceRoot, ".dohc/local/datasets/state.sqlite"));
+    try {
+      const budget = Number(
+        db.prepare("SELECT bytes FROM local_dataset_budget WHERE singleton=1").get()!.bytes,
+      );
+      const tracked = Number(
+        db
+          .prepare(
+            "SELECT coalesce(sum(bytes),0)+(SELECT bytes FROM local_collection_app_usage) AS bytes FROM local_dataset_usage",
+          )
+          .get()!.bytes,
+      );
+      expect(budget).toBe(tracked);
+    } finally {
+      db.close();
+    }
+  });
 });

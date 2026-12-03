@@ -71,11 +71,21 @@ export function createLocalPreviewStore(assertCurrent: () => void): LocalAppStor
   return {
     row,
     held,
+    assertRootRevision(appRoot: string, expectedRevision: number) {
+      assertCurrent();
+      const matched = [...roots.entries()].some(
+        ([key, value]) => JSON.parse(key)[0] === appRoot && value.revision === expectedRevision,
+      );
+      if (!matched && expectedRevision !== 0)
+        throw new Error("This app approval changed. Prepare the app again.");
+    },
     has: (publicationId: string) => rows.has(publicationId),
     list(appRoot: string) {
       assertCurrent();
       return [...rows.values()].filter((value) => value.appRoot === appRoot);
     },
+    history: () => [],
+    readHistory: () => null,
     heldRow(publicationId: string) {
       const value = rows.get(publicationId);
       return value && held(value) ? value : null;
@@ -87,6 +97,7 @@ export function createLocalPreviewStore(assertCurrent: () => void): LocalAppStor
         publicationId: string;
         prepared: LocalAppPrepared;
         agent?: ApprovalAgent | null;
+        expectedAuthorityRevision?: number;
       },
       signal: AbortSignal,
       bind: (

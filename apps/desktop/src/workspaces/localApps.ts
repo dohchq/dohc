@@ -97,7 +97,12 @@ export function createLocalApps(
   };
   return {
     ...backend,
-    async activate(prepared: LocalAppPrepared, signal: AbortSignal, agent?: ApprovalAgent | null) {
+    async activate(
+      prepared: LocalAppPrepared,
+      signal: AbortSignal,
+      agent?: ApprovalAgent | null,
+      expectedAuthorityRevision?: number,
+    ) {
       const candidate = parseAppPublicationCandidate(prepared.candidate, APP_PUBLICATION_LIMITS);
       const blocked = candidate.external
         ? external
@@ -117,14 +122,17 @@ export function createLocalApps(
       await collection.settleRoot(candidate.appRoot);
       const declared = candidate.capabilities[0];
       const result = !declared
-        ? unconnected.activate(prepared, signal, agent, displace)
+        ? unconnected.activate(prepared, signal, agent, displace, expectedAuthorityRevision)
         : declared.kind !== "collection-create"
-          ? await dataset.activate(prepared, signal, agent)
-          : await collection.activate(prepared, signal, agent, displace);
+          ? await dataset.activate(prepared, signal, agent, expectedAuthorityRevision)
+          : await collection.activate(prepared, signal, agent, displace, expectedAuthorityRevision);
       onPublicationChanged?.();
       return result;
     },
     has: (publicationId: string) => store.has(publicationId),
+    history: (appRoot: string, versionId: string) =>
+      versionId === "main" ? store.history(appRoot) : [],
+    readHistory: (publicationId: string) => store.readHistory(publicationId),
     verificationPublication(publicationId: string) {
       kind(publicationId);
       return store.verificationPublication(publicationId);
@@ -182,9 +190,16 @@ export function routeLocalApps(main: LocalApps, preview: LocalApps): LocalApps {
     subscribeDatasetChanges: (id, revision, onWake) =>
       of(id).subscribeDatasetChanges?.(id, revision, onWake) ?? (() => {}),
     ...(main.localBudget ? { localBudget: main.localBudget } : {}),
-    activate: (prepared, signal, agent) =>
-      (prepared.candidate.versionId === "main" ? main : preview).activate(prepared, signal, agent),
+    activate: (prepared, signal, agent, expectedAuthorityRevision) =>
+      (prepared.candidate.versionId === "main" ? main : preview).activate(
+        prepared,
+        signal,
+        agent,
+        expectedAuthorityRevision,
+      ),
     has: (id) => main.has(id) || preview.has(id),
+    history: (appRoot, versionId) => (versionId === "main" ? main.history(appRoot, versionId) : []),
+    readHistory: (id) => main.readHistory(id),
     verificationPublication: (id) => of(id).verificationPublication(id),
     heldDatasetApp: (id) => main.heldDatasetApp(id),
     list: (appRoot, versionId) => (versionId === "main" ? main : preview).list(appRoot, versionId),

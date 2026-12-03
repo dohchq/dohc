@@ -80,6 +80,14 @@ const localPublication = {
   versionId: id,
   external: externalOperations,
 };
+const LocalPublicationHistory = z
+  .object({
+    publicationId: hash,
+    appRoot: z.string().min(1).max(1024),
+    sourceRevision: hash,
+    savedAtMs: z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER),
+  })
+  .strict();
 const LocalPublication = z.union([
   z.object({ ...localPublication, datasetCapability: OwnerAppDatasetCapability }).strict(),
   z
@@ -636,7 +644,11 @@ export const OwnerAppPublicationResult = z.discriminatedUnion("kind", [
     })
     .strict(),
   z
-    .object({ kind: z.literal("localListed"), publications: z.array(LocalPublication).max(64) })
+    .object({
+      kind: z.literal("localListed"),
+      publications: z.array(LocalPublication).max(64),
+      history: z.array(LocalPublicationHistory).max(16).optional(),
+    })
     .strict(),
   z
     .object({

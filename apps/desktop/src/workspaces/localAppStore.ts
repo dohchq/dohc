@@ -37,6 +37,25 @@ export interface LocalAppRow {
   storageBytes: number;
   active: boolean;
 }
+export interface LocalAppHistoryEntry {
+  publicationId: string;
+  appRoot: string;
+  sourceRevision: string;
+  savedAtMs: number;
+}
+export interface LocalAppStoredHistory {
+  row: LocalAppHistoryEntry;
+  prepared: LocalAppPrepared;
+  rootRevision: number;
+}
+type HistoryRow = {
+  publication_id: string;
+  app_root: string;
+  kind: string;
+  candidate: string;
+  storage_bytes: number;
+  saved_at_ms: number;
+};
 type StoredRow = {
   publication_id: string;
   app_root: string;
@@ -48,6 +67,8 @@ type StoredRow = {
 };
 type Root = { revision: number; active_kind: string | null; active_publication_id: string | null };
 const hash = (value: Uint8Array) => createHash("sha256").update(value).digest("hex");
+export const MAX_LOCAL_APP_HISTORY_PER_ROOT = 3;
+const DEFAULT_MAX_HISTORY_BYTES = 64 * 1024 * 1024;
 
 /** Stores app authority and bundles in the workspace's existing authority transaction. */
 export function createLocalAppStore(options: {
@@ -56,8 +77,13 @@ export function createLocalAppStore(options: {
   assertCurrent(): void;
   transaction<T>(work: () => T): T;
   charge(kind: LocalAppKind, resourceId: string, bytes: number): void;
+  maxHistoryBytes?: number;
+  now?(): number;
 }) {
   const { db } = options;
+  const maxHistoryBytes = options.maxHistoryBytes ?? DEFAULT_MAX_HISTORY_BYTES;
+  const now = options.now ?? Date.now;
+  let historySavepoint = 0;
   const source = (kind: LocalAppKind) => {
     const value = options.sources.find((value) => value.kind === kind);
     if (!value) throw new Error("Invalid app approval.");
@@ -121,6 +147,11 @@ export function createLocalAppStore(options: {
     );
     db.exec(
       "CREATE TABLE IF NOT EXISTS local_app_approval_provenance(publication_id TEXT PRIMARY KEY,provenance TEXT NOT NULL) STRICT",
+    );
+    db.exec(
+      "CREATE TABLE IF NOT EXISTS local_app_history(publication_id TEXT PRIMARY KEY,app_root TEXT NOT NULL,kind TEXT NOT NULL,resource_id TEXT NOT NULL,candidate TEXT NOT NULL,storage_bytes INTEGER NOT NULL,saved_at_ms INTEGER NOT NULL) STRICT;" +
+        "CREATE INDEX IF NOT EXISTS idx_local_app_history_root ON local_app_history(app_root,saved_at_ms DESC);" +
+        "CREATE TABLE IF NOT EXISTS local_app_history_artifacts(publication_id TEXT NOT NULL REFERENCES local_app_history(publication_id) ON DELETE CASCADE,path TEXT NOT NULL,content BLOB NOT NULL,PRIMARY KEY(publication_id,path)) STRICT",
     );
     for (const storage of options.sources) storage.ensureSchema();
     for (const storage of options.sources) {
@@ -225,14 +256,10 @@ export function createLocalAppStore(options: {
       authority.revision === value.authorityRevision
     );
   }
-  function readPublication(publicationId: string) {
-    const checked = row(publicationId),
-      storage = source(checked.kind);
-    const files = checked.candidate.files.map((metadata) => {
+  function readArtifacts(table: string, publicationId: string, candidate: AppPublicationCandidate) {
+    return candidate.files.map((metadata) => {
       const stored = db
-        .prepare(
-          "SELECT content FROM " + storage.artifactTable + " WHERE publication_id=? AND path=?",
-        )
+        .prepare("SELECT content FROM " + table + " WHERE publication_id=? AND path=?")
         .get(publicationId, metadata.path);
       if (
         !stored ||
@@ -243,6 +270,105 @@ export function createLocalAppStore(options: {
         throw new Error("App bundle integrity check failed.");
       return { ...metadata, bytes: Uint8Array.from(stored.content) };
     });
+  }
+  function snapshotArtifacts(value: LocalAppRow | null) {
+    if (!value || value.candidate.versionId !== "main") return null;
+    try {
+      return readArtifacts(source(value.kind).artifactTable, value.publicationId, value.candidate);
+    } catch {
+      return null;
+    }
+  }
+  function dropHistory(where: string, ...values: (string | number)[]) {
+    const removed = db
+      .prepare(`SELECT publication_id,storage_bytes FROM local_app_history WHERE ${where}`)
+      .all(...values) as Pick<HistoryRow, "publication_id" | "storage_bytes">[];
+    let bytes = 0;
+    for (const entry of removed) {
+      db.prepare("DELETE FROM local_app_history_artifacts WHERE publication_id=?").run(
+        entry.publication_id,
+      );
+      db.prepare("DELETE FROM local_app_history WHERE publication_id=?").run(entry.publication_id);
+      bytes += entry.storage_bytes;
+    }
+    if (bytes) options.charge("unconnected", "", -bytes);
+    return removed.length > 0;
+  }
+  const dropOldestHistory = () =>
+    dropHistory(
+      "publication_id=(SELECT publication_id FROM local_app_history ORDER BY saved_at_ms ASC, rowid ASC LIMIT 1)",
+    );
+  function archiveToHistory(
+    archived: LocalAppRow,
+    files: ReadonlyArray<{ path: string; bytes: Uint8Array }>,
+  ) {
+    if (archived.candidate.versionId !== "main" || maxHistoryBytes <= 0) return;
+    const json = JSON.stringify(archived.candidate);
+    const historyBytes =
+      Buffer.byteLength(json) + files.reduce((sum, file) => sum + file.bytes.byteLength, 0) + 512;
+    if (historyBytes > maxHistoryBytes) return;
+    const savepoint = `local_app_history_${++historySavepoint}`;
+    db.exec(`SAVEPOINT ${savepoint}`);
+    try {
+      dropHistory(
+        "publication_id=? OR (app_root=? AND json_extract(candidate,'$.sourceRevision')=?)",
+        archived.publicationId,
+        archived.appRoot,
+        archived.candidate.sourceRevision,
+      );
+      dropHistory(
+        "publication_id IN (SELECT publication_id FROM local_app_history WHERE app_root=? ORDER BY saved_at_ms DESC, rowid DESC LIMIT -1 OFFSET ?)",
+        archived.appRoot,
+        MAX_LOCAL_APP_HISTORY_PER_ROOT - 1,
+      );
+      const totalBytes = () =>
+        Number(
+          db.prepare("SELECT coalesce(sum(storage_bytes),0) AS bytes FROM local_app_history").get()!
+            .bytes,
+        );
+      while (totalBytes() + historyBytes > maxHistoryBytes) {
+        if (!dropOldestHistory()) throw new Error("history-full");
+      }
+      for (;;) {
+        try {
+          options.charge("unconnected", "", historyBytes);
+          break;
+        } catch {
+          if (!dropOldestHistory()) throw new Error("budget-full");
+        }
+      }
+      db.prepare("INSERT INTO local_app_history VALUES(?,?,?,?,?,?,?)").run(
+        archived.publicationId,
+        archived.appRoot,
+        archived.kind,
+        archived.resourceId,
+        json,
+        historyBytes,
+        now(),
+      );
+      for (const file of files)
+        db.prepare("INSERT INTO local_app_history_artifacts VALUES(?,?,?)").run(
+          archived.publicationId,
+          file.path,
+          file.bytes,
+        );
+      db.exec(`RELEASE ${savepoint}`);
+    } catch {
+      db.exec(`ROLLBACK TO ${savepoint}; RELEASE ${savepoint}`);
+    }
+  }
+  function assertRootRevision(appRoot: string, expectedRevision: number) {
+    options.assertCurrent();
+    if ((root(appRoot)?.revision ?? 0) !== expectedRevision)
+      throw new Error("This app approval changed. Prepare the app again.");
+  }
+  function readPublication(publicationId: string) {
+    const checked = row(publicationId);
+    const files = readArtifacts(
+      source(checked.kind).artifactTable,
+      publicationId,
+      checked.candidate,
+    );
     return {
       publicationId,
       authorityRevision: checked.authorityRevision,
@@ -256,10 +382,54 @@ export function createLocalAppStore(options: {
   return {
     row,
     held,
+    assertRootRevision,
     has(publicationId: string) {
       return !!lookup(publicationId);
     },
     list,
+    history(appRoot: string): LocalAppHistoryEntry[] {
+      options.assertCurrent();
+      const rows = db
+        .prepare(
+          "SELECT publication_id,app_root,candidate,saved_at_ms FROM local_app_history WHERE app_root=? ORDER BY saved_at_ms DESC, rowid DESC LIMIT ?",
+        )
+        .all(appRoot, MAX_LOCAL_APP_HISTORY_PER_ROOT) as HistoryRow[];
+      return rows.map((entry) => ({
+        publicationId: entry.publication_id,
+        appRoot: entry.app_root,
+        sourceRevision: parseAppPublicationCandidate(
+          JSON.parse(entry.candidate),
+          APP_PUBLICATION_LIMITS,
+        ).sourceRevision,
+        savedAtMs: entry.saved_at_ms,
+      }));
+    },
+    readHistory(publicationId: string): LocalAppStoredHistory | null {
+      options.assertCurrent();
+      const active = lookup(publicationId);
+      if (active && held(active))
+        throw new Error("This app version is already approved on this device.");
+      const stored = db
+        .prepare("SELECT * FROM local_app_history WHERE publication_id=?")
+        .get(publicationId) as HistoryRow | undefined;
+      if (!stored) return null;
+      source(stored.kind as LocalAppKind);
+      const candidate = parseAppPublicationCandidate(
+        JSON.parse(stored.candidate),
+        APP_PUBLICATION_LIMITS,
+      );
+      const files = readArtifacts("local_app_history_artifacts", publicationId, candidate);
+      return {
+        row: {
+          publicationId: stored.publication_id,
+          appRoot: stored.app_root,
+          sourceRevision: candidate.sourceRevision,
+          savedAtMs: stored.saved_at_ms,
+        },
+        prepared: { candidate, files },
+        rootRevision: root(stored.app_root)?.revision ?? 0,
+      };
+    },
     heldRow(publicationId: string) {
       const value = lookup(publicationId);
       return value && held(value) ? value : null;
@@ -272,6 +442,7 @@ export function createLocalAppStore(options: {
         publicationId: string;
         prepared: LocalAppPrepared;
         agent?: ApprovalAgent | null;
+        expectedAuthorityRevision?: number;
       },
       signal: AbortSignal,
       bind: (
@@ -284,6 +455,8 @@ export function createLocalAppStore(options: {
       signal.throwIfAborted();
       const storage = source(input.kind),
         candidate = parseAppPublicationCandidate(input.prepared.candidate, APP_PUBLICATION_LIMITS);
+      if (input.expectedAuthorityRevision !== undefined)
+        assertRootRevision(candidate.appRoot, input.expectedAuthorityRevision);
       const atRoot = list(candidate.appRoot),
         previous = atRoot.find((value) => value.kind === input.kind);
       const displaced = atRoot.find((value) => value.kind !== input.kind && held(value));
@@ -324,6 +497,11 @@ export function createLocalAppStore(options: {
           signal.throwIfAborted();
           options.assertCurrent();
           const currentRoot = root(candidate.appRoot);
+          if (
+            input.expectedAuthorityRevision !== undefined &&
+            (currentRoot?.revision ?? 0) !== input.expectedAuthorityRevision
+          )
+            throw new Error("This app approval changed. Prepare the app again.");
           const count = Number(
             db
               .prepare(
@@ -336,6 +514,20 @@ export function createLocalAppStore(options: {
           authorityRevision = nextRevision(candidate.appRoot);
           for (const retired of [previous, displaced])
             if (retired) source(retired.kind).assertRetirable?.(retired.publicationId);
+          const outgoing =
+            previous && held(previous) ? previous : displaced && held(displaced) ? displaced : null;
+          const outgoingFiles =
+            outgoing &&
+            outgoing.publicationId !== input.publicationId &&
+            outgoing.candidate.sourceRevision !== candidate.sourceRevision
+              ? snapshotArtifacts(outgoing)
+              : null;
+          dropHistory(
+            "publication_id=? OR (app_root=? AND json_extract(candidate,'$.sourceRevision')=?)",
+            input.publicationId,
+            candidate.appRoot,
+            candidate.sourceRevision,
+          );
           if (displaced)
             db.prepare(
               "UPDATE " +
@@ -389,6 +581,7 @@ export function createLocalAppStore(options: {
             authorityRevision,
             true,
           );
+          if (outgoing && outgoingFiles) archiveToHistory(outgoing, outgoingFiles);
         }),
       );
       row(input.publicationId, authorityRevision);
@@ -412,6 +605,7 @@ export function createLocalAppStore(options: {
       bind(checked, () =>
         options.transaction(() => {
           row(publicationId, expected);
+          const checkedFiles = snapshotArtifacts(checked);
           authorityRevision = nextRevision(checked.appRoot);
           db.prepare(
             "UPDATE " +
@@ -419,6 +613,7 @@ export function createLocalAppStore(options: {
               " SET active=0,authority_revision=? WHERE publication_id=?",
           ).run(authorityRevision, publicationId);
           writeRoot(checked, authorityRevision, false);
+          if (checkedFiles) archiveToHistory(checked, checkedFiles);
         }),
       );
       return { kind: checked.kind, publicationId, authorityRevision };
@@ -455,6 +650,12 @@ export function createLocalAppStore(options: {
       db.prepare(
         "DELETE FROM " + storage.publicationTable + " WHERE " + storage.resourceColumn + "=?",
       ).run(resourceId);
+      if (kind === "dataset")
+        dropHistory(
+          "kind='dataset' AND (resource_id=? OR EXISTS(SELECT 1 FROM json_each(candidate,'$.capabilities') WHERE json_extract(value,'$.kind')='dataset' AND json_extract(value,'$.datasetId')=?))",
+          resourceId,
+          resourceId,
+        );
     },
     deletePublications(kind: LocalAppKind, publicationIds: readonly string[]) {
       options.assertCurrent();
