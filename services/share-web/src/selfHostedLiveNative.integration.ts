@@ -3143,7 +3143,7 @@ it(
 );
 
 it(
-  "keeps a collaborator's open live session editing while the owner's other device edits the note through sync",
+  "keeps collaborators editing a live note while the owner's other device edits it through sync",
   () =>
     withSelfHostProof("self-host-owner-device-edit", async (proof) => {
       const { workspaceId, mainVersionId, objectId, lineageClaimId } = proof.activation()!.binding;
@@ -3151,48 +3151,110 @@ it(
       const activations = proof.activations().length,
         captures = proof.started("captureOwnerActivation"),
         registrations = proof.started("liveApplication.register");
-      const session = await proof.frameHost(
-        document,
-        async (host, doc) => {
-          const submit = (key: string) => {
-            const before = Y.encodeStateVector(doc);
-            doc.getMap("frontmatter").set(key, "collaborator");
-            const updateBytes = Y.encodeStateAsUpdate(doc, before);
-            return host
-              .submit(
-                { deliveryId: randomUUID(), updateDigest: hash(updateBytes), updateBytes },
-                AbortSignal.timeout(30_000),
-              )
-              .then(
-                (submitted) =>
-                  submitted.result === "success" ? "accepted" : JSON.stringify(submitted),
-                (error: Error) => error.message,
-              );
-          };
-          const beforeDevice = await submit("beforeDevice");
-          await proof.ownerEdit((owner) =>
-            owner.getMap("frontmatter").set("ownerDevice", "ordinary"),
-          );
-          await proof.settled();
-          const hosted = proof.hosted();
-          const afterDevice = await submit("afterDevice");
-          return { beforeDevice, hosted, afterDevice };
-        },
-        "collaborator",
-      );
-      expect(session).toEqual({
-        beforeDevice: "accepted",
-        hosted: { state: "ready", reason: null },
-        afterDevice: "accepted",
+      const rooms = createLiveRooms({
+        storage: proof.storage,
+        openSaver: proof.ownerFrameHost,
+        maxUpdateBytes: profile.namedLive.host.maxSubmissionBytes,
+        maxNoteBytes: profile.namedLive.host.maxAdmissionBytes,
+        maxAppliedBytes: profile.namedLive.host.maxAppliedUpdateBytes,
+        policy: profile.validation,
+        validate: proof.validate,
       });
+      const roomDoc = new Y.Doc();
+      const signal = AbortSignal.timeout(90_000);
+      const submitTo =
+        (
+          doc: Y.Doc,
+          send: (submission: {
+            deliveryId: string;
+            updateDigest: string;
+            updateBytes: Uint8Array;
+          }) => Promise<{ result: string }>,
+        ) =>
+        (key: string) => {
+          const before = Y.encodeStateVector(doc);
+          doc.getMap("frontmatter").set(key, "collaborator");
+          const updateBytes = Y.encodeStateAsUpdate(doc, before);
+          return send({
+            deliveryId: randomUUID(),
+            updateDigest: hash(updateBytes),
+            updateBytes,
+          }).then(
+            (submitted) =>
+              submitted.result === "success" ? "accepted" : JSON.stringify(submitted),
+            (error: Error) => error.message,
+          );
+        };
+      let session: unknown;
+      try {
+        const room = rooms.join(await proof.collaboratorFrameHost(document));
+        try {
+          const sync = await room.openSync(Y.encodeStateVector(roomDoc), signal);
+          const feed = new AbortController();
+          let feedError: unknown;
+          try {
+            Y.applyUpdate(roomDoc, sync.missingStateUpdate);
+            void (async () => {
+              for (;;) {
+                const lease = await sync.nextApplied(AbortSignal.any([signal, feed.signal]));
+                try {
+                  Y.applyUpdate(roomDoc, lease.value.updateBytes);
+                } finally {
+                  lease.release();
+                }
+              }
+            })().catch((error: unknown) => {
+              if (!feed.signal.aborted) feedError = error;
+            });
+            const inRoom = submitTo(roomDoc, (submission) => room.submit(submission, signal));
+            session = await proof.frameHost(
+              document,
+              async (host, doc) => {
+                const direct = submitTo(doc, (submission) => host.submit(submission, signal));
+                const beforeDevice = [await direct("beforeDevice"), await inRoom("roomBefore")];
+                await proof.ownerEdit((owner) =>
+                  owner.getMap("frontmatter").set("ownerDevice", "ordinary"),
+                );
+                await proof.settled();
+                const hosted = proof.hosted();
+                const afterDevice = [await direct("afterDevice"), await inRoom("roomAfter")];
+                return { beforeDevice, hosted, afterDevice };
+              },
+              "collaborator",
+            );
+            expect(session).toEqual({
+              beforeDevice: ["accepted", "accepted"],
+              hosted: { state: "ready", reason: null },
+              afterDevice: ["accepted", "accepted"],
+            });
+            await vi.waitFor(
+              () => {
+                expect(feedError).toBeUndefined();
+                expect(yDocToMarkdown(roomDoc)).toContain("\nownerDevice: ordinary\n");
+              },
+              { timeout: 30000 },
+            );
+          } finally {
+            feed.abort();
+            sync.close();
+          }
+        } finally {
+          room.close();
+        }
+      } finally {
+        roomDoc.destroy();
+        await rooms.close();
+      }
       const reopened = await proof.liveEdit("reopened", "collaborator", document, "collaborator");
       await vi.waitFor(
         async () => {
           const { markdown } = await proof.hostState();
           for (const line of [
             "beforeDevice: collaborator",
+            "roomBefore: collaborator",
             "ownerDevice: ordinary",
             "afterDevice: collaborator",
+            "roomAfter: collaborator",
             "reopened: collaborator",
           ])
             expect(markdown).toContain(`\n${line}\n`);
@@ -3213,110 +3275,6 @@ it(
         await proof.ticketFor({ ...viewer, grantId: "grant-unknown", userId: "stranger" }),
       ).toBeUndefined();
       return { session, reopened };
-    }),
-  120000,
-);
-
-it(
-  "keeps a collaborator editing a live note in its room while the owner's other device edits the note through sync",
-  () =>
-    withSelfHostProof("self-host-owner-device-edit-room", async (proof) => {
-      const { workspaceId, mainVersionId, objectId, lineageClaimId } = proof.activation()!.binding;
-      const document = { workspaceId, mainVersionId, objectId, lineageClaimId };
-      const activations = proof.activations().length,
-        captures = proof.started("captureOwnerActivation"),
-        registrations = proof.started("liveApplication.register");
-      const rooms = createLiveRooms({
-        storage: proof.storage,
-        openSaver: proof.ownerFrameHost,
-        maxUpdateBytes: profile.namedLive.host.maxSubmissionBytes,
-        maxNoteBytes: profile.namedLive.host.maxAdmissionBytes,
-        maxAppliedBytes: profile.namedLive.host.maxAppliedUpdateBytes,
-        policy: profile.validation,
-        validate: proof.validate,
-      });
-      const doc = new Y.Doc();
-      const signal = AbortSignal.timeout(90_000);
-      try {
-        const room = rooms.join(await proof.collaboratorFrameHost(document));
-        try {
-          const sync = await room.openSync(Y.encodeStateVector(doc), signal);
-          const feed = new AbortController();
-          let feedError: unknown;
-          try {
-            Y.applyUpdate(doc, sync.missingStateUpdate);
-            void (async () => {
-              for (;;) {
-                const lease = await sync.nextApplied(AbortSignal.any([signal, feed.signal]));
-                try {
-                  Y.applyUpdate(doc, lease.value.updateBytes);
-                } finally {
-                  lease.release();
-                }
-              }
-            })().catch((error: unknown) => {
-              if (!feed.signal.aborted) feedError = error;
-            });
-            const submit = (key: string) => {
-              const before = Y.encodeStateVector(doc);
-              doc.getMap("frontmatter").set(key, "collaborator");
-              const updateBytes = Y.encodeStateAsUpdate(doc, before);
-              return room
-                .submit(
-                  { deliveryId: randomUUID(), updateDigest: hash(updateBytes), updateBytes },
-                  signal,
-                )
-                .then(
-                  (submitted) => submitted.result,
-                  (error: Error) => error.message,
-                );
-            };
-            const beforeDevice = await submit("beforeDevice");
-            await proof.ownerEdit((owner) =>
-              owner.getMap("frontmatter").set("ownerDevice", "ordinary"),
-            );
-            await proof.settled();
-            const hosted = proof.hosted();
-            const afterDevice = await submit("afterDevice");
-            expect({ beforeDevice, hosted, afterDevice }).toEqual({
-              beforeDevice: "success",
-              hosted: { state: "ready", reason: null },
-              afterDevice: "success",
-            });
-            await vi.waitFor(
-              () => {
-                expect(feedError).toBeUndefined();
-                expect(yDocToMarkdown(doc)).toContain("\nownerDevice: ordinary\n");
-              },
-              { timeout: 30000 },
-            );
-          } finally {
-            feed.abort();
-            sync.close();
-          }
-        } finally {
-          room.close();
-        }
-        await vi.waitFor(
-          async () => {
-            const { markdown } = await proof.hostState();
-            for (const line of [
-              "beforeDevice: collaborator",
-              "ownerDevice: ordinary",
-              "afterDevice: collaborator",
-            ])
-              expect(markdown).toContain(`\n${line}\n`);
-          },
-          { timeout: 30000 },
-        );
-      } finally {
-        doc.destroy();
-        await rooms.close();
-      }
-      expect(proof.activations()).toHaveLength(activations);
-      expect(proof.started("captureOwnerActivation")).toBe(captures);
-      expect(proof.started("liveApplication.register")).toBe(registrations);
-      return { markdown: (await proof.hostState()).markdown };
     }),
   120000,
 );
