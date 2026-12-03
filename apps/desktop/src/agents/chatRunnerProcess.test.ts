@@ -1,4 +1,4 @@
-import type { spawn } from "node:child_process";
+import { execFileSync, type spawn } from "node:child_process";
 import { EventEmitter } from "node:events";
 import {
   chmodSync,
@@ -6,6 +6,7 @@ import {
   mkdirSync,
   readFileSync,
   realpathSync,
+  symlinkSync,
   writeFileSync,
 } from "node:fs";
 import { readFile } from "node:fs/promises";
@@ -19,7 +20,6 @@ import {
   createChatRunnerProcess,
   readRunnerNodeAvailable,
   codexCheckWithTimeout,
-  openCodeRunEnvironment,
   RUNNER_KILL_GRACE_MS,
   spawnOwnedRunner,
   type ChatRunnerProcessOptions,
@@ -1134,40 +1134,115 @@ describe("OpenCode runs", () => {
     }
   });
 
+  const git = (cwd: string, ...args: string[]) =>
+    execFileSync("git", args, { cwd, windowsHide: true, stdio: "pipe" });
+  const editAt = (env: NodeJS.ProcessEnv): Record<string, string> =>
+    config(env).agent["dohc-run"].permission.edit;
+
   it("lets an OpenCode run edit only inside a workspace that sits within a larger Git checkout", async () => {
-    const checkout = await createTestScratch("dohc-opencode-git-");
-    mkdirSync(join(checkout, ".git"));
-    const rootPath = join(checkout, "team", "notes");
+    const { root, calls, spawn } = await runnerFixture(process.platform);
+    git(root, "init");
+    const rootPath = join(root, "team", "notes");
     mkdirSync(rootPath, { recursive: true });
-    const server = {
-      cliBin: checkout,
-      platform: "linux" as const,
-      stateDir: checkout,
-      shell: false,
-    };
-    const permission = (path: string) =>
-      config(openCodeRunEnvironment({ ...server, rootPath: path, dohcTools: "all" })).agent[
-        "dohc-run"
-      ].permission.edit;
-    expect(permission(rootPath)).toEqual({ ...edit, "*": "deny", "team/notes/*": "allow" });
-    expect(permission(checkout)).toEqual(edit);
+    await spawn("", () => undefined, opencode, "all", false, rootPath);
+    expect(editAt(calls[0]!.options.env)).toEqual({
+      ...edit,
+      "*": "deny",
+      "team/notes/*": "allow",
+    });
+    await spawn("", () => undefined, opencode, "all");
+    expect(editAt(calls[1]!.options.env)).toEqual(edit);
+  });
+
+  it.each([false, true])(
+    "lets OpenCode edit below an empty .git directory (enclosing checkout: %s)",
+    async (inCheckout) => {
+      const { root, calls, spawn } = await runnerFixture(process.platform);
+      if (inCheckout) git(root, "init");
+      mkdirSync(join(root, "team", ".git"), { recursive: true });
+      const rootPath = join(root, "team", "notes");
+      mkdirSync(rootPath);
+      await spawn("", () => undefined, opencode, "all", false, rootPath);
+      expect(editAt(calls[0]!.options.env)).toEqual(
+        inCheckout ? { ...edit, "*": "deny", "team/notes/*": "allow" } : edit,
+      );
+    },
+  );
+
+  it("uses the linked Git worktree's folder for OpenCode edits", async () => {
+    const { root, calls, spawn } = await runnerFixture(process.platform);
+    const checkout = join(root, "checkout");
+    mkdirSync(checkout);
+    git(checkout, "init");
+    git(
+      checkout,
+      "-c",
+      "user.name=Test",
+      "-c",
+      "user.email=test@example.test",
+      "-c",
+      "commit.gpgsign=false",
+      "commit",
+      "--allow-empty",
+      "-m",
+      "Initial commit",
+    );
+    const worktree = join(root, "worktree");
+    git(checkout, "worktree", "add", "--detach", worktree);
+    const rootPath = join(worktree, "notes");
+    mkdirSync(rootPath);
+    await spawn("", () => undefined, opencode, "all", false, rootPath);
+    expect(editAt(calls[0]!.options.env)).toEqual({ ...edit, "*": "deny", "notes/*": "allow" });
+  });
+
+  it("scopes OpenCode edits when a bare Git repository is stored in .git", async () => {
+    const { root, calls, spawn } = await runnerFixture(process.platform);
+    git(root, "init", "--bare", ".git");
+    const rootPath = join(root, "notes");
+    mkdirSync(rootPath);
+    await spawn("", () => undefined, opencode, "all", false, rootPath);
+    expect(editAt(calls[0]!.options.env)).toEqual({ ...edit, "*": "deny", "notes/*": "allow" });
+  });
+
+  it("uses the same OpenCode edit rules through a checkout's symlink", async () => {
+    const { root, calls, spawn } = await runnerFixture(process.platform);
+    const checkout = join(root, "checkout");
+    const notes = join(checkout, "notes");
+    mkdirSync(notes, { recursive: true });
+    git(checkout, "init");
+    const alias = join(root, "alias");
+    symlinkSync(checkout, alias, "junction");
+    const path = join(alias, "notes");
+    const rootPath =
+      process.platform === "win32"
+        ? path.replace(/^[A-Z]:/u, (drive) => drive.toLowerCase()).replaceAll("\\", "/")
+        : path;
+    await spawn("", () => undefined, opencode, "all", false, rootPath);
+    expect(editAt(calls[0]!.options.env)).toEqual({ ...edit, "*": "deny", "notes/*": "allow" });
+  });
+
+  it("keeps OpenCode edits available when Git is missing", async () => {
+    const { root, calls, spawn } = await runnerFixture(process.platform);
+    git(root, "init");
+    const rootPath = join(root, "notes");
+    mkdirSync(rootPath);
+    const pathKey = Object.keys(process.env).find((key) => /^path$/iu.test(key)) ?? "PATH";
+    vi.stubEnv(pathKey, join(root, "no-git"));
+    try {
+      await spawn("", () => undefined, opencode, "all", false, rootPath);
+    } finally {
+      vi.unstubAllEnvs();
+    }
+    expect(editAt(calls[0]!.options.env)).toEqual(edit);
   });
 
   it("keeps an OpenCode run out of .dohc and .codex in any letter case, as a Mac disk reads them", async () => {
-    const checkout = await createTestScratch("dohc-opencode-case-");
-    mkdirSync(join(checkout, ".git"));
-    const rootPath = join(checkout, "notes");
+    const { root, calls, spawn } = await runnerFixture(process.platform);
+    git(root, "init");
+    const rootPath = join(root, "notes");
     mkdirSync(rootPath);
-    const rules: Record<string, string> = config(
-      openCodeRunEnvironment({
-        cliBin: checkout,
-        platform: "linux",
-        stateDir: checkout,
-        shell: false,
-        rootPath,
-        dohcTools: "all",
-      }),
-    ).agent["dohc-run"].permission.edit;
+    await spawn("", () => undefined, opencode, "all", false, rootPath);
+    const rules = editAt(calls[0]!.options.env);
     // OpenCode 1.19.6's Wildcard.match off Windows, where the last rule that matches wins.
     const decides = (path: string) =>
       Object.entries(rules).findLast(([pattern]) =>
