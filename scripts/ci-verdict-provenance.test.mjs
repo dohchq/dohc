@@ -325,10 +325,14 @@ test("distributed gate jobs retain source identity and pinned Rust tools", () =>
   const workers = jobs["javascript-workers"];
   assert.equal(workers.needs, "changes", "pure work can start while native artifacts build");
   assert.equal(workers.env.GITHUB_TOKEN, "${{ github.token }}");
-  assert.equal(
-    workers.steps.find((step) => step.name === "Run the complete assigned inventory").run,
-    "node scripts/verification/cloud.mjs worker ${{ matrix.shard }}",
+  const inventory = workers.steps.find(
+    (step) => step.name === "Run the complete assigned inventory",
   );
+  assert.equal(inventory.run, "node scripts/verification/cloud.mjs worker ${{ matrix.shard }}");
+  assert.equal(inventory["timeout-minutes"], 7);
+  const workerEvidence = workers.steps[workers.steps.indexOf(inventory) + 1];
+  assert.ok(workerEvidence.uses.startsWith("actions/upload-artifact@"));
+  assert.equal(workerEvidence.if, "always()");
   const tests = jobs["rust-tests"];
   assert.deepEqual(
     tests.needs,
