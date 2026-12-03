@@ -242,8 +242,55 @@ describe("first Share resume after sync and server setup", () => {
 
     const again = await screen.findByTestId("share-dialog", undefined, { timeout: 5000 });
     expect(within(again).getByRole("heading", { name: "Share spec" })).toBeTruthy();
+    expect(within(again).queryByTestId("share-setup")).toBeNull();
+    const toast = await screen.findByTestId("workspace-shell-error");
+    await user.click(within(toast).getByRole("button", { name: "Try again" }));
+    await waitFor(() =>
+      expect(
+        within(screen.getByTestId("share-dialog")).getByTestId("share-setup").dataset.reason,
+      ).toBe("not-synced"),
+    );
     expect(bridge.createRelayShare).not.toHaveBeenCalled();
     expect(bridge.createRelayShareLink).not.toHaveBeenCalled();
+  });
+
+  it("drops pending Share when a Live documents copy closes Settings to open the copy", async () => {
+    const user = userEvent.setup();
+    const { bridge } = makeShareSetupBridge({
+      ...SYNCED_READY,
+      workspaceSyncConnected: false,
+    });
+    bridge.listOwnerLiveDocuments = vi.fn(async () => ({
+      nextCursor: null,
+      documents: [
+        {
+          path: "notes/spec.md",
+          objectId: "object-spec",
+          status: "unavailable" as const,
+          reason: "conflict-parent-withheld" as const,
+          canResume: false,
+        },
+      ],
+    }));
+    renderShell(bridge);
+
+    const dialog = await openShareFromHeader(user);
+    expect(within(dialog).getByTestId("share-setup").dataset.reason).toBe("other-account");
+    await user.click(within(dialog).getByRole("button", { name: "Sync and sharing" }));
+    await screen.findByTestId("settings-section-cloud", undefined, { timeout: 5000 });
+    await user.click(screen.getByRole("button", { name: "Open live documents" }));
+    const live = await screen.findByTestId("live-documents-dialog");
+    const statusReads = bridge.cloudStatus.mock.calls.length;
+    await user.click(
+      await within(live).findByRole("button", { name: "Make a copy of notes/spec.md" }),
+    );
+
+    await waitFor(() => expect(screen.queryByTestId("settings-section-cloud")).toBeNull());
+    await waitFor(() => expect(bridge.cloudStatus.mock.calls.length).toBeGreaterThan(statusReads));
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(screen.queryByTestId("share-dialog")).toBeNull();
   });
 
   it("clears pending Share on cancelled setup or leaving Sync and sharing, and never reopens after a workspace switch", async () => {

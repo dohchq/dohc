@@ -11631,7 +11631,6 @@ function WorkspaceShell(props: {
                           >
                             <LazyDesktopSettings
                               onMessageMember={(memberId) => {
-                                cancelPendingShare();
                                 closeSettings();
                                 openChatsNavInTab({ level: "direct-new", memberId });
                               }}
@@ -11667,7 +11666,6 @@ function WorkspaceShell(props: {
                               {...(settingsAgent ? { openAgent: settingsAgent } : {})}
                               onClose={closeSettings}
                               onOpenApp={(appRoot) => {
-                                cancelPendingShare();
                                 closeSettings();
                                 openAppTab(appRoot);
                               }}
@@ -11750,10 +11748,7 @@ function WorkspaceShell(props: {
                             <PreloadableFallback
                               fallback={
                                 // The share dialog's own card and X, so the dialog lands in its place.
-                                <div
-                                  data-testid="share-dialog-loading"
-                                  className="dohc-elevated relative w-120 max-w-[calc(100vw-2rem)] rounded-xl border border-line bg-panel p-5"
-                                >
+                                <div className="dohc-elevated relative w-120 max-w-[calc(100vw-2rem)] rounded-xl border border-line bg-panel p-5">
                                   <PendingState label="Loading share dialog…" />
                                   <IconButton
                                     aria-label="Close"
