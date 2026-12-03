@@ -442,7 +442,7 @@ table {
 }
 
 .dohc-menu-in {
-  animation: dohc-menu-in 130ms ease-out both;
+  animation: dohc-menu-in var(--dohc-duration-enter) var(--dohc-ease-settle) both;
 }
 
 /* Reduced motion turns the entrance into a 60ms fade with no movement. It
