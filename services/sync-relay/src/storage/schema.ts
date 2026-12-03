@@ -10,6 +10,7 @@ import {
   initializeAppPublicationAudience,
   initializeAppPublicationSchema,
   initializeOwnerAppPublications,
+  initializeOwnerAppRollback,
 } from "./publicationSchema";
 import { initializeAppCollectionSchema } from "./appCollectionSchema";
 import { initializeLiveCommittedDeliverySchema } from "./liveCommittedDeliverySchema";
@@ -1731,6 +1732,7 @@ export function initializeSyncRelaySchema(db: SqliteDb): void {
   initializeWorkspaceLevelChanges(db);
   initializeMemberAppSchema(db);
   initializeOwnerAppPublications(db);
+  initializeOwnerAppRollback(db);
   initializeDirectMessageSchema(db);
   initializeGroupRuleSchema(db);
   initializeDeletedMessageSchema(db);

@@ -210,9 +210,39 @@ export function initializeOwnerAppPublications(db: SqliteDb): void {
       Date.now(),
     );
   }
-  assertPublicationSchema(db, OWNER_SQL);
+  if (
+    !db.prepare("SELECT 1 FROM sync_relay_migrations WHERE migration_id=?").get(ROLLBACK_MIGRATION)
+  )
+    assertPublicationSchema(db, OWNER_SQL);
   db.exec(`CREATE INDEX IF NOT EXISTS idx_sync_relay_owner_publications
     ON ${PUBLICATIONS}(workspace_id, owner_user_id, app_root) WHERE audience = 'owner';
     CREATE INDEX IF NOT EXISTS idx_sync_relay_ended_owner_publications
     ON ${PUBLICATIONS}(workspace_id) WHERE audience='owner' AND (active=0 OR owner_state='replaced')`);
+}
+
+const ROLLBACK_MIGRATION = "owner-app-rollback-v1";
+
+export function initializeOwnerAppRollback(db: SqliteDb): void {
+  const hasColumn = () =>
+    db
+      .prepare(`PRAGMA table_info(${PUBLICATIONS})`)
+      .all()
+      .some((column) => column.name === "last_approved_at_ms");
+  if (
+    !db.prepare("SELECT 1 FROM sync_relay_migrations WHERE migration_id=?").get(ROLLBACK_MIGRATION)
+  ) {
+    if (hasColumn()) throw new Error("Unmarked owner app rollback schema already exists.");
+    db.exec(
+      `ALTER TABLE ${PUBLICATIONS} ADD COLUMN last_approved_at_ms INTEGER CHECK (last_approved_at_ms IS NULL OR last_approved_at_ms BETWEEN 0 AND 9007199254740991);
+       UPDATE ${PUBLICATIONS} SET last_approved_at_ms=(SELECT MAX(a.approved_at_ms) FROM sync_relay_phone_app_approvals a WHERE a.publication_id=${PUBLICATIONS}.publication_id AND a.workspace_id=${PUBLICATIONS}.workspace_id AND a.user_id=${PUBLICATIONS}.owner_user_id) WHERE audience='owner'`,
+    );
+    db.prepare("INSERT INTO sync_relay_migrations(migration_id,completed_at_ms) VALUES(?,?)").run(
+      ROLLBACK_MIGRATION,
+      Date.now(),
+    );
+  }
+  if (!hasColumn()) throw new Error("Owner app rollback schema is missing or damaged.");
+  db.exec(
+    `CREATE INDEX IF NOT EXISTS idx_sync_relay_owner_rollback ON ${PUBLICATIONS}(workspace_id, owner_user_id, app_root, last_approved_at_ms DESC) WHERE audience='owner' AND active=1 AND owner_state='replaced' AND last_approved_at_ms IS NOT NULL`,
+  );
 }

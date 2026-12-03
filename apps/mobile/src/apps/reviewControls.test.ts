@@ -86,6 +86,26 @@ describe("an app review's controls", () => {
     expect(reviewStatus(member("current", true), false)).toBe(appWords.allowedEverywhere);
   });
 
+  it("uses restore controls and earlier-version status for a restorable version and hides Revoke", () => {
+    const restorable = { ...owner, revocable: true, restorable: true };
+    expect(reviewControls(restorable, writes)).toEqual({
+      open: false,
+      approve: appWords.restoreAndOpen,
+      revoke: false,
+    });
+    expect(reviewControls(restorable, { phoneWrites: true, canOpen: false })).toEqual({
+      open: false,
+      approve: appWords.restore,
+      revoke: false,
+    });
+    expect(reviewControls(restorable, readOnly)).toEqual({
+      open: false,
+      approve: null,
+      revoke: false,
+    });
+    expect(reviewStatus(restorable, true)).toBe(appWords.earlierVersion);
+  });
+
   it("marks a Member app in the list until it's allowed, and a changed one as updated", () => {
     expect(appState(member("none"), true)).toBe(appWords.toReview);
     expect(appState(member("changed"), false)).toBe(appWords.update);

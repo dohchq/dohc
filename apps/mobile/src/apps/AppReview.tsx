@@ -134,15 +134,19 @@ function Review({
   const catalog = useSyncExternalStore(apps.subscribe, apps.state);
   const listed = catalog.apps?.find((app) => app.publicationId === publicationId);
   const review = state.value;
-  const { root } = useLocalSearchParams<{ root?: string }>();
+  const params = useLocalSearchParams<{ root?: string; restorable?: string }>();
   const shown = useRef(
     review ??
       listed ??
-      (root ? { publicationId, appRoot: root, audience: "owner" as const } : null),
+      (params.root ? { publicationId, appRoot: params.root, audience: "owner" as const } : null),
   );
   shown.current = review ?? listed ?? shown.current;
   const [readsAtOpen] = useState(() => apps.state().serverReads);
-  const gone = useIsFocused() && catalog.serverReads > readsAtOpen && !listed;
+  const gone =
+    useIsFocused() &&
+    catalog.serverReads > readsAtOpen &&
+    !listed &&
+    !(review ? review.restorable : params.restorable === "1");
   useEffect(() => {
     if (!gone) return;
     const app = shown.current;
@@ -208,7 +212,11 @@ function Review({
       () => failed,
       async (app) => {
         if (!approved) {
-          failed = app.member ? appWords.allowFailed : appWords.approveFailed;
+          failed = app.restorable
+            ? appWords.restoreFailed
+            : app.member
+              ? appWords.allowFailed
+              : appWords.approveFailed;
           await apps.approve(app);
           approved = true;
         }
@@ -272,7 +280,8 @@ function Review({
   const tag = (text: string | null) =>
     text ? <Text style={[styles.mark, { color: theme.warning }]}> {text}</Text> : null;
   const controls = reviewControls(review, { phoneWrites, canOpen: canOpenApps });
-  const revocable = controls.revoke || apps.copiesToRevoke(review).length > 1;
+  const revocable =
+    !review.restorable && (controls.revoke || apps.copiesToRevoke(review).length > 1);
   return (
     <ScrollView
       contentInsetAdjustmentBehavior="automatic"
@@ -292,8 +301,13 @@ function Review({
       </View>
       {change ? (
         <Text style={[styles.note, { color: theme.muted }]}>
-          {change.unchanged ? appWords.sameReach : appWords.changedReach}
+          {review.restorable
+            ? appWords[change.unchanged ? "restoreSameReach" : "restoreChangedReach"]
+            : appWords[change.unchanged ? "sameReach" : "changedReach"]}
         </Text>
+      ) : null}
+      {review.restorable && !review.approved ? (
+        <Text style={[styles.note, { color: theme.muted }]}>{appWords.restoreNote}</Text>
       ) : null}
       {member ? (
         <Text style={[styles.note, { color: theme.muted }]}>
@@ -375,6 +389,40 @@ function Review({
         </View>
       ))}
       <Text style={[styles.note, { color: theme.muted }]}>{appWords.sendsElsewhere}</Text>
+
+      {!review.restorable && !member && phoneWrites && review.previousVersions.length > 0 ? (
+        <>
+          <Text style={[styles.heading, { color: theme.ink }]} accessibilityRole="header">
+            {appWords.earlierVersions}
+          </Text>
+          {review.previousVersions.map((prev) => {
+            const approved = appWords.approvedOn(publishedOn(prev.approvedAtMs));
+            const rev = appWords.sourceRevision(shortVersion(prev));
+            const params = {
+              id: prev.publicationId,
+              root: encodeURIComponent(review.appRoot),
+              restorable: "1",
+            };
+            return (
+              <Pressable
+                key={prev.publicationId}
+                onPressIn={() => apps.prefetchReview(prev.publicationId)}
+                onPress={() => router.push({ pathname: "/app-review", params })}
+                android_ripple={{ color: theme.panel2 }}
+                style={styles.previousRow}
+                accessibilityRole="button"
+                accessibilityLabel={`${approved}, ${rev}`}
+              >
+                <View style={styles.previousText}>
+                  <Text style={[styles.body, { color: theme.ink }]}>{approved}</Text>
+                  <Text style={[styles.note, { color: theme.muted }]}>{rev}</Text>
+                </View>
+                <ChevronRight size={16} color={theme.muted} strokeWidth={2} />
+              </Pressable>
+            );
+          })}
+        </>
+      ) : null}
 
       <Text style={[styles.heading, { color: theme.ink }]} accessibilityRole="header">
         {appWords.details}
@@ -461,6 +509,14 @@ const styles = StyleSheet.create({
   mark: { fontSize: 15, fontWeight: "400" },
   note: { fontSize: 15, lineHeight: 20 },
   file: { flexDirection: "row", alignItems: "center", gap: 8, minHeight: 44 },
+  previousRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 8,
+    minHeight: 48,
+    paddingVertical: 6,
+  },
+  previousText: { flex: 1, gap: 2 },
   path: { flex: 1, fontSize: 17 },
   code: { borderRadius: 8, padding: 12 },
   alias: { fontFamily: Platform.select({ ios: "Menlo", default: "monospace" }), fontSize: 13 },

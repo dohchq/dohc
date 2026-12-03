@@ -612,6 +612,29 @@ describe("the catalog", () => {
     pendingBeforeRemoval.resolve(reviewBody(1, true));
     await expect(joinedBeforeRemoval).rejects.toMatchObject({ problem: "not-found" });
     expect(apps.cachedReview(A)).toBeNull();
+
+    // A cached restorable review survives background catalog refreshes while absent from the active catalog,
+    // and drops if it reappears as an active publication.
+    server.on("POST", "/sync/ws-1/ops/appReview", {
+      status: 200,
+      body: {
+        ok: true,
+        result: {
+          ...reviewBody(1, false).body.result,
+          publicationId: B,
+          audience: "owner",
+          restorable: true,
+          expectedApprovedPublicationId: A,
+        },
+      },
+    });
+    expect((await apps.readReview(B)).restorable).toBe(true);
+    server.on("POST", "/sync/ws-1/ops/apps", page([version(A, true)]));
+    await apps.refresh();
+    expect(apps.cachedReview(B)?.restorable).toBe(true);
+    server.on("POST", "/sync/ws-1/ops/apps", page([version(B, true)]));
+    await apps.refresh();
+    expect(apps.cachedReview(B)).toBeNull();
   });
 
   it("warms the catalog silently once per store when empty, and reports failures if check joins the in-flight warm", async () => {

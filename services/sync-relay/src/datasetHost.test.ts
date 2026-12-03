@@ -3109,9 +3109,19 @@ it("binds Collections before an owner can review an update and retires the old l
   );
   await expect(add(launch, app, "after-approval")).rejects.toMatchObject({ code: "not_found" });
   expect((await add(await open(newest), newest, "updated")).revision).toBeGreaterThan(0);
+  expect(await run("appReview", { publicationId: app })).toMatchObject({
+    publicationId: app,
+    restorable: true,
+    expectedApprovedPublicationId: newest,
+  });
+  await expect(open(app)).rejects.toMatchObject({ code: "not_found" });
+  f.storage.db
+    .prepare("DELETE FROM dohc_dataset_bindings WHERE workspace_id='w' AND app_id=?")
+    .run(app);
   await expect(run("appReview", { publicationId: app })).rejects.toMatchObject({
     code: "not_found",
   });
+  expect(await run("appReview", { publicationId: newest })).not.toHaveProperty("previousVersions");
 });
 
 it("keeps staged owner versions in order, keeps a running launch on a version sent again, and withdraws pending versions with their app", async () => {

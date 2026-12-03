@@ -1216,7 +1216,8 @@ it("keeps every publication, Member app and consent when the owner audience migr
     INSERT INTO sync_relay_app_viewer_consents VALUES('w','owner','${member}','','[]',6);
     DROP INDEX idx_sync_relay_owner_publications;
     DROP INDEX idx_sync_relay_ended_owner_publications;
-    DELETE FROM sync_relay_migrations WHERE migration_id='app-publication-owner-audience-v1';`);
+    DROP INDEX idx_sync_relay_owner_rollback;
+    DELETE FROM sync_relay_migrations WHERE migration_id IN ('app-publication-owner-audience-v1','owner-app-rollback-v1');`);
   const before = f.raw
     .prepare("SELECT sql FROM sqlite_schema WHERE name='sync_relay_app_publications'")
     .get()!;
@@ -1224,6 +1225,7 @@ it("keeps every publication, Member app and consent when the owner audience migr
     .replace("share_id TEXT,", "share_id TEXT NOT NULL,")
     .replace("'workspace', 'owner'", "'workspace'")
     .replace(/\s*app_root TEXT,\s*owner_state[^\n]*\n/, "\n")
+    .replace(/,\s*last_approved_at_ms INTEGER CHECK \([^)]*\)/, "")
     .replace(/\s*CHECK \(\(audience = 'owner'\)[^\n]*/g, "");
   (f.storage as StorageContext).tx(() =>
     rebuildTables(
@@ -1238,7 +1240,7 @@ it("keeps every publication, Member app and consent when the owner audience migr
         "sync_relay_app_viewer_consents",
       ],
       (table, sql) => (table === "sync_relay_app_publications" ? audienceSql : sql),
-      ["app_root", "owner_state"],
+      ["app_root", "owner_state", "last_approved_at_ms"],
     ),
   );
   const count = (table: string) =>
@@ -1294,8 +1296,8 @@ it("reclaims superseded updates and the earlier approved copy after its replacem
     );
   const firstManifest = manifestOf(first);
   await f.storage.collectUnreferencedBlobs("w", { nowMs: 1000 });
-  expect(rowExists(f, first)).toBe(false);
-  expect(f.storage.getBlob("w", firstManifest)).toBeNull();
+  expect(rowExists(f, first)).toBe(true);
+  expect(f.storage.getBlob("w", firstManifest)).not.toBeNull();
   expect(f.storage.getBlob("w", manifestOf(third))).not.toBeNull();
   const again = f.storage.publishAppPublication(ownRequest("1".repeat(64), 1000, third));
   expect(again).toMatchObject({ publicationId: first, active: true, authorityRevision: 1 });
@@ -1308,6 +1310,53 @@ it("reclaims superseded updates and the earlier approved copy after its replacem
   ).toThrow(expect.objectContaining({ code: "not_found" }));
   await f.storage.collectUnreferencedBlobs("w", { nowMs: 1000 });
   expect(rowExists(f, first)).toBe(false);
+});
+
+it("upgrades pre-rollback relay DBs, backfills last_approved_at_ms, and retains up to 3 replaced approved versions", async () => {
+  const f = fixture();
+  const existing = f.storage.publishAppPublication(ownRequest("1".repeat(64), 10)).publicationId;
+  phone(f, existing, "a".repeat(32));
+  f.raw.exec(`DROP INDEX idx_sync_relay_owner_rollback;
+    DELETE FROM sync_relay_migrations WHERE migration_id='owner-app-rollback-v1';`);
+  const beforeSql = String(
+    f.raw.prepare("SELECT sql FROM sqlite_schema WHERE name='sync_relay_app_publications'").get()!
+      .sql,
+  ).replace(/,\s*last_approved_at_ms INTEGER CHECK \([^)]*\)/, "");
+  (f.storage as StorageContext).tx(() =>
+    rebuildTables(
+      f.raw,
+      [
+        "sync_relay_app_publications",
+        "sync_relay_app_publication_approvals",
+        "sync_relay_app_publication_blobs",
+        "sync_relay_app_publication_takedowns",
+        "sync_relay_app_collection_approvals",
+        "sync_relay_member_apps",
+        "sync_relay_app_viewer_consents",
+      ],
+      (table, sql) => (table === "sync_relay_app_publications" ? beforeSql : sql),
+      ["last_approved_at_ms"],
+    ),
+  );
+  f.restart();
+  expect(f.storage.readAppPublication(ownRead(existing)).lastApprovedAtMs).toBe(10);
+  f.restart();
+
+  const ids = [existing];
+  for (let i = 2; i <= 5; i++) {
+    const draft = f.storage.publishAppPublication(
+      ownRequest(String(i + 4).repeat(64), i * 100 - 10, ids.at(-1)!),
+    ).publicationId;
+    const approved = f.storage.publishAppPublication(
+      ownRequest(String(i).repeat(64), i * 100, draft),
+    ).publicationId;
+    expect(rowExists(f, draft)).toBe(false);
+    phone(f, approved, String(i).repeat(32));
+    ids.push(approved);
+  }
+  await f.storage.collectUnreferencedBlobs("w", { nowMs: 10_000 });
+  expect(rowExists(f, ids[0]!)).toBe(false);
+  expect(ids.slice(1).every((id) => rowExists(f, id))).toBe(true);
 });
 
 it("refuses an unused grant for a version already replaced before upgrading the relay, and keeps its open launch", () => {
@@ -1341,7 +1390,7 @@ it("refuses a delayed retry of an earlier version, before and after it is reclai
   expect(listed(f, "owner")).toEqual([second]);
   phone(f, second, "b".repeat(32));
   await f.storage.collectUnreferencedBlobs("w", { nowMs: 1000 });
-  expect(rowExists(f, first)).toBe(false);
+  expect(rowExists(f, first)).toBe(true);
   expect(() => publish(ownRequest("1".repeat(64), 1000))).toThrow(conflict);
   const { expectedCurrentPublicationId: _expected, ...unsure } = ownRequest(
     "3".repeat(64),

@@ -157,6 +157,9 @@ describe("the phone's app operations", () => {
       authorityRevision: 2,
       createdAtMs: 1_700_000_000_000,
       capabilityChange: null,
+      restorable: false,
+      expectedApprovedPublicationId: null,
+      previousVersions: [],
       agent: { label: "Nova" },
       reach: [
         {
@@ -291,6 +294,68 @@ describe("the phone's app operations", () => {
         problem: "invalid",
       });
     }
+
+    const previous = [
+      { publicationId: A, sourceRevision: "1".repeat(64), createdAtMs: 1000, approvedAtMs: 2000 },
+    ];
+    server.on("POST", "/sync/ws-1/ops/appReview", {
+      status: 200,
+      body: { ok: true, result: { ...review, previousVersions: previous } },
+    });
+    expect((await ops.review(B)).previousVersions).toEqual(previous);
+
+    server.on("POST", "/sync/ws-1/ops/appReview", {
+      status: 200,
+      body: {
+        ok: true,
+        result: { ...review, restorable: true, expectedApprovedPublicationId: A },
+      },
+    });
+    expect(await ops.review(B)).toMatchObject({
+      restorable: true,
+      expectedApprovedPublicationId: A,
+      previousVersions: [],
+    });
+
+    for (const bad of [
+      { restorable: "yes" },
+      { restorable: true },
+      { restorable: true, expectedApprovedPublicationId: "bad" },
+      {
+        previousVersions: [
+          { publicationId: "bad", sourceRevision: "1", createdAtMs: 1, approvedAtMs: 1 },
+        ],
+      },
+    ]) {
+      server.on("POST", "/sync/ws-1/ops/appReview", {
+        status: 200,
+        body: { ok: true, result: { ...review, ...bad } },
+      });
+      await expect(ops.review(B)).rejects.toMatchObject({ problem: "invalid" });
+    }
+
+    let approvedBody: unknown;
+    server.on("POST", "/sync/ws-1/ops/appApprove", (req) => {
+      approvedBody = req.body;
+      return {
+        status: 200,
+        body: {
+          ok: true,
+          result: { approvalId: "f".repeat(32), authorityRevision: 1, approvedAtMs: 1 },
+        },
+      };
+    });
+    await ops.approve({
+      publicationId: A,
+      authorityRevision: 1,
+      restorable: true,
+      expectedApprovedPublicationId: null,
+    });
+    expect(approvedBody).toEqual({
+      publicationId: A,
+      authorityRevision: 1,
+      expectedApprovedPublicationId: null,
+    });
   });
 
   it("reads a Member app's review: who made it, the allowing, and each Collection at its level", async () => {

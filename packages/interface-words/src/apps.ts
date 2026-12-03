@@ -46,6 +46,17 @@ export const appWords = {
   sameReach: "This update can reach the same things as the version you approved.",
   permissionsChanged: "Permissions changed",
   changedReach: "This update changes what the app can reach.",
+  earlierVersions: "Earlier versions",
+  earlierVersion: "Earlier version",
+  restore: "Restore",
+  restoreAndOpen: "Restore and open",
+  restoreNote:
+    "Restores this earlier approved version on your phones. Files on your computer do not change.",
+  restoreSameReach: "This version can reach the same things as your current approved version.",
+  restoreChangedReach:
+    "This version changes what the app can reach compared with your current approved version.",
+  approvedOn: (when: string) => `Approved ${when}`,
+  restoreFailed: "dohc could not restore this version.",
   newMark: "New",
   changedMark: "Changed",
   toReview: "Review",

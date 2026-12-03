@@ -7,15 +7,19 @@ import type { AppReview, PhoneApp } from "../server/phoneApps";
  * another review: an approval holds on every phone of the account, and an allowing on every device.
  */
 export function reviewControls(
-  review: Pick<AppReview, "approved" | "revocable" | "member" | "capabilityChange">,
+  review: Pick<AppReview, "approved" | "revocable" | "member" | "capabilityChange"> & {
+    readonly restorable?: boolean;
+  },
   build: { readonly phoneWrites: boolean; readonly canOpen: boolean },
 ) {
   const change = review.capabilityChange;
-  const [andOpen, alone] = !change
-    ? [appWords.approveAndOpen, appWords.approve]
-    : change.unchanged
-      ? [appWords.updateAndOpen, appWords.update]
-      : [appWords.approveChangesAndOpen, appWords.approveChanges];
+  const [andOpen, alone] = review.restorable
+    ? [appWords.restoreAndOpen, appWords.restore]
+    : !change
+      ? [appWords.approveAndOpen, appWords.approve]
+      : change.unchanged
+        ? [appWords.updateAndOpen, appWords.update]
+        : [appWords.approveChangesAndOpen, appWords.approveChanges];
   return {
     open: review.approved && build.canOpen,
     approve:
@@ -26,16 +30,17 @@ export function reviewControls(
           : build.canOpen
             ? andOpen
             : alone,
-    revoke: review.revocable,
+    revoke: review.revocable && !review.restorable,
   };
 }
 
 export function reviewStatus(
-  review: Pick<AppReview, "approved" | "member">,
+  review: Pick<AppReview, "approved" | "member"> & { readonly restorable?: boolean },
   phoneWrites: boolean,
 ): string {
   if (review.approved)
     return review.member ? appWords.allowedEverywhere : appWords.approvedOnPhones;
+  if (review.restorable) return appWords.earlierVersion;
   if (review.member?.consent === "changed")
     return phoneWrites ? appWords.changedToOpen : appWords.updated;
   if (!phoneWrites) return appWords.notApproved;
