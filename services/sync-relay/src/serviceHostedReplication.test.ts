@@ -599,15 +599,23 @@ it("keeps a held History save outstanding without failing the push, and remember
       };
     f.answers["sync.push"] = () => ({
       status: "complete",
+      pushed: 2,
+      hasMore: true,
+      sharingDeclined: [],
+      ownerAdmissionPending: [],
+    });
+    await f.driver.push();
+    expect(f.driver.historyKnown).toBe(false);
+    f.answers["sync.push"] = () => ({
+      status: "complete",
       pushed: 0,
       hasMore: true,
       sharingDeclined: [],
       ownerAdmissionPending: [held],
     });
-    expect(f.driver.pushed).toBe(false);
     expect(await f.driver.push()).toEqual({ pushed: 0, hasMore: true, sharingDeclined: [] });
     expect(f.driver.pushedAll).toBe(false);
-    expect(f.driver.pushed).toBe(true);
+    expect(f.driver.historyKnown).toBe(true);
     expect(f.driver.historyHeld).toEqual({
       objectId: "doc",
       since: 1_000,
@@ -625,6 +633,7 @@ it("keeps a held History save outstanding without failing the push, and remember
     });
     await f.driver.push();
     expect(f.driver.historyHeld).toBeUndefined();
+    expect(f.driver.historyKnown).toBe(true);
   } finally {
     vi.useRealTimers();
   }

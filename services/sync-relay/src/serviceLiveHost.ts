@@ -3796,8 +3796,9 @@ export async function startServiceLiveHost(options: {
            * activation for this connection. `waiting` while edits or a Try again
            * remain, or once this connection ends before the fence, with nothing
            * blocked or fenced. `waiting` too while its History save is held, or
-           * before this replica's first push says whether it is: its retirement
-           * would wait for that save, and only live edits let it through (#4988).
+           * before this replica's last push says whether it is, checked again
+           * just before the fence: its retirement would wait for that save, and
+           * only live edits let it through (#4988).
            * With no activation to retire, as
            * after a first Stop, or none this host holds, `fence` runs unprepared,
            * and the relay refuses an activation that needs a preparation. The block
@@ -3817,9 +3818,14 @@ export async function startServiceLiveHost(options: {
             // Nothing to retire needs no registration: a host that hasn't hosted a note yet has none.
             if (!candidate) return fence();
             check();
-            const hosted = attached?.hosted;
-            if (hosted && (!hosted.pushed || hosted.historyHeld?.objectId === document.objectId))
-              return "waiting";
+            const historyWaits = () => {
+              const hosted = attached?.hosted;
+              return (
+                hosted !== undefined &&
+                (!hosted.historyKnown || hosted.historyHeld?.objectId === document.objectId)
+              );
+            };
+            if (historyWaits()) return "waiting";
             if (!attached || hostedKey(document) === undefined || !driver) {
               return stopWithoutSessionHost(
                 document,
@@ -3918,7 +3924,7 @@ export async function startServiceLiveHost(options: {
                       }
                       throw error;
                     }
-                    if (!blocked) return "waiting" as const;
+                    if (!blocked || historyWaits()) return "waiting" as const;
                     return fence({
                       ...candidate,
                       assertCurrent() {
