@@ -1,25 +1,59 @@
-import { Plugin } from "@tiptap/pm/state";
+import { Plugin, TextSelection } from "@tiptap/pm/state";
 import type { EditorView } from "@tiptap/pm/view";
 import type * as Y from "yjs";
 
+type PageCaret = Pick<Selection, "anchorNode" | "anchorOffset" | "focusNode" | "focusOffset">;
+
 type Observed = EditorView & {
-  domObserver: { pendingRecords(): readonly unknown[]; flush(): void };
+  domObserver: {
+    currentSelection: { eq(caret: PageCaret): boolean };
+    pendingRecords(): readonly unknown[];
+    flush(): void;
+  };
 };
+
+const ENTER_READ_MS = 100;
+const UNREAD_EDIT_READ_MS = 20;
 
 /**
  * Has the editor take the caret where the browser last put it before it shows a change from
  * elsewhere. The browser moves the caret at once and tells the editor a moment later, and an
  * editor that redraws in between puts its older caret back, so the next key acts there. Only the
- * caret is read: while the page holds changes the editor has not read, or the person is
- * composing, nothing is.
+ * caret is read. While the page holds an edit the editor has not read, the person is composing,
+ * or an Enter was just pressed, the editor reads the page later on its own.
  */
 export function caretBeforeRemoteChanges(doc: Y.Doc): Plugin {
+  let enterPressedAt = Number.NEGATIVE_INFINITY;
   return new Plugin({
+    props: {
+      handleDOMEvents: {
+        keydown(_view, event) {
+          if (event.keyCode === 13) enterPressedAt = Date.now();
+          return false;
+        },
+      },
+    },
     view(editorView) {
       const view = editorView as Observed;
       const readCaret = (transaction: Y.Transaction) => {
         if (transaction.local || view.composing) return;
-        if (view.domObserver.pendingRecords().length === 0) view.domObserver.flush();
+        if (Date.now() - enterPressedAt < ENTER_READ_MS) return;
+        if (view.domObserver.pendingRecords().length > 0) {
+          setTimeout(() => {
+            if (!view.isDestroyed) view.domObserver.flush();
+          }, UNREAD_EDIT_READ_MS);
+          return;
+        }
+        const caret = view.dom.ownerDocument.getSelection();
+        if (!caret?.anchorNode || !caret.focusNode) return;
+        if (!view.dom.contains(caret.anchorNode) || !view.dom.contains(caret.focusNode)) return;
+        if (view.domObserver.currentSelection.eq(caret)) return;
+        const { doc: content } = view.state;
+        const moved = TextSelection.between(
+          content.resolve(view.posAtDOM(caret.anchorNode, caret.anchorOffset)),
+          content.resolve(view.posAtDOM(caret.focusNode, caret.focusOffset)),
+        );
+        if (!moved.eq(view.state.selection)) view.dispatch(view.state.tr.setSelection(moved));
       };
       doc.on("beforeTransaction", readCaret);
       return { destroy: () => doc.off("beforeTransaction", readCaret) };

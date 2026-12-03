@@ -859,4 +859,38 @@ describe("mountLiveBodyEditor with a change from someone else", () => {
       }
     },
   );
+
+  const unmoved = (event: Event) => event.stopImmediatePropagation();
+
+  it.each([1, 2])(
+    "keeps an edit that left the caret in place when the change arrives, in format %i",
+    async (format) => {
+      const here = setup("Alpha line\n\nBravo line\n\nCharlie line\n", {
+        bodySequence: format === 2,
+      });
+      const elsewhere = new Y.Doc();
+      Y.applyUpdate(elsewhere, Y.encodeStateAsUpdate(here.doc));
+      const there = setup("", { doc: elsewhere });
+      const held: Uint8Array[] = [];
+      elsewhere.on("update", (update: Uint8Array) => held.push(update));
+      try {
+        there.setCaretAt(there.textbox.querySelector("p")!.firstChild!, 10);
+        there.paste(" Z");
+        const charlie = here.textbox.querySelectorAll("p")[2]!.firstChild as Text;
+        here.setCaretAt(charlie, 12);
+
+        document.addEventListener("selectionchange", unmoved, true);
+        charlie.replaceData(10, 1, "m");
+        for (const update of held) Y.applyUpdate(here.doc, update);
+
+        await vi.waitFor(() =>
+          expect(yDocToMarkdown(here.doc)).toBe("Alpha line Z\n\nBravo line\n\nCharlie lime\n"),
+        );
+      } finally {
+        document.removeEventListener("selectionchange", unmoved, true);
+        there.cleanup();
+        here.cleanup();
+      }
+    },
+  );
 });
