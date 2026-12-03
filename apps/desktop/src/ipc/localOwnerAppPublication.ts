@@ -436,6 +436,8 @@ export function createLocalOwnerAppPublicationHandler<
       }
       if (input.candidateDigest !== entry.digest)
         throw new Error("The app candidate changed. Review it again.");
+      if (entry.expectedAuthorityRevision !== undefined && (await activeVersionId()) !== "main")
+        throw new Error("Switch to Main to restore an earlier app version.");
       entry.clear();
       const local = await deps.datasetForWorkspace(operation.workspace, operation.signal);
       current();
@@ -463,6 +465,8 @@ export function createLocalOwnerAppPublicationHandler<
       current();
       storedHistory = local.apps.readHistory?.(input.publicationId) ?? null;
       if (!storedHistory) return null;
+      if ((await activeVersionId()) !== "main")
+        throw new Error("Switch to Main to restore an earlier app version.");
     }
     const appRoot = storedHistory
       ? storedHistory.row.appRoot

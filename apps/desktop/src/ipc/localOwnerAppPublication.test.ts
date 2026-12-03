@@ -792,7 +792,11 @@ describe("local apps in a workspace whose Collections another computer keeps", (
       approvedArtifacts,
       launchLocalDataset: h.launchLocalDataset,
       flushCapture: h.flushCapture,
-      withAdapter: async (_workspace, work) => work(versionAdapter("feature")),
+      withAdapter: async (_workspace, work) =>
+        work({
+          getActiveVersion: async () => null,
+          listVersions: async () => [{ id: "main" }, { id: "feature" }],
+        } as never),
       compile: vi.fn(),
     });
 
@@ -996,5 +1000,91 @@ describe("local apps in a workspace whose Collections another computer keeps", (
         h.operation,
       ),
     ).rejects.toThrow("The Collection schema changed. Prepare the app again.");
+  });
+
+  it("rejects local rollback review and approval while a non-Main version is active", async () => {
+    const historyId = "d".repeat(64);
+    let activeVersion: { id: string } | null = { id: "v-draft" };
+    const activate = vi.fn();
+    const h = harness();
+    const handler = createLocalOwnerAppPublicationHandler({
+      datasetForWorkspace: vi.fn(
+        async () =>
+          ({
+            apps: {
+              activate,
+              has: vi.fn(() => false),
+              withdraw: vi.fn(),
+              list: vi.fn(() => []),
+              history: vi.fn(() => []),
+              readHistory: vi.fn(() => ({
+                row: {
+                  publicationId: historyId,
+                  appRoot: "app",
+                  sourceRevision: hash,
+                  savedAtMs: 1_700_000_000_000,
+                },
+                prepared: {
+                  candidate: {
+                    ...candidate,
+                    capabilities: [],
+                    files: [
+                      {
+                        path: "bundle.js",
+                        sha256: hash,
+                        byteLength: 1,
+                        contentType: "text/javascript; charset=utf-8",
+                      },
+                    ],
+                  },
+                  files: [],
+                },
+                rootRevision: 2,
+              })),
+            },
+          }) as unknown as Pick<LocalDatasetHost, "apps">,
+      ),
+      approvedArtifacts: vi.fn(),
+      launchLocalDataset: h.launchLocalDataset,
+      flushCapture: vi.fn(async () => ({ deferredWrites: [] })),
+      withAdapter: async (_workspace, work) =>
+        work({
+          getActiveVersion: async () => activeVersion,
+          listVersions: async () => [{ id: "main" }, { id: "v-draft" }],
+        } as never),
+      compile: vi.fn(),
+    });
+
+    await expect(
+      handler(
+        { action: "reviewReactivation", workspaceId: "w", publicationId: historyId },
+        "caller",
+        h.operation,
+      ),
+    ).rejects.toThrow("Switch to Main to restore an earlier app version.");
+
+    activeVersion = null;
+    const prepared = await handler(
+      { action: "reviewReactivation", workspaceId: "w", publicationId: historyId },
+      "caller",
+      h.operation,
+    );
+    expect(prepared?.kind).toBe("prepared");
+    if (prepared?.kind !== "prepared") throw new Error("expected prepared");
+
+    activeVersion = { id: "v-draft" };
+    await expect(
+      handler(
+        {
+          action: "approve",
+          workspaceId: "w",
+          approvalId: prepared.approvalId,
+          candidateDigest: prepared.candidateDigest,
+        },
+        "caller",
+        h.operation,
+      ),
+    ).rejects.toThrow("Switch to Main to restore an earlier app version.");
+    expect(activate).not.toHaveBeenCalled();
   });
 });
