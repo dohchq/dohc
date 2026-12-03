@@ -57,7 +57,12 @@ it("pins credentials and bounds a valid stream", async () => {
   expect(f.relayResponse).toHaveBeenCalledWith(
     credentials,
     "/sync/w/datasets/00000000-0000-4000-8000-000000000001/export",
-    expect.objectContaining({ credentials: "omit", redirect: "error", cache: "no-store" }),
+    expect.objectContaining({
+      credentials: "omit",
+      redirect: "error",
+      cache: "no-store",
+      headers: expect.objectContaining({ "x-dohc-recovery-attribution": "1" }),
+    }),
   );
   await opened.dispose();
 });

@@ -3,6 +3,36 @@ import { createHash } from "node:crypto";
 import { APP_BACKEND_BULK_LIMITS, appBackendLimit } from "@dohc/security-contract/app-backend";
 import { journalEventStorageBytes } from "./journal.js";
 import type { DatasetApprover, DatasetCursor, JournalExportRecord } from "./journal.js";
+import { DATASET_AUTOMATION_CHAIN_DEPTH, type DatasetActor } from "./dataset-automation-claims.js";
+
+export type RecoveryRole = Exclude<DatasetActor["kind"], "automation">;
+export type RecoveryAuthor = { role: RecoveryRole } | { automationId: string; depth: number };
+export type RecoveryJournalRecord = JournalExportRecord & { author?: RecoveryAuthor };
+
+export function parseRecoveryHistoryRecord(
+  raw: unknown,
+  maxEventBytes: number,
+): RecoveryJournalRecord {
+  const value = raw as Record<string, unknown> | null;
+  if (value?.kind !== "event" || !Object.hasOwn(value, "author"))
+    return parseRecoveryJournalRecord(raw, maxEventBytes);
+  const { author, ...event } = value;
+  const record = parseRecoveryJournalRecord(event, maxEventBytes);
+  if ((author as { role?: unknown } | null)?.role !== undefined) {
+    const { role } = recoveryObject(author, ["role"]);
+    if (role !== "owner" && role !== "named" && role !== "link" && role !== "agent")
+      return invalidRecovery("invalid recovery author role.");
+    return { ...record, author: { role } };
+  }
+  const { automationId, depth } = recoveryObject(author, ["automationId", "depth"]);
+  return {
+    ...record,
+    author: {
+      automationId: recoveryText(automationId, 1024),
+      depth: recoveryInteger(depth, 1, DATASET_AUTOMATION_CHAIN_DEPTH),
+    },
+  };
+}
 
 const hash = (s: string) => createHash("sha256").update(s).digest("hex");
 export function invalidRecovery(reason: string): never {

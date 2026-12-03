@@ -1172,7 +1172,11 @@ export function createDatasetHandler<
             const names = new Map<string, string | null>();
             for (const entry of result.entries) {
               const automationId = entry.automation?.automationId;
-              if (automationId !== undefined && !names.has(automationId))
+              if (
+                automationId !== undefined &&
+                entry.automation?.name === undefined &&
+                !names.has(automationId)
+              )
                 names.set(
                   automationId,
                   (await dependencies.automationName?.(operation.workspace, automationId)) ?? null,
@@ -1181,7 +1185,7 @@ export function createDatasetHandler<
             current();
             const entries = result.entries.map((entry) => {
               const name = entry.automation && names.get(entry.automation.automationId);
-              return name && entry.automation
+              return name && entry.automation && entry.automation.name === undefined
                 ? { ...entry, automation: { ...entry.automation, name } }
                 : entry;
             });

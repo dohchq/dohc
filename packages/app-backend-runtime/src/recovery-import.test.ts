@@ -23,6 +23,8 @@ import {
   reviewDatasetAttempts,
   assertDatasetAttemptNotCancelled,
 } from "./dataset-attempts";
+import { initializeDatasetAttribution } from "./dataset-automation-claims";
+import { readDatasetHistory } from "./dataset-history";
 
 const hash = (v: Uint8Array | string) => createHash("sha256").update(v).digest("hex");
 const id = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, "0")}`;
@@ -409,6 +411,67 @@ it("rolls back installation and releases every staging reservation on final quot
   }
 });
 
+it("preserves an archived automation as file attribution in both History reads and on re-export", async () => {
+  const f = await fixture();
+  const { cursor } = f.add("automated");
+  const automationId = `collection:items#${"long-".repeat(30)}`;
+  initializeDatasetAttribution(f.db);
+  f.db
+    .prepare("INSERT INTO dohc_dataset_automation_revisions VALUES(?,?,?,?,?,?)")
+    .run(f.scope.workspaceId, f.scope.datasetId, cursor.revision, automationId, 2, 512);
+  const valid = await validateDatasetRecovery({ staged: await f.stage(), authorize: f.authorize });
+  const t = target(f);
+  try {
+    await t.installer.install(
+      {},
+      {
+        transferId: "automation",
+        manifestSha256: recoveryManifestSha256(valid.manifest, limits),
+        recovery: valid,
+        authorize: f.authorize,
+      },
+    );
+    for (const metadataOnly of [true, false]) {
+      const [entry] = readDatasetHistory(t.db, f.scope, undefined, 2, 1, metadataOnly).entries;
+      expect(entry?.automation).toMatchObject({
+        automationId: expect.stringMatching(/^recovery-file:/),
+        depth: 2,
+        name: expect.stringMatching(/^From recovery file · long-/),
+      });
+      expect(entry!.automation!.name!.length).toBeLessThanOrEqual(120);
+    }
+    const reexport = await prepareDatasetRecoveryExport({
+      db: t.db,
+      journal: t.journal,
+      scope: f.scope,
+      authorize: f.authorize,
+      directory: await privateFolder(join(f.directory, "exports-again"))(),
+      limits,
+    });
+    try {
+      const staged = await stageDatasetRecovery({
+        stream: reexport.stream(),
+        stagingParent: f.directory,
+        limits,
+        authorize: f.authorize,
+        expectedManifestSha256: recoveryManifestSha256(reexport.manifest, limits),
+      });
+      const reread = await validateDatasetRecovery({ staged, authorize: f.authorize });
+      try {
+        expect([...reread.records()].map(({ record }) => record.author).filter(Boolean)).toEqual([
+          { automationId, depth: 2 },
+        ]);
+      } finally {
+        await reread.dispose();
+      }
+    } finally {
+      await reexport.dispose();
+    }
+  } finally {
+    await valid.dispose();
+  }
+});
+
 it("retries a fenced recovery import after the target store reopens mid-install (#2903)", async () => {
   const f = await fixture(),
     fileId = "receipt_file_0001",
@@ -621,6 +684,38 @@ function changeHistory(bytes: Buffer, change: (record: any) => void) {
   }
   return Buffer.concat(result);
 }
+
+it.each([
+  {
+    name: "an account ID",
+    kind: "event",
+    author: { role: "named", userId: "some-other-account" },
+    error: "unexpected record fields",
+  },
+  {
+    name: "an invalid automation depth",
+    kind: "event",
+    author: { automationId: "collection:items#add", depth: 5 },
+    error: "invalid number",
+  },
+  {
+    name: "a checkpoint author",
+    kind: "checkpoint",
+    author: { role: "owner" },
+    error: "unexpected record fields",
+  },
+])("refuses recovery attribution with $name", async ({ kind, author, error }) => {
+  const f = await fixture();
+  f.add("first");
+  await f.migrate();
+  const staged = await f.stage();
+  await alter(staged, "history", (bytes) =>
+    changeHistory(bytes, (record) => {
+      if (record.kind === kind) record.author = author;
+    }),
+  );
+  await expect(validateDatasetRecovery({ staged, authorize: f.authorize })).rejects.toThrow(error);
+});
 
 it("streams only live validated blob references and refuses forged or disposed references", async () => {
   const f = await fixture(),
