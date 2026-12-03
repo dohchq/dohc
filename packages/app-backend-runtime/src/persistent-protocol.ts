@@ -77,6 +77,7 @@ export interface PreparedOperation {
   proposalId: string;
   readOnly: boolean;
   result: JsonValue;
+  resultJson: string;
   changeset: Uint8Array;
   changesetSha256: string;
   attachedFileIds: string[];
@@ -88,6 +89,7 @@ export interface PreparedOperation {
    */
   columns: Record<string, string[]>;
 }
+export type PreparedOperationWire = Omit<PreparedOperation, "result">;
 export interface FinalizeOperation extends DatasetCursor {
   proposalId: string;
   previousDigest: string;
@@ -125,7 +127,7 @@ export type PersistentCommand =
       kind: "prepare";
       expected: DatasetCursor;
       profile?: "bulk";
-      guest: Omit<GuestRequest, "limits">;
+      guest: Omit<GuestRequest, "limits" | "source"> & { source?: string };
     }
   | { kind: "finalize"; input: FinalizeOperation }
   | { kind: "discard"; proposalId: string }
@@ -137,7 +139,7 @@ export type PersistentCommand =
   | { kind: "close" };
 export type PersistentResult =
   | DatasetCursor
-  | PreparedOperation
+  | PreparedOperationWire
   | MigratedCheckpoint
   | PersistentSqlResult
   | null;

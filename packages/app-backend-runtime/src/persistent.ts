@@ -14,7 +14,7 @@ import {
   boundedText,
   operationLimits,
 } from "./protocol.js";
-import type { AppRuntimeChild, AppRuntimeLauncher } from "./protocol.js";
+import type { AppRuntimeChild, AppRuntimeLauncher, JsonValue } from "./protocol.js";
 import {
   checkCursor,
   checkDigest,
@@ -43,6 +43,7 @@ import type {
   PersistentSqlInput,
   PersistentSqlResult,
   PreparedOperation,
+  PreparedOperationWire,
 } from "./persistent-protocol.js";
 export type {
   CommittedChangeset,
@@ -171,7 +172,8 @@ export async function openPersistentAppBackend(
     sequence = 0;
   let exited = false,
     ready = false,
-    retainedBytes = 0;
+    retainedBytes = 0,
+    lastSentSource: string | undefined;
   let resolveExit: () => void;
   const exitPromise = new Promise<void>((resolve) => {
     resolveExit = resolve;
@@ -283,7 +285,12 @@ export async function openPersistentAppBackend(
       commandCapMs,
     );
     try {
-      child.postMessage({ id: entry.id, command: entry.command });
+      let outgoing: PersistentCommand = entry.command;
+      if (outgoing.kind === "prepare" && outgoing.guest.source === lastSentSource) {
+        const { source: _omitted, ...rest } = outgoing.guest;
+        outgoing = { ...outgoing, guest: rest };
+      }
+      child.postMessage({ id: entry.id, command: outgoing });
     } catch (error) {
       fail(error instanceof Error ? error : new Error(String(error)));
     }
@@ -309,7 +316,13 @@ export async function openPersistentAppBackend(
         ? command.input.changeset.byteLength
         : command.kind === "applyBatch"
           ? command.input.reduce((sum, event) => sum + event.changeset.byteLength + 256, 0)
-          : Buffer.byteLength(JSON.stringify(command));
+          : command.kind === "prepare"
+            ? // Estimate retained queue bytes directly; tables and files are already bounded above.
+              Buffer.byteLength(command.guest.source ?? "") +
+              Buffer.byteLength(command.guest.inputJson) +
+              Buffer.byteLength(command.guest.callerJson) +
+              512
+            : Buffer.byteLength(JSON.stringify(command));
     if (retainedBytes + bytes > 129 * 1024 * 1024)
       return Promise.reject(
         new PersistentRuntimeError(
@@ -423,6 +436,10 @@ export async function openPersistentAppBackend(
         active = undefined;
         settle(entry);
         retainedBytes -= entry.bytes;
+        if (entry.command.kind === "prepare") {
+          // Only cache source after the worker accepted this prepare; clear on any error so the next call resends it.
+          lastSentSource = reply.ok ? entry.command.guest.source : undefined;
+        }
         if (reply.ok) entry.resolve(reply.result);
         else
           entry.reject(
@@ -504,7 +521,7 @@ export async function openPersistentAppBackend(
         config.limits.inputBytes,
         "Caller",
       );
-      const result = (await send({
+      const wire = (await send({
         kind: "prepare",
         expected: { ...operation.expected },
         profile: operation.profile,
@@ -520,33 +537,44 @@ export async function openPersistentAppBackend(
           readOnly,
           files: files.map((file) => ({ ...file })),
         },
-      })) as PreparedOperation;
+      })) as PreparedOperationWire;
       try {
         if (
-          !result ||
-          typeof result.proposalId !== "string" ||
-          !/^[a-f0-9-]{36}$/.test(result.proposalId) ||
-          result.readOnly !== readOnly ||
-          !(result.changeset instanceof Uint8Array) ||
-          result.changeset.byteLength > config.limits.databaseBytes ||
-          digest(result.changeset) !== result.changesetSha256 ||
-          !Array.isArray(result.attachedFileIds) ||
-          result.attachedFileIds.length > 32 ||
-          new Set(result.attachedFileIds).size !== result.attachedFileIds.length ||
-          result.attachedFileIds.some(
+          !wire ||
+          typeof wire.proposalId !== "string" ||
+          !/^[a-f0-9-]{36}$/.test(wire.proposalId) ||
+          wire.readOnly !== readOnly ||
+          typeof wire.resultJson !== "string" ||
+          !(wire.changeset instanceof Uint8Array) ||
+          wire.changeset.byteLength > config.limits.databaseBytes ||
+          digest(wire.changeset) !== wire.changesetSha256 ||
+          !Array.isArray(wire.attachedFileIds) ||
+          wire.attachedFileIds.length > 32 ||
+          new Set(wire.attachedFileIds).size !== wire.attachedFileIds.length ||
+          wire.attachedFileIds.some(
             (id) => typeof id !== "string" || !files.some((file) => file.fileId === id),
           ) ||
-          !tableColumns(result.columns, config.tables) ||
-          (result.readOnly && (result.changeset.byteLength || result.attachedFileIds.length))
+          !tableColumns(wire.columns, config.tables) ||
+          (wire.readOnly && (wire.changeset.byteLength || wire.attachedFileIds.length))
         )
           throw Error("Invalid prepared operation.");
-        boundedText(JSON.stringify(result.result), limits.resultBytes, "Operation result");
+        const resultJson = boundedText(wire.resultJson, limits.resultBytes, "Operation result");
+        return {
+          proposalId: wire.proposalId,
+          readOnly: wire.readOnly,
+          result: JSON.parse(resultJson) as JsonValue,
+          resultJson,
+          changeset: wire.changeset,
+          changesetSha256: wire.changesetSha256,
+          attachedFileIds: wire.attachedFileIds,
+          ...(wire.metrics ? { metrics: wire.metrics } : {}),
+          columns: wire.columns,
+        };
       } catch {
         const error = new PersistentRuntimeError("worker_protocol", "Invalid prepared operation.");
         fail(error);
         throw error;
       }
-      return result;
     },
     async finalize(operation: FinalizeOperation): Promise<DatasetCursor> {
       checkCursor(operation);

@@ -20,6 +20,7 @@ import {
 import type { AppOperationFile, JsonValue } from "./protocol.js";
 import type {
   DatasetCursor,
+  DatasetHead,
   DatasetJournal,
   DatasetScope,
   CommitOperationInput,
@@ -961,7 +962,7 @@ export async function createDatasetSupervisor(options: DatasetSupervisorOptions)
     if (
       lane.worker &&
       (!sameAuthority(lane.worker.cursor, current.cursor) ||
-        JSON.stringify(lane.worker.tables) !== JSON.stringify(input.tables))
+        !sameTables(lane.worker.tables, input.tables))
     )
       await stopWorker(lane);
     // Waiting for a worker slot is admission, not reopening, so it earns no wait.
@@ -1056,8 +1057,33 @@ export async function createDatasetSupervisor(options: DatasetSupervisorOptions)
     }
     return worker;
   }
-  async function execute(lane: Lane, input: DatasetInvocation): Promise<DatasetInvocationResult> {
-    const captured = head(input);
+  const approvedTableCache = new Map<string, { definitionJson: string; tables: string[] }>();
+  function approvedTablesOf(current: DatasetHead): string[] {
+    const key = current.cursor.approvedRevisionHash;
+    const cached = approvedTableCache.get(key);
+    if (cached && cached.definitionJson === current.definitionJson) return cached.tables;
+    const tables = parseDatasetRevision(JSON.parse(current.definitionJson)).definition.tables.map(
+      (table) => table.sqlName,
+    );
+    if (approvedTableCache.size >= 64)
+      approvedTableCache.delete(approvedTableCache.keys().next().value!);
+    approvedTableCache.set(key, { definitionJson: current.definitionJson, tables });
+    return tables;
+  }
+  const sameTables = (a: readonly string[], b: readonly string[]) =>
+    a.length === b.length && a.every((value, index) => value === b[index]);
+  const warmWorker = (lane: Lane, captured: DatasetHead, tables: readonly string[]) =>
+    lane.worker &&
+    sameCursor(lane.worker.cursor, captured.cursor) &&
+    sameTables(lane.worker.tables, tables)
+      ? lane.worker
+      : undefined;
+  async function execute(
+    lane: Lane,
+    input: DatasetInvocation,
+    initialHead?: DatasetHead,
+  ): Promise<DatasetInvocationResult> {
+    const captured = initialHead ?? head(input);
     if (!captured.active) throw inactive();
     let worker: Worker | undefined;
     const abort = () => {
@@ -1067,26 +1093,24 @@ export async function createDatasetSupervisor(options: DatasetSupervisorOptions)
         )
         .catch(() => {});
     };
-    const currentAuthority = () => {
+    const currentAuthority = (): DatasetHead => {
       const current = head(input);
       if (!current.active || !sameAuthority(captured.cursor, current.cursor))
         throw new DatasetChangedError(
           "The Collection's rules changed. Reload the Collection. Then try again.",
         );
+      return current;
     };
     try {
-      worker = await recover(
-        lane,
-        input.restrictTables
-          ? {
-              ...input,
-              tables: parseDatasetRevision(
-                JSON.parse(captured.definitionJson),
-              ).definition.tables.map((table) => table.sqlName),
-            }
-          : input,
-      );
-      currentAuthority();
+      const workerTables = input.restrictTables ? approvedTablesOf(captured) : input.tables;
+      worker = warmWorker(lane, captured, workerTables);
+      if (!worker) {
+        worker = await recover(
+          lane,
+          input.restrictTables ? { ...input, tables: workerTables } : input,
+        );
+        currentAuthority();
+      }
       input.signal?.addEventListener("abort", abort, { once: true });
       if (!input.readOnly) {
         const receipt = options.journal.receipt({ ...input, authorize: () => standing(input) });
@@ -1114,9 +1138,8 @@ export async function createDatasetSupervisor(options: DatasetSupervisorOptions)
         readOnly: input.readOnly,
         tables: input.tables,
       });
-      currentAuthority();
+      const after = currentAuthority();
       if (input.readOnly) {
-        const after = head(input);
         if (!sameCursor(after.cursor, worker.cursor))
           throw new DatasetChangedError("The Collection changed while dohc read it. Try again.");
         return {
@@ -1135,7 +1158,7 @@ export async function createDatasetSupervisor(options: DatasetSupervisorOptions)
         throw new AppBackendRuntimeError(refusal);
       }
       const resultJson = boundedText(
-        JSON.stringify(prepared.result),
+        prepared.resultJson,
         operationLimits(DEFAULT_LIMITS, input.profile).resultBytes,
         "Operation result",
       );
@@ -1177,7 +1200,10 @@ export async function createDatasetSupervisor(options: DatasetSupervisorOptions)
       currentAuthority();
       return {
         ...(input.profile === "bulk" ? { profile: input.profile } : {}),
-        result: JSON.parse(committed.receipt.resultJson),
+        result:
+          committed.kind === "committed" && committed.receipt.resultJson === resultJson
+            ? prepared.result
+            : JSON.parse(committed.receipt.resultJson),
         revision: committed.receipt.revision,
         replayed: committed.kind === "replayed",
         ...(prepared.metrics ? { metrics: prepared.metrics } : {}),
@@ -1202,23 +1228,31 @@ export async function createDatasetSupervisor(options: DatasetSupervisorOptions)
     }
   }
 
-  async function runSql(lane: Lane, input: DatasetSqlQuery): Promise<PersistentSqlResult> {
-    const captured = head(input);
+  async function runSql(
+    lane: Lane,
+    input: DatasetSqlQuery,
+    initialHead?: DatasetHead,
+  ): Promise<PersistentSqlResult> {
+    const captured = initialHead ?? head(input);
     if (!captured.active) throw inactive();
     let worker: Worker | undefined;
     const abort = () => {
       void worker?.runtime.abort("This SQL query stopped before it finished.").catch(() => {});
     };
-    const currentAuthority = () => {
+    const currentAuthority = (): DatasetHead => {
       const current = head(input);
       if (!current.active || !sameAuthority(captured.cursor, current.cursor))
         throw new DatasetChangedError(
           "The Collection's rules changed. Reload the Collection. Then try again.",
         );
+      return current;
     };
     try {
-      worker = await recover(lane, input);
-      currentAuthority();
+      worker = warmWorker(lane, captured, input.tables);
+      if (!worker) {
+        worker = await recover(lane, input);
+        currentAuthority();
+      }
       input.signal?.addEventListener("abort", abort, { once: true });
       const result = await worker.runtime.querySql({
         expected: worker.cursor,
@@ -1227,8 +1261,7 @@ export async function createDatasetSupervisor(options: DatasetSupervisorOptions)
         explain: input.explain,
         maxRows: input.maxRows,
       });
-      currentAuthority();
-      const after = head(input);
+      const after = currentAuthority();
       if (!sameCursor(after.cursor, worker.cursor))
         throw new DatasetChangedError("The Collection changed while dohc read it. Try again.");
       return result;
@@ -1604,10 +1637,10 @@ export async function createDatasetSupervisor(options: DatasetSupervisorOptions)
   function enqueue<T>(
     input: DatasetAccess,
     bytes: number,
-    work: (lane: Lane) => Promise<T>,
+    work: (lane: Lane, initialHead?: DatasetHead) => Promise<T>,
   ): Promise<T> {
     standing(input);
-    head(input);
+    const admittedHead = head(input);
     if (
       queuedCount + capacityWaiters >= 128 ||
       queuedBytes + capacityWaitBytes + bytes > 16 * 1024 * 1024
@@ -1626,6 +1659,7 @@ export async function createDatasetSupervisor(options: DatasetSupervisorOptions)
       lane.idle = undefined;
     }
     const target = lane;
+    let immediateHead: DatasetHead | undefined = target.active ? undefined : admittedHead;
     return new Promise<T>((resolve, reject) => {
       const leave = (error: unknown) => {
         const index = target.queue.indexOf(job);
@@ -1646,8 +1680,10 @@ export async function createDatasetSupervisor(options: DatasetSupervisorOptions)
         resolve: (result) => resolve(result as T),
         reject,
         work: async () => {
-          standing(input);
-          return work(target);
+          const reused = immediateHead;
+          immediateHead = undefined;
+          if (!reused) standing(input);
+          return work(target, reused);
         },
       };
       input.signal?.addEventListener("abort", job.abort, { once: true });
@@ -1655,6 +1691,7 @@ export async function createDatasetSupervisor(options: DatasetSupervisorOptions)
       queuedCount++;
       queuedBytes += bytes;
       pump(target);
+      immediateHead = undefined;
     });
   }
 
@@ -1882,7 +1919,7 @@ export async function createDatasetSupervisor(options: DatasetSupervisorOptions)
         boundedText(input.operation, 64, "Operation");
         boundedText(input.callerKey, 1024, "Caller key");
         boundedText(input.idempotencyKey, 128, "Retry key");
-        return enqueue(input, bytes, (lane) => execute(lane, input));
+        return enqueue(input, bytes, (lane, initialHead) => execute(lane, input, initialHead));
       } catch (error) {
         return Promise.reject(error);
       }
@@ -1903,7 +1940,7 @@ export async function createDatasetSupervisor(options: DatasetSupervisorOptions)
           params: JSON.parse(paramsJson),
         };
         const bytes = Buffer.byteLength(sql) + Buffer.byteLength(paramsJson);
-        return enqueue(input, bytes, (lane) => runSql(lane, input));
+        return enqueue(input, bytes, (lane, initialHead) => runSql(lane, input, initialHead));
       } catch (error) {
         return Promise.reject(error);
       }

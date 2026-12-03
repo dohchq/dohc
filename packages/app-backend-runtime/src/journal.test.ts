@@ -819,3 +819,21 @@ it("opens an older journal without changing its hashes or inventing checkpoint d
     { revision: next.revision },
   ]);
 });
+
+it.each([
+  ["definition_json", "UPDATE dohc_dataset_journals SET definition_json='{}'"],
+  ["source", "UPDATE dohc_dataset_journals SET source='changed'"],
+  ["schema_sql", "UPDATE dohc_dataset_journals SET schema_sql='CREATE TABLE x(id INT)'"],
+  ["digest", "UPDATE dohc_dataset_journals SET digest='not-hex'"],
+  ["revision below checkpoint", "UPDATE dohc_dataset_journals SET revision=0"],
+])("detects persisted %s tampering after warming the head cache", (_label, sql) => {
+  const f = fixture();
+  const saved = f.journal.commitOperation(f.prepare());
+  if (saved.kind !== "committed") throw Error();
+  f.journal.transitionCheckpoint(migration(f, saved.event.cursor));
+  // Warm the verified-head cache with two reads.
+  expect(f.journal.head(f.scope, f.authorize).cursor.revision).toBe(2);
+  expect(f.journal.head(f.scope, f.authorize).cursor.revision).toBe(2);
+  f.db.exec(sql);
+  expect(() => f.journal.head(f.scope, f.authorize)).toThrow(/damaged/);
+});
