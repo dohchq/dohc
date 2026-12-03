@@ -1,6 +1,6 @@
 import { escapeHtml } from "@dohc/workspace-core/html";
 import DOMPurify, { type Config } from "dompurify";
-import { Marked, type Tokens } from "marked";
+import { Lexer, Marked, type Tokens } from "marked";
 
 // A link's session, or a signed-in account's `member.<grant>` or `owner.<workspace>`.
 const BLOB_IMAGE =
@@ -10,7 +10,7 @@ const HTTP_LINK = /^https?:\/\//iu;
 const MAILTO_LINK = /^mailto:/iu;
 const NON_FILE_LINK = /^(?:[a-z][a-z0-9+.-]*:|\/\/|#)/iu;
 const HEADING_ID = /^h-[\p{L}\p{M}\p{N}-]+$/u;
-const EMPTY_TASK = /^ {0,3}[-*+] {1,3}\[([ xX])\][ \t]*(?:\r?\n|$)/u;
+const EMPTY_TASK = /^ {0,3}[-*+] {1,4}\[([ xX])\][ \t]*(?:\r?\n|$)/u;
 
 const ALLOWED_CLASS_TOKENS = new Set([
   "task-list",
@@ -423,19 +423,20 @@ export function renderSafeMarkdown(
       },
     },
   });
-  parser.use({
-    walkTokens(token) {
-      if (token.type !== "list" || token.ordered) return;
-      for (const item of (token as Tokens.List).items) {
-        const box = item.task ? null : EMPTY_TASK.exec(item.raw);
-        if (!box) continue;
-        item.task = true;
-        item.checked = box[1] !== " ";
-        item.tokens = parser.lexer(item.text.replace(/^[^\n]*\n?/u, ""));
-      }
-    },
+  const tokens = parser.lexer(markdown);
+  void parser.walkTokens(tokens, (token) => {
+    if (token.type !== "list" || token.ordered) return;
+    for (const item of (token as Tokens.List).items) {
+      const box = item.task ? null : EMPTY_TASK.exec(item.raw);
+      if (!box) continue;
+      item.task = true;
+      item.checked = box[1] !== " ";
+      const lexer = new Lexer(parser.defaults);
+      Object.assign(lexer.tokens.links, tokens.links);
+      item.tokens = lexer.lex(item.text.replace(/^[^\n]*\n?/u, ""));
+    }
   });
-  const rendered = parser.parse(markdown);
+  const rendered = parser.parser(tokens);
   if (typeof rendered !== "string") throw new Error("Markdown rendering must be synchronous.");
   const sanitized = String(DOMPurify.sanitize(rendered, MARKDOWN_SANITIZE_CONFIG));
   const template = document.createElement("template");
