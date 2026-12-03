@@ -1,4 +1,3 @@
-import { refusalCode } from "../ipc/errorWords";
 import { bridge } from "./bridge";
 
 // An app keeps its icon as `icon` in its folder's dohc.json, beside its
@@ -9,25 +8,28 @@ export async function writeAppIcon(options: {
   workspaceId: string;
   root: string;
   icon: string | undefined;
+  // Whether the Explorer listing shows a dohc.json. A failed read doesn't
+  // say whether the file is missing, so the listing picks the first try.
+  listed: boolean;
 }): Promise<void> {
   const { workspaceId, icon } = options;
   const relativePath = options.root === "." ? "dohc.json" : `${options.root}/dohc.json`;
-  // The file itself says whether it exists; the Explorer listing can lag a
-  // collaborator's new file.
-  let read: Awaited<ReturnType<ReturnType<typeof bridge>["readWorkspaceText"]>>;
-  try {
-    read = await bridge().readWorkspaceText({ workspaceId, relativePath });
-  } catch (error) {
-    if (refusalCode(error) !== "ENOENT") throw error;
+  if (!options.listed) {
     if (icon === undefined) return;
-    await bridge().createWorkspaceFile({
-      workspaceId,
-      relativePath,
-      initialText: `${JSON.stringify({ icon }, null, 2)}\n`,
-      exclusive: true,
-    });
-    return;
+    try {
+      await bridge().createWorkspaceFile({
+        workspaceId,
+        relativePath,
+        initialText: `${JSON.stringify({ icon }, null, 2)}\n`,
+        exclusive: true,
+      });
+      return;
+    } catch {
+      // The listing lagged a new file: change it in place below. A create
+      // that failed for another reason fails the read too, and says why.
+    }
   }
+  const read = await bridge().readWorkspaceText({ workspaceId, relativePath });
   if (read.truncated)
     throw new Error("dohc.json is too large for dohc to change. Add the icon to the file by hand.");
   let config: unknown;

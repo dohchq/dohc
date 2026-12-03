@@ -1036,6 +1036,8 @@ export const Explorer = memo(function Explorer(props: ExplorerProps) {
     for (const file of projected.files) map.set(file.path, file);
     return map;
   }, [projected.files]);
+  const fileByPathRef = useRef(fileByPath);
+  fileByPathRef.current = fileByPath;
 
   const expandedSet = useMemo(() => new Set(props.expandedFolders), [props.expandedFolders]);
 
@@ -2005,7 +2007,12 @@ export const Explorer = memo(function Explorer(props: ExplorerProps) {
     (root: string, icon: string | undefined) => {
       setIconPicker(null);
       const save = () =>
-        writeAppIcon({ workspaceId, root, icon }).catch((cause: unknown) =>
+        writeAppIcon({
+          workspaceId,
+          root,
+          icon,
+          listed: fileByPathRef.current.has(root === "." ? "dohc.json" : `${root}/dohc.json`),
+        }).catch((cause: unknown) =>
           onError(ipcErrorMessage(cause, "dohc could not save the icon."), cause, save),
         );
       void save();

@@ -226,6 +226,9 @@ ${FILLER}
     );
     await waitFor(() => expect(screen.getByTestId("page-icon-picker")).toBeTruthy());
     expect(consumed).toHaveBeenCalledExactlyOnceWith(3);
+    // The note leaves for the read view it opened in, never the rich editor,
+    // which would rewrite parts of it that nothing checked.
+    expect(screen.queryByTestId("markdown-editor")).toBeNull();
   }, 30_000);
 
   it("with an engine record turns editable once a clear check answers", async () => {

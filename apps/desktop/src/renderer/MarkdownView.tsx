@@ -1765,32 +1765,44 @@ export function MarkdownView(props: {
       return;
     }
     if (surfaceMode === "source") {
-      // Leaving editable source with an autosave still pending: flush the raw
-      // draft first (header-toggle parity). Switching mode re-points
-      // serializeDraftRef at the Tiptap parse, which is lossy for constructs
-      // the editor doesn't model (e.g. HTML comments) — the late timer would
-      // otherwise overwrite the file with that parse instead of the typed
-      // source.
-      if (saveTimer.current) {
-        clearTimeout(saveTimer.current);
-        void saveNow();
-      }
-      switchMode(readOnly ? "read" : "wysiwyg");
+      leaveEditableSource(readOnly ? "read" : "wysiwyg");
       return;
     }
     switchMode("source");
   }
+  function leaveEditableSource(next: "read" | "wysiwyg") {
+    // Leaving editable source with an autosave still pending: flush the raw
+    // draft first (header-toggle parity). Switching mode re-points
+    // serializeDraftRef at the Tiptap parse, which is lossy for constructs
+    // the editor doesn't model (e.g. HTML comments) — the late timer would
+    // otherwise overwrite the file with that parse instead of the typed
+    // source.
+    if (saveTimer.current) {
+      clearTimeout(saveTimer.current);
+      void saveNow();
+    }
+    switchMode(next);
+  }
   const toggleSourceViewRef = useRef(toggleSourceView);
   toggleSourceViewRef.current = toggleSourceView;
+  const leaveEditableSourceRef = useRef(leaveEditableSource);
+  leaveEditableSourceRef.current = leaveEditableSource;
   // The picker opens in the page header, so Source gives way to the page
   // first, the way its button leaves it; the header takes the request only
-  // once it is shown.
+  // once it is shown. A large note goes back to the read view it opened in:
+  // the rich editor would rewrite parts of it that nothing checked.
   const sourceShown = engineMode ? showSource : surfaceMode === "source";
   const iconRequest = sourceShown ? undefined : props.iconRequest;
   const sourceShownRef = useRef(sourceShown);
   sourceShownRef.current = sourceShown;
   useEffect(() => {
-    if (props.iconRequest !== undefined && sourceShownRef.current) toggleSourceViewRef.current();
+    if (props.iconRequest === undefined || !sourceShownRef.current) return;
+    if (engineModeRef.current) {
+      setShowSource(false);
+      return;
+    }
+    const large = exceedsUtf8Bytes(latestDraft.current, WYSIWYG_MARKDOWN_THRESHOLD_BYTES);
+    leaveEditableSourceRef.current(readOnlyRef.current || large ? "read" : "wysiwyg");
   }, [props.iconRequest]);
   const { registerSourceToggle } = props;
   useEffect(() => {

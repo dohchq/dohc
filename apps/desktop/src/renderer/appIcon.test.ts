@@ -16,32 +16,41 @@ function stored(text: string) {
 }
 
 describe("writeAppIcon", () => {
-  it("creates dohc.json when the file says it is missing, whatever the listing showed", async () => {
-    backend.readWorkspaceText.mockRejectedValue(
-      Object.assign(new Error("no such file"), { code: "ENOENT" }),
-    );
-    await writeAppIcon({ workspaceId: "w", root: "trip", icon: "🌱" });
+  it("creates dohc.json when the listing has none", async () => {
+    await writeAppIcon({ workspaceId: "w", root: "trip", icon: "🌱", listed: false });
     expect(backend.createWorkspaceFile).toHaveBeenCalledWith({
       workspaceId: "w",
       relativePath: "trip/dohc.json",
       initialText: '{\n  "icon": "🌱"\n}\n',
       exclusive: true,
     });
+    expect(backend.readWorkspaceText).not.toHaveBeenCalled();
   });
 
-  it("passes on a read that failed for another reason, creating nothing", async () => {
-    backend.readWorkspaceText.mockRejectedValue(
-      Object.assign(new Error("permission denied"), { code: "EACCES" }),
-    );
-    await expect(writeAppIcon({ workspaceId: "w", root: "trip", icon: "🌱" })).rejects.toThrow(
-      "permission denied",
-    );
+  it("changes a dohc.json the listing had not caught up with in place", async () => {
+    backend.createWorkspaceFile.mockRejectedValue(new Error("That file already exists."));
+    stored('{"title":"Trip"}');
+    await writeAppIcon({ workspaceId: "w", root: "trip", icon: "🌱", listed: false });
+    expect(backend.writeWorkspaceText).toHaveBeenCalledWith({
+      workspaceId: "w",
+      relativePath: "trip/dohc.json",
+      text: '{\n  "title": "Trip",\n  "icon": "🌱"\n}\n',
+      expectedContentHash: "h1",
+    });
+  });
+
+  it("passes on a read that failed, writing nothing", async () => {
+    backend.readWorkspaceText.mockRejectedValue(new Error("permission denied"));
+    await expect(
+      writeAppIcon({ workspaceId: "w", root: "trip", icon: undefined, listed: true }),
+    ).rejects.toThrow("permission denied");
     expect(backend.createWorkspaceFile).not.toHaveBeenCalled();
+    expect(backend.writeWorkspaceText).not.toHaveBeenCalled();
   });
 
   it("keeps the other settings and writes against the hash it read", async () => {
     stored('{"title":"Trip","icon":"🚀"}');
-    await writeAppIcon({ workspaceId: "w", root: ".", icon: undefined });
+    await writeAppIcon({ workspaceId: "w", root: ".", icon: undefined, listed: true });
     expect(backend.writeWorkspaceText).toHaveBeenCalledWith({
       workspaceId: "w",
       relativePath: "dohc.json",
@@ -56,9 +65,9 @@ describe("writeAppIcon", () => {
     ["[1]", "must hold a JSON object"],
   ])("refuses %s without writing", async (text, refusal) => {
     stored(text);
-    await expect(writeAppIcon({ workspaceId: "w", root: "trip", icon: "🌱" })).rejects.toThrow(
-      refusal,
-    );
+    await expect(
+      writeAppIcon({ workspaceId: "w", root: "trip", icon: "🌱", listed: true }),
+    ).rejects.toThrow(refusal);
     expect(backend.writeWorkspaceText).not.toHaveBeenCalled();
   });
 });
