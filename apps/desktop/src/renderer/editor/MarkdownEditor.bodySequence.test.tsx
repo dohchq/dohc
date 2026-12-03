@@ -319,4 +319,34 @@ describe("MarkdownEditor with a peer's change", () => {
       expect(yDocToMarkdown(ydoc)).toBe("Alpha line ZBravo line\n\nCharlie line\n");
     },
   );
+
+  it.each([1, 2])(
+    "keeps a math source someone is editing open when the change arrives, in format %i",
+    async (format) => {
+      const { ydoc, peer } = noteWithPeer("Alpha line\n\nBravo $x$ line", format);
+      render(<LiveEditor ydoc={ydoc} />);
+      const editor = await editorIn();
+      await waitFor(() =>
+        expect(editor.view.dom.getAttribute("data-note-format")).toBe(String(format)),
+      );
+      let math = -1;
+      editor.state.doc.descendants((node, pos) => {
+        if (node.type.name === "mathInline") math = pos;
+      });
+      act(() => {
+        editor.view.focus();
+        editor.commands.setNodeSelection(math);
+      });
+      const field = editor.view.dom.querySelector<HTMLInputElement>(".dohc-math__source")!;
+      field.value = "edited";
+      window.getSelection()!.collapse(field.parentNode!, 0);
+
+      act(() => appendToFirstLine(peer, format, " Z"));
+
+      expect(field.isConnected).toBe(true);
+      expect(yDocToMarkdown(ydoc)).toBe("Alpha line Z\n\nBravo $x$ line\n");
+      act(() => field.blur());
+      expect(yDocToMarkdown(ydoc)).toBe("Alpha line Z\n\nBravo $edited$ line\n");
+    },
+  );
 });

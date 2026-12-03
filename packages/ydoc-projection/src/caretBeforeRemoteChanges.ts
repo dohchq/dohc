@@ -18,17 +18,20 @@ const UNREAD_EDIT_READ_MS = 20;
 /**
  * Has the editor take the caret where the browser last put it before it shows a change from
  * elsewhere. The browser moves the caret at once and tells the editor a moment later, and an
- * editor that redraws in between puts its older caret back, so the next key acts there. Only the
- * caret is read. While the page holds an edit the editor has not read, the person is composing,
- * or an Enter was just pressed, the editor reads the page later on its own.
+ * editor that redraws in between puts its older caret back, so the next key acts there. Only a
+ * text caret in the focused editor is read. While the page holds an edit the editor has not read,
+ * the person is composing, or Android Chrome is still turning an Enter into a caret move, the
+ * editor reads the page later on its own.
  */
 export function caretBeforeRemoteChanges(doc: Y.Doc): Plugin {
+  const agent = typeof navigator === "undefined" ? "" : navigator.userAgent;
+  const enterMovesCaret = /Android \d/u.test(agent) && /Chrome\/\d/u.test(agent);
   let enterPressedAt = Number.NEGATIVE_INFINITY;
   return new Plugin({
     props: {
       handleDOMEvents: {
         keydown(_view, event) {
-          if (event.keyCode === 13) enterPressedAt = Date.now();
+          if (enterMovesCaret && event.keyCode === 13) enterPressedAt = Date.now();
           return false;
         },
       },
@@ -36,7 +39,8 @@ export function caretBeforeRemoteChanges(doc: Y.Doc): Plugin {
     view(editorView) {
       const view = editorView as Observed;
       const readCaret = (transaction: Y.Transaction) => {
-        if (transaction.local || view.composing) return;
+        if (transaction.local || view.composing || !view.hasFocus()) return;
+        if (!(view.state.selection instanceof TextSelection)) return;
         if (Date.now() - enterPressedAt < ENTER_READ_MS) return;
         if (view.domObserver.pendingRecords().length > 0) {
           setTimeout(() => {
