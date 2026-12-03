@@ -3938,8 +3938,9 @@ export function ChatsView(props: {
     }
     const jumpKey = `${conversationId}:${focusMessageId}`;
     if (focusedMessageJump.current === jumpKey) return;
-    focusedMessageJump.current = jumpKey;
+    // Marked when it lands: messages that read again before the frame cancel it.
     const frame = requestAnimationFrame(() => {
+      focusedMessageJump.current = jumpKey;
       scrollToMessage(focusMessageId);
       forgetFocusMessage(focusMessageId);
     });

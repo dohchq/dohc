@@ -374,6 +374,69 @@ describe("ChatsView direct messages", () => {
     expect(within(view).queryByRole("button", { name: "Mention" })).toBeNull();
   });
 
+  it("offers Jump to latest while scrolled up, and only over the conversation's messages", async () => {
+    // jsdom has no layout: every element reports this much history, scrolled this far.
+    let scrollTop = 0;
+    const metrics = { scrollHeight: 1_000, clientHeight: 200 };
+    const restore = ["scrollHeight", "clientHeight", "scrollTop"].map((key) => {
+      const before = Object.getOwnPropertyDescriptor(Element.prototype, key);
+      Object.defineProperty(Element.prototype, key, {
+        configurable: true,
+        get: () => (key === "scrollTop" ? scrollTop : metrics[key as keyof typeof metrics]),
+        set() {},
+      });
+      return () => before && Object.defineProperty(Element.prototype, key, before);
+    });
+    try {
+      let changed: () => void = () => {};
+      bridgeMock.onDirectChanged.mockImplementation((listener: () => void) => {
+        changed = listener;
+        return () => undefined;
+      });
+      signedIn([conversation()]);
+      history([sent(1, VIEWER, "Dinner Friday?"), sent(2, "sam", "See you at nine")]);
+      renderView(vi.fn(), vi.fn(), { variant: "panel" });
+      const view = await openSam();
+      const scrollTo = async (top: number) => {
+        scrollTop = top;
+        // Scroll events don't bubble: tell the message's scroller and the rows around it.
+        await act(() => new Promise<void>((resolve) => requestAnimationFrame(() => resolve())));
+        const row = within(view).getAllByTestId("chats-dm-message")[0]!;
+        act(() => {
+          for (let node: Element | null = row; node && node !== view; node = node.parentElement) {
+            node.dispatchEvent(new Event("scroll"));
+          }
+        });
+      };
+      await waitFor(() => expect(within(view).getAllByTestId("chats-dm-message")).toHaveLength(2));
+      await scrollTo(800);
+      expect(within(view).queryByTestId("chats-dm-scroll-to-end")).toBeNull();
+      await scrollTo(100);
+      expect(within(view).getByRole("button", { name: "Jump to latest" })).toBeTruthy();
+      await scrollTo(800);
+      expect(within(view).queryByTestId("chats-dm-scroll-to-end")).toBeNull();
+      await scrollTo(100);
+      expect(within(view).getByTestId("chats-dm-scroll-to-end")).toBeTruthy();
+
+      // Signed out, the conversation shows no messages, so nothing to jump through.
+      bridgeMock.directConversations.mockResolvedValue({ available: false });
+      act(() => changed());
+      await waitFor(() =>
+        expect(within(view).queryAllByTestId("chats-dm-message")).toHaveLength(0),
+      );
+      expect(within(view).queryByTestId("chats-dm-scroll-to-end")).toBeNull();
+
+      // Back again, the messages' scroller is new, and scrolling it up still offers the button.
+      signedIn([conversation()]);
+      act(() => changed());
+      await waitFor(() => expect(within(view).getAllByTestId("chats-dm-message")).toHaveLength(2));
+      await scrollTo(100);
+      expect(within(view).getByTestId("chats-dm-scroll-to-end")).toBeTruthy();
+    } finally {
+      for (const undo of restore) undo();
+    }
+  });
+
   it("marks nothing read while the window is in the background, and marks it once the window has focus", async () => {
     const focus = windowFocus();
     focus(false);

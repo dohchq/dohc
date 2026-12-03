@@ -656,6 +656,36 @@ describe("ChatsView expand-to-tab", () => {
     );
   });
 
+  it("forgets a message link once a post it showed before lands on it, though its messages read again first", async () => {
+    bridgeMock.listChatMessages.mockResolvedValue({ messages: [message()] });
+    const viewCache = emptyChatViewCache("workspace-a");
+    viewCache.threads.set("thread-1", {
+      messages: [message()],
+      decisions: [],
+      attachments: [],
+      runRecords: {},
+    });
+    const onNavChange = vi.fn();
+    renderView(vi.fn(), vi.fn(), {
+      variant: "page",
+      initialNav: {
+        level: "thread",
+        channel: channel(),
+        thread: thread(),
+        focusMessageId: "message-1",
+      },
+      viewCache,
+      onNavChange,
+    });
+    await waitFor(() =>
+      expect(onNavChange).toHaveBeenLastCalledWith({
+        level: "thread",
+        channel: expect.objectContaining({ id: "channel-1" }),
+        thread: expect.objectContaining({ id: "thread-1" }),
+      }),
+    );
+  });
+
   it("keeps lanes separate per Group and never leaks chosen lanes across workspaces", async () => {
     const user = userEvent.setup();
     const groupA = channel({ id: "channel-1", name: "alpha", type: "both" });

@@ -1,6 +1,5 @@
 import { chatWords } from "@dohc/interface-words/notices";
 import type { LegendListRef } from "@legendapp/list/react-native";
-import { SymbolView } from "expo-symbols";
 import { ArrowDown } from "lucide-react-native";
 import { useEffect, useState, type RefObject } from "react";
 import { Pressable, StyleSheet } from "react-native";
@@ -43,15 +42,9 @@ export function JumpToLatest({
         accessibilityLabel={chatWords.jumpToLatest}
         onPress={() => void list.current?.scrollToEnd({ animated: !reduced })}
         android_ripple={ripple(theme, true)}
-        style={[styles.round, { backgroundColor: theme.panel, borderColor: theme.line }]}
+        style={[styles.round, { backgroundColor: theme.raised, borderColor: theme.raisedLine }]}
       >
-        <SymbolView
-          name="arrow.down"
-          size={17}
-          weight="semibold"
-          tintColor={theme.ink}
-          fallback={<ArrowDown size={20} color={theme.ink} strokeWidth={2.25} />}
-        />
+        <ArrowDown size={20} color={theme.ink} strokeWidth={2.25} />
       </Pressable>
     </KeyboardStickyView>
   );

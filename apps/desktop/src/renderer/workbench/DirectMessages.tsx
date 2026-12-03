@@ -504,9 +504,15 @@ function ConversationForAccount(props: ConversationProps) {
 
   const listRef = useRef<ChatMessageListHandle | null>(null);
   const newestInView = useNewestInView(listRef, conversationId, shown.status === "ready");
+  // The messages show only while the list read and the history did; see `body`.
+  const listShown =
+    state.status !== "signed-out" &&
+    state.status !== "failed" &&
+    shown.status === "ready" &&
+    records.length > 0;
   const scrolledUp = useScrolledUp(
     () => listRef.current?.getScrollableNode(),
-    shown.status === "ready" && records.length > 0 ? conversationId : null,
+    listShown ? conversationId : null,
   );
   const newestSeq = shownSeq ?? 0;
   useEffect(() => {

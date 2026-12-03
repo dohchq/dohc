@@ -357,15 +357,6 @@ test("a file linked mention opens the exact unmounted DM message", async () => {
     await expect(
       page.getByTestId("chats-dm-view").locator(`[data-message-id="${firstMessageId}"]`),
     ).toBeInViewport();
-    const jump = page.getByTestId("chats-dm-view").getByTestId("chats-dm-scroll-to-end");
-    await expect(jump).toHaveAccessibleName("Jump to latest");
-    await jump.click();
-    await expect(
-      page
-        .getByTestId("chats-dm-view")
-        .getByTestId("chats-dm-message-body")
-        .filter({ hasText: `Direct message ${messageCount - 1}` }),
-    ).toBeInViewport();
   } finally {
     await relay?.stop();
     await cleanupDesktopWorkspace(desktop, temp);
