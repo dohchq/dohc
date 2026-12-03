@@ -641,6 +641,7 @@ export function readChanges(
   options: {
     readonly holdMs: number;
     readonly signal: AbortSignal;
+    readonly timeoutMs?: number;
   },
 ): Promise<FeedAnswer> {
   const query = `since=${encodeURIComponent(since)}&hold=${options.holdMs}`;
@@ -668,7 +669,7 @@ export function readChanges(
       };
     },
     undefined,
-    { signal: options.signal, timeoutMs: options.holdMs + REQUEST_TIMEOUT_MS },
+    { signal: options.signal, timeoutMs: options.timeoutMs ?? options.holdMs + REQUEST_TIMEOUT_MS },
   );
 }
 

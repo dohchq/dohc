@@ -1,0 +1,13 @@
+import { syncProblemSentence } from "@dohc/interface-words/notices";
+import { phoneWrites } from "../server/phoneWrites";
+import { useServerUnreachable } from "../workspace/serverUnreachable";
+import { SyncBand } from "./SyncBand";
+
+/** The band Chats, Home and Notices show while the open workspace's server doesn't answer, on iOS. */
+export function OfflineBand() {
+  const unreachable = useServerUnreachable();
+  const body = phoneWrites ? {} : { body: syncProblemSentence.serverUnreachable };
+  return unreachable ? (
+    <SyncBand problem="serverUnreachable" {...body} onRetry={unreachable.retry} />
+  ) : null;
+}

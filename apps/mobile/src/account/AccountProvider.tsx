@@ -220,6 +220,7 @@ export function AccountProvider({ children }: { children: ReactNode }) {
             // before its store stops.
             beforeSwitch: teardown.open,
             onGone: teardown.hide,
+            probes: Platform.OS === "ios",
           })
         : null,
     [signIn, list, cache, outbox, teardown],

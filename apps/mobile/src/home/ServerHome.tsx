@@ -49,6 +49,7 @@ import { canOpenApps } from "../apps/canOpenApps";
 import { appState, opensFromHome } from "../apps/reviewControls";
 import { useOpenApp } from "../apps/useOpenApp";
 import { defaultInboxCaptureTitle } from "@dohc/workspace-contracts/inbox";
+import { OfflineBand } from "../notices/OfflineBand";
 import { useShowToast } from "../notices/Toast";
 import {
   encodeBase64,
@@ -75,6 +76,7 @@ import { pressFill, ripple, TOUCH } from "../touch";
 import { WorkspaceButton } from "../WorkspaceButton";
 import { instanceFailureState } from "../workspace/failureReports";
 import { EmptyLine, HoldRow, NoWorkspace, RetryRow } from "../workspace/ListStates";
+import { useServerUnreachable } from "../workspace/serverUnreachable";
 import { useFailureNotice, useView } from "../workspace/useView";
 import { useFileLifecycle } from "./FileNameSheet";
 import { QuickCaptureSheet } from "./QuickCaptureSheet";
@@ -308,6 +310,7 @@ export function ServerHome() {
           </Stack.Toolbar.View>
         </Stack.Toolbar>
       ) : null}
+      <OfflineBand />
       <NoWorkspace />
       {current ? (
         <Files
@@ -362,7 +365,8 @@ function Files({
   const router = useRouter();
   const { state, retry } = useView(views.files);
   const failed = workspaceWords.filesFailed(workspace);
-  useFailureNotice(`read:${workspaceId}:files`, failed, state, retry);
+  useFailureNotice(`read:${workspaceId}:files`, failed, state, retry, true);
+  const covered = useServerUnreachable() ? "offline" : null;
   const [expanded, setExpanded] = useState<ReadonlySet<string>>(new Set());
   const [collapsed, setCollapsed] = useState<ReadonlySet<string>>(new Set(["other"]));
   const [showAllSketches, setShowAllSketches] = useState(false);
@@ -542,7 +546,7 @@ function Files({
   }, [focused, collections]);
   const retryApps = useCallback(() => void apps?.refresh(), [apps]);
   const appsFailed = appWords.appsFailed(workspace);
-  useFailureNotice(`read:${workspaceId}:apps`, appsFailed, appsState, retryApps);
+  useFailureNotice(`read:${workspaceId}:apps`, appsFailed, appsState, retryApps, true);
   const retryCollections = useCallback(() => void collections?.refresh(), [collections]);
   const collectionsFailed = collectionWords.collectionsFailed(workspace);
   useFailureNotice(
@@ -550,15 +554,18 @@ function Files({
     collectionsFailed,
     collectionsState,
     retryCollections,
+    true,
   );
   useFailureNotice(
     `read:${workspaceId}:doc-collections`,
     collectionsFailed,
     docCollectionsState,
     retryDocCollections,
+    true,
   );
 
-  const pending = state.problem ? <RetryRow label={failed} onRetry={retry} /> : <HoldRow />;
+  const filesProblem = state.problem === covered ? null : state.problem;
+  const pending = filesProblem ? <RetryRow label={failed} onRetry={retry} /> : <HoldRow />;
   const fileSection = (
     id: string,
     title: string,
@@ -656,7 +663,7 @@ function Files({
         onToggle={() => toggle(setCollapsed, "apps")}
       />
       {collapsed.has("apps") ? null : !appsState.apps ? (
-        appsState.problem ? (
+        appsState.problem && appsState.problem !== covered ? (
           <RetryRow label={appsFailed} onRetry={retryApps} />
         ) : (
           <HoldRow />

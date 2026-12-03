@@ -81,6 +81,10 @@ export interface ViewState<T> {
 export interface FeedState {
   readonly problem: ReadProblem | null;
   readonly failures: number;
+  /** Whether the server answers: `probing` while a quick feed request checks after a read failed offline. */
+  readonly reach: "answering" | "probing" | "offline";
+  /** Pauses and stops, which drop the reports held while probing. */
+  readonly drops: number;
 }
 
 /** What the store last read of the workspace's listings, for telling which views a change can touch. */
@@ -523,6 +527,8 @@ export interface WorkspaceData {
   subscribeFeed(listener: () => void): () => void;
   /** Starts the feed again at once, with its backoff from the start. */
   retryFeed(): void;
+  /** Reads again each open view whose read failed, and starts the feed again if it is failing. */
+  retryFailed(): void;
   /** Starts the feed, or starts it again after `pause`. */
   resume(): void;
   /** Stops the feed until `resume`, as when the app goes to the background. */
@@ -542,6 +548,7 @@ export const FEED_RETRY_MS = 1000;
 export const FEED_RETRY_MAX_MS = 30_000;
 export const FEED_FAILURES_SHOWN = 3;
 export const PREFETCH_MAX = 10;
+export const PROBE_TIMEOUT_MS = 3000;
 
 let instances = 0;
 
@@ -573,6 +580,8 @@ export function createWorkspaceData(options: {
   readonly onMessages?: (messages: readonly ChatMessage[]) => void;
   /** A fileChats read from the server that still counts listed these comment thread IDs. */
   readonly onThreads?: (threadIds: readonly string[]) => void;
+  /** A read that fails offline probes the feed before `reach` says so, and the feed retries without a hold. */
+  readonly probes?: boolean;
 }): WorkspaceData {
   const { signIn, workspaceId, cache } = options;
   const holdMs = options.holdMs ?? FEED_HOLD_MS;
@@ -587,12 +596,35 @@ export function createWorkspaceData(options: {
   let feed: AbortController | null = null;
   // Where the feed reads from next: the oldest cursor among what the store shows.
   let cursor: string | null = null;
-  let feedState: FeedState = { problem: null, failures: 0 };
+  let feedState: FeedState = { problem: null, failures: 0, reach: "answering", drops: 0 };
   const feedListeners = new Set<() => void>();
   function setFeed(next: FeedState) {
     feedState = next;
     for (const listener of feedListeners) listener();
   }
+  let responses = 0;
+  let feedFailing = false;
+  const setReach = (reach: FeedState["reach"]) =>
+    reach !== feedState.reach && setFeed({ ...feedState, reach });
+  function answered() {
+    responses += 1;
+    setReach("answering");
+  }
+  function wentOffline(seen: number, read: boolean) {
+    if (seen !== responses) return;
+    const canProbe = running && cursor !== null && !feedFailing;
+    if (read && options.probes && feedState.reach === "answering" && canProbe) return probe();
+    if (!read || feedState.reach !== "probing") setReach("offline");
+  }
+  function probe() {
+    stopFeed();
+    if (feedState.reach !== "offline") setReach("probing");
+    startFeed(true);
+  }
+  const failing = () =>
+    [...entries.values()].filter(
+      (t) => t.listeners.size > 0 && t.state.problem && !t.state.loading,
+    );
   function seed(found: readonly Cached[]) {
     const reaches = new Set(
       found.flatMap((cached) => (cached.cursor ? [reachOf(cached.cursor)] : [])),
@@ -723,6 +755,7 @@ export function createWorkspaceData(options: {
     if (target.view.ownerOnly && role !== "owner") return Promise.resolve();
     target.ahead = null;
     const request = target.reads.next();
+    const seen = responses;
     const from = cursor;
     const unseen = target.prefetched || target.state.value === null;
     const ahead = typeof by === "string" ? null : by;
@@ -748,6 +781,7 @@ export function createWorkspaceData(options: {
     return reading.then(
       (answer) => {
         if (target.reads.isLatest(request)) target.ahead = null;
+        if (live()) answered();
         if (!live() || !target.reads.isLatest(request)) return;
         target.stale = false;
         const previous = unseen ? null : target.state.value;
@@ -772,6 +806,8 @@ export function createWorkspaceData(options: {
         if (!live() || !target.reads.isLatest(request)) return;
         if (isGone(error)) return gone();
         const problem = shownProblem(error);
+        if (problem === "offline") wentOffline(seen, true);
+        else if (problem !== null) answered();
         if (problem === null || isAhead) return;
         set(target, {
           ...target.state,
@@ -878,28 +914,33 @@ export function createWorkspaceData(options: {
     startFeed();
   }
 
-  function startFeed() {
+  function startFeed(quick = false) {
     if (!running || feed !== null || cursor === null || !live()) return;
     const own = new AbortController();
     feed = own;
-    void listen(own.signal).finally(() => {
+    void listen(own.signal, quick).finally(() => {
       if (feed === own) feed = null;
     });
   }
 
   function stopFeed() {
+    setReach(feedState.reach === "probing" ? "answering" : feedState.reach);
     feed?.abort();
     feed = null;
   }
 
   // Each run of the feed counts its own failures, so one started again begins from none.
-  async function listen(signal: AbortSignal) {
+  async function listen(signal: AbortSignal, quick: boolean) {
     let failures = 0;
     let shown = false;
     while (!signal.aborted && live() && cursor !== null) {
       let answer: FeedAnswer;
+      const seen = responses;
+      const hold = quick || (failures > 0 && options.probes) ? 0 : holdMs;
+      const ask = { holdMs: hold, signal, timeoutMs: quick ? PROBE_TIMEOUT_MS : undefined };
+      quick = false;
       try {
-        answer = await readChanges(signIn.client, workspaceId, cursor, { holdMs, signal });
+        answer = await readChanges(signIn.client, workspaceId, cursor, ask);
       } catch (error) {
         // A request of a feed that has stopped, or been started again, says nothing, not even that the workspace has
         // gone. A 401 has ended the sign-in.
@@ -912,15 +953,18 @@ export function createWorkspaceData(options: {
           return;
         if (isGone(error)) return gone();
         failures += 1;
+        feedFailing = true;
         const delay = Math.min(FEED_RETRY_MS * 2 ** (failures - 1), FEED_RETRY_MAX_MS);
         const problem = shownProblem(error);
+        if (problem === "offline") wentOffline(seen, false);
+        else answered();
         if (
           problem !== null &&
           !shown &&
           (failures >= FEED_FAILURES_SHOWN || delay >= FEED_RETRY_MAX_MS)
         ) {
           shown = true;
-          setFeed({ problem, failures: feedState.failures + 1 });
+          setFeed({ ...feedState, problem, failures: feedState.failures + 1 });
         }
         try {
           await wait(delay, signal);
@@ -933,6 +977,8 @@ export function createWorkspaceData(options: {
       failures = 0;
       shown = false;
       if (signal.aborted || !live()) return;
+      feedFailing = false;
+      answered();
       if (feedState.problem !== null) setFeed({ ...feedState, problem: null });
       cursor = answer.cursor;
       apply(answer);
@@ -1074,18 +1120,30 @@ export function createWorkspaceData(options: {
     retryFeed() {
       if (hasGone) return options.reopen?.();
       stopFeed();
-      startFeed();
+      startFeed(options.probes);
+    },
+    retryFailed() {
+      if (!live()) return;
+      for (const target of failing()) void read(target);
+      if (feedFailing) store.retryFeed();
     },
     resume() {
+      if (running || !live()) return;
       running = true;
-      startFeed();
+      const failed = options.probes ? failing() : [];
+      const recovering = feedFailing || feedState.reach === "offline" || failed.length > 0;
+      if (options.probes && cursor !== null && recovering) probe();
+      else startFeed();
+      for (const target of failed) void read(target);
       drain();
     },
     pause() {
       running = false;
+      setFeed({ ...feedState, drops: feedState.drops + 1 });
       stopFeed();
     },
     stop() {
+      setFeed({ ...feedState, reach: "answering", drops: feedState.drops + 1 });
       stopped = true;
       running = false;
       leaveLane();
