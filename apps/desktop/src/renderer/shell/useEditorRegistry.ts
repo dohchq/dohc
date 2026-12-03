@@ -28,9 +28,11 @@ export function useEditorRegistry(workspaceId: string, openTabs: readonly Workbe
   const editorCallbacksRef = useRef(
     new WeakMap<WorkbenchTab, Map<string, EditorRegistrationCallbacks>>(),
   );
-  const dirtyTabsRef = useRef(new WeakSet<WorkbenchTab>());
+  const unsettledTabsRef = useRef(new WeakSet<WorkbenchTab>());
+  const unsavedTabsRef = useRef(new WeakSet<WorkbenchTab>());
   const dirtyEpochsRef = useRef(new WeakMap<WorkbenchTab, number>());
-  const [dirtyRevision, setDirtyRevision] = useState(0);
+  const settleListenersRef = useRef(new Set<() => void>());
+  const [unsavedRevision, setUnsavedRevision] = useState(0);
   // An Explorer operation retains every closure that is current while its
   // disk mutation is active. This keeps late drafts tied to the editor that
   // created them, including editors in inactive groups.
@@ -65,21 +67,29 @@ export function useEditorRegistry(workspaceId: string, openTabs: readonly Workbe
         next[key] = value;
         mountedEditorsRef.current.set(groupId, next);
       };
+      const settle = () => {
+        if (!unsettledTabsRef.current.delete(tab)) return;
+        for (const listener of settleListenersRef.current) listener();
+      };
       const callbacks: EditorRegistrationCallbacks = {
         onSaveStateChange: (state) => {
-          const dirty = state.kind !== "saved-here" && state.kind !== "unknown";
-          if (dirty === dirtyTabsRef.current.has(tab)) return;
-          if (dirty) {
-            dirtyTabsRef.current.add(tab);
+          if (state.kind === "saved-here" || state.kind === "unknown") {
+            settle();
+          } else if (!unsettledTabsRef.current.has(tab)) {
+            unsettledTabsRef.current.add(tab);
             dirtyEpochsRef.current.set(tab, (dirtyEpochsRef.current.get(tab) ?? 0) + 1);
-          } else {
-            dirtyTabsRef.current.delete(tab);
           }
-          setDirtyRevision((revision) => revision + 1);
+          if (state.kind === "saving") return;
+          const unsaved = state.kind === "error" || state.kind === "changed-on-disk";
+          if (unsaved === unsavedTabsRef.current.has(tab)) return;
+          if (unsaved) unsavedTabsRef.current.add(tab);
+          else unsavedTabsRef.current.delete(tab);
+          setUnsavedRevision((revision) => revision + 1);
         },
         registerDraftFlush: (flush) => {
-          if (flush === null && dirtyTabsRef.current.delete(tab)) {
-            setDirtyRevision((revision) => revision + 1);
+          if (flush === null) {
+            settle();
+            if (unsavedTabsRef.current.delete(tab)) setUnsavedRevision((revision) => revision + 1);
           }
           updateRegistration("flush", flush);
           if (flush) {
@@ -202,13 +212,26 @@ export function useEditorRegistry(workspaceId: string, openTabs: readonly Workbe
   }, [flushStableDrafts, workspaceId]);
 
   const dirtyPaths = useMemo(
-    () => new Set(openTabs.filter((tab) => dirtyTabsRef.current.has(tab)).map((tab) => tab.path)),
-    [dirtyRevision, openTabs],
+    () => new Set(openTabs.filter((tab) => unsavedTabsRef.current.has(tab)).map((tab) => tab.path)),
+    [unsavedRevision, openTabs],
   );
+  const unsettledPaths = useCallback(
+    () =>
+      new Set(openTabs.filter((tab) => unsettledTabsRef.current.has(tab)).map((tab) => tab.path)),
+    [openTabs],
+  );
+  const onTabSettled = useCallback((listener: () => void) => {
+    settleListenersRef.current.add(listener);
+    return () => {
+      settleListenersRef.current.delete(listener);
+    };
+  }, []);
 
   return {
     callbacksForEditor,
     dirtyPaths,
+    unsettledPaths,
+    onTabSettled,
     hasDrafts,
     flushStableDrafts,
     undoForEditor,

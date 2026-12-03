@@ -539,8 +539,6 @@ export function useWorkspaceVersions(props: WorkspaceVersionsOptions): Workspace
     (versionId: string) => {
       if (versionId === snapshot?.activeVersionId) return;
       if (props.activeTabDirty) {
-        // Save-first prompt: switching always saves into the current version
-        // first, and the user should know that before it happens.
         setPendingSwitch(versionId);
         return;
       }
@@ -712,8 +710,8 @@ export function useWorkspaceVersions(props: WorkspaceVersionsOptions): Workspace
             }}
           >
             <p>
-              dohc saves your changes in <span className="font-medium text-ink">{activeName}</span>{" "}
-              first.
+              dohc tries again to save your edits in{" "}
+              <span className="font-medium text-ink">{activeName}</span> before it switches.
             </p>
           </ConfirmDialog>
         ) : null}

@@ -1127,6 +1127,8 @@ function WorkspaceShell(props: {
   const {
     callbacksForEditor,
     dirtyPaths,
+    unsettledPaths,
+    onTabSettled,
     hasDrafts,
     flushStableDrafts,
     undoForEditor,
@@ -2660,8 +2662,9 @@ function WorkspaceShell(props: {
   // Both inputs are dependencies because either can arrive first: a listing
   // that beats the ui-state load finds nothing restored yet, and the restore
   // is what has to re-run the check.
-  useEffect(() => {
-    const prune = prepareRestoredTabPruning(restoredTabPaths, dirtyPaths);
+  const pruneRestoredTabs = useRef(() => {});
+  pruneRestoredTabs.current = () => {
+    const prune = prepareRestoredTabPruning(restoredTabPaths, unsettledPaths());
     if (prune === null) return;
     const current = wbRef.current;
     const next = prune(current);
@@ -2674,14 +2677,19 @@ function WorkspaceShell(props: {
       rendererMarks.mark(fileOpenStartMark(groupId));
     }
     writeWb(next);
-  }, [
-    prepareRestoredTabPruning,
-    listingsSettled,
-    restoredTabPaths,
-    dirtyPaths,
-    wb.activeEditorGroup,
-    focusedTabPath,
-  ]);
+  };
+  useEffect(() => onTabSettled(() => pruneRestoredTabs.current()), [onTabSettled]);
+  useEffect(
+    () => pruneRestoredTabs.current(),
+    [
+      prepareRestoredTabPruning,
+      listingsSettled,
+      restoredTabPaths,
+      unsettledPaths,
+      wb.activeEditorGroup,
+      focusedTabPath,
+    ],
+  );
 
   const search = useWorkspaceSearch(workspaceId, reportSearchError, clearSearchError);
 
@@ -8231,9 +8239,14 @@ function WorkspaceShell(props: {
   }, [workspaceId]);
   const canUndoAgentRun =
     !shareView && !historyPaused && !props.oldWindow && !syncStatus?.engineStoreRefused;
+  const [agentRunUndoSettles, setAgentRunUndoSettles] = useState(0);
+  useEffect(() => {
+    if (!agentRunUndoTarget) return;
+    return onTabSettled(() => setAgentRunUndoSettles((settles) => settles + 1));
+  }, [agentRunUndoTarget, onTabSettled]);
   const agentRunUndoReviewPaths = useMemo(() => {
     if (!agentRunUndoTarget || agentRunUndoTarget.workspaceId !== workspaceId) return [];
-    const dirtyFilePaths = [...dirtyPaths].filter(
+    const dirtyFilePaths = [...unsettledPaths()].filter(
       (path) => !TAB_KINDS[parseTab(path)?.kind ?? "removed"].virtual,
     );
     return [
@@ -8243,7 +8256,7 @@ function WorkspaceShell(props: {
         ...retainedOrphanedDraftPaths(workspaceId),
       ]),
     ];
-  }, [agentRunUndoTarget, dirtyPaths, workspaceId]);
+  }, [agentRunUndoTarget, agentRunUndoSettles, unsettledPaths, workspaceId]);
   // The rail needs no capture-decision clause of its own, unlike the surfaces
   // that call on mount. Only `refreshHistory` and the open effect
   // commit a status, and both now answer after the decision, so a null status

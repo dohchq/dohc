@@ -90,7 +90,9 @@ async function typeInBody() {
   );
   const editor = await enterMarkdownSource(user, record());
   await user.type(editor, "Draft!");
-  await waitFor(() => expect(within(tab()).queryByTestId("tab-dirty")).not.toBeNull());
+  await waitFor(() =>
+    expect(within(record()).getByTestId("markdown-save-state").dataset.state).toBe("saving"),
+  );
   return { user, editor };
 }
 
