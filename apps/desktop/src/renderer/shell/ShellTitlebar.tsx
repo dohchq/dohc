@@ -1,6 +1,7 @@
 import type { ReactNode } from "react";
 import type { SyncStatusResult, WorkspaceSummary } from "../../ipc/bridgeContract";
 import { Titlebar } from "../Titlebar";
+import { preloadAboutPanels } from "../viewPreloads";
 import { WorkspaceSyncStatus } from "../workbench/WorkspaceSyncStatus";
 import { RestrictedModeIndicator } from "../RestrictedMode";
 import { toggleAbout, type WorkbenchState } from "../workbench/workbenchState";
@@ -83,6 +84,7 @@ export function ShellTitlebar(props: {
       aboutSidebar={{
         visible: wb.aboutVisible,
         onToggle: () => mutateWb(toggleAbout),
+        onIntent: preloadAboutPanels,
       }}
     />
   );

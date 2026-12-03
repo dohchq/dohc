@@ -1,4 +1,4 @@
-import { Suspense, type ComponentProps, type ReactNode } from "react";
+import type { ComponentProps, ReactNode } from "react";
 import type { SyncStatusResult, WorkspaceSummary } from "../../ipc/bridgeContract";
 import { ErrorBoundary } from "../ErrorBoundary";
 import type { CustomizePart } from "../settings/customize";
@@ -116,7 +116,7 @@ export function ShellSidePanel(props: ShellSidePanelProps) {
       }
     >
       {/* One island: a crash inside any panel view (or a failed lazy
-          chunk under its Suspense) shows an inline error card here —
+          chunk) shows an inline error card here —
           the editor, tabs, and rail keep working. Switching views
           clears it. */}
       {wb.sidebarVisible ? (
@@ -124,9 +124,7 @@ export function ShellSidePanel(props: ShellSidePanelProps) {
           {view ? (
             view.render(props)
           ) : wb.activeView === SHARING_VIEW_ID ? (
-            <Suspense fallback={null}>
-              <LazySharingView {...sharing} />
-            </Suspense>
+            <LazySharingView {...sharing} />
           ) : null}
         </ErrorBoundary>
       ) : null}
@@ -139,29 +137,25 @@ export function ShellSidePanel(props: ShellSidePanelProps) {
             className="flex min-h-0 flex-1 flex-col"
           >
             <ErrorBoundary scope="side-panel" resetKeys={[workspaceId, versionEpoch]}>
-              {/* The same sealed preview an app's tab runs: a sandboxed frame
-                  on a dohc loopback server, with no dohc bridge. */}
-              <Suspense fallback={null}>
-                <LazySitePreviewPage
-                  variant="panel"
-                  visible={shown}
-                  onOpenApp={openAppTab}
-                  onUnpin={() => void setAppPinned(appRoot, false)}
-                  onRunsAppView={(runsAppView) => onPinnedAppRuns(appRoot, runsAppView)}
-                  workspaceId={workspaceId}
-                  reportError={reportShellError}
-                  notices={appNotices}
-                  siteRoot={appRoot}
-                  sharedView={!!shareView}
-                  onShareSite={(target) =>
-                    setShareTarget({ kind: "paths", paths: target.paths, label: target.label })
-                  }
-                  onCollectionsChange={onCollectionsChange}
-                  access={appAccess}
-                  version={appVersion}
-                  versionPending={appVersionPending}
-                />
-              </Suspense>
+              <LazySitePreviewPage
+                variant="panel"
+                visible={shown}
+                onOpenApp={openAppTab}
+                onUnpin={() => void setAppPinned(appRoot, false)}
+                onRunsAppView={(runsAppView) => onPinnedAppRuns(appRoot, runsAppView)}
+                workspaceId={workspaceId}
+                reportError={reportShellError}
+                notices={appNotices}
+                siteRoot={appRoot}
+                sharedView={!!shareView}
+                onShareSite={(target) =>
+                  setShareTarget({ kind: "paths", paths: target.paths, label: target.label })
+                }
+                onCollectionsChange={onCollectionsChange}
+                access={appAccess}
+                version={appVersion}
+                versionPending={appVersionPending}
+              />
             </ErrorBoundary>
           </div>
         );

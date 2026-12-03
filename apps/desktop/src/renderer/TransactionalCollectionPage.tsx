@@ -1,8 +1,6 @@
 import {
   Fragment,
-  lazy,
   memo,
-  Suspense,
   useCallback,
   useEffect,
   useId,
@@ -13,6 +11,9 @@ import {
   useSyncExternalStore,
   type ReactNode,
 } from "react";
+import { PreloadableFallback } from "./preloadableLazy";
+import { LazyTransactionalCollectionViews } from "./shell/lazyViews";
+import { preloadTransactionalCollectionViews } from "./viewPreloads";
 import {
   AlertTriangle,
   Archive,
@@ -138,11 +139,6 @@ export type {
   TransactionalDatasetDescription,
   TransactionalRow,
 } from "./transactionalCollectionModel";
-const TransactionalCollectionViews = lazy(() =>
-  import("./TransactionalCollectionViews").then((module) => ({
-    default: module.TransactionalCollectionViews,
-  })),
-);
 export interface TransactionalInvoke {
   workspaceId: string;
   datasetId: string;
@@ -2758,6 +2754,9 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
         if (saved) saved.select(tabId === ALL_RECORDS ? null : tabId);
         else showLayout(tabId as CollectionTableView["kind"]);
       }}
+      onTabPointed={(tab) => {
+        if (tab.kind !== "table") preloadTransactionalCollectionViews();
+      }}
       tabsDisabled={paused || saved?.busy === true}
       views={frameViews}
       viewField={viewField}
@@ -2958,8 +2957,8 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
           />
         ) : visual && shownView ? (
           <div className="flex min-h-0 flex-1 flex-col px-5 pb-3 first:pt-3">
-            <Suspense fallback={<SkeletonRows label="Opening view…" />}>
-              <TransactionalCollectionViews
+            <PreloadableFallback fallback={<SkeletonRows label="Opening view…" />}>
+              <LazyTransactionalCollectionViews
                 key={JSON.stringify([activeViewKey, query.search, visualEpoch])}
                 view={shownView}
                 fields={fields}
@@ -3009,7 +3008,7 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
                   );
                 }}
               />
-            </Suspense>
+            </PreloadableFallback>
           </div>
         ) : null}
         {failure && !busy && !visualBusy && (visual || !page) ? (

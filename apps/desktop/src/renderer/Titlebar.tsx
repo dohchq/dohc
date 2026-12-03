@@ -58,6 +58,7 @@ function parentFolderName(rootPath: string): string | null {
 type TitlebarPanelToggle = {
   visible: boolean;
   onToggle: () => void;
+  onIntent?: () => void;
 };
 
 // Shared by centered quick-open and the left group's available width. Below
@@ -76,6 +77,7 @@ function LayoutToggle(props: {
   testId: string;
   pressed: boolean;
   onClick: () => void;
+  onIntent?: () => void;
   Icon: typeof PanelLeft;
 }) {
   return (
@@ -85,6 +87,8 @@ function LayoutToggle(props: {
       aria-label={props.label}
       aria-pressed={props.pressed}
       title={props.label}
+      onPointerEnter={props.onIntent}
+      onFocus={props.onIntent}
       onClick={props.onClick}
       className={`titlebar-no-drag relative grid size-7 place-items-center rounded-md transition-colors active:translate-y-px ${
         props.pressed
@@ -429,6 +433,7 @@ export function Titlebar(props: {
                   label={COMMAND_ROWS["toggle-sidebar"].label}
                   pressed={props.primarySidebar.visible}
                   onClick={props.primarySidebar.onToggle}
+                  onIntent={props.primarySidebar.onIntent}
                   Icon={PanelLeft}
                 />
               ) : null}
@@ -438,6 +443,7 @@ export function Titlebar(props: {
                   label={COMMAND_ROWS["toggle-about"].label}
                   pressed={props.aboutSidebar.visible}
                   onClick={props.aboutSidebar.onToggle}
+                  onIntent={props.aboutSidebar.onIntent}
                   Icon={PanelRight}
                 />
               ) : null}

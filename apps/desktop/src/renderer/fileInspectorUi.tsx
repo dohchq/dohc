@@ -22,6 +22,7 @@ import { SAVE_STATE } from "./ui/StateMark";
 import { TOPMATTER_READ_ONLY_FLAG } from "./pageTopmatter";
 import { HeldChangeDialog } from "./heldChangeReview";
 import { HeldNoteDrop } from "./HeldNoteDrop";
+import { preloadShareDialog } from "./viewPreloads";
 
 // A file view's actions, at the right end of its editor group's tab row: the
 // tab already names the file, so no header repeats it above the page. They
@@ -79,6 +80,8 @@ export function ViewActions(props: {
           data-testid="file-share"
           aria-label="Share file"
           title="Share file"
+          onPointerEnter={preloadShareDialog}
+          onFocus={preloadShareDialog}
           onClick={props.onShare}
           className={`shrink-0 ${NARROW_GROUP_HIDDEN}`}
         >
@@ -141,6 +144,7 @@ export function DocumentControls(props: {
     pressed?: boolean;
     disabled?: boolean;
     title?: string;
+    onIntent?: () => void;
     onClick?: () => void;
   } | null;
   menu: ComponentProps<typeof DocumentMenu> | null;
@@ -166,6 +170,8 @@ export function DocumentControls(props: {
           disabled={toggle.disabled && !toggle.title}
           aria-disabled={(toggle.disabled && !!toggle.title) || undefined}
           title={toggle.title}
+          onPointerEnter={toggle.disabled ? undefined : toggle.onIntent}
+          onFocus={toggle.disabled ? undefined : toggle.onIntent}
           onClick={() => {
             if (toggle.disabled) return;
             toggle.onClick?.();

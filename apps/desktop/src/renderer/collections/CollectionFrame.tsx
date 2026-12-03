@@ -150,6 +150,7 @@ export interface CollectionFrameProps extends Omit<HTMLAttributes<HTMLElement>, 
   tabs: readonly CollectionFrameTab[];
   activeTabId: string;
   onSelectTab: (id: string) => void;
+  onTabPointed?: (tab: CollectionFrameTab) => void;
   /** Holds the tabs and their controls, as while a form is open. */
   tabsDisabled?: boolean;
   views?: CollectionFrameViews;
@@ -180,6 +181,7 @@ export function CollectionFrame({
   tabs,
   activeTabId,
   onSelectTab,
+  onTabPointed,
   tabsDisabled = false,
   views,
   viewField,
@@ -234,6 +236,7 @@ export function CollectionFrame({
             tabs={tabs}
             activeId={activeTabId}
             onSelect={onSelectTab}
+            onPoint={onTabPointed}
             disabled={tabsDisabled}
             views={views}
           />
@@ -510,6 +513,7 @@ function ViewTabs(props: {
   tabs: readonly CollectionFrameTab[];
   activeId: string;
   onSelect: (id: string) => void;
+  onPoint?: (tab: CollectionFrameTab) => void;
   disabled: boolean;
   views?: CollectionFrameViews;
 }) {
@@ -714,6 +718,8 @@ function ViewTabs(props: {
                   aria-pressed={active}
                   tabIndex={tab.id === stop ? 0 : -1}
                   disabled={disabled}
+                  onPointerEnter={props.onPoint ? () => props.onPoint?.(tab) : undefined}
+                  onFocus={props.onPoint ? () => props.onPoint?.(tab) : undefined}
                   onClick={() => {
                     if (!held) setRenaming(null);
                     props.onSelect(tab.id);

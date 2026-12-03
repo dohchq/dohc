@@ -28,8 +28,6 @@ import { isSharedWithMePath } from "@dohc/workspace-core/paths";
 import { ArrowLeft, ChevronRight, Eye, RefreshCw, Send, X } from "lucide-react";
 import {
   Fragment,
-  Suspense,
-  lazy,
   startTransition,
   useCallback,
   useEffect,
@@ -104,7 +102,10 @@ import {
   LazyChatsView,
   LazyCollectionPage,
   LazyGraphView,
+  LazyRecordHistoryDialog,
+  LazyRelayShareDialog,
   LazySitePreviewPage,
+  LazyTransactionalCollection,
 } from "./shell/lazyViews";
 import type { AppViewNotices } from "./AppView";
 import { ShellAboutRail, type AboutSearchHit } from "./shell/ShellAboutRail";
@@ -253,9 +254,11 @@ import { fileKindForPath } from "@dohc/workspace-contracts/kinds";
 import type { HeadingTarget, ScrollTarget } from "./MarkdownView";
 import { preloadMarkdownEditor } from "./editor/LazyMarkdownEditor";
 import {
+  preloadAboutPanels,
   preloadRowView,
   preloadSidebarView,
   preloadViewForPath,
+  preloadViewForTab,
   scheduleIdleViewPreloads,
 } from "./viewPreloads";
 import { sendToFocusedEditor } from "./editor/editorMenuCommands";
@@ -360,7 +363,7 @@ import {
 } from "./orphanedDrafts";
 import { focusSurface, useFocusReturn, useFocusSurface } from "./ui/focusReturn";
 import { resumeKeyboardMark } from "./keyboardNavigation";
-import { preloadableLazy } from "./preloadableLazy";
+import { PreloadableFallback, preloadableLazy } from "./preloadableLazy";
 import { countInput, inputCount } from "./ui/inputCount";
 import { CUSTOMIZE_TARGETS, CustomizeContext, type CustomizePart } from "./settings/customize";
 import { NoticeCenter, type WorkspaceErrorNotice } from "./workbench/NoticeCenter";
@@ -592,14 +595,8 @@ export function pendingHeadingTargetForOpen(
 export type Workspace = WorkspaceSummary;
 const EMPTY_SHARE_MOUNTS: NonNullable<Workspace["shareMounts"]> = [];
 
-const LazyRelayShareDialog = lazy(() =>
-  import("./RelayShareDialog").then((mod) => ({ default: mod.RelayShareDialog })),
-);
 const LazyOwnerAppReviewDialog = preloadableLazy(() =>
   import("./OwnerAppPublication").then((mod) => mod.OwnerAppReviewDialog),
-);
-const LazyRecordHistoryDialog = lazy(() =>
-  import("./collections/RecordHistoryDialog").then((mod) => ({ default: mod.RecordHistoryDialog })),
 );
 
 type AppReviewSession = AppReviewOpenRequest & {
@@ -694,11 +691,6 @@ function scheduleMarkdownEditorPreload(): () => void {
     }
   };
 }
-const LazyTransactionalCollection = lazy(() =>
-  import("./ConnectedTransactionalCollection").then((mod) => ({
-    default: mod.ConnectedTransactionalCollection,
-  })),
-);
 
 function ancestorDirs(path: string): string[] {
   const segments = path.split("/");
@@ -870,9 +862,9 @@ export function DesktopWorkspaceShell(props: Parameters<typeof WorkspaceShell>[0
 
 function preloadActiveFileViews(state: WorkbenchState): void {
   if (state.sidebarVisible) preloadSidebarView(state.activeView);
+  if (state.aboutVisible) preloadAboutPanels();
   for (const group of state.editorGroups) {
-    if (group.activeTab !== null && !TAB_KINDS[parseTab(group.activeTab).kind].virtual)
-      preloadViewForPath(group.activeTab);
+    if (group.activeTab !== null) preloadViewForTab(group.activeTab);
   }
 }
 
@@ -4752,6 +4744,7 @@ function WorkspaceShell(props: {
         return false;
       }
       clearTabLimitError();
+      preloadViewForTab(path);
       const recorded = recent ? recordRecentFile(next, path) : next;
       mutateWb(() => (after ? after(recorded) : recorded));
       return true;
@@ -5821,6 +5814,7 @@ function WorkspaceShell(props: {
       if (!group?.tabs.some((tab) => tab.path === path)) return;
       invalidateDeferredFileOpenForGroupChange(current.activeEditorGroup, groupId);
       if (TAB_KINDS[parseTab(path).kind].virtual) {
+        preloadViewForTab(path);
         mutateWb((state) => activateTab(state, groupId, path));
         return;
       }
@@ -10208,7 +10202,7 @@ function WorkspaceShell(props: {
                                               switch (groupTab?.kind) {
                                                 case "graph":
                                                   return (
-                                                    <Suspense
+                                                    <PreloadableFallback
                                                       fallback={
                                                         <SkeletonRows
                                                           layout="panel"
@@ -10226,7 +10220,7 @@ function WorkspaceShell(props: {
                                                         variant="page"
                                                         onError={reportShellError}
                                                       />
-                                                    </Suspense>
+                                                    </PreloadableFallback>
                                                   );
                                                 case "history":
                                                   return (
@@ -10423,7 +10417,7 @@ function WorkspaceShell(props: {
                                                               onTrust={() => void trustWorkspace()}
                                                             />
                                                           ) : null}
-                                                          <Suspense
+                                                          <PreloadableFallback
                                                             fallback={
                                                               <SkeletonRows
                                                                 inSlot
@@ -10469,7 +10463,7 @@ function WorkspaceShell(props: {
                                                               }}
                                                               variant="page"
                                                             />
-                                                          </Suspense>
+                                                          </PreloadableFallback>
                                                         </div>
                                                       ) : shareView ? (
                                                         // A persisted Chats tab on a shared view. A share never
@@ -10556,7 +10550,7 @@ function WorkspaceShell(props: {
                                                       {/* The view opens its Collection at the same place its fallback
                                                             stands, so those lines take over without blinking. */}
                                                       <SkeletonSlot>
-                                                        <Suspense
+                                                        <PreloadableFallback
                                                           fallback={
                                                             <SkeletonRows
                                                               inSlot
@@ -10640,14 +10634,14 @@ function WorkspaceShell(props: {
                                                               );
                                                             }}
                                                           />
-                                                        </Suspense>
+                                                        </PreloadableFallback>
                                                       </SkeletonSlot>
                                                     </div>
                                                   );
                                                 case "collection":
                                                   return groupCollectionPath ? (
                                                     <SkeletonSlot>
-                                                      <Suspense
+                                                      <PreloadableFallback
                                                         fallback={
                                                           <SkeletonRows
                                                             inSlot
@@ -10817,7 +10811,7 @@ function WorkspaceShell(props: {
                                                                 }
                                                           }
                                                         />
-                                                      </Suspense>
+                                                      </PreloadableFallback>
                                                     </SkeletonSlot>
                                                   ) : (
                                                     // A persisted tab whose path names no collection folder
@@ -10986,7 +10980,7 @@ function WorkspaceShell(props: {
                                     scope="editor"
                                     resetKeys={[workspaceId, versionEpoch]}
                                   >
-                                    <Suspense
+                                    <PreloadableFallback
                                       fallback={
                                         <SkeletonRows layout="panel" label="Loading app…" />
                                       }
@@ -11025,7 +11019,7 @@ function WorkspaceShell(props: {
                                         reviewForMembers={promotedApp === siteRoot}
                                         onReviewForMembersOpened={() => setPromotedApp(null)}
                                       />
-                                    </Suspense>
+                                    </PreloadableFallback>
                                   </ErrorBoundary>
                                   <span
                                     data-app-stop
@@ -11637,22 +11631,20 @@ function WorkspaceShell(props: {
                           />
                         ) : null}
                         {recordHistory.session ? (
-                          <Suspense fallback={null}>
-                            <LazyRecordHistoryDialog
-                              key={recordHistory.session.key}
-                              workspaceId={workspaceId}
-                              collectionPath={recordHistory.session.target.collectionPath}
-                              recordId={recordHistory.session.target.recordId}
-                              recordName={recordHistory.session.target.recordName}
-                              until={recordHistory.session.until}
-                              onClose={recordHistory.close}
-                              onOpenRun={recordHistory.openRun}
-                              onFailed={recordHistory.failed}
-                              onRead={recordHistory.read}
-                              onRunsUnchecked={recordHistory.runsUnchecked}
-                              onRunsChecked={recordHistory.runsChecked}
-                            />
-                          </Suspense>
+                          <LazyRecordHistoryDialog
+                            key={recordHistory.session.key}
+                            workspaceId={workspaceId}
+                            collectionPath={recordHistory.session.target.collectionPath}
+                            recordId={recordHistory.session.target.recordId}
+                            recordName={recordHistory.session.target.recordName}
+                            until={recordHistory.session.until}
+                            onClose={recordHistory.close}
+                            onOpenRun={recordHistory.openRun}
+                            onFailed={recordHistory.failed}
+                            onRead={recordHistory.read}
+                            onRunsUnchecked={recordHistory.runsUnchecked}
+                            onRunsChecked={recordHistory.runsChecked}
+                          />
                         ) : null}
                         {reviewProposalId ? (
                           <ProposalReviewDialog
@@ -11792,7 +11784,7 @@ function WorkspaceShell(props: {
                         ) : null}
                         {shareTarget ? (
                           <Overlay onClose={() => setShareTarget(null)}>
-                            <Suspense
+                            <PreloadableFallback
                               fallback={
                                 // The share dialog's own card and X, so the dialog lands in its place.
                                 <div className="relative">
@@ -11824,39 +11816,38 @@ function WorkspaceShell(props: {
                                 server={cloudStatus?.workspaceServerUrl ?? null}
                                 notSentWhileOpen={syncStatus?.notSentWhileOpen ?? []}
                               />
-                            </Suspense>
+                            </PreloadableFallback>
                           </Overlay>
                         ) : null}
                         {mountedAppReviews.map(({ review, visible }) => (
-                          <Suspense key={review.instance} fallback={null}>
-                            <LazyOwnerAppReviewDialog
-                              workspaceId={workspaceId}
-                              appRoot={review.appRoot}
-                              version={versionPreview}
-                              title={review.title}
-                              localApproval={review.localApproval}
-                              forMembers={review.forMembers}
-                              visible={visible}
-                              reportError={reportShellError}
-                              access={appAccess}
-                              onLocalChange={() => {
-                                const approvalKey = `${review.surface}\0${review.versionId}\0${review.appRoot}`;
-                                setLocalAppApprovals((current) => ({
-                                  ...current,
-                                  [approvalKey]: (current[approvalKey] ?? 0) + 1,
-                                }));
-                              }}
-                              onCollectionsChange={() => {
-                                void refreshCollections();
-                                retryCollectionsList();
-                              }}
-                              onOpenCollection={(target) =>
-                                pauseAppReviewForCollection(review, target)
-                              }
-                              onClose={() => closeAppReviewSession(review.instance)}
-                              onReopen={() => reopenAppReview(review)}
-                            />
-                          </Suspense>
+                          <LazyOwnerAppReviewDialog
+                            key={review.instance}
+                            workspaceId={workspaceId}
+                            appRoot={review.appRoot}
+                            version={versionPreview}
+                            title={review.title}
+                            localApproval={review.localApproval}
+                            forMembers={review.forMembers}
+                            visible={visible}
+                            reportError={reportShellError}
+                            access={appAccess}
+                            onLocalChange={() => {
+                              const approvalKey = `${review.surface}\0${review.versionId}\0${review.appRoot}`;
+                              setLocalAppApprovals((current) => ({
+                                ...current,
+                                [approvalKey]: (current[approvalKey] ?? 0) + 1,
+                              }));
+                            }}
+                            onCollectionsChange={() => {
+                              void refreshCollections();
+                              retryCollectionsList();
+                            }}
+                            onOpenCollection={(target) =>
+                              pauseAppReviewForCollection(review, target)
+                            }
+                            onClose={() => closeAppReviewSession(review.instance)}
+                            onReopen={() => reopenAppReview(review)}
+                          />
                         ))}
                         {handoffStatus.status !== "idle" ? (
                           <Overlay onClose={leaveHandoff}>

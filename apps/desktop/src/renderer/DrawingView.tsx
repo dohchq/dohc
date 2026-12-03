@@ -1,6 +1,6 @@
 import type { SaveState } from "@dohc/workspace-contracts/save-state";
 import type { BinaryFileData } from "@excalidraw/excalidraw/types";
-import { Suspense, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { ExcalidrawCanvasProps } from "./ExcalidrawCanvas";
 import type { ReportButtonError } from "./collections/useAutomationButtons";
 import {
@@ -10,7 +10,7 @@ import {
 import type { UseEngineDoc } from "./collab/useEngineDoc";
 import { binaryFileDataFromArtifact } from "./excalidrawAssets";
 import { pointExcalidrawAtAppFonts } from "./excalidrawFonts";
-import { preloadableLazy } from "./preloadableLazy";
+import { PreloadableFallback, preloadableLazy } from "./preloadableLazy";
 import { EMPTY_EXCALIDRAW_DOCUMENT, parseExcalidrawDocument } from "./excalidrawDocument";
 import {
   EngineArtifactAssetsInvalidNotice,
@@ -346,7 +346,7 @@ export function DrawingView({
         />
       ) : drawingReady ? (
         <div className="relative min-h-0 flex-1 overflow-hidden" data-testid="view-drawing">
-          <Suspense
+          <PreloadableFallback
             fallback={<SkeletonRows layout="panel" label="Loading sketch…" className="h-full" />}
           >
             <LazyExcalidrawCanvas
@@ -360,7 +360,7 @@ export function DrawingView({
               onAssetRefusedChange={setAssetRefused}
               onChange={canvasReadOnly || engineMode ? undefined : editor.setDraft}
             />
-          </Suspense>
+          </PreloadableFallback>
         </div>
       ) : (
         <EmptyState

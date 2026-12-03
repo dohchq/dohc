@@ -31,6 +31,7 @@ import {
   useNotVersionedMark,
 } from "./notVersionedMarks";
 import { basenameOf, dirnameOf } from "../path";
+import { preloadShareDialog } from "../viewPreloads";
 import {
   ChevronsUp,
   ChevronRight,
@@ -2018,6 +2019,9 @@ export const Explorer = memo(function Explorer(props: ExplorerProps) {
         .then(
           (entries) => {
             if (!menuRequests.isCurrent(request) || entries.length === 0) return;
+            if (entries.some((entry) => entry.kind !== "separator" && entry.id === "share")) {
+              preloadShareDialog();
+            }
             setMenu({
               id: request,
               workspaceId,

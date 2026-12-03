@@ -994,6 +994,23 @@ describe("Explorer Home", () => {
 
     expect(onModeChange).toHaveBeenCalledWith("files");
   });
+
+  it("preloads Home rows on pointer enter and keyboard focus", () => {
+    const onRowPointed = vi.fn();
+    render(<Explorer {...explorerProps({ onRowPointed })} />);
+
+    const noteRow = within(section("Pages")).getByRole("button", { name: "notes" });
+    fireEvent.pointerEnter(noteRow.parentElement!);
+    expect(onRowPointed).toHaveBeenCalledWith("notes.md", false);
+
+    const collectionRow = within(section("Collections")).getByRole("button", { name: "tasks" });
+    fireEvent.focus(collectionRow);
+    expect(onRowPointed).toHaveBeenCalledWith(collectionTabPath("tasks"), false);
+
+    const appRow = within(section("Apps")).getByTestId("sites-row");
+    fireEvent.pointerEnter(appRow.parentElement!);
+    expect(onRowPointed).toHaveBeenCalledWith(siteTabPath("trip"), false);
+  });
 });
 
 describe("selecting several rows in Home", () => {

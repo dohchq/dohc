@@ -840,6 +840,7 @@ export function ExplorerHome(props: ExplorerHomeProps) {
       tabbable: tabbableKey === row.key,
       registerRef,
       onFocus: setFocusedKey,
+      onPoint: explorer.onRowPointed,
       onClick: onRowClick,
       onChevronClick,
       onContextMenu: onRowMenu,
@@ -1068,6 +1069,7 @@ const HomeRow = memo(function HomeRow(props: {
   drag?: ExplorerHomeProps["drag"];
   registerRef: (key: string, element: HTMLElement | null) => void;
   onFocus: (key: string) => void;
+  onPoint?: (path: string, collection: boolean) => void;
   onClick: (row: HomeRowModel, event?: MouseEvent) => void;
   onChevronClick: (row: HomeRowModel, event: MouseEvent) => void;
   onContextMenu: (row: HomeRowModel, event: MouseEvent) => void;
@@ -1112,7 +1114,14 @@ const HomeRow = memo(function HomeRow(props: {
     <li role="none" className="px-1">
       <div
         ref={rowBox}
-        onPointerEnter={reached ? undefined : () => setReached(true)}
+        onPointerEnter={
+          reached
+            ? undefined
+            : () => {
+                setReached(true);
+                if (row.open) props.onPoint?.(row.open, false);
+              }
+        }
         className={`group relative flex items-center rounded-md transition-colors duration-75 ${cause ? "" : "h-7"} ${fill}`}
       >
         {!props.dropKind && props.pickedElsewhere && active ? (
@@ -1156,6 +1165,7 @@ const HomeRow = memo(function HomeRow(props: {
           draggable={dragPath !== null ? true : undefined}
           onFocus={() => {
             setReached(true);
+            if (row.open) props.onPoint?.(row.open, false);
             props.onFocus(row.key);
           }}
           onClick={(event) => props.onClick(row, event)}

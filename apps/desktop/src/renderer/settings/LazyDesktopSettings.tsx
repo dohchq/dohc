@@ -1,14 +1,7 @@
-import {
-  Suspense,
-  lazy,
-  useCallback,
-  useMemo,
-  useState,
-  type ComponentProps,
-  type ComponentType,
-} from "react";
+import { useCallback, useMemo, useState, type ComponentProps, type ComponentType } from "react";
 import { X } from "lucide-react";
 import { ErrorBoundary } from "../ErrorBoundary";
+import { PreloadableFallback, preloadableLazy } from "../preloadableLazy";
 import { SkeletonRows } from "../ui/SkeletonRows";
 import type { SettingsDialog } from "./SettingsDialog";
 
@@ -17,22 +10,14 @@ type DesktopSettingsLoader = () => Promise<{
   default: ComponentType<DesktopSettingsProps>;
 }>;
 
-// Settings once its chunk has loaded. A fresh React.lazy suspends on its first
-// render even when the module is already loaded, and React holds that reveal
-// for up to 300ms, so every reopen flashed the loading skeleton.
-let loadedSettings: ComponentType<DesktopSettingsProps> | null = null;
+const DefaultDesktopSettings = preloadableLazy<DesktopSettingsProps>(() =>
+  import("./SettingsDialog").then((mod) => mod.SettingsDialog),
+);
 
-const loadDesktopSettings: DesktopSettingsLoader = () =>
-  import("./SettingsDialog").then((mod) => {
-    loadedSettings = mod.SettingsDialog;
-    return { default: mod.SettingsDialog };
-  });
-
-export async function preloadDesktopSettings(): Promise<void> {
-  if (!loadedSettings) await loadDesktopSettings().catch(() => undefined);
+export function preloadDesktopSettings(): Promise<void> {
+  return DefaultDesktopSettings.preload();
 }
 
-// Where loaded Settings puts its own X, so the way out never moves.
 function CloseSettings(props: { onClose: () => void }) {
   return (
     <button
@@ -65,12 +50,15 @@ function SettingsLoading(props: { onClose: () => void }) {
 export function LazyDesktopSettings(
   props: DesktopSettingsProps & { loader?: DesktopSettingsLoader },
 ) {
-  const { loader = loadDesktopSettings, ...settingsProps } = props;
+  const { loader, ...settingsProps } = props;
   const [attempt, setAttempt] = useState(0);
   const retry = useCallback(() => setAttempt((current) => current + 1), []);
-  const Settings = useMemo(
-    () => (loader === loadDesktopSettings ? loadedSettings : null) ?? lazy(loader),
-    [attempt, loader],
+  const View = useMemo(
+    () =>
+      loader
+        ? preloadableLazy<DesktopSettingsProps>(() => loader().then((mod) => mod.default))
+        : DefaultDesktopSettings,
+    [loader, attempt],
   );
 
   return (
@@ -82,9 +70,9 @@ export function LazyDesktopSettings(
       recoveryMessage="The workspace is still available."
       closeControl={<CloseSettings onClose={settingsProps.onClose} />}
     >
-      <Suspense fallback={<SettingsLoading onClose={settingsProps.onClose} />}>
-        <Settings {...settingsProps} />
-      </Suspense>
+      <PreloadableFallback fallback={<SettingsLoading onClose={settingsProps.onClose} />}>
+        <View key={attempt} {...settingsProps} />
+      </PreloadableFallback>
     </ErrorBoundary>
   );
 }

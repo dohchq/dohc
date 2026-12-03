@@ -46,8 +46,8 @@ type ErrorBoundaryProps = {
   // When any of these change (e.g. the active tab or view), a shown error is
   // cleared and the children re-render fresh — navigating away recovers.
   resetKeys?: ReadonlyArray<unknown>;
-  // Lazy views use this to replace React.lazy's cached rejected loader before
-  // the boundary renders its children again.
+  // Lazy views use this to trigger a fresh load attempt before the boundary
+  // renders its children again.
   onRetry?: () => void;
   // Dialog islands need the same visible card dimensions as their load state.
   fallbackClassName?: string;
