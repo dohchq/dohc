@@ -38,8 +38,6 @@ import type { DraftFlush } from "./useAutosavedTextDraft";
 import type { LevelMark } from "./workbench/membershipWords";
 import { liveDocumentKindForPath } from "@dohc/workspace-contracts/live-documents";
 import {
-  Suspense,
-  lazy,
   memo,
   useCallback,
   useEffect,
@@ -48,6 +46,8 @@ import {
   useState,
   useSyncExternalStore,
 } from "react";
+import { PreloadableFallback } from "./preloadableLazy";
+import { LazyDatabaseStudioView } from "./shell/lazyViews";
 import { bridge } from "./bridge";
 import { useHeldChange } from "./useHeldChange";
 import { useEngineDoc } from "./collab/useEngineDoc";
@@ -76,12 +76,6 @@ function assetUrl(workspaceId: string, path: string, refreshKey: number): string
   const encoded = path.split("/").map(encodeURIComponent).join("/");
   return `dohc-file://${workspaceId}/${encoded}?v=${refreshKey}`;
 }
-
-const LazyDatabaseStudioView = lazy(() =>
-  import("./DatabaseStudioView").then((mod) => ({
-    default: mod.DatabaseStudioView,
-  })),
-);
 
 // Text content comes over IPC, not via fetch — a file:// renderer can't fetch
 // a custom scheme. Media (image/audio) instead use the dohc-file URL as an
@@ -1207,7 +1201,7 @@ export const FileInspector = memo(function FileInspector(props: FileInspectorPro
           {/* The view opens its database under the same header, in the
               place these lines stand, so its own lines take over. */}
           <SkeletonSlot>
-            <Suspense
+            <PreloadableFallback
               fallback={
                 <div className="flex min-h-0 flex-1 flex-col bg-bg" data-testid="file-inspector">
                   <ViewActions onShare={onShareCurrentPath} />
@@ -1224,7 +1218,7 @@ export const FileInspector = memo(function FileInspector(props: FileInspectorPro
                 readOnly={props.readOnly}
                 onError={props.onButtonError}
               />
-            </Suspense>
+            </PreloadableFallback>
           </SkeletonSlot>
         </>
       );

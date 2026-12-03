@@ -53,8 +53,6 @@ import { sameFrontmatterValue } from "@dohc/ydoc-projection/frontmatter";
 import { frontmatterMapValues, setFrontmatterValue } from "@dohc/ydoc-projection/frontmatter-map";
 import { SkeletonRows } from "./ui/SkeletonRows";
 import {
-  Suspense,
-  lazy,
   useCallback,
   useEffect,
   useLayoutEffect,
@@ -62,8 +60,12 @@ import {
   useRef,
   useState,
   useSyncExternalStore,
-  type LazyExoticComponent,
+  type ComponentProps,
+  type ReactNode,
 } from "react";
+import { PreloadableFallback } from "./preloadableLazy";
+import { LazyPropertiesPanel } from "./shell/lazyViews";
+import { preloadSourceEditor } from "./viewPreloads";
 import * as Y from "yjs";
 import {
   bodySequenceReading,
@@ -98,7 +100,6 @@ import {
 import type { WorkspaceLinkTarget } from "./linkActivation";
 import { blockTargetForLine } from "./editor/intraBlock";
 import type { HeadingNavigationTarget } from "./editor/OutlinePanel";
-import type { PropertiesPanelProps } from "./PropertiesPanel";
 import { PageIdentity } from "./PageIdentity";
 import { PROPERTIES_LINE, PROPERTIES_PANEL } from "./pageTopmatter";
 import { captureOrphanedDraft, useOrphanedDrafts } from "./orphanedDrafts";
@@ -151,11 +152,23 @@ const SOURCE_VIEW_UPDATE_DELAY_MS = 150;
 
 const SOURCE_VIEW_UPDATE_MAX_WAIT_MS = 500;
 
-const LazyPropertiesPanel = lazy(() =>
-  import("./PropertiesPanel").then((mod) => ({
-    default: mod.PropertiesPanel,
-  })),
-) as LazyExoticComponent<(props: PropertiesPanelProps) => React.ReactElement | null>;
+function SourceCodeEditorCommitted({
+  fallback,
+  onRendered,
+  ...props
+}: ComponentProps<typeof LazySourceCodeEditor> & {
+  fallback: ReactNode;
+  onRendered: () => void;
+}) {
+  const Editor = LazySourceCodeEditor.useView();
+  if (!Editor) return fallback;
+  return (
+    <>
+      <Editor {...props} />
+      <MarkdownRenderCommitted onRendered={onRendered} />
+    </>
+  );
+}
 
 // The source view needs editor/import-export only on demand. Cache the module
 // after the first toggle so later toggles reuse it.
@@ -2440,6 +2453,7 @@ export function MarkdownView(props: {
                 testId: "markdown-source-toggle",
                 pressed: showSource,
                 title: `${COMMAND_ROWS["toggle-markdown-source"].label} (${shortcutText("toggle-markdown-source", window.dohcDesktop?.platform)})`,
+                onIntent: showSource ? undefined : preloadSourceEditor,
                 onClick: toggleSourceView,
               }}
               menu={{
@@ -2482,7 +2496,9 @@ export function MarkdownView(props: {
             {sourceMarkdown === null ? (
               <SkeletonRows layout="panel" label="Loading source…" />
             ) : (
-              <Suspense fallback={<SkeletonRows layout="panel" label="Loading source…" />}>
+              <PreloadableFallback
+                fallback={<SkeletonRows layout="panel" label="Loading source…" />}
+              >
                 <LazySourceCodeEditor
                   testId="markdown-source-view"
                   value={sourceMarkdown}
@@ -2493,7 +2509,7 @@ export function MarkdownView(props: {
                   onChange={() => undefined}
                   onSave={() => undefined}
                 />
-              </Suspense>
+              </PreloadableFallback>
             )}
           </div>
         ) : null}
@@ -2530,7 +2546,7 @@ export function MarkdownView(props: {
               onEnterBody={() => wysiwygRef.current?.focus("start")}
             />
             {recordButtons}
-            <Suspense fallback={readOnly ? null : <PropertiesFallback />}>
+            <PreloadableFallback fallback={readOnly ? null : <PropertiesFallback />}>
               <LazyPropertiesPanel
                 ydoc={displayDoc}
                 fieldMarks={fieldMarks}
@@ -2539,7 +2555,7 @@ export function MarkdownView(props: {
                 file={noteFile}
                 onShowSource={toggleSourceView}
               />
-            </Suspense>
+            </PreloadableFallback>
           </TopMatter>
           <EditorErrorBoundary
             resetKey={`${props.workspaceId}:${props.path}:${props.reopenKey}:engine`}
@@ -2625,6 +2641,10 @@ export function MarkdownView(props: {
                     testId: "markdown-edit-toggle",
                     disabled: readOnly || opening,
                     title: opening ? OPENING_TITLE : readOnly ? editReason : undefined,
+                    onIntent:
+                      surfaceMode === "wysiwyg" || (surfaceMode === "read" && largeForRichEditor)
+                        ? preloadSourceEditor
+                        : undefined,
                     onClick: () => {
                       if (readOnly || opening) return;
                       if (mode === "source" && saveTimer.current) {
@@ -2752,28 +2772,27 @@ export function MarkdownView(props: {
           <SkeletonRows layout="document" label="Loading…" className="pt-12" />
         </div>
       ) : surfaceMode === "source" ? (
-        <Suspense fallback={<SkeletonRows layout="panel" label="Loading editor…" />}>
-          <LazySourceCodeEditor
-            testId="markdown-editor"
-            value={draft}
-            valueRevision={sourceValueRevision}
-            language="markdown"
-            path={props.path}
-            readOnly={readOnly}
-            autoFocus={props.autoFocus ?? true}
-            scrollLine={jump?.kind === "line" ? jump.line : undefined}
-            pendingUndo={props.pendingUndo}
-            onPendingUndoConsumed={props.onPendingUndoConsumed}
-            onFocus={onLocalEditorFocus}
-            onScrollLineApplied={() => setJump(null)}
-            onChange={onDraft}
-            onSave={() => {
-              if (saveTimer.current) clearTimeout(saveTimer.current);
-              void saveNow();
-            }}
-          />
-          <MarkdownRenderCommitted onRendered={onMarkdownRendered} />
-        </Suspense>
+        <SourceCodeEditorCommitted
+          fallback={<SkeletonRows layout="panel" label="Loading editor…" />}
+          onRendered={onMarkdownRendered}
+          testId="markdown-editor"
+          value={draft}
+          valueRevision={sourceValueRevision}
+          language="markdown"
+          path={props.path}
+          readOnly={readOnly}
+          autoFocus={props.autoFocus ?? true}
+          scrollLine={jump?.kind === "line" ? jump.line : undefined}
+          pendingUndo={props.pendingUndo}
+          onPendingUndoConsumed={props.onPendingUndoConsumed}
+          onFocus={onLocalEditorFocus}
+          onScrollLineApplied={() => setJump(null)}
+          onChange={onDraft}
+          onSave={() => {
+            if (saveTimer.current) clearTimeout(saveTimer.current);
+            void saveNow();
+          }}
+        />
       ) : surfaceMode === "wysiwyg" ? (
         // data-dohc-doc-pane: see the note on the engine pane above.
         <div
@@ -2792,7 +2811,7 @@ export function MarkdownView(props: {
               onEnterBody={() => wysiwygRef.current?.focus("start")}
             />
             {recordButtons}
-            <Suspense fallback={readOnly ? null : <PropertiesFallback />}>
+            <PreloadableFallback fallback={readOnly ? null : <PropertiesFallback />}>
               <LazyPropertiesPanel
                 body={draft}
                 onChange={onPropertiesDraft}
@@ -2802,7 +2821,7 @@ export function MarkdownView(props: {
                 file={noteFile}
                 onShowSource={toggleSourceView}
               />
-            </Suspense>
+            </PreloadableFallback>
           </TopMatter>
           <EditorErrorBoundary
             resetKey={`${props.workspaceId}:${props.path}:${props.reopenKey}:local`}
@@ -2839,19 +2858,18 @@ export function MarkdownView(props: {
         // rich document. Keep view-markdown: callers use it as the mounted
         // document surface regardless of which read representation owns it.
         <div data-testid="view-markdown" className="flex min-h-0 flex-1 flex-col">
-          <Suspense fallback={<SkeletonRows layout="panel" label="Loading source…" />}>
-            <LazySourceCodeEditor
-              testId="markdown-source-view"
-              value={props.body}
-              valueRevision={props.contentReadTicket}
-              language="markdown"
-              path={props.path}
-              readOnly
-              onChange={() => undefined}
-              onSave={() => undefined}
-            />
-            <MarkdownRenderCommitted onRendered={onMarkdownRendered} />
-          </Suspense>
+          <SourceCodeEditorCommitted
+            fallback={<SkeletonRows layout="panel" label="Loading source…" />}
+            onRendered={onMarkdownRendered}
+            testId="markdown-source-view"
+            value={props.body}
+            valueRevision={props.contentReadTicket}
+            language="markdown"
+            path={props.path}
+            readOnly
+            onChange={() => undefined}
+            onSave={() => undefined}
+          />
         </div>
       ) : (
         <div
@@ -2880,7 +2898,7 @@ export function MarkdownView(props: {
             {recordButtons}
             {/* Opening, the panel draws its pills where they will be, so the
                 ready document draws in the same place. */}
-            <Suspense fallback={readOnly ? null : <PropertiesFallback />}>
+            <PreloadableFallback fallback={readOnly ? null : <PropertiesFallback />}>
               <LazyPropertiesPanel
                 body={draft}
                 onChange={onPropertiesDraft}
@@ -2891,7 +2909,7 @@ export function MarkdownView(props: {
                 file={noteFile}
                 onShowSource={toggleSourceView}
               />
-            </Suspense>
+            </PreloadableFallback>
           </TopMatter>
           {/* The editor's own rules draw the body, so it replaces it in place. */}
           <div ref={readDocumentRef} className="dohc-readable-text dohc-notion-editor">

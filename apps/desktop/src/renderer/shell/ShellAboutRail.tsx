@@ -1,34 +1,22 @@
-import { Suspense, lazy, memo, useState, type ComponentProps } from "react";
+import { memo, useState, type ComponentProps } from "react";
 import type {
   ChatThreadRecord,
   SyncStatusResult,
   WorkspaceSummary,
 } from "../../ipc/bridgeContract";
 import { ErrorBoundary } from "../ErrorBoundary";
+import { PreloadableFallback } from "../preloadableLazy";
 import { AboutRail } from "../workbench/AboutRail";
 import { isHistoryPaused } from "../workbench/EngineHistory";
 import { SkeletonRows, SkeletonSlot } from "../ui/SkeletonRows";
 import { parseTab, setAboutWidth, type WorkbenchState } from "../workbench/workbenchState";
 import { useAboutConversation } from "../workbench/aboutConversation";
 import { chatsOffCopy } from "./capabilityOffCopy";
-
-const LazyLinkedChatsPanel = lazy(() =>
-  import("../workbench/LinkedChats").then((mod) => ({
-    default: mod.LinkedChatsPanel,
-  })),
-);
-
-const LazyAboutConversationPanel = lazy(() =>
-  import("../workbench/AboutConversationPanel").then((mod) => ({
-    default: mod.AboutConversationPanel,
-  })),
-);
-
-const LazyAboutFileChatsOff = lazy(() =>
-  import("../workbench/About").then((mod) => ({
-    default: mod.AboutFileChatsOff,
-  })),
-);
+import {
+  LazyAboutConversationPanel,
+  LazyAboutFileChatsOff,
+  LazyLinkedChatsPanel,
+} from "./lazyViews";
 
 type LinkedChatsPanelProps = ComponentProps<typeof LazyLinkedChatsPanel>;
 
@@ -141,7 +129,7 @@ export const ShellAboutRail = memo(function ShellAboutRail(props: {
             !captureDecided ? (
               loading
             ) : activeDocumentPath ? (
-              <Suspense fallback={loading}>
+              <PreloadableFallback fallback={loading}>
                 <LazyAboutFileChatsOff
                   workspaceId={workspaceId}
                   path={activeDocumentPath}
@@ -150,7 +138,7 @@ export const ShellAboutRail = memo(function ShellAboutRail(props: {
                   notices={aboutNotices}
                   words={chatsOffCopy(syncStatus)}
                 />
-              </Suspense>
+              </PreloadableFallback>
             ) : (
               <div
                 data-testid="about-rail-off"
@@ -162,7 +150,7 @@ export const ShellAboutRail = memo(function ShellAboutRail(props: {
           ) : conversation === undefined ? (
             loading
           ) : conversation !== null && conversation !== "none" ? (
-            <Suspense fallback={loading}>
+            <PreloadableFallback fallback={loading}>
               <LazyAboutConversationPanel
                 workspaceId={workspaceId}
                 conversation={conversation}
@@ -174,9 +162,9 @@ export const ShellAboutRail = memo(function ShellAboutRail(props: {
                 notices={aboutNotices}
                 accessContext={accessContext}
               />
-            </Suspense>
+            </PreloadableFallback>
           ) : (
-            <Suspense fallback={loading}>
+            <PreloadableFallback fallback={loading}>
               <LazyLinkedChatsPanel
                 workspaceId={workspaceId}
                 filePath={activeDocumentPath}
@@ -212,7 +200,7 @@ export const ShellAboutRail = memo(function ShellAboutRail(props: {
                 notices={aboutNotices}
                 accessContext={accessContext}
               />
-            </Suspense>
+            </PreloadableFallback>
           )}
         </SkeletonSlot>
       </ErrorBoundary>

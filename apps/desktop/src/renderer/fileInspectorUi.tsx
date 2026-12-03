@@ -14,6 +14,7 @@ import { IconButton, SecondaryButton } from "./ui/controls";
 import {
   NARROW_GROUP_HIDDEN,
   usePlainActionsRow,
+  useShareIntent,
   useTabRowActionsSlot,
 } from "./workbench/tabRowActions";
 import { useShownAfter } from "./ui/useShownAfter";
@@ -48,6 +49,7 @@ export function ViewActions(props: {
 }) {
   const slot = useTabRowActionsSlot();
   const plain = usePlainActionsRow();
+  const onShareIntent = useShareIntent();
   const content = (
     <>
       {/* 28px: the widest mark (12px), its gap and an ellipsis. A grid of
@@ -79,6 +81,8 @@ export function ViewActions(props: {
           data-testid="file-share"
           aria-label="Share file"
           title="Share file"
+          onPointerEnter={onShareIntent}
+          onFocus={onShareIntent}
           onClick={props.onShare}
           className={`shrink-0 ${NARROW_GROUP_HIDDEN}`}
         >
@@ -141,6 +145,7 @@ export function DocumentControls(props: {
     pressed?: boolean;
     disabled?: boolean;
     title?: string;
+    onIntent?: () => void;
     onClick?: () => void;
   } | null;
   menu: ComponentProps<typeof DocumentMenu> | null;
@@ -166,6 +171,8 @@ export function DocumentControls(props: {
           disabled={toggle.disabled && !toggle.title}
           aria-disabled={(toggle.disabled && !!toggle.title) || undefined}
           title={toggle.title}
+          onPointerEnter={toggle.disabled ? undefined : toggle.onIntent}
+          onFocus={toggle.disabled ? undefined : toggle.onIntent}
           onClick={() => {
             if (toggle.disabled) return;
             toggle.onClick?.();

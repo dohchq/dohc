@@ -429,6 +429,22 @@ describe("Titlebar", () => {
     expect(screen.getByTestId("titlebar-primary-sidebar")).toBeTruthy();
     expect(screen.queryByTestId("titlebar-about-sidebar")).toBeNull();
   });
+
+  it("triggers onIntent on pointer enter and focus for layout toggles", () => {
+    const onIntent = vi.fn();
+    render(
+      <Titlebar
+        workspace={workspace}
+        workspaces={[workspace]}
+        aboutSidebar={{ visible: false, onToggle: () => undefined, onIntent }}
+      />,
+    );
+
+    const toggle = screen.getByTestId("titlebar-about-sidebar");
+    fireEvent.pointerEnter(toggle);
+    fireEvent.focus(toggle);
+    expect(onIntent).toHaveBeenCalledTimes(2);
+  });
 });
 
 it("returns focus after choosing a workspace", async () => {

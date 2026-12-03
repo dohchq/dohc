@@ -1,6 +1,6 @@
 import type { SaveState } from "@dohc/workspace-contracts/save-state";
-import { Suspense } from "react";
 import { LazySourceCodeEditor } from "./LazySourceCodeEditor";
+import { PreloadableFallback } from "./preloadableLazy";
 import { ViewActions } from "./fileInspectorUi";
 import type { PendingTextUndo } from "./fileEditorUndo";
 import type { SharedLocalDocument } from "./sharedLocalDocument";
@@ -114,7 +114,7 @@ export function TextEditorView({
         truncated={truncated}
         readOnly={readOnly}
       />
-      <Suspense fallback={<SkeletonRows layout="panel" label="Loading editor…" />}>
+      <PreloadableFallback fallback={<SkeletonRows layout="panel" label="Loading editor…" />}>
         <LazySourceCodeEditor
           testId={`${testId}-editor`}
           value={editor.draft}
@@ -128,7 +128,7 @@ export function TextEditorView({
           onChange={editor.setDraft}
           onSave={() => void editor.saveNow()}
         />
-      </Suspense>
+      </PreloadableFallback>
     </div>
   );
 }

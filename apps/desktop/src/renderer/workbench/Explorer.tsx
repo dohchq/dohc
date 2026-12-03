@@ -145,6 +145,7 @@ export interface ExplorerProps {
   workspaceId: string;
   // A row someone points at or focuses, so its view can load before the click.
   onRowPointed?: (path: string, collection: boolean) => void;
+  onShareIntent?: () => void;
   mode: ExplorerMode;
   onModeChange: (mode: ExplorerMode) => void;
   // Whether the workspace's first listing has landed. Home waits for it.
@@ -802,6 +803,7 @@ export const Explorer = memo(function Explorer(props: ExplorerProps) {
     onRefresh,
     onError,
     onNotice,
+    onShareIntent,
     onBeginChanges,
     onPathsChanged,
     onSetFolderExpanded,
@@ -2018,6 +2020,9 @@ export const Explorer = memo(function Explorer(props: ExplorerProps) {
         .then(
           (entries) => {
             if (!menuRequests.isCurrent(request) || entries.length === 0) return;
+            if (entries.some((entry) => entry.kind !== "separator" && entry.id === "share")) {
+              onShareIntent?.();
+            }
             setMenu({
               id: request,
               workspaceId,
@@ -2037,7 +2042,7 @@ export const Explorer = memo(function Explorer(props: ExplorerProps) {
           },
         );
     },
-    [isPinned, menuRequests, onError, workspaceId],
+    [isPinned, menuRequests, onError, onShareIntent, workspaceId],
   );
 
   const closeMenu = useCallback(() => {

@@ -30,7 +30,7 @@ vi.mock("./ConnectedTransactionalCollection", async (importOriginal) => {
   const actual = await importOriginal<typeof import("./ConnectedTransactionalCollection")>();
   return {
     ConnectedTransactionalCollection: (props: ConnectedTransactionalCollectionProps) => {
-      if (page.loading) throw page.loading;
+      if (page.loading) return null;
       return <actual.ConnectedTransactionalCollection {...props} />;
     },
   };

@@ -5,22 +5,32 @@ import { preloadMarkdownEditor } from "./editor/LazyMarkdownEditor";
 import { preloadMarkdownReadView } from "./markdown/LazyMarkdownReadView";
 import { preloadDesktopSettings } from "./settings/LazyDesktopSettings";
 import {
+  LazyAboutConversationPanel,
+  LazyAboutFileChatsOff,
   LazyChatsView,
   LazyCollectionPage,
+  LazyDatabaseStudioView,
   LazyGraphView,
+  LazyLinkedChatsPanel,
+  LazyPropertiesPanel,
+  LazyRelayShareDialog,
   LazySharingView,
   LazySitePreviewPage,
+  LazyTransactionalCollection,
 } from "./shell/lazyViews";
-import { parseAppViewId, SHARING_VIEW_ID, type ActivityViewId } from "./workbench/workbenchState";
+import {
+  parseAppViewId,
+  parseTab,
+  SHARING_VIEW_ID,
+  type ActivityViewId,
+} from "./workbench/workbenchState";
 
-/** Starts loading the code that shows a file, for a file someone is about to
- *  open: one they point at, or one a tab opens. */
 export function preloadViewForPath(path: string): void {
   switch (fileKindForPath(path).displayKind) {
     case "markdown":
-      // A note can show its read view while the engine opens it.
       preloadMarkdownEditor();
       void preloadMarkdownReadView();
+      void LazyPropertiesPanel.preload();
       return;
     case "drawing":
       void LazyExcalidrawCanvas.preload();
@@ -30,21 +40,47 @@ export function preloadViewForPath(path: string): void {
     case "code":
       void LazySourceCodeEditor.preload();
       return;
-    // These views load with the app, or are rare enough to load on open.
+    case "database":
+      void LazyDatabaseStudioView.preload();
+      return;
     case "csv":
     case "image":
     case "audio":
     case "pdf":
-    case "database":
     case "binary":
       return;
   }
 }
 
-/** Starts loading the view for an Explorer row someone points at or focuses. */
+export function preloadViewForTab(tabPath: string): void {
+  const parsed = parseTab(tabPath);
+  switch (parsed.kind) {
+    case "file":
+      preloadViewForPath(parsed.path);
+      return;
+    case "collection":
+      void LazyCollectionPage.preload();
+      return;
+    case "transactionalCollection":
+      void LazyTransactionalCollection.preload();
+      return;
+    case "site":
+      void LazySitePreviewPage.preload();
+      return;
+    case "chat":
+      void LazyChatsView.preload();
+      return;
+    case "graph":
+      void LazyGraphView.preload();
+      return;
+    default:
+      return;
+  }
+}
+
 export function preloadRowView(path: string, collection: boolean): void {
   if (collection) void LazyCollectionPage.preload();
-  else preloadViewForPath(path);
+  else preloadViewForTab(path);
 }
 
 export function preloadSidebarView(view: ActivityViewId): void {
@@ -54,19 +90,26 @@ export function preloadSidebarView(view: ActivityViewId): void {
   else if (parseAppViewId(view) !== null) void LazySitePreviewPage.preload();
 }
 
-// Small views people open soon after launch, in order. Each starts in an
-// idle period after the one before it has loaded, so a key press waits behind
-// at most one of them. Larger views (Chats, Collections, the source editor)
-// slowed launch by about 300 ms in packaged runs, so they load on hover,
-// focus, or open instead.
+export function preloadAboutPanels(): void {
+  void LazyLinkedChatsPanel.preload();
+  void LazyAboutConversationPanel.preload();
+  void LazyAboutFileChatsOff.preload();
+}
+
+export function preloadShareDialog(): void {
+  void LazyRelayShareDialog.preload();
+}
+
+export function preloadSourceEditor(): void {
+  void LazySourceCodeEditor.preload();
+}
+
 const IDLE_PRELOADS: readonly (() => Promise<void>)[] = [
   preloadDesktopSettings,
   preloadMarkdownReadView,
 ];
 let idlePreloadsStarted = false;
 
-/** Loads the common views' code while the renderer is idle, once per
- *  renderer. Drawings load only when someone points at one or opens one. */
 export function scheduleIdleViewPreloads(): void {
   if (idlePreloadsStarted || typeof globalThis.requestIdleCallback !== "function") return;
   idlePreloadsStarted = true;

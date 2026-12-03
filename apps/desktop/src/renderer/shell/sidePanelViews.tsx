@@ -1,6 +1,6 @@
 import { parseTab } from "../workbench/workbenchState";
 import { Maximize2 } from "lucide-react";
-import { Suspense, type ReactNode } from "react";
+import type { ReactNode } from "react";
 import type { CustomizePart } from "../settings/customize";
 import { SearchView } from "../workbench/SearchView";
 import { VIEW_IDENTITY, type ViewIdentity } from "../workbench/viewIdentity";
@@ -73,9 +73,7 @@ export const SIDE_PANEL_VIEWS: Readonly<Record<ViewId, SidePanelView>> = {
     // polls nothing while another view or no panel is showing.
     render: (context) =>
       context.chatsAvailable ? (
-        <Suspense fallback={null}>
-          <LazyChatsView key={context.workspaceId} {...context.chatsNavigatorProps} />
-        </Suspense>
+        <LazyChatsView key={context.workspaceId} {...context.chatsNavigatorProps} />
       ) : context.captureDecided ? (
         // Main's capture cannot serve chats here, so mounting the list
         // would issue calls it refuses. The view states the fact, with the
@@ -108,20 +106,18 @@ export const SIDE_PANEL_VIEWS: Readonly<Record<ViewId, SidePanelView>> = {
       </HeaderButton>
     ),
     render: (context) => (
-      <Suspense fallback={null}>
-        <LazyGraphView
-          workspaceId={context.workspaceId}
-          activePath={context.focusedTabPath}
-          refreshKey={context.graphKey}
-          cachedGraph={context.cachedGraph}
-          onGraphSnapshot={context.onGraphSnapshot}
-          onOpenPath={context.openPathWithHeading}
-          onOpenChatThread={context.openGraphChatThread}
-          chatMentionsAvailable={context.captureAvailable}
-          onError={context.reportShellError}
-          variant="panel"
-        />
-      </Suspense>
+      <LazyGraphView
+        workspaceId={context.workspaceId}
+        activePath={context.focusedTabPath}
+        refreshKey={context.graphKey}
+        cachedGraph={context.cachedGraph}
+        onGraphSnapshot={context.onGraphSnapshot}
+        onOpenPath={context.openPathWithHeading}
+        onOpenChatThread={context.openGraphChatThread}
+        chatMentionsAvailable={context.captureAvailable}
+        onError={context.reportShellError}
+        variant="panel"
+      />
     ),
   },
   history: {
