@@ -2,26 +2,13 @@ import { DatasetHostError } from "@dohc/app-backend-runtime/dataset-error";
 import { parseApprovalAgent } from "@dohc/security-contract/approval-provenance";
 import { parseDatasetRevision, type DatasetRevision } from "@dohc/security-contract/dataset";
 import { verifyDatasetArtifacts } from "@dohc/security-contract/dataset-artifacts";
-import type { DatasetScope, JournalDb } from "./journal.js";
+import { preparedStatement, type DatasetScope, type JournalDb } from "./journal.js";
 import { datasetHistoryUndo } from "./dataset-history-undo.js";
 import { createHash } from "node:crypto";
 import { RECOVERED_AUTOMATION_PREFIX } from "./dataset-automation-claims.js";
 import type { RecoveryRole } from "./recovery-record.js";
 
-const statements = new WeakMap<JournalDb, Map<string, ReturnType<JournalDb["prepare"]>>>();
-export function historyStatement(db: JournalDb, sql: string) {
-  let cache = statements.get(db);
-  if (!cache) {
-    cache = new Map();
-    statements.set(db, cache);
-  }
-  let statement = cache.get(sql);
-  if (!statement) {
-    statement = db.prepare(sql);
-    cache.set(sql, statement);
-  }
-  return statement;
-}
+export const historyStatement = preparedStatement;
 
 /** Latest dated journal revision, using each table's workspace/dataset/revision index. */
 export const historyActivitySql = `(SELECT recorded_at_ms FROM (

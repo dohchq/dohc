@@ -1449,3 +1449,33 @@ it("names the file limit and actual file count when an operation exceeds the fil
     message: "Collection action files exceeded its limit of 32 files. It used 33 files.",
   });
 });
+
+it("refuses a SQL read whose Collection changed while running on a warm worker", async () => {
+  let change: ((cursor: DatasetCursor) => DatasetCursor) | undefined;
+  const f = await fixture({
+    transform: (journal) => ({
+      ...journal,
+      head(scope, authorize) {
+        const current = journal.head(scope, authorize);
+        return change ? { ...current, cursor: change(current.cursor) } : current;
+      },
+    }),
+    launch: launcher((command, controls) => {
+      if (command.command.kind === "querySql")
+        change = (cursor) => ({ ...cursor, revision: cursor.revision + 1 });
+      controls.deliver();
+    }),
+  });
+  expect((await f.invoke({}, { readOnly: true })).result).toEqual([]);
+  await expect(
+    f.supervisor.querySql({
+      scope: f.scope,
+      tables: ["items"],
+      sql: "SELECT * FROM items",
+      authorize: f.authorize,
+    }),
+  ).rejects.toMatchObject({
+    name: "DatasetChangedError",
+    message: "The Collection changed while dohc read it. Try again.",
+  });
+});

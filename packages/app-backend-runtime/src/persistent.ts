@@ -14,7 +14,7 @@ import {
   boundedText,
   operationLimits,
 } from "./protocol.js";
-import type { AppRuntimeChild, AppRuntimeLauncher } from "./protocol.js";
+import type { AppRuntimeChild, AppRuntimeLauncher, JsonValue } from "./protocol.js";
 import {
   checkCursor,
   checkDigest,
@@ -43,6 +43,7 @@ import type {
   PersistentSqlInput,
   PersistentSqlResult,
   PreparedOperation,
+  PreparedOperationWire,
 } from "./persistent-protocol.js";
 export type {
   CommittedChangeset,
@@ -78,6 +79,7 @@ export interface PersistentRuntimeOptions {
 }
 // How long a command waits for the worker by default. A loaded machine can take seconds to start a worker process.
 const WORKER_WAIT_MS = 30_000;
+const EMPTY_CHANGESET_SHA256 = digest(new Uint8Array(0));
 // SQLite's ceiling on columns in a table (SQLITE_MAX_COLUMN).
 const MAX_TABLE_COLUMNS = 32_767;
 // A plain object naming every approved table's columns, and nothing else.
@@ -171,7 +173,8 @@ export async function openPersistentAppBackend(
     sequence = 0;
   let exited = false,
     ready = false,
-    retainedBytes = 0;
+    retainedBytes = 0,
+    lastSentSource: string | undefined;
   let resolveExit: () => void;
   const exitPromise = new Promise<void>((resolve) => {
     resolveExit = resolve;
@@ -283,7 +286,16 @@ export async function openPersistentAppBackend(
       commandCapMs,
     );
     try {
-      child.postMessage({ id: entry.id, command: entry.command });
+      let outgoing: PersistentCommand = entry.command;
+      if (outgoing.kind === "prepare" && outgoing.guest.source !== undefined) {
+        if (outgoing.guest.source === lastSentSource) {
+          const { source: _omitted, ...rest } = outgoing.guest;
+          outgoing = { ...outgoing, guest: rest };
+        } else {
+          lastSentSource = outgoing.guest.source;
+        }
+      }
+      child.postMessage({ id: entry.id, command: outgoing });
     } catch (error) {
       fail(error instanceof Error ? error : new Error(String(error)));
     }
@@ -309,7 +321,12 @@ export async function openPersistentAppBackend(
         ? command.input.changeset.byteLength
         : command.kind === "applyBatch"
           ? command.input.reduce((sum, event) => sum + event.changeset.byteLength + 256, 0)
-          : Buffer.byteLength(JSON.stringify(command));
+          : command.kind === "prepare"
+            ? Buffer.byteLength(command.guest.source ?? "") +
+              Buffer.byteLength(command.guest.inputJson) +
+              Buffer.byteLength(command.guest.callerJson) +
+              512
+            : Buffer.byteLength(JSON.stringify(command));
     if (retainedBytes + bytes > 129 * 1024 * 1024)
       return Promise.reject(
         new PersistentRuntimeError(
@@ -504,7 +521,7 @@ export async function openPersistentAppBackend(
         config.limits.inputBytes,
         "Caller",
       );
-      const result = (await send({
+      const wire = (await send({
         kind: "prepare",
         expected: { ...operation.expected },
         profile: operation.profile,
@@ -520,33 +537,50 @@ export async function openPersistentAppBackend(
           readOnly,
           files: files.map((file) => ({ ...file })),
         },
-      })) as PreparedOperation;
+      })) as PreparedOperationWire;
       try {
+        const expectedChangesetSha =
+          wire?.changeset instanceof Uint8Array && wire.changeset.byteLength === 0
+            ? EMPTY_CHANGESET_SHA256
+            : wire?.changeset instanceof Uint8Array
+              ? digest(wire.changeset)
+              : "";
         if (
-          !result ||
-          typeof result.proposalId !== "string" ||
-          !/^[a-f0-9-]{36}$/.test(result.proposalId) ||
-          result.readOnly !== readOnly ||
-          !(result.changeset instanceof Uint8Array) ||
-          result.changeset.byteLength > config.limits.databaseBytes ||
-          digest(result.changeset) !== result.changesetSha256 ||
-          !Array.isArray(result.attachedFileIds) ||
-          result.attachedFileIds.length > 32 ||
-          new Set(result.attachedFileIds).size !== result.attachedFileIds.length ||
-          result.attachedFileIds.some(
+          !wire ||
+          typeof wire.proposalId !== "string" ||
+          !/^[a-f0-9-]{36}$/.test(wire.proposalId) ||
+          wire.readOnly !== readOnly ||
+          typeof wire.resultJson !== "string" ||
+          !(wire.changeset instanceof Uint8Array) ||
+          wire.changeset.byteLength > config.limits.databaseBytes ||
+          expectedChangesetSha !== wire.changesetSha256 ||
+          !Array.isArray(wire.attachedFileIds) ||
+          wire.attachedFileIds.length > 32 ||
+          new Set(wire.attachedFileIds).size !== wire.attachedFileIds.length ||
+          wire.attachedFileIds.some(
             (id) => typeof id !== "string" || !files.some((file) => file.fileId === id),
           ) ||
-          !tableColumns(result.columns, config.tables) ||
-          (result.readOnly && (result.changeset.byteLength || result.attachedFileIds.length))
+          !tableColumns(wire.columns, config.tables) ||
+          (wire.readOnly && (wire.changeset.byteLength || wire.attachedFileIds.length))
         )
           throw Error("Invalid prepared operation.");
-        boundedText(JSON.stringify(result.result), limits.resultBytes, "Operation result");
+        const resultJson = boundedText(wire.resultJson, limits.resultBytes, "Operation result");
+        return {
+          proposalId: wire.proposalId,
+          readOnly: wire.readOnly,
+          result: JSON.parse(resultJson) as JsonValue,
+          resultJson,
+          changeset: wire.changeset,
+          changesetSha256: wire.changesetSha256,
+          attachedFileIds: wire.attachedFileIds,
+          ...(wire.metrics ? { metrics: wire.metrics } : {}),
+          columns: wire.columns,
+        };
       } catch {
         const error = new PersistentRuntimeError("worker_protocol", "Invalid prepared operation.");
         fail(error);
         throw error;
       }
-      return result;
     },
     async finalize(operation: FinalizeOperation): Promise<DatasetCursor> {
       checkCursor(operation);

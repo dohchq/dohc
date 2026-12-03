@@ -6,7 +6,12 @@ import {
   type DatasetChangeFact,
   type DatasetFieldChange,
 } from "./dataset-change-facts.js";
-import type { DatasetCursor, DatasetScope, JournalDb } from "./journal.js";
+import {
+  preparedStatement,
+  type DatasetCursor,
+  type DatasetScope,
+  type JournalDb,
+} from "./journal.js";
 import type { DatasetCommit } from "./supervisor.js";
 
 // Automation claims for dataset commits (ADR 0008).
@@ -556,10 +561,10 @@ export function createDatasetAutomationClaims(options: {
         scope = { workspaceId: cursor.workspaceId, datasetId: cursor.datasetId };
       const self = actor.kind === "automation" ? actor.automationId : undefined;
       const depth = actor.kind === "automation" || actor.kind === "agent" ? actor.depth : 0;
-      const subscriptions = db
-        .prepare(
-          "SELECT automation_id,table_id,kinds,field_ids FROM dohc_dataset_automation_subscriptions WHERE workspace_id=? AND dataset_id=? ORDER BY automation_id",
-        )
+      const subscriptions = preparedStatement(
+        db,
+        "SELECT automation_id,table_id,kinds,field_ids FROM dohc_dataset_automation_subscriptions WHERE workspace_id=? AND dataset_id=? ORDER BY automation_id",
+      )
         .all(cursor.workspaceId, cursor.datasetId)
         .filter((row) => row.automation_id !== self)
         .map((row) => ({
@@ -574,22 +579,21 @@ export function createDatasetAutomationClaims(options: {
       const attribute = (table: string, ...values: Array<string | number>) => {
         const row = [cursor.workspaceId, cursor.datasetId, cursor.revision, ...values],
           storageBytes = datasetAttributionStorageBytes(row);
-        db.prepare(`INSERT INTO ${table} VALUES(${"?,".repeat(row.length)}?)`).run(
+        preparedStatement(db, `INSERT INTO ${table} VALUES(${"?,".repeat(row.length)}?)`).run(
           ...row,
           storageBytes,
         );
         delta +=
           storageBytes -
           refunded(
-            db
-              .prepare(
-                `DELETE FROM ${table} WHERE workspace_id=? AND dataset_id=? AND revision<=? RETURNING storage_bytes`,
-              )
-              .all(
-                cursor.workspaceId,
-                cursor.datasetId,
-                cursor.revision - DATASET_AUTOMATION_ATTRIBUTED_REVISIONS,
-              ),
+            preparedStatement(
+              db,
+              `DELETE FROM ${table} WHERE workspace_id=? AND dataset_id=? AND revision<=? RETURNING storage_bytes`,
+            ).all(
+              cursor.workspaceId,
+              cursor.datasetId,
+              cursor.revision - DATASET_AUTOMATION_ATTRIBUTED_REVISIONS,
+            ),
           );
       };
       if (actor.kind === "automation")

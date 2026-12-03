@@ -39,6 +39,7 @@ import {
 import {
   createDatasetJournal,
   JournalError,
+  preparedStatement,
   type JournalDb,
 } from "@dohc/app-backend-runtime/journal";
 import { createRecoveryInstaller } from "@dohc/app-backend-runtime/recovery-install";
@@ -352,7 +353,7 @@ export async function createLocalDatasetHost(options: LocalDatasetHostOptions) {
   }
   function transaction<T>(work: () => T): T {
     assertCurrent();
-    return commit(work);
+    return commitHeld(work);
   }
   /**
    * Every write to the store, its schema too, runs through here: through
@@ -367,6 +368,9 @@ export async function createLocalDatasetHost(options: LocalDatasetHostOptions) {
    */
   function commit<T>(work: () => T): T {
     assertHeld();
+    return commitHeld(work);
+  }
+  function commitHeld<T>(work: () => T): T {
     const nested = db.isTransaction,
       savepoint = `local_dataset_${++transactionSequence}`;
     db.exec(nested ? `SAVEPOINT ${savepoint}` : "BEGIN IMMEDIATE");
@@ -2120,12 +2124,16 @@ function openStore(path: string, readOnly = false): DatabaseSync {
 /** The id the store keeps for the record to name, or null when it keeps none. */
 function storeIdOf(db: DatabaseSync): string | null {
   if (
-    !db
-      .prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='local_dataset_store'")
-      .get()
+    !preparedStatement(
+      db,
+      "SELECT 1 FROM sqlite_master WHERE type='table' AND name='local_dataset_store'",
+    ).get()
   )
     return null;
-  const row = db.prepare("SELECT store_id FROM local_dataset_store WHERE singleton=1").get();
+  const row = preparedStatement(
+    db,
+    "SELECT store_id FROM local_dataset_store WHERE singleton=1",
+  ).get();
   return row ? String(row.store_id) : null;
 }
 

@@ -34,7 +34,7 @@ import { verifyDatasetArtifacts } from "@dohc/security-contract/dataset-artifact
 import { initializeAppDatabase, type AppBackendRuntimeOptions } from "./index.js";
 import type { PersistentRuntimeOptions } from "./persistent.js";
 import type { DatasetCursor, DatasetJournal, DatasetScope, JournalDb } from "./journal.js";
-import { readDatasetApprover, recordDatasetApprover } from "./journal.js";
+import { preparedStatement, readDatasetApprover, recordDatasetApprover } from "./journal.js";
 import type {
   DatasetInvocation,
   DatasetInvocationResult,
@@ -675,11 +675,10 @@ export function createDatasetHost<Context>(options: DatasetHostOptions<Context>)
     });
   }
   function revision(key: DatasetScope): DatasetRevision {
-    const row = db
-      .prepare(
-        "SELECT revision_json FROM dohc_dataset_catalog WHERE workspace_id=? AND dataset_id=?",
-      )
-      .get(key.workspaceId, key.datasetId);
+    const row = preparedStatement(
+      db,
+      "SELECT revision_json FROM dohc_dataset_catalog WHERE workspace_id=? AND dataset_id=?",
+    ).get(key.workspaceId, key.datasetId);
     if (!row) denied();
     return storedRevision(String(row.revision_json));
   }
@@ -687,19 +686,17 @@ export function createDatasetHost<Context>(options: DatasetHostOptions<Context>)
   // which then accepts no work. Lists and descriptions leave it out until then.
   function unclaimed(key: DatasetScope): boolean {
     return (
-      db
-        .prepare(
-          "SELECT 1 FROM dohc_dataset_imports WHERE workspace_id=? AND dataset_id=? AND phase<>'claimed'",
-        )
-        .get(key.workspaceId, key.datasetId) !== undefined
+      preparedStatement(
+        db,
+        "SELECT 1 FROM dohc_dataset_imports WHERE workspace_id=? AND dataset_id=? AND phase<>'claimed'",
+      ).get(key.workspaceId, key.datasetId) !== undefined
     );
   }
   function lifecycle(key: DatasetScope): { archived: boolean; generation: number; reason: string } {
-    const row = db
-      .prepare(
-        "SELECT archived,generation,reason FROM dohc_dataset_lifecycle WHERE workspace_id=? AND dataset_id=?",
-      )
-      .get(key.workspaceId, key.datasetId);
+    const row = preparedStatement(
+      db,
+      "SELECT archived,generation,reason FROM dohc_dataset_lifecycle WHERE workspace_id=? AND dataset_id=?",
+    ).get(key.workspaceId, key.datasetId);
     return row
       ? {
           archived: Number(row.archived) === 1,
@@ -716,11 +713,10 @@ export function createDatasetHost<Context>(options: DatasetHostOptions<Context>)
       );
   }
   function artifacts(key: DatasetScope): { schemaSql: string; operationSource: string } {
-    const row = db
-      .prepare(
-        "SELECT artifacts_json FROM dohc_dataset_catalog WHERE workspace_id=? AND dataset_id=?",
-      )
-      .get(key.workspaceId, key.datasetId);
+    const row = preparedStatement(
+      db,
+      "SELECT artifacts_json FROM dohc_dataset_catalog WHERE workspace_id=? AND dataset_id=?",
+    ).get(key.workspaceId, key.datasetId);
     if (!row) denied();
     const value = JSON.parse(String(row.artifacts_json));
     if (!value || typeof value.schemaSql !== "string" || typeof value.operationSource !== "string")
@@ -772,22 +768,20 @@ export function createDatasetHost<Context>(options: DatasetHostOptions<Context>)
       createFields: AppDatasetBinding["createFields"],
       linkReads: AppDatasetBinding["linkReads"];
     if (through.kind === "app") {
-      const row = db
-        .prepare(
-          "SELECT binding_json,token FROM dohc_dataset_bindings WHERE workspace_id=? AND dataset_id=? AND app_id=?",
-        )
-        .get(key.workspaceId, key.datasetId, through.appId);
+      const row = preparedStatement(
+        db,
+        "SELECT binding_json,token FROM dohc_dataset_bindings WHERE workspace_id=? AND dataset_id=? AND app_id=?",
+      ).get(key.workspaceId, key.datasetId, through.appId);
       if (!row) denied();
       const binding = JSON.parse(String(row.binding_json)) as AppDatasetBinding;
       const boundRevision = resolveCompatibleDatasetRevision(db, key, binding, approved);
       let dataToken = "",
         allowedHelperIds = new Set(verified.defaultOperationIds);
       if (verified.caller.kind === "named") {
-        const grant = db
-          .prepare(
-            "SELECT grant_json,token FROM dohc_dataset_data_grants WHERE workspace_id=? AND dataset_id=? AND principal_key=?",
-          )
-          .get(key.workspaceId, key.datasetId, verified.principalKey);
+        const grant = preparedStatement(
+          db,
+          "SELECT grant_json,token FROM dohc_dataset_data_grants WHERE workspace_id=? AND dataset_id=? AND principal_key=?",
+        ).get(key.workspaceId, key.datasetId, verified.principalKey);
         if (grant) {
           const parsed = JSON.parse(String(grant.grant_json)) as StoredGrant;
           try {
@@ -816,11 +810,10 @@ export function createDatasetHost<Context>(options: DatasetHostOptions<Context>)
       createFields = binding.createFields;
       linkReads = binding.linkReads;
     } else if (verified.caller.kind !== "owner" && verified.caller.kind !== "automation") {
-      const row = db
-        .prepare(
-          "SELECT grant_json,token FROM dohc_dataset_data_grants WHERE workspace_id=? AND dataset_id=? AND principal_key=?",
-        )
-        .get(key.workspaceId, key.datasetId, verified.principalKey);
+      const row = preparedStatement(
+        db,
+        "SELECT grant_json,token FROM dohc_dataset_data_grants WHERE workspace_id=? AND dataset_id=? AND principal_key=?",
+      ).get(key.workspaceId, key.datasetId, verified.principalKey);
       const defaults = verified.defaultOperationIds ?? [],
         admin = verified.adminReads === true;
       if (!row && !defaults.length && !admin) denied();

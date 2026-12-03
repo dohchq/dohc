@@ -3,6 +3,7 @@ import {
   type ApprovalAgent,
 } from "@dohc/security-contract/approval-provenance";
 import { createHash } from "node:crypto";
+import { DatabaseSync } from "node:sqlite";
 import {
   APP_BACKEND_BULK_LIMITS,
   AppBackendLimitError,
@@ -23,6 +24,24 @@ export interface JournalDb {
     all(...parameters: unknown[]): Array<Record<string, unknown>>;
     run(...parameters: unknown[]): { changes: number | bigint };
   };
+}
+const preparedStatements = new WeakMap<
+  DatabaseSync,
+  Map<string, ReturnType<JournalDb["prepare"]>>
+>();
+export function preparedStatement(db: JournalDb, sql: string): ReturnType<JournalDb["prepare"]> {
+  if (!(db instanceof DatabaseSync)) return db.prepare(sql);
+  let cache = preparedStatements.get(db);
+  if (!cache) {
+    cache = new Map();
+    preparedStatements.set(db, cache);
+  }
+  let statement = cache.get(sql);
+  if (!statement) {
+    statement = db.prepare(sql);
+    cache.set(sql, statement);
+  }
+  return statement;
 }
 export interface DatasetScope {
   workspaceId: string;
@@ -571,31 +590,62 @@ export function createDatasetJournal(options: JournalOptions): DatasetJournal {
       byte_length INTEGER NOT NULL CHECK(byte_length>=0),sha256 TEXT NOT NULL,storage_bytes INTEGER NOT NULL CHECK(storage_bytes>=0),
       PRIMARY KEY(workspace_id,dataset_id)) STRICT;`),
   );
+  type VerifiedHead = Omit<StoredHead, "cursor" | "active"> & {
+    hostEpoch: string;
+    approvedRevisionHash: string;
+    checkpointPreviousJson: string | null;
+  };
+  const verifiedHeads = new Map<string, VerifiedHead>();
   function notDeleted(key: DatasetScope): void {
     if (
-      db
-        .prepare("SELECT 1 FROM dohc_dataset_deletions WHERE workspace_id=? AND dataset_id=?")
-        .get(key.workspaceId, key.datasetId)
+      preparedStatement(
+        db,
+        "SELECT 1 FROM dohc_dataset_deletions WHERE workspace_id=? AND dataset_id=?",
+      ).get(key.workspaceId, key.datasetId)
     )
       throw new JournalError("inactive", "This Collection was permanently deleted.");
   }
   function storedHead(key: DatasetScope): StoredHead {
     notDeleted(key);
-    const row = db
-      .prepare(`SELECT workspace_id,dataset_id,host_epoch,approved_revision_hash,source,schema_sql,definition_json,revision,digest,active,
-      capacity_bytes,checkpoint_id,checkpoint_sha256,checkpoint_revision,checkpoint_digest,checkpoint_previous_json FROM dohc_dataset_journals WHERE workspace_id=? AND dataset_id=?`)
-      .get(key.workspaceId, key.datasetId);
+    const row = preparedStatement(
+      db,
+      `SELECT workspace_id,dataset_id,host_epoch,approved_revision_hash,source,schema_sql,definition_json,revision,digest,active,
+      capacity_bytes,checkpoint_id,checkpoint_sha256,checkpoint_revision,checkpoint_digest,checkpoint_previous_json FROM dohc_dataset_journals WHERE workspace_id=? AND dataset_id=?`,
+    ).get(key.workspaceId, key.datasetId);
     if (!row) throw new JournalError("conflict", "This Collection is not set up yet.");
+    const cacheKey = `${key.workspaceId}\0${key.datasetId}`;
+    const cached = verifiedHeads.get(cacheKey);
     try {
-      const head = {
-        cursor: cursor({
-          ...key,
-          hostEpoch: String(row.host_epoch),
-          approvedRevisionHash: String(row.approved_revision_hash),
-          revision: Number(row.revision),
-          digest: String(row.digest),
-        }),
-        active: row.active === 1,
+      const headCursor = cursor({
+        ...key,
+        hostEpoch: String(row.host_epoch),
+        approvedRevisionHash: String(row.approved_revision_hash),
+        revision: Number(row.revision),
+        digest: String(row.digest),
+      });
+      if (
+        cached &&
+        row.host_epoch === cached.hostEpoch &&
+        row.approved_revision_hash === cached.approvedRevisionHash &&
+        row.source === cached.source &&
+        row.schema_sql === cached.schemaSql &&
+        row.definition_json === cached.definitionJson &&
+        Number(row.capacity_bytes) === cached.capacityBytes &&
+        row.checkpoint_id === cached.checkpointId &&
+        row.checkpoint_sha256 === cached.checkpointSha256 &&
+        Number(row.checkpoint_revision) === cached.checkpointCursor.revision &&
+        row.checkpoint_digest === cached.checkpointCursor.digest &&
+        row.checkpoint_previous_json === cached.checkpointPreviousJson
+      ) {
+        if (cached.checkpointCursor.revision > headCursor.revision)
+          return corrupt("This Collection's saved rules are damaged.");
+        return { ...cached, cursor: headCursor, active: row.active === 1 };
+      }
+      const checkpointPreviousJson =
+        row.checkpoint_previous_json === null ? null : String(row.checkpoint_previous_json);
+      const verified: VerifiedHead = {
+        hostEpoch: headCursor.hostEpoch,
+        approvedRevisionHash: headCursor.approvedRevisionHash,
         source: text(String(row.source), 256 * 1024),
         schemaSql: text(String(row.schema_sql), 256 * 1024),
         definitionJson: resultText(String(row.definition_json)),
@@ -604,20 +654,19 @@ export function createDatasetJournal(options: JournalOptions): DatasetJournal {
         checkpointSha256: digest(String(row.checkpoint_sha256)),
         checkpointCursor: cursor({
           ...key,
-          hostEpoch: String(row.host_epoch),
-          approvedRevisionHash: String(row.approved_revision_hash),
+          hostEpoch: headCursor.hostEpoch,
+          approvedRevisionHash: headCursor.approvedRevisionHash,
           revision: Number(row.checkpoint_revision),
           digest: String(row.checkpoint_digest),
         }),
         checkpointPrevious:
-          row.checkpoint_previous_json === null
-            ? null
-            : cursor(JSON.parse(String(row.checkpoint_previous_json))),
+          checkpointPreviousJson === null ? null : cursor(JSON.parse(checkpointPreviousJson)),
+        checkpointPreviousJson,
       };
-      const previous = head.checkpointPrevious,
-        current = head.checkpointCursor;
+      const previous = verified.checkpointPrevious,
+        current = verified.checkpointCursor;
       if (
-        current.revision > head.cursor.revision ||
+        current.revision > headCursor.revision ||
         (previous
           ? previous.workspaceId !== key.workspaceId ||
             previous.datasetId !== key.datasetId ||
@@ -625,16 +674,18 @@ export function createDatasetJournal(options: JournalOptions): DatasetJournal {
           : current.revision !== 0) ||
         checkpointHash(
           current,
-          head.checkpointSha256,
-          head.source,
-          head.schemaSql,
-          head.definitionJson,
-          head.capacityBytes,
+          verified.checkpointSha256,
+          verified.source,
+          verified.schemaSql,
+          verified.definitionJson,
+          verified.capacityBytes,
           previous,
         ) !== current.digest
       )
         return corrupt("This Collection's saved rules are damaged.");
-      return head;
+      if (verifiedHeads.size >= 64) verifiedHeads.delete(verifiedHeads.keys().next().value!);
+      verifiedHeads.set(cacheKey, verified);
+      return { ...verified, cursor: headCursor, active: row.active === 1 };
     } catch {
       return corrupt("This Collection's saved state is damaged.");
     }
@@ -702,11 +753,10 @@ export function createDatasetJournal(options: JournalOptions): DatasetJournal {
     idempotencyKey: string,
     payloadSha256: string,
   ): JournalReceipt | null {
-    const row = db
-      .prepare(
-        "SELECT payload_sha256,revision,result_json FROM dohc_dataset_receipts WHERE workspace_id=? AND dataset_id=? AND caller_key=? AND idempotency_key=?",
-      )
-      .get(key.workspaceId, key.datasetId, callerKey, idempotencyKey);
+    const row = preparedStatement(
+      db,
+      "SELECT payload_sha256,revision,result_json FROM dohc_dataset_receipts WHERE workspace_id=? AND dataset_id=? AND caller_key=? AND idempotency_key=?",
+    ).get(key.workspaceId, key.datasetId, callerKey, idempotencyKey);
     if (!row) return null;
     const event = readEvent(key, Number(row.revision));
     if (
@@ -1662,7 +1712,8 @@ export function createDatasetJournal(options: JournalOptions): DatasetJournal {
             accountAndAttach(Object.freeze({ revision, bytes: storageBytes, attachedFileIds })),
           );
         callback(authorize);
-        db.prepare(
+        preparedStatement(
+          db,
           "INSERT INTO dohc_dataset_events VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
         ).run(
           expected.workspaceId,
@@ -1686,7 +1737,7 @@ export function createDatasetJournal(options: JournalOptions): DatasetJournal {
         );
         if (recordCommit)
           callback(() => recordCommit(Object.freeze({ cursor: event.cursor, changeset })));
-        db.prepare("INSERT INTO dohc_dataset_receipts VALUES(?,?,?,?,?,?,?)").run(
+        preparedStatement(db, "INSERT INTO dohc_dataset_receipts VALUES(?,?,?,?,?,?,?)").run(
           expected.workspaceId,
           expected.datasetId,
           callerKey,
@@ -1695,19 +1746,20 @@ export function createDatasetJournal(options: JournalOptions): DatasetJournal {
           revision,
           resultJson,
         );
-        const updated = db
-          .prepare(`UPDATE dohc_dataset_journals SET revision=?,digest=? WHERE workspace_id=? AND dataset_id=?
-          AND revision=? AND digest=? AND host_epoch=? AND approved_revision_hash=? AND active=1`)
-          .run(
-            revision,
-            event.cursor.digest,
-            expected.workspaceId,
-            expected.datasetId,
-            expected.revision,
-            expected.digest,
-            expected.hostEpoch,
-            expected.approvedRevisionHash,
-          );
+        const updated = preparedStatement(
+          db,
+          `UPDATE dohc_dataset_journals SET revision=?,digest=? WHERE workspace_id=? AND dataset_id=?
+          AND revision=? AND digest=? AND host_epoch=? AND approved_revision_hash=? AND active=1`,
+        ).run(
+          revision,
+          event.cursor.digest,
+          expected.workspaceId,
+          expected.datasetId,
+          expected.revision,
+          expected.digest,
+          expected.hostEpoch,
+          expected.approvedRevisionHash,
+        );
         if (Number(updated.changes) !== 1)
           throw new JournalError(
             "conflict",

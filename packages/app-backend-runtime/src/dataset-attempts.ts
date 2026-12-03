@@ -4,7 +4,7 @@ import {
   parseDatasetAttemptResult,
   type DatasetAttemptResult,
 } from "@dohc/security-contract/dataset-attempts";
-import type { DatasetScope, JournalDb } from "./journal.js";
+import { preparedStatement, type DatasetScope, type JournalDb } from "./journal.js";
 
 export interface DatasetAttemptScope {
   workspaceId: string;
@@ -22,11 +22,10 @@ export function assertDatasetAttemptNotCancelled(
   idempotencyKey: string,
 ): void {
   if (
-    db
-      .prepare(
-        "SELECT 1 FROM dohc_dataset_cancelled_attempts WHERE workspace_id=? AND dataset_id=? AND retry_sha256=?",
-      )
-      .get(scope.workspaceId, scope.datasetId, digest([callerKey, idempotencyKey]))
+    preparedStatement(
+      db,
+      "SELECT 1 FROM dohc_dataset_cancelled_attempts WHERE workspace_id=? AND dataset_id=? AND retry_sha256=?",
+    ).get(scope.workspaceId, scope.datasetId, digest([callerKey, idempotencyKey]))
   ) {
     throw new Error(
       "The owner cancelled this submission. Start a new response before submitting again.",

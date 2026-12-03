@@ -26,7 +26,6 @@ import {
   operationLimits,
   SQLITE_HARD_HEAP_LIMIT_BYTES,
 } from "./protocol.js";
-import type { JsonValue } from "./protocol.js";
 import {
   checkCursor,
   checkDigest,
@@ -77,8 +76,12 @@ let cursor: DatasetCursor;
 let columns: Record<string, string[]>;
 let pending: { id: string; changesetSha256: string } | undefined;
 let transaction = false;
+let queryOnly = false;
+let cachedSource: string | undefined;
 let busy = false;
 let lease: { close(): void } | undefined;
+const EMPTY_CHANGESET = new Uint8Array(0);
+const EMPTY_CHANGESET_SHA256 = digest(EMPTY_CHANGESET);
 const marker = "dohc_applied";
 const markerSchema = `CREATE TABLE ${marker}(id INTEGER PRIMARY KEY CHECK(id=1), scope TEXT NOT NULL, revision INTEGER NOT NULL, digest TEXT NOT NULL)`;
 const databaseOptions = {
@@ -107,6 +110,10 @@ function rollback(): void {
   if (db) {
     db.setAuthorizer(null);
     if (db.isTransaction) db.exec("ROLLBACK");
+    if (queryOnly) {
+      db.exec("PRAGMA query_only=OFF");
+      queryOnly = false;
+    }
   }
   transaction = false;
   pending = undefined;
@@ -277,8 +284,9 @@ function initialize(input: OpenRequest): DatasetCursor {
   }
   progress("opening the records");
   db = new DatabaseSync(path, databaseOptions);
+  // Disposable worker projection: the host journal holds authoritative durability, and snapshots checkpoint before copying.
   db.exec(
-    `PRAGMA trusted_schema=OFF; PRAGMA temp_store=MEMORY; PRAGMA hard_heap_limit=${SQLITE_HARD_HEAP_LIMIT_BYTES}; PRAGMA busy_timeout=0; PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL;`,
+    `PRAGMA trusted_schema=OFF; PRAGMA temp_store=MEMORY; PRAGMA hard_heap_limit=${SQLITE_HARD_HEAP_LIMIT_BYTES}; PRAGMA busy_timeout=0; PRAGMA journal_mode=WAL; PRAGMA synchronous=OFF;`,
   );
   const compileOptions = db
     .prepare("PRAGMA compile_options")
@@ -408,64 +416,77 @@ async function handle(command: PersistentCommand): Promise<PersistentResult> {
   if (command.kind === "prepare") {
     progress("running the Collection action");
     expectCursor(command.expected);
-    db.exec(command.guest.readOnly ? "BEGIN" : "BEGIN IMMEDIATE");
+    const source = command.guest.source ?? cachedSource;
+    if (source === undefined) reject("invalid_input", "Missing operation source.");
+    cachedSource = source;
+    const readOnly = command.guest.readOnly;
+    if (readOnly) {
+      queryOnly = true;
+      db.exec("PRAGMA query_only=ON; BEGIN;");
+    } else {
+      db.exec("BEGIN IMMEDIATE");
+    }
     transaction = true;
-    const session = db.createSession();
+    const session = readOnly ? undefined : db.createSession();
     const limits = operationLimits(config.limits, command.profile);
     guestMemoryBytes = limits.memoryBytes;
-    let result: JsonValue,
+    let resultJson: string,
       attachedFileIds: string[],
-      changeset: Uint8Array,
+      changeset: Uint8Array = EMPTY_CHANGESET,
       metrics: OperationMetrics | undefined;
     try {
       if (command.guest.tables.some((table) => !config.tables.includes(table)))
         reject("invalid_input", "Operation tables exceed Collection access.");
-      ({ result, attachedFileIds, metrics } = await appCode(async () => {
+      ({ resultJson, attachedFileIds, metrics } = await appCode(async () => {
         if (process.env.DOHC_TEST_APP_CODE_READY === "1") process.send!({ testAppCodeReady: true });
         const evaluated = await evaluate(
           db!,
-          { ...command.guest, limits },
+          { ...command.guest, source, limits },
           { persistentConnection: true, schemaTables: config.tables },
         );
+        const validated = parseAppBackendJson(
+          JSON.parse(evaluated.resultJson),
+          limits.resultBytes,
+          command.profile,
+        );
         return {
-          result: parseAppBackendJson(
-            JSON.parse(evaluated.resultJson),
-            limits.resultBytes,
-            command.profile,
-          ),
+          resultJson: JSON.stringify(validated),
           attachedFileIds: evaluated.attachedFileIds,
           metrics: evaluated.metrics,
         };
       }));
       db.setAuthorizer(null);
-      changeset = session.changeset();
+      if (session) changeset = session.changeset();
     } finally {
-      session.close();
+      session?.close();
     }
     if (!db.isTransaction) reject("invalid_changeset", "The prepared operation transaction ended.");
-    progress("checking the action's foreign keys");
-    if (!foreignKeysHold(db))
-      reject("invalid_changeset", "This change breaks a foreign key between records.");
-    if (changeset.byteLength > config.limits.databaseBytes)
-      throw new AppBackendLimitError(
-        appBackendLimit(
-          "Collection change",
-          config.limits.databaseBytes,
-          changeset.byteLength,
-          "bytes",
-        ),
-      );
-    const changesetSha256 = digest(changeset),
-      proposalId = randomUUID();
-    if (command.guest.readOnly) {
-      if (changeset.byteLength || attachedFileIds.length)
+    let changesetSha256 = EMPTY_CHANGESET_SHA256;
+    const proposalId = randomUUID();
+    if (readOnly) {
+      if (attachedFileIds.length)
         reject("invalid_state", "A Collection action that only reads tried to change records.");
       rollback();
-    } else pending = { id: proposalId, changesetSha256 };
+    } else {
+      progress("checking the action's foreign keys");
+      if (!foreignKeysHold(db))
+        reject("invalid_changeset", "This change breaks a foreign key between records.");
+      if (changeset.byteLength > config.limits.databaseBytes)
+        throw new AppBackendLimitError(
+          appBackendLimit(
+            "Collection change",
+            config.limits.databaseBytes,
+            changeset.byteLength,
+            "bytes",
+          ),
+        );
+      changesetSha256 = digest(changeset);
+      pending = { id: proposalId, changesetSha256 };
+    }
     return {
       proposalId,
-      readOnly: command.guest.readOnly,
-      result,
+      readOnly,
+      resultJson,
       changeset,
       changesetSha256,
       attachedFileIds,
@@ -583,9 +604,7 @@ async function handle(command: PersistentCommand): Promise<PersistentResult> {
       forbidden = false;
     // The changeset already contains trigger and foreign-key actions from the writer.
     // Recovery copies durable host events into a disposable worker, never into the authority store.
-    db.exec(
-      "PRAGMA synchronous=NORMAL; PRAGMA foreign_keys=OFF; PRAGMA ignore_check_constraints=ON",
-    );
+    db.exec("PRAGMA foreign_keys=OFF; PRAGMA ignore_check_constraints=ON");
     try {
       db.exec("BEGIN IMMEDIATE");
       transaction = true;
@@ -633,9 +652,7 @@ async function handle(command: PersistentCommand): Promise<PersistentResult> {
       cursor = { revision: command.input.revision, digest: command.input.digest };
       return cursor;
     } finally {
-      db.exec(
-        "PRAGMA synchronous=FULL; PRAGMA foreign_keys=ON; PRAGMA ignore_check_constraints=OFF",
-      );
+      db.exec("PRAGMA foreign_keys=ON; PRAGMA ignore_check_constraints=OFF");
     }
   }
   if (command.kind === "migrateCheckpoint") {
@@ -796,7 +813,7 @@ async function receive(message: { id: number; command: PersistentCommand }): Pro
     send({ id: message.id, ok: true, result });
   } catch (error) {
     // An invalid command must not silently discard an already prepared operation.
-    if (transaction && !pending) rollback();
+    if ((transaction || queryOnly) && !pending) rollback();
     if (message.command.kind === "open" || message.command.kind === "applyBatch") {
       db?.setAuthorizer(null);
       db?.close();

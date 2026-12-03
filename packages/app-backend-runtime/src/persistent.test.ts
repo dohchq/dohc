@@ -717,3 +717,115 @@ it("bounds each operation's SQL tables while retaining the full schema for recov
     );
   });
 });
+
+it("clears query_only after a refused or failing read-only action and still enforces foreign keys after replay", async () => {
+  await fixture(async ({ open }) => {
+    const sql =
+      "CREATE TABLE parents(id INTEGER PRIMARY KEY); CREATE TABLE items(id INTEGER PRIMARY KEY,value TEXT NOT NULL,parent INTEGER REFERENCES parents(id));";
+    const writer = await open({ schemaSql: sql, tables: ["parents", "items"] });
+    const seed = await writer.prepare({
+      ...operation(initial),
+      tables: ["parents", "items"],
+      source:
+        "globalThis.operations={run(ctx){ctx.db.execute('INSERT INTO parents VALUES(1)');ctx.db.execute(\"INSERT INTO items VALUES(1,'a',1)\");return 1;}}",
+    });
+    const afterSeed = await writer.finalize(event(seed));
+    const replayed = await open({ schemaSql: sql, tables: ["parents", "items"] });
+    await replayed.apply(event(seed));
+    // A refused read-only action and a SQL-failing read-only action must both reset PRAGMA query_only=OFF.
+    await expect(
+      replayed.prepare({
+        ...operation(afterSeed, { refuse: true }),
+        tables: ["parents", "items"],
+        readOnly: true,
+      }),
+    ).rejects.toMatchObject({ refusal: { code: "full" } });
+    await expect(
+      replayed.prepare({
+        ...operation(afterSeed),
+        tables: ["parents", "items"],
+        readOnly: true,
+        source: "globalThis.operations={run(ctx){return ctx.db.query('SELECT * FROM missing');}}",
+      }),
+    ).rejects.toThrow("App operation failed.");
+    // The next write must succeed and still reject foreign-key violations.
+    await expect(
+      replayed.prepare({
+        ...operation(afterSeed),
+        tables: ["parents", "items"],
+        source:
+          "globalThis.operations={run(ctx){ctx.db.execute(\"INSERT INTO items VALUES(2,'bad',999)\");return 2;}}",
+      }),
+    ).rejects.toThrow("App operation failed.");
+    const ok = await replayed.prepare({
+      ...operation(afterSeed),
+      tables: ["parents", "items"],
+      source:
+        "globalThis.operations={run(ctx){ctx.db.execute(\"INSERT INTO items VALUES(2,'good',1)\");return ctx.db.query('SELECT id,value FROM items ORDER BY id');}}",
+    });
+    expect(ok.result).toEqual([
+      { id: 1, value: "a" },
+      { id: 2, value: "good" },
+    ]);
+  });
+});
+
+it("elides unchanged source on IPC without desyncing when a queued operation expires", async () => {
+  await fixture(async ({ open }) => {
+    const sentSources: Array<string | undefined> = [];
+    let holdFirst = false;
+    let releaseFirst: (() => void) | undefined;
+    const launch: AppRuntimeLauncher = (options) => {
+      const child = spawn(process.execPath, [options.entryPath], {
+        cwd: options.cwd,
+        env: options.env,
+        stdio: ["ignore", "ignore", "ignore", "ipc"],
+        serialization: "advanced",
+        windowsHide: true,
+      });
+      child.on("message", options.onMessage);
+      child.on("error", options.onError);
+      child.on("close", options.onExit);
+      return {
+        postMessage(message) {
+          const request = message as {
+            command: { kind: string; guest?: { source?: string } };
+          };
+          if (request.command.kind === "prepare") {
+            sentSources.push(request.command.guest?.source);
+            if (holdFirst) {
+              holdFirst = false;
+              releaseFirst = () => child.send(message as object);
+              return;
+            }
+          }
+          child.send(message as object);
+        },
+        kill() {
+          child.kill("SIGKILL");
+        },
+      };
+    };
+    const sourceA = "globalThis.operations={run(){return 'A';}}";
+    const sourceB = "globalThis.operations={run(){return 'B';}}";
+    const worker = await open({ queueDeadlineMs: 40 }, launch);
+    expect((await worker.prepare({ ...operation(), readOnly: true, source: sourceA })).result).toBe(
+      "A",
+    );
+    expect((await worker.prepare({ ...operation(), readOnly: true, source: sourceA })).result).toBe(
+      "A",
+    );
+    expect(sentSources).toEqual([sourceA, undefined]);
+    holdFirst = true;
+    const active = worker.prepare({ ...operation(), readOnly: true, source: sourceA });
+    const expired = worker.prepare({ ...operation(), readOnly: true, source: sourceB });
+    await expect(expired).rejects.toMatchObject({ code: "queue_deadline" });
+    releaseFirst!();
+    expect((await active).result).toBe("A");
+    // Because the queued sourceB expired before postMessage, the next sourceB call must send sourceB.
+    expect((await worker.prepare({ ...operation(), readOnly: true, source: sourceB })).result).toBe(
+      "B",
+    );
+    expect(sentSources).toEqual([sourceA, undefined, undefined, sourceB]);
+  });
+});

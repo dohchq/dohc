@@ -86,6 +86,7 @@ export function hasStatement(sql: string): boolean {
 }
 export function insertsImplicitRowid(sql: string, capturedTables: ReadonlySet<string>): boolean {
   // SQLite's authorizer reports INSERT at table granularity, without its column list.
+  if (!/\b(?:insert|replace)\b/i.test(sql)) return false;
   const tokens = sqlTokens(sql);
   const keyword = (index: number, value: string) =>
     tokens[index]?.value === value && !tokens[index].quoted;
@@ -110,7 +111,11 @@ export function insertsImplicitRowid(sql: string, capturedTables: ReadonlySet<st
   return false;
 }
 
-export function authorize(
+interface AuthorizerState {
+  writable: boolean;
+  sessionIntrospection: boolean;
+}
+function installAuthorizer(
   db: DatabaseSync,
   request: { tables: string[]; readOnly?: boolean },
   {
@@ -119,13 +124,16 @@ export function authorize(
     persistentConnection = false,
     schemaTables: inventory = request.tables,
   }: AuthorizationOptions = {},
-): void {
+): AuthorizerState {
   const tables = new Set(request.tables.map((name) => name.toLowerCase()));
   const realTables = new Set(inventory.map((name) => name.toLowerCase()));
   const functions = new Set(tableFunctions.filter((name) => !realTables.has(name)));
   const schemaTables = new Set(["sqlite_master", "sqlite_schema"]);
   const admittedIndexes = new Set<string>();
-  const writable = initializing || request.readOnly === false;
+  const state: AuthorizerState = {
+    writable: initializing || request.readOnly === false,
+    sessionIntrospection,
+  };
   const deny = (reason: string) => {
     denials.set(db, reason);
     return constants.SQLITE_DENY;
@@ -149,7 +157,7 @@ export function authorize(
     }
     // SQLite's session extension reads table metadata while an admitted statement runs.
     if (
-      sessionIntrospection &&
+      state.sessionIntrospection &&
       action === constants.SQLITE_PRAGMA &&
       first === "table_xinfo" &&
       tables.has((second ?? "").toLowerCase())
@@ -167,7 +175,9 @@ export function authorize(
         : outside(table, "read");
     }
     if (
-      [constants.SQLITE_INSERT, constants.SQLITE_UPDATE, constants.SQLITE_DELETE].includes(action)
+      action === constants.SQLITE_INSERT ||
+      action === constants.SQLITE_UPDATE ||
+      action === constants.SQLITE_DELETE
     ) {
       if (
         persistentConnection &&
@@ -176,7 +186,7 @@ export function authorize(
         !persistentRowidTables.get(db)?.has(table)
       )
         return deny(implicitRowid);
-      if (writable && (tables.has(table) || (initializing && schemaTables.has(table))))
+      if (state.writable && (tables.has(table) || (initializing && schemaTables.has(table))))
         return constants.SQLITE_OK;
       return tables.has(table)
         ? deny(`Only ctx.db.execute in an operation that writes can change ${table}.`)
@@ -198,6 +208,15 @@ export function authorize(
     }
     return deny(notAllowed);
   });
+  return state;
+}
+
+export function authorize(
+  db: DatabaseSync,
+  request: { tables: string[]; readOnly?: boolean },
+  options: AuthorizationOptions = {},
+): void {
+  installAuthorizer(db, request, options);
 }
 
 function calendarDate(ms: number, timeZone: string): string | undefined {
@@ -334,8 +353,8 @@ export async function evaluate(
     }
     persistentRowidTables.set(db, tables);
   }
-  authorize(db, request, options);
-  return run(await freshQuickJS(request.limits.memoryBytes), db, request, options);
+  const authState = installAuthorizer(db, request, options);
+  return run(await freshQuickJS(request.limits.memoryBytes), db, request, options, authState);
 }
 
 function run(
@@ -343,6 +362,7 @@ function run(
   db: DatabaseSync,
   request: GuestRequest,
   options: GuestOptions,
+  authState: AuthorizerState,
 ): { resultJson: string; attachedFileIds: string[]; metrics: OperationMetrics } {
   const runtime = module.newRuntime();
   runtime.setMaxStackSize(request.limits.stackBytes);
@@ -452,33 +472,34 @@ function run(
             code: "invalid_input",
             message: `SQL parameter ${invalid + 1} must be text, a finite number, or null.`,
           });
-        if (!write) authorize(db, { ...request, readOnly: true }, options);
+        authState.writable = write && request.readOnly === false;
+        authState.sessionIntrospection = false;
         let output: string;
         try {
           denials.delete(db);
           const statement = db.prepare(sql);
           if (write) {
-            authorize(db, request, { ...options, sessionIntrospection: true });
+            authState.sessionIntrospection = true;
             const result = statement.run(...params);
             output = JSON.stringify({ changes: Number(result.changes) });
           } else {
-            const rows = [];
+            const rowJsons: string[] = [];
             let bytes = 2;
             for (const row of statement.iterate(...params)) {
               rowsRead += 1;
-              if (
-                Object.values(row).some(
-                  (value) => typeof value === "bigint" || value instanceof Uint8Array,
-                )
-              )
-                throw new Error("Query results must contain JSON scalars.");
-              bytes += Buffer.byteLength(JSON.stringify(row)) + (rows.length === 0 ? 0 : 1);
-              if (rows.length >= request.limits.queryRows)
+              for (const key in row) {
+                const value = row[key];
+                if (typeof value === "bigint" || value instanceof Uint8Array)
+                  throw new Error("Query results must contain JSON scalars.");
+              }
+              const rowJson = JSON.stringify(row);
+              bytes += Buffer.byteLength(rowJson) + (rowJsons.length === 0 ? 0 : 1);
+              if (rowJsons.length >= request.limits.queryRows)
                 throw new AppBackendLimitError(
                   appBackendLimit(
                     "Query result",
                     request.limits.queryRows,
-                    rows.length + 1,
+                    rowJsons.length + 1,
                     "rows",
                   ),
                 );
@@ -486,12 +507,13 @@ function run(
                 throw new AppBackendLimitError(
                   appBackendLimit("Query result", request.limits.queryBytes, bytes, "bytes"),
                 );
-              rows.push(row);
+              rowJsons.push(rowJson);
             }
-            output = JSON.stringify(rows);
+            output = `[${rowJsons.join(",")}]`;
           }
         } finally {
-          authorize(db, request, options);
+          authState.writable = request.readOnly === false;
+          authState.sessionIntrospection = false;
         }
         return reply(output);
       } catch (error) {
