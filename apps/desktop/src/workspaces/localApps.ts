@@ -198,7 +198,7 @@ export function routeLocalApps(main: LocalApps, preview: LocalApps): LocalApps {
         expectedAuthorityRevision,
       ),
     has: (id) => main.has(id) || preview.has(id),
-    history: (appRoot, versionId) => (versionId === "main" ? main.history(appRoot, versionId) : []),
+    history: (appRoot, versionId) => main.history(appRoot, versionId),
     readHistory: (id) => main.readHistory(id),
     verificationPublication: (id) => of(id).verificationPublication(id),
     heldDatasetApp: (id) => main.heldDatasetApp(id),

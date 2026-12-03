@@ -1911,6 +1911,10 @@ describe("local app write attribution", () => {
     expect(huge2.publicationId).not.toBe(huge.publicationId);
     expect(host.apps.history("app-c", "main")).toEqual([]);
 
+    const tight = await host.apps.activate(await makePlain("app-d", "d".repeat(22_000)), signal);
+    expect(tight.publicationId).toMatch(/^[0-9a-f]{64}$/);
+    expect(host.apps.history("app-b", "main")).toEqual([]);
+
     const db = new DatabaseSync(join(workspaceRoot, ".dohc/local/datasets/state.sqlite"));
     try {
       const budget = Number(

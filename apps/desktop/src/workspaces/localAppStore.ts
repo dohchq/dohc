@@ -78,11 +78,9 @@ export function createLocalAppStore(options: {
   transaction<T>(work: () => T): T;
   charge(kind: LocalAppKind, resourceId: string, bytes: number): void;
   maxHistoryBytes?: number;
-  now?(): number;
 }) {
   const { db } = options;
   const maxHistoryBytes = options.maxHistoryBytes ?? DEFAULT_MAX_HISTORY_BYTES;
-  const now = options.now ?? Date.now;
   let historySavepoint = 0;
   const source = (kind: LocalAppKind) => {
     const value = options.sources.find((value) => value.kind === kind);
@@ -329,14 +327,7 @@ export function createLocalAppStore(options: {
       while (totalBytes() + historyBytes > maxHistoryBytes) {
         if (!dropOldestHistory()) throw new Error("history-full");
       }
-      for (;;) {
-        try {
-          options.charge("unconnected", "", historyBytes);
-          break;
-        } catch {
-          if (!dropOldestHistory()) throw new Error("budget-full");
-        }
-      }
+      options.charge("unconnected", "", historyBytes);
       db.prepare("INSERT INTO local_app_history VALUES(?,?,?,?,?,?,?)").run(
         archived.publicationId,
         archived.appRoot,
@@ -344,7 +335,7 @@ export function createLocalAppStore(options: {
         archived.resourceId,
         json,
         historyBytes,
-        now(),
+        Date.now(),
       );
       for (const file of files)
         db.prepare("INSERT INTO local_app_history_artifacts VALUES(?,?,?)").run(
@@ -383,6 +374,7 @@ export function createLocalAppStore(options: {
     row,
     held,
     assertRootRevision,
+    evictOldestHistory: dropOldestHistory,
     has(publicationId: string) {
       return !!lookup(publicationId);
     },

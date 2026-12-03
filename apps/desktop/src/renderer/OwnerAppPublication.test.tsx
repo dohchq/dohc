@@ -3089,4 +3089,91 @@ describe("Earlier versions rollback on this device", () => {
       api.publishOwnerApp.mockImplementation(answer);
     }
   });
+
+  it("clears a broken current-source preparation failure when restoring an earlier version so closing does not report a stale error", async () => {
+    const user = userEvent.setup();
+    vi.stubGlobal("dohcDesktop", api);
+    const reportError = vi.fn();
+    api.publishOwnerApp.mockImplementation(async (request) => {
+      if (request.action === "listLocal") {
+        return {
+          kind: "localListed",
+          publications: [
+            {
+              publicationId: published.publicationId,
+              authorityRevision: 2,
+              appRoot: "trip",
+              sourceRevision: activeRev,
+              approved: true,
+              active: true,
+              versionId: "main",
+            },
+          ],
+          history: [
+            {
+              publicationId: prevId,
+              appRoot: "trip",
+              sourceRevision: prevRev,
+              savedAtMs: 1_790_000_000_000,
+            },
+          ],
+        };
+      }
+      if (request.action === "checkLocal") {
+        return {
+          kind: "localChecked",
+          appRoot: "trip",
+          sourceRevision: editedRev,
+          sourcePaths: ["trip/main.tsx"],
+        };
+      }
+      if (request.action === "listStaged") return { kind: "stagedListed", stages: [] };
+      if (request.action === "prepareLocal") throw new Error("Syntax error in frontend.js");
+      if (request.action === "reviewReactivation") {
+        return {
+          ...prepared,
+          approvalId: restoreApprovalId,
+          candidateDigest: restoreDigest,
+          sourceRevision: prevRev,
+          capabilities: [datasetCapability],
+          local: true,
+        };
+      }
+      if (request.action === "approve") {
+        return { kind: "published", publicationId: prevId, authorityRevision: 3, local: true };
+      }
+      return answer(request);
+    });
+    function Hosted() {
+      const [open, setOpen] = useState(true);
+      return open ? (
+        <OwnerAppReviewDialog
+          workspaceId="ws-trip"
+          appRoot="trip"
+          localApproval="tab"
+          visible
+          reportError={reportError}
+          onClose={() => setOpen(false)}
+          onReopen={() => setOpen(true)}
+        />
+      ) : null;
+    }
+    try {
+      render(<Hosted />);
+      await screen.findByText(/Syntax error in frontend\.js/);
+      await user.click(
+        within(await screen.findByTestId("app-earlier-versions")).getByRole("button", {
+          name: "Review",
+        }),
+      );
+      await screen.findByText("Restore earlier version");
+      await user.click(screen.getByTestId("app-publication-approve"));
+      await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+      expect(reportError).not.toHaveBeenCalled();
+    } finally {
+      cleanup();
+      vi.unstubAllGlobals();
+      api.publishOwnerApp.mockImplementation(answer);
+    }
+  });
 });

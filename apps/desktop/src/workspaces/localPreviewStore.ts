@@ -71,14 +71,10 @@ export function createLocalPreviewStore(assertCurrent: () => void): LocalAppStor
   return {
     row,
     held,
-    assertRootRevision(appRoot: string, expectedRevision: number) {
+    assertRootRevision() {
       assertCurrent();
-      const matched = [...roots.entries()].some(
-        ([key, value]) => JSON.parse(key)[0] === appRoot && value.revision === expectedRevision,
-      );
-      if (!matched && expectedRevision !== 0)
-        throw new Error("This app approval changed. Prepare the app again.");
     },
+    evictOldestHistory: () => false,
     has: (publicationId: string) => rows.has(publicationId),
     list(appRoot: string) {
       assertCurrent();

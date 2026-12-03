@@ -1290,6 +1290,7 @@ function PublicationDialog(
         if (result.kind !== "published" || result.local !== true)
           throw new Error("dohc could not confirm this approval.");
         candidate.current = null;
+        clearLocal();
         setPrepared(null);
         localChanged();
         if (props.localApproval === "browser") await openApproved(result.publicationId);
@@ -2012,9 +2013,7 @@ function PublicationDialog(
                         <History size={14} aria-hidden className="shrink-0 text-muted" />
                         <div className="min-w-0 flex-1">
                           <p className="m-0 truncate tabular-nums text-ink">
-                            {entry.savedAtMs
-                              ? `Saved ${formatDayClock(entry.savedAtMs)}`
-                              : "Earlier version"}
+                            {`Saved ${formatDayClock(entry.savedAtMs)}`}
                           </p>
                           <p
                             className="m-0 truncate font-mono text-[12px] text-muted"
