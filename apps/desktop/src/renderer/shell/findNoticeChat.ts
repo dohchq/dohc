@@ -2,6 +2,7 @@ import type { FileChatThreadRecord } from "../../ipc/bridgeContract";
 import { bridge } from "../bridge";
 import type { ChatsNav } from "../workbench/ChatsView";
 import type { NoticeTarget } from "../../notices/noticeTarget";
+import { canonicalChatsNav } from "./chatsNav";
 
 /**
  * Where a chat target opens. A Group's or an agent's conversation opens in
@@ -58,8 +59,14 @@ export async function findNoticeChat(
       open: "chats",
       nav:
         lane === "chat"
-          ? { level: "channel", channel, lane, ...at }
-          : { level: "thread", channel, thread, ...at },
+          ? {
+              level: "channel",
+              channel,
+              lane,
+              ...(threads.length > 1 ? { focusThreadId: thread.id } : {}),
+              ...at,
+            }
+          : canonicalChatsNav({ level: "thread", channel, thread, ...at }),
     };
   }
   return null;

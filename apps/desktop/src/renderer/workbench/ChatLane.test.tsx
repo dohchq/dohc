@@ -1533,4 +1533,332 @@ describe("ChatLane", () => {
       expect(screen.queryByTestId("chats-lane-poll-other-answer")).toBeNull();
     });
   });
+
+  describe("paused dispatch recovery", () => {
+    it("shows Resume for a budget-paused chat thread and hides Resume when read-only", async () => {
+      bridgeMock.chatDispatchStateForThread.mockResolvedValue({
+        liveRunId: null,
+        liveTriggerMessageId: null,
+        pendingCount: 1,
+        paused: true,
+      });
+      bridgeMock.resumeThreadDispatch.mockResolvedValue(undefined);
+
+      const view = render(lane("agent-dm", "workspace-a", "agent"));
+      const strip = await screen.findByTestId("chats-lane-dispatch-status");
+      expect(strip.textContent).toContain("Agent replies paused");
+      expect(screen.getByTestId("chats-lane-dispatch-announcement").textContent).toBe(
+        "Agent replies paused",
+      );
+
+      bridgeMock.chatDispatchStateForThread.mockResolvedValueOnce({
+        liveRunId: null,
+        liveTriggerMessageId: null,
+        pendingCount: 0,
+        paused: false,
+      });
+      fireEvent.click(screen.getByTestId("chats-lane-resume-dispatch"));
+      await waitFor(() =>
+        expect(bridgeMock.resumeThreadDispatch).toHaveBeenCalledWith({
+          workspaceId: "workspace-a",
+          threadId: "thread-1",
+        }),
+      );
+      await waitFor(() => expect(screen.queryByTestId("chats-lane-dispatch-status")).toBeNull());
+      view.unmount();
+
+      bridgeMock.chatDispatchStateForThread.mockResolvedValue({
+        liveRunId: null,
+        liveTriggerMessageId: null,
+        pendingCount: 1,
+        paused: true,
+      });
+      render(
+        <ReactionStoreProvider workspaceId="workspace-a">
+          <ChatLane
+            workspaceId="workspace-a"
+            channel={channel({ id: "agent-dm", type: "chat", kind: "agent" })}
+            locked
+            mentionCandidates={[]}
+            onError={onError}
+            onThreadRead={onThreadRead}
+            revision={0}
+          />
+        </ReactionStoreProvider>,
+      );
+      const lockedStrip = await screen.findByTestId("chats-lane-dispatch-status");
+      expect(lockedStrip.textContent).toContain("Read-only");
+      expect(screen.queryByTestId("chats-lane-resume-dispatch")).toBeNull();
+    });
+
+    it("resumes only the specific folded post when one paused post sits beside another", async () => {
+      bridgeMock.listChannelThreads.mockImplementation(async ({ lane: laneName }) => ({
+        threads:
+          laneName === "posts"
+            ? [
+                thread({ id: "post-paused", title: "Paused wake" }),
+                thread({ id: "post-ok", title: "Other post" }),
+              ]
+            : [thread({ id: "chat-main" })],
+      }));
+      bridgeMock.listChatMessages.mockImplementation(async ({ threadId }) => ({
+        messages:
+          threadId === "post-paused"
+            ? [
+                message({
+                  id: "p1",
+                  threadId: "post-paused",
+                  body: "Paused post root",
+                  createdAtMs: 1,
+                }),
+                message({
+                  id: "p2",
+                  threadId: "post-paused",
+                  body: "Paused post reply",
+                  createdAtMs: 2,
+                }),
+              ]
+            : threadId === "post-ok"
+              ? [
+                  message({
+                    id: "o1",
+                    threadId: "post-ok",
+                    body: "Other post root",
+                    createdAtMs: 3,
+                  }),
+                ]
+              : [message({ id: "c1", threadId: "chat-main", body: "Main chat", createdAtMs: 4 })],
+      }));
+      bridgeMock.chatDispatchStateForThread.mockResolvedValue({
+        liveRunId: null,
+        liveTriggerMessageId: null,
+        pendingCount: 0,
+        paused: false,
+        pausedOtherThreadIds: ["post-paused"],
+      });
+      bridgeMock.resumeThreadDispatch.mockResolvedValue(undefined);
+
+      render(lane("agent-dm", "workspace-a", "agent"));
+      const inlineLines = await screen.findAllByTestId("chats-lane-post-paused");
+      expect(inlineLines).toHaveLength(1);
+      expect(screen.queryByTestId("chats-lane-dispatch-status")).toBeNull();
+
+      fireEvent.click(screen.getByTestId("chats-lane-resume-post"));
+      await waitFor(() =>
+        expect(bridgeMock.resumeThreadDispatch).toHaveBeenCalledExactlyOnceWith({
+          workspaceId: "workspace-a",
+          threadId: "post-paused",
+        }),
+      );
+    });
+
+    it("shows computer-wide Resume when dispatchPaused is set and messages or folded posts are queued", async () => {
+      bridgeMock.chatDispatchStateForThread.mockResolvedValue({
+        liveRunId: null,
+        liveTriggerMessageId: null,
+        pendingCount: 0,
+        postPending: true,
+        paused: false,
+      });
+      bridgeMock.setChatDispatchPaused.mockResolvedValue({ paused: false });
+
+      render(lane("agent-dm", "workspace-a", "agent", undefined, [], true));
+      const strip = await screen.findByTestId("chats-lane-dispatch-status");
+      expect(strip.textContent).toContain("Agent replies paused on this computer");
+
+      fireEvent.click(screen.getByTestId("chats-lane-resume-computer-dispatch"));
+      await waitFor(() =>
+        expect(bridgeMock.setChatDispatchPaused).toHaveBeenCalledWith({ paused: false }),
+      );
+    });
+
+    it("targets Resume at the focused chat-lane thread when two multi-device threads are both paused", async () => {
+      bridgeMock.listChannelThreads.mockImplementation(async ({ lane: laneName }) => ({
+        threads:
+          laneName === "posts"
+            ? []
+            : [
+                thread({ id: "lane-old", createdAtMs: 1 }),
+                thread({ id: "lane-new", createdAtMs: 2 }),
+              ],
+      }));
+      bridgeMock.listChatMessages.mockImplementation(async ({ threadId }) => ({
+        messages: [message({ id: `m-${threadId}`, threadId, body: `Message in ${threadId}` })],
+      }));
+      bridgeMock.chatDispatchStateForThread.mockResolvedValue({
+        liveRunId: null,
+        liveTriggerMessageId: null,
+        pendingCount: 2,
+        paused: true,
+        pausedOtherThreadIds: ["lane-new"],
+      });
+      bridgeMock.resumeThreadDispatch.mockResolvedValue(undefined);
+
+      render(
+        <ReactionStoreProvider workspaceId="workspace-a">
+          <ChatLane
+            workspaceId="workspace-a"
+            channel={channel({ id: "channel-1", type: "chat", kind: "channel" })}
+            locked={false}
+            mentionCandidates={[]}
+            onError={onError}
+            onThreadRead={onThreadRead}
+            revision={0}
+            focusThreadId="lane-new"
+          />
+        </ReactionStoreProvider>,
+      );
+
+      await screen.findByTestId("chats-lane-dispatch-status");
+      fireEvent.click(screen.getByTestId("chats-lane-resume-dispatch"));
+      await waitFor(() =>
+        expect(bridgeMock.resumeThreadDispatch).toHaveBeenCalledExactlyOnceWith({
+          workspaceId: "workspace-a",
+          threadId: "lane-new",
+        }),
+      );
+    });
+    it("keeps computer-wide Resume visible when a narrow thread replaces the stream and never duplicates it wide", async () => {
+      let notifyWidth: ((width: number) => void) | null = null;
+      const OriginalResizeObserver = globalThis.ResizeObserver;
+      class FakeResizeObserver {
+        callback: ResizeObserverCallback;
+        constructor(callback: ResizeObserverCallback) {
+          this.callback = callback;
+        }
+        observe(target: Element) {
+          if (target.getAttribute("data-testid") === "chats-lane") {
+            notifyWidth = (width: number) =>
+              this.callback(
+                [{ contentRect: { width } } as ResizeObserverEntry],
+                this as unknown as ResizeObserver,
+              );
+          }
+        }
+        unobserve() {}
+        disconnect() {}
+      }
+      globalThis.ResizeObserver = FakeResizeObserver as unknown as typeof ResizeObserver;
+      try {
+        bridgeMock.listChannelThreads.mockImplementation(async ({ lane: laneName }) => ({
+          threads:
+            laneName === "posts"
+              ? [thread({ id: "post-1", title: "Folded post" })]
+              : [thread({ id: "chat-main" })],
+        }));
+        bridgeMock.listChatMessages.mockImplementation(async ({ threadId }) => ({
+          messages:
+            threadId === "post-1"
+              ? [
+                  message({ id: "p1", threadId: "post-1", body: "Folded root", createdAtMs: 1 }),
+                  message({ id: "p2", threadId: "post-1", body: "Folded reply", createdAtMs: 2 }),
+                ]
+              : [message({ id: "c1", threadId: "chat-main", body: "Main chat", createdAtMs: 3 })],
+        }));
+        bridgeMock.chatDispatchStateForThread.mockResolvedValue({
+          liveRunId: null,
+          liveTriggerMessageId: null,
+          pendingCount: 0,
+          postPending: true,
+          paused: false,
+        });
+        bridgeMock.setChatDispatchPaused.mockResolvedValue({ paused: false });
+
+        render(lane("agent-dm", "workspace-a", "agent", undefined, [], true));
+        await screen.findByTestId("chats-lane-dispatch-status");
+        act(() => notifyWidth?.(480));
+        fireEvent.click(await screen.findByTestId("chats-lane-thread-summary"));
+
+        const panel = await screen.findByTestId("chats-lane-thread-panel");
+        expect(screen.getAllByTestId("chats-lane-dispatch-status")).toHaveLength(1);
+        const resume = within(panel).getByTestId("chats-lane-resume-computer-dispatch");
+        fireEvent.click(resume);
+        await waitFor(() =>
+          expect(bridgeMock.setChatDispatchPaused).toHaveBeenCalledWith({ paused: false }),
+        );
+
+        act(() => notifyWidth?.(1000));
+        expect(screen.getAllByTestId("chats-lane-dispatch-status")).toHaveLength(1);
+      } finally {
+        globalThis.ResizeObserver = OriginalResizeObserver;
+      }
+    });
+
+    it("keeps lane-specific Resume out of the narrow thread panel when both the lane and folded post are paused", async () => {
+      let notifyWidth: ((width: number) => void) | null = null;
+      const OriginalResizeObserver = globalThis.ResizeObserver;
+      class FakeResizeObserver {
+        callback: ResizeObserverCallback;
+        constructor(callback: ResizeObserverCallback) {
+          this.callback = callback;
+        }
+        observe(target: Element) {
+          if (target.getAttribute("data-testid") === "chats-lane") {
+            notifyWidth = (width: number) =>
+              this.callback(
+                [{ contentRect: { width } } as ResizeObserverEntry],
+                this as unknown as ResizeObserver,
+              );
+          }
+        }
+        unobserve() {}
+        disconnect() {}
+      }
+      globalThis.ResizeObserver = FakeResizeObserver as unknown as typeof ResizeObserver;
+      try {
+        bridgeMock.listChannelThreads.mockImplementation(async ({ lane: laneName }) => ({
+          threads:
+            laneName === "posts"
+              ? [thread({ id: "post-paused", title: "Paused post" })]
+              : [thread({ id: "chat-main" })],
+        }));
+        bridgeMock.listChatMessages.mockImplementation(async ({ threadId }) => ({
+          messages:
+            threadId === "post-paused"
+              ? [
+                  message({
+                    id: "p1",
+                    threadId: "post-paused",
+                    body: "Paused root",
+                    createdAtMs: 1,
+                  }),
+                  message({
+                    id: "p2",
+                    threadId: "post-paused",
+                    body: "Paused reply",
+                    createdAtMs: 2,
+                  }),
+                ]
+              : [message({ id: "c1", threadId: "chat-main", body: "Main chat", createdAtMs: 3 })],
+        }));
+        bridgeMock.chatDispatchStateForThread.mockResolvedValue({
+          liveRunId: null,
+          liveTriggerMessageId: null,
+          pendingCount: 1,
+          postPending: true,
+          paused: true,
+          pausedOtherThreadIds: ["post-paused"],
+        });
+        bridgeMock.resumeThreadDispatch.mockResolvedValue(undefined);
+
+        render(lane("agent-dm", "workspace-a", "agent"));
+        await screen.findByTestId("chats-lane-dispatch-status");
+        act(() => notifyWidth?.(480));
+        fireEvent.click(await screen.findByTestId("chats-lane-thread-summary"));
+
+        const panel = await screen.findByTestId("chats-lane-thread-panel");
+        expect(screen.queryByTestId("chats-lane-dispatch-status")).toBeNull();
+        expect(within(panel).getAllByRole("button", { name: "Resume" })).toHaveLength(1);
+        fireEvent.click(within(panel).getByTestId("chats-lane-resume-post"));
+        await waitFor(() =>
+          expect(bridgeMock.resumeThreadDispatch).toHaveBeenCalledExactlyOnceWith({
+            workspaceId: "workspace-a",
+            threadId: "post-paused",
+          }),
+        );
+      } finally {
+        globalThis.ResizeObserver = OriginalResizeObserver;
+      }
+    });
+  });
 });

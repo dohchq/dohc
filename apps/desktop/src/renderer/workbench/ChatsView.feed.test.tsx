@@ -204,9 +204,8 @@ describe("ChatsView hybrid feed", () => {
     );
     expect(screen.getByTestId("chats-feed-item").textContent).not.toContain("My agent");
     await userEvent.click(within(screen.getByTestId("chats-feed-item")).getByText("Done"));
-    expect((await screen.findByTestId("chats-thread-eyebrow")).textContent).toBe("Nova · Thread");
-    await userEvent.click(screen.getByRole("button", { name: "Back" }));
     expect((await screen.findByTestId("chats-channel-title")).textContent).toBe("Nova");
+    expect(screen.queryByTestId("chats-thread-view")).toBeNull();
     expect(screen.getByTestId("chats-channel-agent-mark").firstElementChild!.className).toContain(
       "text-agent",
     );

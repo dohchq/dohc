@@ -124,8 +124,6 @@
     "apps/desktop/src/renderer/shell/useCaptureRecoveryNotices.ts | getCaptureRecoveryStatus",
     "apps/desktop/src/renderer/shell/useCaptureRecoveryNotices.ts | readEngineMoment",
     "apps/desktop/src/renderer/shell/useCaptureRecoveryNotices.ts | readEngineMoment #2",
-    "apps/desktop/src/renderer/shell/useChatDispatchNotices.ts | listChannelThreads",
-    "apps/desktop/src/renderer/shell/useChatDispatchNotices.ts | listChatChannels",
     "apps/desktop/src/renderer/shell/useChatEditorTabs.ts | listChatChannels",
     "apps/desktop/src/renderer/shell/useCloudPresence.ts | cloudStatus",
     "apps/desktop/src/renderer/shell/useCollectionCopiesLeftNotice.ts | readCollectionCopiesLeft",

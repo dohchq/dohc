@@ -1,11 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { ChatChannelRecord } from "../../ipc/bridgeContract";
-import {
-  agentChatIdentity,
-  orderAgentChats,
-  withListedAgent,
-  type SettingsAgent,
-} from "./agentChat";
+import { agentChatIdentity, listedChannel, orderAgentChats, type SettingsAgent } from "./agentChat";
 import { goneAgentPresentation } from "./actorPresentation";
 
 const AGENTS: SettingsAgent[] = [
@@ -81,11 +76,11 @@ describe("orderAgentChats", () => {
   });
 });
 
-describe("withListedAgent", () => {
+describe("listedChannel", () => {
   const listed = (
     id: string,
     kind: ChatChannelRecord["kind"],
-    agentId?: string,
+    extra?: Partial<ChatChannelRecord>,
   ): ChatChannelRecord => ({
     id,
     name: id,
@@ -95,22 +90,22 @@ describe("withListedAgent", () => {
     updatedAtMs: 0,
     threadCount: 0,
     unreadCount: 0,
-    ...(agentId ? { agentId } : {}),
+    ...extra,
   });
-  const channels = [listed("nova-chat", "agent", "default"), listed("general", "channel")];
+  const channels = [
+    listed("nova-chat", "agent", { agentId: "default" }),
+    listed("planning", "channel", { type: "both", purpose: "Trips" }),
+  ];
 
-  it("gives an agent's chat opened without its agent the listed chat", () => {
+  it("hydrates agent chats and groups from the channel list", () => {
     expect(
-      withListedAgent({ id: "nova-chat", kind: "agent" as const, name: "My agent" }, channels),
+      listedChannel({ id: "nova-chat", kind: "agent" as const, name: "My agent" }, channels),
     ).toBe(channels[0]);
+    expect(listedChannel({ id: "planning", kind: "channel" as const }, channels)).toBe(channels[1]);
   });
 
-  it("keeps a chat that names its agent, a group, and a chat that isn't listed", () => {
-    const named = { id: "nova-chat", kind: "agent" as const, agentId: "scout" };
-    const group = { id: "general", kind: "channel" as const };
+  it("returns the input when the channel is not listed", () => {
     const unlisted = { id: "elsewhere", kind: "agent" as const };
-    expect(withListedAgent(named, channels)).toBe(named);
-    expect(withListedAgent(group, channels)).toBe(group);
-    expect(withListedAgent(unlisted, channels)).toBe(unlisted);
+    expect(listedChannel(unlisted, channels)).toBe(unlisted);
   });
 });

@@ -1,3 +1,5 @@
+import { writeFile } from "node:fs/promises";
+import { join } from "node:path";
 import {
   desktopPins,
   activityPin,
@@ -5,6 +7,8 @@ import {
   editorTabTestId,
   editorTabPrefixPattern,
 } from "../src/testPins";
+import { DEFAULT_USER_SETTINGS } from "../src/settings/userSettings";
+import { USER_SETTINGS_FILE } from "../src/settings/userSettingsStore";
 import { expect, test } from "@playwright/test";
 import { waitForVisibleAnimations } from "./helpers/animations";
 import { seedThroughDaemon } from "./helpers/daemonSeed";
@@ -199,7 +203,7 @@ test("a panel click opens the conversation in the Chats tab and the panel keeps 
       "Expand me into a tab.",
     );
     await expect(panel.getByTestId("chats-thread-view")).toHaveCount(0);
-    const back = pageThreadView.getByRole("button", { name: "Back", exact: true });
+    const back = pageThreadView.getByRole("button", { name: "Back to #general", exact: true });
     const column = pageThreadView.getByTestId("chats-thread-column");
     const composerBox = await pageThreadView.getByTestId("chats-composer").boundingBox();
     const columnBox = await column.boundingBox();
@@ -438,6 +442,152 @@ test("About for a Group lists the files its messages mention and opens one", asy
       "true",
     );
     await expect(about.getByTestId("about-header")).toHaveText("plan");
+  } finally {
+    await cleanupDesktopWorkspace(desktop, temp);
+  }
+});
+
+test("Group Posts | Chat sits beside the Group title, Post Back names the Group, and agent links open straight in Chat", async ({}, testInfo) => {
+  const temp = await createTempWorkspace();
+  let desktop: Awaited<ReturnType<typeof launchDesktopApp>> | null = null;
+  const workspaceId = "chats-nav-clarity-e2e";
+
+  try {
+    await seedWorkspaceManifest(temp, workspaceId);
+    await writeFile(
+      join(temp.homeDir, USER_SETTINGS_FILE),
+      `${JSON.stringify(
+        {
+          ...DEFAULT_USER_SETTINGS,
+          agents: {
+            default: {
+              name: "Nova",
+              hue: "olive",
+              launch: { command: "echo ok" },
+              changesFiles: true,
+              enabled: false,
+              timeoutMinutes: 1,
+            },
+          },
+        },
+        null,
+        2,
+      )}\n`,
+    );
+    await writeWorkspaceFiles(temp, [{ path: "plan.md", contents: "# Launch plan\n" }]);
+    await seedThroughDaemon({ workspaceId, rootPath: temp.rootPath }, async ({ chats }) => {
+      await chats.ensureGeneralChannel({ workspaceId });
+      const planning = await chats.createChannel({
+        workspaceId,
+        name: "planning",
+        type: "both",
+      });
+      await chats.startChannelThread({
+        authorActorKey: null,
+        workspaceId,
+        channelId: planning.id,
+        author: { kind: "human", displayName: "You" },
+        body: "Kickoff notes for Q3 launch.",
+      });
+      const agent = await chats.ensureAgentChannel({
+        workspaceId,
+        agentId: "default",
+        name: "Nova",
+      });
+      await chats.startChannelThread({
+        authorActorKey: null,
+        workspaceId,
+        channelId: agent.id,
+        author: { kind: "agent", displayName: "Nova" },
+        body: "Reviewed @[plan.md] and left two notes.",
+      });
+    });
+
+    desktop = await launchDesktopApp({ workspace: temp });
+    await openWorkspaceFromFirstRun(desktop.page, temp);
+    const page = desktop.page;
+    await waitForFileObjectId(page, workspaceId, "plan.md");
+
+    const panel = await openChatsView(page);
+    await panel.getByTestId("chats-channel").filter({ hasText: "planning" }).click();
+    const channelView = page.locator('[data-testid="chats-channel-view"][data-variant="page"]');
+    await expect(channelView).toBeVisible();
+    await expect(channelView.getByTestId("chats-channel-title")).toHaveText("planning");
+    await expect(channelView.getByTestId("chats-group-lane-posts")).toHaveAttribute(
+      "aria-selected",
+      "true",
+    );
+    expect(
+      await channelView.getByTestId("chats-group-lane-posts").evaluate((el) => el.closest("h2")),
+    ).toBeNull();
+
+    for (const theme of ["light", "dark"] as const) {
+      await page.evaluate(
+        (value) => document.documentElement.setAttribute("data-theme", value),
+        theme,
+      );
+      await waitForVisibleAnimations(page);
+      await page.screenshot({ path: testInfo.outputPath(`group-lanes-${theme}.png`) });
+    }
+    await page.evaluate(() => document.documentElement.setAttribute("data-theme", "light"));
+
+    await channelView.getByTestId("chats-post-card").first().click();
+    const threadView = page.locator('[data-testid="chats-thread-view"][data-variant="page"]');
+    await expect(threadView).toBeVisible();
+    const back = threadView.getByRole("button", { name: "Back to #planning", exact: true });
+    await expect(back).toContainText("#planning");
+    for (const theme of ["light", "dark"] as const) {
+      await page.evaluate(
+        (value) => document.documentElement.setAttribute("data-theme", value),
+        theme,
+      );
+      await waitForVisibleAnimations(page);
+      await page.screenshot({ path: testInfo.outputPath(`post-breadcrumb-${theme}.png`) });
+    }
+    await page.evaluate(() => document.documentElement.setAttribute("data-theme", "light"));
+    await back.click();
+    await expect(channelView).toBeVisible();
+    await expect(channelView.getByTestId("chats-group-lane-posts")).toHaveAttribute(
+      "aria-selected",
+      "true",
+    );
+
+    await panel.getByTestId("chats-my-agent").filter({ hasText: "Nova" }).click();
+    await expect(channelView.getByTestId("chats-channel-title")).toHaveText("Nova");
+    const laneComposer = channelView.getByTestId("chats-lane-composer");
+    await laneComposer.fill("Check @[plan.md] before Friday.");
+    await laneComposer.press("Enter");
+    await expect(channelView.getByTestId("chats-lane-message-body").last()).toContainText(
+      "before Friday",
+    );
+    await page.getByRole("tab", { name: /Nova/ }).getByRole("button", { name: /Close/ }).click();
+
+    await page.getByTestId(activityPin("explorer")).click();
+    await explorerRow(page, "plan.md").click();
+    await openAboutPanel(page);
+    const about = page.getByTestId(desktopPins.aboutRail);
+    const linksToggle = about.getByRole("button", { name: /Links/ });
+    await expect(linksToggle).toContainText("1", { timeout: 30_000 });
+    if ((await linksToggle.getAttribute("aria-expanded")) === "false") await linksToggle.click();
+    const mention = about.getByTestId("chat-file-mention").first();
+    await expect(mention).toBeVisible();
+    await mention.click();
+    await expect(channelView).toBeVisible();
+    await expect(channelView.getByTestId("chats-channel-title")).toHaveText("Nova");
+    await expect(page.getByTestId("chats-thread-view")).toHaveCount(0);
+    await expect(channelView.getByTestId("chats-lane-composer")).toBeVisible();
+    await expect(channelView.getByTestId("chats-lane-message-body").last()).toContainText(
+      "before Friday",
+    );
+
+    for (const theme of ["light", "dark"] as const) {
+      await page.evaluate(
+        (value) => document.documentElement.setAttribute("data-theme", value),
+        theme,
+      );
+      await waitForVisibleAnimations(page);
+      await page.screenshot({ path: testInfo.outputPath(`agent-dm-from-mention-${theme}.png`) });
+    }
   } finally {
     await cleanupDesktopWorkspace(desktop, temp);
   }

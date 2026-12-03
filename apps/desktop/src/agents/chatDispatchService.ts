@@ -348,7 +348,9 @@ interface ChatDispatchThreadState {
   liveTriggerMessageId: string | null;
   liveAgent?: { agentId: string; name: string };
   pendingCount: number;
+  postPending?: boolean;
   paused: boolean;
+  pausedOtherThreadIds?: string[];
   waiting?: { agentId: string; name: string; triggerMessageIds: string[] };
   failedRun?: ChatDispatchFailedRun;
 }
@@ -2093,23 +2095,30 @@ export function createChatDispatchService(options: ChatDispatchServiceOptions) {
           (each) => shown.has(each.threadId) && each.agentId === busy.claim.run.agentId,
         )
       : [];
-    const askedThreads = [...new Set(asked.map((each) => each.threadId))];
-    const pauses = await Promise.all(
-      // oxlint-disable-next-line typescript/await-thenable -- await needed: some entries are promises
-      askedThreads.map((id) =>
-        id === threadId ? pauseState : dispatch.getThreadDispatchPauseState(workspaceId, id),
+    const pendingThreadIds = new Set(pending.map((each) => each.threadId));
+    const pendingPostThreadIds = postThreadIds.filter((id) => pendingThreadIds.has(id));
+    const otherPauseIds = [...new Set([...laneThreadIds, ...pendingPostThreadIds])].filter(
+      (id) => id !== threadId,
+    );
+    const otherPauses = await Promise.all(
+      otherPauseIds.map((id) =>
+        Promise.resolve(dispatch.getThreadDispatchPauseState(workspaceId, id)),
       ),
     );
-    const held = new Set(askedThreads.filter((_, at) => pauses[at]?.paused === true));
+    const pausedIds = new Set(otherPauseIds.filter((_, at) => otherPauses[at]?.paused === true));
+    const pausedOtherThreadIds = [...pausedIds];
+    if (threadId !== null && pauseState?.paused === true) pausedIds.add(threadId);
     const waiting = asked
-      .filter((each) => !held.has(each.threadId))
+      .filter((each) => !pausedIds.has(each.threadId))
       .map((each) => each.triggerMessageId);
     return {
       liveRunId: running?.runId ?? null,
       liveTriggerMessageId: running?.triggerMessageId ?? null,
       ...(running && live ? { liveAgent: { agentId: running.agentId, name: live.agentName } } : {}),
       pendingCount: queued.length,
+      ...(pendingPostThreadIds.length > 0 ? { postPending: true } : {}),
       paused: pauseState?.paused ?? false,
+      ...(pausedOtherThreadIds.length > 0 ? { pausedOtherThreadIds } : {}),
       ...(busy && waiting.length > 0
         ? {
             waiting: {

@@ -4,7 +4,12 @@ import { GENERAL_CHANNEL_WIRE_ID, isWorkspaceGroup } from "@dohc/security-contra
 import { ShareSender } from "../ShareSender";
 import { DeletedMessageLine, MessageReactions } from "./chatMessages";
 import { WorkLinkText } from "./workReferences";
-import { chatEditorPath, chatEditorTitle, threadHeading } from "../shell/chatsNav";
+import {
+  canonicalChatsNav,
+  chatEditorPath,
+  chatEditorTitle,
+  threadHeading,
+} from "../shell/chatsNav";
 import { parseTab } from "./workbenchState";
 import { PostFeedList } from "./PostFeedList";
 import { BookmarkAction, PollOptions, ThreadMessages } from "./ChatPosts";
@@ -33,7 +38,7 @@ import {
 } from "./GroupSettingsDialog";
 import type { GroupRuleLevel } from "@dohc/security-contract/workspace-members";
 import { emailKey, isEmail } from "./memberPicker";
-import { agentChatIdentity, isAgentRemoved, orderAgentChats, withListedAgent } from "./agentChat";
+import { agentChatIdentity, isAgentRemoved, listedChannel, orderAgentChats } from "./agentChat";
 import { AgentThreadLines } from "./AgentThreadLines";
 import { EndScroller } from "./JumpToLatest";
 import { ChatLane } from "./ChatLane";
@@ -52,6 +57,7 @@ import {
   AgentProblemLine,
   ArchivedLine,
   DispatchAnnouncement,
+  PausedDispatchLine,
   dispatchAnnouncement,
   type ShareReadFailure,
 } from "./ChatsControls";
@@ -235,7 +241,13 @@ export type ChatsNav =
   | { level: "feed" }
   // A channel, or with `lane` its chat lane, at a message when one is named.
   // An agent DM is always its chat lane.
-  | { level: "channel"; channel: ChatChannelRecord; lane?: "chat"; focusMessageId?: string }
+  | {
+      level: "channel";
+      channel: ChatChannelRecord;
+      lane?: "chat";
+      focusMessageId?: string;
+      focusThreadId?: string;
+    }
   // With `answer`, the post opens with that choice of its poll ready to send.
   | {
       level: "thread";
@@ -649,7 +661,7 @@ export function ChatsView(props: {
       chooseGroupLane(channelId, next);
       setNav((current) => {
         if (current.level !== "channel" || current.channel.id !== channelId) return current;
-        if (current.lane === undefined && current.focusMessageId === undefined) return current;
+        if (!current.lane && !current.focusMessageId && !current.focusThreadId) return current;
         return { level: "channel", channel: current.channel };
       });
     },
@@ -665,8 +677,8 @@ export function ChatsView(props: {
       return rest;
     });
   }, []);
-  // For openChannel and openThread: an agent's chat opened without its agent
-  // takes the listed chat (withListedAgent).
+  // For openChannel and openThread: a partial channel record takes the listed
+  // channel (listedChannel).
   const latestChannels = useRef<readonly ChatChannelRecord[]>([]);
   latestChannels.current = overview.status === "ready" ? overview.channels : [];
   const [channelThreads, setChannelThreads] = useState<ChannelThreadRecord[]>([]);
@@ -1673,15 +1685,21 @@ export function ChatsView(props: {
   }, []);
 
   const openChannel = useCallback(
-    async (channel: ChatChannelRecord, lane?: GroupLane, focusMessageId?: string) => {
+    async (
+      channel: ChatChannelRecord,
+      lane?: GroupLane,
+      focusMessageId?: string,
+      focusThreadId?: string,
+    ) => {
       const token = ++liveToken.current;
       const refreshSeq = ++channelRefreshSeq.current;
-      const listed = withListedAgent(channel, latestChannels.current);
+      const listed = listedChannel(channel, latestChannels.current);
       setNav({
         level: "channel",
         channel: listed,
         ...(lane === "chat" ? { lane } : {}),
         ...(focusMessageId ? { focusMessageId } : {}),
+        ...(focusThreadId ? { focusThreadId } : {}),
       });
       if (lane && listed.kind !== "agent" && listed.type === "both") {
         chooseGroupLane(listed.id, lane);
@@ -1909,11 +1927,16 @@ export function ChatsView(props: {
 
   const openThread = useCallback(
     async (channel: ChatChannelRecord, thread: ChannelThreadRecord, focusMessageId?: string) => {
+      const listed = listedChannel(channel, latestChannels.current);
+      if (listed.kind === "agent") {
+        await openChannel(listed, "chat", focusMessageId ?? thread.openingMessage?.id);
+        return;
+      }
       const token = ++liveToken.current;
       const refreshSeq = ++threadRefreshSeq.current;
       setNav({
         level: "thread",
-        channel: withListedAgent(channel, latestChannels.current),
+        channel: listed,
         thread,
         ...(focusMessageId ? { focusMessageId } : {}),
       });
@@ -1939,7 +1962,7 @@ export function ChatsView(props: {
         if (token !== liveToken.current || refreshSeq !== threadRefreshSeq.current) {
           return;
         }
-        applyThreadSnapshot(thread.id, snapshot, !channelIsLocked(channel, "read"));
+        applyThreadSnapshot(thread.id, snapshot, !channelIsLocked(listed, "read"));
       } catch (error) {
         if (token !== liveToken.current) return;
         props.onError(ipcErrorMessage(error, "dohc could not load this chat."), error);
@@ -1949,7 +1972,14 @@ export function ChatsView(props: {
         }
       }
     },
-    [applyThreadSnapshot, channelIsLocked, loadThreadSnapshot, props.onError, viewCache],
+    [
+      applyThreadSnapshot,
+      channelIsLocked,
+      loadThreadSnapshot,
+      openChannel,
+      props.onError,
+      viewCache,
+    ],
   );
 
   // Keep what an open Group or post shows, including the user's own sends, so
@@ -2660,8 +2690,13 @@ export function ChatsView(props: {
 
   const openConversation = useCallback(
     (
-      target: Extract<ChatsNav, { level: "channel" | "thread" | "direct" | "direct-new" | "feed" }>,
+      next: Extract<ChatsNav, { level: "channel" | "thread" | "direct" | "direct-new" | "feed" }>,
     ) => {
+      const target = canonicalChatsNav(
+        next.level === "channel" || next.level === "thread"
+          ? { ...next, channel: listedChannel(next.channel, latestChannels.current) }
+          : next,
+      );
       if (
         props.onOpenInTab &&
         (variant === "panel" ||
@@ -2676,11 +2711,11 @@ export function ChatsView(props: {
       props.onNavCommand?.(target);
       if (target.level === "feed") openFeed();
       else if (target.level === "channel")
-        void openChannel(target.channel, target.lane, target.focusMessageId);
+        void openChannel(target.channel, target.lane, target.focusMessageId, target.focusThreadId);
       else if (target.level === "thread") {
         void openThread(target.channel, target.thread, target.focusMessageId);
         if (target.answer) answerPost(target.thread, target.answer);
-      } else openDirect(target);
+      } else if (target.level === "direct" || target.level === "direct-new") openDirect(target);
     },
     [
       answerPost,
@@ -2772,12 +2807,13 @@ export function ChatsView(props: {
       seed = { level: "direct-new" };
     }
     seed ??= variant === "page" ? { level: "feed" } : undefined;
+    if (seed) seed = canonicalChatsNav(seed);
     seededRef.current = true;
     handoffReportBlocked.current = false;
     if (seed) {
       if (seed.level === "feed") openFeed();
       else if (seed.level === "channel")
-        void openChannel(seed.channel, seed.lane, seed.focusMessageId);
+        void openChannel(seed.channel, seed.lane, seed.focusMessageId, seed.focusThreadId);
       else if (seed.level === "thread") {
         void openThread(seed.channel, seed.thread, seed.focusMessageId);
       } else if (seed.level === "direct" || seed.level === "direct-new") openDirect(seed);
@@ -3920,14 +3956,16 @@ export function ChatsView(props: {
     // cannot pass its isCurrent() check and remount over the place the user
     // just went back to. Every ChatHeader (and the keyboard shortcut)
     // routes through here.
+    const backChannel =
+      nav.level === "thread" ? listedChannel(nav.channel, latestChannels.current) : null;
     props.onNavCommand?.(
-      nav.level === "thread" ? { level: "channel", channel: nav.channel } : { level: "channels" },
+      backChannel ? { level: "channel", channel: backChannel } : { level: "channels" },
     );
     liveToken.current += 1;
-    if (nav.level === "thread") {
+    if (backChannel) {
       // Re-open the channel so thread ordering/badges reflect what happened
       // inside the thread.
-      void openChannel(nav.channel, nav.channel.type === "both" ? "posts" : undefined);
+      void openChannel(backChannel, backChannel.type === "both" ? "posts" : undefined);
     } else if (nav.level === "channel" || nav.level === "feed") {
       setNav({ level: "channels" });
       setChannelThreads([]);
@@ -4380,10 +4418,8 @@ export function ChatsView(props: {
             const reactionPending = reactions.pending(item.thread.id, item.message.id);
             const where = item.channel
               ? item.channel.kind === "agent"
-                ? agentChatIdentity(
-                    withListedAgent(item.channel, overview.channels),
-                    settingsAgents,
-                  ).label
+                ? agentChatIdentity(listedChannel(item.channel, overview.channels), settingsAgents)
+                    .label
                 : `#${item.channel.name}`
               : fileThread?.path
                 ? basenameOf(fileThread.path)
@@ -4612,6 +4648,7 @@ export function ChatsView(props: {
           label={threadHeading(nav)}
           testId="chats-thread"
           onBack={goBack}
+          backLabel={`#${nav.channel.name}`}
           action={
             <span className="inline-flex items-center gap-1">
               <BookmarkAction
@@ -4664,18 +4701,15 @@ export function ChatsView(props: {
             </>
           }
         />
-        {computerPausedStrip ? (
-          <div
-            data-testid="chats-dispatch-status"
-            className="flex h-7 shrink-0 items-center justify-center gap-1 border-b border-line bg-panel-2/35 px-3 text-[12px] text-muted"
-          >
-            <span>Agent replies paused on this computer</span>
-            {!threadLocked ? (
-              <button
-                type="button"
-                data-testid="chats-resume-computer-dispatch"
-                onClick={() =>
-                  void bridge()
+        {computerPausedStrip || dispatchState?.paused ? (
+          <PausedDispatchLine
+            testIdPrefix="chats"
+            computer={computerPausedStrip}
+            locked={threadLocked}
+            resuming={!computerPausedStrip && dispatchActionBusy}
+            onResume={() =>
+              computerPausedStrip
+                ? void bridge()
                     .setChatDispatchPaused({ paused: false })
                     .catch((error: unknown) =>
                       props.onError(
@@ -4686,35 +4720,9 @@ export function ChatsView(props: {
                         error,
                       ),
                     )
-                }
-                className="rounded px-1 text-muted underline decoration-line underline-offset-2 hover:text-ink"
-              >
-                Resume
-              </button>
-            ) : (
-              <span className="text-muted">Read-only</span>
-            )}
-          </div>
-        ) : dispatchState?.paused ? (
-          <div
-            data-testid="chats-dispatch-status"
-            className="flex h-7 shrink-0 items-center justify-center gap-1 border-b border-line bg-panel-2/35 px-3 text-[12px] text-muted"
-          >
-            <span>Agent replies paused</span>
-            {!threadLocked ? (
-              <button
-                type="button"
-                data-testid="chats-resume-dispatch"
-                disabled={dispatchActionBusy}
-                onClick={() => void resumeThreadDispatch()}
-                className="rounded px-1 text-muted underline decoration-line underline-offset-2 hover:text-ink disabled:cursor-default disabled:opacity-50"
-              >
-                Resume
-              </button>
-            ) : (
-              <span className="text-muted">Read-only</span>
-            )}
-          </div>
+                : void resumeThreadDispatch()
+            }
+          />
         ) : dispatchState && (liveRunId !== null || dispatchState.pendingCount > 0) ? (
           <div
             data-testid="chats-dispatch-status"
@@ -5012,6 +5020,7 @@ export function ChatsView(props: {
               <Hash size={14} aria-hidden className="shrink-0 text-subtle" />
             )
           }
+          afterTitle={variant === "page" ? laneTabs : undefined}
           description={
             nav.channel.purpose?.trim() ? (
               <span data-testid="chats-channel-purpose">{nav.channel.purpose}</span>
@@ -5025,7 +5034,6 @@ export function ChatsView(props: {
                   testId="chats-channel-agent-presence"
                 />
               ) : null}
-              {variant === "page" ? laneTabs : null}
               {/* Presence is a live status region, so it stays beside the
                   members control rather than inside the button. */}
               <PresenceFaces
@@ -5194,6 +5202,7 @@ export function ChatsView(props: {
             onAgentWaitsForTrust={props.onAgentWaitsForTrust}
             workspacePath={props.workspacePath}
             {...(nav.focusMessageId === undefined ? {} : { focusMessageId: nav.focusMessageId })}
+            {...(nav.focusThreadId === undefined ? {} : { focusThreadId: nav.focusThreadId })}
             onFocusLanded={forgetFocusMessage}
             viewCache={viewCache}
             header={top}
@@ -5214,11 +5223,11 @@ export function ChatsView(props: {
                 />
               ) : null
             }
+            dispatchPaused={computerDispatchPaused}
             {...(agentDm
               ? {
                   agentName: channelAgent?.label ?? channelSettingsAgent?.name ?? "Your agent",
                   ...(channelAgent ? { agentPresentation: channelAgent.presentation } : {}),
-                  dispatchPaused: computerDispatchPaused,
                   draft: {
                     value: newThreadBody,
                     onChange: setNewThreadBody,

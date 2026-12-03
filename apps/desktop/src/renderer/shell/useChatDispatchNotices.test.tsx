@@ -35,7 +35,7 @@ function setup() {
     registerChatDispatchNotices: register,
     dismissChatDispatchNotice: dismiss,
     retryChatWakes: retryWakes,
-    listChatChannels: async () => ({ channels: [AGENT_DM, GROUP] }),
+    listChatChannels: async () => ({ channels: [AGENT_DM, GROUP], fileThreads: [] }),
     listChannelThreads: async ({
       channelId,
       lane,
@@ -43,7 +43,7 @@ function setup() {
       channelId: string;
       lane: "posts" | "chat";
     }) => ({
-      threads: [WAKE_POST, GROUP_CHAT].filter(
+      threads: [WAKE_POST, GROUP_CHAT, GROUP_POST].filter(
         (thread) => thread.channelId === channelId && thread.lane === lane,
       ),
     }),
@@ -98,6 +98,12 @@ const GROUP = {
   kind: "channel" as const,
 };
 const GROUP_CHAT = { ...WAKE_POST, id: "group-chat", channelId: GROUP.id, lane: "chat" as const };
+const GROUP_POST = {
+  ...WAKE_POST,
+  id: "group-post",
+  channelId: GROUP.id,
+  lane: "posts" as const,
+};
 const notice = (
   reason: ChatDispatchNotice["reason"],
   message: string = `Agent dispatch notice: ${reason}.`,
@@ -233,24 +239,46 @@ it("does not open the trust dialog from a row left by another workspace", async 
 });
 
 it.each([
-  ["a paused post", AGENT_DM, WAKE_POST, '"Nova"'],
-  ["a group's paused conversation", GROUP, GROUP_CHAT, "#Planning"],
-])("opens %s itself, where Resume is", async (_case, channel, thread, place) => {
-  const h = setup();
-  h.store.report("a", {
-    reason: "budget-paused",
-    threadId: thread.id,
-    channelId: channel.id,
-    message: `Agents ran 10 times in 10 minutes in ${place}. Choose Resume there to continue.`,
-  });
-  const hook = h.mount();
-  await act(async () => {});
-  const [paused] = hook.result.current.shellErrors;
-  expect(paused).toMatchObject({ title: "Agent replies paused", tone: "warning" });
-  expect(paused?.action?.label).toBe("Open");
-  await act(async () => paused?.action?.run());
-  expect(h.openChat).toHaveBeenCalledWith({ level: "thread", channel, thread });
-});
+  [
+    "a paused agent wake",
+    AGENT_DM,
+    WAKE_POST,
+    '"Nova"',
+    { level: "channel", channel: AGENT_DM, lane: "chat" },
+  ],
+  [
+    "a group's paused conversation",
+    GROUP,
+    GROUP_CHAT,
+    "#Planning",
+    { level: "channel", channel: GROUP, lane: "chat" },
+  ],
+  [
+    "a group's paused post",
+    GROUP,
+    GROUP_POST,
+    "#Planning",
+    { level: "thread", channel: GROUP, thread: GROUP_POST },
+  ],
+])(
+  "opens %s in its canonical view, where Resume is",
+  async (_case, channel, thread, place, expected) => {
+    const h = setup();
+    h.store.report("a", {
+      reason: "budget-paused",
+      threadId: thread.id,
+      channelId: channel.id,
+      message: `Agents ran 10 times in 10 minutes in ${place}. Choose Resume there to continue.`,
+    });
+    const hook = h.mount();
+    await act(async () => {});
+    const [paused] = hook.result.current.shellErrors;
+    expect(paused).toMatchObject({ title: "Agent replies paused", tone: "warning" });
+    expect(paused?.action?.label).toBe("Open");
+    await act(async () => paused?.action?.run());
+    expect(h.openChat).toHaveBeenCalledWith(expected);
+  },
+);
 
 it("lands Open in the paused chat, closing its toast and keeping its row, read", async () => {
   const h = setup();
@@ -265,7 +293,7 @@ it("lands Open in the paused chat, closing its toast and keeping its row, read",
   const [paused] = hook.result.current.shellErrors;
   expect(paused?.seen).toBe(false);
   await act(async () => hook.result.current.runShellErrorAction(paused!.id));
-  expect(h.openChat).toHaveBeenCalledWith({ level: "thread", channel: GROUP, thread: GROUP_CHAT });
+  expect(h.openChat).toHaveBeenCalledWith({ level: "channel", channel: GROUP, lane: "chat" });
   expect(hook.result.current.shellErrors).toEqual([{ ...paused, seen: true, read: true }]);
   expect(h.dismiss).not.toHaveBeenCalled();
 });

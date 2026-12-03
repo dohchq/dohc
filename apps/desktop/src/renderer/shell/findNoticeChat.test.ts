@@ -15,6 +15,14 @@ const group = {
   unreadCount: 0,
 };
 const otherGroup = { ...group, id: "group-2", name: "food", slug: "food" };
+const agentDm = {
+  ...group,
+  id: "agent-1",
+  name: "finance-guy",
+  slug: "finance-guy",
+  kind: "agent" as const,
+  agentId: "finance-guy",
+};
 const dm = {
   id: "dm-1",
   name: "sam@example.com",
@@ -77,6 +85,31 @@ describe("where a work link's message opens", () => {
     ]);
   });
 
+  it("carries focusThreadId only when a Group's chat lane holds multiple synced threads", async () => {
+    listChannelThreads.mockImplementation(
+      async ({ channelId, lane }: { channelId: string; lane: "chat" | "posts" }) => ({
+        threads:
+          lane === "chat"
+            ? [
+                record(`${channelId}-chat-old`, channelId),
+                record(`${channelId}-chat-new`, channelId),
+              ]
+            : [],
+      }),
+    );
+    await expect(
+      findNoticeChat("notes", { to: "chat", channel: "group-1", thread: "group-1-chat-new" }),
+    ).resolves.toEqual({
+      open: "chats",
+      nav: {
+        level: "channel",
+        channel: group,
+        lane: "chat",
+        focusThreadId: "group-1-chat-new",
+      },
+    });
+  });
+
   it("opens a post as its thread at the message", async () => {
     await expect(findNoticeChat("notes", linkTo("group-2-posts", "group-2"))).resolves.toEqual({
       open: "chats",
@@ -96,6 +129,53 @@ describe("where a work link's message opens", () => {
       focusMessageId: "m-1",
     });
     expect(listChannelThreads).not.toHaveBeenCalled();
+  });
+
+  it("opens an agent DM's chat thread at the end when no message is named, and a folded post at its opening message", async () => {
+    listChatChannels.mockResolvedValue({
+      channels: [agentDm],
+      fileThreads: [],
+    });
+    listChannelThreads.mockImplementation(
+      async ({ channelId, lane }: { channelId: string; lane: "chat" | "posts" }) => ({
+        threads: [
+          {
+            ...record(`${channelId}-${lane}`, channelId),
+            openingMessage: {
+              id: `${channelId}-${lane}-open`,
+              authorKind: "human" as const,
+              authorDisplayName: "Ice",
+              presentation: { group: "", hue: null, self: true },
+              createdAtMs: 0,
+              bodySnippet: "Hi",
+              reactions: [],
+            },
+          },
+        ],
+      }),
+    );
+
+    await expect(
+      findNoticeChat("notes", { to: "chat", channel: "agent-1", thread: "agent-1-chat" }),
+    ).resolves.toEqual({
+      open: "chats",
+      nav: { level: "channel", channel: agentDm, lane: "chat" },
+    });
+    await expect(
+      findNoticeChat("notes", { to: "chat", channel: "agent-1", thread: "agent-1-posts" }),
+    ).resolves.toEqual({
+      open: "chats",
+      nav: {
+        level: "channel",
+        channel: agentDm,
+        lane: "chat",
+        focusMessageId: "agent-1-posts-open",
+      },
+    });
+    await expect(findNoticeChat("notes", linkTo("agent-1-posts", "agent-1"))).resolves.toEqual({
+      open: "chats",
+      nav: { level: "channel", channel: agentDm, lane: "chat", focusMessageId: "m-1" },
+    });
   });
 
   it("finds nothing for a chat this workspace does not list, or a thread its Group does not hold", async () => {

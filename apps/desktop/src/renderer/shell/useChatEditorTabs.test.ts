@@ -558,6 +558,11 @@ describe("chat editor tabs", () => {
       result.current.open(agent);
       result.current.open(scoutThread);
     });
+    expect(result.current.get(chatEditorPath(scoutThread)).nav).toEqual({
+      level: "channel",
+      channel: scoutChat,
+      lane: "chat",
+    });
     expect(result.current.titles.get(chatEditorPath(agent))).toBe("Nova");
     expect(result.current.titles.get(chatEditorPath(scoutThread))).toBe("Scout");
     rerender({ agents: [AGENTS[0]!, { ...AGENTS[1]!, name: "Ranger" }] });

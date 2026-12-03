@@ -768,4 +768,74 @@ describe("ChatsView expand-to-tab", () => {
       (await screen.findByTestId("chats-group-lane-posts")).getAttribute("aria-selected"),
     ).toBe("true");
   });
+
+  it("names the parent Group on Post Back, hydrates missing Group type, and keeps Posts | Chat outside the heading", async () => {
+    const user = userEvent.setup();
+    const fullGroup = channel({ id: "channel-plan", name: "planning", type: "both" });
+    const stubGroup = { ...fullGroup, type: undefined };
+    bridgeMock.listChatChannels.mockResolvedValue({
+      channels: [fullGroup],
+      fileThreads: [],
+    });
+    bridgeMock.listChannelThreads.mockResolvedValue({
+      threads: [
+        thread({ id: "thread-plan", channelId: fullGroup.id, openingMessage: openingPreview() }),
+      ],
+      viewerAuthorId: "you@example.com",
+    });
+    bridgeMock.listChatMessages.mockResolvedValue({
+      messages: [message({ threadId: "thread-plan" })],
+    });
+
+    renderView(vi.fn(), vi.fn(), {
+      variant: "page",
+      initialNav: {
+        level: "thread",
+        channel: stubGroup,
+        thread: thread({ id: "thread-plan", channelId: fullGroup.id }),
+      },
+      editorTabPath: chatTabPath({ kind: "channel", id: fullGroup.id }),
+    });
+
+    await screen.findByTestId("chats-thread-view");
+    const back = screen.getByRole("button", { name: "Back to #planning" });
+    expect(back.textContent).toContain("#planning");
+    await user.click(back);
+
+    await screen.findByTestId("chats-channel-view");
+    const postsTab = screen.getByTestId("chats-group-lane-posts");
+    expect(postsTab.closest("h2")).toBeNull();
+    expect(postsTab.getAttribute("aria-selected")).toBe("true");
+  });
+
+  it("opens a seeded agent thread directly in Chat instead of Post view", async () => {
+    const agentGroup = channel({
+      id: "channel-agent",
+      name: "Nova",
+      kind: "agent",
+      agentId: "default",
+      type: "chat",
+    });
+    bridgeMock.listChatChannels.mockResolvedValue({
+      channels: [agentGroup],
+      fileThreads: [],
+    });
+    bridgeMock.listChannelThreads.mockResolvedValue({
+      threads: [],
+      viewerAuthorId: "you@example.com",
+    });
+
+    renderView(vi.fn(), vi.fn(), {
+      variant: "page",
+      initialNav: {
+        level: "thread",
+        channel: agentGroup,
+        thread: thread({ id: "thread-agent", channelId: agentGroup.id }),
+      },
+      editorTabPath: chatTabPath({ kind: "channel", id: agentGroup.id }),
+    });
+
+    await screen.findByTestId("chats-channel-view");
+    expect(screen.queryByTestId("chats-thread-view")).toBeNull();
+  });
 });

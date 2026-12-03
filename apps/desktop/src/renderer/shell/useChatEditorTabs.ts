@@ -6,6 +6,7 @@ import type { ChatUnreadRow } from "../../ipc/bridgeContract";
 import type { SettingsAgent } from "../workbench/agentChat";
 import { directStore, directPersonName } from "../workbench/directConversations";
 import {
+  canonicalChatsNav,
   chatEditorPath,
   chatEditorTitle,
   chatsNavigationLeavesConversation,
@@ -114,7 +115,8 @@ export function useChatEditorTabs(input: {
       revision: 0,
       generation: session.current.generation,
       restoreAttempted: false,
-      onNavChange(nav) {
+      onNavChange(rawNav) {
+        const nav = canonicalChatsNav(rawNav);
         if (store.current !== owner || owner.entries.get(path) !== entry || entry.nav === nav)
           return;
         entry.nav = nav;
@@ -133,7 +135,8 @@ export function useChatEditorTabs(input: {
     return entry;
   }, []);
   const open = useCallback(
-    (nav: ChatsNav): void => {
+    (rawNav: ChatsNav): void => {
+      const nav = canonicalChatsNav(rawNav);
       const path = chatEditorPath(nav);
       const entry = get(path);
       // A sidebar channel click focuses its tab, including its current thread.

@@ -139,13 +139,16 @@ export function ChatHeader(props: {
   label: string;
   testId: string;
   onBack?: () => void;
+  backLabel?: string;
   icon?: React.ReactNode;
+  afterTitle?: React.ReactNode;
   description?: React.ReactNode;
   trailing?: React.ReactNode;
   action?: React.ReactNode;
   // Right after the title, such as a Group's access mark.
   titleMark?: React.ReactNode;
 }) {
+  const backTitle = props.backLabel ? `Back to ${props.backLabel}` : "Back";
   return (
     <PanelHeader
       leading={
@@ -155,13 +158,25 @@ export function ChatHeader(props: {
               <button
                 type="button"
                 data-testid={`${props.testId}-back`}
-                aria-label="Back"
-                title="Back"
+                aria-label={backTitle}
+                title={backTitle}
                 onClick={props.onBack}
-                className="-ml-1 grid size-6 shrink-0 cursor-pointer place-items-center rounded-md text-muted hover:bg-hover hover:text-ink"
+                className={`-ml-1 shrink-0 cursor-pointer rounded-md text-muted hover:bg-hover hover:text-ink ${
+                  props.backLabel
+                    ? "-mr-1.5 inline-flex h-6 max-w-36 items-center gap-1 px-1.5 text-[12px] font-medium"
+                    : "grid size-6 place-items-center"
+                }`}
               >
-                <ArrowLeft size={14} aria-hidden />
+                <ArrowLeft size={14} aria-hidden className="shrink-0" />
+                {props.backLabel ? (
+                  <span className="min-w-0 truncate">{props.backLabel}</span>
+                ) : null}
               </button>
+            ) : null}
+            {props.onBack && props.backLabel ? (
+              <span aria-hidden className="shrink-0 text-[12px] text-subtle">
+                /
+              </span>
             ) : null}
             {props.icon}
           </>
@@ -173,12 +188,19 @@ export function ChatHeader(props: {
             <WorkLinkText text={props.label} interactive testId={`${props.testId}-title`} />
           </span>
           {props.titleMark}
-          {props.description ? (
-            <span className="min-w-0 flex-1 truncate text-[12px] font-normal text-muted">
-              {props.description}
-            </span>
-          ) : null}
         </span>
+      }
+      afterTitle={
+        props.afterTitle || props.description ? (
+          <>
+            {props.afterTitle}
+            {props.description ? (
+              <span className="min-w-0 flex-1 truncate text-[12px] font-normal text-muted">
+                {props.description}
+              </span>
+            ) : null}
+          </>
+        ) : undefined
       }
       actions={
         props.action || props.trailing ? (
@@ -244,6 +266,50 @@ export function DispatchAnnouncement(props: { testId: string; text: string }) {
     <span data-testid={props.testId} role="status" aria-live="polite" className="sr-only">
       {props.text}
     </span>
+  );
+}
+
+export function pausedDispatchWords(computer: boolean): string {
+  return computer ? "Agent replies paused on this computer" : "Agent replies paused";
+}
+
+export function PausedDispatchLine(props: {
+  testIdPrefix: string;
+  computer?: boolean;
+  locked: boolean;
+  resuming?: boolean;
+  inline?: boolean;
+  onResume: () => void;
+}) {
+  const computer = props.computer === true;
+  return (
+    <div
+      data-testid={`${props.testIdPrefix}-${props.inline ? "post-paused" : "dispatch-status"}`}
+      className={
+        props.inline
+          ? "mt-1 flex items-center gap-1.5 text-[12px] text-muted"
+          : "flex h-7 shrink-0 items-center justify-center gap-1 border-b border-line bg-panel-2/35 px-3 text-[12px] text-muted"
+      }
+    >
+      <span>{pausedDispatchWords(computer)}</span>
+      {props.locked ? (
+        <span className="text-muted">Read-only</span>
+      ) : (
+        <button
+          type="button"
+          data-testid={
+            props.inline
+              ? `${props.testIdPrefix}-resume-post`
+              : `${props.testIdPrefix}-resume-${computer ? "computer-" : ""}dispatch`
+          }
+          disabled={props.resuming}
+          onClick={props.onResume}
+          className="rounded px-1 text-muted underline decoration-line underline-offset-2 hover:text-ink disabled:cursor-default disabled:opacity-50"
+        >
+          Resume
+        </button>
+      )}
+    </div>
   );
 }
 

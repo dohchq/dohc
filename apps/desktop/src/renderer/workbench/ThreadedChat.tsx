@@ -69,6 +69,7 @@ export function ThreadedChat(props: {
   // Over the conversation: its header and any banners. A thread opened
   // beside it runs the full height next to them.
   header?: ReactNode;
+  banner?: ReactNode;
   // Under the messages, over the notice and composer, such as who's typing.
   belowList?: ReactNode;
   // One line over the composer when something is wrong, with its fix.
@@ -442,6 +443,7 @@ export function ThreadedChat(props: {
       {streamShown ? (
         <div className="flex min-h-0 min-w-0 flex-1 flex-col">
           {props.header}
+          {props.banner}
           <ChatMessageList
             testIdPrefix={prefix}
             messages={stream}
@@ -527,6 +529,7 @@ export function ThreadedChat(props: {
           listRef={threadListRef}
           flashMessageId={props.flashMessageId}
           working={working && workingRootId === openRootId ? working : null}
+          banner={streamShown ? undefined : props.banner}
           composer={
             props.replyNotice ?? (
               <MentionComposer

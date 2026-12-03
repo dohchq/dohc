@@ -2,6 +2,7 @@ import { useEffect, useRef } from "react";
 import { bridge } from "../bridge";
 import type { ChatDispatchNotice, ChatDispatchNoticesEvent } from "../../ipc/bridgeContract";
 import type { ChatsNav } from "../workbench/ChatsView";
+import { findNoticeChat } from "./findNoticeChat";
 import type { ShellErrorKind, useShellError } from "./useShellError";
 
 const kinds = {
@@ -38,7 +39,7 @@ export function useChatDispatchNotices(
   clearIdentity: ReturnType<typeof useShellError>["clearIdentity"],
   // Opens main's trust dialog, for a request Restricted Mode holds.
   trustWorkspace: () => void,
-  openChat: (nav: Extract<ChatsNav, { level: "thread" }>) => void,
+  openChat: (nav: ChatsNav) => void,
 ) {
   const currentWorkspace = useRef(workspaceId);
   currentWorkspace.current = workspaceId;
@@ -69,23 +70,16 @@ export function useChatDispatchNotices(
             });
         });
     };
-    const findThread = async (channelId: string, threadId: string, lane: "posts" | "chat") =>
-      (await bridge().listChannelThreads({ workspaceId, channelId, lane })).threads.find(
-        (entry) => entry.id === threadId,
-      );
-    // Opens the paused thread itself, where Resume is: a post, or a group's
-    // conversation as a thread.
     const openPaused = async (channelId: string, threadId: string) => {
       try {
-        const { channels } = await bridge().listChatChannels({ workspaceId });
-        const channel = channels.find((entry) => entry.id === channelId);
-        const thread = channel
-          ? ((await findThread(channelId, threadId, "posts")) ??
-            (await findThread(channelId, threadId, "chat")))
-          : undefined;
+        const place = await findNoticeChat(workspaceId, {
+          to: "chat",
+          channel: channelId,
+          thread: threadId,
+        });
         if (!isCurrent()) return;
-        if (!channel || !thread) throw new Error("The paused thread is gone.");
-        openChatRef.current({ level: "thread", channel, thread });
+        if (!place || place.open !== "chats") throw new Error("The paused thread is gone.");
+        openChatRef.current(place.nav);
       } catch (cause) {
         if (isCurrent())
           report({ message: "dohc could not open the paused thread. Find it in Chats.", cause });
