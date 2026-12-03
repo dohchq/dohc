@@ -2542,6 +2542,7 @@ function WorkspaceShell(props: {
         void openUnseenWhatsNew();
       },
       onError: (error) => {
+        heldCommands.current = [];
         restoredActiveFileSurface.current = null;
         setRestoredSurfaceCommit({
           selectionGeneration: workspaceSelectionGeneration,

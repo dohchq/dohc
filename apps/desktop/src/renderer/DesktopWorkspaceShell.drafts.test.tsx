@@ -314,6 +314,21 @@ describe("workspace switch admission", () => {
     expect(screen.getByTestId("activity-chats").getAttribute("aria-current")).toBeNull();
   });
 
+  it("forgets a command chosen under the cover when the saved layout read fails", async () => {
+    const stored = deferred<WorkspaceUiState | null>();
+    const bridge = makeBridge(stored.promise);
+    renderShell(bridge);
+    await screen.findByTestId("workspace-preparing");
+
+    act(() => bridge.emitMenuCommand("show-chats"));
+    await act(async () => {
+      stored.reject(new Error("EBUSY: resource busy or locked"));
+      await stored.promise.catch(() => undefined);
+    });
+    await waitFor(() => expect(screen.queryByTestId("workspace-preparing")).toBeNull());
+    expect(screen.getByTestId("activity-chats").getAttribute("aria-current")).toBeNull();
+  });
+
   describe("after the selection moves on", () => {
     // One mounted shell changes workspace, so only the admission gate can stop
     // an obsolete read. Each open waits for the test; GET answers with a tab

@@ -373,7 +373,7 @@ export function DesktopRoot() {
         (cause: unknown) => {
           if (committedRegistryRequest.current !== 0) return;
           showRegistryFailure(cause);
-          throw cause;
+          if (refusalCode(cause) !== REGISTRY_NEWER) throw cause;
         },
       ),
     [refreshWorkspaceRegistry, showRegistryFailure],

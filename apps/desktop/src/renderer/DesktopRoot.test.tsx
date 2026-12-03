@@ -994,6 +994,35 @@ describe("registry read failure", () => {
     expect(getWorkspaceRegistry).toHaveBeenCalledTimes(3);
   });
 
+  it("offers no Try again once a retry finds a list from a newer dohc", async () => {
+    const file = "C:dohcdohc-workspaces.json";
+    const newer = new RegistryReadError(
+      `Workspace registry version 2 is newer than supported (${file}).`,
+      file,
+      true,
+    );
+    const getWorkspaceRegistry = vi
+      .fn<() => Promise<{ workspaces: Workspace[] }>>()
+      .mockRejectedValueOnce(new Error("dohc could not read dohc-workspaces.json."))
+      .mockRejectedValue(
+        new Error(
+          `Error invoking remote method 'desktop:get-workspace-registry': ${String(ipcWireError(newer))}`,
+        ),
+      );
+    registryBridge(getWorkspaceRegistry);
+    render(<DesktopRoot />);
+
+    fireEvent.click(await screen.findByRole("button", { name: "Try again" }));
+    expect(
+      await screen.findByText(
+        "Your files are untouched. A newer version of dohc wrote this workspace list. Update dohc to open it.",
+      ),
+    ).toBeTruthy();
+    await act(async () => undefined);
+    expect(screen.queryByRole("button", { name: "Try again" })).toBeNull();
+    expect(screen.queryByTestId("workspace-shell-error")).toBeNull();
+  });
+
   it("keeps the opened list when a retry fails after another read succeeded", async () => {
     const retry = deferred<{ workspaces: Workspace[] }>();
     const getWorkspaceRegistry = vi
