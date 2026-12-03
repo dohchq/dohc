@@ -48,7 +48,7 @@ When you create a page or an app, give it one emoji that fits it. Explorer and H
 - **Page:** after `dohc_create_document`, call `dohc_set_record_fields` with `{ "recordPath": "<page>.md", "fields": { "icon": "🧭" } }`. It works on any page, not only Collection records. CLI: `dohc document set-fields <page>.md --field icon=🧭`. If you write the Markdown file yourself, start it with `---
 icon: 🧭
 ---`.
-- **App:** put `"icon": "🧭"` in the app folder's `dohc.json`, or create `{ "icon": "🧭" }` when it has none. Changing it never asks for the app to be approved again. Don't add `icon` to `app.publish.json`, which refuses unknown keys.
+- **App:** put `"icon": "🧭"` in the app folder's `dohc.json`, or create `{ "icon": "🧭" }` when it has none. Changing it doesn't ask for the app to be approved again unless its `app.publish.json` lists `dohc.json` among its inputs. Don't add `icon` to `app.publish.json`, which refuses unknown keys.
 - **Collection:** a Collection can't take an icon yet. Don't add `icon` to `collection.yaml` or `dataset.json`. The records in a document Collection are pages, so they can.
 
 ## Detailed references

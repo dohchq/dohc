@@ -33,11 +33,6 @@ import {
 import { lexesAsH1, opensWithH1 } from "./markdown/firstBlock";
 import { type OpenExternallyTarget, ReadOnlyPropertiesFlag } from "./fileInspectorUi";
 import { IconPicker } from "./IconPicker";
-import {
-  pendingPageIconRequest,
-  subscribePageIconRequests,
-  takePageIconRequest,
-} from "./pageIconRequest";
 
 // The frontmatter Y.Map field name shared with PropertiesPanel. Title + icon
 // are reserved keys the document system owns — this
@@ -192,8 +187,10 @@ export type PageIdentityProps = (
   autoFocus?: boolean;
   // The note's file, which a refused title or icon offers to open externally.
   file?: OpenExternallyTarget;
-  // Names this page to Explorer's Set icon… (see pageIconRequest).
-  iconRequestKey?: string;
+  // Explorer's Set icon… opened this page: show the picker once, then report
+  // the request consumed.
+  iconRequest?: number | undefined;
+  onIconRequestConsumed?: ((nonce: number) => void) | undefined;
 };
 
 // A title is one line, so pasted or dropped line breaks become spaces.
@@ -400,16 +397,13 @@ export function PageIdentity(props: PageIdentityProps) {
 
   // Explorer's Set icon… opened this page and asks for its picker. A page
   // dohc can't rewrite says so instead.
-  const iconRequestKey = props.iconRequestKey;
-  const iconRequested = useSyncExternalStore(
-    subscribePageIconRequests,
-    () => iconRequestKey !== undefined && pendingPageIconRequest() === iconRequestKey,
-  );
+  const { iconRequest, onIconRequestConsumed } = props;
   useEffect(() => {
-    if (!iconRequested || opening || !takePageIconRequest(iconRequestKey)) return;
+    if (iconRequest === undefined || opening) return;
+    onIconRequestConsumed?.(iconRequest);
     if (locked) setEditRefused(true);
     else if (!readOnly) setPickerOpen(true);
-  }, [iconRequested, iconRequestKey, opening, locked, readOnly]);
+  }, [iconRequest, onIconRequestConsumed, opening, locked, readOnly]);
 
   return (
     <div className="dohc-page-identity group" data-testid="page-identity">

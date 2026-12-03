@@ -101,7 +101,6 @@ import type { WorkspaceLinkTarget } from "./linkActivation";
 import { blockTargetForLine } from "./editor/intraBlock";
 import type { HeadingNavigationTarget } from "./editor/OutlinePanel";
 import { PageIdentity } from "./PageIdentity";
-import { pageIconRequestKey } from "./pageIconRequest";
 import { PROPERTIES_LINE, PROPERTIES_PANEL } from "./pageTopmatter";
 import { captureOrphanedDraft, useOrphanedDrafts } from "./orphanedDrafts";
 import type { WikilinkFile } from "./editor/wikilinkPlugin";
@@ -337,6 +336,9 @@ export function MarkdownView(props: {
   // A pending search-result jump for this path.
   scrollTarget?: ScrollTarget;
   headingTarget?: HeadingTarget;
+  // Explorer's Set icon…: the header shows its icon picker once.
+  iconRequest?: number | undefined;
+  onIconRequestConsumed?: ((nonce: number) => void) | undefined;
   onOpenPath?: (path: string, headingTarget?: HeadingTarget) => void;
   onSharePath?: (path: string) => void;
   onSaveStateChange?: (state: SaveState) => void;
@@ -1313,6 +1315,12 @@ export function MarkdownView(props: {
     if (displayDoc) return prepareArtifactSource(displayDoc);
   }, [displayDoc]);
   const [showSource, setShowSource] = useState(false);
+  // The picker opens in the page header, so Source gives way to the page
+  // first; the header takes the request only once it is shown.
+  useEffect(() => {
+    if (props.iconRequest !== undefined) setShowSource(false);
+  }, [props.iconRequest]);
+  const iconRequest = showSource ? undefined : props.iconRequest;
   const [sourceProjection, setSourceProjection] = useState<{
     documentKey: string;
     doc: Y.Doc;
@@ -2542,7 +2550,8 @@ export function MarkdownView(props: {
             <PageIdentity
               ydoc={displayDoc}
               filenameStem={filenameStem(props.path)}
-              iconRequestKey={pageIconRequestKey(props.workspaceId, props.path)}
+              iconRequest={iconRequest}
+              onIconRequestConsumed={props.onIconRequestConsumed}
               readOnly={readOnly}
               file={noteFile}
               onEnterBody={() => wysiwygRef.current?.focus("start")}
@@ -2765,7 +2774,8 @@ export function MarkdownView(props: {
               body={draft}
               onChange={onPropertiesDraft}
               filenameStem={filenameStem(props.path)}
-              iconRequestKey={pageIconRequestKey(props.workspaceId, props.path)}
+              iconRequest={iconRequest}
+              onIconRequestConsumed={props.onIconRequestConsumed}
               readOnly
               opening={opening}
               file={noteFile}
@@ -2809,7 +2819,8 @@ export function MarkdownView(props: {
               body={draft}
               onChange={onPropertiesDraft}
               filenameStem={filenameStem(props.path)}
-              iconRequestKey={pageIconRequestKey(props.workspaceId, props.path)}
+              iconRequest={iconRequest}
+              onIconRequestConsumed={props.onIconRequestConsumed}
               readOnly={readOnly}
               file={noteFile}
               onEnterBody={() => wysiwygRef.current?.focus("start")}
@@ -2895,7 +2906,8 @@ export function MarkdownView(props: {
               body={draft}
               onChange={onPropertiesDraft}
               filenameStem={filenameStem(props.path)}
-              iconRequestKey={pageIconRequestKey(props.workspaceId, props.path)}
+              iconRequest={iconRequest}
+              onIconRequestConsumed={props.onIconRequestConsumed}
               readOnly={readOnly}
               opening={opening}
               file={noteFile}

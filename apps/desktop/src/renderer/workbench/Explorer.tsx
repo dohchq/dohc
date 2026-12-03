@@ -31,9 +31,8 @@ import {
   useNotVersionedMark,
 } from "./notVersionedMarks";
 import { basenameOf, dirnameOf } from "../path";
-import { appConfigPath, writeAppIcon } from "../appIcon";
+import { writeAppIcon } from "../appIcon";
 import { IconPicker } from "../IconPicker";
-import { pageIconRequestKey, requestPageIcon } from "../pageIconRequest";
 import {
   ChevronsUp,
   ChevronRight,
@@ -185,6 +184,9 @@ export interface ExplorerProps {
   revealPaths?: readonly string[] | null;
   onRevealed?: () => void;
   onOpenFile: (path: string) => void;
+  // Opens a page with its header's icon picker showing; without it, Set
+  // icon… opens the page.
+  onSetPageIcon?: (path: string) => void;
   onActivateTab: (groupId: string, path: string) => void;
   onCloseTab: (groupId: string, path: string) => void;
   onCloseAllTabs: () => void;
@@ -714,6 +716,8 @@ type OpenMenu = {
   at: { x: number; y: number };
   keyboard: boolean;
   entries: ExplorerMenuEntry[];
+  // What had focus when the menu opened: a Files or Home row.
+  origin: HTMLElement | null;
 };
 
 // The keys the tree itself answers, shown beside the rows that run the same action.
@@ -1032,8 +1036,6 @@ export const Explorer = memo(function Explorer(props: ExplorerProps) {
     for (const file of projected.files) map.set(file.path, file);
     return map;
   }, [projected.files]);
-  const fileByPathRef = useRef(fileByPath);
-  fileByPathRef.current = fileByPath;
 
   const expandedSet = useMemo(() => new Set(props.expandedFolders), [props.expandedFolders]);
 
@@ -1996,18 +1998,14 @@ export const Explorer = memo(function Explorer(props: ExplorerProps) {
     workspaceId: string;
     path: string;
     at: OpenMenu["at"];
+    origin: HTMLElement | null;
   } | null>(null);
   const closeIconPicker = useCallback(() => setIconPicker(null), []);
   const saveAppIcon = useCallback(
     (root: string, icon: string | undefined) => {
       setIconPicker(null);
       const save = () =>
-        writeAppIcon({
-          workspaceId,
-          root,
-          icon,
-          configExists: fileByPathRef.current.has(appConfigPath(root)),
-        }).catch((cause: unknown) =>
+        writeAppIcon({ workspaceId, root, icon }).catch((cause: unknown) =>
           onError(ipcErrorMessage(cause, "dohc could not save the icon."), cause, save),
         );
       void save();
@@ -2029,6 +2027,7 @@ export const Explorer = memo(function Explorer(props: ExplorerProps) {
       const pinnedRow = many ? many.every(isPinned) : path !== undefined && isPinned(path);
       const mode = modeRef.current;
       const request = menuRequests.next();
+      const origin = document.activeElement instanceof HTMLElement ? document.activeElement : null;
       // Escape or a press anywhere before main answers retires this open, as
       // either would close the menu once drawn.
       const waiting = new AbortController();
@@ -2072,6 +2071,7 @@ export const Explorer = memo(function Explorer(props: ExplorerProps) {
               at,
               keyboard,
               entries,
+              origin,
             });
           },
           (cause) => {
@@ -2096,6 +2096,7 @@ export const Explorer = memo(function Explorer(props: ExplorerProps) {
       many: string[] | undefined,
       command: ExplorerMenuCommand,
       at: OpenMenu["at"],
+      origin: HTMLElement | null,
     ) => {
       const targetDir =
         kind === "root" ? "" : kind === "folder" ? (path ?? "") : dirnameOf(path ?? "");
@@ -2115,10 +2116,8 @@ export const Explorer = memo(function Explorer(props: ExplorerProps) {
         case "set-icon":
           if (!path) break;
           // A page sets its icon in its own header; an app in a picker here.
-          if (kind === "file") {
-            requestPageIcon(pageIconRequestKey(workspaceId, path));
-            onOpenFile(path);
-          } else setIconPicker({ workspaceId, path, at });
+          if (kind === "file") (props.onSetPageIcon ?? onOpenFile)(path);
+          else setIconPicker({ workspaceId, path, at, origin });
           break;
         case "delete":
           if (path) requestDelete(many ?? [path]);
@@ -2165,6 +2164,7 @@ export const Explorer = memo(function Explorer(props: ExplorerProps) {
       props.onUnmountShare,
       props.onNewCollection,
       props.onNewPage,
+      props.onSetPageIcon,
     ],
   );
 
@@ -3142,7 +3142,7 @@ export const Explorer = memo(function Explorer(props: ExplorerProps) {
             if (!open) closeMenu();
           }}
           items={explorerMenuItems(menu.entries, (id) =>
-            runMenuCommand(menu.kind, menu.path, menu.many, id, menu.at),
+            runMenuCommand(menu.kind, menu.path, menu.many, id, menu.at, menu.origin),
           )}
           width={EXPLORER_MENU_WIDTH}
           menuTestId="explorer-menu"
@@ -3160,7 +3160,11 @@ export const Explorer = memo(function Explorer(props: ExplorerProps) {
               onChoose={(icon) => saveAppIcon(iconPicker.path, icon)}
               onRemove={() => saveAppIcon(iconPicker.path, undefined)}
               onClose={closeIconPicker}
-              returnFocus={() => rowRefs.current.get(iconPicker.path)}
+              returnFocus={() =>
+                iconPicker.origin?.isConnected
+                  ? iconPicker.origin
+                  : rowRefs.current.get(iconPicker.path)
+              }
             />,
             document.body,
           )

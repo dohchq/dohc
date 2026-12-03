@@ -40,6 +40,8 @@ function searchIconChoices(query: string): readonly string[] {
 // A small curated palette — enough for the common cases (docs, projects,
 // status, life) without shipping a multi-thousand-emoji database. Anything
 // outside the grid can be pasted into the free-text field below it.
+const ICON_MAX_LENGTH = 64;
+
 const EMOJI_CHOICES = [
   "📄",
   "📝",
@@ -173,9 +175,11 @@ export function IconPicker(props: {
   }, [onClose]);
 
   const iconChoices = useMemo(() => searchIconChoices(emojiInput), [emojiInput]);
+  // Explorer reads an icon only up to this length, so a longer one would be
+  // saved and never shown.
   const choose = (next: string) => {
     const trimmed = next.trim();
-    if (trimmed) props.onChoose(trimmed);
+    if (trimmed && trimmed.length <= ICON_MAX_LENGTH) props.onChoose(trimmed);
   };
 
   return (
