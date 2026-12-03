@@ -1137,4 +1137,124 @@ describe("guest memory", () => {
       }
     });
   });
+
+  it("matches cold memory behavior when a warmed source allocates large top-level buffers", async () => {
+    await withDatabase(async (db) => {
+      const persistent = { persistentConnection: true };
+      const largeInputJson = JSON.stringify(Array.from({ length: 8000 }, () => ({ x: 0 })));
+      // Retained 18 MiB top-level buffer (exceeds sourceSnap delta cap -> skipped).
+      const retainedSource = `
+        let available = true, held;
+        try { held = new ArrayBuffer(18 << 20); } catch { available = false; }
+        globalThis.operations = { run(_ctx, input) { return [available, input ? input.length : 0]; } };
+      `;
+      expect(
+        (await evaluate(db, request("", { source: retainedSource, inputJson: "null" }), persistent))
+          .resultJson,
+      ).toBe("[true,0]");
+      expect(
+        (await evaluate(db, request("", { source: retainedSource, inputJson: "null" }), persistent))
+          .resultJson,
+      ).toBe("[true,0]");
+      expect(
+        (
+          await evaluate(
+            db,
+            request("", { source: retainedSource, inputJson: largeInputJson }),
+            persistent,
+          )
+        ).resultJson,
+      ).toBe("[false,8000]");
+
+      // Unretained 18 MiB top-level buffer (freed after top-level check) must also match cold behavior.
+      const unretainedSource = `
+        let available = true;
+        try { new ArrayBuffer(18 << 20); } catch { available = false; }
+        globalThis.operations = { run(_ctx, input) { return [available, input ? input.length : 0]; } };
+      `;
+      expect(
+        (
+          await evaluate(
+            db,
+            request("", { source: unretainedSource, inputJson: "null" }),
+            persistent,
+          )
+        ).resultJson,
+      ).toBe("[true,0]");
+      expect(
+        (
+          await evaluate(
+            db,
+            request("", { source: unretainedSource, inputJson: largeInputJson }),
+            persistent,
+          )
+        ).resultJson,
+      ).toBe("[false,8000]");
+
+      // Smaller retained top-level buffer (cached in sourceSnap) falls back to cold order on large input OOM.
+      const mediumSource = `
+        let available = true, held;
+        try { held = new ArrayBuffer(1800 << 10); } catch { available = false; }
+        globalThis.operations = { run(_ctx, input) { return [available, input ? input.length : 0]; } };
+      `;
+      const mem16 = { ...DEFAULT_LIMITS, memoryBytes: 16 << 20 };
+      const tightInputJson = JSON.stringify(Array.from({ length: 41000 }, () => ({ x: 0 })));
+      const coldResult = (
+        await evaluate(
+          db,
+          request("", { source: mediumSource, inputJson: tightInputJson, limits: mem16 }),
+        )
+      ).resultJson;
+      expect(coldResult).toBe("[false,41000]");
+      expect(
+        (
+          await evaluate(
+            db,
+            request("", { source: mediumSource, inputJson: "null", limits: mem16 }),
+            persistent,
+          )
+        ).resultJson,
+      ).toBe("[true,0]");
+      expect(
+        (
+          await evaluate(
+            db,
+            request("", { source: mediumSource, inputJson: tightInputJson, limits: mem16 }),
+            persistent,
+          )
+        ).resultJson,
+      ).toBe("[false,41000]");
+    });
+  });
+
+  it("keeps native Math.random throughput within the default time limit in persistent and one-shot modes", async () => {
+    await withDatabase(async (db) => {
+      const benchSource = `
+        globalThis.operations = {
+          run() {
+            let count = 0;
+            for (let i = 0; i < 3000000; i++) if (Math.random() < 0.5) count++;
+            return count;
+          },
+        };
+      `;
+      const oneShot = Number((await evaluate(db, request("", { source: benchSource }))).resultJson);
+      expect(oneShot).toBeGreaterThan(1_400_000);
+      expect(oneShot).toBeLessThan(1_600_000);
+      // Warm into sourceSnap, then verify a warmed call completes well inside the 1-second limit and gives a distinct draw.
+      const firstPersistent = Number(
+        (await evaluate(db, request("", { source: benchSource }), { persistentConnection: true }))
+          .resultJson,
+      );
+      const secondPersistent = Number(
+        (await evaluate(db, request("", { source: benchSource }), { persistentConnection: true }))
+          .resultJson,
+      );
+      expect(firstPersistent).toBeGreaterThan(1_400_000);
+      expect(firstPersistent).toBeLessThan(1_600_000);
+      expect(secondPersistent).toBeGreaterThan(1_400_000);
+      expect(secondPersistent).toBeLessThan(1_600_000);
+      expect(secondPersistent).not.toBe(firstPersistent);
+    });
+  });
 });
