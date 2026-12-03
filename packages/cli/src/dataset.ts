@@ -399,6 +399,29 @@ export const DatasetDeletePreview = DatasetLifecyclePage.extend({
   irreversible: z.literal(true),
 }).strict();
 export type DatasetDeletePreview = z.infer<typeof DatasetDeletePreview>;
+export const DatasetTracePage = z
+  .object({
+    entries: z
+      .array(
+        z
+          .object({
+            atMs: z.number().int().nonnegative(),
+            operation: z.string().min(1).max(128),
+            durationMs: z.number().int().nonnegative(),
+            statementCount: z.number().int().nonnegative(),
+            rowsRead: z.number().int().nonnegative(),
+            changesetBytes: z.number().int().nonnegative(),
+            callerKind: z.string().min(1).max(64),
+            revision: z.number().int().nonnegative().nullable(),
+            status: z.enum(["ok", "refused", "error"]),
+            refusalCode: z.string().max(128).nullable(),
+          })
+          .strict(),
+      )
+      .max(200),
+    limit: z.number().int().min(1).max(200),
+  })
+  .strict();
 export const DatasetDeleted = z.object({ deleted: z.literal(true), datasetId: identity }).strict();
 export type DatasetDeleted = z.infer<typeof DatasetDeleted>;
 export type DatasetLifecyclePage = z.infer<typeof DatasetLifecyclePage>;
@@ -1044,30 +1067,7 @@ export const DatasetResult = z.discriminatedUnion("kind", [
       copy: DatasetCopyStatus.optional(),
     })
     .strict(),
-  z
-    .object({
-      kind: z.literal("trace"),
-      entries: z
-        .array(
-          z
-            .object({
-              atMs: z.number().int().nonnegative(),
-              operation: z.string().min(1).max(128),
-              durationMs: z.number().int().nonnegative(),
-              statementCount: z.number().int().nonnegative(),
-              rowsRead: z.number().int().nonnegative(),
-              changesetBytes: z.number().int().nonnegative(),
-              callerKind: z.string().min(1).max(64),
-              revision: z.number().int().nonnegative().nullable(),
-              status: z.enum(["ok", "refused", "error"]),
-              refusalCode: z.string().max(128).nullable(),
-            })
-            .strict(),
-        )
-        .max(200),
-      limit: z.number().int().min(1).max(200),
-    })
-    .strict(),
+  DatasetTracePage.extend({ kind: z.literal("trace") }).strict(),
   z
     .object({
       kind: z.literal("description"),

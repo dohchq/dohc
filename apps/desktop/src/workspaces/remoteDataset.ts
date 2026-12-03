@@ -8,6 +8,7 @@ import {
   DatasetHistoryPage,
   DatasetHistoryRevision,
   DatasetLifecyclePage,
+  DatasetTracePage,
   DatasetLifecycleState,
   DatasetPendingAttemptsPage,
   DatasetMigrationCandidate,
@@ -305,6 +306,10 @@ export function createRemoteDatasetData(input: {
       return DatasetLifecyclePage.parse(
         await request(`${path(value.datasetId)}/lifecycle${query.size ? `?${query}` : ""}`),
       );
+    },
+    async trace(value) {
+      const query = value.limit === undefined ? "" : `?limit=${value.limit}`;
+      return DatasetTracePage.parse(await request(`${path(value.datasetId)}/trace${query}`));
     },
     async deletionStatus(value) {
       if (input.shareId !== undefined)

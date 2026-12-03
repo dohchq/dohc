@@ -867,6 +867,23 @@ it("runs read-only SQL, EXPLAIN, and records traces on the synced owner copy", a
       status: "ok",
       callerKind: "owner",
     });
+
+    remote.trace = (input) => Promise.resolve(host.trace(actor, { workspaceId: "w", ...input }));
+    await host
+      .invoke(actor, {
+        ...pinned,
+        operationId: id(5),
+        input: {},
+        idempotencyKey: "on-the-server",
+        access: { kind: "data" },
+      })
+      .catch(() => {});
+    const merged = await data.trace!({ datasetId: id(1), limit: 10 });
+    expect(merged.entries.map((entry) => `${entry.operation} ${entry.status}`).sort()).toEqual([
+      "add error",
+      "add ok",
+      "list ok",
+    ]);
   } finally {
     await copy.close();
     await host.close();

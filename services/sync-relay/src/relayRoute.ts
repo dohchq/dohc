@@ -437,6 +437,7 @@ export function parseRoute(request: Pick<Request, "url">): SyncRelayRoute {
         "delete-preview",
         "delete",
         "deletion-status",
+        "trace",
       ].includes(parts[4]!)
     )
       return {
