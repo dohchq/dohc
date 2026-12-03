@@ -55,6 +55,10 @@ export function createExplorerMenuIpc<
           canShare: shareView === null && !isMountPath && input.kind !== "root",
           shareView,
           ...(memberRole ? { memberRole } : {}),
+          iconable:
+            input.kind === "file"
+              ? !!input.path && /\.(md|markdown)$/i.test(input.path)
+              : input.kind === "folder" && input.object === "app",
         },
         platform,
       );

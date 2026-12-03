@@ -289,6 +289,8 @@ type FileInspectorProps = {
   // target this stays in the rich editor and lands on the rendered heading.
   headingTarget?: HeadingTarget;
   onScrollConsumed?: (nonce: number) => void;
+  iconRequest?: number | undefined;
+  onIconRequestConsumed?: (nonce: number) => void;
   // Editor save-state seam for the tab strip's dirty indicator. Editable
   // source/table/document views all report through the same small contract.
   onSaveStateChange?: (state: SaveState) => void;
@@ -992,6 +994,8 @@ export const FileInspector = memo(function FileInspector(props: FileInspectorPro
             truncatedNotice={truncatedNotice}
             scrollTarget={props.scrollTarget}
             headingTarget={props.headingTarget}
+            iconRequest={props.iconRequest}
+            onIconRequestConsumed={props.onIconRequestConsumed}
             onOpenPath={props.onOpenPath}
             onSharePath={props.onSharePath}
             onSaveStateChange={props.onSaveStateChange}

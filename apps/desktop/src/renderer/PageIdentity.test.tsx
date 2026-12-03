@@ -437,6 +437,34 @@ describe("PageIdentity", () => {
       expect(document.activeElement).toBe(screen.getByTestId("page-icon"));
     });
 
+    it("opens the picker once for Explorer's Set icon… after the page opens, and refuses an icon too long to show", async () => {
+      const consumed = vi.fn();
+      const onChange = vi.fn();
+      const page = (opening: boolean) => (
+        <PageIdentity
+          body={"# Body\n"}
+          onChange={onChange}
+          filenameStem="note"
+          opening={opening}
+          iconRequest={7}
+          onIconRequestConsumed={consumed}
+        />
+      );
+      const view = render(page(true));
+      expect(screen.queryByTestId("page-icon-picker")).toBeNull();
+      expect(consumed).not.toHaveBeenCalled();
+
+      view.rerender(page(false));
+      expect(screen.getByTestId("page-icon-picker")).toBeTruthy();
+      expect(consumed).toHaveBeenCalledExactlyOnceWith(7);
+
+      const input = screen.getByTestId("page-icon-input");
+      fireEvent.change(input, { target: { value: "🚀".repeat(33) } });
+      fireEvent.keyDown(input, { key: "Enter" });
+      expect(screen.getByTestId("page-icon-picker")).toBeTruthy();
+      expect(onChange).not.toHaveBeenCalled();
+    });
+
     it("sets an icon from the picker inside a shadow root, and closes on a press outside it", async () => {
       const host = document.body.appendChild(document.createElement("div"));
       const container = host

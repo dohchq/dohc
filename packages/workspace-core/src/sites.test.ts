@@ -548,6 +548,27 @@ describe("parseDohcSiteConfig", () => {
     ]);
   });
 
+  it("reads an app's icon, and flags one that is not a short string", () => {
+    expect(parseDohcSiteConfig(JSON.stringify({ icon: " 🎟️ " }))).toEqual({
+      config: { icon: "🎟️" },
+      diagnostics: [],
+      declaredType: undefined,
+    });
+    for (const icon of ["", 7, "x".repeat(65)]) {
+      const parsed = parseDohcSiteConfig(JSON.stringify({ icon }));
+      expect(parsed.config).toEqual({});
+      expect(parsed.diagnostics.map((d) => d.code)).toEqual(["invalid-icon"]);
+    }
+  });
+
+  it("carries the icon onto the discovered app", () => {
+    const [site] = discoverSites([
+      { path: "signups/index.html", body: "<!doctype html>" },
+      { path: "signups/dohc.json", body: JSON.stringify({ icon: "🎟️" }) },
+    ]);
+    expect(site).toMatchObject({ root: "signups", icon: "🎟️" });
+  });
+
   it("truncates a title over the 200-character contract limit and carries a diagnostic", () => {
     const longTitle = "x".repeat(250);
     const parsed = parseDohcSiteConfig(

@@ -336,6 +336,8 @@ export function MarkdownView(props: {
   // A pending search-result jump for this path.
   scrollTarget?: ScrollTarget;
   headingTarget?: HeadingTarget;
+  iconRequest?: number | undefined;
+  onIconRequestConsumed?: ((nonce: number) => void) | undefined;
   onOpenPath?: (path: string, headingTarget?: HeadingTarget) => void;
   onSharePath?: (path: string) => void;
   onSaveStateChange?: (state: SaveState) => void;
@@ -1762,23 +1764,41 @@ export function MarkdownView(props: {
       return;
     }
     if (surfaceMode === "source") {
-      // Leaving editable source with an autosave still pending: flush the raw
-      // draft first (header-toggle parity). Switching mode re-points
-      // serializeDraftRef at the Tiptap parse, which is lossy for constructs
-      // the editor doesn't model (e.g. HTML comments) — the late timer would
-      // otherwise overwrite the file with that parse instead of the typed
-      // source.
-      if (saveTimer.current) {
-        clearTimeout(saveTimer.current);
-        void saveNow();
-      }
-      switchMode(readOnly ? "read" : "wysiwyg");
+      leaveEditableSource(readOnly ? "read" : "wysiwyg");
       return;
     }
     switchMode("source");
   }
+  function leaveEditableSource(next: "read" | "wysiwyg") {
+    // Leaving editable source with an autosave still pending: flush the raw
+    // draft first (header-toggle parity). Switching mode re-points
+    // serializeDraftRef at the Tiptap parse, which is lossy for constructs
+    // the editor doesn't model (e.g. HTML comments) — the late timer would
+    // otherwise overwrite the file with that parse instead of the typed
+    // source.
+    if (saveTimer.current) {
+      clearTimeout(saveTimer.current);
+      void saveNow();
+    }
+    switchMode(next);
+  }
   const toggleSourceViewRef = useRef(toggleSourceView);
   toggleSourceViewRef.current = toggleSourceView;
+  const leaveEditableSourceRef = useRef(leaveEditableSource);
+  leaveEditableSourceRef.current = leaveEditableSource;
+  const sourceShown = engineMode ? showSource : surfaceMode === "source";
+  const iconRequest = sourceShown ? undefined : props.iconRequest;
+  const sourceShownRef = useRef(sourceShown);
+  sourceShownRef.current = sourceShown;
+  useEffect(() => {
+    if (props.iconRequest === undefined || !sourceShownRef.current) return;
+    if (engineModeRef.current) {
+      setShowSource(false);
+      return;
+    }
+    const large = exceedsUtf8Bytes(latestDraft.current, WYSIWYG_MARKDOWN_THRESHOLD_BYTES);
+    leaveEditableSourceRef.current(readOnlyRef.current || large ? "read" : "wysiwyg");
+  }, [props.iconRequest]);
   const { registerSourceToggle } = props;
   useEffect(() => {
     if (!registerSourceToggle) return;
@@ -2541,6 +2561,8 @@ export function MarkdownView(props: {
             <PageIdentity
               ydoc={displayDoc}
               filenameStem={filenameStem(props.path)}
+              iconRequest={iconRequest}
+              onIconRequestConsumed={props.onIconRequestConsumed}
               readOnly={readOnly}
               file={noteFile}
               onEnterBody={() => wysiwygRef.current?.focus("start")}
@@ -2763,6 +2785,8 @@ export function MarkdownView(props: {
               body={draft}
               onChange={onPropertiesDraft}
               filenameStem={filenameStem(props.path)}
+              iconRequest={iconRequest}
+              onIconRequestConsumed={props.onIconRequestConsumed}
               readOnly
               opening={opening}
               file={noteFile}
@@ -2806,6 +2830,8 @@ export function MarkdownView(props: {
               body={draft}
               onChange={onPropertiesDraft}
               filenameStem={filenameStem(props.path)}
+              iconRequest={iconRequest}
+              onIconRequestConsumed={props.onIconRequestConsumed}
               readOnly={readOnly}
               file={noteFile}
               onEnterBody={() => wysiwygRef.current?.focus("start")}
@@ -2891,6 +2917,8 @@ export function MarkdownView(props: {
               body={draft}
               onChange={onPropertiesDraft}
               filenameStem={filenameStem(props.path)}
+              iconRequest={iconRequest}
+              onIconRequestConsumed={props.onIconRequestConsumed}
               readOnly={readOnly}
               opening={opening}
               file={noteFile}

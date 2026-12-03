@@ -201,6 +201,34 @@ Typed in source.
     expect(bridge.openEngineYDocSession).toHaveBeenCalledTimes(1);
   }, 30_000);
 
+  it("leaves editable source for its read view, not the rich editor, to show the header's picker for Explorer's Set icon…", async () => {
+    const clear = `# Notes
+
+${FILLER}
+`;
+    const bridge = bridgeFor(clear, "no-record");
+    const view = render(<FileInspector workspaceId="ws-1" path="a.md" />);
+
+    await waitFor(() => expect(bridge.openEngineYDocSession).toHaveBeenCalledTimes(1));
+    await answerChecks();
+    fireEvent.click(await findEnabledMarkdownEditToggle());
+    await findSourceEditor();
+    expect(screen.queryByTestId("page-icon-picker")).toBeNull();
+
+    const consumed = vi.fn();
+    view.rerender(
+      <FileInspector
+        workspaceId="ws-1"
+        path="a.md"
+        iconRequest={3}
+        onIconRequestConsumed={consumed}
+      />,
+    );
+    await waitFor(() => expect(screen.getByTestId("page-icon-picker")).toBeTruthy());
+    expect(consumed).toHaveBeenCalledExactlyOnceWith(3);
+    expect(screen.queryByTestId("markdown-editor")).toBeNull();
+  }, 30_000);
+
   it("with an engine record turns editable once a clear check answers", async () => {
     const clear = `# Notes\n\n${FILLER}\n`;
     const bridge = bridgeFor(clear, "record");

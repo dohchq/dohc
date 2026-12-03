@@ -2182,6 +2182,12 @@ function WorkspaceShell(props: {
     path: string;
     target: HeadingTarget;
   } | null>(null);
+  const [iconRequest, setIconRequest] = useState<{
+    workspaceId: string;
+    groupId: string;
+    path: string;
+    nonce: number;
+  } | null>(null);
   const fileOpenRequests = useRef({
     workspaceId,
     sequenceByGroup: new Map<string, number>(),
@@ -2198,6 +2204,7 @@ function WorkspaceShell(props: {
     requests.sequenceByGroup.set(groupId, sequence);
     setHeadingTarget((current) => (current?.groupId === groupId ? null : current));
     setSearchScrollTarget((current) => (current?.groupId === groupId ? null : current));
+    setIconRequest((current) => (current?.groupId === groupId ? null : current));
     return sequence;
   }, []);
   const invalidateDeferredFileOpenForGroupChange = useCallback(
@@ -2239,6 +2246,9 @@ function WorkspaceShell(props: {
   const scrollNonce = useRef(0);
   const consumeSearchScrollTarget = useCallback((nonce: number) => {
     setSearchScrollTarget((current) => (current?.nonce === nonce ? null : current));
+  }, []);
+  const consumeIconRequest = useCallback((nonce: number) => {
+    setIconRequest((current) => (current?.nonce === nonce ? null : current));
   }, []);
 
   // Restore per-workspace workbench state from .dohc/local/ui-state.json. The shell
@@ -3008,6 +3018,13 @@ function WorkspaceShell(props: {
       for (const app of listed.apps) folders.add(app.root);
     return folders;
   }, [folderApps, workspaceApps.state, workspaceId]);
+  const folderIcons = useMemo(() => {
+    const icons = new Map<string, string>();
+    const listed = workspaceApps.state;
+    if (listed.status === "ready" && listed.workspaceId === workspaceId)
+      for (const app of listed.apps) if (app.icon) icons.set(app.root, app.icon);
+    return icons;
+  }, [workspaceApps.state, workspaceId]);
   // The app folder of each entry file, so a file view shows Run.
   const appEntries = useMemo(() => {
     const entries = new Map<string, string>();
@@ -4419,6 +4436,18 @@ function WorkspaceShell(props: {
       showTabLimitError,
       workspaceId,
     ],
+  );
+  const openFileToSetIcon = useCallback(
+    (path: string) => {
+      openFile(path);
+      setIconRequest({
+        workspaceId,
+        groupId: wbRef.current.activeEditorGroup,
+        path,
+        nonce: Date.now(),
+      });
+    },
+    [openFile, workspaceId],
   );
   // Set here, not in render, so a file open that lands before this runs still
   // waits behind the held ones.
@@ -8370,6 +8399,7 @@ function WorkspaceShell(props: {
           revealPaths={explorerReveal?.workspaceId === workspaceId ? explorerReveal.paths : null}
           onRevealed={clearExplorerReveal}
           onOpenFile={openFile}
+          onSetPageIcon={openFileToSetIcon}
           onActivateTab={activateEditorTab}
           onCloseTab={closeFileTab}
           onCloseAllTabs={closeAllTabs}
@@ -8380,6 +8410,7 @@ function WorkspaceShell(props: {
           collectionFolders={collectionFolders}
           unclaimedDatasetFolders={unclaimedDatasetFolders}
           appFolders={appFolders}
+          folderIcons={folderIcons}
           onOpenCollection={openCollectionTab}
           apps={explorerApps}
           dataCollections={dataCollections}
@@ -10061,6 +10092,15 @@ function WorkspaceShell(props: {
                                           : undefined
                                       }
                                       onScrollConsumed={consumeSearchScrollTarget}
+                                      iconRequest={
+                                        !recordBody &&
+                                        iconRequest?.workspaceId === workspaceId &&
+                                        iconRequest.groupId === editorGroup.id &&
+                                        iconRequest.path === path
+                                          ? iconRequest.nonce
+                                          : undefined
+                                      }
+                                      onIconRequestConsumed={consumeIconRequest}
                                       onSaveStateChange={callbacks.onSaveStateChange}
                                       // A document in an Edit share view that turns read-only may
                                       // mean the owner ended access. The refresh asks the relay, and

@@ -41,6 +41,16 @@ The desktop MCP server registers over 75 tools, most of them for sync recovery, 
 - **Transactional Collection (`dataset.json` + SQLite + operations)**: Best for structured records, multi-table relations, capacity or business rules, public forms, and dynamic apps. Apps bind to approved operations on these Collections; apps have no separate private database.
 - **Visible SQLite file (`dohc_import_data` + `dohc_query_database`)**: Best for quick one-off CSV/JSON imports and read-only `SELECT` analysis.
 
+## Give each page and app an icon
+
+When you create a page or an app, give it one emoji that fits it. Explorer and Home show it in place of the generic glyph, so people can find work at a glance.
+
+- **Page:** after `dohc_create_document`, call `dohc_set_record_fields` with `{ "recordPath": "<page>.md", "fields": { "icon": "🧭" } }`. It works on any page, not only Collection records. CLI: `dohc document set-fields <page>.md --field icon=🧭`. If you write the Markdown file yourself, start it with `---
+icon: 🧭
+---`.
+- **App:** put `"icon": "🧭"` in the app folder's `dohc.json`, or create `{ "icon": "🧭" }` when it has none. Changing it doesn't ask for the app to be approved again unless its `app.publish.json` lists `dohc.json` among its inputs. Don't add `icon` to `app.publish.json`, which refuses unknown keys.
+- **Collection:** a Collection can't take an icon yet. Don't add `icon` to `collection.yaml` or `dataset.json`. The records in a document Collection are pages, so they can.
+
 ## Detailed references
 
 Read the matching reference before authoring schemas, apps, or automations:

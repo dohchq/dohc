@@ -777,6 +777,7 @@ describe("Explorer Home", () => {
       kind: "folder",
       surface: "home-object",
       pinned: true,
+      object: "app",
     });
     await screen.findByRole("menu", { name: "trip" });
   });
@@ -1462,6 +1463,7 @@ describe("selecting several rows in Home", () => {
       kind: "folder",
       surface: "home-object",
       pinned: true,
+      object: "app",
     });
 
     const pinnedFolder = within(section("Pinned")).getByRole("button", { name: "assets" });

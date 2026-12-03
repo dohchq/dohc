@@ -31,6 +31,8 @@ import {
   useNotVersionedMark,
 } from "./notVersionedMarks";
 import { basenameOf, dirnameOf } from "../path";
+import { writeAppIcon } from "../appIcon";
+import { IconPicker } from "../IconPicker";
 import {
   ChevronsUp,
   ChevronRight,
@@ -61,6 +63,7 @@ import {
   type MouseEvent,
   type ReactNode,
 } from "react";
+import { createPortal } from "react-dom";
 import type {
   DeleteWorkspacePathResult,
   ExplorerMenuCommand,
@@ -181,6 +184,7 @@ export interface ExplorerProps {
   revealPaths?: readonly string[] | null;
   onRevealed?: () => void;
   onOpenFile: (path: string) => void;
+  onSetPageIcon?: (path: string) => void;
   onActivateTab: (groupId: string, path: string) => void;
   onCloseTab: (groupId: string, path: string) => void;
   onCloseAllTabs: () => void;
@@ -195,6 +199,7 @@ export interface ExplorerProps {
   // Folders main recognizes as apps. Their rows draw the app glyph; a row
   // still opens and expands as any folder's does.
   appFolders?: ReadonlySet<string>;
+  folderIcons?: ReadonlyMap<string, string>;
   // Folders whose dataset.json names no Collection on this computer, as a
   // deleted one leaves. Home shows their files.
   unclaimedDatasetFolders?: ReadonlySet<string>;
@@ -493,6 +498,7 @@ export const TreeRow = memo(function TreeRow(props: {
   // clicking.
   collection: boolean;
   app: boolean;
+  objectIcon?: string | undefined;
   // In the selection, for aria-selected.
   selected: boolean;
   // In a selection an action would act on that is not just the open file.
@@ -640,6 +646,7 @@ export const TreeRow = memo(function TreeRow(props: {
             {props.app || props.collection ? (
               <ObjectGlyph
                 kind={props.app ? "app" : "collection"}
+                icon={props.objectIcon}
                 size={GLYPH_SIZE}
                 className={glyphClass}
               />
@@ -705,6 +712,7 @@ type OpenMenu = {
   at: { x: number; y: number };
   keyboard: boolean;
   entries: ExplorerMenuEntry[];
+  origin: HTMLElement | null;
 };
 
 // The keys the tree itself answers, shown beside the rows that run the same action.
@@ -1023,6 +1031,8 @@ export const Explorer = memo(function Explorer(props: ExplorerProps) {
     for (const file of projected.files) map.set(file.path, file);
     return map;
   }, [projected.files]);
+  const fileByPathRef = useRef(fileByPath);
+  fileByPathRef.current = fileByPath;
 
   const expandedSet = useMemo(() => new Set(props.expandedFolders), [props.expandedFolders]);
 
@@ -1979,6 +1989,32 @@ export const Explorer = memo(function Explorer(props: ExplorerProps) {
   // menu acts on the row, or on the whole selection when the row is one of
   // two or more selected rows; main then offers only what acts on all of
   // them.
+  const appFoldersRef = useRef(props.appFolders);
+  appFoldersRef.current = props.appFolders;
+  const [iconPicker, setIconPicker] = useState<{
+    workspaceId: string;
+    path: string;
+    at: OpenMenu["at"];
+    origin: HTMLElement | null;
+  } | null>(null);
+  const closeIconPicker = useCallback(() => setIconPicker(null), []);
+  const saveAppIcon = useCallback(
+    (root: string, icon: string | undefined) => {
+      setIconPicker(null);
+      const save = () =>
+        writeAppIcon({
+          workspaceId,
+          root,
+          icon,
+          listed: fileByPathRef.current.has(root === "." ? "dohc.json" : `${root}/dohc.json`),
+        }).catch((cause: unknown) =>
+          onError(ipcErrorMessage(cause, "dohc could not save the icon."), cause, save),
+        );
+      void save();
+    },
+    [onError, workspaceId],
+  );
+
   const openMenu = useCallback(
     (
       kind: OpenMenu["kind"],
@@ -1993,6 +2029,7 @@ export const Explorer = memo(function Explorer(props: ExplorerProps) {
       const pinnedRow = many ? many.every(isPinned) : path !== undefined && isPinned(path);
       const mode = modeRef.current;
       const request = menuRequests.next();
+      const origin = document.activeElement instanceof HTMLElement ? document.activeElement : null;
       // Escape or a press anywhere before main answers retires this open, as
       // either would close the menu once drawn.
       const waiting = new AbortController();
@@ -2015,6 +2052,9 @@ export const Explorer = memo(function Explorer(props: ExplorerProps) {
           surface,
           pinned: pinnedRow,
           ...(many ? { count: many.length } : {}),
+          ...(kind === "folder" && path !== undefined && appFoldersRef.current?.has(path)
+            ? { object: "app" as const }
+            : {}),
         })
         .finally(() => waiting.abort())
         .then(
@@ -2033,6 +2073,7 @@ export const Explorer = memo(function Explorer(props: ExplorerProps) {
               at,
               keyboard,
               entries,
+              origin,
             });
           },
           (cause) => {
@@ -2056,6 +2097,8 @@ export const Explorer = memo(function Explorer(props: ExplorerProps) {
       path: string | undefined,
       many: string[] | undefined,
       command: ExplorerMenuCommand,
+      at: OpenMenu["at"],
+      origin: HTMLElement | null,
     ) => {
       const targetDir =
         kind === "root" ? "" : kind === "folder" ? (path ?? "") : dirnameOf(path ?? "");
@@ -2071,6 +2114,11 @@ export const Explorer = memo(function Explorer(props: ExplorerProps) {
           break;
         case "rename":
           if (path) beginRename(path, kind === "folder");
+          break;
+        case "set-icon":
+          if (!path) break;
+          if (kind === "file") (props.onSetPageIcon ?? onOpenFile)(path);
+          else setIconPicker({ workspaceId, path, at, origin });
           break;
         case "delete":
           if (path) requestDelete(many ?? [path]);
@@ -2102,6 +2150,8 @@ export const Explorer = memo(function Explorer(props: ExplorerProps) {
       }
     },
     [
+      workspaceId,
+      onOpenFile,
       revealPath,
       beginCreateFolder,
       beginRename,
@@ -2115,6 +2165,7 @@ export const Explorer = memo(function Explorer(props: ExplorerProps) {
       props.onUnmountShare,
       props.onNewCollection,
       props.onNewPage,
+      props.onSetPageIcon,
     ],
   );
 
@@ -2717,6 +2768,7 @@ export const Explorer = memo(function Explorer(props: ExplorerProps) {
           row={row}
           collection={row.isFolder && props.collectionFolders.has(row.fullPath)}
           app={row.isFolder && (props.appFolders?.has(row.fullPath) ?? false)}
+          objectIcon={row.isFolder ? props.folderIcons?.get(row.fullPath) : undefined}
           selected={selection.has(row.fullPath)}
           picked={!selectionIsOpenFile && selection.has(row.fullPath)}
           pickedElsewhere={activeRow === row.fullPath && !selectionIsOpenFile && selection.size > 0}
@@ -3091,12 +3143,33 @@ export const Explorer = memo(function Explorer(props: ExplorerProps) {
             if (!open) closeMenu();
           }}
           items={explorerMenuItems(menu.entries, (id) =>
-            runMenuCommand(menu.kind, menu.path, menu.many, id),
+            runMenuCommand(menu.kind, menu.path, menu.many, id, menu.at, menu.origin),
           )}
           width={EXPLORER_MENU_WIDTH}
           menuTestId="explorer-menu"
         />
       ) : null}
+      {iconPicker && iconPicker.workspaceId === workspaceId
+        ? createPortal(
+            <IconPicker
+              icon={props.folderIcons?.get(iconPicker.path)}
+              style={{
+                position: "fixed",
+                left: Math.max(8, Math.min(iconPicker.at.x, window.innerWidth - 280)),
+                top: Math.max(8, Math.min(iconPicker.at.y, window.innerHeight - 280)),
+              }}
+              onChoose={(icon) => saveAppIcon(iconPicker.path, icon)}
+              onRemove={() => saveAppIcon(iconPicker.path, undefined)}
+              onClose={closeIconPicker}
+              returnFocus={() =>
+                iconPicker.origin?.isConnected
+                  ? iconPicker.origin
+                  : rowRefs.current.get(iconPicker.path)
+              }
+            />,
+            document.body,
+          )
+        : null}
 
       {/* Below the scroller, so the rows stay where they were. */}
       {multi ? (

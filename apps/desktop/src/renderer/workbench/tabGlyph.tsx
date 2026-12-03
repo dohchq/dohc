@@ -31,7 +31,12 @@ export function tabMark(
 
 export function TabGlyph(props: TabMark & { size: number; className?: string }) {
   return isObjectKind(props.glyph) ? (
-    <ObjectGlyph kind={props.glyph} size={props.size} className={props.className} />
+    <ObjectGlyph
+      kind={props.glyph}
+      icon={props.icon}
+      size={props.size}
+      className={props.className}
+    />
   ) : (
     <FileGlyph
       kind={FILE_KIND_RECORDS[props.glyph]}

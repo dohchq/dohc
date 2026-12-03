@@ -10,7 +10,15 @@ import { explorerMenuEntries, pathInShareMount, type ExplorerMenuScope } from ".
 // position, never behaviour — it cannot tell a menu that offers the right
 // items from one that offers all of them.
 
-const WRITES = ["new-file", "new-folder", "new-collection", "import-files", "rename", "delete"];
+const WRITES = [
+  "new-file",
+  "new-folder",
+  "new-collection",
+  "import-files",
+  "rename",
+  "set-icon",
+  "delete",
+];
 
 function scope(overrides: Partial<ExplorerMenuScope> = {}): ExplorerMenuScope {
   return {
@@ -67,6 +75,21 @@ describe("an ordinary workspace", () => {
     expect(commands({ kind: "file", canShare: false })).not.toContain("share");
   });
 
+  it("offers Set icon… only for a row that keeps an icon", () => {
+    expect(commands({ kind: "file", iconable: true })).toEqual([
+      "rename",
+      "set-icon",
+      "delete",
+      "pin",
+      "export-zip",
+      "open-externally",
+    ]);
+    expect(commands({ kind: "folder", iconable: true })).toContain("set-icon");
+    expect(commands({ kind: "file" })).not.toContain("set-icon");
+    expect(commands({ kind: "root", iconable: true })).not.toContain("set-icon");
+    expect(commands({ kind: "file", iconable: true, count: 2 })).not.toContain("set-icon");
+  });
+
   it("offers Unpin for a pinned path", () => {
     expect(commands({ pinned: true })).toContain("unpin");
     expect(commands({ pinned: true })).not.toContain("pin");
@@ -105,7 +128,7 @@ describe("a share view", () => {
   ] as const) {
     it(`offers no file operation at ${label}`, () => {
       for (const kind of ["root", "folder", "file"] as const) {
-        const offered = commands({ kind, shareView: view });
+        const offered = commands({ kind, shareView: view, iconable: true });
         for (const write of WRITES) {
           expect(
             offered,
@@ -173,6 +196,7 @@ describe("a joined workspace", () => {
         kind,
         shareView: { ...joined("edit"), writer: "other" },
         memberRole: "admin",
+        iconable: true,
       });
       for (const id of [
         "new-file",
@@ -180,6 +204,7 @@ describe("a joined workspace", () => {
         "new-collection",
         "import-files",
         "rename",
+        "set-icon",
         "delete",
       ])
         expect(offered).not.toContain(id);
