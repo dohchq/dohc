@@ -884,6 +884,12 @@ it("runs read-only SQL, EXPLAIN, and records traces on the synced owner copy", a
       "add ok",
       "list ok",
     ]);
+
+    remote.trace = () => Promise.reject(new TypeError("fetch failed"));
+    const unreachable = await data.trace!({ datasetId: id(1), limit: 10 });
+    expect(unreachable.entries.map((entry) => entry.operation)).toEqual(["list", "add"]);
+    remote.trace = () => Promise.reject(new Error("Sign in as this Collection's owner."));
+    await expect(data.trace!({ datasetId: id(1), limit: 10 })).rejects.toThrow(/Sign in/);
   } finally {
     await copy.close();
     await host.close();

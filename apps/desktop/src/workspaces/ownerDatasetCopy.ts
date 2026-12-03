@@ -779,10 +779,17 @@ export async function createOwnerDatasetCopy(
           const limit = input.limit ?? 50;
           if (!Number.isSafeInteger(limit) || limit < 1 || limit > DATASET_TRACE_CAPACITY)
             throw Error(`Choose a trace limit from 1 to ${DATASET_TRACE_CAPACITY}.`);
+          const local = () => writes.list(options.scope.datasetId, limit);
           const recorded =
-            remote.trace && !offlineNow()
-              ? (await remote.trace(input)).entries
-              : writes.list(options.scope.datasetId, limit);
+            remote.trace && !signedOut
+              ? await remote.trace(input).then(
+                  (page) => page.entries,
+                  (error: unknown) => {
+                    if (error instanceof TypeError) return local();
+                    throw error;
+                  },
+                )
+              : local();
           authorize(signal);
           const entries = [...recorded, ...reads.list(options.scope.datasetId, limit)]
             .sort((a, b) => b.atMs - a.atMs)
