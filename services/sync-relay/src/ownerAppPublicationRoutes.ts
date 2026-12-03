@@ -69,6 +69,11 @@ export function createOwnerAppPublicationRoutes(options: {
     publicationId: string;
     memberId?: string;
   }): unknown;
+  isOwnerPublicationServable?(
+    workspaceId: string,
+    ownerUserId: string,
+    publicationId: string,
+  ): boolean;
   nowMs(): number;
 }) {
   const limits = options.limits && { ...options.limits };
@@ -110,16 +115,29 @@ export function createOwnerAppPublicationRoutes(options: {
       if (cursor !== undefined && !/^[0-9a-f]{64}$/.test(cursor))
         throw badRequest("Invalid publication cursor.");
       if (appRoot !== undefined) parseAppRoot(appRoot);
-      return response(
-        storage.listAppPublications({
-          workspaceId: route.workspaceId,
-          ownerUserId,
-          limits,
-          cursor,
-          appRoot,
-          ...(query.has("audience") ? { audience: "owner" as const } : {}),
-        }),
-      );
+      const listed = storage.listAppPublications({
+        workspaceId: route.workspaceId,
+        ownerUserId,
+        limits,
+        cursor,
+        appRoot,
+        ...(query.has("audience") ? { audience: "owner" as const } : {}),
+      });
+      if (!query.has("audience") || !options.isOwnerPublicationServable) return response(listed);
+      const isServable = options.isOwnerPublicationServable;
+      return response({
+        ...listed,
+        publications: listed.publications.map((row) =>
+          !row.manifestUnavailable &&
+          row.active &&
+          row.audience === "owner" &&
+          Array.isArray(row.datasetCapabilities) &&
+          row.datasetCapabilities.length > 0 &&
+          !isServable(route.workspaceId, ownerUserId, row.publicationId)
+            ? { ...row, needsRefresh: true }
+            : row,
+        ),
+      });
     }
     const reads = route.action === "read" || route.action === "readiness";
     if (request.method !== (reads ? "GET" : "POST")) throw relayError("method_not_allowed");

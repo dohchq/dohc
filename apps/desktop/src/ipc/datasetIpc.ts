@@ -1075,6 +1075,8 @@ export function createDatasetHandler<
             if (!action) throw new Error("Collection archive controls are unavailable.");
             const result = await action(input);
             current();
+            if (input.action === "restore")
+              dependencies.collectionRulesChanged?.(input.workspaceId, input.datasetId);
             return { kind: "lifecycle-updated" as const, ...result };
           }
           if (input.action === "pendingAttempts") {

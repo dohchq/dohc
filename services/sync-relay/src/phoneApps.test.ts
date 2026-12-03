@@ -119,6 +119,7 @@ async function relay() {
   const ended: string[] = [];
   const hostCalls: AppBackendAuth[] = [];
   let local = false,
+    minRevision = 1,
     commits = 0,
     worker = Promise.resolve(),
     reached = () => {};
@@ -152,6 +153,8 @@ async function relay() {
               if (dataset && dataset.kind !== "dataset") return null;
               if (dataset && dataset.datasetId !== capability.datasetId)
                 throw new Error("You do not have access to this Collection.");
+              if (dataset && dataset.revision < minRevision)
+                throw new Error("Collection revision changed.");
               return {
                 authority: { principalKey: "owner", caller: { kind: "owner" } },
                 workspaceId: "trip",
@@ -337,6 +340,9 @@ async function relay() {
           }),
         ),
       ),
+    setMinRevision(revision: number) {
+      minRevision = revision;
+    },
     revoked,
     ended,
     hostCalls,
@@ -1127,4 +1133,41 @@ it("lists on the owner's phone the apps a computer couldn't send, until a copy r
   expect(count()).toBe(200);
   db.prepare("DELETE FROM sync_relay_workspaces WHERE workspace_id='trip'").run();
   expect(count()).toBe(0);
+});
+
+it("flags unservable Collection-bound owner publications with needsRefresh on GET ?audience=owner", async () => {
+  const r = await relay();
+  const listOwner = async () => {
+    const res = await r.h(request("ana", "/sync/trip/app-publications?audience=owner"));
+    expect(res.status).toBe(200);
+    return (await res.json()) as {
+      publications: Array<{ publicationId: string; needsRefresh?: boolean }>;
+    };
+  };
+
+  const plainId = await r.publishOwner("2".repeat(64), null, []);
+  r.setMinRevision(2);
+  expect(
+    (await listOwner()).publications.find((p) => p.publicationId === plainId)?.needsRefresh,
+  ).toBeUndefined();
+
+  r.setMinRevision(1);
+  const staleId = await r.publishOwner("1".repeat(64), plainId, [capability]);
+  r.activateOwner(staleId);
+  expect(
+    (await listOwner()).publications.find((p) => p.publicationId === staleId)?.needsRefresh,
+  ).toBeUndefined();
+
+  r.setMinRevision(2);
+  expect(
+    (await listOwner()).publications.find((p) => p.publicationId === staleId)?.needsRefresh,
+  ).toBe(true);
+
+  const refreshedId = await r.publishOwner("1".repeat(64), staleId, [
+    { ...capability, revision: 2, revisionSha256: "f".repeat(64) },
+  ]);
+  r.activateOwner(refreshedId);
+  expect(
+    (await listOwner()).publications.find((p) => p.publicationId === refreshedId)?.needsRefresh,
+  ).toBeUndefined();
 });
