@@ -26,6 +26,11 @@ export function usePlainActionsRow(): boolean {
   return useContext(PlainActionsRow);
 }
 
+const ShareIntentContext = createContext<(() => void) | undefined>(undefined);
+export function useShareIntent(): (() => void) | undefined {
+  return useContext(ShareIntentContext);
+}
+
 // A view drawn inside another tab's page, such as a record's body in its
 // Collection's record panel, keeps its actions with it: they draw in a row of
 // their own, as outside an editor group, and not in the row of a tab that is
@@ -44,13 +49,18 @@ export function OwnActionsRow(props: { children: ReactNode }) {
 // group's document actions in that group's row.
 export function EditorGroupFrame(props: {
   tabs: (actionsRef: (element: HTMLElement | null) => void) => ReactNode;
+  onShareIntent?: () => void;
   children: ReactNode;
 }) {
   const [slot, setSlot] = useState<HTMLElement | null>(null);
   return (
     <>
       {props.tabs(setSlot)}
-      <TabRowActionsSlot.Provider value={slot}>{props.children}</TabRowActionsSlot.Provider>
+      <TabRowActionsSlot.Provider value={slot}>
+        <ShareIntentContext.Provider value={props.onShareIntent}>
+          {props.children}
+        </ShareIntentContext.Provider>
+      </TabRowActionsSlot.Provider>
     </>
   );
 }

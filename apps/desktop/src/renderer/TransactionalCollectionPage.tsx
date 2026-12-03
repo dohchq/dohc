@@ -11,9 +11,7 @@ import {
   useSyncExternalStore,
   type ReactNode,
 } from "react";
-import { PreloadableFallback } from "./preloadableLazy";
-import { LazyTransactionalCollectionViews } from "./shell/lazyViews";
-import { preloadTransactionalCollectionViews } from "./viewPreloads";
+import { PreloadableFallback, preloadableLazy } from "./preloadableLazy";
 import {
   AlertTriangle,
   Archive,
@@ -139,6 +137,9 @@ export type {
   TransactionalDatasetDescription,
   TransactionalRow,
 } from "./transactionalCollectionModel";
+const LazyTransactionalCollectionViews = preloadableLazy(() =>
+  import("./TransactionalCollectionViews").then((module) => module.TransactionalCollectionViews),
+);
 export interface TransactionalInvoke {
   workspaceId: string;
   datasetId: string;
@@ -2755,7 +2756,7 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
         else showLayout(tabId as CollectionTableView["kind"]);
       }}
       onTabPointed={(tab) => {
-        if (tab.kind !== "table") preloadTransactionalCollectionViews();
+        if (tab.kind !== "table") void LazyTransactionalCollectionViews.preload();
       }}
       tabsDisabled={paused || saved?.busy === true}
       views={frameViews}

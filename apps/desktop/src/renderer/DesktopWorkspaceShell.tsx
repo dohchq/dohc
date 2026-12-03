@@ -256,6 +256,7 @@ import { preloadMarkdownEditor } from "./editor/LazyMarkdownEditor";
 import {
   preloadAboutPanels,
   preloadRowView,
+  preloadShareDialog,
   preloadSidebarView,
   preloadViewForPath,
   preloadViewForTab,
@@ -8347,6 +8348,7 @@ function WorkspaceShell(props: {
         <Explorer
           workspaceId={workspaceId}
           onRowPointed={preloadRowView}
+          onShareIntent={preloadShareDialog}
           mode={wb.explorerMode}
           onModeChange={setExplorerModeInWb}
           listed={fileListingCommit !== null}
@@ -10150,6 +10152,7 @@ function WorkspaceShell(props: {
                                     size: editorGroup.size,
                                     content: (
                                       <EditorGroupFrame
+                                        onShareIntent={preloadShareDialog}
                                         tabs={(actionsRef) => (
                                           <EditorTabs
                                             actionsRef={actionsRef}

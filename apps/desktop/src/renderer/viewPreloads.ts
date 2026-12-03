@@ -17,7 +17,6 @@ import {
   LazySharingView,
   LazySitePreviewPage,
   LazyTransactionalCollection,
-  LazyTransactionalCollectionViews,
 } from "./shell/lazyViews";
 import {
   parseAppViewId,
@@ -103,10 +102,6 @@ export function preloadShareDialog(): void {
 
 export function preloadSourceEditor(): void {
   void LazySourceCodeEditor.preload();
-}
-
-export function preloadTransactionalCollectionViews(): void {
-  void LazyTransactionalCollectionViews.preload();
 }
 
 const IDLE_PRELOADS: readonly (() => Promise<void>)[] = [

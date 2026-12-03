@@ -14,6 +14,7 @@ import { IconButton, SecondaryButton } from "./ui/controls";
 import {
   NARROW_GROUP_HIDDEN,
   usePlainActionsRow,
+  useShareIntent,
   useTabRowActionsSlot,
 } from "./workbench/tabRowActions";
 import { useShownAfter } from "./ui/useShownAfter";
@@ -22,7 +23,6 @@ import { SAVE_STATE } from "./ui/StateMark";
 import { TOPMATTER_READ_ONLY_FLAG } from "./pageTopmatter";
 import { HeldChangeDialog } from "./heldChangeReview";
 import { HeldNoteDrop } from "./HeldNoteDrop";
-import { preloadShareDialog } from "./viewPreloads";
 
 // A file view's actions, at the right end of its editor group's tab row: the
 // tab already names the file, so no header repeats it above the page. They
@@ -49,6 +49,7 @@ export function ViewActions(props: {
 }) {
   const slot = useTabRowActionsSlot();
   const plain = usePlainActionsRow();
+  const onShareIntent = useShareIntent();
   const content = (
     <>
       {/* 28px: the widest mark (12px), its gap and an ellipsis. A grid of
@@ -80,8 +81,8 @@ export function ViewActions(props: {
           data-testid="file-share"
           aria-label="Share file"
           title="Share file"
-          onPointerEnter={preloadShareDialog}
-          onFocus={preloadShareDialog}
+          onPointerEnter={onShareIntent}
+          onFocus={onShareIntent}
           onClick={props.onShare}
           className={`shrink-0 ${NARROW_GROUP_HIDDEN}`}
         >

@@ -20,9 +20,6 @@ export const LazyCollectionPage = preloadableLazy(() =>
 export const LazyTransactionalCollection = preloadableLazy(() =>
   import("../ConnectedTransactionalCollection").then((mod) => mod.ConnectedTransactionalCollection),
 );
-export const LazyTransactionalCollectionViews = preloadableLazy(() =>
-  import("../TransactionalCollectionViews").then((mod) => mod.TransactionalCollectionViews),
-);
 export const LazyDatabaseStudioView = preloadableLazy(() =>
   import("../DatabaseStudioView").then((mod) => mod.DatabaseStudioView),
 );
