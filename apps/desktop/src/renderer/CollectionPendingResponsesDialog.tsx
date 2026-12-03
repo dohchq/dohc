@@ -2,7 +2,7 @@ import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { DatasetPendingAttemptsPage } from "@dohc/cli/dataset";
 import { Overlay } from "./Overlay";
 import { DangerButton, SecondaryButton } from "./ui/controls";
-import { SkeletonRows } from "./ui/SkeletonRows";
+import { PendingState } from "./ui/PendingState";
 
 type PendingResponseEntry = DatasetPendingAttemptsPage["entries"][number];
 export type PendingResponsesPage = DatasetPendingAttemptsPage;
@@ -146,7 +146,7 @@ function Pending(props: CollectionPendingResponsesDialogProps) {
               : "Loading pending responses…"}
           </p>
         ) : (
-          <SkeletonRows label="Loading pending responses…" />
+          <PendingState label="Loading pending responses…" />
         ))}
       {page && !page.entries.length && (
         <p className="m-0 text-[13px] text-muted">No pending responses.</p>

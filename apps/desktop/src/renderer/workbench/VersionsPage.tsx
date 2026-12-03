@@ -9,7 +9,7 @@ import type { CauseNotice, NoticeOwner } from "../../notices/noticeOwner";
 import { bridge } from "../bridge";
 import { relativeTime } from "../relativeTime";
 import { EmptyState, RetryRow, SecondaryButton } from "../ui/controls";
-import { SkeletonRows } from "../ui/SkeletonRows";
+import { PendingState } from "../ui/PendingState";
 import { useRequestSequence } from "../useRequestSequence";
 import { versionDotClass } from "./versionHue";
 import { EMPTY_ART } from "./EmptyArt";
@@ -348,7 +348,7 @@ export function VersionsPage(props: {
     body = versions.loadFailed ? (
       <RetryRow testId="versions-page-retry" onRetry={versions.reload} />
     ) : (
-      <SkeletonRows layout="list" label="Loading versions…" />
+      <PendingState layout="list" label="Loading versions…" />
     );
   } else if (onlyMain) {
     body = (

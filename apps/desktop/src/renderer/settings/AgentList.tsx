@@ -55,7 +55,7 @@ import type { ErrorDetailField } from "../shell/copyDetails";
 import { EmptyState, IconButton, RetryRow, SecondaryButton } from "../ui/controls";
 import { AgentGlyph } from "../ui/KindGlyph";
 import { isComposingKey } from "../ui/keys";
-import { SkeletonRows } from "../ui/SkeletonRows";
+import { PendingState } from "../ui/PendingState";
 import { useAgentsListening } from "../useAgentsListening";
 import { useChatDispatchPaused } from "../useChatDispatchPaused";
 import { usePersonalAgents, type PersonalAgentsState } from "../usePersonalAgents";
@@ -700,8 +700,7 @@ export function AgentList(props: {
       personal.state.accounts.some(
         (account) => account.roster === null && account.failure === null,
       )) ? (
-      <SkeletonRows
-        rows={2}
+      <PendingState
         label="Loading your agents…"
         testId="personal-agents-loading"
         className="px-4 py-4"

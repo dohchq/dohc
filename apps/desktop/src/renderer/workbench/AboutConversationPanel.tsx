@@ -15,7 +15,7 @@ import { withErrorWords } from "../../ipc/errorWords";
 import { dirnameOf } from "../path";
 import { RetryRow } from "../ui/controls";
 import { KindGlyph } from "../ui/KindGlyph";
-import { SkeletonLines } from "../ui/SkeletonRows";
+import { PendingState } from "../ui/PendingState";
 import {
   ABOUT_ROW_BUTTON,
   AboutAccess,
@@ -253,7 +253,7 @@ export function AboutConversationLinksView(props: {
       toggleRef={toggleRef}
     >
       {view.status === "loading" ? (
-        <SkeletonLines rows={2} className="px-2 py-1" />
+        <PendingState className="px-2 py-1" />
       ) : view.status === "failed" ? (
         <RetryRow testId="about-conversation-links-failed" onRetry={props.onRetry}>
           {LINKS_FAILED}

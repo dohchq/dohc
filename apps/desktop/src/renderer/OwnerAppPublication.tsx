@@ -45,7 +45,7 @@ import { OwnerAppResponses } from "./OwnerAppResponses";
 import { ConfirmDialog } from "./ui/ConfirmDialog";
 import { CopyButton } from "./ui/CopyButton";
 import { GhostButton, IconButton, Pill, PrimaryButton, SecondaryButton } from "./ui/controls";
-import { SkeletonRows } from "./ui/SkeletonRows";
+import { PendingState } from "./ui/PendingState";
 import { formatDayClock } from "./time";
 import { syncNamesServer } from "./workbench/WorkspaceSyncStatus";
 import { accessReasonForLane, serverName, type AccessContext } from "./workbench/accessReason";
@@ -2400,7 +2400,7 @@ function PublicationDialog(
                     </SecondaryButton>
                   </div>
                   {publicationsLoading || synced === null ? (
-                    <SkeletonRows rows={2} label="Loading publications…" className="mt-3" />
+                    <PendingState label="Loading publications…" className="mt-3" />
                   ) : publicationsError ? (
                     <p role="alert" className="mb-0 text-[13px] text-danger">
                       {publicationsError}
@@ -2633,7 +2633,7 @@ function PublicationDialog(
                     </select>
                   </label>
                   {loading || synced === null ? (
-                    <SkeletonRows rows={2} label="Loading links…" />
+                    <PendingState label="Loading links…" />
                   ) : loadError ? (
                     <div>
                       <p role="alert" className="text-[13px] text-danger">

@@ -28,7 +28,7 @@ import { ipcErrorMessage } from "../ipcError";
 import { formatClock } from "../time";
 import { CopyButton } from "../ui/CopyButton";
 import { DangerButton, PrimaryButton, SecondaryButton } from "../ui/controls";
-import { SkeletonRows } from "../ui/SkeletonRows";
+import { PendingState } from "../ui/PendingState";
 import {
   CHANGE_ICONS,
   CHANGE_LOSS,
@@ -463,11 +463,7 @@ export function CollectionChangeCardView(props: {
           </div>
         ) : (
           <div className="flex min-h-8 items-center py-1.5 pl-10 pr-3.5">
-            <SkeletonRows
-              rows={1}
-              className="w-full"
-              label={`Loading the change to ${proposal.name}`}
-            />
+            <PendingState className="w-full" label={`Loading the change to ${proposal.name}`} />
           </div>
         )}
       </div>

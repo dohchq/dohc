@@ -1,5 +1,5 @@
 import { RetryRow, SecondaryButton, SectionLabel } from "./ui/controls";
-import { SkeletonRows } from "./ui/SkeletonRows";
+import { PendingState } from "./ui/PendingState";
 
 interface Page {
   apps: ReadonlyArray<{ appId: string; binding: { operationIds: readonly string[] } }>;
@@ -27,7 +27,7 @@ export function CollectionAffectedApps(props: {
       {props.failed && !props.busy ? (
         <RetryRow testId={props.retryTestId} onRetry={props.onRetry} />
       ) : !page || props.failed ? (
-        <SkeletonRows rows={2} label={props.loadingLabel} />
+        <PendingState label={props.loadingLabel} />
       ) : (
         <>
           <ul className="m-0 list-none p-0">

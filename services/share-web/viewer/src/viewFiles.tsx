@@ -946,18 +946,14 @@ export function StatePage(props: {
 function FileLoading() {
   return (
     <div className="file-loading" aria-busy="true">
-      <p className="sr-only">Loading file</p>
-      <div className="skeleton" aria-hidden="true">
-        <i />
-        <i />
-        <i />
-        <i />
+      <div className="pending-state">
+        <span className="pending-ring" aria-hidden="true" />
+        <span>Loading file</span>
       </div>
     </div>
   );
 }
 
-// The page's shape while it loads. It stays blank for its first 150 ms, so a fast link never flashes it.
 export function Opening() {
   return (
     <div className="state-page">
@@ -965,15 +961,9 @@ export function Opening() {
         <DohcMark />
       </span>
       <main className="state opening" aria-busy="true">
-        <p className="sr-only">Opening shared files</p>
-        <div className="skeleton" aria-hidden="true">
-          <i />
-          <i />
-          <i />
-          <i />
-          <i />
-          <i />
-          <i />
+        <div className="pending-state">
+          <span className="pending-ring" aria-hidden="true" />
+          <span>Opening shared files</span>
         </div>
       </main>
     </div>

@@ -93,23 +93,6 @@
 .group-row.unread { color: var(--viewer-ink); font-weight: 600; }
 .unread-count { display: inline-grid; min-width: 18px; height: 18px; place-items: center; border-radius: 999px; padding: 0 5px; background: var(--viewer-accent); color: var(--viewer-on-accent); font-size: 11px; font-weight: 600; line-height: 1; }
 
-/* The loading shape: the same three panes as the workspace, blank for the first 150 ms so a fast open never flashes it. */
-.workspace-opening > div { min-height: 0; animation: viewer-appear 1ms 150ms both; }
-.workspace-opening i { display: block; height: 12px; border-radius: 4px; background: var(--viewer-skeleton); }
-.workspace-opening-files { display: flex; width: 248px; flex: none; flex-direction: column; gap: 16px; border-right: 1px solid var(--viewer-line); padding: 0 16px; background: var(--viewer-panel); }
-.workspace-opening-files .bar-mark { display: flex; height: 48px; align-items: center; margin-bottom: -4px; }
-.workspace-opening-files i:nth-child(2) { width: 50%; }
-.workspace-opening-files i:nth-child(3) { width: 72%; margin-left: 16px; }
-.workspace-opening-files i:nth-child(4) { width: 60%; margin-left: 16px; }
-.workspace-opening-files i:nth-child(5) { width: 44%; }
-.workspace-opening-page { min-width: 0; flex: 1; padding: 96px 32px 32px; }
-.workspace-opening-side { display: flex; width: 344px; flex: none; flex-direction: column; gap: 16px; border-left: 1px solid var(--viewer-line); padding: 16px; background: var(--viewer-panel); }
-.workspace-opening-side i:nth-child(1) { width: 40%; height: 24px; margin-bottom: 16px; }
-.workspace-opening-side i:nth-child(2) { width: 30%; }
-.workspace-opening-side i:nth-child(3) { width: 86%; }
-.workspace-opening-side i:nth-child(4) { width: 64%; }
-.workspace-opening-head, .workspace-opening-tabs { display: none; }
-
 @media (prefers-reduced-motion: reduce) {
   .live-ring, .toast-slot .edit-notice { animation: none; }
 }
@@ -124,15 +107,6 @@
   /* A tab fills the screen, so its rows take a finger. */
   .link-page.workspace-page > nav :is(.folder, .file), .group-row { height: 40px; }
   .narrow-mark { display: grid; }
-  .workspace-opening-files, .workspace-opening-side { display: none; }
-  .workspace-opening-page { grid-area: 1 / 1; padding: 0 16px 16px; }
-  /* The loaded page's header and tabs, so nothing moves when the workspace arrives. */
-  .workspace-opening-head { display: flex; height: 48px; align-items: center; gap: 8px; margin: 0 -8px 16px; }
-  .workspace-opening-head .bar-mark { display: grid; }
-  .workspace-opening-head i { width: 96px; }
-  .workspace-opening-tabs { display: flex; grid-area: 2 / 1; height: 48px; align-items: center; justify-content: space-around; box-sizing: content-box;
-    border-top: 1px solid var(--viewer-line); padding-bottom: env(safe-area-inset-bottom); background: var(--viewer-panel); }
-  .workspace-opening-tabs i { width: 48px; }
   /* Above the tabs. */
   .workspace-corner { right: 8px; bottom: 8px; left: 8px; width: auto; max-width: none; }
   .workspace-page ~ .workspace-corner { right: 8px; max-width: none; bottom: calc(56px + env(safe-area-inset-bottom)); }
@@ -165,10 +139,5 @@ a.workspace-row:hover { background: var(--viewer-hover); }
 .workspaces .load-failed .toast-copy { margin-top: 0; }
 .workspaces-account { margin: 32px 0 0; padding: 0 8px; color: var(--viewer-subtle); font-size: 12px; }
 .workspaces .launch-failure { margin: 8px 0 0; padding: 0 8px; color: var(--viewer-danger); }
-.workspaces-skeleton { display: flex; flex-direction: column; gap: 16px; padding: 12px 8px; animation: viewer-appear 1ms 150ms both; }
-.workspaces-skeleton i { display: block; height: 12px; border-radius: 4px; background: var(--viewer-skeleton); }
-.workspaces-skeleton i:nth-child(1) { width: 40%; height: 20px; }
-.workspaces-skeleton i:nth-child(2) { width: 72%; }
-.workspaces-skeleton i:nth-child(3) { width: 56%; }
-@media (prefers-reduced-motion: reduce) { .workspaces-skeleton { animation: none; } }
+.workspaces-loading { padding: 12px 8px; }
 @media (max-width: 720px) { .workspace-row { height: 44px; } }

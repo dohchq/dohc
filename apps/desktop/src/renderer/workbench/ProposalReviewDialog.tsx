@@ -7,7 +7,7 @@ import type {
 import { bridge } from "../bridge";
 import { useWorkspaceQuery } from "../workspace/useWorkspaceQuery";
 import { useWorkspaceSession } from "../workspace/workspaceSession";
-import { SkeletonRows } from "../ui/SkeletonRows";
+import { PendingState } from "../ui/PendingState";
 import { Overlay } from "../Overlay";
 import { ipcErrorMessage } from "../ipcError";
 import { UnifiedDiffLines, buildUnifiedDiffLines, computeTextDiff } from "./unifiedDiff";
@@ -124,7 +124,7 @@ function ProposalFileSection(props: {
         </p>
       ) : null}
       {open && content?.status === "loading" ? (
-        <SkeletonRows rows={2} label="Loading this file…" className="px-3 py-2" />
+        <PendingState label="Loading this file…" className="px-3 py-2" />
       ) : null}
       {open && content?.status === "error" ? (
         <p
@@ -214,7 +214,7 @@ export function ProposalReviewDialog(props: {
         </header>
 
         <div className="min-h-0 flex-1 overflow-y-auto px-4 py-3">
-          {load.status === "loading" ? <SkeletonRows label="Loading these changes…" /> : null}
+          {load.status === "loading" ? <PendingState label="Loading these changes…" /> : null}
           {load.status === "error" ? (
             <p className="m-0 text-xs leading-5 text-danger" role="alert">
               {load.message}

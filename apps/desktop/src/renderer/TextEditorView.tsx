@@ -4,7 +4,7 @@ import { PreloadableFallback } from "./preloadableLazy";
 import { ViewActions } from "./fileInspectorUi";
 import type { PendingTextUndo } from "./fileEditorUndo";
 import type { SharedLocalDocument } from "./sharedLocalDocument";
-import { SkeletonRows } from "./ui/SkeletonRows";
+import { PendingState } from "./ui/PendingState";
 import { StateMark } from "./ui/StateMark";
 import { useAutosavedTextDraft, type DraftFlush } from "./useAutosavedTextDraft";
 
@@ -114,7 +114,7 @@ export function TextEditorView({
         truncated={truncated}
         readOnly={readOnly}
       />
-      <PreloadableFallback fallback={<SkeletonRows layout="panel" label="Loading editor…" />}>
+      <PreloadableFallback fallback={<PendingState layout="panel" label="Loading editor…" />}>
         <LazySourceCodeEditor
           testId={`${testId}-editor`}
           value={editor.draft}

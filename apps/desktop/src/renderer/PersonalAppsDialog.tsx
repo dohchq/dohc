@@ -15,7 +15,7 @@ import {
   RetryRow,
   SecondaryButton,
 } from "./ui/controls";
-import { SkeletonRows } from "./ui/SkeletonRows";
+import { PendingState } from "./ui/PendingState";
 
 type Prepared = Extract<OwnerAppPublicationResult, { kind: "prepared" }>;
 type Row = {
@@ -166,7 +166,7 @@ export function PersonalAppsDialog(props: {
             {loadFailed ? (
               <RetryRow testId="personal-apps-retry" onRetry={changed} />
             ) : !folder ? (
-              <SkeletonRows rows={2} label="Loading your Personal apps…" />
+              <PendingState label="Loading your Personal apps…" />
             ) : folder.rows.length ? (
               <ul className="m-0 flex list-none flex-col p-0">
                 {folder.rows.map((row) => (

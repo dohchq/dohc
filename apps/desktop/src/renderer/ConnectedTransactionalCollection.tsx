@@ -39,7 +39,7 @@ import {
   waitedForCollectionMove,
   type CollectionsRefusalKind,
 } from "../ipc/errorWords";
-import { SkeletonRows } from "./ui/SkeletonRows";
+import { PendingState } from "./ui/PendingState";
 import { CreateDatasetFormDialog } from "./CreateDatasetFormDialog";
 import { DeleteCollectionRecordDialog } from "./DeleteCollectionRecordDialog";
 import { CollectionMigrationReviewDialog } from "./CollectionMigrationReviewDialog";
@@ -654,7 +654,7 @@ function ScopedCollection({
   }
   if (!dataset || !columns)
     return loading ? (
-      <SkeletonRows inSlot layout="panel" label="Opening Collection…" />
+      <PendingState layout="panel" label="Opening Collection…" />
     ) : (
       <div className="flex flex-1 flex-col items-center justify-center gap-3 p-6">
         <span className="text-sm text-muted">

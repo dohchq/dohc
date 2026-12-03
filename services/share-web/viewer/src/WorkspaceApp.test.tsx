@@ -1907,25 +1907,16 @@ it("says so when Switch account cannot sign out, and keeps the button to try aga
   expect(button?.disabled).toBe(false);
 });
 
-it("loads in the shape of the workspace it opens: the files, the page and the side panel", async () => {
+it("shows a delayed pending state without skeleton bars while the workspace opens", async () => {
   server({ openHeld: true });
   await render();
   await settle(() => held.some((item) => item.path === "current"));
   const opening = container.querySelector<HTMLElement>(".workspace-opening")!;
   expect(opening.getAttribute("aria-busy")).toBe("true");
   expect(opening.textContent).toBe("Opening the workspace");
-  expect([...opening.children].map((node) => node.className)).toEqual([
-    "workspace-opening-files",
-    "workspace-opening-page",
-    "workspace-opening-side",
-    "workspace-opening-tabs",
-    "sr-only",
-  ]);
-  // A phone shows the page's header, with the mark, and the four tabs under it.
-  expect(
-    opening.querySelector(".workspace-opening-page > .workspace-opening-head .bar-mark"),
-  ).not.toBeNull();
-  expect(opening.querySelectorAll(".workspace-opening-tabs > i")).toHaveLength(4);
+  expect(opening.querySelector(".pending-state")).not.toBeNull();
+  expect(opening.querySelector(".skeleton")).toBeNull();
+  expect(opening.querySelector("i")).toBeNull();
 });
 
 it("lays the files, the page and Chats or Comments side by side on a wide screen, and as four tabs on a phone", async () => {

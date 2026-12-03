@@ -138,7 +138,7 @@ import { MENU_FRAME, MENU_SEPARATOR, Menu, type MenuEntry } from "../ui/Menu";
 import { MoreMenu } from "../ui/MoreMenu";
 import { Ref } from "../ui/Ref";
 import { SegmentedControl } from "../ui/SegmentedControl";
-import { SkeletonRows } from "../ui/SkeletonRows";
+import { PendingState } from "../ui/PendingState";
 import { SAVE_STATE, StateMark, type SaveStateKey } from "../ui/StateMark";
 import { FolderChip, Step } from "../ui/Step";
 import { Titlebar } from "../Titlebar";
@@ -3571,12 +3571,12 @@ function Pane(props: { theme: "light" | "dark" }) {
       <Section part="loading" title="Loading">
         <Specimen label="list">
           <div className="flex h-40 w-64 flex-col rounded-lg border border-line bg-panel">
-            <SkeletonRows layout="panel" label="Loading files..." />
+            <PendingState layout="panel" label="Loading files..." />
           </div>
         </Specimen>
         <Specimen label="editor">
           <div className="flex h-40 w-96 flex-col rounded-lg border border-line bg-bg">
-            <SkeletonRows layout="document" label="Loading…" className="pt-12" />
+            <PendingState layout="document" label="Loading…" className="pt-12" />
           </div>
         </Specimen>
       </Section>
@@ -4026,7 +4026,7 @@ function Pane(props: { theme: "light" | "dark" }) {
         </Specimen>
         <Specimen label="loading">
           <div className="flex h-48 w-[300px] flex-col rounded-lg border border-line bg-panel">
-            <SkeletonRows layout="panel" label="Loading history..." />
+            <PendingState layout="panel" label="Loading history..." />
           </div>
         </Specimen>
       </Section>
@@ -4504,11 +4504,11 @@ function Pane(props: { theme: "light" | "dark" }) {
             />
           </AboutPanelSpecimen>
         </Specimen>
-        <Specimen label="the first read: lines after 150 ms until it answers">
+        <Specimen label="the first read: pending indicator after 150 ms until it answers">
           <AboutPanelSpecimen>
             <AboutHeader subject={{ path: ABOUT_PATH }} />
             <AboutSection id="chats" label="Comments" expanded onToggle={noop}>
-              <SkeletonRows rows={2} className="px-2 py-1" label="Loading comments..." />
+              <PendingState className="px-2 py-1" label="Loading comments..." />
             </AboutSection>
             <AboutHistoryView
               view={{ status: "loading" }}
@@ -4522,7 +4522,7 @@ function Pane(props: { theme: "light" | "dark" }) {
           <AboutPanelSpecimen>
             <AboutHeader subject={{ path: ABOUT_PATH }} />
             <AboutSection id="chats" label="Comments" expanded onToggle={noop}>
-              <SkeletonRows rows={2} className="px-2 py-1" label="Loading comments..." />
+              <PendingState className="px-2 py-1" label="Loading comments..." />
             </AboutSection>
             <AboutHistoryView
               view={{ status: "updating" }}
@@ -4936,7 +4936,7 @@ function Pane(props: { theme: "light" | "dark" }) {
             />
           </div>
         </Specimen>
-        <Specimen label="loading: blank for 150 ms, then skeleton rows">
+        <Specimen label="loading: blank for 150 ms, then pending indicator">
           <div className="w-60 rounded-lg border border-line bg-panel">
             <Explorer {...HOME_SPECIMEN} listed={false} />
           </div>

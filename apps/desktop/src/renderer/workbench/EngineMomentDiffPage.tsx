@@ -30,7 +30,7 @@ import {
 } from "./EngineHistory";
 import { formatChatTime } from "../time";
 import { parseTab } from "./workbenchState";
-import { SkeletonRows } from "../ui/SkeletonRows";
+import { PendingState } from "../ui/PendingState";
 import { EmptyState, IconButton, PrimaryButton, SecondaryButton } from "../ui/controls";
 
 function isEditableShortcutTarget(target: EventTarget | null) {
@@ -518,7 +518,7 @@ export function EngineMomentDiffPage({
     );
   }
   if (state.status === "loading") {
-    return <SkeletonRows layout="panel" label="Loading History diff…" />;
+    return <PendingState layout="panel" label="Loading History diff…" />;
   }
   if (state.status === "hidden") {
     return (

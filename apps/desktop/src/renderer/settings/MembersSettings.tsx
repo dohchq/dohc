@@ -38,7 +38,7 @@ import { CopyField, type CopySecret } from "../ui/CopyButton";
 import { EmptyState, FieldError, PrimaryButton, RetryRow, SecondaryButton } from "../ui/controls";
 import { MoreMenu, type MoreMenuItem } from "../ui/MoreMenu";
 import { SegmentedControl } from "../ui/SegmentedControl";
-import { SkeletonRows } from "../ui/SkeletonRows";
+import { PendingState } from "../ui/PendingState";
 import { useRequestSequence } from "../useRequestSequence";
 import { relayPresentation } from "../workbench/actorPresentation";
 import { ChatAvatar } from "../workbench/ChatAvatar";
@@ -476,11 +476,7 @@ function MembersGateView(props: {
       return <>{props.children}</>;
     case "checking":
       return (
-        <SkeletonRows
-          rows={3}
-          label="Checking your server connection…"
-          testId="settings-members-checking"
-        />
+        <PendingState label="Checking your server connection…" testId="settings-members-checking" />
       );
     case "unreadable":
       return (
@@ -566,7 +562,9 @@ function MembersLoadState(props: Parameters<typeof MembersLoadView>[0]) {
   const { load } = props;
   switch (load.status) {
     case "loading":
-      return <MembersSkeleton />;
+      return (
+        <PendingState layout="panel" testId="settings-members-loading" label="Loading Members…" />
+      );
     case "failed":
       return (
         <div
@@ -639,45 +637,6 @@ function EndedNotice() {
           Everyone except you lost access. To work with people again, invite them by email or turn
           on the invite link.
         </p>
-      </div>
-    </div>
-  );
-}
-
-// The page's shape while it loads: the Invite card's rows, then People.
-function MembersSkeleton() {
-  const bar = "block h-2 rounded bg-skeleton";
-  return (
-    <div role="status" data-testid="settings-members-loading" className="dohc-reveal-if-slow">
-      <span className="sr-only">Loading Members…</span>
-      <div aria-hidden>
-        <span className={`${bar} mb-4 mt-1 w-14`} />
-        <div className="rounded-lg border border-line bg-panel px-5">
-          {["w-28", "w-20", "w-24"].map((width) => (
-            <div
-              key={width}
-              className="flex flex-col gap-3 border-b border-line py-5 last:border-b-0"
-            >
-              <span className={`${bar} ${width}`} />
-              <span className={`${bar} w-[62%]`} />
-            </div>
-          ))}
-        </div>
-        <span className={`${bar} mb-4 mt-10 w-16`} />
-        <div className="rounded-lg border border-line bg-panel">
-          {["w-32", "w-24", "w-28"].map((width) => (
-            <div
-              key={width}
-              className="flex min-h-12 items-center gap-3 border-b border-line px-3 py-2 last:border-b-0"
-            >
-              <span className="size-8 shrink-0 rounded-full bg-skeleton" />
-              <div className="flex min-w-0 flex-1 flex-col gap-2">
-                <span className={`${bar} ${width}`} />
-                <span className={`${bar} w-40`} />
-              </div>
-            </div>
-          ))}
-        </div>
       </div>
     </div>
   );

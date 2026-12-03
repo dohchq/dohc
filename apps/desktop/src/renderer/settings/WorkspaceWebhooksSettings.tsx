@@ -24,7 +24,7 @@ import {
   RetryRow,
   SecondaryButton,
 } from "../ui/controls";
-import { SkeletonRows } from "../ui/SkeletonRows";
+import { PendingState } from "../ui/PendingState";
 import { useRequestSequence } from "../useRequestSequence";
 import { useWorkspaceQuery } from "../workspace/useWorkspaceQuery";
 import { useWorkspaceSession } from "../workspace/workspaceSession";
@@ -432,7 +432,6 @@ export function WorkspaceWebhooksSettings(props: {
   const [rotatingHook, setRotatingHook] = useState<IncomingWebhookSummary | null>(null);
   const [deletingHook, setDeletingHook] = useState<IncomingWebhookSummary | null>(null);
   const [busyWebhookId, setBusyWebhookId] = useState<string | null>(null);
-  const [showSkeleton, setShowSkeleton] = useState(false);
 
   const query = useWorkspaceQuery(session, {
     key: `incoming-webhooks:${workspaceId}`,
@@ -468,15 +467,6 @@ export function WorkspaceWebhooksSettings(props: {
       }),
     [requests, retryQuery],
   );
-
-  useEffect(() => {
-    if (!query.pending || query.value !== undefined) {
-      setShowSkeleton(false);
-      return;
-    }
-    const timer = setTimeout(() => setShowSkeleton(true), 150);
-    return () => clearTimeout(timer);
-  }, [query.pending, query.value]);
 
   const state = overrideState ?? query.value;
   const serverOrigin = state?.kind === "ready" ? state.serverOrigin : null;
@@ -600,7 +590,7 @@ export function WorkspaceWebhooksSettings(props: {
   }
 
   if (!state) {
-    return showSkeleton ? <SkeletonRows layout="panel" label="Loading incoming webhooks…" /> : null;
+    return <PendingState layout="panel" label="Loading incoming webhooks…" />;
   }
 
   if (state.kind === "none") {

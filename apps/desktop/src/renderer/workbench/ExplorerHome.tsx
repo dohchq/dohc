@@ -19,7 +19,7 @@ import { hasPrimaryModifier } from "../../shortcuts/shortcutRegistry";
 import { RetryRow } from "../ui/controls";
 import { isContextMenuKey, isDeleteKey } from "../ui/keys";
 import { MENU_SEPARATOR, Menu, type MenuEntry } from "../ui/Menu";
-import { SkeletonRows } from "../ui/SkeletonRows";
+import { PendingState } from "../ui/PendingState";
 import { AppMarks } from "./AppsSection";
 import {
   CollectionsRefusalRow,
@@ -820,7 +820,7 @@ export function ExplorerHome(props: ExplorerHomeProps) {
   }, [appsReveal, appsSettled, appsShown, collapsed, firstAppKey, onAppsRevealed, toggleSection]);
 
   if (!explorer.listed) {
-    return <SkeletonRows layout="list" className="mt-4 px-3 py-2" label="Loading files…" />;
+    return <PendingState layout="list" className="mt-4 px-3 py-2" label="Loading files…" />;
   }
 
   const selectionIsOpenRow =

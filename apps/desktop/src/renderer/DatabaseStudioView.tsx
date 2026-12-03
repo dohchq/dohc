@@ -2,7 +2,7 @@ import { ViewActions } from "./fileInspectorUi";
 import { isComposingKey } from "./ui/keys";
 import { EmptyState, SectionLabel } from "./ui/controls";
 import { EMPTY_ART } from "./workbench/EmptyArt";
-import { SkeletonRows } from "./ui/SkeletonRows";
+import { PendingState } from "./ui/PendingState";
 import {
   ArrowDown,
   ArrowUp,
@@ -431,7 +431,7 @@ export function DatabaseStudioView(props: {
             title="dohc could not read this database."
           />
         ) : (
-          <SkeletonRows inSlot layout="panel" testId="view-database" label="Loading database…" />
+          <PendingState layout="panel" testId="view-database" label="Loading database…" />
         )}
       </div>
     );

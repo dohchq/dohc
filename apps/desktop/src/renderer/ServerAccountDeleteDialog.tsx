@@ -11,7 +11,7 @@ import {
   ConfirmationHead,
   confirmPanel,
 } from "./ui/ConfirmDialog";
-import { SkeletonRows } from "./ui/SkeletonRows";
+import { PendingState } from "./ui/PendingState";
 
 export interface ServerAccountDeleted {
   finished: boolean;
@@ -193,7 +193,7 @@ function Delete(props: ServerAccountDeleteDialogProps) {
             </p>
           ) : null}
           {!preview ? (
-            <SkeletonRows rows={3} label="Loading deletion details…" />
+            <PendingState label="Loading deletion details…" />
           ) : (
             <>
               <section

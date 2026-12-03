@@ -54,7 +54,7 @@ import {
   type AnsweredPerson,
   type ListedPerson,
 } from "./sharePerson";
-import { SkeletonRows } from "./ui/SkeletonRows";
+import { PendingState } from "./ui/PendingState";
 
 // The relay keeps a sealed copy of each link for its owner, so Share can
 // copy the same link again.
@@ -2538,7 +2538,7 @@ export function useRelayShareLinkPane(props: {
               Loading comments…
             </p>
           ) : (
-            <SkeletonRows rows={2} label="Loading comments…" />
+            <PendingState label="Loading comments…" />
           )
         ) : null}
 
@@ -2986,7 +2986,7 @@ export function useRelayShareLinkPane(props: {
               Loading links…
             </p>
           ) : (
-            <SkeletonRows rows={2} label="Loading links…" className="py-2" />
+            <PendingState label="Loading links…" className="py-2" />
           )
         ) : null}
 

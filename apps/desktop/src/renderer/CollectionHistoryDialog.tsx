@@ -14,7 +14,7 @@ import {
 } from "./CollectionHistoryRevisionDetails";
 import { Overlay } from "./Overlay";
 import { SecondaryButton } from "./ui/controls";
-import { SkeletonRows } from "./ui/SkeletonRows";
+import { PendingState } from "./ui/PendingState";
 import type { TransactionalInvoke } from "./TransactionalCollectionPage";
 
 export interface CollectionHistoryDialogProps extends HistoryRevisionControls {
@@ -139,7 +139,7 @@ function History(props: CollectionHistoryDialogProps) {
             Loading history…
           </p>
         ) : (
-          <SkeletonRows label="Loading history…" />
+          <PendingState label="Loading history…" />
         ))}
       {page && !page.entries.length && (
         <p className="m-0 text-[13px] text-muted">

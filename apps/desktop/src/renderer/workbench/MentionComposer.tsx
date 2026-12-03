@@ -48,7 +48,7 @@ import {
   pollChoicesToSend,
   type ComposerPollDraft,
 } from "./chatPoll";
-import { SkeletonRows } from "../ui/SkeletonRows";
+import { PendingState } from "../ui/PendingState";
 import { Menu, type MenuItem } from "../ui/Menu";
 import {
   MENU_ACTIVE_OPTION,
@@ -935,7 +935,7 @@ export function MentionComposer(props: {
               </li>
               {fileStage.loading ? (
                 <li role="presentation" className="px-2 py-1.5">
-                  <SkeletonRows rows={2} label="Loading headings…" />
+                  <PendingState label="Loading headings…" />
                 </li>
               ) : null}
               {fileStage.headings.map((heading, headingIndex) => {

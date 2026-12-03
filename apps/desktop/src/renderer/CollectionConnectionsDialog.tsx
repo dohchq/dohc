@@ -6,7 +6,7 @@ import { boundAppStatusLabel } from "./CollectionMigrationReviewDialog";
 import { Overlay } from "./Overlay";
 import { readCollectionConnections, type CollectionConnections } from "./collectionConnections";
 import { EmptyState, RetryRow, SecondaryButton } from "./ui/controls";
-import { SkeletonRows } from "./ui/SkeletonRows";
+import { PendingState } from "./ui/PendingState";
 import { useWorkspaceQuery } from "./workspace/useWorkspaceQuery";
 import { useWorkspaceSession } from "./workspace/workspaceSession";
 
@@ -81,7 +81,7 @@ export function CollectionConnectionsDialog(props: CollectionConnectionsDialogPr
           dohc could not read which apps and automations use your Collections.
         </RetryRow>
       ) : !groups ? (
-        <SkeletonRows label="Loading connections…" />
+        <PendingState label="Loading connections…" />
       ) : groups.length === 0 ? (
         <EmptyState icon={OBJECT_GLYPHS.collection} title="No Collections yet." />
       ) : (

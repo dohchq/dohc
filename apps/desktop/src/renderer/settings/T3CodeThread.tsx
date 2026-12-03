@@ -12,7 +12,7 @@ import { ipcErrorMessage } from "../ipcError";
 import { cornerTime } from "../relativeTime";
 import { FieldError, GhostButton, PrimaryButton, RetryRow, SecondaryButton } from "../ui/controls";
 import { useRadioGroup } from "../ui/SegmentedControl";
-import { SkeletonRows } from "../ui/SkeletonRows";
+import { PendingState } from "../ui/PendingState";
 import { useRequestSequence } from "../useRequestSequence";
 import { useWorkspaceQuery } from "../workspace/useWorkspaceQuery";
 import { useWorkspaceSession } from "../workspace/workspaceSession";
@@ -612,10 +612,9 @@ function ThreadPage(props: {
     );
   if (read.value === undefined)
     return (
-      <SkeletonRows
+      <PendingState
         testId="t3-code-threads-loading"
         label={props.first ? "Loading threads…" : "Loading more threads…"}
-        rows={props.first ? 3 : 1}
         className="px-2 py-2"
       />
     );
@@ -708,7 +707,7 @@ function NewThreadModel(props: { newThread: T3CodeNewThread }) {
       </RetryRow>
     );
   if (read.value === undefined)
-    return <SkeletonRows testId="t3-code-models-loading" label="Loading models…" rows={1} />;
+    return <PendingState testId="t3-code-models-loading" label="Loading models…" />;
   return (
     <div className="flex flex-col gap-1.5">
       <label htmlFor={id} className="text-[12px] text-muted">
@@ -787,11 +786,7 @@ export function T3CodeThreadPicker(props: {
     );
   if (projects.value === undefined)
     return (
-      <SkeletonRows
-        testId="t3-code-projects-loading"
-        label="Loading your T3 Code projects…"
-        rows={3}
-      />
+      <PendingState testId="t3-code-projects-loading" label="Loading your T3 Code projects…" />
     );
   const all = projects.value.projects;
   const projectId = all.find((project) => project.id === chosenProject)?.id ?? all[0]?.id;
@@ -942,7 +937,7 @@ export function T3CodeChoice(props: {
       </RetryRow>
     );
   if (state === undefined)
-    return <SkeletonRows testId="t3-code-access-loading" label="Checking T3 Code…" rows={2} />;
+    return <PendingState testId="t3-code-access-loading" label="Checking T3 Code…" />;
   if (!state.canKeep)
     return (
       <p data-testid="t3-code-cannot-keep" className="m-0 text-[13px] text-danger">

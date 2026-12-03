@@ -23,7 +23,6 @@ import {
 import { Check, EllipsisVertical, MessageSquare } from "lucide-react-native";
 import { Alert, PixelRatio, Platform, Pressable, StyleSheet, Text, View } from "react-native";
 import { useKeyboardState } from "react-native-keyboard-controller";
-import { useReducedMotion } from "react-native-reanimated";
 import { WebView } from "react-native-webview";
 import { PageScrollTop } from "../../modules/page-scroll-top";
 import { useAccount, useSignIn } from "../account/AccountProvider";
@@ -65,8 +64,8 @@ import { pageTimings, timingOwner } from "./pageTimings";
 import {
   explanationOf,
   labelOf,
-  LoadingLines,
   Mark,
+  PageLoading,
   pageStyles as styles,
   Strip,
   type MarkKey,
@@ -238,7 +237,6 @@ function PageScreen(props: {
   }, []);
   const problemText = useProblemText();
   const kept = useKeptContentProblem(state.problem, retry);
-  const reduceMotion = useReducedMotion();
   const focused = useIsFocused();
   const { data, livePages } = useAccount();
   const signIn = useSignIn();
@@ -821,7 +819,7 @@ function PageScreen(props: {
               />
             </PageScrollTop>
           ) : null}
-          {painted ? null : <LoadingLines theme={theme} reduceMotion={reduceMotion} />}
+          {painted ? null : <PageLoading theme={theme} />}
         </>
       )}
       {explaining ? (

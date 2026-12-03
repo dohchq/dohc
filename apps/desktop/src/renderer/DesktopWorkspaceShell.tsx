@@ -22,7 +22,7 @@ import {
   type ShortcutId,
 } from "../shortcuts/shortcutRegistry";
 import { hasBlockingModal } from "./modalFocus";
-import { SkeletonRows, SkeletonSlot } from "./ui/SkeletonRows";
+import { PendingState } from "./ui/PendingState";
 import { newAppRoot, planNewApp } from "@dohc/workspace-core/app-source";
 import { isSharedWithMePath } from "@dohc/workspace-core/paths";
 import { ArrowLeft, ChevronRight, Eye, RefreshCw, Send, X } from "lucide-react";
@@ -10207,7 +10207,7 @@ function WorkspaceShell(props: {
                                                   return (
                                                     <PreloadableFallback
                                                       fallback={
-                                                        <SkeletonRows
+                                                        <PendingState
                                                           layout="panel"
                                                           label="Loading Graph…"
                                                         />
@@ -10251,7 +10251,7 @@ function WorkspaceShell(props: {
                                                         // and must not state a capability either: neither read the
                                                         // shell has done proves anything about what main recorded,
                                                         // so this window gets a load state, not a claim.
-                                                        <SkeletonRows
+                                                        <PendingState
                                                           layout="panel"
                                                           label="Loading History…"
                                                         />
@@ -10331,7 +10331,7 @@ function WorkspaceShell(props: {
                                                         // and must not state a capability either: neither read the
                                                         // shell has done proves anything about what main recorded,
                                                         // so this window gets a load state, not a claim.
-                                                        <SkeletonRows
+                                                        <PendingState
                                                           layout="panel"
                                                           label="Loading versions…"
                                                         />
@@ -10374,7 +10374,7 @@ function WorkspaceShell(props: {
                                                         tab to go back to the shared files.
                                                       </div>
                                                     ) : !captureDecided ? (
-                                                      <SkeletonRows
+                                                      <PendingState
                                                         layout="panel"
                                                         label="Loading versions…"
                                                       />
@@ -10404,9 +10404,7 @@ function WorkspaceShell(props: {
                                                   );
                                                 case "chat":
                                                   return (
-                                                    // Each loading state of the tab puts its lines at the top, so
-                                                    // each one takes over from the last without blinking.
-                                                    <SkeletonSlot>
+                                                    <>
                                                       {/* Direct messages belong to the signed-in account and live on
                                                       its server, so they open wherever the workspace's own chats
                                                       cannot: no recording, a shared view. */}
@@ -10422,8 +10420,7 @@ function WorkspaceShell(props: {
                                                           ) : null}
                                                           <PreloadableFallback
                                                             fallback={
-                                                              <SkeletonRows
-                                                                inSlot
+                                                              <PendingState
                                                                 layout="panel"
                                                                 label="Loading Chats…"
                                                               />
@@ -10484,8 +10481,7 @@ function WorkspaceShell(props: {
                                                         </div>
                                                       ) : !captureDecided ? (
                                                         // Main has not decided yet — a load state, not a claim.
-                                                        <SkeletonRows
-                                                          inSlot
+                                                        <PendingState
                                                           layout="panel"
                                                           label="Loading Chats…"
                                                         />
@@ -10501,7 +10497,7 @@ function WorkspaceShell(props: {
                                                           {chatsOffCopy(syncStatus)}
                                                         </div>
                                                       )}
-                                                    </SkeletonSlot>
+                                                    </>
                                                   );
                                                 case "site":
                                                   return groupSiteRoot ? null : (
@@ -10550,140 +10546,51 @@ function WorkspaceShell(props: {
                                                           </SecondaryButton>
                                                         </div>
                                                       ) : null}
-                                                      {/* The view opens its Collection at the same place its fallback
-                                                            stands, so those lines take over without blinking. */}
-                                                      <SkeletonSlot>
-                                                        <PreloadableFallback
-                                                          fallback={
-                                                            <SkeletonRows
-                                                              inSlot
-                                                              layout="panel"
-                                                              label="Loading Collection…"
-                                                            />
-                                                          }
-                                                        >
-                                                          <LazyTransactionalCollection
-                                                            key={`${workspaceId}:${tabPath}`}
-                                                            workspaceId={workspaceId}
-                                                            datasetPath={groupTab.datasetPath}
-                                                            tableId={groupTab.tableId}
-                                                            onOpenFile={(path) => openFile(path)}
-                                                            onOpenScheduleSettings={() =>
-                                                              openSettings("advanced")
-                                                            }
-                                                            role={
-                                                              !shareView
-                                                                ? "owner"
-                                                                : membershipRole === "admin"
-                                                                  ? "admin"
-                                                                  : "member"
-                                                            }
-                                                            onLifecycleChanged={() => {
-                                                              void refreshDatasets().catch(
-                                                                (error) =>
-                                                                  reportShellError(
-                                                                    "dohc could not refresh Collections.",
-                                                                    error,
-                                                                  ),
-                                                              );
-                                                              // A deleted Collection's folder holds its files still, now as plain files on Home.
-                                                              void refreshCollections();
-                                                            }}
-                                                            onError={collectionReports.onError}
-                                                            onKeepCollections={
-                                                              keepCollectionsWithList
-                                                            }
-                                                            onSettled={collectionReports.onSettled}
-                                                            onNotice={collectionReports.onNotice}
-                                                            historyRequested={
-                                                              collectionHistoryTab !== null &&
-                                                              tab === collectionHistoryTab
-                                                            }
-                                                            onHistoryShown={clearCollectionHistory}
-                                                            initialOpenRecord={
-                                                              tabPath === null
-                                                                ? null
-                                                                : (wb.openRecords[tabPath] ?? null)
-                                                            }
-                                                            onOpenRecordChange={(record) => {
-                                                              if (tabPath !== null)
-                                                                mutateWb((state) =>
-                                                                  setCollectionOpenRecord(
-                                                                    state,
-                                                                    tabPath,
-                                                                    record,
-                                                                  ),
-                                                                );
-                                                            }}
-                                                            initialRecordPanelWidth={
-                                                              wb.recordPanelWidth
-                                                            }
-                                                            onRecordPanelWidthChange={(width) =>
-                                                              mutateWb((state) =>
-                                                                setRecordPanelWidth(state, width),
-                                                              )
-                                                            }
-                                                            onFormCreated={(appRoot) => {
-                                                              void refreshFiles().catch((error) =>
-                                                                reportShellError(
-                                                                  "dohc could not refresh workspace files.",
-                                                                  error,
-                                                                ),
-                                                              );
-                                                              openVirtualTab(
-                                                                siteTabPath(appRoot),
-                                                                false,
-                                                                openTabInBackground,
-                                                              );
-                                                            }}
-                                                          />
-                                                        </PreloadableFallback>
-                                                      </SkeletonSlot>
-                                                    </div>
-                                                  );
-                                                case "collection":
-                                                  return groupCollectionPath ? (
-                                                    <SkeletonSlot>
                                                       <PreloadableFallback
                                                         fallback={
-                                                          <SkeletonRows
-                                                            inSlot
+                                                          <PendingState
                                                             layout="panel"
                                                             label="Loading Collection…"
                                                           />
                                                         }
                                                       >
-                                                        <LazyCollectionPage
-                                                          key={`${tabPath}:${collectionLineage}`}
+                                                        <LazyTransactionalCollection
+                                                          key={`${workspaceId}:${tabPath}`}
                                                           workspaceId={workspaceId}
-                                                          collectionPath={groupCollectionPath}
-                                                          readOnly={
-                                                            (!!shareView && !shareViewWritable) ||
-                                                            isMountedSharePath(groupCollectionPath)
+                                                          datasetPath={groupTab.datasetPath}
+                                                          tableId={groupTab.tableId}
+                                                          onOpenFile={(path) => openFile(path)}
+                                                          onOpenScheduleSettings={() =>
+                                                            openSettings("advanced")
                                                           }
-                                                          accessEnded={shareViewEnded}
-                                                          writeRefusal={
-                                                            shareView
-                                                              ? shareWriteRefusal
-                                                              : undefined
+                                                          role={
+                                                            !shareView
+                                                              ? "owner"
+                                                              : membershipRole === "admin"
+                                                                ? "admin"
+                                                                : "member"
                                                           }
-                                                          activeViewName={
-                                                            wb.collectionViews[
-                                                              groupCollectionPath
-                                                            ] ?? null
-                                                          }
-                                                          onActiveViewChange={(viewName) =>
-                                                            mutateWb((state) =>
-                                                              setCollectionActiveView(
-                                                                state,
-                                                                groupCollectionPath,
-                                                                viewName,
+                                                          onLifecycleChanged={() => {
+                                                            void refreshDatasets().catch((error) =>
+                                                              reportShellError(
+                                                                "dohc could not refresh Collections.",
+                                                                error,
                                                               ),
-                                                            )
+                                                            );
+                                                            // A deleted Collection's folder holds its files still, now as plain files on Home.
+                                                            void refreshCollections();
+                                                          }}
+                                                          onError={collectionReports.onError}
+                                                          onKeepCollections={
+                                                            keepCollectionsWithList
                                                           }
-                                                          onNewRecord={createCollectionRecord}
-                                                          onOpenRecord={openFile}
-                                                          // The record a tab shows open stays with the tab, by the record's id.
+                                                          onSettled={collectionReports.onSettled}
+                                                          onNotice={collectionReports.onNotice}
+                                                          historyRequested={
+                                                            collectionHistoryTab !== null &&
+                                                            tab === collectionHistoryTab
+                                                          }
+                                                          onHistoryShown={clearCollectionHistory}
                                                           initialOpenRecord={
                                                             tabPath === null
                                                               ? null
@@ -10707,115 +10614,185 @@ function WorkspaceShell(props: {
                                                               setRecordPanelWidth(state, width),
                                                             )
                                                           }
-                                                          renderRecordBody={
-                                                            tab && editorCallbacks
-                                                              ? (path) => (
-                                                                  <RecordBody
-                                                                    bodies={recordBodies}
-                                                                    groupId={editorGroup.id}
-                                                                    tab={tab}
-                                                                    path={path}
-                                                                  >
-                                                                    {fileInspector(
-                                                                      path,
-                                                                      editorCallbacks,
-                                                                      undefined,
-                                                                      true,
-                                                                    )}
-                                                                  </RecordBody>
-                                                                )
-                                                              : undefined
-                                                          }
-                                                          // What a record's body holds unsaved is saved before the record leaves the panel, as before a file tab closes.
-                                                          settleRecordBody={
-                                                            tab
-                                                              ? (then) =>
-                                                                  commitAfterTabFlush(
-                                                                    editorGroup.id,
-                                                                    tab,
-                                                                    "dohc could not save this record's page. The record stays open.",
-                                                                    then,
-                                                                  )
-                                                              : undefined
-                                                          }
-                                                          // A file under shared-with-me is no record of this workspace's Collections, so it has no History.
-                                                          onOpenRecordHistory={
-                                                            isMountedSharePath(groupCollectionPath)
-                                                              ? undefined
-                                                              : recordHistory.open
-                                                          }
-                                                          onOpenFile={(path) => openFile(path)}
-                                                          onOpenScheduleSettings={() =>
-                                                            openSettings("advanced")
-                                                          }
-                                                          onError={collectionReports.onError}
-                                                          onNotice={collectionReports.onNotice}
-                                                          automationFocus={
-                                                            automationFocus?.collectionPath ===
-                                                            groupCollectionPath
-                                                              ? automationFocus
-                                                              : null
-                                                          }
-                                                          onAutomationFocused={clearAutomationFocus}
-                                                          onOpenRelatedRecord={(request) =>
-                                                            openRelatedRecord(
-                                                              editorGroup.id,
-                                                              request,
-                                                            )
-                                                          }
-                                                          recordFocus={
-                                                            collectionRecordFocus?.groupId ===
-                                                              editorGroup.id &&
-                                                            collectionRecordFocus.collectionPath ===
-                                                              groupCollectionPath
-                                                              ? collectionRecordFocus
-                                                              : null
-                                                          }
-                                                          onRecordFocused={
-                                                            clearCollectionRecordFocus
-                                                          }
-                                                          initialBackTrail={(() => {
-                                                            const savedRecord =
-                                                              tabPath === null
-                                                                ? null
-                                                                : (wb.openRecords[tabPath] ?? null);
-                                                            const savedTrail =
-                                                              collectionBackTrails[
-                                                                `${editorGroup.id}\0${groupCollectionPath}`
-                                                              ];
-                                                            return savedRecord !== null &&
-                                                              savedTrail?.recordId === savedRecord
-                                                              ? savedTrail.trail
-                                                              : undefined;
-                                                          })()}
-                                                          onBackTrailChange={(trail, recordId) =>
-                                                            setCollectionBackTrail(
-                                                              editorGroup.id,
-                                                              groupCollectionPath,
-                                                              recordId,
-                                                              trail,
-                                                            )
-                                                          }
-                                                          onQuickCapture={
-                                                            shareView
-                                                              ? undefined
-                                                              : () => setQuickCaptureOpen(true)
-                                                          }
-                                                          onDropToInbox={
-                                                            shareView
-                                                              ? undefined
-                                                              : (files) => {
-                                                                  const paths =
-                                                                    resolveDroppedPaths(files);
-                                                                  if (paths.length > 0)
-                                                                    void captureDroppedToInbox(
-                                                                      paths,
-                                                                    );
-                                                                }
-                                                          }
+                                                          onFormCreated={(appRoot) => {
+                                                            void refreshFiles().catch((error) =>
+                                                              reportShellError(
+                                                                "dohc could not refresh workspace files.",
+                                                                error,
+                                                              ),
+                                                            );
+                                                            openVirtualTab(
+                                                              siteTabPath(appRoot),
+                                                              false,
+                                                              openTabInBackground,
+                                                            );
+                                                          }}
                                                         />
                                                       </PreloadableFallback>
-                                                    </SkeletonSlot>
+                                                    </div>
+                                                  );
+                                                case "collection":
+                                                  return groupCollectionPath ? (
+                                                    <PreloadableFallback
+                                                      fallback={
+                                                        <PendingState
+                                                          layout="panel"
+                                                          label="Loading Collection…"
+                                                        />
+                                                      }
+                                                    >
+                                                      <LazyCollectionPage
+                                                        key={`${tabPath}:${collectionLineage}`}
+                                                        workspaceId={workspaceId}
+                                                        collectionPath={groupCollectionPath}
+                                                        readOnly={
+                                                          (!!shareView && !shareViewWritable) ||
+                                                          isMountedSharePath(groupCollectionPath)
+                                                        }
+                                                        accessEnded={shareViewEnded}
+                                                        writeRefusal={
+                                                          shareView ? shareWriteRefusal : undefined
+                                                        }
+                                                        activeViewName={
+                                                          wb.collectionViews[groupCollectionPath] ??
+                                                          null
+                                                        }
+                                                        onActiveViewChange={(viewName) =>
+                                                          mutateWb((state) =>
+                                                            setCollectionActiveView(
+                                                              state,
+                                                              groupCollectionPath,
+                                                              viewName,
+                                                            ),
+                                                          )
+                                                        }
+                                                        onNewRecord={createCollectionRecord}
+                                                        onOpenRecord={openFile}
+                                                        // The record a tab shows open stays with the tab, by the record's id.
+                                                        initialOpenRecord={
+                                                          tabPath === null
+                                                            ? null
+                                                            : (wb.openRecords[tabPath] ?? null)
+                                                        }
+                                                        onOpenRecordChange={(record) => {
+                                                          if (tabPath !== null)
+                                                            mutateWb((state) =>
+                                                              setCollectionOpenRecord(
+                                                                state,
+                                                                tabPath,
+                                                                record,
+                                                              ),
+                                                            );
+                                                        }}
+                                                        initialRecordPanelWidth={
+                                                          wb.recordPanelWidth
+                                                        }
+                                                        onRecordPanelWidthChange={(width) =>
+                                                          mutateWb((state) =>
+                                                            setRecordPanelWidth(state, width),
+                                                          )
+                                                        }
+                                                        renderRecordBody={
+                                                          tab && editorCallbacks
+                                                            ? (path) => (
+                                                                <RecordBody
+                                                                  bodies={recordBodies}
+                                                                  groupId={editorGroup.id}
+                                                                  tab={tab}
+                                                                  path={path}
+                                                                >
+                                                                  {fileInspector(
+                                                                    path,
+                                                                    editorCallbacks,
+                                                                    undefined,
+                                                                    true,
+                                                                  )}
+                                                                </RecordBody>
+                                                              )
+                                                            : undefined
+                                                        }
+                                                        // What a record's body holds unsaved is saved before the record leaves the panel, as before a file tab closes.
+                                                        settleRecordBody={
+                                                          tab
+                                                            ? (then) =>
+                                                                commitAfterTabFlush(
+                                                                  editorGroup.id,
+                                                                  tab,
+                                                                  "dohc could not save this record's page. The record stays open.",
+                                                                  then,
+                                                                )
+                                                            : undefined
+                                                        }
+                                                        // A file under shared-with-me is no record of this workspace's Collections, so it has no History.
+                                                        onOpenRecordHistory={
+                                                          isMountedSharePath(groupCollectionPath)
+                                                            ? undefined
+                                                            : recordHistory.open
+                                                        }
+                                                        onOpenFile={(path) => openFile(path)}
+                                                        onOpenScheduleSettings={() =>
+                                                          openSettings("advanced")
+                                                        }
+                                                        onError={collectionReports.onError}
+                                                        onNotice={collectionReports.onNotice}
+                                                        automationFocus={
+                                                          automationFocus?.collectionPath ===
+                                                          groupCollectionPath
+                                                            ? automationFocus
+                                                            : null
+                                                        }
+                                                        onAutomationFocused={clearAutomationFocus}
+                                                        onOpenRelatedRecord={(request) =>
+                                                          openRelatedRecord(editorGroup.id, request)
+                                                        }
+                                                        recordFocus={
+                                                          collectionRecordFocus?.groupId ===
+                                                            editorGroup.id &&
+                                                          collectionRecordFocus.collectionPath ===
+                                                            groupCollectionPath
+                                                            ? collectionRecordFocus
+                                                            : null
+                                                        }
+                                                        onRecordFocused={clearCollectionRecordFocus}
+                                                        initialBackTrail={(() => {
+                                                          const savedRecord =
+                                                            tabPath === null
+                                                              ? null
+                                                              : (wb.openRecords[tabPath] ?? null);
+                                                          const savedTrail =
+                                                            collectionBackTrails[
+                                                              `${editorGroup.id}\0${groupCollectionPath}`
+                                                            ];
+                                                          return savedRecord !== null &&
+                                                            savedTrail?.recordId === savedRecord
+                                                            ? savedTrail.trail
+                                                            : undefined;
+                                                        })()}
+                                                        onBackTrailChange={(trail, recordId) =>
+                                                          setCollectionBackTrail(
+                                                            editorGroup.id,
+                                                            groupCollectionPath,
+                                                            recordId,
+                                                            trail,
+                                                          )
+                                                        }
+                                                        onQuickCapture={
+                                                          shareView
+                                                            ? undefined
+                                                            : () => setQuickCaptureOpen(true)
+                                                        }
+                                                        onDropToInbox={
+                                                          shareView
+                                                            ? undefined
+                                                            : (files) => {
+                                                                const paths =
+                                                                  resolveDroppedPaths(files);
+                                                                if (paths.length > 0)
+                                                                  void captureDroppedToInbox(paths);
+                                                              }
+                                                        }
+                                                      />
+                                                    </PreloadableFallback>
                                                   ) : (
                                                     // A persisted tab whose path names no collection folder
                                                     // (hand-edited or truncated state). Closeable, never a crash.
@@ -10985,7 +10962,7 @@ function WorkspaceShell(props: {
                                   >
                                     <PreloadableFallback
                                       fallback={
-                                        <SkeletonRows layout="panel" label="Loading app…" />
+                                        <PendingState layout="panel" label="Loading app…" />
                                       }
                                     >
                                       <LazySitePreviewPage
@@ -11791,7 +11768,7 @@ function WorkspaceShell(props: {
                               fallback={
                                 // The share dialog's own card and X, so the dialog lands in its place.
                                 <div className="relative">
-                                  <SkeletonRows
+                                  <PendingState
                                     label="Loading share dialog…"
                                     className="dohc-elevated w-105 rounded-xl border border-line bg-panel p-5"
                                   />

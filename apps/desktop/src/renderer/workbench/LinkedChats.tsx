@@ -10,7 +10,7 @@ import type {
 } from "../../ipc/bridgeContract";
 import { bridge } from "../bridge";
 import { EmptyState, RetryRow } from "../ui/controls";
-import { SkeletonRows } from "../ui/SkeletonRows";
+import { PendingState } from "../ui/PendingState";
 import {
   AboutAccess,
   AboutChatRow,
@@ -840,7 +840,7 @@ export function LinkedChatsPanel(props: {
           }
         >
           {threads === null || threads.status === "updating" ? (
-            <SkeletonRows rows={2} className="px-2 py-1" label="Loading comments…" />
+            <PendingState className="px-2 py-1" label="Loading comments…" />
           ) : threads.status === "unavailable" ? (
             <RetryRow testId="linked-chats-failed" onRetry={() => void refreshThreads()} />
           ) : (

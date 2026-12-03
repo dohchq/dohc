@@ -14,11 +14,9 @@ const LIST_FAILED = "dohc could not load your workspaces. Check your connection.
 
 function ListLoading() {
   return (
-    <div className="workspaces-skeleton" aria-busy="true">
-      <i aria-hidden="true" />
-      <i aria-hidden="true" />
-      <i aria-hidden="true" />
-      <p className="sr-only">Loading your workspaces</p>
+    <div className="pending-state workspaces-loading" aria-busy="true">
+      <span className="pending-ring" aria-hidden="true" />
+      <span>Loading your workspaces</span>
     </div>
   );
 }

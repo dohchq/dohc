@@ -22,7 +22,7 @@ import {
 } from "./ui/controls";
 import { CopyButton } from "./ui/CopyButton";
 import { PathLine } from "./ui/PathLine";
-import { SkeletonRows } from "./ui/SkeletonRows";
+import { PendingState } from "./ui/PendingState";
 import { useWorkspaceQuery } from "./workspace/useWorkspaceQuery";
 import { useWorkspaceSession } from "./workspace/workspaceSession";
 
@@ -357,7 +357,7 @@ export function WorkspaceAppsDialog(props: {
               {ipcErrorMessage(listed.error, "dohc could not load workspace apps.")}
             </RetryRow>
           ) : !listed.value ? (
-            <SkeletonRows rows={2} label="Loading workspace apps…" />
+            <PendingState label="Loading workspace apps…" />
           ) : listed.value.length ? (
             <div className="flex min-h-0 flex-col gap-4 overflow-y-auto">
               {section("Official apps", official)}
@@ -523,7 +523,7 @@ function SourceView(props: { workspaceId: string; publicationId: string; path: s
           </RetryRow>
         </div>
       ) : !file ? (
-        <SkeletonRows rows={8} label={`Loading ${props.path}…`} className="p-3" />
+        <PendingState label={`Loading ${props.path}…`} className="p-3" />
       ) : file.text === null ? (
         <SourceEmpty
           title={

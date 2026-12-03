@@ -165,7 +165,7 @@ import {
 } from "@dohc/ydoc-projection/body-sequence-yjs";
 import { caretBeforeRemoteChanges } from "@dohc/ydoc-projection/caret-before-remote-changes";
 import { ListConversions, parseMarkdownListClipboard } from "./listEditing";
-import { SkeletonRows } from "../ui/SkeletonRows";
+import { PendingState } from "../ui/PendingState";
 import { useAsyncResponseEffect } from "../useAsyncResponseEffect";
 
 export type MarkdownEditorHandle = {
@@ -1417,7 +1417,7 @@ const MarkdownEditorCollabLoader = forwardRef<MarkdownEditorHandle, MarkdownEdit
           className="dohc-tiptap-editor h-full"
           data-collab-state={props.collab?.status ?? "connecting"}
         >
-          <SkeletonRows layout="document" label="Loading editor…" className="pt-1.5" />
+          <PendingState layout="document" label="Loading editor…" className="pt-1.5" />
         </div>
       );
     }

@@ -5,8 +5,7 @@ import { Overlay } from "../Overlay";
 import { basenameOf } from "../path";
 import { PrimaryButton, RetryRow, SecondaryButton } from "../ui/controls";
 import { SegmentedControl } from "../ui/SegmentedControl";
-import { SkeletonRows } from "../ui/SkeletonRows";
-import { useShownAfter } from "../ui/useShownAfter";
+import { PendingState } from "../ui/PendingState";
 
 type MemberLevel = "view" | "comment" | "edit";
 
@@ -125,7 +124,6 @@ export function GroupSettingsDialog(props: {
   }, [reads]);
 
   const loading = access === null && !readFailed;
-  const skeletonShown = useShownAfter(loading, 150);
   const ready = access !== null && access !== "no-rules" ? access : null;
   // The level Save sends: the picked one, else the Group's own.
   const next = chosen === null ? (ready?.level ?? null) : chosen === "member" ? null : chosen;
@@ -201,11 +199,11 @@ export function GroupSettingsDialog(props: {
               dohc could not load access.
             </RetryRow>
           ) : loading ? (
-            skeletonShown ? (
-              <SkeletonRows label="Loading access" rows={1} testId="chats-group-access-loading" />
-            ) : (
-              <div className="h-7" />
-            )
+            <PendingState
+              label="Loading access"
+              testId="chats-group-access-loading"
+              className="flex h-7 items-center"
+            />
           ) : access === "no-rules" ? (
             alone
           ) : ready ? (

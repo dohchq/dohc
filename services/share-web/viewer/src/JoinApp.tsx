@@ -248,12 +248,9 @@ export default function JoinApp(props: { token: string | null }) {
     case "checking":
       return (
         <Page pageRef={page} busy announce="Checking the invite link">
-          <div className="join-skeleton" aria-hidden="true">
-            <i />
-            <i />
-            <i />
-            <i />
-            <i />
+          <div className="pending-state" aria-hidden="true">
+            <span className="pending-ring" />
+            <span>Checking the invite link…</span>
           </div>
         </Page>
       );

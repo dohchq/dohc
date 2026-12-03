@@ -13,7 +13,7 @@ import { BOUND_APP_SCOPE_LABEL, boundAppStatusLabel } from "./CollectionMigratio
 import { Overlay } from "./Overlay";
 import { inputClass } from "./collections/FieldForm";
 import { PrimaryButton, SecondaryButton } from "./ui/controls";
-import { SkeletonRows } from "./ui/SkeletonRows";
+import { PendingState } from "./ui/PendingState";
 import { ShellErrorReporter, type ReportShellFailure } from "./shell/useShellError";
 
 interface Props {
@@ -454,7 +454,7 @@ function Permissions({
           ) : null}
           {!page ? (
             busy ? (
-              <SkeletonRows rows={2} label="Loading access…" />
+              <PendingState label="Loading access…" />
             ) : (
               <p className="m-0 text-[12px] text-muted">Refresh to see who has access.</p>
             )

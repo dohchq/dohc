@@ -30,7 +30,7 @@ import { EmptyState, FieldError, RetryRow, SecondaryButton, SectionLabel } from 
 import { isComposingKey } from "../ui/keys";
 import { MENU_ACTIVE_OPTION, Menu } from "../ui/Menu";
 import { MoreMenu, type MoreMenuItem } from "../ui/MoreMenu";
-import { SkeletonRows } from "../ui/SkeletonRows";
+import { PendingState } from "../ui/PendingState";
 import { relayPresentation } from "./actorPresentation";
 import { ChatAvatar } from "./ChatAvatar";
 import { ChatHeader, UnreadPill } from "./ChatsControls";
@@ -701,7 +701,7 @@ function ConversationForAccount(props: ConversationProps) {
       />
     );
   } else if (shown.status === "loading") {
-    body = <SkeletonRows label="Loading messages…" className="pt-4" testId="chats-dm-loading" />;
+    body = <PendingState label="Loading messages…" className="pt-4" testId="chats-dm-loading" />;
   } else if (shown.status === "failed") {
     body = (
       <div className="flex flex-1 flex-col items-center justify-center">
@@ -1185,7 +1185,7 @@ function NewMessageForAccount(props: NewMessageProps) {
     );
   } else if (members.status === "loading") {
     content = (
-      <SkeletonRows label="Loading members…" className="pt-3" testId="chats-dm-new-loading" />
+      <PendingState label="Loading members…" className="pt-3" testId="chats-dm-new-loading" />
     );
   } else if (members.status === "failed") {
     content = (

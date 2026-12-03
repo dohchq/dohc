@@ -59,12 +59,6 @@ describe("state fills", () => {
     expect(palette.dark.scrim).toBe("rgba(10, 9, 8, 0.56)");
   });
 
-  // A skeleton bar is not a selection, so it keeps 11% when the selected fill moves.
-  it("and an 11% skeleton fill in both themes", () => {
-    for (const mode of ["light", "dark"] as const)
-      expect(inkAlpha(palette[mode].skeleton, "skeleton")).toBe(0.11);
-  });
-
   it("tell a hovered row from a selected one on every surface", () => {
     for (const mode of ["light", "dark"] as const) {
       for (const surface of SURFACES) {
@@ -339,7 +333,7 @@ describe("styles.css mirrors tokens.ts", () => {
   }
 
   it("state utilities map to their semantic tokens", () => {
-    for (const state of ["hover", "selected", "skeleton", "scrim"] as const) {
+    for (const state of ["hover", "selected", "scrim"] as const) {
       expect(block("@theme inline")).toContain(`--color-${state}: var(--dohc-${state});`);
     }
   });
@@ -450,7 +444,7 @@ describe("copies of the palette mirror tokens.ts", () => {
         "danger-fill",
       ],
       shared: ["bg", "ink", "muted", "accent", "scrim", "on-danger"],
-      lightOnly: ["hover", "selected", "skeleton"],
+      lightOnly: ["hover", "selected"],
     },
     {
       file: "../../../../services/share-web/viewer/src/styles.css",
@@ -472,7 +466,6 @@ describe("copies of the palette mirror tokens.ts", () => {
         "danger-tint",
         "danger-fill",
         "on-danger",
-        "skeleton",
         "scrim",
       ],
       aliases: ["--viewer-link: var(--viewer-accent);"],

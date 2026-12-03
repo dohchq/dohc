@@ -8,7 +8,7 @@ import { ErrorBoundary } from "../ErrorBoundary";
 import { PreloadableFallback } from "../preloadableLazy";
 import { AboutRail } from "../workbench/AboutRail";
 import { isHistoryPaused } from "../workbench/EngineHistory";
-import { SkeletonRows, SkeletonSlot } from "../ui/SkeletonRows";
+import { PendingState } from "../ui/PendingState";
 import { parseTab, setAboutWidth, type WorkbenchState } from "../workbench/workbenchState";
 import { useAboutConversation } from "../workbench/aboutConversation";
 import { chatsOffCopy } from "./capabilityOffCopy";
@@ -113,7 +113,7 @@ export const ShellAboutRail = memo(function ShellAboutRail(props: {
   const published = useAboutConversation(workspaceId, conversationTab ? focusedTabPath : null);
   const conversation = conversationTab ? published : null;
   const [conversationSections, setConversationSections] = useState(CONVERSATION_SECTIONS_OPEN);
-  const loading = <SkeletonRows inSlot layout="panel" label="Loading About…" />;
+  const loading = <PendingState layout="panel" label="Loading About…" />;
   return (
     <AboutRail
       width={wb.aboutWidth}
@@ -122,87 +122,83 @@ export const ShellAboutRail = memo(function ShellAboutRail(props: {
       {/* About island: a crash here stays contained; switching workspace
           tab clears the failure. */}
       <ErrorBoundary scope="rail" resetKeys={[focusedTabPath]}>
-        {/* Every loading state here puts its lines at the top of the panel,
-            so each one takes over from the last without blinking. */}
-        <SkeletonSlot>
-          {!captureAvailable && !shareView ? (
-            !captureDecided ? (
-              loading
-            ) : activeDocumentPath ? (
-              <PreloadableFallback fallback={loading}>
-                <LazyAboutFileChatsOff
-                  workspaceId={workspaceId}
-                  path={activeDocumentPath}
-                  revision={linksRevision}
-                  onOpenLink={openPathAtLine}
-                  notices={aboutNotices}
-                  words={chatsOffCopy(syncStatus)}
-                />
-              </PreloadableFallback>
-            ) : (
-              <div
-                data-testid="about-rail-off"
-                className="flex min-h-0 flex-1 items-center justify-center px-4 text-center text-sm text-muted"
-              >
-                {chatsOffCopy(syncStatus)}
-              </div>
-            )
-          ) : conversation === undefined ? (
+        {!captureAvailable && !shareView ? (
+          !captureDecided ? (
             loading
-          ) : conversation !== null && conversation !== "none" ? (
+          ) : activeDocumentPath ? (
             <PreloadableFallback fallback={loading}>
-              <LazyAboutConversationPanel
+              <LazyAboutFileChatsOff
                 workspaceId={workspaceId}
-                conversation={conversation}
-                sectionsOpen={conversationSections}
-                onToggleSection={(id) =>
-                  setConversationSections((open) => ({ ...open, [id]: !open[id] }))
-                }
-                onOpenFile={openPathWithHeading}
+                path={activeDocumentPath}
+                revision={linksRevision}
+                onOpenLink={openPathAtLine}
                 notices={aboutNotices}
-                accessContext={accessContext}
+                words={chatsOffCopy(syncStatus)}
               />
             </PreloadableFallback>
           ) : (
-            <PreloadableFallback fallback={loading}>
-              <LazyLinkedChatsPanel
-                workspaceId={workspaceId}
-                filePath={activeDocumentPath}
-                tabPath={focusedTabPath}
-                aboutTabOpen={aboutTabOpen}
-                {...(shareView
-                  ? {
-                      shared: true,
-                      ...(fileCommentsClosed !== undefined ? { readOnly: fileCommentsClosed } : {}),
-                    }
-                  : {
-                      history: {
-                        revision: historyRevision,
-                        paused: isHistoryPaused(syncStatus),
-                        onOpenMoment: openMoment,
-                        onOpenHistory: openHistory,
-                      },
-                    })}
-                // Chats that link here are a Chats call, refused without capture.
-                links={{
-                  revision: linksRevision,
-                  onOpenLink: openPathAtLine,
-                  ...(captureAvailable ? { onOpenChat: openChatMention } : {}),
-                }}
-                initialThread={pendingHit?.thread ?? null}
-                initialFocusMessageId={pendingHit?.focusMessageId}
-                onInitialThreadConsumed={onSearchHitRead}
-                onInitialThreadClosed={onSearchHitClosed}
-                onOpenPath={openPathWithHeading}
-                onThreadRead={onChatsThreadRead}
-                onError={reportFailureMessage}
-                onAgentWaitsForTrust={onAgentWaitsForTrust}
-                notices={aboutNotices}
-                accessContext={accessContext}
-              />
-            </PreloadableFallback>
-          )}
-        </SkeletonSlot>
+            <div
+              data-testid="about-rail-off"
+              className="flex min-h-0 flex-1 items-center justify-center px-4 text-center text-sm text-muted"
+            >
+              {chatsOffCopy(syncStatus)}
+            </div>
+          )
+        ) : conversation === undefined ? (
+          loading
+        ) : conversation !== null && conversation !== "none" ? (
+          <PreloadableFallback fallback={loading}>
+            <LazyAboutConversationPanel
+              workspaceId={workspaceId}
+              conversation={conversation}
+              sectionsOpen={conversationSections}
+              onToggleSection={(id) =>
+                setConversationSections((open) => ({ ...open, [id]: !open[id] }))
+              }
+              onOpenFile={openPathWithHeading}
+              notices={aboutNotices}
+              accessContext={accessContext}
+            />
+          </PreloadableFallback>
+        ) : (
+          <PreloadableFallback fallback={loading}>
+            <LazyLinkedChatsPanel
+              workspaceId={workspaceId}
+              filePath={activeDocumentPath}
+              tabPath={focusedTabPath}
+              aboutTabOpen={aboutTabOpen}
+              {...(shareView
+                ? {
+                    shared: true,
+                    ...(fileCommentsClosed !== undefined ? { readOnly: fileCommentsClosed } : {}),
+                  }
+                : {
+                    history: {
+                      revision: historyRevision,
+                      paused: isHistoryPaused(syncStatus),
+                      onOpenMoment: openMoment,
+                      onOpenHistory: openHistory,
+                    },
+                  })}
+              // Chats that link here are a Chats call, refused without capture.
+              links={{
+                revision: linksRevision,
+                onOpenLink: openPathAtLine,
+                ...(captureAvailable ? { onOpenChat: openChatMention } : {}),
+              }}
+              initialThread={pendingHit?.thread ?? null}
+              initialFocusMessageId={pendingHit?.focusMessageId}
+              onInitialThreadConsumed={onSearchHitRead}
+              onInitialThreadClosed={onSearchHitClosed}
+              onOpenPath={openPathWithHeading}
+              onThreadRead={onChatsThreadRead}
+              onError={reportFailureMessage}
+              onAgentWaitsForTrust={onAgentWaitsForTrust}
+              notices={aboutNotices}
+              accessContext={accessContext}
+            />
+          </PreloadableFallback>
+        )}
       </ErrorBoundary>
     </AboutRail>
   );

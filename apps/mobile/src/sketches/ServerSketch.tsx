@@ -7,14 +7,13 @@ import { Stack, useLocalSearchParams, usePreventRemove, useRouter } from "expo-r
 import { EllipsisVertical } from "lucide-react-native";
 import { useCallback, useEffect, useRef, useState, type ComponentRef } from "react";
 import { ActivityIndicator, Alert, Platform, StyleSheet, useColorScheme, View } from "react-native";
-import { useReducedMotion } from "react-native-reanimated";
 import { WebView } from "react-native-webview";
 import { useAccount, useSignIn } from "../account/AccountProvider";
 import { HeaderButton } from "../AndroidHeader";
 import { useShownWorkspaces } from "../chats/Workspaces";
 import { useFileLifecycle } from "../home/FileNameSheet";
 import { isOutOfSpace } from "../pages/editorFile";
-import { LoadingLines, pageStyles, Strip } from "../pages/pageParts";
+import { PageLoading, pageStyles, Strip } from "../pages/pageParts";
 import { shownProblem } from "../server/client";
 import { canWriteFiles, isLifecycleManagedPath } from "../server/fileWrites";
 import {
@@ -72,7 +71,6 @@ function SketchScreen({ path }: { path: string }) {
   const theme = useTheme();
   const router = useRouter();
   const scheme = useColorScheme() === "dark" ? "dark" : "light";
-  const reduceMotion = useReducedMotion();
   const problemText = useProblemText();
   const { data } = useAccount();
   const signIn = useSignIn();
@@ -562,9 +560,7 @@ function SketchScreen({ path }: { path: string }) {
               />
             </View>
           ) : null}
-          {webPhase === "painted" ? null : (
-            <LoadingLines theme={theme} reduceMotion={reduceMotion} />
-          )}
+          {webPhase === "painted" ? null : <PageLoading theme={theme} />}
         </>
       )}
       {lifecycle.sheet}

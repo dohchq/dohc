@@ -21,7 +21,7 @@ import {
   type WorkspacePreviewMode,
 } from "../previewModes";
 import { SegmentedControl } from "../ui/SegmentedControl";
-import { SkeletonRows } from "../ui/SkeletonRows";
+import { PendingState } from "../ui/PendingState";
 import { EmptyState, RetryRow, SecondaryButton } from "../ui/controls";
 import { OBJECT_GLYPHS } from "../ui/KindGlyph";
 import { useAsyncResponseEffect } from "../useAsyncResponseEffect";
@@ -235,7 +235,7 @@ export function AppsSettings(props: {
         <h4 className="m-0 mb-2.5 text-sm font-semibold text-ink">Apps in this workspace</h4>
         <div ref={card}>
           {current.status === "loading" ? (
-            <SkeletonRows layout="panel" label="Loading apps…" />
+            <PendingState layout="panel" label="Loading apps…" />
           ) : current.status === "failed" ? (
             <RetryRow testId="settings-apps-failed" onRetry={retry}>
               dohc could not list this workspace's apps.

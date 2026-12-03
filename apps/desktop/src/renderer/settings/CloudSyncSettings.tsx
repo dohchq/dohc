@@ -22,7 +22,7 @@ import type { ConnectionErrorReport } from "../shell/connectionNotices";
 import { formatChatTime } from "../time";
 import { PrimaryButton, SecondaryButton } from "../ui/controls";
 import { CopyField, type CopySecret } from "../ui/CopyButton";
-import { SkeletonRows } from "../ui/SkeletonRows";
+import { PendingState } from "../ui/PendingState";
 import { useRequestSequence } from "../useRequestSequence";
 import { CloudAccountRow } from "./CloudAccountRow";
 import { PhoneConnectRow } from "./PhoneConnectRow";
@@ -277,11 +277,7 @@ export function CloudSyncSettings(props: {
   if (!status) {
     if (!props.cloud.unreadable) {
       return (
-        <SkeletonRows
-          rows={2}
-          label="Checking your server connection…"
-          testId="settings-cloud-checking"
-        />
+        <PendingState label="Checking your server connection…" testId="settings-cloud-checking" />
       );
     }
     // The shell's toast and Notices row give the reason. The row says what

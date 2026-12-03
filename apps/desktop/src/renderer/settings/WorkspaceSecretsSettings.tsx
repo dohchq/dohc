@@ -26,7 +26,7 @@ import {
   SecondaryButton,
 } from "../ui/controls";
 import { SegmentedControl } from "../ui/SegmentedControl";
-import { SkeletonRows } from "../ui/SkeletonRows";
+import { PendingState } from "../ui/PendingState";
 import { useRequestSequence } from "../useRequestSequence";
 import { useWorkspaceQuery } from "../workspace/useWorkspaceQuery";
 import { useWorkspaceSession } from "../workspace/workspaceSession";
@@ -417,7 +417,6 @@ export function WorkspaceSecretsSettings(props: {
   const [deletingSecret, setDeletingSecret] = useState<string | null>(null);
   const [deletingBusy, setDeletingBusy] = useState(false);
   const [confirmingClear, setConfirmingClear] = useState(false);
-  const [showSkeleton, setShowSkeleton] = useState(false);
 
   const query = useWorkspaceQuery(session, {
     key: `workspace-secrets:${workspaceId}`,
@@ -461,15 +460,6 @@ export function WorkspaceSecretsSettings(props: {
       }),
     [requests, retryQuery],
   );
-
-  useEffect(() => {
-    if (!query.pending || query.value !== undefined) {
-      setShowSkeleton(false);
-      return;
-    }
-    const timer = setTimeout(() => setShowSkeleton(true), 150);
-    return () => clearTimeout(timer);
-  }, [query.pending, query.value]);
 
   const state = overrideState ?? query.value;
 
@@ -536,7 +526,7 @@ export function WorkspaceSecretsSettings(props: {
   }
 
   if (!state) {
-    return showSkeleton ? <SkeletonRows layout="panel" label="Loading workspace secrets…" /> : null;
+    return <PendingState layout="panel" label="Loading workspace secrets…" />;
   }
 
   if (state.kind === "none") {

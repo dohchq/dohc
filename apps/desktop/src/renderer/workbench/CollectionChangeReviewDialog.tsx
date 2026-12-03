@@ -38,7 +38,7 @@ import { Overlay } from "../Overlay";
 import { formatClock } from "../time";
 import { CopyButton } from "../ui/CopyButton";
 import { DangerButton, PrimaryButton, SecondaryButton } from "../ui/controls";
-import { SkeletonRows } from "../ui/SkeletonRows";
+import { PendingState } from "../ui/PendingState";
 import { UnifiedDiffLines, buildUnifiedDiffLines, computeTextDiff } from "./unifiedDiff";
 
 export const CHANGE_ICONS: Record<CollectionChangeIcon, { icon: LucideIcon; tone: string }> = {
@@ -246,7 +246,7 @@ export function CollectionChangeReviewCard(props: {
       </div>
       <div className="mt-3 min-h-0 flex-1 overflow-y-auto rounded-lg border border-line bg-bg p-1">
         {load.kind === "loading" ? (
-          <SkeletonRows label="Preparing this change…" className="px-2.5 py-2" />
+          <PendingState label="Preparing this change…" className="px-2.5 py-2" />
         ) : null}
         {load.kind === "failed" ? (
           <div

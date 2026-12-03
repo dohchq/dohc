@@ -1,12 +1,12 @@
 import { documentWords } from "@dohc/interface-words/documents";
 import { AlertTriangle, Lock, LoaderCircle } from "lucide-react-native";
-import { useEffect, useState, type ReactNode } from "react";
+import type { ReactNode } from "react";
 import { StyleSheet, Text, View } from "react-native";
-import Animated, { FadeIn } from "react-native-reanimated";
 import { ActionPill } from "../notices/ActionPill";
 import type { Theme } from "../theme";
+import { HoldScreen } from "../workspace/ListStates";
 
-// What the sample's page and the server's draw alike: the state mark, the loading lines, and a strip over the text.
+// What the sample's page and the server's draw alike: the state mark, the loading cover, and a strip over the text.
 
 export type MarkKey = keyof typeof documentWords.mark | "opening";
 type MarkShape = "held" | "attention" | "working" | "calm";
@@ -49,43 +49,12 @@ export function Mark({ markKey, theme }: { markKey: MarkKey; theme: Theme }) {
   );
 }
 
-// The desktop's document loading lines (ui/SkeletonRows.tsx, layout "document"): nothing for 150 ms, so a fast
-// open never flashes; then one 120 ms fade, none under Reduce Motion. Static, four lines where the text will land.
-export function LoadingLines({ theme, reduceMotion }: { theme: Theme; reduceMotion: boolean }) {
-  const [shown, setShown] = useState(false);
-  useEffect(() => {
-    const timer = setTimeout(() => setShown(true), 150);
-    return () => clearTimeout(timer);
-  }, []);
+export function PageLoading({ theme }: { theme: Theme }) {
   return (
-    <View
-      style={[pageStyles.loading, { backgroundColor: theme.bg }]}
-      accessible
-      accessibilityLabel={documentWords.loading}
-    >
-      {shown ? (
-        <Animated.View
-          entering={reduceMotion ? undefined : FadeIn.duration(120)}
-          style={pageStyles.loadingLines}
-        >
-          {[0.8, 0.62, 0.9, 0.54].map((width, index) => (
-            <View
-              key={index}
-              style={[
-                pageStyles.loadingLine,
-                { width: `${width * 100}%`, backgroundColor: inkAt(theme.ink, 0.07) },
-              ]}
-            />
-          ))}
-        </Animated.View>
-      ) : null}
+    <View style={[pageStyles.loading, { backgroundColor: theme.bg }]}>
+      <HoldScreen />
     </View>
   );
-}
-
-function inkAt(hex: string, alpha: number): string {
-  const value = Number.parseInt(hex.slice(1), 16);
-  return `rgba(${(value >> 16) & 255}, ${(value >> 8) & 255}, ${value & 255}, ${alpha})`;
 }
 
 // A notice across the top of the page, as the desktop's strip above a document.
@@ -130,18 +99,13 @@ export function Strip({
 export const pageStyles = StyleSheet.create({
   screen: { flex: 1 },
   web: { flex: 1 },
-  // Where the page's text lands: the web view's 16 pt inset, under the icon's top margin.
   loading: {
     position: "absolute",
     top: 0,
     right: 0,
     bottom: 0,
     left: 0,
-    paddingHorizontal: 16,
-    paddingTop: 24,
   },
-  loadingLines: { gap: 9 },
-  loadingLine: { height: 8, borderRadius: 4 },
   failure: {
     flex: 1,
     alignItems: "center",

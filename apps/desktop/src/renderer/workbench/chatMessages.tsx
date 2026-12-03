@@ -16,7 +16,7 @@ import { Ref } from "../ui/Ref";
 import { WorkRef } from "./workReferences";
 import { ChatMarkdown } from "./ChatMarkdown";
 import { retainChatParser } from "./chatMarkdownWorker";
-import { SkeletonRows } from "../ui/SkeletonRows";
+import { PendingState } from "../ui/PendingState";
 import { isComposingKey, isSendKey } from "../ui/keys";
 import { Ban, Search, SmilePlus, X } from "lucide-react";
 import { EmptyState } from "../ui/controls";
@@ -1318,7 +1318,7 @@ export const ChatMessageList = memo(function ChatMessageList(props: {
       >
         <div className={`px-5 ${props.column ? STREAM_COLUMN : ""}`}>
           {props.loading ? (
-            <SkeletonRows label="Loading…" className="pt-1" />
+            <PendingState label="Loading…" className="pt-1" />
           ) : (
             <p className="m-0 py-4 text-[13px] text-muted">{props.emptyLabel}</p>
           )}

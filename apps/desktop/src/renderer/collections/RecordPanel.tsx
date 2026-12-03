@@ -10,7 +10,7 @@ import { ArrowLeft, ChevronDown, ChevronsRight, ChevronUp, Maximize2, Plus } fro
 import { GhostButton, IconButton, SecondaryButton } from "../ui/controls";
 import { isComposingKey } from "../ui/keys";
 import { Menu, type MenuItem } from "../ui/Menu";
-import { SkeletonRows } from "../ui/SkeletonRows";
+import { PendingState } from "../ui/PendingState";
 import { useCommitOnRelease } from "../workbench/useCommitOnRelease";
 import { RECORD_PANEL_MAX_WIDTH, RECORD_PANEL_MIN_WIDTH } from "../workbench/workbenchState";
 
@@ -417,7 +417,7 @@ export function RecordPanel(props: RecordPanelProps) {
           <SecondaryButton onClick={onClose}>Close</SecondaryButton>
         </div>
       ) : loading ? (
-        <SkeletonRows label="Opening record…" layout="panel" />
+        <PendingState label="Opening record…" layout="panel" />
       ) : (
         <>
           <div className="flex min-h-0 flex-1 flex-col overflow-y-auto px-6 pb-6">

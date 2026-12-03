@@ -20,7 +20,7 @@ import {
 } from "./fileInspectorUi";
 import { TriangleAlert, X } from "lucide-react";
 import { EmptyState, IconButton, SecondaryButton } from "./ui/controls";
-import { SkeletonRows } from "./ui/SkeletonRows";
+import { PendingState } from "./ui/PendingState";
 import { StateMark } from "./ui/StateMark";
 import type { SharedLocalDocument } from "./sharedLocalDocument";
 import { useAutosavedTextDraft, type DraftFlush } from "./useAutosavedTextDraft";
@@ -338,7 +338,7 @@ export function DrawingView({
         </div>
       ) : null}
       {engine.opening ? (
-        <SkeletonRows layout="panel" testId="view-drawing-opening" label="Loading sketch…" />
+        <PendingState layout="panel" testId="view-drawing-opening" label="Loading sketch…" />
       ) : truncated && !engineMode ? (
         <EmptyState
           data-testid="view-drawing-truncated"
@@ -347,7 +347,7 @@ export function DrawingView({
       ) : drawingReady ? (
         <div className="relative min-h-0 flex-1 overflow-hidden" data-testid="view-drawing">
           <PreloadableFallback
-            fallback={<SkeletonRows layout="panel" label="Loading sketch…" className="h-full" />}
+            fallback={<PendingState layout="panel" label="Loading sketch…" className="h-full" />}
           >
             <LazyExcalidrawCanvas
               key={engineMode ? "engine-scene" : editor.valueRevision}

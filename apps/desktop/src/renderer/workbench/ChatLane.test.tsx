@@ -261,7 +261,7 @@ describe("ChatLane", () => {
     first.unmount();
     bridgeMock.listChannelThreads.mockResolvedValue({ threads: [] });
     const empty = render(withCache("channel-2"));
-    await waitFor(() => expect(empty.container.querySelector(".bg-skeleton")).toBeNull());
+    await waitFor(() => expect(empty.container.querySelector("[data-pending-state]")).toBeNull());
     empty.unmount();
 
     const stalled = deferred<{ threads: never[] }>();

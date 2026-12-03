@@ -159,7 +159,7 @@ Before a screen ships, capture it in both themes and check:
 
 1. Is the surface's one job obvious, and does it stand out most?
 2. Does every border earn its place? Prefer space and background steps to boxes in boxes.
-3. Are hover, active, focus, disabled, empty, loading, and error states all there? A loading skeleton stays blank for its first 150 ms, so a fast load never flashes.
+3. Are hover, active, focus, disabled, empty, loading, and error states all there? Do not add skeleton loaders; a slow load stays blank for its first 150 ms via `PendingState` (or `HoldScreen` on mobile), so a fast load never flashes.
 4. Is every string as short as it can be?
 5. Does every error, and every empty state where the person can act, say what to do next?
 6. Does every noun match the rest of the UI?

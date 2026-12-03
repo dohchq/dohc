@@ -7,7 +7,7 @@ import { ipcErrorMessage } from "../ipcError";
 import { Overlay } from "../Overlay";
 import { cornerTime } from "../relativeTime";
 import { FieldError, PrimaryButton, RetryRow, SecondaryButton } from "../ui/controls";
-import { SkeletonRows } from "../ui/SkeletonRows";
+import { PendingState } from "../ui/PendingState";
 import { useRequestSequence } from "../useRequestSequence";
 import { useWorkspaceQuery } from "../workspace/useWorkspaceQuery";
 import { useWorkspaceSession } from "../workspace/workspaceSession";
@@ -123,10 +123,9 @@ export function ToolThreadPicker(props: {
             {ipcErrorMessage(read.error, `dohc could not list your ${name} conversations.`)}
           </RetryRow>
         ) : read.value === undefined ? (
-          <SkeletonRows
+          <PendingState
             testId="tool-threads-loading"
             label="Loading conversations…"
-            rows={2}
             className="px-2 py-2"
           />
         ) : read.value.threads.length === 0 ? (

@@ -17,7 +17,7 @@ import { Overlay } from "./Overlay";
 import { errorDetails } from "./shell/copyDetails";
 import { CopyButton } from "./ui/CopyButton";
 import { EmptyState, SecondaryButton } from "./ui/controls";
-import { SkeletonLines } from "./ui/SkeletonRows";
+import { PendingState } from "./ui/PendingState";
 import { useRequestSequence } from "./useRequestSequence";
 import { keptEditsLabel } from "./liveQueueState";
 import { formatShortTime } from "./time";
@@ -879,7 +879,7 @@ export function LiveDocumentsDialog({
           statusText
         )}
       </p>
-      {state.kind === "loading" ? <SkeletonLines rows={2} className="py-2" /> : null}
+      {state.kind === "loading" ? <PendingState className="py-2" /> : null}
 
       {state.kind === "unknown" ? (
         <p className={`${rows.length ? "pb-2" : "py-6"} text-[13px] text-muted`}>

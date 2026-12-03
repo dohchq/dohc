@@ -11,7 +11,7 @@ import type { CollectionRecordGroup } from "@dohc/workspace-contracts";
 import type { CollectionTableView } from "./collectionTableViews";
 import { ChevronLeft, ChevronRight } from "lucide-react";
 import { IconButton } from "./ui/controls";
-import { SkeletonRows } from "./ui/SkeletonRows";
+import { PendingState } from "./ui/PendingState";
 import {
   display,
   object,
@@ -377,7 +377,7 @@ export function TransactionalCollectionViews(props: Props) {
     );
   }
   // A view that could not open shows nothing; the page says why and offers Try again.
-  if (!loaded) return busy ? <SkeletonRows label="Loading view…" /> : null;
+  if (!loaded) return busy ? <PendingState label="Loading view…" /> : null;
   const visibleFields = [
     ...props.fields.filter((field) => field.type === "text"),
     ...props.fields.filter((field) => field.type !== "text"),

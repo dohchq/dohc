@@ -36,7 +36,7 @@ export function RetryRow({ label, onRetry }: { label: string; onRetry(): void })
 
 /**
  * A list still being read: one row's height, blank, so nothing claims to be empty too soon. Past 150 ms it says so to
- * VoiceOver, as the desktop's skeleton does.
+ * VoiceOver, as the desktop does.
  */
 export function HoldRow() {
   const shown = useHeld();
