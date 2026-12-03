@@ -16,7 +16,7 @@ import {
   type Change,
   type Person,
 } from "./bodySequenceChecksTestSupport.js";
-import { getDohcProseMirrorSchema, markdownToYDoc } from "./import-export.js";
+import { getDohcProseMirrorSchema, markdownToYDoc, yDocToMarkdown } from "./import-export.js";
 import {
   admitBodySequenceNotes,
   createLiveMarkdownHistoryValidator,
@@ -664,7 +664,7 @@ describe("the same letters and marks, in one text per paragraph and in one text 
     ["mostly writing", 0.15],
     ["mostly formatting", 0.45],
   ] as const)(
-    "%s: the histories today's checks refuse for paragraphs, and those a sequence would lose formatting in",
+    "%s: the checks take every history for paragraphs, which saves as every page and the engine read it, and a sequence loses no formatting",
     (name, marks) => {
       const totals = {
         histories: 0,
@@ -696,6 +696,7 @@ describe("the same letters and marks, in one text per paragraph and in one text 
           Y.applyUpdate(paragraphReplay, paragraphs);
           const refusals = new Set<string>();
           let paragraphHit = false;
+          let saved: Uint8Array | undefined;
           const paragraphOrder = random(seed);
           for (const round of rounds) {
             for (const change of round) paragraphPages[change.who]!.change(change);
@@ -708,6 +709,7 @@ describe("the same letters and marks, in one text per paragraph and in one text 
                 candidate: row,
               });
               if (verdict.kind === "refused") refusals.add(verdict.reason);
+              else saved = verdict.evidence.stateUpdate;
               paragraphRows.push(row);
               paragraphNamed.add(row);
               Y.applyUpdate(paragraphReplay, row);
@@ -726,6 +728,29 @@ describe("the same letters and marks, in one text per paragraph and in one text 
             totals.paragraphs.todaysJournalRefusedAsInvalidSchema++;
           if (refusals.size > 0) totals.paragraphs.todaysJournalRefused++;
           if (paragraphHit) totals.paragraphs.aReplayDeletedUnnamedFormatting++;
+          if (saved) {
+            const reopened = register({
+              document: documentFor(saved),
+              currentPath: PATH,
+              checkpoint: saved,
+            });
+            expect(said(reopened), "the saved state, reopened").toBe("accepted");
+            if (reopened.kind !== "accepted") return;
+            for (const page of paragraphPages)
+              expect(yDocToMarkdown(page.doc), "a page").toBe(reopened.evidence.projectedMarkdown);
+            const engine = new Y.Doc({ gc: false });
+            engine.on("beforeObserverCalls", (transaction: Y.Transaction) =>
+              Object.defineProperty(transaction, "_needFormattingCleanup", {
+                get: () => false,
+                set() {},
+              }),
+            );
+            for (const update of [paragraphs, ...paragraphRows]) Y.applyUpdate(engine, update);
+            expect(sameBytes(Y.encodeStateAsUpdate(engine), reopened.evidence.stateUpdate)).toBe(
+              true,
+            );
+            engine.destroy();
+          }
 
           const sequence = sequenceOfLines();
           const sequencePages = Array.from({ length: people }, (_, index) =>
@@ -775,9 +800,8 @@ describe("the same letters and marks, in one text per paragraph and in one text 
       console.log(`${name}: ${JSON.stringify(totals, null, 1)}`);
       expect(totals.sequence.aReplayThatNeverDeclaresDeletedUnnamedFormatting).toBe(0);
       expect(totals.sequence.todaysCutRefused).toBe(0);
-      expect(totals.paragraphs.todaysJournalRefusedAsInvalidUpdate).toBe(
-        totals.paragraphs.aReplayDeletedUnnamedFormatting,
-      );
+      expect(totals.paragraphs.todaysJournalRefused).toBe(0);
+      expect(totals.paragraphs.aReplayDeletedUnnamedFormatting).toBeGreaterThan(0);
     },
     600_000,
   );

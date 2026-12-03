@@ -4,7 +4,9 @@
 // replay of them does.
 // When two people set the same key of a live type at once, Yjs deletes one of the two values and no update names it.
 // One of the two is kept, the same for everyone, so those rows are accepted too.
-// Yjs's formatting cleanup also deletes content that no update names. Those rows stay refused here.
+// After a change from elsewhere, Yjs's formatting cleanup deletes formatting items that no update names. The checks'
+// replay does not run it, as the engine's does not, so it keeps them and those rows are accepted. Every other
+// deletion no update names is refused.
 import { createHash } from "node:crypto";
 import * as encoding from "lib0/encoding";
 import { describe, expect, it } from "vitest";
@@ -609,27 +611,86 @@ describe("the same key set at once: one of the two is kept, the same for everyon
   });
 });
 
-describe("deletions no rule here accounts for stay refused", () => {
+const bold = (text: Y.XmlText, index: number, length: number) =>
+  text.format(index, length, { bold: {} });
+
+const FORMATTING: Readonly<Record<string, Concurrent>> = {
+  "bolding words that someone else deletes": {
+    markdown: "Notes\n\nShared words\n",
+    first: (doc) => bold(textOf(elements(doc, "paragraph")[1]!), 0, 6),
+    second: (doc) => textOf(elements(doc, "paragraph")[1]!).delete(0, 6),
+  },
+  "bolding a paragraph whose text someone else deletes": {
+    markdown: "Notes\n\nShared\n",
+    first: (doc) => bold(textOf(elements(doc, "paragraph")[1]!), 0, 6),
+    second: (doc) => textOf(elements(doc, "paragraph")[1]!).delete(0, 6),
+  },
+  "two people bolding the same words": {
+    markdown: "Notes\n\nShared\n",
+    first: (doc) => bold(textOf(elements(doc, "paragraph")[0]!), 0, 5),
+    second: (doc) => bold(textOf(elements(doc, "paragraph")[0]!), 0, 5),
+  },
+  "two people bolding overlapping words": {
+    markdown: "abcd efgh\n",
+    first: (doc) => bold(textOf(elements(doc, "paragraph")[0]!), 0, 4),
+    second: (doc) => bold(textOf(elements(doc, "paragraph")[0]!), 2, 2),
+  },
+  "two people bolding the same words, one of them also typing in the next paragraph": {
+    markdown: "Notes\n\nShared\n",
+    first: (doc) => bold(textOf(elements(doc, "paragraph")[0]!), 0, 5),
+    second: (doc) =>
+      doc.transact(() => {
+        bold(textOf(elements(doc, "paragraph")[0]!), 0, 5);
+        append(textOf(elements(doc, "paragraph")[1]!), "y");
+      }),
+  },
+};
+
+describe("formatting that Yjs's cleanup would delete when changes meet, which the checks keep", () => {
+  acceptsEach(FORMATTING);
+
+  it("a plain replay deletes formatting no row names, for each shape in at least one order, and the saved state deletes only what rows name", () => {
+    for (const [name, shape] of Object.entries(FORMATTING)) {
+      const kinds = (["first, then second", "second, then first"] as const).flatMap((order) => {
+        const { baseline, rows } = concurrentRows(shape, order);
+        return undeclared(baseline, rows).map((entry) => entry.kind);
+      });
+      for (const order of ["first, then second", "second, then first"] as const) {
+        const { baseline, rows } = concurrentRows(shape, order);
+        const { evidence } = admitEach(baseline, rows);
+        const declared = Y.mergeDeleteSets(
+          [baseline, ...rows].map((row) => Y.decodeUpdate(row).ds),
+        );
+        expect(Y.equalDeleteSets(Y.decodeUpdate(evidence.stateUpdate).ds, declared), name).toBe(
+          true,
+        );
+      }
+      if (name === "two people bolding overlapping words") continue;
+      expect(kinds, name).toContain("format");
+      expect(new Set(kinds), name).toEqual(new Set(["format"]));
+    }
+  });
+
   function boldedBoth(markdown: string, edit: (doc: Y.Doc, notes: Y.XmlText) => void) {
     const { baseline, rows, open } = session(markdown);
     const one = open(2),
       two = open(3);
-    textOf(elements(two, "paragraph")[0]!).format(0, 5, { bold: {} });
+    bold(textOf(elements(two, "paragraph")[0]!), 0, 5);
     one.transact(() => edit(one, textOf(elements(one, "paragraph")[0]!)));
     expect(rows).toHaveLength(2);
     return { baseline, rows: [...rows] };
   }
 
-  function expectRefusedAtBothDoors(checkpoint: Uint8Array, rows: readonly Uint8Array[]) {
-    expectFinalProofRefusal(checkpoint, rows, admitRow(checkpoint, rows, rows.length - 1));
-    expectFinalProofRefusal(checkpoint, rows, activate(checkpoint, rows).result);
+  function expectAcceptedAtBothDoors(checkpoint: Uint8Array, rows: readonly Uint8Array[]) {
+    expectAccepted(checkpoint, rows, admitRow(checkpoint, rows, rows.length - 1));
+    expectAccepted(checkpoint, rows, activate(checkpoint, rows).result);
   }
 
-  it("refuses deleting marked text that someone else bolded at the same moment, when the delete arrives second", () => {
+  it("accepts deleting marked text that someone else bolded at the same moment, when the delete arrives second", () => {
     const { baseline, rows, open } = session("Notes\n\nShared\n");
     const one = open(2),
       two = open(3);
-    textOf(elements(two, "paragraph")[1]!).format(0, 6, { bold: {} });
+    bold(textOf(elements(two, "paragraph")[1]!), 0, 6);
     const shared = textOf(elements(one, "paragraph")[1]!);
     shared.delete(0, shared.length);
     expect(rows).toHaveLength(2);
@@ -639,42 +700,20 @@ describe("deletions no rule here accounts for stay refused", () => {
       only.every((entry) => entry.kind === "format"),
       JSON.stringify(only),
     ).toBe(true);
-    const cut = validateOrderedLiveUpdateCut(
-      { mode: "journal-candidate", checkpoint: baseline, suffix: [rows[0]!], candidate: rows[1]! },
-      WORKER_LIVE_VALIDATION_POLICY,
-    );
-    if (cut.kind === "accepted") cut.cut.document.destroy();
-    expect(
-      cut.kind === "refused" ? { reason: cut.reason, stage: cut.stage } : cut.kind,
-      "the cut",
-    ).toEqual({ reason: "invalid-update", stage: { kind: "final" } });
-    const admitted = admitRow(baseline, rows, 1);
-    expect(
-      admitted.kind === "refused"
-        ? { reason: admitted.reason, source: admitted.source }
-        : admitted.kind,
-      detailOf(baseline, rows, admitted).detail,
-    ).toEqual({ reason: "invalid-update", source: "final" });
-    const { result: activated } = activate(baseline, rows);
-    expect(
-      activated.kind === "refused"
-        ? { reason: activated.reason, source: activated.source }
-        : activated.kind,
-      detailOf(baseline, rows, activated).detail,
-    ).toEqual({ reason: "invalid-update", source: "final" });
+    expectAcceptedAtBothDoors(baseline, rows);
   });
 
-  it("refuses when one run of a client's deleted clocks holds both a merge's deletion and a cleanup's", () => {
+  it("accepts one run of a client's deleted clocks that holds both a merge's deletion and a cleanup's", () => {
     const { baseline, rows, open } = session("Notes\n\nShared\n");
     const one = open(2),
       two = open(3);
     two.transact(() => {
-      textOf(elements(two, "paragraph")[0]!).format(0, 5, { bold: {} });
+      bold(textOf(elements(two, "paragraph")[0]!), 0, 5);
       two.getXmlFragment("body").delete(1, 1);
     });
     one.transact(() => {
       append(textOf(elements(one, "paragraph")[1]!), "x");
-      textOf(elements(one, "paragraph")[0]!).format(0, 5, { bold: {} });
+      bold(textOf(elements(one, "paragraph")[0]!), 0, 5);
     });
     expect(rows).toHaveLength(2);
     const own = undeclared(baseline, rows).filter((entry) => entry.client === 2);
@@ -683,37 +722,15 @@ describe("deletions no rule here accounts for stay refused", () => {
     );
     const clocks = own.map((entry) => entry.clock);
     expect(clocks, "one run of clocks").toEqual(clocks.map((_, index) => clocks[0]! + index));
-    const cut = validateOrderedLiveUpdateCut(
-      { mode: "journal-candidate", checkpoint: baseline, suffix: [rows[0]!], candidate: rows[1]! },
-      WORKER_LIVE_VALIDATION_POLICY,
-    );
-    if (cut.kind === "accepted") cut.cut.document.destroy();
-    expect(
-      cut.kind === "refused" ? { reason: cut.reason, stage: cut.stage } : cut.kind,
-      "the cut",
-    ).toEqual({ reason: "invalid-update", stage: { kind: "final" } });
-    const admitted = admitRow(baseline, rows, 1);
-    expect(
-      admitted.kind === "refused"
-        ? { reason: admitted.reason, source: admitted.source }
-        : admitted.kind,
-      detailOf(baseline, rows, admitted).detail,
-    ).toEqual({ reason: "invalid-update", source: "final" });
-    const { result: activated } = activate(baseline, rows);
-    expect(
-      activated.kind === "refused"
-        ? { reason: activated.reason, source: activated.source }
-        : activated.kind,
-      detailOf(baseline, rows, activated).detail,
-    ).toEqual({ reason: "invalid-update", source: "final" });
+    expectAcceptedAtBothDoors(baseline, rows);
   });
 
-  it("refuses a cleanup's deletion that sits next to a deletion the same row declares", () => {
+  it("accepts a cleanup's deletion that sits next to a deletion the same row declares", () => {
     const { baseline, rows } = boldedBoth("Notes\n\nShared\n", (one, notes) => {
       const shared = textOf(elements(one, "paragraph")[1]!);
       append(shared, "y");
       shared.delete(shared.length - 1, 1);
-      notes.format(0, 5, { bold: {} });
+      bold(notes, 0, 5);
     });
     const declared = Y.decodeUpdate(rows[1]!).ds.clients.get(2) ?? [];
     const only = undeclared(baseline, rows).filter((entry) => entry.client === 2);
@@ -726,45 +743,60 @@ describe("deletions no rule here accounts for stay refused", () => {
       declared.some((range) => range.clock + range.len === only[0]!.clock),
       "a declared deletion ends where the undeclared one starts",
     ).toBe(true);
-    const cut = validateOrderedLiveUpdateCut(
-      { mode: "journal-candidate", checkpoint: baseline, suffix: [rows[0]!], candidate: rows[1]! },
-      WORKER_LIVE_VALIDATION_POLICY,
-    );
-    if (cut.kind === "accepted") cut.cut.document.destroy();
-    expect(
-      cut.kind === "refused" ? { reason: cut.reason, stage: cut.stage } : cut.kind,
-      "the cut",
-    ).toEqual({ reason: "invalid-update", stage: { kind: "final" } });
-    const admitted = admitRow(baseline, rows, 1);
-    expect(
-      admitted.kind === "refused"
-        ? { reason: admitted.reason, source: admitted.source }
-        : admitted.kind,
-      detailOf(baseline, rows, admitted).detail,
-    ).toEqual({ reason: "invalid-update", source: "final" });
-    const { result: activated } = activate(baseline, rows);
-    expect(
-      activated.kind === "refused"
-        ? { reason: activated.reason, source: activated.source }
-        : activated.kind,
-      detailOf(baseline, rows, activated).detail,
-    ).toEqual({ reason: "invalid-update", source: "final" });
+    expectAcceptedAtBothDoors(baseline, rows);
   });
 
-  it("refuses a keystroke the replay turns into a GC struct because the text before it arrived collected", () => {
+  it("reads the same after a row whose formatting would only make Yjs delete someone else's", () => {
+    const { baseline, rows } = concurrentRows(
+      FORMATTING["two people bolding the same words"]!,
+      "first, then second",
+    );
+    expect(undeclared(baseline, rows).filter((entry) => entry.client === 2)).not.toHaveLength(0);
+    const before = admitEach(baseline, rows.slice(0, 1));
+    const after = admitEach(baseline, rows);
+    expect(after.evidence.projectedMarkdownSha256).toBe(before.evidence.projectedMarkdownSha256);
+  });
+});
+
+describe("deletions no rule here accounts for stay refused", () => {
+  function expectRefusedAtBothDoors(checkpoint: Uint8Array, rows: readonly Uint8Array[]) {
+    expectFinalProofRefusal(checkpoint, rows, admitRow(checkpoint, rows, rows.length - 1));
+    expectFinalProofRefusal(checkpoint, rows, activate(checkpoint, rows).result);
+  }
+
+  /** A checkpoint from a document that collects deleted content, so the deleted "Shared" arrives as GC structs. */
+  function collected() {
     const { rows, open } = session("Notes\n\nShared\n");
     const typist = open(2),
       collecting = open(3, true);
     collecting.getXmlFragment("body").delete(1, 1);
-    // The checkpoint comes from a document that collects deleted content, so "Shared" arrives as GC structs.
-    const checkpoint = Y.encodeStateAsUpdate(collecting);
+    rows.length = 0;
+    return { rows, typist, collecting, checkpoint: Y.encodeStateAsUpdate(collecting) };
+  }
+
+  it("refuses a keystroke the replay turns into a GC struct because the text before it arrived collected", () => {
+    const { rows, typist, checkpoint } = collected();
     append(textOf(elements(typist, "paragraph")[1]!), "x");
-    const typed = [rows[rows.length - 1]!];
-    const only = undeclared(checkpoint, typed);
+    const only = undeclared(checkpoint, rows);
     expect(
       only.map((entry) => entry.kind),
       JSON.stringify(only),
     ).toEqual(["gc"]);
-    expectRefusedAtBothDoors(checkpoint, typed);
+    expectRefusedAtBothDoors(checkpoint, rows);
+  });
+
+  it("refuses that keystroke when the same row also has formatting Yjs's cleanup deletes", () => {
+    const { rows, typist, collecting, checkpoint } = collected();
+    bold(textOf(elements(collecting, "paragraph")[0]!), 0, 5);
+    typist.transact(() => {
+      bold(textOf(elements(typist, "paragraph")[0]!), 0, 5);
+      append(textOf(elements(typist, "paragraph")[1]!), "x");
+    });
+    expect(rows).toHaveLength(2);
+    const only = undeclared(checkpoint, rows);
+    expect(new Set(only.map((entry) => entry.kind)), JSON.stringify(only)).toEqual(
+      new Set(["gc", "format"]),
+    );
+    expectRefusedAtBothDoors(checkpoint, rows);
   });
 });

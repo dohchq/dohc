@@ -53,7 +53,11 @@ import {
   validateOrderedLiveUpdateCut,
   type OrderedLiveUpdateCutPolicy,
 } from "./orderedLiveUpdateCut.js";
-import { BODY_CONTAINERS_FIELD, BODY_SEQUENCE_FIELD } from "./bodySequenceStore.js";
+import {
+  BODY_CONTAINERS_FIELD,
+  BODY_SEQUENCE_FIELD,
+  keepBodySequenceFormatting,
+} from "./bodySequenceStore.js";
 
 const schema = getDohcProseMirrorSchema();
 const PATH = "notes/shared.md";
@@ -2528,4 +2532,76 @@ describe("a note a conflict resolve began, which holds its lineage tag in both f
           ),
         ).toBe(REFUSED_AT_REGISTRATION);
   });
+});
+
+describe("two people formatting and deleting the same words at once, in both formats", () => {
+  const LINE = "abcd efgh";
+  type Edit = (text: Y.Text, at: number) => void;
+  const bold: (index: number, length: number) => Edit = (index, length) => (text, at) =>
+    text.format(at + index, length, { bold: {} });
+  const remove: (index: number, length: number) => Edit = (index, length) => (text, at) =>
+    text.delete(at + index, length);
+  const SHAPES: Readonly<Record<string, readonly [Edit, Edit]>> = {
+    "one bolds words the other deletes": [bold(0, 4), remove(0, 4)],
+    "one bolds the line the other empties": [bold(0, LINE.length), remove(0, LINE.length)],
+    "both bold the same words": [bold(0, 4), bold(0, 4)],
+    "both bold overlapping words": [bold(0, 4), bold(2, 2)],
+  };
+
+  /** A page that sends every change it makes, Yjs's cleanup included, unless it stops that cleanup as an editor does. */
+  function page(note: Uint8Array, clientID: number, format: "first" | "second", cleans: boolean) {
+    const doc = new Y.Doc({ gc: false });
+    doc.clientID = clientID;
+    if (format === "second" && !cleans)
+      keepBodySequenceFormatting(doc.getText(BODY_SEQUENCE_FIELD));
+    const sent: Uint8Array[] = [];
+    const remote = Symbol("remote");
+    doc.on("update", (bytes: Uint8Array, origin: unknown) => {
+      if (origin !== remote) sent.push(bytes);
+    });
+    Y.applyUpdate(doc, note, remote);
+    const text = () =>
+      format === "second"
+        ? doc.getText(BODY_SEQUENCE_FIELD)
+        : ((doc.getXmlFragment("body").get(0) as Y.XmlElement).get(0) as Y.XmlText);
+    return {
+      doc,
+      sent,
+      edit: (edit: Edit) => edit(text(), format === "second" ? 1 : 0),
+      receive: (bytes: Uint8Array) => Y.applyUpdate(doc, bytes, remote),
+    };
+  }
+
+  for (const format of ["first", "second"] as const)
+    for (const cleans of format === "second" ? [true, false] : [true])
+      for (const [name, [first, second]] of Object.entries(SHAPES))
+        for (const order of ["first, then second", "second, then first"] as const)
+          it(`${name}, arriving ${order} (${format} format${format === "second" ? (cleans ? ", pages that let Yjs clean" : ", editors") : ""}): every check takes each change, and every copy reads the same`, () => {
+            const note = inBothFormats([[{ type: "paragraph" }, LINE]])[format];
+            const held = room(note);
+            const pages = [page(note, 20, format, cleans), page(note, 30, format, cleans)];
+            pages[0]!.edit(first);
+            pages[1]!.edit(second);
+            const rows = pages.map((each) => each.sent.splice(0));
+            const arrived = order === "first, then second" ? [0, 1] : [1, 0];
+            const take = (bytes: Uint8Array, from: number) => {
+              const kept = held.offer(bytes);
+              expect(kept, "the room's check").toBeDefined();
+              expect(held.laterChecks(kept!)).toEqual(ACCEPTED);
+              pages.forEach((each, index) => index !== from && each.receive(kept!));
+            };
+            for (const from of arrived) for (const bytes of rows[from]!) take(bytes, from);
+            for (let more = true; more;) {
+              more = false;
+              pages.forEach((each, from) => {
+                for (const bytes of each.sent.splice(0)) {
+                  more = true;
+                  take(bytes, from);
+                }
+              });
+            }
+            expect(held.activation()).toBe("accepted");
+            const stored = yDocToMarkdown(held.note);
+            for (const each of pages) expect(yDocToMarkdown(each.doc)).toBe(stored);
+          });
 });
