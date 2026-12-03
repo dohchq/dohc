@@ -204,14 +204,28 @@ export async function runJavascript(
       return;
     }
     const [task] = group.tasks;
-    if (task.kind === "command") {
+    if (task.id === JS_LINT_TASK_ID) {
+      const cwd = resolve(repoRoot, task.cwd);
+      const env = { ...process.env, GOMEMLIMIT: "4GiB" };
+      const renderer = "apps/desktop/src/renderer";
+      await step(task.id, async () => {
+        for (const [scope, selector] of [
+          ["renderer", renderer],
+          ["rest", `--ignore-pattern=${renderer}/**`],
+        ]) {
+          await executeCommand(...pnpm([...task.args, selector]), {
+            cwd,
+            env,
+            log: join(directory, `lint-${scope}.log`),
+          });
+        }
+      });
+    } else if (task.kind === "command") {
       const [executable, args] =
         task.command === "pnpm"
           ? pnpm(task.args)
           : [task.command === "node" ? process.execPath : task.command, task.args];
-      const env =
-        task.id === JS_LINT_TASK_ID ? { ...process.env, GOMEMLIMIT: "4GiB" } : process.env;
-      await command(task, executable, args, { cwd: resolve(repoRoot, task.cwd), env });
+      await command(task, executable, args, { cwd: resolve(repoRoot, task.cwd) });
     } else if (task.kind === "self-host-native") {
       const evidenceDirectory = join(directory, `self-host-${record.steps.length}`);
       mkdirSync(evidenceDirectory, { recursive: true });

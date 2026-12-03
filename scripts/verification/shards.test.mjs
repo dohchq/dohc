@@ -391,7 +391,7 @@ test("lint runs alone before and after native preparation completes", () => {
   assert.ok(steps.filter((step) => step !== lint).every((step) => step.startedAt >= 60));
 });
 
-test("the cloud worker applies the Go memory target only to lint", async () => {
+test("the cloud worker reports one lint task after both bounded passes", async () => {
   const tasks = [
     {
       id: "repository:pnpm lint",
@@ -410,15 +410,22 @@ test("the cloud worker applies the Go memory target only to lint", async () => {
       weight: 10,
     },
   ];
-  const limits = new Map();
+  const lint = [];
+  let otherLimit;
   const record = { steps: [], completed: [] };
   await runJavascript(javascriptGroups(tasks), record, () => {}, null, {
     executeCommand: async (_command, args, { env }) => {
-      limits.set(args.at(-1), env?.GOMEMLIMIT);
+      if (args.includes("lint")) lint.push([args.at(-1), env?.GOMEMLIMIT]);
+      else otherLimit = (env ?? process.env).GOMEMLIMIT;
     },
   });
-  assert.equal(limits.get("lint"), "4GiB");
-  assert.equal(limits.get("other.mjs"), process.env.GOMEMLIMIT);
+  assert.deepEqual(lint, [
+    ["apps/desktop/src/renderer", "4GiB"],
+    ["--ignore-pattern=apps/desktop/src/renderer/**", "4GiB"],
+  ]);
+  assert.equal(otherLimit, process.env.GOMEMLIMIT);
+  assert.equal(record.steps.filter((step) => step.name === "repository:pnpm lint").length, 1);
+  assert.equal(record.completed.filter((id) => id === "repository:pnpm lint").length, 1);
 });
 
 test("simulation admits pure work before preparation and widens to three slots afterward", () => {
