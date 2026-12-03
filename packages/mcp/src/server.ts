@@ -305,6 +305,7 @@ function buildInstructions(exposes: (name: keyof typeof MCP_TOOL_CAPABILITIES) =
     "- A document Collection is a folder of Markdown records with collection.yaml: use dohc_query_collection, dohc_create_record, and dohc_set_record_fields. A transactional Collection (a dataset) has dataset.json, SQLite tables, and approved operations: use dohc_dataset.",
     "- An app is a folder with app.publish.json. In a workspace you own, dohc_publish_app action verifyFrontend compiles and runs it in dohc's sandbox; dohc_test_app only checks the folder. Then prepareLocal, approve, and launchLocal. Before you say a workspace app works for members, run action readiness, then verifyFrontend with its publicationId and a memberId.",
     "- dohc_dataset, dohc_collection_access, and dohc_publish_app fill in workspaceId for this workspace when you leave it out.",
+    "- Give each page and app you create an emoji icon: a page's frontmatter icon (dohc_set_record_fields after dohc_create_document), an app's \"icon\" in its folder's dohc.json. Collections can't take one yet.",
     ...(chat ? [chat] : []),
     `- Read a guide before you author: ${Object.keys(GUIDES)
       .map((name) => `dohc://guides/${name}`)

@@ -101,6 +101,7 @@ import type { WorkspaceLinkTarget } from "./linkActivation";
 import { blockTargetForLine } from "./editor/intraBlock";
 import type { HeadingNavigationTarget } from "./editor/OutlinePanel";
 import { PageIdentity } from "./PageIdentity";
+import { pageIconRequestKey } from "./pageIconRequest";
 import { PROPERTIES_LINE, PROPERTIES_PANEL } from "./pageTopmatter";
 import { captureOrphanedDraft, useOrphanedDrafts } from "./orphanedDrafts";
 import type { WikilinkFile } from "./editor/wikilinkPlugin";
@@ -2541,6 +2542,7 @@ export function MarkdownView(props: {
             <PageIdentity
               ydoc={displayDoc}
               filenameStem={filenameStem(props.path)}
+              iconRequestKey={pageIconRequestKey(props.workspaceId, props.path)}
               readOnly={readOnly}
               file={noteFile}
               onEnterBody={() => wysiwygRef.current?.focus("start")}
@@ -2763,6 +2765,7 @@ export function MarkdownView(props: {
               body={draft}
               onChange={onPropertiesDraft}
               filenameStem={filenameStem(props.path)}
+              iconRequestKey={pageIconRequestKey(props.workspaceId, props.path)}
               readOnly
               opening={opening}
               file={noteFile}
@@ -2806,6 +2809,7 @@ export function MarkdownView(props: {
               body={draft}
               onChange={onPropertiesDraft}
               filenameStem={filenameStem(props.path)}
+              iconRequestKey={pageIconRequestKey(props.workspaceId, props.path)}
               readOnly={readOnly}
               file={noteFile}
               onEnterBody={() => wysiwygRef.current?.focus("start")}
@@ -2891,6 +2895,7 @@ export function MarkdownView(props: {
               body={draft}
               onChange={onPropertiesDraft}
               filenameStem={filenameStem(props.path)}
+              iconRequestKey={pageIconRequestKey(props.workspaceId, props.path)}
               readOnly={readOnly}
               opening={opening}
               file={noteFile}

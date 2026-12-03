@@ -1,4 +1,3 @@
-import { useFocusReturn } from "./ui/focusReturn";
 import { isComposingKey } from "./ui/keys";
 import {
   FRONTMATTER_SOURCE_META_KEY,
@@ -6,8 +5,6 @@ import {
   markdownFrontmatterEditsRefused,
 } from "@dohc/ydoc-projection/frontmatter";
 import { patchFrontmatter, setFrontmatterValue } from "@dohc/ydoc-projection/frontmatter-map";
-import { modalFocusableElements, switchModalRegion, trapModalTabKey } from "./modalFocus";
-import { announceOverlayOpen } from "./overlayStack";
 import { Smile } from "lucide-react";
 import {
   useCallback,
@@ -35,39 +32,12 @@ import {
 } from "./markdown/frontmatter";
 import { lexesAsH1, opensWithH1 } from "./markdown/firstBlock";
 import { type OpenExternallyTarget, ReadOnlyPropertiesFlag } from "./fileInspectorUi";
-import { EMOJI_DATA } from "./editor/emojiData";
-
-const HAS_EMOJI = /(?:\p{Extended_Pictographic}|\p{Regional_Indicator}|\u20E3)/u;
-
-function isEmojiText(value: string): boolean {
-  return HAS_EMOJI.test(value);
-}
-
-function searchIconChoices(query: string): readonly string[] {
-  const q = query.trim().toLowerCase();
-  if (!q) return EMOJI_CHOICES;
-  const seen = new Set<string>();
-  const matches: Array<{ emoji: string; score: number; shortcode: string }> = [];
-  for (const entry of EMOJI_DATA) {
-    const shortcode = entry.shortcode.toLowerCase();
-    let score = -1;
-    if (shortcode === q) score = 0;
-    else if (shortcode.startsWith(q)) score = 1;
-    else if (shortcode.includes(q)) score = 2;
-    else if (entry.keywords.some((k) => k.toLowerCase().startsWith(q))) score = 3;
-    else if (entry.keywords.some((k) => k.toLowerCase().includes(q))) score = 4;
-    if (score >= 0) matches.push({ emoji: entry.emoji, score, shortcode });
-  }
-  matches.sort((a, b) => a.score - b.score || a.shortcode.localeCompare(b.shortcode));
-  const result: string[] = [];
-  for (const match of matches) {
-    if (seen.has(match.emoji)) continue;
-    seen.add(match.emoji);
-    result.push(match.emoji);
-    if (result.length >= 60) break;
-  }
-  return result;
-}
+import { IconPicker } from "./IconPicker";
+import {
+  pendingPageIconRequest,
+  subscribePageIconRequests,
+  takePageIconRequest,
+} from "./pageIconRequest";
 
 // The frontmatter Y.Map field name shared with PropertiesPanel. Title + icon
 // are reserved keys the document system owns — this
@@ -195,93 +165,6 @@ const TITLE_FOLDED = `${TITLE_FIELD} px-1.5 py-[3px] text-[12px] leading-normal 
 // anywhere in it, so a focused "Add title" never sits beside an empty gap.
 const ADD_ICON =
   "inline-flex cursor-pointer items-center gap-1.5 rounded-md border-0 bg-transparent px-1.5 py-[3px] text-[12px] text-subtle opacity-0 transition-[opacity,color] duration-100 ease-out hover:text-muted focus-visible:opacity-100 group-hover:opacity-100 group-focus-within:opacity-100";
-
-// A small curated palette — enough for the common cases (docs, projects,
-// status, life) without shipping a multi-thousand-emoji database. Anything
-// outside the grid can be pasted into the free-text field below it.
-const EMOJI_CHOICES = [
-  "📄",
-  "📝",
-  "📓",
-  "📔",
-  "📚",
-  "📖",
-  "🗒️",
-  "🗂️",
-  "📁",
-  "📌",
-  "✅",
-  "☑️",
-  "🔖",
-  "🏷️",
-  "📋",
-  "🧾",
-  "📊",
-  "📈",
-  "📉",
-  "🗓️",
-  "💡",
-  "🔥",
-  "⭐",
-  "🌟",
-  "✨",
-  "🎯",
-  "🚀",
-  "🧠",
-  "❤️",
-  "⚡",
-  "🎨",
-  "🎬",
-  "🎵",
-  "📷",
-  "🕹️",
-  "🧩",
-  "🛠️",
-  "⚙️",
-  "🔧",
-  "🔨",
-  "💰",
-  "💳",
-  "🏦",
-  "📦",
-  "🛒",
-  "🧮",
-  "📐",
-  "📎",
-  "✏️",
-  "🖊️",
-  "🌱",
-  "🌿",
-  "🍀",
-  "🌍",
-  "☀️",
-  "🌙",
-  "⛅",
-  "❄️",
-  "🔒",
-  "🔑",
-  "🏠",
-  "🏢",
-  "🏝️",
-  "🧳",
-  "✈️",
-  "🚗",
-  "🍽️",
-  "☕",
-  "🏃",
-  "💪",
-  "🐛",
-  "🎓",
-  "👤",
-  "👥",
-  "💬",
-  "📣",
-  "🔔",
-  "❓",
-  "❗",
-  "⏰",
-] as const;
-
 // Page identity above the document body: a large title and an emoji
 // icon, both stored as reserved `title` / `icon` frontmatter keys. This is a
 // sibling React surface — not part of the ProseMirror doc — so it never
@@ -309,6 +192,8 @@ export type PageIdentityProps = (
   autoFocus?: boolean;
   // The note's file, which a refused title or icon offers to open externally.
   file?: OpenExternallyTarget;
+  // Names this page to Explorer's Set icon… (see pageIconRequest).
+  iconRequestKey?: string;
 };
 
 // A title is one line, so pasted or dropped line breaks become spaces.
@@ -507,64 +392,24 @@ export function PageIdentity(props: PageIdentityProps) {
   const folded = (liveOpensWithH1 || localOpensWithH1) && empty && !openWhileComposing;
 
   const [pickerOpen, setPickerOpen] = useState(false);
-  const [emojiInput, setEmojiInput] = useState("");
-  const pickerRef = useRef<HTMLDivElement | null>(null);
   // The icon/add-icon button is whichever one is currently rendered — they
   // never render at once, so one ref safely tracks "the trigger" across an
   // icon being set/cleared while the picker is open.
   const iconTriggerRef = useRef<HTMLButtonElement | null>(null);
-  useFocusReturn(pickerOpen, pickerRef, () => iconTriggerRef.current);
+  const closePicker = useCallback(() => setPickerOpen(false), []);
 
-  // role="dialog" implies focus moves inside on open and is constrained
-  // (trapped) to the picker while it's open, then returns to the trigger on
-  // close — otherwise a screen reader announces a dialog the user isn't
-  // actually inside, and a keyboard user who selects an emoji loses their
-  // place when the picker unmounts.
+  // Explorer's Set icon… opened this page and asks for its picker. A page
+  // dohc can't rewrite says so instead.
+  const iconRequestKey = props.iconRequestKey;
+  const iconRequested = useSyncExternalStore(
+    subscribePageIconRequests,
+    () => iconRequestKey !== undefined && pendingPageIconRequest() === iconRequestKey,
+  );
   useEffect(() => {
-    if (!pickerOpen) return;
-    // Notices closes, as it does for any dialog.
-    announceOverlayOpen();
-    const container = pickerRef.current;
-    if (container) modalFocusableElements(container)[0]?.focus();
-
-    // Inside a shadow root, the document sees the host as the target.
-    function onPointerDown(event: MouseEvent) {
-      if (pickerRef.current && !event.composedPath().includes(pickerRef.current)) {
-        setPickerOpen(false);
-      }
-    }
-    function onKeyDown(event: KeyboardEvent) {
-      // F6 reaches a toast above the picker and comes back; Escape in a
-      // toast comes back too instead of closing the picker.
-      if (switchModalRegion(event, pickerRef.current)) return;
-      if (event.key === "Escape") {
-        setPickerOpen(false);
-        return;
-      }
-      trapModalTabKey(event, pickerRef.current);
-    }
-    document.addEventListener("mousedown", onPointerDown);
-    document.addEventListener("keydown", onKeyDown);
-    return () => {
-      document.removeEventListener("mousedown", onPointerDown);
-      document.removeEventListener("keydown", onKeyDown);
-    };
-  }, [pickerOpen]);
-
-  function chooseIcon(next: string) {
-    const trimmed = next.trim();
-    if (trimmed) writeField("icon", trimmed);
-    setPickerOpen(false);
-    setEmojiInput("");
-  }
-
-  function removeIcon() {
-    writeField("icon", undefined);
-    setPickerOpen(false);
-    setEmojiInput("");
-  }
-
-  const iconChoices = useMemo(() => searchIconChoices(emojiInput), [emojiInput]);
+    if (!iconRequested || opening || !takePageIconRequest(iconRequestKey)) return;
+    if (locked) setEditRefused(true);
+    else if (!readOnly) setPickerOpen(true);
+  }, [iconRequested, iconRequestKey, opening, locked, readOnly]);
 
   return (
     <div className="dohc-page-identity group" data-testid="page-identity">
@@ -618,66 +463,19 @@ export function PageIdentity(props: PageIdentityProps) {
             </button>
           ) : null}
           {pickerOpen ? (
-            <div
-              ref={pickerRef}
-              data-testid="page-icon-picker"
-              className="dohc-page-identity__picker dohc-pop-in"
-              role="dialog"
-              aria-modal="true"
-              aria-label="Choose an icon"
-            >
-              <div className="dohc-page-identity__picker-grid">
-                {iconChoices.length > 0 ? (
-                  iconChoices.map((choice) => (
-                    <button
-                      key={choice}
-                      type="button"
-                      aria-label={`Use ${choice}`}
-                      onClick={() => chooseIcon(choice)}
-                      className="dohc-page-identity__picker-emoji"
-                    >
-                      <span aria-hidden>{choice}</span>
-                    </button>
-                  ))
-                ) : (
-                  <div className="col-span-full px-2 py-2 text-center text-[12px] text-muted">
-                    No matching emoji
-                  </div>
-                )}
-              </div>
-              <div className="dohc-page-identity__picker-actions">
-                <input
-                  data-testid="page-icon-input"
-                  aria-label="Search or paste an emoji"
-                  placeholder="Search or paste emoji"
-                  value={emojiInput}
-                  spellCheck={false}
-                  onChange={(event) => setEmojiInput(event.target.value)}
-                  onKeyDown={(event) => {
-                    const trimmed = emojiInput.trim();
-                    if (event.key === "Enter" && !isComposingKey(event) && trimmed) {
-                      event.preventDefault();
-                      if (isEmojiText(trimmed)) {
-                        chooseIcon(trimmed);
-                      } else if (iconChoices[0]) {
-                        chooseIcon(iconChoices[0]);
-                      }
-                    }
-                  }}
-                  className="dohc-page-identity__picker-field"
-                />
-                {icon ? (
-                  <button
-                    type="button"
-                    data-testid="page-icon-remove"
-                    onClick={removeIcon}
-                    className="dohc-page-identity__picker-remove"
-                  >
-                    Remove
-                  </button>
-                ) : null}
-              </div>
-            </div>
+            <IconPicker
+              icon={icon || undefined}
+              onChoose={(next) => {
+                writeField("icon", next);
+                closePicker();
+              }}
+              onRemove={() => {
+                writeField("icon", undefined);
+                closePicker();
+              }}
+              onClose={closePicker}
+              returnFocus={() => iconTriggerRef.current}
+            />
           ) : null}
         </div>
         {/* A textarea so a long title wraps instead of clipping in a narrow

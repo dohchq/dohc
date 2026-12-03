@@ -50,6 +50,7 @@ export const EXPLORER_MENU_COMMANDS = [
   "new-folder",
   "new-collection",
   "rename",
+  "set-icon",
   "delete",
   "pin",
   "unpin",

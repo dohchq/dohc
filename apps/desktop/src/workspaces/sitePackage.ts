@@ -3442,6 +3442,7 @@ async function mapWorkspaceSite(
   const packageInfo: Omit<SitePackageInfo, "shareManifest"> = {
     root,
     title: site.title,
+    ...(site.icon ? { icon: site.icon } : {}),
     kind: site.kind,
     confidence: site.confidence,
     entryPath,

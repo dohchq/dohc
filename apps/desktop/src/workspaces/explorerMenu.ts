@@ -37,6 +37,8 @@ export interface ExplorerMenuScope {
   shareView: ShareViewWriteScope | null;
   // A joined workspace's role, as the relay last named it to main.
   memberRole?: "admin" | "member";
+  // The row is a page or an app, which keeps an icon.
+  iconable?: boolean;
 }
 
 // Each platform's own name for its file manager, as its own apps word the
@@ -146,7 +148,13 @@ export function explorerMenuEntries(
     // grant, and a defense a comment claims but no code performs is not one.
     ...(scope.canShare && !isSharedView ? [item("Share…", "share"), separator] : []),
     ...folderCreates,
-    ...(canWrite ? [item("Rename", "rename"), item("Delete", "delete")] : []),
+    ...(canWrite
+      ? [
+          item("Rename", "rename"),
+          ...(scope.iconable ? [item("Set icon…", "set-icon")] : []),
+          item("Delete", "delete"),
+        ]
+      : []),
     scope.pinned ? item("Unpin", "unpin") : item("Pin", "pin"),
     separator,
     item("Export as zip…", "export-zip"),

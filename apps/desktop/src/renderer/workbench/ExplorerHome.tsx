@@ -155,7 +155,6 @@ export function ExplorerHome(props: ExplorerHomeProps) {
     () => (apps?.state.status === "ready" ? apps.state.apps : []),
     [apps?.state],
   );
-  const appTitles = useMemo(() => new Map(appList.map((app) => [app.root, app.title])), [appList]);
   const appByRoot = useMemo(() => new Map(appList.map((app) => [app.root, app])), [appList]);
   const expanded = useMemo(() => new Set(explorer.expandedFolders), [explorer.expandedFolders]);
   const [collapsed, setCollapsed] = useState<ReadonlySet<HomeSectionId>>(new Set());
@@ -200,10 +199,10 @@ export function ExplorerHome(props: ExplorerHomeProps) {
       files: fileByPath,
       folders,
       collectionFolders: explorer.collectionFolders,
-      apps: appTitles,
+      apps: appByRoot,
       dataCollections: dataCollections ?? [],
     }),
-    [appTitles, dataCollections, explorer.collectionFolders, fileByPath, folders],
+    [appByRoot, dataCollections, explorer.collectionFolders, fileByPath, folders],
   );
   const pinnedApps = apps?.pinnedApps;
   const pinned = useMemo(
@@ -248,7 +247,7 @@ export function ExplorerHome(props: ExplorerHomeProps) {
         parentKey: "apps",
         depth: 1,
         label: app.title,
-        glyph: { glyph: "app", icon: undefined },
+        glyph: { glyph: "app", icon: app.icon },
         open: siteTabPath(app.root),
         menu: { path: app.root, kind: "folder", object: true },
         folder: false,

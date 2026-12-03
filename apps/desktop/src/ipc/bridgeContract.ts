@@ -1289,6 +1289,9 @@ export const ReadExplorerMenuPayload = z.object({
   // or more. The menu then offers only what acts on every row, and says how
   // many.
   count: z.number().int().min(2).optional(),
+  // A folder the renderer lists as an app or a Collection, which can take
+  // an icon. A page is known by its extension.
+  object: z.enum(["app", "collection"]).optional(),
 });
 export type ReadExplorerMenuPayload = z.infer<typeof ReadExplorerMenuPayload>;
 
@@ -4183,6 +4186,8 @@ const SitePackageInfo = z
   .object({
     root: PATH_STRING,
     title: z.string().min(1).max(200),
+    // The app's emoji, from its dohc.json `icon`.
+    icon: z.string().min(1).max(64).optional(),
     kind: z.enum(["static", "package", "configured"]),
     confidence: z.enum(["high", "medium", "low"]),
     entryPath: PATH_STRING.nullable(),

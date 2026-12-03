@@ -3009,6 +3009,14 @@ function WorkspaceShell(props: {
       for (const app of listed.apps) folders.add(app.root);
     return folders;
   }, [folderApps, workspaceApps.state, workspaceId]);
+  // Each app folder's icon, from its dohc.json.
+  const folderIcons = useMemo(() => {
+    const icons = new Map<string, string>();
+    const listed = workspaceApps.state;
+    if (listed.status === "ready" && listed.workspaceId === workspaceId)
+      for (const app of listed.apps) if (app.icon) icons.set(app.root, app.icon);
+    return icons;
+  }, [workspaceApps.state, workspaceId]);
   // The app folder of each entry file, so a file view shows Run.
   const appEntries = useMemo(() => {
     const entries = new Map<string, string>();
@@ -8380,6 +8388,7 @@ function WorkspaceShell(props: {
           collectionFolders={collectionFolders}
           unclaimedDatasetFolders={unclaimedDatasetFolders}
           appFolders={appFolders}
+          folderIcons={folderIcons}
           onOpenCollection={openCollectionTab}
           apps={explorerApps}
           dataCollections={dataCollections}

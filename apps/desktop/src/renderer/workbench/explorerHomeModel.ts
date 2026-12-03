@@ -224,8 +224,8 @@ export type HomeLookup = {
   files: ReadonlyMap<string, WorkspaceFileEntry>;
   folders: ReadonlySet<string>;
   collectionFolders: ReadonlySet<string>;
-  // App folders and their titles, once the apps are read.
-  apps: ReadonlyMap<string, string>;
+  // App folders and their titles and icons, once the apps are read.
+  apps: ReadonlyMap<string, Pick<SitePackageInfo, "title" | "icon">>;
   dataCollections: readonly DataCollection[];
 };
 
@@ -243,11 +243,12 @@ function pinnedRow(path: string, lookup: HomeLookup): HomeRowModel | null {
   const tab = parseTab(path);
   if (tab.kind === "site") {
     const root = tab.siteRoot;
-    if (root === null || !lookup.apps.has(root)) return null;
+    const app = root === null ? undefined : lookup.apps.get(root);
+    if (root === null || !app) return null;
     return {
       ...base,
-      label: lookup.apps.get(root)!,
-      glyph: { glyph: "app", icon: undefined },
+      label: app.title,
+      glyph: { glyph: "app", icon: app.icon },
       open: path,
       menu: { path: root, kind: "folder", object: true },
     };
@@ -272,11 +273,12 @@ function pinnedRow(path: string, lookup: HomeLookup): HomeRowModel | null {
   }
   if (tab.kind !== "file") return null;
   // A pin names an app or a Collection by its folder.
-  if (lookup.apps.has(path)) {
+  const app = lookup.apps.get(path);
+  if (app) {
     return {
       ...base,
-      label: lookup.apps.get(path)!,
-      glyph: { glyph: "app", icon: undefined },
+      label: app.title,
+      glyph: { glyph: "app", icon: app.icon },
       open: siteTabPath(path),
       menu: { path, kind: "folder", object: true },
     };
@@ -371,7 +373,7 @@ function unavailableWords(
 
 type CollectionGroupingApp = Pick<
   SitePackageInfo,
-  "root" | "title" | "authority" | "declaredCollections"
+  "root" | "title" | "icon" | "authority" | "declaredCollections"
 >;
 
 type CollectionGrouping = {
@@ -501,7 +503,7 @@ export function collectionRows(
   for (const { app, items: groupItems } of sortedGroups) {
     pushGroup(`app:${app.root}`, app.title, groupItems, `collections:app:${app.root}:`, {
       glyph: "app",
-      icon: undefined,
+      icon: app.icon,
     });
   }
   if (unmatched.length > 0) pushGroup("other", "Other", unmatched, "collections:other:");

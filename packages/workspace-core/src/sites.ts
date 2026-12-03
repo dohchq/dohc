@@ -72,6 +72,8 @@ export interface WorkspaceSite {
   configuredBuildOutput?: string;
   buildOutputs: string[];
   configPath?: string;
+  // The app's emoji, from dohc.json `icon`.
+  icon?: string;
   diagnostics: SiteDiagnostic[];
 }
 
@@ -88,6 +90,7 @@ export interface WorkspaceSiteSource {
 export interface DohcSiteConfig {
   type?: "app";
   title?: string;
+  icon?: string;
   preview?: {
     mode?: "static" | "dev" | "build";
     command?: string;
@@ -156,6 +159,8 @@ export const BUILD_OUTPUT_DIRS = ["dist", "build", "out"];
 // — a title over this length must never reach discoverSites' output, or the
 // whole listSites response fails to parse over one site's config value.
 const SITE_TITLE_MAX_LENGTH = 200;
+// The same bound as a page's frontmatter icon.
+const SITE_ICON_MAX_LENGTH = 64;
 
 // Framework/package signals are intentionally limited to mainstream web stacks
 // with recognizable package dependencies or official CLI/build tooling. Refresh
@@ -530,6 +535,20 @@ export function parseDohcSiteConfig(json: string, path = "dohc.json"): ParsedDoh
     }
   }
 
+  if (parsed.icon !== undefined) {
+    const icon = typeof parsed.icon === "string" ? parsed.icon.trim() : "";
+    if (icon !== "" && icon.length <= SITE_ICON_MAX_LENGTH) config.icon = icon;
+    else
+      diagnostics.push(
+        diagnostic(
+          path,
+          "warning",
+          "invalid-icon",
+          `dohc.json icon must be an emoji of at most ${SITE_ICON_MAX_LENGTH} characters.`,
+        ),
+      );
+  }
+
   const preview = parsePreview(parsed.preview, path, diagnostics);
   if (preview) config.preview = preview;
   const build = parseBuild(parsed.build, path, diagnostics);
@@ -798,6 +817,7 @@ function finalizeSite(candidate: Candidate): WorkspaceSite {
     ...(config?.build?.output ? { configuredBuildOutput: config.build.output } : {}),
     buildOutputs: [...candidate.buildOutputs].sort(),
     ...(configPath ? { configPath } : {}),
+    ...(config?.icon ? { icon: config.icon } : {}),
     diagnostics,
   };
 }

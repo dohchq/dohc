@@ -76,6 +76,10 @@ export function FileGlyph(props: {
 }) {
   if (!props.icon)
     return <KindGlyph kind={props.kind} size={props.size} className={props.className} />;
+  return <EmojiGlyph icon={props.icon} size={props.size} />;
+}
+
+function EmojiGlyph(props: { icon: string; size: number }) {
   return (
     <span
       aria-hidden
@@ -118,7 +122,14 @@ export function isObjectKind(kind: string): kind is ObjectKind {
   return Object.hasOwn(OBJECT_GLYPHS, kind);
 }
 
-export function ObjectGlyph(props: { kind: ObjectKind; size: number; className?: string }) {
+// An app's or Collection's icon stands in for its kind glyph, as a page's does.
+export function ObjectGlyph(props: {
+  kind: ObjectKind;
+  icon?: string | undefined;
+  size: number;
+  className?: string;
+}) {
+  if (props.icon) return <EmojiGlyph icon={props.icon} size={props.size} />;
   const Glyph = OBJECT_GLYPHS[props.kind];
   return <Glyph aria-hidden size={props.size} className={`shrink-0 ${props.className ?? ""}`} />;
 }
