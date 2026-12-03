@@ -180,6 +180,7 @@ export const chatWords = {
   stoppedMaySendOnReopen:
     "dohc stopped sending this message. It may already have been sent, or send if you close dohc and open it again.",
   discardFailed: "dohc could not discard this message.",
+  discardRepliesFirst: "Discard the replies to this message first.",
   /** Discard made neither the withheld record nor its delete durable. */
   discardNotKept:
     "dohc could not discard this message. It may send if you close dohc and open it again.",

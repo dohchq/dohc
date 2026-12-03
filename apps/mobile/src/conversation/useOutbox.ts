@@ -111,8 +111,8 @@ export function useLocalActions(writes: ConversationWrites, blocked: boolean): L
             ? chatWords.discardFailed
             : outcome.kind === "may-send"
               ? chatWords.discardNotKept
-              : null;
-        if (text === null) return;
+              : outcome.kind === "has-replies" && chatWords.discardRepliesFirst;
+        if (!text) return;
         setProblem(key, text);
         AccessibilityInfo.announceForAccessibility(text);
       })();

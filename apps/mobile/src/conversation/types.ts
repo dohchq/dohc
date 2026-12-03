@@ -30,7 +30,6 @@ export type Segment =
  * have reached the server. `stalled`: the server has answered pending for a long time. `saved`: the server has it, and
  * a read doesn't show it yet. `withheld`: kept on the phone, and nothing sends it until Send. `refused` and `missing`
  * are settled without the message, and say why.
- * `held`: a request failed, or it waits behind one that did. A saved one has `atMs` once the phone knows when.
  */
 export type LocalState =
   | { readonly kind: "waiting" | "sending" | "held" | "stalled" | "withheld" }

@@ -311,7 +311,7 @@ export type RetryOutcome = { readonly kind: "kept" | "not-kept" | "blocked" | "s
 
 /** `may-send`: neither the withheld record nor its delete is durable, so a relaunch may send it. */
 export type DiscardOutcome = {
-  readonly kind: "discarded" | "failed" | "may-send" | "blocked" | "stale";
+  readonly kind: "discarded" | "failed" | "may-send" | "has-replies" | "blocked" | "stale";
 };
 
 export interface ConversationWrites {
@@ -437,6 +437,8 @@ export function createConversationWrites(options: {
             if (error instanceof OutboxError && error.kind === "withheld-in-memory")
               return { kind: "may-send" };
             if (error instanceof OutboxError && error.kind === "closed") return { kind: "blocked" };
+            if (error instanceof OutboxError && error.kind === "has-dependents")
+              return { kind: "has-replies" };
             return { kind: "failed" };
           }
         },

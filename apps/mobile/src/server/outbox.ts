@@ -787,7 +787,7 @@ export function createOutbox(options: {
           // A 401, or the sign-in ending, has already stopped this sender.
           if (!live()) return;
           if (isTerminal(error)) {
-            failing.delete(sequence);
+            if (failing.delete(sequence)) changed();
             if (
               (await settle(
                 sequence,

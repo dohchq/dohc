@@ -401,9 +401,7 @@ export function LocalFooter({
   const reason =
     state.kind === "withheld"
       ? mark.attempted
-        ? mark.maySendOnReopen
-          ? chatWords.stoppedMaySendOnReopen
-          : chatWords.stoppedMaySend
+        ? chatWords[mark.maySendOnReopen ? "stoppedMaySendOnReopen" : "stoppedMaySend"]
         : mark.maySendOnReopen
           ? chatWords.notSentMaySendOnReopen
           : chatWords.notSent
