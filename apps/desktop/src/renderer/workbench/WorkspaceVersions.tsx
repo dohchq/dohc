@@ -319,7 +319,7 @@ export function useWorkspaceVersions(props: WorkspaceVersionsOptions): Workspace
   const { workspaceId, enabled } = props;
   const [snapshot, setSnapshot] = useState<WorkspaceVersionsSnapshot | null>(null);
   const [busy, setBusy] = useState<"switch" | "create" | null>(null);
-  // Dirty-editor guard: the version id waiting on "Save and switch".
+  // Dirty-editor guard: the version id waiting on "Switch".
   const [pendingSwitch, setPendingSwitch] = useState<string | null>(null);
   // The New version dialog's name and why dohc refused it, while it is open.
   const [draft, setDraft] = useState<{ name: string; error: ReactNode } | null>(null);
@@ -698,7 +698,7 @@ export function useWorkspaceVersions(props: WorkspaceVersionsOptions): Workspace
           <ConfirmDialog
             icon={Layers}
             title={`Switch to ${versionName(snapshot, pendingSwitch)}?`}
-            confirmLabel="Save and switch"
+            confirmLabel="Switch"
             testId="version-switch-save-confirm"
             cancelTestId="version-switch-save-cancel"
             confirmTestId="version-switch-save-continue"
@@ -710,8 +710,8 @@ export function useWorkspaceVersions(props: WorkspaceVersionsOptions): Workspace
             }}
           >
             <p>
-              dohc tries again to save your edits in{" "}
-              <span className="font-medium text-ink">{activeName}</span> before it switches.
+              Some edits in <span className="font-medium text-ink">{activeName}</span> are not
+              saved.
             </p>
           </ConfirmDialog>
         ) : null}

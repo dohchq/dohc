@@ -1247,7 +1247,7 @@ describe("set-aside draft recovery", () => {
 
     await chooseSecondVersion(user);
     expect((await screen.findByTestId("version-switch-save-confirm")).textContent).toContain(
-      "tries again to save",
+      "are not saved.",
     );
     await user.click(screen.getByTestId("version-switch-save-continue"));
 
