@@ -7,6 +7,8 @@ import {
   readLiveStopRefusal,
   liveStopRelayError,
   liveStopAction,
+  liveStopRefusalForRow,
+  LIVE_STOP_HISTORY_HELD,
 } from "./liveEditingStop";
 import { HOST_STOP_CASES, hostStopWireError } from "../testing/liveStopHost.test-helper";
 
@@ -118,4 +120,16 @@ it("reads the relay's edits-pending code and Resume hint without trusting words"
   const error = liveStopRelayError({ code: "edits-pending", error: "untrusted", resume: true });
   expect(error).toBeInstanceOf(Error);
   expect(readLiveStopRefusal(error)).toEqual({ code: "edits-pending", resume: true });
+});
+it("tells the owner a Stop waits for History on a note whose History is behind, and offers Try again", () => {
+  const row = {
+    canResume: true,
+    historyHeld: { since: "2026-11-13T01:00:00.000Z", limitBytes: 10 },
+  };
+  const refusal = liveStopRefusalForRow({ code: "edits-pending" }, row);
+  expect(refusal).toEqual({ code: "edits-pending", pending: "history-held" });
+  expect(liveStopMessage(refusal)).toBe(LIVE_STOP_HISTORY_HELD);
+  expect(liveStopAction(refusal)).toBe("retry");
+  expect(readLiveStopRefusal(liveStopError(refusal))).toEqual(refusal);
+  expect(liveStopRefusalForRow(refusal, { canResume: false })).toEqual(refusal);
 });

@@ -118,6 +118,7 @@ export class ServiceHostedReplication {
   // Whether a pass ran whose page never reached activation, as when its reply or its commit's was lost.
   #unheard = false;
   #pushedAll = false;
+  #historyKnown = false;
   #historyHeld: ServiceHistoryHeld | undefined;
   constructor(
     readonly connection: {
@@ -156,6 +157,10 @@ export class ServiceHostedReplication {
   /** The document whose History save the last push held over the read budget, and since when. */
   get historyHeld(): ServiceHistoryHeld | undefined {
     return this.#historyHeld;
+  }
+  /** Whether this instance's last push left nothing to push or named what waits, so `historyHeld` speaks for the replica. */
+  get historyKnown(): boolean {
+    return this.#historyKnown;
   }
   /** Whether the last push or publication pushed nothing, with nothing more to push and none waiting for owner admission. */
   get pushedAll(): boolean {
@@ -355,6 +360,7 @@ export class ServiceHostedReplication {
       since: this.#historyHeld?.objectId === held.objectId ? this.#historyHeld.since : Date.now(),
     };
     this.#pushedAll = result.pushed === 0 && !result.hasMore && !pending;
+    this.#historyKnown = !result.hasMore || pending !== undefined;
     return {
       pushed: result.pushed,
       hasMore: result.hasMore,

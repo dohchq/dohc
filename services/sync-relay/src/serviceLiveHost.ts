@@ -3795,7 +3795,12 @@ export async function startServiceLiveHost(options: {
            * it drains the document within its budgets, then prepares that
            * activation for this connection. `waiting` while edits or a Try again
            * remain, or once this connection ends before the fence, with nothing
-           * blocked or fenced. With no activation to retire, as
+           * blocked or fenced. `waiting` too while its History save is held, or
+           * while this replica's pushes, including one Stop takes its turn for,
+           * have not said whether it is, checked again just before the fence: its
+           * retirement would wait for that save, and only live edits let it
+           * through (#4988).
+           * With no activation to retire, as
            * after a first Stop, or none this host holds, `fence` runs unprepared,
            * and the relay refuses an activation that needs a preparation. The block
            * ends unless the fence recorded that activation's retirement.
@@ -3814,6 +3819,33 @@ export async function startServiceLiveHost(options: {
             // Nothing to retire needs no registration: a host that hasn't hosted a note yet has none.
             if (!candidate) return fence();
             check();
+            const historyWaits = () => {
+              const hosted = attached?.hosted;
+              return (
+                hosted !== undefined &&
+                (!hosted.historyKnown || hosted.historyHeld?.objectId === document.objectId)
+              );
+            };
+            if (
+              attached &&
+              driver &&
+              !attached.hosted.historyKnown &&
+              attached.hosted.checked &&
+              (driver.workspaceReady(document.workspaceId) ||
+                driver.workspaceWaiting(document.workspaceId))
+            ) {
+              const before = attached.hosted.historyHeld;
+              await exclusive(
+                () =>
+                  withLiveHostSignal(signal, callerSignal, (joined) =>
+                    paged(attached.hosted.publish(joined)),
+                  ),
+                callerSignal,
+              ).catch(() => callerSignal?.throwIfAborted());
+              if (attached.hosted.historyHeld?.objectId !== before?.objectId)
+                changes?.notifyHost([document.workspaceId]);
+            }
+            if (historyWaits()) return "waiting";
             if (!attached || hostedKey(document) === undefined || !driver) {
               return stopWithoutSessionHost(
                 document,
@@ -3912,7 +3944,7 @@ export async function startServiceLiveHost(options: {
                       }
                       throw error;
                     }
-                    if (!blocked) return "waiting" as const;
+                    if (!blocked || historyWaits()) return "waiting" as const;
                     return fence({
                       ...candidate,
                       assertCurrent() {

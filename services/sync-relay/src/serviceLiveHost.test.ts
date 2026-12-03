@@ -5757,6 +5757,98 @@ it("waits to stop when the host does not answer Stop's drain in time, and fences
   stillLive(o);
 });
 
+// Proves: Stop waits, and prepares and fences nothing, while the note's History save is held. A fenced note takes
+// no live edits, and only those let the held save through. Once a push gets it through, Stop retires the note.
+it("waits to stop while the note's History save is held, then stops once History catches up", async () => {
+  const polls = heldPolls(),
+    o = await enrolledServiceHost({ polls });
+  vi.spyOn(console, "error").mockImplementation(() => {});
+  o.replies.push = {
+    hasMore: true,
+    ownerAdmissionPending: [
+      {
+        workspaceId: "workspace",
+        originId: "origin",
+        originSeq: 3,
+        versionId: "main",
+        objectId: "object",
+        path: o.sibling.path,
+        historyHeld: { limitBytes: 10 },
+      },
+    ],
+  };
+  const edit = o.acceptEdit("held-history");
+  await o.host.drain(o.document);
+  expect(o.applied.has(edit.deliveryId)).toBe(true);
+  await o.host.settle(o.document);
+  await polls.until(o.f, () => o.host.historyHeld(o.document) !== undefined);
+  expect(o.host.historyHeld(o.document)).toMatchObject({ limitBytes: 10 });
+  await expect(hostStop(o)).resolves.toBe("waiting");
+  expect(engineParams(o, "liveApplication.prepareRetirement")).toEqual([]);
+  stillLive(o);
+  o.replies.push = {};
+  await polls.until(o.f, () => o.host.historyHeld(o.document) === undefined);
+  expect(o.host.historyHeld(o.document)).toBeUndefined();
+  await expect(hostStop(o)).resolves.toMatchObject({ enabled: false, retired: true });
+});
+
+// Proves: a push that publishes part of the backlog has not yet said whether a later History save is held. Stop takes
+// its turn to push, waits while that push still leaves more, and stops once its own push finishes the backlog.
+it("waits to stop while pushes leave more to publish, and stops once its own push finishes the backlog", async () => {
+  const polls = heldPolls(),
+    o = await enrolledServiceHost({ polls });
+  vi.spyOn(console, "error").mockImplementation(() => {});
+  o.replies.push = { pushed: 1, hasMore: true };
+  o.acceptEdit("partial-push");
+  await o.host.drain(o.document);
+  await o.host.settle(o.document);
+  await polls.run(o.f);
+  await expect(hostStop(o)).resolves.toBe("waiting");
+  expect(engineParams(o, "liveApplication.prepareRetirement")).toEqual([]);
+  stillLive(o);
+  o.replies.push = {};
+  await expect(hostStop(o)).resolves.toMatchObject({ enabled: false, retired: true });
+});
+
+// Proves: a hold that a push already in flight reports while Stop prepares still stops it before the fence, and the
+// block ends.
+it("waits to stop when a push in flight reports the note's History hold while Stop prepares", async () => {
+  const polls = heldPolls(),
+    o = await enrolledServiceHost({ polls });
+  vi.spyOn(console, "error").mockImplementation(() => {});
+  o.acceptEdit("held-in-flight");
+  await o.host.drain(o.document);
+  await o.host.settle(o.document);
+  const pushing = o.park("sync.push"),
+    passed = polls.run(o.f);
+  await pushing.entered.promise;
+  const preparing = o.park("liveApplication.prepareRetirement"),
+    stopping = hostStop(o);
+  await preparing.entered.promise;
+  o.replies.push = {
+    hasMore: true,
+    ownerAdmissionPending: [
+      {
+        workspaceId: "workspace",
+        originId: "origin",
+        originSeq: 3,
+        versionId: "main",
+        objectId: "object",
+        path: o.sibling.path,
+        historyHeld: { limitBytes: 10 },
+      },
+    ],
+  };
+  pushing.release.resolve();
+  await passed;
+  expect(o.host.historyHeld(o.document)).toMatchObject({ limitBytes: 10 });
+  preparing.release.resolve();
+  await expect(stopping).resolves.toBe("waiting");
+  expect(o.engine.prepared).toBeUndefined();
+  expect(engineParams(o, "liveApplication.releaseRetirementPreparation")).toEqual([prepared(o)]);
+  stillLive(o);
+});
+
 // Proves: a relay failure after the engine prepared releases the block, and
 // a release that fails ends the host's connection, which ends the block.
 it("releases the block when the fence fails after preparation, and closes the host when the release fails", async () => {
