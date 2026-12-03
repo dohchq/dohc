@@ -79,6 +79,7 @@ import { MessageRow, PostRow } from "./MessageRow";
 import { JumpToLatest } from "./JumpToLatest";
 import { useChatFiles, type ChatFiles } from "./useChatFiles";
 import { ComposerBar, RevealAboveComposer, useRevealAboveComposer } from "./revealAboveComposer";
+import { createPollDraftStore, PollDrafts } from "./pollDrafts";
 import { laneRows, streamRows, threadRows } from "./outboxMessages";
 import { LaneComposers, LaneSwitch, type Lane } from "./LaneSwitch";
 import { confirmedReactions, reactionRecords, withReactions } from "./reactions";
@@ -1265,6 +1266,7 @@ function Conversation({
   const list = useRef<LegendListRef>(null);
   const insets = useSafeAreaInsets();
   const { bar, reveal } = useRevealAboveComposer(list);
+  const pollDrafts = useMemo(() => createPollDraftStore(), [data?.instance]);
   const mentions = wakes?.mentions;
   const items = useMemo(() => {
     if (!messages) return [];
@@ -1436,56 +1438,58 @@ function Conversation({
           <ProblemLine text={chatWords.wakeReadFailed} onRetry={retryWakes} />
         </View>
       ) : null}
-      <ComposerBar.Provider value={bar}>
-        <RevealAboveComposer.Provider value={reveal}>
-          <PicturesProvider>
-            {items.length === 0 ? (
-              <EmptyLine text={workspaceWords.noMessages} />
-            ) : composer === undefined ? (
-              <LegendList
-                key={feed ? "feed" : "chat"}
-                ref={list}
-                data={items}
-                extraData={wakeData}
-                keyExtractor={(item) => item.key}
-                getItemType={itemType}
-                estimatedItemSize={64}
-                {...ends}
-                {...(onViewableItemsChanged
-                  ? { onViewableItemsChanged, viewabilityConfig: onScreenConfig }
-                  : {})}
-                contentContainerStyle={{ paddingBottom: 24 }}
-                renderItem={({ item }) => renderItem(item)}
-              />
-            ) : (
-              // Where writes are on, the list rides the keyboard with the composer, and its end clears the composer.
-              <KeyboardAwareLegendList
-                key={feed ? "feed" : "chat"}
-                ref={list}
-                data={items}
-                extraData={wakeData}
-                keyExtractor={(item) => item.key}
-                getItemType={itemType}
-                estimatedItemSize={64}
-                {...ends}
-                keyboardDismissMode="interactive"
-                keyboardShouldPersistTaps="handled"
-                {...(onViewableItemsChanged
-                  ? { onViewableItemsChanged, viewabilityConfig: onScreenConfig }
-                  : {})}
-                contentContainerStyle={{ paddingBottom: (composer ? composerHeight : 0) + 24 }}
-                renderItem={({ item }) => renderItem(item)}
-              />
-            )}
-            {feed || items.length === 0 ? null : (
-              <JumpToLatest list={list} above={composer ? composerHeight : insets.bottom} />
-            )}
-            {composer
-              ? composer(setComposerHeight, title, wakes && !wakes.failed ? wakes.mentions : null)
-              : null}
-          </PicturesProvider>
-        </RevealAboveComposer.Provider>
-      </ComposerBar.Provider>
+      <PollDrafts value={pollDrafts}>
+        <ComposerBar.Provider value={bar}>
+          <RevealAboveComposer.Provider value={reveal}>
+            <PicturesProvider>
+              {items.length === 0 ? (
+                <EmptyLine text={workspaceWords.noMessages} />
+              ) : composer === undefined ? (
+                <LegendList
+                  key={feed ? "feed" : "chat"}
+                  ref={list}
+                  data={items}
+                  extraData={wakeData}
+                  keyExtractor={(item) => item.key}
+                  getItemType={itemType}
+                  estimatedItemSize={64}
+                  {...ends}
+                  {...(onViewableItemsChanged
+                    ? { onViewableItemsChanged, viewabilityConfig: onScreenConfig }
+                    : {})}
+                  contentContainerStyle={{ paddingBottom: 24 }}
+                  renderItem={({ item }) => renderItem(item)}
+                />
+              ) : (
+                // Where writes are on, the list rides the keyboard with the composer, and its end clears the composer.
+                <KeyboardAwareLegendList
+                  key={feed ? "feed" : "chat"}
+                  ref={list}
+                  data={items}
+                  extraData={wakeData}
+                  keyExtractor={(item) => item.key}
+                  getItemType={itemType}
+                  estimatedItemSize={64}
+                  {...ends}
+                  keyboardDismissMode="interactive"
+                  keyboardShouldPersistTaps="handled"
+                  {...(onViewableItemsChanged
+                    ? { onViewableItemsChanged, viewabilityConfig: onScreenConfig }
+                    : {})}
+                  contentContainerStyle={{ paddingBottom: (composer ? composerHeight : 0) + 24 }}
+                  renderItem={({ item }) => renderItem(item)}
+                />
+              )}
+              {feed || items.length === 0 ? null : (
+                <JumpToLatest list={list} above={composer ? composerHeight : insets.bottom} />
+              )}
+              {composer
+                ? composer(setComposerHeight, title, wakes && !wakes.failed ? wakes.mentions : null)
+                : null}
+            </PicturesProvider>
+          </RevealAboveComposer.Provider>
+        </ComposerBar.Provider>
+      </PollDrafts>
     </View>
   );
 }

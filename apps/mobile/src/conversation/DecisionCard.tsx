@@ -13,15 +13,13 @@ import {
 } from "react-native";
 import { ActionPill } from "../notices/ActionPill";
 import { useTheme, type Theme } from "../theme";
+import { ripple, TOUCH } from "../touch";
 import { decisionWord } from "./decisionAnswers";
+import { PollDrafts, type PollSelection } from "./pollDrafts";
 import { RevealAboveComposer } from "./revealAboveComposer";
 import type { Decision, Message } from "./types";
 import type { AnswerActions } from "./useOutbox";
 import { symbolFallback } from "../symbolFallback";
-
-type PollSelection =
-  | { readonly kind: "option"; readonly option: string }
-  | { readonly kind: "other" };
 
 // Under a message that asks a question or a poll: whether it's answered, a poll's choices in its author's own words,
 // an inline custom answer option, and Answer on a question without choices. Selecting a poll choice stages it until
@@ -30,10 +28,13 @@ export function DecisionCard({
   message,
   decision,
   answers,
+  draftKey,
 }: {
   message: Message;
   decision: Decision;
   answers?: AnswerActions;
+  /** Overrides the draft store key, e.g. to scope a Notice's poll draft to its open visit. */
+  draftKey?: string;
 }) {
   const theme = useTheme();
   const { state, options, details } = decision;
@@ -42,13 +43,19 @@ export function DecisionCard({
   const chosen = "chosen" in state ? state.chosen : null;
   const status = statusOf(decision, theme);
   const problem = answers?.problems.get(message.id);
-  const [selection, setSelection] = useState<PollSelection | null>(null);
-  const [otherText, setOtherText] = useState("");
+  const drafts = useContext(PollDrafts);
+  const key = draftKey ?? message.id;
+  const initialDraft = open ? drafts?.get(key) : undefined;
+  const [selection, setSelection] = useState<PollSelection | null>(
+    () => initialDraft?.selection ?? null,
+  );
+  const [otherText, setOtherText] = useState(() => initialDraft?.otherText ?? "");
   const [otherError, setOtherError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
   const mountedRef = useRef(true);
-  const messageIdRef = useRef(message.id);
-  messageIdRef.current = message.id;
+  const draftKeyRef = useRef(key);
+  draftKeyRef.current = key;
+  const shouldFocusOther = useRef(false);
   const reveal = useContext(RevealAboveComposer);
   const actionsRef = useRef<ViewInstance>(null);
 
@@ -60,11 +67,19 @@ export function DecisionCard({
   }, []);
 
   useEffect(() => {
-    setSelection(null);
-    setOtherText("");
+    shouldFocusOther.current = false;
     setOtherError(null);
     setSubmitting(false);
-  }, [message.id, state.kind]);
+    if (state.kind !== "open") {
+      drafts?.clear(key);
+      setSelection(null);
+      setOtherText("");
+      return;
+    }
+    const saved = drafts?.get(key);
+    setSelection(saved?.selection ?? null);
+    setOtherText(saved?.otherText ?? "");
+  }, [drafts, key, state.kind]);
 
   const stagedOption = selection?.kind === "option" ? selection.option : null;
   const otherSelected = selection?.kind === "other";
@@ -78,13 +93,22 @@ export function DecisionCard({
     return () => subscription.remove();
   }, [otherSelected, reveal]);
 
+  const updateDraft = (nextSelection: PollSelection | null, nextOtherText: string) => {
+    setSelection(nextSelection);
+    setOtherText(nextOtherText);
+    drafts?.set(key, { selection: nextSelection, otherText: nextOtherText });
+  };
+
   const selectOption = (option: string) => {
     if (submitting) return;
     void Haptics.selectionAsync();
+    shouldFocusOther.current = false;
     setOtherError(null);
-    setSelection((current) =>
-      current?.kind === "option" && current.option === option ? null : { kind: "option", option },
-    );
+    const next: PollSelection | null =
+      selection?.kind === "option" && selection.option === option
+        ? null
+        : { kind: "option", option };
+    updateDraft(next, otherText);
   };
 
   const toggleOther = () => {
@@ -92,36 +116,39 @@ export function DecisionCard({
     void Haptics.selectionAsync();
     setOtherError(null);
     if (otherSelected && otherText.trim().length === 0) {
-      setSelection(null);
+      shouldFocusOther.current = false;
+      updateDraft(null, otherText);
       Keyboard.dismiss();
       return;
     }
-    setSelection({ kind: "other" });
+    shouldFocusOther.current = true;
+    updateDraft({ kind: "other" }, otherText);
   };
 
   const cancelSelection = () => {
     if (submitting) return;
-    setSelection(null);
-    setOtherText("");
+    shouldFocusOther.current = false;
     setOtherError(null);
+    updateDraft(null, "");
     Keyboard.dismiss();
   };
 
   const submitAnswer = async () => {
     if (!canAnswer || submitting || selection === null) return;
-    const messageId = message.id;
+    const currentKey = key;
     if (selection.kind === "option") {
       setSubmitting(true);
       try {
         const sent = await answers.choose(message, selection.option);
-        if (!mountedRef.current || messageIdRef.current !== messageId) return;
+        if (!mountedRef.current || draftKeyRef.current !== currentKey) return;
         if (sent !== false) {
           Keyboard.dismiss();
           void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
+          drafts?.clear(currentKey);
           setSelection(null);
         }
       } finally {
-        if (mountedRef.current && messageIdRef.current === messageId) setSubmitting(false);
+        if (mountedRef.current && draftKeyRef.current === currentKey) setSubmitting(false);
       }
       return;
     }
@@ -134,35 +161,37 @@ export function DecisionCard({
     setSubmitting(true);
     try {
       const sent = await answers.answerFreeForm(message, trimmed);
-      if (!mountedRef.current || messageIdRef.current !== messageId) return;
+      if (!mountedRef.current || draftKeyRef.current !== currentKey) return;
       if (sent !== false) {
         Keyboard.dismiss();
         void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
+        drafts?.clear(currentKey);
         setSelection(null);
         setOtherText("");
         setOtherError(null);
       }
     } finally {
-      if (mountedRef.current && messageIdRef.current === messageId) setSubmitting(false);
+      if (mountedRef.current && draftKeyRef.current === currentKey) setSubmitting(false);
     }
   };
 
   const declinePoll = async () => {
     if (!canAnswer || submitting || !answers.decline) return;
-    const messageId = message.id;
+    const currentKey = key;
     setSubmitting(true);
     try {
       const sent = await answers.decline(message);
-      if (!mountedRef.current || messageIdRef.current !== messageId) return;
+      if (!mountedRef.current || draftKeyRef.current !== currentKey) return;
       if (sent !== false) {
         Keyboard.dismiss();
         void Haptics.selectionAsync();
+        drafts?.clear(currentKey);
         setSelection(null);
         setOtherText("");
         setOtherError(null);
       }
     } finally {
-      if (mountedRef.current && messageIdRef.current === messageId) setSubmitting(false);
+      if (mountedRef.current && draftKeyRef.current === currentKey) setSubmitting(false);
     }
   };
 
@@ -194,6 +223,7 @@ export function DecisionCard({
                 key={option}
                 disabled={!canAnswer || submitting}
                 onPress={() => selectOption(option)}
+                android_ripple={canAnswer && !submitting ? ripple(theme) : undefined}
                 accessibilityRole="button"
                 accessibilityLabel={detail ? `${option}. ${detail}` : option}
                 accessibilityState={{
@@ -260,6 +290,7 @@ export function DecisionCard({
             <Pressable
               disabled={submitting}
               onPress={toggleOther}
+              android_ripple={!submitting ? ripple(theme) : undefined}
               accessibilityRole="button"
               accessibilityLabel={chatWords.yourOwnAnswer}
               accessibilityState={{ selected: otherSelected, disabled: submitting }}
@@ -303,14 +334,14 @@ export function DecisionCard({
                 value={otherText}
                 editable={!submitting}
                 onChangeText={(value) => {
-                  setOtherText(value);
+                  updateDraft(selection, value);
                   if (otherError) setOtherError(null);
                 }}
                 placeholder={chatWords.writeYourOwnAnswer}
                 placeholderTextColor={theme.subtle}
                 accessibilityLabel={chatWords.yourOwnAnswer}
                 multiline
-                autoFocus
+                autoFocus={shouldFocusOther.current}
                 style={[
                   styles.otherInput,
                   {
@@ -340,6 +371,7 @@ export function DecisionCard({
                   <Pressable
                     disabled={submitting}
                     onPress={() => void declinePoll()}
+                    android_ripple={!submitting ? ripple(theme) : undefined}
                     accessibilityRole="button"
                     accessibilityLabel={chatWords.decline}
                     accessibilityState={{ disabled: submitting }}
@@ -359,6 +391,7 @@ export function DecisionCard({
                   <Pressable
                     disabled={submitting}
                     onPress={cancelSelection}
+                    android_ripple={!submitting ? ripple(theme) : undefined}
                     accessibilityRole="button"
                     accessibilityLabel={chatWords.cancel}
                     accessibilityState={{ disabled: submitting }}
@@ -375,6 +408,7 @@ export function DecisionCard({
                 <Pressable
                   disabled={submitting || selection === null}
                   onPress={() => void submitAnswer()}
+                  android_ripple={!submitting && selection !== null ? ripple(theme) : undefined}
                   accessibilityRole="button"
                   accessibilityLabel={chatWords.sendAnswer}
                   accessibilityState={{
@@ -460,11 +494,12 @@ const styles = StyleSheet.create({
     flexDirection: "row",
     alignItems: "center",
     gap: 10,
-    minHeight: 44,
+    minHeight: TOUCH,
     paddingHorizontal: 14,
     paddingVertical: 10,
     borderRadius: 14,
     borderWidth: 1,
+    overflow: "hidden",
   },
   radio: {
     width: 18,
@@ -481,7 +516,7 @@ const styles = StyleSheet.create({
   },
   otherField: { gap: 6 },
   otherInput: {
-    minHeight: 44,
+    minHeight: TOUCH,
     maxHeight: 120,
     paddingHorizontal: 14,
     paddingVertical: 10,
@@ -505,19 +540,23 @@ const styles = StyleSheet.create({
     gap: 6,
   },
   quietButton: {
-    minHeight: 44,
+    minHeight: TOUCH,
+    minWidth: TOUCH,
     paddingHorizontal: 10,
     borderRadius: 12,
     alignItems: "center",
     justifyContent: "center",
+    overflow: "hidden",
   },
   quietButtonText: { fontSize: 16, fontWeight: "500" },
   submitButton: {
-    minHeight: 44,
+    minHeight: TOUCH,
+    minWidth: TOUCH,
     paddingHorizontal: 16,
-    borderRadius: 22,
+    borderRadius: TOUCH / 2,
     alignItems: "center",
     justifyContent: "center",
+    overflow: "hidden",
   },
   submitButtonText: { fontSize: 16, fontWeight: "600" },
   pending: { borderStyle: "dashed" },

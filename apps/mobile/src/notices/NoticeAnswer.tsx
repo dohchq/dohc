@@ -1,11 +1,12 @@
 import { chatWords } from "@dohc/interface-words/notices";
 import { SymbolView } from "expo-symbols";
-import { useMemo, useState } from "react";
+import { useContext, useMemo, useState } from "react";
 import { AccessibilityInfo, Keyboard, StyleSheet, Text, View } from "react-native";
 import { Composer } from "../conversation/Composer";
 import type { Lanes, SubmitOutcome } from "../conversation/conversationWrites";
 import { DecisionCard, statusOf } from "../conversation/DecisionCard";
 import { LocalFooter } from "../conversation/MessageRow";
+import { PollDrafts } from "../conversation/pollDrafts";
 import { ReplyContext, replyLabel, type ReplyTo } from "../conversation/ReplyContext";
 import type { Message } from "../conversation/types";
 import type { AnswerActions } from "../conversation/useOutbox";
@@ -85,6 +86,8 @@ export function NoticeAnswer({ answer }: { answer: NoticeAnswerView }) {
   };
   const open = editing !== null && question !== null;
   const polls = decision.options.length > 0;
+  const drafts = useContext(PollDrafts);
+  const pollDraftKey = open ? `notice:${editing}:${question.id}` : undefined;
   return (
     <View style={styles.answer}>
       {open ? (
@@ -97,10 +100,19 @@ export function NoticeAnswer({ answer }: { answer: NoticeAnswerView }) {
           <Text style={[styles.body, { color: theme.ink }]}>{question.body}</Text>
         </View>
       ) : null}
-      {open && polls ? <ReplyContext to={to} onCancel={answer.cancel} /> : null}
+      {open && polls ? (
+        <ReplyContext
+          to={to}
+          onCancel={() => {
+            if (pollDraftKey) drafts?.clear(pollDraftKey);
+            answer.cancel();
+          }}
+        />
+      ) : null}
       <DecisionCard
         message={asked}
         decision={decision}
+        {...(pollDraftKey ? { draftKey: pollDraftKey } : {})}
         {...(open && polls ? { answers: choices } : {})}
       />
       {answer.wakes ? (
