@@ -2,6 +2,17 @@ import { chatTabPath } from "../workbench/workbenchState";
 import type { ChatsNav } from "../workbench/ChatsView";
 import { agentChatIdentity, type SettingsAgent } from "../workbench/agentChat";
 
+export function canonicalChatsNav(nav: ChatsNav): ChatsNav {
+  if (nav.level !== "thread" || nav.channel.kind !== "agent") return nav;
+  const focus = nav.focusMessageId ?? nav.thread.openingMessage?.id;
+  return {
+    level: "channel",
+    channel: nav.channel,
+    lane: "chat",
+    ...(focus ? { focusMessageId: focus } : {}),
+  };
+}
+
 function chatsDestinationKey(nav: ChatsNav | null): string {
   if (!nav) return "channels";
   if (nav.level === "channel") return `channel:${nav.channel.id}`;

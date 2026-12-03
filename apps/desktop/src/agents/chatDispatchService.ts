@@ -349,6 +349,7 @@ interface ChatDispatchThreadState {
   liveAgent?: { agentId: string; name: string };
   pendingCount: number;
   paused: boolean;
+  pausedOtherThreadIds?: string[];
   waiting?: { agentId: string; name: string; triggerMessageIds: string[] };
   failedRun?: ChatDispatchFailedRun;
 }
@@ -2094,13 +2095,25 @@ export function createChatDispatchService(options: ChatDispatchServiceOptions) {
         )
       : [];
     const askedThreads = [...new Set(asked.map((each) => each.threadId))];
-    const pauses = await Promise.all(
-      // oxlint-disable-next-line typescript/await-thenable -- await needed: some entries are promises
-      askedThreads.map((id) =>
-        id === threadId ? pauseState : dispatch.getThreadDispatchPauseState(workspaceId, id),
-      ),
+    const pendingThreadIds = new Set(pending.map((each) => each.threadId));
+    const otherPauseCandidates = [
+      ...new Set([...laneThreadIds, ...postThreadIds.filter((id) => pendingThreadIds.has(id))]),
+    ].filter((id) => id !== threadId);
+    const pauseLookupIds = [...new Set([...askedThreads, ...otherPauseCandidates])].filter(
+      (id) => id !== threadId,
     );
-    const held = new Set(askedThreads.filter((_, at) => pauses[at]?.paused === true));
+    const pauseLookupResults = await Promise.all(
+      // oxlint-disable-next-line typescript/await-thenable -- await needed: some entries are promises
+      pauseLookupIds.map((id) => dispatch.getThreadDispatchPauseState(workspaceId, id)),
+    );
+    const pauseByThread = new Map(
+      pauseLookupIds.map((id, at) => [id, pauseLookupResults[at]] as const),
+    );
+    if (threadId !== null) pauseByThread.set(threadId, pauseState);
+    const held = new Set(askedThreads.filter((id) => pauseByThread.get(id)?.paused === true));
+    const pausedOtherThreadIds = otherPauseCandidates.filter(
+      (id) => pauseByThread.get(id)?.paused === true,
+    );
     const waiting = asked
       .filter((each) => !held.has(each.threadId))
       .map((each) => each.triggerMessageId);
@@ -2110,6 +2123,7 @@ export function createChatDispatchService(options: ChatDispatchServiceOptions) {
       ...(running && live ? { liveAgent: { agentId: running.agentId, name: live.agentName } } : {}),
       pendingCount: queued.length,
       paused: pauseState?.paused ?? false,
+      ...(pausedOtherThreadIds.length > 0 ? { pausedOtherThreadIds } : {}),
       ...(busy && waiting.length > 0
         ? {
             waiting: {

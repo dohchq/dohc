@@ -37,7 +37,12 @@ import { DecisionStatus } from "./ChatPosts";
 import { DECLINE_POLL_BODY, MultiPollDock, useBatchPolls } from "./MultiPollDock";
 import { COLLECTION_CHANGE_FILE } from "../collections/collectionChangeFlow";
 import { CollectionChangeCard } from "./CollectionChangeCard";
-import { ComposerNotice, DispatchAnnouncement, dispatchAnnouncement } from "./ChatsControls";
+import {
+  ComposerNotice,
+  DispatchAnnouncement,
+  PausedDispatchLine,
+  dispatchAnnouncement,
+} from "./ChatsControls";
 import { openPollChoices, pollChoicesToSend, type ComposerPollDraft } from "./chatPoll";
 import type { AgentSetupSummary } from "./ChatsView";
 import { agentChatIdentity, type SettingsAgent } from "./agentChat";
@@ -173,6 +178,7 @@ export function ChatLane(props: {
   const [sending, setSending] = useState(false);
   const [dispatch, setDispatch] = useState<ChatDispatchStateForThreadResult | null>(null);
   const [stopping, setStopping] = useState(false);
+  const [resuming, setResuming] = useState(false);
   // The first message the reader had not seen when the lane opened.
   const [firstUnreadMessageId, setFirstUnreadMessageId] = useState<string | null>(null);
   const token = useRef(0);
@@ -468,6 +474,7 @@ export function ChatLane(props: {
     setDispatch(null);
     setStopping(false);
     setRetrying(false);
+    setResuming(false);
     setFirstUnreadMessageId(null);
     paintedRevision.current = null;
     setLoading(!shown);
@@ -889,6 +896,47 @@ export function ChatLane(props: {
   );
 
   const liveRunId = dispatch?.liveRunId ?? null;
+  const resumeDispatch = useCallback(
+    async (targetThreadId?: string) => {
+      if (props.locked || resuming) return;
+      const current = token.current;
+      setResuming(true);
+      try {
+        await (targetThreadId
+          ? bridge().resumeThreadDispatch({ workspaceId, threadId: targetThreadId })
+          : bridge().setChatDispatchPaused({ paused: false }));
+        if (targetThreadId && current === token.current) void load();
+      } catch (error) {
+        if (current === token.current)
+          onError(
+            targetThreadId
+              ? ipcErrorMessage(error, "dohc could not resume agent replies.")
+              : withErrorWords("dohc could not resume agent replies on this computer.", error),
+            error,
+          );
+      } finally {
+        if (current === token.current) setResuming(false);
+      }
+    },
+    [load, onError, props.locked, resuming, workspaceId],
+  );
+  const computerPausedStrip =
+    dispatchPaused && dispatch !== null && dispatch.pendingCount > 0 && liveRunId === null;
+  const pausedLaneThreadId =
+    dispatch?.paused && threadId
+      ? threadId
+      : (laneIds.find((id) => dispatch?.pausedOtherThreadIds?.includes(id)) ?? null);
+  const pausedPostThreadIds = useMemo(
+    () =>
+      new Set((dispatch?.pausedOtherThreadIds ?? []).filter((id) => postThreadIds.includes(id))),
+    [dispatch?.pausedOtherThreadIds, postThreadIds],
+  );
+  const pausedTop = computerPausedStrip
+    ? "Agent replies paused on this computer"
+    : pausedLaneThreadId !== null
+      ? "Agent replies paused"
+      : null;
+  const resumeTopTarget = computerPausedStrip ? undefined : (pausedLaneThreadId ?? undefined);
   const stopRun = useCallback(async () => {
     if (liveRunId === null || stopping) return;
     const current = token.current;
@@ -1201,6 +1249,16 @@ export function ChatLane(props: {
               className="mt-1"
             />
           ) : null}
+          {pausedPostThreadIds.has(message.threadId) && message.parentMessageId === undefined ? (
+            <PausedDispatchLine
+              inline
+              testId="chats-lane-post-paused"
+              resumeTestId="chats-lane-resume-post"
+              locked={props.locked}
+              resuming={resuming}
+              onResume={() => void resumeDispatch(message.threadId)}
+            />
+          ) : null}
         </>
       );
     },
@@ -1233,6 +1291,9 @@ export function ChatLane(props: {
       waiting,
       waitingIds,
       waitingPresentation,
+      pausedPostThreadIds,
+      resuming,
+      resumeDispatch,
     ],
   );
   const place = agentDm ? (props.agentName ?? "Your agent") : `# ${props.channel.name}`;
@@ -1252,12 +1313,29 @@ export function ChatLane(props: {
         header={
           <>
             {props.header}
+            {pausedTop ? (
+              <PausedDispatchLine
+                testId="chats-lane-dispatch-status"
+                resumeTestId={
+                  computerPausedStrip
+                    ? "chats-lane-resume-computer-dispatch"
+                    : "chats-lane-resume-dispatch"
+                }
+                words={pausedTop}
+                locked={props.locked}
+                resuming={resuming}
+                onResume={() => void resumeDispatch(resumeTopTarget)}
+              />
+            ) : null}
             <DispatchAnnouncement
               testId="chats-lane-dispatch-announcement"
               text={
-                dispatch && liveRunId !== null
-                  ? dispatchAnnouncement(true, dispatch.pendingCount)
-                  : ""
+                pausedTop ??
+                (pausedPostThreadIds.size > 0
+                  ? "Agent replies paused"
+                  : dispatch && liveRunId !== null
+                    ? dispatchAnnouncement(true, dispatch.pendingCount)
+                    : "")
               }
             />
           </>

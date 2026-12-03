@@ -1963,6 +1963,58 @@ describe("chatDispatchService", () => {
         },
       ]);
     });
+
+    it("reports paused folded posts and secondary lane threads in pausedOtherThreadIds without querying idle posts", async () => {
+      const fixture = await createFixture();
+      const general = await fixture.chat.ensureGeneralChannel({ workspaceId: WORKSPACE_ID });
+      const startIdle = async (body: string) =>
+        (
+          await fixture.chat.startChannelThread({
+            authorActorKey: null,
+            workspaceId: WORKSPACE_ID,
+            channelId: general.id,
+            author: { kind: "human", displayName: "Sam" },
+            authorUserId: "user_local",
+            body,
+          })
+        ).thread.id;
+      const mainId = await startIdle("Main chat thread");
+      const idlePostId = await startIdle("Idle folded post");
+      const secondaryLaneId = await startIdle("Secondary lane thread");
+      const pausedPost = await createAgentThread(fixture, {
+        body: "Paused folded post",
+        authorUserId: "user_local",
+      });
+      await fixture.dispatch.setThreadDispatchPaused({
+        workspaceId: WORKSPACE_ID,
+        threadId: pausedPost.threadId,
+        paused: true,
+        reason: "re-dispatch budget exceeded",
+      });
+      await fixture.dispatch.setThreadDispatchPaused({
+        workspaceId: WORKSPACE_ID,
+        threadId: secondaryLaneId,
+        paused: true,
+        reason: "re-dispatch budget exceeded",
+      });
+
+      const pauseSpy = vi.spyOn(fixture.dispatch, "getThreadDispatchPauseState");
+      const state = await fixture.service.dispatchStateForThread(
+        WORKSPACE_ID,
+        mainId,
+        [pausedPost.threadId, idlePostId],
+        [secondaryLaneId],
+      );
+
+      expect(state).toEqual({
+        liveRunId: null,
+        liveTriggerMessageId: null,
+        pendingCount: 0,
+        paused: false,
+        pausedOtherThreadIds: [secondaryLaneId, pausedPost.threadId],
+      });
+      expect(pauseSpy.mock.calls.map((call) => call[1])).not.toContain(idlePostId);
+    });
   });
 
   it("restores a Resume budget bypass when the claim RPC rejects", async () => {

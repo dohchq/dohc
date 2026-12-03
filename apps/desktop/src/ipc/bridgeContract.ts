@@ -7293,6 +7293,11 @@ export const ChatDispatchStateForThreadResult = z
       .optional(),
     pendingCount: z.number().int().nonnegative(),
     paused: z.boolean(),
+    pausedOtherThreadIds: z
+      .array(OPAQUE_ID)
+      .min(1)
+      .max(CHAT_DISPATCH_POST_THREADS_MAX * 2)
+      .optional(),
     // The messages here and in the earlier posts asked for that wait for the
     // agent at work, here or in another chat, to end its run, so a line under
     // each says it will reply.

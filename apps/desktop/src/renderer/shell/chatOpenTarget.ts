@@ -1,9 +1,11 @@
 import type { GraphNode } from "../workbench/graphData";
 import type { ChatFileMentionRecord, ChatThreadRecord } from "../../ipc/bridgeContract";
 import type { ChatsNav } from "../workbench/ChatsView";
+import { canonicalChatsNav } from "./chatsNav";
 
+type ChannelChatNav = Extract<ChatsNav, { level: "channel" | "thread" }>;
 type ChatOpenTarget =
-  | { surface: "channel"; nav: Extract<ChatsNav, { level: "thread" }> }
+  | { surface: "channel"; nav: ChannelChatNav }
   | {
       surface: "file";
       thread: Pick<ChatThreadRecord, "id" | "title" | "createdAtMs" | "updatedAtMs">;
@@ -23,7 +25,7 @@ export function chatMentionOpenTarget(mention: ChatFileMentionRecord): ChatOpenT
   }
   return {
     surface: "channel",
-    nav: {
+    nav: canonicalChatsNav({
       level: "thread",
       channel: {
         id: mention.channelId,
@@ -44,7 +46,7 @@ export function chatMentionOpenTarget(mention: ChatFileMentionRecord): ChatOpenT
         unreadCount: 0,
       },
       focusMessageId: mention.message.id,
-    },
+    }) as ChannelChatNav,
   };
 }
 
@@ -60,7 +62,7 @@ export function graphChatOpenTarget(node: GraphNode): ChatOpenTarget {
   if (!node.channelId || !node.channelName) return { surface: "file", thread };
   return {
     surface: "channel",
-    nav: {
+    nav: canonicalChatsNav({
       level: "thread",
       channel: {
         id: node.channelId,
@@ -80,6 +82,6 @@ export function graphChatOpenTarget(node: GraphNode): ChatOpenTarget {
         lastReadSequence: 0,
         unreadCount: 0,
       },
-    },
+    }) as ChannelChatNav,
   };
 }

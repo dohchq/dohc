@@ -34,14 +34,14 @@ export function agentChatIdentity(
 }
 
 /**
- * Home, a file mention and the graph name an agent's chat without its agent.
- * The listed chat names it, so a chat without one takes the listed chat.
+ * Replaces a partial channel record (from Home, a file mention, or the graph)
+ * with its full listed channel record when available, keeping `type`,
+ * `agentId`, `purpose`, `folderPath`, and `fileLinks` intact.
  */
-export function withListedAgent<T extends Pick<ChatChannelRecord, "id" | "kind" | "agentId">>(
+export function listedChannel<T extends Pick<ChatChannelRecord, "id" | "kind" | "agentId">>(
   channel: T,
   listed: readonly ChatChannelRecord[],
 ): T | ChatChannelRecord {
-  if (channel.kind !== "agent" || channel.agentId) return channel;
   return listed.find((entry) => entry.id === channel.id) ?? channel;
 }
 
