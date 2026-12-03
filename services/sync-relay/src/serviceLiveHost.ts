@@ -3796,9 +3796,10 @@ export async function startServiceLiveHost(options: {
            * activation for this connection. `waiting` while edits or a Try again
            * remain, or once this connection ends before the fence, with nothing
            * blocked or fenced. `waiting` too while its History save is held, or
-           * before this replica's last push says whether it is, checked again
-           * just before the fence: its retirement would wait for that save, and
-           * only live edits let it through (#4988).
+           * while this replica's pushes, including one Stop takes its turn for,
+           * have not said whether it is, checked again just before the fence: its
+           * retirement would wait for that save, and only live edits let it
+           * through (#4988).
            * With no activation to retire, as
            * after a first Stop, or none this host holds, `fence` runs unprepared,
            * and the relay refuses an activation that needs a preparation. The block
@@ -3825,6 +3826,25 @@ export async function startServiceLiveHost(options: {
                 (!hosted.historyKnown || hosted.historyHeld?.objectId === document.objectId)
               );
             };
+            if (
+              attached &&
+              driver &&
+              !attached.hosted.historyKnown &&
+              attached.hosted.checked &&
+              (driver.workspaceReady(document.workspaceId) ||
+                driver.workspaceWaiting(document.workspaceId))
+            ) {
+              const before = attached.hosted.historyHeld;
+              await exclusive(
+                () =>
+                  withLiveHostSignal(signal, callerSignal, (joined) =>
+                    paged(attached.hosted.publish(joined)),
+                  ),
+                callerSignal,
+              ).catch(() => callerSignal?.throwIfAborted());
+              if (attached.hosted.historyHeld?.objectId !== before?.objectId)
+                changes?.notifyHost([document.workspaceId]);
+            }
             if (historyWaits()) return "waiting";
             if (!attached || hostedKey(document) === undefined || !driver) {
               return stopWithoutSessionHost(

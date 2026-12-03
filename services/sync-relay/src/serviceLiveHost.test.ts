@@ -5792,9 +5792,9 @@ it("waits to stop while the note's History save is held, then stops once History
   await expect(hostStop(o)).resolves.toMatchObject({ enabled: false, retired: true });
 });
 
-// Proves: a push that publishes part of the backlog has not yet said whether a later History save is held, so Stop
-// waits until a push finishes the backlog.
-it("waits to stop while the last push left more to publish", async () => {
+// Proves: a push that publishes part of the backlog has not yet said whether a later History save is held. Stop takes
+// its turn to push, waits while that push still leaves more, and stops once its own push finishes the backlog.
+it("waits to stop while pushes leave more to publish, and stops once its own push finishes the backlog", async () => {
   const polls = heldPolls(),
     o = await enrolledServiceHost({ polls });
   vi.spyOn(console, "error").mockImplementation(() => {});
@@ -5807,7 +5807,6 @@ it("waits to stop while the last push left more to publish", async () => {
   expect(engineParams(o, "liveApplication.prepareRetirement")).toEqual([]);
   stillLive(o);
   o.replies.push = {};
-  await polls.run(o.f);
   await expect(hostStop(o)).resolves.toMatchObject({ enabled: false, retired: true });
 });
 
