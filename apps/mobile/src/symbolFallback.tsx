@@ -33,7 +33,12 @@ const LUCIDE: Record<string, LucideIcon> = {
   "questionmark.circle": CircleHelp,
 };
 
-export function symbolFallback(name: SymbolViewProps["name"], size: number, color: string) {
+export function symbolFallback(
+  name: SymbolViewProps["name"],
+  size: number,
+  color: string,
+  strokeWidth = 2,
+) {
   const Icon = typeof name === "string" ? LUCIDE[name] : undefined;
-  return Icon ? <Icon size={size} color={color} strokeWidth={2} /> : null;
+  return Icon ? <Icon size={size} color={color} strokeWidth={strokeWidth} /> : null;
 }

@@ -11,7 +11,8 @@ import { ripple, TOUCH } from "../touch";
 // iOS shades a pressed row; Android ripples instead.
 const shades = Platform.OS === "ios";
 
-// One line per chat, as in Slack: the leading mark says what it is, bold says unread, grey says muted.
+// One line per chat, as in Slack: the leading mark says what it is, bright and bold says unread, grey says read, and the
+// bell says muted.
 export const ChatRow = memo(function ChatRow({
   row,
   onPress,
@@ -26,6 +27,7 @@ export const ChatRow = memo(function ChatRow({
   const shaded = pressed && shades;
   // An agent that gave no name is "Agent", as on the desktop.
   const name = row.kind === "agent" && row.name.trim() === "" ? chatWords.unnamedAgent : row.name;
+  const tone = textTone(row, theme);
   return (
     <Pressable
       onPress={() => onPress(row)}
@@ -42,10 +44,7 @@ export const ChatRow = memo(function ChatRow({
       <Leading row={row} theme={theme} pressed={shaded} />
       <Text
         numberOfLines={1}
-        style={[
-          styles.name,
-          { color: row.muted ? theme.subtle : theme.ink, fontWeight: row.unread ? "600" : "400" },
-        ]}
+        style={[styles.name, { color: tone, fontWeight: row.unread && !row.muted ? "700" : "400" }]}
       >
         {name}
       </Text>
@@ -57,6 +56,11 @@ export const ChatRow = memo(function ChatRow({
             tintColor={theme.subtle}
             fallback={symbolFallback("bell.slash", 15, theme.subtle)}
           />
+        </View>
+      ) : null}
+      {row.unread && !row.muted && !row.count ? (
+        <View style={styles.trailing}>
+          <View style={[styles.dot, { backgroundColor: theme.ink }]} />
         </View>
       ) : null}
       {row.count ? (
@@ -72,17 +76,20 @@ export const ChatRow = memo(function ChatRow({
 
 function Leading({ row, theme, pressed }: { row: ChatRowData; theme: Theme; pressed: boolean }) {
   if (row.kind === "group" || row.kind === "comment") {
+    const tone = textTone(row, theme);
+    const bold = row.unread && !row.muted;
     return (
       <View style={styles.lead}>
         <SymbolView
           name={row.kind === "group" ? "number" : "doc.text"}
           size={17}
-          weight={row.unread ? "semibold" : "regular"}
-          tintColor={row.muted ? theme.subtle : theme.ink}
+          weight={bold ? "bold" : "regular"}
+          tintColor={tone}
           fallback={symbolFallback(
             row.kind === "group" ? "number" : "doc.text",
             17,
-            row.muted ? theme.subtle : theme.ink,
+            tone,
+            bold ? 2.75 : 2,
           )}
         />
       </View>
@@ -111,6 +118,11 @@ function Leading({ row, theme, pressed }: { row: ChatRowData; theme: Theme; pres
       ) : null}
     </View>
   );
+}
+
+function textTone(row: ChatRowData, theme: Theme) {
+  if (row.muted) return theme.subtle;
+  return row.unread ? theme.ink : theme.muted;
 }
 
 // The desktop's unread count in its two tones: ink when you were addressed (a direct message or your agent), quiet for
@@ -154,6 +166,7 @@ const styles = StyleSheet.create({
   name: { flex: 1, fontSize: 17 },
   // Trailing marks (count, bell, section chevron) share one centre line.
   trailing: { width: 20, alignItems: "center" },
+  dot: { width: 8, height: 8, borderRadius: 4 },
   count: {
     minWidth: 18,
     minHeight: 18,

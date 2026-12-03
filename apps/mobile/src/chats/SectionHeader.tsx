@@ -36,7 +36,9 @@ export const SectionHeader = memo(function SectionHeader({
       accessibilityState={{ expanded: !collapsed }}
       accessibilityLabel={`${title}${collapsed && unread ? ", has unread" : ""}`}
     >
-      <Text style={[styles.title, { color: theme.muted }]}>{title}</Text>
+      <Text style={[styles.title, { color: collapsed && unread ? theme.ink : theme.muted }]}>
+        {title}
+      </Text>
       <Animated.View style={[styles.trailing, chevron]}>
         <SymbolView
           name="chevron.down"
