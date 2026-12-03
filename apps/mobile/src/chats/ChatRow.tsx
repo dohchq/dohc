@@ -1,4 +1,6 @@
+import { chatWords as messageWords } from "@dohc/interface-words/notices";
 import { SymbolView } from "expo-symbols";
+import { CircleAlert } from "lucide-react-native";
 import { memo, useState } from "react";
 import { Platform, Pressable, StyleSheet, Text, View } from "react-native";
 import { AgentMark } from "../AgentMark";
@@ -39,7 +41,7 @@ export const ChatRow = memo(function ChatRow({
       android_ripple={ripple(theme)}
       style={[styles.row, shaded && { backgroundColor: theme.panel2 }]}
       accessibilityRole="button"
-      accessibilityLabel={`${name}${row.kind === "agent" ? (row.connected ? ", connected agent" : ", agent") : ""}${row.unread ? ", unread" : ""}${row.count ? `, ${row.count} new` : ""}${row.muted ? ", muted" : ""}`}
+      accessibilityLabel={`${name}${row.kind === "agent" ? (row.connected ? ", connected agent" : ", agent") : ""}${row.unread ? ", unread" : ""}${row.count ? `, ${row.count} new` : ""}${row.muted ? ", muted" : ""}${row.unsent ? `, ${messageWords.unsentInChat}` : ""}`}
     >
       <Leading row={row} theme={theme} pressed={shaded} />
       <Text
@@ -48,6 +50,11 @@ export const ChatRow = memo(function ChatRow({
       >
         {name}
       </Text>
+      {row.unsent ? (
+        <View style={styles.trailing}>
+          <CircleAlert size={17} color={theme.danger} strokeWidth={2} />
+        </View>
+      ) : null}
       {row.muted ? (
         <View style={styles.trailing}>
           <SymbolView

@@ -12,8 +12,10 @@ import {
   type RefObject,
 } from "react";
 import { View } from "react-native";
-import { useAccount } from "../account/AccountProvider";
-import { writesIn } from "../server/phoneWrites";
+import { useAccount, useSignIn } from "../account/AccountProvider";
+import { unsentChats } from "../conversation/outboxMessages";
+import { useOutboxState } from "../conversation/useOutbox";
+import { phoneWrites, writesIn } from "../server/phoneWrites";
 import { launchTimings } from "../startup";
 import { views } from "../server/workspaceData";
 import type { ChatGroup } from "../server/workspaceReads";
@@ -85,20 +87,29 @@ function chatRow(group: ChatGroup): ChatRowData {
 }
 
 function ServerChatList({ workspace }: { workspace: PhoneWorkspace }) {
-  const { data, apps, collections } = useAccount();
+  const { data, apps, collections, outbox } = useAccount();
+  const signIn = useSignIn();
   const { state, retry } = useView(views.chats);
   const failed = workspaceWords.chatsFailed(workspace.name);
   useFailureNotice(`read:${workspace.id}:chats`, failed, state, retry);
   const groups = state.value;
-  const sections = useMemo(
-    () =>
+  const kept = useOutboxState(phoneWrites ? outbox : null);
+  const scope = { origin: signIn.origin, accountId: signIn.userId, workspaceId: workspace.id };
+  const unsent = groups ? [...unsentChats(kept, scope, groups)].sort().join("\n") : "";
+  const sections = useMemo(() => {
+    const marked = new Set(unsent ? unsent.split("\n") : []);
+    const row = (group: ChatGroup) => ({
+      ...chatRow(group),
+      ...(marked.has(group.id) && { unsent: true }),
+    });
+    return (
       groups &&
       SECTIONS.map((section) => ({
         ...section,
-        rows: groups.filter((group) => sectionOf(group) === section.key).map(chatRow),
-      })).filter((section) => section.rows.length > 0),
-    [groups],
-  );
+        rows: groups.filter((group) => sectionOf(group) === section.key).map(row),
+      })).filter((section) => section.rows.length > 0)
+    );
+  }, [groups, unsent]);
   const prefetch = useCallback(
     (row: ChatRowData) => {
       if (data) prefetchChat(data, row, writesIn(data));

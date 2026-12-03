@@ -1161,6 +1161,189 @@ describe("asking again", () => {
   });
 });
 
+describe("why a write waits", () => {
+  it("says so for the write whose request failed and the writes behind it, until an answer or Try again", async () => {
+    const disk = keptDisk();
+    const server = testServer();
+    server.on("POST", path("reply"), "offline", { status: 503 }, SAVED("thread-1", "message-r"));
+    const { outbox, wait, stop } = launch(disk, server);
+    await ready(outbox);
+    await outbox.enqueue({ workspaceId: "ws-1", write: reply("Hi") });
+    await vi.waitFor(() => expect(wait.pending).toHaveLength(1));
+    expect(record(outbox, 1)).toMatchObject({ stage: "sending", held: "offline" });
+    await outbox.enqueue({ workspaceId: "ws-1", write: reply("Again") });
+    expect(record(outbox, 2)).toMatchObject({ stage: "queued", held: "offline" });
+
+    // Try again asks now, and the rows say Sending until the next answer says otherwise.
+    outbox.wake(HERE);
+    expect(record(outbox, 1)?.held).toBeUndefined();
+    expect(record(outbox, 2)?.held).toBeUndefined();
+    await vi.waitFor(() => expect(record(outbox, 1)?.held).toBe("busy"));
+    wait.release();
+    await vi.waitFor(() => expect(stages(outbox)).toEqual(["saved", "saved"]));
+    expect(outbox.state().records.map((entry) => entry.held)).toEqual([undefined, undefined]);
+    expect(onDisk(disk, 1)).not.toHaveProperty("held");
+    stop();
+  });
+
+  it("says a workspace is not found from its first 404, and only its own Try again asks it again", async () => {
+    const disk = keptDisk();
+    const server = testServer();
+    server.on("POST", path("post"), NOT_FOUND);
+    const { outbox, wait, stop } = launch(disk, server);
+    await ready(outbox);
+    await outbox.enqueue({ workspaceId: "ws-1", write: post("Hi") });
+    await vi.waitFor(() => expect(wait.pending).toHaveLength(1));
+    expect(record(outbox, 1)?.held).toBe("not-found");
+    for (let i = 0; i < 2; i++) {
+      await vi.waitFor(() => expect(wait.pending).toHaveLength(1));
+      wait.release();
+    }
+    await vi.waitFor(() => expect(requests(server, "post")).toHaveLength(3));
+    await settled();
+    expect(record(outbox, 1)).toMatchObject({ stage: "sending", held: "not-found" });
+
+    server.on("POST", path("post"), SAVED("thread-p"));
+    outbox.wake({ ...HERE, workspaceId: "ws-2" });
+    await settled();
+    expect(requests(server, "post")).toHaveLength(3);
+    expect(record(outbox, 1)?.held).toBe("not-found");
+    outbox.wake(HERE);
+    await vi.waitFor(() => expect(record(outbox, 1)?.stage).toBe("saved"));
+    expect(requests(server, "post")).toHaveLength(4);
+    stop();
+  });
+
+  it("cuts short only its own workspace's wait on Try again", async () => {
+    const disk = keptDisk();
+    const server = testServer();
+    server.on("POST", path("send"), { status: 503 }, SAVED("dm-thread", "message-1"));
+    server.on("POST", "/sync/ws-2/ops/send", { status: 503 }, SAVED("dm-thread", "message-2"));
+    const { outbox, wait, stop } = launch(disk, server);
+    await ready(outbox);
+    await outbox.enqueue({ workspaceId: "ws-1", write: send("One") });
+    await outbox.enqueue({ workspaceId: "ws-2", write: send("Two") });
+    await vi.waitFor(() => expect(wait.pending).toHaveLength(2));
+    expect(outbox.state().records.map((entry) => entry.held)).toEqual(["busy", "busy"]);
+    outbox.wake({ ...HERE, workspaceId: "ws-2" });
+    await vi.waitFor(() => expect(record(outbox, 2)?.stage).toBe("saved"));
+    await settled();
+    expect(record(outbox, 1)).toMatchObject({ stage: "sending", held: "busy" });
+    expect(requests(server, "send")).toHaveLength(1);
+    stop();
+  });
+
+  it("shows every row of a workspace held the moment its third 404 stops it", async () => {
+    const disk = keptDisk();
+    const server = testServer();
+    server.on("POST", path("post"), NOT_FOUND);
+    server.on("POST", path("send"), held);
+    const { outbox, wait, stop } = launch(disk, server);
+    await ready(outbox);
+    await outbox.enqueue({ workspaceId: "ws-1", write: send("In flight") });
+    await outbox.enqueue({ workspaceId: "ws-1", write: post("Hi") });
+    for (let i = 0; i < 2; i++) {
+      await vi.waitFor(() => expect(wait.pending).toHaveLength(1));
+      wait.release();
+    }
+    await vi.waitFor(() => expect(requests(server, "post")).toHaveLength(3));
+    await vi.waitFor(() => expect(record(outbox, 1)?.held).toBe("not-found"));
+    stop();
+  });
+
+  it("asks a held write again at once when a read of its workspace answers", async () => {
+    const disk = keptDisk();
+    const server = testServer();
+    server.on("POST", path("send"), "offline", SAVED("dm-thread", "message-s"));
+    const { outbox, wait, stop } = launch(disk, server);
+    await ready(outbox);
+    await outbox.enqueue({ workspaceId: "ws-1", write: send("Hi") });
+    await vi.waitFor(() => expect(wait.pending).toHaveLength(1));
+    expect(record(outbox, 1)?.held).toBe("offline");
+    // The read says the server answers, not that the write route does: the reason stays until the write's own answer.
+    outbox.handoff(ME, "ws-1", []);
+    expect(record(outbox, 1)?.held).toBe("offline");
+    await vi.waitFor(() => expect(record(outbox, 1)?.stage).toBe("saved"));
+    expect(record(outbox, 1)?.held).toBeUndefined();
+    expect(requests(server, "send")).toHaveLength(2);
+    stop();
+  });
+
+  it("lets a retry already asking finish when a read of its workspace answers", async () => {
+    const disk = keptDisk();
+    const server = testServer();
+    const later = deferred<Answer>();
+    server.on("POST", path("send"), "offline", () => later.promise);
+    const { outbox, wait, stop } = launch(disk, server);
+    await ready(outbox);
+    await outbox.enqueue({ workspaceId: "ws-1", write: send("Hi") });
+    await vi.waitFor(() => expect(wait.pending).toHaveLength(1));
+    wait.release();
+    await vi.waitFor(() => expect(requests(server, "send")).toHaveLength(2));
+    outbox.handoff(ME, "ws-1", []);
+    later.resolve(SAVED("dm-thread", "message-s"));
+    await vi.waitFor(() => expect(record(outbox, 1)?.stage).toBe("saved"));
+    expect(requests(server, "send")).toHaveLength(2);
+    stop();
+  });
+
+  it("asks again at once when Try again comes while a failure's reset is being written", async () => {
+    const disk = keptDisk();
+    const server = testServer();
+    const sends = answerLater(server, "send");
+    const { outbox, wait, stop } = launch(disk, server);
+    await ready(outbox);
+    await outbox.enqueue({ workspaceId: "ws-1", write: send("Hi") });
+    await vi.waitFor(() => expect(sends).toHaveLength(1));
+    sends[0]?.answer(PENDING);
+    await vi.waitFor(() => expect(wait.pending).toHaveLength(1));
+    wait.release();
+    await vi.waitFor(() => expect(sends).toHaveLength(2));
+    const release = disk.holdCommits();
+    sends[1]?.answer("offline");
+    await vi.waitFor(() => expect(disk.waiting()).toBe(1));
+    outbox.wake(HERE);
+    release();
+    await vi.waitFor(() => expect(sends).toHaveLength(3));
+    stop();
+  });
+
+  it("keeps a busy write on its own backoff through reads of its workspace", async () => {
+    const disk = keptDisk();
+    const server = testServer();
+    server.on("POST", path("send"), { status: 503 });
+    const { outbox, wait, stop } = launch(disk, server);
+    await ready(outbox);
+    await outbox.enqueue({ workspaceId: "ws-1", write: send("Hi") });
+    await vi.waitFor(() => expect(wait.pending).toHaveLength(1));
+    outbox.handoff(ME, "ws-1", []);
+    outbox.handoff(ME, "ws-1", []);
+    await settled();
+    expect(requests(server, "send")).toHaveLength(1);
+    expect(record(outbox, 1)?.held).toBe("busy");
+    stop();
+  });
+
+  it("keeps when the server saved a write, by the phone's clock, across a relaunch", async () => {
+    const disk = keptDisk();
+    const server = testServer();
+    server.on("POST", path("send"), SAVED("dm-thread", "message-s"));
+    const first = launch(disk, server, { now: () => 1_700_000_000_000 });
+    await ready(first.outbox);
+    await first.outbox.enqueue({ workspaceId: "ws-1", write: send("Hi") });
+    await vi.waitFor(() => expect(record(first.outbox, 1)?.stage).toBe("saved"));
+    expect(record(first.outbox, 1)?.savedAtMs).toBe(1_700_000_000_000);
+    first.stop();
+    const second = launch(disk);
+    await ready(second.outbox);
+    expect(record(second.outbox, 1)).toMatchObject({
+      stage: "saved",
+      savedAtMs: 1_700_000_000_000,
+    });
+    second.stop();
+  });
+});
+
 describe("the handoff to reads", () => {
   it("keeps a saved record until a read of its own account and workspace shows its result", async () => {
     const disk = keptDisk();

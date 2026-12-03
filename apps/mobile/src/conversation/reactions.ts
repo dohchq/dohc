@@ -81,6 +81,7 @@ export function withLocalReactions(
       state.kind === "refused" ||
       state.kind === "missing" ||
       state.kind === "withheld" ||
+      state.kind === "held" ||
       state.kind === "stalled" ||
       doubted
     )

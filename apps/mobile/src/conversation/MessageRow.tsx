@@ -35,7 +35,7 @@ import { useTheme, type Theme } from "../theme";
 import { DecisionCard } from "./DecisionCard";
 import { FileButtons, FileChip, FilePicture } from "./MessageFiles";
 import { RevealAboveComposer } from "./revealAboveComposer";
-import { bodyBlocks, segmentWords } from "./serverMessages";
+import { bodyBlocks, segmentWords, timeOf } from "./serverMessages";
 import { localOffers } from "./outboxMessages";
 import type { Author, LocalMark, Message, Reaction, ReactionMark, Segment } from "./types";
 import type { AnswerActions, LocalActions, ReactActions } from "./useOutbox";
@@ -369,16 +369,16 @@ export const PostRow = memo(function PostRow({
 
 type Box = { x: number; y: number; width: number; height: number };
 
-/** Where a message only this phone has stands, in the time's place. A saved one shows nothing until a read has it. */
+/** Where a message only this phone has stands, in the time's place. A saved one shows when the server saved it. */
 function LocalStateText({ mark, theme }: { mark: LocalMark; theme: Theme }) {
   const text =
-    mark.state.kind === "waiting"
+    mark.state.kind === "waiting" || mark.state.kind === "held"
       ? chatWords.waitingToSend
       : mark.state.kind === "sending"
         ? chatWords.sending
         : mark.state.kind === "stalled"
           ? chatWords.stillSending
-          : null;
+          : mark.state.kind === "saved" && mark.state.atMs !== undefined && timeOf(mark.state.atMs);
   return text ? <Text style={[styles.time, { color: theme.subtle }]}>{text}</Text> : null;
 }
 
@@ -400,9 +400,13 @@ export function LocalFooter({
   const problem = actions.problems.get(mark.operationId);
   const reason =
     state.kind === "withheld"
-      ? mark.maySendOnReopen
-        ? chatWords.notSentMaySendOnReopen
-        : chatWords.notSent
+      ? mark.attempted
+        ? mark.maySendOnReopen
+          ? chatWords.stoppedMaySendOnReopen
+          : chatWords.stoppedMaySend
+        : mark.maySendOnReopen
+          ? chatWords.notSentMaySendOnReopen
+          : chatWords.notSent
       : state.kind === "refused"
         ? chatWords.refused(state.reason)
         : state.kind === "missing"
@@ -713,7 +717,7 @@ function ReactionFooter({
     <View style={styles.local}>
       {marks.map(({ emoji, state, mark }) => {
         const problem = actions.problems.get(mark.operationId);
-        const settling = mark.state.kind === "stalled" || mark.state.kind === "saved";
+        const settling = ["stalled", "saved", "held"].includes(mark.state.kind);
         return (
           <View key={mark.operationId} style={styles.local}>
             <Text style={[styles.localText, { color: settling ? theme.muted : theme.danger }]}>
@@ -725,7 +729,9 @@ function ReactionFooter({
                   ? chatWords.reactionStillSending(emoji)
                   : mark.state.kind === "saved"
                     ? chatWords.reactionUnconfirmed(emoji, state)
-                    : chatWords.reactionRefused(emoji)}
+                    : chatWords[
+                        mark.state.kind === "held" ? "reactionWaitingToSend" : "reactionRefused"
+                      ](emoji)}
             </Text>
             {problem ? (
               <Text style={[styles.localText, { color: theme.danger }]} accessibilityRole="alert">

@@ -929,12 +929,14 @@ export function createWorkspaceData(options: {
         }
         continue;
       }
+      const recovered = failures > 0;
       failures = 0;
       shown = false;
       if (signal.aborted || !live()) return;
       if (feedState.problem !== null) setFeed({ ...feedState, problem: null });
       cursor = answer.cursor;
       apply(answer);
+      if (recovered) options.onMessages?.([]);
     }
   }
 

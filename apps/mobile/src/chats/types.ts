@@ -19,6 +19,7 @@ export interface ChatRowData {
   /** People only: initials and colour. */
   readonly initials?: string;
   readonly hue?: string;
+  readonly unsent?: boolean;
 }
 
 export interface ChatSection {

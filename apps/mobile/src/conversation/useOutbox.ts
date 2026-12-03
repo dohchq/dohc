@@ -15,6 +15,8 @@ import { nextReaction } from "./reactions";
 import type { LocalMark, Message } from "./types";
 
 const never = () => () => undefined;
+const warning = (mark: LocalMark) =>
+  maySend(mark) && (mark.attempted ? chatWords.maySend : chatWords.mayStillSend);
 const nothing = () => null;
 
 /** The outbox's state, following each change, or null without an outbox. */
@@ -88,11 +90,16 @@ export function useLocalActions(writes: ConversationWrites, blocked: boolean): L
   // Discard asks first. It warns that a message may still send when a request may have reached the server unsettled,
   // and for a record that can't be read, whose state can't be known.
   const confirmDiscard = useCallback(
-    (key: string, target: DiscardTarget, warn: boolean, title: string = chatWords.discardTitle) => {
+    (
+      key: string,
+      target: DiscardTarget,
+      warn: string | false,
+      title: string = chatWords.discardTitle,
+    ) => {
       void (async () => {
         const chosen = await confirm({
           title,
-          ...(warn ? { message: chatWords.maySend } : {}),
+          ...(warn ? { message: warn } : {}),
           confirm: chatWords.discard,
           destructive: true,
         });
@@ -122,17 +129,17 @@ export function useLocalActions(writes: ConversationWrites, blocked: boolean): L
         confirmDiscard(
           mark.operationId,
           { kind: "record", operationId: mark.operationId },
-          maySend(mark),
+          warning(mark),
         ),
       discardReaction: (mark: LocalMark) =>
         confirmDiscard(
           mark.operationId,
           { kind: "record", operationId: mark.operationId },
-          maySend(mark),
+          warning(mark),
           chatWords.discardReactionTitle,
         ),
       discardUnreadable: (handle: string) =>
-        confirmDiscard(handle, { kind: "unreadable", handle }, true),
+        confirmDiscard(handle, { kind: "unreadable", handle }, chatWords.maySend),
       copy: (mark: LocalMark) => copyText(mark.body),
     }),
     [blocked, problems, send, confirmDiscard],
