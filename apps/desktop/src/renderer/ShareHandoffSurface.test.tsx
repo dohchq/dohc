@@ -309,6 +309,7 @@ describe("ShareHandoffSurface", () => {
         />,
       );
       expect(screen.getByText("Opening share…")).toBeTruthy();
+      expect(screen.getByRole("status").textContent).toBe("Waiting for the server…");
       expect(screen.queryByTestId("existing-cloud-login")).toBeNull();
 
       rerender(

@@ -13,6 +13,7 @@ import type { ConnectionNoticeHost } from "./shell/connectionNotices";
 import { CopyButton } from "./ui/CopyButton";
 import { FieldError, IconButton, PrimaryButton, SecondaryButton } from "./ui/controls";
 import { inputCount } from "./ui/inputCount";
+import { PendingState } from "./ui/PendingState";
 
 const REFUSED_COPY =
   "dohc could not open this share link. It may have expired or already been used. Go back to the share page in your browser and choose Open in dohc again.";
@@ -69,6 +70,14 @@ function HandoffCard(props: { title: string; onBack?: () => void; children?: Rea
       </div>
       {props.children}
     </div>
+  );
+}
+
+function OpeningCard(props: { onBack: () => void }) {
+  return (
+    <HandoffCard title="Opening share…" onBack={props.onBack}>
+      <PendingState label="Waiting for the server…" />
+    </HandoffCard>
   );
 }
 
@@ -212,7 +221,7 @@ export function ShareHandoffSurface(
   }
 
   if (props.status.status === "redeeming") {
-    return <HandoffCard title="Opening share…" onBack={props.onBack} />;
+    return <OpeningCard onBack={props.onBack} />;
   }
 
   if (props.status.status === "failed-wrong-server") {
@@ -338,5 +347,5 @@ export function ShareHandoffSurface(
     );
   }
 
-  return <HandoffCard title="Opening share…" onBack={props.onBack} />;
+  return <OpeningCard onBack={props.onBack} />;
 }
