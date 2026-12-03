@@ -1763,6 +1763,30 @@ it("confines approved reads to their own table after a full-table operation", as
   });
 });
 
+it("refuses an approved read whose record no longer fits its field, as the owner's trace shows", async () => {
+  const f = await linkReadFixture();
+  f.host.setBinding("owner", { ...scope, appId: "form", binding: f.approved });
+  await f.invoke("owner", id(6), { values: { [id(4)]: "First" } }, false);
+  const original = f.supervisor.invoke.bind(f.supervisor);
+  vi.spyOn(f.supervisor, "invoke").mockImplementation(async (input) => {
+    const answer = await original(input);
+    const { rows } = answer.result as { rows: { values: Record<string, JsonValue> }[] };
+    rows[0]!.values[id(12)] = "stored-as-text";
+    return answer;
+  });
+  const refused = await f.invoke("friend", id(7)).catch((error: unknown) => error);
+  expect(refused).toMatchObject({
+    name: "AppBackendRuntimeError",
+    refusal: { code: "record_mismatch" },
+  });
+  expect(String((refused as Error).message)).not.toContain("stored-as-text");
+  expect(f.host.trace("owner", scope).entries[0]).toMatchObject({
+    callerKind: "link",
+    status: "refused",
+    refusalCode: "record_mismatch",
+  });
+});
+
 it("refuses changed stored source even after the generated verdict is cached", async () => {
   const f = await linkReadFixture();
   f.host.setBinding("owner", { ...scope, appId: "form", binding: f.approved });

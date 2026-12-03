@@ -2461,6 +2461,16 @@ export function createDatasetHost<Context>(options: DatasetHostOptions<Context>)
             ? {}
             : { refuseResult: (result: JsonValue) => missingUndo(operation, result) }),
         });
+        if (approvedLinkRead)
+          response = {
+            ...response,
+            result: validateDatasetReadResult(
+              response.result,
+              input,
+              permitted.revision.definition,
+              operation,
+            ),
+          };
       } catch (error) {
         traces.record(
           traceKey(key),
@@ -2480,16 +2490,7 @@ export function createDatasetHost<Context>(options: DatasetHostOptions<Context>)
           changesetBytes ?? 0,
         ),
       );
-      if (approvedLinkRead) {
-        const result = validateDatasetReadResult(
-          publicResponse.result,
-          input,
-          permitted.revision.definition,
-          operation,
-        );
-        authorize();
-        return { ...publicResponse, result };
-      }
+      if (approvedLinkRead) authorize();
       return publicResponse;
     },
     async querySql(
