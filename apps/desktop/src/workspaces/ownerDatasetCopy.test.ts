@@ -896,3 +896,180 @@ it("runs read-only SQL, EXPLAIN, and records traces on the synced owner copy", a
     await rm(directory, { recursive: true, force: true, maxRetries: 8, retryDelay: 25 });
   }
 });
+
+it("serves warm app reads locally via readIfReady, survives short-lived IPC aborts, fences writes with minRevision, and stops on remote archive", async () => {
+  const f = fixture(),
+    directory = await mkdtemp(join(tmpdir(), "dohc-owner-copy-fast-"));
+  const host = await f.storage.createDatasetHost({
+    publicEditRelease: undefined,
+    directory: join(directory, "server"),
+    limits,
+    onShutdownError(error) {
+      throw error;
+    },
+  });
+  const actor = { kind: "named" as const, workspaceId: "w", userId: "owner" },
+    scope = { workspaceId: "w", datasetId: id(1) };
+  const definition: DatasetDefinition = {
+    formatVersion: 1,
+    datasetId: id(1),
+    name: "Ledger",
+    schemaPath: "data/schema.sql",
+    operationsPath: "data/operations.js",
+    tables: [
+      {
+        tableId: id(2),
+        name: "Entries",
+        sqlName: "entries",
+        primaryKey: "id",
+        fields: [
+          {
+            fieldId: id(3),
+            name: "ID",
+            sqlColumn: "id",
+            type: "number",
+            required: true,
+            unique: true,
+          },
+          {
+            fieldId: id(4),
+            name: "Name",
+            sqlColumn: "name",
+            type: "text",
+            required: true,
+            unique: false,
+          },
+        ],
+      },
+    ],
+    operations: [
+      {
+        operationId: id(5),
+        name: "add",
+        label: "Add",
+        kind: "create",
+        tableId: id(2),
+        access: "owner",
+        readOnly: false,
+        fieldIds: [id(4)],
+      },
+      {
+        operationId: id(6),
+        name: "list",
+        label: "List",
+        kind: "read",
+        tableId: id(2),
+        access: "owner",
+        readOnly: true,
+        fieldIds: [id(3), id(4)],
+      },
+    ],
+  };
+  const schemaSql = "CREATE TABLE entries(id INTEGER PRIMARY KEY, name TEXT NOT NULL);";
+  const operationSource =
+    "globalThis.operations={add(ctx,input){ctx.db.execute('INSERT INTO entries(name) VALUES(?)',[input.name]);return null;},list(ctx){return {caller:ctx.caller,rows:ctx.db.query('SELECT id, name FROM entries ORDER BY id')};}};";
+  const revision = describeDatasetRevision({ definition, revision: 1, schemaSql, operationSource });
+  const copyDir = join(directory, "copy");
+  await mkdir(copyDir);
+  const bgLifetime = new AbortController();
+  const heardRevisions: number[] = [];
+  const copy = await createOwnerDatasetCopy({
+    directory: copyDir,
+    scope,
+    ownerKey: "owner",
+    origin: "https://relay",
+    assertOwner() {},
+    onChanged: (change) => {
+      if (change?.revision !== undefined) heardRevisions.push(change.revision);
+    },
+  });
+  let captureGate: (() => void) | null = null;
+  let captureCount = 0;
+  const source: DatasetReplicaSource = {
+    async capture() {
+      captureCount++;
+      if (captureGate)
+        await new Promise<void>((resolve) => {
+          const release = captureGate;
+          captureGate = () => {
+            release?.();
+            resolve();
+          };
+        });
+      return host.replicaCapture(actor, scope);
+    },
+    async page(input) {
+      return host.replicaPage(actor, { ...scope, ...input });
+    },
+    async blob(input) {
+      return host.replicaBlob(actor, { ...scope, ...input });
+    },
+  };
+  const remote = {
+    async describe(_datasetId: string, metadata?: { includeArchived?: boolean }) {
+      return host.describe(actor, { ...scope, ...metadata });
+    },
+    async invoke(input: Parameters<OwnerDatasetData["invoke"]>[0]) {
+      return host.invoke(actor, { ...input, workspaceId: "w", access: { kind: "data" } });
+    },
+  } as unknown as OwnerDatasetData;
+  const pinned = {
+    revision: 1,
+    revisionSha256: revision.revisionSha256,
+    operationId: id(6),
+    input: {},
+    ownerUserId: "owner-1",
+    signal: new AbortController().signal,
+  };
+  try {
+    await host.activate(actor, { workspaceId: "w", revision, schemaSql, operationSource });
+    copy.bindBackground(remote, source, bgLifetime.signal);
+    const shortIpc = new AbortController();
+    copy.data(remote, source, shortIpc.signal);
+    shortIpc.abort();
+
+    // First read before reachability confirmation returns null immediately and warms copy in background.
+    expect(await copy.readIfReady(pinned)).toBeNull();
+    await expect
+      .poll(async () => copy.readIfReady(pinned))
+      .toMatchObject({
+        result: { caller: { kind: "owner", userId: "owner-1" }, rows: [] },
+        replayed: false,
+      });
+
+    // Server write + noteServerWrite fences reads until background catch-up reaches the new revision.
+    captureGate = () => {};
+    const committed = await host.invoke(actor, {
+      ...scope,
+      revision: 1,
+      revisionSha256: revision.revisionSha256,
+      operationId: id(5),
+      input: { name: "First" },
+      idempotencyKey: "w-1",
+      access: { kind: "data" },
+    });
+    copy.noteServerWrite(committed.revision);
+    expect(await copy.readIfReady(pinned)).toBeNull();
+    const release = captureGate;
+    captureGate = null;
+    release();
+    await expect
+      .poll(async () => copy.readIfReady(pinned))
+      .toMatchObject({
+        result: { rows: [{ id: 1, name: "First" }] },
+        revision: committed.revision,
+      });
+
+    // Archiving on server invalidates local reads on the next background update.
+    host.archiveDataset(actor, scope);
+    const capturesBefore = captureCount;
+    await copy.readIfReady(pinned);
+    await expect.poll(() => captureCount).toBeGreaterThan(capturesBefore);
+    await expect.poll(async () => copy.readIfReady(pinned)).toBeNull();
+  } finally {
+    bgLifetime.abort();
+    await copy.close();
+    await host.close();
+    await rm(directory, { recursive: true, force: true, maxRetries: 8, retryDelay: 25 });
+  }
+});

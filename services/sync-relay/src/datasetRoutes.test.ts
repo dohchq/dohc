@@ -3102,3 +3102,55 @@ it("surfaces SQL parameter, journal change, migration preview, and worker memory
     ),
   });
 });
+
+it("skips pending-share email lookups for workspace owners on app-backend routes while still running them for non-owners", async () => {
+  const lookedUp: string[] = [];
+  const f = await httpFixture(undefined, true, limits, definition, {
+    lookupVerifiedUserEmail: async (userId) => {
+      lookedUp.push(userId);
+      return `${userId}@dohc.test`;
+    },
+  });
+  await f.activate();
+  const { candidate: published } = f.storage.readAppPublication({
+    workspaceId: "w",
+    publicationId: f.publicationId,
+    ownerUserId: "owner",
+    limits,
+  });
+  const capability = resolveAppDatasetCapability(
+    {
+      kind: "dataset",
+      datasetId: id(1),
+      revision: 1,
+      revisionSha256: revision.revisionSha256,
+      operationIds: [id(6)],
+    },
+    revision,
+  );
+  const approved = await f.http(`${f.path}/binding`, {
+    localApp: { ...published, capabilities: [capability] },
+  });
+  expect(approved.status).toBe(200);
+  const { publicationId, authorityRevision } = (await approved.json()) as {
+    publicationId: string;
+    authorityRevision: number;
+  };
+  lookedUp.length = 0;
+  const invoke = (as: string, key: string) =>
+    f.http(
+      `w/app-publications/${publicationId}/backend/invoke`,
+      {
+        authorityRevision,
+        operation: "read",
+        input: {},
+        idempotencyKey: key,
+        readOnly: true,
+      },
+      { authorization: `Bearer ${as}` },
+    );
+  expect((await invoke("owner", "owner-no-claim")).status).toBe(200);
+  expect(lookedUp).toEqual([]);
+  await invoke("helper", "helper-claim");
+  expect(lookedUp).toEqual(["helper"]);
+});

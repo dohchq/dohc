@@ -32,6 +32,14 @@ const BULK_INVOKE_REPLY_BYTES = APP_BACKEND_BULK_LIMITS.resultBytes + 4096;
 export type LocalAppAction = "invoke" | "query" | "upload" | "attempt" | "list" | "create";
 /** The workspace engine cannot answer now. The app may retry; this is not a refusal. */
 export class LocalAppUnavailableError extends Error {}
+export class LocalAppRateLimitError extends Error {
+  readonly retryAfterMs?: number;
+  constructor(message: string, retryAfterMs?: number, options?: ErrorOptions) {
+    super(message, options);
+    this.retryAfterMs = retryAfterMs;
+  }
+}
+export class LocalAppConflictError extends Error {}
 export class LocalAppNeedsApprovalError extends Error {}
 export interface LocalAppLaunchBackend {
   browserPublication(publicationId: string): {
@@ -415,11 +423,8 @@ export async function createLocalAppLaunchHost(options: {
             request.headers["content-type"] === "application/octet-stream"
               ? 90_000
               : 15_000;
-          let activeSignal = AbortSignal.any([
-            requestSignal,
-            abort.signal,
-            AbortSignal.timeout(timeoutMs),
-          ]);
+          let timeoutSignal = AbortSignal.timeout(timeoutMs);
+          let activeSignal = AbortSignal.any([requestSignal, abort.signal, timeoutSignal]);
           let admitted = false,
             eventsAdmitted = false;
           try {
@@ -515,11 +520,8 @@ export async function createLocalAppLaunchHost(options: {
               if (eventsPending >= MAX_EVENTS_PENDING) return reply(response, 429);
               eventsPending++;
               eventsAdmitted = true;
-              activeSignal = AbortSignal.any([
-                requestSignal,
-                abort.signal,
-                AbortSignal.timeout(MAX_EVENTS_HOLD_MS + 5_000),
-              ]);
+              timeoutSignal = AbortSignal.timeout(MAX_EVENTS_HOLD_MS + 5_000);
+              activeSignal = AbortSignal.any([requestSignal, abort.signal, timeoutSignal]);
               const parsed = parseEventsRequest(await readJson(request, 4096, activeSignal));
               if (!parsed) return reply(response, 400);
               if (!options.backend.datasetRevisions || !options.backend.subscribeDatasetChanges)
@@ -867,11 +869,48 @@ export async function createLocalAppLaunchHost(options: {
               }
               if (error instanceof AppBackendLimitError)
                 return reply(response, 413, { error: error.message });
+              if (error instanceof LocalAppRateLimitError) {
+                const retryAfterMs =
+                  error.retryAfterMs !== undefined &&
+                  Number.isSafeInteger(error.retryAfterMs) &&
+                  error.retryAfterMs >= 0 &&
+                  error.retryAfterMs <= 3_600_000
+                    ? error.retryAfterMs
+                    : undefined;
+                const message =
+                  error.message.trim() &&
+                  Buffer.byteLength(error.message) <= 512 &&
+                  !/[\u0000-\u001f\u007f]/.test(error.message)
+                    ? error.message
+                    : "Rate limit reached by app host. Wait a moment and try again.";
+                return reply(
+                  response,
+                  429,
+                  {
+                    code: "rate_limited",
+                    message,
+                    ...(retryAfterMs !== undefined ? { retryAfterMs } : {}),
+                  },
+                  retryAfterMs !== undefined
+                    ? { "retry-after": String(Math.max(1, Math.ceil(retryAfterMs / 1000))) }
+                    : undefined,
+                );
+              }
+              if (error instanceof LocalAppConflictError) return reply(response, 409);
+              let timedOut =
+                timeoutSignal.aborted && !abort.signal.aborted && !requestSignal.aborted;
+              if (timedOut) {
+                try {
+                  current();
+                } catch {
+                  timedOut = false;
+                }
+              }
               reply(
                 response,
                 error instanceof RangeError
                   ? 413
-                  : error instanceof LocalAppUnavailableError
+                  : error instanceof LocalAppUnavailableError || timedOut
                     ? 503
                     : 404,
               );

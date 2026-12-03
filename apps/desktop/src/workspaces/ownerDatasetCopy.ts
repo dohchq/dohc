@@ -9,7 +9,7 @@ import {
   traceSuccess,
   type DatasetReplicaSource,
 } from "@dohc/app-backend-runtime/replica";
-import { AppBackendRuntimeError } from "@dohc/app-backend-runtime";
+import { AppBackendRuntimeError, type JsonValue } from "@dohc/app-backend-runtime";
 import type { DatasetCursor, JournalExportRecord } from "@dohc/app-backend-runtime/journal";
 import {
   describeApprovedDataset,
@@ -198,6 +198,9 @@ export async function createOwnerDatasetCopy(
     confirmed: { cursor: DatasetCursor; atMs: number } | null = null,
     changes = 0,
     pending = 0,
+    catchUps = 0,
+    minRevision = 0,
+    writes = 0,
     // Whether the server answered the last time the copy asked; null before it asks.
     reachable: boolean | null = null,
     // The server answered, but the last update could not bring the copy up to date.
@@ -212,6 +215,12 @@ export async function createOwnerDatasetCopy(
       source: DatasetReplicaSource;
       signal: AbortSignal;
     } | null = null,
+    background: {
+      remote: OwnerDatasetData;
+      source: DatasetReplicaSource;
+      signal: AbortSignal;
+    } | null = null,
+    described: { json: string; dataset: DatasetDescription } | null = null,
     updating: Promise<void> | null = null,
     retry: ReturnType<typeof setTimeout> | undefined;
   const lifetime = new AbortController();
@@ -287,11 +296,14 @@ export async function createOwnerDatasetCopy(
       );
   };
   const describe = (definitionJson: string): DatasetDescription => {
+    if (described?.json === definitionJson) return described.dataset;
     const approved = parseDatasetRevision(JSON.parse(definitionJson));
     // The authority's own description projection: schema-only fields are not Collection controls.
-    return parseDatasetDescription(
+    const dataset = parseDatasetDescription(
       describeApprovedDataset(approved, approved.definition.operations),
     );
+    described = { json: definitionJson, dataset };
+    return dataset;
   };
   const describeRemote = (
     remote: OwnerDatasetData,
@@ -395,6 +407,7 @@ export async function createOwnerDatasetCopy(
     );
   };
   const updateOnce = async ({ remote, source, signal }: NonNullable<typeof latest>) => {
+    const seenWrites = writes;
     const before = {
       cursor: replica.state()?.cursor,
       offline: offlineNow(),
@@ -413,13 +426,21 @@ export async function createOwnerDatasetCopy(
       authorize(signal);
       // Reads wait for the copy's catch-up, so the copy fetches what it needs first.
       head = await source.capture(both);
-      const spool = await mkdtemp(join(replicaRoot, "work-"));
-      try {
-        const fetched = await prefetch(source, head, replica.state()?.cursor, spool, both);
-        clearTimeout(waiting);
-        await replica.catchUp(fetched, both);
-      } finally {
-        await rm(spool, { recursive: true, force: true });
+      const saved = replica.state();
+      if (!saved || !equalRecoveryCursor(saved.cursor, parseRecoveryCursor(head.head))) {
+        const spool = await mkdtemp(join(replicaRoot, "work-"));
+        try {
+          const fetched = await prefetch(source, head, saved?.cursor, spool, both);
+          clearTimeout(waiting);
+          catchUps++;
+          try {
+            await replica.catchUp(fetched, both);
+          } finally {
+            catchUps--;
+          }
+        } finally {
+          await rm(spool, { recursive: true, force: true });
+        }
       }
       // The host refuses capture while archived; a successful capture confirms restoration.
       if (archived)
@@ -430,6 +451,14 @@ export async function createOwnerDatasetCopy(
       reachable = true;
       updateFailed = false;
       failure = null;
+      const nextCursor = replica.state()?.cursor;
+      if (
+        before.cursor &&
+        nextCursor &&
+        nextCursor.hostEpoch !== before.cursor.hostEpoch &&
+        writes === seenWrites
+      )
+        minRevision = 0;
     } catch (error) {
       if (denied) {
         failure = error;
@@ -491,8 +520,9 @@ export async function createOwnerDatasetCopy(
   // Brings the copy up to date from the server, one update at a time. It never
   // fails: `failure` and `reachable` say how it went.
   const update = (): Promise<void> => {
-    if (!latest || closing || denied || signedOut) return Promise.resolve();
-    return (updating ??= updateOnce(latest)
+    const target = background && !background.signal.aborted ? background : latest;
+    if (!target || closing || denied || signedOut) return Promise.resolve();
+    return (updating ??= updateOnce(target)
       .catch(() => undefined)
       .finally(() => {
         updating = null;
@@ -522,12 +552,83 @@ export async function createOwnerDatasetCopy(
       throw unreachable();
     throw failure;
   };
+  const runRead = async (
+    operationName: string,
+    input: Parameters<typeof replica.read>[0],
+    signal: AbortSignal,
+  ) => {
+    const started = performance.now();
+    let result: Awaited<ReturnType<typeof replica.read>>;
+    try {
+      result = await replica.read(input);
+    } catch (error) {
+      reads.record(options.scope.datasetId, traceFailure(operationName, "owner", started, error));
+      throw error;
+    }
+    authorize(signal);
+    reads.record(
+      options.scope.datasetId,
+      traceSuccess(operationName, "owner", started, result.revision, result.metrics),
+    );
+    return {
+      ...(result.profile === "bulk" ? { profile: result.profile } : {}),
+      result: result.result,
+      revision: result.revision,
+      replayed: false as const,
+    };
+  };
   return {
     // Called inside source requests. Revoke after catchUp settles, avoiding its serialized work queue.
     accessLost() {
       denied = true;
     },
     revoke,
+    bindBackground(remote: OwnerDatasetData, source: DatasetReplicaSource, signal: AbortSignal) {
+      background = { remote, source, signal };
+    },
+    noteServerWrite(revision?: number) {
+      writes++;
+      if (typeof revision === "number" && Number.isSafeInteger(revision) && revision > minRevision)
+        minRevision = revision;
+      confirmed = null;
+      changes++;
+      void (updating ?? Promise.resolve()).then(update);
+    },
+    async readIfReady(input: {
+      revision: number;
+      revisionSha256: string;
+      operationId: string;
+      input: JsonValue;
+      ownerUserId?: string;
+      minRevision?: number;
+      signal: AbortSignal;
+    }) {
+      authorize(input.signal);
+      const saved = replica.state();
+      if (
+        signedOut ||
+        reachable !== true ||
+        updateFailed ||
+        slow ||
+        archived !== null ||
+        catchUps > 0 ||
+        !saved ||
+        saved.cursor.revision < Math.max(minRevision, input.minRevision ?? 0) ||
+        saved.cursor.approvedRevisionHash !== input.revisionSha256 ||
+        saved.checkpoint.cursor.approvedRevisionHash !== input.revisionSha256
+      ) {
+        void update();
+        return null;
+      }
+      const dataset = describe(saved.checkpoint.definitionJson);
+      const operation = dataset.operations.find((op) => op.operationId === input.operationId);
+      if (dataset.revision !== input.revision || !operation?.readOnly) {
+        void update();
+        return null;
+      }
+      if (!fresh()) void update();
+      return runRead(operation.name, input, input.signal);
+    },
     close: async () => {
       closing = true;
       clearTimeout(retry);
@@ -571,8 +672,13 @@ export async function createOwnerDatasetCopy(
             return value.subarray(offset, offset + length);
           },
         };
-        const state = await replica.catchUp(inline, signal);
-        return equalRecoveryCursor(state.cursor, head) ? head : null;
+        catchUps++;
+        try {
+          const state = await replica.catchUp(inline, signal);
+          return equalRecoveryCursor(state.cursor, head) ? head : null;
+        } finally {
+          catchUps--;
+        }
       };
       const change = async (
         input: Parameters<OwnerDatasetData["invoke"]>[0],
@@ -732,30 +838,7 @@ export async function createOwnerDatasetCopy(
             if (state.copy.offline) throw refused();
             return change(input, replica.state()!.cursor, operation?.name);
           }
-          const started = performance.now();
-          let result: Awaited<ReturnType<typeof replica.read>>;
-          try {
-            result = await replica.read(input);
-          } catch (error) {
-            reads.record(
-              options.scope.datasetId,
-              traceFailure(operation.name, "owner", started, error),
-            );
-            throw error;
-          }
-          authorize(signal);
-          reads.record(
-            options.scope.datasetId,
-            traceSuccess(operation.name, "owner", started, result.revision, result.metrics),
-          );
-          return {
-            ...(result.profile === "bulk" ? { profile: result.profile } : {}),
-            result: result.result,
-            revision: result.revision,
-            replayed: false,
-            copy: state.copy,
-            place,
-          };
+          return { ...(await runRead(operation.name, input, signal)), copy: state.copy, place };
         },
         async querySql(input) {
           selected(input.datasetId);

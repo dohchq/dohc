@@ -21,7 +21,13 @@ import {
   type InvokeDatasetInput,
 } from "@dohc/app-backend-runtime/dataset-host";
 import type { JournalDb } from "@dohc/app-backend-runtime/journal";
-import type { DatasetInvocationResult } from "@dohc/app-backend-runtime/supervisor";
+import {
+  isDatasetReopenWaitError,
+  isDatasetWorkerFailure,
+  type DatasetInvocationResult,
+} from "@dohc/app-backend-runtime/supervisor";
+import { DatasetChangedError } from "@dohc/app-backend-runtime/dataset-error";
+import { LocalStateUnavailableError } from "./workspaceLocalState";
 import { APP_PUBLICATION_LIMITS } from "./ownerAppPublication";
 import { hasGeneratedDatasetSources } from "./datasetFieldMigration";
 import type { ApprovalAgent } from "@dohc/security-contract/approval-provenance";
@@ -31,7 +37,7 @@ import type {
   LocalAppPrepared,
   LocalAppStorage,
 } from "./localAppStore";
-import type { LocalAppAction } from "./localAppLaunch";
+import { LocalAppUnavailableError, type LocalAppAction } from "./localAppLaunch";
 import { PREVIEW_READ_ONLY } from "./localPreviewStore";
 import type { LocalDatasetAgent, LocalDatasetUpload } from "./localDatasetHost";
 import {
@@ -217,6 +223,22 @@ export function createLocalDatasetApps(options: {
       signal?.throwIfAborted();
       current(id, expected);
       return result;
+    } catch (error) {
+      if (
+        !signal?.aborted &&
+        (isDatasetWorkerFailure(error) ||
+          isDatasetReopenWaitError(error) ||
+          error instanceof LocalStateUnavailableError ||
+          (error instanceof DatasetChangedError &&
+            /while dohc (read|reopened) it/i.test(error.message)))
+      ) {
+        current(id, expected);
+        throw new LocalAppUnavailableError(
+          error instanceof Error ? error.message : "Collection temporarily unavailable.",
+          { cause: error },
+        );
+      }
+      throw error;
     } finally {
       contexts.delete(context);
     }

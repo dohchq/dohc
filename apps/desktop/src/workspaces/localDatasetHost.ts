@@ -63,7 +63,11 @@ import { createLocalAppStore, type LocalAppStore } from "./localAppStore";
 import type { LocalAppExternal } from "./localAppExternal";
 import { createLocalApps, routeLocalApps } from "./localApps";
 import { createLocalPreviewStore } from "./localPreviewStore";
-import { createServerDatasetApps, type ServerCollectionsTransport } from "./serverDatasetApps";
+import {
+  createServerDatasetApps,
+  type ServerCollectionsTransport,
+  type ServerOwnerDatasetCopy,
+} from "./serverDatasetApps";
 import {
   createLocalDatasetApps,
   localDatasetAppStorage,
@@ -205,6 +209,7 @@ export interface LocalDatasetHostOptions {
    * runs the apps approved here over them. Null while this computer keeps them.
    */
   collectionsServer?(): ServerCollectionsTransport | null;
+  ownerCopy?(): ServerOwnerDatasetCopy | null;
   /** Sends an approved app's declared outside call. Without it, apps can't make any. */
   external?: LocalAppExternal;
   /**
@@ -1958,6 +1963,7 @@ export async function createLocalDatasetHost(options: LocalDatasetHostOptions) {
         datasetRevision: (datasetId) => serverRevisions.get(datasetId) ?? 0,
         subscribeDatasets,
         onDatasetRevision: notifyChange,
+        ownerCopy: options.ownerCopy,
         server: {
           approve: (candidate, signal) => serverApps().approve(candidate, signal),
           withdraw: (datasetId, publicationId, signal) =>
@@ -1999,7 +2005,7 @@ export async function createLocalDatasetHost(options: LocalDatasetHostOptions) {
             notifyChange(null);
             options.onAppsChanged?.();
           },
-          () => !options.collectionsServer?.(),
+          () => !options.collectionsServer?.() || Boolean(options.ownerCopy?.()),
           preview ? undefined : options.external,
           () => (options.collectionsServer?.() ? onServer : null),
         ),

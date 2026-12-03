@@ -1884,8 +1884,14 @@ export function createSyncRelayHandler({
             signal: request.signal,
           });
         }
-        const actor = await resolveNamedActor(actorRequest, route.workspaceId);
+        request.signal.throwIfAborted();
+        const actor = await resolveActor(actorRequest, route.workspaceId);
+        request.signal.throwIfAborted();
         if (actor.workspaceId !== route.workspaceId) throw notFound();
+        if (!storage.workspaceIsOwnedBy(route.workspaceId, actor.userId)) {
+          await claimPendingShares(actor.userId, request.signal);
+          request.signal.throwIfAborted();
+        }
         limitAppEvents(route, actor.userId);
         const person =
           route.action === "consent" &&
