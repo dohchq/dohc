@@ -571,6 +571,13 @@ test("@dataset-collection Apply on a chat's change card gives the Collection the
     expect((await runDohcCli(workspace, ["chat", "show", threadId, "--peek"])).stdout).toContain(
       "Applied the change to Volunteers.",
     );
+
+    const second = page.getByRole("region", { name: "Editor group 2", exact: true });
+    await second.getByTestId("create-editor-group-right").click();
+    const third = page.getByRole("region", { name: "Editor group 3", exact: true });
+    await expect(third.getByTestId("chats-channel-view")).toBeVisible();
+    await expect(page.getByTestId("chats-channel-view")).toHaveCount(1);
+    await expect(second.getByRole("region", { name: "Volunteers", exact: true })).toBeVisible();
     expect(desktop.logs.filter((entry) => entry.level === "pageerror")).toEqual([]);
     assertDesktopEngineHealthy(desktop.logs);
   } finally {

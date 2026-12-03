@@ -1312,8 +1312,6 @@ function WorkspaceShell(props: {
     showHistoryPaused,
     showTabLimitError,
     clearTabLimitError,
-    showSingletonTabSplitError,
-    clearEditorGroupRefusalError,
     showSettingsFileNotice,
     showSuccessNotice,
     showWarningNotice,
@@ -6788,7 +6786,7 @@ function WorkspaceShell(props: {
       const tab = group?.tabs.find((candidate) => candidate.path === group.activeTab);
       if (!group || !tab) return;
       if (TAB_KINDS[parseTab(tab.path).kind].singleton) {
-        showSingletonTabSplitError();
+        moveTabIntoNewGroup(groupId, tab.path);
         return;
       }
       const focus = editorFocus(wbRef.current);
@@ -6819,7 +6817,7 @@ function WorkspaceShell(props: {
         if (viewKind === "markdown" || viewKind === "database") {
           rendererMarks.mark(fileOpenStartMark(newGroupId));
         }
-        clearEditorGroupRefusalError();
+        clearTabLimitError();
         mutateWb(splitState);
       };
       commitAfterTabFlush(
@@ -6830,11 +6828,11 @@ function WorkspaceShell(props: {
       );
     },
     [
-      clearEditorGroupRefusalError,
+      clearTabLimitError,
       commitAfterTabFlush,
       invalidateDeferredFileOpensForTabTransition,
+      moveTabIntoNewGroup,
       mutateWb,
-      showSingletonTabSplitError,
       showTabLimitError,
     ],
   );

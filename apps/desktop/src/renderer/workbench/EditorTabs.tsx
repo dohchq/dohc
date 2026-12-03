@@ -998,7 +998,6 @@ export const EditorTabs = memo(function EditorTabs(props: {
         label: shortcutText("new-editor-group-right", platform),
         keys: shortcutAria("new-editor-group-right", platform),
       },
-      disabled: TAB_KINDS[parseTab(activeTab)?.kind ?? "removed"].singleton,
       onSelect: () => props.onCreateGroupRight(groupId),
     },
     ...(onShare && activeTab
@@ -1143,14 +1142,8 @@ export const EditorTabs = memo(function EditorTabs(props: {
         type="button"
         data-testid="create-editor-group-right"
         aria-label={SPLIT_RIGHT}
-        title={
-          empty
-            ? "Open a tab to split"
-            : TAB_KINDS[parseTab(props.activeTab)?.kind ?? "removed"].singleton
-              ? "This view cannot be split"
-              : SPLIT_RIGHT
-        }
-        disabled={empty || TAB_KINDS[parseTab(props.activeTab)?.kind ?? "removed"].singleton}
+        title={empty ? "Open a tab to split" : SPLIT_RIGHT}
+        disabled={empty}
         onClick={() => props.onCreateGroupRight(props.groupId)}
         className={`${STRIP_BUTTON} ${empty ? "" : NARROW_GROUP_HIDDEN} hover:bg-hover disabled:cursor-default disabled:opacity-40 disabled:hover:bg-transparent disabled:hover:text-muted`}
       >

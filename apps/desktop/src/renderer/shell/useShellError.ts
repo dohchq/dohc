@@ -90,7 +90,6 @@ export type ShellErrorKind =
   | "chat-wake-runners-refused"
   | "chat-wake-runners-unreadable"
   | "chat-forward-stuck"
-  | "singleton-tab-split"
   | "tab-limit"
   | "workspace-search"
   | "cloud-sync"
@@ -530,17 +529,6 @@ export function useShellError(
     [push],
   );
   const clearTabLimitError = useCallback(() => clearKind("tab-limit"), [clearKind]);
-  const showSingletonTabSplitError = useCallback(() => {
-    push({
-      message: "This tab cannot be split. Open another tab first.",
-      retry: null,
-      kind: "singleton-tab-split",
-    });
-  }, [push]);
-  const clearEditorGroupRefusalError = useCallback(
-    () => clearKind("singleton-tab-split", "tab-limit"),
-    [clearKind],
-  );
 
   // Only a switch clears: a part that files a notice as it mounts runs its
   // effect before this one, and a first mount has nothing to clear.
@@ -1747,8 +1735,6 @@ export function useShellError(
     showHistoryPaused,
     showTabLimitError,
     clearTabLimitError,
-    showSingletonTabSplitError,
-    clearEditorGroupRefusalError,
     showSettingsFileNotice,
     showDirectWriteNotice,
     showSuccessNotice,

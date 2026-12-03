@@ -1503,9 +1503,8 @@ describe("EditorTabs overlay scrollbar", () => {
 
     rerender(group(siteTabPath("apps/trip")));
     await user.click(screen.getByTestId("tabs-overflow"));
-    expect(
-      screen.getByRole("menuitem", { name: "Split right" }).getAttribute("aria-disabled"),
-    ).toBe("true");
+    await user.click(screen.getByRole("menuitem", { name: "Split right" }));
+    expect(onCreateGroupRight).toHaveBeenCalledTimes(2);
   });
 
   it("keeps an empty group's Split right at every width", () => {
@@ -1562,7 +1561,7 @@ describe("EditorTabs overlay scrollbar", () => {
   it.each([
     ["Chats", CHATS_TAB_PATH],
     ["a site preview", siteTabPath("client-portal")],
-  ])("disables Split Right when %s is the active tab", (_label, path) => {
+  ])("offers Split Right when %s is the active tab", (_label, path) => {
     const onCreateGroupRight = vi.fn();
     render(
       <EditorTabs
@@ -1584,9 +1583,9 @@ describe("EditorTabs overlay scrollbar", () => {
     const split = screen.getByRole("button", {
       name: "Split right",
     });
-    expect((split as HTMLButtonElement).disabled).toBe(true);
+    expect((split as HTMLButtonElement).disabled).toBe(false);
     fireEvent.click(split);
-    expect(onCreateGroupRight).not.toHaveBeenCalled();
+    expect(onCreateGroupRight).toHaveBeenCalledWith("left");
   });
 });
 
