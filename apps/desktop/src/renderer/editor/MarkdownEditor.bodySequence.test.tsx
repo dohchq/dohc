@@ -321,6 +321,39 @@ describe("MarkdownEditor with a peer's change", () => {
   );
 
   it.each([1, 2])(
+    "keeps a caret the browser moved away from a selected rule just before the change arrived, in format %i",
+    async (format) => {
+      const { ydoc, peer } = noteWithPeer(
+        "Alpha line\n\n---\n\nBravo line\n\nCharlie line",
+        format,
+      );
+      render(<LiveEditor ydoc={ydoc} />);
+      const editor = await editorIn();
+      await waitFor(() =>
+        expect(editor.view.dom.getAttribute("data-note-format")).toBe(String(format)),
+      );
+      let rule = -1;
+      editor.state.doc.descendants((node, pos) => {
+        if (node.type.name === "horizontalRule") rule = pos;
+      });
+      act(() => {
+        editor.view.focus();
+        editor.commands.setNodeSelection(rule);
+      });
+      const charlie = editor.view.dom.querySelectorAll("p")[2]!;
+
+      act(() => {
+        window.getSelection()!.collapse(charlie.firstChild!, 0);
+        appendToFirstLine(peer, format, " Z");
+        document.dispatchEvent(new Event("selectionchange"));
+      });
+      key(editor, { key: "Backspace", keyCode: 8, ctrlKey: false });
+
+      expect(yDocToMarkdown(ydoc)).toBe("Alpha line Z\n\n---\n\nBravo lineCharlie line\n");
+    },
+  );
+
+  it.each([1, 2])(
     "keeps a math source someone is editing open when the change arrives, in format %i",
     async (format) => {
       const { ydoc, peer } = noteWithPeer("Alpha line\n\nBravo $x$ line", format);

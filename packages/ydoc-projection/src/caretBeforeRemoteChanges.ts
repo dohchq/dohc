@@ -7,7 +7,7 @@ type PageCaret = Pick<Selection, "anchorNode" | "anchorOffset" | "focusNode" | "
 type Observed = EditorView & {
   domObserver: {
     currentSelection: { eq(caret: PageCaret): boolean };
-    pendingRecords(): readonly unknown[];
+    pendingRecords(): readonly MutationRecord[];
     flush(): void;
   };
 };
@@ -18,8 +18,8 @@ const UNREAD_EDIT_READ_MS = 20;
 /**
  * Has the editor take the caret where the browser last put it before it shows a change from
  * elsewhere. The browser moves the caret at once and tells the editor a moment later, and an
- * editor that redraws in between puts its older caret back, so the next key acts there. Only a
- * text caret in the focused editor is read. While the page holds an edit the editor has not read,
+ * editor that redraws in between puts its older caret back, so the next key acts there. Only the
+ * caret of the focused editor is read. While the page holds an edit the editor has not read,
  * the person is composing, or Android Chrome is still turning an Enter into a caret move, the
  * editor reads the page later on its own.
  */
@@ -40,9 +40,11 @@ export function caretBeforeRemoteChanges(doc: Y.Doc): Plugin {
       const view = editorView as Observed;
       const readCaret = (transaction: Y.Transaction) => {
         if (transaction.local || view.composing || !view.hasFocus()) return;
-        if (!(view.state.selection instanceof TextSelection)) return;
         if (Date.now() - enterPressedAt < ENTER_READ_MS) return;
-        if (view.domObserver.pendingRecords().length > 0) {
+        const unread = view.domObserver
+          .pendingRecords()
+          .some((record) => record.type !== "attributes" || record.target !== view.dom);
+        if (unread) {
           setTimeout(() => {
             if (!view.isDestroyed) view.domObserver.flush();
           }, UNREAD_EDIT_READ_MS);
