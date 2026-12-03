@@ -1691,6 +1691,7 @@ describe("chatDispatchService", () => {
       liveRunId: null,
       liveTriggerMessageId: null,
       pendingCount: 0,
+      postPending: true,
       paused: false,
       waiting: { agentId: "default", name: "Nova", triggerMessageIds: [followUp.id] },
     });
@@ -2010,10 +2011,19 @@ describe("chatDispatchService", () => {
         liveRunId: null,
         liveTriggerMessageId: null,
         pendingCount: 0,
+        postPending: true,
         paused: false,
         pausedOtherThreadIds: [secondaryLaneId, pausedPost.threadId],
       });
       expect(pauseSpy.mock.calls.map((call) => call[1])).not.toContain(idlePostId);
+      expect(
+        await fixture.service.dispatchStateForThread(WORKSPACE_ID, mainId, [idlePostId]),
+      ).toEqual({
+        liveRunId: null,
+        liveTriggerMessageId: null,
+        pendingCount: 0,
+        paused: false,
+      });
     });
   });
 

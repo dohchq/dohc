@@ -42,6 +42,7 @@ import {
   DispatchAnnouncement,
   PausedDispatchLine,
   dispatchAnnouncement,
+  pausedDispatchWords,
 } from "./ChatsControls";
 import { openPollChoices, pollChoicesToSend, type ComposerPollDraft } from "./chatPoll";
 import type { AgentSetupSummary } from "./ChatsView";
@@ -149,6 +150,7 @@ export function ChatLane(props: {
   // A message to land on once it loads, such as the reply a notice named.
   // One the lane does not hold leaves it at its end.
   focusMessageId?: string;
+  focusThreadId?: string;
   onFocusLanded?: (messageId: string) => void;
   // What each conversation last showed. This one shows its own until it reads again.
   viewCache?: ChatViewCache | null;
@@ -921,21 +923,23 @@ export function ChatLane(props: {
     [load, onError, props.locked, resuming, workspaceId],
   );
   const computerPausedStrip =
-    dispatchPaused && dispatch !== null && dispatch.pendingCount > 0 && liveRunId === null;
+    dispatchPaused &&
+    dispatch !== null &&
+    (dispatch.pendingCount > 0 || dispatch.postPending === true) &&
+    liveRunId === null;
+  const pausedLaneIds = [
+    ...(dispatch?.paused && threadId ? [threadId] : []),
+    ...laneIds.filter((id) => dispatch?.pausedOtherThreadIds?.includes(id)),
+  ];
   const pausedLaneThreadId =
-    dispatch?.paused && threadId
-      ? threadId
-      : (laneIds.find((id) => dispatch?.pausedOtherThreadIds?.includes(id)) ?? null);
+    (props.focusThreadId && pausedLaneIds.includes(props.focusThreadId)
+      ? props.focusThreadId
+      : pausedLaneIds[0]) ?? null;
   const pausedPostThreadIds = useMemo(
     () =>
       new Set((dispatch?.pausedOtherThreadIds ?? []).filter((id) => postThreadIds.includes(id))),
     [dispatch?.pausedOtherThreadIds, postThreadIds],
   );
-  const pausedTop = computerPausedStrip
-    ? "Agent replies paused on this computer"
-    : pausedLaneThreadId !== null
-      ? "Agent replies paused"
-      : null;
   const resumeTopTarget = computerPausedStrip ? undefined : (pausedLaneThreadId ?? undefined);
   const stopRun = useCallback(async () => {
     if (liveRunId === null || stopping) return;
@@ -1252,8 +1256,7 @@ export function ChatLane(props: {
           {pausedPostThreadIds.has(message.threadId) && message.parentMessageId === undefined ? (
             <PausedDispatchLine
               inline
-              testId="chats-lane-post-paused"
-              resumeTestId="chats-lane-resume-post"
+              testIdPrefix="chats-lane"
               locked={props.locked}
               resuming={resuming}
               onResume={() => void resumeDispatch(message.threadId)}
@@ -1313,15 +1316,10 @@ export function ChatLane(props: {
         header={
           <>
             {props.header}
-            {pausedTop ? (
+            {computerPausedStrip || pausedLaneThreadId !== null ? (
               <PausedDispatchLine
-                testId="chats-lane-dispatch-status"
-                resumeTestId={
-                  computerPausedStrip
-                    ? "chats-lane-resume-computer-dispatch"
-                    : "chats-lane-resume-dispatch"
-                }
-                words={pausedTop}
+                testIdPrefix="chats-lane"
+                computer={computerPausedStrip}
                 locked={props.locked}
                 resuming={resuming}
                 onResume={() => void resumeDispatch(resumeTopTarget)}
@@ -1330,12 +1328,11 @@ export function ChatLane(props: {
             <DispatchAnnouncement
               testId="chats-lane-dispatch-announcement"
               text={
-                pausedTop ??
-                (pausedPostThreadIds.size > 0
-                  ? "Agent replies paused"
+                computerPausedStrip || pausedLaneThreadId !== null || pausedPostThreadIds.size > 0
+                  ? pausedDispatchWords(computerPausedStrip)
                   : dispatch && liveRunId !== null
                     ? dispatchAnnouncement(true, dispatch.pendingCount)
-                    : "")
+                    : ""
               }
             />
           </>

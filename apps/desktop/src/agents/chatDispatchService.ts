@@ -348,6 +348,7 @@ interface ChatDispatchThreadState {
   liveTriggerMessageId: string | null;
   liveAgent?: { agentId: string; name: string };
   pendingCount: number;
+  postPending?: boolean;
   paused: boolean;
   pausedOtherThreadIds?: string[];
   waiting?: { agentId: string; name: string; triggerMessageIds: string[] };
@@ -2094,34 +2095,28 @@ export function createChatDispatchService(options: ChatDispatchServiceOptions) {
           (each) => shown.has(each.threadId) && each.agentId === busy.claim.run.agentId,
         )
       : [];
-    const askedThreads = [...new Set(asked.map((each) => each.threadId))];
     const pendingThreadIds = new Set(pending.map((each) => each.threadId));
-    const otherPauseCandidates = [
-      ...new Set([...laneThreadIds, ...postThreadIds.filter((id) => pendingThreadIds.has(id))]),
-    ].filter((id) => id !== threadId);
-    const pauseLookupIds = [...new Set([...askedThreads, ...otherPauseCandidates])].filter(
+    const pendingPostThreadIds = postThreadIds.filter((id) => pendingThreadIds.has(id));
+    const otherPauseIds = [...new Set([...laneThreadIds, ...pendingPostThreadIds])].filter(
       (id) => id !== threadId,
     );
-    const pauseLookupResults = await Promise.all(
-      // oxlint-disable-next-line typescript/await-thenable -- await needed: some entries are promises
-      pauseLookupIds.map((id) => dispatch.getThreadDispatchPauseState(workspaceId, id)),
+    const otherPauses = await Promise.all(
+      otherPauseIds.map((id) =>
+        Promise.resolve(dispatch.getThreadDispatchPauseState(workspaceId, id)),
+      ),
     );
-    const pauseByThread = new Map(
-      pauseLookupIds.map((id, at) => [id, pauseLookupResults[at]] as const),
-    );
-    if (threadId !== null) pauseByThread.set(threadId, pauseState);
-    const held = new Set(askedThreads.filter((id) => pauseByThread.get(id)?.paused === true));
-    const pausedOtherThreadIds = otherPauseCandidates.filter(
-      (id) => pauseByThread.get(id)?.paused === true,
-    );
+    const pausedIds = new Set(otherPauseIds.filter((_, at) => otherPauses[at]?.paused === true));
+    const pausedOtherThreadIds = [...pausedIds];
+    if (threadId !== null && pauseState?.paused === true) pausedIds.add(threadId);
     const waiting = asked
-      .filter((each) => !held.has(each.threadId))
+      .filter((each) => !pausedIds.has(each.threadId))
       .map((each) => each.triggerMessageId);
     return {
       liveRunId: running?.runId ?? null,
       liveTriggerMessageId: running?.triggerMessageId ?? null,
       ...(running && live ? { liveAgent: { agentId: running.agentId, name: live.agentName } } : {}),
       pendingCount: queued.length,
+      ...(pendingPostThreadIds.length > 0 ? { postPending: true } : {}),
       paused: pauseState?.paused ?? false,
       ...(pausedOtherThreadIds.length > 0 ? { pausedOtherThreadIds } : {}),
       ...(busy && waiting.length > 0

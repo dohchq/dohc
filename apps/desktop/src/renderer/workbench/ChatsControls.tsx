@@ -269,31 +269,39 @@ export function DispatchAnnouncement(props: { testId: string; text: string }) {
   );
 }
 
+export function pausedDispatchWords(computer: boolean): string {
+  return computer ? "Agent replies paused on this computer" : "Agent replies paused";
+}
+
 export function PausedDispatchLine(props: {
-  testId: string;
-  resumeTestId: string;
-  words?: string;
+  testIdPrefix: string;
+  computer?: boolean;
   locked: boolean;
   resuming?: boolean;
   inline?: boolean;
   onResume: () => void;
 }) {
+  const computer = props.computer === true;
   return (
     <div
-      data-testid={props.testId}
+      data-testid={`${props.testIdPrefix}-${props.inline ? "post-paused" : "dispatch-status"}`}
       className={
         props.inline
           ? "mt-1 flex items-center gap-1.5 text-[12px] text-muted"
           : "flex h-7 shrink-0 items-center justify-center gap-1 border-b border-line bg-panel-2/35 px-3 text-[12px] text-muted"
       }
     >
-      <span>{props.words ?? "Agent replies paused"}</span>
+      <span>{pausedDispatchWords(computer)}</span>
       {props.locked ? (
         <span className="text-muted">Read-only</span>
       ) : (
         <button
           type="button"
-          data-testid={props.resumeTestId}
+          data-testid={
+            props.inline
+              ? `${props.testIdPrefix}-resume-post`
+              : `${props.testIdPrefix}-resume-${computer ? "computer-" : ""}dispatch`
+          }
           disabled={props.resuming}
           onClick={props.onResume}
           className="rounded px-1 text-muted underline decoration-line underline-offset-2 hover:text-ink disabled:cursor-default disabled:opacity-50"

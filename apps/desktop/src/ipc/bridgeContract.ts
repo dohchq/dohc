@@ -7292,6 +7292,7 @@ export const ChatDispatchStateForThreadResult = z
       .strict()
       .optional(),
     pendingCount: z.number().int().nonnegative(),
+    postPending: z.boolean().optional(),
     paused: z.boolean(),
     pausedOtherThreadIds: z
       .array(OPAQUE_ID)

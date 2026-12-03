@@ -251,7 +251,7 @@ it.each([
     GROUP,
     GROUP_CHAT,
     "#Planning",
-    { level: "channel", channel: GROUP, lane: "chat" },
+    { level: "channel", channel: GROUP, lane: "chat", focusThreadId: GROUP_CHAT.id },
   ],
   [
     "a group's paused post",
@@ -293,7 +293,12 @@ it("lands Open in the paused chat, closing its toast and keeping its row, read",
   const [paused] = hook.result.current.shellErrors;
   expect(paused?.seen).toBe(false);
   await act(async () => hook.result.current.runShellErrorAction(paused!.id));
-  expect(h.openChat).toHaveBeenCalledWith({ level: "channel", channel: GROUP, lane: "chat" });
+  expect(h.openChat).toHaveBeenCalledWith({
+    level: "channel",
+    channel: GROUP,
+    lane: "chat",
+    focusThreadId: GROUP_CHAT.id,
+  });
   expect(hook.result.current.shellErrors).toEqual([{ ...paused, seen: true, read: true }]);
   expect(h.dismiss).not.toHaveBeenCalled();
 });

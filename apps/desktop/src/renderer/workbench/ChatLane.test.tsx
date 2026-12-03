@@ -1652,22 +1652,70 @@ describe("ChatLane", () => {
       );
     });
 
-    it("shows computer-wide Resume when dispatchPaused is set and messages are queued", async () => {
+    it("shows computer-wide Resume when dispatchPaused is set and messages or folded posts are queued", async () => {
       bridgeMock.chatDispatchStateForThread.mockResolvedValue({
         liveRunId: null,
         liveTriggerMessageId: null,
-        pendingCount: 2,
+        pendingCount: 0,
+        postPending: true,
         paused: false,
       });
       bridgeMock.setChatDispatchPaused.mockResolvedValue({ paused: false });
 
-      render(lane("channel-1", "workspace-a", "channel", undefined, [], true));
+      render(lane("agent-dm", "workspace-a", "agent", undefined, [], true));
       const strip = await screen.findByTestId("chats-lane-dispatch-status");
       expect(strip.textContent).toContain("Agent replies paused on this computer");
 
       fireEvent.click(screen.getByTestId("chats-lane-resume-computer-dispatch"));
       await waitFor(() =>
         expect(bridgeMock.setChatDispatchPaused).toHaveBeenCalledWith({ paused: false }),
+      );
+    });
+
+    it("targets Resume at the focused chat-lane thread when two multi-device threads are both paused", async () => {
+      bridgeMock.listChannelThreads.mockImplementation(async ({ lane: laneName }) => ({
+        threads:
+          laneName === "posts"
+            ? []
+            : [
+                thread({ id: "lane-old", createdAtMs: 1 }),
+                thread({ id: "lane-new", createdAtMs: 2 }),
+              ],
+      }));
+      bridgeMock.listChatMessages.mockImplementation(async ({ threadId }) => ({
+        messages: [message({ id: `m-${threadId}`, threadId, body: `Message in ${threadId}` })],
+      }));
+      bridgeMock.chatDispatchStateForThread.mockResolvedValue({
+        liveRunId: null,
+        liveTriggerMessageId: null,
+        pendingCount: 2,
+        paused: true,
+        pausedOtherThreadIds: ["lane-new"],
+      });
+      bridgeMock.resumeThreadDispatch.mockResolvedValue(undefined);
+
+      render(
+        <ReactionStoreProvider workspaceId="workspace-a">
+          <ChatLane
+            workspaceId="workspace-a"
+            channel={channel({ id: "channel-1", type: "chat", kind: "channel" })}
+            locked={false}
+            mentionCandidates={[]}
+            onError={onError}
+            onThreadRead={onThreadRead}
+            revision={0}
+            focusThreadId="lane-new"
+          />
+        </ReactionStoreProvider>,
+      );
+
+      await screen.findByTestId("chats-lane-dispatch-status");
+      fireEvent.click(screen.getByTestId("chats-lane-resume-dispatch"));
+      await waitFor(() =>
+        expect(bridgeMock.resumeThreadDispatch).toHaveBeenCalledExactlyOnceWith({
+          workspaceId: "workspace-a",
+          threadId: "lane-new",
+        }),
       );
     });
   });
