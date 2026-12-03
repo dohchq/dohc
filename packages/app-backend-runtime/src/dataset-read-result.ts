@@ -4,10 +4,14 @@ import {
   type DatasetDefinition,
   type DatasetOperation,
 } from "@dohc/security-contract/dataset";
+import { DatasetHostError } from "@dohc/app-backend-runtime/dataset-error";
 import type { JsonValue } from "./protocol.js";
 
 function denied(): never {
-  throw new Error("This read returned values outside its approved access.");
+  throw new DatasetHostError(
+    "conflict",
+    "A record in this Collection has a value that doesn't fit its field, so dohc didn't share this read. Ask the Collection's owner to check its records.",
+  );
 }
 function object(value: JsonValue | undefined): value is Record<string, JsonValue> {
   return value !== null && typeof value === "object" && !Array.isArray(value);
