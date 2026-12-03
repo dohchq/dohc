@@ -34,6 +34,7 @@ import type { GroupRuleLevel } from "@dohc/security-contract/workspace-members";
 import { emailKey, isEmail } from "./memberPicker";
 import { agentChatIdentity, isAgentRemoved, orderAgentChats, withListedAgent } from "./agentChat";
 import { AgentThreadLines } from "./AgentThreadLines";
+import { EndScroller } from "./JumpToLatest";
 import { ChatLane } from "./ChatLane";
 import { focusMessage, TARGET_FLASH_MS } from "./landOnMessage";
 import { usePersonalChatFeed } from "./usePersonalChatFeed";
@@ -652,6 +653,16 @@ export function ChatsView(props: {
     },
     [chooseGroupLane],
   );
+  // A message link lands once. The tab keeps no jump, so coming back to it
+  // opens at the newest message.
+  const forgetFocusMessage = useCallback((messageId: string) => {
+    setNav((current) => {
+      if (current.level !== "channel" && current.level !== "thread") return current;
+      if (current.focusMessageId !== messageId) return current;
+      const { focusMessageId: _landed, ...rest } = current;
+      return rest;
+    });
+  }, []);
   // For openChannel and openThread: an agent's chat opened without its agent
   // takes the listed chat (withListedAgent).
   const latestChannels = useRef<readonly ChatChannelRecord[]>([]);
@@ -3928,9 +3939,12 @@ export function ChatsView(props: {
     const jumpKey = `${conversationId}:${focusMessageId}`;
     if (focusedMessageJump.current === jumpKey) return;
     focusedMessageJump.current = jumpKey;
-    const frame = requestAnimationFrame(() => scrollToMessage(focusMessageId));
+    const frame = requestAnimationFrame(() => {
+      scrollToMessage(focusMessageId);
+      forgetFocusMessage(focusMessageId);
+    });
     return () => cancelAnimationFrame(frame);
-  }, [messages, messagesLoading, nav, scrollToMessage]);
+  }, [forgetFocusMessage, messages, messagesLoading, nav, scrollToMessage]);
 
   const beginReply = useCallback((message: ChatMessageRecord) => {
     setReplyTarget({
@@ -4607,7 +4621,11 @@ export function ChatsView(props: {
                 : dispatchAnnouncement(liveRunId !== null, dispatchState?.pendingCount ?? 0)
           }
         />
-        <div className="min-h-0 flex-1 overflow-y-auto">
+        <EndScroller
+          resetKey={nav.thread.id}
+          hold={nav.focusMessageId !== undefined}
+          testId="chats-thread-scroller"
+        >
           <div
             data-testid="chats-thread-column"
             className="mx-auto w-full max-w-[640px] px-3 pb-3 pt-3 sm:px-4"
@@ -4662,7 +4680,7 @@ export function ChatsView(props: {
             className="mx-auto w-full max-w-[640px] px-3 pt-2 sm:px-4"
           />
           <div ref={threadEndRef} />
-        </div>
+        </EndScroller>
         <div className="max-h-[60%] shrink-0 overflow-y-auto">
           <TypingIndicator
             names={presence.typingNames}
@@ -5060,6 +5078,7 @@ export function ChatsView(props: {
             onAgentWaitsForTrust={props.onAgentWaitsForTrust}
             workspacePath={props.workspacePath}
             {...(nav.focusMessageId === undefined ? {} : { focusMessageId: nav.focusMessageId })}
+            onFocusLanded={forgetFocusMessage}
             viewCache={viewCache}
             header={top}
             notice={

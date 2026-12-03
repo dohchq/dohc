@@ -103,6 +103,10 @@ const wakeAgent = (name: string | null) => name ?? "An agent";
 export const chatWords = {
   /** A message written while the server can't be reached, queued on this device. */
   waitingToSend: "Waiting to send",
+  /** The button over the composer while the reader is scrolled up from the newest message. */
+  jumpToLatest: "Jump to latest",
+  /** That button's own word on the desktop. */
+  latest: "Latest",
 
   // The phone's composer and the messages waiting on the phone.
   send: "Send",

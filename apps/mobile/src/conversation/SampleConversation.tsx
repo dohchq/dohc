@@ -25,6 +25,7 @@ import {
   answerWrite,
   decisionOf,
 } from "./decisionAnswers";
+import { JumpToLatest } from "./JumpToLatest";
 import { MessageRow, PostRow } from "./MessageRow";
 import { ComposerBar, RevealAboveComposer, useRevealAboveComposer } from "./revealAboveComposer";
 import { laneRows, streamRows, threadRows } from "./outboxMessages";
@@ -491,6 +492,7 @@ export function SampleConversation() {
               )
             }
           />
+          {feed ? null : <JumpToLatest list={list} above={composerHeight} />}
           {both ? (
             <LaneComposers
               lane={lane}

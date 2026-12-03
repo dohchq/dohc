@@ -608,6 +608,54 @@ describe("ChatsView expand-to-tab", () => {
     ).toBe("true");
   });
 
+  it("forgets a message link once a chat lands on it, so its tab comes back at the newest message", async () => {
+    const planning = channel({ id: "channel-1", name: "planning", type: "chat" });
+    bridgeMock.listChatChannels.mockResolvedValue({ channels: [planning], fileThreads: [] });
+    bridgeMock.listChannelThreads.mockResolvedValue({ threads: [thread()] });
+    bridgeMock.listChatMessages.mockResolvedValue({ messages: [message()] });
+    const onNavChange = vi.fn();
+    renderView(vi.fn(), vi.fn(), {
+      variant: "page",
+      initialNav: {
+        level: "channel",
+        channel: planning,
+        lane: "chat",
+        focusMessageId: "message-1",
+      },
+      editorTabPath: chatTabPath({ kind: "channel", id: planning.id }),
+      onNavChange,
+    });
+    await waitFor(() =>
+      expect(onNavChange).toHaveBeenLastCalledWith({
+        level: "channel",
+        channel: expect.objectContaining({ id: planning.id }),
+        lane: "chat",
+      }),
+    );
+  });
+
+  it("forgets a message link once a post lands on it", async () => {
+    bridgeMock.listChatMessages.mockResolvedValue({ messages: [message()] });
+    const onNavChange = vi.fn();
+    renderView(vi.fn(), vi.fn(), {
+      variant: "page",
+      initialNav: {
+        level: "thread",
+        channel: channel(),
+        thread: thread(),
+        focusMessageId: "message-1",
+      },
+      onNavChange,
+    });
+    await waitFor(() =>
+      expect(onNavChange).toHaveBeenLastCalledWith({
+        level: "thread",
+        channel: expect.objectContaining({ id: "channel-1" }),
+        thread: expect.objectContaining({ id: "thread-1" }),
+      }),
+    );
+  });
+
   it("keeps lanes separate per Group and never leaks chosen lanes across workspaces", async () => {
     const user = userEvent.setup();
     const groupA = channel({ id: "channel-1", name: "alpha", type: "both" });

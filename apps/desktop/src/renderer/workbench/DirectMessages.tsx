@@ -39,6 +39,7 @@ import { chatRowMenuItems } from "./chatRowMenu";
 import { ChatMessageList, type ChatMessageListHandle } from "./chatMessages";
 import { chatOnScreen, showChat, watchChatsOnScreen } from "./chatsOnScreen";
 import { EMPTY_ART } from "./EmptyArt";
+import { JumpToLatest, useScrolledUp } from "./JumpToLatest";
 import { MentionComposer, type MentionComposerHandle } from "./MentionComposer";
 import type { ChatErrorNotice } from "./ChatsView";
 import {
@@ -503,6 +504,10 @@ function ConversationForAccount(props: ConversationProps) {
 
   const listRef = useRef<ChatMessageListHandle | null>(null);
   const newestInView = useNewestInView(listRef, conversationId, shown.status === "ready");
+  const scrolledUp = useScrolledUp(
+    () => listRef.current?.getScrollableNode(),
+    shown.status === "ready" && records.length > 0 ? conversationId : null,
+  );
   const newestSeq = shownSeq ?? 0;
   useEffect(() => {
     if (!conversation || conversation.unread === 0 || !newestInView || newestSeq === 0) return;
@@ -782,6 +787,12 @@ function ConversationForAccount(props: ConversationProps) {
         className={`flex min-h-0 flex-1 flex-col ${props.variant === "page" ? "mx-auto w-full max-w-[720px]" : ""}`}
       >
         {body}
+        {scrolledUp ? (
+          <JumpToLatest
+            testId="chats-dm-scroll-to-end"
+            onJump={() => listRef.current?.scrollToEnd()}
+          />
+        ) : null}
         {footer}
       </div>
     </div>
