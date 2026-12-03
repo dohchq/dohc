@@ -4,6 +4,9 @@ import { parseDatasetRevision, type DatasetRevision } from "@dohc/security-contr
 import { verifyDatasetArtifacts } from "@dohc/security-contract/dataset-artifacts";
 import type { DatasetScope, JournalDb } from "./journal.js";
 import { datasetHistoryUndo } from "./dataset-history-undo.js";
+import { createHash } from "node:crypto";
+import { RECOVERED_AUTOMATION_PREFIX } from "./dataset-automation-claims.js";
+import type { RecoveryRole } from "./recovery-record.js";
 
 const statements = new WeakMap<JournalDb, Map<string, ReturnType<JournalDb["prepare"]>>>();
 export function historyStatement(db: JournalDb, sql: string) {
@@ -32,6 +35,28 @@ export interface DatasetHistoryActor {
   userId?: string;
   appId?: string;
   agentId?: string;
+}
+
+const recoveryRoleNames: Record<RecoveryRole, string> = {
+  owner: "Owner",
+  named: "Member",
+  agent: "Agent",
+  link: "Link holder",
+};
+
+function historyAutomation(automationId: string, depth: number) {
+  if (!automationId.startsWith(RECOVERED_AUTOMATION_PREFIX)) return { automationId, depth };
+  const ref = automationId.slice(RECOVERED_AUTOMATION_PREFIX.length);
+  const label = ref.slice(ref.lastIndexOf("#") + 1).trim();
+  const name =
+    !label || /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}\p{Default_Ignorable_Code_Point}]/u.test(label)
+      ? "Automation"
+      : Array.from(label).slice(0, 48).join("");
+  return {
+    automationId: RECOVERED_AUTOMATION_PREFIX + createHash("sha256").update(ref).digest("hex"),
+    depth,
+    name: `From recovery file · ${name}`,
+  };
 }
 
 /** Called inside an owner-authorized transaction. No input payloads or grants leave this boundary. */
@@ -117,6 +142,20 @@ export function readDatasetHistory(
             Number(row.revision),
             String(row.approved_revision_hash),
           );
+    const actor =
+      row.actor === null
+        ? undefined
+        : (JSON.parse(String(row.actor)) as
+            | DatasetHistoryActor
+            | { kind: "recovered"; role: RecoveryRole });
+    const by =
+      actor?.kind === "recovered"
+        ? {
+            kind:
+              actor.role === "agent" || actor.role === "link" ? actor.role : ("person" as const),
+            name: `${recoveryRoleNames[actor.role]} · From recovery file`,
+          }
+        : undefined;
     entries.push({
       ...(approval
         ? { approvalAgent: parseApprovalAgent(JSON.parse(String(approval.agent_json))) }
@@ -129,18 +168,13 @@ export function readDatasetHistory(
       changesetBytes: Number(row.changeset_bytes),
       attachmentCount: Number(row.attachment_count),
       ...(undo ? { undo } : {}),
-      // The automation that made the change, as the host recorded it at commit.
       ...(row.automation_id === null
         ? {}
         : {
-            automation: {
-              automationId: String(row.automation_id),
-              depth: Number(row.automation_depth),
-            },
+            automation: historyAutomation(String(row.automation_id), Number(row.automation_depth)),
           }),
-      ...(row.actor === null
-        ? {}
-        : { actor: JSON.parse(String(row.actor)) as DatasetHistoryActor }),
+      ...(by ? { by } : {}),
+      ...(actor && actor.kind !== "recovered" ? { actor } : {}),
       ...(row.previous_hash === null
         ? {}
         : {

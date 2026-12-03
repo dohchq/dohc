@@ -16,6 +16,11 @@ import {
 } from "./recovery-import.js";
 import type { RecoveryAttachment } from "./recovery-export.js";
 import { initializeDatasetAttempts, cancelledDatasetAttemptBytes } from "./dataset-attempts.js";
+import {
+  datasetAttributionStorageBytes,
+  initializeDatasetAttribution,
+  RECOVERED_AUTOMATION_PREFIX,
+} from "./dataset-automation-claims.js";
 
 export interface RecoveryImportReceipt {
   transferId: string;
@@ -97,8 +102,11 @@ export function initializeRecoveryImports(db: JournalDb): void {
 export function createRecoveryInstaller<Context>(options: RecoveryInstallOptions<Context>) {
   const { db, journal } = options;
   const tx = <T>(run: () => T): T => sync(() => options.transaction(() => sync(run)));
-  tx(() => initializeDatasetAttempts(db));
-  tx(() => initializeRecoveryImports(db));
+  tx(() => {
+    initializeDatasetAttempts(db);
+    initializeRecoveryImports(db);
+    initializeDatasetAttribution(db);
+  });
   function account(context: Context, scope: DatasetScope, bytes: number, capacityDeltaBytes = 0) {
     if (options.account)
       sync(() => options.account!(context, { ...scope, bytes, capacityDeltaBytes }));
@@ -363,10 +371,30 @@ export function createRecoveryInstaller<Context>(options: RecoveryInstallOptions
           )
             continue;
           authorize();
-          const body = JSON.stringify(item.record);
+          const record = item.record,
+            author = record.author,
+            attribution =
+              author === undefined
+                ? undefined
+                : "role" in author
+                  ? [JSON.stringify({ kind: "recovered", role: author.role })]
+                  : [RECOVERED_AUTOMATION_PREFIX + author.automationId, author.depth],
+            attributionBytes = attribution
+              ? datasetAttributionStorageBytes([
+                  scope.workspaceId,
+                  scope.datasetId,
+                  record.cursor.revision,
+                  ...attribution,
+                ])
+              : 0,
+            body = JSON.stringify({
+              ...record,
+              author: undefined,
+              attribution,
+              attributionBytes: attributionBytes || undefined,
+            });
           let stage: CheckpointStage | undefined,
             blob: Uint8Array | null = null;
-          const record = item.record;
           if (record.kind === "checkpoint")
             stage = await checkpoint(item.blob, record.sha256, "history");
           else {
@@ -404,7 +432,7 @@ export function createRecoveryInstaller<Context>(options: RecoveryInstallOptions
               : Buffer.byteLength(body) * 2 + 2048;
           tx(() => {
             authorize();
-            retain(storageBytes);
+            retain(storageBytes + attributionBytes);
             db.prepare("INSERT INTO dohc_dataset_import_records VALUES(?,?,?,?,?,?,?)").run(
               importId,
               record.cursor.revision,
@@ -559,6 +587,16 @@ export function createRecoveryInstaller<Context>(options: RecoveryInstallOptions
             recordDatasetApprover(db, scope, cp.cursor.approvedRevisionHash, cp.approvedBy);
           db.prepare(
             `INSERT INTO dohc_dataset_events SELECT ?,?,revision,json_extract(body,'$.previousDigest'),json_extract(body,'$.cursor.digest'),json_extract(body,'$.cursor.hostEpoch'),json_extract(body,'$.cursor.approvedRevisionHash'),json_extract(body,'$.proposalId'),json_extract(body,'$.operation'),json_extract(body,'$.callerKey'),json_extract(body,'$.idempotencyKey'),json_extract(body,'$.payloadSha256'),json_extract(body,'$.resultJson'),blob,json_extract(body,'$.changesetSha256'),json_extract(body,'$.attachedFileIds'),json_extract(body,'$.recordedAtMs'),storage_bytes FROM dohc_dataset_import_records WHERE import_id=? AND kind='event'`,
+          ).run(scope.workspaceId, scope.datasetId, importId);
+          db.prepare(
+            `INSERT INTO dohc_dataset_revision_actors
+             SELECT ?,?,revision,json_extract(body,'$.attribution[0]'),json_extract(body,'$.attributionBytes')
+             FROM dohc_dataset_import_records WHERE import_id=? AND kind='event' AND json_array_length(body,'$.attribution')=1`,
+          ).run(scope.workspaceId, scope.datasetId, importId);
+          db.prepare(
+            `INSERT INTO dohc_dataset_automation_revisions
+             SELECT ?,?,revision,json_extract(body,'$.attribution[0]'),json_extract(body,'$.attribution[1]'),json_extract(body,'$.attributionBytes')
+             FROM dohc_dataset_import_records WHERE import_id=? AND kind='event' AND json_array_length(body,'$.attribution')=2`,
           ).run(scope.workspaceId, scope.datasetId, importId);
           db.prepare(
             `INSERT INTO dohc_dataset_receipts SELECT workspace_id,dataset_id,caller_key,idempotency_key,payload_sha256,revision,result_json FROM dohc_dataset_events WHERE workspace_id=? AND dataset_id=?`,

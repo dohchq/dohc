@@ -48,6 +48,7 @@ export function createDatasetRecoveryExport(
         workspaceId: route.workspaceId,
         datasetId: route.datasetId,
         signal,
+        includeAttribution: request.headers.get("x-dohc-recovery-attribution") === "1",
       });
     } catch (error) {
       release();

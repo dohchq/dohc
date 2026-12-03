@@ -9,6 +9,11 @@ import {
   type DatasetPendingAttempt,
 } from "@dohc/security-contract/dataset-attempts";
 import { assertDatasetAttemptsCommitted, initializeDatasetAttempts } from "./dataset-attempts.js";
+import {
+  initializeDatasetAttribution,
+  RECOVERED_AUTOMATION_PREFIX,
+} from "./dataset-automation-claims.js";
+import type { RecoveryAuthor, RecoveryJournalRecord, RecoveryRole } from "./recovery-record.js";
 import { JOURNAL_RECORD_BYTES } from "./journal.js";
 import type {
   DatasetCursor,
@@ -45,6 +50,8 @@ export interface DatasetExportOptions {
   authorize(): void;
   signal?: AbortSignal;
   limits: RecoveryLimits;
+  includeAttribution?: boolean;
+  ownerUserId?: string;
   attachments?: {
     /** Synchronous, in the head-capture transaction. Return immutable bytes associated at or before cursor. */
     capture(cursor: DatasetCursor): RecoveryAttachment[];
@@ -74,7 +81,7 @@ export type DatasetRecoveryRecord =
       attempt: DatasetPendingAttempt;
     }
   | { kind: "cancelled-attempt"; retrySha256: string; reference: string }
-  | JournalExportRecord;
+  | RecoveryJournalRecord;
 
 function sync<T>(run: () => T): T {
   if (run.constructor.name === "AsyncFunction")
@@ -136,6 +143,47 @@ export async function prepareDatasetRecoveryExport(options: DatasetExportOptions
     capture(cursor) {
       initializeDatasetAttempts(db);
       assertDatasetAttemptsCommitted(db, scope);
+      const authors = new Map<number, RecoveryAuthor>();
+      if (options.includeAttribution !== false) {
+        initializeDatasetAttribution(db);
+        const rows = db
+          .prepare(`
+          WITH authors AS (
+            SELECT revision,actor,NULL AS automation_id,NULL AS depth FROM dohc_dataset_revision_actors
+              WHERE workspace_id=$workspaceId AND dataset_id=$datasetId AND revision<=$revision
+            UNION ALL
+            SELECT revision,NULL,automation_id,depth FROM dohc_dataset_automation_revisions
+              WHERE workspace_id=$workspaceId AND dataset_id=$datasetId AND revision<=$revision
+          )
+          SELECT a.* FROM authors a JOIN dohc_dataset_events e ON e.revision=a.revision
+            WHERE e.workspace_id=$workspaceId AND e.dataset_id=$datasetId
+        `)
+          .all({ ...scope, revision: cursor.revision });
+        for (const row of rows) {
+          if (row.automation_id !== null) {
+            const id = String(row.automation_id);
+            authors.set(Number(row.revision), {
+              automationId: id.startsWith(RECOVERED_AUTOMATION_PREFIX)
+                ? id.slice(RECOVERED_AUTOMATION_PREFIX.length)
+                : id,
+              depth: Number(row.depth),
+            });
+          } else if (!authors.has(Number(row.revision))) {
+            const actor = JSON.parse(String(row.actor)) as
+              | { kind: RecoveryRole; userId?: string }
+              | { kind: "recovered"; role: RecoveryRole };
+            const role =
+              actor.kind === "recovered"
+                ? actor.role
+                : actor.kind === "named" &&
+                    actor.userId !== undefined &&
+                    (actor.userId === options.ownerUserId || actor.userId.startsWith("local:"))
+                  ? "owner"
+                  : actor.kind;
+            authors.set(Number(row.revision), { role });
+          }
+        }
+      }
       const attemptSize = db
         .prepare(
           "SELECT COALESCE(SUM(storage_bytes),0) AS bytes,COUNT(*) AS count FROM dohc_dataset_attempts WHERE workspace_id=? AND dataset_id=?",
@@ -226,6 +274,7 @@ export async function prepareDatasetRecoveryExport(options: DatasetExportOptions
         )
         .get(scope.workspaceId, scope.datasetId);
       return {
+        authors,
         mutableMetadataDigest: mutableMetadataDigest(),
         revision,
         revisionJson,
@@ -355,7 +404,9 @@ export async function prepareDatasetRecoveryExport(options: DatasetExportOptions
         if (record.cursor.revision > through) return;
         if (record.kind === "event")
           for (const fileId of record.attachedFileIds) attachedReferences.add(fileId);
-        yield* bytes(encodeDatasetRecoveryRecord(record));
+        const author =
+          record.kind === "event" && pinned.captured.authors.get(record.cursor.revision);
+        yield* bytes(encodeDatasetRecoveryRecord(author ? { ...record, author } : record));
         yield* blob(record);
         previous = record.cursor.revision;
       }

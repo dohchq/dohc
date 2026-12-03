@@ -1646,13 +1646,17 @@ export function createDatasetHost<Context>(options: DatasetHostOptions<Context>)
         return authority;
       },
     }),
-    async exportRecovery(context: Context, raw: DatasetScope & { signal?: AbortSignal }) {
+    async exportRecovery(
+      context: Context,
+      raw: DatasetScope & { signal?: AbortSignal; includeAttribution?: boolean },
+    ) {
       const key = scope(raw),
         recovery = options.recovery;
       if (!recovery) throw new DatasetHostError("invalid", "This host cannot export Collections.");
       if (Boolean(recovery.captureAttachments) !== Boolean(recovery.openAttachment))
         throw new Error("Dataset recovery attachments require capture and read callbacks.");
-      const ownerToken = JSON.stringify(owner(context, key)),
+      const principal = owner(context, key),
+        ownerToken = JSON.stringify(principal),
         authorize = () => {
           if (JSON.stringify(owner(context, key)) !== ownerToken) denied();
         };
@@ -1662,6 +1666,8 @@ export function createDatasetHost<Context>(options: DatasetHostOptions<Context>)
         scope: key,
         directory: await recovery.directory(),
         limits: recovery.limits,
+        includeAttribution: raw.includeAttribution,
+        ownerUserId: principal.person,
         signal: raw.signal,
         authorize,
         attachments:

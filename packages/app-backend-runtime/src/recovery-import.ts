@@ -16,9 +16,12 @@ import {
 } from "./persistent.js";
 import type { DatasetCursor, JournalExportRecord } from "./journal.js";
 import { JOURNAL_RECORD_BYTES } from "./journal.js";
+import { DATASET_AUTOMATION_ATTRIBUTED_REVISIONS } from "./dataset-automation-claims.js";
 import type { StagedDatasetRecovery } from "./recovery.js";
 import {
   parseRecoveryJournalRecord,
+  parseRecoveryHistoryRecord,
+  type RecoveryJournalRecord,
   equalRecoveryCursor,
   recoveryObject,
   recoveryText,
@@ -68,7 +71,7 @@ export async function* readValidatedBlob(blob: RecoveryBlob): AsyncGenerator<Uin
   }
 }
 export interface ValidatedRecoveryJournal {
-  record: JournalExportRecord;
+  record: RecoveryJournalRecord;
   blob: RecoveryBlob;
 }
 export interface RecoveryCatalog {
@@ -262,6 +265,7 @@ async function validateRecovery(
   const maxRecords = recoveryInteger(options.maxRecords ?? 1_000_000, 1),
     maxEvent = recoveryInteger(options.maxEventBytes ?? 16 * CHUNK, 1, 128 * CHUNK);
   let count = 0,
+    authorCounts = { roles: 0, automations: 0 },
     frameCount = 0,
     attemptBytes = 0,
     catalog: RecoveryCatalog | undefined,
@@ -314,10 +318,12 @@ async function validateRecovery(
     if (current) catalog = original;
     else rawMetadata({ kind: "catalog-revision", ...original });
   }
-  async function addJournal(raw: unknown, blob: RecoveryBlob) {
+  async function addJournal(record: RecoveryJournalRecord, blob: RecoveryBlob) {
     authorize();
-    const record = parseRecoveryJournalRecord(raw, maxEvent),
-      c = record.cursor;
+    const c = record.cursor;
+    const authorType = record.author && ("role" in record.author ? "roles" : "automations");
+    if (authorType && ++authorCounts[authorType] > DATASET_AUTOMATION_ATTRIBUTED_REVISIONS)
+      fail("too many retained authors.");
     if (
       ++count > maxRecords ||
       c.workspaceId !== staged.manifest.cursor.workspaceId ||
@@ -393,8 +399,8 @@ async function validateRecovery(
         if (raw?.kind === "event" || raw?.kind === "checkpoint") {
           if (!history && raw.kind !== "event") fail("tail includes a checkpoint.");
           journals = true;
-          const record = parseRecoveryJournalRecord(raw, maxEvent);
-          await addJournal(raw, { path, offset, byteLength: record.byteLength });
+          const record = parseRecoveryHistoryRecord(raw, maxEvent);
+          await addJournal(record, { path, offset, byteLength: record.byteLength });
           offset += record.byteLength;
           continue;
         }
@@ -632,7 +638,7 @@ async function validateRecovery(
     const records = function* (): Iterable<ValidatedRecoveryJournal> {
       for (const row of index.prepare("SELECT * FROM records ORDER BY revision").iterate()) {
         authorize();
-        const record = parseRecoveryJournalRecord(JSON.parse(String(row.metadata)), maxEvent);
+        const record = parseRecoveryHistoryRecord(JSON.parse(String(row.metadata)), maxEvent);
         const blob = Object.freeze({
           path: String(row.path),
           offset: Number(row.offset),

@@ -1318,6 +1318,99 @@ async function memberFixture(dataGrant = true) {
   return { ...f, level, rule, admin, read, listed, collection, app };
 }
 
+it("restores a deleted member's change without claiming their account as its author", async () => {
+  const source = await memberFixture();
+  const edit = await source.invoke(ana, id(7), { id: "x", name: "y" }, undefined, "edit");
+  expect(source.host.history(owner, scope).entries[0]).toMatchObject({
+    revision: edit.revision,
+    actor: { kind: "named", userId: "ana" },
+  });
+  const journal = createDatasetJournal({
+    db: source.storage.db,
+    transaction: (run) => source.storage.tx(run),
+  });
+  const sourceCursor = journal.head(scope, () => {}).cursor;
+  journal.fence({ expected: sourceCursor, authorize() {} });
+  const archive = await source.host.exportRecovery(owner, scope);
+  const legacy = await source.host.exportRecovery(owner, { ...scope, includeAttribution: false });
+  const restore = async (saved: typeof archive) => {
+    const target = await fixture();
+    const initialUsage = workspaceUsageBytes(target.storage, scope.workspaceId);
+    await target.host.importRecovery(owner, {
+      ...scope,
+      transferId: "archived-member",
+      manifestSha256: createHash("sha256")
+        .update(
+          encodeRecoveryManifest(saved.manifest, {
+            maxTotalBytes: target.storage.options.workspaceQuotaBytes,
+          }),
+        )
+        .digest("hex"),
+      sourceCursor,
+      activate: true,
+      stream: saved.stream(),
+    });
+    const datasetUsage = Number(
+      target.storage.db
+        .prepare(
+          "SELECT storage_bytes FROM sync_relay_dataset_usage WHERE workspace_id=? AND dataset_id=?",
+        )
+        .get(scope.workspaceId, scope.datasetId)!.storage_bytes,
+    );
+    return { target, initialUsage, datasetUsage };
+  };
+  try {
+    const key = "archived-member-deletion-key-at-least-32-bytes";
+    initializeAccountDeletion(source.storage, key);
+    const fenced = fenceAccount(source.storage, key, "ana", "ana@dohc.test");
+    purgeAccountRows(source.storage, "ana", "ana@dohc.test", fenced.manifest!);
+    expect(
+      source.storage.db.prepare("SELECT actor FROM dohc_dataset_revision_actors").all(),
+    ).toEqual([]);
+
+    const { target, initialUsage, datasetUsage } = await restore(archive);
+    const [entry] = target.host.history(owner, scope).entries;
+    expect(entry).toMatchObject({
+      revision: edit.revision,
+      by: { kind: "person", name: "Member · From recovery file" },
+    });
+    expect(entry).not.toHaveProperty("actor");
+    const rows = target.storage.db
+      .prepare("SELECT actor,storage_bytes FROM dohc_dataset_revision_actors")
+      .all();
+    const actor = JSON.stringify({ kind: "recovered", role: "named" });
+    const bytes =
+      Buffer.byteLength(
+        JSON.stringify([scope.workspaceId, scope.datasetId, edit.revision, actor]),
+      ) + 256;
+    expect(rows).toEqual([{ actor, storage_bytes: bytes }]);
+    const older = await restore(legacy);
+    expect(older.target.host.history(owner, scope).entries).toEqual([
+      expect.objectContaining({ revision: edit.revision }),
+    ]);
+    expect(older.target.host.history(owner, scope).entries[0]).not.toHaveProperty("by");
+    expect(datasetUsage - older.datasetUsage).toBe(bytes);
+    expect(
+      workspaceUsageBytes(target.storage, scope.workspaceId) -
+        workspaceUsageBytes(older.target.storage, scope.workspaceId),
+    ).toBe(bytes);
+    target.host.archiveDataset(owner, scope);
+    const preview = target.host.deletePreview(owner, scope);
+    await target.host.deleteDataset(owner, {
+      ...scope,
+      expected: preview.cursor,
+      reviewToken: preview.reviewToken,
+      acknowledge: true,
+    });
+    expect(workspaceUsageBytes(target.storage, scope.workspaceId)).toBe(initialUsage);
+    expect(
+      target.storage.db.prepare("SELECT actor FROM dohc_dataset_revision_actors").all(),
+    ).toEqual([]);
+  } finally {
+    await Promise.all([archive.dispose(), legacy.dispose()]);
+  }
+});
+
 const refused = { code: "not_authorized" };
 
 it("hides a Collection in a folder a member can't reach, and every call on it", async () => {

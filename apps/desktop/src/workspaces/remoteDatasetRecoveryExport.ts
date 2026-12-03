@@ -59,6 +59,7 @@ export async function openRemoteDatasetRecoveryExport(input: {
     headers: {
       authorization: `Bearer ${input.credentials.token}`,
       accept: "application/octet-stream",
+      "x-dohc-recovery-attribution": "1",
     },
   });
   let accepted = false;

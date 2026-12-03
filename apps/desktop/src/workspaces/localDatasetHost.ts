@@ -940,7 +940,12 @@ export async function createLocalDatasetHost(options: LocalDatasetHostOptions) {
       transaction,
       assertCurrent,
       exportRecovery: (datasetId, abort) =>
-        host.exportRecovery(owner, { workspaceId, datasetId, signal: abort }),
+        host.exportRecovery(owner, {
+          workspaceId,
+          datasetId,
+          signal: abort,
+          includeAttribution: false,
+        }),
       fenced: () => changed(undefined),
     });
     async function prepare(input: {

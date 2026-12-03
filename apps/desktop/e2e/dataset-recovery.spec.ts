@@ -129,6 +129,7 @@ test("@dataset-recovery owner exports and restores records, files, history, and 
     if (before.kind !== "invoked" || historyBefore.kind !== "history")
       throw Error("Expected saved records and history.");
     expect(historyBefore.entries).toHaveLength(3);
+    expect(historyBefore.entries.map(({ by }) => by?.name)).toEqual(["You", "Agent", "You"]);
 
     // Only the native picker result is supplied by the harness. Export and restore run through the visible controls and production IPC.
     await oldDesktop.app.evaluate(({ dialog }, filePath) => {
@@ -200,6 +201,13 @@ test("@dataset-recovery owner exports and restores records, files, history, and 
     expect(await dataset(restored, historyRequest)).toEqual({
       ...historyBefore,
       headRevision: historyBefore.headRevision + 1,
+      entries: historyBefore.entries.map(({ by, ...entry }) => ({
+        ...entry,
+        by:
+          by?.kind === "agent"
+            ? { kind: "agent", name: "Agent · From recovery file" }
+            : { kind: "person", name: "Owner · From recovery file" },
+      })),
     });
     expect(await dataset(restored, { action: "list", workspaceId })).toEqual(listed);
     const restoredFile = await dataset(restored, { ...pinned, action: "file", fileId });
@@ -220,6 +228,8 @@ test("@dataset-recovery owner exports and restores records, files, history, and 
     await (await collectionCommand(recovered, "History")).click();
     const history = restored.getByRole("dialog", { name: "Collection history", exact: true });
     const latest = history.locator("details").first();
+    await expect(latest.getByText("Owner · From recovery file", { exact: true })).toBeVisible();
+    await expect(history.getByText("Agent · From recovery file", { exact: true })).toBeVisible();
     await latest.locator(":scope > summary").click();
     await expect(latest.getByText('"Before owner edit"', { exact: true })).toBeVisible();
     await restored.screenshot({ path: test.info().outputPath("restored-history.png") });

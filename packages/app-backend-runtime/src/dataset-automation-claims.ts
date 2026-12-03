@@ -212,6 +212,20 @@ export interface DatasetAutomationFailure {
 
 const digest = (value: unknown) => createHash("sha256").update(JSON.stringify(value)).digest("hex");
 const bytes = (value: unknown) => Buffer.byteLength(JSON.stringify(value));
+export const datasetAttributionStorageBytes = (row: Array<string | number>) =>
+  bytes(row) + ROW_BYTES;
+export const RECOVERED_AUTOMATION_PREFIX = "recovery-file:";
+
+export function initializeDatasetAttribution(db: JournalDb) {
+  db.exec(`CREATE TABLE IF NOT EXISTS dohc_dataset_automation_revisions(
+      workspace_id TEXT NOT NULL,dataset_id TEXT NOT NULL,revision INTEGER NOT NULL,automation_id TEXT NOT NULL,depth INTEGER NOT NULL,
+      storage_bytes INTEGER NOT NULL CHECK(storage_bytes>0),
+      PRIMARY KEY(workspace_id,dataset_id,revision)) STRICT;
+    CREATE TABLE IF NOT EXISTS dohc_dataset_revision_actors(
+      workspace_id TEXT NOT NULL,dataset_id TEXT NOT NULL,revision INTEGER NOT NULL,actor TEXT NOT NULL,
+      storage_bytes INTEGER NOT NULL CHECK(storage_bytes>0),
+      PRIMARY KEY(workspace_id,dataset_id,revision)) STRICT;`);
+}
 const KINDS: readonly DatasetChangeKind[] = ["added", "changed", "removed"];
 const COLUMNS =
   "claim_id,workspace_id,dataset_id,automation_id,host_epoch,revision,fact,actor,depth,state,attempts,run,error,created_at_ms,updated_at_ms";
@@ -490,6 +504,7 @@ export function createDatasetAutomationClaims(options: {
           found.recordId === fact.recordId,
       );
   tx(() => {
+    initializeDatasetAttribution(db);
     db.exec(`CREATE TABLE IF NOT EXISTS dohc_dataset_automation_subscriptions(
       workspace_id TEXT NOT NULL,dataset_id TEXT NOT NULL,automation_id TEXT NOT NULL,table_id TEXT NOT NULL,
       kinds TEXT NOT NULL,field_ids TEXT,definition_hash TEXT NOT NULL,
@@ -510,14 +525,6 @@ export function createDatasetAutomationClaims(options: {
       workspace_id TEXT NOT NULL,dataset_id TEXT NOT NULL,host_epoch TEXT NOT NULL,automation_id TEXT NOT NULL,
       generation INTEGER NOT NULL CHECK(generation>0),storage_bytes INTEGER NOT NULL CHECK(storage_bytes>0),
       PRIMARY KEY(workspace_id,dataset_id,host_epoch,automation_id)) STRICT;
-    CREATE TABLE IF NOT EXISTS dohc_dataset_automation_revisions(
-      workspace_id TEXT NOT NULL,dataset_id TEXT NOT NULL,revision INTEGER NOT NULL,automation_id TEXT NOT NULL,depth INTEGER NOT NULL,
-      storage_bytes INTEGER NOT NULL CHECK(storage_bytes>0),
-      PRIMARY KEY(workspace_id,dataset_id,revision)) STRICT;
-    CREATE TABLE IF NOT EXISTS dohc_dataset_revision_actors(
-      workspace_id TEXT NOT NULL,dataset_id TEXT NOT NULL,revision INTEGER NOT NULL,actor TEXT NOT NULL,
-      storage_bytes INTEGER NOT NULL CHECK(storage_bytes>0),
-      PRIMARY KEY(workspace_id,dataset_id,revision)) STRICT;
     CREATE TABLE IF NOT EXISTS dohc_dataset_automation_presses(
       workspace_id TEXT NOT NULL,press_id TEXT NOT NULL,dataset_id TEXT NOT NULL,claim_id TEXT NOT NULL,request TEXT NOT NULL,
       pressed_at_ms INTEGER NOT NULL,storage_bytes INTEGER NOT NULL CHECK(storage_bytes>0),
@@ -566,7 +573,7 @@ export function createDatasetAutomationClaims(options: {
       let failed = false;
       const attribute = (table: string, ...values: Array<string | number>) => {
         const row = [cursor.workspaceId, cursor.datasetId, cursor.revision, ...values],
-          storageBytes = bytes(row) + ROW_BYTES;
+          storageBytes = datasetAttributionStorageBytes(row);
         db.prepare(`INSERT INTO ${table} VALUES(${"?,".repeat(row.length)}?)`).run(
           ...row,
           storageBytes,
