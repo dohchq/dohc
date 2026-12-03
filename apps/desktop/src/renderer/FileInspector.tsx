@@ -289,8 +289,6 @@ type FileInspectorProps = {
   // target this stays in the rich editor and lands on the rendered heading.
   headingTarget?: HeadingTarget;
   onScrollConsumed?: (nonce: number) => void;
-  // Explorer's Set icon…: show the page header's icon picker once, then
-  // report it consumed.
   iconRequest?: number | undefined;
   onIconRequestConsumed?: (nonce: number) => void;
   // Editor save-state seam for the tab strip's dirty indicator. Editable

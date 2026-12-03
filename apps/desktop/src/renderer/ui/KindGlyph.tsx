@@ -122,7 +122,6 @@ export function isObjectKind(kind: string): kind is ObjectKind {
   return Object.hasOwn(OBJECT_GLYPHS, kind);
 }
 
-// An app's or Collection's icon stands in for its kind glyph, as a page's does.
 export function ObjectGlyph(props: {
   kind: ObjectKind;
   icon?: string | undefined;

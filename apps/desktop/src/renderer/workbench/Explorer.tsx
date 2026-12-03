@@ -184,8 +184,6 @@ export interface ExplorerProps {
   revealPaths?: readonly string[] | null;
   onRevealed?: () => void;
   onOpenFile: (path: string) => void;
-  // Opens a page with its header's icon picker showing; without it, Set
-  // icon… opens the page.
   onSetPageIcon?: (path: string) => void;
   onActivateTab: (groupId: string, path: string) => void;
   onCloseTab: (groupId: string, path: string) => void;
@@ -201,7 +199,6 @@ export interface ExplorerProps {
   // Folders main recognizes as apps. Their rows draw the app glyph; a row
   // still opens and expands as any folder's does.
   appFolders?: ReadonlySet<string>;
-  // App and Collection folders' icons, drawn in place of their glyphs.
   folderIcons?: ReadonlyMap<string, string>;
   // Folders whose dataset.json names no Collection on this computer, as a
   // deleted one leaves. Home shows their files.
@@ -501,7 +498,6 @@ export const TreeRow = memo(function TreeRow(props: {
   // clicking.
   collection: boolean;
   app: boolean;
-  // An app's or Collection's icon.
   objectIcon?: string | undefined;
   // In the selection, for aria-selected.
   selected: boolean;
@@ -716,7 +712,6 @@ type OpenMenu = {
   at: { x: number; y: number };
   keyboard: boolean;
   entries: ExplorerMenuEntry[];
-  // What had focus when the menu opened: a Files or Home row.
   origin: HTMLElement | null;
 };
 
@@ -2122,7 +2117,6 @@ export const Explorer = memo(function Explorer(props: ExplorerProps) {
           break;
         case "set-icon":
           if (!path) break;
-          // A page sets its icon in its own header; an app in a picker here.
           if (kind === "file") (props.onSetPageIcon ?? onOpenFile)(path);
           else setIconPicker({ workspaceId, path, at, origin });
           break;

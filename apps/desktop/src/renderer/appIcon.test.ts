@@ -17,6 +17,7 @@ function stored(text: string) {
 
 describe("writeAppIcon", () => {
   it("creates dohc.json when the listing has none", async () => {
+    stored('{\n  "icon": "🌱"\n}\n');
     await writeAppIcon({ workspaceId: "w", root: "trip", icon: "🌱", listed: false });
     expect(backend.createWorkspaceFile).toHaveBeenCalledWith({
       workspaceId: "w",
@@ -24,7 +25,18 @@ describe("writeAppIcon", () => {
       initialText: '{\n  "icon": "🌱"\n}\n',
       exclusive: true,
     });
-    expect(backend.readWorkspaceText).not.toHaveBeenCalled();
+    expect(backend.writeWorkspaceText).not.toHaveBeenCalled();
+  });
+
+  it("adds the icon to a dohc.json a shared folder's create kept", async () => {
+    stored('{"title":"Trip"}');
+    await writeAppIcon({ workspaceId: "w", root: "trip", icon: "🌱", listed: false });
+    expect(backend.writeWorkspaceText).toHaveBeenCalledWith({
+      workspaceId: "w",
+      relativePath: "trip/dohc.json",
+      text: '{\n  "title": "Trip",\n  "icon": "🌱"\n}\n',
+      expectedContentHash: "h1",
+    });
   });
 
   it("changes a dohc.json the listing had not caught up with in place", async () => {

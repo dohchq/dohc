@@ -187,8 +187,6 @@ export type PageIdentityProps = (
   autoFocus?: boolean;
   // The note's file, which a refused title or icon offers to open externally.
   file?: OpenExternallyTarget;
-  // Explorer's Set icon… opened this page: show the picker once, then report
-  // the request consumed.
   iconRequest?: number | undefined;
   onIconRequestConsumed?: ((nonce: number) => void) | undefined;
 };
@@ -395,8 +393,6 @@ export function PageIdentity(props: PageIdentityProps) {
   const iconTriggerRef = useRef<HTMLButtonElement | null>(null);
   const closePicker = useCallback(() => setPickerOpen(false), []);
 
-  // Explorer's Set icon… opened this page and asks for its picker. A page
-  // dohc can't rewrite says so instead.
   const { iconRequest, onIconRequestConsumed } = props;
   useEffect(() => {
     if (iconRequest === undefined || opening) return;

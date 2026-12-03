@@ -201,7 +201,7 @@ Typed in source.
     expect(bridge.openEngineYDocSession).toHaveBeenCalledTimes(1);
   }, 30_000);
 
-  it("leaves editable source for Explorer's Set icon… and shows the header's picker", async () => {
+  it("leaves editable source for its read view, not the rich editor, to show the header's picker for Explorer's Set icon…", async () => {
     const clear = `# Notes
 
 ${FILLER}
@@ -226,8 +226,6 @@ ${FILLER}
     );
     await waitFor(() => expect(screen.getByTestId("page-icon-picker")).toBeTruthy());
     expect(consumed).toHaveBeenCalledExactlyOnceWith(3);
-    // The note leaves for the read view it opened in, never the rich editor,
-    // which would rewrite parts of it that nothing checked.
     expect(screen.queryByTestId("markdown-editor")).toBeNull();
   }, 30_000);
 

@@ -336,7 +336,6 @@ export function MarkdownView(props: {
   // A pending search-result jump for this path.
   scrollTarget?: ScrollTarget;
   headingTarget?: HeadingTarget;
-  // Explorer's Set icon…: the header shows its icon picker once.
   iconRequest?: number | undefined;
   onIconRequestConsumed?: ((nonce: number) => void) | undefined;
   onOpenPath?: (path: string, headingTarget?: HeadingTarget) => void;
@@ -1787,10 +1786,6 @@ export function MarkdownView(props: {
   toggleSourceViewRef.current = toggleSourceView;
   const leaveEditableSourceRef = useRef(leaveEditableSource);
   leaveEditableSourceRef.current = leaveEditableSource;
-  // The picker opens in the page header, so Source gives way to the page
-  // first, the way its button leaves it; the header takes the request only
-  // once it is shown. A large note goes back to the read view it opened in:
-  // the rich editor would rewrite parts of it that nothing checked.
   const sourceShown = engineMode ? showSource : surfaceMode === "source";
   const iconRequest = sourceShown ? undefined : props.iconRequest;
   const sourceShownRef = useRef(sourceShown);

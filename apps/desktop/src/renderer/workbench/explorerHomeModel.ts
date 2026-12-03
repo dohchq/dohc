@@ -224,7 +224,6 @@ export type HomeLookup = {
   files: ReadonlyMap<string, WorkspaceFileEntry>;
   folders: ReadonlySet<string>;
   collectionFolders: ReadonlySet<string>;
-  // App folders and their titles and icons, once the apps are read.
   apps: ReadonlyMap<string, Pick<SitePackageInfo, "title" | "icon">>;
   dataCollections: readonly DataCollection[];
 };

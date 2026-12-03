@@ -1,15 +1,9 @@
 import { bridge } from "./bridge";
 
-// An app keeps its icon as `icon` in its folder's dohc.json, beside its
-// title. That file is outside the app's approval unless the app lists it as a
-// publication input. A missing file is created; an existing one keeps its
-// other settings.
 export async function writeAppIcon(options: {
   workspaceId: string;
   root: string;
   icon: string | undefined;
-  // Whether the Explorer listing shows a dohc.json. A failed read doesn't
-  // say whether the file is missing, so the listing picks the first try.
   listed: boolean;
 }): Promise<void> {
   const { workspaceId, icon } = options;
@@ -24,16 +18,13 @@ export async function writeAppIcon(options: {
         initialText: `${JSON.stringify({ icon }, null, 2)}\n`,
         exclusive: true,
       });
-      return;
     } catch (error) {
-      // The listing may have lagged a new file: change it in place below.
       createError = error;
     }
   }
   const read = await bridge()
     .readWorkspaceText({ workspaceId, relativePath })
     .catch((error: unknown) => {
-      // No file to change either: the create's failure says why.
       throw createError ?? error;
     });
   if (read.truncated)
@@ -60,6 +51,8 @@ export async function writeAppIcon(options: {
     throw new Error(
       "dohc.json has a number dohc can't rewrite exactly. Add the icon to the file by hand.",
     );
+  const saved = icon === undefined ? !("icon" in config) : "icon" in config && config.icon === icon;
+  if (saved) return;
   const next: Record<string, unknown> = { ...config };
   if (icon === undefined) delete next.icon;
   else next.icon = icon;

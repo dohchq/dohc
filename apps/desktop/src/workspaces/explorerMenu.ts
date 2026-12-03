@@ -37,7 +37,6 @@ export interface ExplorerMenuScope {
   shareView: ShareViewWriteScope | null;
   // A joined workspace's role, as the relay last named it to main.
   memberRole?: "admin" | "member";
-  // The row is a page or an app, which keeps an icon.
   iconable?: boolean;
 }
 

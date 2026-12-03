@@ -2183,9 +2183,6 @@ function WorkspaceShell(props: {
     path: string;
     target: HeadingTarget;
   } | null>(null);
-  // Explorer's Set icon… on a page is one open command, like a heading jump:
-  // the page in that group shows its header's icon picker and clears this,
-  // and any other open in the group retires it.
   const [iconRequest, setIconRequest] = useState<{
     workspaceId: string;
     groupId: string;
@@ -3022,7 +3019,6 @@ function WorkspaceShell(props: {
       for (const app of listed.apps) folders.add(app.root);
     return folders;
   }, [folderApps, workspaceApps.state, workspaceId]);
-  // Each app folder's icon, from its dohc.json.
   const folderIcons = useMemo(() => {
     const icons = new Map<string, string>();
     const listed = workspaceApps.state;

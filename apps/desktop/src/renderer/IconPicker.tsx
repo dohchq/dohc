@@ -125,9 +125,6 @@ const EMOJI_CHOICES = [
   "⏰",
 ] as const;
 
-// The emoji picker a page's icon and Explorer's Set icon… open. It closes on
-// Escape or a press outside it, and gives focus back to `returnFocus`, or to
-// whatever had focus before it opened.
 export function IconPicker(props: {
   icon: string | undefined;
   onChoose: (icon: string) => void;
@@ -175,8 +172,6 @@ export function IconPicker(props: {
   }, [onClose]);
 
   const iconChoices = useMemo(() => searchIconChoices(emojiInput), [emojiInput]);
-  // Explorer reads an icon only up to this length, so a longer one would be
-  // saved and never shown.
   const choose = (next: string) => {
     const trimmed = next.trim();
     if (trimmed && trimmed.length <= ICON_MAX_LENGTH) props.onChoose(trimmed);

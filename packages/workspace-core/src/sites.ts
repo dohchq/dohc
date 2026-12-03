@@ -72,7 +72,6 @@ export interface WorkspaceSite {
   configuredBuildOutput?: string;
   buildOutputs: string[];
   configPath?: string;
-  // The app's emoji, from dohc.json `icon`.
   icon?: string;
   diagnostics: SiteDiagnostic[];
 }
@@ -159,7 +158,6 @@ export const BUILD_OUTPUT_DIRS = ["dist", "build", "out"];
 // — a title over this length must never reach discoverSites' output, or the
 // whole listSites response fails to parse over one site's config value.
 const SITE_TITLE_MAX_LENGTH = 200;
-// The same bound as a page's frontmatter icon.
 const SITE_ICON_MAX_LENGTH = 64;
 
 // Framework/package signals are intentionally limited to mainstream web stacks
