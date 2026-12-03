@@ -8,6 +8,7 @@ const slash = (path) => path.replaceAll("\\", "/");
 const fileId = (path) => slash(relative(repoRoot, path));
 export const JS_SHARDS = 16;
 export const JS_NATIVE_READY_SECONDS = 100;
+const lintTaskId = "repository:pnpm lint";
 const splitNativeFile = "services/share-web/src/selfHostedLiveNative.integration.ts";
 export const BROWSER_TEST_FILES = new Set(["examples/hex-tactics/hex-tactics.test.mts"]);
 export const SELF_HOST_BROWSER_FILES = new Set([
@@ -75,7 +76,7 @@ export function javascriptGroups(tasks) {
     ...tasks
       .filter((task) => task.kind !== "vitest")
       .map((task) => {
-        const lint = task.id === "repository:pnpm lint";
+        const lint = task.id === lintTaskId;
         const browser = task.kind === "desktop" || task.kind === "accounts";
         return {
           id: task.id,
@@ -170,11 +171,13 @@ export function partitionJavascript(groups, count = JS_SHARDS) {
   // The simulator never finishes with a NaN weight, so every worker would hang until timeout.
   if (groups.some((group) => !Number.isFinite(group.weight) || group.weight < 0))
     throw new Error("Verification task weights must be finite, non-negative numbers.");
-  const shards = Array.from({ length: count }, () => []);
+  const lint = count > 1 ? groups.find((group) => group.id === lintTaskId) : undefined;
+  const shards = Array.from({ length: lint ? count - 1 : count }, () => []);
   const finishes = shards.map(() => 0);
-  for (const group of groups.toSorted((a, b) => b.weight - a.weight || a.id.localeCompare(b.id))) {
+  const shared = groups.filter((group) => group !== lint);
+  for (const group of shared.sort((a, b) => b.weight - a.weight || a.id.localeCompare(b.id))) {
     let best;
-    for (let index = 0; index < count; index++) {
+    for (let index = 0; index < shards.length; index++) {
       const finish = simulateJavascript([...shards[index], group]).seconds;
       const latest = Math.max(finish, ...finishes.filter((_, other) => other !== index));
       if (!best || latest < best.latest || (latest === best.latest && finish < best.finish))
@@ -183,7 +186,7 @@ export function partitionJavascript(groups, count = JS_SHARDS) {
     shards[best.index].push(group);
     finishes[best.index] = best.finish;
   }
-  return shards;
+  return lint ? [...shards, [lint]] : shards;
 }
 
 export function assertTaskCoverage(expected, records) {

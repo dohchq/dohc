@@ -208,6 +208,14 @@ test("package typechecks and native proofs stay complete when changed files sele
   );
   const split = native.get("services/share-web/src/selfHostedLiveNative.integration.ts") ?? [];
   assert.ok(split.length > 1);
+  const shards = partitionJavascript(javascriptGroups(tasks));
+  const lintShard = shards.find((shard) =>
+    shard.some((group) => group.id === "repository:pnpm lint"),
+  );
+  assert.deepEqual(
+    lintShard.map((group) => group.id),
+    ["repository:pnpm lint"],
+  );
   for (const task of split) assert.equal(task.id, `self-host-native:${task.name}`);
   for (const file of [
     "services/share-web/src/namedRecipientAuthenticatedNative.integration.ts",
@@ -496,6 +504,38 @@ test("partitioning spreads desktop browser groups, projection tests, lint, and d
       verdict: "PASS",
       completed: shard.flatMap((group) => group.tasks.map((task) => task.id)),
     })),
+  );
+});
+
+test("the full matrix reserves a worker just for lint and assigns every other group once", () => {
+  const lint = { id: "repository:pnpm lint", weight: 90, slots: 3 };
+  const groups = [
+    lint,
+    ...Array.from({ length: JS_SHARDS * 2 }, (_, index) => ({
+      id: `group-${index}`,
+      pkg: index % 2 ? "@dohc/desktop" : "@dohc/share-web",
+      kind: "vitest",
+      resource: index % 2 ? null : "postgres",
+      native: index % 2 === 0,
+      weight: 80,
+    })),
+  ];
+  const shards = partitionJavascript(groups);
+  assert.equal(shards.length, JS_SHARDS);
+  assert.deepEqual(
+    shards.find((shard) => shard.includes(lint)),
+    [lint],
+  );
+  assert.deepEqual(
+    shards
+      .flat()
+      .map((group) => group.id)
+      .sort(),
+    groups.map((group) => group.id).sort(),
+  );
+  assert.deepEqual(
+    partitionJavascript(groups, 1)[0],
+    groups.toSorted((a, b) => b.weight - a.weight || a.id.localeCompare(b.id)),
   );
 });
 
