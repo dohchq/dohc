@@ -14,6 +14,7 @@ import {
 } from "react";
 import { useAccount, useSignIn } from "../account/AccountProvider";
 import { blockedBy, type OutboxRecord } from "../conversation/conversationWrites";
+import { createPollDraftStore, PollDrafts } from "../conversation/pollDrafts";
 import { useLocalActions, useOutboxState } from "../conversation/useOutbox";
 import { demoMode } from "../demo";
 import { sampleBuild } from "../sampleBuild";
@@ -134,7 +135,12 @@ function SampleNoticesState({ children }: { children: ReactNode }) {
     }),
     [notices, local],
   );
-  return <State value={value}>{children}</State>;
+  const [pollDrafts] = useState(() => createPollDraftStore());
+  return (
+    <PollDrafts value={pollDrafts}>
+      <State value={value}>{children}</State>
+    </PollDrafts>
+  );
 }
 
 const always = { isCurrent: () => true };
@@ -642,7 +648,12 @@ function ServerNoticesState({ children }: { children: ReactNode }) {
     }),
     [notices, relay.known, local.add, dismiss, setRead, markAllRead, refresh, see],
   );
-  return <State value={value}>{children}</State>;
+  const pollDrafts = useMemo(() => createPollDraftStore(), [signIn]);
+  return (
+    <PollDrafts value={pollDrafts}>
+      <State value={value}>{children}</State>
+    </PollDrafts>
+  );
 }
 
 /**

@@ -211,6 +211,45 @@ describe("answering a Notice's question in its row", () => {
     });
   });
 
+  it("places a poll's free-form answer and Decline beside the poll without chosenOption and closes the row", async () => {
+    const poll = question({ options: ["17:52", "19:52"], parentMessageId: "p0" });
+    const freeForm = harness(
+      readOf([question({ id: "p0", needsDecision: false, decisionState: null }), poll]),
+    );
+    freeForm.editor.open("relay:n1");
+    expect(await freeForm.editor.submit(visitOf(freeForm.editor), "21:07 by coach")).toEqual({
+      kind: "kept",
+    });
+    expect(freeForm.box.enqueued[0]?.write).toEqual({
+      operation: "reply",
+      args: {
+        threadId: "t1",
+        body: "21:07 by coach",
+        parentMessageId: "p0",
+        resolves: { messageId: "q1" },
+      },
+    });
+    expect(freeForm.editor.state()).toBeNull();
+
+    const declined = harness(
+      readOf([question({ id: "p0", needsDecision: false, decisionState: null }), poll]),
+    );
+    declined.editor.open("relay:n1");
+    expect(await declined.editor.submit(visitOf(declined.editor), "Declined.")).toEqual({
+      kind: "kept",
+    });
+    expect(declined.box.enqueued[0]?.write).toEqual({
+      operation: "reply",
+      args: {
+        threadId: "t1",
+        body: "Declined.",
+        parentMessageId: "p0",
+        resolves: { messageId: "q1" },
+      },
+    });
+    expect(declined.editor.state()).toBeNull();
+  });
+
   it("refuses a choice the poll doesn't offer", async () => {
     const { editor, box } = harness(readOf([question({ options: ["17:52"] })]));
     editor.open("relay:n1");

@@ -410,7 +410,12 @@ describe("ChatLane", () => {
       });
     const notices = () => onError.mock.calls.filter(([said]) => said === words);
     render(lane());
-    fireEvent.click(await screen.findByRole("button", { name: "Monday" }));
+    const sendButton = (await screen.findByTestId("chats-lane-poll-send")) as HTMLButtonElement;
+    expect(sendButton.disabled).toBe(true);
+    fireEvent.click(screen.getByRole("button", { name: "Monday" }));
+    expect(bridgeMock.sendChatMessage).not.toHaveBeenCalled();
+    expect(sendButton.disabled).toBe(false);
+    fireEvent.click(sendButton);
     await waitFor(() => expect(notices()).toHaveLength(1));
     expect(notices()[0]?.[1]).toBe("Error: Your server session changed. Try again.");
     expect(notices()[0]?.[2], "Try again on the choice's toast").toEqual(expect.any(Function));
@@ -1342,10 +1347,23 @@ describe("ChatLane", () => {
       };
       bridgeMock.listChatMessages.mockResolvedValue({ messages: [q] });
       bridgeMock.listChatThreadDecisions.mockResolvedValue({ decisions: [decision] });
-      bridgeMock.sendChatMessage.mockRejectedValueOnce(new Error("Offline")).mockResolvedValueOnce({
-        message: message({ id: "ans", body: "Wednesday works better", createdAtMs: 20 }),
-        resolved: [{ ...decision, state: "resolved", resolvedByMessageId: "ans" }],
+      const freeFormMsg = message({
+        id: "ans",
+        body: "Wednesday works better",
+        createdAtMs: 20,
       });
+      const freeFormResolved = {
+        ...decision,
+        state: "resolved" as const,
+        resolvedByMessageId: "ans",
+      };
+      bridgeMock.sendChatMessage
+        .mockRejectedValueOnce(new Error("Offline"))
+        .mockImplementationOnce(async () => {
+          bridgeMock.listChatMessages.mockResolvedValue({ messages: [q, freeFormMsg] });
+          bridgeMock.listChatThreadDecisions.mockResolvedValue({ decisions: [freeFormResolved] });
+          return { message: freeFormMsg, resolved: [freeFormResolved] };
+        });
 
       const view = render(lane("agent-dm", "workspace-a", "agent"));
       expect(screen.queryByTestId("chats-lane-multi-poll")).toBeNull();
@@ -1353,13 +1371,13 @@ describe("ChatLane", () => {
       fireEvent.change(screen.getByTestId("chats-lane-poll-other-input"), {
         target: { value: "Wednesday works better" },
       });
-      fireEvent.click(screen.getByTestId("chats-lane-poll-other-send"));
+      fireEvent.click(screen.getByTestId("chats-lane-poll-send"));
       await waitFor(() => expect(onError).toHaveBeenCalledOnce());
       expect((screen.getByTestId("chats-lane-poll-other-input") as HTMLTextAreaElement).value).toBe(
         "Wednesday works better",
       );
 
-      fireEvent.click(screen.getByTestId("chats-lane-poll-other-send"));
+      fireEvent.click(screen.getByTestId("chats-lane-poll-send"));
       await waitFor(() =>
         expect(bridgeMock.sendChatMessage).toHaveBeenLastCalledWith({
           workspaceId: "workspace-a",
@@ -1368,6 +1386,10 @@ describe("ChatLane", () => {
           resolves: [{ messageId: "q1" }],
         }),
       );
+      expect((await screen.findByTestId("chats-lane-decision-resolved")).textContent).toBe(
+        "Answered",
+      );
+      expect(await screen.findByText("Wednesday works better")).toBeTruthy();
 
       view.unmount();
       bridgeMock.sendChatMessage.mockClear();
@@ -1419,6 +1441,96 @@ describe("ChatLane", () => {
       expect(
         (within(dock).getByTestId("chats-lane-multi-poll-note") as HTMLTextAreaElement).value,
       ).toBe("Only accounts and budgets");
+    });
+
+    it("stages a single-poll preset until Send answer, supports deselect/cancel, and carries it into the dock", async () => {
+      const { messages, decisions } = threePolls();
+      bridgeMock.listChatMessages.mockResolvedValue({ messages: [messages[0]!] });
+      bridgeMock.listChatThreadDecisions.mockResolvedValue({ decisions: [decisions[0]!] });
+
+      render(lane("agent-dm", "workspace-a", "agent"));
+      const options = await screen.findAllByTestId("chats-lane-poll-option");
+      const send = screen.getByTestId("chats-lane-poll-send") as HTMLButtonElement;
+      expect(send.disabled).toBe(true);
+
+      fireEvent.click(options[1]!);
+      expect(options[1]!.dataset.chosen).toBe("true");
+      expect(send.disabled).toBe(false);
+      expect(bridgeMock.sendChatMessage).not.toHaveBeenCalled();
+
+      // Clicking the picked choice again deselects it.
+      fireEvent.click(options[1]!);
+      expect(options[1]!.dataset.chosen).toBe("false");
+      expect(send.disabled).toBe(true);
+
+      // Cancel clears a staged pick.
+      fireEvent.click(options[0]!);
+      expect(options[0]!.dataset.chosen).toBe("true");
+      fireEvent.click(screen.getByTestId("chats-lane-poll-cancel"));
+      expect(options[0]!.dataset.chosen).toBe("false");
+      expect(send.disabled).toBe(true);
+
+      // A staged preset carries into the multi-poll dock when a second poll arrives.
+      fireEvent.click(options[1]!);
+      bridgeMock.getChatThreadRevision.mockResolvedValue({ revision: 2 });
+      bridgeMock.listChatMessages.mockResolvedValue({ messages: messages.slice(0, 2) });
+      bridgeMock.listChatThreadDecisions.mockResolvedValue({ decisions: decisions.slice(0, 2) });
+      await act(async () => activity({ workspaceId: "workspace-a" }));
+
+      const dock = await screen.findByTestId("chats-lane-multi-poll");
+      expect(within(dock).getAllByTestId("chats-lane-multi-poll-option")[1]!.dataset.chosen).toBe(
+        "true",
+      );
+      expect(bridgeMock.sendChatMessage).not.toHaveBeenCalled();
+    });
+
+    it("does not echo a multi-poll batch reply as an individual poll's custom answer, while still showing batch Decline", async () => {
+      const { messages, decisions } = threePolls();
+      const batchReply = message({
+        id: "batch-ans",
+        body: "1. Monthly\n2. Only accounts and budgets",
+        createdAtMs: 50,
+      });
+      bridgeMock.listChatMessages.mockResolvedValue({
+        messages: [messages[0]!, messages[1]!, batchReply],
+      });
+      bridgeMock.listChatThreadDecisions.mockResolvedValue({
+        decisions: [
+          {
+            ...decisions[0]!,
+            state: "resolved",
+            chosenOption: "Monthly",
+            resolvedByMessageId: "batch-ans",
+          },
+          { ...decisions[1]!, state: "resolved", resolvedByMessageId: "batch-ans" },
+        ],
+      });
+
+      const view = render(lane("agent-dm", "workspace-a", "agent"));
+      await waitFor(() =>
+        expect(screen.getAllByTestId("chats-lane-decision-resolved")).toHaveLength(2),
+      );
+      expect(screen.queryByTestId("chats-lane-poll-other-answer")).toBeNull();
+      view.unmount();
+
+      const declineReply = message({ id: "batch-decline", body: "Declined.", createdAtMs: 51 });
+      bridgeMock.listChatMessages.mockResolvedValue({
+        messages: [messages[0]!, messages[1]!, declineReply],
+      });
+      bridgeMock.listChatThreadDecisions.mockResolvedValue({
+        decisions: [
+          { ...decisions[0]!, state: "resolved", resolvedByMessageId: "batch-decline" },
+          { ...decisions[1]!, state: "resolved", resolvedByMessageId: "batch-decline" },
+        ],
+      });
+
+      render(lane("agent-dm", "workspace-a", "agent"));
+      await waitFor(() =>
+        expect(
+          screen.getAllByTestId("chats-lane-decision-resolved").map((node) => node.textContent),
+        ).toEqual(["Declined", "Declined"]),
+      );
+      expect(screen.queryByTestId("chats-lane-poll-other-answer")).toBeNull();
     });
   });
 });

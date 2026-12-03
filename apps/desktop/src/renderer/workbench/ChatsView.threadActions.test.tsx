@@ -185,14 +185,19 @@ describe("ChatsView decisions", () => {
         screen.getByRole("button", { name: "Monday", description: "After the release check" }),
       ).toBe(options[1]);
       expect(screen.queryByTestId("chats-message-decision-resolve")).toBeNull();
+      const sendButton = screen.getByTestId("chats-message-poll-send") as HTMLButtonElement;
+      expect(sendButton.disabled).toBe(true);
       if (pick === "click") {
         await user.click(options[1]!);
       } else {
         options[0]!.focus();
         await user.keyboard("2");
       }
-      expect(screen.getByTestId("chats-resolving-mode").textContent).toContain("Monday");
-      await user.click(screen.getByTestId("chats-send"));
+      expect(options[1]!.dataset.chosen).toBe("true");
+      expect(screen.queryByTestId("chats-resolving-mode")).toBeNull();
+      expect(bridgeMock.sendChatMessage).not.toHaveBeenCalled();
+      expect(sendButton.disabled).toBe(false);
+      await user.click(sendButton);
 
       await waitFor(() =>
         expect(bridgeMock.sendChatMessage).toHaveBeenCalledWith({
@@ -209,6 +214,140 @@ describe("ChatsView decisions", () => {
       expect(answered.every((node) => (node as HTMLButtonElement).disabled)).toBe(true);
     },
   );
+
+  it("answers a post poll with Your own answer inline without leaving the thread on Escape or touching the composer", async () => {
+    const user = userEvent.setup();
+    const opening = message({
+      presentation: { group: "fixture", hue: null, self: false },
+      authorKind: "agent",
+      authorDisplayName: "Nova",
+      body: "Ship on which day?",
+    });
+    const poll = {
+      threadId: "thread-1",
+      messageId: opening.id,
+      state: "open" as const,
+      atMs: NOW,
+      options: ["Friday", "Monday"],
+    };
+    bridgeMock.listChannelThreads.mockResolvedValue({
+      threads: [thread({ openDecisionCount: 1 })],
+    });
+    bridgeMock.listChatMessages.mockResolvedValue({ messages: [opening] });
+    bridgeMock.listChatThreadDecisions.mockResolvedValue({ decisions: [poll] });
+    const answerMsg = message({
+      id: "answer-custom",
+      parentMessageId: opening.id,
+      body: "Wednesday after QA",
+    });
+    bridgeMock.sendChatMessage.mockResolvedValue({
+      message: answerMsg,
+      resolved: [
+        {
+          ...poll,
+          state: "resolved",
+          resolvedByMessageId: answerMsg.id,
+          atMs: NOW + 1,
+        },
+      ],
+    });
+    renderView();
+
+    await user.click(await screen.findByTestId("chats-channel"));
+    await user.click(await screen.findByTestId("chats-thread"));
+    await user.type(screen.getByTestId("chats-composer"), "Unrelated comment draft");
+
+    await user.click(await screen.findByTestId("chats-message-poll-other"));
+    const otherInput = screen.getByTestId("chats-message-poll-other-input") as HTMLTextAreaElement;
+    await user.type(otherInput, "Wednesday after QA");
+    // Escape closes the inline input locally without leaving the thread.
+    await user.keyboard("{Escape}");
+    expect(screen.getByTestId("chats-thread-view")).toBeTruthy();
+    expect(screen.queryByTestId("chats-message-poll-other-input")).toBeNull();
+    expect((screen.getByTestId("chats-composer") as HTMLTextAreaElement).value).toBe(
+      "Unrelated comment draft",
+    );
+
+    await user.click(screen.getByTestId("chats-message-poll-other"));
+    expect(
+      (screen.getByTestId("chats-message-poll-other-input") as HTMLTextAreaElement).value,
+    ).toBe("Wednesday after QA");
+    await user.click(screen.getByTestId("chats-message-poll-send"));
+
+    await waitFor(() =>
+      expect(bridgeMock.sendChatMessage).toHaveBeenCalledWith({
+        workspaceId: "workspace-a",
+        threadId: "thread-1",
+        parentMessageId: "message-1",
+        body: "Wednesday after QA",
+        resolves: [{ messageId: "message-1" }],
+      }),
+    );
+    expect((await screen.findByTestId("chats-message-decision-resolved")).textContent).toBe(
+      "Answered",
+    );
+    expect(await screen.findByText("Wednesday after QA")).toBeTruthy();
+    expect((screen.getByTestId("chats-composer") as HTMLTextAreaElement).value).toBe(
+      "Unrelated comment draft",
+    );
+  });
+
+  it("declines a post poll inline and shows Declined", async () => {
+    const user = userEvent.setup();
+    const opening = message({
+      presentation: { group: "fixture", hue: null, self: false },
+      authorKind: "agent",
+      authorDisplayName: "Nova",
+      body: "Ship on which day?",
+    });
+    const poll = {
+      threadId: "thread-1",
+      messageId: opening.id,
+      state: "open" as const,
+      atMs: NOW,
+      options: ["Friday", "Monday"],
+    };
+    const declinedMsg = message({
+      id: "answer-declined",
+      parentMessageId: opening.id,
+      body: "Declined.",
+    });
+    bridgeMock.listChannelThreads.mockResolvedValue({
+      threads: [thread({ openDecisionCount: 1 })],
+    });
+    bridgeMock.listChatMessages.mockResolvedValue({ messages: [opening] });
+    bridgeMock.listChatThreadDecisions.mockResolvedValue({ decisions: [poll] });
+    bridgeMock.sendChatMessage.mockResolvedValue({
+      message: declinedMsg,
+      resolved: [
+        {
+          ...poll,
+          state: "resolved",
+          resolvedByMessageId: declinedMsg.id,
+          atMs: NOW + 1,
+        },
+      ],
+    });
+    renderView();
+
+    await user.click(await screen.findByTestId("chats-channel"));
+    await user.click(await screen.findByTestId("chats-thread"));
+    await user.click(await screen.findByTestId("chats-message-poll-decline"));
+
+    await waitFor(() =>
+      expect(bridgeMock.sendChatMessage).toHaveBeenCalledWith({
+        workspaceId: "workspace-a",
+        threadId: "thread-1",
+        parentMessageId: "message-1",
+        body: "Declined.",
+        resolves: [{ messageId: "message-1" }],
+      }),
+    );
+    expect((await screen.findByTestId("chats-message-decision-resolved")).textContent).toBe(
+      "Declined",
+    );
+    expect(screen.queryByTestId("chats-message-poll-other-answer")).toBeNull();
+  });
 });
 
 describe("ChatsView work and run links", () => {

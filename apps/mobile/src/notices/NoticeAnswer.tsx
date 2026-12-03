@@ -1,11 +1,12 @@
 import { chatWords } from "@dohc/interface-words/notices";
 import { SymbolView } from "expo-symbols";
-import { useMemo, useState } from "react";
+import { useContext, useMemo, useState } from "react";
 import { AccessibilityInfo, Keyboard, StyleSheet, Text, View } from "react-native";
 import { Composer } from "../conversation/Composer";
 import type { Lanes, SubmitOutcome } from "../conversation/conversationWrites";
 import { DecisionCard, statusOf } from "../conversation/DecisionCard";
 import { LocalFooter } from "../conversation/MessageRow";
+import { PollDrafts } from "../conversation/pollDrafts";
 import { ReplyContext, replyLabel, type ReplyTo } from "../conversation/ReplyContext";
 import type { Message } from "../conversation/types";
 import type { AnswerActions } from "../conversation/useOutbox";
@@ -16,10 +17,11 @@ import { symbolFallback } from "../symbolFallback";
 
 // An agent's question in its Notice's row. Collapsed, the row shows where the question stands, in its one element.
 // Expanded, as a group whose controls VoiceOver reaches one by one, it shows the whole question as a read verified it,
-// a poll's choices, which answer at a tap, or the field named "Answer <name>" with Send and Cancel reply, and this
-// phone's answers that aren't saved, with Send, Copy and Discard. The name is the verified message's author's, never
-// the Notice's sender's. The field's text is kept above the row, so a recycled row shows it again, and through a failed
-// read, with Send off. It closes once the field cleared the answer the outbox kept, so text typed meanwhile stays.
+// a poll's choices (staged until Send answer, with Your own answer and Decline), or the field named "Answer <name>"
+// with Send and Cancel reply, and this phone's answers that aren't saved, with Send, Copy and Discard. The name is
+// the verified message's author's, never the Notice's sender's. The field's text is kept above the row, so a recycled
+// row shows it again, and through a failed read, with Send off. It closes once the field cleared the answer the outbox
+// kept, so text typed meanwhile stays.
 
 /** Every answer is a reply, and never a post. */
 const REPLY_LANES: Lanes = { post: false, send: true };
@@ -64,22 +66,28 @@ export function NoticeAnswer({ answer }: { answer: NoticeAnswerView }) {
     }
     return outcome;
   };
+  const submitChoice = async (body: string, option?: string): Promise<boolean> => {
+    setProblem(null);
+    const outcome = await answer.submit(body, option);
+    settle(outcome);
+    if (outcome.kind === "not-kept") {
+      setProblem(chatWords.notKept);
+      AccessibilityInfo.announceForAccessibility(chatWords.notKept);
+    }
+    return outcome.kind === "kept" || outcome.kind === "withheld";
+  };
   const choices: AnswerActions = {
     blocked: !answer.answerable || actions.blocked,
     problems: new Map<string, string>(problem !== null && question ? [[question.id, problem]] : []),
-    choose: (_message, option) => {
-      setProblem(null);
-      void answer.submit(option, option).then((outcome) => {
-        settle(outcome);
-        if (outcome.kind !== "not-kept") return;
-        setProblem(chatWords.notKept);
-        AccessibilityInfo.announceForAccessibility(chatWords.notKept);
-      });
-    },
+    choose: (_message, option) => submitChoice(option, option),
+    answerFreeForm: (_message, body) => submitChoice(body),
+    decline: () => submitChoice(chatWords.declineBody),
     answer: () => undefined,
   };
   const open = editing !== null && question !== null;
   const polls = decision.options.length > 0;
+  const drafts = useContext(PollDrafts);
+  const pollDraftKey = open ? `notice:${editing}:${question.id}` : undefined;
   return (
     <View style={styles.answer}>
       {open ? (
@@ -92,10 +100,19 @@ export function NoticeAnswer({ answer }: { answer: NoticeAnswerView }) {
           <Text style={[styles.body, { color: theme.ink }]}>{question.body}</Text>
         </View>
       ) : null}
-      {open && polls ? <ReplyContext to={to} onCancel={answer.cancel} /> : null}
+      {open && polls ? (
+        <ReplyContext
+          to={to}
+          onCancel={() => {
+            if (pollDraftKey) drafts?.clear(pollDraftKey);
+            answer.cancel();
+          }}
+        />
+      ) : null}
       <DecisionCard
         message={asked}
         decision={decision}
+        {...(pollDraftKey ? { draftKey: pollDraftKey } : {})}
         {...(open && polls ? { answers: choices } : {})}
       />
       {answer.wakes ? (

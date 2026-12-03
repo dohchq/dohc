@@ -18,10 +18,15 @@ import {
   answerTarget,
   answerWrite,
   decisionOf,
+  decisionWord,
+  shownById,
+  unresolvedPostPollThreads,
   type Asked,
   type Shown,
 } from "./decisionAnswers";
+import type { ChatMessage } from "../server/workspaceReads";
 import { streamRows } from "./outboxMessages";
+import { serverMessage } from "./serverMessages";
 
 type Server = ReturnType<typeof testServer>;
 
@@ -263,6 +268,248 @@ describe("a decision's card", () => {
       options: ["Lisbon", "Porto"],
       details: [],
       state: { kind: "answered", chosen: "Porto" },
+    });
+  });
+
+  it("shows a resolved poll's Declined state from the resolving reply or outbox without repeating free-form replies", () => {
+    const resolved = poll({
+      decisionState: "resolved",
+      chosenOption: null,
+      resolvedByMessageId: "m-9",
+    });
+    const freeForm = decisionOf(
+      resolved,
+      [],
+      showing({ "m-9": { authorName: "Sam", body: "Faro by train" } }),
+    );
+    expect(freeForm?.state).toEqual({
+      kind: "answered",
+      chosen: null,
+    });
+    expect(decisionWord(freeForm!)).toBe("Answered");
+
+    const declined = decisionOf(
+      resolved,
+      [],
+      showing({ "m-9": { authorName: "Sam", body: "Declined." } }),
+    );
+    expect(declined?.state).toEqual({
+      kind: "answered",
+      chosen: null,
+      declined: true,
+    });
+    expect(decisionWord(declined!)).toBe("Declined");
+
+    const pendingDecline = answer({
+      stage: "queued",
+      write: {
+        operation: "reply",
+        args: { threadId: "thread-lane", body: "Declined.", resolves: { messageId: "q-1" } },
+      },
+    });
+    expect(decisionOf(poll(), [pendingDecline])?.state).toEqual({
+      kind: "answering",
+      chosen: null,
+      declined: true,
+    });
+
+    const savedDecline = answer({
+      stage: "saved",
+      result: { kind: "saved", threadId: "thread-lane", messageId: "message-mine" },
+      write: {
+        operation: "reply",
+        args: { threadId: "thread-lane", body: "Declined.", resolves: { messageId: "q-1" } },
+      },
+    });
+    expect(decisionOf(poll(), [savedDecline])?.state).toEqual({
+      kind: "answered",
+      chosen: null,
+      declined: true,
+    });
+
+    const rendered = serverMessage(
+      {
+        id: "q-1",
+        threadId: "thread-lane",
+        authorKind: "agent",
+        authorName: "Scout",
+        body: "Which city?",
+        createdAtMs: 1,
+        parentMessageId: null,
+        attachments: [],
+        needsDecision: true,
+        decisionState: "resolved",
+        options: ["Lisbon", "Porto"],
+        optionDetails: [],
+        chosenOption: null,
+        resolvedByMessageId: "m-9",
+        reactions: [],
+      },
+      null,
+      ["#000000"],
+      showing({ "m-9": { authorName: "Sam", body: "Declined." } }),
+    );
+    expect(rendered.decision?.state).toEqual({
+      kind: "answered",
+      chosen: null,
+      declined: true,
+    });
+  });
+
+  it("resolves fresh Posts feed declined polls from loaded post threads, including read-only views", () => {
+    const postMessage = (fields: Partial<ChatMessage> = {}): ChatMessage => ({
+      id: "p-1",
+      threadId: "t-1",
+      authorKind: "agent",
+      authorName: "Scout",
+      body: "Which city?",
+      createdAtMs: 1,
+      parentMessageId: null,
+      attachments: [],
+      needsDecision: true,
+      decisionState: "resolved",
+      options: ["Lisbon", "Porto"],
+      optionDetails: [],
+      chosenOption: null,
+      resolvedByMessageId: "r-1",
+      reactions: [],
+      ...fields,
+    });
+    const customPost = postMessage({
+      id: "p-custom",
+      threadId: "t-custom",
+      resolvedByMessageId: "r-custom",
+    });
+    const declinedPost = postMessage({
+      id: "p-declined",
+      threadId: "t-declined",
+      resolvedByMessageId: "r-declined",
+    });
+    const presetPost = postMessage({
+      id: "p-preset",
+      threadId: "t-preset",
+      chosenOption: "Porto",
+      resolvedByMessageId: "r-preset",
+    });
+    const openPost = postMessage({
+      id: "p-open",
+      threadId: "t-open",
+      decisionState: "open",
+      resolvedByMessageId: null,
+    });
+    const streamItems = [
+      { lane: "posts" as const, message: customPost },
+      { lane: "posts" as const, message: declinedPost },
+      { lane: "posts" as const, message: presetPost },
+      { lane: "posts" as const, message: openPost },
+    ];
+    expect(unresolvedPostPollThreads(streamItems)).toEqual([
+      { threadId: "t-custom", resolvedByMessageId: "r-custom" },
+      { threadId: "t-declined", resolvedByMessageId: "r-declined" },
+    ]);
+
+    const customReply = postMessage({
+      id: "r-custom",
+      threadId: "t-custom",
+      authorKind: "human",
+      authorName: "Sam",
+      body: "Faro by train",
+      needsDecision: false,
+      decisionState: null,
+      options: [],
+      resolvedByMessageId: null,
+    });
+    const declinedReply = postMessage({
+      id: "r-declined",
+      threadId: "t-declined",
+      authorKind: "human",
+      authorName: "Sam",
+      body: "Declined.",
+      needsDecision: false,
+      decisionState: null,
+      options: [],
+      resolvedByMessageId: null,
+    });
+    const shown = shownById(
+      streamItems.map((item) => item.message),
+      [
+        [customPost, customReply],
+        [declinedPost, declinedReply],
+      ],
+    );
+
+    const renderedCustom = serverMessage(customPost, { count: 1, lastMs: 2 }, ["#000000"], shown);
+    expect(renderedCustom.decision?.state).toEqual({
+      kind: "answered",
+      chosen: null,
+    });
+    expect(decisionWord(renderedCustom.decision!)).toBe("Answered");
+
+    const renderedDeclined = serverMessage(
+      declinedPost,
+      { count: 1, lastMs: 2 },
+      ["#000000"],
+      shown,
+    );
+    expect(renderedDeclined.decision?.state).toEqual({
+      kind: "answered",
+      chosen: null,
+      declined: true,
+    });
+    expect(decisionWord(renderedDeclined.decision!)).toBe("Declined");
+  });
+
+  it("never echoes a batch reply onto an individual poll, while preserving batch Declined", () => {
+    const entry = (fields: Partial<ChatMessage>): ChatMessage => ({
+      id: "q-1",
+      threadId: "t-1",
+      authorKind: "agent",
+      authorName: "Scout",
+      body: "Question?",
+      createdAtMs: 1,
+      parentMessageId: null,
+      attachments: [],
+      needsDecision: true,
+      decisionState: "resolved",
+      options: ["Lisbon", "Porto"],
+      optionDetails: [],
+      chosenOption: null,
+      resolvedByMessageId: "batch-1",
+      reactions: [],
+      ...fields,
+    });
+    // Even if only one resolved poll is visible (partial batch failure or stream page cutoff), the batch body is not echoed.
+    const poll2 = entry({ id: "q-2", chosenOption: null, resolvedByMessageId: "batch-1" });
+    const batchReply = entry({
+      id: "batch-1",
+      authorKind: "human",
+      authorName: "Sam",
+      body: "1. Lisbon\n2. Faro",
+      needsDecision: false,
+      decisionState: null,
+      options: [],
+      resolvedByMessageId: null,
+    });
+    const shown = shownById([poll2, batchReply]);
+    expect(decisionOf(poll2, [], shown)?.state).toEqual({ kind: "answered", chosen: null });
+
+    const declined1 = entry({ id: "d-1", resolvedByMessageId: "batch-decline" });
+    const declined2 = entry({ id: "d-2", resolvedByMessageId: "batch-decline" });
+    const declineReply = entry({
+      id: "batch-decline",
+      authorKind: "human",
+      authorName: "Sam",
+      body: "Declined.",
+      needsDecision: false,
+      decisionState: null,
+      options: [],
+      resolvedByMessageId: null,
+    });
+    const declinedShown = shownById([declined1, declined2, declineReply]);
+    expect(decisionOf(declined2, [], declinedShown)?.state).toEqual({
+      kind: "answered",
+      chosen: null,
+      declined: true,
     });
   });
 

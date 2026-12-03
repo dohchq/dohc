@@ -297,10 +297,11 @@ export function createNoticeEditor(options: {
       if (!question || !takesAnswer(question.question, answers(visit.target)))
         return { kind: "blocked" };
       const asked = question.question;
+      const isPoll = asked.options.length > 0;
       if (option !== undefined && !asked.options.includes(option)) return { kind: "blocked" };
       const place = answerPlace(asked, (id) => question.byId.get(id)?.parentMessageId, {
         post: question.post,
-        poll: option !== undefined,
+        poll: isPoll,
       });
       const write = answerWrite(place, asked.id, body, option);
       if (!write) return { kind: "blocked" };
@@ -308,7 +309,7 @@ export function createNoticeEditor(options: {
       try {
         const outcome = await now.writes.submit(visit.target.workspaceId, write);
         if (
-          option !== undefined &&
+          isPoll &&
           (outcome.kind === "kept" || outcome.kind === "withheld") &&
           shown?.visit === visit
         )

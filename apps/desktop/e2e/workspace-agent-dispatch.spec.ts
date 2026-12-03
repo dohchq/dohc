@@ -569,6 +569,21 @@ test("an agent's question with choices is a poll; picking one answers it and the
     await trustOpenWorkspace(desktop);
     const page = desktop.page;
     await openMyAgent(page);
+    const shoot = async (name: string) => {
+      if (!process.env.UI_AUDIT_SHOT_DIR) return;
+      await mkdir(process.env.UI_AUDIT_SHOT_DIR, { recursive: true });
+      for (const theme of ["light", "dark"]) {
+        await page.evaluate(
+          (value) => document.documentElement.setAttribute("data-theme", value),
+          theme,
+        );
+        await waitForVisibleAnimations(page);
+        await page.screenshot({
+          path: join(process.env.UI_AUDIT_SHOT_DIR, `${name}-${theme}.png`),
+        });
+      }
+      await page.evaluate(() => document.documentElement.setAttribute("data-theme", "light"));
+    };
 
     await page.getByTestId("chats-lane-composer").fill("plan the release");
     await page.getByTestId("chats-lane-composer").press("Enter");
@@ -583,7 +598,22 @@ test("an agent's question with choices is a poll; picking one answers it and the
     await expect(options).toHaveText(["Friday", "Monday"]);
     await expect(question.getByTestId("chats-lane-decision-resolve")).toHaveCount(0);
 
+    const sendAnswer = question.getByTestId("chats-lane-poll-send");
+    await expect(sendAnswer).toBeDisabled();
     await options.nth(1).click();
+    await expect(options.nth(1)).toHaveAttribute("data-chosen", "true");
+    await expect(question.getByTestId("chats-lane-decision-open")).toHaveText("Unanswered");
+    await expect(sendAnswer).toBeEnabled();
+    await shoot("single-poll-staged");
+
+    await question.getByTestId("chats-lane-poll-other").click();
+    await question.getByTestId("chats-lane-poll-other-input").fill("Wednesday after QA");
+    await shoot("single-poll-other");
+    await question.getByTestId("chats-lane-poll-cancel").click();
+    await expect(sendAnswer).toBeDisabled();
+
+    await options.nth(1).click();
+    await sendAnswer.click();
     await expect(question.getByTestId("chats-lane-decision-resolved")).toHaveText("Answered");
     await expect(options.nth(1)).toHaveAttribute("data-chosen", "true");
 
@@ -592,6 +622,7 @@ test("an agent's question with choices is a poll; picking one answers it and the
     await expect(
       page.getByTestId("chats-lane-message").filter({ hasText: "going with Monday" }),
     ).toHaveCount(1);
+    await shoot("single-poll-answered");
   } finally {
     await cleanupDesktopWorkspace(desktop, temp);
   }

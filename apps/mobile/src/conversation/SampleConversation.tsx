@@ -28,6 +28,7 @@ import {
 import { JumpToLatest } from "./JumpToLatest";
 import { MessageRow, PostRow } from "./MessageRow";
 import { ComposerBar, RevealAboveComposer, useRevealAboveComposer } from "./revealAboveComposer";
+import { createPollDraftStore, PollDrafts } from "./pollDrafts";
 import { laneRows, streamRows, threadRows } from "./outboxMessages";
 import { LaneComposers, LaneSwitch, type Lane } from "./LaneSwitch";
 import { reactionRecords, withReactions } from "./reactions";
@@ -120,6 +121,7 @@ export function SampleConversation() {
   const [composerHeight, setComposerHeight] = useState(90);
   const list = useRef<LegendListRef>(null);
   const { bar, reveal } = useRevealAboveComposer(list);
+  const [pollDrafts] = useState(() => createPollDraftStore());
   const [outbox] = useState(() => createSampleOutbox(demoMode));
   const state = useOutboxState(outbox);
   const writes = useConversationWrites(outbox, true, always);
@@ -262,15 +264,31 @@ export function SampleConversation() {
     shownLocal.current = localCount;
   }, [feed, localCount]);
 
-  // A poll's choice answers at once. Answer on a question opens its thread to answer there, or names it in a thread.
   const answers = useMemo<AnswerActions>(
     () => ({
       blocked: actions.blocked,
       problems: chooser.problems,
       choose: (message, option) => {
         const ask = sampleAsks.get(message.id);
-        if (ask)
-          chooser.choose(answerPlace(ask, parentOf, { post: false, poll: true }), ask.id, option);
+        return ask
+          ? chooser.choose(answerPlace(ask, parentOf, { post: false, poll: true }), ask.id, option)
+          : Promise.resolve(false);
+      },
+      answerFreeForm: (message, body) => {
+        const ask = sampleAsks.get(message.id);
+        return ask
+          ? chooser.answerFreeForm(
+              answerPlace(ask, parentOf, { post: false, poll: true }),
+              ask.id,
+              body,
+            )
+          : Promise.resolve(false);
+      },
+      decline: (message) => {
+        const ask = sampleAsks.get(message.id);
+        return ask
+          ? chooser.decline(answerPlace(ask, parentOf, { post: false, poll: true }), ask.id)
+          : Promise.resolve(false);
       },
       answer: (message) => {
         const ask = sampleAsks.get(message.id);
@@ -441,95 +459,100 @@ export function SampleConversation() {
           }}
         />
       ) : null}
-      <ComposerBar.Provider value={bar}>
-        <RevealAboveComposer.Provider value={reveal}>
-          <KeyboardAwareLegendList
-            key={feed ? "feed" : "chat"}
-            ref={list}
-            data={items}
-            // Wakes and their Try again states change apart from the messages: their rows draw again.
-            extraData={wakeData}
-            keyExtractor={(item) => item.key}
-            getItemType={(item) =>
-              feed && item.type === "message" && item.message.post ? "post" : item.type
-            }
-            estimatedItemSize={64}
-            {...(feed
-              ? {}
-              : { alignItemsAtEnd: true, initialScrollAtEnd: true, maintainScrollAtEnd: true })}
-            keyboardDismissMode="interactive"
-            contentContainerStyle={{ paddingBottom: composerHeight + 16 }}
-            renderItem={({ item }) =>
-              feed && item.type === "message" && item.message.post ? (
-                <PostRow
-                  message={item.message}
-                  onOpen={onOpenPost}
-                  onOpenReplies={onOpenReplies}
-                  actions={actions}
-                  react={react}
-                  onReply={onReply}
-                  answers={answers}
-                  {...wakesFor(item.message)}
-                />
-              ) : item.type === "day" ? (
-                <View style={styles.dayRow}>
-                  <Text style={[styles.day, { color: theme.muted, backgroundColor: theme.panel2 }]}>
-                    {item.label}
-                  </Text>
-                </View>
-              ) : (
-                <MessageRow
-                  message={item.message}
-                  continued={item.continued}
-                  afterExtras={item.afterExtras}
-                  actions={actions}
-                  react={react}
-                  onReply={onReply}
-                  onOpenReplies={onOpenReplies}
-                  answers={answers}
-                  {...wakesFor(item.message)}
-                />
-              )
-            }
-          />
-          {feed ? null : <JumpToLatest list={list} above={composerHeight} />}
-          {both ? (
-            <LaneComposers
-              lane={lane}
-              onLayoutHeight={setComposerHeight}
-              render={(which, height) => (
-                <Composer
-                  placeholder={chatWords.messageTo(shown)}
-                  lanes={which === "posts" ? FEED_LANES : CHAT_LANES}
-                  blocked={blocked}
-                  problem={null}
-                  replies={which === lane && chosen !== null}
-                  replyTo={which === lane ? (chosen?.to ?? null) : null}
-                  onCancelReply={() => setChosen(null)}
-                  onSubmit={submit}
-                  onLayoutHeight={height}
-                />
-              )}
+      <PollDrafts value={pollDrafts}>
+        <ComposerBar.Provider value={bar}>
+          <RevealAboveComposer.Provider value={reveal}>
+            <KeyboardAwareLegendList
+              key={feed ? "feed" : "chat"}
+              ref={list}
+              data={items}
+              // Wakes and their Try again states change apart from the messages: their rows draw again.
+              extraData={wakeData}
+              keyExtractor={(item) => item.key}
+              getItemType={(item) =>
+                feed && item.type === "message" && item.message.post ? "post" : item.type
+              }
+              estimatedItemSize={64}
+              {...(feed
+                ? {}
+                : { alignItemsAtEnd: true, initialScrollAtEnd: true, maintainScrollAtEnd: true })}
+              keyboardDismissMode="interactive"
+              keyboardShouldPersistTaps="handled"
+              contentContainerStyle={{ paddingBottom: composerHeight + 16 }}
+              renderItem={({ item }) =>
+                feed && item.type === "message" && item.message.post ? (
+                  <PostRow
+                    message={item.message}
+                    onOpen={onOpenPost}
+                    onOpenReplies={onOpenReplies}
+                    actions={actions}
+                    react={react}
+                    onReply={onReply}
+                    answers={answers}
+                    {...wakesFor(item.message)}
+                  />
+                ) : item.type === "day" ? (
+                  <View style={styles.dayRow}>
+                    <Text
+                      style={[styles.day, { color: theme.muted, backgroundColor: theme.panel2 }]}
+                    >
+                      {item.label}
+                    </Text>
+                  </View>
+                ) : (
+                  <MessageRow
+                    message={item.message}
+                    continued={item.continued}
+                    afterExtras={item.afterExtras}
+                    actions={actions}
+                    react={react}
+                    onReply={onReply}
+                    onOpenReplies={onOpenReplies}
+                    answers={answers}
+                    {...wakesFor(item.message)}
+                  />
+                )
+              }
             />
-          ) : (
-            <Composer
-              placeholder={inThread ? chatWords.reply : chatWords.messageTo(shown)}
-              lanes={inThread ? REPLY_LANES : feed ? FEED_LANES : sampleLanes(chat.kind)}
-              blocked={blocked}
-              problem={null}
-              replies={inThread || chosen !== null}
-              replyTo={question?.to ?? chosen?.to ?? null}
-              closed={question?.target.kind === "closed" ? chatWords.answerClosed : null}
-              onCancelReply={() => {
-                setChosen(null);
-                setAnswering(null);
-              }}
-              onSubmit={submit}
-              onLayoutHeight={setComposerHeight}
-            />
-          )}
-        </RevealAboveComposer.Provider>
-      </ComposerBar.Provider>
+            {feed ? null : <JumpToLatest list={list} above={composerHeight} />}
+            {both ? (
+              <LaneComposers
+                lane={lane}
+                onLayoutHeight={setComposerHeight}
+                render={(which, height) => (
+                  <Composer
+                    placeholder={chatWords.messageTo(shown)}
+                    lanes={which === "posts" ? FEED_LANES : CHAT_LANES}
+                    blocked={blocked}
+                    problem={null}
+                    replies={which === lane && chosen !== null}
+                    replyTo={which === lane ? (chosen?.to ?? null) : null}
+                    onCancelReply={() => setChosen(null)}
+                    onSubmit={submit}
+                    onLayoutHeight={height}
+                  />
+                )}
+              />
+            ) : (
+              <Composer
+                placeholder={inThread ? chatWords.reply : chatWords.messageTo(shown)}
+                lanes={inThread ? REPLY_LANES : feed ? FEED_LANES : sampleLanes(chat.kind)}
+                blocked={blocked}
+                problem={null}
+                replies={inThread || chosen !== null}
+                replyTo={question?.to ?? chosen?.to ?? null}
+                closed={question?.target.kind === "closed" ? chatWords.answerClosed : null}
+                onCancelReply={() => {
+                  setChosen(null);
+                  setAnswering(null);
+                }}
+                onSubmit={submit}
+                onLayoutHeight={setComposerHeight}
+              />
+            )}
+          </RevealAboveComposer.Provider>
+        </ComposerBar.Provider>
+      </PollDrafts>
     </View>
   );
 }

@@ -185,27 +185,48 @@ export interface AnswerActions {
   readonly blocked: boolean;
   /** A choice the outbox couldn't keep, by question, shown under its card. */
   readonly problems: ReadonlyMap<string, string>;
-  /** Sends a poll's choice as its answer. */
-  choose(message: Message, option: string): void;
+  /** Sends a poll's choice as its answer; resolves false when nothing was kept. */
+  choose(message: Message, option: string): Promise<boolean> | void;
+  /** Sends a free-form answer to a poll without picking a preset choice; resolves false when nothing was kept. */
+  answerFreeForm?(message: Message, body: string): Promise<boolean> | void;
+  /** Declines an open poll; resolves false when nothing was kept. */
+  decline?(message: Message): Promise<boolean> | void;
   /** Starts a reply that answers a question without choices, in the composer. */
   answer(message: Message): void;
 }
 
-/** Sends a poll's choice through the conversation's writes, in `workspaceId`, or nothing while no workspace is open. */
+/** Sends a poll's answer through the conversation's writes, in `workspaceId`, or nothing while no workspace is open. */
 export function useChoose(writes: ConversationWrites, workspaceId: string | null) {
   const [problems, setProblem] = useProblems();
-  const choose = useCallback(
-    (place: AnswerPlace, questionId: string, option: string) => {
-      const write = answerWrite(place, questionId, option, option);
-      if (workspaceId === null || write === null) return;
+  const send = useCallback(
+    async (place: AnswerPlace, questionId: string, body: string, option?: string) => {
+      const write = answerWrite(place, questionId, body, option);
+      if (workspaceId === null || write === null) return false;
       setProblem(questionId, null);
-      void writes.submit(workspaceId, write).then((outcome) => {
-        if (outcome.kind !== "not-kept") return;
+      const outcome = await writes.submit(workspaceId, write);
+      if (outcome.kind === "not-kept") {
         setProblem(questionId, chatWords.notKept);
         AccessibilityInfo.announceForAccessibility(chatWords.notKept);
-      });
+      }
+      return outcome.kind === "kept" || outcome.kind === "withheld";
     },
     [writes, workspaceId, setProblem],
   );
-  return useMemo(() => ({ choose, problems }), [choose, problems]);
+  const choose = useCallback(
+    (place: AnswerPlace, questionId: string, option: string) =>
+      send(place, questionId, option, option),
+    [send],
+  );
+  const answerFreeForm = useCallback(
+    (place: AnswerPlace, questionId: string, body: string) => send(place, questionId, body),
+    [send],
+  );
+  const decline = useCallback(
+    (place: AnswerPlace, questionId: string) => send(place, questionId, chatWords.declineBody),
+    [send],
+  );
+  return useMemo(
+    () => ({ choose, answerFreeForm, decline, problems }),
+    [choose, answerFreeForm, decline, problems],
+  );
 }

@@ -1,3 +1,4 @@
+import { chatWords } from "@dohc/interface-words/notices";
 import { shareSenderLabel, shareAccessLabel } from "@dohc/security-contract/share-labels";
 import { GENERAL_CHANNEL_WIRE_ID, isWorkspaceGroup } from "@dohc/security-contract/chat-wire-ids";
 import { ShareSender } from "../ShareSender";
@@ -260,11 +261,12 @@ export interface ChatsDrafts {
   newThreadBody: string;
   replyTarget: ChatsComposerReplyTarget | null;
   resolveTargetMessageId: string | null;
-  resolveChosenOption?: string | null;
   // The polls drafted in the comment and new-post composers, each with the
   // conversation it belongs to.
   poll: ThreadPollDraft | null;
   newThreadPoll: PostPollDraft | null;
+  pollOptionsSelected?: ReadonlyArray<readonly [string, string]>;
+  pollOtherDrafts?: ReadonlyArray<readonly [string, string]>;
 }
 
 // A drafted poll, open or removed, with the conversation it was drafted in:
@@ -325,14 +327,14 @@ type ComposerReplyTarget = ChatsComposerReplyTarget;
 // The answering bar names whose question it is. Main marks this computer's
 // person with presentation.self, so a display name never makes it "your".
 // Before the question loads, the bar says "the question".
-function answeringWords(question: ChatMessageRecord | undefined, option: string | null): string {
+function answeringWords(question: ChatMessageRecord | undefined): string {
   const whose =
     question === undefined
       ? "the"
       : question.authorKind === "human" && question.presentation.self
         ? "your"
         : `${chatAuthorLabel(question)}'s`;
-  return option ? `Answering ${whose} question · ${option}` : `Answering ${whose} question`;
+  return `Answering ${whose} question`;
 }
 
 // Whether a new outgoing grant would deepen the over-limit state. Only the
@@ -696,7 +698,12 @@ export function ChatsView(props: {
   const [poll, setPoll] = useState<ThreadPollDraft | null>(null);
   const [replyTarget, setReplyTarget] = useState<ComposerReplyTarget | null>(null);
   const [resolveTargetMessageId, setResolveTargetMessageId] = useState<string | null>(null);
-  const [resolveChosenOption, setResolveChosenOption] = useState<string | null>(null);
+  const [pollOptionsSelected, setPollOptionsSelected] = useState<ReadonlyMap<string, string>>(
+    () => new Map(),
+  );
+  const [pollOtherDrafts, setPollOtherDrafts] = useState<ReadonlyMap<string, string>>(
+    () => new Map(),
+  );
   const [flashMessageId, setFlashMessageId] = useState<string | null>(null);
   const [sending, setSending] = useState(false);
   const [newThreadBody, setNewThreadBody] = useState("");
@@ -1430,6 +1437,8 @@ export function ChatsView(props: {
     setPoll(null);
     setReplyTarget(null);
     setResolveTargetMessageId(null);
+    setPollOptionsSelected(new Map());
+    setPollOtherDrafts(new Map());
     setFlashMessageId(null);
     messageNodes.current.clear();
     setNewThreadBody("");
@@ -1920,6 +1929,8 @@ export function ChatsView(props: {
       setDispatchActionBusy(false);
       setReplyTarget(null);
       setResolveTargetMessageId(null);
+      setPollOptionsSelected(new Map());
+      setPollOtherDrafts(new Map());
       setFlashMessageId(null);
       messageNodes.current.clear();
       setMessagesLoading(!shown);
@@ -2281,6 +2292,8 @@ export function ChatsView(props: {
       setDispatchActionBusy(false);
       setReplyTarget(null);
       setResolveTargetMessageId(null);
+      setPollOptionsSelected(new Map());
+      setPollOtherDrafts(new Map());
       messageNodes.current.clear();
       setChannelThreads((current) => [result.thread, ...current]);
     } catch (error) {
@@ -2308,14 +2321,9 @@ export function ChatsView(props: {
     if (nav.level !== "thread") return;
     const trimmedBody = composer.trim();
     const resolvingMessageId = resolveTargetMessageId;
-    const chosenOption = resolvingMessageId !== null ? resolveChosenOption : null;
-    // An answer with no words of its own says the choice, or the fact.
+    // An answer with no words of its own records the fact.
     const body =
-      trimmedBody.length > 0
-        ? trimmedBody
-        : resolvingMessageId !== null
-          ? (chosenOption ?? "Resolved ✓")
-          : "";
+      trimmedBody.length > 0 ? trimmedBody : resolvingMessageId !== null ? "Resolved ✓" : "";
     if (
       body.length === 0 ||
       sending ||
@@ -2352,7 +2360,6 @@ export function ChatsView(props: {
       if (latest.resolveTargetMessageId === resolvingMessageId) {
         next.resolveTargetMessageId = null;
         setResolveTargetMessageId(null);
-        setResolveChosenOption(null);
       }
       latestComposerState.current = next;
     };
@@ -2381,16 +2388,7 @@ export function ChatsView(props: {
         ...(parentMessageId ? { parentMessageId } : {}),
         body,
         ...(options ? { needsDecision: true, options } : {}),
-        ...(resolvingMessageId
-          ? {
-              resolves: [
-                {
-                  messageId: resolvingMessageId,
-                  ...(chosenOption ? { chosenOption } : {}),
-                },
-              ],
-            }
-          : {}),
+        ...(resolvingMessageId ? { resolves: [{ messageId: resolvingMessageId }] } : {}),
         ...(extractChatFileReferences(body).length > 0
           ? { fileReferences: extractChatFileReferences(body) }
           : {}),
@@ -2420,7 +2418,6 @@ export function ChatsView(props: {
             threadId: nav.thread.id,
             messageId: resolvingMessageId,
             resolvedByMessageId: result.message.id,
-            ...(chosenOption ? { chosenOption } : {}),
           },
         );
       } else if ("failure" in result) {
@@ -2453,13 +2450,105 @@ export function ChatsView(props: {
     reportStillOpen,
     reportUnshown,
     replyTarget,
-    resolveChosenOption,
     resolveTargetMessageId,
     sendContextKey,
     sending,
     showResolved,
     workspaceId,
   ]);
+
+  const answerThreadPoll = useCallback(
+    async (
+      target: ChatMessageRecord,
+      input: { body: string; chosenOption?: string; scanFiles?: boolean; label: string },
+    ): Promise<boolean> => {
+      if (nav.level !== "thread") return false;
+      if (sending || sendingRef.current || inFlightSendByContext.current.has(sendContextKey)) {
+        return false;
+      }
+      const threadId = nav.thread.id;
+      const request = ++sendRequestGeneration.current;
+      inFlightSendByContext.current.set(sendContextKey, request);
+      const requestOwnsActiveContext = () =>
+        inFlightSendByContext.current.get(sendContextKey) === request &&
+        activeSendContext.current === sendContextKey;
+      sendingRef.current = true;
+      setSending(true);
+      try {
+        const references = input.scanFiles ? extractChatFileReferences(input.body) : [];
+        const result = await bridge().sendChatMessage({
+          workspaceId,
+          threadId,
+          parentMessageId: target.id,
+          body: input.body,
+          resolves: [
+            {
+              messageId: target.id,
+              ...(input.chosenOption !== undefined ? { chosenOption: input.chosenOption } : {}),
+            },
+          ],
+          ...(references.length > 0 ? { fileReferences: references } : {}),
+        });
+        if (!requestOwnsActiveContext()) return true;
+        if (!("failure" in result)) {
+          if (result.waitsForTrust) props.onAgentWaitsForTrust?.(workspaceId);
+          setMessages((current) =>
+            current.some((message) => message.id === result.message.id)
+              ? current
+              : [...current, result.message],
+          );
+          for (const resolved of result.resolved ?? []) showResolved(threadId, resolved);
+        }
+        threadEndRef.current?.scrollIntoView({ block: "end" });
+        const resolveFailure = result.resolveFailures?.[0];
+        if (resolveFailure) {
+          if ("failure" in result) refreshForActivity();
+          reportStillOpen(
+            `Sent your ${input.label}. dohc could not mark the question answered.`,
+            resolveFailure.failure,
+            sendContextKey,
+            {
+              threadId,
+              messageId: target.id,
+              resolvedByMessageId: result.message.id,
+              ...(input.chosenOption !== undefined ? { chosenOption: input.chosenOption } : {}),
+            },
+          );
+        } else if ("failure" in result) {
+          reportUnshown(
+            `Sent your ${input.label}. dohc could not show it yet.`,
+            result.failure,
+            sendContextKey,
+          );
+        }
+        return true;
+      } catch (error) {
+        if (requestOwnsActiveContext()) {
+          props.onError(ipcErrorMessage(error, `dohc could not send that ${input.label}.`), error);
+        }
+        return false;
+      } finally {
+        const ownsContext = inFlightSendByContext.current.get(sendContextKey) === request;
+        if (ownsContext) inFlightSendByContext.current.delete(sendContextKey);
+        if (ownsContext && activeSendContext.current === sendContextKey) {
+          sendingRef.current = false;
+          setSending(false);
+        }
+      }
+    },
+    [
+      nav,
+      props.onAgentWaitsForTrust,
+      props.onError,
+      refreshForActivity,
+      reportStillOpen,
+      reportUnshown,
+      sendContextKey,
+      sending,
+      showResolved,
+      workspaceId,
+    ],
+  );
 
   // Reactions write and paint through the workspace's reaction
   // store. Errors reach the user only while this view is still where the
@@ -2566,9 +2655,7 @@ export function ChatsView(props: {
   const answerPost = useCallback((thread: ChannelThreadRecord, option: string) => {
     const opening = thread.openingMessage;
     if (!opening) return;
-    setResolveTargetMessageId(opening.id);
-    setResolveChosenOption(option);
-    setReplyTarget({ messageId: opening.id, authorLabel: chatAuthorLabel(opening) });
+    setPollOptionsSelected(new Map([[opening.id, option]]));
   }, []);
 
   const openConversation = useCallback(
@@ -2627,9 +2714,10 @@ export function ChatsView(props: {
       newThreadBody,
       replyTarget,
       resolveTargetMessageId,
-      resolveChosenOption,
       poll,
       newThreadPoll,
+      ...(pollOptionsSelected.size > 0 ? { pollOptionsSelected: [...pollOptionsSelected] } : {}),
+      ...(pollOtherDrafts.size > 0 ? { pollOtherDrafts: [...pollOtherDrafts] } : {}),
     });
   }, [
     composer,
@@ -2637,8 +2725,9 @@ export function ChatsView(props: {
     newThreadPoll,
     onDraftsChange,
     poll,
+    pollOptionsSelected,
+    pollOtherDrafts,
     replyTarget,
-    resolveChosenOption,
     resolveTargetMessageId,
   ]);
 
@@ -2702,9 +2791,10 @@ export function ChatsView(props: {
       // decision resolution) as a plain top-level comment.
       setReplyTarget(drafts.replyTarget);
       setResolveTargetMessageId(drafts.resolveTargetMessageId);
-      setResolveChosenOption(drafts.resolveChosenOption ?? null);
       setPoll(drafts.poll);
       setNewThreadPoll(drafts.newThreadPoll);
+      setPollOptionsSelected(new Map(drafts.pollOptionsSelected ?? []));
+      setPollOtherDrafts(new Map(drafts.pollOtherDrafts ?? []));
     }
     if (seed?.level === "thread" && seed.answer) answerPost(seed.thread, seed.answer);
     // After the open has taken the live token, so the open does not drop this read.
@@ -3959,9 +4049,8 @@ export function ChatsView(props: {
     threadComposerRef.current?.querySelector("textarea")?.focus();
   }, [replyTarget]);
 
-  const beginResolve = useCallback((message: ChatMessageRecord, option?: string) => {
+  const beginResolve = useCallback((message: ChatMessageRecord) => {
     setResolveTargetMessageId(message.id);
-    setResolveChosenOption(option ?? null);
     // A resolving message is also an explicit reply to the decision-bearing
     // message, preserving both pieces of causal structure in one send.
     setReplyTarget({
@@ -3969,6 +4058,34 @@ export function ChatsView(props: {
       authorLabel: chatAuthorLabel(message),
     });
   }, []);
+  const threadPollActions = useMemo(
+    () => ({
+      sending,
+      selectedOptionFor: (messageId: string) => pollOptionsSelected.get(messageId),
+      onSelectOption: (messageId: string, option: string | undefined) =>
+        setPollOptionsSelected((current) => {
+          const next = new Map(current);
+          if (option === undefined) next.delete(messageId);
+          else next.set(messageId, option);
+          return next;
+        }),
+      otherDraftFor: (messageId: string) => pollOtherDrafts.get(messageId) ?? "",
+      onOtherDraftChange: (messageId: string, text: string) =>
+        setPollOtherDrafts((current) => {
+          const next = new Map(current);
+          if (text.length === 0) next.delete(messageId);
+          else next.set(messageId, text);
+          return next;
+        }),
+      onAnswerOption: (message: ChatMessageRecord, option: string) =>
+        answerThreadPoll(message, { body: option, chosenOption: option, label: "choice" }),
+      onFreeForm: (message: ChatMessageRecord, body: string) =>
+        answerThreadPoll(message, { body, scanFiles: true, label: "answer" }),
+      onDecline: (message: ChatMessageRecord) =>
+        answerThreadPoll(message, { body: chatWords.declineBody, label: "reply" }),
+    }),
+    [answerThreadPoll, pollOptionsSelected, pollOtherDrafts, sending],
+  );
   const answeringMessage = useMemo(
     () =>
       resolveTargetMessageId === null
@@ -4667,6 +4784,7 @@ export function ChatsView(props: {
               toggleBookmark={toggleBookmark}
               beginReply={beginReply}
               beginResolve={beginResolve}
+              pollActions={threadPollActions}
               scrollToMessage={scrollToMessage}
               onOpenPath={props.onOpenPath}
               onNavCommand={props.onNavCommand}
@@ -4711,10 +4829,9 @@ export function ChatsView(props: {
                             setReplyTarget(null);
                           }
                           setResolveTargetMessageId(null);
-                          setResolveChosenOption(null);
                         }}
                       >
-                        {answeringWords(answeringMessage, resolveChosenOption)}
+                        {answeringWords(answeringMessage)}
                       </ComposerModeBar>
                     ) : null}
                     {/* An answer is also a reply to its question, so that reply needs no bar of its own. */}

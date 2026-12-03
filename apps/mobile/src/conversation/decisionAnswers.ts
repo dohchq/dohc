@@ -24,10 +24,60 @@ export type Asked = Pick<
   | "resolvedByMessageId"
 >;
 
-/** A message the screen's read shows, by ID, to name a winning answer. */
+/** A message the screen's read shows, by ID, to name a winning or resolving answer. */
 export type Shown = (id: string) => Pick<ChatMessage, "authorName" | "body"> | undefined;
 
 const nothingShown: Shown = () => undefined;
+
+export interface UnresolvedPostPoll {
+  readonly threadId: string;
+  readonly resolvedByMessageId: string;
+}
+
+/**
+ * Post threads whose resolved poll has no preset choice and whose resolving reply lives in the thread rather than in
+ * the stream's opening messages (needed to tell a declined poll apart from a custom answer).
+ */
+export function unresolvedPostPollThreads(
+  items: readonly { readonly lane: "posts" | "chat"; readonly message: Asked }[],
+): readonly UnresolvedPostPoll[] {
+  const byThread = new Map<string, string>();
+  for (const item of items) {
+    const { message } = item;
+    if (
+      item.lane === "posts" &&
+      message.decisionState === "resolved" &&
+      message.options.length > 0 &&
+      message.chosenOption === null &&
+      message.resolvedByMessageId !== null &&
+      !byThread.has(message.threadId)
+    ) {
+      byThread.set(message.threadId, message.resolvedByMessageId);
+    }
+  }
+  return [...byThread].map(([threadId, resolvedByMessageId]) => ({
+    threadId,
+    resolvedByMessageId,
+  }));
+}
+
+/** Looks up a message across the screen's messages and any loaded post threads. */
+export function shownById(
+  messages: readonly ChatMessage[],
+  extraThreads: readonly (readonly ChatMessage[])[] = [],
+): Shown {
+  const byId = new Map<string, ChatMessage>();
+  for (const message of messages) byId.set(message.id, message);
+  for (const thread of extraThreads) {
+    for (const message of thread) {
+      if (!byId.has(message.id)) byId.set(message.id, message);
+    }
+  }
+  return (id) => {
+    const entry = byId.get(id);
+    return entry ? { authorName: entry.authorName, body: entry.body } : undefined;
+  };
+}
 
 /** The account's answers in one workspace that the outbox keeps, by the question each answers, oldest first. */
 export function answerRecords(
@@ -56,6 +106,18 @@ const unfinished = (record: OutboxRecord) =>
 
 const chosenOf = (record: OutboxRecord) =>
   record.write.operation === "reply" ? (record.write.args.resolves?.chosenOption ?? null) : null;
+
+const bodyOf = (record: OutboxRecord) =>
+  record.write.operation === "reply" ? record.write.args.body : undefined;
+
+function declinedMeta(
+  options: readonly string[],
+  chosen: string | null,
+  body: string | undefined,
+): { readonly declined?: true } {
+  if (options.length === 0 || chosen !== null || body === undefined) return {};
+  return body.trim() === chatWords.declineBody ? { declined: true } : {};
+}
 
 const latest = (records: readonly OutboxRecord[], test: (record: OutboxRecord) => boolean) =>
   [...records].reverse().find(test);
@@ -94,10 +156,36 @@ export function decisionOf(
     };
   }
   const sending = latest(answers, (record) => unfinished(record) && !record.withheld);
-  if (sending) return { options, details, state: { kind: "answering", chosen: chosenOf(sending) } };
-  if (resolved) return { options, details, state: { kind: "answered", chosen: serverChosen } };
+  if (sending) {
+    const chosen = chosenOf(sending);
+    return {
+      options,
+      details,
+      state: { kind: "answering", chosen, ...declinedMeta(options, chosen, bodyOf(sending)) },
+    };
+  }
+  if (resolved) {
+    const resolver =
+      asked.resolvedByMessageId === null ? undefined : shown(asked.resolvedByMessageId);
+    return {
+      options,
+      details,
+      state: {
+        kind: "answered",
+        chosen: serverChosen,
+        ...declinedMeta(options, serverChosen, resolver?.body),
+      },
+    };
+  }
   const saved = latest(answers, (record) => record.stage === "saved");
-  if (saved) return { options, details, state: { kind: "answered", chosen: chosenOf(saved) } };
+  if (saved) {
+    const chosen = chosenOf(saved);
+    return {
+      options,
+      details,
+      state: { kind: "answered", chosen, ...declinedMeta(options, chosen, bodyOf(saved)) },
+    };
+  }
   if (answers.some((record) => unfinished(record) && record.withheld))
     return { options, details, state: { kind: "held" } };
   return { options, details, state: { kind: "open" } };
@@ -112,7 +200,7 @@ export function decisionWord({ state }: Decision): string {
     case "answering":
       return chatWords.answering;
     case "answered":
-      return chatWords.answered;
+      return state.declined ? chatWords.declined : chatWords.answered;
     case "lost":
       return state.winner ? chatWords.alreadyAnswered : chatWords.answered;
   }
