@@ -1,3 +1,4 @@
+import { chatWords } from "@dohc/interface-words/notices";
 import { AgentBadge } from "./AgentBadge";
 import { AutomationBadge } from "./AutomationBadge";
 import {
@@ -182,12 +183,10 @@ export function PollChoiceRow(props: {
   );
 }
 
-// A poll's choices, stacked. Picking one is the answer. An answered poll
-// keeps its choices and marks the one taken. `selectedOption` marks a staged
-// choice before send.
 export function PollOptions(props: {
   decision: ChatDecisionRecord;
   selectedOption?: string;
+  disabled?: boolean;
   onChoose?: (option: string) => void;
   testIdPrefix: string;
 }) {
@@ -197,12 +196,13 @@ export function PollOptions(props: {
   const details = props.decision.optionDetails;
   const chosen = props.selectedOption ?? props.decision.chosenOption;
   const choose = props.onChoose;
+  const disabled = props.disabled === true || !choose;
   return (
     <ol
       data-testid={`${props.testIdPrefix}-poll-options`}
       className="m-0 -mx-2 flex list-none flex-col p-0"
       onKeyDown={(event) => {
-        if (!choose || isComposingKey(event) || event.metaKey || event.ctrlKey || event.altKey)
+        if (disabled || isComposingKey(event) || event.metaKey || event.ctrlKey || event.altKey)
           return;
         const option = /^[1-9]$/.test(event.key) ? options[Number(event.key) - 1] : undefined;
         if (option === undefined) return;
@@ -216,13 +216,13 @@ export function PollOptions(props: {
             label={option}
             detail={details?.[index] ?? undefined}
             selected={chosen === option}
-            disabled={!choose}
-            shortcut={choose && index < 9 ? String(index + 1) : undefined}
+            disabled={disabled}
+            shortcut={!disabled && index < 9 ? String(index + 1) : undefined}
             testId={`${props.testIdPrefix}-poll-option`}
             labelId={`${id}-label-${index}`}
             detailId={`${id}-about-${index}`}
             detailTestId={`${props.testIdPrefix}-poll-option-detail`}
-            onClick={() => choose?.(option)}
+            onClick={disabled ? undefined : () => choose(option)}
           />
         </li>
       ))}
@@ -233,15 +233,19 @@ export function PollOptions(props: {
 export function DecisionStatus(props: {
   decision: ChatDecisionRecord;
   selectedOption?: string;
+  onSelectOption?: (option: string | undefined) => void;
   declined?: boolean;
+  resolvedBody?: string;
   sending?: boolean;
   otherDraft?: string;
   onOtherDraftChange?: (text: string) => void;
   onResolve?: (option?: string) => void;
+  onAnswerOption?: (option: string) => Promise<boolean> | void;
   onFreeForm?: (body: string) => Promise<boolean> | void;
-  onDecline?: () => void;
+  onDecline?: () => Promise<boolean> | void;
   testIdPrefix: string;
 }) {
+  const [ownSelectedOption, setOwnSelectedOption] = useState<string | undefined>(undefined);
   const [otherOpen, setOtherOpen] = useState(false);
   const [ownOtherText, setOwnOtherText] = useState("");
   const [otherError, setOtherError] = useState<string | null>(null);
@@ -250,21 +254,39 @@ export function DecisionStatus(props: {
   const otherText = props.otherDraft ?? ownOtherText;
   const setOtherText = props.onOtherDraftChange ?? setOwnOtherText;
   const sending = props.sending === true;
-  const hasOptions = (props.decision.options?.length ?? 0) > 0;
+  const options = props.decision.options ?? [];
+  const hasOptions = options.length > 0;
+  const inlinePoll =
+    hasOptions &&
+    props.decision.state === "open" &&
+    Boolean(props.onAnswerOption || props.onFreeForm || props.onDecline);
+  const stagedOption = props.onSelectOption ? props.selectedOption : ownSelectedOption;
+  const setStagedOption = props.onSelectOption ?? setOwnSelectedOption;
   const frame = hasOptions ? "flex w-full max-w-md flex-col gap-1" : "flex min-w-0 flex-1 flex-col";
   useEffect(() => {
-    if (props.decision.state !== "open" || !props.onFreeForm) {
+    if (!inlinePoll) {
       setOtherOpen(false);
+      setOwnSelectedOption(undefined);
       setOwnOtherText("");
       setOtherError(null);
     }
-  }, [props.decision.state, props.onFreeForm]);
+  }, [inlinePoll]);
+  useEffect(() => {
+    if (inlinePoll && props.selectedOption !== undefined) {
+      setOtherOpen(false);
+      setOtherError(null);
+    }
+  }, [inlinePoll, props.selectedOption]);
   useEffect(() => {
     if (otherOpen) otherInputRef.current?.focus();
   }, [otherOpen]);
   if (props.decision.state === "resolved") {
+    const customAnswer =
+      hasOptions && !props.decision.chosenOption && !props.declined
+        ? props.resolvedBody?.trim()
+        : undefined;
     return (
-      <span className={frame}>
+      <div className={frame}>
         <span
           data-testid={`${props.testIdPrefix}-decision-resolved`}
           className={`inline-flex items-center gap-1 text-[12px] ${
@@ -274,148 +296,259 @@ export function DecisionStatus(props: {
           {props.declined ? (
             <>
               <CircleMinus size={12} strokeWidth={2} aria-hidden />
-              Declined
+              {chatWords.declined}
             </>
           ) : (
             <>
               <CircleCheck size={12} strokeWidth={2} aria-hidden />
-              Answered
+              {chatWords.answered}
             </>
           )}
         </span>
-        <PollOptions decision={props.decision} testIdPrefix={props.testIdPrefix} />
-      </span>
+        <div className="flex flex-col">
+          <PollOptions decision={props.decision} testIdPrefix={props.testIdPrefix} />
+          {customAnswer ? (
+            <div className="-mx-2">
+              <PollChoiceRow
+                label={customAnswer}
+                selected
+                disabled
+                testId={`${props.testIdPrefix}-poll-other-answer`}
+              />
+            </div>
+          ) : null}
+        </div>
+      </div>
     );
   }
-  const sendOther = async () => {
+  if (!inlinePoll) {
+    return (
+      <div className={frame}>
+        <span className="inline-flex flex-wrap items-center gap-1.5">
+          <span
+            data-testid={`${props.testIdPrefix}-decision-open`}
+            className="inline-flex items-center gap-1 text-[12px] text-warning"
+          >
+            <CircleHelp size={12} strokeWidth={2} aria-hidden />
+            {chatWords.unanswered}
+          </span>
+          {props.onResolve && !hasOptions ? (
+            <SecondaryButton
+              size="compact"
+              data-testid={`${props.testIdPrefix}-decision-resolve`}
+              onClick={() => props.onResolve?.()}
+            >
+              {chatWords.answer}
+            </SecondaryButton>
+          ) : null}
+        </span>
+        <PollOptions
+          decision={props.decision}
+          selectedOption={props.selectedOption}
+          disabled={sending}
+          testIdPrefix={props.testIdPrefix}
+          {...(props.onResolve ? { onChoose: props.onResolve } : {})}
+        />
+      </div>
+    );
+  }
+  const activeOption = otherOpen ? undefined : stagedOption;
+  const hasSelection = otherOpen || activeOption !== undefined;
+  const otherKey = !sending && options.length < 9 ? String(options.length + 1) : undefined;
+  const pickPreset = (option: string) => {
     if (sending) return;
-    const trimmed = otherText.trim();
-    if (!trimmed) {
-      setOtherError("Write an answer before sending.");
-      otherInputRef.current?.focus();
+    setOtherOpen(false);
+    setOtherError(null);
+    setStagedOption(activeOption === option ? undefined : option);
+  };
+  const toggleOther = () => {
+    if (sending) return;
+    setOtherError(null);
+    if (otherOpen && otherText.trim().length === 0) {
+      setOtherOpen(false);
       return;
     }
+    setStagedOption(undefined);
+    setOtherOpen(true);
+  };
+  const cancelSelection = () => {
+    if (sending) return;
+    setStagedOption(undefined);
+    setOtherText("");
+    setOtherOpen(false);
     setOtherError(null);
-    const sent = await props.onFreeForm?.(trimmed);
-    if (sent !== false) {
-      setOtherText("");
-      setOtherOpen(false);
+  };
+  const submitAnswer = async () => {
+    if (sending) return;
+    if (otherOpen && props.onFreeForm) {
+      const trimmed = otherText.trim();
+      if (!trimmed) {
+        setOtherError(chatWords.writeAnswerFirst);
+        otherInputRef.current?.focus();
+        return;
+      }
+      setOtherError(null);
+      const sent = await props.onFreeForm(trimmed);
+      if (sent !== false) {
+        setOtherText("");
+        setOtherOpen(false);
+      }
+      return;
+    }
+    if (activeOption !== undefined && props.onAnswerOption) {
+      const sent = await props.onAnswerOption(activeOption);
+      if (sent !== false) {
+        setStagedOption(undefined);
+      }
     }
   };
   return (
-    <span className={frame}>
+    <div
+      className={frame}
+      data-chat-escape-local={hasSelection ? "true" : undefined}
+      onKeyDown={(event) => {
+        if (event.defaultPrevented || isComposingKey(event)) return;
+        if (event.key === "Escape" && hasSelection) {
+          event.preventDefault();
+          event.stopPropagation();
+          setOtherOpen(false);
+          setStagedOption(undefined);
+          setOtherError(null);
+          return;
+        }
+        if (
+          (event.metaKey || event.ctrlKey) &&
+          event.key === "Enter" &&
+          !event.repeat &&
+          hasSelection
+        ) {
+          event.preventDefault();
+          void submitAnswer();
+          return;
+        }
+        const tag = (event.target as HTMLElement | null)?.tagName;
+        if (
+          tag === "TEXTAREA" ||
+          tag === "INPUT" ||
+          event.metaKey ||
+          event.ctrlKey ||
+          event.altKey ||
+          sending
+        ) {
+          return;
+        }
+        if (props.onFreeForm && otherKey && event.key === otherKey) {
+          event.preventDefault();
+          toggleOther();
+        }
+      }}
+    >
       <span className="inline-flex flex-wrap items-center gap-1.5">
         <span
           data-testid={`${props.testIdPrefix}-decision-open`}
           className="inline-flex items-center gap-1 text-[12px] text-warning"
         >
           <CircleHelp size={12} strokeWidth={2} aria-hidden />
-          Unanswered
+          {chatWords.unanswered}
         </span>
-        {props.onResolve && !hasOptions ? (
-          <SecondaryButton
-            size="compact"
-            data-testid={`${props.testIdPrefix}-decision-resolve`}
-            onClick={() => props.onResolve?.()}
-          >
-            Answer
-          </SecondaryButton>
-        ) : null}
       </span>
-      <PollOptions
-        decision={props.decision}
-        selectedOption={props.selectedOption}
-        testIdPrefix={props.testIdPrefix}
-        {...(props.onResolve ? { onChoose: props.onResolve } : {})}
-      />
-      {hasOptions && (props.onFreeForm || props.onDecline) ? (
-        <div data-chat-escape-local="true" className="-mx-2 flex flex-col gap-2">
-          {otherOpen && props.onFreeForm ? (
-            <div className="flex flex-col gap-2 px-2 pt-1">
-              <textarea
-                ref={otherInputRef}
-                rows={1}
-                disabled={sending}
-                data-testid={`${props.testIdPrefix}-poll-other-input`}
-                aria-label="Your own answer"
-                aria-invalid={otherError !== null || undefined}
-                aria-describedby={otherError ? otherErrorId : undefined}
-                placeholder="Write your own answer"
-                value={otherText}
-                onChange={(event) => {
-                  setOtherText(event.target.value);
-                  if (otherError) setOtherError(null);
-                }}
-                onKeyDown={(event) => {
-                  if (isComposingKey(event)) return;
-                  if (event.key === "Escape") {
-                    event.preventDefault();
-                    event.stopPropagation();
-                    setOtherOpen(false);
-                    setOtherError(null);
-                    return;
-                  }
-                  if (isSendKey(event) && !event.repeat) {
-                    event.preventDefault();
-                    void sendOther();
-                  }
-                }}
-                className="field-sizing-content max-h-28 min-h-8 w-full resize-none rounded-md border border-line bg-bg px-2.5 py-1.5 text-[13px] leading-5 text-ink placeholder:text-subtle dohc-focus-input"
-              />
-              {otherError ? (
-                <FieldError id={otherErrorId} testId={`${props.testIdPrefix}-poll-other-error`}>
-                  {otherError}
-                </FieldError>
-              ) : null}
-              <div className="flex items-center justify-end gap-2">
-                <GhostButton
-                  disabled={sending}
-                  data-testid={`${props.testIdPrefix}-poll-other-cancel`}
-                  onClick={() => {
-                    setOtherText("");
-                    setOtherOpen(false);
-                    setOtherError(null);
-                  }}
-                >
-                  Cancel
-                </GhostButton>
-                <PrimaryButton
-                  size="compact"
-                  disabled={sending}
-                  data-testid={`${props.testIdPrefix}-poll-other-send`}
-                  onClick={() => void sendOther()}
-                >
-                  {sending ? "Sending…" : "Send answer"}
-                </PrimaryButton>
-              </div>
-            </div>
-          ) : (
-            <div className="flex items-center gap-1">
-              {props.onFreeForm ? (
-                <PollChoiceRow
-                  label="Your own answer"
-                  selected={false}
-                  disabled={sending}
-                  muted
-                  testId={`${props.testIdPrefix}-poll-other`}
-                  className="flex-1"
-                  onClick={() => setOtherOpen(true)}
-                />
-              ) : null}
-              {props.onDecline ? (
-                <GhostButton
-                  disabled={sending}
-                  data-testid={`${props.testIdPrefix}-poll-decline`}
-                  onClick={props.onDecline}
-                >
-                  Decline
-                </GhostButton>
-              ) : null}
-            </div>
-          )}
+      <div className="flex flex-col">
+        <PollOptions
+          decision={props.decision}
+          selectedOption={activeOption}
+          disabled={sending}
+          testIdPrefix={props.testIdPrefix}
+          {...(props.onAnswerOption ? { onChoose: pickPreset } : {})}
+        />
+        {props.onFreeForm ? (
+          <div className="-mx-2">
+            <PollChoiceRow
+              label={chatWords.yourOwnAnswer}
+              selected={otherOpen}
+              disabled={sending}
+              muted
+              shortcut={otherKey}
+              testId={`${props.testIdPrefix}-poll-other`}
+              onClick={toggleOther}
+            />
+          </div>
+        ) : null}
+      </div>
+      {otherOpen && props.onFreeForm ? (
+        <div className="flex flex-col gap-2 pt-1">
+          <textarea
+            ref={otherInputRef}
+            rows={1}
+            disabled={sending}
+            data-testid={`${props.testIdPrefix}-poll-other-input`}
+            aria-label={chatWords.yourOwnAnswer}
+            aria-invalid={otherError !== null || undefined}
+            aria-describedby={otherError ? otherErrorId : undefined}
+            placeholder={chatWords.writeYourOwnAnswer}
+            value={otherText}
+            onChange={(event) => {
+              setOtherText(event.target.value);
+              if (otherError) setOtherError(null);
+            }}
+            onKeyDown={(event) => {
+              if (isComposingKey(event)) return;
+              if (event.key === "Escape") {
+                event.preventDefault();
+                event.stopPropagation();
+                setOtherOpen(false);
+                setOtherError(null);
+                return;
+              }
+              if (isSendKey(event) && !event.repeat) {
+                event.preventDefault();
+                void submitAnswer();
+              }
+            }}
+            className="field-sizing-content max-h-28 min-h-8 w-full resize-none rounded-md border border-line bg-bg px-2.5 py-1.5 text-[13px] leading-5 text-ink placeholder:text-subtle dohc-focus-input"
+          />
+          {otherError ? (
+            <FieldError id={otherErrorId} testId={`${props.testIdPrefix}-poll-other-error`}>
+              {otherError}
+            </FieldError>
+          ) : null}
         </div>
       ) : null}
-    </span>
+      <div className="mt-1 flex items-center justify-between gap-2">
+        <div className="-ml-2">
+          {props.onDecline ? (
+            <GhostButton
+              disabled={sending}
+              data-testid={`${props.testIdPrefix}-poll-decline`}
+              onClick={async () => {
+                const sent = await props.onDecline?.();
+                if (sent !== false) cancelSelection();
+              }}
+            >
+              {chatWords.decline}
+            </GhostButton>
+          ) : null}
+        </div>
+        <div className="flex items-center gap-2">
+          {hasSelection ? (
+            <GhostButton
+              disabled={sending}
+              data-testid={`${props.testIdPrefix}-poll-cancel`}
+              onClick={cancelSelection}
+            >
+              {chatWords.cancel}
+            </GhostButton>
+          ) : null}
+          <PrimaryButton
+            size="compact"
+            disabled={sending || !hasSelection}
+            data-testid={`${props.testIdPrefix}-poll-send`}
+            onClick={() => void submitAnswer()}
+          >
+            {sending ? "Sending…" : chatWords.sendAnswer}
+          </PrimaryButton>
+        </div>
+      </div>
+    </div>
   );
 }
 
@@ -774,7 +907,17 @@ export const ThreadMessages = memo(function ThreadMessages(props: {
     mode: "live" | "snapshot";
   }) => Promise<void>;
   beginReply: (message: ChatMessageRecord) => void;
-  beginResolve: (message: ChatMessageRecord, option?: string) => void;
+  beginResolve: (message: ChatMessageRecord) => void;
+  pollActions?: {
+    sending: boolean;
+    selectedOptionFor: (messageId: string) => string | undefined;
+    onSelectOption: (messageId: string, option: string | undefined) => void;
+    otherDraftFor: (messageId: string) => string;
+    onOtherDraftChange: (messageId: string, text: string) => void;
+    onAnswerOption: (message: ChatMessageRecord, option: string) => Promise<boolean>;
+    onFreeForm: (message: ChatMessageRecord, body: string) => Promise<boolean>;
+    onDecline: (message: ChatMessageRecord) => Promise<boolean>;
+  };
   scrollToMessage: (messageId: string) => void;
   onOpenPath?: (path: string, headingAnchor?: string) => void;
   onNavCommand?: (nav: ChatsNav) => void;
@@ -810,6 +953,7 @@ export const ThreadMessages = memo(function ThreadMessages(props: {
     toggleBookmark,
     beginReply,
     beginResolve,
+    pollActions,
     scrollToMessage,
     setMessageNode,
   } = props;
@@ -836,6 +980,45 @@ export const ThreadMessages = memo(function ThreadMessages(props: {
   }
   const commentTree = buildThreadCommentTree(openingMessage.id, messages.slice(1));
   const messagesById = new Map(messages.map((message) => [message.id, message]));
+  const renderDecision = (
+    message: ChatMessageRecord,
+    decision: ChatDecisionRecord,
+    testIdPrefix: string,
+  ) => {
+    const resolvedBy =
+      decision.state === "resolved" && decision.resolvedByMessageId
+        ? messagesById.get(decision.resolvedByMessageId)
+        : undefined;
+    const hasOptions = (decision.options?.length ?? 0) > 0;
+    const declined =
+      decision.state === "resolved" &&
+      hasOptions &&
+      !decision.chosenOption &&
+      resolvedBy?.body.trim() === chatWords.declineBody;
+    const interactivePoll = !threadLocked && decision.state === "open" && hasOptions && pollActions;
+    return (
+      <DecisionStatus
+        decision={decision}
+        declined={declined}
+        resolvedBody={resolvedBy?.body}
+        testIdPrefix={testIdPrefix}
+        {...(interactivePoll
+          ? {
+              sending: pollActions.sending,
+              selectedOption: pollActions.selectedOptionFor(message.id),
+              onSelectOption: (option) => pollActions.onSelectOption(message.id, option),
+              otherDraft: pollActions.otherDraftFor(message.id),
+              onOtherDraftChange: (text) => pollActions.onOtherDraftChange(message.id, text),
+              onAnswerOption: (option) => pollActions.onAnswerOption(message, option),
+              onFreeForm: (body) => pollActions.onFreeForm(message, body),
+              onDecline: () => pollActions.onDecline(message),
+            }
+          : !threadLocked && decision.state === "open" && !hasOptions
+            ? { onResolve: () => beginResolve(message) }
+            : {})}
+      />
+    );
+  };
   const openingTime = formatChatTime(openingMessage.createdAtMs);
   // A deleted message keeps its author and time, and shows nothing it held.
   const openingDeleted = openingMessage.deletedAtMs !== undefined;
@@ -843,17 +1026,9 @@ export const ThreadMessages = memo(function ThreadMessages(props: {
     ? NO_ATTACHMENTS
     : (attachmentsByMessage.get(openingMessage.id) ?? NO_ATTACHMENTS);
   const openingDecision = openingDeleted ? undefined : decisionsByMessage.get(openingMessage.id);
-  const openingStatus = openingDecision ? (
-    <DecisionStatus
-      decision={openingDecision}
-      onResolve={
-        !threadLocked && openingDecision.state === "open"
-          ? (option) => beginResolve(openingMessage, option)
-          : undefined
-      }
-      testIdPrefix="chats-message"
-    />
-  ) : null;
+  const openingStatus = openingDecision
+    ? renderDecision(openingMessage, openingDecision, "chats-message")
+    : null;
   const openingPoll = (openingDecision?.options?.length ?? 0) > 0;
   const openingBookmark = bookmarkFor("message", openingMessage.id);
   const openingIsAgent = isAgentAuthor(openingMessage);
@@ -1081,15 +1256,7 @@ export const ThreadMessages = memo(function ThreadMessages(props: {
             ) : null}
             {commentDecision ? (
               <div className="mt-2">
-                <DecisionStatus
-                  decision={commentDecision}
-                  onResolve={
-                    !threadLocked && commentDecision.state === "open"
-                      ? (option) => beginResolve(comment, option)
-                      : undefined
-                  }
-                  testIdPrefix="chats-comment"
-                />
+                {renderDecision(comment, commentDecision, "chats-comment")}
               </div>
             ) : null}
             {replyCount > 0 ? (

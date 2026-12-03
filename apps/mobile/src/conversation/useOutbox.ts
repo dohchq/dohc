@@ -187,16 +187,20 @@ export interface AnswerActions {
   readonly problems: ReadonlyMap<string, string>;
   /** Sends a poll's choice as its answer. */
   choose(message: Message, option: string): void;
+  /** Sends a free-form answer to a poll without picking a preset choice. */
+  answerFreeForm?(message: Message, body: string): void;
+  /** Declines an open poll. */
+  decline?(message: Message): void;
   /** Starts a reply that answers a question without choices, in the composer. */
   answer(message: Message): void;
 }
 
-/** Sends a poll's choice through the conversation's writes, in `workspaceId`, or nothing while no workspace is open. */
+/** Sends a poll's answer through the conversation's writes, in `workspaceId`, or nothing while no workspace is open. */
 export function useChoose(writes: ConversationWrites, workspaceId: string | null) {
   const [problems, setProblem] = useProblems();
-  const choose = useCallback(
-    (place: AnswerPlace, questionId: string, option: string) => {
-      const write = answerWrite(place, questionId, option, option);
+  const send = useCallback(
+    (place: AnswerPlace, questionId: string, body: string, option?: string) => {
+      const write = answerWrite(place, questionId, body, option);
       if (workspaceId === null || write === null) return;
       setProblem(questionId, null);
       void writes.submit(workspaceId, write).then((outcome) => {
@@ -207,5 +211,21 @@ export function useChoose(writes: ConversationWrites, workspaceId: string | null
     },
     [writes, workspaceId, setProblem],
   );
-  return useMemo(() => ({ choose, problems }), [choose, problems]);
+  const choose = useCallback(
+    (place: AnswerPlace, questionId: string, option: string) =>
+      send(place, questionId, option, option),
+    [send],
+  );
+  const answerFreeForm = useCallback(
+    (place: AnswerPlace, questionId: string, body: string) => send(place, questionId, body),
+    [send],
+  );
+  const decline = useCallback(
+    (place: AnswerPlace, questionId: string) => send(place, questionId, chatWords.declineBody),
+    [send],
+  );
+  return useMemo(
+    () => ({ choose, answerFreeForm, decline, problems }),
+    [choose, answerFreeForm, decline, problems],
+  );
 }

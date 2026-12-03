@@ -226,6 +226,22 @@ export const chatWords = {
   answered: "Answered",
   /** Starts a reply that answers a question without choices. */
   answer: "Answer",
+  /** A poll's extra choice for typing a custom answer. */
+  yourOwnAnswer: "Your own answer",
+  /** Placeholder for the free-form poll answer field. */
+  writeYourOwnAnswer: "Write your own answer",
+  /** Submits a picked poll choice or typed poll answer. */
+  sendAnswer: "Send answer",
+  /** Inline error when Send answer is pressed on an empty custom poll answer. */
+  writeAnswerFirst: "Write an answer before sending.",
+  /** Declines an open poll without choosing an option. */
+  decline: "Decline",
+  /** Status of a poll resolved by declining it. */
+  declined: "Declined",
+  /** Reply body recorded when a poll is declined. */
+  declineBody: "Declined.",
+  /** Clears a staged poll choice or closes the custom answer field. */
+  cancel: "Cancel",
   /** The field's name while its reply answers a question (AgentThreadAnswerDialog.tsx's title). */
   answerTo: (name: string) => `Answer ${name}`,
   /** The phone's: this phone's answer is on its way, and the server hasn't saved it yet. */

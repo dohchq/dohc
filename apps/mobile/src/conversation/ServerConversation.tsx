@@ -509,8 +509,6 @@ function WritableStream({
     },
     [state, rowScope, postGroupId, joined, you, shownLane],
   );
-  // A poll's choice answers at once, where the poll is. Answer on a question opens its thread to answer there, as
-  // Reply does.
   const answers = useCallback(
     (byId: ReadonlyMap<string, ChatMessage>, posts: ReadonlySet<string>): AnswerActions => ({
       blocked: actions.blocked,
@@ -520,6 +518,18 @@ function WritableStream({
         if (!question) return;
         const how = { post: posts.has(question.id), poll: true };
         chooser.choose(answerPlace(question, parentsIn(byId), how), question.id, option);
+      },
+      answerFreeForm: (entry, body) => {
+        const question = byId.get(entry.id);
+        if (!question) return;
+        const how = { post: posts.has(question.id), poll: true };
+        chooser.answerFreeForm(answerPlace(question, parentsIn(byId), how), question.id, body);
+      },
+      decline: (entry) => {
+        const question = byId.get(entry.id);
+        if (!question) return;
+        const how = { post: posts.has(question.id), poll: true };
+        chooser.decline(answerPlace(question, parentsIn(byId), how), question.id);
       },
       answer: (entry) => {
         const question = byId.get(entry.id);
@@ -787,7 +797,7 @@ function WritableThread({
     setChosen(entry.id);
     setAnswering(null);
   }, []);
-  // A poll's choice waits, as an answer does, until the chat list says whether this is a post's thread.
+  // A poll's answer waits until the chat list says whether this is a post's thread.
   const answers = useCallback(
     (byId: ReadonlyMap<string, ChatMessage>): AnswerActions => ({
       blocked: actions.blocked || post === null,
@@ -797,6 +807,18 @@ function WritableThread({
         if (!asked || post === null) return;
         const how = { post, poll: true };
         chooser.choose(answerPlace(asked, parentsIn(byId), how), asked.id, option);
+      },
+      answerFreeForm: (entry, body) => {
+        const asked = byId.get(entry.id);
+        if (!asked || post === null) return;
+        const how = { post, poll: true };
+        chooser.answerFreeForm(answerPlace(asked, parentsIn(byId), how), asked.id, body);
+      },
+      decline: (entry) => {
+        const asked = byId.get(entry.id);
+        if (!asked || post === null) return;
+        const how = { post, poll: true };
+        chooser.decline(answerPlace(asked, parentsIn(byId), how), asked.id);
       },
       answer: (entry) => {
         setAnswering(entry.id);
@@ -923,6 +945,7 @@ function Stream({
       ),
     [data, stream, group, shownLane, unreadThreadIds, visible],
   );
+  const byId = useMemo(() => byIdOf(stream?.items.map((item) => item.message) ?? []), [stream]);
   const bases = useMemo(
     () =>
       items?.map((item) => {
@@ -932,12 +955,12 @@ function Stream({
             ? { count: item.replyCount, lastMs: item.lastReplyAtMs ?? item.message.createdAtMs }
             : null,
           workspaceMarkFills,
+          (id) => byId.get(id),
         );
         return item.lane === "posts" ? { ...base, post: true as const } : base;
       }) ?? null,
-    [items],
+    [items, byId],
   );
-  const byId = useMemo(() => byIdOf(stream?.items.map((item) => item.message) ?? []), [stream]);
   const decorate = writes?.message;
   const decorated = useMemo(
     () =>
@@ -1060,11 +1083,14 @@ function Thread({
       markShown(data, thread ? shownMessages(thread.messages, messageId, onScreen) : null, visible),
     [data, thread, messageId, onScreen, visible],
   );
-  const bases = useMemo(
-    () => thread?.messages.map((entry) => serverMessage(entry, null, workspaceMarkFills)) ?? null,
-    [thread],
-  );
   const byId = useMemo(() => byIdOf(thread?.messages ?? []), [thread]);
+  const bases = useMemo(
+    () =>
+      thread?.messages.map((entry) =>
+        serverMessage(entry, null, workspaceMarkFills, (id) => byId.get(id)),
+      ) ?? null,
+    [thread, byId],
+  );
   const decorate = writes?.message;
   const messages = useMemo(
     () =>
@@ -1382,6 +1408,7 @@ function Conversation({
                 estimatedItemSize={64}
                 {...ends}
                 keyboardDismissMode="interactive"
+                keyboardShouldPersistTaps="handled"
                 {...(onViewableItemsChanged
                   ? { onViewableItemsChanged, viewabilityConfig: onScreenConfig }
                   : {})}

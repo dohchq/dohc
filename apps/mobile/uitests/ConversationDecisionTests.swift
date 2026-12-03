@@ -41,22 +41,46 @@ final class ConversationDecisionTests: XCTestCase {
   }
 
   // The sample's outbox saves a choice in memory almost at once, so Answering can pass before a slow simulator looks.
-  // This checks where the choice ends: the poll says Answered, the choice stays chosen, and no choice takes a tap.
+  // Tapping an option stages it until Send answer is tapped, then the poll says Answered and disables choices.
   @MainActor
   func testAChoiceEndsAnswered() {
     let app = launch(demo: "talk-decisions")
     _ = field(app, "Message #planning")
     let choice = app.buttons["Taberna da Rua das Flores"]
     XCTAssertTrue(choice.waitForExistence(timeout: 15), "The poll should offer its choices")
+    let sendAnswer = app.buttons["Send answer"]
+    XCTAssertTrue(sendAnswer.exists, "An open poll should show Send answer")
+    XCTAssertFalse(sendAnswer.isEnabled, "Send answer should stay disabled until a choice is picked")
     let answered = app.descendants(matching: .any).matching(NSPredicate(format: "label == %@", "Answered"))
     let answeredBeforeTheChoice = answered.count
     choice.tap()
+    XCTAssertTrue(choice.isSelected, "Tapping a choice should stage it without sending")
+    XCTAssertTrue(sendAnswer.isEnabled, "Picking a choice should enable Send answer")
+    XCTAssertEqual(answered.count, answeredBeforeTheChoice, "Picking a choice should wait for Send answer")
+    sendAnswer.tap()
     let saved = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in answered.count > answeredBeforeTheChoice }, object: nil)
     XCTAssertEqual(XCTWaiter().wait(for: [saved], timeout: 15), .completed, "The poll should say Answered once the outbox saves the choice")
     gone(labelled(app, "Answering"), "The choice should stop showing as on its way once the outbox saves it")
     XCTAssertTrue(choice.isSelected, "The saved choice should stay chosen")
     XCTAssertFalse(choice.isEnabled, "An answered poll should take no other choice")
     XCTAssertFalse(app.buttons["Time Out Market"].isEnabled, "An answered poll should take no other choice")
+  }
+
+  @MainActor
+  func testYourOwnAnswerSubmitsCustomPollReply() {
+    let app = launch(demo: "talk-decisions")
+    _ = field(app, "Message #planning")
+    let other = app.buttons["Your own answer"]
+    XCTAssertTrue(other.waitForExistence(timeout: 15), "An open poll should offer Your own answer")
+    let answered = app.descendants(matching: .any).matching(NSPredicate(format: "label == %@", "Answered"))
+    let answeredBefore = answered.count
+    other.tap()
+    let input = field(app, "Your own answer")
+    input.typeText("Picnic at the park")
+    app.buttons["Send answer"].tap()
+    let saved = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in answered.count > answeredBefore }, object: nil)
+    XCTAssertEqual(XCTWaiter().wait(for: [saved], timeout: 15), .completed, "Submitting a custom answer should mark the poll Answered")
+    XCTAssertTrue(labelled(app, "Picnic at the park").waitForExistence(timeout: 15), "The custom answer should show on the poll")
   }
 
   @MainActor

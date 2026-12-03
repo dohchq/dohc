@@ -1030,6 +1030,7 @@ export function ChatLane(props: {
     polls: batchPolls,
     format: formatBatch,
     clear: clearBatch,
+    selectSingleOption,
     changeSingleOtherText,
   } = batch;
 
@@ -1116,8 +1117,7 @@ export function ChatLane(props: {
               .at(-1);
       const inBatch = batch.pollIds.has(message.id);
       const stagedDraft = batch.drafts.get(message.id);
-      const selectedOption =
-        inBatch && stagedDraft?.mode === "option" ? stagedDraft.option : undefined;
+      const selectedOption = stagedDraft?.mode === "option" ? stagedDraft.option : undefined;
       const declined =
         decision?.state === "resolved" &&
         (decision.options?.length ?? 0) > 0 &&
@@ -1127,27 +1127,26 @@ export function ChatLane(props: {
         ? undefined
         : !decision?.options?.length
           ? answer
-          : sending
+          : !inBatch || sending
             ? undefined
-            : inBatch
-              ? (option?: string) => {
-                  if (!option) return;
-                  batch.pickOption(message.id, option);
-                  revealStream?.();
-                }
-              : (option?: string) => {
-                  if (option) void chooseOption(decision, option);
-                };
+            : (option?: string) => {
+                if (!option) return;
+                batch.pickOption(message.id, option);
+                revealStream?.();
+              };
       const singlePollActions =
         !props.locked &&
         !inBatch &&
         decision?.state === "open" &&
         (decision.options?.length ?? 0) > 0
           ? {
+              onSelectOption: (option: string | undefined) =>
+                selectSingleOption(message.id, option),
               otherDraft: stagedDraft?.mode === "other" ? stagedDraft.text : "",
               onOtherDraftChange: (text: string) => changeSingleOtherText(message.id, text),
+              onAnswerOption: (option: string) => chooseOption(decision, option),
               onFreeForm: (body: string) => answerPollFreeForm(decision, body),
-              onDecline: () => void declinePoll(decision),
+              onDecline: () => declinePoll(decision),
             }
           : {};
       return (
@@ -1173,6 +1172,7 @@ export function ChatLane(props: {
               decision={decision}
               selectedOption={selectedOption}
               declined={declined}
+              resolvedBody={appliedBy?.body}
               sending={sending}
               testIdPrefix="chats-lane"
               {...(resolve ? { onResolve: resolve } : {})}
@@ -1221,6 +1221,7 @@ export function ChatLane(props: {
       batch.pollIds,
       batch.drafts,
       batch.pickOption,
+      selectSingleOption,
       changeSingleOtherText,
       chooseOption,
       answerPollFreeForm,

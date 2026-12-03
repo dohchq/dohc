@@ -57,6 +57,20 @@ const unfinished = (record: OutboxRecord) =>
 const chosenOf = (record: OutboxRecord) =>
   record.write.operation === "reply" ? (record.write.args.resolves?.chosenOption ?? null) : null;
 
+const bodyOf = (record: OutboxRecord) =>
+  record.write.operation === "reply" ? record.write.args.body : undefined;
+
+function freeFormMeta(
+  options: readonly string[],
+  chosen: string | null,
+  body: string | undefined,
+): { readonly answerBody?: string; readonly declined?: true } {
+  if (options.length === 0 || chosen !== null || body === undefined) return {};
+  const trimmed = body.trim();
+  if (trimmed === chatWords.declineBody) return { declined: true };
+  return trimmed.length > 0 ? { answerBody: trimmed } : {};
+}
+
 const latest = (records: readonly OutboxRecord[], test: (record: OutboxRecord) => boolean) =>
   [...records].reverse().find(test);
 
@@ -94,10 +108,36 @@ export function decisionOf(
     };
   }
   const sending = latest(answers, (record) => unfinished(record) && !record.withheld);
-  if (sending) return { options, details, state: { kind: "answering", chosen: chosenOf(sending) } };
-  if (resolved) return { options, details, state: { kind: "answered", chosen: serverChosen } };
+  if (sending) {
+    const chosen = chosenOf(sending);
+    return {
+      options,
+      details,
+      state: { kind: "answering", chosen, ...freeFormMeta(options, chosen, bodyOf(sending)) },
+    };
+  }
+  if (resolved) {
+    const resolver =
+      asked.resolvedByMessageId === null ? undefined : shown(asked.resolvedByMessageId);
+    return {
+      options,
+      details,
+      state: {
+        kind: "answered",
+        chosen: serverChosen,
+        ...freeFormMeta(options, serverChosen, resolver?.body),
+      },
+    };
+  }
   const saved = latest(answers, (record) => record.stage === "saved");
-  if (saved) return { options, details, state: { kind: "answered", chosen: chosenOf(saved) } };
+  if (saved) {
+    const chosen = chosenOf(saved);
+    return {
+      options,
+      details,
+      state: { kind: "answered", chosen, ...freeFormMeta(options, chosen, bodyOf(saved)) },
+    };
+  }
   if (answers.some((record) => unfinished(record) && record.withheld))
     return { options, details, state: { kind: "held" } };
   return { options, details, state: { kind: "open" } };
@@ -112,7 +152,7 @@ export function decisionWord({ state }: Decision): string {
     case "answering":
       return chatWords.answering;
     case "answered":
-      return chatWords.answered;
+      return state.declined ? chatWords.declined : chatWords.answered;
     case "lost":
       return state.winner ? chatWords.alreadyAnswered : chatWords.answered;
   }

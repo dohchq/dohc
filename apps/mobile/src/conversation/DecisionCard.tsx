@@ -1,17 +1,31 @@
 import { chatWords } from "@dohc/interface-words/notices";
 import * as Haptics from "expo-haptics";
 import { SymbolView, type SymbolViewProps } from "expo-symbols";
-import { Pressable, StyleSheet, Text, View } from "react-native";
+import { useContext, useEffect, useRef, useState } from "react";
+import {
+  Keyboard,
+  Pressable,
+  StyleSheet,
+  Text,
+  TextInput,
+  View,
+  type ViewInstance,
+} from "react-native";
 import { ActionPill } from "../notices/ActionPill";
 import { useTheme, type Theme } from "../theme";
 import { decisionWord } from "./decisionAnswers";
+import { RevealAboveComposer } from "./revealAboveComposer";
 import type { Decision, Message } from "./types";
 import type { AnswerActions } from "./useOutbox";
 import { symbolFallback } from "../symbolFallback";
 
+type PollSelection =
+  | { readonly kind: "option"; readonly option: string }
+  | { readonly kind: "other" };
+
 // Under a message that asks a question or a poll: whether it's answered, a poll's choices in its author's own words,
-// and Answer on a question without choices. A choice is the answer, sent at once; Answer starts a reply that answers
-// it, in the composer. Without `answers`, as where phone writes are off, the card only shows where the question stands.
+// an inline custom answer option, and Answer on a question without choices. Selecting a poll choice stages it until
+// Send answer is tapped so scrolling taps never send by accident.
 export function DecisionCard({
   message,
   decision,
@@ -26,8 +40,90 @@ export function DecisionCard({
   const open = state.kind === "open";
   const canAnswer = answers !== undefined && !answers.blocked && open;
   const chosen = "chosen" in state ? state.chosen : null;
+  const answerBody =
+    state.kind === "answering" || state.kind === "answered" ? (state.answerBody ?? null) : null;
+  const declined =
+    state.kind === "answering" || state.kind === "answered" ? state.declined === true : false;
   const status = statusOf(decision, theme);
   const problem = answers?.problems.get(message.id);
+  const [selection, setSelection] = useState<PollSelection | null>(null);
+  const [otherText, setOtherText] = useState("");
+  const [otherError, setOtherError] = useState<string | null>(null);
+  const reveal = useContext(RevealAboveComposer);
+  const actionsRef = useRef<ViewInstance>(null);
+
+  useEffect(() => {
+    setSelection(null);
+    setOtherText("");
+    setOtherError(null);
+  }, [message.id, state.kind]);
+
+  const stagedOption = selection?.kind === "option" ? selection.option : null;
+  const otherSelected = selection?.kind === "other";
+  const hasFreeForm = canAnswer && answers.answerFreeForm !== undefined;
+  const hasDecline = canAnswer && answers.decline !== undefined;
+  useEffect(() => {
+    if (!otherSelected || !reveal) return;
+    const subscription = Keyboard.addListener("keyboardDidShow", () => {
+      if (actionsRef.current) reveal(actionsRef.current);
+    });
+    return () => subscription.remove();
+  }, [otherSelected, reveal]);
+  const showCustomResolved =
+    options.length > 0 &&
+    !canAnswer &&
+    chosen === null &&
+    !declined &&
+    answerBody !== null &&
+    (state.kind === "answering" || state.kind === "answered");
+
+  const selectOption = (option: string) => {
+    void Haptics.selectionAsync();
+    setOtherError(null);
+    setSelection((current) =>
+      current?.kind === "option" && current.option === option ? null : { kind: "option", option },
+    );
+  };
+
+  const toggleOther = () => {
+    void Haptics.selectionAsync();
+    setOtherError(null);
+    if (otherSelected && otherText.trim().length === 0) {
+      setSelection(null);
+      Keyboard.dismiss();
+      return;
+    }
+    setSelection({ kind: "other" });
+  };
+
+  const cancelSelection = () => {
+    setSelection(null);
+    setOtherText("");
+    setOtherError(null);
+    Keyboard.dismiss();
+  };
+
+  const submitAnswer = () => {
+    if (!canAnswer || selection === null) return;
+    if (selection.kind === "option") {
+      Keyboard.dismiss();
+      void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
+      answers.choose(message, selection.option);
+      setSelection(null);
+      return;
+    }
+    const trimmed = otherText.trim();
+    if (!trimmed) {
+      setOtherError(chatWords.writeAnswerFirst);
+      return;
+    }
+    Keyboard.dismiss();
+    void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
+    answers.answerFreeForm?.(message, trimmed);
+    setSelection(null);
+    setOtherError(null);
+  };
+
   return (
     <View style={styles.card}>
       <View style={styles.status} accessible accessibilityLabel={status.label}>
@@ -42,40 +138,54 @@ export function DecisionCard({
       {options.length > 0 ? (
         <View style={styles.options}>
           {options.map((option, index) => {
-            const selected = chosen === option;
-            const pending = selected && state.kind === "answering";
+            const selected = canAnswer ? stagedOption === option : chosen === option;
+            const pending = !canAnswer && selected && state.kind === "answering";
+            const savedSelected = !canAnswer && selected && !pending;
             const detail = details[index];
-            const color =
-              selected && !pending ? theme.bg : canAnswer || selected ? theme.ink : theme.muted;
+            const color = savedSelected
+              ? theme.bg
+              : canAnswer || selected
+                ? theme.ink
+                : theme.muted;
             return (
               <Pressable
                 key={option}
                 disabled={!canAnswer}
-                onPress={() => {
-                  void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
-                  answers?.choose(message, option);
-                }}
+                onPress={() => selectOption(option)}
                 accessibilityRole="button"
                 accessibilityLabel={detail ? `${option}. ${detail}` : option}
                 accessibilityState={{ selected, busy: pending, disabled: !canAnswer }}
                 style={({ pressed }) => [
                   styles.option,
                   {
-                    backgroundColor:
-                      selected && !pending
-                        ? theme.accent
-                        : pending
-                          ? theme.mine
-                          : pressed
-                            ? theme.panel2
-                            : "transparent",
+                    backgroundColor: savedSelected
+                      ? theme.accent
+                      : pending || (canAnswer && selected)
+                        ? theme.mine
+                        : pressed
+                          ? theme.panel2
+                          : "transparent",
                     borderColor: selected ? theme.accent : theme.outline,
                   },
                   // On its way: the border dashes, beside the button's busy state, as a pending reaction's does.
                   pending && styles.pending,
                 ]}
               >
-                {selected && !pending ? (
+                {canAnswer ? (
+                  <View
+                    style={[
+                      styles.radio,
+                      {
+                        borderColor: selected ? theme.accent : theme.subtle,
+                        backgroundColor: selected ? theme.accent : "transparent",
+                      },
+                    ]}
+                  >
+                    {selected ? (
+                      <View style={[styles.radioDot, { backgroundColor: theme.bg }]} />
+                    ) : null}
+                  </View>
+                ) : savedSelected ? (
                   <SymbolView
                     name="checkmark"
                     size={14}
@@ -90,7 +200,7 @@ export function DecisionCard({
                     <Text
                       style={[
                         styles.optionDetail,
-                        { color: selected && !pending ? theme.bg : theme.muted },
+                        { color: savedSelected ? theme.bg : theme.muted },
                       ]}
                     >
                       {detail}
@@ -100,6 +210,178 @@ export function DecisionCard({
               </Pressable>
             );
           })}
+          {hasFreeForm ? (
+            <Pressable
+              onPress={toggleOther}
+              accessibilityRole="button"
+              accessibilityLabel={chatWords.yourOwnAnswer}
+              accessibilityState={{ selected: otherSelected }}
+              style={({ pressed }) => [
+                styles.option,
+                {
+                  backgroundColor: otherSelected
+                    ? theme.mine
+                    : pressed
+                      ? theme.panel2
+                      : "transparent",
+                  borderColor: otherSelected ? theme.accent : theme.outline,
+                },
+              ]}
+            >
+              <View
+                style={[
+                  styles.radio,
+                  {
+                    borderColor: otherSelected ? theme.accent : theme.subtle,
+                    backgroundColor: otherSelected ? theme.accent : "transparent",
+                  },
+                ]}
+              >
+                {otherSelected ? (
+                  <View style={[styles.radioDot, { backgroundColor: theme.bg }]} />
+                ) : null}
+              </View>
+              <View style={styles.optionWords}>
+                <Text
+                  style={[styles.optionText, { color: otherSelected ? theme.ink : theme.muted }]}
+                >
+                  {chatWords.yourOwnAnswer}
+                </Text>
+              </View>
+            </Pressable>
+          ) : null}
+          {hasFreeForm && otherSelected ? (
+            <View style={styles.otherField}>
+              <TextInput
+                value={otherText}
+                onChangeText={(value) => {
+                  setOtherText(value);
+                  if (otherError) setOtherError(null);
+                }}
+                placeholder={chatWords.writeYourOwnAnswer}
+                placeholderTextColor={theme.subtle}
+                accessibilityLabel={chatWords.yourOwnAnswer}
+                multiline
+                autoFocus
+                style={[
+                  styles.otherInput,
+                  {
+                    color: theme.ink,
+                    backgroundColor: theme.bg,
+                    borderColor: otherError ? theme.danger : theme.accent,
+                  },
+                ]}
+              />
+              {otherError ? (
+                <Text style={[styles.text, { color: theme.danger }]} accessibilityRole="alert">
+                  {otherError}
+                </Text>
+              ) : null}
+            </View>
+          ) : null}
+          {showCustomResolved ? (
+            <View
+              accessible
+              accessibilityLabel={answerBody}
+              style={[
+                styles.option,
+                {
+                  backgroundColor: state.kind === "answering" ? theme.mine : theme.accent,
+                  borderColor: theme.accent,
+                },
+                state.kind === "answering" && styles.pending,
+              ]}
+            >
+              {state.kind === "answered" ? (
+                <SymbolView
+                  name="checkmark"
+                  size={14}
+                  weight="bold"
+                  tintColor={theme.bg}
+                  fallback={symbolFallback("checkmark", 14, theme.bg)}
+                />
+              ) : null}
+              <View style={styles.optionWords}>
+                <Text
+                  style={[
+                    styles.optionText,
+                    { color: state.kind === "answering" ? theme.ink : theme.bg },
+                  ]}
+                >
+                  {answerBody}
+                </Text>
+              </View>
+            </View>
+          ) : null}
+          {canAnswer ? (
+            <View
+              ref={actionsRef}
+              onLayout={() => {
+                if (otherSelected && actionsRef.current) reveal?.(actionsRef.current);
+              }}
+              style={styles.pollActions}
+            >
+              <View style={styles.pollActionsSide}>
+                {hasDecline ? (
+                  <Pressable
+                    onPress={() => {
+                      Keyboard.dismiss();
+                      void Haptics.selectionAsync();
+                      answers.decline?.(message);
+                      setSelection(null);
+                      setOtherText("");
+                      setOtherError(null);
+                    }}
+                    accessibilityRole="button"
+                    accessibilityLabel={chatWords.decline}
+                    style={({ pressed }) => [
+                      styles.quietButton,
+                      pressed && { backgroundColor: theme.panel2 },
+                    ]}
+                  >
+                    <Text style={[styles.quietButtonText, { color: theme.muted }]}>
+                      {chatWords.decline}
+                    </Text>
+                  </Pressable>
+                ) : null}
+              </View>
+              <View style={styles.pollActionsSide}>
+                {selection !== null ? (
+                  <Pressable
+                    onPress={cancelSelection}
+                    accessibilityRole="button"
+                    accessibilityLabel={chatWords.cancel}
+                    style={({ pressed }) => [
+                      styles.quietButton,
+                      pressed && { backgroundColor: theme.panel2 },
+                    ]}
+                  >
+                    <Text style={[styles.quietButtonText, { color: theme.muted }]}>
+                      {chatWords.cancel}
+                    </Text>
+                  </Pressable>
+                ) : null}
+                <Pressable
+                  disabled={selection === null}
+                  onPress={submitAnswer}
+                  accessibilityRole="button"
+                  accessibilityLabel={chatWords.sendAnswer}
+                  accessibilityState={{ disabled: selection === null }}
+                  style={({ pressed }) => [
+                    styles.submitButton,
+                    {
+                      backgroundColor: theme.accent,
+                      opacity: selection === null ? 0.45 : pressed ? 0.85 : 1,
+                    },
+                  ]}
+                >
+                  <Text style={[styles.submitButtonText, { color: theme.bg }]}>
+                    {chatWords.sendAnswer}
+                  </Text>
+                </Pressable>
+              </View>
+            </View>
+          ) : null}
         </View>
       ) : answers && (open || state.kind === "held") ? (
         <View style={styles.actions}>
@@ -147,6 +429,9 @@ export function statusOf(
     case "answering":
       return { label, symbol: "ellipsis.circle", color: theme.muted };
     case "answered":
+      return decision.state.declined
+        ? { label, symbol: "minus.circle", color: theme.subtle }
+        : { label, symbol: "checkmark.circle", color: theme.success };
     case "lost":
       return { label, symbol: "checkmark.circle", color: theme.success };
   }
@@ -160,13 +445,67 @@ const styles = StyleSheet.create({
   option: {
     flexDirection: "row",
     alignItems: "center",
-    gap: 6,
+    gap: 10,
     minHeight: 44,
-    paddingHorizontal: 16,
+    paddingHorizontal: 14,
     paddingVertical: 10,
-    borderRadius: 22,
+    borderRadius: 14,
     borderWidth: 1,
   },
+  radio: {
+    width: 18,
+    height: 18,
+    borderRadius: 9,
+    borderWidth: 1.5,
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  radioDot: {
+    width: 7,
+    height: 7,
+    borderRadius: 3.5,
+  },
+  otherField: { gap: 6 },
+  otherInput: {
+    minHeight: 44,
+    maxHeight: 120,
+    paddingHorizontal: 14,
+    paddingVertical: 10,
+    borderRadius: 12,
+    borderWidth: 1,
+    fontSize: 17,
+    lineHeight: 22,
+  },
+  pollActions: {
+    flexDirection: "row",
+    flexWrap: "wrap",
+    alignItems: "center",
+    justifyContent: "space-between",
+    gap: 8,
+    marginTop: 2,
+  },
+  pollActionsSide: {
+    flexDirection: "row",
+    flexWrap: "wrap",
+    alignItems: "center",
+    gap: 6,
+  },
+  quietButton: {
+    minHeight: 44,
+    paddingHorizontal: 10,
+    borderRadius: 12,
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  quietButtonText: { fontSize: 16, fontWeight: "500" },
+  submitButton: {
+    minHeight: 44,
+    paddingHorizontal: 16,
+    borderRadius: 22,
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  submitButtonText: { fontSize: 16, fontWeight: "600" },
   pending: { borderStyle: "dashed" },
   optionWords: { flexShrink: 1, gap: 2 },
   optionText: { fontSize: 17, fontWeight: "600" },

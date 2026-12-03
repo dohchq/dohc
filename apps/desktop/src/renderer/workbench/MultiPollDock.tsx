@@ -1,3 +1,4 @@
+import { chatWords } from "@dohc/interface-words/notices";
 import { ChevronDown, ChevronLeft, ChevronRight, CircleHelp } from "lucide-react";
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import {
@@ -34,7 +35,7 @@ export interface FormattedBatchPollReply {
   userNotesText: string;
 }
 
-export const DECLINE_POLL_BODY = "Declined.";
+export const DECLINE_POLL_BODY = chatWords.declineBody;
 
 const DOCK_INSET = {
   stream: "mx-5 mb-2 mt-1",
@@ -396,6 +397,21 @@ export function useBatchPolls(input: {
     [writeDrafts],
   );
 
+  const selectSingleOption = useCallback(
+    (messageId: string, option: string | undefined) => {
+      const existing = draftsRef.current;
+      const previous = existing.get(messageId);
+      const next = new Map(existing);
+      if (option === undefined) {
+        if (previous?.mode === "option") next.delete(messageId);
+      } else {
+        next.set(messageId, { mode: "option", option, text: "" });
+      }
+      writeDrafts(next);
+    },
+    [writeDrafts],
+  );
+
   const changeSingleOtherText = useCallback(
     (messageId: string, text: string) => {
       const next = new Map(draftsRef.current);
@@ -430,6 +446,7 @@ export function useBatchPolls(input: {
     pickOption,
     selectOther,
     changeText,
+    selectSingleOption,
     changeSingleOtherText,
     clear,
     format,

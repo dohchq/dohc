@@ -45,12 +45,18 @@ final class NoticesAnswerTests: XCTestCase {
     let app = launch()
     tapAnswer(app, poll)
 
-    // The row opens its answer in place: the choices are buttons in Nova's words, with Cancel reply.
+    // The row opens its answer in place: the choices are buttons in Nova's words, with Cancel reply and Send answer.
     let choice = app.buttons["19:52"]
     XCTAssertTrue(choice.waitForExistence(timeout: 15), "The poll's choices didn't open in the row")
     XCTAssertTrue(app.buttons["Cancel reply"].exists)
     XCTAssertTrue(app.buttons["21:07"].exists)
+    let sendAnswer = app.buttons["Send answer"]
+    XCTAssertTrue(sendAnswer.exists, "An open poll in Notices should show Send answer")
+    XCTAssertFalse(sendAnswer.isEnabled, "Send answer should stay disabled until a choice is picked")
     choice.tap()
+    XCTAssertTrue(choice.isSelected, "Tapping a choice should stage it before sending")
+    XCTAssertTrue(sendAnswer.isEnabled, "Picking a choice should enable Send answer")
+    sendAnswer.tap()
 
     // The answer closes once the phone keeps it, and the row, still on Notices, comes to say Answered.
     XCTAssertTrue(row(app, poll, ", Answered,").waitForExistence(timeout: 15), "The row never reached Answered")

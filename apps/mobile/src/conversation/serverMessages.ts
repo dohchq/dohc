@@ -6,7 +6,7 @@ import { fileKindForPath } from "@dohc/workspace-contracts/kinds";
 import { accountAuthorName } from "@dohc/workspace-contracts/names";
 import { postText } from "@dohc/workspace-contracts/post-text";
 import type { ChatMessage } from "../server/workspaceReads";
-import { decisionOf } from "./decisionAnswers";
+import { decisionOf, type Shown } from "./decisionAnswers";
 import type { PhoneMention } from "./mentionDraft";
 import type { LocalRow } from "./outboxMessages";
 import type { Author, Message, Segment } from "./types";
@@ -83,8 +83,9 @@ export function serverMessage(
   entry: ChatMessage,
   replies: { count: number; lastMs: number } | null,
   fills: readonly string[],
+  shown?: Shown,
 ): Message {
-  const decision = decisionOf(entry);
+  const decision = decisionOf(entry, [], shown);
   return {
     id: entry.id,
     threadId: entry.threadId,

@@ -116,6 +116,7 @@ test("@ui-audit adding an agent, its screen, and an answered question", async ()
     await shoot(page, "agent-question-open");
 
     await question.getByTestId("chats-lane-poll-option").nth(1).click();
+    await question.getByTestId("chats-lane-poll-send").click();
     await expect(question.getByTestId("chats-lane-decision-resolved")).toHaveText("Answered");
     await expect(
       page.getByTestId("chats-lane-message").filter({ hasText: "going with Monday" }),

@@ -18,10 +18,12 @@ import {
   answerTarget,
   answerWrite,
   decisionOf,
+  decisionWord,
   type Asked,
   type Shown,
 } from "./decisionAnswers";
 import { streamRows } from "./outboxMessages";
+import { serverMessage } from "./serverMessages";
 
 type Server = ReturnType<typeof testServer>;
 
@@ -263,6 +265,92 @@ describe("a decision's card", () => {
       options: ["Lisbon", "Porto"],
       details: [],
       state: { kind: "answered", chosen: "Porto" },
+    });
+  });
+
+  it("shows a resolved poll's free-form answer and Declined state from the resolving reply or outbox", () => {
+    const resolved = poll({
+      decisionState: "resolved",
+      chosenOption: null,
+      resolvedByMessageId: "m-9",
+    });
+    const freeForm = decisionOf(
+      resolved,
+      [],
+      showing({ "m-9": { authorName: "Sam", body: "Faro by train" } }),
+    );
+    expect(freeForm?.state).toEqual({
+      kind: "answered",
+      chosen: null,
+      answerBody: "Faro by train",
+    });
+    expect(decisionWord(freeForm!)).toBe("Answered");
+
+    const declined = decisionOf(
+      resolved,
+      [],
+      showing({ "m-9": { authorName: "Sam", body: "Declined." } }),
+    );
+    expect(declined?.state).toEqual({
+      kind: "answered",
+      chosen: null,
+      declined: true,
+    });
+    expect(decisionWord(declined!)).toBe("Declined");
+
+    const pendingFreeForm = answer({
+      stage: "queued",
+      write: {
+        operation: "reply",
+        args: { threadId: "thread-lane", body: "Faro by train", resolves: { messageId: "q-1" } },
+      },
+    });
+    expect(decisionOf(poll(), [pendingFreeForm])?.state).toEqual({
+      kind: "answering",
+      chosen: null,
+      answerBody: "Faro by train",
+    });
+
+    const savedDecline = answer({
+      stage: "saved",
+      result: { kind: "saved", threadId: "thread-lane", messageId: "message-mine" },
+      write: {
+        operation: "reply",
+        args: { threadId: "thread-lane", body: "Declined.", resolves: { messageId: "q-1" } },
+      },
+    });
+    expect(decisionOf(poll(), [savedDecline])?.state).toEqual({
+      kind: "answered",
+      chosen: null,
+      declined: true,
+    });
+
+    const rendered = serverMessage(
+      {
+        id: "q-1",
+        threadId: "thread-lane",
+        authorKind: "agent",
+        authorName: "Scout",
+        body: "Which city?",
+        createdAtMs: 1,
+        parentMessageId: null,
+        attachments: [],
+        needsDecision: true,
+        decisionState: "resolved",
+        options: ["Lisbon", "Porto"],
+        optionDetails: [],
+        chosenOption: null,
+        resolvedByMessageId: "m-9",
+        reactions: [],
+      },
+      null,
+      ["#000000"],
+      showing({ "m-9": { authorName: "Sam", body: "Faro by train" } }),
+    );
+    expect(rendered.decision?.state).toEqual({
+      kind: "answered",
+      chosen: null,
+      answerBody: "Faro by train",
     });
   });
 

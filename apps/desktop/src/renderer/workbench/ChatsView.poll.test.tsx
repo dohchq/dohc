@@ -74,18 +74,20 @@ describe("ChatsView polls", () => {
     },
   );
 
-  // Answering a poll may send an empty message; a new poll still needs its
-  // own question, not the answer's fallback.
+  // Answering an open question may send an empty message; a new poll still needs
+  // its own question, not the answer's fallback.
   it("does not send a comment poll without a question of its own", async () => {
     const user = userEvent.setup();
     bridgeMock.listChannelThreads.mockResolvedValue({ threads: [thread()] });
     bridgeMock.listChatMessages.mockResolvedValue({ messages: [message()] });
-    bridgeMock.listChatThreadDecisions.mockResolvedValue({ decisions: [decision] });
+    bridgeMock.listChatThreadDecisions.mockResolvedValue({
+      decisions: [{ threadId: "thread-1", messageId: "message-1", state: "open", atMs: 1 }],
+    });
     renderView();
     await user.click(await screen.findByTestId("chats-channel"));
     await user.click(await screen.findByTestId("chats-thread"));
-    await user.click((await screen.findAllByTestId("chats-message-poll-option"))[1]!);
-    expect(screen.getByTestId("chats-resolving-mode").textContent).toContain("Salad");
+    await user.click(await screen.findByTestId("chats-message-decision-resolve"));
+    expect(screen.getByTestId("chats-resolving-mode")).toBeTruthy();
     fillPoll("chats", ["Soup", "Salad"]);
     expect((screen.getByTestId("chats-send") as HTMLButtonElement).disabled).toBe(true);
     fireEvent.keyDown(screen.getByTestId("chats-composer"), { key: "Enter" });
@@ -179,14 +181,14 @@ describe("ChatsView polls", () => {
     await user.click(choices[1]!);
     await screen.findByTestId("chats-thread-view");
     await waitFor(() =>
-      expect(screen.getByTestId("chats-resolving-mode").textContent).toBe(
-        "Answering Ada's question · Salad",
-      ),
+      expect(screen.getAllByTestId("chats-message-poll-option")[1]!.dataset.chosen).toBe("true"),
     );
+    expect(screen.queryByTestId("chats-resolving-mode")).toBeNull();
     expect(bridgeMock.sendChatMessage).not.toHaveBeenCalled();
-    fireEvent.keyDown(screen.getByTestId("chats-composer"), { key: "Enter", repeat: true });
-    expect(bridgeMock.sendChatMessage).not.toHaveBeenCalled();
-    fireEvent.keyDown(screen.getByTestId("chats-composer"), { key: "Enter" });
+    expect((screen.getByTestId("chats-message-poll-send") as HTMLButtonElement).disabled).toBe(
+      false,
+    );
+    await user.click(screen.getByTestId("chats-message-poll-send"));
     await waitFor(() =>
       expect(bridgeMock.sendChatMessage).toHaveBeenCalledWith({
         workspaceId: "workspace-a",

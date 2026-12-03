@@ -262,7 +262,6 @@ export function SampleConversation() {
     shownLocal.current = localCount;
   }, [feed, localCount]);
 
-  // A poll's choice answers at once. Answer on a question opens its thread to answer there, or names it in a thread.
   const answers = useMemo<AnswerActions>(
     () => ({
       blocked: actions.blocked,
@@ -271,6 +270,19 @@ export function SampleConversation() {
         const ask = sampleAsks.get(message.id);
         if (ask)
           chooser.choose(answerPlace(ask, parentOf, { post: false, poll: true }), ask.id, option);
+      },
+      answerFreeForm: (message, body) => {
+        const ask = sampleAsks.get(message.id);
+        if (ask)
+          chooser.answerFreeForm(
+            answerPlace(ask, parentOf, { post: false, poll: true }),
+            ask.id,
+            body,
+          );
+      },
+      decline: (message) => {
+        const ask = sampleAsks.get(message.id);
+        if (ask) chooser.decline(answerPlace(ask, parentOf, { post: false, poll: true }), ask.id);
       },
       answer: (message) => {
         const ask = sampleAsks.get(message.id);
@@ -458,6 +470,7 @@ export function SampleConversation() {
               ? {}
               : { alignItemsAtEnd: true, initialScrollAtEnd: true, maintainScrollAtEnd: true })}
             keyboardDismissMode="interactive"
+            keyboardShouldPersistTaps="handled"
             contentContainerStyle={{ paddingBottom: composerHeight + 16 }}
             renderItem={({ item }) =>
               feed && item.type === "message" && item.message.post ? (

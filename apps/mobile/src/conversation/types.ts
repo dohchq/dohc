@@ -78,7 +78,12 @@ export interface ReactionMark {
  */
 export type DecisionState =
   | { readonly kind: "open" | "held" }
-  | { readonly kind: "answering" | "answered"; readonly chosen: string | null }
+  | {
+      readonly kind: "answering" | "answered";
+      readonly chosen: string | null;
+      readonly answerBody?: string | null;
+      readonly declined?: boolean;
+    }
   | {
       readonly kind: "lost";
       readonly chosen: string | null;
