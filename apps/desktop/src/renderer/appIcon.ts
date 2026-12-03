@@ -1,3 +1,4 @@
+import { refusalCode } from "../ipc/errorWords";
 import { bridge } from "./bridge";
 
 // An app keeps its icon as `icon` in its folder's dohc.json, beside its
@@ -16,7 +17,8 @@ export async function writeAppIcon(options: {
   let read: Awaited<ReturnType<ReturnType<typeof bridge>["readWorkspaceText"]>>;
   try {
     read = await bridge().readWorkspaceText({ workspaceId, relativePath });
-  } catch {
+  } catch (error) {
+    if (refusalCode(error) !== "ENOENT") throw error;
     if (icon === undefined) return;
     await bridge().createWorkspaceFile({
       workspaceId,

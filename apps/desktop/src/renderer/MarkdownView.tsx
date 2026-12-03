@@ -1315,12 +1315,6 @@ export function MarkdownView(props: {
     if (displayDoc) return prepareArtifactSource(displayDoc);
   }, [displayDoc]);
   const [showSource, setShowSource] = useState(false);
-  // The picker opens in the page header, so Source gives way to the page
-  // first; the header takes the request only once it is shown.
-  useEffect(() => {
-    if (props.iconRequest !== undefined) setShowSource(false);
-  }, [props.iconRequest]);
-  const iconRequest = showSource ? undefined : props.iconRequest;
   const [sourceProjection, setSourceProjection] = useState<{
     documentKey: string;
     doc: Y.Doc;
@@ -1788,6 +1782,16 @@ export function MarkdownView(props: {
   }
   const toggleSourceViewRef = useRef(toggleSourceView);
   toggleSourceViewRef.current = toggleSourceView;
+  // The picker opens in the page header, so Source gives way to the page
+  // first, the way its button leaves it; the header takes the request only
+  // once it is shown.
+  const sourceShown = engineMode ? showSource : surfaceMode === "source";
+  const iconRequest = sourceShown ? undefined : props.iconRequest;
+  const sourceShownRef = useRef(sourceShown);
+  sourceShownRef.current = sourceShown;
+  useEffect(() => {
+    if (props.iconRequest !== undefined && sourceShownRef.current) toggleSourceViewRef.current();
+  }, [props.iconRequest]);
   const { registerSourceToggle } = props;
   useEffect(() => {
     if (!registerSourceToggle) return;

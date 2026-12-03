@@ -17,7 +17,9 @@ function stored(text: string) {
 
 describe("writeAppIcon", () => {
   it("creates dohc.json when the file says it is missing, whatever the listing showed", async () => {
-    backend.readWorkspaceText.mockRejectedValue(new Error("ENOENT"));
+    backend.readWorkspaceText.mockRejectedValue(
+      Object.assign(new Error("no such file"), { code: "ENOENT" }),
+    );
     await writeAppIcon({ workspaceId: "w", root: "trip", icon: "🌱" });
     expect(backend.createWorkspaceFile).toHaveBeenCalledWith({
       workspaceId: "w",
@@ -25,6 +27,16 @@ describe("writeAppIcon", () => {
       initialText: '{\n  "icon": "🌱"\n}\n',
       exclusive: true,
     });
+  });
+
+  it("passes on a read that failed for another reason, creating nothing", async () => {
+    backend.readWorkspaceText.mockRejectedValue(
+      Object.assign(new Error("permission denied"), { code: "EACCES" }),
+    );
+    await expect(writeAppIcon({ workspaceId: "w", root: "trip", icon: "🌱" })).rejects.toThrow(
+      "permission denied",
+    );
+    expect(backend.createWorkspaceFile).not.toHaveBeenCalled();
   });
 
   it("keeps the other settings and writes against the hash it read", async () => {

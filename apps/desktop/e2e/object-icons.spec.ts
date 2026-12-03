@@ -42,9 +42,14 @@ test("Set icon… gives a page and an app an emoji from the Explorer menu", asyn
     const menu = page.getByTestId("explorer-menu");
     const picker = page.getByTestId("page-icon-picker");
 
-    // A page: Set icon… opens it with its header picker, and the choice lands
-    // in its frontmatter and on its Explorer row.
+    // A page: Set icon… opens it with its header picker, leaving Source for
+    // it, and the choice lands in its frontmatter and on its Explorer row.
     const trip = explorerRow(page, "trip.md");
+    await trip.click();
+    const sourceToggle = page.getByTestId("markdown-source-toggle");
+    await expect(sourceToggle).toBeVisible({ timeout: 15_000 });
+    await sourceToggle.click();
+    await expect(page.getByTestId("page-identity")).toBeHidden();
     await trip.click({ button: "right" });
     await menu.getByRole("menuitem", { name: "Set icon…" }).click();
     await expect(picker).toBeVisible({ timeout: 15_000 });
@@ -55,6 +60,7 @@ test("Set icon… gives a page and an app an emoji from the Explorer menu", asyn
       .poll(() => readFile(join(temp.rootPath, "trip.md"), "utf8"), { timeout: 15_000 })
       .toMatch(/^---\r?\nicon: 🚀\r?\n---/);
     await expect(trip).toContainText("🚀", { timeout: 15_000 });
+    await page.screenshot({ path: test.info().outputPath("icon-page.png") });
 
     // An app with no dohc.json: the picker opens at the menu, and the choice
     // creates the file.
@@ -94,6 +100,17 @@ test("Set icon… gives a page and an app an emoji from the Explorer menu", asyn
       timeout: 20_000,
     });
     await expect(page.locator('[data-testid="sites-row"][data-root="board"]')).toContainText("🚀");
+    await page.screenshot({ path: test.info().outputPath("icon-home.png") });
+
+    // From a Home row's menu, Escape gives focus back to that row.
+    const homeDemo = page.locator('[data-testid="sites-row"][data-root="demo"]');
+    await homeDemo.focus();
+    await page.keyboard.press("Shift+F10");
+    await menu.getByRole("menuitem", { name: "Set icon…" }).click();
+    await expect(picker).toBeVisible();
+    await page.keyboard.press("Escape");
+    await expect(picker).toHaveCount(0);
+    await expect(homeDemo).toBeFocused();
 
     // Remove icon takes the key out and leaves the rest.
     await showExplorerFiles(page);
