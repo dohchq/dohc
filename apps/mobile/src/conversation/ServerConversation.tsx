@@ -19,6 +19,7 @@ import {
   type ReactNode,
 } from "react";
 import { StyleSheet, Text, View } from "react-native";
+import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useAccount, useSignIn } from "../account/AccountProvider";
 import { canWriteFiles } from "../server/fileWrites";
 import { useAccountName } from "../account/useAccountName";
@@ -72,6 +73,7 @@ import {
 } from "./conversationWrites";
 import { PicturesProvider } from "./MessageFiles";
 import { MessageRow, PostRow } from "./MessageRow";
+import { JumpToLatest } from "./JumpToLatest";
 import { useChatFiles, type ChatFiles } from "./useChatFiles";
 import { ComposerBar, RevealAboveComposer, useRevealAboveComposer } from "./revealAboveComposer";
 import { laneRows, streamRows, threadRows } from "./outboxMessages";
@@ -1174,6 +1176,7 @@ function Conversation({
   const kept = useKeptContentProblem(state.problem, retry);
   const [composerHeight, setComposerHeight] = useState(90);
   const list = useRef<LegendListRef>(null);
+  const insets = useSafeAreaInsets();
   const { bar, reveal } = useRevealAboveComposer(list);
   const mentions = wakes?.mentions;
   const items = useMemo(() => {
@@ -1354,6 +1357,7 @@ function Conversation({
             ) : composer === undefined ? (
               <LegendList
                 key={feed ? "feed" : "chat"}
+                ref={list}
                 data={items}
                 extraData={wakeData}
                 keyExtractor={(item) => item.key}
@@ -1384,6 +1388,9 @@ function Conversation({
                 contentContainerStyle={{ paddingBottom: (composer ? composerHeight : 0) + 24 }}
                 renderItem={({ item }) => renderItem(item)}
               />
+            )}
+            {feed || items.length === 0 ? null : (
+              <JumpToLatest list={list} above={composer ? composerHeight : insets.bottom} />
             )}
             {composer
               ? composer(setComposerHeight, title, wakes && !wakes.failed ? wakes.mentions : null)

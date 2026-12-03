@@ -450,10 +450,7 @@ function Dock({
   const insets = useSafeAreaInsets();
   const bar = useContext(ComposerBar);
   return (
-    <KeyboardStickyView
-      offset={{ closed: 0, opened: insets.bottom - 6 + LIFT }}
-      style={styles.sticky}
-    >
+    <KeyboardStickyView offset={dockOffset(insets.bottom)} style={styles.sticky}>
       <View
         ref={bar}
         onLayout={(event) => onLayoutHeight?.(event.nativeEvent.layout.height)}
@@ -475,6 +472,9 @@ function Dock({
 // Android's gesture handle sits lower in its inset than iOS's home indicator: the bar keeps 8 dp more above it there.
 // The keyboard's offset takes the same back, so above the keyboard the bar sits as it does on iOS.
 const LIFT = Platform.OS === "android" ? 8 : 0;
+
+// How far the docked composer, and what rides with it, sits from the keyboard.
+export const dockOffset = (bottomInset: number) => ({ closed: 0, opened: bottomInset - 6 + LIFT });
 
 const styles = StyleSheet.create({
   sticky: { position: "absolute", left: 0, right: 0, bottom: 0 },

@@ -1,4 +1,4 @@
-import { activityPin } from "../src/testPins";
+import { activityPin, editorTabPrefixPattern, editorTabTestId } from "../src/testPins";
 import { expect, test, type Locator } from "@playwright/test";
 import { join } from "node:path";
 import { seedThroughDaemon } from "./helpers/daemonSeed";
@@ -23,6 +23,16 @@ import {
 
 const messageCount = 300;
 const author = { kind: "human" as const, displayName: "Reader" };
+
+function longReply(index: number): string {
+  const points = Array.from(
+    { length: 12 },
+    (_, line) =>
+      `- point ${line} of a long agent reply with enough words to wrap across the column`,
+  );
+  const code = ["```ts", `const answer = ${index};`, "console.log(answer);", "```"];
+  return [`Tab message ${index}`, "", ...points, "", ...code].join("\n");
+}
 
 function timeline(root: Locator): Locator {
   return root.locator('[role="list"][data-chat-virtualized="true"]');
@@ -349,6 +359,106 @@ test("a file linked mention opens the exact unmounted DM message", async () => {
     ).toBeInViewport();
   } finally {
     await relay?.stop();
+    await cleanupDesktopWorkspace(desktop, temp);
+  }
+});
+
+// A post whose first reply links notes.md, so About opens the post at that reply.
+async function seedLinkedPost(temp: TempWorkspace, workspaceId: string): Promise<string> {
+  await seedWorkspaceManifest(temp, workspaceId);
+  await writeWorkspaceFiles(temp, [{ path: "notes.md", contents: "# Notes\n" }]);
+  return seedThroughDaemon({ workspaceId, rootPath: temp.rootPath }, async ({ chats, files }) => {
+    await files.ensureMainVersion({ workspaceId });
+    const file = await files.writeTextFile({
+      workspaceId,
+      versionId: "main",
+      path: "notes.md",
+      text: "# Notes\n",
+      metadata: { origin: "local-file" },
+    });
+    const channel = await chats.createChannel({ workspaceId, name: "Long talk", type: "posts" });
+    const { thread } = await chats.startChannelThread({
+      authorActorKey: null,
+      workspaceId,
+      channelId: channel.id,
+      title: "Long post",
+      author,
+      body: "Tab message 0",
+    });
+    const target = await chats.sendMessage({
+      authorActorKey: null,
+      workspaceId,
+      threadId: thread.id,
+      author,
+      body: "heliotrope linked target @[notes.md]",
+      attachments: [{ objectId: file.object.id, pathHint: "notes.md" }],
+    });
+    for (let index = 2; index < 60; index += 1) {
+      await chats.sendMessage({
+        authorActorKey: null,
+        workspaceId,
+        threadId: thread.id,
+        author,
+        body: index % 3 === 0 ? longReply(index) : `Tab message ${index}`,
+      });
+    }
+    return target.id;
+  });
+}
+
+test("a post opened from a message link opens at its newest reply after another tab, and Jump to latest returns there", async () => {
+  test.setTimeout(180_000);
+  const temp = await createTempWorkspace();
+  const workspaceId = "chat-post-tabs";
+  let desktop: Awaited<ReturnType<typeof launchDesktopApp>> | null = null;
+  try {
+    const targetId = await seedLinkedPost(temp, workspaceId);
+    desktop = await launchDesktopApp({ workspace: temp });
+    await openWorkspaceFromFirstRun(desktop.page, temp);
+    const page = desktop.page;
+    await waitForWorkspaceFile(page, workspaceId, "notes.md");
+    const notesTab = page.getByTestId(editorTabTestId("notes.md"));
+    const post = page.getByTestId("chats-thread-view");
+    const target = post.locator(`[data-message-id="${targetId}"]`);
+    const openFromLink = async () => {
+      await notesTab.click();
+      await openAboutPanel(page);
+      await page.getByTestId("about-links").getByTestId("chat-file-mention").first().click();
+      await expect(target).toBeInViewport();
+    };
+    await explorerRow(page, "notes.md").click();
+    await openFromLink();
+    const postTab = page.getByTestId(editorTabPrefixPattern("tab://chats/", true));
+    await expect(postTab).toHaveAttribute("data-active", "true");
+    const scroller = post.getByTestId("chats-thread-scroller");
+    const jump = post.getByTestId("chats-thread-scroller-jump");
+
+    // The link lands once. Coming back to the tab shows the newest reply.
+    for (let round = 0; round < 2; round += 1) {
+      await notesTab.click();
+      await expect(post).toHaveCount(0);
+      await postTab.click();
+      await expect(post.getByText("Tab message 59")).toBeInViewport();
+      await expect.poll(() => distanceFromEnd(scroller)).toBeLessThanOrEqual(1);
+      await expect(target).not.toBeInViewport();
+      await expect(jump).toHaveCount(0);
+    }
+
+    await scroller.hover();
+    await page.mouse.wheel(0, -1500);
+    await expect.poll(() => distanceFromEnd(scroller)).toBeGreaterThan(1000);
+    await expect(jump).toBeVisible();
+    await expect(jump).toHaveAccessibleName("Jump to latest");
+    await jump.click();
+    await expect.poll(() => distanceFromEnd(scroller)).toBeLessThanOrEqual(1);
+    await expect(jump).toHaveCount(0);
+
+    // A link up in the post shows the jump with no scroll of the reader's own.
+    await openFromLink();
+    await expect(jump).toBeVisible();
+    await jump.click();
+    await expect.poll(() => distanceFromEnd(scroller)).toBeLessThanOrEqual(1);
+  } finally {
     await cleanupDesktopWorkspace(desktop, temp);
   }
 });

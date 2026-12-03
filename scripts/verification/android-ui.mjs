@@ -1,5 +1,6 @@
 // The Android sample check: installs the sample app, opens each tab and a few screens through dohc:// links in light,
 // then dark, and fails when the app dies, logs a crash or a JavaScript error, or a screen never shows its label.
+// In the chat, it also scrolls up and presses Jump to latest.
 // Usage, from the repository root, with one emulator on adb: node scripts/verification/android-ui.mjs <apk> <out dir>
 import { execFileSync } from "node:child_process";
 import { mkdirSync, writeFileSync } from "node:fs";
@@ -56,6 +57,34 @@ async function waitFor(label, ms = 30_000) {
   return `"${label}" never appeared`;
 }
 
+// The chat opens at its newest message. A swipe back through its history shows Jump to latest, and a press on it goes
+// back to the end, which hides it again. Returns what went wrong, or "".
+async function jumpToLatest(shot) {
+  const [, width, height] = shell("wm size")
+    .match(/(\d+)x(\d+)/u)
+    .map(Number);
+  const jump = 'content-desc="Jump to latest"';
+  if (screenText().includes(jump)) return "Jump to latest showed at the newest message";
+  shell(`input swipe ${width / 2} ${height * 0.3} ${width / 2} ${height * 0.75} 300`);
+  const missing = await waitFor(jump, 10_000);
+  shot();
+  if (missing) return missing;
+  const [, left, top, right, bottom] = screenText()
+    .match(/content-desc="Jump to latest"[^>]*bounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"/u)
+    .map(Number);
+  shell(`input tap ${(left + right) / 2} ${(top + bottom) / 2}`);
+  const until = Date.now() + 10_000;
+  while (Date.now() < until) {
+    try {
+      if (!screenText().includes(jump)) return "";
+    } catch {
+      // uiautomator fails while the screen changes; read it again.
+    }
+    await new Promise((resolve) => setTimeout(resolve, 500));
+  }
+  return "Jump to latest stayed after a press";
+}
+
 const [apk, out] = process.argv.slice(2);
 if (!apk || !out) throw new Error("usage: android-ui.mjs <apk> <out dir>");
 mkdirSync(out, { recursive: true });
@@ -69,17 +98,26 @@ for (const mode of ["light", "dark"]) {
   for (const [name, link, label] of screens) {
     shell(`am start -W -a android.intent.action.VIEW -d '${link}' ${app} > /dev/null`);
     const missing = await waitFor(label);
-    writeFileSync(
-      `${out}/${name}-${mode}.png`,
-      execFileSync("adb", ["exec-out", "screencap", "-p"], { maxBuffer: 64 << 20 }),
-    );
+    const shot = (suffix = "") =>
+      writeFileSync(
+        `${out}/${name}${suffix}-${mode}.png`,
+        execFileSync("adb", ["exec-out", "screencap", "-p"], { maxBuffer: 64 << 20 }),
+      );
+    shot();
+    const jumped =
+      name === "chat" && !missing
+        ? await jumpToLatest(() => shot("-scrolled-up")).catch((error) => String(error))
+        : "";
     // The next screen reads from this read's start, so a crash between screens counts.
     const read = now();
     const logged = problems(since, uid);
     const running = alive();
-    const verdict = [missing, missing || running ? "" : "the app stopped", ...logged].filter(
-      Boolean,
-    );
+    const verdict = [
+      missing,
+      jumped,
+      missing || running ? "" : "the app stopped",
+      ...logged,
+    ].filter(Boolean);
     since = read;
     console.log(
       `${verdict.length ? "FAIL" : "PASS"} ${name} ${mode}${verdict.map((line) => `\n  ${line}`).join("")}`,

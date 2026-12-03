@@ -144,6 +144,7 @@ export function ChatLane(props: {
   // A message to land on once it loads, such as the reply a notice named.
   // One the lane does not hold leaves it at its end.
   focusMessageId?: string;
+  onFocusLanded?: (messageId: string) => void;
   // What each conversation last showed. This one shows its own until it reads again.
   viewCache?: ChatViewCache | null;
 }) {
@@ -187,6 +188,8 @@ export function ChatLane(props: {
   // focus to it.
   const [flashMessageId, setFlashMessageId] = useState<string | null>(null);
   const landed = useRef<string | null>(null);
+  const onFocusLanded = useRef(props.onFocusLanded);
+  onFocusLanded.current = props.onFocusLanded;
   const flashTimer = useRef(0);
   useEffect(() => () => window.clearTimeout(flashTimer.current), []);
   const agentDm = props.channel.kind === "agent";
@@ -513,6 +516,7 @@ export function ChatLane(props: {
       setFlashMessageId(focusMessageId);
       window.clearTimeout(flashTimer.current);
       flashTimer.current = window.setTimeout(() => setFlashMessageId(null), TARGET_FLASH_MS);
+      onFocusLanded.current?.(focusMessageId);
     });
     return () => cancelAnimationFrame(frame);
   }, [channelId, focusMessageId, loading, messages]);
