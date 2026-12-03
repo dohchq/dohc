@@ -258,6 +258,7 @@ export function createServerDatasetApps(options: {
     candidate: AppPublicationCandidate,
     signal: AbortSignal,
     then: (approved: { publicationId: string; authorityRevision: number }) => T,
+    requestSignal: AbortSignal = options.lifetime,
   ): Promise<T> => {
     const found = workOf(publicationId);
     let sent: Promise<unknown> | undefined;
@@ -267,7 +268,7 @@ export function createServerDatasetApps(options: {
       stop.throwIfAborted();
       // A request already sent can still reach the server after its caller stops waiting, so it goes for the
       // workspace's lifetime, and counts as on its way until the server answers or the workspace closes.
-      const request = options.server.approve(candidate, options.lifetime);
+      const request = options.server.approve(candidate, requestSignal);
       sent = request;
       return then(await until(request, stop));
     })();
@@ -329,15 +330,20 @@ export function createServerDatasetApps(options: {
   const serverRevision = (row: LocalAppRow, signal?: AbortSignal) => {
     let revision = approvals.get(row.publicationId);
     if (!revision) {
+      const approvalSignal = AbortSignal.any([
+        options.lifetime,
+        AbortSignal.timeout(APPROVAL_TIMEOUT_MS),
+      ]);
       revision = approve(
         row.publicationId,
         row.candidate,
-        AbortSignal.any([options.lifetime, AbortSignal.timeout(APPROVAL_TIMEOUT_MS)]),
+        approvalSignal,
         (approved) => {
           if (approved.publicationId !== row.publicationId)
             throw new Error("Invalid app approval.");
           return approved.authorityRevision;
         },
+        approvalSignal,
       );
       approvals.set(row.publicationId, revision);
       revision.catch(() => {
@@ -398,7 +404,7 @@ export function createServerDatasetApps(options: {
     action: "invoke" | "attempt" | "upload" | "file" | "external",
     body: Record<string, unknown>,
     signal?: AbortSignal,
-    slotKey = publicationId,
+    slotKey?: string,
     onCommitted?: (result: unknown) => void,
   ) {
     signal?.throwIfAborted();
@@ -406,8 +412,7 @@ export function createServerDatasetApps(options: {
     const sent = async () => {
       const authorityRevision = await serverRevision(row, signal);
       // The owner may have withdrawn the app while the server approved it.
-      current(publicationId, expected);
-      return withSlot(slotKey, signal, () => {
+      const run = () => {
         current(publicationId, expected);
         return options.server.request(
           publicationId,
@@ -415,7 +420,9 @@ export function createServerDatasetApps(options: {
           { ...body, authorityRevision },
           signal,
         );
-      });
+      };
+      current(publicationId, expected);
+      return slotKey ? withSlot(slotKey, signal, run) : run();
     };
     // The server forgets an approval another of the owner's computers replaced. Nothing ran, so approve it again once,
     // unless the owner withdrew it here: that withdrawal may be what the server answered.
@@ -550,15 +557,7 @@ export function createServerDatasetApps(options: {
       )
         throw error;
     }
-    const remote = await fallback();
-    const floor = minRevisions.get(cap.datasetId);
-    const rev =
-      remote && typeof remote === "object"
-        ? (remote as Record<string, unknown>).revision
-        : undefined;
-    if (floor !== undefined && typeof rev === "number" && Number.isSafeInteger(rev) && rev < floor)
-      minRevisions.delete(cap.datasetId);
-    return remote;
+    return fallback();
   };
   const operation = (publicationId: string, expected: number, name: string, dataset?: string) => {
     const cap = selectDatasetCapability(current(publicationId, expected).capabilities, dataset);

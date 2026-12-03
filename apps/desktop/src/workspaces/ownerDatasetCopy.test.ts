@@ -1060,12 +1060,43 @@ it("serves warm app reads locally via readIfReady, survives short-lived IPC abor
         revision: committed.revision,
       });
 
+    // Built-in Collection write without inline catchUp also fences app reads until caught up.
+    captureGate = () => {};
+    const uiWrite = await copy.data(remote, source, new AbortController().signal).invoke({
+      ...scope,
+      revision: 1,
+      revisionSha256: revision.revisionSha256,
+      operationId: id(5),
+      input: { name: "Second" },
+      idempotencyKey: "w-2",
+    });
+    expect(await copy.readIfReady(pinned)).toBeNull();
+    const releaseUi = captureGate;
+    captureGate = null;
+    releaseUi();
+    await expect
+      .poll(async () => copy.readIfReady(pinned))
+      .toMatchObject({
+        result: {
+          rows: [
+            { id: 1, name: "First" },
+            { id: 2, name: "Second" },
+          ],
+        },
+        revision: uiWrite.revision,
+      });
+
     // Missing dataset.json stops warm local reads until restored.
     copy.setCollectionFileMissing(true);
     expect(await copy.readIfReady(pinned)).toBeNull();
     copy.setCollectionFileMissing(false);
     expect(await copy.readIfReady(pinned)).toMatchObject({
-      result: { rows: [{ id: 1, name: "First" }] },
+      result: {
+        rows: [
+          { id: 1, name: "First" },
+          { id: 2, name: "Second" },
+        ],
+      },
     });
 
     // Archiving on server invalidates local reads on the next background update.

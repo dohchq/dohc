@@ -200,7 +200,7 @@ export async function createOwnerDatasetCopy(
     pending = 0,
     catchUps = 0,
     minRevision = 0,
-    writes = 0,
+    writeCount = 0,
     collectionFileMissing = false,
     // Whether the server answered the last time the copy asked; null before it asks.
     reachable: boolean | null = null,
@@ -408,7 +408,7 @@ export async function createOwnerDatasetCopy(
     );
   };
   const updateOnce = async ({ remote, source, signal }: NonNullable<typeof latest>) => {
-    const seenWrites = writes;
+    const seenWrites = writeCount;
     const before = {
       cursor: replica.state()?.cursor,
       offline: offlineNow(),
@@ -457,7 +457,7 @@ export async function createOwnerDatasetCopy(
         before.cursor &&
         nextCursor &&
         nextCursor.hostEpoch !== before.cursor.hostEpoch &&
-        writes === seenWrites
+        writeCount === seenWrites
       )
         minRevision = 0;
     } catch (error) {
@@ -591,7 +591,7 @@ export async function createOwnerDatasetCopy(
       collectionFileMissing = missing;
     },
     noteServerWrite(revision?: number) {
-      writes++;
+      writeCount++;
       if (typeof revision === "number" && Number.isSafeInteger(revision) && revision > minRevision)
         minRevision = revision;
       confirmed = null;
@@ -723,8 +723,15 @@ export async function createOwnerDatasetCopy(
             reachable = true;
             tellChanged();
           } else reachable = true;
-          authorize(signal);
           const { catchUp, ...committed } = result;
+          writeCount++;
+          if (
+            typeof committed.revision === "number" &&
+            Number.isSafeInteger(committed.revision) &&
+            committed.revision > minRevision
+          )
+            minRevision = committed.revision;
+          authorize(signal);
           writes.record(
             options.scope.datasetId,
             traceSuccess(opName, "owner", started, committed.revision),

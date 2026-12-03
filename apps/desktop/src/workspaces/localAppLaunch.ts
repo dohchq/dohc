@@ -870,29 +870,18 @@ export async function createLocalAppLaunchHost(options: {
               if (error instanceof AppBackendLimitError)
                 return reply(response, 413, { error: error.message });
               if (error instanceof LocalAppRateLimitError) {
-                const retryAfterMs =
-                  error.retryAfterMs !== undefined &&
-                  Number.isSafeInteger(error.retryAfterMs) &&
-                  error.retryAfterMs >= 0 &&
-                  error.retryAfterMs <= 3_600_000
-                    ? error.retryAfterMs
-                    : undefined;
-                const message =
-                  error.message.trim() &&
-                  Buffer.byteLength(error.message) <= 512 &&
-                  !/[\u0000-\u001f\u007f]/.test(error.message)
-                    ? error.message
-                    : "Rate limit reached by app host. Wait a moment and try again.";
                 return reply(
                   response,
                   429,
                   {
                     code: "rate_limited",
-                    message,
-                    ...(retryAfterMs !== undefined ? { retryAfterMs } : {}),
+                    message: error.message || "Rate limit reached. Wait a moment and try again.",
+                    ...(error.retryAfterMs !== undefined
+                      ? { retryAfterMs: error.retryAfterMs }
+                      : {}),
                   },
-                  retryAfterMs !== undefined
-                    ? { "retry-after": String(Math.max(1, Math.ceil(retryAfterMs / 1000))) }
+                  error.retryAfterMs !== undefined
+                    ? { "retry-after": String(Math.max(1, Math.ceil(error.retryAfterMs / 1000))) }
                     : undefined,
                 );
               }

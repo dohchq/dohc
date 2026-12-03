@@ -1,7 +1,7 @@
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, expect, it } from "vitest";
+import { afterEach, expect, it, vi } from "vitest";
 import { openedLocalState } from "../testing/preparedLocalState";
 import { sourceCaptureAdapter } from "../testing/sourceCaptureAdapter";
 import { createDatasetFixtureCompiler } from "../testing/datasetFixtureCompiler";
@@ -1340,4 +1340,51 @@ it("queues concurrent relay requests per dataset at max 3, translates 429/503/40
   await expect(queued).rejects.toThrow(/approval changed|not permitted/i);
   expect(sentAfterWithdraw).toBe(false);
   server.request = origRequest;
+
+  // A stalled shared approval aborts its underlying transport on deadline so withdrawal is not blocked.
+  const reactivated = await reopened.apps.activate(app, new AbortController().signal);
+  await reopened.close();
+  let withdrawCount = 0;
+  let approveAbortSignal: AbortSignal | undefined;
+  const stalledServer = {
+    ...server,
+    approve: async (_candidate: AppPublicationCandidate, signal: AbortSignal) => {
+      approveAbortSignal = signal;
+      return await new Promise<{ publicationId: string; authorityRevision: number }>(
+        (_resolve, reject) => {
+          signal.addEventListener("abort", () => reject(signal.reason), { once: true });
+        },
+      );
+    },
+    withdraw: async () => {
+      withdrawCount++;
+    },
+  };
+  const stalledHost = await createLocalDatasetHost({
+    holder: unguardedCollections,
+    localPersonId: () => "person-local",
+    workspaceId: "w",
+    workspaceRoot,
+    compile: createDatasetFixtureCompiler(),
+    collectionsServer: () => stalledServer,
+  });
+  cleanups.push(() => stalledHost.close());
+  const origTimeout = AbortSignal.timeout;
+  const timeoutSpy = vi
+    .spyOn(AbortSignal, "timeout")
+    .mockImplementation(() => origTimeout.call(AbortSignal, 40));
+  try {
+    const stalledCall = stalledHost.apps.request(reactivated.publicationId, "query", {
+      authorityRevision: reactivated.authorityRevision,
+      operation: "read",
+      idempotencyKey: "stalled-approval",
+      input: {},
+    });
+    await expect(stalledCall).rejects.toBeInstanceOf(LocalAppUnavailableError);
+    expect(approveAbortSignal?.aborted).toBe(true);
+    await stalledHost.apps.withdraw(reactivated.publicationId, reactivated.authorityRevision);
+    await expect.poll(() => withdrawCount).toBe(1);
+  } finally {
+    timeoutSpy.mockRestore();
+  }
 });
