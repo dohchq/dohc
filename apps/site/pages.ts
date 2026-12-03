@@ -460,7 +460,7 @@ ${assets.headTags}
   <div class="footer-brand">${BRAND_MARK}<span class="wordmark">dohc</span></div>
   <p class="footer-tagline">Build and share small apps with your agents.</p>
   <nav class="footer-links" aria-label="Footer">
-    <a href="/#demo">Demo</a><a href="/docs"${docsCurrent}>Docs</a><a href="/examples"${examplesCurrent}>Examples</a><a href="/#drive">Drive</a><a href="/#downloads">Downloads</a><a href="${GITHUB_REPO}">GitHub</a><a href="/privacy">Privacy</a>
+    <a href="/#demo">Demo</a><a href="/docs"${docsCurrent}>Docs</a><a href="/examples"${examplesCurrent}>Examples</a><a href="/#drive">Drive</a><a href="/#downloads">Downloads</a><a href="${GITHUB_REPO}">GitHub</a><a href="/discord">Discord</a><a href="${GITHUB_REPO}/discussions">Discussions</a><a href="/privacy">Privacy</a>
   </nav>
   <p class="footer-line">© 2026</p>
 </footer>

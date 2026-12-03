@@ -17,6 +17,8 @@
   <a href="https://dohc.computer/docs">Docs</a> |
   <a href="https://dohc.computer/examples">Examples</a> |
   <a href="https://dohc.computer/docs/self-host">Self-host</a> |
+  <a href="https://dohc.computer/discord">Discord</a> |
+  <a href="https://github.com/dohchq/dohc/discussions">Discussions</a> |
   <a href="CONTRIBUTING.md">Contributing</a>
 </p>
 

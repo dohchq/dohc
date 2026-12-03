@@ -1500,7 +1500,9 @@ main::before {
 .download-card.is-preferred:hover .download-card-action { border-color: var(--accent); background: var(--accent); color: var(--bg); }
 .download-card:focus-visible { outline: 2px solid var(--accent); outline-offset: -3px; }
 .download-card-icon { width: 26px; height: 26px; fill: currentColor; }
+.download-card-heading { display: grid; gap: 2px; min-width: 0; }
 .download-card strong { font: 500 20px/1.3 var(--font-sans); }
+.download-card-spec { color: var(--muted); font: 400 12px/1.4 var(--font-mono); }
 .download-card-action {
   display: inline-flex;
   grid-column: 1 / -1;
@@ -1524,6 +1526,12 @@ main::before {
 .downloads-meta { margin-top: 24px; text-align: center; font: 400 12px/1.6 var(--font-mono); }
 .downloads-meta a { color: var(--muted); text-underline-offset: 4px; }
 .downloads-meta a:hover { color: var(--ink); }
+.downloads-help { margin-top: 10px; text-align: center; color: var(--muted); font: 400 12px/1.6 var(--font-mono); }
+.downloads-help summary { display: inline-block; list-style: none; cursor: pointer; text-decoration: underline; text-underline-offset: 4px; }
+.downloads-help summary::-webkit-details-marker { display: none; }
+.downloads-help summary:hover { color: var(--ink); }
+.downloads-help summary:focus-visible { outline: 2px solid var(--accent); outline-offset: 4px; border-radius: 3px; }
+.downloads-help p { max-width: 52ch; margin: 8px auto 0; color: var(--muted); }
 
 .ownership-summary {
   display: grid;

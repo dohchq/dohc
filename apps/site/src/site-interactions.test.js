@@ -91,12 +91,13 @@ describe("receipt split", () => {
 
 describe("download architecture", () => {
   it.each([
-    [undefined, "mac", "https://github.com/dohchq/dohc/releases", false],
+    [undefined, "mac", "https://example.com/arm64.dmg", false],
     ["arm", "mac-arm64", "https://example.com/arm64.dmg", true],
-    // dohc ships no Intel build, so an Intel Mac gets no preferred download.
-    ["x86", "mac", "https://github.com/dohchq/dohc/releases", false],
+    // dohc ships no Intel build, so an Intel Mac gets no preferred badge, while
+    // the Apple silicon card still downloads the arm64 .dmg directly.
+    ["x86", "mac", "https://example.com/arm64.dmg", false],
   ])(
-    "uses only positively reported Mac architecture (%s)",
+    "marks only positively reported arm64 Macs as preferred while linking the arm64 .dmg (%s)",
     async (architecture, key, href, preferred) => {
       const navigate = vi.fn();
       vi.stubGlobal("location", { assign: navigate });
@@ -273,7 +274,7 @@ it("shows progress for a slow download lookup and navigates only once after repe
   expect(document.querySelector('[role="status"]')).toBeNull();
 });
 
-it("opens the releases page for a Mac of unknown architecture once a Mac build exists", async () => {
+it("downloads the arm64 .dmg directly for a Mac of unknown architecture once a Mac build exists", async () => {
   const navigate = vi.fn();
   vi.stubGlobal("location", { assign: navigate });
   vi.stubGlobal("navigator", {
@@ -284,9 +285,7 @@ it("opens the releases page for a Mac of unknown architecture once a Mac build e
   await mount("#downloads");
   const card = document.querySelector('[data-download-card="mac"]');
   card.click();
-  await vi.waitFor(() =>
-    expect(navigate).toHaveBeenCalledWith("https://github.com/dohchq/dohc/releases"),
-  );
+  await vi.waitFor(() => expect(navigate).toHaveBeenCalledWith("https://example.com/arm64.dmg"));
   expect(fetch).toHaveBeenCalledOnce();
   expect(card.hasAttribute("aria-busy")).toBe(false);
 });

@@ -46,15 +46,14 @@ const downloadBuilds = {
     icon: "apple",
     matches: matchesBuild(".dmg", "arm64"),
   },
-  // A Mac whose browser does not report its chip. dohc ships for Apple silicon
-  // only, so this card opens the releases page, where the person can check.
+  // A Mac whose browser does not report its chip. The download card labels
+  // the build as Apple silicon, so clicking it downloads the .dmg directly.
   mac: {
     platform: "mac",
     label: "macOS",
     detail: "Apple silicon, .dmg",
     icon: "apple",
     matches: matchesBuild(".dmg", "arm64"),
-    releasesPage: true,
   },
   "linux-x64": {
     platform: "linux",
@@ -200,10 +199,7 @@ const resolveDownloads = () =>
   (resolvingDownloads ??= releaseAssets().then((assets) => {
     Object.values(downloadBuilds).forEach((build) => {
       const asset = assets?.find((candidate) => build.matches(candidate.name));
-      build.url =
-        assets === null || (asset && build.releasesPage)
-          ? RELEASES_URL
-          : (asset?.browser_download_url ?? null);
+      build.url = assets === null ? RELEASES_URL : (asset?.browser_download_url ?? null);
     });
     refreshDownloadLinks();
   }));
