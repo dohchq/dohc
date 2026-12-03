@@ -3,7 +3,7 @@ import { act, cleanup, render, waitFor } from "@testing-library/react";
 import type { Editor } from "@tiptap/core";
 import { Slice } from "@tiptap/pm/model";
 import { createRef } from "react";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import * as Y from "yjs";
 import { markdownToYDoc, yDocToMarkdown } from "@dohc/ydoc-projection";
 import { declareBodySequence } from "@dohc/ydoc-projection/body-sequence-yjs";
@@ -257,4 +257,66 @@ describe("MarkdownEditor on a format-2 note", () => {
     expect(offer?.anchors).not.toBeNull();
     expect(offer).toMatchObject({ from: 17, to: 17 + url.length });
   });
+});
+
+describe("MarkdownEditor with a peer's change", () => {
+  beforeAll(() => {
+    Object.defineProperty(Range.prototype, "getClientRects", {
+      configurable: true,
+      value: () => [],
+    });
+    Object.defineProperty(Range.prototype, "getBoundingClientRect", {
+      configurable: true,
+      value: () => new DOMRect(),
+    });
+  });
+
+  function noteWithPeer(markdown: string, format: number): { ydoc: Y.Doc; peer: Y.Doc } {
+    if (format === 2) {
+      const ydoc = note(markdown);
+      return { ydoc, peer: withPeer(ydoc) };
+    }
+    const ydoc = markdownToYDoc(markdown);
+    const peer = new Y.Doc();
+    Y.applyUpdate(peer, Y.encodeStateAsUpdate(ydoc));
+    docs.push(ydoc, peer);
+    peer.on("update", (update: Uint8Array) => Y.applyUpdate(ydoc, update, "relay"));
+    return { ydoc, peer };
+  }
+
+  function appendToFirstLine(peer: Y.Doc, format: number, inserted: string): void {
+    if (format === 2) insertAfter(peer.getText("sequence"), "Alpha line", inserted);
+    else {
+      const paragraph = peer.getXmlFragment("body").get(0) as Y.XmlElement;
+      const text = paragraph.get(0) as Y.XmlText;
+      text.insert(text.length, inserted);
+    }
+  }
+
+  it.each([1, 2])(
+    "keeps a caret the browser moved just before the change arrived, in format %i",
+    async (format) => {
+      const { ydoc, peer } = noteWithPeer("Alpha line\n\nBravo line\n\nCharlie line", format);
+      render(<LiveEditor ydoc={ydoc} />);
+      const editor = await editorIn();
+      await waitFor(() =>
+        expect(editor.view.dom.getAttribute("data-note-format")).toBe(String(format)),
+      );
+      const [, bravo, charlie] = editor.view.dom.querySelectorAll("p");
+      act(() => {
+        editor.view.focus();
+        window.getSelection()!.collapse(charlie!.firstChild!, 12);
+        document.dispatchEvent(new Event("selectionchange"));
+      });
+
+      act(() => {
+        window.getSelection()!.collapse(bravo!.firstChild!, 0);
+        appendToFirstLine(peer, format, " Z");
+        document.dispatchEvent(new Event("selectionchange"));
+      });
+      key(editor, { key: "Backspace", keyCode: 8, ctrlKey: false });
+
+      expect(yDocToMarkdown(ydoc)).toBe("Alpha line ZBravo line\n\nCharlie line\n");
+    },
+  );
 });
