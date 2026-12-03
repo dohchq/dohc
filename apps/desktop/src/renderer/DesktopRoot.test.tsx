@@ -899,32 +899,10 @@ describe("registry read failure", () => {
       file,
       true,
     );
-    vi.stubGlobal("dohcDesktop", {
-      windowRole: "workspace",
-      platform: "win32",
-      getWorkspaceRegistry: vi.fn(async () => {
-        throw new Error(
-          `Error invoking remote method 'desktop:get-workspace-registry': ${String(ipcWireError(refusal))}`,
-        );
-      }),
-      cloudStatus: vi.fn(async () => ({ connected: false })),
-      onCloudSessionChanged: vi.fn(() => () => undefined),
-      getUserSettings: vi.fn(async () => ({
-        settings: DEFAULT_USER_SETTINGS,
-        source: "default" as const,
-      })),
-      onAgentColorChanged: vi.fn(() => () => undefined),
-      onUserSettingsChanged: vi.fn(() => () => undefined),
-      onWorkspaceActivity: vi.fn(() => () => undefined),
-      onWorkspaceActivated: vi.fn(() => () => undefined),
-      takeConnectServerRequest: vi.fn(async () => null),
-      onConnectServerRequest: vi.fn(() => () => undefined),
-      onShareHandoffStatus: vi.fn(() => () => undefined),
-      getShareHandoffStatus: vi.fn(async () => ({ status: "idle" as const })),
-      dismissShareHandoff: vi.fn(async () => undefined),
-      getUpdateState: () => new Promise(() => {}),
-      onUpdateState: () => () => {},
-      ...windowBridge(),
+    registryBridge(async () => {
+      throw new Error(
+        `Error invoking remote method 'desktop:get-workspace-registry': ${String(ipcWireError(refusal))}`,
+      );
     });
     render(<DesktopRoot />);
 
@@ -1001,9 +979,11 @@ describe("registry read failure", () => {
       file,
       true,
     );
+    const unreadable = new Error("dohc could not read dohc-workspaces.json.");
     const getWorkspaceRegistry = vi
       .fn<() => Promise<{ workspaces: Workspace[] }>>()
-      .mockRejectedValueOnce(new Error("dohc could not read dohc-workspaces.json."))
+      .mockRejectedValueOnce(unreadable)
+      .mockRejectedValueOnce(unreadable)
       .mockRejectedValue(
         new Error(
           `Error invoking remote method 'desktop:get-workspace-registry': ${String(ipcWireError(newer))}`,
@@ -1012,15 +992,17 @@ describe("registry read failure", () => {
     registryBridge(getWorkspaceRegistry);
     render(<DesktopRoot />);
 
-    fireEvent.click(await screen.findByRole("button", { name: "Try again" }));
+    const title = await screen.findByText("dohc could not read its workspace list");
+    fireEvent.click(within(title.parentElement!).getByRole("button", { name: "Try again" }));
+    expect(await screen.findByTestId("workspace-shell-error")).toBeTruthy();
+    fireEvent.click(within(title.parentElement!).getByRole("button", { name: "Try again" }));
     expect(
       await screen.findByText(
         "Your files are untouched. A newer version of dohc wrote this workspace list. Update dohc to open it.",
       ),
     ).toBeTruthy();
-    await act(async () => undefined);
+    await waitFor(() => expect(screen.queryByTestId("workspace-shell-error")).toBeNull());
     expect(screen.queryByRole("button", { name: "Try again" })).toBeNull();
-    expect(screen.queryByTestId("workspace-shell-error")).toBeNull();
   });
 
   it("keeps the opened list when a retry fails after another read succeeded", async () => {

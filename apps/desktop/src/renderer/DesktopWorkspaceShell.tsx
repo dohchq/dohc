@@ -2542,7 +2542,6 @@ function WorkspaceShell(props: {
         void openUnseenWhatsNew();
       },
       onError: (error) => {
-        heldCommands.current = [];
         restoredActiveFileSurface.current = null;
         setRestoredSurfaceCommit({
           selectionGeneration: workspaceSelectionGeneration,
@@ -8854,15 +8853,9 @@ function WorkspaceShell(props: {
     openingCoverShown.current = openingCover;
     if (openingCover) return;
     const held = heldCommands.current.splice(0);
-    if (!workbenchRestored || workspaceStopped) return;
+    if (!workbenchRestored || workspaceStopped || !uiStateLoaded.current) return;
     for (const id of held) if (isCommandAvailable(id, commandContext)) commandHandlers[id]();
   }, [commandContext, commandHandlers, openingCover, workbenchRestored, workspaceStopped]);
-  useEffect(
-    () => () => {
-      heldCommands.current = [];
-    },
-    [workspaceSelectionGeneration],
-  );
   const storeDetailFields = useMemo(
     (): ReadonlyArray<readonly [string, string | null | undefined]> => [
       ["Problem", storeUpdateRefusal && engineStoreRefusalSentence(storeUpdateRefusal)],
@@ -11346,31 +11339,31 @@ function WorkspaceShell(props: {
                             className="absolute left-12 right-0 bottom-0 top-10 z-10 flex flex-col items-center justify-center gap-2 bg-bg px-6 text-center"
                           >
                             <PendingState />
-                            <p className="dohc-reveal-if-slow text-sm font-medium text-ink">
-                              Preparing this workspace
-                            </p>
-                            {/* The check is over while the saved layout loads, and a load that
+                            <div className="dohc-reveal-if-slow flex flex-col items-center gap-2">
+                              <p className="text-sm font-medium text-ink">
+                                Preparing this workspace
+                              </p>
+                              {/* The check is over while the saved layout loads, and a load that
               takes a while says what it waits for and the way out. Lines are
               hidden, not removed, in slots as tall as their tallest text, so
               the heading does not move. */}
-                            <div className="dohc-reveal-if-slow grid text-xs text-muted">
-                              <p
-                                className={`col-start-1 row-start-1 ${workspaceIsReady ? "invisible" : ""}`}
-                              >
-                                dohc is checking your existing files before editing starts.
-                              </p>
-                              <p
-                                className={`col-start-1 row-start-1 ${coverWaits ? "" : "invisible"}`}
-                              >
-                                dohc is still waiting for this workspace to open, so it can bring
-                                back your saved tabs.
+                              <div className="grid text-xs text-muted">
+                                <p
+                                  className={`col-start-1 row-start-1 ${workspaceIsReady ? "invisible" : ""}`}
+                                >
+                                  dohc is checking your existing files before editing starts.
+                                </p>
+                                <p
+                                  className={`col-start-1 row-start-1 ${coverWaits ? "" : "invisible"}`}
+                                >
+                                  dohc is still waiting for this workspace to open, so it can bring
+                                  back your saved tabs.
+                                </p>
+                              </div>
+                              <p className={`text-xs text-muted ${coverWaits ? "" : "invisible"}`}>
+                                Choose another workspace from the title bar.
                               </p>
                             </div>
-                            <p
-                              className={`dohc-reveal-if-slow text-xs text-muted ${coverWaits ? "" : "invisible"}`}
-                            >
-                              Choose another workspace from the title bar.
-                            </p>
                           </div>
                         ) : null}
 

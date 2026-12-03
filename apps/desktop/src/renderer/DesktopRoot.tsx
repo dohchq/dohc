@@ -89,18 +89,21 @@ function RegistryErrorTitlebar() {
 
 function RegistryRetryButton(props: { retry: () => Promise<void> }) {
   const reportFailure = useContext(ShellErrorReporter);
+  const clearNotice = useContext(ShellNoticeClear);
   const [pending, setPending] = useState(false);
   const run = () => {
     setPending(true);
     void props
       .retry()
-      .catch((cause: unknown) =>
-        reportFailure?.({
-          message: "dohc still could not read its workspace list.",
-          cause,
-          retry: run,
-          identity: "registry-read",
-        }),
+      .then(
+        () => clearNotice?.("registry-read"),
+        (cause: unknown) =>
+          reportFailure?.({
+            message: "dohc still could not read its workspace list.",
+            cause,
+            retry: run,
+            identity: "registry-read",
+          }),
       )
       .finally(() => setPending(false));
   };
