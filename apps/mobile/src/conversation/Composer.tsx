@@ -1,7 +1,7 @@
 import { confirmWords } from "@dohc/interface-words/confirmations";
 import { chatWords } from "@dohc/interface-words/notices";
 import type { PhoneMentionCandidate } from "@dohc/workspace-contracts/chat-wakes";
-import * as Haptics from "expo-haptics";
+import { haptics } from "../haptics";
 import { SymbolView } from "expo-symbols";
 import { workspaceWords } from "@dohc/interface-words/workspace";
 import { joinComposerDraft } from "@dohc/workspace-contracts/chat-draft";
@@ -230,7 +230,7 @@ export function Composer({
       }));
       if (kind !== "reply") setDraft((current) => clearSent(current, sent));
       files?.sent(attached.map((file) => file.id));
-      if (outcome.kind === "kept") void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+      if (outcome.kind === "kept") haptics.landed();
     } else if (outcome.kind === "not-kept" || outcome.kind === "parent-gone") {
       setFailure(
         outcome.kind === "parent-gone"

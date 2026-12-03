@@ -3,7 +3,7 @@ import { collectionWords } from "@dohc/interface-words/collections";
 import { documentWords } from "@dohc/interface-words/documents";
 import { workspaceWords } from "@dohc/interface-words/workspace";
 import * as Crypto from "expo-crypto";
-import * as Haptics from "expo-haptics";
+import { haptics } from "../haptics";
 import { Stack, useIsFocused, useRouter } from "expo-router";
 import {
   AppWindow,
@@ -71,7 +71,7 @@ import { writesIn } from "../server/phoneWrites";
 import { views, type ReadProblem } from "../server/workspaceData";
 import { allSketchRows, uniqueSketchPath } from "../sketches/sketchList";
 import { useTheme } from "../theme";
-import { ripple, TOUCH } from "../touch";
+import { pressFill, ripple, TOUCH } from "../touch";
 import { WorkspaceButton } from "../WorkspaceButton";
 import { instanceFailureState } from "../workspace/failureReports";
 import { EmptyLine, HoldRow, NoWorkspace, RetryRow } from "../workspace/ListStates";
@@ -427,7 +427,7 @@ function Files({
     writesIn(data) && rows !== null && !state.fromCache && state.problem === null;
   useEffect(() => () => createAbort.current?.abort(), []);
   const toggle = useCallback((set: typeof setExpanded, key: string) => {
-    void Haptics.selectionAsync();
+    haptics.tick();
     set((previous) => {
       const next = new Set(previous);
       if (!next.delete(key)) next.add(key);
@@ -584,11 +584,7 @@ function Files({
               <Pressable
                 onPress={onShowAll}
                 android_ripple={ripple(theme)}
-                style={({ pressed }) => [
-                  styles.row,
-                  styles.app,
-                  pressed ? { backgroundColor: theme.panel2 } : null,
-                ]}
+                style={({ pressed }) => [styles.row, styles.app, pressFill(theme, pressed)]}
                 accessibilityRole="button"
                 accessibilityLabel={workspaceWords.showAll(list.count)}
               >
@@ -740,11 +736,7 @@ function Files({
                 <Pressable
                   onPress={() => setShowAllSketches(true)}
                   android_ripple={ripple(theme)}
-                  style={({ pressed }) => [
-                    styles.row,
-                    styles.app,
-                    pressed ? { backgroundColor: theme.panel2 } : null,
-                  ]}
+                  style={({ pressed }) => [styles.row, styles.app, pressFill(theme, pressed)]}
                   accessibilityRole="button"
                 >
                   <Text style={[styles.name, { color: theme.accent }]} numberOfLines={1}>
@@ -757,11 +749,7 @@ function Files({
                   disabled={creatingSketch}
                   onPress={() => void startNewSketch()}
                   android_ripple={ripple(theme)}
-                  style={({ pressed }) => [
-                    styles.row,
-                    styles.app,
-                    pressed ? { backgroundColor: theme.panel2 } : null,
-                  ]}
+                  style={({ pressed }) => [styles.row, styles.app, pressFill(theme, pressed)]}
                   accessibilityRole="button"
                   accessibilityLabel={workspaceWords.newSketch}
                 >
@@ -813,12 +801,8 @@ function Files({
               key={item.key}
               onPressIn={item.onPressIn}
               onPress={item.onPress}
-              android_ripple={{ color: theme.panel2 }}
-              style={({ pressed }) => [
-                styles.row,
-                styles.app,
-                pressed ? { backgroundColor: theme.panel2 } : null,
-              ]}
+              android_ripple={ripple(theme)}
+              style={({ pressed }) => [styles.row, styles.app, pressFill(theme, pressed)]}
               accessibilityRole="button"
               accessibilityLabel={item.name}
             >
@@ -867,7 +851,7 @@ const AppRow = memo(function AppRow(props: {
         styles.row,
         styles.app,
         opens ? styles.appOpens : null,
-        pressed ? { backgroundColor: theme.panel2 } : null,
+        pressFill(theme, pressed),
       ]}
       accessibilityRole="button"
       accessibilityLabel={[name, made, note, state].filter(Boolean).join(", ")}
@@ -1036,7 +1020,7 @@ const Row = memo(function Row({
       onPressIn={onPressIn ? () => onPressIn(row) : undefined}
       onPress={() => onPress(row)}
       android_ripple={ripple(theme)}
-      style={({ pressed }) => [style, pressed ? { backgroundColor: theme.panel2 } : null]}
+      style={({ pressed }) => [style, pressFill(theme, pressed)]}
       accessibilityRole="button"
       accessibilityLabel={row.name}
       accessibilityState={row.kind === "folder" ? { expanded: row.open } : undefined}

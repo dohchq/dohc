@@ -1,7 +1,7 @@
 import { accountWords } from "@dohc/interface-words/account";
 import { confirmWords } from "@dohc/interface-words/confirmations";
 import type { BarcodeScanningResult } from "expo-camera";
-import * as Haptics from "expo-haptics";
+import { haptics } from "../haptics";
 import { CameraOff } from "lucide-react-native";
 import { useEffect, useState } from "react";
 import {
@@ -108,7 +108,7 @@ function ScanContent({
     const result = read(data);
     if (result === null) return;
     if ("origin" in result) {
-      void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
+      haptics.landed();
       onScanned(result.origin);
       return;
     }

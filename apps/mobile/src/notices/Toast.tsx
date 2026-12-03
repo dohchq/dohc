@@ -2,7 +2,7 @@ import { noticesWords } from "@dohc/interface-words/notices";
 import { AlertTriangle, CheckCircle2 } from "lucide-react-native";
 import { createContext, useContext, useEffect, useState } from "react";
 import { Platform, StyleSheet, Text, View } from "react-native";
-import Animated, { FadeInDown, FadeOutDown } from "react-native-reanimated";
+import Animated, { FadeIn, FadeOut, ReduceMotion } from "react-native-reanimated";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useLineClamp } from "../textScale";
 import { useTheme } from "../theme";
@@ -12,6 +12,7 @@ import { SenderMark } from "./SenderMark";
 import { TitleControls } from "./TitleControls";
 import { copyText } from "../copy";
 import { demoMode } from "../demo";
+import { QUICK_MS } from "../motion";
 
 export interface ToastMessage {
   /** Names what the toast is about, so a later success can take it back. */
@@ -70,8 +71,8 @@ export function Toast({
   }, [fades, onClose]);
   return (
     <Animated.View
-      entering={FadeInDown.duration(220)}
-      exiting={FadeOutDown.duration(180)}
+      entering={FADE_IN}
+      exiting={FADE_OUT}
       style={[
         styles.toast,
         {
@@ -141,6 +142,10 @@ export function Toast({
     </Animated.View>
   );
 }
+
+// Opacity only, so a toast that replaces another crossfades in place, and Reduce Motion keeps the fade.
+const FADE_IN = FadeIn.duration(QUICK_MS).reduceMotion(ReduceMotion.Never);
+const FADE_OUT = FadeOut.duration(QUICK_MS).reduceMotion(ReduceMotion.Never);
 
 // The tab bar's height, and a gap above it: iOS's bar is 49pt, Material's navigation bar 80dp.
 const ABOVE_TABS = Platform.OS === "android" ? 92 : 66;

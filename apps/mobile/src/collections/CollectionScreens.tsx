@@ -1,6 +1,6 @@
 import { collectionWords } from "@dohc/interface-words/collections";
 import { chatWords, noticesWords } from "@dohc/interface-words/notices";
-import * as Haptics from "expo-haptics";
+import { haptics } from "../haptics";
 import { Stack, useFocusEffect, useLocalSearchParams, useNavigation, useRouter } from "expo-router";
 import {
   ArrowUpDown,
@@ -286,7 +286,7 @@ function Records({
               <Pressable
                 key={each.tableId}
                 onPress={() => {
-                  void Haptics.selectionAsync();
+                  haptics.tick();
                   setSearchInput("");
                   void collections.chooseTable(each.tableId);
                 }}

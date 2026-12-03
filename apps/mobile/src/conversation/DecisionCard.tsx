@@ -1,5 +1,5 @@
 import { chatWords } from "@dohc/interface-words/notices";
-import * as Haptics from "expo-haptics";
+import { haptics } from "../haptics";
 import { SymbolView, type SymbolViewProps } from "expo-symbols";
 import { useContext, useEffect, useRef, useState } from "react";
 import {
@@ -101,7 +101,7 @@ export function DecisionCard({
 
   const selectOption = (option: string) => {
     if (submitting) return;
-    void Haptics.selectionAsync();
+    haptics.tick();
     shouldFocusOther.current = false;
     setOtherError(null);
     const next: PollSelection | null =
@@ -113,7 +113,7 @@ export function DecisionCard({
 
   const toggleOther = () => {
     if (submitting) return;
-    void Haptics.selectionAsync();
+    haptics.tick();
     setOtherError(null);
     if (otherSelected && otherText.trim().length === 0) {
       shouldFocusOther.current = false;
@@ -143,7 +143,7 @@ export function DecisionCard({
         if (!mountedRef.current || draftKeyRef.current !== currentKey) return;
         if (sent !== false) {
           Keyboard.dismiss();
-          void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
+          haptics.landed();
           drafts?.clear(currentKey);
           setSelection(null);
         }
@@ -164,7 +164,7 @@ export function DecisionCard({
       if (!mountedRef.current || draftKeyRef.current !== currentKey) return;
       if (sent !== false) {
         Keyboard.dismiss();
-        void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
+        haptics.landed();
         drafts?.clear(currentKey);
         setSelection(null);
         setOtherText("");
@@ -184,7 +184,7 @@ export function DecisionCard({
       if (!mountedRef.current || draftKeyRef.current !== currentKey) return;
       if (sent !== false) {
         Keyboard.dismiss();
-        void Haptics.selectionAsync();
+        haptics.tick();
         drafts?.clear(currentKey);
         setSelection(null);
         setOtherText("");

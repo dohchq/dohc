@@ -1,5 +1,5 @@
 import { noticesWords } from "@dohc/interface-words/notices";
-import * as Haptics from "expo-haptics";
+import { haptics } from "../haptics";
 import { CheckCircle2, Mail, X } from "lucide-react-native";
 import { memo, useEffect, useRef, useState } from "react";
 import { demoMode } from "../demo";
@@ -68,11 +68,11 @@ export const NoticeRow = memo(function NoticeRow({
     return () => clearTimeout(timer);
   }, [swipeOpen]);
   const dismiss = () => {
-    void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+    haptics.tick();
     onDismiss(notice.id);
   };
   const setRead = (read: boolean) => {
-    void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+    haptics.tick();
     onSetRead?.(notice.id, read);
   };
   const router = useRouter();

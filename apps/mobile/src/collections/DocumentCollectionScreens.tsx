@@ -2,7 +2,7 @@ import { collectionWords } from "@dohc/interface-words/collections";
 import { confirmWords } from "@dohc/interface-words/confirmations";
 import { documentWords } from "@dohc/interface-words/documents";
 import type { FieldDefinition } from "@dohc/workspace-contracts/collection";
-import * as Haptics from "expo-haptics";
+import { haptics } from "../haptics";
 import { Stack, useFocusEffect, useIsFocused, useLocalSearchParams, useRouter } from "expo-router";
 import { Ellipsis, Plus } from "lucide-react-native";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
@@ -451,7 +451,7 @@ function CreateNameSheet(props: {
     const checked = props.validate(name);
     if (!checked.ok) {
       setError(checked.error);
-      void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Error);
+      haptics.refused();
       return;
     }
     const active = data;
@@ -463,7 +463,7 @@ function CreateNameSheet(props: {
       if (!mounted.current || !signIn.isCurrent() || !active.isOpen()) return;
       if (!res.ok) {
         setError(props.refusalText(res));
-        void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Error);
+        haptics.refused();
         return;
       }
       requestId.current = null;
@@ -473,7 +473,7 @@ function CreateNameSheet(props: {
       if (!mounted.current || !signIn.isCurrent() || !active.isOpen()) return;
       const prob = shownProblem(cause);
       setError(prob ? problemText(prob) : props.fallbackError);
-      void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Error);
+      haptics.refused();
     } finally {
       if (mounted.current) setSaving(false);
     }
@@ -584,7 +584,7 @@ export function PropertyEditorSheet(props: {
     const coerced = coerceDocumentFieldValue(field, nextDraft);
     if (!coerced.ok) {
       setLocalError(coerced.error);
-      void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Error);
+      haptics.refused();
       return;
     }
     setLocalError(null);

@@ -1,5 +1,5 @@
 import { chatWords } from "@dohc/interface-words/notices";
-import * as Haptics from "expo-haptics";
+import { haptics } from "../haptics";
 import { useContext, useEffect, useRef, type ReactNode } from "react";
 import { Pressable, StyleSheet, Text, useColorScheme, View } from "react-native";
 import { KeyboardController } from "react-native-keyboard-controller";
@@ -26,7 +26,7 @@ export function LaneSwitch({ lane, onChoose }: { lane: Lane; onChoose(lane: Lane
             android_ripple={ripple(theme)}
             onPress={() => {
               if (lane === value) return;
-              void Haptics.selectionAsync();
+              haptics.tick();
               void KeyboardController.dismiss();
               onChoose(value);
             }}

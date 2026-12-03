@@ -1,7 +1,7 @@
 import { confirmWords } from "@dohc/interface-words/confirmations";
 import { documentWords } from "@dohc/interface-words/documents";
 import { noticesWords } from "@dohc/interface-words/notices";
-import * as Haptics from "expo-haptics";
+import { haptics } from "../haptics";
 import { useIsFocused } from "expo-router";
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import {
@@ -564,7 +564,7 @@ export function FileNameSheet(props: {
     const built = buildTargetPath(folder, name, extension);
     if (!built.ok) {
       setError(built.error);
-      void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Error);
+      haptics.refused();
       return;
     }
     if (mode === "rename" && built.path === currentPath) return onClose();
@@ -577,7 +577,7 @@ export function FileNameSheet(props: {
     if (answer.ok) requestId.current = null;
     else {
       setError(answer.error);
-      void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Error);
+      haptics.refused();
     }
   };
 

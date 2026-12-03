@@ -1,5 +1,5 @@
 import { collectionWords } from "@dohc/interface-words/collections";
-import * as Haptics from "expo-haptics";
+import { haptics } from "../haptics";
 import { Check, Search, X } from "lucide-react-native";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { FlatList, Pressable, StyleSheet, Text, TextInput, View } from "react-native";
@@ -88,11 +88,11 @@ export function RelationPicker(props: RelationPickerProps) {
     const on = pickedKeys.has(key);
     if (!on && many && selected.length >= 100) {
       setLimitError(collectionWords.tooManyRelations);
-      void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Error);
+      haptics.refused();
       return;
     }
     setLimitError(null);
-    void Haptics.selectionAsync();
+    haptics.toggled(!on);
     const updated = on
       ? selected.filter((item) => JSON.stringify(item) !== key)
       : many
