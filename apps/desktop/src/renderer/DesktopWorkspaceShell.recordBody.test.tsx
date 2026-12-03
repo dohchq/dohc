@@ -179,6 +179,7 @@ it("marks the Collection's tab unsaved for text typed in the body, saves it befo
   );
   expect(editor.isConnected).toBe(true);
   expect(editor.textContent).toContain("Draft!");
+  expect(await within(tab()).findByTestId("tab-dirty")).toBeTruthy();
 
   const save = deferred<{ status: "written"; contentHash: string }>();
   const write = vi.fn(() => save.promise);
