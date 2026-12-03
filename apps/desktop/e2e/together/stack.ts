@@ -36,6 +36,10 @@ const VIEWER_ORIGIN = `https://${VIEWER_HOST}`;
 const WORKSPACE_ID = "together";
 const OWNER_TOKEN = "test:together-owner";
 const shareWebRoot = fileURLToPath(new URL("../../../../services/share-web/", import.meta.url));
+const FORMAT_TWO_ENGINE = {
+  DOHC_ENGINE_NOTE_BODY_SEQUENCE: "1",
+  DOHC_ENGINE_NEW_NOTE_BODY_SEQUENCE: "1",
+};
 
 /** A note its owner shared with an Edit link. */
 export interface SharedNote {
@@ -47,7 +51,7 @@ export interface SharedNote {
 
 export interface TogetherStack {
   browser: Browser;
-  /** The owner writes a note, opens it once, shares it with an Edit link, and closes dohc. */
+  /** The owner writes a note, opens it once in format 2, shares it with an Edit link, and closes dohc. */
   shareNote(path: string, markdown: string): Promise<SharedNote>;
   /** The note's file as the server stores it now. */
   storedFile(note: SharedNote): Promise<string>;
@@ -309,9 +313,15 @@ export async function startTogetherStack(): Promise<TogetherStack> {
             NODE_EXTRA_CA_CERTS: ca.caPath,
             DOHC_ENGINE_TEST_RELAY_CA_MODE: "1",
             DOHC_ENGINE_TEST_RELAY_CA_FILE: ca.caPath,
+            ...FORMAT_TWO_ENGINE,
           },
         },
         linkBoundary: { linkKey, relayExchangeKey: exchangeKey, publicViewerOrigin: VIEWER_ORIGIN },
+        env: {
+          DOHC_RELAY_ENGINE_API_MIN: "2",
+          DOHC_RELAY_BODY_SEQUENCE_NOTES: "1",
+          ...FORMAT_TWO_ENGINE,
+        },
       });
     let relay: SyncRelayHandle = await openRelay();
     let relayOutput = "";
@@ -344,10 +354,10 @@ export async function startTogetherStack(): Promise<TogetherStack> {
     const owner = { baseUrl: relay.baseUrl, token: OWNER_TOKEN };
     let claimed = false;
     const shareNote = async (path: string, markdown: string): Promise<SharedNote> => {
-      const daemon = await openLiveDaemonWorkspace({
-        workspaceId: WORKSPACE_ID,
-        rootPath: workspaceRoot,
-      });
+      const daemon = await openLiveDaemonWorkspace(
+        { workspaceId: WORKSPACE_ID, rootPath: workspaceRoot },
+        { noteBodySequence: "1", newNoteBodySequence: "1" },
+      );
       const capture = createWorkspaceEngineCapture({
         ...daemon.workspace,
         rustEngineSessions: daemon.sessions,
@@ -365,6 +375,7 @@ export async function startTogetherStack(): Promise<TogetherStack> {
           await push();
           claimed = true;
         }
+        await sync.pull((apply) => capture.runRelaySync(apply));
         await capture.writeAuthoredFile(
           join(workspaceRoot, path),
           markdown,
@@ -379,8 +390,10 @@ export async function startTogetherStack(): Promise<TogetherStack> {
           contentKind: "richdoc",
           onRemoteUpdate: () => undefined,
         });
+        let format: unknown;
         await opened.applyDecidedLocalUpdate(
           (doc) => {
+            format = doc.getMap("meta").get("schemaVersion");
             const scratch = new Y.Doc();
             try {
               Y.applyUpdate(scratch, Y.encodeStateAsUpdate(doc));
@@ -398,6 +411,7 @@ export async function startTogetherStack(): Promise<TogetherStack> {
             idempotencyKey: `owner-open-${path}`,
           },
         );
+        expect(format, `${path} did not open in format 2.`).toBe(2);
         await opened.settleNow();
         await push();
         await opened.close();

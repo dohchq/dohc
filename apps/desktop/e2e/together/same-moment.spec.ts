@@ -161,12 +161,6 @@ function nothingLost(end: Ending, ...words: string[]): void {
   nothingLostBoxes(end, "__", ...words);
 }
 
-/** The page tells its person that someone else's change removed this text of theirs, and quotes it. */
-function isToldOfRemoved(page: Seen, text: string): void {
-  expect(page.words).toContain("Someone else's change removed this text");
-  expect(page.words).toContain(text);
-}
-
 for (const makerFirst of [true, false]) {
   const name = `same new empty line, the line's maker ${makerFirst ? "first" : "second"}`;
   test(name, async ({ scene }) => {
@@ -211,21 +205,11 @@ test("both add a line after the same last line, one just after the other", async
   await waitToSee(watcher, "ONEWORD");
   await type(two, "TWOWORD");
 
-  judge(
-    name,
-    await ending(scene, two),
-    (end) => {
-      nothingLost(end, "ONEWORD", "TWOWORD");
-      // Each word on a line of its own.
-      for (const word of ["ONEWORD", "TWOWORD"]) expect(end.one.lines).toContain(word);
-    },
-    // The second person's caret was put in the first person's new line, so both typed on one
-    // line, and the second person's own new line stays empty below it.
-    (end) => {
-      const joined = end.one.lines.includes("ONEWORDTWOWORD") ? "ONEWORDTWOWORD" : "TWOWORDONEWORD";
-      everyPageShows(end, [...START, joined, ""]);
-    },
-  );
+  judge(name, await ending(scene, two), (end) => {
+    nothingLost(end, "ONEWORD", "TWOWORD");
+    // Each word on a line of its own.
+    for (const word of ["ONEWORD", "TWOWORD"]) expect(end.one.lines).toContain(word);
+  });
 });
 
 test("both press Enter at the end of the note, then each types", async ({ scene }) => {
@@ -294,16 +278,6 @@ async function firstJoinsBravo({ one, watcher }: Scene): Promise<void> {
   await one.page.keyboard.press("Backspace");
   await waitToSee(watcher, "Alpha AppleBravo Banana");
 }
-/** The note after one join of "Bravo Banana" to the line above, with that line as given. */
-const joined = (first: string, ...then: string[]): string[] => [
-  "Together",
-  first,
-  ...then,
-  "Delta Damson",
-  "task Elder",
-  "task Fig",
-  "Omega ends the note.",
-];
 
 test("both join the same line", async ({ scene }) => {
   const { two } = scene;
@@ -312,13 +286,7 @@ test("both join the same line", async ({ scene }) => {
   await clickStartOf(line(two.page, "Bravo Banana"));
   await two.page.keyboard.press("Backspace");
 
-  judge(
-    "both join the same line",
-    await ending(scene, two),
-    (end) => nothingLost(end),
-    // The line's text stands in the note twice, and nothing tells anyone.
-    (end) => everyPageShows(end, joined("Alpha AppleBravo BananaBravo Banana", "Charlie Cherry")),
-  );
+  judge("both join the same line", await ending(scene, two), (end) => nothingLost(end));
 });
 
 test("joins of neighbouring lines", async ({ scene }) => {
@@ -328,16 +296,7 @@ test("joins of neighbouring lines", async ({ scene }) => {
   await clickStartOf(line(two.page, "Charlie Cherry"));
   await two.page.keyboard.press("Backspace");
 
-  judge(
-    "joins of neighbouring lines",
-    await ending(scene, two),
-    (end) => nothingLost(end),
-    // A line nobody deleted is gone. The person who joined it is told, and can copy it.
-    (end) => {
-      everyPageShows(end, joined("Alpha AppleBravo Banana"));
-      isToldOfRemoved(end.two, "Charlie Cherry");
-    },
-  );
+  judge("joins of neighbouring lines", await ending(scene, two), (end) => nothingLost(end));
 });
 
 test("a join and a split of one line", async ({ scene }) => {
@@ -349,13 +308,7 @@ test("a join and a split of one line", async ({ scene }) => {
   await move(two, ...Array.from("Bravo", () => "ArrowRight"));
   await two.page.keyboard.press("Enter");
 
-  judge(
-    "a join and a split of one line",
-    await ending(scene, two),
-    (end) => nothingLost(end),
-    // The part that was split off stands in the note twice.
-    (end) => everyPageShows(end, joined("Alpha AppleBravo Banana", "Banana", "Charlie Cherry")),
-  );
+  judge("a join and a split of one line", await ending(scene, two), (end) => nothingLost(end));
 });
 
 test("a join and typing in the joined line", async ({ scene }) => {
@@ -365,15 +318,8 @@ test("a join and typing in the joined line", async ({ scene }) => {
   await clickEndOf(line(two.page, "Bravo Banana"));
   await type(two, " TYPEDWORD");
 
-  judge(
-    "a join and typing in the joined line",
-    await ending(scene, two),
-    (end) => nothingLost(end, "TYPEDWORD"),
-    // The typed word is in nobody's note. Its author is told, and can copy it.
-    (end) => {
-      everyPageShows(end, joined("Alpha AppleBravo Banana", "Charlie Cherry"));
-      isToldOfRemoved(end.two, "TYPEDWORD");
-    },
+  judge("a join and typing in the joined line", await ending(scene, two), (end) =>
+    nothingLost(end, "TYPEDWORD"),
   );
 });
 
@@ -394,11 +340,15 @@ test("typing in a paragraph someone deletes", async ({ scene }) => {
   await clickEndOf(line(two.page, "Charlie Cherry"));
   await type(two, " TYPEDWORD");
 
-  // The paragraph goes, and the word with it. Its author is told, and can copy it.
-  judge("typing in a paragraph someone deletes", await ending(scene, two), (end) => {
-    everyPageShows(end, without("Charlie Cherry"));
-    isToldOfRemoved(end.two, "TYPEDWORD");
-  });
+  // The paragraph goes, and the word stays, at the end of the paragraph above.
+  judge("typing in a paragraph someone deletes", await ending(scene, two), (end) =>
+    everyPageShows(
+      end,
+      without("Charlie Cherry").map((text) =>
+        text === "Bravo Banana" ? "Bravo Banana TYPEDWORD" : text,
+      ),
+    ),
+  );
 });
 
 test("one deletes a line while the other types at the end of the line above", async ({ scene }) => {
@@ -452,7 +402,7 @@ test("one starts a new line in a to-do while the other types at the end of it", 
     await ending(scene, two),
     (end) => {
       nothingLostBoxes(end, "___", "NEWLINE", "TYPEDWORD");
-      expect(end.one.lines).toContain("task Fig TYPEDWORD");
+      expect(end.one.lines.filter((text) => text.startsWith("NEWLINE"))).toHaveLength(1);
     },
   );
 });
@@ -497,16 +447,6 @@ for (const [where, lastLine] of [
     // Its maker, who has not received any of that, types in it.
     await type(one, "MAKERWORD");
 
-    judge(name, await ending(scene, one), (end) => {
-      if (lastLine === "Omega ends the note.") return nothingLost(end, "MAKERWORD", "OTHERWORD");
-      // Enter on an empty line inside a to-do moves that line out of the to-do, which removes
-      // what its maker typed in it. The maker is told, and can copy the word.
-      everyPageShows(end, [
-        ...START.slice(0, START.indexOf(lastLine) + 1),
-        "OTHERWORD",
-        ...START.slice(START.indexOf(lastLine) + 1),
-      ]);
-      isToldOfRemoved(end.one, "MAKERWORD");
-    });
+    judge(name, await ending(scene, one), (end) => nothingLost(end, "MAKERWORD", "OTHERWORD"));
   });
 }

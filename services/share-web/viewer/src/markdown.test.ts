@@ -171,6 +171,24 @@ Plain paragraph text.
     expect(items[1]!.querySelector("span.task-check.task-check-checked")).not.toBeNull();
   });
 
+  it("renders an empty to-do as a to-do, as the app reads it", () => {
+    const template = document.createElement("template");
+    template.innerHTML = renderSafeMarkdown("- [ ] Open item\n- [x]\n- [ ] \n  - child\n");
+
+    const items = [...template.content.querySelectorAll("ul.task-list > li")];
+    expect(items.map((item) => item.className)).toEqual([
+      "task-item",
+      "task-item task-item-checked",
+      "task-item",
+    ]);
+    expect(items.map((item) => item.querySelector(".task-body")?.textContent?.trim())).toEqual([
+      "Open item",
+      "",
+      "child",
+    ]);
+    expect(template.content.textContent).not.toContain("[");
+  });
+
   it("renders highlights, Obsidian callouts, and wikilinks", () => {
     const html = renderSafeMarkdown(
       [
