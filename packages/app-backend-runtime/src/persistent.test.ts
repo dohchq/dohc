@@ -829,3 +829,36 @@ it("elides unchanged source on IPC without desyncing when a queued operation exp
     expect(sentSources).toEqual([sourceA, undefined, undefined, sourceB]);
   });
 });
+
+it("resends source after a rejected prepare and keeps pending writes finalizable after a rejected read", async () => {
+  await fixture(async ({ open }) => {
+    const sourceA = "globalThis.operations={run(){return 'A';}}";
+    const sourceB = "globalThis.operations={run(){return 'B';}}";
+    const stale = { revision: 99, digest: initial.digest };
+    // 1. Fresh worker rejects stale prepare, then accepts retry with the same source.
+    const fresh = await open();
+    await expect(
+      fresh.prepare({ ...operation(stale), readOnly: true, source: sourceA }),
+    ).rejects.toMatchObject({ code: "stale_revision" });
+    expect((await fresh.prepare({ ...operation(), readOnly: true, source: sourceA })).result).toBe(
+      "A",
+    );
+    // 2. Warm worker rejects stale prepare with source B, then runs source B (not stale source A).
+    await expect(
+      fresh.prepare({ ...operation(stale), readOnly: true, source: sourceB }),
+    ).rejects.toMatchObject({ code: "stale_revision" });
+    expect((await fresh.prepare({ ...operation(), readOnly: true, source: sourceB })).result).toBe(
+      "B",
+    );
+    // 3. A read-only prepare rejected while a write proposal is pending leaves finalize writable.
+    const pendingWrite = await fresh.prepare(operation(initial, { id: 1, value: "saved" }));
+    await expect(
+      fresh.prepare({ ...operation(initial), readOnly: true, source: sourceA }),
+    ).rejects.toMatchObject({ code: "pending_operation" });
+    const committed = await fresh.finalize(event(pendingWrite));
+    expect(committed.revision).toBe(1);
+    expect(
+      (await fresh.prepare({ ...operation(committed), readOnly: true, source: sourceA })).result,
+    ).toBe("A");
+  });
+});

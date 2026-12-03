@@ -421,8 +421,9 @@ async function handle(command: PersistentCommand): Promise<PersistentResult> {
     cachedSource = source;
     const readOnly = command.guest.readOnly;
     if (readOnly) {
+      db.exec("BEGIN");
       queryOnly = true;
-      db.exec("PRAGMA query_only=ON; BEGIN;");
+      db.exec("PRAGMA query_only=ON");
     } else {
       db.exec("BEGIN IMMEDIATE");
     }

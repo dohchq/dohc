@@ -287,13 +287,9 @@ export async function openPersistentAppBackend(
     );
     try {
       let outgoing: PersistentCommand = entry.command;
-      if (outgoing.kind === "prepare" && outgoing.guest.source !== undefined) {
-        if (outgoing.guest.source === lastSentSource) {
-          const { source: _omitted, ...rest } = outgoing.guest;
-          outgoing = { ...outgoing, guest: rest };
-        } else {
-          lastSentSource = outgoing.guest.source;
-        }
+      if (outgoing.kind === "prepare" && outgoing.guest.source === lastSentSource) {
+        const { source: _omitted, ...rest } = outgoing.guest;
+        outgoing = { ...outgoing, guest: rest };
       }
       child.postMessage({ id: entry.id, command: outgoing });
     } catch (error) {
@@ -322,7 +318,8 @@ export async function openPersistentAppBackend(
         : command.kind === "applyBatch"
           ? command.input.reduce((sum, event) => sum + event.changeset.byteLength + 256, 0)
           : command.kind === "prepare"
-            ? Buffer.byteLength(command.guest.source ?? "") +
+            ? // Estimate retained queue bytes directly; tables and files are already bounded above.
+              Buffer.byteLength(command.guest.source ?? "") +
               Buffer.byteLength(command.guest.inputJson) +
               Buffer.byteLength(command.guest.callerJson) +
               512
@@ -440,6 +437,10 @@ export async function openPersistentAppBackend(
         active = undefined;
         settle(entry);
         retainedBytes -= entry.bytes;
+        if (entry.command.kind === "prepare") {
+          // Only cache source after the worker accepted this prepare; clear on any error so the next call resends it.
+          lastSentSource = reply.ok ? entry.command.guest.source : undefined;
+        }
         if (reply.ok) entry.resolve(reply.result);
         else
           entry.reject(

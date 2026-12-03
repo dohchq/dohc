@@ -29,6 +29,7 @@ const preparedStatements = new WeakMap<
   DatabaseSync,
   Map<string, ReturnType<JournalDb["prepare"]>>
 >();
+/** Caches statements per `DatabaseSync` connection; pass only fixed, bounded SQL strings. */
 export function preparedStatement(db: JournalDb, sql: string): ReturnType<JournalDb["prepare"]> {
   if (!(db instanceof DatabaseSync)) return db.prepare(sql);
   let cache = preparedStatements.get(db);
@@ -590,9 +591,9 @@ export function createDatasetJournal(options: JournalOptions): DatasetJournal {
       byte_length INTEGER NOT NULL CHECK(byte_length>=0),sha256 TEXT NOT NULL,storage_bytes INTEGER NOT NULL CHECK(storage_bytes>=0),
       PRIMARY KEY(workspace_id,dataset_id)) STRICT;`),
   );
-  type VerifiedHead = Omit<StoredHead, "cursor" | "active"> & {
-    hostEpoch: string;
-    approvedRevisionHash: string;
+  // Bounded per-journal cache of verified immutable checkpoint metadata (max 16 datasets, <= ~8 MiB worst case).
+  type VerifiedHead = {
+    head: Omit<StoredHead, "cursor" | "active">;
     checkpointPreviousJson: string | null;
   };
   const verifiedHeads = new Map<string, VerifiedHead>();
@@ -625,27 +626,25 @@ export function createDatasetJournal(options: JournalOptions): DatasetJournal {
       });
       if (
         cached &&
-        row.host_epoch === cached.hostEpoch &&
-        row.approved_revision_hash === cached.approvedRevisionHash &&
-        row.source === cached.source &&
-        row.schema_sql === cached.schemaSql &&
-        row.definition_json === cached.definitionJson &&
-        Number(row.capacity_bytes) === cached.capacityBytes &&
-        row.checkpoint_id === cached.checkpointId &&
-        row.checkpoint_sha256 === cached.checkpointSha256 &&
-        Number(row.checkpoint_revision) === cached.checkpointCursor.revision &&
-        row.checkpoint_digest === cached.checkpointCursor.digest &&
+        row.host_epoch === cached.head.checkpointCursor.hostEpoch &&
+        row.approved_revision_hash === cached.head.checkpointCursor.approvedRevisionHash &&
+        row.source === cached.head.source &&
+        row.schema_sql === cached.head.schemaSql &&
+        row.definition_json === cached.head.definitionJson &&
+        Number(row.capacity_bytes) === cached.head.capacityBytes &&
+        row.checkpoint_id === cached.head.checkpointId &&
+        row.checkpoint_sha256 === cached.head.checkpointSha256 &&
+        Number(row.checkpoint_revision) === cached.head.checkpointCursor.revision &&
+        row.checkpoint_digest === cached.head.checkpointCursor.digest &&
         row.checkpoint_previous_json === cached.checkpointPreviousJson
       ) {
-        if (cached.checkpointCursor.revision > headCursor.revision)
+        if (cached.head.checkpointCursor.revision > headCursor.revision)
           return corrupt("This Collection's saved rules are damaged.");
-        return { ...cached, cursor: headCursor, active: row.active === 1 };
+        return { ...cached.head, cursor: headCursor, active: row.active === 1 };
       }
       const checkpointPreviousJson =
         row.checkpoint_previous_json === null ? null : String(row.checkpoint_previous_json);
-      const verified: VerifiedHead = {
-        hostEpoch: headCursor.hostEpoch,
-        approvedRevisionHash: headCursor.approvedRevisionHash,
+      const immutable: Omit<StoredHead, "cursor" | "active"> = {
         source: text(String(row.source), 256 * 1024),
         schemaSql: text(String(row.schema_sql), 256 * 1024),
         definitionJson: resultText(String(row.definition_json)),
@@ -661,10 +660,9 @@ export function createDatasetJournal(options: JournalOptions): DatasetJournal {
         }),
         checkpointPrevious:
           checkpointPreviousJson === null ? null : cursor(JSON.parse(checkpointPreviousJson)),
-        checkpointPreviousJson,
       };
-      const previous = verified.checkpointPrevious,
-        current = verified.checkpointCursor;
+      const previous = immutable.checkpointPrevious,
+        current = immutable.checkpointCursor;
       if (
         current.revision > headCursor.revision ||
         (previous
@@ -674,18 +672,18 @@ export function createDatasetJournal(options: JournalOptions): DatasetJournal {
           : current.revision !== 0) ||
         checkpointHash(
           current,
-          verified.checkpointSha256,
-          verified.source,
-          verified.schemaSql,
-          verified.definitionJson,
-          verified.capacityBytes,
+          immutable.checkpointSha256,
+          immutable.source,
+          immutable.schemaSql,
+          immutable.definitionJson,
+          immutable.capacityBytes,
           previous,
         ) !== current.digest
       )
         return corrupt("This Collection's saved rules are damaged.");
-      if (verifiedHeads.size >= 64) verifiedHeads.delete(verifiedHeads.keys().next().value!);
-      verifiedHeads.set(cacheKey, verified);
-      return { ...verified, cursor: headCursor, active: row.active === 1 };
+      if (verifiedHeads.size >= 16) verifiedHeads.delete(verifiedHeads.keys().next().value!);
+      verifiedHeads.set(cacheKey, { head: immutable, checkpointPreviousJson });
+      return { ...immutable, cursor: headCursor, active: row.active === 1 };
     } catch {
       return corrupt("This Collection's saved state is damaged.");
     }

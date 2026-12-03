@@ -1057,18 +1057,17 @@ export async function createDatasetSupervisor(options: DatasetSupervisorOptions)
     }
     return worker;
   }
-  const approvedTableCache = new Map<string, string[]>();
+  const approvedTableCache = new Map<string, { definitionJson: string; tables: string[] }>();
   function approvedTablesOf(current: DatasetHead): string[] {
     const key = current.cursor.approvedRevisionHash;
-    let tables = approvedTableCache.get(key);
-    if (!tables) {
-      tables = parseDatasetRevision(JSON.parse(current.definitionJson)).definition.tables.map(
-        (table) => table.sqlName,
-      );
-      if (approvedTableCache.size >= 64)
-        approvedTableCache.delete(approvedTableCache.keys().next().value!);
-      approvedTableCache.set(key, tables);
-    }
+    const cached = approvedTableCache.get(key);
+    if (cached && cached.definitionJson === current.definitionJson) return cached.tables;
+    const tables = parseDatasetRevision(JSON.parse(current.definitionJson)).definition.tables.map(
+      (table) => table.sqlName,
+    );
+    if (approvedTableCache.size >= 64)
+      approvedTableCache.delete(approvedTableCache.keys().next().value!);
+    approvedTableCache.set(key, { definitionJson: current.definitionJson, tables });
     return tables;
   }
   const sameTables = (a: readonly string[], b: readonly string[]) =>
@@ -1159,7 +1158,7 @@ export async function createDatasetSupervisor(options: DatasetSupervisorOptions)
         throw new AppBackendRuntimeError(refusal);
       }
       const resultJson = boundedText(
-        prepared.resultJson ?? JSON.stringify(prepared.result),
+        prepared.resultJson,
         operationLimits(DEFAULT_LIMITS, input.profile).resultBytes,
         "Operation result",
       );

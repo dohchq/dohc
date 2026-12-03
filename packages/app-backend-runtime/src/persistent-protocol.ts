@@ -77,7 +77,7 @@ export interface PreparedOperation {
   proposalId: string;
   readOnly: boolean;
   result: JsonValue;
-  resultJson?: string;
+  resultJson: string;
   changeset: Uint8Array;
   changesetSha256: string;
   attachedFileIds: string[];
@@ -139,7 +139,6 @@ export type PersistentCommand =
   | { kind: "close" };
 export type PersistentResult =
   | DatasetCursor
-  | PreparedOperation
   | PreparedOperationWire
   | MigratedCheckpoint
   | PersistentSqlResult
