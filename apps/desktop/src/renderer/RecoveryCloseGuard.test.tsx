@@ -31,7 +31,11 @@ import {
   useAllOrphanedDrafts,
 } from "./orphanedDrafts";
 import { draftFilesForTests } from "./orphanedDraftFiles.testHarness";
-import { deferred } from "../testing/deferred";
+import { deferred, type Deferred } from "../testing/deferred";
+import type { AppBackendJson } from "@dohc/security-contract/app-backend";
+import { admitCollectionChanges, openCollectionChangeShell } from "./collectionChangeShells";
+import type { TransactionalField } from "./transactionalCollectionModel";
+import { NOT_CONFIRMED, resetWriteQueuesForTests, writeQueueFor } from "./transactionalWriteQueue";
 
 let disk = draftFilesForTests();
 
@@ -1026,7 +1030,7 @@ describe("RecoveryCloseGuard with pending collection writes", () => {
     expect(main.answers()).not.toContainEqual({ roundId: 1, decision: "clear" });
   });
 
-  it("keeps a local approval until a failed drain cancels the round, then re-arms", async () => {
+  it("asks about a write its round's drain could not save, and Go back cancels the round and re-arms", async () => {
     const user = userEvent.setup();
     let resolveOpen: ((result: { available: false }) => void) | null = null;
     const open = new Promise<{ available: false }>((resolve) => {
@@ -1054,18 +1058,21 @@ describe("RecoveryCloseGuard with pending collection writes", () => {
       resolveOpen!({ available: false });
       await open;
     });
-    await screen.findByTestId("collection-write-failure");
-    await waitFor(() => expect(main.answers()).toContainEqual({ roundId: 6, decision: "cancel" }));
+    const dialog = await screen.findByTestId("recovery-close-warning");
+    expect(within(dialog).getByText("Restart without 2 unsaved changes?")).toBeTruthy();
+    expect(within(dialog).getByText("done in one.md")).toBeTruthy();
+    expect(main.answers(), "a failed drain must not cancel the round silently").toEqual([
+      { roundId: 6, decision: "hold" },
+    ]);
+    await user.click(within(dialog).getByTestId("recovery-close-goback"));
+    expect(main.answers()).toContainEqual({ roundId: 6, decision: "cancel" });
     await user.click(screen.getByRole("button", { name: "Discard unsaved change" }));
     const event = dispatchUnload();
-    expect(
-      event.defaultPrevented,
-      "stale approval: a failed-drain cancellation must re-arm, or D1 is bypassed until the fail-safe timer",
-    ).toBe(true);
+    expect(event.defaultPrevented, "stale approval: Go back must re-arm").toBe(true);
     expect((await screen.findByTestId("recovery-close-anyway")).textContent).toBe("Close anyway");
   });
 
-  it("cancels an update round when its collection drain stalls", async () => {
+  it("asks about a write its round's drain gave up on, and Restart anyway exits without waiting again", async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
     try {
       const main = stubRoundWriteBridge();
@@ -1079,10 +1086,19 @@ describe("RecoveryCloseGuard with pending collection writes", () => {
       await act(async () => {
         await vi.advanceTimersByTimeAsync(COLLECTION_WRITE_STALL_MS + 1);
       });
-      await waitFor(() =>
-        expect(main.answers()).toContainEqual({ roundId: 5, decision: "cancel" }),
-      );
-      expect(main.answers()).not.toContainEqual({ roundId: 5, decision: "clear" });
+      const dialog = await screen.findByTestId("recovery-close-warning");
+      expect(within(dialog).getByText("Restart without your unsaved change?")).toBeTruthy();
+      expect(
+        within(dialog).getByText(
+          "dohc has not confirmed this save yet. Keep dohc open until saving finishes.",
+        ),
+      ).toBeTruthy();
+      expect(within(dialog).queryByTestId("recovery-change-discard")).toBeNull();
+      expect(main.answers()).toEqual([{ roundId: 5, decision: "hold" }]);
+      await userEvent.click(within(dialog).getByTestId("recovery-close-anyway"));
+      expect(main.answers()).toContainEqual({ roundId: 5, decision: "clear" });
+      main.proceed(5);
+      expect(dispatchUnload().defaultPrevented).toBe(false);
     } finally {
       vi.useRealTimers();
     }
@@ -1196,6 +1212,187 @@ describe("RecoveryCloseGuard with pending collection writes", () => {
     await userEvent.click(screen.getByRole("button", { name: "Discard unsaved change" }));
     expect(dispatchUnload().defaultPrevented).toBe(false);
     closeSpy.mockRestore();
+  });
+});
+
+describe("RecoveryCloseGuard with Data Collection changes", () => {
+  const nameField: TransactionalField = {
+    fieldId: "name",
+    name: "Name",
+    type: "text",
+    required: false,
+    unique: false,
+  };
+  let closeTable: () => void = () => undefined;
+
+  afterEach(() => {
+    closeTable();
+    resetWriteQueuesForTests();
+  });
+
+  function openTable() {
+    const closeShell = openCollectionChangeShell("ws-1", {
+      onError: vi.fn(),
+      onSettled: vi.fn(),
+      onNotice: vi.fn(),
+    });
+    admitCollectionChanges("ws-1");
+    const answers: Array<Deferred<{ result: AppBackendJson }>> = [];
+    const queue = writeQueueFor("ws-1/people/table");
+    const page = queue.page();
+    page.sync({
+      workspaceId: "ws-1",
+      datasetId: "people",
+      revision: 1,
+      revisionSha256: "a".repeat(64),
+      tableName: "People",
+      fields: [nameField],
+      operations: [
+        {
+          operationId: "edit",
+          name: "edit",
+          label: "edit",
+          kind: "edit",
+          access: "owner",
+          readOnly: false,
+          tableId: "table",
+          fieldIds: ["name"],
+        },
+      ],
+      offline: false,
+      invoke: () => {
+        const answer = deferred<{ result: AppBackendJson }>();
+        answers.push(answer);
+        return answer.promise;
+      },
+      onError: vi.fn(),
+      onSettled: vi.fn(),
+      confirmed: vi.fn(),
+      dropped: () => false,
+      unconfirmed: vi.fn(),
+      read: vi.fn(),
+      describe: vi.fn(),
+    });
+    const closePage = page.open();
+    closeTable = () => {
+      closePage();
+      closeShell();
+    };
+    const change = (id: number, value: string) =>
+      act(() => {
+        queue.enqueue({
+          kind: "edit",
+          record: { id, version: 1 },
+          operationId: "edit",
+          values: { name: { value, under: nameField } },
+          label: "Saved",
+        });
+      });
+    const lose = async (index: number) => {
+      await act(async () => {
+        answers[index]!.reject(new Error("Lost reply"));
+        await answers[index]!.promise.catch(() => undefined);
+      });
+    };
+    return { change, lose, answers };
+  }
+
+  function dispatchUnload(): Event {
+    const event = new Event("beforeunload", { cancelable: true });
+    act(() => {
+      window.dispatchEvent(event);
+    });
+    return event;
+  }
+
+  function renderGuard() {
+    return render(
+      <RecoveryCloseGuard>
+        <span>Workspace</span>
+      </RecoveryCloseGuard>,
+    );
+  }
+
+  it("a close waits for a change on its way, then names the one dohc could not confirm", async () => {
+    const user = userEvent.setup();
+    const table = openTable();
+    renderGuard();
+    table.change(1, "Ada");
+    const closeSpy = vi.spyOn(window, "close").mockImplementation(() => undefined);
+    expect(dispatchUnload().defaultPrevented, "the change was still on its way").toBe(true);
+    expect(screen.queryByTestId("recovery-close-warning")).toBeNull();
+
+    await table.lose(0);
+    const dialog = await screen.findByTestId("recovery-close-warning");
+    expect(within(dialog).getByText("Close without your unsaved change?")).toBeTruthy();
+    expect(within(dialog).getByText("It may be lost when dohc closes.")).toBeTruthy();
+    expect(within(dialog).getByText("Name in People")).toBeTruthy();
+    expect(within(dialog).getByText(NOT_CONFIRMED)).toBeTruthy();
+    expect(within(dialog).queryByTestId("recovery-change-copy")).toBeNull();
+
+    await user.click(within(dialog).getByTestId("recovery-change-discard"));
+    await waitFor(() => expect(screen.queryByTestId("recovery-close-warning")).toBeNull());
+    expect(closeSpy).not.toHaveBeenCalled();
+    expect(dispatchUnload().defaultPrevented).toBe(false);
+    closeSpy.mockRestore();
+  });
+
+  it("a quit round asks about a change dohc could not confirm, and Quit anyway exits without asking again", async () => {
+    const user = userEvent.setup();
+    const resumeQuit = vi.fn(async () => undefined);
+    const main = roundBridge({ resumeQuit });
+    const table = openTable();
+    renderGuard();
+    await main.ready();
+    table.change(1, "Ada");
+    await table.lose(0);
+
+    main.request(1, "quit");
+    expect(main.answers()).toEqual([{ roundId: 1, decision: "hold" }]);
+    const dialog = await screen.findByTestId("recovery-close-warning");
+    expect(within(dialog).getByText("Quit without your unsaved change?")).toBeTruthy();
+    await user.click(within(dialog).getByTestId("recovery-close-anyway"));
+    expect(main.answers()).toContainEqual({ roundId: 1, decision: "clear" });
+
+    main.proceed(1);
+    expect(dispatchUnload().defaultPrevented).toBe(false);
+    expect(resumeQuit).not.toHaveBeenCalled();
+  });
+
+  it("a change made after Quit anyway stops the exit and asks again over both", async () => {
+    const user = userEvent.setup();
+    const main = roundBridge();
+    const table = openTable();
+    renderGuard();
+    await main.ready();
+    table.change(1, "Ada");
+    await table.lose(0);
+    main.request(1, "quit");
+    await user.click(await screen.findByTestId("recovery-close-anyway"));
+    main.proceed(1);
+
+    table.change(2, "Grace");
+    expect(dispatchUnload().defaultPrevented).toBe(true);
+    await table.lose(1);
+    const dialog = await screen.findByTestId("recovery-close-warning");
+    expect(within(dialog).getByText("Quit without 2 unsaved changes?")).toBeTruthy();
+    expect(within(dialog).getAllByTestId("recovery-change-row")).toHaveLength(2);
+  });
+
+  it("a restart with a change dohc could not confirm asks before it installs", async () => {
+    const installUpdate = vi.fn(async () => ({ accepted: true }));
+    stubBridge({ installUpdate });
+    const table = openTable();
+    renderGuard();
+    table.change(1, "Ada");
+    await table.lose(0);
+
+    expect(await requestGuardedUpdateInstall()).toBeNull();
+    const dialog = await screen.findByTestId("recovery-close-warning");
+    expect(within(dialog).getByText("Restart without your unsaved change?")).toBeTruthy();
+    expect(installUpdate).not.toHaveBeenCalled();
+    await userEvent.click(within(dialog).getByTestId("recovery-close-anyway"));
+    await waitFor(() => expect(installUpdate).toHaveBeenCalledTimes(1));
   });
 });
 

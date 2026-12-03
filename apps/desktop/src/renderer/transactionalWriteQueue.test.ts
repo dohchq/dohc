@@ -1732,3 +1732,68 @@ describe("a Collection whose folder moved while its page was closed", () => {
     expect(rules.calls).toHaveLength(1);
   });
 });
+
+describe("what quitting would lose", () => {
+  it("lists a change on its way as one waiting can save, then as one dohc could not confirm, and lets go of it", async () => {
+    const rules = host(),
+      { queue, page } = open(rules);
+    const lost = queue.enqueue(edit(row(1, 2), name, "Alicia"));
+    expect(queue.atRisk()).toEqual([
+      {
+        key: `tx:${scope}:${lost}`,
+        label: "Name in People",
+        reason: "dohc has not saved this change yet.",
+        settling: true,
+      },
+    ]);
+    rules.calls[0]!.answer.reject(new Error("Lost reply"));
+    await vi.waitFor(() => expect(state(page, 1, name)).toBe("unconfirmed"));
+    const [risk] = queue.atRisk();
+    expect(risk).toMatchObject({
+      key: `tx:${scope}:${lost}`,
+      reason: NOT_CONFIRMED,
+      settling: false,
+    });
+    risk!.discard!();
+    expect(queue.atRisk()).toEqual([]);
+    expect(state(page, 1, name)).toBeUndefined();
+    expect(rules.calls).toHaveLength(1);
+  });
+
+  it("lists a refused new record and a kept value, and leaves out a deletion that did not happen", async () => {
+    const rules = host(),
+      { queue } = open(rules);
+    queue.enqueue({
+      kind: "create",
+      record: null,
+      operationId: "create",
+      values: { name: { value: "Bob", under: name } },
+      label: "Created a record",
+    });
+    rules.calls[0]!.answer.reject(refusal("Name is taken."));
+    await vi.waitFor(() => expect(queue.attention()).toHaveLength(1));
+    queue.hold(row(2, 1), amount, "x", "Enter a number.");
+    queue.enqueue({
+      kind: "delete",
+      record: row(3, 1),
+      name: "Ada",
+      operationId: "delete",
+      label: "Deleted",
+    });
+    rules.calls[1]!.answer.reject(refusal("No."));
+    await vi.waitFor(() => expect(queue.attention()).toHaveLength(3));
+    expect(queue.atRisk().map(({ label, settling }) => ({ label, settling }))).toEqual([
+      { label: "Amount in People", settling: false },
+      { label: "New record in People", settling: false },
+    ]);
+    for (const risk of queue.atRisk()) risk.discard!();
+    expect(queue.atRisk()).toEqual([]);
+    expect(queue.attention()).toMatchObject([{ kind: "deletion", name: "Ada" }]);
+  });
+
+  it("says waiting cannot save a change while its workspace is not open", () => {
+    const { queue } = open({ ...host(), workspaceId: "elsewhere" });
+    queue.enqueue(edit(row(1, 2), name, "Alicia"));
+    expect(queue.atRisk()).toMatchObject([{ settling: false }]);
+  });
+});

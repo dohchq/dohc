@@ -888,6 +888,39 @@ export function useCollectionWriteFailures(): readonly CollectionWriteFailure[] 
   return useSyncExternalStore(subscribe, collectionWriteFailures);
 }
 
+export const subscribeToCollectionFieldWrites = subscribe;
+
+export function collectionFieldWritesAtRisk() {
+  const risk = (write: CollectionFieldWrite, reason: string, settling: boolean) => ({
+    key: `doc:${write.id}`,
+    label: `${write.change.field} in ${write.change.recordPath.replace(/^.*\//, "")}`,
+    reason,
+    text: unsavedValueText(write.change.value),
+    settling,
+  });
+  return [
+    ...queue.map((write) =>
+      appliedWrite?.id === write.id && appliedWrite.stalled
+        ? risk(write, SAVE_UNCONFIRMED_MESSAGE, false)
+        : risk(write, "dohc is still saving this change.", true),
+    ),
+    ...failures.map((failure) => ({
+      ...risk(failure, failure.message, false),
+      discard: () => discardCollectionFieldWrite(failure.id),
+    })),
+  ];
+}
+
+function unsavedValueText(value: unknown): string {
+  return typeof value === "string"
+    ? value
+    : JSON.stringify(
+        value,
+        (_key, entry: unknown) => (typeof entry === "bigint" ? entry.toString() : entry),
+        2,
+      );
+}
+
 /** Admission waits for work owned by other workspaces, including retained input. */
 export function useCollectionWritesBlockingAdmission(workspaceId: string): boolean {
   return useSyncExternalStore(subscribe, () => {
@@ -1147,15 +1180,7 @@ function CollectionWriteFailureRow({ failure }: { failure: CollectionWriteFailur
       : failure.recoveryOnly
         ? failure.message
         : (accessRefusal ?? failure.message);
-  const value = failure.change.value;
-  const recoveryText =
-    typeof value === "string"
-      ? value
-      : JSON.stringify(
-          value,
-          (_key, entry: unknown) => (typeof entry === "bigint" ? entry.toString() : entry),
-          2,
-        );
+  const recoveryText = unsavedValueText(failure.change.value);
   const file = failure.change.recordPath.split("/").at(-1) ?? failure.change.recordPath;
   return (
     <div

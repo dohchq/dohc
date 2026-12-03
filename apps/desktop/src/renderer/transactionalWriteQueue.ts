@@ -147,6 +147,7 @@ export interface WriteQueuePage {
 
 export const NOT_CONFIRMED = "dohc could not confirm this change.";
 const REFUSED = "The Collection refused this change.";
+const NOT_SAVED = "dohc has not saved this change yet.";
 const WAITING_BEHIND = "Waiting for an earlier change to this record";
 /** What an offline copy says of a change it did not send. dohc keeps no change to send later. */
 const OFFLINE =
@@ -314,7 +315,7 @@ function receiptVersion(write: QueuedWrite, raw: AppBackendJson): number | null 
  * workspace's open shell. The queue sends only while main takes its
  * workspace's requests: from when main admits the session of that shell
  * until the shell closes. Until then its changes wait unsent, and none
- * fails. Changes still unsent or unconfirmed when dohc quits are lost.
+ * fails.
  */
 export class WriteQueue {
   private readonly writes: QueuedWrite[] = [];
@@ -637,6 +638,38 @@ export class WriteQueue {
     for (const { id, recordId, name, reason } of this.deletions)
       waiting.push({ kind: "deletion", id, recordId, name, reason });
     return waiting;
+  }
+  /** What quitting now would lose. A deletion that did not happen loses nothing. */
+  atRisk() {
+    const rules = this.rules,
+      sends = !!rules && !rules.offline && collectionChangesAdmitted(rules.workspaceId);
+    const risk = (id: number, names: string[], reason: string, settling = false, kept = true) => ({
+      key: `tx:${this.scope}:${id}`,
+      label: `${names.join(", ") || "New record"} in ${rules?.tableName ?? "a Data Collection"}`,
+      reason,
+      settling,
+      ...(kept ? { discard: () => this.letGo(id) } : {}),
+    });
+    return [
+      ...this.writes.flatMap((write) => {
+        if (write.kind === "delete") return [];
+        const names = write.record ? Object.values(write.values).map((t) => t.under.name) : [];
+        const waits = this.waits.get(write.id);
+        return write.state === "unconfirmed"
+          ? [risk(write.id, names, NOT_CONFIRMED)]
+          : [risk(write.id, names, waits ?? NOT_SAVED, sends && !waits, false)];
+      }),
+      ...[...this.held.values()].flatMap((cells) =>
+        [...cells.values()].map((held) => risk(held.id, [held.fieldName], held.reason)),
+      ),
+      ...this.records.map((record) => risk(record.id, [], record.reason)),
+    ];
+  }
+  private letGo(id: number): void {
+    this.discard(id);
+    for (const [recordKey, fields] of this.held)
+      for (const [fieldId, held] of fields) if (held.id === id) take(this.held, recordKey, fieldId);
+    this.dismissRecord(id);
   }
 
   /**
@@ -1348,6 +1381,7 @@ export class WriteQueue {
       queues.get(this.scope) === this
     )
       queues.delete(this.scope);
+    for (const listener of [...anyChange]) listener();
   }
 
   /** Stays in the list while a page is open or it holds anything. */
@@ -1367,6 +1401,14 @@ export function writeQueueFor(scope: string): WriteQueue {
   let queue = queues.get(scope);
   if (!queue) queues.set(scope, (queue = new WriteQueue(scope)));
   return queue;
+}
+const anyChange = new Set<() => void>();
+export function subscribeToTableChanges(listener: () => void): () => void {
+  anyChange.add(listener);
+  return () => anyChange.delete(listener);
+}
+export function tableChangesAtRisk() {
+  return [...queues.values()].flatMap((queue) => queue.atRisk());
 }
 /** Whether a table has a queue, for tests of when one goes. */
 export function hasWriteQueueForTests(scope: string): boolean {
