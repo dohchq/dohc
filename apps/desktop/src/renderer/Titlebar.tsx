@@ -90,7 +90,7 @@ function LayoutToggle(props: {
       onPointerEnter={props.onIntent}
       onFocus={props.onIntent}
       onClick={props.onClick}
-      className={`titlebar-no-drag relative grid size-7 place-items-center rounded-md transition-colors active:translate-y-px ${
+      className={`titlebar-no-drag relative grid size-7 place-items-center rounded-md transition-colors ${
         props.pressed
           ? "bg-selected text-ink font-medium"
           : "text-subtle hover:bg-hover hover:text-ink"

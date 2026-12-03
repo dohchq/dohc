@@ -19,11 +19,14 @@ import { DevPanel } from "./DevPanel";
 import { DesktopWorkspaceShell, type Workspace } from "./DesktopWorkspaceShell";
 import { Titlebar, workspaceName } from "./Titlebar";
 import { ChevronDown, ChevronRight, CircleAlert, LockKeyhole } from "lucide-react";
-import { SecondaryButton } from "./ui/controls";
+import { PrimaryButton, SecondaryButton } from "./ui/controls";
+import { PendingState } from "./ui/PendingState";
 import { readError, refusalCode } from "../ipc/errorWords";
 import {
+  REGISTRY_NEWER,
+  REGISTRY_NEWER_NEXT,
   REGISTRY_READ_FAILURE_TITLE,
-  registryReadFailureNext,
+  REGISTRY_READ_RETRY_NEXT,
 } from "../workspaces/registryReadFailure";
 import { errorDetails } from "./shell/copyDetails";
 import { StandaloneNotices } from "./shell/connectionNotices";
@@ -80,6 +83,33 @@ function RegistryErrorTitlebar() {
   return (
     <div className="app-chrome absolute inset-x-0 top-0">
       <Titlebar update={<TitlebarUpdateButton update={update} />} />
+    </div>
+  );
+}
+
+function RegistryRetryButton(props: { retry: () => Promise<void> }) {
+  const reportFailure = useContext(ShellErrorReporter);
+  const [pending, setPending] = useState(false);
+  const run = () => {
+    setPending(true);
+    void props
+      .retry()
+      .catch((cause: unknown) =>
+        reportFailure?.({
+          message: "dohc still could not read its workspace list.",
+          cause,
+          retry: run,
+          identity: "registry-read",
+        }),
+      )
+      .finally(() => setPending(false));
+  };
+  return (
+    <div className="relative mt-1">
+      <PrimaryButton onClick={run}>Try again</PrimaryButton>
+      {pending ? (
+        <PendingState className="absolute left-full top-1/2 ml-2 -translate-y-1/2" />
+      ) : null}
     </div>
   );
 }
@@ -272,7 +302,7 @@ export function DesktopRoot() {
   const [loadError, setLoadError] = useState<{
     message: string;
     cause: string | null;
-    next: string;
+    newer: boolean;
   } | null>(null);
   const [loadDetailsOpen, setLoadDetailsOpen] = useState(false);
   const [workspaces, setWorkspaces] = useState<Workspace[]>([]);
@@ -327,6 +357,27 @@ export function DesktopRoot() {
     setLoaded(true);
     return registry.workspaces;
   }, []);
+  const showRegistryFailure = useCallback((cause: unknown) => {
+    const { words, cause: arrived } = readError(cause);
+    setLoadError({
+      message: words ?? "dohc could not read your workspace list.",
+      cause: arrived,
+      newer: refusalCode(cause) === REGISTRY_NEWER,
+    });
+    setLoaded(true);
+  }, []);
+  const retryRegistryRead = useCallback(
+    () =>
+      refreshWorkspaceRegistry().then(
+        () => undefined,
+        (cause: unknown) => {
+          if (committedRegistryRequest.current !== 0) return;
+          showRegistryFailure(cause);
+          throw cause;
+        },
+      ),
+    [refreshWorkspaceRegistry, showRegistryFailure],
+  );
 
   // The look applies to the document directly. The shell keeps the copy it
   // has when nothing else changed, so a save that only restyles the window,
@@ -430,15 +481,9 @@ export function DesktopRoot() {
       // never a permanently blank window.
       .catch((cause) => {
         if (request < committedRegistryRequest.current) return;
-        const { words, cause: arrived } = readError(cause);
-        setLoadError({
-          message: words ?? "dohc could not read your workspace list.",
-          cause: arrived,
-          next: registryReadFailureNext(refusalCode(cause)),
-        });
-        setLoaded(true);
+        showRegistryFailure(cause);
       });
-  }, []);
+  }, [showRegistryFailure]);
 
   useEffect(() => {
     const unsubscribe = bridge().onUserSettingsChanged((result) => {
@@ -537,7 +582,10 @@ export function DesktopRoot() {
           <RegistryErrorTitlebar />
           <span className="text-sm font-semibold text-ink">{REGISTRY_READ_FAILURE_TITLE}</span>
           <span className="max-w-lg text-xs leading-relaxed text-muted">{loadError.message}</span>
-          <span className="max-w-lg text-xs text-subtle">{loadError.next}</span>
+          <span className="max-w-lg text-xs text-subtle">
+            {loadError.newer ? REGISTRY_NEWER_NEXT : REGISTRY_READ_RETRY_NEXT}
+          </span>
+          {loadError.newer ? null : <RegistryRetryButton retry={retryRegistryRead} />}
           <button
             type="button"
             aria-expanded={loadDetailsOpen}
