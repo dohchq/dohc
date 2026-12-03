@@ -23,7 +23,7 @@ const FORMAT_TWO = {
   DOHC_ENGINE_NOTE_BODY_SEQUENCE: "1",
   DOHC_ENGINE_NEW_NOTE_BODY_SEQUENCE: "1",
 };
-const NOTE = "Projects/Alpha.md";
+const NOTE = "Alpha.md";
 
 test("the server's copy writes a note it opens first in format 2", async () => {
   test.setTimeout(300_000);
@@ -63,7 +63,7 @@ test("the server's copy writes a note it opens first in format 2", async () => {
     };
 
     const workspaceRoot = join(root, "workspace");
-    await mkdir(join(workspaceRoot, "Projects"), { recursive: true });
+    await mkdir(workspaceRoot, { recursive: true });
     const daemon = await openLiveDaemonWorkspace({
       workspaceId: WORKSPACE_ID,
       rootPath: workspaceRoot,
@@ -83,24 +83,20 @@ test("the server's copy writes a note it opens first in format 2", async () => {
       };
       await sync.claim();
       await push();
-      const owner = { kind: "human", humanId: OWNER } as const;
-      await capture.writeAuthoredFile(
-        join(workspaceRoot, "Projects/collection.yaml"),
-        "name: Projects\nfields:\n  Status:\n    type: select\n    options: [Todo, Done]\n",
-        owner,
-        { createOnly: true },
-      );
       await capture.writeAuthoredFile(
         join(workspaceRoot, NOTE),
-        "---\nid: rec_cccccccccccccccccccccccccc\nStatus: Todo\n---\nFirst written on a computer.\n",
-        owner,
+        "---\nStatus: Todo\n---\nFirst written on a computer.\n",
+        { kind: "human", humanId: OWNER },
         { createOnly: true },
       );
       await waitForPathMoments(capture, NOTE, 1);
       await push();
     } finally {
-      await capture.stop();
-      await daemon.close();
+      try {
+        await capture.stop();
+      } finally {
+        await daemon.close();
+      }
     }
 
     const objectId = relayRows<{ object_id: string }>(
