@@ -8,7 +8,7 @@ const slash = (path) => path.replaceAll("\\", "/");
 const fileId = (path) => slash(relative(repoRoot, path));
 export const JS_SHARDS = 16;
 export const JS_NATIVE_READY_SECONDS = 100;
-const lintTaskId = "repository:pnpm lint";
+export const JS_LINT_TASK_ID = "repository:pnpm lint";
 const splitNativeFile = "services/share-web/src/selfHostedLiveNative.integration.ts";
 export const BROWSER_TEST_FILES = new Set(["examples/hex-tactics/hex-tactics.test.mts"]);
 export const SELF_HOST_BROWSER_FILES = new Set([
@@ -76,7 +76,7 @@ export function javascriptGroups(tasks) {
     ...tasks
       .filter((task) => task.kind !== "vitest")
       .map((task) => {
-        const lint = task.id === lintTaskId;
+        const lint = task.id === JS_LINT_TASK_ID;
         const browser = task.kind === "desktop" || task.kind === "accounts";
         return {
           id: task.id,
@@ -171,7 +171,7 @@ export function partitionJavascript(groups, count = JS_SHARDS) {
   // The simulator never finishes with a NaN weight, so every worker would hang until timeout.
   if (groups.some((group) => !Number.isFinite(group.weight) || group.weight < 0))
     throw new Error("Verification task weights must be finite, non-negative numbers.");
-  const lint = count > 1 ? groups.find((group) => group.id === lintTaskId) : undefined;
+  const lint = count > 1 ? groups.find((group) => group.id === JS_LINT_TASK_ID) : undefined;
   const shards = Array.from({ length: lint ? count - 1 : count }, () => []);
   const finishes = shards.map(() => 0);
   const shared = groups.filter((group) => group !== lint);

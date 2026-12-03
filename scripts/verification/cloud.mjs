@@ -26,6 +26,7 @@ import {
 import { selectsRepositoryTests } from "./selection.mjs";
 import {
   BROWSER_TEST_FILES,
+  JS_LINT_TASK_ID,
   JS_SHARDS,
   SELF_HOST_BROWSER_FILES,
   assertTaskCoverage,
@@ -208,7 +209,9 @@ export async function runJavascript(
         task.command === "pnpm"
           ? pnpm(task.args)
           : [task.command === "node" ? process.execPath : task.command, task.args];
-      await command(task, executable, args, { cwd: resolve(repoRoot, task.cwd) });
+      const env =
+        task.id === JS_LINT_TASK_ID ? { ...process.env, GOMEMLIMIT: "4GiB" } : process.env;
+      await command(task, executable, args, { cwd: resolve(repoRoot, task.cwd), env });
     } else if (task.kind === "self-host-native") {
       const evidenceDirectory = join(directory, `self-host-${record.steps.length}`);
       mkdirSync(evidenceDirectory, { recursive: true });

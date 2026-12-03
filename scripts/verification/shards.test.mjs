@@ -25,7 +25,7 @@ import {
   completedGateTiming,
   verifyCompletedCloud,
 } from "./cloud-aggregate.mjs";
-import { JS_SHARDS } from "./cloud.mjs";
+import { JS_SHARDS, runJavascript } from "./cloud.mjs";
 import {
   RUST_ARCHIVE_PROOFS,
   RUST_POLICY_STEPS,
@@ -389,6 +389,36 @@ test("lint runs alone before and after native preparation completes", () => {
   assert.equal(lint.startedAt, 0);
   assert.equal(lint.finishedAt, 60);
   assert.ok(steps.filter((step) => step !== lint).every((step) => step.startedAt >= 60));
+});
+
+test("the cloud worker applies the Go memory target only to lint", async () => {
+  const tasks = [
+    {
+      id: "repository:pnpm lint",
+      kind: "command",
+      command: "pnpm",
+      args: ["lint"],
+      cwd: "",
+      weight: 60,
+    },
+    {
+      id: "another-task",
+      kind: "command",
+      command: "node",
+      args: ["other.mjs"],
+      cwd: "",
+      weight: 10,
+    },
+  ];
+  const limits = new Map();
+  const record = { steps: [], completed: [] };
+  await runJavascript(javascriptGroups(tasks), record, () => {}, null, {
+    executeCommand: async (_command, args, { env }) => {
+      limits.set(args.at(-1), env?.GOMEMLIMIT);
+    },
+  });
+  assert.equal(limits.get("lint"), "4GiB");
+  assert.equal(limits.get("other.mjs"), process.env.GOMEMLIMIT);
 });
 
 test("simulation admits pure work before preparation and widens to three slots afterward", () => {
