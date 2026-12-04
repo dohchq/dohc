@@ -1,16 +1,196 @@
 {
   "violations": {
+    "apps/desktop/src/renderer/CollectionFieldsDialog.tsx": {
+      "raw-duration": 1
+    },
+    "apps/desktop/src/renderer/CollectionPage.tsx": {
+      "non-compositor": 1
+    },
+    "apps/desktop/src/renderer/CommandPalette.tsx": {
+      "raw-duration": 1
+    },
+    "apps/desktop/src/renderer/CsvView.tsx": {
+      "motion-variant": 2,
+      "raw-duration": 1
+    },
+    "apps/desktop/src/renderer/DatabaseStudioView.tsx": {
+      "raw-duration": 1
+    },
+    "apps/desktop/src/renderer/DesktopRoot.tsx": {
+      "motion-variant": 1,
+      "raw-curve": 1,
+      "raw-duration": 2
+    },
+    "apps/desktop/src/renderer/DesktopWorkspaceShell.tsx": {
+      "raw-duration": 1
+    },
+    "apps/desktop/src/renderer/Overlay.tsx": {
+      "raw-curve": 1,
+      "raw-duration": 1
+    },
+    "apps/desktop/src/renderer/PageIdentity.tsx": {
+      "raw-curve": 2,
+      "raw-duration": 2
+    },
+    "apps/desktop/src/renderer/PropertiesPanel.tsx": {
+      "raw-duration": 4
+    },
+    "apps/desktop/src/renderer/Titlebar.tsx": {
+      "raw-duration": 1
+    },
+    "apps/desktop/src/renderer/TransactionalResourceCells.tsx": {
+      "raw-duration": 2
+    },
     "apps/desktop/src/renderer/accentColor.ts": {
       "raw-hex": 2
     },
+    "apps/desktop/src/renderer/collections/CollectionFrame.tsx": {
+      "raw-duration": 4
+    },
+    "apps/desktop/src/renderer/collections/NewCollectionDialog.tsx": {
+      "raw-duration": 2
+    },
+    "apps/desktop/src/renderer/collections/RecordPanel.tsx": {
+      "raw-duration": 1
+    },
     "apps/desktop/src/renderer/dev/StatesPage.tsx": {
       "raw-hex": 1
+    },
+    "apps/desktop/src/renderer/editor/UrlPasteOffer.tsx": {
+      "raw-duration": 1
     },
     "apps/desktop/src/renderer/editor/documentExport.ts": {
       "raw-hex": 12
     },
     "apps/desktop/src/renderer/editor/mathRender.ts": {
       "raw-hex": 1
+    },
+    "apps/desktop/src/renderer/fileInspectorUi.tsx": {
+      "motion-variant": 1
+    },
+    "apps/desktop/src/renderer/settings/AttachmentLocationControl.tsx": {
+      "raw-duration": 1
+    },
+    "apps/desktop/src/renderer/settings/ScheduleHostRow.tsx": {
+      "raw-duration": 1
+    },
+    "apps/desktop/src/renderer/settings/SettingsNav.tsx": {
+      "raw-duration": 1
+    },
+    "apps/desktop/src/renderer/settings/SharingSearchResults.tsx": {
+      "raw-duration": 1
+    },
+    "apps/desktop/src/renderer/settings/T3CodeThread.tsx": {
+      "raw-duration": 2
+    },
+    "apps/desktop/src/renderer/ui/DataGrid.tsx": {
+      "raw-duration": 5
+    },
+    "apps/desktop/src/renderer/ui/Ref.tsx": {
+      "raw-duration": 1
+    },
+    "apps/desktop/src/renderer/useRelayShareLinkPane.tsx": {
+      "raw-duration": 2
+    },
+    "apps/desktop/src/renderer/workbench/ActivityBar.tsx": {
+      "raw-duration": 1
+    },
+    "apps/desktop/src/renderer/workbench/ChatNavRow.tsx": {
+      "raw-duration": 2
+    },
+    "apps/desktop/src/renderer/workbench/ChatPosts.tsx": {
+      "impact": 1,
+      "non-compositor": 2,
+      "raw-duration": 2
+    },
+    "apps/desktop/src/renderer/workbench/ChatThreadPanel.tsx": {
+      "motion-variant": 1,
+      "raw-duration": 1
+    },
+    "apps/desktop/src/renderer/workbench/ChatsView.tsx": {
+      "raw-duration": 2
+    },
+    "apps/desktop/src/renderer/workbench/CollectionChangeReviewDialog.tsx": {
+      "raw-duration": 1
+    },
+    "apps/desktop/src/renderer/workbench/ComposerFiles.tsx": {
+      "raw-duration": 1
+    },
+    "apps/desktop/src/renderer/workbench/ComposerSendButton.tsx": {
+      "motion-variant": 1
+    },
+    "apps/desktop/src/renderer/workbench/EditorTabs.tsx": {
+      "non-compositor": 1,
+      "raw-animate": 1,
+      "raw-curve": 1,
+      "raw-duration": 3
+    },
+    "apps/desktop/src/renderer/workbench/EmptyEditorGroup.tsx": {
+      "raw-duration": 5
+    },
+    "apps/desktop/src/renderer/workbench/EngineHistory.tsx": {
+      "impact": 1,
+      "raw-duration": 4
+    },
+    "apps/desktop/src/renderer/workbench/Explorer.tsx": {
+      "raw-duration": 2
+    },
+    "apps/desktop/src/renderer/workbench/ExplorerHome.tsx": {
+      "raw-duration": 3
+    },
+    "apps/desktop/src/renderer/workbench/GraphSettings.tsx": {
+      "raw-duration": 1
+    },
+    "apps/desktop/src/renderer/workbench/GraphView.tsx": {
+      "raw-duration": 1
+    },
+    "apps/desktop/src/renderer/workbench/MentionComposer.tsx": {
+      "motion-variant": 1,
+      "raw-duration": 1
+    },
+    "apps/desktop/src/renderer/workbench/PostCard.tsx": {
+      "raw-duration": 2
+    },
+    "apps/desktop/src/renderer/workbench/SearchView.tsx": {
+      "impact": 1,
+      "raw-duration": 3
+    },
+    "apps/desktop/src/renderer/workbench/SharingView.tsx": {
+      "raw-curve": 1,
+      "raw-duration": 3
+    },
+    "apps/desktop/src/renderer/workbench/WorkCard.tsx": {
+      "raw-duration": 1
+    },
+    "apps/desktop/src/renderer/workbench/chatMessages.tsx": {
+      "raw-duration": 2
+    },
+    "packages/collection-views/src/board/BoardView.tsx": {
+      "raw-duration": 6
+    },
+    "packages/collection-views/src/calendar/CalendarView.tsx": {
+      "raw-duration": 6
+    },
+    "packages/collection-views/src/colorPicker.tsx": {
+      "raw-duration": 1
+    },
+    "packages/collection-views/src/record/RecordProperties.tsx": {
+      "raw-duration": 2
+    },
+    "packages/collection-views/src/relation/RelationPicker.tsx": {
+      "raw-duration": 3
+    },
+    "packages/collection-views/src/table/TableView.tsx": {
+      "raw-duration": 10
+    },
+    "packages/collection-views/src/table/cells.tsx": {
+      "raw-duration": 3
+    },
+    "packages/collection-views/src/table/pickers.tsx": {
+      "raw-duration": 6
+    },
+    "packages/collection-views/src/values.tsx": {
+      "raw-duration": 1
     }
   }
 }

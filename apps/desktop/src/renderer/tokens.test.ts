@@ -398,6 +398,38 @@ describe("styles.css mirrors tokens.ts", () => {
     }
   });
 
+  it("spells interface timing only through the motion tokens, beside named lengths", () => {
+    const rules = css.replace(/\/\*[\s\S]*?\*\//g, "");
+    for (const curve of Object.values(EASE)) expect(rules.split(curve)).toHaveLength(2);
+    const timed = (text: string) =>
+      /(?<![\w.-])(?:\d*\.)?\d*[1-9]\d*m?s\b|\b(?:ease(?:-in|-out|-in-out)?|linear|cubic-bezier|steps)\b(?![\w-])/.test(
+        text.replace(/var\(--dohc-[\w-]+\)/g, ""),
+      );
+    const declarations = [
+      ...rules.matchAll(/(?<![\w-])(?:transition|animation)(?:-[a-z-]+)?\s*:[^;{}]+/g),
+    ].map(([text]) => text.replace(/\s+/g, " ").trim());
+    const applied = [...rules.matchAll(/@apply [^;]+/g)].map(([text]) => text);
+    expect(
+      applied.filter((text) =>
+        /(?<![\w-])(?:(?:duration|delay)-(?!\(|0\b)|ease-(?!\(|settle\b))/.test(text),
+      ),
+    ).toEqual([]);
+    expect(declarations.filter(timed)).toEqual([
+      "animation: dohc-target-flash 900ms ease-out",
+      "animation-duration: 0.001ms !important",
+      "animation-duration: 0.001ms !important",
+      "animation: dohc-reveal-if-slow var(--dohc-duration-enter) var(--dohc-ease-settle) 150ms backwards",
+      "animation: dohc-progress-slide 1.2s cubic-bezier(0.4, 0, 0.2, 1) infinite",
+      "animation-duration: 60ms !important",
+      "animation-duration: 60ms !important",
+      "animation: dohc-gapcursor-blink 1.1s steps(2, start) infinite",
+      "animation: dohc-caret-label-fade 2.6s ease-out forwards",
+      "animation: dohc-working-dot 1.2s ease-in-out infinite",
+      "animation-delay: 0.2s",
+      "animation-delay: 0.4s",
+    ]);
+  });
+
   it("a dark raised frame's edge stands out from the plain line", () => {
     const t = palette.dark;
     const edge = /--dohc-raised-line: ([^;]+);/.exec(blocks.dark)?.[1] ?? "";

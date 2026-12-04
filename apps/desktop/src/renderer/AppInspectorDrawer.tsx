@@ -157,7 +157,7 @@ export function AppInspectorDrawer({
               data-testid={`app-inspector-tab-${id}`}
               aria-selected={tab === id}
               onClick={() => setTab(id)}
-              className={`rounded-md px-2.5 py-1 text-xs transition-colors motion-reduce:transition-none ${tab === id ? "bg-bg text-ink shadow-sm" : "text-muted hover:text-ink"}`}
+              className={`rounded-md px-2.5 py-1 text-xs transition-colors ${tab === id ? "bg-bg text-ink shadow-sm" : "text-muted hover:text-ink"}`}
             >
               {id === "trace" ? "Trace" : "SQL"}
             </button>

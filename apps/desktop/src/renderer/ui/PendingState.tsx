@@ -40,7 +40,7 @@ export function PendingStateAt(props: PendingStateProps & { phase: "shown" | "sl
           size={13}
           strokeWidth={1.8}
           aria-hidden
-          className={`shrink-0 text-subtle ${stalled === undefined ? "motion-safe:animate-spin" : ""}`}
+          className={`shrink-0 text-subtle ${stalled === undefined ? "animate-spin" : ""}`}
         />
         {props.label ? <span>{props.label}</span> : null}
         {line ? <span className="col-start-2 row-start-2">{line}</span> : null}
