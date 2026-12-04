@@ -183,11 +183,13 @@ function renderHighlightedLabel(label: string, query: string): ReactNode {
   }
   const words = needle.split(/\s+/);
   const matched = new Set<number>();
-  if (words.length > 1) {
-    for (const word of words) {
-      const start = lower.indexOf(word);
-      if (start >= 0) for (let i = start; i < start + word.length; i += 1) matched.add(i);
+  for (const word of words.length > 1 ? words : []) {
+    const start = lower.indexOf(word);
+    if (start < 0) {
+      matched.clear();
+      break;
     }
+    for (let i = start; i < start + word.length; i += 1) matched.add(i);
   }
   if (matched.size === 0) {
     let cursor = 0;

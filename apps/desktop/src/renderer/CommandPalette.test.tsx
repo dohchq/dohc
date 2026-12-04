@@ -165,7 +165,7 @@ describe("CommandPalette keyboard selection", () => {
 });
 
 describe("CommandPalette match highlight", () => {
-  it("marks each word of a spaced query, and scattered letters when no word is whole", async () => {
+  it("marks each word of a spaced query, and the letters in order unless every word is whole", async () => {
     const commands: Command[] = ["Show or hide sidebar", "Budget report q3"].map((label) => ({
       id: label,
       label,
@@ -183,5 +183,8 @@ describe("CommandPalette match highlight", () => {
     await userEvent.clear(input);
     await userEvent.type(input, "so sde");
     expect(marks().join("")).toBe("So sde");
+    await userEvent.clear(input);
+    await userEvent.type(input, "show sidebr");
+    expect(marks()).toEqual(["Show ", "sideb", "r"]);
   });
 });
