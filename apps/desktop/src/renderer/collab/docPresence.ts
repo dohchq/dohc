@@ -26,6 +26,7 @@ class SnapshotAwareness extends Awareness {
   private pending: AwarenessChanges | null = null;
 
   override emit(...args: Parameters<Awareness["emit"]>): void {
+    if (args[0] === "change" && args[1][1] === "local") return;
     if (this.pending && args[0] === "change" && args[1][1] === "presence-remote") {
       const changes = args[1][0] as AwarenessChanges;
       this.pending.added.push(...changes.added);
@@ -60,14 +61,15 @@ class SnapshotAwareness extends Awareness {
 
 // Doc co-presence: bind a Yjs Awareness to the engine mirror doc and
 // bridge it over the same ephemeral relay transport as chat presence, keyed by
-// the doc's path/objectId rather than a channel. This is the design's handoff:
-// "the provider exposes the live session.doc; presence binds Yjs awareness to
-// it as the ephemeral channel." The Awareness lives on the doc so a future
-// CollaborationCaret can render remote cursors; today we surface the calm
-// "who's editing" set (names + count) for the editor's presence line.
-//
-// The awareness state is never journaled — it rides the ephemeral transport
-// and drops on disconnect/TTL, exactly like chat presence.
+// the doc's object rather than a channel. The awareness state is never
+// journaled — it rides the ephemeral transport and drops on disconnect/TTL,
+// exactly like chat presence.
+
+export const docPresenceTopic = (value: {
+  workspaceId: string;
+  versionId: string;
+  objectId: string;
+}) => "doc:" + JSON.stringify([value.workspaceId, value.versionId, value.objectId]);
 
 export interface DocPresenceUser {
   name: string;
@@ -82,7 +84,6 @@ interface DocPresenceState {
 }
 
 export interface DocPresenceBinding {
-  // The Awareness bound to the doc (for a future caret extension).
   readonly awareness: Awareness;
   // Resolves once the channel's leave reached the transport, so a rebinding
   // with the same topic and client id can wait it out instead of racing it.
@@ -95,17 +96,28 @@ interface DocPresenceOptions {
   topic: string;
   clientId: string;
   user: DocPresenceUser;
-  onPeers: (names: string[]) => void;
+  onPeers: (peers: PresencePeer[]) => void;
+  awareness?: SnapshotAwareness;
+}
+
+// The relay admits cursor ends that name no type, name or item, which Yjs cannot decode.
+function cursorDecodes(cursor: unknown): boolean {
+  if (cursor === null || cursor === undefined) return true;
+  const ends = cursor as { anchor?: unknown; head?: unknown };
+  return [ends.anchor, ends.head].every((end) => {
+    const at = (end ?? {}) as { type?: unknown; tname?: unknown; item?: unknown };
+    return [at.type, at.tname, at.item].some((part) => part != null);
+  });
 }
 
 // y-protocols' applyAwarenessUpdate trusts whatever clientIDs are embedded in
 // the update — it does not validate ownership, so a hostile co-editor could
 // craft an update that overwrites another peer's awareness entry (or ours).
 // Walk the update's wire format (varUint count, then per entry: varUint
-// clientID, varUint clock, varString state) and return the embedded clientIDs
-// so the caller can reject updates that touch any slot but the claimed one.
-// Returns null for anything malformed or suspiciously large.
-function awarenessUpdateClientIds(update: Uint8Array): number[] | null {
+// clientID, varUint clock, varString state) and return its one entry, so the
+// caller can reject updates that touch any slot but the claimed one.
+// Returns null for anything malformed or holding more than one entry.
+function awarenessUpdateEntry(update: Uint8Array): { id: number; clock: number } | null {
   let pos = 0;
   const readVarUint = (): number => {
     let value = 0;
@@ -120,19 +132,11 @@ function awarenessUpdateClientIds(update: Uint8Array): number[] | null {
     }
   };
   try {
-    const count = readVarUint();
-    // A presence publish carries exactly one client's state; anything bulk is
-    // not ours to apply.
-    if (count > 8) return null;
-    const ids: number[] = [];
-    for (let i = 0; i < count; i += 1) {
-      ids.push(readVarUint());
-      readVarUint(); // clock
-      const stateLength = readVarUint();
-      pos += stateLength;
-      if (pos > update.length) throw new Error("truncated awareness update");
-    }
-    return ids;
+    if (readVarUint() !== 1) return null;
+    const id = readVarUint();
+    const clock = readVarUint();
+    const stateLength = readVarUint();
+    return pos + stateLength === update.length ? { id, clock } : null;
   } catch {
     return null;
   }
@@ -140,7 +144,7 @@ function awarenessUpdateClientIds(update: Uint8Array): number[] | null {
 
 // Bind doc co-presence. Returns the Awareness (for carets) and a destroy hook.
 export function bindDocPresence(options: DocPresenceOptions): DocPresenceBinding {
-  const awareness = new SnapshotAwareness(options.doc);
+  const awareness = options.awareness ?? new SnapshotAwareness(options.doc);
   awareness.setLocalStateField("user", options.user);
 
   // Encode only cursor/drawing fields. Local presentation stays on this device.
@@ -191,23 +195,31 @@ export function bindDocPresence(options: DocPresenceOptions): DocPresenceBinding
         try {
           const update = base64ToBytes(state.update);
           // The update must touch exactly the claimed slot — an update smuggling
-          // extra clientIDs (another peer's, or ours) is rejected wholesale.
-          const embedded = awarenessUpdateClientIds(update);
-          if (!embedded || embedded.some((id) => id !== state.yc)) continue;
+          // another clientID (another peer's, or ours) is rejected wholesale.
+          const entry = awarenessUpdateEntry(update);
+          if (!entry || entry.id !== state.yc) continue;
           const user = {
             name: resolvePeerDisplayName(peer),
             sessionToken: peer.sessionToken,
+            paletteSlot: peer.paletteSlot,
           };
           applyAwarenessUpdate(
             awareness,
-            modifyAwarenessUpdate(update, (state) => (state === null ? null : { ...state, user })),
+            modifyAwarenessUpdate(update, (state) =>
+              state === null
+                ? null
+                : { ...state, ...(cursorDecodes(state.cursor) ? {} : { cursor: null }), user },
+            ),
             "presence-remote",
           );
-          // Same-clock heartbeats are ignored by Yjs, but disclosed names can still change.
+          // Yjs ignores a frame at the clock it holds, but the relay's name and colour can change.
           const remote = awareness.getStates().get(state.yc);
           if (
             remote &&
-            (remote.user?.name !== user.name || remote.user?.sessionToken !== user.sessionToken)
+            awareness.meta.get(state.yc)?.clock === entry.clock &&
+            (remote.user?.name !== user.name ||
+              remote.user?.sessionToken !== user.sessionToken ||
+              remote.user?.paletteSlot !== user.paletteSlot)
           ) {
             remote.user = user;
             awareness.emit("change", [
@@ -233,11 +245,7 @@ export function bindDocPresence(options: DocPresenceOptions): DocPresenceBinding
       }
     });
     // Faces include every admitted peer, even when their grant has no caret authority.
-    const faces = new Map<string, string>();
-    for (const peer of peers) {
-      if (!peer.isSelf) faces.set(peer.faceToken, resolvePeerDisplayName(peer));
-    }
-    options.onPeers([...faces.values()]);
+    options.onPeers(peers.filter((peer) => !peer.isSelf));
   };
 
   let channel: PresenceChannel | null = createPresenceChannel({
@@ -262,9 +270,97 @@ export function bindDocPresence(options: DocPresenceOptions): DocPresenceBinding
       awareness.off("update", onLocalChange);
       const stopped = channel?.stop() ?? Promise.resolve();
       channel = null;
-      removeAwarenessStates(awareness, [awareness.clientID], "presence-local");
-      awareness.destroy();
+      if (options.awareness) {
+        // y-protocols ignores an update at a clock it already holds, so the next
+        // binding reapplies a stationary peer only once its meta is gone.
+        removeAwarenessStates(awareness, [...remoteClients], "presence-remote");
+        for (const id of awareness.meta.keys()) {
+          if (id !== awareness.clientID) awareness.meta.delete(id);
+        }
+      } else {
+        removeAwarenessStates(awareness, [awareness.clientID], "presence-local");
+        awareness.destroy();
+      }
       return stopped.catch(() => undefined);
     },
+  };
+}
+
+const noteAwarenesses = new WeakMap<Y.Doc, SnapshotAwareness>();
+const cursorPanes = new WeakMap<Awareness, Awareness>();
+
+function noteAwareness(doc: Y.Doc): SnapshotAwareness {
+  let awareness = noteAwarenesses.get(doc);
+  if (!awareness) {
+    awareness = new SnapshotAwareness(doc);
+    noteAwarenesses.set(doc, awareness);
+  }
+  return awareness;
+}
+
+// One editor pane's view of its note's awareness. y-tiptap clears the shared
+// cursor from any unfocused or closing view, and CollaborationCaret writes a
+// blank `user` on mount, so a pane writes only the cursor, and clears it only
+// while it is the pane that set it. Its own state never draws as a caret.
+export function notePaneAwareness(doc: Y.Doc): Awareness {
+  const shared = noteAwareness(doc);
+  const pane = Object.create(shared) as Awareness;
+  pane.setLocalStateField = (field: string, value: unknown) => {
+    if (field !== "cursor") return;
+    if (value !== null) cursorPanes.set(shared, pane);
+    else if (cursorPanes.get(shared) === pane) cursorPanes.delete(shared);
+    else return;
+    shared.setLocalStateField(field, value);
+  };
+  pane.getStates = () => {
+    const states = new Map(shared.getStates());
+    states.delete(shared.clientID);
+    return states;
+  };
+  return pane;
+}
+
+interface NoteSession {
+  binding: DocPresenceBinding;
+  listeners: Set<(peers: PresencePeer[]) => void>;
+  peers: PresencePeer[];
+}
+const noteSessions = new WeakMap<Y.Doc, NoteSession>();
+
+export function joinNotePresence(
+  doc: Y.Doc,
+  options: Pick<DocPresenceOptions, "transport" | "topic" | "clientId" | "user">,
+  onPeers: (peers: PresencePeer[]) => void,
+): () => void {
+  const listener = (peers: PresencePeer[]) => onPeers(peers);
+  let session = noteSessions.get(doc);
+  if (session) {
+    listener(session.peers);
+  } else {
+    const awareness = noteAwareness(doc);
+    const listeners = new Set<(peers: PresencePeer[]) => void>();
+    const created: NoteSession = {
+      listeners,
+      peers: [],
+      binding: bindDocPresence({
+        ...options,
+        doc,
+        awareness,
+        clientId: `${options.clientId}#${awareness.clientID}`,
+        onPeers: (peers) => {
+          created.peers = peers;
+          for (const each of listeners) each(peers);
+        },
+      }),
+    };
+    session = created;
+    noteSessions.set(doc, session);
+  }
+  const joined = session;
+  joined.listeners.add(listener);
+  return () => {
+    if (!joined.listeners.delete(listener) || joined.listeners.size > 0) return;
+    noteSessions.delete(doc);
+    void joined.binding.destroy();
   };
 }

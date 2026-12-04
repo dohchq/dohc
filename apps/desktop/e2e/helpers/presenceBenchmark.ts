@@ -11,6 +11,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import { WebSocket } from "ws";
 import * as Y from "yjs";
 import { Awareness, encodeAwarenessUpdate } from "y-protocols/awareness";
+import { docPresenceTopic } from "../../src/renderer/collab/docPresence.ts";
 import { serveFetchHandler } from "../../../../packages/service-http/src/index.ts";
 import { yDocToMarkdown } from "../../../../packages/ydoc-projection/src/import-export.ts";
 import { createLiveMarkdownRegistrationValidator } from "../../../../packages/ydoc-projection/src/liveDocumentValidation.ts";
@@ -37,13 +38,6 @@ import { PresenceHub } from "../../../../services/sync-relay/src/presence.ts";
 import { createDeviceHostCredential } from "../../../../services/sync-relay/src/deviceHostCredential.ts";
 import { parseHostEpoch } from "../../../../packages/live-session-contract/src/hostControl.ts";
 import { OwnerKnownRefusals } from "../../../../packages/workspace-engine-client/src/ydoc/ownerYDocOutboxDrainer.ts";
-// No product object-topic builder exists yet. The Markdown caret binding must
-// move and import this definition; do not introduce a second format.
-export const makePresenceObjectTopic = (value: {
-  workspaceId: string;
-  versionId: string;
-  objectId: string;
-}) => "doc:" + JSON.stringify([value.workspaceId, value.versionId, value.objectId]);
 
 const hash = (bytes: Uint8Array) => createHash("sha256").update(bytes).digest("hex");
 export const RATES = { selectionHz: 20, typingHz: 5 };
@@ -603,7 +597,7 @@ export async function createPresenceFixture(options: {
                   peer.shareId +
                   "/presence?topic=" +
                   encodeURIComponent(
-                    makePresenceObjectTopic({
+                    docPresenceTopic({
                       workspaceId: workspace.workspaceId,
                       versionId: "main",
                       objectId: doc.objectId,
@@ -714,7 +708,7 @@ export async function createPresenceFixture(options: {
           );
         }
         const topic = encodeURIComponent(
-          makePresenceObjectTopic({
+          docPresenceTopic({
             workspaceId: workspace.workspaceId,
             versionId: "main",
             objectId: doc.objectId,

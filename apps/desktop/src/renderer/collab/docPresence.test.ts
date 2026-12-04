@@ -1,8 +1,16 @@
 import { Awareness, applyAwarenessUpdate, encodeAwarenessUpdate } from "y-protocols/awareness";
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi, type Mock } from "vitest";
 import * as Y from "yjs";
-import { bindDocPresence } from "./docPresence";
-import type { PresencePeer, PresenceSnapshot, PresenceTransport } from "./presenceChannel";
+import { bindDocPresence, joinNotePresence, notePaneAwareness } from "./docPresence";
+import {
+  resolvePeerDisplayName,
+  type PresencePeer,
+  type PresenceSnapshot,
+  type PresenceTransport,
+} from "./presenceChannel";
+
+const lastNames = (onPeers: Mock) =>
+  (onPeers.mock.calls.at(-1)?.[0] as PresencePeer[]).map(resolvePeerDisplayName);
 
 function sharedRelay() {
   const entries = new Map<string, PresencePeer>();
@@ -98,9 +106,10 @@ describe("bindDocPresence", () => {
     expect(a.awareness.getStates().get(docB.clientID)?.user).toEqual({
       name: "Bob",
       sessionToken: "b",
+      paletteSlot: 0,
     });
-    expect(namesA.mock.calls.at(-1)?.[0]).toEqual(["Bob"]);
-    expect(namesB.mock.calls.at(-1)?.[0]).toEqual(["Alice"]);
+    expect(lastNames(namesA)).toEqual(["Bob"]);
+    expect(lastNames(namesB)).toEqual(["Alice"]);
     const probeDoc = new Y.Doc();
     const probe = new Awareness(probeDoc);
     const published = relay.entries.get("a")!.state as { update: string };
@@ -137,12 +146,12 @@ describe("bindDocPresence", () => {
       onPeers: namesB,
     });
     await flush();
-    expect(namesA.mock.calls.at(-1)?.[0]).toContain("Bob");
+    expect(lastNames(namesA)).toContain("Bob");
 
     b.destroy();
     await flush();
-    const names = namesA.mock.calls.at(-1)?.[0] as string[];
-    expect(names).toEqual([]);
+    expect(lastNames(namesA)).toEqual([]);
+    expect(a.awareness.getStates().has(docB.clientID)).toBe(false);
 
     a.destroy();
   });
@@ -220,7 +229,7 @@ describe("bindDocPresence", () => {
     const localYc = binding.awareness.clientID;
 
     await push([alicePeer]);
-    expect(onPeers.mock.calls.at(-1)?.[0]).toContain("Alice");
+    expect(lastNames(onPeers)).toContain("Alice");
 
     // (1) Mallory claims ALICE's yc with a higher clock: dropped, Alice intact.
     await push([
@@ -239,7 +248,7 @@ describe("bindDocPresence", () => {
       user?: { name?: string };
     };
     expect(aliceState?.user?.name).toBe("Alice");
-    expect(onPeers.mock.calls.at(-1)?.[0]).not.toContain("Impostor");
+    expect(lastNames(onPeers)).not.toContain("Impostor");
 
     await push([
       alicePeer,
@@ -283,7 +292,7 @@ describe("bindDocPresence", () => {
     };
     expect(aliceAfter?.user?.name).toBe("Alice");
     expect(binding.awareness.getStates().has(424242)).toBe(false);
-    expect(onPeers.mock.calls.at(-1)?.[0]).not.toContain("Mallory");
+    expect(lastNames(onPeers)).not.toContain("Mallory");
 
     binding.destroy();
     smuggleAw.destroy();
@@ -293,10 +302,7 @@ describe("bindDocPresence", () => {
     doc.destroy();
   });
 
-  it("tolerates malformed peer state: bad yc/update are skipped, non-string names never reach onPeers", async () => {
-    // A rogue peer publishes a real Yjs awareness update whose user.name is an
-    // object — applyAwarenessUpdate accepts it, so the name filter is the only
-    // thing keeping the `string[]` contract of onPeers.
+  it("tolerates malformed peer state: bad yc/update are skipped, and carets take the relay's name", async () => {
     const rogueDoc = new Y.Doc();
     const rogueAwareness = new Awareness(rogueDoc);
     rogueAwareness.setLocalState({
@@ -371,14 +377,9 @@ describe("bindDocPresence", () => {
     });
     await flush();
 
-    // Nothing threw, and every reported name is a real string (the rogue
-    // object-name peer is represented in awareness but never in names).
-    expect(onPeers).toHaveBeenCalled();
-    for (const call of onPeers.mock.calls) {
-      const names = call[0] as unknown[];
-      expect(names.every((name) => typeof name === "string")).toBe(true);
-      expect(names).not.toContainEqual({ evil: true });
-    }
+    expect(lastNames(onPeers)).toEqual(["Someone", "Someone", "Someone", "Someone"]);
+    expect(binding.awareness.getStates().get(rogueAwareness.clientID)?.user.name).toBe("Someone");
+    expect(binding.awareness.getStates().has(7)).toBe(false);
 
     binding.destroy();
     rogueAwareness.destroy();
@@ -439,7 +440,7 @@ it("batches remote changes and skips unchanged snapshots while retaining present
     await push(peers);
     expect(changes).toHaveBeenCalledTimes(1);
     expect(changes.mock.calls[0]![0].added).toHaveLength(3);
-    expect(onPeers.mock.calls.at(-1)?.[0]).toEqual(["Someone", "Someone", "Someone"]);
+    expect(lastNames(onPeers)).toEqual(["Someone", "Someone", "Someone"]);
     for (const aw of awareness) {
       expect(binding.awareness.getStates().get(aw.clientID)?.user.name).toBe("Someone");
     }
@@ -447,7 +448,10 @@ it("batches remote changes and skips unchanged snapshots while retaining present
     await push(peers);
     expect(changes).not.toHaveBeenCalled();
     await push(peers.map((peer) => ({ ...peer, paletteSlot: 6 })));
-    expect(changes).not.toHaveBeenCalled();
+    expect(changes).toHaveBeenCalledTimes(1);
+    expect(changes.mock.calls[0]![0].updated).toHaveLength(3);
+    expect(binding.awareness.getStates().get(awareness[0]!.clientID)?.user.paletteSlot).toBe(6);
+    changes.mockClear();
     await push(
       peers.map((peer) => ({
         ...peer,
@@ -470,7 +474,7 @@ it("batches remote changes and skips unchanged snapshots while retaining present
   }
 });
 
-it("groups named sessions by face rather than equal display names", async () => {
+it("reports every other session, leaving face grouping to the faces", async () => {
   const onPeers = vi.fn();
   const doc = new Y.Doc();
   const peer = (faceToken: string, sessionToken: string): PresencePeer => ({
@@ -506,7 +510,254 @@ it("groups named sessions by face rather than equal display names", async () => 
     },
   });
   await flush();
-  expect(onPeers.mock.calls.at(-1)?.[0]).toEqual(["Same name", "Same name"]);
+  expect(
+    (onPeers.mock.calls.at(-1)?.[0] as PresencePeer[]).map((peer) => peer.sessionToken),
+  ).toEqual(["a1", "a2", "b1"]);
   await binding.destroy();
   doc.destroy();
+});
+
+function controlledRelay() {
+  let notify: ((snapshot: PresenceSnapshot) => void) | null = null;
+  let version = 0;
+  let current: PresencePeer[] = [];
+  const transport = {
+    publish: vi.fn(async () => ({ version, peers: current })),
+    leave: vi.fn(async () => {}),
+    poll: ({ signal }: { signal: AbortSignal }) =>
+      new Promise<PresenceSnapshot>((resolve) => {
+        notify = resolve;
+        signal.addEventListener(
+          "abort",
+          () => {
+            if (notify === resolve) notify = null;
+            resolve({ version, peers: current });
+          },
+          { once: true },
+        );
+      }),
+  } satisfies PresenceTransport;
+  const push = async (peers: PresencePeer[]) => {
+    for (let i = 0; i < 5 && !notify; i += 1) await Promise.resolve();
+    current = peers;
+    const fire = notify;
+    notify = null;
+    fire?.({ version: ++version, peers });
+    await flush();
+  };
+  return { transport, push };
+}
+
+const remotes: Awareness[] = [];
+function remoteAwareness(state: Record<string, unknown>): Awareness {
+  const awareness = new Awareness(new Y.Doc());
+  awareness.setLocalState(state);
+  remotes.push(awareness);
+  return awareness;
+}
+
+function framePeer(awareness: Awareness, overrides: Partial<PresencePeer> = {}): PresencePeer {
+  return {
+    faceToken: `face-${awareness.clientID}`,
+    sessionToken: `session-${awareness.clientID}`,
+    isSelf: false,
+    displayName: "Bob",
+    paletteSlot: 1,
+    updatedAtMs: 0,
+    state: {
+      yc: awareness.clientID,
+      update: Buffer.from(encodeAwarenessUpdate(awareness, [awareness.clientID])).toString(
+        "base64",
+      ),
+    },
+    ...overrides,
+  };
+}
+
+const cursor = { anchor: { tname: "body" }, head: { tname: "body" } };
+
+describe("doc presence state", () => {
+  afterEach(() => {
+    for (const awareness of remotes.splice(0)) awareness.doc.destroy();
+  });
+
+  async function bound() {
+    const relay = controlledRelay();
+    const doc = new Y.Doc();
+    const onPeers = vi.fn();
+    const binding = bindDocPresence({
+      doc,
+      transport: relay.transport,
+      topic: "notes/a.md",
+      clientId: "me",
+      user: { name: "Me" },
+      onPeers,
+    });
+    await flush();
+    return {
+      relay,
+      onPeers,
+      binding,
+      remote: (yc: number) => binding.awareness.getStates().get(yc),
+      async [Symbol.asyncDispose]() {
+        await binding.destroy();
+        doc.destroy();
+      },
+    };
+  }
+
+  it("emits no change for its own state, but still publishes it", async () => {
+    await using presence = await bound();
+    const changes = vi.fn();
+    presence.binding.awareness.on("change", changes);
+    presence.binding.awareness.setLocalStateField("cursor", cursor);
+    await flush();
+    expect(changes).not.toHaveBeenCalled();
+    expect(presence.relay.transport.publish).toHaveBeenCalledTimes(2);
+    await presence.relay.push([framePeer(remoteAwareness({ cursor }))]);
+    expect(changes).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps a departed peer's clock, so the same frame does not bring their caret back", async () => {
+    await using presence = await bound();
+    const bob = remoteAwareness({ cursor });
+    const frame = framePeer(bob);
+    await presence.relay.push([frame]);
+    await presence.relay.push([]);
+    expect(presence.remote(bob.clientID)).toBeUndefined();
+    await presence.relay.push([frame]);
+    expect(presence.remote(bob.clientID)).toBeUndefined();
+    expect(lastNames(presence.onPeers)).toEqual(["Bob"]);
+  });
+
+  it("refreshes a peer's colour only from a frame at the clock it holds", async () => {
+    await using presence = await bound();
+    const bob = remoteAwareness({ cursor });
+    const older = framePeer(bob);
+    bob.setLocalState({ cursor });
+    await presence.relay.push([framePeer(bob, { paletteSlot: 2 })]);
+    await presence.relay.push([{ ...older, paletteSlot: 3 }]);
+    expect(presence.remote(bob.clientID)?.user.paletteSlot).toBe(2);
+    await presence.relay.push([framePeer(bob, { paletteSlot: 3 })]);
+    expect(presence.remote(bob.clientID)?.user.paletteSlot).toBe(3);
+  });
+
+  it.each([null, {}, { type: null, tname: null, item: null, assoc: 0 }])(
+    "drops a cursor end of %j, which the editor cannot decode, and keeps the face",
+    async (end) => {
+      await using presence = await bound();
+      const bob = remoteAwareness({ cursor: { anchor: end, head: end } });
+      await presence.relay.push([framePeer(bob)]);
+      expect(presence.remote(bob.clientID)?.cursor).toBeNull();
+      expect(lastNames(presence.onPeers)).toEqual(["Bob"]);
+    },
+  );
+});
+
+describe("note presence", () => {
+  afterEach(() => {
+    for (const awareness of remotes.splice(0)) awareness.doc.destroy();
+  });
+
+  const options = (transport: PresenceTransport) => ({
+    transport,
+    topic: "notes/a.md",
+    clientId: "me",
+    user: { name: "Me" },
+  });
+
+  it("lets only the pane that set the cursor clear it, and leaves the local state out of a pane's view", () => {
+    const doc = new Y.Doc();
+    const left = notePaneAwareness(doc);
+    const right = notePaneAwareness(doc);
+    left.setLocalStateField("cursor", cursor);
+    left.setLocalStateField("user", { name: null, color: null });
+    right.setLocalStateField("cursor", null);
+    expect(right.getLocalState()).toEqual({ cursor });
+    expect(right.getStates().has(right.clientID)).toBe(false);
+    const moved = { ...cursor, head: { tname: "moved" } };
+    right.setLocalStateField("cursor", moved);
+    left.setLocalStateField("cursor", null);
+    expect(left.getLocalState()?.cursor).toEqual(moved);
+    right.setLocalStateField("cursor", null);
+    expect(left.getLocalState()?.cursor).toBeNull();
+    doc.destroy();
+    expect(left.getLocalState()).toBeNull();
+  });
+
+  it("shares one binding between a note's panes and leaves with the last", async () => {
+    const relay = controlledRelay();
+    const doc = new Y.Doc();
+    const first = vi.fn();
+    const second = vi.fn();
+    const leaveFirst = joinNotePresence(doc, options(relay.transport), first);
+    await flush();
+    await relay.push([framePeer(remoteAwareness({ cursor }))]);
+    const leaveSecond = joinNotePresence(doc, options(relay.transport), second);
+    expect(lastNames(second)).toEqual(["Bob"]);
+    expect(relay.transport.publish).toHaveBeenCalledTimes(1);
+    leaveFirst();
+    const firstCalls = first.mock.calls.length;
+    await relay.push([]);
+    expect(first).toHaveBeenCalledTimes(firstCalls);
+    expect(second).toHaveBeenLastCalledWith([]);
+    expect(relay.transport.leave).not.toHaveBeenCalled();
+    leaveSecond();
+    await vi.waitFor(() => expect(relay.transport.leave).toHaveBeenCalledTimes(1));
+    doc.destroy();
+  });
+
+  it("leaves the local state and clears every remote trace, so a rejoin reapplies a same-clock peer", async () => {
+    const relay = controlledRelay();
+    const doc = new Y.Doc();
+    const pane = notePaneAwareness(doc);
+    pane.setLocalStateField("cursor", cursor);
+    const bob = framePeer(remoteAwareness({ cursor }));
+    let leave = joinNotePresence(doc, options(relay.transport), vi.fn());
+    await flush();
+    await relay.push([bob]);
+    expect(pane.getStates().size).toBe(1);
+    leave();
+    await vi.waitFor(() => expect(relay.transport.leave).toHaveBeenCalledTimes(1));
+    expect(pane.getStates().size).toBe(0);
+    expect([...pane.meta.keys()]).toEqual([pane.clientID]);
+    expect(pane.getLocalState()?.cursor).toEqual(cursor);
+    leave = joinNotePresence(doc, options(relay.transport), vi.fn());
+    await relay.push([bob]);
+    expect(pane.getStates().size).toBe(1);
+    leave();
+    doc.destroy();
+  });
+
+  it("reaches a peer that kept our clock when we rejoin with the same cursor", async () => {
+    const relay = sharedRelay();
+    const docA = new Y.Doc();
+    const docB = new Y.Doc();
+    notePaneAwareness(docA).setLocalStateField("cursor", cursor);
+    const join = () =>
+      joinNotePresence(
+        docA,
+        { transport: relay.make(), topic: "notes/a.md", clientId: "a", user: { name: "Alice" } },
+        vi.fn(),
+      );
+    let leave = join();
+    const b = bindDocPresence({
+      doc: docB,
+      transport: relay.make(),
+      topic: "notes/a.md",
+      clientId: "b",
+      user: { name: "Bob" },
+      onPeers: vi.fn(),
+    });
+    const seen = () => b.awareness.getStates().get(docA.clientID)?.cursor;
+    await vi.waitFor(() => expect(seen()).toEqual(cursor));
+    leave();
+    await vi.waitFor(() => expect(seen()).toBeUndefined());
+    leave = join();
+    await vi.waitFor(() => expect(seen()).toEqual(cursor));
+    leave();
+    await b.destroy();
+    docA.destroy();
+    docB.destroy();
+  });
 });

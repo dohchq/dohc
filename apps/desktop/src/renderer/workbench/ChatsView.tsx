@@ -4856,6 +4856,7 @@ export function ChatsView(props: {
         <div className="max-h-[60%] shrink-0 overflow-y-auto">
           <TypingIndicator
             names={presence.typingNames}
+            agentEditing={conversationAgentActivity === "working"}
             className="mx-auto w-full max-w-[640px] px-3 sm:px-4"
           />
           {threadLocked ? (

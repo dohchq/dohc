@@ -3,7 +3,8 @@ import { createElement, createRef } from "react";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import * as Y from "yjs";
-import { Awareness, applyAwarenessUpdate, encodeAwarenessUpdate } from "y-protocols/awareness";
+import { Awareness, encodeAwarenessUpdate } from "y-protocols/awareness";
+import { ACTOR_HUES } from "@dohc/workspace-contracts/actor-presentation";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { Editor, type TiptapEditorHTMLElement } from "@tiptap/core";
 import { StarterKit } from "@tiptap/starter-kit";
@@ -21,6 +22,8 @@ import {
   markdownToYDoc,
 } from "@dohc/ydoc-projection";
 import { MarkdownEditor, type MarkdownEditorHandle } from "./MarkdownEditor";
+import { joinNotePresence, notePaneAwareness } from "../collab/docPresence";
+import type { PresencePeer, PresenceSnapshot } from "../collab/presenceChannel";
 import { sendToFocusedEditor } from "./editorMenuCommands";
 import { findReplaceKey } from "./findReplace";
 import { makeCodeBlockContinuationPlugin } from "./codeBlockChrome";
@@ -727,15 +730,9 @@ describe("MarkdownEditor history", () => {
 });
 
 describe("MarkdownEditor remote carets", () => {
-  it("renders a remote peer's caret once their synced cursor lands in awareness", async () => {
-    // Two mirror Y.Docs bridged both ways, the same shape as
-    // engineYDocProvider's main<->renderer echo-guarded relay: every local
-    // update on one side is applied to the other under a distinct origin so
-    // it never echoes back.
+  it("draws a collaborator's caret in their name and colour, without rebuilding as they come and go", async () => {
     const docA = new Y.Doc();
     const docB = new Y.Doc();
-    docA.clientID = 111;
-    docB.clientID = 222;
     const bridge = (from: Y.Doc, to: Y.Doc): void => {
       from.on("update", (update: Uint8Array, origin: unknown) => {
         if (origin === "bridge") return;
@@ -744,11 +741,41 @@ describe("MarkdownEditor remote carets", () => {
     };
     bridge(docA, docB);
     bridge(docB, docA);
-
-    const awarenessA = new Awareness(docA);
     const awarenessB = new Awareness(docB);
 
+    let notify: ((snapshot: PresenceSnapshot) => void) | null = null;
+    let version = 0;
+    let current: PresencePeer[] = [];
+    const push = async (peers: PresencePeer[]) => {
+      await waitFor(() => expect(notify).not.toBeNull());
+      current = peers;
+      const fire = notify!;
+      notify = null;
+      act(() => fire({ version: ++version, peers }));
+    };
+    const bob = (paletteSlot: number): PresencePeer => ({
+      faceToken: "bob",
+      sessionToken: "bob-1",
+      isSelf: false,
+      displayName: "Bob",
+      paletteSlot,
+      updatedAtMs: 0,
+      state: {
+        yc: awarenessB.clientID,
+        update: Buffer.from(encodeAwarenessUpdate(awarenessB, [awarenessB.clientID])).toString(
+          "base64",
+        ),
+      },
+    });
+
     const user = userEvent.setup();
+    const collab = (ydoc: Y.Doc, awareness: Awareness) => ({
+      ydoc,
+      status: "connected" as const,
+      peerCount: 1,
+      synced: true,
+      awareness,
+    });
     const viewA = render(
       createElement(MarkdownEditor, {
         value: "",
@@ -756,13 +783,7 @@ describe("MarkdownEditor remote carets", () => {
         workspaceId: "workspace-1",
         path: "notes/collab-caret.md",
         knownFiles: [],
-        collab: {
-          ydoc: docA,
-          status: "connected",
-          peerCount: 1,
-          synced: true,
-          awareness: awarenessA,
-        },
+        collab: collab(docA, notePaneAwareness(docA)),
       }),
     );
     const viewB = render(
@@ -772,47 +793,62 @@ describe("MarkdownEditor remote carets", () => {
         workspaceId: "workspace-1",
         path: "notes/collab-caret.md",
         knownFiles: [],
-        collab: {
-          ydoc: docB,
-          status: "connected",
-          peerCount: 1,
-          synced: true,
-          awareness: awarenessB,
-        },
+        collab: collab(docB, awarenessB),
       }),
     );
+    let leave = () => {};
 
     try {
       const editorA = await within(viewA.container).findByTestId("markdown-editor");
       const editorB = await within(viewB.container).findByTestId("markdown-editor");
+      const mounted = editorBehind(editorA);
 
-      // B types, syncing content into A over the bridge (and, in the same
-      // pass, publishing B's own cursor position into awarenessB — the
-      // yCursorPlugin view listener that CollaborationCaret wires up).
       editorB.focus();
       await user.keyboard("hi from b");
       await waitFor(() => expect(editorA.textContent).toBe("hi from b"));
       await waitFor(() => expect(awarenessB.getLocalState()?.cursor).toBeDefined());
 
-      // A never sees B directly (no live presence transport in this test) —
-      // simulate the ephemeral relay hop docPresence.ts does: apply B's
-      // encoded awareness state into A's awareness under B's real clientID.
-      applyAwarenessUpdate(
-        awarenessA,
-        encodeAwarenessUpdate(awarenessB, [awarenessB.clientID]),
-        "test-relay",
+      leave = joinNotePresence(
+        docA,
+        {
+          transport: {
+            publish: async () => ({ version, peers: current }),
+            leave: async () => {},
+            poll: ({ signal }) =>
+              new Promise((resolve) => {
+                notify = resolve;
+                signal.addEventListener("abort", () => resolve({ version, peers: current }), {
+                  once: true,
+                });
+              }),
+          },
+          topic: "notes/collab-caret.md",
+          clientId: "a",
+          user: { name: "Alice" },
+        },
+        () => {},
       );
+      await push([bob(2)]);
 
-      await waitFor(() => {
-        const caret = viewA.container.querySelector(".collaboration-carets__caret");
-        expect(caret).not.toBeNull();
-      });
-      const label = viewA.container.querySelector(".collaboration-carets__label");
-      expect(label?.textContent).toMatch(/^Editor \d+$/);
+      const caret = () =>
+        viewA.container.querySelector<HTMLElement>(".collaboration-carets__caret");
+      await waitFor(() => expect(caret()).not.toBeNull());
+      expect(caret()!.textContent).toBe("Bob");
+      expect(caret()!.style.borderColor).toBe(`var(--dohc-hue-${ACTOR_HUES[2]})`);
+
+      editorB.focus();
+      await user.keyboard("!");
+      await waitFor(() => expect(editorA.textContent?.replace("Bob", "")).toBe("hi from b!"));
+      await push([bob(2)]);
+      await waitFor(() => expect(caret()).not.toBeNull());
+
+      await push([]);
+      await waitFor(() => expect(caret()).toBeNull());
+      expect(editorBehind(editorA)).toBe(mounted);
     } finally {
+      leave();
       viewA.unmount();
       viewB.unmount();
-      awarenessA.destroy();
       awarenessB.destroy();
       docA.destroy();
       docB.destroy();

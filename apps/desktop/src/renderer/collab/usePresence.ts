@@ -106,7 +106,11 @@ export function usePresence(input: UsePresenceInput): PresenceResult {
   const typingNames = useMemo(
     () =>
       others
-        .filter((peer) => peerState(peer).typing === true)
+        .filter(
+          (peer) =>
+            peerState(peer).typing === true &&
+            (peer.state as { agent?: unknown } | null)?.agent !== true,
+        )
         // Peer state is network payload; the shared guard admits only a real
         // string into the `string[]` contract (same as PresenceIndicators).
         .map(resolvePeerDisplayName),

@@ -1,107 +1,40 @@
-import { Awareness } from "y-protocols/awareness";
+// @vitest-environment jsdom
+import { ACTOR_HUES } from "@dohc/workspace-contracts/actor-presentation";
 import { describe, expect, it } from "vitest";
-import * as Y from "yjs";
-import {
-  CARET_PALETTE,
-  caretColorForClientId,
-  caretFallbackName,
-  caretSelectionRender,
-  resolveCaretUser,
-} from "./caretPresence";
+import { caretRender, caretSelectionRender } from "./caretPresence";
 
-describe("caretColorForClientId", () => {
-  it("always returns a palette member", () => {
-    const clientIds = [0, 1, 2, 3, 42, 1000, 2 ** 31 - 1, 123456789, -1];
-    for (const id of clientIds) {
-      expect(CARET_PALETTE).toContain(caretColorForClientId(id));
+describe("caretRender", () => {
+  it("draws the name in the person's face hue", () => {
+    const caret = caretRender({ name: "Sam", paletteSlot: 2 });
+    const label = caret.querySelector(".collaboration-carets__label") as HTMLElement;
+    expect(caret.className).toBe("collaboration-carets__caret");
+    expect(caret.style.borderColor).toBe(`var(--dohc-hue-${ACTOR_HUES[2]})`);
+    expect(label.style.backgroundColor).toBe(`var(--dohc-hue-${ACTOR_HUES[2]})`);
+    expect(label.textContent).toBe("Sam");
+  });
+
+  it("falls back to the muted neutral without a slot, and ignores color", () => {
+    for (const user of [{ name: "Sam" }, { name: "Sam", paletteSlot: 99, color: "#ffa500" }]) {
+      expect(caretRender(user).style.borderColor).toBe("var(--dohc-muted)");
     }
   });
 
-  it("is stable: the same clientId always maps to the same color", () => {
-    for (const id of [7, 99, 424242]) {
-      const first = caretColorForClientId(id);
-      for (let i = 0; i < 5; i += 1) {
-        expect(caretColorForClientId(id)).toBe(first);
-      }
-    }
-  });
-
-  it("spreads a run of clientIds across more than one palette slot", () => {
-    // Not a strict distribution guarantee (it's a hash), but a real Yjs
-    // clientID sequence should not all collapse onto one color.
-    const colors = new Set(Array.from({ length: 40 }, (_, i) => caretColorForClientId(i * 104729)));
-    expect(colors.size).toBeGreaterThan(1);
-  });
-});
-
-describe("caretFallbackName", () => {
-  it("is stable and formatted as 'Editor N'", () => {
-    const name = caretFallbackName(12345);
-    expect(name).toBe(caretFallbackName(12345));
-    expect(name).toMatch(/^Editor \d+$/);
-  });
-
-  it("differs for different clientIds (usually)", () => {
-    const names = new Set([1, 2, 3, 4, 5].map((id) => caretFallbackName(id * 7919)));
-    expect(names.size).toBeGreaterThan(1);
-  });
-});
-
-describe("resolveCaretUser", () => {
-  it("falls back to a stable 'Editor N' name when awareness has no user yet", () => {
-    const doc = new Y.Doc();
-    const awareness = new Awareness(doc);
-    try {
-      const user = resolveCaretUser(awareness);
-      expect(user.name).toBe(caretFallbackName(awareness.clientID));
-      expect(user.color).toBe(caretColorForClientId(awareness.clientID));
-    } finally {
-      awareness.destroy();
-      doc.destroy();
-    }
-  });
-
-  it("reuses an already-set real display name instead of the fallback", () => {
-    const doc = new Y.Doc();
-    const awareness = new Awareness(doc);
-    try {
-      awareness.setLocalStateField("user", { name: "Alice", color: "#123456" });
-      const user = resolveCaretUser(awareness);
-      expect(user.name).toBe("Alice");
-      // Color is always the hash — never trusts whatever was already there —
-      // so every peer agrees on the same color for this clientId.
-      expect(user.color).toBe(caretColorForClientId(awareness.clientID));
-    } finally {
-      awareness.destroy();
-      doc.destroy();
-    }
-  });
-
-  it("ignores a blank/whitespace-only existing name and falls back", () => {
-    const doc = new Y.Doc();
-    const awareness = new Awareness(doc);
-    try {
-      awareness.setLocalStateField("user", { name: "   ", color: "#123456" });
-      const user = resolveCaretUser(awareness);
-      expect(user.name).toBe(caretFallbackName(awareness.clientID));
-    } finally {
-      awareness.destroy();
-      doc.destroy();
-    }
+  it("renders a hostile name as text", () => {
+    const caret = caretRender({ name: "<img src=x onerror=alert(1)>", paletteSlot: 0 });
+    expect(caret.querySelector("img")).toBeNull();
   });
 });
 
 describe("caretSelectionRender", () => {
-  it("emits the collaboration-carets__selection class with only color set", () => {
-    const attrs = caretSelectionRender({ color: "#446a50" });
-    expect(attrs.class).toBe("collaboration-carets__selection");
-    expect(attrs.style).toBe("color: #446a50");
-    expect(attrs.nodeName).toBe("span");
+  it("tints with the face hue and sets no class or text color", () => {
+    const attrs = caretSelectionRender({ name: "Sam", paletteSlot: 1 });
+    expect(attrs).toEqual({
+      nodeName: "span",
+      style: `background-color: color-mix(in srgb, var(--dohc-hue-${ACTOR_HUES[1]}) 15%, transparent)`,
+    });
   });
 
-  it("degrades to a palette color instead of throwing when color is missing/malformed", () => {
-    expect(() => caretSelectionRender({})).not.toThrow();
-    const attrs = caretSelectionRender({ color: 42 });
-    expect(CARET_PALETTE.some((c) => attrs.style === `color: ${c}`)).toBe(true);
+  it("tints with the muted neutral without a slot", () => {
+    expect(caretSelectionRender({}).style).toContain("var(--dohc-muted) 15%");
   });
 });
