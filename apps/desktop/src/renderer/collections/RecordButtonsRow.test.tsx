@@ -201,6 +201,21 @@ describe("RecordButtonsRow", () => {
       }),
     );
     expect(onNotice).toHaveBeenCalledWith("No changes from Mark paid on Invoice 12");
+    const dialog = document.body.appendChild(document.createElement("div"));
+    dialog.setAttribute("aria-modal", "true");
+    fireEvent.click(button);
+    await waitFor(() => expect(bridge.pressAutomationButton).toHaveBeenCalledTimes(3));
+    await act(async () => undefined);
+    act(() =>
+      bridge.emitSettled({
+        workspaceId: "ws-1",
+        claimId: "atc_press",
+        outcome: "done",
+        error: null,
+      }),
+    );
+    expect(onNotice).toHaveBeenCalledWith("Ran Mark paid on Invoice 12");
+    dialog.remove();
   });
 
   it("asks before it runs an action dohc cannot undo, and runs it only on Run", async () => {

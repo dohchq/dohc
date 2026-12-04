@@ -10,6 +10,7 @@ import {
 import { createPortal } from "react-dom";
 import { Check, LoaderCircle, RefreshCw } from "lucide-react";
 import { IconButton, PrimaryButton, SecondaryButton } from "../ui/controls";
+import { hasBlockingModal } from "../modalFocus";
 import { windowFocused } from "../windowFocus";
 import {
   BUTTON_CHECKING,
@@ -90,7 +91,8 @@ export function RecordButton(props: {
           !!button.current?.isConnected &&
           onScreen.current &&
           document.visibilityState === "visible" &&
-          windowFocused();
+          windowFocused() &&
+          !hasBlockingModal();
         if (seen) setLanded(true);
         return seen;
       },

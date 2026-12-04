@@ -230,6 +230,17 @@ it("keeps access open when the people list cannot load, and Try again reads only
     ),
   );
   expect(onError).not.toHaveBeenCalled();
+  const save = screen.getByRole("button", { name: "Save access" }) as HTMLButtonElement;
+  await waitFor(() => expect(save.disabled).toBe(true));
+  fireEvent.change(screen.getByLabelText("Collection access person"), {
+    target: { value: "grant" },
+  });
+  fireEvent.click(screen.getByRole("checkbox", { name: /Read orders/ }));
+  expect(save.disabled).toBe(false);
+  api.listRelayShares.mockRejectedValueOnce(Error("Offline"));
+  fireEvent.click(screen.getByRole("button", { name: "Refresh" }));
+  await screen.findByTestId("collection-access-people-failed");
+  expect(save.disabled).toBe(true);
 });
 
 it("shows bound app names, drift statuses, reasons, and incomplete notice", async () => {

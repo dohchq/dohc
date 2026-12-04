@@ -147,9 +147,12 @@ function Permissions({
     load: () => bridge().listRelayShares(),
   });
   const recipients =
-    people.value?.granted.filter(
-      (row) => row.workspaceId === workspaceId && row.revokedAtMs === null && row.recipientUserId,
-    ) ?? [];
+    people.error !== null
+      ? []
+      : (people.value?.granted.filter(
+          (row) =>
+            row.workspaceId === workspaceId && row.revokedAtMs === null && row.recipientUserId,
+        ) ?? []);
   const [grantId, setGrantId] = useState("");
   const recipient = recipients.find((row) => row.grantId === grantId);
   const [selected, setSelected] = useState<string[]>([]);
