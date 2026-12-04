@@ -101,8 +101,7 @@ export interface TableFieldMark {
  * show yet. The host
  * gives the words: the table cannot know why a change waits or was refused.
  * `discard` gives the change up for good. Absent, the cell offers only Try again.
- * A `held` change is kept and lands later: the cell shows the stored value
- * beside the words, until the person dismisses them.
+ * A `held` change is kept and lands later: the cell shows the stored value beside the words until dismissed.
  */
 export type TableCellStatus = { value: CollectionValue } & (
   | { state: "pending" }
@@ -705,7 +704,7 @@ export function shownValue(
   };
 }
 
-/** Where an edit starts. A failed multi-select change replays onto the stored picks when this surface carries newer picks. */
+/** Where an edit starts. A multi-select edit replays onto the stored picks when this surface carries newer picks. */
 export function editStart(
   field: FieldDefinition,
   indexed: CollectionIndexedValue | undefined,
@@ -715,7 +714,6 @@ export function editStart(
 ): CollectionIndexedValue | undefined {
   const replayed =
     field.type === "multi-select" &&
-    status?.state === "unconfirmed" &&
     carried?.pending.some((change) => change.writeId > acknowledged);
   return shownValue(field.name, indexed, replayed ? undefined : status, true);
 }

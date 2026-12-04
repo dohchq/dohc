@@ -3,7 +3,13 @@ import { act, cleanup, fireEvent, render, screen, within } from "@testing-librar
 import { createPortal } from "react-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { CollectionRecord } from "@dohc/workspace-contracts";
-import { TableView, type CollectionCellChange, type TableViewProps } from "./TableView";
+import {
+  TableView,
+  type CollectionCellChange,
+  type TableCellStatus,
+  type TableCellStatuses,
+  type TableViewProps,
+} from "./TableView";
 import { indexedValue, makeQueryResult, makeRecord, makeSchema } from "../testSupport";
 
 // The virtualizer measures its scroll element through offsetWidth and
@@ -1288,6 +1294,46 @@ describe("pickers", () => {
     );
     open(0, TAGS);
     expect(chips()).toEqual(["gamma"]);
+  });
+
+  it("starts a tags edit from the index's picks with this table's newer ones on top while its change is pending", () => {
+    let status: TableCellStatus | undefined;
+    const listeners = new Set<() => void>();
+    const cellStatuses: TableCellStatuses = {
+      subscribe: (listener) => {
+        listeners.add(listener);
+        return () => void listeners.delete(listener);
+      },
+      get: (recordId, field) => (recordId === "rec-a" && field === "tags" ? status : undefined),
+    };
+    const { view, table, open, option, search, chips, press, onCellChange } = setup({
+      cellStatuses,
+    });
+    open(0, TAGS);
+    fireEvent.click(option("beta"));
+    fireEvent.pointerDown(document.body);
+    act(() => {
+      status = { state: "pending", value: ["alpha", "beta"] };
+      for (const listener of listeners) listener();
+    });
+
+    // Someone else picks gamma, and the index shows it before edit 1 lands.
+    view.rerender(
+      table({ records: [makeRecord("rec-a", [indexedValue("tags", ["alpha", "gamma"])])] }),
+    );
+    open(0, TAGS);
+    expect(chips()).toEqual(["alpha", "gamma", "beta"]);
+    fireEvent.keyDown(search(), { key: "Escape" });
+    press("Delete");
+    expect(onCellChange).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        value: [],
+        previousValues: [
+          ["alpha", "gamma"],
+          ["alpha", "gamma", "beta"],
+        ],
+      }),
+    );
   });
 
   it("creates a tags option immediately with pending picks, and starts the next edit from them", () => {

@@ -1675,6 +1675,35 @@ describe("createCollectionCellStatuses", () => {
       unsubscribe();
     }
   });
+
+  it("marks a change Try again can never take on its cell, beside the stored value, until dismissed", () => {
+    docMock.current = engineDocState({ opening: true });
+    const host = render(<CollectionFieldWriteHost />);
+    const cells = createCollectionCellStatuses("ws-1", "tasks", () => undefined);
+    const unsubscribe = cells.subscribe(() => {});
+    try {
+      const value = ["alpha", "gamma"];
+      enqueue({ ...CHANGE, field: "tags", value, previousValues: [["alpha"]] });
+      const doc = new Y.Doc();
+      doc.getMap("frontmatter").set("id", "rec-1");
+      doc.getMap("frontmatter").set("tags", ["alpha", "beta"]);
+      docMock.current = engineDocState({ available: true, doc });
+      host.rerender(<CollectionFieldWriteHost />);
+      const refused = cells.get("rec-1", "tags");
+      expect(refused).toMatchObject({
+        state: "refused",
+        value,
+        stored: true,
+        reason: collectionWriteFailures()[0]!.message,
+      });
+      act(() => (refused as { dismiss(): void }).dismiss());
+      expect(cells.get("rec-1", "tags")).toBeUndefined();
+      expect(collectionWriteFailures()).toHaveLength(1);
+    } finally {
+      unsubscribe();
+      host.unmount();
+    }
+  });
 });
 
 describe("abandonPendingCollectionFieldWrites", () => {

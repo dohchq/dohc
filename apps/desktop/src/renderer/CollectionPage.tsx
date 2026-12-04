@@ -385,7 +385,6 @@ export function CollectionPage({
     },
     [workspaceId],
   );
-  // What each cell's edits show until a read shows them landed.
   const cells = useMemo(
     () =>
       createCollectionCellStatuses(workspaceId, collectionPath, (record) =>
@@ -515,7 +514,6 @@ export function CollectionPage({
     showAutomations();
     onAutomationFocused();
   }, [automationFocus?.seq]);
-  // Until a read of the records works, the page has the schema's columns and no rows.
   const unread = state.collection === null;
   const panelReady = details !== null && !unread;
   const lastRecordFocusSeq = useRef(0);
@@ -1448,9 +1446,9 @@ export function CollectionPage({
     );
   }
 
-  // Only the schema's first load shows a placeholder: the columns draw from it and the rows follow. A refresh
-  // keeps the data on screen: unmounting the views would close open cell editors and flicker every view on
-  // every activity event.
+  // Only the first load shows a placeholder. A refresh keeps the current
+  // data on screen: unmounting the views would close open cell editors and
+  // flicker every view on every activity event.
   if (details === null) {
     return <PendingState layout="panel" label="Loading Collection…" />;
   }
@@ -1511,6 +1509,7 @@ export function CollectionPage({
     ) : null;
 
   const kind = activeView?.kind ?? "table";
+  const heldNote = kind === "table" ? undefined : cells.held();
   const boardReady = kind === "board" && activeView?.groupBy && state.groups !== null;
   // A calendar uses its date field, or the first one when that is gone, no longer a date, or was never named, so adding a date field shows it.
   const dateFields = schema.fields.filter((field) => field.type === "date");
@@ -1528,7 +1527,6 @@ export function CollectionPage({
   ).size;
   const more = state.nextCursor !== null;
   const count = `${loaded}${more ? "+" : ""} ${loaded === 1 && !more ? "record" : "records"}`;
-  // What the view shows in place of its rows until a read of them works.
   const unreadBody = unread ? (
     <QueryBody
       query={{
@@ -1882,6 +1880,13 @@ export function CollectionPage({
                 {writeError}
               </span>
             ) : null}
+          </>
+        ) : heldNote?.state === "held" ? (
+          <>
+            <span className="truncate text-[12px] text-muted">{heldNote.reason}</span>
+            <SecondaryButton size="compact" onClick={heldNote.dismiss}>
+              Dismiss
+            </SecondaryButton>
           </>
         ) : null
       }

@@ -3,7 +3,7 @@ import { frontmatterEditsRefused } from "@dohc/ydoc-projection/frontmatter";
 import { setFrontmatterValue } from "@dohc/ydoc-projection/frontmatter-map";
 import { PROPERTIES_READ_ONLY_REASON } from "../markdown/frontmatter";
 import type { CollectionCellChange } from "@dohc/collection-views";
-import type { TableCellStatus, TableCellStatuses } from "@dohc/collection-views/table";
+import type { TableCellStatus } from "@dohc/collection-views/table";
 import type { CollectionRecord, CollectionValue } from "@dohc/workspace-contracts";
 import { useEngineDoc } from "../collab/useEngineDoc";
 import { useReopenKey } from "../documentVersionKey";
@@ -442,14 +442,14 @@ type WriteTarget = Pick<
   "id" | "workspaceId" | "collectionPath" | "lineage" | "change"
 >;
 
-// A write that left the queue. Its value shows until a read that started after it landed shows its record. A held
-// write's receipt then shows until the person dismisses it.
+// A write that left the queue shows until a read that started after it shows its record; a held one's receipt then waits for Dismiss.
 type LandedWrite = WriteTarget & { landing: number; held: string | null; read: boolean };
 
 let queue: readonly CollectionFieldWrite[] = [];
 let failures: readonly CollectionWriteFailure[] = [];
 let landed: readonly LandedWrite[] = [];
 let landings = 0;
+const dismissedFailures = new Set<number>();
 let nextWriteId = 0;
 let appliedWrite: { id: number; durableMessage: string | null; stalled: boolean } | null = null;
 const statuses = new Map<string, CollectionWriteStatus>();
@@ -788,8 +788,7 @@ function completeCollectionFieldWritePreparation(id: number): void {
 
 // The host's settle callbacks carry the head's id so a late or repeated
 // callback from an unmounting writer cannot pop a write it does not own.
-// `held` is the receipt of a write the engine holds durably and retries: it
-// completes, since retaining it would offer a retry of a write not lost.
+// `held` is the receipt of a write the engine keeps and retries, which completes, since nothing is lost.
 function completeCollectionFieldWrite(id: number, held: string | null = null): void {
   const head = queue[0];
   if (head?.id !== id) return;
@@ -827,11 +826,8 @@ function failCollectionFieldWrite(id: number, message: string | null, recoveryOn
   notify();
 }
 
-/** What a retained failure says now, and whether Try again takes it. */
-function failureNow(failure: CollectionWriteFailure): {
-  message: string;
-  retry: "ready" | "paused" | "refused" | "never";
-} {
+type FailureRetry = "ready" | "paused" | "refused" | "never";
+function failureNow(failure: CollectionWriteFailure): { message: string; retry: FailureRetry } {
   const refusal = accessRefusals.get(failure.workspaceId);
   return failure.lineage !== collectionWriteLineage(failure.workspaceId)
     ? { message: STALE_LINEAGE_MESSAGE, retry: "never" }
@@ -850,7 +846,6 @@ function failureNow(failure: CollectionWriteFailure): {
 /** Replays a retained failure with its original value: back onto the queue. */
 export function retryCollectionFieldWrite(id: number): void {
   const failure = failures.find((entry) => entry.id === id);
-  // A paused or refused workspace keeps the failure until Try again can take it.
   if (!failure || failureNow(failure).retry !== "ready") return;
   failures = failures.filter((entry) => entry.id !== id);
   enqueueCollectionFieldWrite(
@@ -1010,7 +1005,6 @@ export function remapCollectionFieldWritePaths(
       ? []
       : [remap(entry)],
   );
-  // A Collection's status outlives its writes.
   const movedStatuses: Array<[string, CollectionWriteStatus]> = [];
   for (const [key, status] of statuses) {
     const [statusWorkspaceId, collectionPath] = JSON.parse(key) as [string, string];
@@ -1144,7 +1138,6 @@ export function useCollectionWriteStatus(
     subscribe,
     () => accessRefusals.get(workspaceId) ?? null,
   );
-  // Access explains only a failure a retry could take.
   const hasRetryableFailure = useSyncExternalStore(subscribe, () => {
     const error = statuses.get(keyFor(workspaceId, collectionPath))?.error ?? null;
     return (
@@ -1168,17 +1161,12 @@ export function collectionFieldWriteLandings(): number {
   return landings;
 }
 
-/**
- * One Collection's cells as its edits stand, for a page's table and record panel: a queued
- * change, a failure Try again can take, and a landed change until a read that started after it
- * shows its record. `readFrom` gives the landings a record's read started at; the page passes
- * each read's records to `read`. `version` changes with any cell.
- */
+/** One Collection's cells as its edits stand. `readFrom` gives the landings a record's read started at; `read` takes each read's records. */
 export function createCollectionCellStatuses(
   workspaceId: string,
   collectionPath: string,
   readFrom: (record: CollectionRecord) => number | undefined,
-): TableCellStatuses & { version(): number; read(records: readonly CollectionRecord[]): void } {
+) {
   const listeners = new Set<() => void>();
   let shown = new Map<string, { status: TableCellStatus; signature: string }>();
   let version = 0;
@@ -1211,7 +1199,7 @@ export function createCollectionCellStatuses(
     }
     for (const failure of failures.filter(ours)) {
       const now = failureNow(failure);
-      if (failure.newRecord || now.retry === "never") continue;
+      if (failure.newRecord || failure.superseded || dismissedFailures.has(failure.id)) continue;
       const value = failure.change.value;
       put(failure, `${now.retry} ${failure.id} ${now.message}`, () =>
         now.retry === "ready"
@@ -1221,11 +1209,22 @@ export function createCollectionCellStatuses(
               reason: now.message,
               retry: () => retryCollectionFieldWrite(failure.id),
             }
-          : {
-              state: "waiting",
-              value,
-              reason: now.retry === "paused" ? EDITS_PAUSED_MESSAGE : now.message,
-            },
+          : now.retry === "never"
+            ? {
+                state: "refused",
+                value,
+                reason: now.message,
+                stored: true,
+                dismiss: () => {
+                  dismissedFailures.add(failure.id);
+                  notify();
+                },
+              }
+            : {
+                state: "waiting",
+                value,
+                reason: now.retry === "paused" ? EDITS_PAUSED_MESSAGE : now.message,
+              },
       );
     }
     const waiting = statuses.get(keyFor(workspaceId, collectionPath))?.waiting ?? null;
@@ -1243,7 +1242,7 @@ export function createCollectionCellStatuses(
   };
   update();
   return {
-    subscribe(listener) {
+    subscribe(listener: () => void) {
       if (listeners.size === 0) {
         unsubscribe = subscribe(update);
         update();
@@ -1254,9 +1253,10 @@ export function createCollectionCellStatuses(
         if (listeners.size === 0) unsubscribe();
       };
     },
-    get: (recordId, field) => shown.get(JSON.stringify([recordId, field]))?.status,
+    get: (recordId: string, field: string) => shown.get(JSON.stringify([recordId, field]))?.status,
     version: () => version,
-    read(records) {
+    held: () => [...shown.values()].find(({ status }) => status.state === "held")?.status,
+    read(records: readonly CollectionRecord[]) {
       const shows = (entry: LandedWrite) =>
         !entry.read &&
         ours(entry) &&
@@ -1280,6 +1280,7 @@ export function resetCollectionFieldWritesForTests(): void {
   failures = [];
   landed = [];
   landings = 0;
+  dismissedFailures.clear();
   statuses.clear();
   pausedWorkspaces.clear();
   accessRefusals.clear();

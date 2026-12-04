@@ -1786,6 +1786,62 @@ describe("cell write queue", () => {
     expect((screen.getByRole("checkbox") as HTMLInputElement).checked).toBe(true);
     expect(document.querySelector('[data-cell-status="pending"]')).not.toBeNull();
   });
+
+  it("shows a held change's receipt on its cell, and on the header of a view that draws no cells", async () => {
+    const doc = new Y.Doc();
+    doc.getMap("frontmatter").set("id", "rec-1");
+    docMock.current = engineDocState({ available: true, doc });
+    const withDone = (done: boolean): CollectionRecord => {
+      const base = selectRecord();
+      const value = { field: "done", value: done, validation: { status: "valid" as const } };
+      return { ...base, values: [...base.values, { ...value, resolvedRelations: [] }] };
+    };
+    const schema: CollectionSchema = {
+      ...SELECT_SCHEMA,
+      fields: [...SELECT_SCHEMA.fields, { name: "done", type: "checkbox" }],
+      views: [
+        {
+          name: "Table",
+          kind: "table",
+          groupBy: null,
+          sort: [],
+          visibleFields: null,
+          dateField: null,
+        },
+        ...BOARD_SCHEMA.views,
+      ],
+    };
+    const bridge = makeBridge([withDone(false)], schema);
+    const page = renderPage(bridge);
+    await screen.findByText("Plan");
+    bridge.queryCollectionRecords.mockResolvedValue({
+      collection: { path: "tasks", objectId: "object-test", status: "valid", reasons: [] },
+      records: [withDone(true)],
+      groups: [{ value: "Todo", records: [withDone(true)] }],
+      nextCursor: null,
+    });
+    fireEvent.click(screen.getByRole("checkbox"));
+    docMock.current = engineDocState({ available: true, doc, saveState: { kind: "saving" } });
+    page.rerender(pageWithHost());
+    docMock.current = engineDocState({
+      available: true,
+      doc,
+      saveState: { kind: "saved-to-host" },
+    });
+    page.rerender(pageWithHost());
+    const receipt = "The host has this change. This device's file may still be updating.";
+    await waitFor(() =>
+      expect(document.querySelector('[data-cell-status="held"]')?.textContent).toBe(receipt),
+    );
+    const grid = screen.getByRole("grid");
+    expect(screen.getAllByText(receipt).every((node) => grid.contains(node))).toBe(true);
+
+    page.rerender(pageWithHost(undefined, undefined, { activeViewName: "Board" }));
+    await waitFor(() => expect(screen.queryByRole("grid")).toBeNull());
+    expect(screen.getByText(receipt)).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Dismiss" }));
+    expect(screen.queryByText(receipt)).toBeNull();
+  });
 });
 
 const BOARD_SCHEMA: CollectionSchema = {
