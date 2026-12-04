@@ -202,6 +202,22 @@ describe("what the host allows and has not confirmed", () => {
     expect(screen.queryByRole("note")).toBeNull();
   });
 
+  it("opens a picker on the picks a failed change made elsewhere shows", () => {
+    const { store } = statusStore({
+      "rec-a:tags": {
+        state: "unconfirmed",
+        value: ["alpha", "beta"],
+        reason: "dohc could not confirm this change.",
+        retry: vi.fn(),
+      },
+    });
+    const { cell } = setup({ cellStatuses: store });
+    fireEvent.click(cell(0, 3));
+    expect(
+      screen.queryAllByRole("button", { name: /^Remove / }).map((chip) => chip.ariaLabel),
+    ).toEqual(["Remove alpha", "Remove beta"]);
+  });
+
   it("shows the stored value beside a held change's words, edits from it, and Dismiss clears the words without opening the editor", () => {
     const dismiss = vi.fn();
     const reason = "The host has this change. This device's file may still be updating.";

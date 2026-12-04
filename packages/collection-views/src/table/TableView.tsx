@@ -37,7 +37,11 @@ import { deriveColumns } from "../columns";
 import { recordLabel } from "../recordLabel";
 import type { CollectionQueryExecutor } from "../store";
 import { Tooltip, useTooltip } from "../tooltip";
-import { replayedSelection, useCarriedSelections } from "../useAcknowledgedSelection";
+import {
+  replayedSelection,
+  useCarriedSelections,
+  type CarriedSelection,
+} from "../useAcknowledgedSelection";
 import { FieldTypeIcon } from "../values";
 import {
   asText,
@@ -701,13 +705,18 @@ export function shownValue(
   };
 }
 
-/** Where an edit of a cell starts. A failed multi-select change replays onto the stored picks, so picks made since stay. */
+/** Where an edit starts. A failed multi-select change replays onto the stored picks when this surface carries newer picks. */
 export function editStart(
   field: FieldDefinition,
   indexed: CollectionIndexedValue | undefined,
   status: TableCellStatus | undefined,
+  carried: CarriedSelection | undefined,
+  acknowledged: number,
 ): CollectionIndexedValue | undefined {
-  const replayed = field.type === "multi-select" && status?.state === "unconfirmed";
+  const replayed =
+    field.type === "multi-select" &&
+    status?.state === "unconfirmed" &&
+    carried?.pending.some((change) => change.writeId > acknowledged);
   return shownValue(field.name, indexed, replayed ? undefined : status, true);
 }
 
@@ -1732,11 +1741,15 @@ export function TableView({
       return;
     }
     const cell = { recordId: record.id, recordPath: record.path, field: field.name };
+    const carried = carriedSelection(cell);
+    const acknowledged = acknowledgedWriteId?.(record, field.name) ?? 0;
     const value =
       editStart(
         field,
         record.values.find((entry) => entry.field === field.name),
         statuses.get(record.id, field.name),
+        carried,
+        acknowledged,
       )?.value ?? null;
     if (field.type === "checkbox" && (key === "Enter" || key === " ")) {
       event.preventDefault();
@@ -1769,8 +1782,6 @@ export function TableView({
       if (field.type === "multi-select") {
         // Clear what the picker would show, saved picks the index lacks
         // included, and carry the clear so the next edit starts from it.
-        const carried = carriedSelection({ recordId: record.id, field: field.name });
-        const acknowledged = acknowledgedWriteId?.(record, field.name) ?? 0;
         const pending = carried.pending.filter((change) => change.writeId > acknowledged);
         const observed =
           value === null ? [] : Array.isArray(value) ? value.map(asText) : [asText(value)];
@@ -1957,14 +1968,6 @@ export function TableView({
             </div>
           ) : null}
         </div>
-        {records.length === 0 && !hasDraft ? (
-          <div
-            className="py-4 pr-2 text-sm text-muted"
-            style={{ paddingLeft: (openColumn ? OPEN_COLUMN_WIDTH : 0) + 8 }}
-          >
-            {emptyText ?? "No records in this Collection yet."}
-          </div>
-        ) : null}
         {records.length > 0 || hasDraft ? (
           <div className="relative">
             {records.length > 0 ? (
@@ -2330,6 +2333,8 @@ export function TableView({
                             editingField,
                             editingValue,
                             statuses.get(editing.recordId, editing.field),
+                            carriedSelection(editing),
+                            acknowledgedWriteId?.(editingRow.original, editingField.name) ?? 0,
                           )}
                           emit={(value, previousValues) =>
                             onCellChange({
@@ -2488,6 +2493,14 @@ export function TableView({
           </div>
         ) : null}
       </div>
+      {records.length === 0 && !hasDraft ? (
+        <div
+          className="sticky left-0 -mt-2 pb-4 pr-2 text-sm text-muted"
+          style={{ paddingLeft: (openColumn ? OPEN_COLUMN_WIDTH : 0) + 8 }}
+        >
+          {emptyText ?? "No records in this Collection yet."}
+        </div>
+      ) : null}
     </div>
   );
   return (

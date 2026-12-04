@@ -1448,10 +1448,9 @@ export function CollectionPage({
     );
   }
 
-  // Only the schema's first load shows a placeholder: the columns draw from it
-  // and the rows follow. A refresh keeps the current data on screen:
-  // unmounting the views would close open cell editors and flicker every view
-  // on every activity event.
+  // Only the schema's first load shows a placeholder: the columns draw from it and the rows follow. A refresh
+  // keeps the data on screen: unmounting the views would close open cell editors and flicker every view on
+  // every activity event.
   if (details === null) {
     return <PendingState layout="panel" label="Loading Collection…" />;
   }

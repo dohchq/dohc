@@ -352,12 +352,12 @@ export function CollectionRecordFieldWrite({
         }
         return;
       case "saved-to-host":
-        onDurabilityConfirmed?.(HOST_HAS_CHANGE_MESSAGE);
-        onHeldDurably(HOST_HAS_CHANGE_MESSAGE);
+        onHeldDurably("The host has this change. This device's file may still be updating.");
         return;
       case "pending-share":
-        onDurabilityConfirmed?.(SHARE_PENDING_MESSAGE);
-        onHeldDurably(SHARE_PENDING_MESSAGE);
+        onHeldDurably(
+          "This change is kept on this device. The shared file updates when the delivery completes.",
+        );
         return;
       case "error":
       case "changed-on-disk":
@@ -502,10 +502,6 @@ const LOSSY_RECORD_MESSAGE =
 const COPY_UNSAVED_RECORD = "Copy what you typed before discarding it.";
 const CHANGED_SELECTION_MESSAGE =
   "This selection changed since your edit. Copy your unsaved value before discarding it.";
-const HOST_HAS_CHANGE_MESSAGE =
-  "The host has this change. This device's file may still be updating.";
-const SHARE_PENDING_MESSAGE =
-  "This change is kept on this device. The shared file updates when the delivery completes.";
 export const EDITS_PAUSED_MESSAGE = "Editing is paused while dohc changes files in this workspace.";
 
 function sameCollectionValue(left: unknown, right: CollectionValue): boolean {

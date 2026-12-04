@@ -367,7 +367,13 @@ function PropertyRow(props: RowProps) {
                 subscribeToDiscardedWrites={props.subscribeToDiscardedWrites}
                 carried={props.carried}
                 // The edit starts from what was typed, so a refused value is not typed twice.
-                indexed={editStart(field, stored, status)}
+                indexed={editStart(
+                  field,
+                  stored,
+                  status,
+                  props.carried,
+                  props.acknowledgedWriteId?.(record, field.name) ?? 0,
+                )}
                 emit={(value, previousValues) =>
                   onCellChange({
                     ...cell,
