@@ -24,7 +24,7 @@ function sequenceDoc(seed: Uint8Array): Y.Doc {
 }
 
 function note(markdown: string): Y.Doc {
-  return sequenceDoc(Y.encodeStateAsUpdate(markdownToYDoc(markdown, { bodySequence: true })));
+  return sequenceDoc(Y.encodeStateAsUpdate(markdownToYDoc(markdown)));
 }
 
 function withPeer(doc: Y.Doc): Y.Doc {

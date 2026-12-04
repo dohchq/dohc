@@ -78,6 +78,7 @@ export interface EngineYDocTransport {
     versionId?: string;
     artifactAssets?: readonly ArtifactAssetDescriptor[];
     lineageGeneration?: number;
+    keptEditsPath?: string;
     notInVersion?: boolean;
     // Main could no longer resolve the live file at the path the renderer read.
     documentUnavailable?: boolean;
@@ -276,6 +277,7 @@ export interface EngineYDocBinding {
   // document read-only and offers a fresh open after the interval ends.
   readonly removalInProgress: EngineRemovalInProgress | null;
   readonly artifactAssets: readonly ArtifactAssetDescriptor[];
+  readonly keptEditsPath: string | null;
   readArtifactAsset(descriptor: ArtifactAssetDescriptor): Promise<{
     descriptor: ArtifactAssetDescriptor;
     bytes: Uint8Array;
@@ -343,6 +345,7 @@ export async function bindEngineYDoc(
       artifactAssetsInvalid: opened.artifactAssetsInvalid === true,
       removalInProgress: opened.removalInProgress ?? null,
       artifactAssets: [],
+      keptEditsPath: null,
       lastSave: null,
       pairedInstalls: 0,
       onHeadChanged() {
@@ -788,6 +791,7 @@ export async function bindEngineYDoc(
     get artifactAssets() {
       return artifactAssets;
     },
+    keptEditsPath: opened.keptEditsPath ?? null,
     readArtifactAsset(descriptor) {
       if (!transport.readArtifactAsset) {
         return Promise.reject(new Error("This document transport cannot load artifact assets."));

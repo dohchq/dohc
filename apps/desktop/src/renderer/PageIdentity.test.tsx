@@ -957,7 +957,7 @@ describe("PageIdentity", () => {
       });
 
       it("follows a format-2 note's first block, and renders only when the answer changes", () => {
-        const doc = markdownToYDoc("# Plan\n\nBody\n", { bodySequence: true });
+        const doc = markdownToYDoc("# Plan\n\nBody\n");
         const sequence = doc.getText("sequence");
         const heading = sequence.toDelta()[0].insert as Y.XmlElement;
         let renders = 0;

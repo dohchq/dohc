@@ -593,6 +593,14 @@ export const FileInspector = memo(function FileInspector(props: FileInspectorPro
     if (engine.documentUnavailable || engine.readOnlyWhileEditing) retryEngineOpen();
   }
   useEffect(() => setBound(engine.available), [engine.available]);
+  const keptEditsPath = engine.keptEditsPath;
+  const onButtonNotice = props.onButtonNotice;
+  useEffect(() => {
+    if (keptEditsPath)
+      onButtonNotice?.(
+        `dohc opened this note again from its file. Edits the file didn't have are in ${keptEditsPath}.`,
+      );
+  }, [keptEditsPath]);
   const boundSource = engine.doc?.getMap("meta").get("dohcMarkdownSourceSha256");
   const editingAnyway =
     consented &&

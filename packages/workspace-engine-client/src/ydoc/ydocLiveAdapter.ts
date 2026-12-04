@@ -411,6 +411,7 @@ export class YdocAdapterSession {
   // Whether that resumed state holds updates the workspace file may not: a
   // crash between an edit and its settle, or a remote update drained at open.
   unsettled = false;
+  keptEditsPath: string | null = null;
   newNoteSchemaVersion: 1 | 2 = 1;
   lineageClaimId: string | null;
   // Whether this device claimed the lineage from its own unclaimed history,
@@ -1644,6 +1645,7 @@ export class YdocLiveAdapter {
     session.headSha256 = result.headSha256;
     session.lineage = result.lineage;
     session.unsettled = result.unsettled;
+    session.keptEditsPath = result.keptEditsPath ?? null;
     session.newNoteSchemaVersion = result.seedSchemaVersion ?? 1;
     // `lineage` (durable CRDT state) is not `head` (a snapshot in this
     // version). An ordinary first open of a captured file is lineage-absent

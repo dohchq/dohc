@@ -23,7 +23,7 @@ it("projects deletion snapshots and unrefined recovery copies to the witnessed f
 });
 
 it("keeps a format-2 note's text in the readable half, and the whole note in the encoded half", async () => {
-  const doc = markdownToYDoc("# Plan\n\nPack **bags**\n\n- one\n", { bodySequence: true });
+  const doc = markdownToYDoc("# Plan\n\nPack **bags**\n\n- one\n");
   const unrefined = durableMarkdownFromSnapshot(doc, Y.encodeStateAsUpdate(doc));
   expect(unrefined.slice(0, unrefined.indexOf("\n\n<!--"))).toBe("Plan\n\nPack bags\n\none");
   expect(await restoreRecoveryDraftText(unrefined)).toBe(yDocToMarkdown(doc));

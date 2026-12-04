@@ -1437,7 +1437,7 @@ describe("desktop CLI workspace context", () => {
   }
 
   it("reads a note whose body is one sequence", async () => {
-    const note = markdownToYDoc(PLAN, { bodySequence: true });
+    const note = markdownToYDoc(PLAN);
     const { root, context } = await sequenceContext("dohc-cli-sequence-read-", note);
     try {
       expect(await context.documents!.read("plan.md")).toEqual({
@@ -1451,7 +1451,7 @@ describe("desktop CLI workspace context", () => {
   });
 
   it("edits a note whose body is one sequence", async () => {
-    const note = markdownToYDoc(PLAN, { bodySequence: true });
+    const note = markdownToYDoc(PLAN);
     const { root, f, context } = await sequenceContext("dohc-cli-sequence-edit-", note);
     try {
       await context.documents!.edit({

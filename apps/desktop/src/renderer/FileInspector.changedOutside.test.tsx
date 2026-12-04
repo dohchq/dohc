@@ -84,6 +84,7 @@ function engineState(
     liveHostUnavailable: false,
     engineMayHoldDocument: false,
     artifactAssetsInvalid: false,
+    keptEditsPath: null,
     deletedWhileEditing: false,
     goneCause: null,
     deletedDraftId: null,
@@ -207,7 +208,7 @@ describe("FileInspector when an open note changed outside dohc", () => {
   });
 
   const formatOne = (text: string) => markdownToYDoc(text);
-  const formatTwo = (text: string) => markdownToYDoc(text, { bodySequence: true });
+  const formatTwo = (text: string) => markdownToYDoc(text);
   it.each([
     [
       "asks before reloading a format-1 note again when its reload came back the same",

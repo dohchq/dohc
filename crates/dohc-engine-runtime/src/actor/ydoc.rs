@@ -74,6 +74,9 @@ pub struct YdocOpenState {
     pub seed_client_id: Option<u32>,
     /// The schema version the seed of `seed_content` is written in.
     pub seed_schema_version: u8,
+    /// Where this open kept edits an old-format note held but its file never
+    /// received, before the note opened again from that file.
+    pub kept_edits_path: Option<String>,
     pub artifact_assets: Vec<ArtifactAssetDescriptor>,
     pub seed_materialization_jobs: Vec<String>,
     /// Record facts the open's deferred drain committed, in drain order. The
@@ -2402,11 +2405,20 @@ pub(super) fn ydoc_open_state_on_store(
     // stay side-effect-free — a second opener's probe running this clear
     // while the first session still holds the lease would delete the live
     // session's unmaterialized CRDT state out from under it.
+    let mut kept_edits_path = None;
     if drain_deferred
         && expected_key_matches
         && (retired_artifact(store, &key, head.is_none())?
             || local_format_one(store, &key, head.is_some())?)
     {
+        let unsaved = match head.as_ref() {
+            Some(snapshot) if !ydoc_file_holds_head(store, &key, Some(snapshot))? => {
+                dohc_engine_collab::load_persisted(store, &key)?
+                    .and_then(|persisted| persisted.doc.project(ContentKind::Richdoc).ok())
+                    .map(|projection| (snapshot.path.clone(), projection.content))
+            }
+            _ => None,
+        };
         // Invalidate before the reset. A committed crash returns before the
         // actor can run any post-transaction hook.
         doc_cache.remove(&key);
@@ -2415,6 +2427,13 @@ pub(super) fn ydoc_open_state_on_store(
                 dohc_engine_collab::set_aside_unclaimed_lineage_in_tx(tx, &key, now_ms)
                     .map_err(StorageError::persist_public)?;
             }
+            let kept = match &unsaved {
+                Some((path, markdown)) => dohc_engine_sync::keep_rebuilt_note_edits_in_tx(
+                    tx, &key, path, markdown, now_ms,
+                )
+                .map_err(StorageError::persist_public)?,
+                None => None,
+            };
             dohc_engine_collab::author_coverage::reset_in(tx, &key, false)
                 .map_err(StorageError::persist_public)?;
             tx.execute(
@@ -2432,10 +2451,11 @@ pub(super) fn ydoc_open_state_on_store(
                 params![key.workspace_id, key.version_id, key.object_id, now_ms],
             )
             .map_err(StorageError::persist_public)?;
-            Ok::<_, StorageError>(())
+            Ok::<_, StorageError>(kept)
         })?;
-        if matches!(cleared, TxnOutcome::Crashed { .. }) {
-            return Err(RuntimeError::OperationCrashed);
+        match cleared {
+            TxnOutcome::Crashed { .. } => return Err(RuntimeError::OperationCrashed),
+            TxnOutcome::Committed(kept) => kept_edits_path = kept,
         }
     }
     // Re-converge before loading state: an envelope acked-but-deferred while
@@ -2681,6 +2701,7 @@ pub(super) fn ydoc_open_state_on_store(
         seed_content: seed_client_id.and(head).map(|snapshot| snapshot.text),
         seed_client_id,
         seed_schema_version,
+        kept_edits_path,
         artifact_assets,
         seed_materialization_jobs,
         record_facts,
@@ -6717,11 +6738,9 @@ mod format_one_rebuild_tests {
         .unwrap()
     }
 
-    #[test]
-    fn a_local_format_one_note_reopens_as_a_format_two_seed_of_its_file() {
-        let scratch = ScratchDir::new().unwrap();
+    fn format_one_note(scratch: &ScratchDir) -> (EngineStore, DocKey) {
         let mut store =
-            EngineStore::open(&dohc_engine_testkit::engine_db_path(&scratch).unwrap(), 1).unwrap();
+            EngineStore::open(&dohc_engine_testkit::engine_db_path(scratch).unwrap(), 1).unwrap();
         ensure_mutation_version_on_store(&mut store, "workspace", "main", 1, &NoFaults).unwrap();
         VersionedTextStore::new(&mut store)
             .write_text(
@@ -6770,23 +6789,76 @@ mod format_one_rebuild_tests {
             .unwrap()
             .unwrap();
         assert_eq!(held.doc.note_schema_version(), 1);
+        (store, key)
+    }
+
+    fn count(store: &EngineStore, sql: &str) -> i64 {
+        store
+            .read_with(|conn| conn.query_row(sql, [], |row| row.get::<_, i64>(0)))
+            .unwrap()
+    }
+
+    #[test]
+    fn a_local_format_one_note_reopens_as_a_format_two_seed_of_its_file() {
+        let scratch = ScratchDir::new().unwrap();
+        let (mut store, _) = format_one_note(&scratch);
 
         let opened = open(&mut store, &mut WriterDocCache::new());
+        assert!(opened.kept_edits_path.is_none());
         assert!(!opened.lineage_existing);
         assert_eq!(opened.seed_content.as_deref(), Some(TEXT));
         assert_eq!(opened.seed_schema_version, 2);
-        let count = |sql: &str| {
-            store
-                .read_with(|conn| conn.query_row(sql, [], |row| row.get::<_, i64>(0)))
-                .unwrap()
-        };
         assert_eq!(
-            count("SELECT COUNT(*) FROM ydoc_updates WHERE object_id='plan'"),
+            count(
+                &store,
+                "SELECT COUNT(*) FROM ydoc_updates WHERE object_id='plan'"
+            ),
             0
         );
         assert_eq!(
             count(
+                &store,
                 "SELECT COUNT(*) FROM ydoc_inactive_lineages l JOIN binary_blobs b                  ON b.sha256=l.full_state_blob_sha256 WHERE l.object_id='plan'"
+            ),
+            1
+        );
+    }
+
+    #[test]
+    fn a_format_one_note_keeps_edits_its_file_never_got_when_it_reopens() {
+        let scratch = ScratchDir::new().unwrap();
+        let (mut store, key) = format_one_note(&scratch);
+        let held = dohc_engine_collab::load_persisted(&store, &key)
+            .unwrap()
+            .unwrap();
+        dohc_engine_collab::record_local_update(
+            &mut store,
+            &mut WriterDocCache::new(),
+            &key,
+            &held.doc.richdoc_append_paragraph("Buy a stove."),
+            LocalAppend::default(),
+            &NoFaults,
+            3,
+            |_, _, _| Ok(()),
+        )
+        .unwrap();
+
+        let opened = open(&mut store, &mut WriterDocCache::new());
+        assert_eq!(opened.seed_content.as_deref(), Some(TEXT));
+        assert_eq!(opened.seed_schema_version, 2);
+        let kept = opened.kept_edits_path.expect("a recovery copy");
+        assert_ne!(kept, "plan.md");
+        let text = VersionedTextStore::new(&mut store)
+            .read_text("workspace", "main", &kept)
+            .unwrap()
+            .expect("the recovery copy's text")
+            .text;
+        assert!(text.contains("Pack the tent."), "{text}");
+        assert!(text.contains("Buy a stove."), "{text}");
+        assert_eq!(
+            count(
+                &store,
+                "SELECT COUNT(*) FROM moments WHERE metadata_summary LIKE 'Kept unsaved edits from %'"
             ),
             1
         );

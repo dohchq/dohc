@@ -238,6 +238,9 @@ const OpenResultSchema = mutableStruct({
   // Set instead of seedContent for a seed past the in-band cap: the digest
   // the client reads it by through versionedText.readBlob.
   seedBlobSha256: Schema.optionalKey(Schema.String),
+  // Where the open kept edits an old-format note's file never received,
+  // before the note opened again from that file.
+  keptEditsPath: Schema.optionalKey(Schema.String),
   lineageClaimId: Schema.NullOr(Schema.String),
   // Whether this device claimed the lineage from its own unclaimed history.
   lineageOriginatedHere: Schema.Boolean,

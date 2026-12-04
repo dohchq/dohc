@@ -382,6 +382,9 @@ struct YdocOpenResult {
     /// digest the client reads the seed by through `versionedText.readBlob`.
     #[serde(skip_serializing_if = "Option::is_none")]
     seed_blob_sha256: Option<String>,
+    /// Where the open kept edits an old-format note's file never received.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    kept_edits_path: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     artifact_assets: Option<Vec<ArtifactAssetDescriptorResult>>,
 }
@@ -1804,6 +1807,7 @@ impl EngineService {
             seed_client_id: state.seed_client_id,
             seed_schema_version,
             seed_blob_sha256,
+            kept_edits_path: state.kept_edits_path.clone(),
             artifact_assets: (!state.artifact_assets.is_empty()).then(|| {
                 state
                     .artifact_assets

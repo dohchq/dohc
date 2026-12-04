@@ -1011,6 +1011,7 @@ class EngineYDocSessionIpc implements LiveDocumentSessions {
         ...(owned.provider.versionId ? { versionId: owned.provider.versionId } : {}),
         artifactAssets: owned.provider.artifactAssets ?? [],
         lineageGeneration: opened.lineageGeneration,
+        ...(owned.provider.keptEditsPath ? { keptEditsPath: owned.provider.keptEditsPath } : {}),
       });
     }
     if (opened.kind === "cancelled") {

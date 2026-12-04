@@ -9357,6 +9357,7 @@ export const OpenEngineYDocSessionResult = z.object({
   versionId: z.string().min(1).optional(),
   artifactAssets: z.array(ARTIFACT_ASSET_DESCRIPTOR).optional(),
   lineageGeneration: z.number().int().positive().optional(),
+  keptEditsPath: z.string().min(1).optional(),
   // The path is not in the version the workspace is on — a version switch
   // removed it while this open was queued behind that switch.
   // This reason must not downgrade to the writable plain editor, because that

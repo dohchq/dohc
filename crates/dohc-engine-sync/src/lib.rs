@@ -175,7 +175,8 @@ pub use ydoc_origination::{
 pub use ydoc_recovery::{
     CopyPublication, CopyPublicationState, CopyResolutionOutcome, KeepRetainedVersion,
     KeptRetainedVersion, RELEASED_COPY_MOMENT_PREFIX, RedundantRecovery,
-    YdocRecoveryMaterialization, keep_retained_version, repair_conflicted_ydoc_recoveries,
+    YdocRecoveryMaterialization, keep_rebuilt_note_edits_in_tx, keep_retained_version,
+    repair_conflicted_ydoc_recoveries,
 };
 
 pub use dohc_engine_collab::WriterDocCache;

@@ -105,6 +105,7 @@ export type UseEngineDoc = {
   // The canonical drawing's image records conflict with authoritative
   // storage. Retrying cannot repair this state.
   artifactAssetsInvalid: boolean;
+  keptEditsPath: string | null;
   // Main confirmed that this document left its path while the live session
   // was bound: the file was deleted, or another file now holds the path
   // (`goneCause`). The current document is retained for recovery only.
@@ -397,6 +398,7 @@ export function useEngineDoc(input: EngineDocInput): UseEngineDoc {
     openRefusal: outcome?.kind === "capture-held" ? captureHeldLiveMessage(input.path) : undefined,
     openRefusalDetail: outcome?.kind === "engine-refused-open" ? outcome.detail : undefined,
     artifactAssetsInvalid,
+    keptEditsPath: outcome?.kind === "bound" ? outcome.keptEditsPath : null,
     deletedWhileEditing,
     goneCause,
     deletedDraftId,

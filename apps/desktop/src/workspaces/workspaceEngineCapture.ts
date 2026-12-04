@@ -4223,6 +4223,9 @@ export function createWorkspaceEngineCapture(
       get headSha256() {
         return current?.headSha256;
       },
+      get keptEditsPath() {
+        return current?.keptEditsPath;
+      },
       get ownerBound() {
         return current?.ownerBound;
       },
@@ -7261,6 +7264,7 @@ export function createWorkspaceEngineCapture(
         get headSha256() {
           return session.headSha256;
         },
+        keptEditsPath: session.keptEditsPath,
         get ownerBound() {
           return session.ownerBound;
         },

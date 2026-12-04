@@ -143,6 +143,7 @@ type EngineDocOpenOutcome =
       objectId: string | null;
       versionId: string | null;
       artifactAssets: readonly ArtifactAssetDescriptor[];
+      keptEditsPath: string | null;
       readArtifactAsset: EngineYDocBinding["readArtifactAsset"];
       flushPendingLocalUpdates: EngineYDocBinding["flushPendingLocalUpdates"];
     }
@@ -207,6 +208,7 @@ function makeTransport(
         ...(result.objectId ? { objectId: result.objectId } : {}),
         ...(result.versionId ? { versionId: result.versionId } : {}),
         ...(result.artifactAssets ? { artifactAssets: result.artifactAssets } : {}),
+        ...(result.keptEditsPath ? { keptEditsPath: result.keptEditsPath } : {}),
         ...(result.available && result.lineageGeneration !== undefined
           ? { lineageGeneration: result.lineageGeneration }
           : {}),
@@ -541,6 +543,7 @@ function createEngineDocSession(input: EngineDocInput, requestKey: string): Engi
     pairedInstalls: bound.pairedInstalls,
     versionId: bound.versionId,
     artifactAssets,
+    keptEditsPath: bound.keptEditsPath,
     readArtifactAsset: (descriptor) => bound.readArtifactAsset(descriptor),
     flushPendingLocalUpdates: () => bound.flushPendingLocalUpdates(),
   });
