@@ -1,4 +1,5 @@
-import { LoaderCircle } from "lucide-react";
+import { Clock, LoaderCircle } from "lucide-react";
+import { usePendingPhase } from "./useShownAfter";
 
 const LAYOUT = {
   list: "",
@@ -7,28 +8,42 @@ const LAYOUT = {
     "mx-auto w-full max-w-[calc(720px+2*var(--dohc-editor-gutter))] px-[var(--dohc-editor-gutter)]",
 } as const;
 
-export function PendingState(props: {
+export type PendingStateProps = {
   label?: string;
   layout?: keyof typeof LAYOUT;
   className?: string;
   testId?: string;
-}) {
+} & ({ slow?: never; stalled?: never } | { slow?: string; stalled: string });
+
+export function PendingState(props: PendingStateProps) {
+  const phase = usePendingPhase(props.stalled !== undefined);
+  return <PendingStateAt {...props} phase={phase === "quiet" ? "shown" : phase} />;
+}
+
+export function PendingStateAt(props: PendingStateProps & { phase: "shown" | "slow" | "stalled" }) {
+  const stalled = props.phase === "stalled" ? props.stalled : undefined;
+  const line = stalled ?? (props.phase === "slow" ? props.slow : undefined);
+  const Glyph = stalled === undefined ? LoaderCircle : Clock;
+  const speaks = Boolean(props.label || props.stalled);
   return (
     <div
-      role={props.label ? "status" : undefined}
-      aria-hidden={props.label ? undefined : true}
+      role={speaks ? "status" : undefined}
+      aria-hidden={speaks ? undefined : true}
       data-pending-state=""
       data-testid={props.testId}
       className={`dohc-reveal-if-slow ${LAYOUT[props.layout ?? "list"]} ${props.className ?? ""}`}
     >
-      <span className="inline-flex items-center gap-2 text-[12px] leading-4 text-muted">
-        <LoaderCircle
+      <span
+        className={`${props.stalled === undefined ? "inline-flex items-center gap-2" : "inline-grid grid-cols-[auto_minmax(0,1fr)] items-center gap-x-2 gap-y-1"} text-[12px] leading-4 text-muted`}
+      >
+        <Glyph
           size={13}
           strokeWidth={1.8}
           aria-hidden
-          className="shrink-0 text-subtle motion-safe:animate-spin"
+          className={`shrink-0 text-subtle ${stalled === undefined ? "motion-safe:animate-spin" : ""}`}
         />
         {props.label ? <span>{props.label}</span> : null}
+        {line ? <span className="col-start-2 row-start-2">{line}</span> : null}
       </span>
     </div>
   );
