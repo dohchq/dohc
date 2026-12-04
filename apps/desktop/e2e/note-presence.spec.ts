@@ -2,10 +2,11 @@ import { expect, test, type Locator, type Page } from "@playwright/test";
 import { join } from "node:path";
 import * as Y from "yjs";
 import { Awareness, applyAwarenessUpdate, encodeAwarenessUpdate } from "y-protocols/awareness";
+import { RELAY_API_VERSION_HEADER } from "@dohc/workspace-contracts/relay-values";
 import { docPresenceTopic } from "../src/renderer/collab/docPresence";
 import { activityPin, settingsNavPin } from "../src/testPins";
 import { launchDesktopApp } from "./helpers/desktopApp";
-import { claimRelayWorkspace, relayJson } from "./helpers/relayPeer";
+import { relayJson } from "./helpers/relayPeer";
 import { relayAdoptedIdentity, spawnSyncRelay, type SyncRelayHandle } from "./helpers/syncRelay";
 import {
   cleanupDesktopWorkspace,
@@ -31,13 +32,14 @@ const CLIENT = "e4-sam-desktop";
 const BODY_END = { type: null, tname: "body", item: null, assoc: 0 };
 const BODY_START = { type: null, tname: "body", item: null, assoc: -1 };
 
+const relayCall = (relay: SyncRelayHandle, token: string, path: string, body?: unknown) =>
+  relayJson(relay.baseUrl, token, path, {
+    headers: { [RELAY_API_VERSION_HEADER]: "2" },
+    ...(body === undefined ? {} : { method: "POST", body: JSON.stringify(body) }),
+  });
+
 async function relayOk(relay: SyncRelayHandle, token: string, path: string, body?: unknown) {
-  const answer = await relayJson(
-    relay.baseUrl,
-    token,
-    path,
-    body === undefined ? {} : { method: "POST", body: JSON.stringify(body) },
-  );
+  const answer = await relayCall(relay, token, path, body);
   expect(answer.status, answer.body).toBe(200);
   return JSON.parse(answer.body) as unknown;
 }
@@ -46,7 +48,7 @@ async function objectIdOf(relay: SyncRelayHandle, path: string): Promise<string 
   const identity = relayAdoptedIdentity(relay.dbPath, WORKSPACE_ID);
   if (!identity) return undefined;
   const query = new URLSearchParams({ since: "0", limit: "1000", ...identity });
-  const log = await relayJson(relay.baseUrl, OWNER.token, `/sync/${WORKSPACE_ID}/log?${query}`);
+  const log = await relayCall(relay, OWNER.token, `/sync/${WORKSPACE_ID}/log?${query}`);
   if (log.status !== 200) return undefined;
   const ops = (
     JSON.parse(log.body) as {
@@ -131,11 +133,7 @@ for (const format of ["1", "2"] as const)
         dbPath: join(temp.baseDir, "relay", "relay.sqlite"),
         env: { DOHC_RELAY_ENGINE_API_MIN: "2", DOHC_RELAY_BODY_SEQUENCE_NOTES: "1" },
       });
-      await claimRelayWorkspace({
-        baseUrl: relay.baseUrl,
-        token: OWNER.token,
-        workspaceId: WORKSPACE_ID,
-      });
+      await relayOk(relay, OWNER.token, "/sync/workspaces", { workspaceId: WORKSPACE_ID });
       await seedWorkspaceRegistry(temp, [
         {
           workspaceId: WORKSPACE_ID,
@@ -176,6 +174,9 @@ for (const format of ["1", "2"] as const)
         .poll(async () => (objectId = await objectIdOf(relay!, "plan.md")), { timeout: 60_000 })
         .toEqual(expect.any(String));
       const sam = member(relay, shareId, objectId!);
+      await expect(page.getByTestId("sync-status")).toHaveAttribute("data-state", "synced", {
+        timeout: 60_000,
+      });
 
       await explorerRow(page, "plan.md").click();
       const left = page.getByRole("region", { name: "Editor group 1" });
