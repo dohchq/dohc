@@ -1498,6 +1498,8 @@ describe("RecoveryCloseGuard with Data Collection changes", () => {
       await act(async () => {
         await vi.advanceTimersByTimeAsync(60_000);
       });
+      expect(dispatchUnload().defaultPrevented, "a close before main proceeds").toBe(true);
+      await userEvent.click(await screen.findByTestId("recovery-close-anyway"));
       main.proceed(1);
       expect(dispatchUnload().defaultPrevented).toBe(false);
     } finally {

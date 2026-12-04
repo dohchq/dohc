@@ -261,11 +261,11 @@ function rearmGuard(keys: readonly string[] = []): void {
 
 const unapproved = (risk: { key: string }) => !approved.has(risk.key);
 
-function hasUnapprovedRisks(): boolean {
+function hasUnapprovedRisks(covered = approved): boolean {
   return [
     ...atRiskOrphanedDraftIds().map((id) => ({ key: `draft:${id}` })),
     ...changesAtRisk(),
-  ].some(unapproved);
+  ].some((risk) => !covered.has(risk.key));
 }
 
 function hasUnsettledWrites(): boolean {
@@ -496,9 +496,10 @@ export function RecoveryCloseGuard(props: { children: ReactNode }) {
         holdUnloadForWrites(pending);
         return;
       }
-      if (!hasUnapprovedRisks()) {
+      if (!hasUnapprovedRisks(activeRound === null ? approved : new Set())) {
         // One-shot: an approval is consumed by the unload it
-        // permits — never a later, unrelated close.
+        // permits — never a later, unrelated close. While main is still
+        // deciding a round, no unload is that round's exit.
         rearmGuard();
         return;
       }
