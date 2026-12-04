@@ -1702,7 +1702,7 @@ type AbsentHeadDiskState = "missing" | "empty" | "content";
 
 function startNoteInFormatTwo(doc: Y.Doc): Uint8Array | null {
   if (doc.store.clients.size > 0) return null;
-  const note = markdownToYDoc("", { bodySequence: true });
+  const note = markdownToYDoc("");
   try {
     return Y.encodeStateAsUpdate(note);
   } finally {

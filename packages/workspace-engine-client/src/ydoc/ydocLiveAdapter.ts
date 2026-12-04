@@ -1680,10 +1680,7 @@ export class YdocLiveAdapter {
         const seedDoc =
           result.contentKind === "plaintext"
             ? createPlaintextSeedDoc(seedContent, clientID)
-            : markdownToYDoc(seedContent, {
-                clientID,
-                bodySequence: result.seedSchemaVersion === 2,
-              });
+            : markdownToYDoc(seedContent, { clientID });
         try {
           if (result.contentKind === "richdoc") {
             let projection: string | undefined;

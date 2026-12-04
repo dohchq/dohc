@@ -607,6 +607,13 @@ export class MarkdownCapacityError extends Error {
   }
 }
 
+/** Markdown a note's format cannot hold, so it is edited as its file and is never live. */
+export class NoteDoesNotFitError extends Error {
+  constructor() {
+    super("note-does-not-fit");
+  }
+}
+
 function withinElements(root: JSONContent, limit: number): boolean {
   let count = 0;
   const stack = [root];
@@ -650,13 +657,12 @@ function newNoteCounts(doc: Y.Doc, body: NewNoteCounts, markdown: string): NewNo
 const containerId = (_container: ProseMirrorNode, index: number) => index.toString(36);
 
 /**
- * A new note made from Markdown. With `bodySequence` it is made in format 2, a note whose body is
- * one sequence (`docs/engineering/note-body-sequence.md`), where that format holds it: the note
- * reads as the document the same Markdown gives a format-1 note (`newBodyWeight` lists where it
- * would not), and the save's check and the engine's Markdown writer take it, with room for the
- * three entries of a kept source text. Otherwise, and by default, it is made in format 1. A
- * format-2 note's container ids are each container's number in the document, so every device that
- * makes a note from one text under one `clientID` makes the same bytes.
+ * A new note made from Markdown, in format 2 (`docs/engineering/note-body-sequence.md`). It throws
+ * `NoteDoesNotFitError` where that format does not hold the Markdown (`newBodyWeight` lists where),
+ * or where the save's check or the engine's Markdown writer would refuse the note, with room for
+ * the three entries of a kept source text. Container ids are each container's number in the
+ * document, so every device that makes a note from one text under one `clientID` makes the same
+ * bytes.
  */
 export function markdownToYDoc(
   markdown: string,
@@ -664,7 +670,6 @@ export function markdownToYDoc(
     clientID?: number;
     reading?: "source" | "projection";
     maxElements?: number;
-    bodySequence?: boolean;
   } = {},
 ): Y.Doc {
   const usesCrlf = markdown.includes("\r\n");
@@ -691,18 +696,15 @@ export function markdownToYDoc(
     return doc;
   };
 
-  const sequence = options.bodySequence ? newBodyWeight(schema, parsed, containerId) : null;
-  if (sequence) {
-    const doc = note(BODY_SEQUENCE_SCHEMA_VERSION);
-    const counts = newNoteCounts(doc, sequence, markdown);
-    if (counts && fitsNewNote(counts, WORKER_LIVE_VALIDATION_POLICY)) {
-      writeNewBody(schema, doc, parsed, containerId);
-      return doc;
-    }
+  const sequence = newBodyWeight(schema, parsed, containerId);
+  if (!sequence) throw new NoteDoesNotFitError();
+  const doc = note(BODY_SEQUENCE_SCHEMA_VERSION);
+  const counts = newNoteCounts(doc, sequence, markdown);
+  if (!counts || !fitsNewNote(counts, WORKER_LIVE_VALIDATION_POLICY)) {
     doc.destroy();
+    throw new NoteDoesNotFitError();
   }
-  const doc = note(DOHC_SCHEMA_VERSION);
-  prosemirrorToYXmlFragment(parsed, getDohcYDocBodyFragment(doc));
+  writeNewBody(schema, doc, parsed, containerId);
   return doc;
 }
 
