@@ -21,7 +21,7 @@ import { encodeBase64, MAX_ATTACHMENT_UPLOAD_BYTES, pickDocument } from "../serv
 import { shownProblem } from "../server/client";
 import type { CollectionRelation, RecordId } from "../server/phoneCollections";
 import { useTheme } from "../theme";
-import { pressFill, ripple, TOUCH } from "../touch";
+import { ripple, TOUCH } from "../touch";
 import { useProblemText } from "../workspace/useView";
 import { dateOf, dayOf, rowText, shownValue, type Draft } from "./collectionFields";
 import type { WorkspaceCollections } from "./collectionStore";
@@ -252,7 +252,7 @@ export function FieldInput(props: FieldInputProps) {
           style={({ pressed }) => [
             styles.row,
             { borderColor: theme.line },
-            pressFill(theme, pressed),
+            pressed && { backgroundColor: theme.panel2 },
           ]}
           accessibilityRole={many ? "checkbox" : "radio"}
           accessibilityState={many ? { checked: on, disabled } : { selected: on, disabled }}
@@ -278,7 +278,7 @@ export function FieldInput(props: FieldInputProps) {
         style={({ pressed }) => [
           styles.row,
           { borderColor: theme.line },
-          pressFill(theme, pressed),
+          pressed && { backgroundColor: theme.panel2 },
         ]}
         accessibilityRole="button"
         accessibilityState={{ disabled: disabled || !props.onPickRelation }}
@@ -304,11 +304,7 @@ export function FieldInput(props: FieldInputProps) {
             disabled={!props.onOpenAttachment}
             onPress={props.onOpenAttachment ?? undefined}
             android_ripple={ripple(theme)}
-            style={({ pressed }) => [
-              styles.row,
-              { borderColor: theme.line },
-              pressFill(theme, pressed),
-            ]}
+            style={[styles.row, { borderColor: theme.line }]}
             accessibilityRole={props.onOpenAttachment ? "button" : "text"}
             accessibilityLabel={shownName ?? collectionWords.attachedFile}
           >
@@ -328,11 +324,7 @@ export function FieldInput(props: FieldInputProps) {
           disabled={disabled || busy || !props.onPickAttachment}
           onPress={props.onPickAttachment}
           android_ripple={ripple(theme)}
-          style={({ pressed }) => [
-            styles.row,
-            { borderColor: theme.line },
-            pressFill(theme, pressed),
-          ]}
+          style={[styles.row, { borderColor: theme.line }]}
           accessibilityRole="button"
         >
           <Text style={[styles.text, { color: disabled || busy ? theme.subtle : theme.accent }]}>
@@ -348,11 +340,7 @@ export function FieldInput(props: FieldInputProps) {
           <Pressable
             onPress={props.onClearAttachment}
             android_ripple={ripple(theme)}
-            style={({ pressed }) => [
-              styles.row,
-              { borderColor: theme.line },
-              pressFill(theme, pressed),
-            ]}
+            style={[styles.row, { borderColor: theme.line }]}
             accessibilityRole="button"
           >
             <Text style={[styles.text, { color: theme.danger }]}>{collectionWords.clearValue}</Text>
@@ -452,11 +440,7 @@ function DateInput(props: {
             }
           }}
           android_ripple={ripple(theme)}
-          style={({ pressed }) => [
-            styles.row,
-            { borderColor: theme.line },
-            pressFill(theme, pressed),
-          ]}
+          style={[styles.row, { borderColor: theme.line }]}
           accessibilityRole="button"
           accessibilityState={{ disabled: props.disabled }}
           accessibilityLabel={props.name}
@@ -478,11 +462,7 @@ function DateInput(props: {
             props.onClear?.();
           }}
           android_ripple={ripple(theme)}
-          style={({ pressed }) => [
-            styles.row,
-            { borderColor: theme.line },
-            pressFill(theme, pressed),
-          ]}
+          style={[styles.row, { borderColor: theme.line }]}
           accessibilityRole="button"
         >
           <Text style={[styles.text, { color: theme.accent }]}>{collectionWords.clearValue}</Text>

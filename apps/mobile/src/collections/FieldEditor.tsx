@@ -14,7 +14,7 @@ import type {
 } from "../server/phoneCollections";
 import { phoneWrites } from "../server/phoneWrites";
 import { useTheme } from "../theme";
-import { pressOpacity, ripple, TOUCH } from "../touch";
+import { ripple, TOUCH } from "../touch";
 import { ScreenFailure } from "../workspace/ListStates";
 import { draftOf, editorKind, valueOf, type Draft, type EditorKind } from "./collectionFields";
 import { recordKey, type WorkspaceCollections } from "./collectionStore";
@@ -233,7 +233,7 @@ function HeaderButton(props: { label: string; onPress(): void; strong?: boolean 
       onPress={props.onPress}
       hitSlop={8}
       android_ripple={ripple(theme, true)}
-      style={({ pressed }) => [styles.headerButton, pressOpacity(pressed)]}
+      style={styles.headerButton}
       accessibilityRole="button"
     >
       <Text style={[styles.headerLabel, props.strong ? styles.strong : null, { color: theme.ink }]}>

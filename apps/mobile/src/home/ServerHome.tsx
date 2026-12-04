@@ -88,7 +88,7 @@ import {
   type FirstFiles,
   type HomeRow,
 } from "./homeModel";
-import { useRowPress } from "../useRowPress";
+import { RowPressable, useRowPress } from "../useRowPress";
 
 const NO_APPS: AppsState = { apps: null, unsent: [], problem: null, failures: 0, serverReads: 0 };
 const NO_COLLECTIONS: CollectionsState = { collections: null, problem: null, failures: 0 };
@@ -809,7 +809,7 @@ function Files({
                 }),
             })),
           ].map((item) => (
-            <Pressable
+            <RowPressable
               key={item.key}
               onPressIn={item.onPressIn}
               onPress={item.onPress}
@@ -822,7 +822,7 @@ function Files({
               <Text style={[styles.name, { color: theme.ink }]} numberOfLines={1}>
                 {item.name}
               </Text>
-            </Pressable>
+            </RowPressable>
           ))}
       {fileSection("other", workspaceWords.otherFiles, rows?.others, () => setShowAllOthers(true))}
     </>
@@ -855,7 +855,7 @@ const AppRow = memo(function AppRow(props: {
       : appWords.sharedByMember
     : null;
   const main = (
-    <Pressable
+    <RowPressable
       onPressIn={opens ? undefined : () => onPressIn(app.publicationId)}
       onPress={() => void actions.open(app, name)}
       android_ripple={ripple(theme)}
@@ -892,7 +892,7 @@ const AppRow = memo(function AppRow(props: {
           {state}
         </Text>
       ) : null}
-    </Pressable>
+    </RowPressable>
   );
   return opens ? (
     <View style={styles.rowWrap}>

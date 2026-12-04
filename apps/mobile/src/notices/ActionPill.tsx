@@ -1,6 +1,6 @@
 import { Pressable, StyleSheet, Text } from "react-native";
 import { useTheme } from "../theme";
-import { pressFill, ripple, slopTo } from "../touch";
+import { pressOpacity, ripple, slopTo } from "../touch";
 
 // A worded action under a notice, toast or band: a 32pt outlined pill whose touch area reaches TOUCH tall through its
 // slop, so the pill's row keeps its spacing while the whole height takes the tap. In a row too narrow for it, as beside
@@ -34,7 +34,7 @@ export function ActionPill({
       onPress={onPress}
       hitSlop={slopTo(32)}
       android_ripple={ripple(theme)}
-      style={({ pressed }) => [styles.pill, { borderColor: border }, pressFill(theme, pressed)]}
+      style={({ pressed }) => [styles.pill, { borderColor: border }, pressOpacity(pressed)]}
     >
       <Text style={[styles.label, { color: ink }]}>{label}</Text>
     </Pressable>

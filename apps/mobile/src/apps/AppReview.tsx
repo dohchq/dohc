@@ -10,7 +10,7 @@ import {
   ShieldQuestion,
 } from "lucide-react-native";
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
-import { Platform, Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
+import { Platform, ScrollView, StyleSheet, Text, View } from "react-native";
 import { useAccount } from "../account/AccountProvider";
 import { Button } from "../account/Button";
 import { ProblemLine } from "../account/ProblemLine";
@@ -21,12 +21,13 @@ import { appName, shortVersion, type AppReview, type AppSource } from "../server
 import { phoneWrites } from "../server/phoneWrites";
 import { replacingReview } from "../home/homeModel";
 import { useTheme } from "../theme";
-import { ripple } from "../touch";
+import { pressFill, ripple } from "../touch";
 import { HoldRow, ScreenFailure } from "../workspace/ListStates";
 import { useProblemText } from "../workspace/useView";
 import type { AppRunner, WorkspaceApps } from "./appStore";
 import { canOpenApps } from "./canOpenApps";
 import { reviewControls, reviewStatus } from "./reviewControls";
+import { RowPressable } from "../useRowPress";
 
 // An app's review, from Home: when it was published, who published or made it, what it can reach, its version and
 // declared source under Details, and Approve, Open and Revoke. A newer copy of the person's approved app says whether
@@ -413,12 +414,12 @@ function Review({
               restorable: "1",
             };
             return (
-              <Pressable
+              <RowPressable
                 key={prev.publicationId}
                 onPressIn={() => apps.prefetchReview(prev.publicationId)}
                 onPress={() => router.push({ pathname: "/app-review", params })}
                 android_ripple={ripple(theme)}
-                style={styles.previousRow}
+                style={({ pressed }) => [styles.previousRow, pressFill(theme, pressed)]}
                 accessibilityRole="button"
                 accessibilityLabel={`${approved}, ${rev}`}
               >
@@ -427,7 +428,7 @@ function Review({
                   <Text style={[styles.note, { color: theme.muted }]}>{rev}</Text>
                 </View>
                 <ChevronRight size={16} color={theme.muted} strokeWidth={2} />
-              </Pressable>
+              </RowPressable>
             );
           })}
         </>
@@ -467,11 +468,11 @@ function SourceFile(props: { apps: WorkspaceApps; publicationId: string; path: s
   };
   return (
     <View>
-      <Pressable
+      <RowPressable
         onPressIn={prefetch}
         onPress={toggle}
         android_ripple={ripple(theme)}
-        style={styles.file}
+        style={({ pressed }) => [styles.file, pressFill(theme, pressed)]}
         accessibilityRole="button"
         accessibilityState={{ expanded: open }}
         accessibilityLabel={path}
@@ -486,7 +487,7 @@ function SourceFile(props: { apps: WorkspaceApps; publicationId: string; path: s
           strokeWidth={2}
           style={{ transform: [{ rotate: open ? "90deg" : "0deg" }] }}
         />
-      </Pressable>
+      </RowPressable>
       {!open ? null : state.value?.available ? (
         <ScrollView horizontal style={[styles.code, { backgroundColor: theme.panel2 }]}>
           <Text selectable style={[styles.mono, { color: theme.ink }]}>

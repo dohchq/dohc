@@ -22,7 +22,7 @@ import type {
   RecordValue,
 } from "../server/phoneCollections";
 import { useTheme } from "../theme";
-import { pressOpacity, ripple, TOUCH } from "../touch";
+import { ripple, TOUCH } from "../touch";
 import { draftOf, draftProblem, valueOf, type Draft } from "./collectionFields";
 import type { RecordAction, WorkspaceCollections } from "./collectionStore";
 import { FieldInput, useAttachmentUpload } from "./FieldInput";
@@ -170,12 +170,7 @@ export function NewRecordSheet(props: {
                 <Pressable
                   onPress={() => setPickingId(null)}
                   android_ripple={ripple(theme, true)}
-                  style={({ pressed }) => [
-                    styles.btn,
-                    styles.side,
-                    styles.right,
-                    pressOpacity(pressed),
-                  ]}
+                  style={[styles.btn, styles.side, styles.right]}
                   accessibilityRole="button"
                 >
                   <Text style={[styles.btnText, styles.strong, { color: theme.ink }]}>
@@ -189,7 +184,7 @@ export function NewRecordSheet(props: {
                   onPress={close}
                   disabled={saving}
                   android_ripple={ripple(theme, true)}
-                  style={({ pressed }) => [styles.btn, styles.side, pressOpacity(pressed)]}
+                  style={[styles.btn, styles.side]}
                   accessibilityRole="button"
                 >
                   <Text style={[styles.btnText, { color: saving ? theme.subtle : theme.ink }]}>
@@ -208,12 +203,7 @@ export function NewRecordSheet(props: {
                     onPress={() => void submit()}
                     disabled={failed}
                     android_ripple={ripple(theme, true)}
-                    style={({ pressed }) => [
-                      styles.btn,
-                      styles.side,
-                      styles.right,
-                      pressOpacity(pressed),
-                    ]}
+                    style={[styles.btn, styles.side, styles.right]}
                     accessibilityRole="button"
                   >
                     <Text

@@ -140,8 +140,8 @@ export function FilePicture({ path, theme }: { path: string; theme: Theme }) {
       onPress={open}
       accessibilityRole="imagebutton"
       accessibilityLabel={workspaceWords.openFile(name)}
-      android_ripple={ripple(theme)}
-      style={({ pressed }) => [styles.pictureFrame, pressOpacity(pressed)]}
+      android_ripple={{ ...ripple(theme), foreground: true }}
+      style={({ pressed }) => [styles.pictureFrame, styles.clip, pressOpacity(pressed)]}
     >
       {picture.status === "ready" ? (
         <Image
@@ -181,4 +181,5 @@ const styles = StyleSheet.create({
   pictureFrame: { alignSelf: "flex-start", maxWidth: "100%", marginVertical: 4 },
   picture: { height: PICTURE_HEIGHT, maxWidth: "100%", borderRadius: 6, borderWidth: 1 },
   pictureUnsized: { width: PICTURE_HEIGHT },
+  clip: { borderRadius: 6, overflow: "hidden" },
 });
