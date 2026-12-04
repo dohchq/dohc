@@ -416,7 +416,9 @@ export function ChatLane(props: {
         if (reported.current) return;
         reported.current = true;
         onError(ipcErrorMessage(error, "dohc could not load this chat."), error, () => {
-          if (current === token.current) void load(true);
+          if (current !== token.current) return;
+          reported.current = false;
+          void load(true);
         });
       }
     },
@@ -551,6 +553,7 @@ export function ChatLane(props: {
 
   const readAgain = () => {
     setLoading(shownFor !== channelId);
+    reported.current = false;
     void load(true);
   };
 
@@ -1112,7 +1115,7 @@ export function ChatLane(props: {
   const batch = useBatchPolls({
     resetKey: `${workspaceId}:${channelId}`,
     locked: props.locked,
-    messages,
+    messages: messageDelete.shown(messages),
     decisionsByMessage,
     isExcluded: isExcludedFromBatch,
   });

@@ -28,10 +28,12 @@ describe("ChatsView reads that fail", () => {
 
     expect(await screen.findByTestId("chats-thread-retry")).toBeTruthy();
     expect(screen.queryByText("No messages yet.")).toBeNull();
-    expect(onError).toHaveBeenCalledWith(
-      "The workspace engine is not running.",
-      expect.anything(),
-      expect.any(Function),
+    await waitFor(() =>
+      expect(onError).toHaveBeenCalledWith(
+        "The workspace engine is not running.",
+        expect.anything(),
+        expect.any(Function),
+      ),
     );
 
     fireEvent.click(tryAgain("chats-thread-retry"));
@@ -142,6 +144,61 @@ describe("ChatsView reads that fail", () => {
         expect.any(Function),
       ),
     );
+  });
+
+  it("reports again when Try again fails again", async () => {
+    bridgeMock.listChatMessages.mockRejectedValue(offline());
+    const { onError } = renderView(vi.fn(), vi.fn(), {
+      variant: "page",
+      initialNav: { level: "thread", channel: channel(), thread: thread() },
+    });
+    await screen.findByTestId("chats-thread-retry");
+    await waitFor(() => expect(onError).toHaveBeenCalledOnce());
+
+    await act(async () => (onError.mock.calls[0]![2] as () => void)());
+    await waitFor(() => expect(onError).toHaveBeenCalledTimes(2));
+    fireEvent.click(tryAgain("chats-thread-retry"));
+    await waitFor(() => expect(onError).toHaveBeenCalledTimes(3));
+  });
+
+  async function hiddenPostsFail() {
+    bridgeMock.listChatChannels.mockResolvedValue({
+      channels: [channel({ type: "both" })],
+      fileThreads: [],
+    });
+    let postsFail = false;
+    let postsFailed = 0;
+    bridgeMock.listChannelThreads.mockImplementation(async (input) => {
+      if (input.lane !== "chat" && postsFail && ++postsFailed) throw offline();
+      return { threads: input.lane === "chat" ? [thread()] : [] };
+    });
+    bridgeMock.listChatMessages.mockResolvedValue({ messages: [message()] });
+    const { onError } = renderView();
+    fireEvent.click(await screen.findByTestId("chats-channel"));
+    fireEvent.click(await screen.findByTestId("chats-group-lane-chat"));
+    await screen.findByTestId("chats-lane-message-body");
+
+    postsFail = true;
+    await act(async () => emitWorkspaceActivity());
+    await waitFor(() => expect(postsFailed).toBeGreaterThan(0));
+    await act(async () => {});
+    expect(onError).not.toHaveBeenCalled();
+    return onError;
+  }
+
+  it("reports a Group's failed posts read when Posts shows", async () => {
+    const onError = await hiddenPostsFail();
+    fireEvent.click(screen.getByTestId("chats-group-lane-posts"));
+    expect(await screen.findByTestId("chats-channel-retry")).toBeTruthy();
+    await waitFor(() => expect(onError).toHaveBeenCalledOnce());
+  });
+
+  it("says nothing of a Group's hidden posts failure once the person leaves the Group", async () => {
+    const onError = await hiddenPostsFail();
+    fireEvent.click(screen.getByTestId("chats-channel-back"));
+    await waitFor(() => expect(screen.queryByTestId("chats-channel-view")).toBeNull());
+    await act(async () => {});
+    expect(onError).not.toHaveBeenCalled();
   });
 });
 

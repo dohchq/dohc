@@ -180,6 +180,12 @@ export function LinkedChatsPanel(props: {
   const [failed, setFailed] = useState<{ focusMessageId?: string } | null>(null);
   const [gone, setGone] = useState(false);
   const reported = useRef(false);
+  const focusWaits = useRef<string | undefined>(undefined);
+  const settleFocus = useCallback((shown: ChatMessageRecord[]) => {
+    const focus = focusWaits.current;
+    focusWaits.current = undefined;
+    if (focus !== undefined) setGone(!shown.some(({ id }) => id === focus));
+  }, []);
   const reopen = useRef<(threadId: string, focusMessageId?: string) => void>(() => {});
   const readFailed = useCallback(
     (threadId: string, focusMessageId: string | undefined, error: unknown) => {
@@ -346,6 +352,7 @@ export function LinkedChatsPanel(props: {
       setFailed(null);
       setGone(false);
       reported.current = false;
+      focusWaits.current = focusMessageId;
       setMessagesLoading(true);
       try {
         const ticket = reactions.ticket();
@@ -359,7 +366,7 @@ export function LinkedChatsPanel(props: {
         if (read > messageReads.current.shown) {
           messageReads.current.shown = read;
           setMessages(result.messages);
-          setGone(!!focusMessageId && !result.messages.some(({ id }) => id === focusMessageId));
+          settleFocus(result.messages);
         }
         // Everything on screen is read. Reporting waits for the write to
         // land: the navigator refetches on that signal, and refetching earlier
@@ -385,11 +392,8 @@ export function LinkedChatsPanel(props: {
         if (token === liveToken.current) setMessagesLoading(false);
       }
     },
-    [filePath, props.onThreadRead, reactions, readFailed, readMessages, workspaceId],
+    [filePath, props.onThreadRead, reactions, readFailed, readMessages, settleFocus, workspaceId],
   );
-  reopen.current = (threadId, focusMessageId) => {
-    if (activeThread?.id === threadId) void openThread(activeThread, focusMessageId);
-  };
 
   // The chat this panel shows, and none once it unmounts.
   const shownThreadId = useRef<string | null>(null);
@@ -399,6 +403,10 @@ export function LinkedChatsPanel(props: {
       shownThreadId.current = null;
     };
   }, [activeThread]);
+  reopen.current = (threadId, focusMessageId) => {
+    if (activeThread?.id === threadId && shownThreadId.current === threadId)
+      void openThread(activeThread, focusMessageId);
+  };
   // A message that saved while a later step failed. The notice's Try again
   // opens its chat again while About still shows that chat on this
   // workspace's file.
@@ -660,6 +668,7 @@ export function LinkedChatsPanel(props: {
             ...fresh,
             ...current.filter((message) => !ids.has(message.id)),
           ]);
+          settleFocus(fresh);
           setFailed(null);
           reported.current = false;
         } catch (error) {
@@ -678,7 +687,7 @@ export function LinkedChatsPanel(props: {
       active = false;
       unsubscribe();
     };
-  }, [activeThreadId, readFailed, readMessages, workspaceId]);
+  }, [activeThreadId, readFailed, readMessages, settleFocus, workspaceId]);
 
   // An untitled chat shows its opening message's first line, and the engine
   // titles it "New chat" once that message is deleted. The list it was opened

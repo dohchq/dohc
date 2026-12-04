@@ -8,6 +8,9 @@ import { ChatLane } from "./ChatLane";
 import { emptyChatViewCache } from "./chatViewCache";
 import { ipcErrorMessage } from "../ipcError";
 import { ReactionStoreProvider } from "./reactionStore";
+import { MessageDeleteRole } from "./messageDelete";
+import { WorkspaceSessionProvider } from "../workspace/workspaceSession";
+import type { MembersResult } from "@dohc/cli/members";
 import type {
   ChatDispatchFailedRun,
   SendChatMessagePayload,
@@ -1235,6 +1238,44 @@ describe("ChatLane", () => {
       expect(bridgeMock.sendChatMessage).not.toHaveBeenCalled();
     });
 
+    it("drops a poll its reader deleted from the dock before the next read", async () => {
+      const { messages, decisions } = threePolls();
+      bridgeMock.listChatMessages.mockResolvedValue({ messages });
+      bridgeMock.listChatThreadDecisions.mockResolvedValue({ decisions });
+      const owner: MembersResult = {
+        status: "ready",
+        view: {
+          workspaceId: "workspace-a",
+          workspaceName: "Trip",
+          viewer: { memberId: "owner", role: "owner" },
+          memberLevel: "edit",
+          inviteLink: { enabled: false, url: null },
+          groupRules: [],
+          folderRules: [],
+          people: [],
+        },
+      };
+      bridgeMock.workspaceMembers.mockImplementation(
+        async (input: { request: { action: string } }) =>
+          input.request.action === "list" ? owner : { status: "done" },
+      );
+      render(
+        <WorkspaceSessionProvider workspaceId="workspace-a">
+          <MessageDeleteRole workspaceId="workspace-a" refreshKey="online" admitted>
+            {lane()}
+          </MessageDeleteRole>
+        </WorkspaceSessionProvider>,
+      );
+      const prompt = () => screen.getByTestId("chats-lane-multi-poll-prompt").textContent;
+      await screen.findByTestId("chats-lane-multi-poll");
+      expect(prompt()).toBe("1. How much of Wallet should Money match?");
+
+      const q1Row = document.querySelector('[data-message-id="q1"]') as HTMLElement;
+      fireEvent.click(await within(q1Row).findByTestId("chats-lane-delete"));
+      fireEvent.click(screen.getByTestId("message-delete-confirm"));
+      await waitFor(() => expect(prompt()).toBe("2. How should Money look?"));
+    });
+
     it("stages choices clicked inside the thread panel while the batch dock is open", async () => {
       const { messages, decisions } = threePolls();
       bridgeMock.listChatMessages.mockResolvedValue({ messages: messages.slice(0, 2) });
@@ -1917,6 +1958,20 @@ describe("ChatLane reads that fail", () => {
     fireEvent.click(within(retry).getByRole("button", { name: "Try again" }));
     expect(await screen.findByText("Old message")).toBeTruthy();
     expect(screen.queryByTestId("chats-lane-retry")).toBeNull();
+  });
+
+  it("reports again when Try again fails again", async () => {
+    bridgeMock.listChatMessages.mockRejectedValue(new Error("Offline"));
+    render(lane());
+    await screen.findByTestId("chats-lane-retry");
+    expect(onError).toHaveBeenCalledOnce();
+
+    await act(async () => (onError.mock.calls[0]![2] as () => void)());
+    await waitFor(() => expect(onError).toHaveBeenCalledTimes(2));
+    fireEvent.click(
+      within(screen.getByTestId("chats-lane-retry")).getByRole("button", { name: "Try again" }),
+    );
+    await waitFor(() => expect(onError).toHaveBeenCalledTimes(3));
   });
 
   it("keeps a lane's messages when a later read fails, adds Try again, and lets it go on the next read", async () => {

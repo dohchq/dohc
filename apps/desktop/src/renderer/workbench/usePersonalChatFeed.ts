@@ -37,7 +37,7 @@ export function usePersonalChatFeed({
 }) {
   const [feed, setFeed] = useState<PersonalFeed | null>(null);
   const [olderLoading, setOlderLoading] = useState(false);
-  const [failed, setFailed] = useState(false);
+  const [failed, setFailed] = useState<{ retry: () => void } | null>(null);
   const reported = useRef(false);
   const shown = useRef<PersonalFeed | null>(null);
   const headSeq = useRef(0);
@@ -59,7 +59,7 @@ export function usePersonalChatFeed({
       headSeq.current += 1;
       letGoOfOlder();
       show(next);
-      setFailed(false);
+      setFailed(null);
       reported.current = false;
     },
     [letGoOfOlder, show],
@@ -109,7 +109,7 @@ export function usePersonalChatFeed({
         const next = mergeHead(shown.current, head);
         if (next.nextCursor !== shown.current?.nextCursor) letGoOfOlder();
         show(next);
-        setFailed(false);
+        setFailed(null);
         reported.current = false;
         if (viewCache) viewCache.home = head;
         if (page.headCursor) {
@@ -122,12 +122,15 @@ export function usePersonalChatFeed({
       } catch (error) {
         if (!current()) return;
         if (!shown.current) show({ items: NO_ITEMS });
-        setFailed(true);
+        const retry = () => {
+          if (token !== liveToken.current || !reported.current) return;
+          reported.current = false;
+          void refresh();
+        };
+        setFailed({ retry });
         if (reported.current) return;
         reported.current = true;
-        onError(ipcErrorMessage(error, "dohc could not load Home."), error, () => {
-          if (token === liveToken.current && reported.current) void refresh();
-        });
+        onError(ipcErrorMessage(error, "dohc could not load Home."), error, retry);
       }
     },
     [letGoOfOlder, liveToken, onError, read, show, viewCache, workspaceId],

@@ -1738,20 +1738,21 @@ export function ChatsView(props: {
     report?: () => void;
   } | null>(null);
   const [goneIn, setGoneIn] = useState<string | null>(null);
-  const laneShows = useRef<string | null>(null);
+  const retryRead = useRef(() => {});
   const readFailed = useCallback(
     (id: string, words: string, error: unknown, token: number) => {
+      let sent = false;
       const report = () => {
-        if (laneShows.current === id) return;
+        if (sent) return;
+        sent = true;
         props.onError(ipcErrorMessage(error, words), error, () => {
-          if (token === liveToken.current) latestRefresh.current();
+          if (token === liveToken.current) retryRead.current();
         });
       };
       setLastRead((was) => (was?.id === id && !was.ok ? was : { id, ok: false, report }));
     },
     [props.onError],
   );
-  useEffect(() => lastRead?.report?.(), [lastRead]);
   const readWorked = useCallback((id: string) => setLastRead({ id, ok: true }), []);
   const openChannel = useCallback(
     async (
@@ -2229,6 +2230,12 @@ export function ChatsView(props: {
   }, [postPollsError, retryPostPolls]);
   const latestRefresh = useRef(refreshForActivity);
   latestRefresh.current = refreshForActivity;
+  retryRead.current = () => {
+    setLastRead(null);
+    if (nav.level === "thread") setMessagesLoading(messages.length === 0);
+    if (nav.level === "channel") setThreadsLoading(channelThreads.length === 0);
+    refreshForActivity();
+  };
   const homeRefresh = useRef<(() => Promise<void>) | null>(null);
   homeRefresh.current = nav.level === "feed" ? refreshPersonalFeed : null;
   // False once this view unmounts, so its notices' Try again reloads nothing.
@@ -4127,12 +4134,12 @@ export function ChatsView(props: {
   useEffect(() => {
     const focusMessageId = nav.level === "thread" ? nav.focusMessageId : undefined;
     const conversationId = nav.level === "thread" ? nav.thread.id : undefined;
-    if (
-      !focusMessageId ||
-      !conversationId ||
-      messagesLoading ||
-      !messages.some((message) => message.id === focusMessageId)
-    ) {
+    if (!focusMessageId || !conversationId || messagesLoading) return;
+    if (!messages.some((message) => message.id === focusMessageId)) {
+      if (lastRead?.ok && lastRead.id === conversationId) {
+        setGoneIn(conversationId);
+        forgetFocusMessage(focusMessageId);
+      }
       return;
     }
     const jumpKey = `${conversationId}:${focusMessageId}`;
@@ -4144,14 +4151,7 @@ export function ChatsView(props: {
       forgetFocusMessage(focusMessageId);
     });
     return () => cancelAnimationFrame(frame);
-  }, [forgetFocusMessage, messages, messagesLoading, nav, scrollToMessage]);
-  useEffect(() => {
-    const focus = nav.level === "thread" ? nav.focusMessageId : undefined;
-    if (!focus || messagesLoading || !lastRead?.ok || lastRead.id !== openThreadId) return;
-    if (messages.some((message) => message.id === focus)) return;
-    setGoneIn(lastRead.id);
-    forgetFocusMessage(focus);
-  }, [forgetFocusMessage, lastRead, messages, messagesLoading, nav, openThreadId]);
+  }, [forgetFocusMessage, lastRead, messages, messagesLoading, nav, scrollToMessage]);
 
   const beginReply = useCallback((message: ChatMessageRecord) => {
     setReplyTarget({
@@ -4366,7 +4366,11 @@ export function ChatsView(props: {
       (nav.channel.type === "both" && laneOf(nav.channel.id) === "chat"))
       ? nav.channel.id
       : null;
-  laneShows.current = shownLane;
+  const readShown =
+    nav.level === "thread" ? nav.thread.id : nav.level === "channel" ? nav.channel.id : null;
+  useEffect(() => {
+    if (lastRead?.id === readShown && readShown !== shownLane) lastRead.report?.();
+  }, [lastRead, readShown, shownLane]);
 
   if (nav.level === "direct-new") {
     return (
@@ -4420,7 +4424,7 @@ export function ChatsView(props: {
 
   if (nav.level === "feed") {
     const feedRetry = personalFeedFailed ? (
-      <RetryRow testId="chats-feed-retry" onRetry={() => void refreshPersonalFeed()}>
+      <RetryRow testId="chats-feed-retry" onRetry={personalFeedFailed.retry}>
         dohc could not load Home.
       </RetryRow>
     ) : null;
@@ -4868,13 +4872,7 @@ export function ChatsView(props: {
               messagesLoading={messagesLoading}
               failed={
                 lastRead?.id === nav.thread.id && !lastRead.ok ? (
-                  <RetryRow
-                    testId="chats-thread-retry"
-                    onRetry={() => {
-                      setMessagesLoading(messages.length === 0);
-                      refreshForActivity();
-                    }}
-                  >
+                  <RetryRow testId="chats-thread-retry" onRetry={retryRead.current}>
                     dohc could not load this chat.
                   </RetryRow>
                 ) : undefined
@@ -5046,13 +5044,7 @@ export function ChatsView(props: {
     const showLane = shownLane !== null;
     const postsRetry =
       lastRead?.id === nav.channel.id && !lastRead.ok ? (
-        <RetryRow
-          testId="chats-channel-retry"
-          onRetry={() => {
-            setThreadsLoading(channelThreads.length === 0);
-            refreshForActivity();
-          }}
-        >
+        <RetryRow testId="chats-channel-retry" onRetry={retryRead.current}>
           dohc could not load this Group.
         </RetryRow>
       ) : null;
