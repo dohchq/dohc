@@ -2694,7 +2694,6 @@ export const Explorer = memo(function Explorer(props: ExplorerProps) {
     if (editDone.current || !editing) return;
     if (editing.mode === "app-name") {
       editDone.current = true;
-      setEditPending(true);
       renameFocus.current = returnFocus ? { from: editing.path, to: editing.path } : null;
       setEditing(null);
       const name = editValue.trim();

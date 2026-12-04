@@ -308,8 +308,9 @@ export function SitePreviewPage(props: {
   // root match this checks is the same one prepareShare already requires
   // before sharing.
   const loaded = load.status === "ready" && load.site.root === props.siteRoot ? load.site : null;
-  // The page reads its app once; a rename since then comes from the Apps list.
-  const liveTitle = versionId === "main" ? props.title : undefined;
+  // The page reads its app once; a rename since then comes from the Apps list,
+  // which lists the active Version's apps as this page does.
+  const liveTitle = props.title;
   const site = useMemo(
     () =>
       loaded && liveTitle && liveTitle !== loaded.title ? { ...loaded, title: liveTitle } : loaded,
