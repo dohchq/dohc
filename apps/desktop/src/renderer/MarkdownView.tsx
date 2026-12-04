@@ -553,6 +553,7 @@ export function MarkdownView(props: {
   if (props.reopenKey !== jumpReopenKey.current) {
     jumpReopenKey.current = props.reopenKey;
     if (jump) setJump(null);
+    settleTyped(null);
   }
   const scrollTargetNonce = props.scrollTarget?.nonce;
   useEffect(() => {
@@ -785,6 +786,7 @@ export function MarkdownView(props: {
   // writeDraftNow documents). The transition guard keeps it idempotent under
   // replayed renders (`readOnlyRef` precedent below).
   const orphanedDrafts = useOrphanedDrafts(props.workspaceId, props.path);
+  const typedDraft = orphanedDrafts.some(({ id }) => id === typedDraftId) ? typedDraftId : null;
   const lastLiveDoc = useRef<{ key: string; doc: Y.Doc } | null>(null);
   const [endedCopy, setEndedCopy] = useState<{ key: string; doc: Y.Doc } | null>(null);
   if (engine.doc) lastLiveDoc.current = { key: props.documentKey, doc: engine.doc };
@@ -2433,14 +2435,14 @@ export function MarkdownView(props: {
         workspaceId={props.workspaceId}
         path={props.path}
         message={
-          typedDraftId !== null
+          typedDraft !== null
             ? "You typed this while the page opened, and the page could not take it. Copy it to keep it."
             : engine.permanentFailureWhileEditing
               ? DOCUMENT_NOT_SAVED_DRAFT_NOTICE
               : "This file became read-only before your edits saved. Copy your edits to keep them."
         }
         messageDraftId={
-          typedDraftId ??
+          typedDraft ??
           (engine.permanentFailureWhileEditing
             ? engine.permanentFailureDraftId
             : readOnlyDraftId.current)

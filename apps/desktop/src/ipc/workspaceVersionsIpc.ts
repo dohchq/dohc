@@ -135,6 +135,7 @@ export function workspaceVersionHandlers<Event = unknown>(dependencies: {
       }
       const local =
         input.action === "review" &&
+        result.held &&
         result.authors.length > 0 &&
         result.authors.every((author) => writtenBy(person.humanId, author)) &&
         (await dependencies.neverShared(workspaceId).catch(() => false));
