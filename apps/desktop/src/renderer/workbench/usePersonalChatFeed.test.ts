@@ -383,6 +383,24 @@ describe("usePersonalChatFeed keeps the reader's place", () => {
     expect(bridgeMock.listPersonalChatFeed).toHaveBeenCalledOnce();
   });
 
+  it("does nothing on Try again once a newer read replaced the failed one", async () => {
+    bridgeMock.listPersonalChatFeed
+      .mockRejectedValueOnce(new Error("ECONNRESET"))
+      .mockResolvedValueOnce(feed([2], "c2"))
+      .mockRejectedValueOnce(new Error("ECONNRESET"))
+      .mockResolvedValueOnce(feed([3, 2], "c3"));
+    const { result, onError } = setup();
+    await act(() => result.current.refreshPersonalFeed());
+    await act(() => result.current.refreshPersonalFeed());
+    await act(() => result.current.loadOlderPersonalFeed());
+    await act(() => result.current.refreshPersonalFeed());
+    expect(result.current.personalFeedNextCursor).toBe("c3");
+    const retries = onError.mock.calls.map(([, , retry]) => retry as () => void);
+    expect(retries).toHaveLength(2);
+    for (const retry of retries) await act(async () => retry());
+    expect(bridgeMock.listPersonalChatFeed).toHaveBeenCalledTimes(4);
+  });
+
   it("offers Try again for a failed Load older, which reads the same page again", async () => {
     bridgeMock.listPersonalChatFeed
       .mockResolvedValueOnce(feed([2], "c2"))

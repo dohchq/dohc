@@ -1492,6 +1492,10 @@ describe("Home keeps the reader's place", () => {
     expect(bridgeMock.listPersonalChatFeed).toHaveBeenCalledTimes(1);
     expect(screen.getByText("Loading…")).toBeTruthy();
     expect(cachedIds()).toBeUndefined();
+    await userEvent.click(screen.getByTestId("chats-feed-back"));
+    await openHome();
+    expect(screen.getByText("Loading…")).toBeTruthy();
+    expect(bridgeMock.listPersonalChatFeed).toHaveBeenCalledTimes(1);
 
     bridgeMock.listChatChannelShares.mockResolvedValue(shareListing({ sessionKey: "session-b" }));
     act(() => emitCloudSessionChanged("session-b", "ready"));

@@ -310,7 +310,6 @@ export function MessageReactions(props: {
   );
   useEffect(() => {
     if (!props.controls.readOnly) return;
-    // The picker's choices would do nothing. It closes; focus moves only if it was inside.
     if (pickerRef.current?.contains(document.activeElement)) triggerRef.current?.focus();
     setPickerOpen(false);
   }, [props.controls.readOnly]);
