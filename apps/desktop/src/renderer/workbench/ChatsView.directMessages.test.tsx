@@ -178,7 +178,7 @@ describe("ChatsView direct messages", () => {
     rect.mockRestore();
   });
 
-  it("lists each conversation by the other person's name, with unread, preview, and blocked marks, and no email", async () => {
+  it("lists each conversation by the other person's name, with unread, preview, and blocked marks, and no email, and shows a blocked person's unread nowhere", async () => {
     signedIn([
       conversation({ unread: 2 }),
       conversation({
@@ -209,7 +209,6 @@ describe("ChatsView direct messages", () => {
     expect(rows[2]!.dataset.blocked).toBe("true");
     expect(within(rows[2]!).getByTestId("chats-dm-blocked")).toBeTruthy();
     expect(screen.getByTestId("chats-dms-section").textContent).not.toContain("@");
-    // A blocked person's unread counts nowhere, but Mark as read stays while the server counts it.
     expect(within(rows[0]!).getByTestId("chats-dm-name").className).toContain("font-semibold");
     expect(within(rows[2]!).getByTestId("chats-dm-name").className).not.toContain("font-semibold");
     expect(within(rows[2]!).queryByTestId("chats-dm-unread")).toBeNull();

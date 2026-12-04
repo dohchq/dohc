@@ -479,7 +479,7 @@ describe("ChatsView Mark as read", () => {
       .mockRejectedValueOnce(new Error("disk full"));
     bridgeMock.listChatUnread.mockResolvedValue(unreadList(1));
     const unreadReads = bridgeMock.listChatUnread.mock.calls.length;
-    await act(async () => void tryAgain!());
+    await act(async () => tryAgain!());
     await waitFor(() => expect(bridgeMock.markChatThreadRead).toHaveBeenCalledTimes(2));
     expect(unread()).toBeNull();
     expect(onError).toHaveBeenCalledOnce();
