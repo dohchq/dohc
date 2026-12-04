@@ -190,7 +190,7 @@ function WorkspaceRow(props: {
             label="Opening…"
             stalled="Its window has not finished loading."
             phase={opening}
-            className="[animation-delay:0ms]!"
+            className="flex flex-col [animation-delay:0ms]!"
           />
         )}
       </div>
