@@ -668,9 +668,15 @@ export function useRelayShareLinkPane(props: {
     focusAfterRender.current = inRow ? null : { ...target, shown: true };
   });
   const [minted, setMinted] = useState<MintedLink | null>(null);
-  const mintCopied = useRef<MintedLinkResult | null>(null);
+  const mintCopied = useRef<(MintedLinkResult & { again: boolean }) | null>(null);
   const mintCopy = useCopy({
-    getText: () => mintCopied.current?.url ?? null,
+    getText: async () => {
+      const mint = mintCopied.current;
+      if (mint === null) return null;
+      const again = mint.again;
+      mint.again = true;
+      return !again || (await verifyLink(mint.grantId, mint.url)) ? mint.url : null;
+    },
     sensitive: SHARE_LINK_SECRET,
   });
   const [undos, setUndos] = useState<ReadonlyMap<string, ShareUndo>>(() => new Map());
@@ -1586,10 +1592,12 @@ export function useRelayShareLinkPane(props: {
       );
       setLinks(inventory);
       setUnsureUrls(new Set());
-      // Once the list holds a link's URL, that copy is the current one.
+      // Once the list holds a link's URL, or shows it ended, the list is current.
       setMinted((current) =>
         current !== null &&
-        inventory.some((row) => row.grantId === current.grantId && row.url !== null)
+        inventory.some(
+          (row) => row.grantId === current.grantId && (row.url !== null || row.status !== "active"),
+        )
           ? null
           : current,
       );
@@ -1655,7 +1663,7 @@ export function useRelayShareLinkPane(props: {
       if (!isCurrentLinkScope(scopeGeneration) || latestMintRequest.current !== requestId) {
         return;
       }
-      mintCopied.current = result;
+      mintCopied.current = { grantId: result.grantId, url: result.url, again: false };
       void mintCopy.copy();
       setMinted({ grantId: result.grantId, url: result.url, access });
       focusAfterRender.current = { kind: "copy", grantId: result.grantId, shown: false };
@@ -1790,8 +1798,8 @@ export function useRelayShareLinkPane(props: {
       return true;
     }
     if (rows === null) setUnsureUrls((current) => new Set(current).add(grantId));
-    else if (row?.url !== null)
-      setLifecycleError(row?.status === "active" ? LINK_WAS_RESET : LINK_ENDED);
+    else if (row?.status !== "active") setLifecycleError(LINK_ENDED);
+    else if (row.url !== null) setLifecycleError(LINK_WAS_RESET);
     return false;
   }
 
@@ -1900,7 +1908,7 @@ export function useRelayShareLinkPane(props: {
           ),
         );
         setConfirmation(null);
-        setLifecycleError("Access through this link changed. Check who has it, then end it again.");
+        setLifecycleError("Access through this link changed. Check who has it, then try again.");
         void refreshLinks(scopeGeneration);
         return;
       }
