@@ -143,7 +143,6 @@ export function DecisionCard({
         if (!mountedRef.current || draftKeyRef.current !== currentKey) return;
         if (sent !== false) {
           Keyboard.dismiss();
-          haptics.landed();
           drafts?.clear(currentKey);
           setSelection(null);
         }
@@ -164,7 +163,6 @@ export function DecisionCard({
       if (!mountedRef.current || draftKeyRef.current !== currentKey) return;
       if (sent !== false) {
         Keyboard.dismiss();
-        haptics.landed();
         drafts?.clear(currentKey);
         setSelection(null);
         setOtherText("");
@@ -184,7 +182,6 @@ export function DecisionCard({
       if (!mountedRef.current || draftKeyRef.current !== currentKey) return;
       if (sent !== false) {
         Keyboard.dismiss();
-        haptics.tick();
         drafts?.clear(currentKey);
         setSelection(null);
         setOtherText("");

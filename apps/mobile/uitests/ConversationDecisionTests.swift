@@ -75,7 +75,9 @@ final class ConversationDecisionTests: XCTestCase {
     let answered = app.descendants(matching: .any).matching(NSPredicate(format: "label == %@", "Answered"))
     let answeredBefore = answered.count
     other.tap()
-    let input = field(app, "Your own answer")
+    // An empty multiline field adds its placeholder to its label, so it reads "Your own answer Write your own answer".
+    let input = app.textViews.matching(NSPredicate(format: "label BEGINSWITH %@", "Your own answer")).firstMatch
+    XCTAssertTrue(input.waitForExistence(timeout: 15), "Your own answer should open its field")
     input.typeText("Picnic at the park")
     app.buttons["Send answer"].tap()
     let saved = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in answered.count > answeredBefore }, object: nil)

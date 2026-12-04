@@ -2,6 +2,7 @@ import { chatWords } from "@dohc/interface-words/notices";
 import { useCallback, useMemo, useState, useSyncExternalStore } from "react";
 import { AccessibilityInfo } from "react-native";
 import { confirm } from "../confirm";
+import { haptics } from "../haptics";
 import { copyText } from "../copy";
 import type { DiscardTarget, OutboxState } from "../server/outbox";
 import {
@@ -204,6 +205,7 @@ export function useChoose(writes: ConversationWrites, workspaceId: string | null
       if (workspaceId === null || write === null) return false;
       setProblem(questionId, null);
       const outcome = await writes.submit(workspaceId, write);
+      if (outcome.kind === "kept") haptics.landed();
       if (outcome.kind === "not-kept") {
         setProblem(questionId, chatWords.notKept);
         AccessibilityInfo.announceForAccessibility(chatWords.notKept);

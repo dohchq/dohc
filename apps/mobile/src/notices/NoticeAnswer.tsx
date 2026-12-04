@@ -5,6 +5,7 @@ import { AccessibilityInfo, Keyboard, StyleSheet, Text, View } from "react-nativ
 import { Composer } from "../conversation/Composer";
 import type { Lanes, SubmitOutcome } from "../conversation/conversationWrites";
 import { DecisionCard, statusOf } from "../conversation/DecisionCard";
+import { haptics } from "../haptics";
 import { LocalFooter } from "../conversation/MessageRow";
 import { PollDrafts } from "../conversation/pollDrafts";
 import { ReplyContext, replyLabel, type ReplyTo } from "../conversation/ReplyContext";
@@ -69,6 +70,7 @@ export function NoticeAnswer({ answer }: { answer: NoticeAnswerView }) {
   const submitChoice = async (body: string, option?: string): Promise<boolean> => {
     setProblem(null);
     const outcome = await answer.submit(body, option);
+    if (outcome.kind === "kept") haptics.landed();
     settle(outcome);
     if (outcome.kind === "not-kept") {
       setProblem(chatWords.notKept);
