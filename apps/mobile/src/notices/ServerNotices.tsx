@@ -3,13 +3,13 @@ import { KeyboardAwareLegendList } from "@legendapp/list/keyboard";
 import type { LegendListRef, OnViewableItemsChangedInfo } from "@legendapp/list/react-native";
 import { Stack, useIsFocused, useScrollToTop } from "expo-router";
 import { Check } from "lucide-react-native";
-import { useCallback, useEffect, useRef, type RefObject } from "react";
+import { useCallback, useEffect, useRef, useState, type RefObject } from "react";
 import { Platform, StyleSheet, Text, View } from "react-native";
 import { SettingsButton } from "../account/SettingsButton";
 import { HeaderButton } from "../AndroidHeader";
 import { useAccount } from "../account/AccountProvider";
 import { useTheme } from "../theme";
-import { HoldRow } from "../workspace/ListStates";
+import { HoldRow, RetryRow } from "../workspace/ListStates";
 import { useServerUnreachable } from "../workspace/serverUnreachable";
 import { NoticeRow } from "./NoticeRow";
 import { OfflineBand } from "./OfflineBand";
@@ -17,14 +17,20 @@ import { useNotices } from "./NoticesState";
 import { noticePages, type PhoneNotice } from "./phoneNotice";
 import { freeAnswer, useAnswerReveal } from "./useAnswerReveal";
 
-// The account's Notices, and failures held on this phone. The header shows at once. Until the whole list is known,
-// from the server or from the copy saved at the last launch, an empty list holds its place, so it never says All
-// clear too soon. A read that failed is a row here with its cause and Try again. Pulling down reads the list again.
+// The account's Notices, and failures held on this phone. The header shows at once. An empty list says All clear only
+// while the server's latest read caught up, never from the copy saved at the last launch; after a failed read it keeps
+// Try again. A read that failed is a row here with its cause and Try again. Pulling down reads the list again.
 // The rows on screen, only while Notices is, go to `see`, so a mention or an agent's question among them can read its
 // message for Reply or Answer. Leaving Notices, or its unmounting, closes a row's answer and stops its reads.
 export function ServerNotices() {
   const theme = useTheme();
-  const { notices, unread, known, dismiss, setRead, markAllRead, refresh, see } = useNotices();
+  const { notices, unread, confirmed, readFailed, dismiss, setRead, markAllRead, refresh, see } =
+    useNotices();
+  const [pulling, setPulling] = useState(false);
+  const pull = useCallback(() => {
+    setPulling(true);
+    void refresh().finally(() => setPulling(false));
+  }, [refresh]);
   const focused = useIsFocused();
   const unreachable = useServerUnreachable() !== null;
   const onScreen = useRef<readonly string[]>([]);
@@ -102,18 +108,20 @@ export function ServerNotices() {
         contentInsetAdjustmentBehavior="automatic"
         keyboardDismissMode="interactive"
         keyboardShouldPersistTaps="handled"
-        refreshing={false}
-        onRefresh={refresh}
+        refreshing={pulling}
+        onRefresh={pull}
         onViewableItemsChanged={onViewableItemsChanged}
         ListHeaderComponent={<OfflineBand />}
         ListFooterComponent={
-          notices.length > 0 ? undefined : known || unreachable ? (
+          notices.length > 0 ? undefined : confirmed || unreachable ? (
             <View style={styles.empty}>
               {unreachable ? null : <Check size={40} color={theme.subtle} strokeWidth={1.75} />}
               <Text style={[styles.emptyText, { color: theme.ink }]}>
                 {unreachable ? noticesWords.noOtherNotices : noticesWords.allClear}
               </Text>
             </View>
+          ) : readFailed ? (
+            <RetryRow label={noticesWords.readFailed} onRetry={() => void refresh()} />
           ) : (
             <HoldRow />
           )

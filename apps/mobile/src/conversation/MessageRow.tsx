@@ -36,6 +36,7 @@ import { FileButtons, FileChip, FilePicture } from "./MessageFiles";
 import { RevealAboveComposer } from "./revealAboveComposer";
 import { bodyBlocks, segmentWords, timeOf } from "./serverMessages";
 import { localOffers } from "./outboxMessages";
+import { reactionWait } from "./reactions";
 import type { Author, LocalMark, Message, Reaction, ReactionMark, Segment } from "./types";
 import type { AnswerActions, LocalActions, ReactActions } from "./useOutbox";
 import type { WakeRetry } from "./chatWakeState";
@@ -594,7 +595,7 @@ function MessageActions({
   const opener = useRef<ViewInstance>(null);
   const reveal = useContext(RevealAboveComposer);
   const picker = useRef<ScrollViewInstance>(null);
-  const disabled = blocked || message.reactionsBusy === true;
+  const locked = (emoji: string) => blocked || reactionWait(message, emoji) === null;
   const problem = react.problems.get(message.id);
   const close = () => {
     setPicking(false);
@@ -610,7 +611,7 @@ function MessageActions({
           <ReactionChip
             key={reaction.emoji}
             reaction={reaction}
-            disabled={disabled}
+            disabled={locked(reaction.emoji)}
             onPress={() => react.react(message, reaction.emoji)}
             theme={theme}
           />
@@ -619,11 +620,11 @@ function MessageActions({
           ref={opener}
           hitSlop={{ ...slopTo(26), left: 4, right: 4 }}
           android_ripple={ripple(theme)}
-          disabled={disabled}
+          disabled={blocked}
           onPress={() => setPicking((open) => !open)}
           accessibilityRole="button"
           accessibilityLabel={chatWords.addReaction}
-          accessibilityState={{ disabled, expanded: picking }}
+          accessibilityState={{ disabled: blocked, expanded: picking }}
           style={({ pressed }) => [
             styles.reaction,
             styles.tool,
@@ -635,9 +636,9 @@ function MessageActions({
             name="face.smiling"
             size={15}
             weight="medium"
-            tintColor={disabled ? theme.subtle : theme.muted}
+            tintColor={blocked ? theme.subtle : theme.muted}
             fallback={
-              <SmilePlus size={15} color={disabled ? theme.subtle : theme.muted} strokeWidth={2} />
+              <SmilePlus size={15} color={blocked ? theme.subtle : theme.muted} strokeWidth={2} />
             }
           />
         </Pressable>
@@ -681,7 +682,7 @@ function MessageActions({
           {REACTION_CHOICES.map((emoji) => (
             <Pressable
               key={emoji}
-              disabled={disabled}
+              disabled={locked(emoji)}
               onPress={() => {
                 react.react(message, emoji);
                 close();
@@ -689,7 +690,7 @@ function MessageActions({
               accessibilityRole="button"
               accessibilityLabel={emoji}
               accessibilityState={{
-                disabled,
+                disabled: locked(emoji),
                 selected: message.reactions?.some((each) => each.emoji === emoji && each.mine),
               }}
               android_ripple={ripple(theme, true)}

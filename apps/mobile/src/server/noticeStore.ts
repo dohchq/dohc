@@ -115,8 +115,8 @@ export interface NoticeFailure {
 export interface NoticeListState {
   /** The Notices this phone shows, newest first, with its waiting marks applied. */
   readonly notices: readonly NoticeRecord[];
-  /** A whole list was read, now or before the last launch: an empty one means there are none. */
-  readonly known: boolean;
+  /** The latest read from the server, this run, caught up with the list: an empty one means there are none. */
+  readonly confirmed: boolean;
   readonly reads: NoticeFailure;
   readonly marks: NoticeFailure;
 }
@@ -131,8 +131,11 @@ export interface NoticeStore {
   /** Stops reading, and saves a changed list now, as when the app goes to the background. */
   pause(): void;
   stop(): void;
-  /** Reads the whole list again at once. */
-  refresh(): void;
+  /**
+   * Reads the whole list again at once. Settles once that read catches up or first fails, or the store pauses or
+   * stops; at once when no read starts.
+   */
+  refresh(): Promise<void>;
   /** Sends the waiting marks again at once, and reads or commits again what failed on kept.db. */
   retryMarks(): void;
   /**
@@ -144,7 +147,7 @@ export interface NoticeStore {
 }
 
 const NONE: NoticeFailure = { problem: null, failures: 0 };
-const EMPTY: NoticeListState = { notices: [], known: false, reads: NONE, marks: NONE };
+const EMPTY: NoticeListState = { notices: [], confirmed: false, reads: NONE, marks: NONE };
 
 /** The row as `mark` leaves it, at `atMs`. */
 export function applyMark(row: NoticeRecord, mark: NoticeMark, atMs: number): NoticeRecord {
@@ -293,6 +296,11 @@ export function createNoticeStore(options: {
    */
   const acked = new Map<string, { readonly seq: number; readonly result: MarkResult }>();
   let known = false;
+  let confirmed = false;
+  const refreshes: (() => void)[] = [];
+  const settleRefreshes = () => {
+    for (const settle of refreshes.splice(0)) settle();
+  };
   let reads = NONE;
   let markFailure = NONE;
   let state = EMPTY;
@@ -378,7 +386,7 @@ export function createNoticeStore(options: {
       if (shown.dismissedAtMs === null) notices.push(shown);
     }
     notices.sort((a, b) => b.createdAtMs - a.createdAtMs || (a.noticeId < b.noticeId ? -1 : 1));
-    state = { notices, known, reads, marks: markFailure };
+    state = { notices, confirmed, reads, marks: markFailure };
     for (const listener of listeners) listener();
     armExpiry();
   }
@@ -530,7 +538,9 @@ export function createNoticeStore(options: {
     const own = new AbortController();
     pull = own;
     void run(own.signal).finally(() => {
-      if (pull === own) pull = null;
+      if (pull !== own) return;
+      pull = null;
+      settleRefreshes();
     });
   }
 
@@ -557,6 +567,7 @@ export function createNoticeStore(options: {
       } catch (error) {
         if (signal.aborted || !live() || ended(error)) return;
         failures += 1;
+        confirmed = false;
         const delay = Math.min(NOTICE_RETRY_MS * 2 ** (failures - 1), NOTICE_RETRY_MAX_MS);
         const problem = shownProblem(error);
         // With nothing to show, the first failure shows; with a list, a failure keeps happening first.
@@ -567,8 +578,9 @@ export function createNoticeStore(options: {
         ) {
           shown = true;
           reads = { problem, failures: reads.failures + 1 };
-          publish();
         }
+        publish();
+        settleRefreshes();
         try {
           await wait(delay, signal);
         } catch {
@@ -594,7 +606,9 @@ export function createNoticeStore(options: {
       } else if (!building && page.changes.length > 0) saveList();
       cursor = page.nextCursor;
       caughtUp = !page.hasMore;
+      confirmed ||= caughtUp;
       publish();
+      if (caughtUp) settleRefreshes();
       // A held read that answers at once with nothing new, as over the relay's limit on held reads, backs off.
       quick = unchanged && now() - asked < NOTICE_QUICK_ANSWER_MS ? quick + 1 : 0;
       if (quick > 0) {
@@ -856,6 +870,7 @@ export function createNoticeStore(options: {
       pull?.abort();
       pull = null;
       building = null;
+      settleRefreshes();
       if (listChanged) persist();
     },
     stop() {
@@ -873,10 +888,14 @@ export function createNoticeStore(options: {
       saveWait?.abort();
       pull?.abort();
       everything.abort();
+      settleRefreshes();
       persist();
     },
     refresh() {
-      if (running) restart();
+      if (!running || !loaded || !live()) return Promise.resolve();
+      const settled = new Promise<void>((settle) => refreshes.push(settle));
+      restart();
+      return settled;
     },
     retryMarks() {
       nudge();

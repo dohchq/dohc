@@ -59,8 +59,10 @@ const sample = __DEV__ || process.env.EXPO_PUBLIC_DOHC_SAMPLE === "1" ? (require
 interface NoticesState {
   readonly notices: readonly PhoneNotice[];
   readonly unread: number;
-  /** The whole list is known, so no rows means none. */
-  readonly known: boolean;
+  /** The latest read from the server caught up with the list, so no rows means none. */
+  readonly confirmed: boolean;
+  /** The latest read from the server failed. */
+  readonly readFailed: boolean;
   /** A new failure held on this phone goes on top, unread, replacing an earlier one with its id. */
   add(notice: PhoneNotice): void;
   /** Done for a Notice from the server, with Undo on a toast; Dismiss for a failure held on this phone. */
@@ -68,8 +70,8 @@ interface NoticesState {
   /** Marks a Notice from the server read or unread. */
   setRead(id: string, read: boolean): void;
   markAllRead(): void;
-  /** Reads the account's Notices again from the start. */
-  refresh(): void;
+  /** Reads the account's Notices again from the start, and settles when the store's `refresh` does. */
+  refresh(): Promise<void>;
   /**
    * The rows on screen, by ID, while Notices is, or null once it isn't: a mention or an agent's question among them
    * reads its message, to offer Reply or Answer. Leaving Notices closes a row's answer.
@@ -126,12 +128,13 @@ function SampleNoticesState({ children }: { children: ReactNode }) {
     () => ({
       notices,
       unread: notices.filter((notice) => !notice.read).length,
-      known: true,
+      confirmed: true,
+      readFailed: false,
       add: local.add,
       dismiss: local.remove,
       setRead: () => undefined,
       markAllRead: local.readAll,
-      refresh: () => undefined,
+      refresh: () => Promise.resolve(),
       see: () => undefined,
     }),
     [notices, local],
@@ -209,7 +212,7 @@ function useSampleAnswers(notices: readonly PhoneNotice[]): readonly PhoneNotice
 
 const NO_NOTICES: NoticeListState = {
   notices: [],
-  known: false,
+  confirmed: false,
   reads: { problem: null, failures: 0 },
   marks: { problem: null, failures: 0 },
 };
@@ -625,9 +628,10 @@ function ServerNoticesState({ children }: { children: ReactNode }) {
   // A refresh reads the workspace list too, for a Show on phone change made on another device, and the mentions'
   // messages and agents' questions.
   const refresh = useCallback(() => {
-    store?.refresh();
+    const settled = store?.refresh() ?? Promise.resolve();
     reloadWorkspaces();
     targets?.refresh();
+    return settled;
   }, [store, reloadWorkspaces, targets]);
 
   const instance = store?.instance ?? 0;
@@ -636,11 +640,13 @@ function ServerNoticesState({ children }: { children: ReactNode }) {
   const retryMarks = useCallback(() => store?.retryMarks(), [store]);
   useReport("notices:marks", noticesWords.marksFailed, relay.marks, instance, retryMarks, local);
 
+  const readFailed = relay.reads.problem !== null;
   const value = useMemo<NoticesState>(
     () => ({
       notices,
       unread: notices.filter((notice) => !notice.read).length,
-      known: relay.known,
+      confirmed: relay.confirmed,
+      readFailed,
       add: local.add,
       dismiss,
       setRead,
@@ -648,7 +654,7 @@ function ServerNoticesState({ children }: { children: ReactNode }) {
       refresh,
       see,
     }),
-    [notices, relay.known, local.add, dismiss, setRead, markAllRead, refresh, see],
+    [notices, relay.confirmed, readFailed, local.add, dismiss, setRead, markAllRead, refresh, see],
   );
   const pollDrafts = useMemo(() => createPollDraftStore(), [signIn]);
   return (

@@ -31,6 +31,7 @@ import {
   ActivityIndicator,
   Platform,
   Pressable,
+  RefreshControl,
   ScrollView,
   StyleSheet,
   Text,
@@ -105,8 +106,20 @@ export function ServerHome() {
   const theme = useTheme();
   const router = useRouter();
   const { current } = useWorkspaces();
-  const { data } = useAccount();
+  const { data, apps, collections } = useAccount();
   const signIn = useSignIn();
+  const [pulling, setPulling] = useState<number | null>(null);
+  const refresh = useCallback(() => {
+    if (!data) return;
+    const { instance } = data;
+    setPulling(instance);
+    void Promise.allSettled([
+      data.refresh(views.files),
+      data.refresh(views.documentCollections),
+      apps?.refresh(),
+      collections?.refresh(),
+    ]).then(() => setPulling((shown) => (shown === instance ? null : shown)));
+  }, [data, apps, collections]);
   const showToast = useShowToast();
   const canEditFiles = canWriteFiles(data, current);
   const lifecycle = useFileLifecycle(current?.name ?? "");
@@ -244,7 +257,11 @@ export function ServerHome() {
   return (
     <ScrollView
       contentInsetAdjustmentBehavior="automatic"
-      alwaysBounceVertical={false}
+      refreshControl={
+        data ? (
+          <RefreshControl refreshing={pulling === data.instance} onRefresh={refresh} />
+        ) : undefined
+      }
       style={{ backgroundColor: theme.bg }}
       contentContainerStyle={styles.content}
     >

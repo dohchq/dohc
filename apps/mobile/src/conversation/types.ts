@@ -115,8 +115,8 @@ export interface Message {
   readonly body: readonly Segment[];
   readonly reactions?: readonly Reaction[];
   readonly reactionMarks?: readonly ReactionMark[];
-  /** A reaction of this phone's to the message isn't settled, so its reaction controls wait. */
-  readonly reactionsBusy?: boolean;
+  /** By emoji, a reaction of this phone's that isn't settled: the record a tap cancels, or null while it waits. */
+  readonly reactionsWaiting?: Readonly<Record<string, string | null>>;
   readonly replies?: {
     readonly count: number;
     readonly last: string;

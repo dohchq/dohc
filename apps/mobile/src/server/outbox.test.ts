@@ -2311,6 +2311,40 @@ describe("recovery", () => {
 });
 
 describe("discard", () => {
+  it("cancels only a record no request has carried, even with its send's first commit queued behind the cancel", async () => {
+    const disk = keptDisk();
+    for (const [sequence, messageId] of [
+      [1, "message-a"],
+      [2, "message-b"],
+    ] as const)
+      placeRecord(disk, sequence, {
+        operationId: `op-${sequence}`,
+        write: react("👍", messageId),
+        target: { kind: "thread", id: "thread-1" },
+      });
+    const server = testServer();
+    const reacts = answerLater(server, "react");
+    const { outbox, stop } = launch(disk, server);
+    await ready(outbox);
+    await vi.waitFor(() => expect(reacts).toHaveLength(1));
+    await expect(
+      outbox.discard({ kind: "record", operationId: "op-1" }, { unsent: true }),
+    ).rejects.toEqual(new OutboxError("invalid"));
+    expect(record(outbox, 1)).toMatchObject({ stage: "sending", withheld: false });
+
+    const release = disk.holdCommits();
+    reacts[0]?.answer(SAVED("thread-1"));
+    await vi.waitFor(() => expect(disk.waiting()).toBe(1));
+    const cancel = outbox.discard({ kind: "record", operationId: "op-2" }, { unsent: true });
+    release();
+    await cancel;
+    await settled();
+    expect(sequences(outbox)).toEqual([1]);
+    expect(records(disk)).toEqual([1]);
+    expect(reacts).toHaveLength(1);
+    stop();
+  });
+
   it("deletes an owned record and stops its sender, so a later answer, or a relaunch, brings nothing back", async () => {
     const disk = keptDisk();
     const server = testServer();

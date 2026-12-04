@@ -36,7 +36,7 @@ export function useReconnect(): () => void {
   const signIn = useSignIn();
   return useCallback(() => {
     data?.retryFailed();
-    notices?.refresh();
+    void notices?.refresh();
     if (apps?.state().problem) void apps.refresh();
     if (collections?.state().problem) void collections.refresh();
     const scope = { origin: signIn.origin, accountId: signIn.userId };
