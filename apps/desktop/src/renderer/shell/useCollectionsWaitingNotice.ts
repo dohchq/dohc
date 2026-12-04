@@ -11,6 +11,8 @@ type NoticeAction = { label: string; run: () => void; busy?: number; stays?: tru
 
 export const COLLECTIONS_WAITING_TITLE = "Collection updates are waiting";
 export const SYNC_PAUSED = "Paused sync for this workspace.";
+const RETRY = "collections-waiting-retry";
+const PAUSE = "collections-waiting-pause";
 
 export function collectionsWaitingMessage(waiting: Waiting): string {
   return waiting === "sync"
@@ -44,7 +46,7 @@ export function useCollectionsWaitingNotice(input: {
     retry: () => void | false,
     action: NoticeAction,
   ) => void;
-  reportRetryFailure: (message: string, error: unknown, retry: () => void) => void;
+  reportFailure: ReturnType<typeof useShellError>["reportShellError"];
   reportPaused: ReturnType<typeof useShellError>["showSuccessNotice"];
   onPaused: () => void;
   clear: () => void;
@@ -55,7 +57,7 @@ export function useCollectionsWaitingNotice(input: {
     retryCloudSync,
     openSyncSettings,
     report,
-    reportRetryFailure,
+    reportFailure,
     reportPaused,
     onPaused,
     clear,
@@ -134,18 +136,22 @@ export function useCollectionsWaitingNotice(input: {
             settle(askedFor, next);
           if (next) return;
           const settings = { label: "Sync settings", run: openSyncSettings };
-          reportPaused(SYNC_PAUSED, undefined, undefined, settings, { to: "sync-settings" });
+          reportPaused(SYNC_PAUSED, undefined, undefined, settings, { to: "sync-settings" }, PAUSE);
         },
         (error: unknown) => {
           pausingRef.current = false;
           if (!mountedRef.current || workspaceRef.current !== askedFor) return;
           unbusy();
-          reportRetryFailure("dohc could not pause sync for this workspace.", error, () =>
-            pauseRef.current(),
+          reportFailure(
+            "dohc could not pause sync for this workspace.",
+            error,
+            () => pauseRef.current(),
+            undefined,
+            PAUSE,
           );
         },
       );
-  }, [file, onPaused, openSyncSettings, reportPaused, reportRetryFailure, settle]);
+  }, [file, onPaused, openSyncSettings, reportFailure, reportPaused, settle]);
   pauseRef.current = pause;
 
   const retry = useCallback(() => {
@@ -159,16 +165,18 @@ export function useCollectionsWaitingNotice(input: {
       },
       (error: unknown) => {
         if (!mountedRef.current || workspaceRef.current !== askedFor) return;
-        reportRetryFailure(
+        reportFailure(
           reopen
             ? "dohc could not reopen this workspace."
             : "dohc could not retry sync for this workspace.",
           error,
           () => retryRef.current(),
+          undefined,
+          RETRY,
         );
       },
     );
-  }, [reportRetryFailure, retryCloudSync, settle]);
+  }, [reportFailure, retryCloudSync, settle]);
   retryRef.current = retry;
 
   useEffect(() => {

@@ -9060,18 +9060,13 @@ function WorkspaceShell(props: {
     clear: clearSyncFailure,
   });
   const openSyncSettings = useCallback(() => openSettings("cloud"), [openSettings]);
-  const reportCollectionsWaitingRetryFailure = useCallback(
-    (message: string, error: unknown, retry: () => void) =>
-      reportShellError(message, error, retry, undefined, "collections-waiting-retry"),
-    [reportShellError],
-  );
   const collectionsWaitingNotice = useCollectionsWaitingNotice({
     workspaceId,
     waiting: syncStatus === null ? undefined : (syncStatus.collectionsWaitingForSync ?? null),
     retryCloudSync: retryCloudSyncCommand,
     openSyncSettings,
     report: reportCollectionsWaiting,
-    reportRetryFailure: reportCollectionsWaitingRetryFailure,
+    reportFailure: reportShellError,
     reportPaused: showSuccessNotice,
     onPaused: refreshCloudStatus,
     clear: clearCollectionsWaiting,

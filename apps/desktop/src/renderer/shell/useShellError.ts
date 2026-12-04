@@ -820,7 +820,10 @@ export function useShellError(
       retry: () => void | false,
       action: NonNullable<ShellError["action"]>,
     ) => {
-      if (notice.failed) clearIdentity("collections-waiting-retry");
+      if (notice.failed) {
+        clearIdentity("collections-waiting-retry");
+        clearIdentity("collections-waiting-pause");
+      }
       push(
         {
           ...(notice.failed ? {} : { tone: "warning" as const }),

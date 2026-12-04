@@ -80,8 +80,7 @@ function renderNotice(
         retryCloudSync,
         openSyncSettings,
         report: errors.reportCollectionsWaiting,
-        reportRetryFailure: (message, error, retry) =>
-          errors.reportShellError(message, error, retry, undefined, "collections-waiting-retry"),
+        reportFailure: errors.reportShellError,
         reportPaused: errors.showSuccessNotice,
         onPaused,
         clear: errors.clearCollectionsWaiting,
@@ -264,7 +263,7 @@ describe("useCollectionsWaitingNotice", () => {
 
     expect(view.row()!.action).toMatchObject({ label: "Pause sync" });
     expect(view.row()!.retryBusy).toBeUndefined();
-    const failure = view.row("collections-waiting-retry")!;
+    const failure = view.row("collections-waiting-pause")!;
     expect(failure.message).toContain("dohc could not pause sync for this workspace.");
     expect(view.onPaused).not.toHaveBeenCalled();
 
@@ -276,8 +275,33 @@ describe("useCollectionsWaitingNotice", () => {
     expect(view.onPaused).toHaveBeenCalledOnce();
     expect(view.row()!.message).toBe(collectionsWaitingMessage("reopen"));
     expect(view.row()!.action).toEqual({ label: "Sync settings", run: view.openSyncSettings });
-    expect(view.row("collections-waiting-retry")).toBeUndefined();
+    expect(view.row("collections-waiting-pause")).toBeUndefined();
     expect(view.rows().filter((error) => error.tone === "success")).toEqual([]);
+  });
+
+  it("keeps a failed pause through the wait ending, drops a failed retry, and a pause that works replaces it", async () => {
+    const retry = pendingRetry();
+    const first = pendingPause();
+    const view = renderNotice({ waiting: "sync" }, retry.retryCloudSync);
+    act(() => view.result.current.errors.runShellErrorAction(view.row()!.id));
+    await act(async () => first.reject(new Error("relay closed")));
+    act(() => view.result.current.errors.retryShellError(view.row()!.id));
+    await act(async () => retry.fail(new Error("relay closed")));
+    expect(view.row("collections-waiting-retry")!.message).toContain(
+      "dohc could not retry sync for this workspace.",
+    );
+    const failure = view.row("collections-waiting-pause")!;
+    expect(failure.message).toContain("dohc could not pause sync for this workspace.");
+
+    view.rerender({ workspaceId: "ws-a", waiting: null });
+    expect(view.rows().map((row) => row.id)).toEqual([failure.id]);
+
+    const second = pendingPause();
+    act(() => view.result.current.errors.retryShellError(failure.id));
+    await act(async () => second.resolve(paused("ws-a", null)));
+    expect(view.rows().map((row) => [row.tone, row.message])).toEqual([
+      ["success", "Paused sync for this workspace."],
+    ]);
   });
 
   it("keeps a row the person dismissed while pausing gone when the pause fails", async () => {
@@ -291,7 +315,7 @@ describe("useCollectionsWaitingNotice", () => {
     });
     await act(async () => first.reject(new Error("relay closed")));
     expect(view.row()).toBeUndefined();
-    const failure = view.row("collections-waiting-retry")!;
+    const failure = view.row("collections-waiting-pause")!;
 
     const second = pendingPause();
     act(() => view.result.current.errors.retryShellError(failure.id));

@@ -432,6 +432,30 @@ describe("useDesktopUpdate", () => {
     expect(result.current.answer).toBe(answer);
   });
 
+  it("answers a joined check whose answer arrives before its reply", async () => {
+    let reply: (value: { checked: false; state: UpdateStateEvent }) => void = () => {};
+    bridgeMock.checkForUpdates.mockReturnValue(
+      new Promise((resolve) => {
+        reply = resolve;
+      }),
+    );
+    const { result } = renderHook(() => useDesktopUpdate(null));
+    send(upToDate);
+
+    let asked: Promise<void> = Promise.resolve();
+    act(() => {
+      asked = result.current.run("check");
+    });
+    send(offline);
+    await act(async () => {
+      reply({ checked: false, state: checkingState });
+      await asked;
+    });
+    expect(result.current.checking).toBe(false);
+    expect(result.current.answer).toEqual(offline);
+    expect(result.current.state).toEqual(offline);
+  });
+
   it("answers at once when the check itself answers", async () => {
     bridgeMock.checkForUpdates.mockResolvedValue({ checked: true, state: upToDate });
     const { result } = renderHook(() => useDesktopUpdate(null));

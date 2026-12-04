@@ -149,7 +149,10 @@ export interface DesktopUpdate {
  * reports arrives in the state; `report` hears only a request that never
  * reached the updater. */
 export function useDesktopUpdate(report: ReportShellFailure | null): DesktopUpdate {
-  const { updateState, acceptUpdateResult } = useDesktopUpdateStateFeed();
+  const liveStates = useRef(0);
+  const { updateState, acceptUpdateResult } = useDesktopUpdateStateFeed(() => {
+    liveStates.current += 1;
+  });
   const [pending, setPending] = useState<"check" | "install" | null>(null);
   const reportRef = useRef(report);
   reportRef.current = report;
@@ -191,7 +194,9 @@ export function useDesktopUpdate(report: ReportShellFailure | null): DesktopUpda
       let restarting = false;
       try {
         if (action === "check") {
-          acceptUpdateResult((await bridge().checkForUpdates()).state);
+          const seen = liveStates.current;
+          const result = await bridge().checkForUpdates();
+          if (result.checked || liveStates.current === seen) acceptUpdateResult(result.state);
           return;
         }
         // Through the guard: with set-aside drafts present the recovery
