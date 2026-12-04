@@ -1,5 +1,4 @@
 import { expect, test, type Locator, type Page } from "@playwright/test";
-import { rename, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import * as Y from "yjs";
 import { Awareness, applyAwarenessUpdate, encodeAwarenessUpdate } from "y-protocols/awareness";
@@ -214,16 +213,17 @@ test("@two-client a member's face and caret show on the owner's note in one hue"
     await expect(rightEditor.locator(".collaboration-carets__caret")).toHaveCount(1);
     await expect(right.getByRole("status", { name: /is here$/ })).toBeVisible();
 
+    const ownerCursorIsSet = () =>
+      expect
+        .poll(() => sam.ownerCursor(), { timeout: 15_000 })
+        .toEqual({ anchor: expect.any(Object), head: expect.any(Object) });
     await leftEditor.getByText("Pack bags.").click();
-    await expect.poll(() => sam.ownerCursor(), { timeout: 15_000 }).not.toBeNull();
-    await writeFile(
-      join(temp.rootPath, "plan.md.tmp"),
-      "# Plan\n\nPack bags.\n\nBook the ferry.\n\nBring snacks.\n",
-    );
-    await rename(join(temp.rootPath, "plan.md.tmp"), join(temp.rootPath, "plan.md"));
-    await expect(leftEditor).toContainText("Bring snacks.", { timeout: 30_000 });
-    await expect(rightEditor).toContainText("Bring snacks.");
-    await expect.poll(() => sam.ownerCursor(), { timeout: 15_000 }).not.toBeNull();
+    await ownerCursorIsSet();
+    await right.getByRole("button", { name: /^Close plan/ }).dispatchEvent("click");
+    await expect(rightEditor).toHaveCount(0);
+    await expect(leftEditor).toBeFocused();
+    await ownerCursorIsSet();
+    await expect(caret).toHaveCount(1);
 
     await sam.publish({ anchor: BODY_START, head: BODY_END });
     const tint = leftEditor.locator('span[style*="color-mix"]').first();
@@ -238,10 +238,6 @@ test("@two-client a member's face and caret show on the owner's note in one hue"
       await setTheme(page, theme);
       await page.screenshot({ path: test.info().outputPath(`note-presence-caret-${theme}.png`) });
     }
-
-    await right.getByRole("button", { name: "Close editor group" }).click();
-    await expect(page.getByRole("region", { name: /^Editor group \d+$/ })).toHaveCount(1);
-    await expect(leftEditor.locator(".collaboration-carets__caret")).toHaveCount(1);
 
     await sam.leave();
     await expect(left.getByRole("status", { name: /is here$/ })).toHaveCount(0, {
