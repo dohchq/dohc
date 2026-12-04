@@ -125,8 +125,7 @@ export function DataGridRow({ className, ...props }: ComponentPropsWithoutRef<"t
 }
 
 // A row's number. A row action, such as Delete row, replaces the number in
-// the same box while the row is hovered or holds focus. While the grid has
-// `data-pointer-rest`, the number stays and the action takes no pointer.
+// the same box while the row is hovered or holds focus.
 export function DataGridGutter({
   number,
   action,
