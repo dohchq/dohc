@@ -11,6 +11,7 @@ import { mkdir, writeFile, stat } from "node:fs/promises";
 import { setTimeout as delay } from "node:timers/promises";
 import { DocumentValidationPool } from "./document-size-pool.mjs";
 import {
+  churnIndex,
   documentFixture,
   MiB,
   sha256,
@@ -631,15 +632,8 @@ export async function measureChurn(options) {
     structural: options.structural ?? false,
   });
   const doc = projection.markdownToYDoc(fixture.text, { clientID: 101 });
-  const text = (() => {
-    const queue = [doc.getXmlFragment("body")];
-    while (queue.length) {
-      const node = queue.shift();
-      if (node instanceof Y.XmlText && node.length > 8) return node;
-      if (node.toArray) queue.push(...node.toArray().filter((value) => typeof value === "object"));
-    }
-    throw Error("No churn text");
-  })();
+  const text = doc.getText("sequence");
+  const at = churnIndex(text);
   const initialBytes = Y.encodeStateAsUpdate(doc).byteLength;
   const samples = [{ edits: 0, stateBytes: initialBytes }];
   let firstOverEdit = initialBytes > STATE_MAX_BYTES ? 0 : null,
@@ -650,8 +644,8 @@ export async function measureChurn(options) {
   const edit = (target, n) => {
     target.doc.clientID = 1000 + (n % 8);
     target.doc.transact(() => {
-      target.delete(0, 1);
-      target.insert(0, n % 2 ? "q" : "x");
+      target.delete(at, 1);
+      target.insert(at, n % 2 ? "q" : "x");
     });
   };
   try {
@@ -679,17 +673,7 @@ export async function measureChurn(options) {
             const prior = new Y.Doc();
             Y.applyUpdate(prior, checkpoint);
             try {
-              const queue = [prior.getXmlFragment("body")];
-              let target;
-              while (queue.length) {
-                const node = queue.shift();
-                if (node instanceof Y.XmlText && node.length > 8) {
-                  target = node;
-                  break;
-                }
-                if (node.toArray)
-                  queue.push(...node.toArray().filter((value) => typeof value === "object"));
-              }
+              const target = prior.getText("sequence");
               for (let step = previous + 1; step <= end; step++) edit(target, step);
               return Y.encodeStateAsUpdate(prior).byteLength;
             } finally {
@@ -711,12 +695,7 @@ export async function measureChurn(options) {
         checkpoint = bytes;
       }
     }
-    const walk = (node) => {
-      nodeCount++;
-      if (node.toArray)
-        for (const child of node.toArray()) if (typeof child === "object") walk(child);
-    };
-    walk(doc.getXmlFragment("body"));
+    nodeCount = doc.getText("sequence").toDelta().length;
     return {
       mib: options.mib,
       shape: options.shape,

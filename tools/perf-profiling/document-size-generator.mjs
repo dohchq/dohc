@@ -86,30 +86,30 @@ if (process.send) {
         if (input.baselinePath) Y.applyUpdate(base, await readFile(input.baselinePath));
         const bytes = Y.encodeStateAsUpdate(base),
           text = projection.yDocToMarkdown(base);
+        const segments = (doc) => {
+          const found = [];
+          let index = 0;
+          for (const { insert } of doc.getText("sequence").toDelta()) {
+            if (typeof insert === "string") {
+              found.push({ index, text: insert });
+              index += insert.length;
+            } else index += 1;
+          }
+          return found;
+        };
         let nodes = 0,
           depth = 0;
-        const count = (node, level = 0) => {
+        for (const { insert } of base.getText("sequence").toDelta()) {
           nodes++;
-          depth = Math.max(depth, level);
-          if (node.toArray)
-            for (const child of node.toArray())
-              if (typeof child === "object") count(child, level + 1);
-          if (node instanceof Y.XmlText) nodes += node.toDelta().length;
-        };
-        count(base.getXmlFragment("body"));
+          if (insert instanceof Y.XmlElement)
+            depth = Math.max(depth, (insert.getAttribute("path") ?? []).length + 1);
+        }
         for (let n = 0; n < input.sessions; n++) {
           const doc = new Y.Doc();
           Y.applyUpdate(doc, bytes);
           doc.clientID = 1000 + n;
           docs.push(doc);
-          const found = [];
-          const walk = (node) => {
-            if (node instanceof Y.XmlText && node.length) found.push(node);
-            else if (node.toArray)
-              for (const child of node.toArray()) if (typeof child === "object") walk(child);
-          };
-          walk(doc.getXmlFragment("body"));
-          texts.push(found);
+          texts.push(segments(doc));
         }
         base.destroy();
         value = {
@@ -125,11 +125,12 @@ if (process.send) {
           list = texts[input.session],
           target = list[[0, Math.floor(list.length / 2), list.length - 1][input.index % 3]],
           before = Y.encodeStateVector(doc);
-        const at = target.toString().search(/[a-zA-Z]/);
+        const at = target.text.search(/[a-zA-Z]/);
         if (at < 0) throw Error("No ASCII replacement");
+        const sequence = doc.getText("sequence");
         doc.transact(() => {
-          target.delete(at, 1);
-          target.insert(at, input.index % 2 ? "q" : "x");
+          sequence.delete(target.index + at, 1);
+          sequence.insert(target.index + at, input.index % 2 ? "q" : "x");
         });
         value = Y.encodeStateAsUpdate(doc, before);
         if (input.shared) for (const peer of docs) if (peer !== doc) Y.applyUpdate(peer, value);

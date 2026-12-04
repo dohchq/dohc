@@ -1,4 +1,4 @@
-use dohc_engine_collab::{CloseOutcome, CompactOutcome, ContentKind, LeaseRegistry, Regime, Ydoc};
+use dohc_engine_collab::{CloseOutcome, CompactOutcome, ContentKind, LeaseRegistry, Regime};
 use dohc_engine_domain::{CreateNamedVersion, VersionedTextStore, WriteText};
 use dohc_engine_runtime::{
     ActorHandle, CancellationToken, CaptureIngest, NoFaults, WorkspaceSupervisor, YdocOpenState,
@@ -138,8 +138,7 @@ async fn pristine_cycles(sync: bool, edit: bool) -> ScratchDir {
                 .doc
         } else {
             assert_eq!(state.seed_content.as_deref(), Some(SOURCE));
-            let doc = Ydoc::wire();
-            // A real editor seed names its schema version, as `markdownToYDoc` writes it.
+            let doc = dohc_engine_collab::ydoc::empty_format_two_note_for_test();
             let seed = doc
                 .rewrite_content_to_markdown(ContentKind::Richdoc, "seed")
                 .unwrap();
