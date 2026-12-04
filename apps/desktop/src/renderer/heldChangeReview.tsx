@@ -161,19 +161,14 @@ function ReadFailed(props: {
   waiting?: boolean;
   children: string;
 }) {
-  const Icon = props.waiting ? Clock : CircleAlert;
+  const [Icon, tone] = props.waiting ? [Clock, "text-muted"] : [CircleAlert, "text-danger"];
   return (
     <div
       role={props.waiting ? "status" : "alert"}
       data-testid={props.testId}
       className="flex items-start gap-2 text-[12px] text-ink"
     >
-      <Icon
-        size={14}
-        strokeWidth={1.9}
-        aria-hidden
-        className={`mt-px shrink-0 ${props.waiting ? "text-muted" : "text-danger"}`}
-      />
+      <Icon size={14} strokeWidth={1.9} aria-hidden className={`mt-px shrink-0 ${tone}`} />
       <span className="min-w-0">{props.children}</span>
       <SecondaryButton size="row" className="ml-auto shrink-0" onClick={props.onRetry}>
         Try again

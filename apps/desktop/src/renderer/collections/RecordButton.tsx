@@ -23,6 +23,7 @@ const BUTTON_NOT_CHECKED = "dohc could not check this button.";
 const EDGE = 8;
 const GAP = 4;
 const list = new Intl.ListFormat("en", { type: "conjunction" });
+const landers = new Map<string, Set<{ current: () => boolean }>>();
 
 export function RecordButton(props: {
   buttons: AutomationButtons;
@@ -78,6 +79,25 @@ export function RecordButton(props: {
   const run = useRef<HTMLButtonElement>(null);
   const onScreen = useRef(true);
   const [landed, setLanded] = useState(false);
+  const land = useRef<() => boolean>(() => false);
+  land.current = () => {
+    const seen =
+      onScreen.current &&
+      document.visibilityState === "visible" &&
+      windowFocused() &&
+      !hasBlockingModal();
+    if (seen) setLanded(true);
+    return seen;
+  };
+  const key = JSON.stringify([props.field, props.recordId]);
+  useEffect(() => {
+    const shown = landers.get(key) ?? new Set();
+    landers.set(key, shown.add(land));
+    return () => {
+      shown.delete(land);
+      if (!shown.size) landers.delete(key);
+    };
+  }, [key]);
   const press = (confirmed: readonly IrreversibleAction[] = []) => {
     onScreen.current = true;
     setLanded(false);
@@ -86,16 +106,7 @@ export function RecordButton(props: {
       { id: props.recordId, label: props.recordLabel },
       undefined,
       confirmed.map((action) => action.name),
-      () => {
-        const seen =
-          !!button.current?.isConnected &&
-          onScreen.current &&
-          document.visibilityState === "visible" &&
-          windowFocused() &&
-          !hasBlockingModal();
-        if (seen) setLanded(true);
-        return seen;
-      },
+      () => [...(landers.get(key) ?? [])].map((each) => each.current()).includes(true),
     );
   };
   useEffect(() => {
