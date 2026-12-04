@@ -259,6 +259,51 @@ describe("RecordButtonsRow", () => {
     expect(again.querySelector(".lucide-check")).not.toBeNull();
   });
 
+  it("keeps a finished run's notice when another Collection now shows the same button and record", async () => {
+    focus.focused = true;
+    const answer = {
+      record: invoice,
+      collectionPath: "Invoices",
+      buttons: [
+        {
+          field: "Mark paid",
+          state: { kind: "ready", automationId: "collection:Invoices#paid" } as const,
+        },
+      ],
+    };
+    const bridge = stub(answer);
+    const onNotice = vi.fn();
+    const row = (path: string) => (
+      <RecordButtonsRow
+        key={path}
+        workspaceId="ws-1"
+        path={path}
+        onError={() => undefined}
+        onNotice={onNotice}
+        onOpenHistory={() => undefined}
+      />
+    );
+    const { rerender } = render(row("Invoices/12.md"));
+    const pressed = await screen.findByRole("button", { name: "Mark paid for Invoice 12" });
+    await waitFor(() => expect(pressed.getAttribute("aria-disabled")).toBeNull());
+    fireEvent.click(pressed);
+    await waitFor(() => expect(bridge.pressAutomationButton).toHaveBeenCalled());
+    answer.collectionPath = "Receipts";
+    rerender(row("Receipts/12.md"));
+    const other = await screen.findByRole("button", { name: "Mark paid for Invoice 12" });
+    await waitFor(() => expect(other.getAttribute("aria-busy")).toBeNull());
+    act(() =>
+      bridge.emitSettled({
+        workspaceId: "ws-1",
+        claimId: "atc_press",
+        outcome: "done",
+        error: null,
+      }),
+    );
+    expect(onNotice).toHaveBeenCalledWith("Ran Mark paid on Invoice 12");
+    expect(other.querySelector(".lucide-check")).toBeNull();
+  });
+
   it("asks before it runs an action dohc cannot undo, and runs it only on Run", async () => {
     const bridge = stub({
       record: invoice,

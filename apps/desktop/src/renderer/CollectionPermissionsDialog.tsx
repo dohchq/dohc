@@ -154,7 +154,7 @@ function Permissions({
             row.workspaceId === workspaceId && row.revokedAtMs === null && row.recipientUserId,
         ) ?? []);
   const [grantId, setGrantId] = useState("");
-  const recipient = recipients.find((row) => row.grantId === grantId);
+  const recipient = people.pending ? undefined : recipients.find((row) => row.grantId === grantId);
   const [selected, setSelected] = useState<string[]>([]);
   const [rules, setRules] = useState<Rules | null>(null);
   const [saved, setSaved] = useState<Levels | null>(null);

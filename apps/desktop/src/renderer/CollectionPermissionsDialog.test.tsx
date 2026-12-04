@@ -241,6 +241,17 @@ it("keeps access open when the people list cannot load, and Try again reads only
   fireEvent.click(screen.getByRole("button", { name: "Refresh" }));
   await screen.findByTestId("collection-access-people-failed");
   expect(save.disabled).toBe(true);
+  let answer!: (value: { granted: (typeof friend)[] }) => void;
+  api.listRelayShares.mockReturnValueOnce(
+    new Promise((resolve) => {
+      answer = resolve;
+    }),
+  );
+  fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+  await waitFor(() => expect(screen.queryByTestId("collection-access-people-failed")).toBeNull());
+  expect(save.disabled).toBe(true);
+  answer({ granted: [friend] });
+  await waitFor(() => expect(save.disabled).toBe(false));
 });
 
 it("shows bound app names, drift statuses, reasons, and incomplete notice", async () => {
