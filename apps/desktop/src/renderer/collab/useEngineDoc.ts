@@ -81,6 +81,7 @@ export type UseEngineDoc = {
   // committed and wrote the .md, "error" when a settle failed. No timer sets
   // "saved": a timer would read "Saved" over a zero-byte file.
   saveState: SaveState;
+  saveSlow?: boolean;
   // A known terminal save failure. The save-state chip uses this instead of
   // its generic error text so it can name the constraint and measured bytes.
   saveError: string | null;
@@ -386,6 +387,7 @@ export function useEngineDoc(input: EngineDocInput): UseEngineDoc {
     objectId,
     versionId,
     saveState: settled?.saveState ?? UNKNOWN_SAVE_STATE,
+    saveSlow: settled?.saveSlow ?? false,
     saveError: settled?.saveError ?? null,
     authorCapacity: settled?.authorCapacity ?? false,
     notInVersion,

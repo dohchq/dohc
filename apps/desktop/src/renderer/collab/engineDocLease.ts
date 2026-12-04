@@ -31,6 +31,7 @@ import { reportDocumentReplacement } from "../shell/useDocumentSaveNotices";
 import { bytesToBase64 } from "../base64";
 import {
   bindEngineYDoc,
+  ENGINE_SOURCED_ORIGIN,
   EngineYDocDeliveryRefusedError,
   type EngineRemovalInProgress,
   type EngineYDocBinding,
@@ -325,6 +326,7 @@ export type EngineDocLeaseSnapshot = {
   key: string;
   outcome: EngineDocOpenOutcome | null;
   saveState: SaveState;
+  saveSlow: boolean;
   saveError: string | null;
   authorCapacity: boolean;
   deletion: {
@@ -375,6 +377,8 @@ export type EngineDocLease = Omit<EngineDocSession, "start"> & {
   withClosedSession: (work: () => Promise<void>) => Promise<void>;
 };
 
+export const SAVE_SLOW_MS = 3_000;
+
 const engineDocLeases = new Map<string, EngineDocLease>();
 const engineDocDisposalBarriers = new Map<string, Promise<void>>();
 let engineDocLeaseCounter = 0;
@@ -384,6 +388,7 @@ function emptyLeaseSnapshot(requestKey: string): EngineDocLeaseSnapshot {
     key: requestKey,
     outcome: null,
     saveState: UNKNOWN_SAVE_STATE,
+    saveSlow: false,
     saveError: null,
     authorCapacity: false,
     deletion: null,
@@ -545,6 +550,21 @@ function createEngineDocSession(input: EngineDocInput, requestKey: string): Engi
     flushPendingLocalUpdates: () => bound.flushPendingLocalUpdates(),
   });
 
+  let slowTimer: ReturnType<typeof setTimeout> | null = null;
+  const stopSlowTimer = (): void => {
+    if (slowTimer !== null) clearTimeout(slowTimer);
+    slowTimer = null;
+  };
+  const armSlowTimer = (): void => {
+    if (snapshot.saveSlow) return;
+    stopSlowTimer();
+    slowTimer = setTimeout(() => {
+      slowTimer = null;
+      if (!disposed && snapshot.saveState.kind === "saving")
+        publish((current) => ({ ...current, saveSlow: true }));
+    }, SAVE_SLOW_MS);
+  };
+
   const reportSaveState = (
     state: SaveState,
     error: string | null = null,
@@ -552,6 +572,7 @@ function createEngineDocSession(input: EngineDocInput, requestKey: string): Engi
   ): void => {
     if (state.kind === "error" && error)
       state = saveProblem("error", error, "issueId" in state ? state.issueId : null);
+    if (state.kind !== "saving") stopSlowTimer();
     if (
       saveStateEqual(snapshot.saveState, state) &&
       snapshot.saveError === error &&
@@ -559,7 +580,13 @@ function createEngineDocSession(input: EngineDocInput, requestKey: string): Engi
     )
       return;
     saveStateRef.current = state;
-    publish((current) => ({ ...current, saveState: state, saveError: error, authorCapacity }));
+    publish((current) => ({
+      ...current,
+      saveState: state,
+      saveSlow: current.saveSlow && state.kind === "saving",
+      saveError: error,
+      authorCapacity,
+    }));
   };
 
   // A change to the document from any origin, an agent's edit through main
@@ -1107,7 +1134,7 @@ function createEngineDocSession(input: EngineDocInput, requestKey: string): Engi
 
   const observeSaveState = (doc: Y.Doc): void => {
     detachSaveObserver?.();
-    const onUpdate = () => {
+    const onUpdate = (_update: Uint8Array, origin: unknown) => {
       if (disposed) return;
       if (snapshot.changedOutside?.token === token && !snapshot.changedOutside.unsaved) {
         changedSinceCleanSignal = true;
@@ -1125,6 +1152,7 @@ function createEngineDocSession(input: EngineDocInput, requestKey: string): Engi
         return;
       }
       reportSaveState(SAVING);
+      if (origin !== ENGINE_SOURCED_ORIGIN) armSlowTimer();
     };
     doc.on("update", onUpdate);
     detachSaveObserver = () => doc.off("update", onUpdate);
@@ -1495,6 +1523,7 @@ function createEngineDocSession(input: EngineDocInput, requestKey: string): Engi
       // Try again needs this editor. Its earlier edits stay in Notices.
       if (replacementFailed) reportDocumentReplacement(workspaceId, path, false, null);
       disposed = true;
+      stopSlowTimer();
       unsubscribeSaveState?.();
       unsubscribeSaveState = null;
       detachSaveObserver?.();

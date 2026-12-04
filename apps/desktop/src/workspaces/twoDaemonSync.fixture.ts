@@ -1904,7 +1904,7 @@ async function runDeleteRepro(
     // The desktop keeps the last push's list, and Notices shows one row per entry (NoticeCenter.tsx).
     const notices = (pending ?? []).map((entry) => ({
       id: `owner-admission-pending-${entry.originId}-${entry.originSeq}`,
-      title: "Saved locally · Pending share",
+      title: "Waiting to share",
       body: `Your edits to "${entry.path}" are saved on this device. The shared file update is pending.`,
     }));
     return { stops, delivery, pushes, pending, notices, pull };
@@ -2613,7 +2613,7 @@ async function runDeleteRepro(
         published = await settle(1, externalArrived);
         for (const entry of published.pending ?? []) {
           noticeRows.set(`owner-admission-pending-${entry.originId}-${entry.originSeq}`, {
-            title: "Saved locally · Pending share",
+            title: "Waiting to share",
             body: `Your edits to "${entry.path}" are saved on this device. The shared file update is pending.`,
           });
         }

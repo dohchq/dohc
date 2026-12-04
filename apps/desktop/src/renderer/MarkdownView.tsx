@@ -36,7 +36,7 @@ import { LazySourceCodeEditor } from "./LazySourceCodeEditor";
 import { prepareArtifactSource, projectArtifactSource } from "./editor/artifactSource";
 import { canPreserveMarkdownSource } from "@dohc/ydoc-projection/artifact-markdown-guard";
 import type { PendingTextUndo } from "./fileEditorUndo";
-import { readOnlyReasons, transitionReason } from "./readOnlyReasons";
+import { editingStopped, readOnlyReasons, transitionReason } from "./readOnlyReasons";
 import {
   AUTOSAVE_DEBOUNCE_MS,
   publishOwnedUnmountDraft,
@@ -2480,6 +2480,7 @@ export function MarkdownView(props: {
                 testId="markdown-save-state"
                 truncate
                 quietWhenCalm
+                slow={engine.saveSlow}
                 state={
                   engine.readOnlyWhileEditing || readOnlyCopy || props.liveEditingPaused
                     ? "read-only"
@@ -2487,11 +2488,13 @@ export function MarkdownView(props: {
                 }
                 shown={
                   engine.readOnlyWhileEditing || readOnlyCopy || props.liveEditingPaused
-                    ? orphanedDrafts.length > 0
-                      ? "read-only-transition"
-                      : engine.readOnlyCause === "access-ended"
-                        ? "read-only"
-                        : "read-only-unavailable"
+                    ? engine.readOnlyWhileEditing && engine.readOnlyCause === "reconnecting"
+                      ? "connection-lost"
+                      : orphanedDrafts.length > 0
+                        ? "read-only-transition"
+                        : engine.readOnlyCause === "access-ended"
+                          ? "read-only"
+                          : "read-only-unavailable"
                     : engineChipState
                 }
                 title={
@@ -2512,7 +2515,9 @@ export function MarkdownView(props: {
                           label: "Open Live documents",
                           run: () => props.onOpenLiveDocuments?.(props.path),
                         }
-                      : undefined
+                      : editingStopped(engine)
+                        ? { label: "Reopen", run: props.onRetryEngineOpen }
+                        : undefined
                 }
               />
               {props.presenceFactory && engine.doc && engine.objectId && engine.versionId ? (

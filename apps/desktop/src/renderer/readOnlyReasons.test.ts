@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   CONNECTION_LOST_REASON,
-  NOT_SAVED_REASON,
+  editingStopped,
   readOnlyReasons,
   transitionReason,
 } from "./readOnlyReasons";
@@ -31,13 +31,13 @@ describe("readOnlyReasons", () => {
 
   it("adds the reason a session became read-only", () => {
     expect(readOnlyReasons({ ...NONE, transition: CONNECTION_LOST_REASON })).toEqual([
-      "dohc lost its connection to this page. Close every tab showing it, then reopen it to edit.",
+      "dohc lost its live connection to this page. Choose Reopen to try again.",
     ]);
   });
 
   it("says dohc could not save once the refused edit's row is dismissed", () => {
     expect(readOnlyReasons({ ...NONE, notSaved: true })).toEqual([
-      "dohc could not save this page. Close every tab showing it, then reopen it to edit.",
+      "dohc could not save this page. Choose Reopen to edit it again.",
     ]);
   });
 
@@ -68,24 +68,41 @@ describe("readOnlyReasons", () => {
   });
 });
 
-describe("the next step", () => {
-  it("asks the person to close every tab, since tabs share one session", () => {
-    expect(CONNECTION_LOST_REASON).toBe(
-      "dohc lost its connection to this page. Close every tab showing it, then reopen it to edit.",
-    );
-    expect(NOT_SAVED_REASON).toBe(
-      "dohc could not save this page. Close every tab showing it, then reopen it to edit.",
-    );
-  });
-});
-
 describe("transitionReason", () => {
   it("says why a session became read-only", () => {
     expect(transitionReason({ ...TURN, readOnlyCause: "lineage-failure" })).toBe(
       "dohc could not replace this page. Choose Try again to finish.",
     );
     expect(transitionReason(TURN)).toBe(CONNECTION_LOST_REASON);
+    expect(transitionReason({ ...TURN, readOnlyCause: "live-stopped" })).toBe(
+      "Live editing stopped for this page. Choose Reopen to try again.",
+    );
     expect(transitionReason({ ...TURN, readOnlyCause: "access-ended" })).toBeUndefined();
     expect(transitionReason({ ...TURN, readOnlyWhileEditing: false })).toBeUndefined();
+  });
+});
+
+describe("editingStopped", () => {
+  const OPEN = { ...TURN, permanentFailureWhileEditing: false };
+
+  it("raises a page that stopped taking edits and Reopen can start again", () => {
+    expect(editingStopped(OPEN)?.reason).toBe("dohc lost its live connection to this page.");
+    expect(editingStopped({ ...OPEN, readOnlyCause: "live-stopped" })?.reason).toBe(
+      "Live editing stopped for this page.",
+    );
+    expect(
+      editingStopped({ ...OPEN, readOnlyWhileEditing: false, permanentFailureWhileEditing: true })
+        ?.reason,
+    ).toBe("dohc could not save this page.");
+  });
+
+  it("raises nothing for access that ended or a replacement with its own Try again", () => {
+    expect(editingStopped({ ...OPEN, readOnlyCause: "access-ended" })).toBeNull();
+    expect(editingStopped({ ...OPEN, readOnlyCause: "lineage-failure" })).toBeNull();
+    expect(editingStopped({ ...OPEN, readOnlyWhileEditing: false })).toBeNull();
+  });
+
+  it("answers the same object each render, so its notice files once", () => {
+    expect(editingStopped(OPEN)).toBe(editingStopped({ ...OPEN }));
   });
 });

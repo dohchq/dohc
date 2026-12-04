@@ -251,7 +251,7 @@ describe("pending share mark", () => {
     const row = treeRow("plan.md");
     expect(row.dataset.state).toBe("pending-share");
     expect(within(row).getByTestId("tree-row-pending-share")).toBeTruthy();
-    expect(row.getAttribute("aria-label")).toBe("plan, Saved locally · pending share");
+    expect(row.getAttribute("aria-label")).toBe("plan, Waiting to share");
     expect(within(treeRow("notes.md")).queryByTestId("tree-row-pending-share")).toBeNull();
     act(() => marks.set(["plan.md"], ["plan.md"]));
     expect(within(treeRow("plan.md")).queryByTestId("tree-row-pending-share")).toBeNull();
