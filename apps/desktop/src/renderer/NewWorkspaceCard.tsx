@@ -162,10 +162,10 @@ export function NewWorkspaceCard(props: { onWorkspaceReady: (workspace: Workspac
             tab stops at 60% of the card, so a long name scrolls inside it and
             two sheets always show. */}
         <label
-          className={`relative z-3 -mb-px flex h-8 w-fit min-w-36 max-w-[60%] cursor-text items-center gap-2 rounded-t-lg border border-b-panel bg-panel pl-4 pr-3.5 transition-colors ${
+          className={`relative z-3 -mb-0.5 flex h-8 w-fit min-w-36 max-w-[60%] cursor-text items-center gap-2 rounded-t-lg border border-b-panel bg-panel pl-4 pr-3.5 transition-colors ${
             nameError
               ? "border-t-danger border-x-danger"
-              : "border-t-line border-x-line focus-within:border-t-ink focus-within:border-x-ink"
+              : "border-t-raised-line border-x-raised-line focus-within:border-t-ink focus-within:border-x-ink"
           }`}
         >
           <input

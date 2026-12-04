@@ -35,6 +35,7 @@ import { applyLookSettings, currentLookRevision } from "../theme";
 import { reportInstallationFailure } from "../shell/installationNotices";
 import { workspaceName } from "../Titlebar";
 import { palette } from "../tokens";
+import { ACK_MS } from "../reducedMotion";
 import { useColorScheme } from "../useColorScheme";
 import { UpdateStepLabel, updateStatusLine, useDesktopUpdate } from "../UpdateButton";
 import { ShellErrorReporter } from "../shell/useShellError";
@@ -265,7 +266,7 @@ export function SettingsDialog(props: {
     saveStateTimerRef.current = setTimeout(() => {
       saveStateTimerRef.current = null;
       setSaveState((current) => (current === "saved" ? "idle" : current));
-    }, 1200);
+    }, ACK_MS);
   }, [clearSaveStateTimer]);
 
   useEffect(() => {

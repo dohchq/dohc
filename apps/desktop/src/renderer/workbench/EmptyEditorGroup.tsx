@@ -179,7 +179,7 @@ export function EmptyEditorGroup(props: {
                 lead.shortcut ? shortcutAria(lead.shortcut, props.platform) : undefined
               }
               onClick={() => run(lead.kind, lead.create)}
-              className={`group flex min-w-0 flex-col gap-2 rounded-lg text-left transition-[transform,opacity] duration-75 active:scale-[0.99] ${busyTone(lead.kind)}`}
+              className={`group flex min-w-0 flex-col gap-2 rounded-lg text-left transition-opacity duration-75 ${busyTone(lead.kind)}`}
             >
               <span
                 aria-hidden

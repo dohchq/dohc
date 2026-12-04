@@ -5,7 +5,8 @@ import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import { IDENTITY_HUES } from "@dohc/workspace-contracts/agent-hues";
 import { CSS_TOKEN_NAMES, fonts, identityHues, palette, type ThemeTokens } from "./tokens";
-import { contrastRatio as contrast, luminance, mixHex as mix } from "./accentColor";
+import { contrastRatio as contrast, luminance, mixHex as mix, readableAccent } from "./accentColor";
+import { EASE, MOTION } from "./reducedMotion";
 import { MENU_FRAME } from "./ui/Menu";
 
 import {
@@ -308,6 +309,62 @@ describe("the danger confirm", () => {
   }
 });
 
+// Hover moves a filled button 10% toward its surface; press moves it away,
+// opaque, far enough to tell from hover and from rest, with its label still
+// at AA.
+describe("pressed fills", () => {
+  const css = readFileSync(new URL("./styles.css", import.meta.url), "utf8");
+  const HOVER = 0.9;
+  const share =
+    /--color-accent-press: color-mix\(in srgb, var\(--dohc-accent\) (\d+)%, var\(--dohc-press-mix\)\);/.exec(
+      css,
+    );
+  const ACCENT = Number(share?.[1]) / 100;
+  const pressed = (
+    mode: "light" | "dark",
+    name: string,
+    fill: string,
+    press: string,
+    label: string,
+  ) => {
+    const t = palette[mode];
+    expect(contrast(label, press), `label on ${name} pressed (${mode})`).toBeGreaterThanOrEqual(
+      4.5,
+    );
+    expect(contrast(press, fill), `${name} pressed vs rest (${mode})`).toBeGreaterThanOrEqual(1.1);
+    for (const surface of SURFACES) {
+      expect(
+        contrast(press, t[surface]),
+        `${name} pressed on ${surface} (${mode})`,
+      ).toBeGreaterThanOrEqual(3);
+      expect(
+        contrast(press, mix(fill, t[surface], HOVER)),
+        `${name} pressed vs hovered on ${surface} (${mode})`,
+      ).toBeGreaterThanOrEqual(1.2);
+    }
+  };
+
+  it("mixes 75% of the accent with the press color", () => {
+    expect(ACCENT).toBe(0.75);
+  });
+  for (const mode of ["light", "dark"] as const) {
+    it(`${mode} accent, default and every identity hue, presses clear of hover`, () => {
+      const t = palette[mode];
+      const accents = [
+        ["default", t.accent],
+        ...IDENTITY_HUES.map((hue) => [hue, readableAccent(identityHues[mode][hue], mode)]),
+      ] as const;
+      for (const [name, accent] of accents) {
+        pressed(mode, name, accent, mix(accent, t.pressMix, ACCENT), t.bg);
+      }
+    });
+    it(`${mode} danger presses clear of hover`, () => {
+      const t = palette[mode];
+      pressed(mode, "danger", t.dangerFill, t.dangerPress, t.onDanger);
+    });
+  }
+});
+
 // styles.css carries the same values as a static stylesheet so first paint
 // never waits on JS. This is the guard that keeps the two files identical.
 describe("styles.css mirrors tokens.ts", () => {
@@ -331,6 +388,23 @@ describe("styles.css mirrors tokens.ts", () => {
       }
     });
   }
+
+  it("motion tokens match the ones scripts animate with", () => {
+    for (const [name, ms] of Object.entries(MOTION)) {
+      expect(blocks.light).toContain(`--dohc-duration-${name}: ${ms}ms;`);
+    }
+    for (const [name, curve] of Object.entries(EASE)) {
+      expect(blocks.light).toContain(`--dohc-ease-${name}: ${curve};`);
+    }
+  });
+
+  it("a dark raised frame's edge stands out from the plain line", () => {
+    const t = palette.dark;
+    const edge = /--dohc-raised-line: ([^;]+);/.exec(blocks.dark)?.[1] ?? "";
+    const raised = mix(t.ink, t.panel, inkAlpha(edge, "raised-line"));
+    expect(contrast(raised, t.panel)).toBeGreaterThan(contrast(t.line, t.panel) + 0.2);
+    expect(blocks.light).toContain("--dohc-raised-line: var(--dohc-line);");
+  });
 
   it("state utilities map to their semantic tokens", () => {
     for (const state of ["hover", "selected", "scrim"] as const) {

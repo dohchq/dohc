@@ -19,7 +19,7 @@ import {
   X,
 } from "lucide-react";
 import { createContext, useContext, useEffect, useLayoutEffect, useRef, useState } from "react";
-import type { ComponentProps, ReactNode } from "react";
+import type { ComponentProps, CSSProperties, ReactNode } from "react";
 import type { DesktopUserSettings } from "../../settings/userSettings";
 import type {
   ActorPresentation,
@@ -119,6 +119,8 @@ import {
   type UsageRecordView,
 } from "../settings/UsageRecordSettings";
 import { ConfirmDialogCard } from "../ui/ConfirmDialog";
+import { readableAccent } from "../accentColor";
+import { identityHues } from "../tokens";
 import { deleteConfirmText } from "../workbench/deleteConfirm";
 import { CopyButton, CopyField } from "../ui/CopyButton";
 import {
@@ -2894,6 +2896,7 @@ const UNDO_TOAST = {
   canRetry: false,
   actionLabel: "Undo",
   seen: false,
+  stays: true,
 };
 const REFUSED_UNDO_TOAST = {
   id: "refused-undo",
@@ -3040,6 +3043,7 @@ function ReservedPillSpecimen() {
 
 function Pane(props: { theme: "light" | "dark" }) {
   const { theme } = props;
+  const rust = { "--dohc-accent": readableAccent(identityHues[theme].rust, theme) };
   return (
     <section
       data-theme={theme}
@@ -3078,9 +3082,16 @@ function Pane(props: { theme: "light" | "dark" }) {
             Save
           </PrimaryButton>
         </Specimen>
-        <Specimen label="danger: rest, hover, focus-visible, disabled">
+        <Specimen label="primary pressed: default and Rust accent">
+          <PrimaryButton data-force-state="hover active">Save</PrimaryButton>
+          <div style={rust as CSSProperties}>
+            <PrimaryButton data-force-state="hover active">Save</PrimaryButton>
+          </div>
+        </Specimen>
+        <Specimen label="danger: rest, hover, pressed, focus-visible, disabled">
           <DangerButton>Delete</DangerButton>
           <DangerButton data-force-state="hover">Delete</DangerButton>
+          <DangerButton data-force-state="hover active">Delete</DangerButton>
           <DangerButton data-force-state="focus-visible">Delete</DangerButton>
           <DangerButton disabled>Delete</DangerButton>
         </Specimen>
@@ -3668,7 +3679,7 @@ function Pane(props: { theme: "light" | "dark" }) {
             onRetry={noop}
             onHide={noop}
           />
-          <WorkspaceErrorToast error={toast("success")} onHide={noop} />
+          <WorkspaceErrorToast error={{ ...toast("success"), stays: true }} onHide={noop} />
           <WorkspaceErrorToast error={MERGE_BLOCKED_TOAST} onRetry={noop} onHide={noop} />
         </div>
       </Section>

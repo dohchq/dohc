@@ -61,6 +61,15 @@
   --dohc-on-danger: #faf9f5;
   --dohc-danger-tint: #eadcd3;
   --dohc-selection: rgba(58, 126, 233, 0.22);
+  --dohc-press-mix: #000000;
+  --dohc-danger-press: #853322;
+  --dohc-raised-line: var(--dohc-line);
+  --dohc-duration-quick: 100ms;
+  --dohc-duration-enter: 130ms;
+  --dohc-duration-exit: 120ms;
+  --dohc-duration-move: 160ms;
+  --dohc-ease-settle: cubic-bezier(0.2, 0.8, 0.3, 1);
+  --dohc-ease-exit: cubic-bezier(0.4, 0, 1, 1);
 
   /* Identity hues: olive belongs to the agent default.
    * Muted so they sit on the paper; text-strength on every
@@ -97,6 +106,9 @@
   --dohc-on-danger: #f6f4ee;
   --dohc-danger-tint: #30241f;
   --dohc-selection: rgba(102, 148, 245, 0.30);
+  --dohc-press-mix: #ffffff;
+  --dohc-danger-press: #bd4a34;
+  --dohc-raised-line: color-mix(in srgb, var(--dohc-ink) 14%, transparent);
   --dohc-hue-rust: #dc9378;
   --dohc-hue-amber: #d9b05a;
   --dohc-hue-teal: #82c9bb;
@@ -129,6 +141,12 @@
   --color-danger-fill: var(--dohc-danger-fill);
   --color-on-danger: var(--dohc-on-danger);
   --color-danger-tint: var(--dohc-danger-tint);
+  --color-accent-press: color-mix(in srgb, var(--dohc-accent) 75%, var(--dohc-press-mix));
+  --color-danger-press: var(--dohc-danger-press);
+  --color-raised-line: var(--dohc-raised-line);
+  --default-transition-duration: var(--dohc-duration-quick);
+  --default-transition-timing-function: var(--dohc-ease-settle);
+  --ease-settle: var(--dohc-ease-settle);
   --color-hue-rust: var(--dohc-hue-rust);
   --color-hue-amber: var(--dohc-hue-amber);
   --color-hue-teal: var(--dohc-hue-teal);
@@ -311,19 +329,26 @@ table {
     0 20px 48px rgba(28, 27, 24, 0.07);
 }
 
-[data-theme='dark'] .dohc-popover {
+[data-theme='dark'] :is(.dohc-popover, .dohc-bubble-menu, .dohc-link-menu, .dohc-find-replace,
+  .dohc-page-identity__picker, .dohc-callout-type-menu) {
   box-shadow:
-    inset 0 1px 0 color-mix(in srgb, var(--dohc-ink) 6%, transparent),
+    inset 0 1px 0 color-mix(in srgb, var(--dohc-ink) 10%, transparent),
     0 1px 2px rgba(0, 0, 0, 0.3),
     0 10px 28px rgba(0, 0, 0, 0.45);
 }
 
 [data-theme='dark'] .dohc-elevated {
   box-shadow:
-    inset 0 1px 0 color-mix(in srgb, var(--dohc-ink) 6%, transparent),
+    inset 0 1px 0 color-mix(in srgb, var(--dohc-ink) 10%, transparent),
     0 1px 2px rgba(0, 0, 0, 0.3),
     0 12px 32px rgba(0, 0, 0, 0.4),
     0 28px 64px rgba(0, 0, 0, 0.35);
+}
+
+[data-theme='dark'] :is(.dohc-popover, .dohc-elevated).border-line,
+[data-theme='dark'] :is(.dohc-bubble-menu, .dohc-link-menu, .dohc-find-replace, .dohc-page-identity__picker,
+  .dohc-callout-type-menu, .dohc-outline-panel) {
+  border-color: var(--dohc-raised-line);
 }
 
 /* One entrance for every floating surface: a short settle, no bounce.
@@ -341,6 +366,27 @@ table {
 
 .dohc-pop-in {
   animation: dohc-pop-in 130ms cubic-bezier(0.2, 0.8, 0.3, 1) both;
+}
+
+@keyframes dohc-landed {
+  from {
+    transform: scale(0.86);
+    opacity: 0.5;
+  }
+}
+
+.dohc-landed {
+  animation: dohc-landed var(--dohc-duration-move) var(--dohc-ease-settle) backwards;
+}
+
+@keyframes dohc-arrive {
+  from {
+    opacity: 0;
+  }
+}
+
+.dohc-arrive {
+  animation: dohc-arrive var(--dohc-duration-enter) var(--dohc-ease-settle) backwards;
 }
 
 /* What says something is still loading (ui/PendingState, a document's
@@ -396,7 +442,7 @@ table {
 }
 
 .dohc-menu-in {
-  animation: dohc-menu-in 130ms ease-out both;
+  animation: dohc-menu-in var(--dohc-duration-enter) var(--dohc-ease-settle) both;
 }
 
 /* Reduced motion turns the entrance into a 60ms fade with no movement. It
@@ -1386,13 +1432,6 @@ body {
   animation: dohc-pop-in 130ms cubic-bezier(0.2, 0.8, 0.3, 1) both;
 }
 
-[data-theme='dark'] .dohc-bubble-menu {
-  box-shadow:
-    inset 0 1px 0 color-mix(in srgb, var(--dohc-ink) 6%, transparent),
-    0 1px 2px rgba(0, 0, 0, 0.3),
-    0 10px 28px rgba(0, 0, 0, 0.45);
-}
-
 /* Where the slash menu and the wikilink picker sit. Their frames, options and
  * entrance are the Menu part's recipe (slashCommands.tsx, WikilinkPicker.tsx). */
 .dohc-slash-menu {
@@ -1650,13 +1689,6 @@ body {
   animation: dohc-pop-in 130ms cubic-bezier(0.2, 0.8, 0.3, 1) both;
 }
 
-[data-theme='dark'] .dohc-link-menu {
-  box-shadow:
-    inset 0 1px 0 color-mix(in srgb, var(--dohc-ink) 6%, transparent),
-    0 1px 2px rgba(0, 0, 0, 0.3),
-    0 10px 28px rgba(0, 0, 0, 0.45);
-}
-
 .dohc-link-menu__row {
   display: flex;
   align-items: center;
@@ -1783,13 +1815,6 @@ body {
 
 .dohc-editor-presence ~ .dohc-find-replace-anchor .dohc-find-replace {
   margin-top: 40px;
-}
-
-[data-theme='dark'] .dohc-find-replace {
-  box-shadow:
-    inset 0 1px 0 color-mix(in srgb, var(--dohc-ink) 6%, transparent),
-    0 1px 2px rgba(0, 0, 0, 0.3),
-    0 10px 28px rgba(0, 0, 0, 0.45);
 }
 
 .dohc-find-replace__row {
@@ -2646,10 +2671,6 @@ body {
   font-size: 12px;
 }
 
-[data-theme='dark'] .dohc-outline-panel {
-  border-color: color-mix(in srgb, var(--dohc-line) 80%, transparent);
-}
-
 /* ===========================================================================
  * Page identity — Notion-style title + emoji icon above the document body.
  * An emoji icon that reveals a quiet "Add icon" affordance on hover, and a
@@ -2765,13 +2786,6 @@ body {
 .dohc-page-identity__picker-remove:hover {
   color: var(--dohc-ink);
   @apply bg-hover;
-}
-
-[data-theme='dark'] .dohc-page-identity__picker {
-  box-shadow:
-    inset 0 1px 0 color-mix(in srgb, var(--dohc-ink) 6%, transparent),
-    0 1px 2px rgba(0, 0, 0, 0.3),
-    0 10px 28px rgba(0, 0, 0, 0.45);
 }
 
 /* ===================================================================== *
@@ -2936,12 +2950,6 @@ body {
     0 1px 2px rgba(28, 27, 24, 0.05),
     0 8px 24px rgba(28, 27, 24, 0.12);
 }
-[data-theme='dark'] .dohc-callout-type-menu {
-  box-shadow:
-    inset 0 1px 0 color-mix(in srgb, var(--dohc-ink) 6%, transparent),
-    0 1px 2px rgba(0, 0, 0, 0.3),
-    0 10px 28px rgba(0, 0, 0, 0.45);
-}
 .dohc-callout-type-menu[hidden] {
   display: none;
 }
@@ -3042,15 +3050,6 @@ mark.dohc-highlight,
  * toolbar) collapses to zero height so the diagram reads as the primary
  * content — mirrors the wikilink pill's source/preview toggle. Clicking the
  * diagram (or arrow-key navigation into the block) restores it instantly. */
-.dohc-mermaid-block {
-  transition:
-    max-height 160ms ease-out,
-    opacity 120ms ease-out,
-    padding 160ms ease-out,
-    margin 160ms ease-out,
-    border-color 160ms ease-out;
-}
-
 .dohc-mermaid-collapsed {
   max-height: 0;
   overflow: hidden;
@@ -3248,6 +3247,9 @@ input.dohc-math__source {
 .dohc-working-dots > i:nth-child(3) {
   opacity: 1;
   animation-delay: 0.4s;
+}
+.dohc-working-dots[data-paused] > i {
+  animation-play-state: paused;
 }
 @keyframes dohc-working-dot {
   0%, 60%, 100% { transform: translateY(0); }

@@ -61,8 +61,8 @@ export function NoteFormatRow(props: RowProps) {
             className="block h-1 w-40 overflow-hidden rounded-full bg-panel-2"
           >
             <span
-              className="block h-full bg-accent motion-safe:transition-[width]"
-              style={{ width: `${Math.min(100, (state.done / state.total) * 100)}%` }}
+              className="block h-full origin-left bg-accent transition-transform duration-(--dohc-duration-move)"
+              style={{ transform: `scaleX(${Math.min(1, state.done / state.total)})` }}
             />
           </span>
         </span>
