@@ -296,6 +296,20 @@ describe("registered workspace version handlers", () => {
     expect(h.neverShared).toHaveBeenCalledExactlyOnceWith(workspaceId);
   });
 
+  it("keeps the confirmation when nothing is held", async () => {
+    const h = harness();
+    h.operations.heldNoteChange.mockResolvedValue({
+      path: "notes.md",
+      token: "a".repeat(64),
+      held: false,
+      historyMomentId: null,
+      authors: own,
+    });
+    const review = { workspaceId, path: "notes.md", action: "review" };
+    expect(await h.invoke(ops.heldNoteChange.channel, review)).toMatchObject({ local: false });
+    expect(h.neverShared).not.toHaveBeenCalled();
+  });
+
   it.each([
     ["no author", [], true],
     [

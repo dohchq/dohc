@@ -113,16 +113,17 @@ describe("keys typed while a note opens", () => {
     expect(bridge.writeWorkspaceText).not.toHaveBeenCalled();
   });
 
-  it("are set aside, not written into the other version, when the version switches first", async () => {
+  it("before a version switch are set aside, and those after it land in the new version", async () => {
     const { bridge, bind, view } = await openHeld(1);
     typeOnPage(["B", "u", "y"]);
 
     view.rerender(<FileInspector workspaceId="ws-1" path="a.md" engineVersionKey={2} />);
+    typeOnPage(["T", "e", "n", "t"]);
     bind();
     await waitFor(() => expect(bridge.openEngineYDocSession).toHaveBeenCalledTimes(2));
     bind();
     await screen.findByTestId("markdown-editor");
-    await waitFor(() => expect(paragraphs()).toEqual(["Base paragraph."]));
+    await waitFor(() => expect(paragraphs()).toEqual(["Base paragraph.", "Tent"]));
     expect(screen.getByTestId("orphaned-draft-notice").textContent).toContain(
       "You typed this while the page opened",
     );

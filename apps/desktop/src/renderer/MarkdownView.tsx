@@ -496,11 +496,11 @@ export function MarkdownView(props: {
     !active ||
     active === document.body ||
     (active.hasAttribute("data-focus-surface") && active.contains(viewRef.current));
-  const typed = useRef(
+  const freshTyped = () =>
     opening && !props.recordBody && !props.onEditorReady
       ? { text: "", workspaceId: props.workspaceId, path: props.path }
-      : null,
-  );
+      : null;
+  const typed = useRef(freshTyped());
   const autoFocusRef = useRef(props.autoFocus);
   autoFocusRef.current = props.autoFocus;
   const [typedDraftId, setTypedDraftId] = useState<number | null>(null);
@@ -554,6 +554,7 @@ export function MarkdownView(props: {
     jumpReopenKey.current = props.reopenKey;
     if (jump) setJump(null);
     settleTyped(null);
+    typed.current = freshTyped();
   }
   const scrollTargetNonce = props.scrollTarget?.nonce;
   useEffect(() => {
