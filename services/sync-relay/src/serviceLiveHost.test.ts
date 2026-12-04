@@ -7588,24 +7588,17 @@ it("logs why a document's activation is still waiting after a minute, once", asy
   expect(waits()).toEqual([line, line]);
 });
 
-it("settles and publishes a pending edit on the first pass after a connection applies it", async () => {
-  const paced = pacedPasses(),
-    o = await enrolledServiceHost({ paced, frameChanges: true });
-  o.passes.deliver = false;
+it("wakes a parked host to settle and publish an edit a connection applies", async () => {
+  const { o, held, passes, paced } = await idleNote({ parked: true });
+  expect(paced.resting()).toBeGreaterThan(20_000);
+  const storage = o.f.storage as StorageContext;
+  const write = vi.spyOn(storage, "tx").mockImplementationOnce(storage.quietTx.bind(storage));
   const edit = o.acceptEdit("typed");
-  await paced.step(o.f);
-  expect(paced.resting()).toBe(paced.poll);
+  write.mockRestore();
   expect(o.applied.has(edit.deliveryId)).toBe(false);
-  const idle = paced.clock.nowMs();
-  let passes = 0;
-  o.f.passEnds.add(() => {
-    passes++;
-  });
-  o.passes.deliver = true;
   answerConnectionReads(o);
   (await openIdleOwnerConnection(o))();
   expect(o.applied.has(edit.deliveryId)).toBe(true);
-  await paced.step(o.f);
   await vi.waitFor(() =>
     expect(engineParams(o, "liveApplication.settle").at(-1)).toMatchObject({
       terminalReceipt: edit,
@@ -7621,9 +7614,8 @@ it("settles and publishes a pending edit on the first pass after a connection ap
       methods().lastIndexOf("liveApplication.settle"),
     ),
   );
-  // The settle and the push are sent inside the pass, so wait for the pass itself to end before reading the clock.
-  await vi.waitFor(() => expect(passes).toBeGreaterThanOrEqual(1));
-  expect(paced.clock.nowMs()).toBe(idle + paced.poll);
+  await vi.waitFor(() => expect(passes()).toBeGreaterThanOrEqual(1));
+  expect(held()).toBe(true);
 });
 
 // Once a minute the supervisor sweeps for notes nobody has used for ten minutes, by calling
@@ -7995,9 +7987,6 @@ const unannounced = (o: Enrolled) =>
       }
     },
   });
-// Proves: after a Pause, a Stop or a revocation that reaches the relay database with no notice, as from another
-// process, an idle host retires the note's activation at its next fixed pass, within one idle interval. The relay
-// refuses an edit prepared before it, on the request path. No editor session is open here.
 const unannouncedChanges: [string, (storage: Enrolled["f"]["storage"], o: Enrolled) => void][] = [
   [
     "Pause",
