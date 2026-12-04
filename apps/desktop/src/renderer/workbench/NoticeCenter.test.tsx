@@ -257,6 +257,148 @@ it("shows a row's lead above its rows and reads it out while Notices is open", a
   expect(said().textContent).toBe(lead);
 });
 
+describe("a failure that tries again in place", () => {
+  const failed: WorkspaceErrorNotice = {
+    id: "sent-list",
+    message: "dohc could not read Notices sent to you.",
+    atMs: 1,
+    canRetry: true,
+    retryStays: true,
+    seen: true,
+  };
+
+  it("says Trying again… on the toast and the row while it runs, and not while a step runs", async () => {
+    const busy = { ...failed, seen: false, retryBusy: true };
+    const toast = render(<WorkspaceErrorToast error={busy} onRetry={vi.fn()} />);
+    const toastRetry = () => {
+      const button = screen.getByTestId("workspace-shell-error-retry");
+      return [
+        button.textContent,
+        button.getAttribute("aria-busy"),
+        button.hasAttribute("disabled"),
+      ];
+    };
+    expect(toastRetry()).toEqual(["Trying again…", "true", true]);
+    toast.rerender(
+      <WorkspaceErrorToast
+        error={{ ...busy, actionLabel: "Stop", actionBusy: 0 }}
+        onRetry={vi.fn()}
+        onAction={vi.fn()}
+      />,
+    );
+    expect(toastRetry()).toEqual(["Try again", null, true]);
+    cleanup();
+
+    const props = { onRetryWorkspaceError: vi.fn(), onWorkspaceErrorAction: vi.fn() };
+    const rows = renderNotices({ ...props, workspaceErrors: [{ ...failed, retryBusy: true }] });
+    await userEvent.click(screen.getByTestId("notice-center-toggle"));
+    const rowRetry = (name: string) =>
+      within(screen.getByTestId("notice-sent-list")).getByRole("button", { name });
+    expect(rowRetry("Trying again…").getAttribute("aria-busy")).toBe("true");
+    rows.rerender(
+      noticeElement({
+        ...props,
+        workspaceErrors: [{ ...failed, retryBusy: true, actionLabel: "Stop", actionBusy: 0 }],
+      }),
+    );
+    expect(rowRetry("Try again").getAttribute("aria-busy")).toBeNull();
+    rows.rerender(noticeElement({ ...props, workspaceErrors: [failed] }));
+    expect(rowRetry("Try again").hasAttribute("disabled")).toBe(false);
+  });
+
+  it("reads out its lead again when it fails a second time", async () => {
+    const lead = "Tried again and failed.";
+    const props = { onRetryWorkspaceError: vi.fn() };
+    const view = renderNotices({ ...props, workspaceErrors: [failed] });
+    await userEvent.click(screen.getByTestId("notice-center-toggle"));
+    const said = () => screen.getByTestId("notice-center-said").textContent;
+    view.rerender(noticeElement({ ...props, workspaceErrors: [{ ...failed, lead }] }));
+    expect(said()).toBe(lead);
+    view.rerender(noticeElement({ ...props, workspaceErrors: [{ ...failed, retryBusy: true }] }));
+    expect(said()).toBe("");
+    view.rerender(noticeElement({ ...props, workspaceErrors: [{ ...failed, lead }] }));
+    expect(said()).toBe(lead);
+  });
+});
+
+it("offers Try again in place of All clear while a list Notices shows could not be read", async () => {
+  const onRetryLists = vi.fn();
+  const view = renderNotices({ onRetryLists });
+  await userEvent.click(screen.getByTestId("notice-center-toggle"));
+  const line = screen.getByTestId("notice-center-read-failed");
+  expect(line.textContent).toContain("dohc could not read your notices.");
+  expect(screen.getByTestId("notice-center").textContent).not.toContain("All clear");
+  await userEvent.click(within(line).getByRole("button", { name: "Try again" }));
+  expect(onRetryLists).toHaveBeenCalledOnce();
+  view.rerender(noticeElement({}));
+  expect(screen.queryByTestId("notice-center-read-failed")).toBeNull();
+  expect(screen.getByTestId("notice-center").textContent).toContain("All clear");
+});
+
+describe("a success the person did", () => {
+  const done = (id: string, atMs: number): WorkspaceErrorNotice => ({
+    id,
+    tone: "success",
+    message: `Deleted ${id}.md.`,
+    atMs,
+    canRetry: false,
+    seen: false,
+    read: true,
+  });
+
+  it("files as read with no icon, and reaching its row closes its toast", async () => {
+    const props = {
+      workspaceErrors: [{ ...done("plan", 1), actionLabel: "Undo" }],
+      onHideWorkspaceError: vi.fn(),
+      onWorkspaceErrorAction: vi.fn(),
+    };
+    const { onHideWorkspaceError } = props;
+    const view = renderNotices(props);
+    expect(screen.getByTestId("workspace-shell-notice").textContent).toContain("Deleted plan.md.");
+    expect(screen.queryByTestId("notice-center-count")).toBeNull();
+    await userEvent.click(screen.getByTestId("notice-center-toggle"));
+    const row = screen.getByTestId("notice-plan");
+    const icon = (shown: HTMLElement) => shown.querySelector("span.w-4")?.querySelector("svg");
+    expect(screen.queryByTestId("notice-plan-unread")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Mark all read" })).toBeNull();
+    expect(icon(row)).toBeNull();
+    expect(onHideWorkspaceError).not.toHaveBeenCalled();
+    fireEvent.pointerEnter(row);
+    expect(onHideWorkspaceError).toHaveBeenCalledExactlyOnceWith("plan");
+
+    view.rerender(
+      noticeElement({
+        ...props,
+        activeAgentRun: { agentId: "codex", agentName: "Codex", agentRunId: "run-1" },
+      }),
+    );
+    expect(icon(screen.getByTestId("notice-agent-active"))).not.toBeNull();
+  });
+
+  it("closes its toast when a newer one replaces it, so it does not come back", () => {
+    const onHideWorkspaceError = vi.fn();
+    const shown = (...workspaceErrors: WorkspaceErrorNotice[]) =>
+      noticeElement({ workspaceErrors, onHideWorkspaceError });
+    const view = render(shown(done("a", 1)));
+    view.rerender(shown(done("a", 1), done("b", 2)));
+    expect(onHideWorkspaceError).toHaveBeenCalledExactlyOnceWith("a");
+
+    onHideWorkspaceError.mockClear();
+    const kept = { ...done("kept", 3), stays: true };
+    const failure: WorkspaceErrorNotice = {
+      id: "failed",
+      message: "dohc could not save a.md.",
+      atMs: 4,
+      canRetry: false,
+      seen: false,
+    };
+    view.rerender(shown(kept));
+    view.rerender(shown(kept, failure));
+    view.rerender(shown(kept, failure, done("c", 5)));
+    expect(onHideWorkspaceError).not.toHaveBeenCalled();
+  });
+});
+
 beforeEach(() => {
   vi.stubGlobal("dohcDesktop", {});
 });
@@ -321,7 +463,8 @@ function noticeElement(props: Partial<Parameters<typeof NoticeCenter>[0]> = {}) 
         ? { onHideSentNoticeToast: props.onHideSentNoticeToast }
         : {})}
       {...(props.onOpenSentNotice ? { onOpenSentNotice: props.onOpenSentNotice } : {})}
-      {...(props.sentNoticesLoading ? { sentNoticesLoading: props.sentNoticesLoading } : {})}
+      {...(props.listsLoading ? { listsLoading: props.listsLoading } : {})}
+      {...(props.onRetryLists ? { onRetryLists: props.onRetryLists } : {})}
       {...(props.sentNoticesAccount !== undefined
         ? { sentNoticesAccount: props.sentNoticesAccount }
         : {})}

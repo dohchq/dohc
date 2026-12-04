@@ -34,6 +34,8 @@ import { TextNotSavedError, type ErrorDetailField } from "./copyDetails";
 import { reportsNoticeText } from "./useReportsNotice";
 import type { DirectWriteNotice, DirectWriteNoticeKind } from "./useShareDirectWrites";
 import { SAVED_TABS_TITLE, type SavedTabsNotice } from "./useSavedTabsReread";
+import { STALL_MS } from "../ui/useShownAfter";
+import { formatClock } from "../time";
 
 // A file dohc kept while it saved, as its Notices row reads, and the step
 // that moves it to a visible copy.
@@ -125,6 +127,18 @@ export type ShellErrorKind =
 // A message the toast and the Notices row can hold. A protocol response or a
 // validation reason can run long; the report Copy makes keeps the rest.
 export const SHELL_ERROR_MAX_CHARS = 500;
+export const TRIED_AGAIN = "Tried again and failed.";
+export const UNDO_ENDED = "This can no longer be undone.";
+const undoEnded = (error: ShellError) =>
+  error.undoUntil !== undefined && error.undoUntil <= Date.now();
+const endUndos = (current: readonly ShellError[]): readonly ShellError[] =>
+  current.some(undoEnded)
+    ? current.map((error) => {
+        if (!undoEnded(error)) return error;
+        const { action: _action, undoUntil: _undoUntil, ...rest } = error;
+        return { ...rest, lastLine: UNDO_ENDED };
+      })
+    : current;
 
 const shareCaptureNotices = new Map<string, { key: string; dismissed: boolean }>();
 
@@ -163,6 +177,8 @@ export interface ShellError {
   retry: (() => void | false) | null;
   retryBusy?: boolean;
   // Try again runs where the row is, as an action that `stays` does, so Notices stays open on its outcome.
+  // With an identity, the row stays busy until its caller clears that identity (the retry worked), reports
+  // it again (it failed, said in the row's lead), or STALL_MS passes.
   retryStays?: true;
   // A step offered beside Try again: one that fixes the cause, such as
   // opening the file it names, or a success notice's Undo. A step that
@@ -203,6 +219,8 @@ export interface ShellError {
   // The row was read: its stored notice was, or a step that `reads` it ran.
   // Closing a toast alone leaves the row unread.
   read?: boolean;
+  // When the row's Undo stops working: it goes, and the last line says so.
+  undoUntil?: number;
 }
 
 // The error hook a notice owner hands to a shared part that reports its own
@@ -318,9 +336,11 @@ export function useShellError(
             : existing.message === message ||
               (error.kind !== undefined && existing.kind === error.kind);
         const replaced = current.find(matches);
-        if (seen === "quiet" && replaced) {
+        const retried = replaced?.retryBusy && replaced.retryStays;
+        if (replaced && (seen === "quiet" || retried)) {
           const updated: ShellError = {
             ...error,
+            ...(retried ? { lead: error.lead ?? TRIED_AGAIN } : {}),
             message,
             id: replaced.id,
             atMs: replaced.atMs,
@@ -1266,11 +1286,21 @@ export function useShellError(
     },
     [clearKind, push],
   );
+  const undoEnds = Math.min(...shellErrors.map((error) => error.undoUntil ?? Infinity));
+  useEffect(() => {
+    if (undoEnds === Infinity) return;
+    const timer = setTimeout(() => setShellErrors(endUndos), undoEnds - Date.now());
+    return () => clearTimeout(timer);
+  }, [undoEnds]);
   // A settings file's row stays: the file is still wrong until the person
   // saves it. An Undo's row goes, so it runs once.
   const runShellErrorAction = useCallback((id: string, index = 0) => {
     const target = shellErrorsRef.current.find((error) => error.id === id);
     if (target?.action?.busy !== undefined) return;
+    if (target && undoEnded(target)) {
+      setShellErrors(endUndos);
+      return;
+    }
     if (index > 0) {
       target?.action?.additional?.[index - 1]?.run();
       return;
@@ -1287,12 +1317,14 @@ export function useShellError(
   const showSuccessNotice = useCallback(
     (
       message: string,
-      undo?: () => void,
+      undo?: (() => void) | { run: () => void; until: number },
       kind?: ShellErrorKind,
       action?: ShellError["action"],
       target?: NoticeTarget,
       identity?: string,
     ): (() => void) => {
+      const timed = typeof undo === "object" ? undo : undefined;
+      const runUndo = timed?.run ?? undo;
       const id = push({
         message,
         retry: null,
@@ -1300,7 +1332,20 @@ export function useShellError(
         ...(kind ? { kind } : {}),
         ...(identity ? { identity } : {}),
         ...(target ? { target } : {}),
-        ...(action ? { action } : undo ? { action: { label: "Undo", run: undo, ends: true } } : {}),
+        ...(action
+          ? { action }
+          : typeof runUndo === "function"
+            ? {
+                action: { label: "Undo", run: runUndo, ends: true },
+                read: true,
+                ...(timed
+                  ? {
+                      undoUntil: timed.until,
+                      lastLine: `You can undo this until ${formatClock(timed.until)}.`,
+                    }
+                  : {}),
+              }
+            : {}),
       });
       return () => {
         if (!id) return;
@@ -1677,37 +1722,63 @@ export function useShellError(
       const target = shellErrorsRef.current.find((error) => error.identity === identity);
       if (!target || (busy && target.retryBusy)) return false;
       if (!!target.retryBusy === busy) return true;
+      const marked = (error: ShellError): ShellError =>
+        busy ? { ...error, retryBusy: true, lead: undefined } : { ...error, retryBusy: false };
       shellErrorsRef.current = shellErrorsRef.current.map((error) =>
-        error === target ? { ...error, retryBusy: busy } : error,
+        error === target ? marked(error) : error,
       );
       setShellErrors((current) =>
-        current.map((error) => (error.id === target.id ? { ...error, retryBusy: busy } : error)),
+        current.map((error) => (error.id === target.id ? marked(error) : error)),
       );
       return true;
     },
     [workspaceId],
   );
-  const retryShellError = useCallback((id: string) => {
-    const target = shellErrorsRef.current.find((error) => error.id === id);
-    // A retry that could not run leaves every row where it stands.
-    if (target?.retryBusy || target?.retry?.() === false) return;
-    // Clearing is what shows the control took: the read is on its way, and
-    // a failure that is being retried is no longer the newest thing this
-    // surface knows. The retry runs once, outside the updater. Only the row
-    // retried goes, so a failure the retry has already reported again stays.
-    // A share's collision-record row stays until a refresh completes, and
-    // its editing row until editing is on.
-    setShellErrors((current) =>
-      target?.kind === "sync-refusal" ||
-      target?.kind === "capture-held" ||
-      target?.kind === "outside-copy-read" ||
-      target?.kind === "protected-copy-read" ||
-      target?.kind === "share-collision-record" ||
-      target?.kind === "share-editing-not-ready"
-        ? current
-        : current.filter((error) => error !== target),
-    );
+  const stalls = useRef(new Map<string, ReturnType<typeof setTimeout>>());
+  useEffect(() => {
+    const timers = stalls.current;
+    return () => {
+      for (const timer of timers.values()) clearTimeout(timer);
+    };
   }, []);
+  const retryShellError = useCallback(
+    (id: string) => {
+      const target = shellErrorsRef.current.find((error) => error.id === id);
+      const identity = target?.retryStays ? target.identity : undefined;
+      if (identity !== undefined) {
+        if (!setShellRetryBusy(identity, true)) return;
+        if (target?.retry?.() === false) {
+          setShellRetryBusy(identity, false);
+          return;
+        }
+        clearTimeout(stalls.current.get(identity));
+        stalls.current.set(
+          identity,
+          setTimeout(() => setShellRetryBusy(identity, false), STALL_MS),
+        );
+        return;
+      }
+      // A retry that could not run leaves every row where it stands.
+      if (target?.retryBusy || target?.retry?.() === false) return;
+      // Clearing is what shows the control took: the read is on its way, and
+      // a failure that is being retried is no longer the newest thing this
+      // surface knows. The retry runs once, outside the updater. Only the row
+      // retried goes, so a failure the retry has already reported again stays.
+      // A share's collision-record row stays until a refresh completes, and
+      // its editing row until editing is on.
+      setShellErrors((current) =>
+        target?.kind === "sync-refusal" ||
+        target?.kind === "capture-held" ||
+        target?.kind === "outside-copy-read" ||
+        target?.kind === "protected-copy-read" ||
+        target?.kind === "share-collision-record" ||
+        target?.kind === "share-editing-not-ready"
+          ? current
+          : current.filter((error) => error !== target),
+      );
+    },
+    [setShellRetryBusy],
+  );
 
   const noticeOwner = useNoticeOwner(workspaceId, {
     report: (words, cause, retry, identity, quiet, onDismiss) =>

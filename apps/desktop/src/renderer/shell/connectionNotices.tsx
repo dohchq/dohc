@@ -103,6 +103,9 @@ export function useConnectionNotices() {
         },
         atMs: error.atMs,
         canRetry: error.retry !== null,
+        ...(error.retryBusy ? { retryBusy: true } : {}),
+        ...(error.retryStays ? { retryStays: true } : {}),
+        ...(error.lead ? { lead: error.lead } : {}),
         ...(error.action ? { actionLabel: error.action.label } : {}),
         ...(error.action?.additional
           ? { additionalActionLabels: error.action.additional.map((action) => action.label) }

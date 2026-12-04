@@ -262,7 +262,7 @@ export function WorkspaceManager(props: {
   // them: a route change unmounts the panel, and the failure has to survive
   // it along with the way to try again.
   const connectionNotices = useConnectionNotices();
-  const keptTyping = useKeptTyping();
+  const keptTyping = useKeptTyping(connectionNotices);
   const crashReportNotice = useCrashReport(connectionNotices);
   const committedSettingsRef = useRef(props.userSettings ?? null);
   const broadcastSettingsRef = useRef<DesktopUserSettingsResult | null>(null);
