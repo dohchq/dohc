@@ -243,7 +243,7 @@ export function FieldInput(props: FieldInputProps) {
           key={option}
           disabled={disabled}
           onPress={() => {
-            haptics.tick();
+            haptics.toggled(!on);
             onChange(
               on ? chosen.filter((x) => x !== option) : many ? [...chosen, option] : [option],
             );
