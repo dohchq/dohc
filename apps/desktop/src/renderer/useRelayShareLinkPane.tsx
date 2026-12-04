@@ -669,10 +669,10 @@ export function useRelayShareLinkPane(props: {
   });
   const [minted, setMinted] = useState<MintedLink | null>(null);
   const mintCopied = useRef<(MintedLinkResult & { again: boolean }) | null>(null);
-  const mintCopy = useCopy({
-    getText: async () => {
+  const mintCopy = useCopy<string>({
+    getText: async (grantId) => {
       const mint = mintCopied.current;
-      if (mint === null) return null;
+      if (mint?.grantId !== grantId) return null;
       const again = mint.again;
       mint.again = true;
       return !again || (await verifyLink(mint.grantId, mint.url)) ? mint.url : null;
@@ -1654,6 +1654,7 @@ export function useRelayShareLinkPane(props: {
     setLinkBusy(true);
     setLinkRequestBusy(action);
     setLinkError(null);
+    setLifecycleError(null);
     setMinted(null);
     focusAfterRender.current = null;
 
@@ -1664,7 +1665,7 @@ export function useRelayShareLinkPane(props: {
         return;
       }
       mintCopied.current = { grantId: result.grantId, url: result.url, again: false };
-      void mintCopy.copy();
+      void mintCopy.copy(result.grantId);
       setMinted({ grantId: result.grantId, url: result.url, access });
       focusAfterRender.current = { kind: "copy", grantId: result.grantId, shown: false };
       if (action.kind === "create") {
@@ -1789,7 +1790,9 @@ export function useRelayShareLinkPane(props: {
   }
 
   async function verifyLink(grantId: string, url: string): Promise<boolean> {
-    const rows = await refreshLinks();
+    const rows = await refreshLinks(linkScopeGeneration.current, {
+      preserveOwnerMutationError: true,
+    });
     const row = rows?.find((current) => current.grantId === grantId);
     if (row?.status === "active" && row.url === url) {
       setLifecycleError((current) =>
@@ -1797,7 +1800,7 @@ export function useRelayShareLinkPane(props: {
       );
       return true;
     }
-    if (rows === null) setUnsureUrls((current) => new Set(current).add(grantId));
+    if (rows === null) setUnsureUrls(new Set(links.map((link) => link.grantId)));
     else if (row?.status !== "active") setLifecycleError(LINK_ENDED);
     else if (row.url !== null) setLifecycleError(LINK_WAS_RESET);
     return false;
@@ -2404,11 +2407,7 @@ export function useRelayShareLinkPane(props: {
               url={url}
               everyday={ofShare}
               lifecycle={lifecycle}
-              verify={
-                url === null || minted?.grantId === row.grantId
-                  ? undefined
-                  : () => verifyLink(row.grantId, url)
-              }
+              verify={url === null ? undefined : () => verifyLink(row.grantId, url)}
               copied={mintCopied.current?.grantId === row.grantId ? mintCopy : undefined}
             />
           )}

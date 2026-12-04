@@ -320,7 +320,7 @@ export function RelayShareDialog(props: {
           />
           {held ? null : <NotSent target={props.target} notSent={props.notSentWhileOpen ?? []} />}
 
-          <div className={held ? "hidden" : "flex flex-col gap-6"}>
+          <div inert={held || undefined} className={held ? "hidden" : "flex flex-col gap-6"}>
             <EmailShareForm
               key={scope}
               workspaceId={props.workspaceId}

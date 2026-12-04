@@ -11,6 +11,7 @@ import type { ComponentProps } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi, type MockInstance } from "vitest";
 
 import { SYNC_UNCONFIRMED_ACCOUNT } from "./cloudSyncWords";
+import { modalFocusableElements } from "./modalFocus";
 import {
   RelayShareDialog as ProductionRelayShareDialog,
   type RelayShareTarget,
@@ -1389,12 +1390,13 @@ describe("RelayShareDialog", () => {
     expect(writeText).toHaveBeenCalledOnce();
   });
 
-  it("copies nothing, and says the link could not be loaded, when the fresh read fails", async () => {
+  it("copies nothing, and says the links could not be loaded, when the fresh read fails", async () => {
     const kept = readableLink("kept-link", { url: LINK_URL_A });
+    const other = readableLink("other-link", { url: LINK_URL_B, createdAtMs: CREATED_MS + 1 });
     bridgeMock.listRelayShareLinks
-      .mockResolvedValueOnce({ links: [kept] })
+      .mockResolvedValueOnce({ links: [kept, other] })
       .mockRejectedValueOnce(new Error("The relay did not answer."))
-      .mockResolvedValue({ links: [kept] });
+      .mockResolvedValue({ links: [kept, other] });
     const user = userEvent.setup();
     render(
       <RelayShareDialog
@@ -1412,6 +1414,10 @@ describe("RelayShareDialog", () => {
     expect(within(row).queryByRole("button", { name: "Copy link" })).toBeNull();
     expect(screen.getByText("The relay did not answer.")).toBeTruthy();
     expect(writeText).not.toHaveBeenCalled();
+    await openMoreLinks(user);
+    const otherRow = screen.getByTestId("share-link-row-other-link");
+    expect(within(otherRow).getByTestId("share-link-unsure")).toBeTruthy();
+    expect(within(otherRow).queryByRole("button", { name: "Copy link" })).toBeNull();
 
     await user.click(screen.getByRole("button", { name: "Try again" }));
     await user.click(await within(row).findByRole("button", { name: "Copy link" }));
@@ -2005,9 +2011,12 @@ codex mcp login dohc-share`);
   });
 
   it("never copies a link that Reset link retired when Try again comes later", async () => {
-    const row = readableLink("grant-link-1", { shareId: "share-link-1", dependents: [] });
-    bridgeMock.listRelayShareLinks.mockResolvedValue({ links: [row] });
-    bridgeMock.rotateRelayShareLink.mockResolvedValueOnce({ outcome: "rotated", url: LINK_URL_B });
+    let row = readableLink("grant-link-1", { shareId: "share-link-1", url: LINK_URL });
+    bridgeMock.listRelayShareLinks.mockImplementation(async () => ({ links: [row] }));
+    bridgeMock.rotateRelayShareLink.mockImplementationOnce(async () => {
+      row = { ...row, url: LINK_URL_B };
+      return { outcome: "rotated", url: LINK_URL_B };
+    });
     const report = vi.fn<ReportShellFailure>();
     const user = userEvent.setup();
     writeText
@@ -2058,6 +2067,119 @@ codex mcp login dohc-share`);
     });
     await act(async () => retries[0]!());
     expect(writeText).not.toHaveBeenCalledWith(LINK_URL);
+  });
+
+  it("keeps a person's removal error when Copy link checks the link", async () => {
+    bridgeMock.listRelayShareLinks.mockResolvedValue({
+      links: [readableLink("kept-link", { shareId: "share-1", url: LINK_URL_A })],
+      independentGrants: [independentGrant("named-root")],
+    });
+    bridgeMock.revokeRelayShareGrant.mockRejectedValueOnce(new Error("relay down"));
+    const user = userEvent.setup();
+    render(
+      <RelayShareDialog
+        workspaceId="ws-1"
+        target={{ kind: "paths", paths: ["docs/plan.md"] }}
+        onClose={() => {}}
+      />,
+    );
+    await linkGroup(user, "share-1");
+    await choosePersonOption(
+      user,
+      await screen.findByTestId("share-independent-named-root"),
+      "Remove access",
+    );
+    expect(await screen.findByTestId("share-remove-error-named-root")).toBeTruthy();
+
+    await user.click(
+      within(screen.getByTestId("share-link-row-kept-link")).getByTestId("share-link-copy"),
+    );
+    await waitFor(() => expect(writeText).toHaveBeenCalledExactlyOnceWith(LINK_URL_A));
+    expect(screen.getByTestId("share-remove-error-named-root")).toBeTruthy();
+  });
+
+  it("clears a link-ended message once a new link is made", async () => {
+    const kept = readableLink("kept-link", { url: LINK_URL_A });
+    bridgeMock.listRelayShareLinks.mockResolvedValueOnce({ links: [kept] }).mockResolvedValue({
+      links: [{ ...kept, status: "revoked", revokedAtMs: CREATED_MS + 1, url: null }],
+    });
+    const user = userEvent.setup();
+    render(
+      <RelayShareDialog
+        workspaceId="ws-1"
+        target={{ kind: "paths", paths: ["docs/plan.md"] }}
+        onClose={() => {}}
+      />,
+    );
+    await user.click(
+      within(await screen.findByTestId("share-link-row-kept-link")).getByTestId("share-link-copy"),
+    );
+    expect(await screen.findByText("This link has ended since Share opened.")).toBeTruthy();
+
+    await user.click(await screen.findByTestId("share-link-create"));
+    await waitFor(() => expect(writeText).toHaveBeenCalledExactlyOnceWith(LINK_URL));
+    expect(screen.queryByText("This link has ended since Share opened.")).toBeNull();
+  });
+
+  it("copies only the link a failed copy's Try again was for", async () => {
+    const report = vi.fn<ReportShellFailure>();
+    bridgeMock.listRelayShareLinks.mockResolvedValueOnce({ links: [] }).mockResolvedValue({
+      links: [readableLink("grant-link-1", { shareId: "share-link-1", url: LINK_URL })],
+    });
+    bridgeMock.createRelayShareLink
+      .mockResolvedValueOnce(linkResult(LINK_URL))
+      .mockResolvedValueOnce({ shareId: "share-link-1", grantId: "grant-link-2", url: LINK_URL_B });
+    writeText.mockRejectedValueOnce(new Error("Document is not focused."));
+    const user = userEvent.setup();
+    render(
+      <ShellErrorReporter.Provider value={report}>
+        <RelayShareDialog
+          workspaceId="ws-1"
+          target={{ kind: "paths", paths: ["docs/plan.md"] }}
+          onClose={() => {}}
+        />
+      </ShellErrorReporter.Provider>,
+    );
+    await user.click(await screen.findByTestId("share-link-create"));
+    await vi.waitFor(() => expect(report).toHaveBeenCalledOnce());
+    await openSeparateLink(user);
+    await user.click(await screen.findByTestId("share-link-create"));
+    await waitFor(() => expect(writeText).toHaveBeenLastCalledWith(LINK_URL_B));
+
+    writeText.mockClear();
+    await act(async () => report.mock.calls[0]![0].retry!());
+    expect(writeText).not.toHaveBeenCalled();
+  });
+
+  it("checks a link made here before Copy once a read after it failed", async () => {
+    const row = readableLink("grant-link-1", { shareId: "share-link-1", url: LINK_URL });
+    bridgeMock.listRelayShareLinks
+      .mockResolvedValueOnce({ links: [row] })
+      .mockRejectedValueOnce(new Error("The relay did not answer."))
+      .mockResolvedValue({ links: [{ ...row, status: "revoked", revokedAtMs: CREATED_MS + 1 }] });
+    const user = userEvent.setup();
+    render(
+      <RelayShareDialog
+        workspaceId="ws-1"
+        target={{ kind: "paths", paths: ["docs/plan.md"] }}
+        onClose={() => {}}
+      />,
+    );
+    const linkRow = await screen.findByTestId("share-link-row-grant-link-1");
+    await chooseLinkOption(user, linkRow, "Reset link");
+    await user.click(
+      within(screen.getByTestId("share-link-confirmation")).getByRole("button", {
+        name: "Reset link",
+      }),
+    );
+    expect(await screen.findByText("The relay did not answer.")).toBeTruthy();
+    writeText.mockClear();
+
+    await user.click(
+      within(screen.getByTestId("share-link-row-grant-link-1")).getByTestId("share-link-copy"),
+    );
+    expect(await screen.findByText("This link has ended since Share opened.")).toBeTruthy();
+    expect(writeText).not.toHaveBeenCalled();
   });
 
   it("checks a new link is still current before Try again copies it", async () => {
@@ -8998,6 +9120,7 @@ describe("sharing that cannot work yet", () => {
     expect([...setup.querySelectorAll("p")].map((line) => line.textContent)).toEqual(held.words);
     expect(setup.closest(".hidden")).toBeNull();
     for (const control of formControls()) expect(control.closest(".hidden")).not.toBeNull();
+    expect(modalFocusableElements(document.body)).not.toContain(formControls()[2]);
 
     await user.click(within(setup).getByRole("button", { name: held.action }));
     expect(onStartSetup).toHaveBeenCalledOnce();
@@ -9056,6 +9179,7 @@ describe("sharing that cannot work yet", () => {
       "Checking your server connection…",
     );
     for (const control of formControls()) expect(control.closest(".hidden")).not.toBeNull();
+    expect(modalFocusableElements(document.body)).not.toContain(formControls()[2]);
 
     view.rerender(
       <RelayShareDialog
@@ -9068,6 +9192,7 @@ describe("sharing that cannot work yet", () => {
     expect(screen.queryByTestId("share-setup")).toBeNull();
     expect(screen.queryByTestId("share-checking")).toBeNull();
     for (const control of formControls()) expect(control.closest(".hidden")).toBeNull();
+    expect(modalFocusableElements(document.body)).toContain(formControls()[2]);
     expect(screen.getByTestId("share-email")).toHaveProperty("disabled", false);
     expect(screen.getByTestId("share-access")).toHaveProperty("disabled", false);
   });
