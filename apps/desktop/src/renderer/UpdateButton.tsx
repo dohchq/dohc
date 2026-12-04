@@ -266,8 +266,8 @@ export function useUpdateFailureNotices(
     const failure = state.failure;
     if (!failure) {
       // A check that runs again may fail as before; its row waits.
-      if (state.status === "checking" || state.status === "offline" || shown.current === null)
-        return;
+      const offlineShown = state.status === "offline" && shown.current === `${scope}:offline`;
+      if (state.status === "checking" || offlineShown || shown.current === null) return;
       shown.current = null;
       clear();
       return;

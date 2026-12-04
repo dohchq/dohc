@@ -378,6 +378,25 @@ describe("useUpdateFailureNotices", () => {
     rerender({ state: upToDate, answer: null });
     expect(clear).toHaveBeenCalledOnce();
   });
+
+  it("clears a failed check once a check from Settings finds dohc offline", () => {
+    const report = vi.fn();
+    const clear = vi.fn();
+    const failed: UpdateStateEvent = {
+      ...idle,
+      message: "feed 500",
+      failure: { step: "check", id: 90 },
+    };
+    const { rerender } = renderHook(
+      (props: { state: UpdateStateEvent }) =>
+        useUpdateFailureNotices(update(props.state), "ws-1", report, clear),
+      { initialProps: { state: failed } },
+    );
+    expect(report).toHaveBeenCalledOnce();
+    rerender({ state: offline });
+    expect(clear).toHaveBeenCalledOnce();
+    expect(report).toHaveBeenCalledOnce();
+  });
 });
 
 describe("useDesktopUpdate", () => {

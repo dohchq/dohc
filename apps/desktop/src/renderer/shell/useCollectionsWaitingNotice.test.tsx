@@ -280,6 +280,27 @@ describe("useCollectionsWaitingNotice", () => {
     expect(view.rows().filter((error) => error.tone === "success")).toEqual([]);
   });
 
+  it("keeps a row the person dismissed while pausing gone when the pause fails", async () => {
+    const first = pendingPause();
+    const view = renderNotice({ waiting: "sync" });
+    const id = view.row()!.id;
+    act(() => view.result.current.errors.runShellErrorAction(id));
+    act(() => {
+      view.result.current.errors.dismissShellError(id);
+      view.result.current.notice.noteDismissed();
+    });
+    await act(async () => first.reject(new Error("relay closed")));
+    expect(view.row()).toBeUndefined();
+    const failure = view.row("collections-waiting-retry")!;
+
+    const second = pendingPause();
+    act(() => view.result.current.errors.retryShellError(failure.id));
+    expect(view.row()!.action).toMatchObject({ label: "Pausing…" });
+    await act(async () => second.reject(new Error("relay closed")));
+    expect(view.row()!.action).toMatchObject({ label: "Pause sync" });
+    expect(view.row()!.retryBusy).toBeUndefined();
+  });
+
   it("drops a pause answer that arrives after the workspace changed", async () => {
     const pause = pendingPause();
     const view = renderNotice({ waiting: "sync" });

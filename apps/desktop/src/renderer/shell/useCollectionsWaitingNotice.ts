@@ -72,8 +72,8 @@ export function useCollectionsWaitingNotice(input: {
       mountedRef.current = false;
     };
   }, []);
-  // The workspace and state this mount last filed, so a repeated status does
-  // not file it twice.
+  // The workspace and state this mount shows, so a repeated status does not
+  // file it twice.
   const filedRef = useRef<string | null>(null);
   const retryRef = useRef<() => void | false>(() => undefined);
   const pauseRef = useRef<() => void>(() => undefined);
@@ -192,6 +192,7 @@ export function useCollectionsWaitingNotice(input: {
   const noteDismissed = useCallback(() => {
     const shown = shownWaits.get(workspaceRef.current);
     if (shown) shown.dismissed = true;
+    filedRef.current = null;
   }, []);
 
   return { noteDismissed };
