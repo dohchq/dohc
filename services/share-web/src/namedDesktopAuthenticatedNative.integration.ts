@@ -13,7 +13,7 @@ import {
   EngineYDocRemoteUpdateEvent,
   EngineYDocSaveStateEvent,
 } from "../../../apps/desktop/src/ipc/bridgeContract.js";
-import { getDohcYDocBodyFragment } from "@dohc/ydoc-projection/body-fragment";
+import { declareBodySequence } from "@dohc/ydoc-projection/body-sequence-yjs";
 import { createNamedLiveRoutes } from "../../sync-relay/src/namedLiveRoutes.js";
 import { once, EventEmitter } from "node:events";
 import { createServer as createHttpsServer } from "node:https";
@@ -551,7 +551,7 @@ it("edits and pauses through the desktop capture, IPC, renderer mirror and a rea
         );
         const mirror = await bindEngineYDoc({
           initializeDoc(doc) {
-            getDohcYDocBodyFragment(doc);
+            declareBodySequence(doc);
             doc.getMap("frontmatter");
           },
           open: () =>

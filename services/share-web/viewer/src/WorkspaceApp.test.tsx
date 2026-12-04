@@ -3,7 +3,7 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as Y from "yjs";
-import { getDohcYDocBodyFragment, markdownToYDoc } from "@dohc/ydoc-projection";
+import { markdownToYDoc } from "@dohc/ydoc-projection";
 import type { NamedLiveBrowserState } from "@dohc/ydoc-projection/named-live-browser-transport";
 import WorkspaceApp from "./WorkspaceApp";
 import type { WorkspaceTarget } from "./workspaceTarget";
@@ -1290,10 +1290,14 @@ function liveSession() {
     disconnect: vi.fn(),
     // An edit that has not reached the workspace yet.
     type(text: string) {
-      const body = getDohcYDocBodyFragment(doc),
-        paragraph = new Y.XmlElement("paragraph");
-      paragraph.insert(0, [new Y.XmlText(text)]);
-      body.insert(body.length, [paragraph]);
+      const sequence = doc.getText("sequence"),
+        paragraph = new Y.XmlElement<Record<string, string | string[]>>("block");
+      paragraph.setAttribute("type", "paragraph");
+      paragraph.setAttribute("path", []);
+      doc.transact(() => {
+        sequence.insertEmbed(sequence.length, paragraph);
+        sequence.insert(sequence.length, text);
+      });
       state = { ...state, pendingUpdates: 1 };
       notify();
     },

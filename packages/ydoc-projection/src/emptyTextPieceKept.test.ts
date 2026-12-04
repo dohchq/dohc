@@ -6,11 +6,11 @@ import { expect, it } from "vitest";
 import * as Y from "yjs";
 import { updateYFragment, yXmlFragmentToProseMirrorRootNode } from "y-prosemirror";
 import { getDohcYDocBodyFragment } from "./body-fragment.js";
-import { getDohcProseMirrorSchema, markdownToYDoc, yDocToMarkdown } from "./import-export.js";
+import { getDohcProseMirrorSchema, formatOneNote, yDocToMarkdown } from "./import-export.js";
 
 // Agent and CLI edits and the engine's Markdown reader write through this same call.
 it("an edit that puts a line break into an empty line keeps what someone types there", () => {
-  const writer = markdownToYDoc("One.\n");
+  const writer = formatOneNote("One.\n");
   const line = new Y.XmlElement("paragraph");
   line.insert(0, [new Y.XmlText()]);
   getDohcYDocBodyFragment(writer).push([line]);

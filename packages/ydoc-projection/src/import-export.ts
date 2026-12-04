@@ -679,10 +679,11 @@ export function markdownToYDoc(markdown: string, options: NewNoteOptions = {}): 
 }
 
 /**
- * A note in format 1, whose body is the `body` XML fragment. dohc makes no new note in it. Only
- * tests that still read or write format 1 make one.
+ * A note in format 1, whose body is the `body` XML fragment. dohc makes no new note in it. The
+ * engine's reader builds one to fold a changed file into a format-1 note that hasn't been opened
+ * since, and tests that read or write format 1 build them too.
  */
-export function formatOneNoteForTests(markdown: string, options: NewNoteOptions = {}): Y.Doc {
+export function formatOneNote(markdown: string, options: NewNoteOptions = {}): Y.Doc {
   const { parsed, note } = newNote(markdown, options);
   const doc = note(DOHC_SCHEMA_VERSION);
   prosemirrorToYXmlFragment(parsed, getDohcYDocBodyFragment(doc));

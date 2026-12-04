@@ -44,9 +44,8 @@ function prepare(root: string) {
   });
   function append(doc: Y.Doc, deliveryId: string, text: string): Update {
     const vector = Y.encodeStateVector(doc),
-      paragraph = doc.getXmlFragment("body").get(0) as Y.XmlElement;
-    const content = paragraph.get(0) as Y.XmlText;
-    content.insert(content.length, text);
+      sequence = doc.getText("sequence");
+    sequence.insert(sequence.length, text);
     return {
       deliveryId,
       bytes: pin(`${deliveryId}.bin`, Y.encodeStateAsUpdate(doc, vector)),

@@ -4,7 +4,7 @@ import userEvent from "@testing-library/user-event";
 import { Profiler, useLayoutEffect, useState } from "react";
 import * as Y from "yjs";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
-import { formatOneNoteForTests, markdownToYDoc } from "@dohc/ydoc-projection";
+import { formatOneNote, markdownToYDoc } from "@dohc/ydoc-projection";
 import { FRONTMATTER_SOURCE_META_KEY } from "@dohc/ydoc-projection/frontmatter";
 import { Lexer } from "marked";
 import { PageIdentity } from "./PageIdentity";
@@ -110,7 +110,7 @@ describe("PageIdentity", () => {
         // Written on one line, the block cannot change one property without
         // rewriting the others.
         const body = "---\n{title: Plan, owner: Sam}\n---\n\n# Body\n";
-        const doc = formatOneNoteForTests(body);
+        const doc = formatOneNote(body);
         const onChange = vi.fn();
         try {
           render(
@@ -148,8 +148,8 @@ describe("PageIdentity", () => {
     );
 
     it("shows the title read-only when the block locks before the page listens", () => {
-      const doc = formatOneNoteForTests("---\ntitle: Plan\n---\n\n# Body\n");
-      const locked = formatOneNoteForTests("---\n{title: Plan, owner: Sam}\n---\n\n# Body\n");
+      const doc = formatOneNote("---\ntitle: Plan\n---\n\n# Body\n");
+      const locked = formatOneNote("---\n{title: Plan, owner: Sam}\n---\n\n# Body\n");
       // Another device's change lands after the title renders, before its effect listens.
       function LocksOnCommit() {
         useLayoutEffect(() => {
@@ -701,7 +701,7 @@ describe("PageIdentity", () => {
     // a title written from outside reaches it only then. The live document
     // writes that outside title.
     function renderComposing() {
-      const doc = formatOneNoteForTests("# Plan\n");
+      const doc = formatOneNote("# Plan\n");
       render(
         <>
           <PageIdentity ydoc={doc} filenameStem="plan" />
@@ -814,7 +814,7 @@ describe("PageIdentity", () => {
     });
 
     it("leaves a focused empty title folded when a title is written elsewhere, and opens it on blur", () => {
-      const doc = formatOneNoteForTests("# Plan\n");
+      const doc = formatOneNote("# Plan\n");
       render(
         <>
           <PageIdentity ydoc={doc} filenameStem="plan" />
@@ -931,7 +931,7 @@ describe("PageIdentity", () => {
 
       it("follows the first block and renders only when the answer changes", () => {
         // The editor's own encoding, which keeps a heading's level as a number.
-        const doc = formatOneNoteForTests("# Plan\n\nBody\n");
+        const doc = formatOneNote("# Plan\n\nBody\n");
         const heading = doc.getXmlFragment("body").get(0) as Y.XmlElement;
         let renders = 0;
         render(
@@ -981,7 +981,7 @@ describe("PageIdentity", () => {
       });
 
       it("shows a title property instead of folding", () => {
-        const doc = formatOneNoteForTests("---\ntitle: Plan\n---\n\n# Plan\n");
+        const doc = formatOneNote("---\ntitle: Plan\n---\n\n# Plan\n");
         render(<PageIdentity ydoc={doc} filenameStem="plan" />);
         expect(folded()).toBe(false);
         expect(titleField().value).toBe("Plan");

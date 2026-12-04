@@ -4,12 +4,12 @@ import { blockTargetForLine, intraBlockRange } from "./intraBlock";
 import {
   getDohcProseMirrorSchema,
   getDohcYDocBodyFragment,
-  formatOneNoteForTests,
+  formatOneNote,
 } from "@dohc/ydoc-projection";
 
 function editorDoc(body: string) {
   return yXmlFragmentToProseMirrorRootNode(
-    getDohcYDocBodyFragment(formatOneNoteForTests(body)),
+    getDohcYDocBodyFragment(formatOneNote(body)),
     getDohcProseMirrorSchema(),
   );
 }

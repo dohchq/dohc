@@ -16,7 +16,7 @@ import {
   type Change,
   type Person,
 } from "./bodySequenceChecksTestSupport.js";
-import { getDohcProseMirrorSchema, markdownToYDoc, yDocToMarkdown } from "./import-export.js";
+import { getDohcProseMirrorSchema, formatOneNote, yDocToMarkdown } from "./import-export.js";
 import {
   createLiveMarkdownJournalValidator,
   createLiveMarkdownRegistrationValidator,
@@ -498,7 +498,7 @@ describe("formatting that Yjs deletes on its own when changes meet", () => {
 });
 
 function paragraphsOfLines(): Uint8Array {
-  const doc = markdownToYDoc(`${LINES.join("\n\n")}\n`, { clientID: 1 });
+  const doc = formatOneNote(`${LINES.join("\n\n")}\n`, { clientID: 1 });
   const baseline = Y.encodeStateAsUpdate(doc);
   doc.destroy();
   return baseline;

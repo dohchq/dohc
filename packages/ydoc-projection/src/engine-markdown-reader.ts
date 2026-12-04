@@ -16,6 +16,7 @@ import { recordFrontmatterSourceItems, writeFrontmatterMap } from "./frontmatter
 import {
   DOHC_SCHEMA_VERSION,
   deleteEmptyShells,
+  formatOneNote,
   getDohcProseMirrorSchema,
   getDohcYDocFrontmatter,
   MarkdownCapacityError,
@@ -134,10 +135,12 @@ function checkCapacity(doc: Y.Doc, policy: OrderedLiveUpdateCutPolicy): void {
 }
 /** Each element is also a struct, so a source past this many elements is over capacity before it is built. */
 const MAX_SOURCE_ELEMENTS = Math.floor(LIVE_NOTE_CAPACITY / (LIVE_NOTE_ELEMENT_WEIGHT + 1));
-function importSource(source: string, policy: OrderedLiveUpdateCutPolicy): Y.Doc {
+function importSource(source: string, policy: OrderedLiveUpdateCutPolicy, like: Y.Doc): Y.Doc {
   let doc: Y.Doc;
   try {
-    doc = markdownToYDoc(source, { maxElements: MAX_SOURCE_ELEMENTS });
+    doc = (readsBodySequence(like) ? markdownToYDoc : formatOneNote)(source, {
+      maxElements: MAX_SOURCE_ELEMENTS,
+    });
   } catch (error) {
     if (error instanceof MarkdownCapacityError) throw new Refusal("capacity-refused");
     if (error instanceof NoteDoesNotFitError) throw new Refusal("invalid-source");
@@ -229,7 +232,7 @@ export function createEngineMarkdownReader(policy: OrderedLiveUpdateCutPolicy) {
       doc.on("update", (update: Uint8Array) => updates.push(update));
       // The blocks pair with the elements, and a reading leaves empty shells out.
       deleteEmptyShells(doc.getXmlFragment("body"));
-      imported = importSource(source, policy);
+      imported = importSource(source, policy, doc);
       const target = root(imported);
       checkRoot(target);
       const beforeRoot = root(doc),
@@ -349,7 +352,7 @@ export function createEngineMarkdownReader(policy: OrderedLiveUpdateCutPolicy) {
         const witness = readMarkdownSourceWitness(Object.fromEntries(doc.getMap("meta").entries()));
         requireReading(witness !== "absent" && witness !== "invalid", "witness-mismatch");
         const canonical = yDocToMarkdown(doc);
-        imported = importSource(source, policy);
+        imported = importSource(source, policy, doc);
         if (
           doc.getMap("meta").get("dohcMarkdownSourceReader") === 1 &&
           (witness.source !== source ||
@@ -365,7 +368,7 @@ export function createEngineMarkdownReader(policy: OrderedLiveUpdateCutPolicy) {
           if (witness.source !== source) {
             imported.destroy();
             imported = undefined;
-            earlier = importSource(witness.source, policy);
+            earlier = importSource(witness.source, policy, doc);
           }
           requireReading(
             textSha(yDocToMarkdown(earlier ?? imported!)) === witness.projectionSha,

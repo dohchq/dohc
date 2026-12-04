@@ -57,6 +57,32 @@ function note(baselineBytes?: Uint8Array) {
   return f;
 }
 
+/** Line `index` of a note's body, edited at offsets from its first letter. */
+function lineOf(doc: Y.Doc, index: number) {
+  const sequence = doc.getText("sequence");
+  let at = 0,
+    seen = -1;
+  for (const { insert } of sequence.toDelta() as { insert: unknown }[]) {
+    at += typeof insert === "string" ? insert.length : 1;
+    if (typeof insert !== "string" && ++seen === index) {
+      const start = at;
+      return {
+        insert: (offset: number, text: string) => sequence.insert(start + offset, text),
+        delete: (offset: number, length: number) => sequence.delete(start + offset, length),
+      };
+    }
+  }
+  throw new Error(`The note has no line ${index}.`);
+}
+
+/** The boundary that starts a top-level paragraph. */
+function paragraphBoundary() {
+  const boundary = new Y.XmlElement<Record<string, string | string[]>>("block");
+  boundary.setAttribute("type", "paragraph");
+  boundary.setAttribute("path", []);
+  return boundary;
+}
+
 const hash = (bytes: Uint8Array) => createHash("sha256").update(bytes).digest("hex");
 const hostEpoch = parseHostEpoch(1);
 const ana: LiveAuthorSnapshot = [{ kind: "human", humanId: "ana", humanName: "Ana" }];
@@ -536,11 +562,14 @@ it("ends a save at someone's deletion it would come ahead of, so no save holds a
     secondTab = page();
   const rows: { sender: LiveAuthorSnapshot; authority: LiveRoomAuthority; bytes: Uint8Array }[] =
     [];
-  const type = (doc: Y.Doc, paragraph: number, change: (text: Y.XmlText) => void) => {
+  const type = (
+    doc: Y.Doc,
+    paragraph: number,
+    change: (text: ReturnType<typeof lineOf>) => void,
+  ) => {
     let bytes: Uint8Array | undefined;
     doc.once("update", (update: Uint8Array) => (bytes = update));
-    const body = doc.getXmlFragment("body");
-    doc.transact(() => change((body.get(paragraph) as Y.XmlElement).get(0) as Y.XmlText));
+    doc.transact(() => change(lineOf(doc, paragraph)));
     for (const other of [a, b, secondTab]) if (other !== doc) Y.applyUpdate(other, bytes!);
     rows.push({ sender: doc === b ? ben : ana, authority: owner, bytes: bytes! });
   };
@@ -675,30 +704,26 @@ it("ends a save at a deletion that would come ahead of someone's edit the save l
   await a.open();
   await b.open();
   // Each edit is sent as its own transaction's update, as an editing page sends it.
-  const change = async (page: typeof a, other: typeof a, edit: (body: Y.XmlFragment) => void) => {
+  const change = async (page: typeof a, other: typeof a, edit: (doc: Y.Doc) => void) => {
     let bytes: Uint8Array | undefined;
     page.doc.once("update", (update: Uint8Array) => (bytes = update));
-    page.doc.transact(() => edit(page.doc.getXmlFragment("body")));
+    page.doc.transact(() => edit(page.doc));
     expect((await page.submit(bytes!)).result).toBe("success");
     await other.next();
   };
-  const text = (body: Y.XmlFragment, index: number) =>
-    (body.get(index) as Y.XmlElement).get(0) as Y.XmlText;
-  await change(a, b, (body) => text(body, 0).insert(1, "A"));
-  await change(b, a, (body) => {
-    body.delete(0, 1);
-    text(body, 0).insert(0, "B");
+  await change(a, b, (doc) => lineOf(doc, 0).insert(1, "A"));
+  await change(b, a, (doc) => {
+    doc.getText("sequence").delete(0, 1 + "OAne".length);
+    lineOf(doc, 0).insert(0, "B");
   });
-  await change(a, b, (body) => {
-    text(body, 0).delete(0, 1);
-    const inner = new Y.XmlText();
-    inner.insert(0, "C");
-    const paragraph = new Y.XmlElement("paragraph");
-    paragraph.insert(0, [inner]);
-    body.insert(1, [paragraph]);
+  await change(a, b, (doc) => {
+    lineOf(doc, 0).delete(0, 1);
+    const sequence = doc.getText("sequence");
+    sequence.insertEmbed(sequence.length, paragraphBoundary());
+    sequence.insert(sequence.length, "C");
   });
   // Saved ahead of Ben's edit, this deletion leaves Ben's save a note with no text.
-  await change(a, b, (body) => body.delete(0, 1));
+  await change(a, b, (doc) => doc.getText("sequence").delete(0, 1 + "Two".length));
   a.session.close();
   b.session.close();
   await vi.waitFor(() => expect(unsaved(f)).toEqual([]));
@@ -707,7 +732,7 @@ it("ends a save at a deletion that would come ahead of someone's edit the save l
   const saved = new Y.Doc();
   Y.applyUpdate(saved, Y.encodeStateAsUpdate(f.doc));
   for (const row of f.journalRows().journal) Y.applyUpdate(saved, rowBytes(row));
-  expect(saved.getXmlFragment("body").toString()).toBe("<paragraph>C</paragraph>");
+  expect(yDocToMarkdown(saved)).toBe("C\r\n");
 });
 
 it("saves in the order edits were taken near the largest note, where a save that left some out could hold one past it", async () => {
@@ -724,11 +749,14 @@ it("saves in the order edits were taken near the largest note, where a save that
     secondTab = editor(f, room, ana);
   const pages = [a, b, secondTab];
   for (const page of pages) await page.open();
-  const type = async (page: typeof a, paragraph: number, change: (text: Y.XmlText) => void) => {
+  const type = async (
+    page: typeof a,
+    paragraph: number,
+    change: (text: ReturnType<typeof lineOf>) => void,
+  ) => {
     let bytes: Uint8Array | undefined;
     page.doc.once("update", (update: Uint8Array) => (bytes = update));
-    const body = page.doc.getXmlFragment("body");
-    page.doc.transact(() => change((body.get(paragraph) as Y.XmlElement).get(0) as Y.XmlText));
+    page.doc.transact(() => change(lineOf(page.doc, paragraph)));
     expect((await page.submit(bytes!)).result).toBe("success");
     for (const other of pages) if (other !== page) await other.next();
   };
@@ -1589,9 +1617,9 @@ it("refuses an edit that adds what a note can't hold, before it writes or passes
   expect(unsaved(f)).toHaveLength(1);
 });
 
-/** A note whose save counts at most 6,000 values, and an edit that adds a list of 1,000. */
+/** A note whose save counts at most 7,500 values, and an edit that adds a list of 1,000. */
 function noteOfFewValues() {
-  const small = { ...policy, maxValueNodeVisits: 6_000 };
+  const small = { ...policy, maxValueNodeVisits: 7_500 };
   const f = registered({ deployment: true, journalPolicy: small });
   open.push(f);
   const list = (doc: Y.Doc, key: string) => {
@@ -1691,7 +1719,7 @@ async function paragraph(letters: number) {
   const room = rooms(f, { policy: WORKER_LIVE_VALIDATION_POLICY, maxNoteBytes: 16 << 20 }, engine);
   const a = editor(f, room, ana);
   await a.open();
-  const text = (a.doc.getXmlFragment("body").get(0) as Y.XmlElement).get(0) as Y.XmlText;
+  const text = a.doc.getText("sequence");
   const append = (words: string) => {
     const before = Y.encodeStateVector(a.doc);
     text.insert(text.length, words);
@@ -2037,38 +2065,32 @@ it("checks the part of an edit it keeps, not the edit as sent", async () => {
   });
   // Listed highest first, as Yjs writes them, the same two are taken.
   await take(new Uint8Array([2, ...between, ...ok, 0]));
-  // Editor 5 adds a paragraph and removes it, and Yjs collects its words (5,1 to 5,3).
+  // Editor 5 adds a line "zz" and removes it, and Yjs collects its boundary's attributes (5,1 to 5,2).
   await take(
     edit(
       5,
       (page) => {
-        const body = page.getXmlFragment("body");
-        const paragraph = new Y.XmlElement("paragraph");
-        paragraph.insert(0, [new Y.XmlText("zz")]);
-        body.insert(body.length, [paragraph]);
-        page.transact(() => body.delete(body.length - 1, 1));
+        const sequence = page.getText("sequence");
+        const end = sequence.length;
+        sequence.insertEmbed(end, paragraphBoundary());
+        sequence.insert(end + 1, "zz");
+        page.transact(() => sequence.delete(end, 3));
       },
       true,
     ),
   );
-  // Editor 9 types "abc" (9,2 to 9,4) in a paragraph of its own.
-  await take(
-    edit(9, (page) => {
-      const paragraph = new Y.XmlElement("paragraph");
-      paragraph.insert(0, [new Y.XmlText("abc")]);
-      page.getXmlFragment("body").insert(0, [paragraph]);
-    }),
-  );
-  // Six values from (9,2), placed after the collected (5,1): as sent, Yjs collects the three it
-  // doesn't hold, but cut to them they follow "c" into the paragraph's text.
+  // Editor 9 types "abc" (9,0 to 9,2) at the start of the note's line.
+  await take(edit(9, (page) => lineOf(page, 0).insert(0, "abc")));
+  // Six values from (9,0), placed after the collected (5,1): as sent, Yjs collects the three it
+  // doesn't hold, but cut to them they follow "c" into the line's text.
   const value = [119, 1, 118];
-  const resent = new Uint8Array([1, 1, 9, 2, 0x88, 5, 1, 6, ...Array(6).fill(value).flat(), 0]);
+  const resent = new Uint8Array([1, 1, 9, 0, 0x88, 5, 1, 6, ...Array(6).fill(value).flat(), 0]);
   expect(await a.submit(resent)).toEqual({ result: "refused", reason: "invalid-update" });
   const rows = unsaved(f).map((row) => row.updateBytes);
   expect(rows).toHaveLength(3);
   // A save of them all keeps every editor's changes.
   const saved = Y.decodeStateVector(Y.encodeStateVectorFromUpdate(Y.mergeUpdates(rows)));
-  expect([7, 8, 5, 9].map((client) => saved.get(client))).toEqual([1, 1, 4, 5]);
+  expect([7, 8, 5, 9].map((client) => saved.get(client))).toEqual([1, 1, 5, 3]);
 });
 
 it("saves every taken edit before a step that closes the note, taking none until the step ends, then ends the room", async () => {

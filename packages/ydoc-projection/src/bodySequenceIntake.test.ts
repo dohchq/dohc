@@ -36,6 +36,7 @@ import {
 import {
   getDohcProseMirrorSchema,
   getDohcYDocFrontmatter,
+  formatOneNote,
   markdownToYDoc,
   yDocToMarkdown,
 } from "./import-export.js";
@@ -197,7 +198,7 @@ function inBothFormats(lines: readonly Line[], meta: Record<string, unknown> = {
 
 /** One change to a format-1 note with a property, as the room's check and the journal check see it. */
 function offeredToAFormat1Note(change: (page: Y.Doc) => void) {
-  const doc = markdownToYDoc("---\nstatus: draft\n---\n\nBody\n", { clientID: 1 });
+  const doc = formatOneNote("---\nstatus: draft\n---\n\nBody\n", { clientID: 1 });
   const note = Y.encodeStateAsUpdate(doc);
   doc.destroy();
   const page = new Y.Doc({ gc: false });
@@ -1316,7 +1317,7 @@ describe("what a format-2 note's body holds never decides a save", () => {
     expect(yDocToMarkdown(note)).toBe("```\ncode\n```\n");
     note.destroy();
 
-    const first = markdownToYDoc("```js\ncode\n```\n", { clientID: 1 });
+    const first = formatOneNote("```js\ncode\n```\n", { clientID: 1 });
     (first.getXmlFragment("body").get(0) as Y.XmlElement).setAttribute("language", language);
     expect(registered(Y.encodeStateAsUpdate(first))).toBe(REFUSED_AT_REGISTRATION);
     expect(() => yDocToMarkdown(first)).toThrow(/fenced code block/);
@@ -2325,7 +2326,7 @@ describe("the format marker of a format-1 note", () => {
 
   it("a note that has none may be given the number 1, as the engine and the importer do, and nothing else", () => {
     const empty = Y.encodeStateAsUpdate(new Y.Doc());
-    const imported = markdownToYDoc("Body\n", { clientID: 1 });
+    const imported = formatOneNote("Body\n", { clientID: 1 });
     expect(fits(empty, Y.encodeStateAsUpdate(imported))).toBe(true);
     imported.getMap("meta").delete("schemaVersion");
     const without = Y.encodeStateAsUpdate(imported);

@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { expect, it, vi } from "vitest";
 import * as Y from "yjs";
-import { markdownToYDoc, yDocToMarkdown, getDohcYDocBodyFragment } from "@dohc/ydoc-projection";
+import { markdownToYDoc, yDocToMarkdown } from "@dohc/ydoc-projection";
 import { mountLiveBodyEditor } from "@dohc/ydoc-projection/browser-editor";
 
 it("edits the existing body while live, blocks local paste while paused, and still shows remote updates", () => {
@@ -37,12 +37,14 @@ it("edits the existing body while live, blocks local paste while paused, and sti
     expect(Y.encodeStateAsUpdate(doc)).toEqual(before);
     const peer = new Y.Doc();
     Y.applyUpdate(peer, before);
-    const body = getDohcYDocBodyFragment(peer),
-      paragraph = new Y.XmlElement("paragraph"),
-      text = new Y.XmlText();
-    text.insert(0, "Remote change");
-    paragraph.insert(0, [text]);
-    body.insert(body.length, [paragraph]);
+    const sequence = peer.getText("sequence"),
+      paragraph = new Y.XmlElement<Record<string, string | string[]>>("block");
+    paragraph.setAttribute("type", "paragraph");
+    paragraph.setAttribute("path", []);
+    peer.transact(() => {
+      sequence.insertEmbed(sequence.length, paragraph);
+      sequence.insert(sequence.length, "Remote change");
+    });
     Y.applyUpdate(doc, Y.encodeStateAsUpdate(peer));
     peer.destroy();
     expect(mount.textContent).toContain("Remote change");
@@ -186,26 +188,20 @@ it("renders remote image references without creating image fetches or navigable 
 // The binding deletes from the shared document any node or attribute its schema cannot make,
 // for everyone. So every editor must know sealed pieces and loose lists before a note has them.
 it("keeps sealed pieces and a loose list through a local edit", () => {
-  const doc = markdownToYDoc("Before\n\nAfter"),
+  const doc = markdownToYDoc(
+      [
+        "Before",
+        '<div align="center">\n<img src="/logo.png">\n</div>',
+        "Press <kbd>K",
+        "- a\n\n- b",
+        "After\n",
+      ].join("\n\n"),
+    ),
     mount = document.createElement("div");
   document.body.append(mount);
-  const body = getDohcYDocBodyFragment(doc);
-  const sealedBlock = new Y.XmlElement("rawBlock");
-  sealedBlock.setAttribute("source", '<div align="center">\n<img src="/logo.png">\n</div>');
-  const inline = new Y.XmlElement("paragraph"),
-    sealedInline = new Y.XmlElement("rawInline");
-  sealedInline.setAttribute("source", "<kbd>");
-  inline.insert(0, [new Y.XmlText("Press "), sealedInline, new Y.XmlText("K")]);
-  const list = new Y.XmlElement("bulletList");
-  (list as unknown as Y.XmlElement<{ loose: boolean }>).setAttribute("loose", true);
-  for (const text of ["a", "b"]) {
-    const item = new Y.XmlElement("listItem"),
-      paragraph = new Y.XmlElement("paragraph");
-    paragraph.insert(0, [new Y.XmlText(text)]);
-    item.insert(0, [paragraph]);
-    list.insert(list.length, [item]);
-  }
-  body.insert(1, [sealedBlock, inline, list]);
+  const containers = doc.getMap("containers");
+  for (const [id, type] of containers.entries())
+    if (type === "bulletList") containers.set(`${id}.loose`, true);
   const editor = mountLiveBodyEditor(mount, {
     doc,
     label: "Shared file editor",

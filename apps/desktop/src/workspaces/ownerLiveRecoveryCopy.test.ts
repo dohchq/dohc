@@ -3,7 +3,7 @@ import { access, lstat, open as openFile, readFile, rm, writeFile } from "node:f
 import { join, relative } from "node:path";
 import { expect, it, vi } from "vitest";
 import * as Y from "yjs";
-import { formatOneNoteForTests, yDocToMarkdown } from "@dohc/ydoc-projection";
+import { formatOneNote, yDocToMarkdown } from "@dohc/ydoc-projection";
 import type { OwnerYDocOutboxEntry, OwnerYDocOutboxRecovery } from "@dohc/workspace-engine-client";
 import {
   existsInWorkspace,
@@ -40,7 +40,7 @@ function queue(
   accepted = 0,
   attribution: (sequence: number) => Partial<OwnerYDocOutboxEntry> = () => ({}),
 ): { recovery: OwnerYDocOutboxRecovery; markdown: string } {
-  const doc = formatOneNoteForTests("# Plan\n\nStart here.");
+  const doc = formatOneNote("# Plan\n\nStart here.");
   const baseUpdate = Y.encodeStateAsUpdate(doc);
   let checkpoint: Uint8Array | null = null;
   const entries = [];
@@ -413,7 +413,7 @@ function conflict(
   mine: ((doc: Y.Doc) => void) | readonly ((doc: Y.Doc) => void)[],
   theirs: (doc: Y.Doc) => void,
 ): OwnerYDocOutboxRecovery {
-  const start = formatOneNoteForTests("# Plan\n\nStart here.\n\nKeep this.\n\n- [ ] tick me");
+  const start = formatOneNote("# Plan\n\nStart here.\n\nKeep this.\n\n- [ ] tick me");
   const baseUpdate = Y.encodeStateAsUpdate(start);
   start.destroy();
   const editor = (clientID: number) => {

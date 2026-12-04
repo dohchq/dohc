@@ -168,11 +168,7 @@ describe("a format-2 note", () => {
     refused(markdown, find, "new", words);
   });
 
-  it("refuses a match across an image as a format-1 note does", () => {
-    const markdown = "See ![a](a.png) here.";
-    const formatOne = markdownToYDoc(markdown);
-    expect(() => replace(formatOne, "See \uFFFC here", "new")).toThrow(/exactly once/);
-    formatOne.destroy();
-    refused(markdown, "See \uFFFC here", "new", /exactly once/);
+  it("refuses a match across an image", () => {
+    refused("See ![a](a.png) here.", "See \uFFFC here", "new", /exactly once/);
   });
 });

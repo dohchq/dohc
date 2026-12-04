@@ -6,7 +6,7 @@ import { createRequire } from "node:module";
 import { expect, it } from "vitest";
 import { buildEngineReader, checkReaderBundle } from "../scripts/build-engine-reader.mjs";
 import * as Y from "yjs";
-import { markdownToYDoc } from "./import-export.js";
+import { formatOneNote } from "./import-export.js";
 
 it.each([
   "net",
@@ -64,7 +64,7 @@ it("builds a complete fixed bundle with reproducible source/runtime identity", a
     const log = console.log;
     const bundle = createRequire(import.meta.url)(join(destination, "reader.cjs"));
     expect(console.log).toBe(log);
-    const base = markdownToYDoc("Earlier");
+    const base = formatOneNote("Earlier");
     const policy = {
       maxStructVisits: 1_000_000,
       maxValueNodeVisits: 5_000_000,

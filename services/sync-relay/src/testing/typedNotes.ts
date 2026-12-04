@@ -51,22 +51,20 @@ export function typedNote(keystrokes: number, baseClientId = 1) {
   doc.on("update", (update: Uint8Array) => {
     updates.push(update);
   });
-  const body = doc.getXmlFragment("body");
-  let text = (body.get(0) as Y.XmlElement).get(0) as Y.XmlText,
-    word = 0,
+  const sequence = doc.getText("sequence");
+  let word = 0,
     letter = 0,
     typed = 0;
   while (updates.length < keystrokes) {
     if (typed >= 400) {
-      const paragraph = new Y.XmlElement("paragraph"),
-        next = new Y.XmlText();
-      paragraph.insert(0, [next]);
-      body.insert(body.length, [paragraph]);
-      text = next;
+      const boundary = new Y.XmlElement<Record<string, string | string[]>>("block");
+      boundary.setAttribute("type", "paragraph");
+      boundary.setAttribute("path", []);
+      sequence.insertEmbed(sequence.length, boundary);
       typed = 0;
     } else {
       const current = `${WORDS[word % WORDS.length]} `;
-      text.insert(text.length, current[letter]!);
+      sequence.insert(sequence.length, current[letter]!);
       typed++;
       if (++letter === current.length) {
         letter = 0;

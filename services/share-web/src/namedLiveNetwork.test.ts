@@ -5,7 +5,8 @@ import { WebSocket } from "ws";
 import { getCookies } from "better-auth/cookies";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import * as Y from "yjs";
-import { getDohcYDocBodyFragment } from "@dohc/ydoc-projection/body-fragment";
+import { markdownToYDoc } from "@dohc/ydoc-projection";
+import { bodySequenceReading } from "@dohc/ydoc-projection/body-sequence-yjs";
 import { createLiveMarkdownJournalValidator } from "@dohc/ydoc-projection/live-journal-validation";
 import { serveFetchHandler } from "@dohc/service-http";
 import { UnauthorizedError } from "@dohc/workspace-auth/session";
@@ -161,12 +162,8 @@ async function fixture(options: { idleTimeoutMs?: number; retentionMs?: number }
       };
     },
   };
-  const doc = new Y.Doc(),
-    text = new Y.XmlText(),
-    paragraph = new Y.XmlElement("paragraph");
-  text.insert(0, "native base");
-  paragraph.insert(0, [text]);
-  getDohcYDocBodyFragment(doc).insert(0, [paragraph]);
+  const doc = markdownToYDoc("native base"),
+    text = doc.getText("sequence");
   const opened = deferred<void>(),
     waitingRead = deferred<void>(),
     abortedSync = deferred<void>();
@@ -502,10 +499,10 @@ function untilLive(provider: ReturnType<typeof createNamedLiveProvider>) {
   });
 }
 function untilBody(provider: ReturnType<typeof createNamedLiveProvider>, text: string) {
-  if (getDohcYDocBodyFragment(provider.doc).toString().includes(text)) return Promise.resolve();
+  if (bodySequenceReading(provider.doc).includes(text)) return Promise.resolve();
   return new Promise<void>((done) => {
     const update = () => {
-      if (getDohcYDocBodyFragment(provider.doc).toString().includes(text)) {
+      if (bodySequenceReading(provider.doc).includes(text)) {
         provider.doc.off("update", update);
         done();
       }
@@ -524,16 +521,12 @@ it("runs public ticket mint, one relay redemption, initial sync, and accepted fe
   expect(browser.ws.protocol).toBe("dohc-live-v1");
   const provider = browser.attach();
   await untilLive(provider);
-  expect(getDohcYDocBodyFragment(provider.doc).toString()).toBe(
-    getDohcYDocBodyFragment(f.doc).toString(),
-  );
+  expect(bodySequenceReading(provider.doc)).toBe(bodySequenceReading(f.doc));
   await f.waitingRead.promise;
   const applied = untilBody(provider, " peer");
   f.publish(" peer");
   await applied;
-  expect(getDohcYDocBodyFragment(provider.doc).toString()).toBe(
-    getDohcYDocBodyFragment(f.doc).toString(),
-  );
+  expect(bodySequenceReading(provider.doc)).toBe(bodySequenceReading(f.doc));
   expect(provider.state().pendingUpdates).toBe(0);
   expect(f.native.client.openLiveAppliedSync).toHaveBeenCalledTimes(1);
   expect(

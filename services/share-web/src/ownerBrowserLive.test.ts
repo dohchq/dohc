@@ -4,7 +4,7 @@ import { WebSocket as NodeWebSocket } from "ws";
 import { getCookies } from "better-auth/cookies";
 import { afterEach, expect, it, vi } from "vitest";
 import * as Y from "yjs";
-import { markdownToYDoc } from "@dohc/ydoc-projection";
+import { bodySequenceReading } from "@dohc/ydoc-projection/body-sequence-yjs";
 import { TokenBucketLimiter } from "@dohc/service-http";
 import { createLiveMarkdownJournalValidator } from "@dohc/ydoc-projection/live-journal-validation";
 import {
@@ -184,7 +184,7 @@ async function owner() {
   const engine = fakeEngine(f);
   const history = createLiveJournalHistoryAuthority({ namespace, reconciled: true });
   attachLiveJournalHistory(f.storage as unknown as StorageContext, history);
-  // The fixture's lineage starts from an empty update, which is no page. A desktop's first save writes one.
+  // The fixture's lineage starts from an empty note. A desktop's first save writes its first line.
   const document = {
     workspaceId: binding.workspaceId,
     mainVersionId: "main",
@@ -195,7 +195,13 @@ async function owner() {
   const current = f.storage.resolveCurrentLiveDocumentBinding({ document, actor }),
     cut = f.storage.readLiveUpdateJournalCut({ document });
   if (current.kind !== "current" || cut.kind !== "cut") throw new Error("The page has no lineage.");
-  const first = Y.encodeStateAsUpdate(markdownToYDoc("Plan\n"));
+  Y.applyUpdate(engine.state, cut.cut.checkpoint.bytes);
+  const base = new Y.Doc();
+  Y.applyUpdate(base, cut.cut.checkpoint.bytes);
+  const vector = Y.encodeStateVector(base);
+  paragraph(base, "Plan");
+  const first = Y.encodeStateAsUpdate(base, vector);
+  base.destroy();
   const saved = f.storage.commitLiveUpdateJournal({
     host: f.native.coordinate,
     actor,
@@ -391,11 +397,16 @@ async function owner() {
   return { f, engine, opens };
 }
 
-const text = (doc: Y.Doc) => doc.getXmlFragment("body").toString();
+const text = (doc: Y.Doc) => bodySequenceReading(doc);
 const paragraph = (doc: Y.Doc, words: string) => {
-  const line = new Y.XmlElement("paragraph");
-  line.insert(0, [new Y.XmlText(words)]);
-  doc.getXmlFragment("body").push([line]);
+  const sequence = doc.getText("sequence"),
+    line = new Y.XmlElement<Record<string, string | string[]>>("block");
+  line.setAttribute("type", "paragraph");
+  line.setAttribute("path", []);
+  doc.transact(() => {
+    sequence.insertEmbed(sequence.length, line);
+    sequence.insert(sequence.length, words);
+  });
 };
 
 it("takes the owner's browser edit through share-web to the desktop, and brings the desktop's edit back unquarantined", async () => {

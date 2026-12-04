@@ -18,7 +18,7 @@ import { describe, expect, it, vi } from "vitest";
 import {
   documentEditUpdate,
   documentMarkdown,
-  formatOneNoteForTests,
+  formatOneNote,
   markdownToYDoc,
   type DocumentEdit,
 } from "@dohc/ydoc-projection";
@@ -2682,7 +2682,7 @@ describe("engine Y.Doc IPC adapter", () => {
     function editableSession(
       trace: string[] = [],
       markdown = "# Plan\n\nBefore.",
-      makeNote = formatOneNoteForTests,
+      makeNote = formatOneNote,
     ) {
       const doc = makeNote(markdown);
       const session = providerSession({

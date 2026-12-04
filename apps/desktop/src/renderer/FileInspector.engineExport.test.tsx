@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { formatOneNoteForTests, yDocToMarkdown } from "@dohc/ydoc-projection";
+import { formatOneNote, yDocToMarkdown } from "@dohc/ydoc-projection";
 // @vitest-environment jsdom
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
@@ -128,7 +128,7 @@ describe("engine-mode DocumentMenu exports the live editor body, not stale props
       (await import("@dohc/ydoc-projection")).yDocToArtifactMarkdown(doc),
     );
     engineDocState.available = true;
-    engineDocState.doc = formatOneNoteForTests(LIVE_BODY);
+    engineDocState.doc = formatOneNote(LIVE_BODY);
     engineDocState.saveState = { kind: "saved-here" };
     vi.stubGlobal(
       "ResizeObserver",
@@ -151,7 +151,7 @@ describe("engine-mode DocumentMenu exports the live editor body, not stale props
 
   it("copies the witnessed settled artifact from the live Y.Doc", async () => {
     const source = '---\nzebra: last\ntitle: "Outside"\nalpha: first\n---\n\n- one\n- two\n\n';
-    const doc = formatOneNoteForTests(source);
+    const doc = formatOneNote(source);
     const sha = (text: string) => createHash("sha256").update(text).digest("hex");
     doc.getMap("meta").set("dohcMarkdownSource", source);
     doc.getMap("meta").set("dohcMarkdownSourceSha256", sha(source));
@@ -295,7 +295,7 @@ describe("engine-mode DocumentMenu exports the live editor body, not stale props
   });
 
   it.each(forgedSources)("Copy and Export keep markup inert: %s", async (source) => {
-    const doc = formatOneNoteForTests(source);
+    const doc = formatOneNote(source);
     const canonical = yDocToMarkdown(doc);
     const sha = (s: string) => createHash("sha256").update(s).digest("hex");
     doc.getMap("meta").set("dohcMarkdownSource", source);
@@ -323,7 +323,7 @@ describe("engine-mode DocumentMenu exports the live editor body, not stale props
   it.each(["without witness", "worker error"])(
     "Copy and Export use canonical output %s",
     async (kind) => {
-      const doc = formatOneNoteForTests("Body\n\n");
+      const doc = formatOneNote("Body\n\n");
       engineDocState.doc = doc;
       if (kind === "worker error") {
         for (const key of [
@@ -353,7 +353,7 @@ describe("engine-mode DocumentMenu exports the live editor body, not stale props
   );
 
   it("Copy uses canonical output within 2 s when the source proof is stuck", async () => {
-    const doc = formatOneNoteForTests("Body\n\n");
+    const doc = formatOneNote("Body\n\n");
     engineDocState.doc = doc;
     for (const key of [
       "dohcMarkdownSource",
@@ -386,7 +386,7 @@ describe("engine-mode DocumentMenu exports the live editor body, not stale props
 
   it("reuses worker output without serializing the editor for readiness", async () => {
     const source = "Body\n\n";
-    const doc = formatOneNoteForTests(source);
+    const doc = formatOneNote(source);
     const sha = (s: string) => createHash("sha256").update(s).digest("hex");
     doc.getMap("meta").set("dohcMarkdownSource", source);
     doc.getMap("meta").set("dohcMarkdownSourceSha256", sha(source));

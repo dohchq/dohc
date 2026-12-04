@@ -130,11 +130,14 @@ function append(doc: Y.Doc, recipe: Recipe) {
       recipe.text.length,
     "Invalid recipe.",
   );
-  const paragraph = new Y.XmlElement("paragraph"),
-    text = new Y.XmlText();
-  text.insert(0, recipe.text);
-  paragraph.insert(0, [text]);
-  doc.getXmlFragment("body").push([paragraph]);
+  const sequence = doc.getText("sequence"),
+    paragraph = new Y.XmlElement<Record<string, string | string[]>>("block");
+  paragraph.setAttribute("type", "paragraph");
+  paragraph.setAttribute("path", []);
+  doc.transact(() => {
+    sequence.insertEmbed(sequence.length, paragraph);
+    sequence.insert(sequence.length, recipe.text);
+  });
 }
 
 // The selection contains every amount and mapping. This adapter never searches or scales cases.

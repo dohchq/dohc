@@ -4,7 +4,7 @@ import { blockForLine } from "./lineBlocks";
 import {
   getDohcProseMirrorSchema,
   getDohcYDocBodyFragment,
-  formatOneNoteForTests,
+  formatOneNote,
 } from "@dohc/ydoc-projection";
 
 describe("blockForLine", () => {
@@ -710,12 +710,12 @@ describe("blockForLine — the index", () => {
 });
 
 /** The top-level nodes the engine editor actually shows for this Markdown.
- *  `formatOneNoteForTests` Builds the Y.Doc the editor binds to, so this is the
+ *  `formatOneNote` Builds the Y.Doc the editor binds to, so this is the
  *  editor's own parse rather than a stand-in — which is the point: the
  *  mapping's only job is to agree with it. */
 function editorBlocks(body: string): string[] {
   const root = yXmlFragmentToProseMirrorRootNode(
-    getDohcYDocBodyFragment(formatOneNoteForTests(body)),
+    getDohcYDocBodyFragment(formatOneNote(body)),
     getDohcProseMirrorSchema(),
   );
   const texts: string[] = [];

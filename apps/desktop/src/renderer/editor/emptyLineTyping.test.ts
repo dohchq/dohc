@@ -16,7 +16,7 @@ import {
   MarkdownOrderedList,
   MarkdownTaskList,
 } from "@dohc/ydoc-projection/markdown-extensions";
-import { getDohcYDocBodyFragment, formatOneNoteForTests, yDocToMarkdown } from "@dohc/ydoc-projection";
+import { getDohcYDocBodyFragment, formatOneNote, yDocToMarkdown } from "@dohc/ydoc-projection";
 import { mountLiveBodyEditor } from "@dohc/ydoc-projection/browser-editor";
 import {
   createLiveMarkdownJournalValidator,
@@ -232,7 +232,7 @@ function caretAt(person: Person, index: number, offset: number) {
 
 /** A note whose second line holds `parts`: strings are text pieces, null a line break. */
 function seeded(parts: (string | null)[]): Uint8Array {
-  const seed = formatOneNoteForTests("One.\n");
+  const seed = formatOneNote("One.\n");
   const line = new Y.XmlElement("paragraph");
   line.insert(
     0,
@@ -270,7 +270,7 @@ async function expectKept(a: Person, b: Person, typed: string) {
 it.each(pairs)(
   "keeps what one person types into a new empty line while the other puts a line break there (%s breaks, %s types)",
   async (breaker, typist) => {
-    const seed = formatOneNoteForTests("One.\n\nTwo.\n");
+    const seed = formatOneNote("One.\n\nTwo.\n");
     const baseline = Y.encodeStateAsUpdate(seed);
     seed.destroy();
     const a = await pages[breaker](baseline),
@@ -305,7 +305,7 @@ it.each(
 )(
   "keeps what one person types into a cleared line while the other puts a line break there (%s breaks, %s types, the %s cleared it)",
   async (breaker, typist, clearer) => {
-    const seed = formatOneNoteForTests("One.\n\nTwo.\n");
+    const seed = formatOneNote("One.\n\nTwo.\n");
     const baseline = Y.encodeStateAsUpdate(seed);
     seed.destroy();
     const a = await pages[breaker](baseline),

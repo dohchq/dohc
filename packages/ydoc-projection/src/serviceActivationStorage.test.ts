@@ -22,7 +22,7 @@ import { expect, it, vi } from "vitest";
 import * as Y from "yjs";
 import { parseHostEpoch } from "@dohc/live-session-contract/host-control";
 import type { NativeOwnerActivation } from "../../workspace-engine-client/src/daemon/nativeOwnerActivation.js";
-import { markdownToYDoc } from "./import-export.js";
+import { formatOneNote } from "./import-export.js";
 import {
   createLiveMarkdownRegistrationValidator,
   createLiveMarkdownJournalValidator,
@@ -107,7 +107,7 @@ function fixture(note = "Original", large = false, clientID?: number, lineageEpo
     raw = new DatabaseSync(path);
   const history = createLiveJournalHistoryAuthority({ namespace: "history", reconciled: true }),
     store = storage.createServiceActivationStore(history);
-  const doc = markdownToYDoc(note, { clientID });
+  const doc = formatOneNote(note, { clientID });
   if (lineageEpoch) doc.getMap("meta").set("dohcLineageEpoch", lineageEpoch);
   const baselineBytes = Buffer.from(Y.encodeStateAsUpdate(doc));
   doc.getMap("frontmatter").set("title", "Edited");
@@ -410,7 +410,7 @@ it("refuses a full state that changes its lineage's tag", async () => {
 
 it("refuses a full state that does not contain its baseline even when its rendered Markdown matches", async () => {
   const f = fixture(),
-    other = markdownToYDoc("Original", { clientID: 9 });
+    other = formatOneNote("Original", { clientID: 9 });
   try {
     other.getMap("frontmatter").set("title", "Edited");
     const bytes = Y.encodeStateAsUpdate(other);
@@ -482,7 +482,7 @@ function append(
 // encodes it in different bytes, so its base names another lineage. The relay
 // ordered it after the winner, so native acknowledges it without applying it.
 function losingDevice(f: ReturnType<typeof fixture>) {
-  const doc = markdownToYDoc("Original"),
+  const doc = formatOneNote("Original"),
     base = Buffer.from(Y.encodeStateAsUpdate(doc)),
     lineageClaimId = hash(base);
   expect(lineageClaimId).not.toBe(f.document.lineageClaimId);
@@ -1307,7 +1307,7 @@ const pastBudget = {
 const backingOff = { kind: "pending", reason: "Hosted document waits before it tries again." };
 // The owner's device starts the note again from a new base, which names a new lineage. Its capture names that base.
 function rebaseOwner(f: ReturnType<typeof fixture>, originSeq: number) {
-  const doc = markdownToYDoc("Started again"),
+  const doc = formatOneNote("Started again"),
     baselineBytes = Buffer.from(Y.encodeStateAsUpdate(doc));
   doc.destroy();
   const lineageClaimId = hash(baselineBytes),
