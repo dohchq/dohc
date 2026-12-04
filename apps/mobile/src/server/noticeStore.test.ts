@@ -1042,8 +1042,13 @@ describe("Show on phone and the account's Notices", () => {
     const { server, store, list } = setup({ workspaces: [trip, { ...work, showOnPhone: false }] });
     store.resume();
     await reply(server, server.read(), [relayRow("a")], { replace: true, nextCursor: "8" });
+    expect(store.state().confirmed).toBe(true);
     list.set([trip, work]);
-    expect((await server.read()).path).toBe("/sync/notices?scope=phone&limit=100");
+    const read = await server.read();
+    expect(read.path).toBe("/sync/notices?scope=phone&limit=100");
+    expect(store.state().confirmed).toBe(false);
+    await reply(server, read, [relayRow("a")], { replace: true, nextCursor: "9" });
+    expect(store.state().confirmed).toBe(true);
   });
 });
 

@@ -781,6 +781,7 @@ export function createNoticeStore(options: {
     // The first list read restarts a read already on its way too: the relay answered that read before this list.
     const changed = key !== null && key !== lastKey && (lastKey !== null || pull !== null);
     if (key !== null) lastKey = key;
+    if (changed) confirmed = false;
     publish();
     if (changed) restart();
   }
