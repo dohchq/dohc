@@ -606,7 +606,7 @@ export function createNoticeStore(options: {
       } else if (!building && page.changes.length > 0) saveList();
       cursor = page.nextCursor;
       caughtUp = !page.hasMore;
-      confirmed ||= caughtUp;
+      confirmed = caughtUp;
       publish();
       if (caughtUp) settleRefreshes();
       // A held read that answers at once with nothing new, as over the relay's limit on held reads, backs off.

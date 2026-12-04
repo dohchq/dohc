@@ -1245,7 +1245,11 @@ describe("the account's Notices across sign-out and failure", () => {
     expect(store.state().confirmed).toBe(false);
     expect(store.state().reads.problem).toBeNull();
     (await timers.next()).done();
-    await reply(server, server.read(), [], { nextCursor: "2" });
+    const caughtUp = await reply(server, server.read(), [], { nextCursor: "2" });
+    expect(store.state().confirmed).toBe(true);
+    const lastPage = await reply(server, caughtUp, [], { hasMore: true, nextCursor: "3" });
+    expect(store.state().confirmed).toBe(false);
+    await reply(server, lastPage, [], { nextCursor: "4" });
     expect(store.state().confirmed).toBe(true);
   });
 

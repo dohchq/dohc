@@ -405,7 +405,8 @@ export function createConversationWrites(options: {
               record.workspaceId === scope.workspaceId &&
               reactionWaits(record, target.messageId, emoji),
           );
-        if (waiting && waiting.operationId !== cancels) return { kind: "blocked" };
+        if (waiting ? waiting.operationId !== cancels : cancels !== null)
+          return { kind: "blocked" };
         if (waiting) {
           try {
             await box.discard(

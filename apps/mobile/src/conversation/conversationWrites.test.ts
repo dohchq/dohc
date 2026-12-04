@@ -998,6 +998,16 @@ describe("a reaction", () => {
       expect.objectContaining({ messageId: "m-0", emoji: "👍" }),
       expect.objectContaining({ messageId: "m-1", emoji: "❤️" }),
     ]);
+    const settled = waiting("m-1", "❤️");
+    reacts[1]?.();
+    const stage = () =>
+      outbox.state().records.find((record) => record.operationId === settled)?.stage;
+    await vi.waitFor(() => expect(stage()).toBe("saved"));
+    expect(await writes.react(HERE, target, "❤️", "removed", settled)).toEqual({ kind: "blocked" });
+    expect(outbox.state().records.map((record) => record.write.args)).toEqual([
+      { messageId: "m-0", emoji: "👍", state: "added" },
+      { messageId: "m-1", emoji: "❤️", state: "added" },
+    ]);
   });
 
   it("says the outbox may keep it withheld, so its Send retries that one", async () => {
