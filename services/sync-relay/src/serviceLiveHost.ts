@@ -30,6 +30,7 @@ import {
   parseLiveObjectBinding,
   type LiveObjectBinding,
 } from "@dohc/live-session-contract/live-object-binding";
+import { AsyncLocalStorage } from "node:async_hooks";
 import { randomBytes, randomUUID } from "node:crypto";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { readFileSync, realpathSync, statSync } from "node:fs";
@@ -488,8 +489,7 @@ const IDLE_PASS_REQUESTS = new Set(["liveApplication.ownerState", "sync.push"]);
 // beside an open connection would never be idle.
 const CONNECTION_READS = new Set<PropertyKey>(["openLiveAppliedSync", "readNextLiveApplied"]);
 // The engine requests that cannot add to any document's owner queue: reads, a push out, and the steps a drain takes on
-// the document it holds. Every other request and client call counts as a change, so an open drains a document again
-// after any of them, as after a hosted pull.
+// the document it holds.
 const OWNER_QUEUE_QUIET_REQUESTS = new Set([
   "liveApplication.hosts",
   "liveApplication.register",
@@ -500,6 +500,11 @@ const OWNER_QUEUE_QUIET_REQUESTS = new Set([
   "sync.push",
   "sync.heldDocuments",
   "sync.heldDocument",
+]);
+const HOSTED_RECOVERY_REQUESTS = new Set([
+  "sync.pullHosted",
+  "sync.materializePendingCursor",
+  "sync.commitCursor",
 ]);
 const OWNER_QUEUE_QUIET_CALLS = new Set<PropertyKey>([
   ...CONNECTION_READS,
@@ -814,6 +819,8 @@ export async function startServiceLiveHost(options: {
     // was in flight sees it moved.
     ownerQueueChanges = 0,
     liveApplications = 0;
+  const recoveryProbe = new AsyncLocalStorage<true>();
+  let probesInFlight = 0;
   const engineWork = () => sentRequests - idleRequests + ownerQueueChanges + liveApplications;
   const appliedAcks = createAppliedAcks();
   const nextRequestId = () => {
@@ -1132,7 +1139,10 @@ export async function startServiceLiveHost(options: {
         const sendRequest: EngineClient["sendRequest"] = (request, ...rest) => {
           sentRequests++;
           if (IDLE_PASS_REQUESTS.has(request.method)) idleRequests++;
-          if (OWNER_QUEUE_QUIET_REQUESTS.has(request.method))
+          if (
+            OWNER_QUEUE_QUIET_REQUESTS.has(request.method) ||
+            (HOSTED_RECOVERY_REQUESTS.has(request.method) && recoveryProbe.getStore())
+          )
             return queued.sendRequest(request, ...rest);
           ownerQueueChanges++;
           return queued.sendRequest(request, ...rest).finally(() => {
@@ -1316,10 +1326,15 @@ export async function startServiceLiveHost(options: {
           // the three requests of each of its pages count, for that pass, with the ones an idle pass sends.
           if (
             reason === "probe" &&
+            !attached.overlapped &&
             !result.hasMore &&
+            result.pages.length > 0 &&
             result.pages.every(
               (page) =>
                 page.committed &&
+                !page.adoptedScope &&
+                page.newlyHeld.complete &&
+                page.omitted.changedPaths === 0 &&
                 page.fetched === 0 &&
                 page.applied === 0 &&
                 page.refused === 0 &&
@@ -1371,10 +1386,17 @@ export async function startServiceLiveHost(options: {
           reason: HostedPullReason,
         ) => {
           const timed = passWorkspace(attached.hosted.connection.workspaceId),
-            startedAt = now();
+            startedAt = now(),
+            creditsBefore = probeCredits;
           try {
-            return await pullOnce(attached, joined, reason);
+            if (reason !== "probe") return await pullOnce(attached, joined, reason);
+            probesInFlight++;
+            return await recoveryProbe.run(true, () => pullOnce(attached, joined, reason));
           } finally {
+            if (reason === "probe") {
+              if (probeCredits === creditsBefore) ownerQueueChanges++;
+              probesInFlight--;
+            }
             if (timed) {
               const pulls = (timed.pulls ??= {});
               pulls[reason] = (pulls[reason] ?? 0) + 1;
@@ -2988,7 +3010,7 @@ export async function startServiceLiveHost(options: {
               leftToDrain.add(key);
               return true;
             },
-            changes: () => ownerQueueChanges,
+            changes: () => (probesInFlight ? undefined : ownerQueueChanges),
             lifetime: signal,
             wake: wakePass,
           });

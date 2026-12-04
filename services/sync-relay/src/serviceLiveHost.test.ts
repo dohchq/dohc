@@ -7401,12 +7401,8 @@ async function idleNote(options: { supervised?: boolean; parked?: boolean } = {}
   };
 }
 
-// With the real activation and delivery of one note against the test engine.
-// Measures: the passes and engine requests of one simulated minute, at idle intervals of 250 ms and 2,000 ms.
-// Proves: an idle pass sends the engine nothing. The pass after each recovery probe reads the note's waiting edits
-// once and pushes once, since the probe's pull could have queued some.
 it.each([250, 2_000])(
-  "runs one hosted, ready note for a minute at an idle interval of %i ms",
+  "keeps a hosted note's owner state quiet through empty recovery pulls at a %i ms idle interval",
   async (ceiling) => {
     const paced = pacedPasses(250, ceiling),
       o = await enrolledServiceHost({ paced });
@@ -7426,9 +7422,7 @@ it.each([250, 2_000])(
       `Idle host, 1 hosted note, idle interval ${ceiling} ms: ${passes} passes in 60 s, engine requests ${JSON.stringify(requests)}, pulls ${JSON.stringify(o.host.hostedPulls("workspace"))}`,
     );
     expect(requests["sync.push"]).toBe(2);
-    expect(requests["liveApplication.ownerState"]).toBe(2);
     expect(Object.keys(requests).sort()).toEqual([
-      "liveApplication.ownerState",
       "sync.commitCursor",
       "sync.materializePendingCursor",
       "sync.pullHosted",
@@ -7662,6 +7656,10 @@ it("asks for a pass after a settlement that ran while a recovery probe ended, on
   const native = await o.host.captureNative(o.binding);
   await paced.until(o.f, () => paced.resting() === paced.ceiling);
   expect(paced.resting()).toBe(paced.ceiling);
+  const quiet = vi.spyOn(OwnerCommittedDelivery.prototype, "drained");
+  await expect(o.host.drain(o.document)).resolves.toMatchObject({ kind: "done" });
+  expect(quiet.mock.results.at(-1)?.value).toMatchObject({ kind: "done" });
+  const consumer = quiet.mock.contexts.at(-1) as OwnerCommittedDelivery;
   // How long the pause the host waits in has left, once it waits in one.
   const resting = () =>
     vi.waitFor(
@@ -7688,8 +7686,10 @@ it("asks for a pass after a settlement that ran while a recovery probe ended, on
   vi.spyOn(OwnerCommittedDelivery.prototype, "settle").mockImplementationOnce(
     async (_document, signal) => {
       // The delivery has begun. The probe now ends, its pass is judged idle, and the host waits out its idle interval.
-      const passed = afterPasses(o.f, 0);
+      const passed = afterPasses(o.f, 0),
+        cached = consumer.drained(o.document);
       commit.release.resolve();
+      expect(cached).toBeUndefined();
       await passed;
       await vi.waitFor(() => expect(paced.resting()).toBe(paced.ceiling), {
         interval: 1,
