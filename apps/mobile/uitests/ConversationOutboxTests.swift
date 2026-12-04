@@ -42,13 +42,16 @@ final class ConversationOutboxTests: XCTestCase {
   }
 
   @MainActor
-  func testDiscardWarnsThatAMessageMayStillSend() {
+  func testDiscardWarnsThatAMessageMayAlreadyHaveBeenSent() {
     let app = launch()
     let stalled = text(app, "Booked the 19:52 back from Porto.")
     XCTAssertTrue(stalled.waitForExistence(timeout: 15), "The message still sending should show")
-    // The stalled message's Discard: the second, after the withheld message's.
-    app.buttons.matching(NSPredicate(format: "label == %@", "Discard")).element(boundBy: 1).tap()
-    XCTAssertTrue(text(app, "It may still send.").waitForExistence(timeout: 15), "Discard should warn first")
+    // The stalled message's Discard: the first one below its text.
+    let discards = app.buttons.matching(NSPredicate(format: "label == %@", "Discard")).allElementsBoundByIndex
+    let below = discards.filter { $0.frame.minY > stalled.frame.maxY }.min { $0.frame.minY < $1.frame.minY }
+    XCTAssertNotNil(below, "The message still sending should offer Discard")
+    below?.tap()
+    XCTAssertTrue(text(app, "It may already have been sent.").waitForExistence(timeout: 15), "Discard should warn first")
     app.sheets.firstMatch.buttons["Discard"].tap()
     let gone = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == false"), object: stalled)
     XCTAssertEqual(XCTWaiter().wait(for: [gone], timeout: 15), .completed, "Discard should take the message off this phone")
