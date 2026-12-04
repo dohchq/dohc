@@ -1,19 +1,19 @@
 import { Power, RefreshCw, RotateCw, X, type LucideIcon } from "lucide-react";
 import { hasPendingYDocDeliveries, settleYDocDeliveries } from "./pendingYDocDeliveries";
 import { hasPendingEditorDrafts, settlePendingEditorDrafts } from "./pendingEditorDrafts";
-import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { useEffect, useMemo, useReducer, useRef, useState, type ReactNode } from "react";
 import type { UpdateActionResult } from "../ipc/bridgeContract";
 import { bridge } from "./bridge";
 import {
   COLLECTION_WRITE_STALL_MS,
-  abandonPendingCollectionFieldWrites,
-  collectionWriteFailures,
-  hasPendingCollectionFieldWrites,
-  settleCollectionFieldWrites,
+  collectionFieldWritesAtRisk,
+  subscribeToCollectionFieldWrites,
 } from "./collections/recordFieldWrites";
 import { Overlay } from "./Overlay";
 import { atRiskOrphanedDraftIds, useAllOrphanedDrafts } from "./orphanedDrafts";
 import { RecoveryList } from "./RecoveryList";
+import { subscribeToTableChanges, tableChangesAtRisk } from "./transactionalWriteQueue";
+import { CopyButton } from "./ui/CopyButton";
 import { DangerButton, SecondaryButton } from "./ui/controls";
 import {
   ConfirmActions,
@@ -51,8 +51,6 @@ type PendingUnload = {
   // and an unload should follow, false when it failed without unloading —
   // the guard re-arms itself on false.
   resume: () => Promise<boolean>;
-  // The drain this intent waited on could not land its writes.
-  failed?: () => void;
 };
 let pendingUnload: PendingUnload | null = null;
 let exitRequest = 0;
@@ -122,6 +120,8 @@ function forgetRoundIntent(roundId: number): "quit" | "update" | null {
   if (pendingUnload?.kind === "update" || pendingUnload?.kind === "quit") {
     pendingUnload = null;
   }
+  const draining = pendingWritesDrain?.pending?.kind;
+  if (draining === "update" || draining === "quit") pendingWritesDrain = null;
   return round.kind;
 }
 
@@ -154,17 +154,14 @@ export function requestGuardedReload(): void {
 // Returns null when the dialog took over — the caller's own flow ends there.
 export async function requestGuardedUpdateInstall(): Promise<UpdateActionResult | null> {
   const request = ++exitRequest;
-  if (hasUnsettledWrites() && !(await settleWritesForExit())) {
-    return null;
-  }
+  if (hasUnsettledWrites()) await settleWritesForExit();
   if (request !== exitRequest) return null;
-  if (atRiskOrphanedDraftIds().length === 0 || openRecoveryWarning === null) {
+  if (!hasUnapprovedRisks() || openRecoveryWarning === null) {
     const result = await beginInstall();
     // The install's own round asks this window too, and that ask is part
     // of this request, not a newer action. Only an action from outside the
     // round makes the result stale.
     if (request !== exitRequest && !isOwnRoundRequest(request)) return null;
-    if (!result.accepted && hasUnsettledWrites()) return null;
     // Another window's recovery dialog went back, or this one's did: a
     // decision the user already made, not an install failure. The callers'
     // own flow ends here with nothing to report.
@@ -175,7 +172,7 @@ export async function requestGuardedUpdateInstall(): Promise<UpdateActionResult 
     // Restart click would become a generic error that never mentions the
     // drafts. The dialog path already re-prompts; both paths reach the same
     // state, so both must say the same thing.
-    if (!result.accepted && atRiskOrphanedDraftIds().length > 0 && openRecoveryWarning !== null) {
+    if (!result.accepted && hasUnapprovedRisks() && openRecoveryWarning !== null) {
       openRecoveryWarning({ kind: "update", resume: resumeInstall });
       return null;
     }
@@ -224,27 +221,89 @@ function resumeRoundIntent(
   return Promise.resolve(false);
 }
 
-function hasUnsettledWrites(): boolean {
-  return (
-    hasPendingYDocDeliveries() ||
-    hasPendingEditorDrafts() ||
-    hasPendingCollectionFieldWrites() ||
-    collectionWriteFailures().length > 0
-  );
+const closeWindow = () => {
+  window.close();
+  return Promise.resolve(true);
+};
+
+type ExitRisk = {
+  key: string;
+  label: string;
+  reason: string;
+  settling: boolean;
+  text?: string;
+  discard?: () => void;
+};
+
+const DOCUMENTS = {
+  key: "documents",
+  label: "Documents",
+  reason: "dohc has not finished saving your open documents.",
+  settling: true,
+};
+
+function changesAtRisk(): ExitRisk[] {
+  return [
+    ...(hasPendingYDocDeliveries() || hasPendingEditorDrafts() ? [DOCUMENTS] : []),
+    ...collectionFieldWritesAtRisk(),
+    ...tableChangesAtRisk(),
+  ];
 }
 
-async function settleWritesForExit(): Promise<boolean> {
-  if (!(await settleYDocDeliveries())) return false;
-  if (!(await settlePendingEditorDrafts())) return false;
-  const settled = await settleCollectionFieldWrites(undefined, {
-    stallMs: COLLECTION_WRITE_STALL_MS,
+let approved: ReadonlySet<string> = new Set();
+let rearmTimer: ReturnType<typeof setTimeout> | undefined;
+
+function rearmGuard(keys: readonly string[] = []): void {
+  approved = new Set(keys);
+  clearTimeout(rearmTimer);
+  if (keys.length > 0 && activeRound === null) rearmTimer = setTimeout(rearmGuard, BYPASS_REARM_MS);
+}
+
+const unapproved = (risk: { key: string }) => !approved.has(risk.key);
+
+function hasUnapprovedRisks(covered = approved): boolean {
+  return [
+    ...atRiskOrphanedDraftIds().map((id) => ({ key: `draft:${id}` })),
+    ...changesAtRisk(),
+  ].some((risk) => !covered.has(risk.key));
+}
+
+function hasUnsettledWrites(): boolean {
+  return changesAtRisk().some((risk) => risk.settling && unapproved(risk));
+}
+
+async function settleWritesForExit(): Promise<void> {
+  let stops: Array<() => void> = [];
+  let deadline: ReturnType<typeof setTimeout> | undefined;
+  await Promise.race([
+    Promise.allSettled([
+      settleYDocDeliveries(),
+      settlePendingEditorDrafts(),
+      new Promise<void>((resolve) => {
+        const check = () => {
+          const risks = [...collectionFieldWritesAtRisk(), ...tableChangesAtRisk()];
+          if (!risks.some((risk) => risk.settling && unapproved(risk))) resolve();
+        };
+        stops = [subscribeToCollectionFieldWrites(check), subscribeToTableChanges(check)];
+        check();
+      }),
+    ]),
+    new Promise((resolve) => (deadline = setTimeout(resolve, COLLECTION_WRITE_STALL_MS))),
+  ]);
+  clearTimeout(deadline);
+  stops.forEach((stop) => stop());
+}
+
+function warnFor(pending: PendingUnload | null): void {
+  const round = [activeRound, proceededRound].find(
+    (candidate) => candidate?.kind === pending?.kind,
+  );
+  if (round && round === proceededRound) heldRound = round.id;
+  openRecoveryWarning?.({
+    kind: pending?.kind ?? "close",
+    resume: pending?.resume ?? closeWindow,
+    ...(round ? { round: round.id } : {}),
   });
-  if (settled.stalled) {
-    abandonPendingCollectionFieldWrites(
-      "dohc could not finish saving this change. Try again before closing, or discard the unsaved change.",
-    );
-  }
-  return !settled.stalled && settled.failed === 0;
 }
 
 // One drain serves every unload attempt it overlaps: a second beforeunload
@@ -254,37 +313,31 @@ let pendingWritesDrain: { pending: PendingUnload | null; request: number } | nul
 
 function holdUnloadForWrites(pending: PendingUnload | null): void {
   if (pendingWritesDrain) {
-    pendingWritesDrain.pending = pending;
+    pendingWritesDrain.pending = pending ?? pendingWritesDrain.pending;
     pendingWritesDrain.request = exitRequest;
     return;
   }
   const drain = { pending, request: exitRequest };
   pendingWritesDrain = drain;
-  void (async () => {
-    const settled = await settleWritesForExit();
+  void settleWritesForExit().then(() => {
     if (pendingWritesDrain !== drain) return;
     pendingWritesDrain = null;
     if (drain.request !== exitRequest) return;
-    if (!settled) {
-      drain.pending?.failed?.();
-      return;
-    }
     const claimed = drain.pending;
+    const roundAsks = claimed !== null && activeRound?.kind === claimed.kind;
+    if (changesAtRisk().some(unapproved) || (roundAsks && hasUnapprovedRisks())) {
+      rearmGuard();
+      return warnFor(claimed);
+    }
     if (claimed) pendingUnload = claimed;
-    const resume =
-      claimed?.resume ??
-      (() => {
-        window.close();
-        return Promise.resolve(true);
-      });
-    void resume().then((unloading) => {
+    void (claimed?.resume ?? closeWindow)().then((unloading) => {
       // A resume that failed without unloading must not label a later,
       // unrelated close (`requestGuardedReload` precedent).
       if (!unloading && claimed && pendingUnload === claimed) {
         pendingUnload = null;
       }
     });
-  })();
+  });
 }
 
 // Test seam: this module's state is deliberately app-run scoped, so suites
@@ -298,6 +351,7 @@ export function resetGuardedExits(): void {
   proceededRound = null;
   heldRound = null;
   roundRequest = null;
+  rearmGuard();
 }
 
 // The install's own exit runs through beforeunload like any other unload, and
@@ -317,7 +371,8 @@ async function beginInstall(): Promise<UpdateActionResult> {
     if (request !== exitRequest) return result;
     // Main can observe an edit accepted after the renderer's first drain.
     // A refused install has not consumed the updater's one-shot latch.
-    if (!(await settleWritesForExit()) || request !== exitRequest) return result;
+    await settleWritesForExit();
+    if (request !== exitRequest || hasUnapprovedRisks()) return result;
   }
 }
 
@@ -369,7 +424,7 @@ export function RecoveryCloseGuard(props: { children: ReactNode }) {
   const [closeWarning, setCloseWarning] = useState<{
     // What the user asked for — the confirm button resumes exactly it.
     kind: UnloadKind;
-    resume: (() => Promise<boolean>) | null;
+    resume: () => Promise<boolean>;
     // The exit round this dialog answers for, when main is waiting on it,
     // or the proceeded round whose exit this window's veto holds. A newer
     // reload or close holds no round.
@@ -381,43 +436,39 @@ export function RecoveryCloseGuard(props: { children: ReactNode }) {
   // here — a restored draft comes back on its own.
   const allDrafts = useAllOrphanedDrafts();
   const liveDrafts = useMemo(() => allDrafts.filter((row) => !row.persisted), [allDrafts]);
-  const liveCount = liveDrafts.length;
   const warningOpen = closeWarning !== null;
+  const [, refresh] = useReducer((count: number) => count + 1, 0);
+  useEffect(() => {
+    if (!warningOpen) return;
+    const stops = [subscribeToCollectionFieldWrites(refresh), subscribeToTableChanges(refresh)];
+    return () => stops.forEach((stop) => stop());
+  }, [warningOpen]);
+  const changes = warningOpen ? changesAtRisk() : [];
+  const liveCount = liveDrafts.length + changes.length;
   const warningVisible = warningOpen && liveCount > 0;
   const warningRef = useRef<HTMLDivElement | null>(null);
   const returnFocusRef = useRef<HTMLElement | null>(null);
   const showCloseWarning = (warning: {
     kind: UnloadKind;
-    resume: (() => Promise<boolean>) | null;
+    resume: () => Promise<boolean>;
     round?: number;
   }) => {
     const active = document.activeElement;
     if (active instanceof HTMLElement && !warningRef.current?.contains(active)) {
       returnFocusRef.current = active;
     }
-    setCloseWarning(warning);
+    setCloseWarning((current) =>
+      current?.round !== undefined && warning.round === undefined ? current : warning,
+    );
   };
   useEffect(() => {
     if (!warningOpen || liveCount !== 0) return;
-    // The last at-risk draft was resolved from the dialog: nothing left to
-    // warn about. A dialog that was answering a round still owes main an
-    // answer, or the install it holds never settles. Clear it now that the
-    // drafts are gone, unless a collection write is still landing.
-    const round = closeWarning?.round;
+    // The last change at risk was resolved or saved: nothing is left in the
+    // way of the exit the person asked for, so it resumes. For a round main
+    // is still deciding, resuming answers this window's part of it.
+    const resume = closeWarning?.resume;
     setCloseWarning(null);
-    if (round !== undefined && activeRound?.id === round) {
-      answerRound(round, hasUnsettledWrites() ? "cancel" : "clear");
-    } else if (heldRound !== null) {
-      // A proceeded exit this window's veto held is not resumed here. It is
-      // taken back, as Go back takes it, so no window keeps it under way.
-      const held = heldRound;
-      const exit = forgetRoundIntent(held);
-      if (exit === "update") for (const listener of restartStoppedListeners) listener();
-      if (exit !== null) {
-        rearmGuard();
-        answerRound(held, "cancel");
-      }
-    }
+    void resume?.();
     // closeWarning is read once, at the moment the count reaches zero.
   }, [warningOpen, liveCount]);
   useEffect(() => {
@@ -428,24 +479,6 @@ export function RecoveryCloseGuard(props: { children: ReactNode }) {
       returnFocusRef.current = null;
     };
   }, [warningVisible]);
-  const bypassRearmTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
-  // The drafts the warning listed when the user confirmed. An approval covers
-  // exactly those — never a draft a queued reopen
-  // sets aside afterwards, which the user was never shown. Every gate below
-  // measures the live store against this set, so a new draft stops the exit
-  // and comes back to the dialog with its text intact. The approval IS the
-  // bypass: an empty set gates nothing, so there is no separate flag to keep
-  // in step with it.
-  const approvedDraftIds = useRef<ReadonlySet<number>>(new Set());
-  const hasUnapprovedDrafts = () =>
-    atRiskOrphanedDraftIds().some((id) => !approvedDraftIds.current.has(id));
-  const rearmGuard = () => {
-    approvedDraftIds.current = new Set();
-    if (bypassRearmTimer.current) {
-      clearTimeout(bypassRearmTimer.current);
-      bypassRearmTimer.current = null;
-    }
-  };
   useEffect(() => {
     const onBeforeUnload = (event: BeforeUnloadEvent) => {
       exitRequest += 1;
@@ -463,9 +496,10 @@ export function RecoveryCloseGuard(props: { children: ReactNode }) {
         holdUnloadForWrites(pending);
         return;
       }
-      if (!hasUnapprovedDrafts()) {
+      if (!hasUnapprovedRisks(activeRound === null ? approved : new Set())) {
         // One-shot: an approval is consumed by the unload it
-        // permits — never a later, unrelated close.
+        // permits — never a later, unrelated close. While main is still
+        // deciding a round, no unload is that round's exit.
         rearmGuard();
         return;
       }
@@ -481,14 +515,7 @@ export function RecoveryCloseGuard(props: { children: ReactNode }) {
       // a "close". Confirming that would call window.close(), which does not
       // quit on macOS.
       void bridge().holdQuit();
-      const held =
-        proceededRound && pending?.kind === proceededRound.kind ? proceededRound.id : null;
-      if (held !== null) heldRound = held;
-      showCloseWarning({
-        kind: pending?.kind ?? "close",
-        resume: pending?.resume ?? null,
-        ...(held !== null ? { round: held } : {}),
-      });
+      warnFor(pending);
     };
     // Required contract, called directly. The bridge and the preload carry
     // this listener together, so an optional call would define a second
@@ -514,6 +541,7 @@ export function RecoveryCloseGuard(props: { children: ReactNode }) {
         if (activeRound?.id === message.roundId) {
           proceededRound = activeRound;
           activeRound = null;
+          if (approved.size > 0) rearmGuard([...approved]);
         }
         return;
       }
@@ -534,6 +562,7 @@ export function RecoveryCloseGuard(props: { children: ReactNode }) {
       roundRequest = { request: exitRequest, kind: message.exit };
       const round = { id: message.roundId, kind: message.exit };
       activeRound = round;
+      clearTimeout(rearmTimer);
       // A quit replaces the restart this window was waiting to see through,
       // so no button keeps showing it under way. A newer restart carries
       // on, and ends through its own round.
@@ -554,48 +583,20 @@ export function RecoveryCloseGuard(props: { children: ReactNode }) {
             pendingUnload = intent;
           }),
       };
-      const resume = intent.resume;
       pendingUnload = intent;
       if (hasUnsettledWrites()) {
         answerRound(round.id, "hold");
         void bridge().holdQuit();
-        holdUnloadForWrites({
-          kind: round.kind,
-          // The drain lands, then answers this round — if it is still the
-          // one main is waiting on. A cancelled or superseded round is not
-          // answered; a newer one asks again on its own.
-          resume: () => {
-            if (activeRound?.id !== round.id) return Promise.resolve(false);
-            pendingUnload = intent;
-            if (hasUnapprovedDrafts()) {
-              showCloseWarning({ kind: round.kind, resume, round: round.id });
-              return Promise.resolve(false);
-            }
-            answerRound(round.id, "clear");
-            return Promise.resolve(true);
-          },
-          // The write could not land: there is no exit to hold for, and no
-          // dialog to say so. The round is cancelled so the install settles
-          // and the failure notice keeps the person's input. The approval
-          // an earlier local warning granted is off too: the person is
-          // staying, and main's broadcast will not reach a window that
-          // already forgot the round.
-          failed: () => {
-            if (activeRound?.id !== round.id) return;
-            answerRound(round.id, "cancel");
-            forgetRoundIntent(round.id);
-            rearmGuard();
-          },
-        });
+        holdUnloadForWrites(intent);
         return;
       }
-      if (!hasUnapprovedDrafts()) {
+      if (!hasUnapprovedRisks()) {
         answerRound(round.id, "clear");
         return;
       }
       answerRound(round.id, "hold");
       void bridge().holdQuit();
-      showCloseWarning({ kind: round.kind, resume, round: round.id });
+      warnFor(intent);
     });
     // Registered last, so a preload that fails the contract above leaves no
     // listener and no opener behind — a half-installed guard is worse than
@@ -606,9 +607,9 @@ export function RecoveryCloseGuard(props: { children: ReactNode }) {
       openRecoveryWarning = null;
       window.removeEventListener("beforeunload", onBeforeUnload);
       unsubscribeExitRound();
-      if (bypassRearmTimer.current) clearTimeout(bypassRearmTimer.current);
+      rearmGuard();
     };
-    // rearmGuard and hasUnapprovedDrafts read refs and the module store, never
+    // rearmGuard and hasUnapprovedRisks read the module store, never
     // render state, so the first closure stays correct; the handlers register
     // once.
   }, []);
@@ -628,17 +629,62 @@ export function RecoveryCloseGuard(props: { children: ReactNode }) {
             <ConfirmationHead
               titleId="recovery-close-warning-title"
               bodyId="recovery-close-warning-body"
-              title={`${UNLOAD_COPY[closeWarning.kind].title} without your set-aside ${liveCount === 1 ? "edit" : "edits"}?`}
+              title={
+                changes.length === 0
+                  ? `${UNLOAD_COPY[closeWarning.kind].title} without your set-aside ${liveCount === 1 ? "edit" : "edits"}?`
+                  : `${UNLOAD_COPY[closeWarning.kind].title} without ${liveCount === 1 ? "your unsaved change" : `${liveCount} unsaved changes`}?`
+              }
             >
-              <p>
-                {`${liveCount} set-aside ${
-                  liveCount === 1 ? "edit" : "edits"
-                } will be lost when dohc ${UNLOAD_COPY[closeWarning.kind].verb}.`}{" "}
-                Copy {liveCount === 1 ? "it" : "them"} here to keep the text.
-              </p>
+              {changes.length === 0 ? (
+                <p>
+                  {`${liveCount} set-aside ${
+                    liveCount === 1 ? "edit" : "edits"
+                  } will be lost when dohc ${UNLOAD_COPY[closeWarning.kind].verb}.`}{" "}
+                  Copy {liveCount === 1 ? "it" : "them"} here to keep the text.
+                </p>
+              ) : (
+                <p>
+                  {`${liveCount === 1 ? "It" : "They"} may be lost when dohc ${UNLOAD_COPY[closeWarning.kind].verb}.`}
+                  {liveDrafts.length > 0 || changes.some((risk) => risk.text !== undefined)
+                    ? " Copy what you need here first."
+                    : null}
+                </p>
+              )}
             </ConfirmationHead>
             <div className="max-h-60 overflow-y-auto">
               <RecoveryList rows={liveDrafts} showWorkspace />
+              <ul className="m-0 list-none p-0">
+                {changes.map((risk) => (
+                  <li
+                    key={`${risk.key}:${risk.label}`}
+                    data-testid="recovery-change-row"
+                    className="flex items-center justify-between gap-2 border-b border-line py-1.5 text-[12px] last:border-b-0"
+                  >
+                    <span className="min-w-0 flex-1">
+                      <span className="block truncate text-ink">{risk.label}</span>
+                      <span className="block text-muted">{risk.reason}</span>
+                    </span>
+                    <span className="flex shrink-0 items-center gap-2">
+                      {risk.text === undefined ? null : (
+                        <CopyButton
+                          testId="recovery-change-copy"
+                          label="Copy value"
+                          getText={() => risk.text ?? null}
+                        />
+                      )}
+                      {risk.discard === undefined ? null : (
+                        <SecondaryButton
+                          size="row"
+                          data-testid="recovery-change-discard"
+                          onClick={risk.discard}
+                        >
+                          Discard
+                        </SecondaryButton>
+                      )}
+                    </span>
+                  </li>
+                ))}
+              </ul>
             </div>
             <ConfirmActions>
               <SecondaryButton
@@ -673,12 +719,7 @@ export function RecoveryCloseGuard(props: { children: ReactNode }) {
                   // reload, restart, or quit must not become a plain exit.
                   const kind = closeWarning.kind;
                   const round = closeWarning.round;
-                  const resume =
-                    closeWarning.resume ??
-                    (() => {
-                      window.close();
-                      return Promise.resolve(true);
-                    });
+                  const resume = closeWarning.resume;
                   setCloseWarning(null);
                   // The approval is scoped to this attempt:
                   // consumed by the unload it permits, cleared on an explicit
@@ -687,15 +728,14 @@ export function RecoveryCloseGuard(props: { children: ReactNode }) {
                   // not leave a later close unguarded.
                   //
                   // It is scoped to THIS LIST too: the user
-                  // approved losing the drafts the dialog just showed, and a
+                  // approved losing the changes the dialog just showed, and a
                   // reopen queued behind this click can still set one more
                   // aside. That draft keeps its notice and its Copy edits button,
                   // and the gates below refuse to exit over it.
-                  approvedDraftIds.current = new Set(liveDrafts.map((row) => row.draft.id));
-                  if (bypassRearmTimer.current) {
-                    clearTimeout(bypassRearmTimer.current);
-                  }
-                  bypassRearmTimer.current = setTimeout(rearmGuard, BYPASS_REARM_MS);
+                  rearmGuard([
+                    ...liveDrafts.map((row) => `draft:${row.draft.id}`),
+                    ...changes.map((risk) => risk.key),
+                  ]);
                   // A dialog answering a pending round clears this window's
                   // part of it. Main proceeds only when every window is
                   // clear; the exit itself then comes back through the
@@ -715,7 +755,7 @@ export function RecoveryCloseGuard(props: { children: ReactNode }) {
                     // over the full list. Any other
                     // failure (an updater that is not ready) re-arms in
                     // silence, exactly as before: nothing new is at stake.
-                    const uncovered = hasUnapprovedDrafts();
+                    const uncovered = hasUnapprovedRisks();
                     rearmGuard();
                     if (uncovered) showCloseWarning({ kind, resume });
                   });
