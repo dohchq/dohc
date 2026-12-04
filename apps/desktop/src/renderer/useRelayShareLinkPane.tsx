@@ -56,6 +56,8 @@ import {
 } from "./sharePerson";
 import { PendingState } from "./ui/PendingState";
 import { REVEAL_MS, useShownAfter } from "./ui/useShownAfter";
+import { useWorkspaceQuery } from "./workspace/useWorkspaceQuery";
+import { useWorkspaceSession } from "./workspace/workspaceSession";
 
 // The relay keeps a sealed copy of each link for its owner, so Share can
 // copy the same link again.
@@ -588,6 +590,21 @@ export function useRelayShareLinkPane(props: {
   close: () => void;
 } {
   const agentDisconnects = useLinkAgentDisconnects(props.shareRemovals, props.disconnectedAgents);
+  // End's count of the agents connected through a link, or null when it could not be read.
+  const endAsk = useRef<{ row: RelayShareLinkRow; answer: (n: number | null) => void }>(null);
+  const agentCheck = useWorkspaceQuery(useWorkspaceSession(), {
+    key: "end-link-agents",
+    manual: true,
+    load: async (signal) => {
+      const ask = endAsk.current;
+      if (!ask) return;
+      const { shareId, grantId } = ask.row;
+      const page = await bridge()
+        .listRelayShareLinkAgents({ workspaceId: props.workspaceId, shareId, grantId })
+        .catch(() => null);
+      if (!signal.aborted) ask.answer(page && page.agents.length);
+    },
+  });
   const [linkBusy, setLinkBusy] = useState(false);
   const [linkRequestBusy, setLinkRequestBusy] = useState<LinkRequestBusy | null>(null);
   const [supportedLinkAccess, setSupportedLinkAccess] = useState<readonly LinkAccess[]>([
@@ -1810,18 +1827,14 @@ export function useRelayShareLinkPane(props: {
     const scopeGeneration = linkScopeGeneration.current;
     setMutationBusy({ kind: "end", grantId: row.grantId });
     setLifecycleError(null);
-    const agents = await bridge()
-      .listRelayShareLinkAgents({
-        workspaceId: props.workspaceId,
-        shareId: row.shareId,
-        grantId: row.grantId,
-      })
-      .then(
-        (page) => page.agents.length,
-        () => null,
-      );
+    // A read the query drops, as when the workspace changes, answers undefined.
+    const agents = await new Promise<number | null | undefined>((answer) => {
+      endAsk.current = { row, answer };
+      void agentCheck.retry().then(() => answer(undefined));
+    });
     if (!isCurrentLinkScope(scopeGeneration)) return;
     setMutationBusy(null);
+    if (agents === undefined) return;
     const action = { kind: "end", shareId: row.shareId, grantId: row.grantId } as const;
     if (agents === 0) void mutateLink(action, row);
     else setConfirmation(action);
