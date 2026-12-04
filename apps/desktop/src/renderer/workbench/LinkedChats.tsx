@@ -389,7 +389,7 @@ export function LinkedChatsPanel(props: {
           );
         setScrollTarget({ token, focusMessageId });
       } catch (error) {
-        if (token !== liveToken.current || read <= messageReads.current.shown) return;
+        if (token !== liveToken.current || read !== messageReads.current.started) return;
         readFailed(thread.id, error);
       } finally {
         if (token === liveToken.current) setMessagesLoading(false);
@@ -675,7 +675,7 @@ export function LinkedChatsPanel(props: {
           setFailed(false);
           reported.current = false;
         } catch (error) {
-          if (active && read > messageReads.current.shown) readFailed(activeThreadId, error);
+          if (active && read === messageReads.current.started) readFailed(activeThreadId, error);
         }
       } while (again && active);
       reading = false;

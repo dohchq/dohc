@@ -1466,6 +1466,63 @@ describe("LinkedChatsPanel reads that fail", () => {
     expect(screen.queryByTestId("linked-chat-gone")).toBeNull();
   });
 
+  it("says nothing of a read that failed while a newer one opened the chat", async () => {
+    bridgeMock.listChatMessages.mockResolvedValue({ messages: [said] });
+    const onError = vi.fn();
+    const view = open({ onError });
+    await screen.findByText("the comet tail");
+    const older = deferred<{ messages: (typeof said)[] }>();
+    bridgeMock.listChatMessages.mockReturnValueOnce(older.promise);
+    await act(async () => {
+      for (const callback of [...activity]) callback({ workspaceId: "workspace-1" });
+    });
+    const opened = deferred<{ messages: (typeof said)[] }>();
+    bridgeMock.listChatMessages.mockReturnValueOnce(opened.promise);
+    view.rerender(
+      <LinkedChatsPanel
+        workspaceId="workspace-1"
+        filePath="docs/plan.md"
+        initialThread={{ ...searchThread }}
+        initialFocusMessageId="message-1"
+        onError={onError}
+      />,
+    );
+
+    await act(async () => older.reject(new Error("Offline")));
+    await act(async () => opened.resolve({ messages: [said] }));
+    expect(screen.getByText("the comet tail")).toBeTruthy();
+    expect(onError).not.toHaveBeenCalled();
+  });
+
+  it("says nothing of an open that failed while a newer read showed the chat", async () => {
+    bridgeMock.listChatMessages.mockResolvedValue({ messages: [said] });
+    const onError = vi.fn();
+    const view = open({ onError });
+    await screen.findByText("the comet tail");
+    const opened = deferred<{ messages: (typeof said)[] }>();
+    bridgeMock.listChatMessages.mockReturnValueOnce(opened.promise);
+    view.rerender(
+      <LinkedChatsPanel
+        workspaceId="workspace-1"
+        filePath="docs/plan.md"
+        initialThread={{ ...searchThread }}
+        initialFocusMessageId="message-1"
+        onError={onError}
+      />,
+    );
+    const newer = deferred<{ messages: (typeof said)[] }>();
+    bridgeMock.listChatMessages.mockReturnValueOnce(newer.promise);
+    await act(async () => {
+      for (const callback of [...activity]) callback({ workspaceId: "workspace-1" });
+    });
+
+    await act(async () => opened.reject(new Error("Offline")));
+    await act(async () => newer.resolve({ messages: [said] }));
+    expect(screen.getByText("the comet tail")).toBeTruthy();
+    expect(screen.queryByTestId("linked-chat-gone")).toBeNull();
+    expect(onError).not.toHaveBeenCalled();
+  });
+
   it("keeps a link for Try again after a later read fails too", async () => {
     bridgeMock.listChatMessages.mockRejectedValueOnce(new Error("Offline"));
     open({ initialFocusMessageId: "message-gone" });
