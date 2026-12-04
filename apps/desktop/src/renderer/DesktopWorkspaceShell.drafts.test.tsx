@@ -270,6 +270,65 @@ describe("workspace switch admission", () => {
     expect(bridge.openWorkspace).toHaveBeenCalledTimes(2);
   });
 
+  it("covers a slow open only, and runs a command chosen under the cover once the layout applies", async () => {
+    const stored = deferred<WorkspaceUiState | null>();
+    const bridge = makeBridge(stored.promise);
+    renderShell(bridge);
+    await waitFor(() => expect(screen.getByTestId("workspace-shell").dataset.ready).toBe("true"));
+    const cover = screen.getByTestId("workspace-preparing");
+    for (const shown of cover.children)
+      expect(shown.classList.contains("dohc-reveal-if-slow"), "A fast open shows no cover").toBe(
+        true,
+      );
+
+    act(() => bridge.emitMenuCommand("show-chats"));
+    act(() => bridge.emitMenuCommand("close-tab"));
+    expect(screen.getByTestId("activity-chats").getAttribute("aria-current")).toBeNull();
+
+    await act(async () => {
+      stored.resolve(STORED_STATE);
+      await stored.promise;
+    });
+    expect(await screen.findByTestId("tab-b.md")).toBeTruthy();
+    expect(screen.getByTestId("activity-chats").getAttribute("aria-current")).toBe("page");
+  });
+
+  it("forgets a command chosen under the cover when that open fails", async () => {
+    const user = userEvent.setup();
+    const stored = deferred<WorkspaceUiState | null>();
+    const opened = deferred<typeof SYNC_STATUS>();
+    const bridge = makeBridge(stored.promise);
+    bridge.openWorkspace.mockReturnValueOnce(opened.promise);
+    renderShell(bridge);
+    await screen.findByTestId("workspace-preparing");
+
+    act(() => bridge.emitMenuCommand("show-chats"));
+    await act(async () => opened.reject(new Error("engine refused")));
+    const failed = await screen.findByTestId("workspace-open-failed");
+    await user.click(within(failed).getByRole("button", { name: "Try again" }));
+    await act(async () => {
+      stored.resolve(STORED_STATE);
+      await stored.promise;
+    });
+    expect(await screen.findByTestId("tab-b.md")).toBeTruthy();
+    expect(screen.getByTestId("activity-chats").getAttribute("aria-current")).toBeNull();
+  });
+
+  it("forgets a command chosen under the cover when the saved layout read fails", async () => {
+    const stored = deferred<WorkspaceUiState | null>();
+    const bridge = makeBridge(stored.promise);
+    renderShell(bridge);
+    await screen.findByTestId("workspace-preparing");
+
+    act(() => bridge.emitMenuCommand("show-chats"));
+    await act(async () => {
+      stored.reject(new Error("EBUSY: resource busy or locked"));
+      await stored.promise.catch(() => undefined);
+    });
+    await waitFor(() => expect(screen.queryByTestId("workspace-preparing")).toBeNull());
+    expect(screen.getByTestId("activity-chats").getAttribute("aria-current")).toBeNull();
+  });
+
   describe("after the selection moves on", () => {
     // One mounted shell changes workspace, so only the admission gate can stop
     // an obsolete read. Each open waits for the test; GET answers with a tab

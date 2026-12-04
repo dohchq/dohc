@@ -899,32 +899,10 @@ describe("registry read failure", () => {
       file,
       true,
     );
-    vi.stubGlobal("dohcDesktop", {
-      windowRole: "workspace",
-      platform: "win32",
-      getWorkspaceRegistry: vi.fn(async () => {
-        throw new Error(
-          `Error invoking remote method 'desktop:get-workspace-registry': ${String(ipcWireError(refusal))}`,
-        );
-      }),
-      cloudStatus: vi.fn(async () => ({ connected: false })),
-      onCloudSessionChanged: vi.fn(() => () => undefined),
-      getUserSettings: vi.fn(async () => ({
-        settings: DEFAULT_USER_SETTINGS,
-        source: "default" as const,
-      })),
-      onAgentColorChanged: vi.fn(() => () => undefined),
-      onUserSettingsChanged: vi.fn(() => () => undefined),
-      onWorkspaceActivity: vi.fn(() => () => undefined),
-      onWorkspaceActivated: vi.fn(() => () => undefined),
-      takeConnectServerRequest: vi.fn(async () => null),
-      onConnectServerRequest: vi.fn(() => () => undefined),
-      onShareHandoffStatus: vi.fn(() => () => undefined),
-      getShareHandoffStatus: vi.fn(async () => ({ status: "idle" as const })),
-      dismissShareHandoff: vi.fn(async () => undefined),
-      getUpdateState: () => new Promise(() => {}),
-      onUpdateState: () => () => {},
-      ...windowBridge(),
+    registryBridge(async () => {
+      throw new Error(
+        `Error invoking remote method 'desktop:get-workspace-registry': ${String(ipcWireError(refusal))}`,
+      );
     });
     render(<DesktopRoot />);
 
@@ -935,6 +913,115 @@ describe("registry read failure", () => {
     ).toBeTruthy();
     expect(screen.getByText(refusal.message)).toBeTruthy();
     expect(document.body.textContent).not.toContain("Fix or move");
+    expect(screen.queryByRole("button", { name: "Try again" })).toBeNull();
+  });
+
+  function registryBridge(getWorkspaceRegistry: () => Promise<{ workspaces: Workspace[] }>) {
+    let emit: ((event: WorkspaceActivityEvent) => void) | undefined;
+    vi.stubGlobal("dohcDesktop", {
+      windowRole: "workspace",
+      platform: "win32",
+      getWorkspaceRegistry,
+      cloudStatus: vi.fn(async () => ({ connected: false })),
+      onCloudSessionChanged: vi.fn(() => () => undefined),
+      getUserSettings: vi.fn(async () => ({
+        settings: DEFAULT_USER_SETTINGS,
+        source: "default" as const,
+      })),
+      onAgentColorChanged: vi.fn(() => () => undefined),
+      onUserSettingsChanged: vi.fn(() => () => undefined),
+      onWorkspaceActivity: vi.fn((listener: typeof emit) => {
+        emit = listener;
+        return () => undefined;
+      }),
+      onWorkspaceActivated: vi.fn(() => () => undefined),
+      takeConnectServerRequest: vi.fn(async () => null),
+      onConnectServerRequest: vi.fn(() => () => undefined),
+      onShareHandoffStatus: vi.fn(() => () => undefined),
+      getShareHandoffStatus: vi.fn(async () => ({ status: "idle" as const })),
+      dismissShareHandoff: vi.fn(async () => undefined),
+      getUpdateState: () => new Promise(() => {}),
+      onUpdateState: () => () => {},
+      ...windowBridge(),
+    });
+    return { emit: (event: WorkspaceActivityEvent) => emit?.(event) };
+  }
+
+  it("reads the workspace list again from its error screen", async () => {
+    const unreadable = new Error("dohc could not read dohc-workspaces.json.");
+    const getWorkspaceRegistry = vi
+      .fn<() => Promise<{ workspaces: Workspace[] }>>()
+      .mockRejectedValueOnce(unreadable)
+      .mockRejectedValueOnce(unreadable)
+      .mockResolvedValue({ workspaces: [workspace("a")] });
+    registryBridge(getWorkspaceRegistry);
+    render(<DesktopRoot />);
+
+    const title = await screen.findByText("dohc could not read its workspace list");
+    const errorScreen = within(title.parentElement!);
+    expect(errorScreen.getByText(/then try again\.$/)).toBeTruthy();
+    fireEvent.click(errorScreen.getByRole("button", { name: "Try again" }));
+    expect((await screen.findByTestId("workspace-shell-error")).textContent).toContain(
+      "dohc still could not read its workspace list.",
+    );
+    expect(screen.getByText("dohc could not read its workspace list")).toBeTruthy();
+
+    fireEvent.click(errorScreen.getByRole("button", { name: "Try again" }));
+    expect(await screen.findByTestId("workspace-shell")).toBeTruthy();
+    expect(screen.getByTestId("active-workspace").textContent).toBe("a");
+    expect(getWorkspaceRegistry).toHaveBeenCalledTimes(3);
+  });
+
+  it("offers no Try again once a retry finds a list from a newer dohc", async () => {
+    const file = "C:dohcdohc-workspaces.json";
+    const newer = new RegistryReadError(
+      `Workspace registry version 2 is newer than supported (${file}).`,
+      file,
+      true,
+    );
+    const unreadable = new Error("dohc could not read dohc-workspaces.json.");
+    const getWorkspaceRegistry = vi
+      .fn<() => Promise<{ workspaces: Workspace[] }>>()
+      .mockRejectedValueOnce(unreadable)
+      .mockRejectedValueOnce(unreadable)
+      .mockRejectedValue(
+        new Error(
+          `Error invoking remote method 'desktop:get-workspace-registry': ${String(ipcWireError(newer))}`,
+        ),
+      );
+    registryBridge(getWorkspaceRegistry);
+    render(<DesktopRoot />);
+
+    const title = await screen.findByText("dohc could not read its workspace list");
+    fireEvent.click(within(title.parentElement!).getByRole("button", { name: "Try again" }));
+    expect(await screen.findByTestId("workspace-shell-error")).toBeTruthy();
+    fireEvent.click(within(title.parentElement!).getByRole("button", { name: "Try again" }));
+    expect(
+      await screen.findByText(
+        "Your files are untouched. A newer version of dohc wrote this workspace list. Update dohc to open it.",
+      ),
+    ).toBeTruthy();
+    await waitFor(() => expect(screen.queryByTestId("workspace-shell-error")).toBeNull());
+    expect(screen.queryByRole("button", { name: "Try again" })).toBeNull();
+  });
+
+  it("keeps the opened list when a retry fails after another read succeeded", async () => {
+    const retry = deferred<{ workspaces: Workspace[] }>();
+    const getWorkspaceRegistry = vi
+      .fn<() => Promise<{ workspaces: Workspace[] }>>()
+      .mockRejectedValueOnce(new Error("dohc could not read dohc-workspaces.json."))
+      .mockReturnValueOnce(retry.promise)
+      .mockResolvedValue({ workspaces: [workspace("a")] });
+    const root = registryBridge(getWorkspaceRegistry);
+    render(<DesktopRoot />);
+
+    fireEvent.click(await screen.findByRole("button", { name: "Try again" }));
+    await act(async () => root.emit({}));
+    expect(await screen.findByTestId("workspace-shell")).toBeTruthy();
+    await act(async () => retry.reject(new Error("dohc could not read dohc-workspaces.json.")));
+    expect(screen.getByTestId("workspace-shell")).toBeTruthy();
+    expect(screen.queryByText("dohc could not read its workspace list")).toBeNull();
+    expect(screen.queryByTestId("workspace-shell-error")).toBeNull();
   });
 });
 

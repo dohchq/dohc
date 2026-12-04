@@ -661,11 +661,30 @@ function collisionRecordSetAsideMessage(): string {
   return "dohc could not read its list of your files that share a path with a shared file. Your files stay separate.";
 }
 
-// The commands that still run under the opening cover.
-const SETTINGS_COMMANDS: ReadonlySet<CommandId> = new Set([
+const COMMANDS_RUN_UNDER_COVER: ReadonlySet<CommandId> = new Set([
   "settings",
   "settings-appearance",
   "settings-agents",
+  "open-workspace",
+  "quick-open",
+  "connect-cloud",
+  "check-updates",
+  "download-update",
+  "install-update",
+  "toggle-theme",
+  "zoom-in",
+  "zoom-out",
+  "zoom-reset",
+]);
+const COMMANDS_DROPPED_UNDER_COVER: ReadonlySet<CommandId> = new Set([
+  "close-tab",
+  "next-tab",
+  "previous-tab",
+  "new-editor-group-right",
+  "toggle-markdown-source",
+  "share-file",
+  "toggle-sidebar",
+  "toggle-about",
 ]);
 
 export const WORKBENCH_PERSIST_DELAY_MS = 500;
@@ -2279,12 +2298,10 @@ function WorkspaceShell(props: {
   // Admission and the saved-layout read never wait on this state.
   const workbenchRestored =
     restoredSurfaceCommit?.selectionGeneration === workspaceSelectionGeneration;
-  // A file open waits for the saved layout. While the opening cover shows, a
-  // command other than Settings does nothing and is not replayed. Settings
-  // opens from every entry, as its shortcut does, and doesn't change the layout.
   const workbenchRestoredRef = useRef(false);
   const heldFileOpens = useRef<[string, HeadingTarget?, Omit<ScrollTarget, "path">?][]>([]);
-  const openingCoverShown = useRef(false);
+  const heldCommands = useRef<CommandId[]>([]);
+  const openingCoverShown = useRef(true);
   // The tab paths the stored state restored — the only ones a file listing is
   // allowed to close. Empty until the load applies, and empty forever when
   // nothing was stored. STATE, not a ref: the reconciliation below reads it,
@@ -7417,7 +7434,8 @@ function WorkspaceShell(props: {
   );
   const runCommand = useCallback(
     (id: CommandId) => {
-      if (!openingCoverShown.current || SETTINGS_COMMANDS.has(id)) commandHandlers[id]();
+      if (!openingCoverShown.current || COMMANDS_RUN_UNDER_COVER.has(id)) commandHandlers[id]();
+      else if (!COMMANDS_DROPPED_UNDER_COVER.has(id)) heldCommands.current.push(id);
     },
     [commandHandlers],
   );
@@ -8828,9 +8846,16 @@ function WorkspaceShell(props: {
     setLocalAppApprovals({});
   }, [cancelPendingShare, workspaceId]);
   // A stopped workspace or a failed open shows in place of the opening cover.
-  openingCoverShown.current =
+  const openingCover =
     !workbenchRestored && !workspaceStopped && (workspaceIsReady || !workspaceOpenFailure);
   workspaceStoppedRef.current = workspaceStopped;
+  useEffect(() => {
+    openingCoverShown.current = openingCover;
+    if (openingCover) return;
+    const held = heldCommands.current.splice(0);
+    if (!workbenchRestored || workspaceStopped || !uiStateLoaded.current) return;
+    for (const id of held) if (isCommandAvailable(id, commandContext)) commandHandlers[id]();
+  }, [commandContext, commandHandlers, openingCover, workbenchRestored, workspaceStopped]);
   const storeDetailFields = useMemo(
     (): ReadonlyArray<readonly [string, string | null | undefined]> => [
       ["Problem", storeUpdateRefusal && engineStoreRefusalSentence(storeUpdateRefusal)],
@@ -11313,28 +11338,32 @@ function WorkspaceShell(props: {
                             aria-live="polite"
                             className="absolute left-12 right-0 bottom-0 top-10 z-10 flex flex-col items-center justify-center gap-2 bg-bg px-6 text-center"
                           >
-                            <RefreshCw size={16} aria-hidden className="animate-spin text-subtle" />
-                            <p className="text-sm font-medium text-ink">Preparing this workspace</p>
-                            {/* The check is over while the saved layout loads, and a load that
+                            <PendingState />
+                            <div className="dohc-reveal-if-slow flex flex-col items-center gap-2">
+                              <p className="text-sm font-medium text-ink">
+                                Preparing this workspace
+                              </p>
+                              {/* The check is over while the saved layout loads, and a load that
               takes a while says what it waits for and the way out. Lines are
               hidden, not removed, in slots as tall as their tallest text, so
               the heading does not move. */}
-                            <div className="grid text-xs text-muted">
-                              <p
-                                className={`col-start-1 row-start-1 ${workspaceIsReady ? "invisible" : ""}`}
-                              >
-                                dohc is checking your existing files before editing starts.
-                              </p>
-                              <p
-                                className={`col-start-1 row-start-1 ${coverWaits ? "" : "invisible"}`}
-                              >
-                                dohc is still waiting for this workspace to open, so it can bring
-                                back your saved tabs.
+                              <div className="grid text-xs text-muted">
+                                <p
+                                  className={`col-start-1 row-start-1 ${workspaceIsReady ? "invisible" : ""}`}
+                                >
+                                  dohc is checking your existing files before editing starts.
+                                </p>
+                                <p
+                                  className={`col-start-1 row-start-1 ${coverWaits ? "" : "invisible"}`}
+                                >
+                                  dohc is still waiting for this workspace to open, so it can bring
+                                  back your saved tabs.
+                                </p>
+                              </div>
+                              <p className={`text-xs text-muted ${coverWaits ? "" : "invisible"}`}>
+                                Choose another workspace from the title bar.
                               </p>
                             </div>
-                            <p className={`text-xs text-muted ${coverWaits ? "" : "invisible"}`}>
-                              Choose another workspace from the title bar.
-                            </p>
                           </div>
                         ) : null}
 

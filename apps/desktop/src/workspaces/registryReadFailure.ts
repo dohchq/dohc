@@ -3,6 +3,8 @@
 export const REGISTRY_READ_FAILURE_TITLE = "dohc could not read its workspace list";
 export const REGISTRY_READ_FAILURE_NEXT =
   "Your files are untouched. Fix or move the workspace list file named in the technical details, then restart dohc.";
+export const REGISTRY_READ_RETRY_NEXT =
+  "Your files are untouched. Fix or move the workspace list file named in the technical details, then try again.";
 // A registry from a newer dohc isn't broken, so it gets no "fix or move".
 export const REGISTRY_NEWER_NEXT =
   "Your files are untouched. A newer version of dohc wrote this workspace list. Update dohc to open it.";
