@@ -283,6 +283,8 @@ export async function createOwnerDatasetCopy(
   };
   const revoke = async () => {
     denied = true;
+    writes.clear(options.scope);
+    reads.clear(options.scope);
     clearTimeout(retry);
     await metadataPending;
     await replica.revoke();
@@ -563,12 +565,13 @@ export async function createOwnerDatasetCopy(
     try {
       result = await replica.read(input);
     } catch (error) {
-      reads.record(options.scope.datasetId, traceFailure(operationName, "owner", started, error));
+      if (!denied)
+        reads.record(options.scope, traceFailure(operationName, "owner", started, error));
       throw error;
     }
     authorize(signal);
     reads.record(
-      options.scope.datasetId,
+      options.scope,
       traceSuccess(operationName, "owner", started, result.revision, result.metrics),
     );
     return {
@@ -704,7 +707,7 @@ export async function createOwnerDatasetCopy(
             result = await remote.invoke({ ...input, after });
           } catch (error) {
             authorize(signal);
-            writes.record(options.scope.datasetId, traceFailure(opName, "owner", started, error));
+            writes.record(options.scope, traceFailure(opName, "owner", started, error));
             if (neverSent(error)) {
               unreachableNow();
               throw offline(host);
@@ -732,10 +735,7 @@ export async function createOwnerDatasetCopy(
           )
             minRevision = committed.revision;
           authorize(signal);
-          writes.record(
-            options.scope.datasetId,
-            traceSuccess(opName, "owner", started, committed.revision),
-          );
+          writes.record(options.scope, traceSuccess(opName, "owner", started, committed.revision));
           const head = catchUp
             ? await applyCatchUp(catchUp).catch(() => {
                 // The change is saved on the server; the next update brings the copy up to date.
@@ -874,7 +874,7 @@ export async function createOwnerDatasetCopy(
           const limit = input.limit ?? 50;
           if (!Number.isSafeInteger(limit) || limit < 1 || limit > DATASET_TRACE_CAPACITY)
             throw Error(`Choose a trace limit from 1 to ${DATASET_TRACE_CAPACITY}.`);
-          const local = () => writes.list(options.scope.datasetId, limit);
+          const local = () => writes.list(options.scope, limit);
           const recorded =
             remote.trace && !signedOut
               ? await remote.trace(input).then(
@@ -886,7 +886,7 @@ export async function createOwnerDatasetCopy(
                 )
               : local();
           authorize(signal);
-          const entries = [...recorded, ...reads.list(options.scope.datasetId, limit)]
+          const entries = [...recorded, ...reads.list(options.scope, limit)]
             .sort((a, b) => b.atMs - a.atMs)
             .slice(0, limit);
           return { entries, limit };

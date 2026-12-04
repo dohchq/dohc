@@ -490,6 +490,29 @@ it("requires an archived Collection and current owner review of both data and af
   await expect(f.invoke("owner", id(6), { value: "changed" })).rejects.toThrow();
 });
 
+it("forgets a deleted Collection's trace before its ID is reused on the same host", async () => {
+  const f = await fixture();
+  await f.activate();
+  await f.invoke("owner", id(6), { value: "old" });
+  expect(f.host.trace("owner", scope).entries).toMatchObject([{ operation: "create" }]);
+  f.host.archiveDataset("owner", scope);
+  const { cursor, reviewToken } = f.host.deletePreview("owner", scope);
+  await f.host.deleteDataset("owner", {
+    ...scope,
+    expected: cursor,
+    reviewToken,
+    acknowledge: true,
+  });
+  f.db
+    .prepare("DELETE FROM dohc_dataset_deletions WHERE workspace_id=? AND dataset_id=?")
+    .run(scope.workspaceId, scope.datasetId);
+  await f.activate();
+
+  expect(f.host.trace("owner", scope).entries).toEqual([]);
+  await f.invoke("owner", id(7));
+  expect(f.host.trace("owner", scope).entries).toMatchObject([{ operation: "read" }]);
+});
+
 it("rolls permanent deletion and its tombstone back if private-resource cleanup fails", async () => {
   const f = await fixture({
     deleteResources() {

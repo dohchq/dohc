@@ -2,8 +2,11 @@ import { isAppBackendRuntimeError } from "./protocol.js";
 import { AppBackendLimitError } from "@dohc/security-contract/app-backend";
 import { DatasetHostError } from "@dohc/app-backend-runtime/dataset-error";
 import type { OperationMetrics } from "./persistent-protocol.js";
+import type { DatasetScope } from "./journal.js";
 
 export const DATASET_TRACE_CAPACITY = 200;
+const MAX_TRACED_COLLECTIONS_PER_WORKSPACE = 256;
+const MAX_TRACED_COLLECTIONS_PER_HOST = 1_024;
 
 export interface DatasetTraceEntry {
   atMs: number;
@@ -67,30 +70,63 @@ export function traceFailure(
   };
 }
 
-export function createDatasetTraceBuffer(capacity = DATASET_TRACE_CAPACITY, maxDatasets = 256) {
-  const entries = new Map<string, DatasetTraceEntry[]>();
+/** Keeps up to 200 entries per Collection, 256 Collections per workspace, and 1,024 per host. At capacity a workspace can replace only its own Collections. */
+export function createDatasetTraceBuffer() {
+  const workspaces = new Map<string, Map<string, DatasetTraceEntry[]>>();
+  const pending = new Map<string, { count: number }>();
+  const scopeId = ({ workspaceId, datasetId }: DatasetScope) =>
+    JSON.stringify([workspaceId, datasetId]);
+  let total = 0;
+
+  function record({ workspaceId, datasetId }: DatasetScope, entry: DatasetTraceEntry): void {
+    let entries = workspaces.get(workspaceId);
+    if (!entries) {
+      if (total >= MAX_TRACED_COLLECTIONS_PER_HOST) return;
+      entries = new Map();
+      workspaces.set(workspaceId, entries);
+    }
+    let list = entries.get(datasetId);
+    if (list) entries.delete(datasetId);
+    else {
+      if (
+        entries.size >= MAX_TRACED_COLLECTIONS_PER_WORKSPACE ||
+        total >= MAX_TRACED_COLLECTIONS_PER_HOST
+      )
+        entries.delete(entries.keys().next().value!);
+      else total++;
+      list = [];
+    }
+    list.push(entry);
+    if (list.length > DATASET_TRACE_CAPACITY) list.shift();
+    entries.set(datasetId, list);
+  }
+
   return {
-    record(datasetId: string, entry: DatasetTraceEntry): void {
-      let list = entries.get(datasetId);
-      if (list) entries.delete(datasetId);
-      else {
-        if (entries.size >= maxDatasets) {
-          const oldest = entries.keys().next().value;
-          if (oldest !== undefined) entries.delete(oldest);
-        }
-        list = [];
-      }
-      list.push(entry);
-      if (list.length > capacity) list.splice(0, list.length - capacity);
-      entries.set(datasetId, list);
+    record,
+    start(scope: DatasetScope): (entry: DatasetTraceEntry) => void {
+      const id = scopeId(scope);
+      const active = pending.get(id) ?? { count: 0 };
+      pending.set(id, active);
+      active.count++;
+      return (entry) => {
+        if (pending.get(id) !== active) return;
+        if (--active.count === 0) pending.delete(id);
+        record(scope, entry);
+      };
     },
-    list(datasetId: string, limit = 50): DatasetTraceEntry[] {
-      const list = entries.get(datasetId);
+    list({ workspaceId, datasetId }: DatasetScope, limit = 50): DatasetTraceEntry[] {
+      const list = workspaces.get(workspaceId)?.get(datasetId);
       if (!list?.length) return [];
-      return list.slice(-Math.max(1, Math.min(capacity, Math.trunc(limit)))).reverse();
+      return list
+        .slice(-Math.max(1, Math.min(DATASET_TRACE_CAPACITY, Math.trunc(limit))))
+        .reverse();
     },
-    clear(datasetId: string): void {
-      entries.delete(datasetId);
+    clear(scope: DatasetScope): void {
+      pending.delete(scopeId(scope));
+      const entries = workspaces.get(scope.workspaceId);
+      if (!entries?.delete(scope.datasetId)) return;
+      total--;
+      if (entries.size === 0) workspaces.delete(scope.workspaceId);
     },
   };
 }
