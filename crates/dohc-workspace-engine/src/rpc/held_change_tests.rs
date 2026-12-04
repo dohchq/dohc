@@ -1,5 +1,5 @@
 use crate::EngineService;
-use dohc_engine_collab::{ContentKind, DocKey, Ydoc, reader_resolver};
+use dohc_engine_collab::{ContentKind, DocKey, reader_resolver};
 use dohc_engine_domain::{VersionedTextStore, WriteText};
 use dohc_engine_protocol::{
     transport::RequestContext,
