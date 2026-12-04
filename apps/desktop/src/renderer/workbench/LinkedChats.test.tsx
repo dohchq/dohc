@@ -1437,6 +1437,53 @@ describe("LinkedChatsPanel reads that fail", () => {
     expect(bridgeMock.markChatThreadRead).not.toHaveBeenCalled();
   });
 
+  it("lets only the open's read or a newer one judge a link into the chat on screen", async () => {
+    bridgeMock.listChatMessages.mockResolvedValue({ messages: [said] });
+    const onError = vi.fn();
+    const view = open({ onError });
+    await screen.findByText("the comet tail");
+    const older = deferred<{ messages: (typeof said)[] }>();
+    bridgeMock.listChatMessages.mockReturnValueOnce(older.promise);
+    await act(async () => {
+      for (const callback of [...activity]) callback({ workspaceId: "workspace-1" });
+    });
+    const opened = deferred<{ messages: (typeof said)[] }>();
+    bridgeMock.listChatMessages.mockReturnValueOnce(opened.promise);
+    view.rerender(
+      <LinkedChatsPanel
+        workspaceId="workspace-1"
+        filePath="docs/plan.md"
+        initialThread={{ ...searchThread }}
+        initialFocusMessageId="message-2"
+        onError={onError}
+      />,
+    );
+
+    await act(async () => older.resolve({ messages: [said] }));
+    const added = { ...said, id: "message-2", body: "a new comment", createdAtMs: 2 };
+    await act(async () => opened.resolve({ messages: [said, added] }));
+    await screen.findByText("a new comment");
+    expect(screen.queryByTestId("linked-chat-gone")).toBeNull();
+  });
+
+  it("keeps a link for Try again after a later read fails too", async () => {
+    bridgeMock.listChatMessages.mockRejectedValueOnce(new Error("Offline"));
+    open({ initialFocusMessageId: "message-gone" });
+    await screen.findByTestId("linked-chat-retry");
+    bridgeMock.listChatMessages.mockRejectedValueOnce(new Error("Offline"));
+    await act(async () => {
+      for (const callback of [...activity]) callback({ workspaceId: "workspace-1" });
+    });
+
+    bridgeMock.listChatMessages.mockResolvedValue({ messages: [said] });
+    fireEvent.click(
+      within(screen.getByTestId("linked-chat-retry")).getByRole("button", { name: "Try again" }),
+    );
+    expect((await screen.findByTestId("linked-chat-gone")).textContent).toBe(
+      "That message is no longer in this chat.",
+    );
+  });
+
   it("says nothing of a linked message that is there", async () => {
     bridgeMock.listChatMessages.mockResolvedValue({ messages: [said] });
     open({ initialFocusMessageId: "message-1" });

@@ -177,24 +177,27 @@ export function LinkedChatsPanel(props: {
   // than the one shown is dropped, so a slow first read can't bring back a
   // message deleted since.
   const messageReads = useRef({ started: 0, shown: 0 });
-  const [failed, setFailed] = useState<{ focusMessageId?: string } | null>(null);
+  const [failed, setFailed] = useState(false);
   const [gone, setGone] = useState(false);
   const reported = useRef(false);
-  const focusWaits = useRef<string | undefined>(undefined);
-  const settleFocus = useCallback((shown: ChatMessageRecord[]) => {
+  const focusWaits = useRef<{ id: string; read: number } | null>(null);
+  const settleFocus = useCallback((shown: ChatMessageRecord[], read: number) => {
     const focus = focusWaits.current;
-    focusWaits.current = undefined;
-    if (focus !== undefined) setGone(!shown.some(({ id }) => id === focus));
+    if (!focus || read < focus.read) return;
+    focusWaits.current = null;
+    const there = shown.some(({ id }) => id === focus.id);
+    setGone(!there);
+    if (there) setScrollTarget({ token: liveToken.current, focusMessageId: focus.id });
   }, []);
-  const reopen = useRef<(threadId: string, focusMessageId?: string) => void>(() => {});
+  const reopen = useRef<(threadId: string) => void>(() => {});
   const readFailed = useCallback(
-    (threadId: string, focusMessageId: string | undefined, error: unknown) => {
-      setFailed({ focusMessageId });
+    (threadId: string, error: unknown) => {
+      setFailed(true);
       if (reported.current) return;
       reported.current = true;
       const key = currentThreadsKey.current;
       props.onError(ipcErrorMessage(error, "dohc could not load this chat."), error, () => {
-        if (currentThreadsKey.current === key) reopen.current(threadId, focusMessageId);
+        if (currentThreadsKey.current === key) reopen.current(threadId);
       });
     },
     [props.onError],
@@ -349,10 +352,10 @@ export function LinkedChatsPanel(props: {
       if (thread.quote && filePath) revealFileComment(workspaceId, filePath, thread.quote);
       if (shownThreadId.current !== thread.id) setMessages([]);
       setActiveThread(thread);
-      setFailed(null);
+      setFailed(false);
       setGone(false);
       reported.current = false;
-      focusWaits.current = focusMessageId;
+      focusWaits.current = focusMessageId ? { id: focusMessageId, read } : null;
       setMessagesLoading(true);
       try {
         const ticket = reactions.ticket();
@@ -366,7 +369,7 @@ export function LinkedChatsPanel(props: {
         if (read > messageReads.current.shown) {
           messageReads.current.shown = read;
           setMessages(result.messages);
-          settleFocus(result.messages);
+          settleFocus(result.messages, read);
         }
         // Everything on screen is read. Reporting waits for the write to
         // land: the navigator refetches on that signal, and refetching earlier
@@ -387,7 +390,7 @@ export function LinkedChatsPanel(props: {
         setScrollTarget({ token, focusMessageId });
       } catch (error) {
         if (token !== liveToken.current || read <= messageReads.current.shown) return;
-        readFailed(thread.id, focusMessageId, error);
+        readFailed(thread.id, error);
       } finally {
         if (token === liveToken.current) setMessagesLoading(false);
       }
@@ -403,9 +406,9 @@ export function LinkedChatsPanel(props: {
       shownThreadId.current = null;
     };
   }, [activeThread]);
-  reopen.current = (threadId, focusMessageId) => {
+  reopen.current = (threadId) => {
     if (activeThread?.id === threadId && shownThreadId.current === threadId)
-      void openThread(activeThread, focusMessageId);
+      void openThread(activeThread, focusWaits.current?.id);
   };
   // A message that saved while a later step failed. The notice's Try again
   // opens its chat again while About still shows that chat on this
@@ -668,12 +671,11 @@ export function LinkedChatsPanel(props: {
             ...fresh,
             ...current.filter((message) => !ids.has(message.id)),
           ]);
-          settleFocus(fresh);
-          setFailed(null);
+          settleFocus(fresh, read);
+          setFailed(false);
           reported.current = false;
         } catch (error) {
-          if (active && read > messageReads.current.shown)
-            readFailed(activeThreadId, undefined, error);
+          if (active && read > messageReads.current.shown) readFailed(activeThreadId, error);
         }
       } while (again && active);
       reading = false;
@@ -744,7 +746,7 @@ export function LinkedChatsPanel(props: {
     const retryRow = failed ? (
       <RetryRow
         testId="linked-chat-retry"
-        onRetry={() => void openThread(activeThread, failed.focusMessageId)}
+        onRetry={() => void openThread(activeThread, focusWaits.current?.id)}
       >
         dohc could not load this chat.
       </RetryRow>
