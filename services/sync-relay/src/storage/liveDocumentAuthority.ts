@@ -115,9 +115,7 @@ import { agentWriteAuthorityInTransaction } from "./agentConnections";
 import { authorizeLinkShareAction } from "../shareAuthorization";
 import { createAccountlessPathProjection } from "../accountlessPathProjection";
 import { notifyDesktopReadiness } from "../desktopReadinessChanges";
-import {
-  baselineHoldsBodySequence,
-} from "@dohc/ydoc-projection/live-journal-validation";
+import { baselineHoldsBodySequence } from "@dohc/ydoc-projection/live-journal-validation";
 
 export function snapshotCurrentBindingRequest(
   input: CurrentLiveBindingRequest,

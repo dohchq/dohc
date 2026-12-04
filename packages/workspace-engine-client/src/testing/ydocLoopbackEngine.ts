@@ -629,8 +629,7 @@ export class YdocLoopbackEngine implements EngineTransport {
     if (seedBlobSha256 !== undefined && seed !== undefined)
       this.seedBlobs.set(seedBlobSha256, seed);
     const seedContent = seedBlobSha256 === undefined ? seed : undefined;
-    const seedSchemaVersion =
-contentKind === "richdoc" ? 2 : 1;
+    const seedSchemaVersion = contentKind === "richdoc" ? 2 : 1;
     this.sessions.set(sessionId, {
       sessionId,
       workspace: request.workspace,

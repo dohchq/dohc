@@ -347,9 +347,10 @@ export async function startTogetherStack(): Promise<TogetherStack> {
     const owner = { baseUrl: relay.baseUrl, token: OWNER_TOKEN };
     let claimed = false;
     const shareNote = async (path: string, markdown: string): Promise<SharedNote> => {
-      const daemon = await openLiveDaemonWorkspace(
-        { workspaceId: WORKSPACE_ID, rootPath: workspaceRoot },
-      );
+      const daemon = await openLiveDaemonWorkspace({
+        workspaceId: WORKSPACE_ID,
+        rootPath: workspaceRoot,
+      });
       const capture = createWorkspaceEngineCapture({
         ...daemon.workspace,
         rustEngineSessions: daemon.sessions,

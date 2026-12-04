@@ -6,7 +6,6 @@ export { SYNC_RELAY_REQUEST_LOG } from "./requestLog";
 import { createWorkReferenceRoutes } from "./workReferenceRoutes";
 import { parsePublicEditRelease, type PublicEditRelease } from "@dohc/security-contract";
 import { normalizeLinkRefusal } from "./linkRefusal";
-import { vouchedForFormatTwoNotes, vouchesForFormatTwoNotes } from "./formatTwoVouch";
 import {
   APP_COLLECTION_REQUEST_BYTES,
   type AppPublicationLimits,
@@ -2313,11 +2312,9 @@ export function createSyncRelayHandler({
       return errorResponse(error);
     }
   };
-  const formatTwoNotes = vouchesForFormatTwoNotes();
   const handle: SyncRelayHandler = async (request) => {
     const result = await dispatch(request);
-    const answer = await normalizeLinkRefusal(result, new URL(request.url).pathname);
-    return formatTwoNotes ? vouchedForFormatTwoNotes(answer) : answer;
+    return await normalizeLinkRefusal(result, new URL(request.url).pathname);
   };
   return Object.assign(handle, {
     linkAuthority,

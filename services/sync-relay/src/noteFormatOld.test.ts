@@ -129,13 +129,10 @@ it.each(clients)(
   },
 );
 
-it.each(clients)(
-  "opens the %s's socket on a format-2 note",
-  async (_client, open) => {
-    const { f, connect } = await open();
-    const captures = f.captureNative.mock.calls.length;
-    const socket = connect();
-    expect(await socket.status).toBe(101);
-    await vi.waitFor(() => expect(f.captureNative.mock.calls.length).toBeGreaterThan(captures));
-  },
-);
+it.each(clients)("opens the %s's socket on a format-2 note", async (_client, open) => {
+  const { f, connect } = await open();
+  const captures = f.captureNative.mock.calls.length;
+  const socket = connect();
+  expect(await socket.status).toBe(101);
+  await vi.waitFor(() => expect(f.captureNative.mock.calls.length).toBeGreaterThan(captures));
+});

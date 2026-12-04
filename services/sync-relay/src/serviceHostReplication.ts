@@ -5,7 +5,6 @@ import {
 import { createWorkspaceReplicationRoutes } from "./workspaceReplicationRoutes";
 import { createWorkspaceBlobRoutes } from "./workspaceBlobRoutes";
 import { createServiceHostFeed } from "./serviceHostFeed";
-import { vouchedForFormatTwoNotes } from "./formatTwoVouch";
 import type { SyncRelayStorage } from "./storage";
 import { errorResponse, notFound } from "./errors";
 import type { LogAuthorNameLookup } from "./relayLogInputs";
@@ -31,7 +30,6 @@ export function createServiceHostReplication(options: {
   }): string | null;
   // Only the service host principal enables this route.
   hostedFeed?: boolean;
-  formatTwoNotes?: boolean;
   // The owner's account name for the history of the hosted feed's edits.
   lookupUserDisplayName?: LogAuthorNameLookup;
   lookupUserDisplayNames?: LookupUserDisplayNames;
@@ -66,7 +64,7 @@ export function createServiceHostReplication(options: {
   const feed = options.hostedFeed
     ? createServiceHostFeed(options.storage, options.activity, options.lookupUserDisplayName)
     : undefined;
-  const respond = async (request: Request): Promise<Response> => {
+  return async (request: Request): Promise<Response> => {
     try {
       const url = new URL(request.url),
         parts = url.pathname.split("/");
@@ -132,9 +130,5 @@ export function createServiceHostReplication(options: {
     } catch (error) {
       return errorResponse(error);
     }
-  };
-  return async (request: Request): Promise<Response> => {
-    const answer = await respond(request);
-    return options.formatTwoNotes ? vouchedForFormatTwoNotes(answer) : answer;
   };
 }

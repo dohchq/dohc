@@ -229,14 +229,13 @@ export function startServerOwnerDelivery(options: {
             delayMs = targeted.size || retryWorkspace ? 0 : ordinaryDelayMs;
             continue;
           }
-          ordinaryDelayMs =
-            retryWorkspace
-              ? 0
-              : result.acknowledged
-                ? Math.min(options.retryDelayMs, 200)
-                : result.documentCount === 0
-                  ? Math.min(options.retryDelayMs * 5, 60_000)
-                  : options.retryDelayMs;
+          ordinaryDelayMs = retryWorkspace
+            ? 0
+            : result.acknowledged
+              ? Math.min(options.retryDelayMs, 200)
+              : result.documentCount === 0
+                ? Math.min(options.retryDelayMs * 5, 60_000)
+                : options.retryDelayMs;
           delayMs = targeted.size ? 0 : ordinaryDelayMs;
         }
       }),

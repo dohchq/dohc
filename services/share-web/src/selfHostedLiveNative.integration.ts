@@ -2735,21 +2735,14 @@ async function withSelfHostProof(
   await close();
 }
 
-it.each([
-  [1, "names it"],
-  [2, "names it"],
-  [1, "names none"],
-  [2, "names none"],
-] as const)(
-  "refuses edits under the format %i seed editor after ordinary activation of a base that %s",
-  async (format, naming) => {
-    vi.stubEnv("DOHC_ENGINE_NOTE_BODY_SEQUENCE", "1");
-    vi.stubEnv("DOHC_ENGINE_NEW_NOTE_BODY_SEQUENCE", format === 2 ? "1" : "0");
+it.each(["names it", "names none"] as const)(
+  "refuses edits under the seed editor after ordinary activation of a base that %s",
+  async (naming) => {
     vi.stubEnv("DOHC_RELAY_ENGINE_API_MIN", "2");
     harness.unnamedSeeds = naming === "names none";
     try {
       await withSelfHostProof(
-        `self-host-ordinary-seed-${format}-${naming.replace(" ", "-")}`,
+        `self-host-ordinary-seed-${naming.replace(" ", "-")}`,
         async (proof) => {
           const page = await proof.ownerDocument("docs/seeded.md", "From a file\n", {
             seeded: false,
@@ -2803,7 +2796,7 @@ it.each([
               } finally {
                 sync.close();
               }
-              expect(doc.getMap("meta").get("schemaVersion")).toBe(format);
+              expect(doc.getMap("meta").get("schemaVersion")).toBe(2);
               expect(yDocToMarkdown(doc)).toBe("From a file\n");
               expect(Y.decodeStateVector(Y.encodeStateVector(doc)).has(seedClientId)).toBe(true);
               const before = Y.encodeStateVector(doc);
