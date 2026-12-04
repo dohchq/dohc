@@ -7414,7 +7414,7 @@ function WorkspaceShell(props: {
   const { stepZoom, exportWorkspace } = useCommandNotices(
     workspaceId,
     props.userSettings?.settings.appearance.zoomLevel,
-    { reportShellError, showSuccessNotice, clearIdentity },
+    { reportShellError, reportShellFailure, setShellRetryBusy, showSuccessNotice, clearIdentity },
   );
   const commandHandlers = useMemo<CommandHandlers>(
     () => ({

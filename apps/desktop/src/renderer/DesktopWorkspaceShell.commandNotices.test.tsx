@@ -71,6 +71,11 @@ describe("palette commands with no visible result", () => {
     await waitFor(() => expect(bridge.stepWindowZoom).toHaveBeenCalledTimes(1));
     expect(screen.queryByText(/^Zoom is/)).toBeNull();
 
+    zoomAt(1, 1);
+    await run("Zoom in");
+    await waitFor(() => expect(bridge.stepWindowZoom).toHaveBeenCalledTimes(2));
+    expect(screen.queryByText(/^Zoom is/)).toBeNull();
+
     zoomAt(5, 5);
     await run("Zoom in");
     expect(await screen.findByText("Zoom is already 249%, the largest it goes.")).toBeTruthy();
@@ -104,7 +109,7 @@ describe("palette commands with no visible result", () => {
     expect(rows.queryByText(/settings file is locked/)).toBeNull();
   });
 
-  it("says where an export went, from the palette and the File menu, and a saved path replaces a failure", async () => {
+  it("says where an export went, from the palette and the File menu, and a cancel keeps a failure that a saved path replaces", async () => {
     const { bridge, run, user } = await shellAt();
     await run("Export workspace as ZIP");
     expect(await screen.findByText("Exported to /tmp/workspace.zip.")).toBeTruthy();
@@ -118,7 +123,17 @@ describe("palette commands with no visible result", () => {
     bridge.exportWorkspaceZip.mockResolvedValueOnce({ path: null } as never);
     act(() => bridge.emitMenuCommand("export-workspace"));
     await waitFor(() => expect(bridge.exportWorkspaceZip).toHaveBeenCalledTimes(3));
+    expect((await noticeRows(user)).getByText(/The disk is full/)).toBeTruthy();
+
+    bridge.exportWorkspaceZip.mockResolvedValueOnce({ path: null } as never);
+    await user.click((await noticeRows(user)).getByRole("button", { name: "Try again" }));
+    await waitFor(() => expect(bridge.exportWorkspaceZip).toHaveBeenCalledTimes(4));
     const rows = await noticeRows(user);
+    await waitFor(() =>
+      expect((rows.getByRole("button", { name: "Try again" }) as HTMLButtonElement).disabled).toBe(
+        false,
+      ),
+    );
     expect(rows.getByText(/The disk is full/)).toBeTruthy();
 
     bridge.exportWorkspaceZip.mockResolvedValueOnce({ path: "/tmp/second.zip" });

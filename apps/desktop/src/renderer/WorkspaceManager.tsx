@@ -162,7 +162,7 @@ function WorkspaceRow(props: {
       data-testid="workspace-manager-row"
       data-workspace-id={props.workspace.workspaceId}
       className={`dohc-row-open group flex items-center gap-2 rounded-lg px-3 py-2.5 transition-colors ${
-        props.current ? "bg-selected font-medium" : "hover:bg-hover"
+        props.current ? "bg-selected font-medium" : ""
       }`}
     >
       {props.workspace.kind === "shared" || props.workspace.shareView ? (
@@ -170,7 +170,7 @@ function WorkspaceRow(props: {
       ) : (
         <Folder size={14} aria-hidden className="shrink-0 text-subtle" />
       )}
-      <span className="flex min-w-0 flex-1 flex-col">
+      <div className="flex min-w-0 flex-1 flex-col">
         <button
           type="button"
           title={displayPath(props.workspace.rootPath)}
@@ -193,7 +193,7 @@ function WorkspaceRow(props: {
             className="[animation-delay:0ms]!"
           />
         )}
-      </span>
+      </div>
       {/* One slot at the end: when it was last opened at rest, the row menu
           on hover, focus, or while open. Nothing else moves. */}
       <div className="relative grid size-7 shrink-0 place-items-center">
