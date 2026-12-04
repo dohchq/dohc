@@ -2420,7 +2420,6 @@ describe("seeding an absent lineage", () => {
   it("seeds a new note in format 2 from an engine that writes new notes in format 2, and records an edit to it", async () => {
     const content = "# Shared\n\nText\n";
     const engine = new YdocLoopbackEngine({
-      newNoteBodySequence: true,
       projectRichdoc: ydocProjection.yDocToMarkdown,
     });
     engine.seedFile({ workspace: WORKSPACE, versionId: VERSION, path: PATH, content });

@@ -30,7 +30,6 @@ type Api = DohcDesktopBridge;
 const WORKSPACE_ID = "body-sequence-live";
 const OWNER = "e2e-body-sequence-live-owner";
 const TOKEN = `test:${OWNER}`;
-const formatTwo = { DOHC_ENGINE_NOTE_BODY_SEQUENCE: "1", DOHC_ENGINE_NEW_NOTE_BODY_SEQUENCE: "1" };
 const NOTES = {
   joinSame: ["aa", "bb"],
   joinSplit: ["one", "twothree"],
@@ -62,7 +61,6 @@ test("@body-sequence-live an owner's desktop and two share pages join and split 
       DOHC_E2E_ALLOW_INSECURE_LOOPBACK_RELAY: "0",
       DOHC_TEST_SYNC_DEBOUNCE_MS: "150",
       DOHC_TEST_SYNC_BACKOFF_MS: "250",
-      ...formatTwo,
     };
     const proxy = await startServerProxy(ca);
     closers.push(() => proxy.close());
@@ -78,7 +76,7 @@ test("@body-sequence-live an owner's desktop and two share pages join and split 
         relayExchangeKey: exchangeKey,
         publicViewerOrigin: sharedDatasetViewerOrigin,
       },
-      env: { DOHC_RELAY_BODY_SEQUENCE_NOTES: "1", DOHC_RELAY_ENGINE_API_MIN: "2", ...formatTwo },
+      env: { DOHC_RELAY_ENGINE_API_MIN: "2" },
     });
     closers.push(() => relay.stop());
     proxy.routeRelayTo(relay.baseUrl);

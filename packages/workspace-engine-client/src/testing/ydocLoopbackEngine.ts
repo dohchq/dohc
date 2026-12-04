@@ -295,7 +295,6 @@ export interface YdocLoopbackEngineOptions {
   // One deliberate exception mirrors the daemon exactly: a seed-only session
   //  settles without invoking this hook at all.
   materialize?: (input: { path: string; content: string }) => void;
-  newNoteBodySequence?: boolean;
 }
 
 export class YdocLoopbackEngine implements EngineTransport {
@@ -631,7 +630,7 @@ export class YdocLoopbackEngine implements EngineTransport {
       this.seedBlobs.set(seedBlobSha256, seed);
     const seedContent = seedBlobSha256 === undefined ? seed : undefined;
     const seedSchemaVersion =
-      this.options.newNoteBodySequence === true && contentKind === "richdoc" ? 2 : 1;
+contentKind === "richdoc" ? 2 : 1;
     this.sessions.set(sessionId, {
       sessionId,
       workspace: request.workspace,

@@ -1,5 +1,4 @@
 import { installedReaderConfig } from "./installedReaderConfig";
-import { engineNewNoteBodySequence, engineNoteBodySequence } from "./noteConversion";
 import { catchUpFromJournal, OwnerJournalPending, type OwnerJournalRead } from "./ownerJournal";
 import {
   reconcileOwnerLiveStops,
@@ -320,7 +319,6 @@ export function createDesktopEngine<State extends EngineAuthorityState>(
   let ownerDelivery:
     | (ReturnType<typeof startDesktopOwnerDelivery> & {
         retry?(workspaceId: string): void;
-        passed?(workspaceId: string, signal: AbortSignal): Promise<void>;
         catchUp?(
           workspaceId: string,
           objectIds: readonly string[],
@@ -1067,7 +1065,7 @@ export function createDesktopEngine<State extends EngineAuthorityState>(
             workspaceIds: () => server.workspaceIds(),
             ...profile,
             onError: (error) => console.error("[desktop] server owner delivery failed:", error),
-            runPass: async (workspaceId, index, lifetime, fresh) => {
+            runPass: async (workspaceId, index, lifetime) => {
               if (!workspaceAuthorities.withOperation)
                 throw new Error("This build is missing a dependency required for live editing.");
               activeOwnerWorkspace = workspaceId;
@@ -1159,7 +1157,7 @@ export function createDesktopEngine<State extends EngineAuthorityState>(
                     const listedAt = ++ownerOpenClock;
                     const response = await session.documents(
                       signal,
-                      fresh || (ownerOpened.get(workspaceId)?.size ?? 0) > 0,
+                      (ownerOpened.get(workspaceId)?.size ?? 0) > 0,
                     );
                     check();
                     // A scan that does not complete keeps the last complete answer: the edits are still on the server.
@@ -1926,8 +1924,6 @@ export function createDesktopEngine<State extends EngineAuthorityState>(
       let publications = 0;
       rustEngineDaemon = createRustEngineDaemon({
         readerConfig: installedReaderConfig(dependencies.resourcesBasePath()),
-        noteBodySequence: engineNoteBodySequence(process.env),
-        newNoteBodySequence: engineNewNoteBodySequence(process.env),
         ...(ingress ? { privateOwnerHost: ingress } : {}),
         startupSmoke: startupSmoke.promise,
         // On Linux, Ctrl+C or a stop sent to dohc's process group reaches dohc
@@ -2128,10 +2124,6 @@ export function createDesktopEngine<State extends EngineAuthorityState>(
       signal: AbortSignal,
     ): Promise<boolean> {
       return ownerDelivery?.catchUp?.(workspaceId, objectIds, signal) ?? Promise.resolve(false);
-    },
-    /** Resolves once an owner pass that started after this call ends, so a note the server retired is released here. */
-    ownerPassed(workspaceId: string, signal: AbortSignal): Promise<void> {
-      return ownerDelivery?.passed?.(workspaceId, signal) ?? Promise.resolve();
     },
     retryOwnerDelivery(workspaceId: string): void {
       if (dependencies.serverOwnerDelivery?.workspaceIds().includes(workspaceId))
