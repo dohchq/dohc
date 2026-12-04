@@ -13,7 +13,7 @@ import type {
 } from "../server/phoneCollections";
 import type { ReadProblem } from "../server/workspaceData";
 import { useTheme } from "../theme";
-import { ripple, slopTo, TOUCH } from "../touch";
+import { pressFill, pressOpacity, ripple, slopTo, TOUCH } from "../touch";
 import { EmptyLine, HoldRow } from "../workspace/ListStates";
 import { useProblemText } from "../workspace/useView";
 
@@ -125,7 +125,7 @@ export function RelationPicker(props: RelationPickerProps) {
           <Pressable
             onPress={() => setSearch("")}
             android_ripple={ripple(theme, true)}
-            style={styles.iconBtn}
+            style={({ pressed }) => [styles.iconBtn, pressOpacity(pressed)]}
             accessibilityRole="button"
             accessibilityLabel={collectionWords.clearSearch}
           >
@@ -150,9 +150,10 @@ export function RelationPicker(props: RelationPickerProps) {
                       onPress={() => toggle(item)}
                       hitSlop={slopTo(36)}
                       android_ripple={ripple(theme)}
-                      style={[
+                      style={({ pressed }) => [
                         styles.chip,
                         { backgroundColor: theme.panel2, borderColor: theme.line },
+                        pressOpacity(pressed),
                       ]}
                       accessibilityRole="button"
                       accessibilityLabel={`${collectionWords.remove} ${label}`}
@@ -190,7 +191,7 @@ export function RelationPicker(props: RelationPickerProps) {
               style={({ pressed }) => [
                 styles.row,
                 { borderColor: theme.line },
-                pressed && { backgroundColor: theme.panel2 },
+                pressFill(theme, pressed),
               ]}
               accessibilityRole={many ? "checkbox" : "radio"}
               accessibilityState={many ? { checked: on } : { selected: on }}

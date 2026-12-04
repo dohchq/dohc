@@ -2,12 +2,14 @@ import { accountWords } from "@dohc/interface-words/account";
 import { haptics } from "../src/haptics";
 import { useRouter } from "expo-router";
 import { Check } from "lucide-react-native";
-import { Platform, Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
+import { Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
 import type { PhoneWorkspace } from "../src/chats/types";
 import { useShownWorkspaces } from "../src/chats/Workspaces";
 import { workspaceGroups } from "../src/server/workspaceList";
 import { useTheme } from "../src/theme";
 import { signedInOnly } from "../src/sampleOnly";
+import { pressFill, ripple } from "../src/touch";
+import { useRowPress } from "../src/useRowPress";
 
 // The workspace switcher, a small sheet from the workspace in the Chats and Home headers. It lists the workspaces that
 // show on this phone; Settings chooses which those are. Once the account has joined someone else's workspace, the
@@ -99,6 +101,10 @@ function WorkspaceRow({
   onPreload?(workspaceId: string): void;
 }) {
   const theme = useTheme();
+  const press = useRowPress({
+    onPressIn: () => (chosen ? undefined : onPreload?.(workspace.id)),
+    onPress: () => onChoose(workspace.id),
+  });
   const disabled = workspace.canOpen === false;
   return (
     <Pressable
@@ -108,13 +114,9 @@ function WorkspaceRow({
         disabled ? `${workspace.name}, ${accountWords.notSyncedYet}` : workspace.name
       }
       disabled={disabled}
-      android_ripple={{ color: theme.panel2 }}
-      onPressIn={!chosen && onPreload ? () => onPreload(workspace.id) : undefined}
-      onPress={() => onChoose(workspace.id)}
-      style={({ pressed }) => [
-        styles.row,
-        pressed && Platform.OS === "ios" ? { backgroundColor: theme.panel2 } : null,
-      ]}
+      android_ripple={ripple(theme)}
+      {...press.handlers}
+      style={[styles.row, pressFill(theme, press.pressed)]}
     >
       <View
         style={[styles.mark, { backgroundColor: workspace.color }, disabled ? styles.dimmed : null]}

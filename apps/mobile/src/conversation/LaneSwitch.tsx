@@ -4,7 +4,7 @@ import { useContext, useEffect, useRef, type ReactNode } from "react";
 import { Pressable, StyleSheet, Text, useColorScheme, View } from "react-native";
 import { KeyboardController } from "react-native-keyboard-controller";
 import { useTheme } from "../theme";
-import { ripple, TOUCH } from "../touch";
+import { pressOpacity, ripple, TOUCH } from "../touch";
 import { ComposerBar } from "./revealAboveComposer";
 
 export type Lane = "posts" | "chat";
@@ -30,7 +30,7 @@ export function LaneSwitch({ lane, onChoose }: { lane: Lane; onChoose(lane: Lane
               void KeyboardController.dismiss();
               onChoose(value);
             }}
-            style={styles.tab}
+            style={({ pressed }) => [styles.tab, pressOpacity(pressed)]}
           >
             <View style={[styles.segment, lane === value && { backgroundColor: raised }]}>
               <Text

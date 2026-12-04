@@ -7,7 +7,7 @@ import { KeyboardStickyView } from "react-native-keyboard-controller";
 import { useReducedMotion } from "react-native-reanimated";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useTheme } from "../theme";
-import { ripple, TOUCH } from "../touch";
+import { pressOpacity, ripple, TOUCH } from "../touch";
 import { dockOffset } from "./Composer";
 
 // Over a chat's end, at the right, while the reader is scrolled up: a press goes back to the newest message.
@@ -42,7 +42,11 @@ export function JumpToLatest({
         accessibilityLabel={chatWords.jumpToLatest}
         onPress={() => void list.current?.scrollToEnd({ animated: !reduced })}
         android_ripple={ripple(theme, true)}
-        style={[styles.round, { backgroundColor: theme.raised, borderColor: theme.raisedLine }]}
+        style={({ pressed }) => [
+          styles.round,
+          { backgroundColor: theme.raised, borderColor: theme.raisedLine },
+          pressOpacity(pressed),
+        ]}
       >
         <ArrowDown size={20} color={theme.ink} strokeWidth={2.25} />
       </Pressable>

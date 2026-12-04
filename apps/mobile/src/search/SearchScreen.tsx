@@ -27,7 +27,7 @@ import {
 } from "../server/search";
 import { views } from "../server/workspaceData";
 import { useTheme } from "../theme";
-import { ripple, TOUCH } from "../touch";
+import { pressFill, pressOpacity, ripple, TOUCH } from "../touch";
 import { EmptyLine, NoWorkspace } from "../workspace/ListStates";
 
 export function SearchScreen() {
@@ -114,7 +114,7 @@ export function SearchScreen() {
             })
           }
           android_ripple={ripple(theme)}
-          style={({ pressed }) => [styles.row, pressed ? { backgroundColor: theme.panel2 } : null]}
+          style={({ pressed }) => [styles.row, pressFill(theme, pressed)]}
           accessibilityRole="button"
           accessibilityLabel={title}
         >
@@ -170,7 +170,7 @@ export function SearchScreen() {
                   onPress={() => setQuery("")}
                   hitSlop={6}
                   android_ripple={ripple(theme, true)}
-                  style={styles.clear}
+                  style={({ pressed }) => [styles.clear, pressOpacity(pressed)]}
                   accessibilityRole="button"
                   accessibilityLabel={workspaceWords.clearSearch}
                 >

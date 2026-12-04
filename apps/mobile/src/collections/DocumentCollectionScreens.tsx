@@ -36,7 +36,7 @@ import {
 } from "../server/phoneDocumentCollections";
 import { views, type ReadProblem, type WorkspaceData } from "../server/workspaceData";
 import { useTheme } from "../theme";
-import { ripple, TOUCH } from "../touch";
+import { pressFill, pressOpacity, ripple, TOUCH } from "../touch";
 import { EmptyLine, HoldRow, ScreenFailure } from "../workspace/ListStates";
 import { useProblemText, useView } from "../workspace/useView";
 import { draftOf, rowText, shownValue, type Draft } from "./collectionFields";
@@ -204,7 +204,7 @@ function DocumentRecords({ collectionPath }: { collectionPath: string }) {
                 onPress={() => setCreating(true)}
                 hitSlop={8}
                 android_ripple={ripple(theme, true)}
-                style={styles.iconBtn}
+                style={({ pressed }) => [styles.iconBtn, pressOpacity(pressed)]}
                 accessibilityRole="button"
                 accessibilityLabel={collectionWords.newRecord}
               >
@@ -272,10 +272,7 @@ function DocumentRecords({ collectionPath }: { collectionPath: string }) {
                   })
                 }
                 android_ripple={ripple(theme)}
-                style={({ pressed }) => [
-                  styles.recordRow,
-                  pressed && { backgroundColor: theme.panel2 },
-                ]}
+                style={({ pressed }) => [styles.recordRow, pressFill(theme, pressed)]}
                 accessibilityRole="button"
                 accessibilityLabel={[item.title, ...details].join(", ")}
               >
@@ -304,7 +301,7 @@ function DocumentRecords({ collectionPath }: { collectionPath: string }) {
                       })
                     }
                     android_ripple={ripple(theme, true)}
-                    style={styles.iconBtn}
+                    style={({ pressed }) => [styles.iconBtn, pressOpacity(pressed)]}
                     accessibilityRole="button"
                     accessibilityLabel={collectionWords.actionsFor(item.title)}
                   >

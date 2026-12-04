@@ -5,7 +5,7 @@ import { useWorkspaces } from "./chats/Workspaces";
 import { sampleBuild } from "./sampleBuild";
 import { useTheme } from "./theme";
 import { symbolFallback } from "./symbolFallback";
-import { ripple, TOUCH } from "./touch";
+import { pressOpacity, ripple, TOUCH } from "./touch";
 
 // The workspace switcher, in the header as in Slack and Notion. A signed-in build opens the switcher sheet; the
 // sample has none.
@@ -16,7 +16,7 @@ export function WorkspaceButton() {
   if (!workspace) return null;
   return (
     <Pressable
-      style={styles.button}
+      style={({ pressed }) => [styles.button, sampleBuild ? null : pressOpacity(pressed)]}
       android_ripple={sampleBuild ? undefined : ripple(theme)}
       onPress={sampleBuild ? undefined : () => router.push("/workspaces")}
       accessibilityRole="button"

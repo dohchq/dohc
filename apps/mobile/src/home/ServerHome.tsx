@@ -72,7 +72,7 @@ import { writesIn } from "../server/phoneWrites";
 import { views, type ReadProblem } from "../server/workspaceData";
 import { allSketchRows, uniqueSketchPath } from "../sketches/sketchList";
 import { useTheme } from "../theme";
-import { pressFill, ripple, TOUCH } from "../touch";
+import { pressFill, pressOpacity, ripple, TOUCH } from "../touch";
 import { WorkspaceButton } from "../WorkspaceButton";
 import { instanceFailureState } from "../workspace/failureReports";
 import { EmptyLine, HoldRow, NoWorkspace, RetryRow } from "../workspace/ListStates";
@@ -88,6 +88,7 @@ import {
   type FirstFiles,
   type HomeRow,
 } from "./homeModel";
+import { useRowPress } from "../useRowPress";
 
 const NO_APPS: AppsState = { apps: null, unsent: [], problem: null, failures: 0, serverReads: 0 };
 const NO_COLLECTIONS: CollectionsState = { collections: null, problem: null, failures: 0 };
@@ -611,7 +612,11 @@ function Files({
         <Pressable
           onPress={() => captureQueue.wake(workspaceId)}
           android_ripple={ripple(theme)}
-          style={[styles.captureRow, { backgroundColor: theme.panel, borderColor: theme.line }]}
+          style={({ pressed }) => [
+            styles.captureRow,
+            { backgroundColor: theme.panel, borderColor: theme.line },
+            pressFill(theme, pressed),
+          ]}
           accessibilityRole="button"
         >
           {pendingCaptures.some((i) => i.stage === "sending") ? (
@@ -637,7 +642,7 @@ function Files({
             <Pressable
               onPress={() => onEditCapture(item)}
               android_ripple={ripple(theme, true)}
-              style={styles.discardBtn}
+              style={({ pressed }) => [styles.discardBtn, pressOpacity(pressed)]}
               accessibilityRole="button"
             >
               <Text style={[styles.discardText, { color: theme.accent }]}>
@@ -648,7 +653,7 @@ function Files({
           <Pressable
             onPress={() => void captureQueue.discard(item.requestId)}
             android_ripple={ripple(theme, true)}
-            style={styles.discardBtn}
+            style={({ pressed }) => [styles.discardBtn, pressOpacity(pressed)]}
             accessibilityRole="button"
           >
             <Text style={[styles.discardText, { color: theme.ink }]}>{workspaceWords.discard}</Text>
@@ -897,7 +902,7 @@ const AppRow = memo(function AppRow(props: {
           onPressIn={() => onPressIn(update.publicationId)}
           onPress={() => actions.review(update)}
           android_ripple={ripple(theme)}
-          style={styles.update}
+          style={({ pressed }) => [styles.update, pressOpacity(pressed)]}
           accessibilityRole="button"
           accessibilityLabel={appWords.updateThis(name)}
         >
@@ -909,7 +914,7 @@ const AppRow = memo(function AppRow(props: {
         onPressIn={() => onPressIn(app.publicationId)}
         onPress={() => actions.review(app)}
         android_ripple={ripple(theme, true)}
-        style={styles.rowMenu}
+        style={({ pressed }) => [styles.rowMenu, pressOpacity(pressed)]}
         accessibilityRole="button"
         accessibilityLabel={appWords.reviewThis(name)}
       >
@@ -956,6 +961,10 @@ const Row = memo(function Row({
   busy?: boolean;
 }) {
   const theme = useTheme();
+  const press = useRowPress({
+    onPressIn: () => onPressIn?.(row),
+    onPress: () => onPress(row),
+  });
   const listed = row.kind === "sketch" && !openable;
   const depth = row.kind === "folder" || row.kind === "page" ? row.depth : 0;
   const Icon =
@@ -1001,7 +1010,7 @@ const Row = memo(function Row({
         <Pressable
           onPress={() => onActions(row)}
           android_ripple={ripple(theme, true)}
-          style={styles.rowMenu}
+          style={({ pressed }) => [styles.rowMenu, pressOpacity(pressed)]}
           accessibilityRole="button"
           accessibilityLabel={workspaceWords.fileActions(row.name)}
         >
@@ -1024,10 +1033,9 @@ const Row = memo(function Row({
     </View>
   ) : (
     <Pressable
-      onPressIn={onPressIn ? () => onPressIn(row) : undefined}
-      onPress={() => onPress(row)}
+      {...press.handlers}
       android_ripple={ripple(theme)}
-      style={({ pressed }) => [style, pressFill(theme, pressed)]}
+      style={[style, pressFill(theme, press.pressed)]}
       accessibilityRole="button"
       accessibilityLabel={row.name}
       accessibilityState={row.kind === "folder" ? { expanded: row.open } : undefined}

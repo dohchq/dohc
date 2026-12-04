@@ -5,7 +5,7 @@ import Animated, { useAnimatedStyle, useSharedValue, withSpring } from "react-na
 import { SETTLE } from "../motion";
 import { useTheme } from "../theme";
 import { symbolFallback } from "../symbolFallback";
-import { ripple, slopTo } from "../touch";
+import { pressFill, ripple, slopTo } from "../touch";
 
 // Slack's section header, quieter than the chats under it: the name on the left, the chevron on the right.
 export const SectionHeader = memo(function SectionHeader({
@@ -30,7 +30,11 @@ export const SectionHeader = memo(function SectionHeader({
   return (
     <Pressable
       onPress={onToggle}
-      style={[styles.header, { marginTop: first ? 6 : 10 }]}
+      style={({ pressed }) => [
+        styles.header,
+        { marginTop: first ? 6 : 10 },
+        pressFill(theme, pressed),
+      ]}
       hitSlop={slopTo(36)}
       android_ripple={ripple(theme)}
       accessibilityRole="button"

@@ -4,7 +4,6 @@ import { Check, Copy, MessageSquare, Reply, SmilePlus, X } from "lucide-react-na
 import { memo, useContext, useEffect, useRef, useState, type ReactNode } from "react";
 import {
   AccessibilityInfo,
-  Platform,
   Pressable,
   ScrollView,
   StyleSheet,
@@ -44,7 +43,8 @@ import { WakeState } from "./WakeState";
 import { symbolFallback } from "../symbolFallback";
 import { useLineClamp } from "../textScale";
 import { useBackCloses } from "../backCloses";
-import { ripple, slopTo } from "../touch";
+import { pressFill, pressOpacity, ripple, slopTo } from "../touch";
+import { useRowPress } from "../useRowPress";
 
 // One message, as in Slack: an author line starts a group; follow-ups from the same author within a few minutes don't repeat it.
 // Its words are selectable, and Copy under it copies them, unless its outbox footer offers Copy message.
@@ -176,7 +176,8 @@ export const MessageRow = memo(function MessageRow({
         ) : null}
         {message.replies ? (
           <Pressable
-            style={styles.replies}
+            style={({ pressed }) => [styles.replies, pressOpacity(pressed)]}
+            android_ripple={ripple(theme)}
             hitSlop={slopTo(22)}
             accessibilityRole="button"
             onPressIn={onPrefetchReplies ? () => onPrefetchReplies(message) : undefined}
@@ -252,6 +253,7 @@ export const PostRow = memo(function PostRow({
       ? () => onOpenReplies(message)
       : undefined;
   const prefetch = open && onPrefetch ? () => onPrefetch(message) : undefined;
+  const press = useRowPress({ onPressIn: () => prefetch?.(), onPress: () => open?.() });
   const shows = (segments: readonly Segment[] | undefined) =>
     segments?.some((segment) => !("text" in segment) || segment.text.trim() !== "") === true;
   const heading = shows(message.title);
@@ -267,7 +269,7 @@ export const PostRow = memo(function PostRow({
         onPress={openReplies}
         accessibilityRole="button"
         accessibilityLabel={workspaceWords.replies(count)}
-        style={styles.replyCount}
+        style={({ pressed }) => [styles.replyCount, pressFill(theme, pressed)]}
       >
         <MessageSquare size={14} color={theme.muted} strokeWidth={2} />
         <Text style={[styles.replyCountText, { color: theme.muted }]}>{count}</Text>
@@ -278,14 +280,10 @@ export const PostRow = memo(function PostRow({
     <View style={[styles.post, { borderBottomColor: theme.line }]}>
       <Pressable
         disabled={!open}
-        onPressIn={prefetch}
-        onPress={open}
+        {...press.handlers}
         android_ripple={open ? ripple(theme) : undefined}
         accessibilityRole={open ? "button" : undefined}
-        style={({ pressed }) => [
-          styles.postHead,
-          pressed && Platform.OS === "ios" ? styles.pressed : null,
-        ]}
+        style={[styles.postHead, pressOpacity(press.pressed)]}
       >
         <View accessibilityElementsHidden importantForAccessibility="no-hide-descendants">
           <Avatar author={message.author} theme={theme} size={36} />
@@ -492,7 +490,7 @@ function ReactionChip({
       accessibilityRole="button"
       accessibilityLabel={label}
       accessibilityState={{ selected: mine, busy: pending, disabled }}
-      style={style}
+      style={({ pressed }) => [style, pressOpacity(pressed)]}
     >
       {content}
     </Pressable>
@@ -507,7 +505,12 @@ function ReplyButton({ onPress, theme }: { onPress(): void; theme: Theme }) {
       onPress={onPress}
       accessibilityRole="button"
       accessibilityLabel={chatWords.reply}
-      style={[styles.reaction, styles.tool, { borderColor: theme.reactionLine }]}
+      style={({ pressed }) => [
+        styles.reaction,
+        styles.tool,
+        { borderColor: theme.reactionLine },
+        pressFill(theme, pressed),
+      ]}
     >
       <SymbolView
         name="arrowshape.turn.up.left"
@@ -538,7 +541,12 @@ function CopyButton({ message, theme }: { message: Message; theme: Theme }) {
       }}
       accessibilityRole="button"
       accessibilityLabel={copied ? documentWords.copied : chatWords.copyText}
-      style={[styles.reaction, styles.tool, { borderColor: theme.reactionLine }]}
+      style={({ pressed }) => [
+        styles.reaction,
+        styles.tool,
+        { borderColor: theme.reactionLine },
+        pressFill(theme, pressed),
+      ]}
     >
       {copied ? (
         <SymbolView
@@ -616,7 +624,12 @@ function MessageActions({
           accessibilityRole="button"
           accessibilityLabel={chatWords.addReaction}
           accessibilityState={{ disabled, expanded: picking }}
-          style={[styles.reaction, styles.tool, { borderColor: theme.reactionLine }]}
+          style={({ pressed }) => [
+            styles.reaction,
+            styles.tool,
+            { borderColor: theme.reactionLine },
+            pressFill(theme, pressed),
+          ]}
         >
           <SymbolView
             name="face.smiling"
@@ -654,7 +667,8 @@ function MessageActions({
             onPress={close}
             accessibilityRole="button"
             accessibilityLabel={confirmWords.cancel}
-            style={styles.choice}
+            android_ripple={ripple(theme, true)}
+            style={({ pressed }) => [styles.choice, pressOpacity(pressed)]}
           >
             <SymbolView
               name="xmark"
@@ -678,10 +692,8 @@ function MessageActions({
                 disabled,
                 selected: message.reactions?.some((each) => each.emoji === emoji && each.mine),
               }}
-              style={({ pressed }) => [
-                styles.choice,
-                { backgroundColor: pressed ? theme.panel2 : "transparent" },
-              ]}
+              android_ripple={ripple(theme, true)}
+              style={({ pressed }) => [styles.choice, pressFill(theme, pressed)]}
             >
               <Text style={styles.choiceEmoji}>{emoji}</Text>
             </Pressable>
@@ -924,7 +936,6 @@ const styles = StyleSheet.create({
     minWidth: 36,
     paddingHorizontal: 4,
   },
-  pressed: { opacity: 0.6 },
   replyCountText: { fontSize: 13, fontVariant: ["tabular-nums"] },
   local: { gap: 6, marginTop: 6 },
   localText: { fontSize: 15, lineHeight: 20 },
