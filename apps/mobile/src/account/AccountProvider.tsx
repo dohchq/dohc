@@ -24,6 +24,7 @@ import {
   type WorkspaceCollections,
 } from "../collections/collectionStore";
 import { createChatWakes, type ChatWakes } from "../conversation/chatWakeState";
+import { createDraftStore, type DraftStore } from "../conversation/drafts";
 import { DamagedKept } from "../conversation/DamagedKept";
 import { useOutboxState } from "../conversation/useOutbox";
 import { createScopedEnds, type ScopedEnds } from "../pages/pageLive";
@@ -86,6 +87,8 @@ interface AccountValue {
   /** The sign-in's alerts on an iPhone, or null. */
   readonly alerts: Alerts | null;
   readonly workspaceList: WorkspaceListStore | null;
+  /** The composers' drafts, in memory; Sign out clears them. */
+  readonly drafts: DraftStore;
   chooseWorkspace(workspaceId: string): void;
   preloadWorkspace(workspaceId: string): void;
   reloadWorkspaces(): void;
@@ -134,6 +137,7 @@ export function AccountProvider({ children }: { children: ReactNode }) {
   const [cacheFile] = useState(createCacheDatabase);
   const [cache] = useState(() => createReadCache(createCacheRows(cacheFile)));
   const [outbox] = useState(() => createOutbox({ store: kept, sends: phoneWrites }));
+  const [drafts] = useState(createDraftStore);
   const openRef = useRef<ReturnType<typeof createOpenWorkspace> | null>(null);
   const [captureQueue] = useState(() =>
     createCaptureQueue({
@@ -157,7 +161,10 @@ export function AccountProvider({ children }: { children: ReactNode }) {
         clearBinaryFileCache();
         await captureQueue.holdForSignOut();
         try {
-          await outbox.signOut(leave, ending);
+          await outbox.signOut(async () => {
+            drafts.clear();
+            await leave();
+          }, ending);
         } finally {
           clearBinaryFileCache();
           captureQueue.releaseSignOut();
@@ -366,6 +373,7 @@ export function AccountProvider({ children }: { children: ReactNode }) {
       livePages,
       alerts,
       workspaceList: list,
+      drafts,
       chooseWorkspace: (workspaceId) => open?.choose(workspaceId),
       preloadWorkspace: (workspaceId) => {
         if (!signIn || workspaces.status !== "ready") return;
@@ -398,6 +406,7 @@ export function AccountProvider({ children }: { children: ReactNode }) {
       livePages,
       alerts,
       list,
+      drafts,
       open,
       signIn,
       cache,

@@ -112,8 +112,8 @@ export function outboxProblem(
 // Notice's row, it sits where it's placed, without the bar.
 //
 // `initialText` is a draft kept elsewhere, as a Notice's answer keeps its text above its recycled row: the field shows
-// it once, only while it's still empty and unedited, and reports it as an edit. `onText` follows the field's text, and
-// `onCleared` says the field cleared the text the outbox kept.
+// it once, only while it's still empty and unedited, and reports it as an edit. `onText` follows the field's text on
+// each edit, when its revision moves on, and `onCleared` says the field cleared the text the outbox kept.
 //
 // The composer follows the field's latest report of its selection and composition too. While an input method is
 // composing, Send stays off, since the word being composed isn't text yet. A range replacement goes to the field as
@@ -188,6 +188,7 @@ export function Composer({
   // sequence of the last report taken, read as each report arrives, so a stale one is dropped whole (`acceptsReport`).
   const [field, setField] = useState<FieldSnapshot | null>(null);
   const accepted = useRef(0);
+  const edited = useRef(0);
   const [replacing, setReplacing] = useState<Replacing>(NO_REPLACING);
   const [submitting, setSubmitting] = useState(false);
   // Why the outbox kept nothing: Try again submits the same text, and a reply whose message wasn't sent can't wait, so
@@ -364,7 +365,8 @@ export function Composer({
               setField(snapshotOf(change));
               if (change.refused !== 0) setRefused(change.refused);
               setDraft((current) => fieldChanged(current, change, clear.request, clear.sent));
-              onText?.(change.text);
+              if (change.revision > edited.current) onText?.(change.text);
+              edited.current = Math.max(edited.current, change.revision);
               if (clearedBy(change, clear.request)) onCleared?.();
             }}
             onContentHeight={(event) => setHeight(event.nativeEvent.height)}

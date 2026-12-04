@@ -80,6 +80,7 @@ import { MessageRow, PostRow } from "./MessageRow";
 import { JumpToLatest } from "./JumpToLatest";
 import { useChatFiles, type ChatFiles } from "./useChatFiles";
 import { ComposerBar, RevealAboveComposer, useRevealAboveComposer } from "./revealAboveComposer";
+import { createDraftLanes } from "./drafts";
 import { createPollDraftStore, PollDrafts } from "./pollDrafts";
 import { heldPause, laneRows, streamRows, threadRows } from "./outboxMessages";
 import { LaneComposers, LaneSwitch, type Lane } from "./LaneSwitch";
@@ -432,6 +433,18 @@ function useFileFolder(group: { readonly fileFolder?: string } | null | undefine
   return canWriteFiles(data, current) && group?.fileFolder !== undefined ? group.fileFolder : null;
 }
 
+function useDraftLanes(target: string) {
+  const signIn = useSignIn();
+  const { data, drafts } = useAccount();
+  const [lanes] = useState(() =>
+    createDraftLanes(drafts, (lane) =>
+      JSON.stringify([signIn.origin, signIn.userId, data?.workspaceId, target, lane]),
+    ),
+  );
+  useEffect(() => lanes.leave, [lanes]);
+  return lanes;
+}
+
 function OwnerWritableStream({ groupId, name }: { groupId: string; name: string }) {
   const lanesView = useMemo(() => views.lanes(groupId), [groupId]);
   const { state: lanesState, retry: retryLanes } = useView(lanesView);
@@ -505,6 +518,10 @@ function WritableStream({
   const [replyTo, setReplyTo] = useState<StreamReply | null>(null);
   const [lane, setLane] = useState<Lane>("posts");
   const shownLane = switched ? lane : null;
+  const drafts = useDraftLanes(groupId);
+  const draftLane =
+    shownLane ?? (lanes && lanes.post !== lanes.send ? (lanes.post ? "posts" : "chat") : null);
+  useEffect(() => drafts.choose(replyTo ? draftLane : null), [drafts, replyTo, draftLane]);
   const chooseLane = useCallback((next: Lane) => {
     setLane(next);
     setReplyTo(null);
@@ -640,6 +657,7 @@ function WritableStream({
       own: Lanes,
       ownFiles: ChatFiles | null,
       shown: boolean,
+      draft: string | null,
       onLayoutHeight: (height: number) => void,
       title: string,
       mentions: readonly PhoneMentionCandidate[] | null,
@@ -652,14 +670,13 @@ function WritableStream({
           problem={problem}
           replies={shown && replyTo !== null}
           replyTo={shown ? (replyTo?.to ?? null) : null}
-          onCancelReply={cancelReply}
-          onSubmit={submit}
+          {...drafts.composer(draft, shown && replyTo !== null, submit, cancelReply)}
           onLayoutHeight={onLayoutHeight}
           mentions={mentions}
           files={ownFiles}
         />
       ) : null,
-    [blocked, problem, replyTo, cancelReply, submit],
+    [blocked, problem, replyTo, cancelReply, submit, drafts],
   );
   const composer = useMemo(
     () =>
@@ -678,6 +695,7 @@ function WritableStream({
                     { post: which === "posts" && lanes.post, send: which === "chat" && lanes.send },
                     which === "posts" ? files : chatFiles,
                     which === shownLane,
+                    which,
                     height,
                     title,
                     mentions,
@@ -685,14 +703,14 @@ function WritableStream({
                 }
               />
             ) : (
-              composerFor(lanes, files, true, onLayoutHeight, title, mentions)
+              composerFor(lanes, files, true, draftLane, onLayoutHeight, title, mentions)
             )
         : lanesRetry
           ? (onLayoutHeight: (height: number) => void) => (
               <ComposerProblem problem={lanesRetry} onLayoutHeight={onLayoutHeight} />
             )
           : null,
-    [lanes, shownLane, composerFor, files, chatFiles, lanesRetry],
+    [lanes, shownLane, draftLane, composerFor, files, chatFiles, lanesRetry],
   );
   const streamWrites = useMemo<ScreenWrites>(
     () => ({
@@ -769,6 +787,9 @@ function WritableThread({
   // The message a reply goes under, or the question it answers, never both.
   const [chosen, setChosen] = useState<string | null>(joined || answerId === null ? replyId : null);
   const [answering, setAnswering] = useState<string | null>(joined ? null : answerId);
+  const drafts = useDraftLanes(threadId);
+  const picked = chosen !== null || answering !== null;
+  useEffect(() => drafts.choose(picked ? "reply" : null), [drafts, picked]);
   // Only a message the read shows is named and replied under: one it doesn't is never guessed at. A chosen message the
   // read doesn't show, as one that went before the thread opened from a Notice, keeps the reply context with Send off
   // until the person cancels Reply or chooses another, so its text never goes to the thread's top.
@@ -909,16 +930,14 @@ function WritableThread({
           replies
           replyTo={question?.to ?? parent}
           closed={question?.target.kind === "closed" ? chatWords.answerClosed : null}
-          onCancelReply={cancelReply}
-          onSubmit={submit}
+          {...drafts.composer("reply", picked, submit, cancelReply)}
           onLayoutHeight={onLayoutHeight}
           mentions={mentions}
           files={files}
         />
       ),
-    [blocked, problem, question, replyTarget, parent, cancelReply, submit, files],
+    [blocked, problem, question, replyTarget, parent, cancelReply, submit, files, drafts, picked],
   );
-  const lanesKnown = chosen === null && answering === null && group !== null;
   const threadWrites = useMemo<ScreenWrites>(
     () => ({
       local,
@@ -926,10 +945,10 @@ function WritableThread({
       actions,
       reply,
       composer,
-      lanesKnown,
+      lanesKnown: !picked && group !== null,
       writable,
     }),
-    [local, joined, message, react, answers, actions, reply, composer, lanesKnown, writable],
+    [local, joined, message, react, answers, actions, reply, composer, picked, group, writable],
   );
   return <Thread threadId={threadId} messageId={messageId} writes={threadWrites} />;
 }
