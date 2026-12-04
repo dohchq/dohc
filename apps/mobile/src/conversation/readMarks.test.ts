@@ -5,7 +5,7 @@ import {
   markShownLanes,
   markShownPosts,
   shownMessages,
-  showsAllUnread,
+  showsEveryMessage,
 } from "./readMarks";
 
 const message = (id: string, threadId: string, createdAtMs: number): ChatMessage => ({
@@ -225,23 +225,24 @@ describe("a Group that takes posts and chat", () => {
 });
 
 describe("a stream's chat lane", () => {
-  const stream = (read: number | null, ...times: number[]): GroupStream => ({
+  const stream = (...messages: [threadId: string, at: number][]): GroupStream => ({
     kind: "stream",
     name: "Trip",
     groupKind: "group",
-    items: times.map((at) => ({
+    items: messages.map(([threadId, at]) => ({
       lane: "chat",
-      message: message(`m-${at}`, "chat", at),
+      message: message(`m-${at}`, threadId, at),
       replyCount: 0,
       lastReplyAtMs: null,
     })),
-    readPosition: read === null ? null : { createdAtMs: read, lane: "chat", id: `m-${read}` },
+    readPosition: null,
   });
 
-  it("clears only when it shows every unread message, so a reply it leaves out stays counted", () => {
-    expect(showsAllUnread(stream(1, 1, 2), { chat: 1 })).toBe(true);
-    expect(showsAllUnread(stream(1, 1, 2), { chat: 2 })).toBe(false);
-    expect(showsAllUnread(stream(null, 1, 2), { chat: 2 })).toBe(true);
-    expect(showsAllUnread(stream(null), {})).toBe(false);
+  it("clears only when it shows every message of each chat thread, so a reply it leaves out stays counted", () => {
+    expect(showsEveryMessage(stream(["chat", 1], ["chat", 2]), { chat: 2 })).toBe(true);
+    expect(showsEveryMessage(stream(["chat", 1], ["chat", 2]), { chat: 3 })).toBe(false);
+    expect(showsEveryMessage(stream(["a", 1], ["b", 2]), { a: 1, b: 2 })).toBe(false);
+    expect(showsEveryMessage(stream(["a", 1], ["b", 2]), { a: 1 })).toBe(true);
+    expect(showsEveryMessage(stream(), {})).toBe(false);
   });
 });

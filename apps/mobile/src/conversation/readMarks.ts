@@ -73,16 +73,17 @@ export function markShownLanes(
 }
 
 /**
- * Whether a stream shows every unread message of its chat lane: its unread count is the chat items after the read
- * position, so none is a reply the stream leaves out.
+ * Whether a stream shows every message of each chat thread in it: none has a reply the stream leaves out, so a mark on
+ * its newest message reads all of them.
  */
-export function showsAllUnread(
+export function showsEveryMessage(
   stream: GroupStream,
-  unreadByThread: Readonly<Record<string, number>>,
+  messagesByThread: Readonly<Record<string, number>>,
 ): boolean {
-  const after = stream.readPosition?.createdAtMs ?? -1;
-  const chat = stream.items.filter((item) => item.lane === "chat");
-  const threadId = chat.at(-1)?.message.threadId;
-  const unread = chat.filter((item) => item.message.createdAtMs > after).length;
-  return threadId !== undefined && unread === (unreadByThread[threadId] ?? 0);
+  const shown = new Map<string, number>();
+  for (const { lane, message } of stream.items)
+    if (lane === "chat") shown.set(message.threadId, (shown.get(message.threadId) ?? 0) + 1);
+  return (
+    shown.size > 0 && [...shown].every(([id, count]) => (messagesByThread[id] ?? count) === count)
+  );
 }
