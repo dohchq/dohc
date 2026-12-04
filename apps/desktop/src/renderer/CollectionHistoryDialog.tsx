@@ -13,7 +13,7 @@ import {
   type HistoryRevisionControls,
 } from "./CollectionHistoryRevisionDetails";
 import { Overlay } from "./Overlay";
-import { SecondaryButton } from "./ui/controls";
+import { RetryRow, SecondaryButton } from "./ui/controls";
 import { PendingState } from "./ui/PendingState";
 import type { TransactionalInvoke } from "./TransactionalCollectionPage";
 
@@ -37,7 +37,8 @@ export function CollectionHistoryDialog(props: CollectionHistoryDialogProps) {
 }
 function History(props: CollectionHistoryDialogProps) {
   const [page, setPage] = useState<DatasetHistoryPage | null>(null),
-    [busy, setBusy] = useState(false);
+    [busy, setBusy] = useState(false),
+    [failed, setFailed] = useState<{ before?: number } | null>(null);
   const alive = useRef(true),
     request = useRef<AbortController | null>(null),
     shown = useRef<number | undefined>(undefined);
@@ -77,14 +78,10 @@ function History(props: CollectionHistoryDialogProps) {
       if (alive.current && !controller.signal.aborted) {
         shown.current = beforeRevision;
         setPage(result);
+        setFailed(null);
       }
-    } catch (error) {
-      if (alive.current && !controller.signal.aborted) {
-        setPage(null);
-        props.onError("dohc could not load Collection history.", error, () => {
-          void load(beforeRevision);
-        });
-      }
+    } catch {
+      if (alive.current && !controller.signal.aborted) setFailed({ before: beforeRevision });
     } finally {
       if (alive.current && !controller.signal.aborted) setBusy(false);
     }
@@ -113,7 +110,7 @@ function History(props: CollectionHistoryDialogProps) {
       <div className="flex items-center justify-between gap-3">
         <h2 className="m-0 flex min-w-0 items-center gap-2 text-base font-semibold">
           <HistoryIcon size={16} strokeWidth={1.9} aria-hidden />
-          <span className="truncate">History · {props.name}</span>
+          <span className="truncate">History of {props.name}</span>
         </h2>
         <SecondaryButton onClick={props.onClose}>Close</SecondaryButton>
       </div>
@@ -141,6 +138,11 @@ function History(props: CollectionHistoryDialogProps) {
         ) : (
           <PendingState label="Loading history…" />
         ))}
+      {failed && !busy && (
+        <RetryRow testId="collection-history-failed" onRetry={() => void load(failed.before)}>
+          dohc could not load Collection history.
+        </RetryRow>
+      )}
       {page && !page.entries.length && (
         <p className="m-0 text-[13px] text-muted">
           No saved actions on this page. Refresh to check for changes.

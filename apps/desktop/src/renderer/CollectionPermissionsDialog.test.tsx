@@ -1,11 +1,15 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import type { ReactElement } from "react";
+import { cleanup, fireEvent, render as show, screen, waitFor } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import type { DatasetDescription } from "@dohc/security-contract/dataset";
 import { CollectionPermissionsDialog } from "./CollectionPermissionsDialog";
 import { ShellErrorReporter } from "./shell/useShellError";
+import { WorkspaceSessionProvider } from "./workspace/workspaceSession";
 const api = vi.hoisted(() => ({ dataset: vi.fn(), listRelayShares: vi.fn() }));
 vi.mock("./bridge", () => ({ bridge: () => api }));
+const render = (ui: ReactElement) =>
+  show(<WorkspaceSessionProvider workspaceId="w">{ui}</WorkspaceSessionProvider>);
 const id = (value: number) => `00000000-0000-4000-8000-${String(value).padStart(12, "0")}`;
 const dataset: DatasetDescription = {
   datasetId: id(1),
@@ -178,6 +182,52 @@ it("says in place that the access wasn't saved, keeps the choices and focus, fil
   expect(screen.queryByText(/Access wasn't saved/)).toBeNull();
   await waitFor(() =>
     expect((screen.getByLabelText("Collection access person") as HTMLSelectElement).value).toBe(""),
+  );
+  expect(onError).not.toHaveBeenCalled();
+});
+
+it("keeps access open when the people list cannot load, and Try again reads only that list", async () => {
+  api.dataset.mockImplementation(async (input) =>
+    input.action === "permissions"
+      ? { kind: "permissions", permissions: [], nextCursor: null }
+      : { kind: "grant-updated" },
+  );
+  api.listRelayShares.mockRejectedValueOnce(Error("Offline")).mockResolvedValue({
+    granted: [friend],
+  });
+  const onError = vi.fn();
+  render(
+    <CollectionPermissionsDialog
+      datasetPath="data/dataset.json"
+      workspaceId="w"
+      dataset={dataset}
+      onClose={vi.fn()}
+      onError={onError}
+    />,
+  );
+  const failed = await screen.findByTestId("collection-access-people-failed");
+  expect(failed.textContent).toContain("dohc could not load the people you share with.");
+  expect(screen.queryByText(/Share a workspace file or folder/)).toBeNull();
+  expect(screen.getByText("No person or app has its own access.")).toBeTruthy();
+  fireEvent.click(screen.getByRole("checkbox", { name: /Read orders/ }));
+  expect((screen.getByRole("button", { name: "Save access" }) as HTMLButtonElement).disabled).toBe(
+    true,
+  );
+  fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+  await screen.findByRole("option", { name: /friend@example.test/ });
+  expect(screen.queryByTestId("collection-access-people-failed")).toBeNull();
+  expect(api.dataset).toHaveBeenCalledTimes(1);
+  expect((screen.getByRole("checkbox", { name: /Read orders/ }) as HTMLInputElement).checked).toBe(
+    true,
+  );
+  fireEvent.change(screen.getByLabelText("Collection access person"), {
+    target: { value: "grant" },
+  });
+  fireEvent.click(screen.getByRole("button", { name: "Save access" }));
+  await waitFor(() =>
+    expect(api.dataset).toHaveBeenCalledWith(
+      expect.objectContaining({ action: "setGrant", grantId: "grant" }),
+    ),
   );
   expect(onError).not.toHaveBeenCalled();
 });

@@ -1,7 +1,6 @@
 import { useContext, useEffect, useRef, useState } from "react";
 import type { DatasetDescription } from "@dohc/security-contract/dataset";
 import type { DatasetBoundApp, DatasetPermissionsPage, DatasetPlace } from "@dohc/cli/dataset";
-import type { RelayShareGrantedRow } from "../ipc/bridgeContract";
 import {
   namingCollectionMove,
   readError,
@@ -12,9 +11,11 @@ import { bridge } from "./bridge";
 import { BOUND_APP_SCOPE_LABEL, boundAppStatusLabel } from "./CollectionMigrationReviewDialog";
 import { Overlay } from "./Overlay";
 import { inputClass } from "./collections/FieldForm";
-import { PrimaryButton, SecondaryButton } from "./ui/controls";
+import { PrimaryButton, RetryRow, SecondaryButton } from "./ui/controls";
 import { PendingState } from "./ui/PendingState";
 import { ShellErrorReporter, type ReportShellFailure } from "./shell/useShellError";
+import { useWorkspaceQuery } from "./workspace/useWorkspaceQuery";
+import { useWorkspaceSession } from "./workspace/workspaceSession";
 
 interface Props {
   workspaceId: string;
@@ -141,8 +142,16 @@ function Permissions({
   const [place, setPlace] = useState<DatasetPlace | null>(null);
   const [boundApps, setBoundApps] = useState<DatasetBoundApp[]>([]);
   const [boundAppsIncomplete, setBoundAppsIncomplete] = useState(false);
-  const [recipients, setRecipients] = useState<RelayShareGrantedRow[]>([]);
+  const people = useWorkspaceQuery(useWorkspaceSession(), {
+    key: workspaceId,
+    load: () => bridge().listRelayShares(),
+  });
+  const recipients =
+    people.value?.granted.filter(
+      (row) => row.workspaceId === workspaceId && row.revokedAtMs === null && row.recipientUserId,
+    ) ?? [];
   const [grantId, setGrantId] = useState("");
+  const recipient = recipients.find((row) => row.grantId === grantId);
   const [selected, setSelected] = useState<string[]>([]);
   const [rules, setRules] = useState<Rules | null>(null);
   const [saved, setSaved] = useState<Levels | null>(null);
@@ -160,15 +169,12 @@ function Permissions({
     const token = ++request.current;
     setBusy(true);
     try {
-      const [permissions, shares] = await Promise.all([
-        bridge().dataset({
-          ...target,
-          action: "permissions",
-          ...(after ? { after } : {}),
-          limit: 50,
-        }),
-        bridge().listRelayShares(),
-      ]);
+      const permissions = await bridge().dataset({
+        ...target,
+        action: "permissions",
+        ...(after ? { after } : {}),
+        limit: 50,
+      });
       if (!alive.current || token !== request.current) return;
       if (permissions.kind !== "permissions") throw Error("dohc could not read Collection access.");
       setPage({ permissions: permissions.permissions, nextCursor: permissions.nextCursor });
@@ -184,12 +190,6 @@ function Permissions({
         setBoundApps(permissions.boundApps ?? []);
         setBoundAppsIncomplete(Boolean(permissions.boundAppsIncomplete));
       }
-      setRecipients(
-        shares.granted.filter(
-          (row) =>
-            row.workspaceId === workspaceId && row.revokedAtMs === null && row.recipientUserId,
-        ),
-      );
     } catch (cause) {
       if (alive.current && token === request.current)
         onError("dohc could not load Collection access.", cause, () => {
@@ -208,8 +208,7 @@ function Permissions({
     };
   }, []);
   async function change(principalKey?: string, defaults?: Levels) {
-    if (!alive.current || locked.current) return;
-    const recipient = recipients.find((row) => row.grantId === grantId);
+    if (!alive.current || locked.current || (!principalKey && !defaults && !recipient)) return;
     const asked: Change = principalKey
       ? { principalKey }
       : defaults && rules
@@ -387,7 +386,11 @@ function Permissions({
               ))}
             </select>
           </label>
-          {!recipients.length && !busy ? (
+          {people.error !== null ? (
+            <RetryRow testId="collection-access-people-failed" onRetry={() => void people.retry()}>
+              dohc could not load the people you share with.
+            </RetryRow>
+          ) : people.value && !recipients.length ? (
             <p className="m-0 text-[12px] text-muted">
               Share a workspace file or folder with a person first. They must accept the invitation.
             </p>
@@ -437,7 +440,7 @@ function Permissions({
             </p>
             <PrimaryButton
               type="submit"
-              disabled={!grantId || !selected.length}
+              disabled={!recipient || !selected.length}
               aria-disabled={busy || undefined}
               className="aria-disabled:cursor-wait aria-disabled:opacity-50"
             >
@@ -532,7 +535,10 @@ function Permissions({
             })
           )}
           <div className="flex gap-2">
-            <SecondaryButton disabled={busy} onClick={() => void load()}>
+            <SecondaryButton
+              disabled={busy}
+              onClick={() => void Promise.all([load(), people.retry()])}
+            >
               Refresh
             </SecondaryButton>
             {page?.nextCursor ? (

@@ -132,6 +132,50 @@ it("keeps its frame when the Collection can't be read, and offers Try again ther
   await screen.findByTestId("lane-change-card");
 });
 
+it("stays in the chat with Try again when its change file is there but can't be read", async () => {
+  ask(place);
+  const read = place.api.readWorkspaceText;
+  const refuse = vi
+    .spyOn(place.api, "readWorkspaceText")
+    .mockRejectedValueOnce(new Error("The file is locked."));
+  card();
+  const unread = await screen.findByTestId("lane-change-unread");
+  expect(unread.textContent).toContain("dohc could not read this change.");
+  refuse.mockImplementation(read);
+  fireEvent.click(within(unread).getByRole("button", { name: "Try again" }));
+  await screen.findByTestId("lane-change-card");
+  expect(screen.queryByTestId("lane-change-unread")).toBeNull();
+});
+
+it("draws nothing when its change file is gone", async () => {
+  ask(place);
+  delete place.files[proposalPath];
+  card();
+  await waitFor(() => expect(place.reads).toContain(proposalPath));
+  await act(async () => {});
+  expect(screen.queryByTestId("lane-change-unread")).toBeNull();
+  expect(screen.queryByTestId("lane-change-loading")).toBeNull();
+});
+
+it("keeps a shown change's heading but withholds Apply when its file can no longer be read", async () => {
+  ask(place);
+  const first = card();
+  await screen.findByTestId("lane-change-apply");
+  first.unmount();
+  const read = place.api.readWorkspaceText;
+  const refuse = vi
+    .spyOn(place.api, "readWorkspaceText")
+    .mockRejectedValueOnce(new Error("The file is locked."));
+  card();
+  const failed = await screen.findByTestId("lane-change-load-failed");
+  expect(failed.textContent).toContain("dohc could not read this change.");
+  expect(screen.getByTestId("lane-change-loading").textContent).toContain("Change to Volunteers");
+  expect(screen.queryByTestId("lane-change-apply")).toBeNull();
+  refuse.mockImplementation(read);
+  fireEvent.click(within(failed).getByRole("button", { name: "Try again" }));
+  await screen.findByTestId("lane-change-apply");
+});
+
 it("draws in full at once when the chat list shows it again", async () => {
   ask(place);
   const first = card();

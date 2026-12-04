@@ -249,8 +249,8 @@ describe("DatabaseStudioView", () => {
     await screen.findByTestId("db-cell-category-txn_001");
 
     const [wallet, notes] = screen.getAllByTestId("db-table-tab");
-    expect(wallet!.textContent).toBe("wallet3 rows · 3 columns");
-    expect(notes!.textContent).toBe("notes1+ rows · 2 columns");
+    expect(wallet!.textContent).toBe("wallet3 rows, 3 columns");
+    expect(notes!.textContent).toBe("notes1+ rows, 2 columns");
     expect(screen.queryByTestId("db-preview-bound")).toBeNull();
     await user.click(notes!);
     expect(screen.getByTestId("db-preview-bound").textContent).toBe("Showing the first 1 row.");

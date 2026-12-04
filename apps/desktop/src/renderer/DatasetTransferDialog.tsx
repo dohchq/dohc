@@ -153,7 +153,7 @@ function ScopedTransfer(props: DatasetCsvTransferDialogProps) {
 
   return (
     <Overlay
-      onClose={busy ? undefined : props.onClose}
+      onClose={props.onClose}
       panelProps={{
         role: "dialog",
         "aria-modal": true,
@@ -164,9 +164,7 @@ function ScopedTransfer(props: DatasetCsvTransferDialogProps) {
     >
       <div className="flex items-center justify-between gap-3">
         <h2 className="m-0 text-base font-semibold">Import or export Collection</h2>
-        <SecondaryButton disabled={busy} onClick={props.onClose}>
-          Close
-        </SecondaryButton>
+        <SecondaryButton onClick={props.onClose}>Close</SecondaryButton>
       </div>
       <SecondaryButton
         disabled={busy}

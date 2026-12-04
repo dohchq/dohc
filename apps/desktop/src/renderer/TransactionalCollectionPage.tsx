@@ -2657,8 +2657,8 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
         footer={
           offline
             ? props.copy?.updateFailed
-              ? "Copy on this device · Read-only"
-              : "Offline copy · Read-only"
+              ? "Copy on this device, read-only"
+              : "Offline copy, read-only"
             : editableIds.length === 0 && recordActions.length === 0
               ? "No edit action is available for this record."
               : undefined
@@ -2747,15 +2747,15 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
             {props.copy ? (
               <span role="status" className="truncate text-[12px] text-muted">
                 {savedPages
-                  ? "Offline · Saved pages only"
+                  ? "Offline, saved pages only. Saved"
                   : props.copy.signedOut
-                    ? "Offline copy · Read-only until you connect your server"
+                    ? "Offline copy, read-only until you connect your server. Saved"
                     : props.copy.updateFailed
-                      ? "Copy on this device · Read-only until dohc can update it"
+                      ? "Copy on this device, read-only until dohc can update it. Saved"
                       : props.copy.offline
-                        ? `Offline copy · Read-only${props.copy.host ? ` until ${props.copy.host} is reachable` : ""}`
-                        : `${props.copy.host ? `On ${props.copy.host} · ` : ""}Saved on this device`}{" "}
-                · {new Date(props.copy.savedAtMs).toLocaleString()}
+                        ? `Offline copy, read-only${props.copy.host ? ` until ${props.copy.host} is reachable` : ""}. Saved`
+                        : `${props.copy.host ? `From ${props.copy.host}, saved` : "Saved"} on this device`}{" "}
+                {new Date(props.copy.savedAtMs).toLocaleString()}
               </span>
             ) : null}
           </span>

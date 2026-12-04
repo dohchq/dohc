@@ -388,14 +388,53 @@ describe("CollectionHistoryDialog", () => {
       }),
     );
     expect(screen.queryByText("99")).toBeNull();
-    await waitFor(() => expect(onError).toHaveBeenCalledOnce());
+    const failed = await screen.findByTestId("collection-history-failed");
+    expect(failed.textContent).toContain("dohc could not load Collection history.");
+    expect(onError).not.toHaveBeenCalled();
     onLoad.mockResolvedValueOnce({
       datasetId,
       headRevision: 0,
       entries: [],
       nextBeforeRevision: null,
     });
-    await act(async () => onError.mock.calls[0]![2]());
+    fireEvent.click(screen.getByRole("button", { name: "Try again" }));
     expect(onLoad.mock.calls.at(-1)![0].workspaceId).toBe("b");
+    await waitFor(() => expect(screen.queryByTestId("collection-history-failed")).toBeNull());
+  });
+
+  it("keeps the shown actions when older actions cannot load, and retries that page", async () => {
+    const onLoad = vi
+      .fn<CollectionHistoryDialogProps["onLoad"]>()
+      .mockResolvedValueOnce({
+        datasetId,
+        headRevision: 9,
+        entries: [entry(9)],
+        nextBeforeRevision: 9,
+      })
+      .mockRejectedValueOnce(new Error("Offline"));
+    render(
+      <CollectionHistoryDialog
+        workspaceId="a"
+        datasetId={datasetId}
+        name="Fundraiser"
+        onLoad={onLoad}
+        onClose={vi.fn()}
+        onError={vi.fn()}
+      />,
+    );
+    expect(screen.getByRole("heading").textContent).toBe("History of Fundraiser");
+    await screen.findByText("9");
+    fireEvent.click(screen.getByRole("button", { name: "Older actions" }));
+    await screen.findByTestId("collection-history-failed");
+    expect(screen.getByText("9")).toBeTruthy();
+    onLoad.mockResolvedValueOnce({
+      datasetId,
+      headRevision: 9,
+      entries: [entry(8)],
+      nextBeforeRevision: null,
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+    expect(onLoad.mock.calls.at(-1)![0].beforeRevision).toBe(9);
+    await screen.findByText("8");
   });
 });

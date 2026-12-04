@@ -1,4 +1,4 @@
-import { CircleAlert } from "lucide-react";
+import { CircleAlert, Clock } from "lucide-react";
 import { useMemo } from "react";
 import type { HeldChange } from "@dohc/workspace-contracts/held-changes";
 import { bridge } from "./bridge";
@@ -123,8 +123,8 @@ export function HeldChangeCard(props: {
         ) : null}
         {/* Sync can finish while the review is open, so this one retries. */}
         {unavailable === "waitingForSync" ? (
-          <ReadFailed testId="held-change-waiting" onRetry={props.onRetry}>
-            dohc could not preview this change while edits wait to sync.
+          <ReadFailed testId="held-change-waiting" waiting onRetry={props.onRetry}>
+            Waiting for edits to sync.
           </ReadFailed>
         ) : null}
         {unavailable === "unsupported" ? (
@@ -155,14 +155,25 @@ export function HeldChangeCard(props: {
   );
 }
 
-function ReadFailed(props: { testId: string; onRetry: () => void; children: string }) {
+function ReadFailed(props: {
+  testId: string;
+  onRetry: () => void;
+  waiting?: boolean;
+  children: string;
+}) {
+  const Icon = props.waiting ? Clock : CircleAlert;
   return (
     <div
-      role="alert"
+      role={props.waiting ? "status" : "alert"}
       data-testid={props.testId}
       className="flex items-start gap-2 text-[12px] text-ink"
     >
-      <CircleAlert size={14} strokeWidth={1.9} aria-hidden className="mt-px shrink-0 text-danger" />
+      <Icon
+        size={14}
+        strokeWidth={1.9}
+        aria-hidden
+        className={`mt-px shrink-0 ${props.waiting ? "text-muted" : "text-danger"}`}
+      />
       <span className="min-w-0">{props.children}</span>
       <SecondaryButton size="row" className="ml-auto shrink-0" onClick={props.onRetry}>
         Try again

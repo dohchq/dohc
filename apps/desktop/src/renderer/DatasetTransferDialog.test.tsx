@@ -83,7 +83,7 @@ describe("DatasetTransferDialog", () => {
     fireEvent.click(screen.getByRole("button", { name: "Choose table" }));
     await screen.findByLabelText("SQLite table");
     fireEvent.click(screen.getByRole("button", { name: "Preview table" }));
-    await screen.findByText("2 rows · 0 rows with input errors");
+    await screen.findByText("2 rows");
     expect(baseProps.invoke).not.toHaveBeenCalled();
     expect(window.dohcDesktop.readWorkspaceDatabasePage).toHaveBeenCalledWith({
       workspaceId: "workspace-a",

@@ -12,11 +12,21 @@ import {
   runCsvImport,
   suggestCsvMapping,
   type CsvImportPlan,
+  type CsvImportRow,
   type CsvInvoke,
+  type CsvOutcome,
   type CsvPreview,
+  type CsvPreviewRow,
   type CsvTable,
 } from "./datasetCsv";
 
+const OUTCOMES: Record<CsvOutcome, [row: string, count: string]> = {
+  accepted: ["Saved", "saved"],
+  refused: ["Refused", "refused"],
+  uncertain: ["Unconfirmed", "unconfirmed"],
+  pending: ["Not sent", "not sent"],
+  invalid: ["Not sent", "with input errors"],
+};
 export interface DatasetCsvTransferDialogProps {
   workspaceId: string;
   dataset: TransactionalDatasetDescription;
@@ -73,6 +83,7 @@ function ScopedTransfer(props: DatasetCsvTransferDialogProps) {
     [raw, setRaw] = useState(false);
   const [exported, setExported] = useState<number | null>(null);
   const [savedPath, setSavedPath] = useState<string | null>(null);
+  const [stop, setStop] = useState<{ controller: AbortController; asked: boolean } | null>(null);
   const importPlan = useRef<CsvImportPlan | null>(null);
   const report = useRef<string | null>(null);
   const alive = useRef(true),
@@ -106,13 +117,20 @@ function ScopedTransfer(props: DatasetCsvTransferDialogProps) {
     }
   }, [csv, create, table, mapping]);
   const rows = plan?.rows ?? preview.value?.rows ?? [];
+  const problem = (row: CsvPreviewRow | CsvImportRow) =>
+    row.errors.length > 0 ||
+    ("outcome" in row && (row.outcome === "refused" || row.outcome === "uncertain"));
+  const shown: Array<CsvPreviewRow | CsvImportRow> = [...rows]
+    .sort((a, b) => Number(problem(b)) - Number(problem(a)))
+    .slice(0, 100);
+  const inputErrors = rows.filter((row) => row.errors.length).length;
   const counts = plan
-    ? Object.fromEntries(
-        ["accepted", "refused", "uncertain", "pending", "invalid"].map((state) => [
-          state,
-          plan.rows.filter((row) => row.outcome === state).length,
-        ]),
-      )
+    ? Object.entries(OUTCOMES)
+        .flatMap(([state, [, words]]) => {
+          const count = plan.rows.filter((row) => row.outcome === state).length;
+          return count ? [`${count} ${words}`] : [];
+        })
+        .join(", ")
     : null;
   const baseName =
     (table?.name ?? "Collection").replace(/[<>:"/\\|?*\u0000-\u001f]/g, "_").slice(0, 100) ||
@@ -180,11 +198,20 @@ function ScopedTransfer(props: DatasetCsvTransferDialogProps) {
       setPlan(captured);
     }
     importPlan.current = captured;
-    const result = await runCsvImport(captured, props.invoke, signal, (checkpoint) => {
-      if (alive.current && !signal.aborted) {
-        importPlan.current = checkpoint;
-        setPlan(checkpoint);
-      }
+    const halt = new AbortController();
+    setStop({ controller: halt, asked: false });
+    const result = await runCsvImport(
+      captured,
+      (request) => props.invoke(request, signal),
+      AbortSignal.any([signal, halt.signal]),
+      (checkpoint) => {
+        if (alive.current && !signal.aborted) {
+          importPlan.current = checkpoint;
+          setPlan(checkpoint);
+        }
+      },
+    ).finally(() => {
+      if (alive.current) setStop(null);
     });
     if (!alive.current || signal.aborted) return;
     importPlan.current = result;
@@ -226,8 +253,15 @@ function ScopedTransfer(props: DatasetCsvTransferDialogProps) {
         <h2 className="m-0 text-base font-semibold">
           Import or export {table?.name ?? "Collection"}
         </h2>
-        <SecondaryButton disabled={busy} onClick={props.onClose}>
-          Close
+        <SecondaryButton
+          disabled={stop ? stop.asked : busy}
+          onClick={() => {
+            if (!stop) return props.onClose();
+            stop.controller.abort();
+            setStop({ ...stop, asked: true });
+          }}
+        >
+          {stop ? (stop.asked ? "Stopping…" : "Stop") : "Close"}
         </SecondaryButton>
       </div>
       {!props.initialSource && (
@@ -353,7 +387,7 @@ function ScopedTransfer(props: DatasetCsvTransferDialogProps) {
                           .filter((field) => create?.fieldIds.includes(field.fieldId))
                           .map((field) => (
                             <option key={field.fieldId} value={field.fieldId}>
-                              {field.name} · {field.type}
+                              {field.name} ({field.type})
                             </option>
                           ))}
                       </select>
@@ -369,10 +403,8 @@ function ScopedTransfer(props: DatasetCsvTransferDialogProps) {
               {rows.length > 0 && (
                 <>
                   <p className="m-0 text-[12px] text-muted">
-                    {rows.length} {rows.length === 1 ? "row" : "rows"} ·{" "}
-                    {rows.filter((row) => row.errors.length).length}{" "}
-                    {rows.filter((row) => row.errors.length).length === 1 ? "row" : "rows"} with
-                    input errors
+                    {rows.length} {rows.length === 1 ? "row" : "rows"}
+                    {inputErrors ? `, ${inputErrors} with input errors` : ""}
                   </p>
                   <div className="max-h-56 overflow-auto rounded-lg border border-line">
                     <table className="w-full border-collapse text-left text-[12px]">
@@ -384,7 +416,7 @@ function ScopedTransfer(props: DatasetCsvTransferDialogProps) {
                         </tr>
                       </thead>
                       <tbody>
-                        {rows.slice(0, 100).map((row) => (
+                        {shown.map((row) => (
                           <tr key={row.row} className="border-t border-line">
                             <td className="p-2 tabular-nums">{row.row}</td>
                             <td className="max-w-72 truncate p-2">
@@ -397,7 +429,7 @@ function ScopedTransfer(props: DatasetCsvTransferDialogProps) {
                             <td className="p-2">
                               {row.errors.join(" ") ||
                                 ("outcome" in row
-                                  ? `${row.outcome}${"message" in row && row.message ? `: ${row.message}` : ""}`
+                                  ? `${OUTCOMES[row.outcome][0]}${row.message ? `: ${row.message}` : ""}`
                                   : "Ready")}
                             </td>
                           </tr>
@@ -407,35 +439,37 @@ function ScopedTransfer(props: DatasetCsvTransferDialogProps) {
                   </div>
                   {rows.length > 100 && (
                     <p className="m-0 text-[12px] text-muted">
-                      Showing the first 100 rows. The saved report includes every row.
+                      Showing 100 rows, problems first. The saved report includes every row.
                     </p>
                   )}
                 </>
               )}
-              <p className="m-0 text-[12px] text-muted">
-                Each row saves separately through this create action. A failed row does not undo
-                earlier rows.
-              </p>
-              {!plan && !props.initialSource && (
-                <p className="m-0 text-[12px] text-muted">
-                  Empty cells use the field default, or stay empty. Use JSON arrays for multiple
-                  options and JSON keys for relations.
+              <details className="grid gap-1 text-[12px] text-muted">
+                <summary className="cursor-pointer">Details</summary>
+                <p className="m-0">
+                  Each row saves separately through this create action. A failed row does not undo
+                  earlier rows.
                 </p>
-              )}
-              {!plan && (
-                <p className="m-0 text-[12px] text-muted">
-                  Save the retry report before importing so you can resume without duplicates.
-                </p>
-              )}
+                {!plan && !props.initialSource && (
+                  <p className="m-0">
+                    Empty cells use the field default, or stay empty. Use JSON arrays for multiple
+                    options and JSON keys for relations.
+                  </p>
+                )}
+                {!plan && (
+                  <p className="m-0">
+                    Save the retry report before importing so you can resume without duplicates.
+                  </p>
+                )}
+              </details>
               {counts && (
                 <p role="status" className="m-0 text-[12px] text-ink">
-                  {counts.accepted} accepted · {counts.refused} refused · {counts.uncertain}{" "}
-                  uncertain · {counts.pending} pending · {counts.invalid} invalid
+                  {counts}
                 </p>
               )}
-              {counts?.uncertain ? (
+              {plan?.rows.some((row) => row.outcome === "uncertain") ? (
                 <p className="m-0 text-[12px] text-warning">
-                  An uncertain row may already be saved. Retry this import with the same report to
+                  An unconfirmed row may already be saved. Retry this import with the same report to
                   check its result.
                 </p>
               ) : null}

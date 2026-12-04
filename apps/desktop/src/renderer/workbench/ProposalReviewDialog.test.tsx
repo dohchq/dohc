@@ -244,6 +244,29 @@ describe("ProposalReviewDialog", () => {
     expect(files[0]!.dataset.drifted).toBe("true");
     expect(files[1]!.dataset.drifted).toBeUndefined();
     expect(files[1]!.textContent).toContain("Removed");
+    expect(screen.getByTestId("proposal-review-drift-summary").textContent).toBe(
+      "1 file changed since they sent it. You will choose which copy to keep.",
+    );
+    expect(screen.getByTestId("proposal-review-accept").textContent).toBe("Accept 2 files");
+  });
+
+  it("names the files at Accept, and says which decision is being recorded", async () => {
+    const user = userEvent.setup();
+    let release!: () => void;
+    bridgeMock.settleShareProposal.mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          release = () => resolve({ state: "accepted" });
+        }),
+    );
+    renderDialog();
+    const accept = await screen.findByTestId("proposal-review-accept");
+    expect(accept.textContent).toBe("Accept 1 file");
+    expect(screen.queryByTestId("proposal-review-drift-summary")).toBeNull();
+    await user.click(accept);
+    expect(accept.textContent).toBe("Accepting…");
+    expect(screen.getByTestId("proposal-review-decline").textContent).toBe("Decline");
+    await act(async () => release());
   });
 
   it("keeps both decisions available for a change it cannot preview", async () => {
