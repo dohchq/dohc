@@ -691,11 +691,10 @@ fn parkable(conn: &Connection, workspace_id: &str, object_id: &str) -> Result<bo
                    JOIN hosted_replicas h ON h.workspace_id=d.workspace_id \
                    WHERE d.workspace_id=?1 AND d.object_id=?2 \
                      AND d.scope_generation<>h.scope_generation AND d.state<>'parked') \
-                 AND NOT EXISTS(SELECT 1 FROM replication_log \
-                   JOIN sync_identity USING (workspace_id,origin_id) \
-                   WHERE workspace_id=?1 AND {DOCUMENT_NAMED_SQL}=?2 \
+                 AND NOT EXISTS(SELECT 1 FROM replication_log l \
+                   WHERE workspace_id=?1 AND imported=0 AND {DOCUMENT_NAMED_SQL}=?2 \
                      AND origin_seq>COALESCE((SELECT p.pushed_seq FROM sync_relay_push_state p \
-                       WHERE p.workspace_id=?1 AND p.origin_id=sync_identity.origin_id),-1)) \
+                       WHERE p.workspace_id=?1 AND p.origin_id=l.origin_id),-1)) \
                  AND NOT EXISTS(SELECT 1 FROM live_audit_pending_exports \
                    WHERE workspace_id=?1 AND object_id=?2) \
                  AND NOT EXISTS(SELECT 1 FROM ydoc_owner_activation_sources a \

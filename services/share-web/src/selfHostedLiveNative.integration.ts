@@ -3339,8 +3339,8 @@ it(
         "---\nbeforeActivation: ordinary-owner\nwhileStopped: ordinary-owner\n---\n\nHello\n",
       );
       expect(proof.hosted()).toEqual({ state: "ready", reason: null });
-      // The write still waits first, as it was written.
-      expect(proof.unpushed().slice(0, waiting.length)).toEqual(waiting);
+      // The write still waits, as it was written.
+      expect(proof.unpushed()).toEqual(expect.arrayContaining(waiting));
       // Once pushes reach the engine again, the accepted write reaches the relay as it was written, not as refusals.
       harness.unreachable.delete("sync.push");
       await vi.waitFor(() => expect(proof.unpushed()).toEqual([]), { timeout: 30000 });
@@ -4836,18 +4836,18 @@ it(
             (
               engine
                 .prepare(
-                  "SELECT last_outbound_seq FROM hosted_replicas WHERE workspace_id='workspace'",
+                  "SELECT (SELECT last_outbound_seq+1 FROM hosted_replicas WHERE workspace_id='workspace')+(SELECT COALESCE(SUM(last_outbound_seq+1),0) FROM hosted_document_lines WHERE workspace_id='workspace') AS numbered",
                 )
-                .get() as { last_outbound_seq: number }
-            ).last_outbound_seq,
+                .get() as { numbered: number }
+            ).numbered,
           ] as const,
       );
       const relayRows = () =>
         proof.relayRead
           .prepare(
-            "SELECT origin_seq,op_kind,payload_json FROM sync_relay_log WHERE workspace_id='workspace' AND origin_id=? ORDER BY origin_seq",
+            "SELECT origin_id,origin_seq,op_kind,payload_json FROM sync_relay_log WHERE workspace_id='workspace' AND (origin_id=? OR origin_id GLOB ?||'/*') ORDER BY origin_id,origin_seq",
           )
-          .all(origin);
+          .all(origin, origin);
       // The operator's older copy, taken while the daemon is stopped.
       await proof.stopSupervisor();
       const saved = join(proof.root, "older-store");
@@ -4865,7 +4865,7 @@ it(
       await vi.waitFor(
         () => {
           expect(proof.unpushed()).toEqual([]);
-          expect(relayRows().length).toBeGreaterThan(numbered + 1);
+          expect(relayRows().length).toBeGreaterThan(numbered);
         },
         { timeout: 30000 },
       );
@@ -4881,10 +4881,10 @@ it(
             (
               engine
                 .prepare(
-                  "SELECT last_outbound_seq FROM hosted_replicas WHERE workspace_id='workspace'",
+                  "SELECT (SELECT last_outbound_seq+1 FROM hosted_replicas WHERE workspace_id='workspace')+(SELECT COALESCE(SUM(last_outbound_seq+1),0) FROM hosted_document_lines WHERE workspace_id='workspace') AS numbered",
                 )
-                .get() as { last_outbound_seq: number }
-            ).last_outbound_seq,
+                .get() as { numbered: number }
+            ).numbered,
         ),
       ).toBe(numbered);
       const marker = `${proof.store}.diverged`,

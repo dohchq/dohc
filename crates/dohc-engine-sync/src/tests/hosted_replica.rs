@@ -347,8 +347,12 @@ fn host_document(store: &mut EngineStore, object_id: &str) {
 fn last_outbound_seq(store: &EngineStore) -> i64 {
     count(
         store,
-        "SELECT last_outbound_seq FROM hosted_replicas WHERE workspace_id='ws'",
+        "SELECT MAX(last_outbound_seq) FROM (SELECT last_outbound_seq FROM hosted_replicas          WHERE workspace_id='ws' UNION ALL SELECT last_outbound_seq FROM hosted_document_lines          WHERE workspace_id='ws')",
     )
+}
+
+fn line(object_id: &str) -> String {
+    crate::hosted::document_line(HOST, object_id)
 }
 
 #[test]
@@ -449,7 +453,7 @@ fn a_hosted_replica_writes_no_chat_and_its_journal_keeps_one_counter() {
     assert_eq!(append(&mut store), TxnOutcome::Committed(1));
     assert_eq!(
         coordinates(&store),
-        [(HOST.to_owned(), 0), (HOST.to_owned(), 1)]
+        [(line("doc-a"), 0), (line("doc-a"), 1)]
     );
 }
 
@@ -786,6 +790,18 @@ impl RelayTransport for HostedFeed {
             return Err(RelayError::BadRequest);
         }
         self.pushes.lock().unwrap().push(req.clone());
+        let mut next = BTreeMap::<String, i64>::new();
+        for row in self.log.lock().unwrap().iter() {
+            let seq = next.entry(row.origin_id.clone()).or_default();
+            *seq = (*seq).max(row.origin_seq + 1);
+        }
+        for op in &req.ops {
+            let seq = next.entry(op.origin_id.clone()).or_default();
+            if op.origin_seq > *seq {
+                return Err(RelayError::Conflict);
+            }
+            *seq = (*seq).max(op.origin_seq + 1);
+        }
         let accepted = req.ops.len();
         let mut inserted = 0;
         let mut hosted_refusals = Vec::new();
@@ -1985,7 +2001,16 @@ fn a_full_retention_limit_holds_a_document_instead_of_failing_the_pass() {
     assert_eq!(retained(&store), 0);
 }
 
-fn journal_live_update(store: &mut EngineStore, object_id: &str, update: &[u8]) -> i64 {
+fn journal_live_update(store: &mut EngineStore, object_id: &str, update: &[u8]) -> (String, i64) {
+    journal_live_lineage(store, object_id, &"0".repeat(64), update)
+}
+
+fn journal_live_lineage(
+    store: &mut EngineStore,
+    object_id: &str,
+    lineage: &str,
+    update: &[u8],
+) -> (String, i64) {
     let key = dohc_engine_collab::DocKey::new("ws", "main", object_id).unwrap();
     let path = format!("{object_id}.md");
     let outcome = store
@@ -1997,7 +2022,7 @@ fn journal_live_update(store: &mut EngineStore, object_id: &str, update: &[u8]) 
                 &path,
                 dohc_engine_collab::ContentKind::Richdoc,
                 &sha,
-                &"0".repeat(64),
+                lineage,
                 None,
                 None,
                 false,
@@ -2005,10 +2030,10 @@ fn journal_live_update(store: &mut EngineStore, object_id: &str, update: &[u8]) 
             crate::journal::journal_live_update_in_tx(tx, "ws", &payload, 3_000)
         })
         .unwrap();
-    let TxnOutcome::Committed(seq) = outcome else {
+    let TxnOutcome::Committed(coordinate) = outcome else {
         panic!("journal must commit")
     };
-    seq
+    coordinate
 }
 
 fn recorded_refusals(store: &EngineStore) -> Vec<(String, i64, String, String)> {
@@ -2047,6 +2072,9 @@ impl dohc_engine_storage::FaultInjector for RollBackAfterPush<'_> {
 
 #[test]
 fn a_refused_hosted_write_keeps_its_coordinate_and_a_crashed_push_retries_to_the_same_decisions() {
+    let pushed_seqs = |store: &EngineStore| {
+        ["doc-a", "doc-b"].map(|object_id| read_pushed_seq(store, "ws", &line(object_id)).unwrap())
+    };
     let (_scratch, _path, mut store) = hosted_store();
     host_document(&mut store, "doc-a");
     host_document(&mut store, "doc-b");
@@ -2075,7 +2103,7 @@ fn a_refused_hosted_write_keeps_its_coordinate_and_a_crashed_push_retries_to_the
         push(&mut store, crash.as_ref()),
         SyncPassOutcome::CrashedAfterRemoteCommit
     ));
-    assert_eq!(read_pushed_seq(&store, "ws", HOST).unwrap(), -1);
+    assert_eq!(pushed_seqs(&store), [-1, -1]);
     assert!(
         recorded_refusals(&store).is_empty(),
         "a refusal commits with its push cursor or not at all"
@@ -2091,18 +2119,18 @@ fn a_refused_hosted_write_keeps_its_coordinate_and_a_crashed_push_retries_to_the
         SyncPassOutcome::CrashedAfterRemoteCommit
     ));
     assert!(!rollback.armed.load(Ordering::SeqCst), "the fault fired");
-    assert_eq!(read_pushed_seq(&store, "ws", HOST).unwrap(), -1);
+    assert_eq!(pushed_seqs(&store), [-1, -1]);
     assert!(recorded_refusals(&store).is_empty());
 
     let refusal = HostedPushRefusal {
-        origin_id: HOST.to_owned(),
-        origin_seq: 1,
+        origin_id: line("doc-b"),
+        origin_seq: 0,
         op_kind: "ydoc.update".to_owned(),
         reason: "outside-hosted-documents".to_owned(),
     };
     let expected = vec![(
-        HOST.to_owned(),
-        1,
+        line("doc-b"),
+        0,
         "ydoc.update".to_owned(),
         "the relay refused this hosted write: outside-hosted-documents".to_owned(),
     )];
@@ -2112,38 +2140,35 @@ fn a_refused_hosted_write_keeps_its_coordinate_and_a_crashed_push_retries_to_the
     ] {
         let outcome = push(&mut store, &NoFaults);
         let SyncPassOutcome::Complete {
-            pushed,
-            refused,
-            refusals,
-            ..
+            refused, refusals, ..
         } = outcome
         else {
             panic!("the retried push completes: {outcome:?}")
         };
-        assert_eq!((pushed, refused), (0, reported.len()));
+        assert_eq!(refused, reported.len());
         assert_eq!(refusals, reported);
-        assert_eq!(read_pushed_seq(&store, "ws", HOST).unwrap(), 2);
+        assert_eq!(pushed_seqs(&store), [1, 0]);
         assert_eq!(recorded_refusals(&store), expected);
     }
     let relay_rows = |client: &RelaySyncClient<HostedFeed>| {
-        client
+        let mut rows = client
             .transport()
             .log
             .lock()
             .unwrap()
             .iter()
-            .filter(|row| row.origin_id == HOST)
-            .map(|row| (row.origin_seq, row.op_kind.clone()))
-            .collect::<Vec<_>>()
+            .map(|row| (row.origin_id.clone(), row.origin_seq, row.op_kind.clone()))
+            .collect::<Vec<_>>();
+        rows.sort();
+        rows
     };
-    assert_eq!(
-        relay_rows(&client),
-        [
-            (0, "ydoc.update".to_owned()),
-            (1, "relay.refused".to_owned()),
-            (2, "ydoc.update".to_owned())
-        ]
-    );
+    let mut written = vec![
+        (line("doc-a"), 0, "ydoc.update".to_owned()),
+        (line("doc-a"), 1, "ydoc.update".to_owned()),
+        (line("doc-b"), 0, "relay.refused".to_owned()),
+    ];
+    written.sort();
+    assert_eq!(relay_rows(&client), written);
 
     journal_live_update(&mut store, "doc-a", b"a three");
     assert!(matches!(
@@ -2154,7 +2179,7 @@ fn a_refused_hosted_write_keeps_its_coordinate_and_a_crashed_push_retries_to_the
             ..
         }
     ));
-    assert_eq!(read_pushed_seq(&store, "ws", HOST).unwrap(), 3);
+    assert_eq!(pushed_seqs(&store), [2, 0]);
     assert_eq!(relay_rows(&client).len(), 4);
     assert_eq!(recorded_refusals(&store), expected);
 }
@@ -2291,15 +2316,16 @@ fn a_push_response_refuses_only_its_own_batch_and_only_for_a_hosted_push() {
     let (_scratch, _path, mut store) = hosted_store();
     host_document(&mut store, "doc-a");
     journal_live_update(&mut store, "doc-a", b"a one");
-    for wrong in [
-        refusal(1, "ydoc.update", "outside-hosted-documents"),
-        refusal(0, "moment.append", "outside-hosted-documents"),
-    ] {
+    for (origin_seq, op_kind) in [(1, "ydoc.update"), (0, "moment.append")] {
+        let wrong = HostedPushRefusal {
+            origin_id: line("doc-a"),
+            ..refusal(origin_seq, op_kind, "outside-hosted-documents")
+        };
         assert!(matches!(
             crate::cursor::write_pushed_seq_with_refusals(
                 &mut store,
                 "ws",
-                HOST,
+                &line("doc-a"),
                 0,
                 &[],
                 std::slice::from_ref(&wrong),
@@ -2311,7 +2337,162 @@ fn a_push_response_refuses_only_its_own_batch_and_only_for_a_hosted_push() {
             Err(SyncError::CoordinateDiverged)
         ));
     }
-    assert_eq!(read_pushed_seq(&store, "ws", HOST).unwrap(), -1);
+    assert_eq!(read_pushed_seq(&store, "ws", &line("doc-a")).unwrap(), -1);
+}
+
+/// The owner fixture's live note `owner` and a note `other`, served by a
+/// hosted replica. A save of `owner` costs twice its checkpoint to read.
+fn hosted_owner() -> (ScratchDir, EngineStore, String, Vec<u8>) {
+    let (dir, mut store, observed, checkpoint) = super::owner_publication::fixture();
+    store
+        .write_with(&NoFaults, |tx| {
+            tx.execute_batch(&format!(
+                "INSERT OR REPLACE INTO sync_relay_push_state (workspace_id,origin_id,pushed_seq) \
+                 VALUES ('ws','local',0); \
+                 UPDATE sync_identity SET origin_id='{HOST}' WHERE workspace_id='ws'; \
+                 INSERT INTO hosted_replicas (workspace_id,created_at_ms) VALUES ('ws',1);"
+            ))
+            .map_err(SyncError::persist)
+        })
+        .unwrap();
+    host_document(&mut store, "owner");
+    host_document(&mut store, "other");
+    (dir, store, observed.binding.lineage_claim_id, checkpoint)
+}
+
+fn relay_seqs(feed: &HostedFeed, origin_id: &str) -> Vec<i64> {
+    feed.log
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|row| row.origin_id == origin_id)
+        .map(|row| row.origin_seq)
+        .collect()
+}
+
+/// A note whose History save is over the read budget holds only its own
+/// line. The other note publishes and is acknowledged through a lost reply
+/// and a reopen, and the held note's saves go out in order once the budget
+/// admits them.
+#[test]
+fn a_held_history_save_holds_only_its_own_note() {
+    let (dir, mut store, lineage, checkpoint) = hosted_owner();
+    let path = dohc_engine_testkit::engine_db_path(&dir).unwrap();
+    for seq in 0..2 {
+        assert_eq!(
+            journal_live_lineage(&mut store, "owner", &lineage, &checkpoint),
+            (line("owner"), seq)
+        );
+    }
+    for (seq, update) in [b"other one".as_slice(), b"other two"]
+        .into_iter()
+        .enumerate()
+    {
+        assert_eq!(
+            journal_live_update(&mut store, "other", update),
+            (line("other"), seq as i64)
+        );
+    }
+    let client = RelaySyncClient::new(HostedFeed::new());
+    let held = checkpoint.len() * 2 - 1;
+    let push = |store: &mut EngineStore, max_read_bytes: usize| {
+        client.push_workspace(store, "ws", &NoFaults, &NoLiveLeases, 3_000, max_read_bytes)
+    };
+    let pushed = |store: &EngineStore| {
+        ["owner", "other"].map(|object_id| read_pushed_seq(store, "ws", &line(object_id)).unwrap())
+    };
+
+    client
+        .transport()
+        .lose_push_reply
+        .store(true, Ordering::SeqCst);
+    assert!(push(&mut store, held).is_err());
+    assert_eq!(pushed(&store), [-1, -1]);
+    drop(store);
+    let mut store = EngineStore::open(&path, 4_000).unwrap();
+    for later in [None, Some(b"other three".as_slice())] {
+        if let Some(update) = later {
+            assert_eq!(
+                journal_live_update(&mut store, "other", update),
+                (line("other"), 2)
+            );
+        }
+        let SyncPassOutcome::Complete {
+            has_more,
+            owner_admission_pending,
+            ..
+        } = push(&mut store, held).unwrap()
+        else {
+            panic!("the push completes");
+        };
+        assert!(!has_more, "a held note leaves no other work behind it");
+        assert_eq!(
+            owner_admission_pending
+                .iter()
+                .map(|pending| (
+                    pending.object_id.clone(),
+                    pending.origin_id.clone(),
+                    pending.origin_seq,
+                    pending.history_held.as_ref().map(|held| held.limit_bytes)
+                ))
+                .collect::<Vec<_>>(),
+            [("owner".to_owned(), line("owner"), 0, Some(held))]
+        );
+        assert_eq!(pushed(&store), [-1, if later.is_some() { 2 } else { 1 }]);
+    }
+    assert!(relay_seqs(client.transport(), &line("owner")).is_empty());
+    assert_eq!(relay_seqs(client.transport(), &line("other")), [0, 1, 2]);
+
+    let mut passes = 0;
+    while let SyncPassOutcome::Complete { has_more: true, .. } =
+        push(&mut store, checkpoint.len() * 2).unwrap()
+    {
+        passes += 1;
+        assert!(passes < 3, "the held saves drain");
+    }
+    assert_eq!(pushed(&store), [1, 2]);
+    assert_eq!(relay_seqs(client.transport(), &line("owner")), [0, 1]);
+}
+
+/// A note with rows still waiting on the replica's line stays there until
+/// they are pushed, so its saves never pass each other. Then it moves to its
+/// own line.
+#[test]
+fn a_note_moves_to_its_own_line_only_after_its_replica_rows_are_pushed() {
+    let (_scratch, _path, mut store) = hosted_store();
+    host_document(&mut store, "doc-a");
+    host_document(&mut store, "doc-b");
+    journal_live_update(&mut store, "doc-a", b"a zero");
+    store
+        .write_with(&NoFaults, |tx| {
+            tx.execute_batch(&format!(
+                "UPDATE replication_log SET origin_id='{HOST}'; \
+                 DELETE FROM hosted_document_lines; \
+                 UPDATE hosted_replicas SET last_outbound_seq=0;"
+            ))
+            .map_err(SyncError::persist)
+        })
+        .unwrap();
+    assert_eq!(
+        journal_live_update(&mut store, "doc-a", b"a one"),
+        (HOST.to_owned(), 1)
+    );
+    assert_eq!(
+        journal_live_update(&mut store, "doc-b", b"b zero"),
+        (line("doc-b"), 0)
+    );
+    let client = RelaySyncClient::new(HostedFeed::new());
+    client
+        .push_workspace(&mut store, "ws", &NoFaults, &NoLiveLeases, 3_000, 1_000_000)
+        .unwrap();
+    assert_eq!(read_pushed_seq(&store, "ws", HOST).unwrap(), 1);
+    assert_eq!(read_pushed_seq(&store, "ws", &line("doc-b")).unwrap(), 0);
+    for seq in 0..2 {
+        assert_eq!(
+            journal_live_update(&mut store, "doc-a", b"a later"),
+            (line("doc-a"), seq)
+        );
+    }
 }
 
 fn text_sha(text: &str) -> String {
@@ -3797,13 +3978,16 @@ fn an_echo_queued_behind_an_unadmitted_edit_applies_once_after_release() {
 fn a_lost_push_reply_holds_parking_until_the_retry_is_acknowledged() {
     let (_scratch, _path, mut store, client) = departing_b();
     let feed = client.transport();
-    assert_eq!(journal_live_update(&mut store, "doc-b", b"live b"), 0);
+    assert_eq!(
+        journal_live_update(&mut store, "doc-b", b"live b"),
+        (line("doc-b"), 0)
+    );
     let push = |store: &mut EngineStore| {
         client.push_workspace(store, "ws", &NoFaults, &NoLiveLeases, 3_000, 1_000_000)
     };
     feed.lose_push_reply.store(true, Ordering::SeqCst);
     assert!(push(&mut store).is_err());
-    assert_eq!(read_pushed_seq(&store, "ws", HOST).unwrap(), -1);
+    assert_eq!(read_pushed_seq(&store, "ws", &line("doc-b")).unwrap(), -1);
 
     feed.unshare("doc-b");
     sync_parking(&client, &mut store);
@@ -3811,7 +3995,7 @@ fn a_lost_push_reply_holds_parking_until_the_retry_is_acknowledged() {
     assert_eq!(departed_hosted_object_ids(&store, "ws").unwrap(), ["doc-b"]);
 
     push(&mut store).unwrap();
-    assert_eq!(read_pushed_seq(&store, "ws", HOST).unwrap(), 0);
+    assert_eq!(read_pushed_seq(&store, "ws", &line("doc-b")).unwrap(), 0);
     sync_parking(&client, &mut store);
     assert!(is_parked(&store, "doc-b"));
     let journal = coordinates(&store);
@@ -3995,11 +4179,13 @@ fn confirm(client: &RelaySyncClient<HostedFeed>, store: &EngineStore) -> Result<
     );
     let confirmed = client.confirm_hosted_origin(store, "ws");
     let pushes = client.transport().pushes.lock().unwrap();
-    assert_eq!(pushes.len(), before.0 + 1, "one push to the hosted log");
-    let probe = pushes.last().unwrap();
-    assert_eq!(
-        (probe.origin_id.as_str(), probe.after_seq, probe.ops.len()),
-        (HOST, -1, 0)
+    let probes = &pushes[before.0..];
+    assert_eq!(probes[0].origin_id, HOST, "the origin first");
+    assert!(
+        probes
+            .iter()
+            .all(|probe| probe.after_seq == -1 && probe.ops.is_empty()),
+        "only empty pushes to the hosted log"
     );
     assert_eq!(total_changes(store), before.1, "the probe writes nothing");
     confirmed
@@ -4035,12 +4221,11 @@ fn copy_store(from: &std::path::Path, to: &std::path::Path) {
     }
 }
 
-/// A store is restored from a copy older than its last push. The feed serves
-/// the host's own rows back, so one pull imports them and the journal's
-/// maximum climbs to the relay's, which hides the loss from a push. The
-/// counter still says what this store numbered.
+/// A store is restored from a copy older than its last push. The relay holds
+/// rows on the note's line past what the store numbered there, so attaching
+/// refuses, and a pull refuses them instead of hiding the loss from a push.
 #[test]
-fn the_origin_probe_finds_commits_a_restored_store_lost_after_a_pull() {
+fn a_restored_store_diverges_on_a_note_line_it_lost() {
     let (_scratch, path, store, client) = departing_b_at("doc-b.md");
     drop(store);
     let copy = ScratchDir::new().unwrap();
@@ -4060,16 +4245,19 @@ fn the_origin_probe_finds_commits_a_restored_store_lost_after_a_pull() {
     copy_store(&saved, &path);
     let mut store = EngineStore::open(&path, 4_000).unwrap();
     assert_eq!(last_outbound_seq(&store), -1);
-    sync(&client, &mut store);
-    assert_eq!(
-        crate::relay::local_max_origin_seq(&store, "ws", HOST).unwrap(),
-        1,
-        "the pull imported the lost rows"
-    );
     assert!(matches!(
         confirm(&client, &store),
         Err(RelayError::OriginDiverged)
     ));
+    assert!(matches!(
+        pass(&client, &mut store, &NoFaults),
+        Err(RelayError::OriginDiverged)
+    ));
+    assert_eq!(
+        crate::relay::local_max_origin_seq(&store, "ws", &line("doc-b")).unwrap(),
+        -1,
+        "the pull imports none of the lost rows"
+    );
 }
 
 fn ydoc_base(feed: &HostedFeed, object_id: &str, path: &str, text: &str) {

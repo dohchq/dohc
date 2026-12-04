@@ -307,9 +307,14 @@ pub fn journal_moment_append_in_tx(
     }
     let (payload, recorded_at_ms) =
         published_moment_append_payload_in_tx(tx, workspace_id, moment_id)?;
-    let sequence =
-        journal_local_op_in_tx(tx, workspace_id, "moment.append", &payload, recorded_at_ms)?;
-    mark_export_in_tx(tx, workspace_id, sequence, payload, recorded_at_ms)
+    let coordinate = crate::journal_local_op_coordinate_in_tx(
+        tx,
+        workspace_id,
+        "moment.append",
+        &payload,
+        recorded_at_ms,
+    )?;
+    mark_export_in_tx(tx, workspace_id, coordinate, payload, recorded_at_ms)
 }
 
 fn checked_delete_is_pending_in_tx(
@@ -401,9 +406,14 @@ pub(crate) fn journal_moment_append_from_in_tx(
 ) -> Result<(), SyncError> {
     let (payload, recorded_at_ms) =
         moment_payload_in_tx(tx, workspace_id, moment_id, Some(before), unproven)?;
-    let sequence =
-        journal_local_op_in_tx(tx, workspace_id, "moment.append", &payload, recorded_at_ms)?;
-    mark_export_in_tx(tx, workspace_id, sequence, payload, recorded_at_ms)
+    let coordinate = crate::journal_local_op_coordinate_in_tx(
+        tx,
+        workspace_id,
+        "moment.append",
+        &payload,
+        recorded_at_ms,
+    )?;
+    mark_export_in_tx(tx, workspace_id, coordinate, payload, recorded_at_ms)
 }
 
 pub(crate) fn journal_saved_settlement_moment_in_tx(
@@ -419,8 +429,15 @@ pub(crate) fn journal_saved_settlement_moment_in_tx(
     }
     let (payload, recorded) =
         moment_payload_in_tx(tx, workspace, moment, before, mark_unproven_hosted_authors)?;
-    let sequence = journal_local_op_in_tx(tx, workspace, "moment.append", &payload, recorded)?;
-    mark_export_in_tx(tx, workspace, sequence, payload, recorded)?;
+    let coordinate = crate::journal_local_op_coordinate_in_tx(
+        tx,
+        workspace,
+        "moment.append",
+        &payload,
+        recorded,
+    )?;
+    let sequence = coordinate.1;
+    mark_export_in_tx(tx, workspace, coordinate, payload, recorded)?;
     Ok(sequence)
 }
 
@@ -457,24 +474,17 @@ pub(crate) fn moment_append_payload_in_tx(
 fn mark_export_in_tx(
     tx: &Transaction<'_>,
     workspace: &str,
-    sequence: i64,
+    (origin_id, origin_seq): (String, i64),
     payload: serde_json::Value,
     recorded: i64,
 ) -> Result<(), SyncError> {
     if payload.get("attributionUnavailable").is_none() {
         return Ok(());
     }
-    let origin: String = tx
-        .query_row(
-            "SELECT origin_id FROM sync_identity WHERE workspace_id=?1",
-            [workspace],
-            |r| r.get(0),
-        )
-        .map_err(SyncError::corrupt)?;
     let envelope = crate::ReplicationEnvelope {
         workspace_id: workspace.into(),
-        origin_id: origin,
-        origin_seq: sequence,
+        origin_id,
+        origin_seq,
         relay_seq: None,
         op_kind: "moment.append".into(),
         payload,

@@ -175,6 +175,19 @@ pub fn journal_local_op_in_tx(
     payload: &serde_json::Value,
     now_ms: i64,
 ) -> Result<i64, SyncError> {
+    journal_local_op_coordinate_in_tx(tx, workspace_id, op_kind, payload, now_ms)
+        .map(|(_, origin_seq)| origin_seq)
+}
+
+/// [`journal_local_op_in_tx`], answering the op's origin and sequence. A
+/// hosted replica writes each document on its own line.
+pub fn journal_local_op_coordinate_in_tx(
+    tx: &rusqlite::Transaction<'_>,
+    workspace_id: &str,
+    op_kind: &str,
+    payload: &serde_json::Value,
+    now_ms: i64,
+) -> Result<(String, i64), SyncError> {
     if op_kind == "ydoc.update"
         && payload["contentKind"] == "richdoc"
         && payload["isBaseState"] != true
@@ -195,7 +208,7 @@ pub(crate) fn journal_live_update_in_tx(
     workspace_id: &str,
     payload: &serde_json::Value,
     now_ms: i64,
-) -> Result<i64, SyncError> {
+) -> Result<(String, i64), SyncError> {
     journal_local_payload_json_in_tx(
         tx,
         workspace_id,
@@ -215,7 +228,7 @@ pub(crate) fn journal_local_payload_json_in_tx(
     op_kind: &str,
     payload_json: &str,
     now_ms: i64,
-) -> Result<i64, SyncError> {
+) -> Result<(String, i64), SyncError> {
     validate_local_payload_json(workspace_id, op_kind, payload_json)?;
     check_moment_store(op_kind)?;
     let origin_id: String = tx
@@ -229,13 +242,14 @@ pub(crate) fn journal_local_payload_json_in_tx(
         .ok_or(SyncError::InvalidInput {
             reason: "no sync identity for a replicated journal append",
         })?;
-    let origin_seq = next_local_origin_seq(tx, workspace_id, &origin_id, op_kind, payload_json)?;
+    let (origin_id, origin_seq) =
+        next_local_coordinate(tx, workspace_id, origin_id, op_kind, payload_json)?;
     tx.execute(
         "INSERT INTO replication_log          (workspace_id, origin_id, origin_seq, op_kind, payload_json, recorded_at_ms, imported)          VALUES (?1, ?2, ?3, ?4, ?5, ?6, 0)",
         params![workspace_id, origin_id, origin_seq, op_kind, payload_json, now_ms],
     )
     .map_err(SyncError::persist)?;
-    Ok(origin_seq)
+    Ok((origin_id, origin_seq))
 }
 
 type MomentStoreCheck = fn() -> Result<(), SyncError>;
@@ -258,20 +272,20 @@ fn check_moment_store(op_kind: &str) -> Result<(), SyncError> {
     Ok(())
 }
 
-/// The sequence of this replica's next own op. A hosted replica counts in its
-/// row, and refuses an op it may not write; any other replica continues its
-/// journal.
-fn next_local_origin_seq(
+/// The coordinate of this replica's next own op. A hosted replica counts in
+/// its rows, and refuses an op it may not write; any other replica continues
+/// its journal at its origin.
+fn next_local_coordinate(
     tx: &Transaction<'_>,
     workspace_id: &str,
-    origin_id: &str,
+    origin_id: String,
     op_kind: &str,
     payload_json: &str,
-) -> Result<i64, SyncError> {
-    if let Some(origin_seq) =
+) -> Result<(String, i64), SyncError> {
+    if let Some(coordinate) =
         crate::hosted::allocate_outbound_seq_in_tx(tx, workspace_id, op_kind, payload_json)?
     {
-        return Ok(origin_seq);
+        return Ok(coordinate);
     }
     let previous: i64 = tx
         .query_row(
@@ -284,7 +298,7 @@ fn next_local_origin_seq(
     if !(-1..crate::MAX_WIRE_INTEGER).contains(&previous) {
         return Err(SyncError::CoordinateDiverged);
     }
-    previous.checked_add(1).ok_or(SyncError::CoordinateDiverged)
+    Ok((origin_id, previous + 1))
 }
 
 pub(crate) fn validate_local_payload_json(
@@ -372,8 +386,13 @@ pub fn journal_local_replication_op(
             return Err(SyncError::CoordinateDiverged);
         }
         check_moment_store(op_kind)?;
-        let origin_seq =
-            next_local_origin_seq(tx, workspace_id, origin_id, op_kind, &payload_json)?;
+        let (origin_id, origin_seq) = next_local_coordinate(
+            tx,
+            workspace_id,
+            origin_id.to_owned(),
+            op_kind,
+            &payload_json,
+        )?;
         tx.execute(
             "INSERT INTO replication_log \
              (workspace_id, origin_id, origin_seq, op_kind, payload_json, recorded_at_ms, imported) \

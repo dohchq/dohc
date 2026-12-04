@@ -1230,7 +1230,7 @@ pub fn journal_live_event_in_tx(
         journal_live_base_in_tx(tx, namespace, binding, now_ms)?;
     }
     let preceding = preceding(tx, scope(namespace, binding), count)?;
-    let published:Option<i64>=tx.query_row(&format!("SELECT origin_seq FROM live_audit_event_publications WHERE {SCOPE} AND event_count=?6"),params![p[0],p[1],p[2],p[3],p[4],count],|r|r.get(0)).optional().map_err(SyncError::corrupt)?;
+    let published:Option<(String,i64)>=tx.query_row(&format!("SELECT origin_id,origin_seq FROM live_audit_event_publications WHERE {SCOPE} AND event_count=?6"),params![p[0],p[1],p[2],p[3],p[4],count],|r|Ok((r.get(0)?,r.get(1)?))).optional().map_err(SyncError::corrupt)?;
     let (delivery,update,evidence,metadata_length):(String,String,String,i64)=tx.query_row(&format!("SELECT delivery_id,update_sha256,evidence_digest,length(CAST(metadata_json AS BLOB)) FROM live_accepted_updates WHERE {SCOPE} AND event_count=?6"),params![p[0],p[1],p[2],p[3],p[4],count],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?))).map_err(SyncError::corrupt)?;
     let update_byte_length: i64 = tx
         .query_row(
@@ -1272,7 +1272,7 @@ pub fn journal_live_event_in_tx(
             &binding.object_id,
         )
         .map_err(SyncError::corrupt)?;
-        let seq = crate::journal::journal_live_update_in_tx(
+        let (origin_id, origin_seq) = crate::journal::journal_live_update_in_tx(
             tx,
             &binding.workspace_id,
             &crate::ydoc_update_payload(
@@ -1287,16 +1287,9 @@ pub fn journal_live_event_in_tx(
             ),
             now_ms,
         )?;
-        let origin = tx
-            .query_row(
-                "SELECT origin_id FROM sync_identity WHERE workspace_id=?1",
-                [&binding.workspace_id],
-                |r| r.get(0),
-            )
-            .map_err(SyncError::corrupt)?;
         BaseCoordinate {
-            origin_id: origin,
-            origin_seq: seq,
+            origin_id,
+            origin_seq,
         }
     };
     let source_application=tx.query_row("SELECT local_ydoc_sequence,applied_host_id,applied_host_epoch,applied_instance_id,applied_connection_id FROM live_device_update_applications WHERE relay_database_namespace=?1 AND delivery_id=?2",params![namespace,delivery],|r|Ok(SourceApplication{local_ydoc_sequence:r.get(0)?,host_coordinate:ApplicationHostCoordinate{host_id:r.get(1)?,host_epoch:r.get(2)?,instance_id:r.get(3)?,connection_id:r.get(4)?}})).optional().map_err(SyncError::corrupt)?;
@@ -1342,16 +1335,22 @@ pub fn journal_live_event_in_tx(
         update_blob_sha256: update,
     };
     let payload = serde_json::to_value(payload).map_err(SyncError::corrupt)?;
-    if let Some(seq) = published {
-        let saved:String=tx.query_row("SELECT payload_json FROM replication_log WHERE workspace_id=?1 AND origin_id=(SELECT origin_id FROM sync_identity WHERE workspace_id=?1) AND origin_seq=?2 AND op_kind=?3",params![binding.workspace_id,seq,EVENT_OP],|r|r.get(0)).map_err(SyncError::corrupt)?;
+    if let Some((origin, seq)) = published {
+        let saved:String=tx.query_row("SELECT payload_json FROM replication_log WHERE workspace_id=?1 AND origin_id=?2 AND origin_seq=?3 AND op_kind=?4",params![binding.workspace_id,origin,seq,EVENT_OP],|r|r.get(0)).map_err(SyncError::corrupt)?;
         if serde_json::from_str::<serde_json::Value>(&saved).map_err(SyncError::corrupt)? != payload
         {
             return Err(invalid("published live audit source changed"));
         }
         return Ok(Some(seq));
     }
-    let seq = journal_local_op_in_tx(tx, &binding.workspace_id, EVENT_OP, &payload, now_ms)?;
-    tx.execute("INSERT INTO live_audit_event_publications(relay_database_namespace,workspace_id,main_version_id,object_id,lineage_claim_id,event_count,origin_id,origin_seq) VALUES (?1,?2,?3,?4,?5,?6,(SELECT origin_id FROM sync_identity WHERE workspace_id=?2),?7)",params![p[0],p[1],p[2],p[3],p[4],count,seq]).map_err(SyncError::persist)?;
+    let (origin, seq) = crate::journal_local_op_coordinate_in_tx(
+        tx,
+        &binding.workspace_id,
+        EVENT_OP,
+        &payload,
+        now_ms,
+    )?;
+    tx.execute("INSERT INTO live_audit_event_publications(relay_database_namespace,workspace_id,main_version_id,object_id,lineage_claim_id,event_count,origin_id,origin_seq) VALUES (?1,?2,?3,?4,?5,?6,?7,?8)",params![p[0],p[1],p[2],p[3],p[4],count,origin,seq]).map_err(SyncError::persist)?;
     Ok(Some(seq))
 }
 

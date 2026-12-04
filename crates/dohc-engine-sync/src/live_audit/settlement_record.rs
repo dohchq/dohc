@@ -285,17 +285,18 @@ pub(super) fn journal_ready_in_tx(
     }
     let record = read_native(tx, workspace, id)?;
     let payload = record.payload()?;
-    let prior:Option<i64>=tx.query_row("SELECT origin_seq FROM live_audit_settlement_publications WHERE workspace_id=?1 AND settlement_id=?2",params![workspace,id],|row|row.get(0)).optional().map_err(SyncError::corrupt)?;
-    if let Some(sequence) = prior {
-        let saved:String=tx.query_row("SELECT payload_json FROM replication_log WHERE workspace_id=?1 AND origin_id=(SELECT origin_id FROM sync_identity WHERE workspace_id=?1) AND origin_seq=?2 AND op_kind=?3",params![workspace,sequence,SETTLEMENT_OP],|row|row.get(0)).map_err(SyncError::corrupt)?;
+    let prior:Option<(String,i64)>=tx.query_row("SELECT origin_id,origin_seq FROM live_audit_settlement_publications WHERE workspace_id=?1 AND settlement_id=?2",params![workspace,id],|row|Ok((row.get(0)?,row.get(1)?))).optional().map_err(SyncError::corrupt)?;
+    if let Some((origin, sequence)) = prior {
+        let saved:String=tx.query_row("SELECT payload_json FROM replication_log WHERE workspace_id=?1 AND origin_id=?2 AND origin_seq=?3 AND op_kind=?4",params![workspace,origin,sequence,SETTLEMENT_OP],|row|row.get(0)).map_err(SyncError::corrupt)?;
         if serde_json::from_str::<serde_json::Value>(&saved).map_err(SyncError::corrupt)? != payload
         {
             return Err(invalid("published settlement changed"));
         }
         return Ok(Some(sequence));
     }
-    let sequence = journal_local_op_in_tx(tx, workspace, SETTLEMENT_OP, &payload, now_ms)?;
-    tx.execute("INSERT INTO live_audit_settlement_publications(settlement_id,workspace_id,relay_database_namespace,main_version_id,object_id,lineage_claim_id,terminal_cursor,markdown_digest,origin_id,origin_seq) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,(SELECT origin_id FROM sync_identity WHERE workspace_id=?2),?9)",params![id,workspace,record.relay_database_namespace,record.binding.main_version_id,record.binding.object_id,record.binding.lineage_claim_id,record.terminal_cursor,record.markdown_digest,sequence]).map_err(SyncError::persist)?;
+    let (origin, sequence) =
+        crate::journal_local_op_coordinate_in_tx(tx, workspace, SETTLEMENT_OP, &payload, now_ms)?;
+    tx.execute("INSERT INTO live_audit_settlement_publications(settlement_id,workspace_id,relay_database_namespace,main_version_id,object_id,lineage_claim_id,terminal_cursor,markdown_digest,origin_id,origin_seq) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10)",params![id,workspace,record.relay_database_namespace,record.binding.main_version_id,record.binding.object_id,record.binding.lineage_claim_id,record.terminal_cursor,record.markdown_digest,origin,sequence]).map_err(SyncError::persist)?;
     let published: bool = tx.query_row(
         "SELECT EXISTS(SELECT 1 FROM replication_log WHERE workspace_id=?1 AND op_kind='moment.append' AND json_extract(payload_json,'$.momentId')=?2)",
         params![workspace, record.moment_id], |row| row.get(0),
@@ -679,6 +680,7 @@ fn portable_before_from_row(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::journal_local_op_in_tx;
     use dohc_engine_domain::{VersionedTextStore, WriteText};
     use dohc_engine_storage::{EngineStore, NoFaults, TxnOutcome};
 

@@ -3,6 +3,7 @@ import { stopWithoutSessionHost } from "./sessionHostStop";
 import {
   parseServiceActivationConfig,
   parseServiceActivationTarget,
+  publicationWait,
   ServiceActivationDriver,
   type ServiceActivationBlock,
   type ServiceActivationConfig,
@@ -414,6 +415,8 @@ const HELD_READ_CANCEL_GRACE_MS = 15_000;
 const held = new WeakSet<SyncRelayStorage>();
 // An earlier store's recovery handle closes after this long without a page read.
 const RECOVERY_IDLE_MS = 60_000;
+const heldNotes = (hosted: ServiceHostedReplication) =>
+  [...hosted.historyHeld.keys()].sort().join("\n");
 const OPEN_AWAITS_VISIT_MS = 10_000;
 // An engine refusal of an open with one of these codes proves it holds no
 // handle for the store. Any other failure, an overloaded or expired request
@@ -1233,6 +1236,7 @@ export async function startServiceLiveHost(options: {
             replica: {
               pull: (joined) => pull(attached, joined, "activation"),
               publish: (joined) => paged(replica.publish(joined)),
+              historyHeld: (objectId) => replica.historyHeld.has(objectId),
             },
           };
           attachments.set(workspace.workspaceId, attached);
@@ -1984,9 +1988,7 @@ export async function startServiceLiveHost(options: {
             if (goneSince(attached, row.objectId, required)) return gone(key, row, joined);
           }
           const publish = async (operation: AbortSignal) =>
-            (await attached.replica.publish(operation)).hasMore
-              ? "Hosted publication has more pages."
-              : undefined;
+            publicationWait(attached.replica, row.objectId, operation);
           if (lost) {
             recovering.delete(key);
             const document = activation!.departing(row.target, joined, row.objectId);
@@ -2118,11 +2120,12 @@ export async function startServiceLiveHost(options: {
               if (settled?.kind === "pending") return settled.reason;
               if (settled?.kind === "settled") {
                 if (!settled.settlement.materialized) return "Settlement has not reached the file.";
-                if (
-                  (await attachments.get(row.target.workspaceId)!.replica.publish(operation))
-                    .hasMore
-                )
-                  return "Hosted publication has more pages.";
+                const waiting = await publicationWait(
+                  attachments.get(row.target.workspaceId)!.replica,
+                  row.objectId,
+                  operation,
+                );
+                if (waiting) return waiting;
               }
             }
             return requestUnload(row, operation);
@@ -2187,11 +2190,12 @@ export async function startServiceLiveHost(options: {
                   if (!settled.materialized) return "Settlement has not reached the file.";
                 }
                 // Publish settled output now: passes skip a dormant document, so they may not push its workspace again.
-                if (
-                  (await attachments.get(row.target.workspaceId)!.replica.publish(operation))
-                    .hasMore
-                )
-                  return "Hosted publication has more pages.";
+                const waiting = await publicationWait(
+                  attachments.get(row.target.workspaceId)!.replica,
+                  row.objectId,
+                  operation,
+                );
+                if (waiting) return waiting;
                 if (!quiet()) return undefined;
               }
               try {
@@ -3263,21 +3267,23 @@ export async function startServiceLiveHost(options: {
                   if (attached.hosted.pushedAll && attached.pushedAt === work) return;
                   const timed = passWorkspace(workspaceId),
                     startedAt = now(),
-                    before = attached.hosted.historyHeld;
+                    before = heldNotes(attached.hosted);
                   try {
                     await attached.hosted.push(passSignal);
                     attached.pushedAt = work;
                   } finally {
                     if (timed) timed.pushMs = Math.round(now() - startedAt);
                   }
+                  if (heldNotes(attached.hosted) !== before) changes?.notifyHost([workspaceId]);
                   const held = attached.hosted.historyHeld;
-                  if (held?.objectId !== before?.objectId) changes?.notifyHost([workspaceId]);
-                  if (!held || now() - (attached.heldShownAt ?? -Infinity) < 60_000) return;
+                  if (held.size === 0 || now() - (attached.heldShownAt ?? -Infinity) < 60_000)
+                    return;
                   attached.heldShownAt = now();
                   try {
-                    console.error(
-                      `History is behind. workspace ${workspaceId} object ${held.objectId} is over the ${held.limitBytes}-byte read limit`,
-                    );
+                    for (const { objectId, limitBytes } of held.values())
+                      console.error(
+                        `History is behind. workspace ${workspaceId} object ${objectId} is over the ${limitBytes}-byte read limit`,
+                      );
                   } catch {
                     /* Reporting must not stop activation. */
                   }
@@ -3654,8 +3660,7 @@ export async function startServiceLiveHost(options: {
           },
           /** Since when the hosted document's History save is held over the read budget, with that budget. */
           historyHeld(document: { workspaceId: string; objectId: string }) {
-            const held = attachments.get(document.workspaceId)?.hosted.historyHeld;
-            return held?.objectId === document.objectId ? held : undefined;
+            return attachments.get(document.workspaceId)?.hosted.historyHeld.get(document.objectId);
           },
           /** Why the hosted document's activation keeps failing, once its owner sees it. Passes keep trying it. */
           failing(document: { workspaceId: string; objectId: string }) {
@@ -3823,7 +3828,7 @@ export async function startServiceLiveHost(options: {
               const hosted = attached?.hosted;
               return (
                 hosted !== undefined &&
-                (!hosted.historyKnown || hosted.historyHeld?.objectId === document.objectId)
+                (!hosted.historyKnown || hosted.historyHeld.has(document.objectId))
               );
             };
             if (
@@ -3834,7 +3839,7 @@ export async function startServiceLiveHost(options: {
               (driver.workspaceReady(document.workspaceId) ||
                 driver.workspaceWaiting(document.workspaceId))
             ) {
-              const before = attached.hosted.historyHeld;
+              const before = heldNotes(attached.hosted);
               await exclusive(
                 () =>
                   withLiveHostSignal(signal, callerSignal, (joined) =>
@@ -3842,7 +3847,7 @@ export async function startServiceLiveHost(options: {
                   ),
                 callerSignal,
               ).catch(() => callerSignal?.throwIfAborted());
-              if (attached.hosted.historyHeld?.objectId !== before?.objectId)
+              if (heldNotes(attached.hosted) !== before)
                 changes?.notifyHost([document.workspaceId]);
             }
             if (historyWaits()) return "waiting";

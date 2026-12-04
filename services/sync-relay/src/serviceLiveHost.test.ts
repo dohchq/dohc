@@ -5764,7 +5764,7 @@ it("waits to stop while the note's History save is held, then stops once History
     o = await enrolledServiceHost({ polls });
   vi.spyOn(console, "error").mockImplementation(() => {});
   o.replies.push = {
-    hasMore: true,
+    hasMore: false,
     ownerAdmissionPending: [
       {
         workspaceId: "workspace",
@@ -5790,6 +5790,36 @@ it("waits to stop while the note's History save is held, then stops once History
   await polls.until(o.f, () => o.host.historyHeld(o.document) === undefined);
   expect(o.host.historyHeld(o.document)).toBeUndefined();
   await expect(hostStop(o)).resolves.toMatchObject({ enabled: false, retired: true });
+});
+
+// Proves: another note's held History save never holds this note's Stop. Each note publishes its History on its own
+// line, so the held save holds only its own note.
+it("stops a note while another note's History save is held", async () => {
+  const polls = heldPolls(),
+    o = await enrolledServiceHost({ polls }),
+    other = { workspaceId: o.document.workspaceId, objectId: "other" };
+  vi.spyOn(console, "error").mockImplementation(() => {});
+  o.replies.push = {
+    hasMore: false,
+    ownerAdmissionPending: [
+      {
+        workspaceId: other.workspaceId,
+        originId: "origin/other",
+        originSeq: 3,
+        versionId: "main",
+        objectId: other.objectId,
+        path: o.sibling.path,
+        historyHeld: { limitBytes: 10 },
+      },
+    ],
+  };
+  o.acceptEdit("sibling-held");
+  await o.host.drain(o.document);
+  await o.host.settle(o.document);
+  await polls.until(o.f, () => o.host.historyHeld(other) !== undefined);
+  expect(o.host.historyHeld(o.document)).toBeUndefined();
+  await expect(hostStop(o)).resolves.toMatchObject({ enabled: false, retired: true });
+  expect(o.host.historyHeld(other)).toMatchObject({ limitBytes: 10 });
 });
 
 // Proves: a push that publishes part of the backlog has not yet said whether a later History save is held. Stop takes

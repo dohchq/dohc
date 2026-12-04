@@ -260,6 +260,7 @@ const REQUIRED_TABLES: &[&str] = &[
     "share_view_fences",
     "hosted_replicas",
     "hosted_documents",
+    "hosted_document_lines",
     "hosted_withheld_befores",
     "hosted_deferred_ops",
     "hosted_retired_files",

@@ -3,7 +3,7 @@ use dohc_engine_collab::{ClaimOutcome, ContentKind, DocKey};
 use dohc_engine_domain::ChangeAttribution;
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 
-use crate::{SyncError, journal_local_op_in_tx};
+use crate::SyncError;
 
 /// A partial initial pull reserves remote bases, even if local edits are pushed.
 /// A creator that pushed before its first pull already permits local bases.
@@ -15,8 +15,9 @@ pub(crate) fn can_originate_local_bases_in_tx(
         "SELECT EXISTS(SELECT 1 FROM sync_identity WHERE workspace_id=?1) \
            AND COALESCE((SELECT bootstrap_complete FROM sync_relay_cursors WHERE workspace_id=?1), \
              EXISTS(SELECT 1 FROM sync_relay_push_state p \
-               JOIN sync_identity i ON i.workspace_id=p.workspace_id AND i.origin_id=p.origin_id \
-               WHERE p.workspace_id=?1))",
+               JOIN sync_identity i ON i.workspace_id=p.workspace_id \
+               WHERE p.workspace_id=?1 AND (p.origin_id=i.origin_id OR p.origin_id IN \
+                 (SELECT origin_id FROM hosted_document_lines WHERE workspace_id=?1))))",
         [workspace_id],
         |row| row.get(0),
     )
@@ -156,7 +157,7 @@ pub fn lineage_originated_here(
         )
         .optional()
         .map_err(SyncError::corrupt)?;
-    Ok(local_origin.as_deref() == Some(base_origin))
+    Ok(local_origin.is_some_and(|local| crate::hosted::is_own_line(&local, base_origin)))
 }
 
 /// The most bases one page of seed claims reads, and the most claims one
@@ -428,15 +429,13 @@ fn originate_ydoc_base_inner(
                 payload["seedMomentId"] = serde_json::Value::String(seed.moment_id.clone());
                 payload["seedBlobSha256"] = serde_json::Value::String(seed.blob_sha256.clone());
             }
-            let origin_seq =
-                journal_local_op_in_tx(tx, &key.workspace_id, "ydoc.update", &payload, now_ms)?;
-            let origin_id: String = tx
-                .query_row(
-                    "SELECT origin_id FROM sync_identity WHERE workspace_id=?1",
-                    [&key.workspace_id],
-                    |row| row.get(0),
-                )
-                .map_err(SyncError::corrupt)?;
+            let (origin_id, origin_seq) = crate::journal_local_op_coordinate_in_tx(
+                tx,
+                &key.workspace_id,
+                "ydoc.update",
+                &payload,
+                now_ms,
+            )?;
             dohc_engine_collab::record_base_coordinate_in_tx(
                 tx,
                 dohc_engine_collab::BaseCoordinateRecord {
