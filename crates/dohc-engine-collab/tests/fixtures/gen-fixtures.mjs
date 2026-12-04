@@ -78,7 +78,7 @@ const unregisterTsx = register();
 const {
   getDohcProseMirrorSchema,
   getDohcYDocBodyFragment,
-  markdownToYDoc,
+  formatOneNote,
   yDocToMarkdown,
 } = await import(projectionUrl);
 const Y = await import(pathToFileURL(join(dirname(yjsPath), "yjs.mjs")).href);
@@ -1547,7 +1547,7 @@ const RICHDOC_PROJECTION_CASES = [
 ];
 
 function makeRichdocProjection(index, fixture) {
-  const doc = fixture.makeDoc ? fixture.makeDoc() : markdownToYDoc(fixture.markdown);
+  const doc = fixture.makeDoc ? fixture.makeDoc() : formatOneNote(fixture.markdown);
   const base = b64(Y.encodeStateAsUpdate(doc));
   const followup = capture(doc, () => {
     doc.getMap("meta").set("projectionFixture", fixture.name);
@@ -1782,7 +1782,7 @@ function editorReading(node) {
   return [{ t: node.nodeName, ...(Object.keys(attrs).length ? { a: attrs } : {}), ...(merged.length ? { c: merged } : {}) }];
 }
 const readAsEditor = (markdown) =>
-  getDohcYDocBodyFragment(markdownToYDoc(markdown)).toArray().flatMap(editorReading);
+  getDohcYDocBodyFragment(formatOneNote(markdown)).toArray().flatMap(editorReading);
 
 // A shared corpus of paragraphs and headings. The engine reads the same corpus
 // and must read each block the editor's way wherever it reads marks at all.
