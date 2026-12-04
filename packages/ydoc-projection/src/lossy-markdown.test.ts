@@ -10,6 +10,7 @@ import {
   isLossyMarkdown,
   isLossyMarkdownCached,
   lossyNoteRefusal,
+  markdownVerdict,
   sameMarkdownMeaning,
   unreadNoteRefusal,
   witnessKeepsMeaning,
@@ -97,6 +98,13 @@ it("does not flag spaces after the last words of a note", () => {
 
 it("flags a note the editor cannot import", () => {
   expect(isLossyMarkdown("- a\n - b\n  - c\n   - d\n    - e\n")).toBe(true);
+});
+
+it("tells a note its format cannot hold from one a save would change", () => {
+  expect(markdownVerdict("A **`flag`** here.\n")).toBe("unfit");
+  expect(isLossyMarkdown("A **`flag`** here.\n")).toBe(true);
+  expect(markdownVerdict("- a\n - b\n  - c\n   - d\n    - e\n")).toBe("lossy");
+  expect(markdownVerdict("# Plan\n\nPack the tent.\n")).toBe("clear");
 });
 
 it("remembers a verdict by the digest it was given", () => {

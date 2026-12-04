@@ -579,7 +579,7 @@ export const FileInspector = memo(function FileInspector(props: FileInspectorPro
       (kind === "markdown" || kind === "drawing") &&
       readAnswered &&
       (!truncated || liveDocumentKind === "scene") &&
-      (large ? allowed !== "lossy" : allowed === "clear") &&
+      (allowed === "clear" || (large && allowed === "checking")) &&
       !props.readOnly,
     kind: liveDocumentKind ?? undefined,
     allowLossySourceSha256: consented && editAnyway?.source ? editAnyway.source : undefined,
@@ -684,7 +684,7 @@ export const FileInspector = memo(function FileInspector(props: FileInspectorPro
   const changeHeld = useHeldChange(
     props.workspaceId,
     props.path,
-    lossyNote === "lossy" && !props.receivedShare,
+    (lossyNote === "lossy" || lossyNote === "unfit") && !props.receivedShare,
     props.onButtonError,
   );
   useAuthorCapacityNotice({

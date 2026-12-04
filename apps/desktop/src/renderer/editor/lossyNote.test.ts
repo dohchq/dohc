@@ -36,8 +36,8 @@ it("gives up on a check past its deadline, and remembers no verdict", async () =
 it("remembers an answered verdict by content hash", async () => {
   await expect(
     checkLossyNote("f".repeat(64), "1. Run this:\n\n       pnpm install\n\n2. Done\n"),
-  ).resolves.toBe(true);
-  expect(knownLossyNoteVerdict("f".repeat(64))).toBe(true);
+  ).resolves.toBe("lossy");
+  expect(knownLossyNoteVerdict("f".repeat(64))).toBe("lossy");
 });
 
 it("remembers verdicts across a restart of a built app, for the same checker only", async () => {
@@ -46,12 +46,12 @@ it("remembers verdicts across a restart of a built app, for the same checker onl
     // A restart is a new window: a fresh module that reads storage again.
     await expect(
       checkLossyNote("a".repeat(64), "1. Run this:\n\n       pnpm install\n\n2. Done\n"),
-    ).resolves.toBe(true);
-    await expect(checkLossyNote("b".repeat(64), "# Note\n")).resolves.toBe(false);
+    ).resolves.toBe("lossy");
+    await expect(checkLossyNote("b".repeat(64), "# Note\n")).resolves.toBe("clear");
     vi.resetModules();
     const restarted = await import("./lossyNote");
-    expect(restarted.knownLossyNoteVerdict("a".repeat(64))).toBe(true);
-    expect(restarted.knownLossyNoteVerdict("b".repeat(64))).toBe(false);
+    expect(restarted.knownLossyNoteVerdict("a".repeat(64))).toBe("lossy");
+    expect(restarted.knownLossyNoteVerdict("b".repeat(64))).toBe("clear");
 
     const stored = JSON.parse(localStorage.getItem("dohc.lossyNoteVerdicts") ?? "null") as {
       checker: string;
@@ -70,7 +70,7 @@ it("remembers verdicts across a restart of a built app, for the same checker onl
 it("checks again when stored verdicts are damaged", async () => {
   vi.stubEnv("DEV", false);
   try {
-    await expect(checkLossyNote("d".repeat(64), "# Note\n")).resolves.toBe(false);
+    await expect(checkLossyNote("d".repeat(64), "# Note\n")).resolves.toBe("clear");
     const { checker } = JSON.parse(localStorage.getItem("dohc.lossyNoteVerdicts") ?? "null") as {
       checker: string;
     };
@@ -89,7 +89,7 @@ it("checks again when stored verdicts are damaged", async () => {
 });
 
 it("keeps verdicts out of storage on a dev server", async () => {
-  await expect(checkLossyNote("c".repeat(64), "# Note\n")).resolves.toBe(false);
+  await expect(checkLossyNote("c".repeat(64), "# Note\n")).resolves.toBe("clear");
   expect(localStorage.getItem("dohc.lossyNoteVerdicts")).toBeNull();
 });
 

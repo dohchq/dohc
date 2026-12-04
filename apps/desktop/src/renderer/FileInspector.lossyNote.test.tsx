@@ -189,6 +189,23 @@ function bridgeFor(reads: Array<{ text: string; contentHash: string }>) {
   return bridgeMock;
 }
 
+describe("a note dohc can't show as a page", () => {
+  it("opens editable in Markdown source, with no engine session", async () => {
+    const unfit = "# Flags\n\nA **`flag`** here.\n";
+    const bridge = bridgeFor([{ text: unfit, contentHash: "a".repeat(64) }]);
+    render(<FileInspector workspaceId="ws-1" path="a.md" />);
+
+    const notice = await screen.findByTestId("unfit-note-notice");
+    expect(notice.textContent).toContain("so you edit its Markdown");
+    const source = await screen.findByTestId("markdown-editor");
+    await waitFor(() => expect(source.textContent).toContain("A **`flag`** here."));
+    expect(source.querySelector('[contenteditable="true"]')).not.toBeNull();
+    expect(screen.queryByTestId("markdown-edit-toggle")).toBeNull();
+    expect(screen.queryByTestId("lossy-note-notice")).toBeNull();
+    expect(bridge.openEngineYDocSession).not.toHaveBeenCalled();
+  });
+});
+
 describe("a lossy note", () => {
   it("opens read-only from the file's text, with no engine session", async () => {
     const bridge = bridgeFor([{ text: LOSSY, contentHash: "a".repeat(64) }]);
