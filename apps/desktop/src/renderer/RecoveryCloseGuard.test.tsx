@@ -239,8 +239,9 @@ describe("RecoveryCloseGuard", () => {
     closeSpy.mockRestore();
   });
 
-  it("dismissing the last draft from the dialog is resolution — the next close proceeds", async () => {
+  it("dismissing the last draft from the dialog finishes the close", async () => {
     const user = userEvent.setup();
+    const closeSpy = vi.spyOn(window, "close").mockImplementation(() => undefined);
     captureOrphanedDraft("ws-1", "a.md", "Kept!");
     render(
       <RecoveryCloseGuard>
@@ -268,12 +269,38 @@ describe("RecoveryCloseGuard", () => {
     await user.click(screen.getByTestId("recovery-dismiss"));
     await user.click(screen.getByTestId("recovery-dismiss-confirm"));
     await waitFor(() => expect(screen.queryByTestId("recovery-close-warning")).toBeNull());
+    expect(closeSpy).toHaveBeenCalledOnce();
 
     const second = new Event("beforeunload", { cancelable: true });
     act(() => {
       window.dispatchEvent(second);
     });
     expect(second.defaultPrevented).toBe(false);
+    closeSpy.mockRestore();
+  });
+
+  it("finishes a quit a late draft stopped once its warning empties", async () => {
+    const user = userEvent.setup();
+    const resumeQuit = vi.fn(async () => undefined);
+    const main = roundBridge({ resumeQuit });
+    render(
+      <RecoveryCloseGuard>
+        <div />
+      </RecoveryCloseGuard>,
+    );
+    await main.ready();
+    main.request(1, "quit");
+    main.proceed(1);
+    captureOrphanedDraft("ws-1", "late.md", "Typed after the quit was approved");
+    const event = new Event("beforeunload", { cancelable: true });
+    act(() => {
+      window.dispatchEvent(event);
+    });
+    expect(event.defaultPrevented).toBe(true);
+    await user.click(await screen.findByTestId("recovery-dismiss"));
+    await user.click(screen.getByTestId("recovery-dismiss-confirm"));
+    await waitFor(() => expect(resumeQuit).toHaveBeenCalledOnce());
+    expect(main.answers()).not.toContainEqual({ roundId: 1, decision: "cancel" });
   });
 
   it("a blocked reload resumes as a reload, never an exit", async () => {
@@ -1132,6 +1159,31 @@ describe("RecoveryCloseGuard with pending collection writes", () => {
     }
   });
 
+  it("a close stopped by a slow write closes once the write saves", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const closeSpy = vi.spyOn(window, "close").mockImplementation(() => undefined);
+    try {
+      const { settleSave, awaitStaged } = stubWriteBridge();
+      renderGuardWithHost();
+      act(() => {
+        enqueueCollectionFieldWrite("ws-1", "tasks", CHANGE_ONE);
+      });
+      await awaitStaged("tasks/one.md");
+      expect(dispatchUnload().defaultPrevented).toBe(true);
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(COLLECTION_WRITE_STALL_MS + 1);
+      });
+      expect(await screen.findByText("Close without your unsaved change?")).toBeTruthy();
+      expect(closeSpy).not.toHaveBeenCalled();
+      settleSave("tasks/one.md");
+      await waitFor(() => expect(closeSpy).toHaveBeenCalledOnce());
+      expect(screen.queryByTestId("recovery-close-warning")).toBeNull();
+    } finally {
+      closeSpy.mockRestore();
+      vi.useRealTimers();
+    }
+  });
+
   it("drains an edit accepted during main's install check and retries the same restart", async () => {
     let refuse!: (result: { accepted: false }) => void;
     const refused = new Promise<{ accepted: false }>((resolve) => {
@@ -1360,7 +1412,7 @@ describe("RecoveryCloseGuard with Data Collection changes", () => {
 
     await user.click(within(dialog).getByTestId("recovery-change-discard"));
     await waitFor(() => expect(screen.queryByTestId("recovery-close-warning")).toBeNull());
-    expect(closeSpy).not.toHaveBeenCalled();
+    expect(closeSpy).toHaveBeenCalledOnce();
     expect(dispatchUnload().defaultPrevented).toBe(false);
     closeSpy.mockRestore();
   });

@@ -463,24 +463,14 @@ export function RecoveryCloseGuard(props: { children: ReactNode }) {
   };
   useEffect(() => {
     if (!warningOpen || liveCount !== 0) return;
-    // The last change at risk was resolved or saved: nothing left to warn
-    // about. A dialog that was answering a round still owes main an answer,
-    // or the install it holds never settles.
+    // The last change at risk was resolved or saved: nothing is left in the
+    // way of the exit the person asked for. A round main is still deciding
+    // gets this window's answer, and any other exit resumes.
     const round = closeWarning?.round;
+    const resume = closeWarning?.resume;
     setCloseWarning(null);
-    if (round !== undefined && activeRound?.id === round) {
-      answerRound(round, "clear");
-    } else if (heldRound !== null) {
-      // A proceeded exit this window's veto held is not resumed here. It is
-      // taken back, as Go back takes it, so no window keeps it under way.
-      const held = heldRound;
-      const exit = forgetRoundIntent(held);
-      if (exit === "update") for (const listener of restartStoppedListeners) listener();
-      if (exit !== null) {
-        rearmGuard();
-        answerRound(held, "cancel");
-      }
-    }
+    if (round !== undefined && activeRound?.id === round) answerRound(round, "clear");
+    else void resume?.();
     // closeWarning is read once, at the moment the count reaches zero.
   }, [warningOpen, liveCount]);
   useEffect(() => {
