@@ -919,6 +919,10 @@ describe("what an agent thread is doing with a forwarded message", () => {
       threadWaiting: false,
     });
     expect(changes).toEqual([WORKSPACE, WORKSPACE]);
+
+    read.mockRejectedValue(new T3CodeError("not-running", "T3 Code is not running."));
+    await states.check();
+    expect(line(states)).not.toHaveProperty("uncheckedSinceMs");
     states.stop();
   });
 
@@ -944,6 +948,26 @@ describe("what an agent thread is doing with a forwarded message", () => {
     const [first, second] = states.lines(WORKSPACE);
     expect(first?.uncheckedSinceMs).toEqual(expect.any(Number));
     expect(second?.uncheckedSinceMs).toBe(first?.uncheckedSinceMs);
+    states.stop();
+  });
+
+  it("says when the tool last told it everything, not when it answered part of a look", async () => {
+    const run = vi.fn(async (): Promise<T3CodeRun["state"]> => "working");
+    const { states, at } = setup({
+      tool: { thread: async () => thread([]), forward: async () => ({ runId: "run-remind" }), run },
+    });
+    at(6_000);
+    await states.forwarded(forwarded());
+    await states.check();
+    expect(line(states)).toMatchObject({ state: "working" });
+    run.mockRejectedValue(new T3CodeError("not-running", "T3 Code is not running."));
+
+    at(10_000);
+    await states.check();
+    at(14_000);
+    await states.check();
+
+    expect(line(states)).toMatchObject({ state: "working", uncheckedSinceMs: 6_000 });
     states.stop();
   });
 

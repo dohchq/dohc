@@ -118,7 +118,7 @@ export function createThreadStates(dependencies: ThreadStatesDependencies) {
   // The last message order read in each row's chat thread, so a reply is looked for once.
   const read = new Map<string, number>();
   const lastAnswer = new Map<string, { atMs: number; failedLooks: number }>();
-  const answeredThisLook = new Map<string, boolean>();
+  const answeredThisLook = new Map<string, number | false>();
   let stopped = false;
   let timer: ReturnType<typeof setTimeout> | undefined;
   let checking: Promise<void> | null = null;
@@ -166,10 +166,7 @@ export function createThreadStates(dependencies: ThreadStatesDependencies) {
     const key = keyOf(row);
     try {
       const { value, atMs } = await asking;
-      if (isCurrent(row)) {
-        lastAnswer.set(key, { atMs, failedLooks: lastAnswer.get(key)?.failedLooks ?? 0 });
-        if (!answeredThisLook.has(key)) answeredThisLook.set(key, true);
-      }
+      if (isCurrent(row)) answeredThisLook.set(key, atMs);
       return value;
     } catch (error) {
       answeredThisLook.set(key, false);
@@ -179,9 +176,14 @@ export function createThreadStates(dependencies: ThreadStatesDependencies) {
 
   function tallyLook(key: string): void {
     const outcome = answeredThisLook.get(key);
+    if (outcome === undefined || !rows.has(key)) return;
+    if (outcome !== false) {
+      lastAnswer.set(key, { atMs: outcome, failedLooks: 0 });
+      return;
+    }
     const seen = lastAnswer.get(key);
-    if (outcome === undefined || !seen) return;
-    const failedLooks = outcome ? 0 : seen.failedLooks + 1;
+    if (!seen) return;
+    const failedLooks = seen.failedLooks + 1;
     lastAnswer.set(key, { ...seen, failedLooks });
     const line = lines.get(key);
     if (failedLooks >= FAILED_LOOKS_BEFORE_UNCHECKED && line && line.uncheckedSinceMs === undefined)

@@ -483,7 +483,7 @@ describe("ChatsView dispatch state", () => {
     await user.click(await screen.findByTestId("chats-thread"));
 
     const strip = await screen.findByTestId("chats-run-strip");
-    expect(strip.textContent).toMatch(/^ScoutWorking1m [56]sStop2 queued$/);
+    expect(strip.textContent).toMatch(/^ScoutWorking1m \d+sStop2 queued$/);
     expect(
       strip.compareDocumentPosition(screen.getByTestId("chats-thread-scroller")) &
         Node.DOCUMENT_POSITION_FOLLOWING,

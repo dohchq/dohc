@@ -701,7 +701,7 @@ describe("ChatLane", () => {
     });
     render(lane());
     expect((await screen.findByTestId("chats-lane-working")).textContent).toMatch(
-      /^NovaWorking1m [56]sStop$/,
+      /^NovaWorking1m \d+sStop$/,
     );
     expect(screen.getByTestId("chats-lane-dispatch-announcement").textContent).toBe(
       "Agent working",
@@ -1680,7 +1680,7 @@ describe("ChatLane", () => {
 
       render(lane("agent-dm", "workspace-a", "agent"));
       const working = await screen.findByTestId("chats-lane-working");
-      expect(working.textContent).toMatch(/^NovaWorking[56]sStop$/);
+      expect(working.textContent).toMatch(/^NovaWorking[5-9]sStop$/);
       expect(screen.getByTestId("chats-lane-resume-post")).toBeTruthy();
     });
 

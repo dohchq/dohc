@@ -4774,12 +4774,12 @@ export function ChatsView(props: {
         {postWorking || postQueued > 0 ? (
           <div
             data-testid="chats-run-strip"
-            className="flex min-h-7 shrink-0 flex-wrap items-center justify-center gap-x-3 border-b border-line bg-panel-2/35 px-3 text-[12px] tabular-nums text-muted"
+            className="flex min-h-7 shrink-0 flex-wrap items-center justify-center gap-x-3 gap-y-1 border-b border-line bg-panel-2/35 px-3 text-[13px] tabular-nums text-muted"
           >
-            {postWorking ? <WorkingLine testIdPrefix="chats" working={postWorking} /> : null}
-            {postQueued > 0 ? (
-              <span data-testid="chats-dispatch-queued">{`${postQueued} queued`}</span>
+            {postWorking ? (
+              <WorkingLine className="min-w-0" testIdPrefix="chats" working={postWorking} />
             ) : null}
+            {postQueued > 0 ? `${postQueued} queued` : null}
           </div>
         ) : null}
         <DispatchAnnouncement

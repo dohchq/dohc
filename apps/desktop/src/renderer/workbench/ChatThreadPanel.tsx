@@ -265,7 +265,6 @@ export interface ChatWorking {
   onStop?: () => void;
 }
 
-// Wherever an agent dohc started is at work: that it works, for how long, and Stop.
 function WorkingStatus(props: { testIdPrefix: string; working: ChatWorking }) {
   const { working } = props;
   return (
@@ -290,8 +289,6 @@ function WorkingStatus(props: { testIdPrefix: string; working: ChatWorking }) {
   );
 }
 
-// Under the message an agent is answering, or in a post's strip: its mark,
-// its name, and that it's working.
 export function WorkingLine(props: {
   testIdPrefix: string;
   working: ChatWorking;
