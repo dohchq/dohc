@@ -817,6 +817,7 @@ export function ChatsView(props: {
     loadOlderPersonalFeed,
     resetForWorkspace,
     prepareOpen,
+    holdForSession,
   } = usePersonalChatFeed({
     workspaceId,
     liveToken,
@@ -824,7 +825,6 @@ export function ChatsView(props: {
     viewCache,
     onError: props.onError,
   });
-  const homeOwed = useRef(false);
   // Direct messages moved to the account's server. A workspace's older
   // person-to-person chats have no place to open any more, so Home leaves them out.
   const homeFeed = useMemo(
@@ -2059,7 +2059,7 @@ export function ChatsView(props: {
       return;
     }
     if (nav.level === "feed") {
-      if (!homeOwed.current) void refreshPersonalFeed();
+      void refreshPersonalFeed();
       return;
     }
     // An open Group's composer offers files by the rule in the channel list,
@@ -2724,7 +2724,7 @@ export function ChatsView(props: {
     liveToken.current += 1;
     prepareOpen();
     setNav(target);
-    if (!homeOwed.current) void refreshPersonalFeed();
+    void refreshPersonalFeed();
   }, [prepareOpen, props.onOpenInTab, refreshPersonalFeed, variant]);
 
   const answerPost = useCallback((thread: ChannelThreadRecord, option: string) => {
@@ -3436,10 +3436,10 @@ export function ChatsView(props: {
       // session, so invitations and revocations from during the reauth
       // land.
       if (!changed && phase === "ready") void refreshShares();
-      homeOwed.current = phase === "changing";
+      holdForSession(phase === "changing");
       if (phase === "ready") void homeRefresh.current?.();
     });
-  }, [refreshShares, resetForWorkspace]);
+  }, [holdForSession, refreshShares, resetForWorkspace]);
 
   const submitShare = useCallback(
     async (channelId: string, input: { email: string; viewOnly: boolean }): Promise<boolean> => {

@@ -1,3 +1,4 @@
+import { compareMessageOrder } from "@dohc/workspace-contracts/chat-order";
 import { useCallback, useRef, useState } from "react";
 import type { ChatFeedItemRecord, ListPersonalChatFeedResult } from "../../ipc/bridgeContract";
 import { bridge } from "../bridge";
@@ -10,8 +11,7 @@ export type PersonalFeed = Pick<ListPersonalChatFeedResult, "items" | "nextCurso
 const NO_ITEMS: ChatFeedItemRecord[] = [];
 
 const olderThan = (a: ChatFeedItemRecord, b: ChatFeedItemRecord) =>
-  a.message.createdAtMs < b.message.createdAtMs ||
-  (a.message.createdAtMs === b.message.createdAtMs && a.message.id < b.message.id);
+  compareMessageOrder(a.message, b.message) < 0;
 
 export function mergeHead(shown: PersonalFeed | null, page: PersonalFeed): PersonalFeed {
   const top = shown?.items[0];
@@ -40,6 +40,7 @@ export function usePersonalChatFeed({
   const shown = useRef<PersonalFeed | null>(null);
   const headSeq = useRef(0);
   const pageSeq = useRef(0);
+  const held = useRef(false);
 
   const show = useCallback((next: PersonalFeed | null) => {
     shown.current = next;
@@ -61,6 +62,14 @@ export function usePersonalChatFeed({
   );
   const resetForWorkspace = useCallback(() => reset(null), [reset]);
   const prepareOpen = useCallback(() => reset(viewCache?.home ?? null), [reset, viewCache]);
+  const holdForSession = useCallback(
+    (on: boolean) => {
+      held.current = on;
+      if (viewCache) viewCache.home = null;
+      reset(shown.current);
+    },
+    [reset, viewCache],
+  );
 
   const read = useCallback(
     async (cursor?: string): Promise<ListPersonalChatFeedResult> => {
@@ -86,6 +95,7 @@ export function usePersonalChatFeed({
 
   const refreshPersonalFeed = useCallback(
     async function refresh(): Promise<void> {
+      if (held.current) return;
       const token = liveToken.current;
       const seq = ++headSeq.current;
       const current = () => token === liveToken.current && seq === headSeq.current;
@@ -118,7 +128,7 @@ export function usePersonalChatFeed({
   const loadOlderPersonalFeed = useCallback(
     async function loadOlder(): Promise<void> {
       const cursor = shown.current?.nextCursor;
-      if (!cursor) return;
+      if (!cursor || held.current) return;
       const token = liveToken.current;
       const seq = ++pageSeq.current;
       const owned = () => seq === pageSeq.current;
@@ -154,5 +164,6 @@ export function usePersonalChatFeed({
     loadOlderPersonalFeed,
     resetForWorkspace,
     prepareOpen,
+    holdForSession,
   };
 }
