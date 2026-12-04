@@ -652,7 +652,7 @@ export function RecordScreen() {
               <Pressable
                 onPress={() => edit(field.fieldId)}
                 android_ripple={ripple(theme)}
-                style={({ pressed }) => [styles.editable, pressOpacity(pressed)]}
+                style={({ pressed }) => [styles.editable, pressFill(theme, pressed)]}
                 accessibilityRole="button"
               >
                 {body}
@@ -862,7 +862,7 @@ const styles = StyleSheet.create({
   linkTarget: { minHeight: TOUCH, justifyContent: "center" },
   attachmentLink: { minHeight: TOUCH, flexDirection: "row", alignItems: "center", gap: 6 },
   link: { textDecorationLine: "underline" },
-  editable: { minHeight: TOUCH, gap: 4 },
+  editable: { minHeight: TOUCH, gap: 4, marginHorizontal: -8, paddingHorizontal: 8 },
   valueLine: { flexDirection: "row", alignItems: "center", gap: 8 },
   valueText: { flex: 1 },
   headerButton: {
