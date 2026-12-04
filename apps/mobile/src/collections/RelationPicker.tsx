@@ -92,7 +92,7 @@ export function RelationPicker(props: RelationPickerProps) {
       return;
     }
     setLimitError(null);
-    haptics.tick();
+    haptics.toggled(!on);
     const updated = on
       ? selected.filter((item) => JSON.stringify(item) !== key)
       : many
