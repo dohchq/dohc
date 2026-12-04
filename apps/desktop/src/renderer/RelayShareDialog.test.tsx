@@ -2393,6 +2393,73 @@ codex mcp login dohc-share`);
     expect(undo).toHaveBeenCalledOnce();
   });
 
+  it("focuses Undo after End, and Copy after Undo, when focus fell back to the dialog", async () => {
+    const first = readableLink("grant-link-1", { shareId: "share-link-1", url: LINK_URL });
+    const second = readableLink("grant-link-2", {
+      shareId: "share-link-2",
+      url: LINK_URL_B,
+      createdAtMs: CREATED_MS + 1000,
+    });
+    let listed = second;
+    let restoring: Promise<void> = Promise.resolve();
+    let finishRestore = () => {};
+    bridgeMock.listRelayShareLinks.mockImplementation(async () => {
+      await restoring;
+      return { links: [first, listed] };
+    });
+    const end = controllable<{ outcome: "ended"; undo: typeof UNDO }>();
+    bridgeMock.revokeRelayShareLink.mockReturnValueOnce(end.promise);
+    const shareRemovals = {
+      removed: vi.fn((removal: { restored?: () => void }) => ({
+        run: () => {
+          listed = second;
+          restoring = new Promise((resolve) => {
+            finishRestore = resolve;
+          });
+          removal.restored?.();
+        },
+        until: Date.now() + 600_000,
+      })),
+      failed: vi.fn(),
+      agentDisconnected: vi.fn(),
+    };
+    const user = userEvent.setup();
+    render(
+      <div tabIndex={-1} data-testid="surface">
+        <RelayShareDialog
+          workspaceId="ws-1"
+          target={{ kind: "paths", paths: ["docs/plan.md"] }}
+          onClose={() => {}}
+          shareRemovals={shareRemovals}
+        />
+      </div>,
+    );
+    await screen.findByTestId("share-link-row-grant-link-1");
+    await openMoreLinks(user);
+    const linkRow = await screen.findByTestId("share-link-row-grant-link-2");
+    await chooseLinkOption(user, linkRow, "End link");
+    await within(linkRow).findByText("Ending…");
+    screen.getByTestId("surface").focus();
+    listed = { ...second, status: "revoked", revokedAtMs: CREATED_MS + 2000, url: null };
+    await act(async () => {
+      end.resolve({ outcome: "ended", undo: UNDO });
+    });
+    const undoButton = await screen.findByTestId("share-link-undo-grant-link-2");
+    expect(document.activeElement).toBe(undoButton);
+
+    await user.click(undoButton);
+    expect(screen.queryByTestId("share-link-undo-grant-link-2")).toBeNull();
+    screen.getByTestId("surface").focus();
+    await act(async () => finishRestore());
+    await waitFor(() =>
+      expect(
+        within(screen.getByTestId("share-link-row-grant-link-2"))
+          .queryByTestId("share-link-copy")
+          ?.isSameNode(document.activeElement),
+      ).toBe(true),
+    );
+  });
+
   it("asks when the agents cannot be read, shows changed dependents, does not retry, and asks again", async () => {
     const oldRow = readableLink("grant-link-1", {
       shareId: "share-link-1",

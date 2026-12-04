@@ -635,10 +635,11 @@ export function useRelayShareLinkPane(props: {
       focusAfterRender.current = null;
       return;
     }
+    const focused = document.activeElement;
+    const nowhere = !focused || focused.querySelector("#share-links") !== null;
     if (target.kind === "undo") {
       focusAfterRender.current = null;
-      const focused = document.activeElement;
-      if (focused !== null && focused !== document.body && !focused.closest("#share-links")) return;
+      if (!nowhere && !focused.closest("#share-links")) return;
       (
         document.querySelector<HTMLElement>(`[data-testid="share-link-undo-${target.grantId}"]`) ??
         document.querySelector<HTMLElement>('[data-testid="share-links-more"]')
@@ -662,9 +663,7 @@ export function useRelayShareLinkPane(props: {
     const copy = (inRow ?? boxes[0])?.querySelector<HTMLElement>('[data-testid="share-link-copy"]');
     if (!copy) return;
     // Once the link has shown, focus moves only if it was left nowhere.
-    const free =
-      !target.shown || document.activeElement === null || document.activeElement === document.body;
-    if (free && document.activeElement !== copy) copy.focus();
+    if ((!target.shown || nowhere) && focused !== copy) copy.focus();
     focusAfterRender.current = inRow ? null : { ...target, shown: true };
   });
   const [minted, setMinted] = useState<MintedLink | null>(null);
