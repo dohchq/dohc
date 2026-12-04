@@ -16,6 +16,7 @@ import type { DohcDesktopBridge } from "../ipc/bridgeContract";
 import { getSharedLocalDocument } from "./sharedLocalDocument";
 import { documentVersionKey } from "./documentVersionKey";
 import { CONNECTION_LOST_REASON, LIVE_STOPPED_REASON } from "./readOnlyReasons";
+import { reportLiveHostRefusal } from "./shell/useDocumentSaveNotices";
 import {
   textEditorContent,
   codeEditorText,
@@ -36,6 +37,11 @@ import {
   TEST_CONTENT_HASH,
 } from "./FileInspector.draft-fixture";
 import { type DraftFlush } from "./useAutosavedTextDraft";
+
+vi.mock("./shell/useDocumentSaveNotices", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("./shell/useDocumentSaveNotices")>();
+  return { ...actual, reportLiveHostRefusal: vi.fn(actual.reportLiveHostRefusal) };
+});
 
 const artifactWorker = vi.hoisted(() => ({ fails: false }));
 vi.mock("./editor/artifactSource", () => ({
@@ -566,10 +572,18 @@ describe("engine markdown source view", () => {
       );
       expect(screen.getByTestId("markdown-save-state").getAttribute("title")).toBe(reason);
       expect(bridgeMock.openEngineYDocSession).toHaveBeenCalledTimes(1);
+      expect(vi.mocked(reportLiveHostRefusal).mock.lastCall).toEqual([
+        "ws-1",
+        "a.md",
+        expect.objectContaining({ reason: reason.split(" Choose")[0], quiet: false }),
+      ]);
 
       await user.click(screen.getByRole("button", { name: "Reopen" }));
       await waitFor(() => expect(bridgeMock.openEngineYDocSession).toHaveBeenCalledTimes(2));
       await waitFor(() => expect(screen.queryByRole("button", { name: "Reopen" })).toBeNull());
+      await waitFor(() =>
+        expect(vi.mocked(reportLiveHostRefusal).mock.lastCall).toEqual(["ws-1", "a.md", null]),
+      );
       const reopened = bridgeMock.openEngineYDocSession.mock.calls[1]![0].sessionId;
       await user.type(screen.getByTestId("page-title"), " Again.");
       await waitFor(() =>

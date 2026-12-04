@@ -94,6 +94,11 @@ describe("StateMark", () => {
       rerender(<StateMark testId="mark" quietWhenCalm slow state="saving" shown="saving" />);
       expect(screen.getByTestId("mark").className).not.toContain("sr-only");
       expect(screen.getByTestId("mark").textContent).toBe("Saving…");
+      rerender(
+        <StateMark testId="mark" quietWhenCalm state="pending-share" shown="pending-share" />,
+      );
+      expect(screen.getByTestId("mark").textContent).toBe("Waiting to share");
+      expect(screen.getByTestId("mark").className).not.toContain("sr-only");
     } finally {
       vi.useRealTimers();
     }

@@ -300,7 +300,7 @@ export function createNamedDesktopLiveCapture(options: {
             token,
             "status",
             undefined,
-            options.accessEnded()
+            options.accessEnded() || state.reason === "access-removed"
               ? "access-ended"
               : NAMED_LIVE_NO_AUTOMATIC_RETRY.includes(state.reason ?? "")
                 ? "live-stopped"

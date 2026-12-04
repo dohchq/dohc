@@ -463,6 +463,25 @@ it.each([false, true])("records whether non-live status means ended access: %s",
   await provider.close();
 });
 
+it.each([
+  ["transport-closed", "reconnecting"],
+  ["paused", "live-stopped"],
+  ["live-stopped", "live-stopped"],
+  ["access-removed", "access-ended"],
+] as const)("says why a page stopped being live when its reason is %s", async (reason, cause) => {
+  const f = fixture(),
+    onSaveState = vi.fn();
+  const provider = await f.capture.openYDocSession({
+    path: "docs/a.md",
+    contentKind: "richdoc",
+    onRemoteUpdate: vi.fn(),
+    onSaveState,
+  });
+  f.refuse(reason);
+  expect(onSaveState).toHaveBeenLastCalledWith("read-only", 0, "status", undefined, cause);
+  await provider.close();
+});
+
 it("opens the winner of a record name race once creation status clears", async () => {
   let delivery: ShareRecordStatus | null = {
     state: "refused",

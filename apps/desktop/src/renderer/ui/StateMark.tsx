@@ -282,7 +282,7 @@ export function StateMark(props: {
     quiet &&
     shownKey !== null &&
     ((CALM.has(shownKey) && !(props.slow && shownKey === "saving")) ||
-      (shownKey === "pending-share" && !pendingShareLasted))
+      (shownKey === "pending-share" && !pendingShareLasted && !shareHeld))
   ) {
     return (
       <span

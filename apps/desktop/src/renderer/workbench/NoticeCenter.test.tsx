@@ -752,7 +752,7 @@ describe("notice center", () => {
     const held = screen.getByTestId("notice-owner-admission-pending-origin-1");
     expect(held.textContent).toContain("History is behind on a note in this workspace");
     expect(held.textContent).toContain("Your edits are kept. History catches up on its own.");
-    expect(held.textContent).not.toContain("Pending share");
+    expect(held.textContent).not.toContain("Waiting to share");
     expect(screen.getByTestId("notice-owner-admission-pending-origin-2").textContent).toContain(
       "Waiting to share",
     );

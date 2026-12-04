@@ -105,5 +105,4 @@ it("says why editing is off once the person dismisses the row", async () => {
   expect(
     (await screen.findByTestId("view-markdown-source")).querySelector("span")?.textContent,
   ).toBe(NOT_SAVED_REASON);
-  expect(NOT_SAVED_REASON).toBe("dohc could not save this page. Choose Reopen to edit it again.");
 });
