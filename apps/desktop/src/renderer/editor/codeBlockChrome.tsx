@@ -54,7 +54,11 @@ function toolbarIcon(markup: string, size = 13, className?: string): SVGSVGEleme
 }
 
 function copyIcon(feedback: CopyFeedback | null): SVGSVGElement {
-  return toolbarIcon(COPY_ICON_MARKUP[feedback ?? "rest"]);
+  return toolbarIcon(
+    COPY_ICON_MARKUP[feedback ?? "rest"],
+    13,
+    feedback === "copied" ? "dohc-landed" : undefined,
+  );
 }
 
 // What each toolbar's copy needs when ProseMirror destroys the toolbar.

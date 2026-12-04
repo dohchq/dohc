@@ -13,7 +13,7 @@ describe("ImageView", () => {
     Object.defineProperty(img, "naturalHeight", { configurable: true, value: 16 });
     fireEvent.load(img);
 
-    expect(screen.getByText(/icon\.png · 16×16/)).toBeTruthy();
+    expect(screen.getByText("16×16")).toBeTruthy();
     expect(img.style.minWidth).toBe("");
     expect(img.className).not.toContain("max-h-[60vh]");
 
@@ -40,11 +40,46 @@ describe("ImageView", () => {
     expect(frame.dataset.backdrop).toBe("dark");
   });
 
-  it("shows a danger EmptyState when the image fails to load", () => {
-    render(<ImageView url="blob:broken" path="assets/broken.png" />);
+  it("shows a danger EmptyState when the image fails to load, and tries the file again", () => {
+    render(<ImageView url="dohc-file://ws/assets/broken.png?v=0" path="assets/broken.png" />);
     fireEvent.error(screen.getByRole("img", { name: "broken.png" }));
     expect(screen.getByText("dohc could not load this image.")).toBeTruthy();
     expect(screen.queryByTestId("image-zoom-toggle")).toBeNull();
+
+    fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+    const img = screen.getByRole("img", { name: "broken.png" });
+    expect(img.getAttribute("src")).toBe("dohc-file://ws/assets/broken.png?v=0&r=1");
+    expect(document.activeElement).toBe(
+      screen.getByRole("region", { name: "Image preview: broken.png" }),
+    );
+  });
+
+  it("keeps its size and zoom while the same file reloads, and starts over for another file", () => {
+    const { rerender } = render(
+      <ImageView url="dohc-file://ws/assets/icon.png?v=0" path="assets/icon.png" />,
+    );
+    const frame = () => screen.getByTestId("image-backdrop-frame");
+    expect(frame().className).toContain("invisible");
+    const img = screen.getByRole("img", { name: "icon.png" });
+    Object.defineProperty(img, "naturalWidth", { configurable: true, value: 16 });
+    Object.defineProperty(img, "naturalHeight", { configurable: true, value: 16 });
+    fireEvent.load(img);
+    expect(frame().className).not.toContain("invisible");
+    const toggle = screen.getByTestId("image-zoom-toggle");
+    expect(toggle.getAttribute("aria-label")).toBe("Show at 100%");
+    expect(toggle.hasAttribute("aria-keyshortcuts")).toBe(false);
+    fireEvent.click(toggle);
+    expect(toggle.getAttribute("aria-label")).toBe("Fit to view");
+    expect(toggle.getAttribute("aria-keyshortcuts")).toBe("0");
+
+    rerender(<ImageView url="dohc-file://ws/assets/icon.png?v=1" path="assets/icon.png" />);
+    expect(toggle.textContent).toBe("100%");
+    expect(screen.getByText("16×16")).toBeTruthy();
+    expect(frame().className).not.toContain("invisible");
+
+    rerender(<ImageView url="dohc-file://ws/assets/other.png?v=0" path="assets/other.png" />);
+    expect(screen.getByTestId("image-zoom-toggle").textContent).toBe("Fit");
+    expect(screen.queryByText("16×16")).toBeNull();
   });
 
   it("scopes plain zoom keys to the focused viewport without hijacking Ctrl/Cmd app zoom", () => {

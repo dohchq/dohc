@@ -28,7 +28,7 @@ import {
   Pilcrow,
   Quote,
   SquareCode,
-  X,
+  Trash2,
   type LucideIcon,
 } from "lucide-react";
 import {
@@ -177,10 +177,10 @@ const PLUS_ICON_PATH = '<path d="M5 12h14"/><path d="M12 5v14"/>';
 const GRIP_ICON_PATH =
   '<circle cx="9" cy="12" r="1"/><circle cx="9" cy="5" r="1"/><circle cx="9" cy="19" r="1"/><circle cx="15" cy="12" r="1"/><circle cx="15" cy="5" r="1"/><circle cx="15" cy="19" r="1"/>';
 
-function makeGutterSvg(pathMarkup: string): SVGSVGElement {
+export function makeGutterSvg(pathMarkup: string, size = 13): SVGSVGElement {
   const svg = document.createElementNS(SVG_NS, "svg");
-  svg.setAttribute("width", "13");
-  svg.setAttribute("height", "13");
+  svg.setAttribute("width", String(size));
+  svg.setAttribute("height", String(size));
   svg.setAttribute("viewBox", "0 0 24 24");
   svg.setAttribute("fill", "none");
   svg.setAttribute("stroke", "currentColor");
@@ -223,7 +223,7 @@ function blockControl(doc: ProseMirrorNode, pos: number, refs: BlockControlRefs)
       const handle = document.createElement("button");
       handle.type = "button";
       handle.className = "dohc-block-gutter-btn dohc-block-handle";
-      handle.title = "Drag to move · click for actions";
+      handle.title = "Drag to move, click for actions";
       handle.setAttribute("aria-label", "Block actions");
       handle.setAttribute("aria-haspopup", "menu");
       handle.setAttribute("aria-expanded", "false");
@@ -519,6 +519,7 @@ export type BlockMenuState =
       y: number;
       maxHeight: number;
       placement: FloatingMenuPlacement;
+      current: BlockMenuTurnIntoId | null;
       /** The handle that opened the menu, where focus goes back. */
       trigger?: HTMLElement | null;
     };
@@ -544,14 +545,25 @@ export const TURN_INTO_ENTRIES: BlockMenuEntry[] = [
 const ACTION_ENTRIES: BlockMenuEntry[] = [
   { kind: "action", id: "duplicate", label: "Duplicate", icon: Copy },
   { kind: "action", id: "copy-markdown", label: "Copy as Markdown", icon: ClipboardCopy },
-  { kind: "action", id: "delete", label: "Delete", icon: X },
+  { kind: "action", id: "delete", label: "Delete", icon: Trash2 },
 ];
 
 const BLOCK_MENU_ENTRIES: BlockMenuEntry[] = [...TURN_INTO_ENTRIES, ...ACTION_ENTRIES];
 
 const TURN_INTO_COUNT = TURN_INTO_ENTRIES.length;
 
-export function resolveBlockMenuState(pos: number, trigger: HTMLElement): BlockMenuState {
+function blockMenuCurrent(doc: ProseMirrorNode | undefined, pos: number) {
+  const node = doc?.nodeAt(pos);
+  if (!doc || !node) return null;
+  const id = turnIntoIdAt(doc.resolve(pos + 1));
+  return id !== "paragraph" || node.type.name === "paragraph" ? id : null;
+}
+
+export function resolveBlockMenuState(
+  pos: number,
+  trigger: HTMLElement,
+  doc?: ProseMirrorNode,
+): BlockMenuState {
   const rect = trigger.getBoundingClientRect();
   const position = resolveFloatingMenuPosition({
     cursorRect: { left: rect.right + 6, top: rect.top, bottom: rect.bottom },
@@ -565,6 +577,7 @@ export function resolveBlockMenuState(pos: number, trigger: HTMLElement): BlockM
     y: position.y,
     maxHeight: position.maxHeight,
     placement: position.placement,
+    current: blockMenuCurrent(doc, pos),
     trigger,
   };
 }
@@ -779,16 +792,22 @@ export function BlockMenu({
   const [active, setActive] = useState(0);
   const open = state.open;
   const pos = state.open ? state.pos : -1;
+  const current = state.open ? state.current : null;
   useDismiss({ open, container: menuRef, trigger, onClose });
 
   useEffect(() => {
     if (!open) return;
-    setActive(0);
+    setActive(
+      Math.max(
+        0,
+        TURN_INTO_ENTRIES.findIndex((entry) => entry.id === current),
+      ),
+    );
     menuRef.current?.focus({ preventScroll: true });
     const handle = trigger.current;
     handle?.setAttribute("aria-expanded", "true");
     return () => handle?.setAttribute("aria-expanded", "false");
-  }, [open, pos]);
+  }, [open, pos, current]);
 
   useEffect(() => {
     const menu = menuRef.current;
@@ -819,6 +838,7 @@ export function BlockMenu({
   };
   const row = (entry: BlockMenuEntry, index: number) => {
     const danger = entry.kind === "action" && entry.id === "delete";
+    const checked = entry.kind === "turn-into" ? entry.id === current : undefined;
     const Icon = entry.icon;
     return (
       <button
@@ -828,22 +848,24 @@ export function BlockMenu({
           rowElements.current[index] = element;
         }}
         type="button"
-        role="menuitem"
+        role={checked === undefined ? "menuitem" : "menuitemradio"}
+        aria-checked={checked}
         tabIndex={-1}
         data-active={index === active || undefined}
         aria-keyshortcuts={danger ? shortcut.keys : undefined}
         onMouseMove={(event) => {
           // Only a pointer that moves picks the active row, so a menu that
-          // opens under a still pointer keeps its first row.
+          // opens under a still pointer keeps the row it opened on.
           if (movedPointer(event) && index !== active) setActive(index);
         }}
         onClick={() => pick(entry)}
-        className={`${MENU_ROW} ${MENU_ACTIVE_OPTION} ${danger ? MENU_ROW_TONE.danger : `${MENU_ROW_TONE.rest} data-active:text-ink`}`}
+        className={`${MENU_ROW} ${current ? MENU_ACTIVE_OPTION_BESIDE_CURRENT : MENU_ACTIVE_OPTION} ${danger ? MENU_ROW_TONE.danger : checked ? MENU_ROW_TONE.current : `${MENU_ROW_TONE.rest} data-active:text-ink`}`}
       >
         <span className={`${MENU_ICON} ${danger ? "" : "text-subtle"}`}>
           <Icon size={14} aria-hidden />
         </span>
         <span className={MENU_LABEL}>{entry.label}</span>
+        {checked ? <Check size={13} aria-hidden className="shrink-0 text-accent" /> : null}
         {danger ? (
           <span aria-hidden className={MENU_SHORTCUT}>
             {shortcut.label}

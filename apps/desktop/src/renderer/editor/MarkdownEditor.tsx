@@ -919,6 +919,23 @@ const MarkdownEditorInner = forwardRef<MarkdownEditorHandle, MarkdownEditorInner
               placeCaretOnFocus(view);
               return false;
             },
+            change: (view, event) => {
+              const box = event.target;
+              if (
+                view.editable &&
+                box instanceof HTMLInputElement &&
+                box.checked &&
+                box.closest("li")?.dataset.checked === "true"
+              ) {
+                box.classList.remove("dohc-landed");
+                void box.offsetWidth;
+                box.classList.add("dohc-landed");
+                box.addEventListener("animationend", () => box.classList.remove("dohc-landed"), {
+                  once: true,
+                });
+              }
+              return false;
+            },
           },
         },
         immediatelyRender: true,
@@ -1022,14 +1039,17 @@ const MarkdownEditorInner = forwardRef<MarkdownEditorHandle, MarkdownEditorInner
     );
 
     // The handle of the block whose menu is open closes it, like any trigger.
-    const openBlockMenu = useCallback((pos: number, handle: HTMLElement) => {
-      const current = blockMenuStateRef.current;
-      setBlockMenuState(
-        current.open && current.pos === pos
-          ? CLOSED_BLOCK_MENU_STATE
-          : resolveBlockMenuState(pos, handle),
-      );
-    }, []);
+    const openBlockMenu = useCallback(
+      (pos: number, handle: HTMLElement) => {
+        const current = blockMenuStateRef.current;
+        setBlockMenuState(
+          current.open && current.pos === pos
+            ? CLOSED_BLOCK_MENU_STATE
+            : resolveBlockMenuState(pos, handle, editor?.state.doc),
+        );
+      },
+      [editor],
+    );
 
     const closeBlockMenu = useCallback(() => {
       setBlockMenuState(CLOSED_BLOCK_MENU_STATE);

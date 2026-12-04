@@ -4,7 +4,7 @@ import { Editor, Extension } from "@tiptap/core";
 import { StarterKit } from "@tiptap/starter-kit";
 import type { Node as PMNode } from "@tiptap/pm/model";
 import { EditorState, type Plugin } from "@tiptap/pm/state";
-import { Decoration, type DecorationSet } from "@tiptap/pm/view";
+import { Decoration, type DecorationSet, EditorView } from "@tiptap/pm/view";
 import { makeCodeBlockChromePlugin, makeCodeBlockContinuationPlugin } from "./codeBlockChrome";
 import { makeMermaidPreviewPlugin } from "./mermaidRender";
 import { codeBlock, doc, paragraph, randomEdit, schema, seededRandom } from "./testDocs";
@@ -352,6 +352,29 @@ describe("codeBlockChrome — Tab indent/outdent and word wrap", () => {
       ).toBe(false);
     } finally {
       editor.destroy();
+    }
+  });
+});
+
+describe("the code block's copy tile", () => {
+  it("plays the landed beat on its check once the code is copied", async () => {
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText } });
+    const view = new EditorView(document.body.appendChild(document.createElement("div")), {
+      state: EditorState.create({
+        doc: doc(codeBlock("const x = 1;", "typescript")),
+        plugins: [makeCodeBlockChromePlugin()],
+      }),
+    });
+    try {
+      const copy = view.dom.querySelector<HTMLButtonElement>(".dohc-code-copy-btn")!;
+      expect(copy.querySelector("svg")!.classList.contains("dohc-landed")).toBe(false);
+      copy.click();
+      await vi.waitFor(() => expect(copy.title).toBe("Copied"));
+      expect(writeText).toHaveBeenCalledWith("const x = 1;");
+      expect(copy.querySelector("svg")!.classList.contains("dohc-landed")).toBe(true);
+    } finally {
+      view.destroy();
     }
   });
 });

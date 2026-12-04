@@ -58,9 +58,13 @@ describe("NewFileDialog", () => {
     expect(screen.getByRole("dialog", { name: "New file" }).getAttribute("aria-modal")).toBe(
       "true",
     );
-    expect(
-      (screen.getByRole("button", { name: "Create file" }) as HTMLButtonElement).disabled,
-    ).toBe(true);
+    expect(screen.getByText("File name").tagName).toBe("LABEL");
+    const create = screen.getByRole("button", { name: "Create file" }) as HTMLButtonElement;
+    expect(create.disabled).toBe(false);
+    await user.click(create);
+    expect(screen.getByRole("alert").textContent).toBe("Enter a file name.");
+    expect(screen.getByLabelText("File name").getAttribute("aria-invalid")).toBe("true");
+    expect(bridgeMock.createWorkspaceFile).not.toHaveBeenCalled();
     await user.click(screen.getByRole("button", { name: "Cancel" }));
     expect(onClose).toHaveBeenCalledTimes(1);
   });
@@ -103,7 +107,10 @@ describe("NewFileDialog", () => {
     const user = userEvent.setup();
     render(<NewFileDialog workspaceId="ws-1" onClose={() => undefined} onCreated={onCreated} />);
 
-    await user.type(screen.getByLabelText("File name"), "notes/new.md{Enter}{Enter}");
+    const field = screen.getByLabelText("File name") as HTMLInputElement;
+    await user.type(field, "notes/new.md{Enter}{Enter}");
+    expect(field.readOnly).toBe(true);
+    expect(document.activeElement).toBe(field);
     await act(async () => {
       create.resolve({ path: "notes/new.md" });
     });

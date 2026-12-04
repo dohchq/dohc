@@ -200,6 +200,38 @@ describe("MarkdownEditor on a format-2 note", () => {
     expect(yDocToMarkdown(ydoc)).toBe("- Milk\n\n- [x] Eggs\n");
   });
 
+  it("plays the landed beat only on a to-do the person ticks", async () => {
+    const ydoc = note("- [ ] Milk\n- [x] Eggs\n- [ ] Tea");
+    render(<LiveEditor ydoc={ydoc} />);
+    const editor = await editorIn();
+    const boxes = () => [...editor.view.dom.querySelectorAll<HTMLInputElement>("li input")];
+    const landed = () => boxes().map((box) => box.classList.contains("dohc-landed"));
+    expect(landed()).toEqual([false, false, false]);
+
+    act(() => boxes()[0]!.click());
+    expect(yDocToMarkdown(ydoc)).toBe("- [x] Milk\n- [x] Eggs\n- [ ] Tea\n");
+    expect(landed()).toEqual([true, false, false]);
+
+    act(() => boxes()[1]!.click());
+    expect(yDocToMarkdown(ydoc)).toBe("- [x] Milk\n- [ ] Eggs\n- [ ] Tea\n");
+    expect(landed()).toEqual([true, false, false]);
+
+    act(() => {
+      const pos = editor.state.doc.resolve(editor.state.doc.content.size - 3).before(2);
+      const item = editor.state.doc.nodeAt(pos)!;
+      editor.view.dispatch(
+        editor.state.tr.setNodeMarkup(pos, undefined, { ...item.attrs, checked: true }),
+      );
+    });
+    expect(boxes()[2]!.checked).toBe(true);
+    expect(landed()).toEqual([true, false, false]);
+
+    act(() => editor.setEditable(false));
+    act(() => boxes()[1]!.click());
+    expect(boxes()[1]!.checked).toBe(false);
+    expect(landed()).toEqual([true, false, false]);
+  });
+
   it("refuses typed text it cannot write, puts the note back, and files one notice", async () => {
     const ydoc = note("Pack");
     const report = vi.fn<ReportShellFailure>();

@@ -1,7 +1,9 @@
-import { useEffect, useRef, useState } from "react";
+import { FilePlus2 } from "lucide-react";
+import { useEffect, useId, useRef, useState } from "react";
 import { bridge } from "./bridge";
 import { Overlay } from "./Overlay";
-import { PrimaryButton, SecondaryButton } from "./ui/controls";
+import { ConfirmActions, ConfirmationCard, FOCUS_RING, confirmPanel } from "./ui/ConfirmDialog";
+import { FieldError, PrimaryButton, SecondaryButton } from "./ui/controls";
 import { withMarkdownDefault } from "./workbench/new-file-name";
 import { ipcErrorMessage } from "./ipcError";
 import { workspaceDestinationError } from "@dohc/workspace-contracts/workspace-paths";
@@ -16,6 +18,7 @@ export function NewFileDialog(props: {
   const [pending, setPending] = useState(false);
   const pendingRef = useRef(false);
   const inputRef = useRef<HTMLInputElement>(null);
+  const id = useId();
 
   useEffect(() => {
     inputRef.current?.focus();
@@ -27,8 +30,12 @@ export function NewFileDialog(props: {
   }
 
   async function create() {
+    if (pendingRef.current) return;
     const relativePath = withMarkdownDefault(name.trim());
-    if (!relativePath || pendingRef.current) return;
+    if (!relativePath) {
+      setError("Enter a file name.");
+      return;
+    }
     const platform = window.dohcDesktop?.platform ?? "";
     const invalidName =
       workspaceDestinationError(name, platform) ??
@@ -56,61 +63,57 @@ export function NewFileDialog(props: {
   }
 
   return (
-    <Overlay
-      onClose={close}
-      panelProps={{
-        role: "dialog",
-        "aria-modal": true,
-        "aria-labelledby": "new-file-title",
-        "aria-describedby": "new-file-help",
-      }}
-    >
-      <form
-        className="dohc-elevated flex w-105 max-w-[80vw] flex-col gap-2.5 rounded-xl border border-line bg-panel p-5"
-        onSubmit={(event) => {
-          event.preventDefault();
-          void create();
-        }}
-      >
-        <div className="flex flex-col gap-1">
-          <h2 id="new-file-title" className="m-0 text-base font-semibold text-ink">
-            New file
-          </h2>
-          <p id="new-file-help" className="m-0 text-xs text-muted">
-            Include folders in the path to create them. Files without an extension default to
-            Markdown, .md.
-          </p>
-        </div>
-        <input
-          spellCheck={false}
-          ref={inputRef}
-          type="text"
-          aria-label="File name"
-          placeholder="notes/today.md"
-          disabled={pending}
-          value={name}
-          onChange={(event) => {
-            setName(event.target.value);
-            setError(null);
+    <Overlay onClose={close} panelProps={confirmPanel(`${id}-title`)}>
+      <ConfirmationCard icon={FilePlus2} testId="new-file-dialog">
+        <h2 id={`${id}-title`} className="m-0 break-words text-base font-semibold text-ink">
+          New file
+        </h2>
+        <form
+          className="flex flex-col gap-6"
+          onSubmit={(event) => {
+            event.preventDefault();
+            void create();
           }}
-          aria-invalid={error ? true : undefined}
-          aria-describedby={error ? "new-file-name-error" : undefined}
-          className={`w-full rounded-md border ${error ? "border-danger focus:border-danger! focus:shadow-[inset_0_-1px_0_var(--dohc-danger)]!" : "border-line"} bg-bg px-2.5 py-1.5 text-[13px] text-ink placeholder:text-subtle disabled:opacity-50`}
-        />
-        {error ? (
-          <p id="new-file-name-error" role="alert" className="m-0 text-xs text-danger">
-            {error}
-          </p>
-        ) : null}
-        <div className="mt-1 flex justify-end gap-2">
-          <SecondaryButton onClick={close} disabled={pending}>
-            Cancel
-          </SecondaryButton>
-          <PrimaryButton type="submit" disabled={!name.trim() || pending}>
-            {pending ? "Creating…" : "Create file"}
-          </PrimaryButton>
-        </div>
-      </form>
+        >
+          <div>
+            <label
+              htmlFor={`${id}-name`}
+              className="mb-1.5 block text-[12px] font-medium text-muted"
+            >
+              File name
+            </label>
+            <input
+              id={`${id}-name`}
+              spellCheck={false}
+              ref={inputRef}
+              type="text"
+              placeholder="e.g. notes/today.md"
+              readOnly={pending}
+              value={name}
+              onChange={(event) => {
+                setName(event.target.value);
+                setError(null);
+              }}
+              aria-invalid={error ? true : undefined}
+              aria-describedby={error ? `${id}-error` : undefined}
+              className={`w-full rounded-md border ${error ? "border-danger focus:border-danger! focus:shadow-[inset_0_-1px_0_var(--dohc-danger)]!" : "border-line"} bg-bg px-2.5 py-1.5 text-[13px] text-ink placeholder:text-subtle`}
+            />
+            {error ? (
+              <FieldError id={`${id}-error`} className="mt-1.5">
+                {error}
+              </FieldError>
+            ) : null}
+          </div>
+          <ConfirmActions>
+            <SecondaryButton className={FOCUS_RING} onClick={close} disabled={pending}>
+              Cancel
+            </SecondaryButton>
+            <PrimaryButton type="submit" className={FOCUS_RING} disabled={pending}>
+              {pending ? "Creating…" : "Create file"}
+            </PrimaryButton>
+          </ConfirmActions>
+        </form>
+      </ConfirmationCard>
     </Overlay>
   );
 }
