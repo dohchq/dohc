@@ -1,7 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { DatasetPendingAttemptsPage } from "@dohc/cli/dataset";
 import { Overlay } from "./Overlay";
-import { DangerButton, SecondaryButton } from "./ui/controls";
+import { DangerButton, RetryRow, SecondaryButton } from "./ui/controls";
 import { PendingState } from "./ui/PendingState";
 
 type PendingResponseEntry = DatasetPendingAttemptsPage["entries"][number];
@@ -31,7 +31,8 @@ export function CollectionPendingResponsesDialog(props: CollectionPendingRespons
 function Pending(props: CollectionPendingResponsesDialogProps) {
   const [page, setPage] = useState<PendingResponsesPage | null>(null),
     [busy, setBusy] = useState(false),
-    [selected, setSelected] = useState<PendingResponseEntry | null>(null);
+    [selected, setSelected] = useState<PendingResponseEntry | null>(null),
+    [failed, setFailed] = useState<{ after?: number } | null>(null);
   const alive = useRef(true),
     request = useRef<AbortController | null>(null);
   useLayoutEffect(() => {
@@ -64,12 +65,12 @@ function Pending(props: CollectionPendingResponsesDialogProps) {
         (result.nextAfter !== null && result.nextAfter <= (after ?? 0))
       )
         throw Error("The Collection returned an invalid pending response page.");
-      if (alive.current && !controller.signal.aborted) setPage(result);
-    } catch (error) {
-      if (alive.current && !controller.signal.aborted)
-        props.onError("dohc could not load pending responses.", error, () => {
-          void load(after);
-        });
+      if (alive.current && !controller.signal.aborted) {
+        setPage(result);
+        setFailed(null);
+      }
+    } catch {
+      if (alive.current && !controller.signal.aborted) setFailed({ after });
     } finally {
       if (alive.current && !controller.signal.aborted) setBusy(false);
     }
@@ -128,7 +129,7 @@ function Pending(props: CollectionPendingResponsesDialogProps) {
       }}
     >
       <div className="flex items-center justify-between gap-3">
-        <h2 className="m-0 text-base font-semibold">Pending responses · {props.name}</h2>
+        <h2 className="m-0 text-base font-semibold">Pending responses for {props.name}</h2>
         <SecondaryButton onClick={props.onClose}>Close</SecondaryButton>
       </div>
       <p className="m-0 text-[12px] text-muted">
@@ -148,6 +149,11 @@ function Pending(props: CollectionPendingResponsesDialogProps) {
         ) : (
           <PendingState label="Loading pending responses…" />
         ))}
+      {failed && !busy && (
+        <RetryRow testId="pending-responses-failed" onRetry={() => void load(failed.after)}>
+          dohc could not load pending responses.
+        </RetryRow>
+      )}
       {page && !page.entries.length && (
         <p className="m-0 text-[13px] text-muted">No pending responses.</p>
       )}
@@ -156,7 +162,7 @@ function Pending(props: CollectionPendingResponsesDialogProps) {
           <div key={entry.reference} className="border-b border-line py-3">
             <div className="flex flex-wrap items-baseline gap-3 text-[13px]">
               <span>{entry.operation}</span>
-              <span className={entry.outcome === "committed" ? "text-success" : "text-warning"}>
+              <span className={entry.outcome === "committed" ? undefined : "text-warning"}>
                 {entry.outcome === "committed" ? "Saved" : "Unconfirmed"}
               </span>
               {entry.recordedAtMs !== null && (

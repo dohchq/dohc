@@ -1,6 +1,9 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import type { AppBackendJson } from "@dohc/security-contract/app-backend";
+import { deferred } from "../testing/deferred";
+import type { CsvInvoke } from "./datasetCsv";
 import type { TransactionalDatasetDescription } from "./transactionalCollectionModel";
 import { DatasetCsvTransferDialog } from "./DatasetCsvTransferDialog";
 
@@ -74,7 +77,7 @@ describe("DatasetCsvTransferDialog", () => {
       target: { value: "Name,Amount\nAlice,3" },
     });
     fireEvent.click(screen.getByRole("button", { name: "Preview CSV" }));
-    expect(screen.getByText("1 row · 0 rows with input errors")).toBeTruthy();
+    expect(screen.getByText("1 row")).toBeTruthy();
     expect(invoke).not.toHaveBeenCalled();
     expect(onSave).not.toHaveBeenCalled();
     fireEvent.click(screen.getByRole("button", { name: "Save retry report and import" }));
@@ -104,6 +107,80 @@ describe("DatasetCsvTransferDialog", () => {
           (screen.getByLabelText(`Field for column ${index + 1}`) as HTMLSelectElement).value,
       ),
     ).toEqual(fields);
+  });
+  it("stops an import after the row in flight, keeps its real result, and can resume", async () => {
+    const first = deferred<{ result: AppBackendJson }>();
+    const invoke = vi
+      .fn<CsvInvoke>()
+      .mockImplementationOnce(() => first.promise)
+      .mockResolvedValue({ result: {} });
+    const onImported = vi.fn();
+    render(
+      <DatasetCsvTransferDialog
+        workspaceId="workspace-a"
+        dataset={dataset}
+        tableId={id(2)}
+        invoke={invoke}
+        onSave={async () => undefined}
+        onDiscard={async () => undefined}
+        onClose={vi.fn()}
+        onImported={onImported}
+        onError={vi.fn()}
+      />,
+    );
+    fireEvent.change(screen.getByLabelText("CSV text"), {
+      target: { value: "Name,Amount\nAlice,3\nBob,4\nCara,5" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Preview CSV" }));
+    fireEvent.click(screen.getByRole("button", { name: "Save retry report and import" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Stop" }));
+    expect((screen.getByRole("button", { name: "Stopping…" }) as HTMLButtonElement).disabled).toBe(
+      true,
+    );
+    await act(async () => first.resolve({ result: {} }));
+    await screen.findByText("1 saved, 2 not sent");
+    expect(invoke).toHaveBeenCalledOnce();
+    expect(invoke.mock.calls[0]![1].aborted).toBe(false);
+    expect(onImported).toHaveBeenCalledOnce();
+    expect(screen.getByRole("button", { name: "Close" })).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Resume import" }));
+    await screen.findByText("3 saved");
+  });
+  it("lists rows with problems first and names each result in words", async () => {
+    const refused = Object.assign(Error("Bob is already registered."), {
+      code: "operation_refused",
+    });
+    const invoke = vi
+      .fn<CsvInvoke>()
+      .mockResolvedValueOnce({ result: {} })
+      .mockRejectedValueOnce(refused)
+      .mockResolvedValue({ result: {} });
+    render(
+      <DatasetCsvTransferDialog
+        workspaceId="workspace-a"
+        dataset={dataset}
+        tableId={id(2)}
+        invoke={invoke}
+        onSave={async () => undefined}
+        onDiscard={async () => undefined}
+        onClose={vi.fn()}
+        onError={vi.fn()}
+      />,
+    );
+    fireEvent.change(screen.getByLabelText("CSV text"), {
+      target: { value: "Name,Amount\nAlice,3\nBob,4\n,5" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Preview CSV" }));
+    expect(screen.getByText("3 rows, 1 with input errors")).toBeTruthy();
+    expect(screen.getAllByRole("row")[1]!.textContent).not.toContain("Ready");
+    fireEvent.click(screen.getByRole("button", { name: "Save retry report and import" }));
+    await screen.findByText("1 saved, 1 refused, 1 with input errors");
+    const results = screen
+      .getAllByRole("row")
+      .slice(1)
+      .map((row) => row.lastElementChild!.textContent);
+    expect(results.slice(2)).toEqual(["Saved"]);
+    expect(results.slice(0, 2)).toContain("Refused: Bob is already registered.");
   });
   it("exports through the selected read action and saves the governed CSV", async () => {
     const { onSave, invoke } = setup();

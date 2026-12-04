@@ -1533,7 +1533,7 @@ export function CollectionPage({
       ? {
           items: activeSorts.map((clause) => ({
             id: `sort:${clause.field}`,
-            label: `Sort: ${clause.field} (${clause.direction})`,
+            label: `Sorted by ${clause.field}, ${clause.direction === "desc" ? "descending" : "ascending"}`,
             onRemove: () =>
               void store.setQuery({
                 sort: activeSorts.filter((entry) => entry.field !== clause.field),

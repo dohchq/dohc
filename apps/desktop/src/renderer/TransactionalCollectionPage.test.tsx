@@ -2710,20 +2710,20 @@ describe("a Data Collection's record panel and forms", () => {
     [
       "with the server out of reach",
       {},
-      "Offline copy · Read-only until sync.example.test is reachable",
-      "Offline copy · Read-only",
+      "Offline copy, read-only until sync.example.test is reachable",
+      "Offline copy, read-only",
     ],
     [
       "signed out",
       { signedOut: true as const },
-      "Offline copy · Read-only until you connect your server",
-      "Offline copy · Read-only",
+      "Offline copy, read-only until you connect your server",
+      "Offline copy, read-only",
     ],
     [
       "when this computer can't update its copy",
       { updateFailed: true as const },
-      "Copy on this device · Read-only until dohc can update it",
-      "Copy on this device · Read-only",
+      "Copy on this device, read-only until dohc can update it",
+      "Copy on this device, read-only",
     ],
   ])(
     "shows saved records %s with no way to change them, and refreshes the copy",
@@ -2736,7 +2736,7 @@ describe("a Data Collection's record panel and forms", () => {
       });
       await screen.findByText("Alice");
       expect(screen.getByRole("status").textContent).toBe(
-        `${line} · ${new Date(1_700_000_000_000).toLocaleString()}`,
+        `${line}. Saved ${new Date(1_700_000_000_000).toLocaleString()}`,
       );
       expect(screen.queryByRole("button", { name: "New record" })).toBeNull();
       for (const field of ["Name", "Amount", "Status"]) {

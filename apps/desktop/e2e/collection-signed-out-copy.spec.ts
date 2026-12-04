@@ -23,7 +23,7 @@ import {
 // A syncing workspace's Collections live on its server, and this computer
 // keeps a copy of each one it reads. Signed out, by Disconnect or a 401, the
 // copy stays and reads read-only. A different account signing in removes it.
-const SIGNED_OUT = "Offline copy · Read-only until you connect your server";
+const SIGNED_OUT = "Offline copy, read-only until you connect your server";
 const REFUSED =
   "dohc did not save this change. This Collection is read-only until you connect your server.";
 

@@ -222,6 +222,12 @@ export function world() {
       if (text === undefined) throw new Error("This file is missing.");
       return { text, truncated: false as const, contentHash: "0".repeat(64) };
     },
+    listWorkspaceFiles: async ({ filePath }: { filePath?: string }) => ({
+      files:
+        filePath !== undefined && files[filePath] !== undefined
+          ? [{ path: filePath, kind: "file" as const }]
+          : [],
+    }),
     listFileChats: async ({ path }: { path: string }) => ({ fileObjectId: path, threads: [] }),
     listEngineMoments: async ({ objectId }: { objectId?: string }) => ({
       moments: moments
