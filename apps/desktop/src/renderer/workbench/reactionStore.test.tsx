@@ -117,8 +117,15 @@ function setup(initial: ChatReactionRecord[] = [], workspaceId = "ws") {
   };
 }
 
-const settled = (store: ReactionStore, messageId = "m1", threadId = "thread-1") =>
-  waitFor(() => expect(store.pending(threadId, messageId)).toBe(false));
+function isIdle(store: ReactionStore) {
+  let idle = false;
+  store.whenIdle(() => {
+    idle = true;
+  });
+  return idle;
+}
+
+const settled = (store: ReactionStore) => waitFor(() => expect(isIdle(store)).toBe(true));
 
 describe("reaction store: one chain per cell", () => {
   it("leaves the viewer's agents' reactions alone when the viewer toggles", async () => {
@@ -311,11 +318,11 @@ describe("reaction store: one confirmed state from every read", () => {
     });
     expect(bridgeMock.setChatReaction).toHaveBeenCalledOnce();
     expect(store.view("thread-1", "m1")).toEqual({ reactions: [], viewerAuthorId: "" });
-    expect(store.pending("thread-1", "m1")).toBe(true);
+    expect(isIdle(store)).toBe(false);
     write.resolve(undefined);
     await waitFor(() => expect(bridgeMock.listChatReactions).toHaveBeenCalledOnce());
     expect(store.view("thread-1", "m1").reactions).toEqual([]);
-    expect(store.pending("thread-1", "m1")).toBe(true);
+    expect(isIdle(store)).toBe(false);
     list.resolve(listing([you()]));
     await settled(store);
     expect(store.view("thread-1", "m1")).toEqual({ reactions: [you()], viewerAuthorId: "you@x" });
@@ -457,7 +464,7 @@ describe("reaction store: visits and accounts", () => {
     writes[1]!.resolve(undefined);
     await waitFor(() => expect(lists).toHaveLength(2));
     lists[1]!.resolve(listing([second], "next-account"));
-    await settled(h.store, "m2");
+    await settled(h.store);
   });
 
   it("does not use another account's same-cell row as evidence that an accepted writer is its alias", async () => {
@@ -484,7 +491,7 @@ describe("reaction store: visits and accounts", () => {
     await waitFor(() => expect(h.viewerAuthorId).toBe("next-account"));
     expect(h.reactions).toEqual([currentRow]);
     lists[0]!.resolve(listing([currentRow, you({ messageId: "m2" })], "next-account"));
-    await settled(h.store, "m2");
+    await settled(h.store);
     expect(h.reactions).toEqual([currentRow]);
   });
 });

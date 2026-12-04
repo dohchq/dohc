@@ -25,7 +25,7 @@ import {
 } from "./ChatsView.testHarness";
 
 describe("ChatsView live activity refresh", () => {
-  it("drops an older pagination page when activity starts a fresh Feed refresh", async () => {
+  it("lets go of Load older when activity reads a Feed head that is the whole feed", async () => {
     type FeedPage = {
       items: ReturnType<typeof personalFeedItem>[];
       nextCursor?: string;

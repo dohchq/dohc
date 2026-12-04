@@ -20,10 +20,12 @@ import {
   personalFeedItem,
   fileThread,
   bridgeMock,
+  emitCloudSessionChanged,
   emitWorkspaceActivity,
   renderView,
   shareListing,
 } from "./ChatsView.testHarness";
+import { emptyChatViewCache } from "./chatViewCache";
 import { deferred } from "../../testing/deferred";
 import { settingsWithAgent } from "../../testing/agentSettings";
 
@@ -75,12 +77,6 @@ const wireFailure = () => new Error("ECONNRESET");
 
 function feedPill() {
   return screen.getByTestId("chats-feed-reaction-pill");
-}
-
-// A pending write marks the message's controls aria-disabled and leaves them
-// focusable; a locked group disables them natively.
-function isPending(control: HTMLElement) {
-  return control.getAttribute("aria-disabled") === "true";
 }
 
 describe("ChatsView hybrid feed", () => {
@@ -303,7 +299,7 @@ describe("ChatsView hybrid feed", () => {
     expect(feedPill().textContent).toContain("1");
   });
 
-  it("rests one item's reaction controls while its write is pending and keeps other items usable", async () => {
+  it("takes every press while a write is out, sends only the newest after it, and keeps other items usable", async () => {
     const write = deferred<unknown>();
     bridgeMock.listPersonalChatFeed.mockResolvedValue({
       items: [homeItem("First", "message-a"), homeItem("Second", "message-b")],
@@ -318,17 +314,16 @@ describe("ChatsView hybrid feed", () => {
     const likes = await screen.findAllByTestId("chats-feed-like");
     await pickReaction(likes[0]!, "👍");
     const items = screen.getAllByTestId("chats-feed-item");
-    const pillA = within(items[0]!).getByTestId("chats-feed-reaction-pill");
-    expect(pillA.getAttribute("aria-pressed")).toBe("true");
-    // The whole message rests: a second emoji would share the same listing.
-    expect(isPending(likes[0]!)).toBe(true);
-    expect(isPending(pillA)).toBe(true);
-    await userEvent.click(pillA);
-    await userEvent.click(likes[0]!);
-    expect(screen.queryByTestId("chats-feed-reaction-picker")).toBeNull();
+    const pillA = () => within(items[0]!).queryByTestId("chats-feed-reaction-pill");
+    expect(pillA()?.getAttribute("aria-pressed")).toBe("true");
+    expect(pillA()?.hasAttribute("aria-disabled")).toBe(false);
+    expect(likes[0]!.hasAttribute("aria-disabled")).toBe(false);
+    await userEvent.click(pillA()!);
+    expect(pillA()).toBeNull();
+    await pickReaction(likes[0]!, "👍");
+    expect(pillA()?.getAttribute("aria-pressed")).toBe("true");
     expect(bridgeMock.setChatReaction).toHaveBeenCalledTimes(1);
 
-    expect(isPending(likes[1]!)).toBe(false);
     await pickReaction(likes[1]!, "👍");
     expect(bridgeMock.setChatReaction).toHaveBeenCalledTimes(2);
     expect(bridgeMock.setChatReaction).toHaveBeenLastCalledWith(
@@ -342,16 +337,14 @@ describe("ChatsView hybrid feed", () => {
       });
       await write.promise;
     });
-    await waitFor(() => expect(isPending(likes[0]!)).toBe(false));
-    expect(isPending(pillA)).toBe(false);
-    await pickReaction(likes[0]!, "👍");
-    expect(bridgeMock.setChatReaction).toHaveBeenCalledTimes(3);
+    await waitFor(() => expect(bridgeMock.setChatReaction).toHaveBeenCalledTimes(3));
     expect(bridgeMock.setChatReaction).toHaveBeenLastCalledWith(
-      expect.objectContaining({ messageId: "message-a", state: "removed" }),
+      expect.objectContaining({ messageId: "message-a", state: "added" }),
     );
+    expect(pillA()?.getAttribute("aria-pressed")).toBe("true");
   });
 
-  it("shows a reopened Home the Like still in flight, and lets no second write overtake it", async () => {
+  it("shows a reopened Home the Like still in flight, and sends a second press after it", async () => {
     const write = deferred<unknown>();
     const listing = deferred<unknown>();
     const onError = vi.fn();
@@ -364,11 +357,10 @@ describe("ChatsView hybrid feed", () => {
     await userEvent.click(screen.getByTestId("chats-feed-back"));
     await userEvent.click(await screen.findByTestId("chats-feed-link"));
 
-    const trigger = await screen.findByTestId("chats-feed-like");
+    await screen.findByTestId("chats-feed-like");
     expect(feedPill().getAttribute("aria-pressed")).toBe("true");
-    expect(isPending(trigger)).toBe(true);
-    await userEvent.click(trigger);
-    expect(screen.queryByTestId("chats-feed-reaction-picker")).toBeNull();
+    await userEvent.click(feedPill());
+    expect(screen.queryByTestId("chats-feed-reaction-pill")).toBeNull();
     expect(bridgeMock.setChatReaction).toHaveBeenCalledTimes(1);
 
     await act(async () => {
@@ -378,21 +370,23 @@ describe("ChatsView hybrid feed", () => {
       });
       await write.promise;
     });
-    expect(isPending(trigger)).toBe(true);
+    await waitFor(() => expect(bridgeMock.setChatReaction).toHaveBeenCalledTimes(2));
+    expect(bridgeMock.setChatReaction).toHaveBeenLastCalledWith(
+      expect.objectContaining({ messageId: "message-1", state: "removed" }),
+    );
     await act(async () => {
       listing.resolve({
-        reactions: [like("message-1"), like("message-1", "author-peer")],
+        reactions: [like("message-1", "author-peer")],
         viewerAuthorId: "author-you",
       });
       await listing.promise;
     });
-    await waitFor(() => expect(isPending(trigger)).toBe(false));
-    expect(feedPill().textContent).toContain("2");
-    expect(feedPill().getAttribute("aria-pressed")).toBe("true");
+    await waitFor(() => expect(feedPill().textContent).toContain("1"));
+    expect(feedPill().getAttribute("aria-pressed")).toBe("false");
     expect(onError).not.toHaveBeenCalled();
   });
 
-  it("keeps keyboard focus on the Like trigger through a pending write and never moves focus on completion", async () => {
+  it("keeps keyboard focus on the Like trigger through a write and never moves focus on completion", async () => {
     const writeA = deferred<unknown>();
     const writeB = deferred<unknown>();
     bridgeMock.listPersonalChatFeed.mockResolvedValue({
@@ -411,11 +405,8 @@ describe("ChatsView hybrid feed", () => {
 
     await pickReaction(likeA!, "👍");
     expect(document.activeElement).toBe(likeA);
-    expect(isPending(likeA!)).toBe(true);
+    expect(likeA!.hasAttribute("aria-disabled")).toBe(false);
     expect((likeA as HTMLButtonElement).disabled).toBe(false);
-    await userEvent.keyboard("{Enter}");
-    expect(screen.queryByTestId("chats-feed-reaction-picker")).toBeNull();
-    expect(document.activeElement).toBe(likeA);
     expect(bridgeMock.setChatReaction).toHaveBeenCalledTimes(1);
 
     await act(async () => {
@@ -425,7 +416,7 @@ describe("ChatsView hybrid feed", () => {
       });
       await writeA.promise;
     });
-    await waitFor(() => expect(isPending(likeA!)).toBe(false));
+    await waitFor(() => expect(bridgeMock.listChatReactions).toHaveBeenCalledTimes(1));
     expect(document.activeElement).toBe(likeA);
 
     await pickReaction(likeB!, "👍");
@@ -439,7 +430,7 @@ describe("ChatsView hybrid feed", () => {
       });
       await writeB.promise;
     });
-    await waitFor(() => expect(isPending(likeB!)).toBe(false));
+    await waitFor(() => expect(bridgeMock.listChatReactions).toHaveBeenCalledTimes(2));
     expect(document.activeElement).toBe(commentA);
     expect(bridgeMock.setChatReaction).toHaveBeenCalledTimes(2);
   });
@@ -473,7 +464,6 @@ describe("ChatsView hybrid feed", () => {
     await userEvent.keyboard("{Enter}");
     expect(within(itemA!).queryByTestId("chats-feed-reaction-pill")).toBeNull();
     expect(document.activeElement).toBe(likeA);
-    expect(isPending(likeA)).toBe(true);
     await act(async () => {
       writeA.resolve({
         reaction: { ...like("message-a"), state: "removed" },
@@ -481,7 +471,7 @@ describe("ChatsView hybrid feed", () => {
       });
       await writeA.promise;
     });
-    await waitFor(() => expect(isPending(likeA)).toBe(false));
+    await waitFor(() => expect(bridgeMock.listChatReactions).toHaveBeenCalledTimes(1));
     expect(within(itemA!).queryByTestId("chats-feed-reaction-pill")).toBeNull();
     expect(document.activeElement).toBe(likeA);
 
@@ -503,7 +493,7 @@ describe("ChatsView hybrid feed", () => {
     expect(bridgeMock.setChatReaction).toHaveBeenCalledTimes(2);
   });
 
-  it("closes an open picker when a same-message pill starts a write, keeping the user's focus", async () => {
+  it("keeps an open picker working while a same-message pill writes, keeping the user's focus", async () => {
     const firstWrite = deferred<unknown>();
     const secondWrite = deferred<unknown>();
     bridgeMock.listPersonalChatFeed.mockResolvedValue({
@@ -526,13 +516,18 @@ describe("ChatsView hybrid feed", () => {
     const trigger = await screen.findByTestId("chats-feed-like");
     const pill = feedPill();
 
-    await openPicker(trigger);
+    const picker = await openPicker(trigger);
     pill.focus();
     await userEvent.keyboard("{Enter}");
-    expect(screen.queryByTestId("chats-feed-reaction-picker")).toBeNull();
+    expect(screen.getByTestId("chats-feed-reaction-picker")).toBe(picker);
     expect(document.activeElement).toBe(pill);
-    expect(isPending(trigger)).toBe(true);
     expect(pill.textContent).toContain("1");
+    expect(pill.getAttribute("aria-pressed")).toBe("false");
+
+    await userEvent.click(choiceFor(picker, "👍"));
+    expect(pill.textContent).toContain("2");
+    expect(pill.getAttribute("aria-pressed")).toBe("true");
+    expect(bridgeMock.setChatReaction).toHaveBeenCalledTimes(1);
     await act(async () => {
       firstWrite.resolve({
         reaction: { ...like("message-1"), state: "removed" },
@@ -540,17 +535,11 @@ describe("ChatsView hybrid feed", () => {
       });
       await firstWrite.promise;
     });
-    await waitFor(() => expect(isPending(trigger)).toBe(false));
-    expect(document.activeElement).toBe(pill);
-
-    const picker = await openPicker(trigger);
-    const search = within(picker).getByLabelText("Search emoji or paste any emoji");
-    search.focus();
-    fireEvent.click(pill);
-    expect(screen.queryByTestId("chats-feed-reaction-picker")).toBeNull();
-    expect(document.activeElement).toBe(trigger);
-    expect(isPending(trigger)).toBe(true);
-    expect(bridgeMock.setChatReaction).toHaveBeenCalledTimes(2);
+    await waitFor(() => expect(bridgeMock.setChatReaction).toHaveBeenCalledTimes(2));
+    expect(bridgeMock.setChatReaction).toHaveBeenLastCalledWith(
+      expect.objectContaining({ messageId: "message-1", state: "added" }),
+    );
+    expect(pill.getAttribute("aria-pressed")).toBe("true");
   });
 
   it("keeps a saved Like when a Feed page read before the write lands late", async () => {
@@ -567,10 +556,9 @@ describe("ChatsView hybrid feed", () => {
     await screen.findByTestId("chats-feed-like");
 
     act(() => emitWorkspaceActivity());
-    expect(screen.getByText("Loading…")).toBeTruthy();
+    expect(screen.queryByText("Loading…")).toBeNull();
     await pickReaction(screen.getByTestId("chats-feed-like"), "👍");
     await waitFor(() => expect(bridgeMock.listChatReactions).toHaveBeenCalledTimes(1));
-    await waitFor(() => expect(isPending(screen.getByTestId("chats-feed-like"))).toBe(false));
     expect(feedPill().getAttribute("aria-pressed")).toBe("true");
 
     await act(async () => {
@@ -1365,12 +1353,12 @@ describe("Home and a file's chat share one reaction store", () => {
 
     await userEvent.click(fileThumbs());
     expect(feedPill().getAttribute("aria-pressed")).toBe("true");
-    expect(isPending(homeLike)).toBe(true);
+    expect(homeLike.hasAttribute("aria-disabled")).toBe(false);
     await act(async () => {
       write.resolve({});
       await write.promise;
     });
-    await waitFor(() => expect(isPending(homeLike)).toBe(false));
+    await waitFor(() => expect(bridgeMock.listChatReactions).toHaveBeenCalledTimes(2));
     expect(feedPill().textContent).toContain("1");
 
     act(() => emitWorkspaceActivity());
@@ -1388,5 +1376,160 @@ describe("Home and a file's chat share one reaction store", () => {
     expect(feedPill().textContent).toContain("2");
     expect(feedPill().getAttribute("aria-pressed")).toBe("true");
     expect(onError).toHaveBeenCalledWith("Could not update that reaction.", expect.any(Error));
+  });
+});
+
+describe("Home keeps the reader's place", () => {
+  function post(body: string, id: string, at: number) {
+    const item = homeItem(body, id);
+    return { ...item, message: { ...item.message, createdAtMs: at } };
+  }
+
+  async function openHome() {
+    await userEvent.click(await screen.findByTestId("chats-feed-link"));
+  }
+
+  it("keeps the older page when activity reads Home while it loads, with one Loading row", async () => {
+    const older = deferred<unknown>();
+    const head = deferred<unknown>();
+    bridgeMock.listPersonalChatFeed
+      .mockResolvedValueOnce({
+        items: [post("Newest", "message-2", NOW), post("Second", "message-1", NOW - 1)],
+        nextCursor: "c1",
+      })
+      .mockImplementationOnce(() => older.promise)
+      .mockImplementationOnce(() => head.promise);
+    renderView();
+    await openHome();
+    await userEvent.click(await screen.findByTestId("chats-feed-more"));
+    expect(screen.getAllByText("Loading…")).toHaveLength(1);
+    expect(screen.queryByTestId("chats-feed-more")).toBeNull();
+
+    act(() => emitWorkspaceActivity());
+    expect(screen.getAllByText("Loading…")).toHaveLength(1);
+    await act(async () => {
+      head.resolve({
+        items: [post("Just posted", "message-3", NOW + 1), post("Newest", "message-2", NOW)],
+        nextCursor: "c2",
+      });
+      await head.promise;
+    });
+    expect(screen.getByText("Just posted")).toBeTruthy();
+    expect(screen.getByText("Second")).toBeTruthy();
+
+    await act(async () => {
+      older.resolve({ items: [post("Oldest", "message-0", NOW - 2)] });
+      await older.promise;
+    });
+    expect(screen.getByText("Oldest")).toBeTruthy();
+    expect(screen.queryByText("Loading…")).toBeNull();
+    expect(screen.queryByTestId("chats-feed-more")).toBeNull();
+    expect(bridgeMock.listPersonalChatFeed).toHaveBeenNthCalledWith(2, {
+      workspaceId: "workspace-a",
+      cursor: "c1",
+      limit: 30,
+    });
+  });
+
+  it("opens Home again at once from the last visit, and lays the new read over it", async () => {
+    const reopened = deferred<unknown>();
+    bridgeMock.listPersonalChatFeed
+      .mockResolvedValueOnce({ items: [post("Seen before", "message-1", NOW)] })
+      .mockImplementationOnce(() => reopened.promise);
+    renderView(vi.fn(), vi.fn(), { viewCache: emptyChatViewCache("workspace-a") });
+    await openHome();
+    await screen.findByText("Seen before");
+    await userEvent.click(screen.getByTestId("chats-feed-back"));
+    await waitFor(() => expect(screen.queryByTestId("chats-personal-feed")).toBeNull());
+
+    await openHome();
+    expect(screen.getByText("Seen before")).toBeTruthy();
+    expect(screen.queryByText("Loading…")).toBeNull();
+    await act(async () => {
+      reopened.resolve({
+        items: [post("Posted since", "message-2", NOW + 1), post("Seen before", "message-1", NOW)],
+      });
+      await reopened.promise;
+    });
+    expect(screen.getByText("Posted since")).toBeTruthy();
+    expect(screen.getByText("Seen before")).toBeTruthy();
+  });
+
+  it("clears Home when the account changes, and reads it again once the switch settles", async () => {
+    bridgeMock.listPersonalChatFeed
+      .mockResolvedValueOnce({ items: [post("First account's post", "message-1", NOW)] })
+      .mockResolvedValueOnce({ items: [post("Second account's post", "message-2", NOW)] });
+    renderView();
+    await openHome();
+    await screen.findByText("First account's post");
+    bridgeMock.listChatChannelShares.mockResolvedValue(shareListing({ sessionKey: "session-b" }));
+
+    act(() => emitCloudSessionChanged("session-b"));
+    expect(screen.queryByText("First account's post")).toBeNull();
+    expect(screen.getByText("Loading…")).toBeTruthy();
+    expect(bridgeMock.listPersonalChatFeed).toHaveBeenCalledTimes(1);
+
+    act(() => emitCloudSessionChanged("session-b", "ready"));
+    expect(await screen.findByText("Second account's post")).toBeTruthy();
+    expect(bridgeMock.listPersonalChatFeed).toHaveBeenCalledTimes(2);
+  });
+
+  it("reads nothing for Home while the account changes, and reads once it settles", async () => {
+    bridgeMock.listPersonalChatFeed
+      .mockResolvedValueOnce({ items: [post("First account's post", "message-1", NOW)] })
+      .mockResolvedValueOnce({ items: [post("Second account's post", "message-2", NOW)] });
+    renderView();
+    await openHome();
+    await screen.findByText("First account's post");
+    bridgeMock.listChatChannelShares.mockResolvedValue(shareListing({ sessionKey: null }));
+
+    act(() => emitCloudSessionChanged("session-b"));
+    act(() => emitWorkspaceActivity());
+    await waitFor(() => expect(bridgeMock.listChatChannelShares).toHaveBeenCalledTimes(2));
+    expect(bridgeMock.listPersonalChatFeed).toHaveBeenCalledTimes(1);
+    expect(screen.getByText("Loading…")).toBeTruthy();
+    await userEvent.click(screen.getByTestId("chats-feed-back"));
+    await openHome();
+    expect(screen.getByText("Loading…")).toBeTruthy();
+    expect(bridgeMock.listPersonalChatFeed).toHaveBeenCalledTimes(1);
+
+    bridgeMock.listChatChannelShares.mockResolvedValue(shareListing({ sessionKey: "session-b" }));
+    act(() => emitCloudSessionChanged("session-b", "ready"));
+    await screen.findByText("Second account's post");
+    expect(bridgeMock.listPersonalChatFeed).toHaveBeenCalledTimes(2);
+  });
+
+  it("clears Home at Disconnect and reads it again from its one ready", async () => {
+    bridgeMock.listPersonalChatFeed
+      .mockResolvedValueOnce({ items: [post("Account post", "message-1", NOW)] })
+      .mockResolvedValueOnce({ items: [post("This computer's post", "message-2", NOW)] });
+    renderView();
+    await openHome();
+    await screen.findByText("Account post");
+    bridgeMock.listChatChannelShares.mockResolvedValue(shareListing({ sessionKey: null }));
+
+    act(() => emitCloudSessionChanged(null, "ready"));
+    expect(screen.queryByText("Account post")).toBeNull();
+    expect(await screen.findByText("This computer's post")).toBeTruthy();
+    expect(bridgeMock.listPersonalChatFeed).toHaveBeenCalledTimes(2);
+    expect(screen.queryByText("Loading…")).toBeNull();
+  });
+
+  it("keeps Home's rows through the same account's sign-in, reads nothing during it, and reads once it settles", async () => {
+    bridgeMock.listPersonalChatFeed.mockResolvedValue({
+      items: [post("A post", "message-1", NOW)],
+    });
+    renderView();
+    await openHome();
+    await screen.findByText("A post");
+
+    act(() => emitCloudSessionChanged("session-a"));
+    act(() => emitWorkspaceActivity());
+    expect(screen.getByText("A post")).toBeTruthy();
+    expect(bridgeMock.listPersonalChatFeed).toHaveBeenCalledTimes(1);
+    act(() => emitCloudSessionChanged("session-a", "ready"));
+    await waitFor(() => expect(bridgeMock.listPersonalChatFeed).toHaveBeenCalledTimes(2));
+    expect(screen.getByText("A post")).toBeTruthy();
+    expect(screen.queryByText("Loading…")).toBeNull();
   });
 });

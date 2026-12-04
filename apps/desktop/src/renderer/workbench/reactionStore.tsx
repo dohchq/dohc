@@ -78,8 +78,6 @@ export interface ReactionStore {
   // A thread's rows, or one message's. The same answer object until they
   // change.
   view: (threadId: string, messageId?: string) => ReactionView;
-  // A write or listing for this message is in flight.
-  pending: (threadId: string, messageId: string) => boolean;
   subscribe: (listener: () => void) => () => void;
   version: () => number;
   // Runs once nothing is in flight. The session owner retires a store with it.
@@ -457,12 +455,6 @@ export function createReactionStore(workspaceId: string): ReactionStore {
       const view = cached && sameView(cached.view, next) ? cached.view : next;
       views.set(key, { revision: thread.revision, view });
       return view;
-    },
-    pending(threadId, messageId) {
-      for (const cell of threads.get(threadId)?.cells.values() ?? []) {
-        if (cell.messageId === messageId && busy(cell)) return true;
-      }
-      return false;
     },
     subscribe(listener) {
       listeners.add(listener);

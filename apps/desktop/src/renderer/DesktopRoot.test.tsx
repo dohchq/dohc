@@ -1188,7 +1188,7 @@ describe("reaction writes across first run", () => {
       writes[1]!.resolve({});
       await writes[1]!.promise;
     });
-    await waitFor(() => expect(first.pending("thread-1", "m1")).toBe(false));
+    await act(() => new Promise<void>((resolve) => first.whenIdle(resolve)));
 
     await toFirstRun();
     expect(await reopen()).not.toBe(first);
