@@ -15,6 +15,7 @@ import {
   type LiveDocumentKind,
 } from "@dohc/workspace-contracts/live-documents";
 import {
+  isNoteFormatOneLiveRefusal,
   isNoteFormatOneWaitingRefusal,
   isOwnerOutboxFrozenRefusal,
   isRestoreFencedRefusal,
@@ -940,7 +941,7 @@ class EngineYDocSessionIpc implements LiveDocumentSessions {
           provider = await capture.openYDocSession(openInput).catch(async (error: unknown) => {
             if (
               shared ||
-              !isNoteFormatOneWaitingRefusal(error) ||
+              !isNoteFormatOneLiveRefusal(error) ||
               !(await this.#releaseIdleLiveHosting?.(workspace, canonicalPath))
             )
               throw error;
@@ -1983,8 +1984,11 @@ class EngineYDocSessionIpc implements LiveDocumentSessions {
   }
 }
 
-export const NOTE_FORMAT_ONE_WAITING_MESSAGE =
+export const NOTE_FORMAT_ONE_LIVE_MESSAGE =
   "dohc could not rebuild this note in the new note format because live editing still holds it. Try again once nobody is editing it live.";
+
+export const NOTE_FORMAT_ONE_WAITING_MESSAGE =
+  "dohc could not rebuild this note in the new note format because changes to it haven't finished syncing. Try again once they sync.";
 
 const OPEN_REFUSALS_THAT_HOLD_EDITING: readonly {
   refused: (error: unknown) => boolean;
@@ -1993,6 +1997,11 @@ const OPEN_REFUSALS_THAT_HOLD_EDITING: readonly {
 }[] = [
   { refused: isOwnerOutboxFrozenRefusal, detail: "INVALID_PARAMS owner-outbox-frozen" },
   { refused: isRestoreFencedRefusal, detail: "INVALID_PARAMS restore-fenced" },
+  {
+    refused: isNoteFormatOneLiveRefusal,
+    detail: "OVERLOADED ydoc-note-format-one-live",
+    message: NOTE_FORMAT_ONE_LIVE_MESSAGE,
+  },
   {
     refused: isNoteFormatOneWaitingRefusal,
     detail: "OVERLOADED ydoc-note-format-one-waiting",

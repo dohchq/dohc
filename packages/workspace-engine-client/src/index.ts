@@ -15,6 +15,7 @@ export {
   isVolumeSharesNewFilesRefusal,
   isDocumentTooDenseRefusal,
   isIdempotencyKeyReuseRefusal,
+  isNoteFormatOneLiveRefusal,
   isNoteFormatOneWaitingRefusal,
   isOwnerOutboxFrozenRefusal,
   isRestoreFencedRefusal,

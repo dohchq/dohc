@@ -684,7 +684,7 @@ export const FileInspector = memo(function FileInspector(props: FileInspectorPro
   const changeHeld = useHeldChange(
     props.workspaceId,
     props.path,
-    (lossyNote === "lossy" || lossyNote === "unfit") && !props.receivedShare,
+    lossyNote === "lossy" && !props.receivedShare,
     props.onButtonError,
   );
   useAuthorCapacityNotice({
@@ -745,7 +745,7 @@ export const FileInspector = memo(function FileInspector(props: FileInspectorPro
     engine.documentUnavailable ||
     engine.liveHostUnavailable ||
     engine.opening ||
-    lossyNote !== "clear" ||
+    (lossyNote !== "clear" && lossyNote !== "unfit") ||
     engine.engineMayHoldDocument ||
     engine.artifactAssetsInvalid ||
     switchUnresyncedRef.current ||

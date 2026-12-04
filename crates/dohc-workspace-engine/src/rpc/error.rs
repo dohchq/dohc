@@ -278,7 +278,10 @@ fn map_runtime_inner(error: &RuntimeError) -> WireError {
         return WireError::new(ErrorCode::Conflict, format!("capture-file-held: {path}"));
     }
     if let RuntimeError::Sync(SyncError::RetryableState {
-        reason: reason @ ("settlement-materialization-pending" | "ydoc-note-format-one-waiting"),
+        reason:
+            reason @ ("settlement-materialization-pending"
+            | "ydoc-note-format-one-live"
+            | "ydoc-note-format-one-waiting"),
     }) = error
     {
         return WireError::new(ErrorCode::Overloaded, *reason);

@@ -260,6 +260,10 @@ export function isRestoreFencedRefusal(error: unknown): boolean {
   return refusalMessageOf(error) === "restore-fenced";
 }
 
+export function isNoteFormatOneLiveRefusal(error: unknown): boolean {
+  return refusalMessageOf(error, "OVERLOADED") === "ydoc-note-format-one-live";
+}
+
 export function isNoteFormatOneWaitingRefusal(error: unknown): boolean {
   return refusalMessageOf(error, "OVERLOADED") === "ydoc-note-format-one-waiting";
 }

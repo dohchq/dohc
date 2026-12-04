@@ -2235,7 +2235,6 @@ fn ydoc_file_has_existed_on_store(
     })?)
 }
 
-#[allow(clippy::too_many_arguments)]
 fn retired_artifact(store: &EngineStore, key: &DocKey, absent: bool) -> Result<bool, RuntimeError> {
     Ok(absent
         && dohc_engine_collab::read_marker(store, key)?
@@ -2266,9 +2265,13 @@ fn rebuild_synced_format_one(
         dohc_engine_sync::convert_note_to_format_two_in_tx(tx, key, now_ms)
     })? {
         TxnOutcome::Crashed { .. } => Err(RuntimeError::OperationCrashed),
-        TxnOutcome::Committed((NotNow(_), ..)) => Err(RuntimeError::Sync(
+        TxnOutcome::Committed((NotNow(reason), ..)) => Err(RuntimeError::Sync(
             dohc_engine_sync::SyncError::RetryableState {
-                reason: "ydoc-note-format-one-waiting",
+                reason: if reason == "open-elsewhere" {
+                    "ydoc-note-format-one-live"
+                } else {
+                    "ydoc-note-format-one-waiting"
+                },
             },
         )),
         TxnOutcome::Committed((DoesNotFit(_), ..)) => Err(RuntimeError::Collab(
@@ -2315,6 +2318,7 @@ fn local_format_one(
             .is_some_and(|persisted| persisted.doc.note_schema_version() != 2))
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(super) fn ydoc_open_state_on_store(
     store: &mut EngineStore,
     doc_cache: &mut WriterDocCache,
@@ -2520,14 +2524,6 @@ pub(super) fn ydoc_open_state_on_store(
         dohc_engine_sync::complete_deferred_ydoc_drain_cleanup(store, cleanup, &NoFaults)?;
         drained = Some(result);
     }
-    if drain_deferred
-        && restore_generation.is_none()
-        && expected_key_matches
-        && synced_format_one(store, &key)?
-    {
-        (kept_edits_path, kept_edits_jobs) =
-            rebuild_synced_format_one(store, doc_cache, &key, now_ms)?;
-    }
     // A conflict the earlier check left to the drain is refused here even
     // when nothing drained.
     if (drained.is_some() || conflict_after_drain) && conflict_open(store)? {
@@ -2536,6 +2532,14 @@ pub(super) fn ydoc_open_state_on_store(
                 .map(|drained| drained.record_facts)
                 .unwrap_or_default(),
         });
+    }
+    if drain_deferred
+        && restore_generation.is_none()
+        && expected_key_matches
+        && synced_format_one(store, &key)?
+    {
+        (kept_edits_path, kept_edits_jobs) =
+            rebuild_synced_format_one(store, doc_cache, &key, now_ms)?;
     }
     let record_facts = match drained {
         Some(drained) => {

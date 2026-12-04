@@ -36,6 +36,7 @@ import {
   DOCUMENT_EDIT_PENDING_WARNING,
   EngineYDocArrivals,
   LiveDocumentEditAppliedError,
+  NOTE_FORMAT_ONE_LIVE_MESSAGE,
   NOTE_FORMAT_ONE_WAITING_MESSAGE,
   type EngineYDocIpcSender,
   type EngineYDocSessionCapture,
@@ -2526,16 +2527,16 @@ describe("engine Y.Doc IPC adapter", () => {
     },
   );
 
-  const formatOneWaiting = () =>
+  const formatOneRefusal = (reason: "live" | "waiting") =>
     new DaemonRefusalError(
-      { code: "OVERLOADED", message: "ydoc-note-format-one-waiting", retry: "afterBackoff" },
+      { code: "OVERLOADED", message: `ydoc-note-format-one-${reason}`, retry: "afterBackoff" },
       undefined,
     );
 
   it("has the server let go of an owner's old-format note, then opens it once", async () => {
     const releaseIdleLiveHosting = vi.fn(async () => true);
     const h = harness(providerSession(), { releaseIdleLiveHosting });
-    vi.mocked(h.capture.openYDocSession).mockRejectedValueOnce(formatOneWaiting());
+    vi.mocked(h.capture.openYDocSession).mockRejectedValueOnce(formatOneRefusal("live"));
     await expect(h.ipc.open(new FakeSender(7), openPayload)).resolves.toMatchObject({
       available: true,
     });
@@ -2550,12 +2551,12 @@ describe("engine Y.Doc IPC adapter", () => {
   it("holds an old-format note read-only and says why when the server keeps hosting it", async () => {
     const releaseIdleLiveHosting = vi.fn(async () => false);
     const h = harness(providerSession(), { releaseIdleLiveHosting });
-    vi.mocked(h.capture.openYDocSession).mockRejectedValue(formatOneWaiting());
+    vi.mocked(h.capture.openYDocSession).mockRejectedValue(formatOneRefusal("live"));
     await expect(h.ipc.open(new FakeSender(7), openPayload)).resolves.toEqual({
       available: false,
       engineRefusedOpen: {
-        detail: "OVERLOADED ydoc-note-format-one-waiting",
-        message: NOTE_FORMAT_ONE_WAITING_MESSAGE,
+        detail: "OVERLOADED ydoc-note-format-one-live",
+        message: NOTE_FORMAT_ONE_LIVE_MESSAGE,
       },
     });
     expect(releaseIdleLiveHosting).toHaveBeenCalledOnce();
@@ -2563,13 +2564,29 @@ describe("engine Y.Doc IPC adapter", () => {
     await h.ipc.shutdown();
   });
 
+  it("keeps the server hosting an old-format note whose changes haven't synced, and says so", async () => {
+    const releaseIdleLiveHosting = vi.fn(async () => true);
+    const h = harness(providerSession(), { releaseIdleLiveHosting });
+    vi.mocked(h.capture.openYDocSession).mockRejectedValue(formatOneRefusal("waiting"));
+    await expect(h.ipc.open(new FakeSender(7), openPayload)).resolves.toEqual({
+      available: false,
+      engineRefusedOpen: {
+        detail: "OVERLOADED ydoc-note-format-one-waiting",
+        message: NOTE_FORMAT_ONE_WAITING_MESSAGE,
+      },
+    });
+    expect(releaseIdleLiveHosting).not.toHaveBeenCalled();
+    expect(h.capture.openYDocSession).toHaveBeenCalledOnce();
+    await h.ipc.shutdown();
+  });
+
   it("opens again only once when the rebuilt note is still refused", async () => {
     const releaseIdleLiveHosting = vi.fn(async () => true);
     const h = harness(providerSession(), { releaseIdleLiveHosting });
-    vi.mocked(h.capture.openYDocSession).mockRejectedValue(formatOneWaiting());
+    vi.mocked(h.capture.openYDocSession).mockRejectedValue(formatOneRefusal("live"));
     await expect(h.ipc.open(new FakeSender(7), openPayload)).resolves.toMatchObject({
       available: false,
-      engineRefusedOpen: { detail: "OVERLOADED ydoc-note-format-one-waiting" },
+      engineRefusedOpen: { detail: "OVERLOADED ydoc-note-format-one-live" },
     });
     expect(releaseIdleLiveHosting).toHaveBeenCalledOnce();
     expect(h.capture.openYDocSession).toHaveBeenCalledTimes(2);
@@ -2579,7 +2596,7 @@ describe("engine Y.Doc IPC adapter", () => {
   it("does not ask the server to let go of a note a shared view opens", async () => {
     const releaseIdleLiveHosting = vi.fn(async () => true);
     const sharedCapture: EngineYDocSessionCapture = {
-      openYDocSession: vi.fn(() => Promise.reject(formatOneWaiting())),
+      openYDocSession: vi.fn(() => Promise.reject(formatOneRefusal("live"))),
     };
     const h = harness(providerSession(), {
       releaseIdleLiveHosting,
