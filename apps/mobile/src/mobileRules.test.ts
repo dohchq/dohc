@@ -1,9 +1,62 @@
 import { readdirSync, readFileSync } from "node:fs";
+import { createRequire } from "node:module";
 import { join, relative, sep } from "node:path";
 import { describe, expect, it } from "vitest";
 
 const ROOT = join(__dirname, "..");
+const { parse } = createRequire(join(ROOT, "..", "..", "package.json"))("@babel/parser");
 const slashed = (path: string) => path.split(sep).join("/");
+
+function findSingleArgAlerts(source: string, isTsx: boolean): number[] {
+  const ast = parse(source, {
+    sourceType: "module",
+    plugins: isTsx ? ["typescript", "jsx"] : ["typescript"],
+  }).program;
+  const lines: number[] = [];
+  const skipKeys = new Set([
+    "loc",
+    "start",
+    "end",
+    "extra",
+    "comments",
+    "leadingComments",
+    "trailingComments",
+    "innerComments",
+  ]);
+  const visit = (node: unknown) => {
+    if (!node || typeof node !== "object") return;
+    const record = node as Record<string, unknown>;
+    if (record.type === "CallExpression") {
+      const callee = record.callee as Record<string, unknown> | undefined;
+      const object = callee?.object as Record<string, unknown> | undefined;
+      const property = callee?.property as Record<string, unknown> | undefined;
+      const isAlertCall =
+        callee?.type === "MemberExpression" &&
+        object?.type === "Identifier" &&
+        object.name === "Alert" &&
+        ((callee.computed === false &&
+          property?.type === "Identifier" &&
+          property.name === "alert") ||
+          (callee.computed === true &&
+            property?.type === "StringLiteral" &&
+            property.value === "alert"));
+      if (isAlertCall && Array.isArray(record.arguments) && record.arguments.length < 2) {
+        const loc = record.loc as { start?: { line?: number } } | undefined;
+        lines.push(loc?.start?.line ?? 0);
+      }
+    }
+    for (const [key, value] of Object.entries(record)) {
+      if (skipKeys.has(key)) continue;
+      if (Array.isArray(value)) {
+        for (const item of value) visit(item);
+      } else if (value && typeof value === "object" && "type" in value) {
+        visit(value);
+      }
+    }
+  };
+  visit(ast);
+  return lines;
+}
 
 function sourceFiles(directory: string): string[] {
   return readdirSync(directory, { withFileTypes: true }).flatMap((entry) =>
@@ -103,15 +156,26 @@ describe("mobile architectural invariants", () => {
   });
 
   it("never calls untitled single-argument Alert.alert(message)", () => {
+    expect(
+      findSingleArgAlerts(
+        [
+          "Alert.alert(problemText(problem));",
+          'Alert.alert("Try again, please");',
+          "Alert.alert(msg,);",
+          'Alert.alert("Title", "Body");',
+          'Alert.alert("Title", "Body", [{ text: "Delete" }]);',
+        ].join("\n"),
+        false,
+      ),
+    ).toEqual([1, 2, 3]);
+
     const offenders: string[] = [];
     for (const file of allSources()) {
       const rel = slashed(relative(ROOT, file));
       const source = readFileSync(file, "utf8");
-      for (const match of source.matchAll(/\bAlert\.alert\s*\(([^()]*)\)/g)) {
-        if (!match[1].includes(",")) {
-          const line = source.slice(0, match.index).split("\n").length;
-          offenders.push(`${rel}:${line}`);
-        }
+      if (!source.includes("Alert")) continue;
+      for (const line of findSingleArgAlerts(source, file.endsWith(".tsx"))) {
+        offenders.push(`${rel}:${line}`);
       }
     }
     expect(offenders).toEqual([]);

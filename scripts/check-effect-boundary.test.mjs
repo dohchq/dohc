@@ -62,6 +62,17 @@ test("rejects transitive Effect runtime imports through relative modules and wor
     failure,
     /^apps\/desktop\/src\/preload\.ts loads effect at run time through apps\/desktop\/src\/ipc\/shared\.ts, packages\/workspace-core\/src\/helper\.ts\./u,
   );
+
+  const [mobileFailure, ...mobileRest] = failures(t, {
+    "apps/mobile/index.js": 'require("./src/bootstrap.js");',
+    "apps/mobile/src/bootstrap.js":
+      'const { Effect } = require("effect"); module.exports = Effect;',
+  });
+  assert.deepEqual(mobileRest, []);
+  assert.match(
+    mobileFailure,
+    /^apps\/mobile\/index\.js loads effect at run time through apps\/mobile\/src\/bootstrap\.js\./u,
+  );
 });
 
 test("allows type-only Effect imports and test files", (t) => {

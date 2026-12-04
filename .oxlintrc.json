@@ -57,7 +57,6 @@
         "**/*.{test,spec,test-d,fixture,playwright}.{ts,tsx,mts,mjs,js}",
         "**/*.{integration,integration-helper,test-helper}.{ts,tsx,mjs}",
         "**/*.integration.fixture.ts",
-        "crates/*/tests/**",
         "**/e2e/**",
         "**/testing/**"
       ],
@@ -82,8 +81,8 @@
       "rules": { "eslint/no-unused-vars": "off" }
     },
     {
-      // Example apps stay standalone samples outside core type-strictness enforcement.
-      "files": ["examples/**/*.{ts,tsx}"],
+      // Example apps and the Rust reader fixture generator stay outside strict production any enforcement.
+      "files": ["examples/**/*.{ts,tsx}", "crates/dohc-engine-reader/tests/prepare.ts"],
       "rules": { "typescript/no-explicit-any": "off" }
     },
     {

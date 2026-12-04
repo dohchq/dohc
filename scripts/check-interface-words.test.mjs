@@ -7,12 +7,16 @@ import { checkInterfaceWords, scanInterfaceWordsSource } from "./check-interface
 
 const root = join(import.meta.dirname, "..");
 const sample = "packages/interface-words/src/sample.ts";
+const confirmations = "packages/interface-words/src/confirmations.ts";
 
 test("rejects forbidden UI copy patterns in string and template literals", () => {
-  const rules = (source) => scanInterfaceWordsSource(sample, source).map((f) => f.rule);
-  assert.deepEqual(rules('export const w = { ok: "OK", yes: "Yes", c: "Confirm" };'), [
-    "generic-confirm",
-    "generic-confirm",
+  const rules = (source, file = sample) =>
+    scanInterfaceWordsSource(file, source).map((f) => f.rule);
+  assert.deepEqual(
+    rules('export const w = { ok: "OK", yes: "Yes", c: "Confirm" };', confirmations),
+    ["generic-confirm", "generic-confirm", "generic-confirm"],
+  );
+  assert.deepEqual(rules('export const w = { confirmButton: "Yes", booleanTrue: "Yes" };'), [
     "generic-confirm",
   ]);
   assert.deepEqual(rules('export const w = { ask: "Are you sure?" };'), ["are-you-sure"]);

@@ -13,7 +13,9 @@ const repoRoot = resolve(import.meta.dirname, "..");
 const { parse } = createRequire(join(repoRoot, "package.json"))("@babel/parser");
 const fix =
   "Import types with `import type`, or move Effect coordination into Electron main, a service, or a Node-only package.";
-const extensions = [".ts", ".tsx"];
+const tsExtensions = [".ts", ".tsx"];
+const jsExtensions = [".js", ".jsx", ".mjs", ".cjs"];
+const allExtensions = [...tsExtensions, ...jsExtensions];
 
 function isMobileSource(path) {
   return (
@@ -60,9 +62,10 @@ const isEffectSpecifier = (specifier) =>
   specifier === "effect" || specifier.startsWith("effect/") || specifier.startsWith("@effect/");
 
 function readRuntimeImports(path, source) {
+  const isJs = /\.[cm]?jsx?$/u.test(path);
   const program = parse(source, {
-    sourceType: "module",
-    plugins: path.endsWith(".tsx") ? ["typescript", "jsx"] : ["typescript"],
+    sourceType: "unambiguous",
+    plugins: isJs ? ["jsx"] : path.endsWith(".tsx") ? ["typescript", "jsx"] : ["typescript"],
   }).program;
   const imports = [];
   const visit = (node) => {
@@ -105,12 +108,12 @@ function workspacePackages(root) {
 
 function sourceFile(root, path) {
   const candidates = /\.[cm]?js$/u.test(path)
-    ? extensions.map((extension) => path.replace(/\.[cm]?js$/u, extension))
-    : extensions.includes(posix.extname(path))
+    ? [...tsExtensions.map((extension) => path.replace(/\.[cm]?js$/u, extension)), path]
+    : allExtensions.includes(posix.extname(path))
       ? [path]
       : [
-          ...extensions.map((extension) => path + extension),
-          ...extensions.map((extension) => path + "/index" + extension),
+          ...allExtensions.map((extension) => path + extension),
+          ...allExtensions.map((extension) => path + "/index" + extension),
         ];
   return candidates.find((candidate) => existsSync(join(root, candidate))) ?? null;
 }
@@ -130,6 +133,7 @@ function resolveImport(root, packages, from, request) {
 export function checkEffectBoundary(root) {
   const packages = workspacePackages(root);
   const preload = "apps/desktop/src/preload.ts";
+  const mobileEntry = "apps/mobile/index.js";
   const entries = [
     ...globSync("apps/desktop/src/renderer/**/*.{ts,tsx}", { cwd: root })
       .map((path) => path.replaceAll("\\", "/"))
@@ -138,6 +142,7 @@ export function checkEffectBoundary(root) {
     ...globSync("packages/collection-views/src/**/*.{ts,tsx}", { cwd: root })
       .map((path) => path.replaceAll("\\", "/"))
       .filter(isUiSource),
+    ...(existsSync(join(root, mobileEntry)) ? [mobileEntry] : []),
     ...globSync("apps/mobile/{app,src}/**/*.{ts,tsx}", { cwd: root })
       .map((path) => path.replaceAll("\\", "/"))
       .filter(isMobileSource),

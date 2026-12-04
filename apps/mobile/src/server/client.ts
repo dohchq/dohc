@@ -362,22 +362,29 @@ export function requestGenerations(parent?: AbortSignal): {
 
   return {
     next() {
+      const id = ++latest;
       abortActive();
-      return ++latest;
+      return id;
     },
     nextAbortable() {
-      abortActive();
       const id = ++latest;
+      abortActive();
       const controller = new AbortController();
+      if (parent?.aborted) {
+        latest += 1;
+        controller.abort();
+        return { id, signal: controller.signal };
+      }
       active = controller;
       if (parent) {
-        if (parent.aborted) {
-          controller.abort();
-        } else {
-          const onParentAbort = () => controller.abort();
-          parent.addEventListener("abort", onParentAbort, { once: true });
-          detachParent = () => parent.removeEventListener("abort", onParentAbort);
-        }
+        const onParentAbort = () => {
+          if (active === controller) {
+            latest += 1;
+            abortActive();
+          }
+        };
+        parent.addEventListener("abort", onParentAbort, { once: true });
+        detachParent = () => parent.removeEventListener("abort", onParentAbort);
       }
       return { id, signal: controller.signal };
     },

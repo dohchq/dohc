@@ -91,8 +91,9 @@ const classRules = [
   ],
 ];
 const confirmDialogPath = `${renderer}ui/ConfirmDialog.tsx`;
-const inlineAnimationProperty =
-  /(?:^|[\s{,])["']?(?:animation(?:Name|Duration)?|animation-name|animation-duration)["']?\s*:/gu;
+const animationPropertyName =
+  /^(?:animation(?:Name|Duration)?|animation-name|animation-duration)$/u;
+const cssAnimationDeclaration = /(?:^|[;{]\s*)animation(?:-(?:name|duration))?\s*:/gu;
 const allowlistedHints = {
   "raw-hex": "Use interface tokens.",
   palette: "Use interface tokens.",
@@ -174,6 +175,37 @@ export function scanSource(path, source) {
           add(node.from, "generic-button-label", trimmed);
       }
     }
+    if (node.name === "Property" && node.firstChild) {
+      const propName = source
+        .slice(node.firstChild.from, node.firstChild.to)
+        .replace(/^["']|["']$/gu, "");
+      if (animationPropertyName.test(propName)) {
+        const colon = sibling(node.firstChild, "nextSibling");
+        const valueNode = colon ? sibling(colon, "nextSibling") : null;
+        let ancestor = node.parent;
+        let inStyleAttr = false;
+        while (ancestor) {
+          if (
+            ancestor.name === "JSXAttribute" &&
+            ancestor.firstChild &&
+            source.slice(ancestor.firstChild.from, ancestor.firstChild.to) === "style"
+          ) {
+            inStyleAttr = true;
+            break;
+          }
+          ancestor = ancestor.parent;
+        }
+        const isStringValue = valueNode?.name === "String" || valueNode?.name === "TemplateString";
+        const isNonStyleLiteral =
+          valueNode?.name === "BooleanLiteral" ||
+          valueNode?.name === "null" ||
+          (valueNode?.name === "VariableName" &&
+            source.slice(valueNode.from, valueNode.to) === "undefined");
+        if (isStringValue || (inStyleAttr && valueNode && !isNonStyleLiteral)) {
+          add(node.firstChild.from, "inline-animation", propName);
+        }
+      }
+    }
     if (["String", "JSXAttributeValue", "TemplateString"].includes(node.name)) {
       const segments = [];
       let start = node.from + 1;
@@ -214,6 +246,8 @@ export function scanSource(path, source) {
         const value = source.slice(start, end);
         for (const match of value.matchAll(/\bare you sure\?/giu))
           add(start + match.index, "are-you-sure", match[0]);
+        for (const match of value.matchAll(cssAnimationDeclaration))
+          add(start + match.index, "inline-animation", match[0].trim());
         if (/[.,;:?](?:\s|$)|(?:^|\s)\p{Lu}/u.test(value)) continue;
         for (const [rule, pattern] of classRules) {
           if (rule === "bare-focus-visible" && path === confirmDialogPath) continue;
@@ -267,8 +301,6 @@ export function scanSource(path, source) {
     /(?<![\w-])backdrop-blur(?:-[\w.]+|-\[[^\]]+\])?(?![\w-])|(?:-webkit-)?backdrop-filter(?=["']?\s*:|["'`]\s*,)|\b(?:backdropFilter|WebkitBackdropFilter)(?=["']?\s*(?:[:,}]|=(?![=>])))/gu,
   ))
     add(match.index, "backdrop", match[0]);
-  for (const match of uncommented.matchAll(inlineAnimationProperty))
-    add(match.index, "inline-animation", match[0].trim());
   return findings;
 }
 

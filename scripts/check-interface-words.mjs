@@ -12,12 +12,8 @@ const repoRoot = resolve(import.meta.dirname, "..");
 const { parse } = createRequire(join(repoRoot, "package.json"))("@babel/parser");
 
 const genericConfirm = /^(?:OK|Yes|Confirm)$/u;
+const confirmKey = /(?:^ok$|confirm|button|action|submit|accept|primary|danger)/iu;
 const copyChecks = [
-  [
-    "generic-confirm",
-    (text) => genericConfirm.test(text.trim()),
-    "Label buttons with their verb, never OK, Yes, or Confirm.",
-  ],
   [
     "are-you-sure",
     (text) => /\bare you sure\?/iu.test(text),
@@ -63,14 +59,26 @@ function childNodes(node) {
 
 export function scanInterfaceWordsSource(path, source) {
   const program = parse(source, { sourceType: "module", plugins: ["typescript"] }).program;
+  const isConfirmFile = path.replaceAll("\\", "/").endsWith("/confirmations.ts");
   const findings = [];
-  const check = (text, line) => {
+  const check = (text, line, key) => {
     if (!text) return;
+    if ((isConfirmFile || (key && confirmKey.test(key))) && genericConfirm.test(text.trim())) {
+      findings.push({
+        path,
+        line,
+        rule: "generic-confirm",
+        value: text,
+        hint: "Label buttons with their verb, never OK, Yes, or Confirm.",
+      });
+    }
     for (const [rule, predicate, hint] of copyChecks) {
       if (predicate(text)) findings.push({ path, line, rule, value: text, hint });
     }
   };
-  const visit = (node, parent) => {
+  const propertyKeyName = (node) =>
+    node?.type === "Identifier" ? node.name : node?.type === "StringLiteral" ? node.value : null;
+  const visit = (node, parent, key) => {
     if (
       parent?.type === "ImportDeclaration" ||
       parent?.type === "TSLiteralType" ||
@@ -80,19 +88,20 @@ export function scanInterfaceWordsSource(path, source) {
       (parent?.type === "ObjectProperty" && parent.key === node)
     )
       return;
+    const nextKey = node.type === "ObjectProperty" ? (propertyKeyName(node.key) ?? key) : key;
     if (node.type === "StringLiteral") {
-      check(node.value, node.loc.start.line);
+      check(node.value, node.loc.start.line, nextKey);
       return;
     }
     if (node.type === "TemplateLiteral") {
       const joined = node.quasis.map((q) => q.value.cooked ?? q.value.raw).join("X");
-      check(joined, node.loc.start.line);
-      for (const expr of node.expressions) visit(expr, node);
+      check(joined, node.loc.start.line, nextKey);
+      for (const expr of node.expressions) visit(expr, node, nextKey);
       return;
     }
-    for (const child of childNodes(node)) visit(child, node);
+    for (const child of childNodes(node)) visit(child, node, nextKey);
   };
-  visit(program, null);
+  visit(program, null, null);
   return findings;
 }
 
