@@ -850,9 +850,8 @@ export function recordClosedTabs(
       return [{ groupId: group.id, path, index, shown }];
     }),
   );
-  if (tabs.length === 0) return null;
   if (tabs.length === 1) tabs[0].shown = true;
-  return { groups: state.editorGroups.map((group) => group.id), tabs };
+  return tabs.length === 0 ? null : { groups: state.editorGroups.map((group) => group.id), tabs };
 }
 
 export function reopenClosedTabs(state: WorkbenchState, closed: ClosedTabs) {
@@ -868,7 +867,8 @@ export function reopenClosedTabs(state: WorkbenchState, closed: ClosedTabs) {
     const target = kept ? tab.groupId : fallback;
     const opened = openTabInBackground(next, tab.path, target, at);
     const tabs = allTabs(opened);
-    if (allTabs(next).some((open) => !tabs.includes(open))) return null;
+    const lost = allTabs(next).some((open) => !tabs.includes(open));
+    if (lost || !tabs.some((open) => open.path === tab.path)) return null;
     if (left && tabs.length > allTabs(next).length) front += 1;
     if (tab.shown)
       shown = { groupId: openTab(next, tab.path, target, at).activeEditorGroup, path: tab.path };

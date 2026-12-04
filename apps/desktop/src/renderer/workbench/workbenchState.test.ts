@@ -2010,6 +2010,21 @@ describe("closed tabs (Reopen closed tab)", () => {
     expect(reopenClosedTabs(openTab(next, "x.md"), closed)).toBeNull();
   });
 
+  it("changes nothing when every open tab shows in its own group", () => {
+    const { closed, next } = close(split("left"), (_, path) => path === "a.md");
+    const full: WorkbenchState = {
+      ...next,
+      editorGroups: Array.from({ length: MAX_OPEN_TABS }, (_, index) => ({
+        id: `g${index}`,
+        tabs: [{ path: "c.md" }],
+        activeTab: "c.md",
+        size: 1 / MAX_OPEN_TABS,
+      })),
+      activeEditorGroup: "g0",
+    };
+    expect(reopenClosedTabs(full, closed)).toBeNull();
+  });
+
   it("shows a closed app where it has since been opened again", () => {
     const app = siteTabPath("apps/trip-form");
     const state = split("left");
