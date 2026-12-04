@@ -1738,16 +1738,16 @@ export function ChatsView(props: {
     report?: () => void;
   } | null>(null);
   const [goneIn, setGoneIn] = useState<string | null>(null);
-  const retryRead = useRef(() => {});
+  const retryRead = useRef<() => void | false>(() => {});
   const readFailed = useCallback(
     (id: string, words: string, error: unknown, token: number) => {
       let sent = false;
       const report = () => {
         if (sent) return;
         sent = true;
-        props.onError(ipcErrorMessage(error, words), error, () => {
-          if (token === liveToken.current) retryRead.current();
-        });
+        props.onError(ipcErrorMessage(error, words), error, () =>
+          token === liveToken.current ? retryRead.current() : undefined,
+        );
       };
       setLastRead((was) => (was?.id === id && !was.ok ? was : { id, ok: false, report }));
     },
@@ -2230,12 +2230,6 @@ export function ChatsView(props: {
   }, [postPollsError, retryPostPolls]);
   const latestRefresh = useRef(refreshForActivity);
   latestRefresh.current = refreshForActivity;
-  retryRead.current = () => {
-    setLastRead(null);
-    if (nav.level === "thread") setMessagesLoading(messages.length === 0);
-    if (nav.level === "channel") setThreadsLoading(channelThreads.length === 0);
-    refreshForActivity();
-  };
   const homeRefresh = useRef<(() => Promise<void>) | null>(null);
   homeRefresh.current = nav.level === "feed" ? refreshPersonalFeed : null;
   // False once this view unmounts, so its notices' Try again reloads nothing.
@@ -4371,6 +4365,13 @@ export function ChatsView(props: {
   useEffect(() => {
     if (lastRead?.id === readShown && readShown !== shownLane) lastRead.report?.();
   }, [lastRead, readShown, shownLane]);
+  retryRead.current = () => {
+    if (shownLane !== null) return false;
+    setLastRead(null);
+    if (nav.level === "thread") setMessagesLoading(messages.length === 0);
+    if (nav.level === "channel") setThreadsLoading(channelThreads.length === 0);
+    refreshForActivity();
+  };
 
   if (nav.level === "direct-new") {
     return (

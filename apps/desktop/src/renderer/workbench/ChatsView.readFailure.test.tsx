@@ -193,6 +193,41 @@ describe("ChatsView reads that fail", () => {
     await waitFor(() => expect(onError).toHaveBeenCalledOnce());
   });
 
+  it("keeps a Group's posts notice while the chat lane shows, for when Posts shows again", async () => {
+    bridgeMock.listChatChannels.mockResolvedValue({
+      channels: [channel({ type: "both" })],
+      fileThreads: [],
+    });
+    let postsReads = 0;
+    bridgeMock.listChannelThreads.mockImplementation(async (input) => {
+      if (input.lane === "chat") return { threads: [thread()] };
+      postsReads += 1;
+      throw offline();
+    });
+    bridgeMock.listChatMessages.mockResolvedValue({ messages: [message()] });
+    const { onError } = renderView();
+    fireEvent.click(await screen.findByTestId("chats-channel"));
+    await screen.findByTestId("chats-channel-retry");
+    await waitFor(() => expect(onError).toHaveBeenCalledOnce());
+    const retry = onError.mock.calls[0]![2] as () => unknown;
+    fireEvent.click(screen.getByTestId("chats-group-lane-chat"));
+    await screen.findByTestId("chats-lane-message-body");
+    await act(async () => {});
+
+    const hidden = postsReads;
+    expect(retry()).toBe(false);
+    await act(async () => {});
+    expect(postsReads).toBe(hidden);
+
+    fireEvent.click(screen.getByTestId("chats-group-lane-posts"));
+    await screen.findByTestId("chats-channel-retry");
+    await act(async () => {});
+    const shown = postsReads;
+    await act(async () => void retry());
+    await waitFor(() => expect(postsReads).toBeGreaterThan(shown));
+    expect(onError).toHaveBeenCalledTimes(2);
+  });
+
   it("says nothing of a Group's hidden posts failure once the person leaves the Group", async () => {
     const onError = await hiddenPostsFail();
     fireEvent.click(screen.getByTestId("chats-channel-back"));
