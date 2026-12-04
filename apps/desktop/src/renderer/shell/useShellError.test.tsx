@@ -1938,6 +1938,24 @@ describe("Try again that settles in place", () => {
     expect(result.current.shellErrors).toEqual([]);
   });
 
+  it("keeps a read row read when a retry fails again", () => {
+    const { result } = renderHook(() => useShellError("ws-a"));
+    const failure = {
+      message: "dohc could not read the list.",
+      retry: () => undefined,
+      retryStays: true as const,
+      repeat: true,
+      identity: LIST,
+      action: { label: "Open History", run: () => undefined, reads: true },
+    };
+    act(() => result.current.reportShellFailure(failure));
+    const id = result.current.shellErrors[0]!.id;
+    act(() => result.current.runShellErrorAction(id));
+    act(() => result.current.retryShellError(id));
+    act(() => result.current.reportShellFailure(failure));
+    expect(result.current.shellErrors[0]).toMatchObject({ id, lead: TRIED_AGAIN, read: true });
+  });
+
   it("ends the wait at the stall, and at once for a retry that could not run", () => {
     vi.useFakeTimers();
     try {
@@ -1990,6 +2008,25 @@ describe("success notices", () => {
       });
       expect(result.current.shellErrors[0]!.action).toBeUndefined();
       expect(undo).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("ends an Undo when its timer runs, even after the clock stepped back", () => {
+    vi.useFakeTimers();
+    try {
+      const { result } = renderHook(() => useShellError("ws-a"));
+      act(() =>
+        result.current.showSuccessNotice("Removed ana@example.com from Trip.", {
+          run: vi.fn(),
+          until: Date.now() + 60_000,
+        }),
+      );
+      vi.setSystemTime(Date.now() - 5_000);
+      act(() => vi.advanceTimersByTime(60_000));
+      expect(result.current.shellErrors[0]).toMatchObject({ lastLine: UNDO_ENDED });
+      expect(result.current.shellErrors[0]!.action).toBeUndefined();
     } finally {
       vi.useRealTimers();
     }

@@ -129,12 +129,12 @@ export type ShellErrorKind =
 export const SHELL_ERROR_MAX_CHARS = 500;
 export const TRIED_AGAIN = "Tried again and failed.";
 export const UNDO_ENDED = "This can no longer be undone.";
-const undoEnded = (error: ShellError) =>
-  error.undoUntil !== undefined && error.undoUntil <= Date.now();
-const endUndos = (current: readonly ShellError[]): readonly ShellError[] =>
-  current.some(undoEnded)
+const undoEnded = (error: ShellError, now = Date.now()) =>
+  error.undoUntil !== undefined && error.undoUntil <= now;
+const endUndos = (current: readonly ShellError[], now = Date.now()): readonly ShellError[] =>
+  current.some((error) => undoEnded(error, now))
     ? current.map((error) => {
-        if (!undoEnded(error)) return error;
+        if (!undoEnded(error, now)) return error;
         const { action: _action, undoUntil: _undoUntil, ...rest } = error;
         return { ...rest, lastLine: UNDO_ENDED };
       })
@@ -341,6 +341,7 @@ export function useShellError(
           const updated: ShellError = {
             ...error,
             ...(retried ? { lead: error.lead ?? TRIED_AGAIN } : {}),
+            ...(retried && replaced.read ? { read: true } : {}),
             message,
             id: replaced.id,
             atMs: replaced.atMs,
@@ -1289,7 +1290,10 @@ export function useShellError(
   const undoEnds = Math.min(...shellErrors.map((error) => error.undoUntil ?? Infinity));
   useEffect(() => {
     if (undoEnds === Infinity) return;
-    const timer = setTimeout(() => setShellErrors(endUndos), undoEnds - Date.now());
+    const timer = setTimeout(
+      () => setShellErrors((current) => endUndos(current, undoEnds)),
+      undoEnds - Date.now(),
+    );
     return () => clearTimeout(timer);
   }, [undoEnds]);
   // A settings file's row stays: the file is still wrong until the person
