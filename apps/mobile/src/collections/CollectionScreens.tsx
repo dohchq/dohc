@@ -210,7 +210,7 @@ function Records({
                       onPress={() => void pickSort()}
                       hitSlop={8}
                       android_ripple={ripple(theme, true)}
-                      style={({ pressed }) => [styles.headerButton, pressOpacity(pressed)]}
+                      style={({ pressed }) => [styles.headerButton, pressOpacity(pressed, 0.7)]}
                       accessibilityRole="button"
                       accessibilityLabel={
                         sortField && view?.sort
@@ -243,7 +243,7 @@ function Records({
                       }
                       hitSlop={8}
                       android_ripple={ripple(theme, true)}
-                      style={({ pressed }) => [styles.headerButton, pressOpacity(pressed)]}
+                      style={({ pressed }) => [styles.headerButton, pressOpacity(pressed, 0.7)]}
                       accessibilityRole="button"
                       accessibilityLabel={collectionWords.newRecord}
                     >
@@ -284,27 +284,28 @@ function Records({
           {description.tables.map((each) => {
             const chosen = each.tableId === view.tableId;
             return (
-              <Pressable
-                key={each.tableId}
-                onPress={() => {
-                  haptics.tick();
-                  setSearchInput("");
-                  void collections.chooseTable(each.tableId);
-                }}
-                android_ripple={ripple(theme, false, chosen ? theme.bg : theme.ink)}
-                style={({ pressed }) => [
-                  styles.table,
-                  { borderColor: theme.line },
-                  chosen ? { backgroundColor: theme.ink, borderColor: theme.ink } : null,
-                  pressOpacity(pressed, chosen ? 0.85 : 0.6),
-                ]}
-                accessibilityRole="button"
-                accessibilityState={{ selected: chosen }}
-              >
-                <Text style={[styles.tableName, { color: chosen ? theme.bg : theme.ink }]}>
-                  {each.name}
-                </Text>
-              </Pressable>
+              <View key={each.tableId} style={styles.tableClip}>
+                <Pressable
+                  onPress={() => {
+                    haptics.tick();
+                    setSearchInput("");
+                    void collections.chooseTable(each.tableId);
+                  }}
+                  android_ripple={ripple(theme, false, chosen ? theme.bg : theme.ink)}
+                  style={({ pressed }) => [
+                    styles.table,
+                    { borderColor: theme.line },
+                    chosen ? { backgroundColor: theme.ink, borderColor: theme.ink } : null,
+                    pressOpacity(pressed, chosen ? 0.85 : 0.7),
+                  ]}
+                  accessibilityRole="button"
+                  accessibilityState={{ selected: chosen }}
+                >
+                  <Text style={[styles.tableName, { color: chosen ? theme.bg : theme.ink }]}>
+                    {each.name}
+                  </Text>
+                </Pressable>
+              </View>
             );
           })}
         </ScrollView>
@@ -330,7 +331,7 @@ function Records({
                 void collections.setQuery({ search: "" });
               }}
               android_ripple={ripple(theme, true)}
-              style={({ pressed }) => [styles.headerButton, pressOpacity(pressed)]}
+              style={({ pressed }) => [styles.headerButton, pressOpacity(pressed, 0.85)]}
               accessibilityRole="button"
               accessibilityLabel={collectionWords.clearSearch}
             >
@@ -557,7 +558,7 @@ export function RecordScreen() {
                         onPress={() => collections.undo(key)}
                         hitSlop={8}
                         android_ripple={ripple(theme, true)}
-                        style={({ pressed }) => [styles.headerButton, pressOpacity(pressed)]}
+                        style={({ pressed }) => [styles.headerButton, pressOpacity(pressed, 0.7)]}
                         accessibilityRole="button"
                         accessibilityLabel={collectionWords.undoLastEdit}
                       >
@@ -574,7 +575,7 @@ export function RecordScreen() {
                         disabled={last?.state.kind === "saving"}
                         hitSlop={8}
                         android_ripple={ripple(theme, true)}
-                        style={({ pressed }) => [styles.headerButton, pressOpacity(pressed)]}
+                        style={({ pressed }) => [styles.headerButton, pressOpacity(pressed, 0.7)]}
                         accessibilityRole="button"
                         accessibilityLabel={collectionWords.deleteRecord}
                       >
@@ -766,7 +767,7 @@ function FieldValue(props: {
     return (
       <Pressable
         android_ripple={ripple(theme)}
-        style={({ pressed }) => [styles.attachmentLink, pressOpacity(pressed)]}
+        style={({ pressed }) => [styles.attachmentLink, pressOpacity(pressed, 0.7)]}
         onPress={() =>
           router.push({
             pathname: "/file",
@@ -797,7 +798,7 @@ function FieldValue(props: {
       return (
         <Pressable
           android_ripple={ripple(theme)}
-          style={({ pressed }) => [styles.linkTarget, pressOpacity(pressed)]}
+          style={({ pressed }) => [styles.linkTarget, pressOpacity(pressed, 0.7)]}
           onPress={() => offerLink(allowed)}
           accessibilityRole="link"
         >
@@ -826,9 +827,10 @@ const styles = StyleSheet.create({
     justifyContent: "center",
     paddingHorizontal: 14,
     borderRadius: 22,
-    overflow: "hidden",
     borderWidth: StyleSheet.hairlineWidth,
   },
+  // Android draws a ripple under the Pressable's own clip, so the rounded clip sits on a wrapper.
+  tableClip: { borderRadius: 22, overflow: "hidden" },
   tableName: { fontSize: 15 },
   searchBar: {
     flexDirection: "row",

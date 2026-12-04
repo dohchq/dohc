@@ -205,7 +205,7 @@ function DocumentRecords({ collectionPath }: { collectionPath: string }) {
                 onPress={() => setCreating(true)}
                 hitSlop={8}
                 android_ripple={ripple(theme, true)}
-                style={({ pressed }) => [styles.iconBtn, pressOpacity(pressed)]}
+                style={({ pressed }) => [styles.iconBtn, pressOpacity(pressed, 0.7)]}
                 accessibilityRole="button"
                 accessibilityLabel={collectionWords.newRecord}
               >
@@ -302,7 +302,7 @@ function DocumentRecords({ collectionPath }: { collectionPath: string }) {
                       })
                     }
                     android_ripple={ripple(theme, true)}
-                    style={({ pressed }) => [styles.iconBtn, pressOpacity(pressed)]}
+                    style={({ pressed }) => [styles.iconBtn, pressOpacity(pressed, 0.7)]}
                     accessibilityRole="button"
                     accessibilityLabel={collectionWords.actionsFor(item.title)}
                   >

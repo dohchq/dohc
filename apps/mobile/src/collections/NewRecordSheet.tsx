@@ -174,7 +174,7 @@ export function NewRecordSheet(props: {
                     styles.btn,
                     styles.side,
                     styles.right,
-                    pressOpacity(pressed),
+                    pressOpacity(pressed, 0.7),
                   ]}
                   accessibilityRole="button"
                 >
@@ -189,7 +189,7 @@ export function NewRecordSheet(props: {
                   onPress={close}
                   disabled={saving}
                   android_ripple={ripple(theme, true)}
-                  style={({ pressed }) => [styles.btn, styles.side, pressOpacity(pressed)]}
+                  style={({ pressed }) => [styles.btn, styles.side, pressOpacity(pressed, 0.7)]}
                   accessibilityRole="button"
                 >
                   <Text style={[styles.btnText, { color: saving ? theme.subtle : theme.ink }]}>
@@ -212,7 +212,7 @@ export function NewRecordSheet(props: {
                       styles.btn,
                       styles.side,
                       styles.right,
-                      pressOpacity(pressed),
+                      pressOpacity(pressed, 0.7),
                     ]}
                     accessibilityRole="button"
                   >

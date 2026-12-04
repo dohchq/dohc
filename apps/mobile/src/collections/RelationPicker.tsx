@@ -126,7 +126,7 @@ export function RelationPicker(props: RelationPickerProps) {
           <Pressable
             onPress={() => setSearch("")}
             android_ripple={ripple(theme, true)}
-            style={({ pressed }) => [styles.iconBtn, pressOpacity(pressed)]}
+            style={({ pressed }) => [styles.iconBtn, pressOpacity(pressed, 0.85)]}
             accessibilityRole="button"
             accessibilityLabel={collectionWords.clearSearch}
           >
@@ -154,7 +154,7 @@ export function RelationPicker(props: RelationPickerProps) {
                       style={({ pressed }) => [
                         styles.chip,
                         { backgroundColor: theme.panel2, borderColor: theme.line },
-                        pressOpacity(pressed),
+                        pressOpacity(pressed, 0.7),
                       ]}
                       accessibilityRole="button"
                       accessibilityLabel={`${collectionWords.remove} ${label}`}

@@ -233,7 +233,7 @@ function HeaderButton(props: { label: string; onPress(): void; strong?: boolean 
       onPress={props.onPress}
       hitSlop={8}
       android_ripple={ripple(theme, true)}
-      style={({ pressed }) => [styles.headerButton, pressOpacity(pressed)]}
+      style={({ pressed }) => [styles.headerButton, pressOpacity(pressed, 0.7)]}
       accessibilityRole="button"
     >
       <Text style={[styles.headerLabel, props.strong ? styles.strong : null, { color: theme.ink }]}>
