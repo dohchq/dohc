@@ -362,7 +362,7 @@ describe("a success the person did", () => {
     read: true,
   });
 
-  it("files as read with no icon, and reaching its row closes its toast", async () => {
+  it("files as read with no icon, and opening Notices closes its toast", async () => {
     const props = {
       workspaceErrors: [{ ...done("plan", 1), actionLabel: "Undo" }],
       onHideWorkspaceError: vi.fn(),
@@ -372,15 +372,14 @@ describe("a success the person did", () => {
     const view = renderNotices(props);
     expect(screen.getByTestId("workspace-shell-notice").textContent).toContain("Deleted plan.md.");
     expect(screen.queryByTestId("notice-center-count")).toBeNull();
+    expect(onHideWorkspaceError).not.toHaveBeenCalled();
     await userEvent.click(screen.getByTestId("notice-center-toggle"));
+    expect(onHideWorkspaceError).toHaveBeenCalledExactlyOnceWith("plan");
     const row = screen.getByTestId("notice-plan");
     const icon = (shown: HTMLElement) => shown.querySelector("span.w-4")?.querySelector("svg");
     expect(screen.queryByTestId("notice-plan-unread")).toBeNull();
     expect(screen.queryByRole("button", { name: "Mark all read" })).toBeNull();
     expect(icon(row)).toBeNull();
-    expect(onHideWorkspaceError).not.toHaveBeenCalled();
-    fireEvent.pointerEnter(row);
-    expect(onHideWorkspaceError).toHaveBeenCalledExactlyOnceWith("plan");
 
     view.rerender(
       noticeElement({
