@@ -74,13 +74,14 @@ export function countActiveChatUnreads(
     inJoinedWorkspace: boolean;
     joinedEnded: boolean;
   },
-): number {
-  return chats.reduce((total, chat) => {
-    if (chat.unreadCount <= 0 || filter.archivedIds.has(chat.channelId)) return total;
-    const active =
-      chat.kind === "channel"
-        ? !filter.joinedEnded
-        : !filter.inJoinedWorkspace && !isAgentRemoved(chat, filter);
-    return active ? total + chat.unreadCount : total;
-  }, 0);
+): { addressed: number; activity: boolean } {
+  let addressed = 0;
+  let activity = false;
+  for (const chat of chats) {
+    if (chat.unreadCount <= 0 || filter.archivedIds.has(chat.channelId)) continue;
+    if (chat.kind === "channel") activity ||= !filter.joinedEnded;
+    else if (!filter.inJoinedWorkspace && !isAgentRemoved(chat, filter))
+      addressed += chat.unreadCount;
+  }
+  return { addressed, activity };
 }

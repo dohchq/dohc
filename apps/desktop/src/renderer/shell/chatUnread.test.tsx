@@ -4,6 +4,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { deferred } from "../../testing/deferred";
 import type { ChatUnreadRow } from "../../ipc/bridgeContract";
 import { countActiveChatUnreads } from "../workbench/agentChat";
+import { chatReadHolds } from "../workbench/chatReadHolds";
 import { WorkspaceSessionProvider } from "../workspace/workspaceSession";
 import { ChatUnreadWatcher } from "./chatUnread";
 
@@ -189,6 +190,75 @@ describe("ChatUnreadWatcher", () => {
   });
 });
 
+describe("ChatUnreadWatcher while Mark as read runs", () => {
+  const general = (unreadCount: number) => ({
+    workspaceId: "ws",
+    chats: [{ channelId: "general", kind: "channel" as const, unreadCount }],
+  });
+
+  function setup() {
+    const answers: Array<ReturnType<typeof deferred<{ chats: ChatUnreadRow[] }>>> = [];
+    const listChatUnread = vi.fn(() => {
+      const next = deferred<{ chats: ChatUnreadRow[] }>();
+      answers.push(next);
+      return next.promise;
+    });
+    vi.stubGlobal("dohcDesktop", { listChatUnread });
+    const triggerRef = { current: () => undefined };
+    const onUnread = vi.fn();
+    renderWatcher({ workspaceId: "ws", enabled: true, triggerRef, onUnread });
+    const answer = (index: number, unreadCount: number) =>
+      act(async () => answers[index]!.resolve(general(unreadCount)));
+    return { listChatUnread, triggerRef, onUnread, answer };
+  }
+
+  it("counts the chat 0 at the press, keeps a read from before landing at 0, then shows a newer message", async () => {
+    const { listChatUnread, triggerRef, onUnread, answer } = setup();
+    await answer(0, 2);
+    expect(onUnread).toHaveBeenLastCalledWith(general(2));
+
+    let read!: ReturnType<ReturnType<typeof chatReadHolds>["hold"]>;
+    act(() => {
+      read = chatReadHolds().hold("ws", "general");
+    });
+    expect(onUnread).toHaveBeenLastCalledWith(general(0));
+
+    act(() => triggerRef.current());
+    expect(listChatUnread).toHaveBeenCalledTimes(2);
+    act(() => read.landed());
+    await answer(1, 2);
+    expect(onUnread).toHaveBeenLastCalledWith(general(0));
+
+    expect(listChatUnread).toHaveBeenCalledTimes(3);
+    await answer(2, 1);
+    expect(onUnread).toHaveBeenLastCalledWith(general(1));
+  });
+
+  it("shows the last count again when Mark as read fails, and reads again", async () => {
+    const { listChatUnread, onUnread, answer } = setup();
+    await answer(0, 2);
+    let read!: ReturnType<ReturnType<typeof chatReadHolds>["hold"]>;
+    act(() => {
+      read = chatReadHolds().hold("ws", "general");
+    });
+    expect(onUnread).toHaveBeenLastCalledWith(general(0));
+
+    act(() => read.failed());
+    expect(onUnread).toHaveBeenLastCalledWith(general(2));
+    expect(listChatUnread).toHaveBeenCalledTimes(2);
+    await answer(1, 3);
+    expect(onUnread).toHaveBeenLastCalledWith(general(3));
+  });
+
+  it("ignores a press in another workspace", async () => {
+    const { listChatUnread, onUnread, answer } = setup();
+    await answer(0, 2);
+    act(() => chatReadHolds().hold("other", "general").landed());
+    expect(onUnread).toHaveBeenCalledExactlyOnceWith(general(2));
+    expect(listChatUnread).toHaveBeenCalledTimes(1);
+  });
+});
+
 describe("countActiveChatUnreads", () => {
   const chats: ChatUnreadRow[] = [
     { channelId: "g-active", kind: "channel", unreadCount: 2 },
@@ -199,7 +269,7 @@ describe("countActiveChatUnreads", () => {
     { channelId: "a-personal-removed", kind: "agent", agentId: "p-2", unreadCount: 6 },
   ];
 
-  it("counts active Groups and active Settings/personal agents, excluding archived and removed agents", () => {
+  it("counts active Settings/personal agents and marks active Group activity, excluding archived and removed chats", () => {
     expect(
       countActiveChatUnreads(chats, {
         archivedIds: new Set(["g-archived"]),
@@ -209,7 +279,7 @@ describe("countActiveChatUnreads", () => {
         settingsAgents: [{ id: "nova" }],
         personalRosterHolds: (id) => id === "p-1",
       }),
-    ).toBe(6);
+    ).toEqual({ addressed: 4, activity: true });
   });
 
   it("keeps personal agent unreads while the personal roster has not loaded yet", () => {
@@ -222,10 +292,10 @@ describe("countActiveChatUnreads", () => {
         settingsAgents: [{ id: "nova" }],
         personalRosterHolds: () => null,
       }),
-    ).toBe(12);
+    ).toEqual({ addressed: 10, activity: true });
   });
 
-  it("excludes agent chats in a joined workspace and zeros everything once membership ends", () => {
+  it("counts no agent chats in a joined workspace and shows no activity once membership ends", () => {
     expect(
       countActiveChatUnreads(chats, {
         archivedIds: new Set(["g-archived"]),
@@ -235,7 +305,7 @@ describe("countActiveChatUnreads", () => {
         settingsAgents: [{ id: "nova" }],
         personalRosterHolds: () => true,
       }),
-    ).toBe(2);
+    ).toEqual({ addressed: 0, activity: true });
 
     expect(
       countActiveChatUnreads(chats, {
@@ -246,6 +316,6 @@ describe("countActiveChatUnreads", () => {
         settingsAgents: [{ id: "nova" }],
         personalRosterHolds: () => true,
       }),
-    ).toBe(0);
+    ).toEqual({ addressed: 0, activity: false });
   });
 });

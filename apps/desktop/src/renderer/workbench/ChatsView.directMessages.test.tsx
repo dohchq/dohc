@@ -178,7 +178,7 @@ describe("ChatsView direct messages", () => {
     rect.mockRestore();
   });
 
-  it("lists each conversation by the other person's name, with unread, preview, and blocked marks, and no email", async () => {
+  it("lists each conversation by the other person's name, with unread, preview, and blocked marks, and no email, and shows a blocked person's unread nowhere", async () => {
     signedIn([
       conversation({ unread: 2 }),
       conversation({
@@ -191,6 +191,7 @@ describe("ChatsView direct messages", () => {
         conversationId: "conversation-lee",
         person: { personId: "lee", name: null, blocked: true },
         last: sent(1, VIEWER, "Hi"),
+        unread: 3,
       }),
     ]);
     renderView(vi.fn(), vi.fn(), { variant: "panel" });
@@ -208,6 +209,13 @@ describe("ChatsView direct messages", () => {
     expect(rows[2]!.dataset.blocked).toBe("true");
     expect(within(rows[2]!).getByTestId("chats-dm-blocked")).toBeTruthy();
     expect(screen.getByTestId("chats-dms-section").textContent).not.toContain("@");
+    expect(within(rows[0]!).getByTestId("chats-dm-name").className).toContain("font-semibold");
+    expect(within(rows[2]!).getByTestId("chats-dm-name").className).not.toContain("font-semibold");
+    expect(within(rows[2]!).queryByTestId("chats-dm-unread")).toBeNull();
+    expect(rows[2]!.textContent).not.toContain("Hi");
+    fireEvent.contextMenu(rows[2]!, { clientX: 40, clientY: 60 });
+    expect(await screen.findByTestId("chat-row-menu-mark-read")).toBeTruthy();
+    expect(screen.getByTestId("chat-row-menu-unblock")).toBeTruthy();
   });
 
   it("reads the list again when the server says something changed, and when the session settles", async () => {

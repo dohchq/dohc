@@ -1,6 +1,7 @@
 import { useEffect, useRef, type MutableRefObject } from "react";
 import { bridge } from "../bridge";
 import type { ChatUnreadRow } from "../../ipc/bridgeContract";
+import { chatReadHeld, chatReadHolds, useChatReadHolds } from "../workbench/chatReadHolds";
 import { useWorkspaceQuery } from "../workspace/useWorkspaceQuery";
 import { useWorkspaceSession } from "../workspace/workspaceSession";
 
@@ -33,10 +34,14 @@ export function ChatUnreadWatcher(props: {
 }) {
   const { workspaceId, enabled, triggerRef, onUnread } = props;
   const session = useWorkspaceSession();
+  const holds = useChatReadHolds();
   const query = useWorkspaceQuery(session, {
     key: enabled ? `chat-unread:${workspaceId}` : `chat-unread:off:${workspaceId}`,
     manual: true,
-    load: async () => (await bridge().listChatUnread({ workspaceId })).chats,
+    load: async () => {
+      const readAt = chatReadHolds().nextRead();
+      return { readAt, chats: (await bridge().listChatUnread({ workspaceId })).chats };
+    },
   });
   const gateRef = useRef<ReturnType<typeof createGate> | null>(null);
   if (gateRef.current?.session !== session || gateRef.current.workspaceId !== workspaceId)
@@ -64,18 +69,24 @@ export function ChatUnreadWatcher(props: {
       else void drain();
     };
     triggerRef.current = request;
+    const stopSettled = chatReadHolds().onSettled(workspaceId, request);
     request();
     return () => {
+      stopSettled();
       if (triggerRef.current === request) triggerRef.current = () => undefined;
     };
-  }, [enabled, gate, triggerRef]);
+  }, [enabled, gate, triggerRef, workspaceId]);
 
   useEffect(() => {
     if (!enabled || query.value === undefined) return;
-    if (gate.last && sameRows(gate.last, query.value)) return;
-    gate.last = query.value;
-    onUnread({ workspaceId, chats: query.value });
-  }, [enabled, gate, onUnread, query.value, workspaceId]);
+    const { readAt } = query.value;
+    const chats = query.value.chats.map((row) =>
+      chatReadHeld(holds, workspaceId, row.channelId, readAt) ? { ...row, unreadCount: 0 } : row,
+    );
+    if (gate.last && sameRows(gate.last, chats)) return;
+    gate.last = chats;
+    onUnread({ workspaceId, chats });
+  }, [enabled, gate, holds, onUnread, query.value, workspaceId]);
 
   return null;
 }

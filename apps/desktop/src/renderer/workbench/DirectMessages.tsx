@@ -176,7 +176,8 @@ export function DirectPeopleSection(
         <ul className="m-0 list-none p-0">
           {ready.conversations.map((conversation) => {
             const title = directPersonName(conversation.person);
-            const unread = conversation.unread > 0;
+            const unreadCount = conversation.person.blocked ? 0 : conversation.unread;
+            const unread = unreadCount > 0;
             const line = preview(conversation, ready.viewerId);
             const { blocked } = conversation.person;
             return (
@@ -204,7 +205,7 @@ export function DirectPeopleSection(
                   trailing={
                     <>
                       {blocked ? <BlockedMark testId="chats-dm-blocked" name={title} /> : null}
-                      <UnreadPill count={conversation.unread} testId="chats-dm-unread" />
+                      <UnreadPill count={unreadCount} testId="chats-dm-unread" />
                     </>
                   }
                 />

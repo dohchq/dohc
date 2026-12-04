@@ -154,6 +154,7 @@ import { archivedChatsFor, hiddenChatsFor } from "../../settings/archivedChats";
 import { Menu } from "../ui/Menu";
 import { NavRow, SectionActionButton } from "./ChatNavRow";
 import { chatRowMenuItems, type ChatRowMenuTarget } from "./chatRowMenu";
+import { chatReadHeld, chatReadHolds, nextChatRead, useChatReadHolds } from "./chatReadHolds";
 import { removeAgentWithUndo } from "../settings/agentRemoval";
 import { HideAgentChatDialog, RemoveAgentDialog } from "../settings/agentDialogs";
 import { hideAgentChat } from "../settings/ArchivedAgents";
@@ -217,6 +218,7 @@ type OverviewState =
       status: "ready";
       channels: ChatChannelRecord[];
       fileThreads: FileChatThreadRecord[];
+      readAt: number;
     };
 
 // The independently committed parts of the Chats overview surfaces. Several
@@ -410,6 +412,7 @@ export interface ChatsSidebarSnapshot {
   workspaceId: string;
   channels: ChatChannelRecord[];
   fileThreads: FileChatThreadRecord[];
+  readAt: number;
   shares: ShareListing | null;
   shareReadFailure: ShareReadFailure | null;
 }
@@ -633,11 +636,26 @@ export function ChatsView(props: {
           status: "ready",
           channels: initialCachedOverview.channels,
           fileThreads: initialCachedOverview.fileThreads,
+          readAt: initialCachedOverview.readAt,
         }
       : { status: "loading" },
   );
   const hasReadyOverviewRef = useRef(overview.status === "ready");
   hasReadyOverviewRef.current = overview.status === "ready";
+  const readHolds = useChatReadHolds();
+  const { value: newest, retry: readNewest } = useWorkspaceQuery(useWorkspaceSession(), {
+    key: `chats-newest-unread:${workspaceId}`,
+    manual: variant === "page",
+    load: async () => {
+      const at = nextChatRead();
+      const { chats } = await bridge().listChatUnread({ workspaceId });
+      return { at, unread: new Map(chats.map((chat) => [chat.channelId, chat.unreadCount])) };
+    },
+  });
+  const settled =
+    overview.status === "ready" && newest && newest.at > overview.readAt ? newest : null;
+  const workspaceRef = useRef(workspaceId);
+  workspaceRef.current = workspaceId;
   const [nav, setNav] = useState<ChatsNav>({ level: "channels" });
   const [groupLanes, setGroupLanes] = useState<{
     workspaceId: string;
@@ -909,7 +927,7 @@ export function ChatsView(props: {
     relayShares: 0,
     relayReach: 0,
   });
-  const takeCommitTicket = useCallback(() => ++commitTicket.current, []);
+  const takeCommitTicket = useCallback(() => (commitTicket.current = nextChatRead()), []);
   // The newest reveal (a notice's Open), and what Chats has seen of its
   // invitation since. Every share listing that started after the reveal
   // records whether it answered; nothing waits on a particular read.
@@ -1161,6 +1179,7 @@ export function ChatsView(props: {
               status: "ready",
               channels: local.channels,
               fileThreads: local.fileThreads,
+              readAt: localTicket,
             });
           }
         }
@@ -1177,6 +1196,7 @@ export function ChatsView(props: {
             status: "ready",
             channels: result.channels,
             fileThreads: result.fileThreads,
+            readAt: ticket,
           });
         }
         // Sharing is OPTIONAL: solo / signed-out workspaces simply render
@@ -1208,6 +1228,7 @@ export function ChatsView(props: {
             status: "ready",
             channels: result.channels,
             fileThreads: result.fileThreads,
+            readAt: ticket,
           });
         }
       } catch (error) {
@@ -1306,6 +1327,7 @@ export function ChatsView(props: {
               status: "ready",
               channels: result.channels,
               fileThreads: result.fileThreads,
+              readAt: ticket,
             });
           }
           // The listing above syncs joined shared channels before it reads, and
@@ -1481,7 +1503,12 @@ export function ChatsView(props: {
     hasReadyOverviewRef.current = cached !== null;
     setOverview(
       cached
-        ? { status: "ready", channels: cached.channels, fileThreads: cached.fileThreads }
+        ? {
+            status: "ready",
+            channels: cached.channels,
+            fileThreads: cached.fileThreads,
+            readAt: cached.readAt,
+          }
         : { status: "loading" },
     );
     if (!directPage) {
@@ -1512,12 +1539,16 @@ export function ChatsView(props: {
     if (overview.status !== "ready") return;
     onOverviewSnapshotRef.current?.({
       workspaceId,
-      channels: overview.channels,
+      channels: overview.channels.map((channel) => ({
+        ...channel,
+        unreadCount: settled?.unread.get(channel.id) ?? channel.unreadCount,
+      })),
       fileThreads: overview.fileThreads,
+      readAt: settled?.at ?? overview.readAt,
       shares: sharesWorkspaceId === workspaceId ? channelShares : null,
       shareReadFailure: sharesWorkspaceId === workspaceId ? shareReadFailure : null,
     });
-  }, [channelShares, overview, shareReadFailure, sharesWorkspaceId, workspaceId]);
+  }, [channelShares, overview, settled, shareReadFailure, sharesWorkspaceId, workspaceId]);
 
   const bookmarkFor = useCallback(
     (targetKind: "message" | "thread", targetId: string) =>
@@ -1622,6 +1653,15 @@ export function ChatsView(props: {
     seenOverviewRevisions.current = revisions;
     void refreshOverview({ background: true });
   }, [props.readRevision, props.threadRevision, refreshOverview]);
+
+  useEffect(() => {
+    if (variant === "page") return;
+    return chatReadHolds().onSettled(workspaceId, () => void readNewest());
+  }, [readNewest, variant, workspaceId]);
+
+  useEffect(() => {
+    if (settled) void readNewest();
+  }, [overview.status === "ready" ? overview.readAt : null, readNewest]);
 
   const loadChannelSnapshot = useCallback(
     async (channelId: string): Promise<ChannelSnapshot> => {
@@ -3654,14 +3694,14 @@ export function ChatsView(props: {
   // Marks every thread in a chat read, as opening each one would.
   const markChatRead = useCallback(
     async (channelId: string, label: string): Promise<void> => {
-      const token = liveToken.current;
+      const read = chatReadHolds().hold(workspaceId, channelId);
       try {
         const lanes = await Promise.all(
           (["posts", "chat"] as const).map((lane) =>
             bridge().listChannelThreads({ workspaceId, channelId, lane }),
           ),
         );
-        await Promise.all(
+        const marks = await Promise.allSettled(
           lanes
             .flatMap(({ threads }) => threads)
             .filter((thread) => thread.unreadCount > 0)
@@ -3673,12 +3713,11 @@ export function ChatsView(props: {
               }),
             ),
         );
-        // After a workspace switch these refreshes would repaint the new workspace with this one's chats.
-        if (token !== liveToken.current) return;
-        props.onThreadRead?.();
-        void refreshOverview({ background: true });
+        for (const mark of marks) if (mark.status === "rejected") throw mark.reason;
+        read.landed();
       } catch (error) {
-        if (token !== liveToken.current) return;
+        read.failed();
+        if (workspaceRef.current !== workspaceId) return;
         props.onError(
           ipcErrorMessage(error, `dohc could not mark ${label} as read.`),
           error,
@@ -3686,7 +3725,7 @@ export function ChatsView(props: {
         );
       }
     },
-    [props.onError, props.onThreadRead, refreshOverview, workspaceId],
+    [props.onError, workspaceId],
   );
   const setAgentEnabled = useCallback(
     async (agentId: string, enabled: boolean): Promise<void> => {
@@ -5388,6 +5427,7 @@ export function ChatsView(props: {
     onMenu: (at: { x: number; y: number }, fromKeyboard: boolean) =>
       setRowMenu({ ...menu, workspaceId, at, fromKeyboard }),
   });
+  const readAt = settled?.at ?? overview.readAt;
   const groupChannels = overview.channels.filter((channel) => channel.kind === "channel");
   const activeGroups = groupChannels.filter((channel) => !archivedIds.has(channel.id));
   const activeAgentChats = agentChats.filter(
@@ -5398,7 +5438,7 @@ export function ChatsView(props: {
       .filter((channel) => archivedIds.has(channel.id))
       .map((channel) => ({
         key: channel.id,
-        unread: groupUnread(channel),
+        unread: channelUnread(channel),
         row: groupRow(channel, true),
       })),
     ...agentChats
@@ -5407,14 +5447,16 @@ export function ChatsView(props: {
       )
       .map((channel) => ({
         key: channel.id,
-        unread: channel.unreadCount,
+        unread: channelUnread(channel),
         row: <li key={channel.id}>{agentRow(channel, true)}</li>,
       })),
   ];
   const archivedUnread = archivedRows.reduce((sum, entry) => sum + entry.unread, 0);
 
-  function groupUnread(channel: ChatChannelRecord): number {
-    return props.joinedWorkspace?.ended ? 0 : channel.unreadCount;
+  function channelUnread(channel: ChatChannelRecord): number {
+    if (chatReadHeld(readHolds, workspaceId, channel.id, readAt)) return 0;
+    if (channel.kind === "channel" && props.joinedWorkspace?.ended) return 0;
+    return settled?.unread.get(channel.id) ?? channel.unreadCount;
   }
   function groupRow(channel: ChatChannelRecord, archived: boolean) {
     const joined = joinedFor(channel);
@@ -5424,7 +5466,7 @@ export function ChatsView(props: {
       : grants.length > 0
         ? `Shared with ${grants.length}`
         : null;
-    const unreadCount = groupUnread(channel),
+    const unreadCount = channelUnread(channel),
       unread = unreadCount > 0;
     return (
       <li key={channel.id}>
@@ -5496,7 +5538,8 @@ export function ChatsView(props: {
     const { label, presentation } = agentChatIdentity(channel, settingsAgents);
     const launch = agent?.enabled ? agent.launch : undefined;
     const removed = agentRemoved(channel);
-    const unread = channel.unreadCount > 0;
+    const unreadCount = channelUnread(channel);
+    const unread = unreadCount > 0;
     // An agent you run has no launch and no state here; Settings shows whether it's listening.
     // One dohc starts, or forwards to, has a switch.
     const hasSwitch = agent?.launch !== undefined || agent?.thread !== undefined;
@@ -5546,7 +5589,7 @@ export function ChatsView(props: {
               />
             )}
             <UnreadPill
-              count={channel.unreadCount}
+              count={unreadCount}
               tone={archived ? "quiet" : "ink"}
               testId="chats-my-agent-unread"
             />

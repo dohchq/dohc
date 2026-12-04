@@ -774,6 +774,39 @@ describe("a joined workspace", () => {
     expect(within(rows[0]!).getByRole("button", { name: "Switch account" })).toBeTruthy();
   });
 
+  it("keeps counting direct messages on the Chats rail after the membership ends, and stops reading its chats", async () => {
+    const bridge = makeShareBridge();
+    bridge.listChatUnread = vi.fn(async () => ({
+      chats: [{ channelId: "general", kind: "channel" as const, unreadCount: 4 }],
+    }));
+    bridge.directConversations = vi.fn(async () => ({
+      available: true as const,
+      viewerId: "ana",
+      scope: "a".repeat(64),
+      conversations: [
+        {
+          conversationId: "conversation-sam",
+          person: { personId: "sam", name: "Sam", blocked: false },
+          last: {
+            seq: 2,
+            messageId: "m-2",
+            authorId: "sam",
+            authorName: "Sam",
+            body: "Still there?",
+            createdAtMs: 1,
+          },
+          unread: 2,
+        },
+      ],
+    })) as never;
+    vi.stubGlobal("dohcDesktop", bridge);
+    render(shell(bridge, ENDED));
+
+    await waitFor(() => expect(screen.getByTestId("activity-chats-count").textContent).toBe("2"));
+    expect(screen.getByTestId("activity-chats").getAttribute("aria-label")).toBe("Chats, 2 unread");
+    expect(bridge.listChatUnread).not.toHaveBeenCalled();
+  });
+
   it("shows the ended band and keeps the copy readable after the membership ends", async () => {
     const bridge = makeShareBridge();
     bridge.listWorkspaceFiles.mockResolvedValue({

@@ -1,5 +1,12 @@
-import { describe, expect, it, vi } from "vitest";
-import { createDirectStore } from "./directConversations";
+// @vitest-environment jsdom
+import { act, cleanup, renderHook, waitFor } from "@testing-library/react";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { createDirectStore, directStore, useDirectUnread } from "./directConversations";
+
+afterEach(() => {
+  cleanup();
+  vi.unstubAllGlobals();
+});
 
 type SessionEvent = { sessionKey: string | null; phase: "changing" | "ready" };
 
@@ -84,5 +91,70 @@ describe("direct store", () => {
       seq: 7,
     });
     stop();
+  });
+});
+
+describe("useDirectUnread", () => {
+  const list = (...conversations: Array<[string, number, boolean?]>) => ({
+    available: true as const,
+    viewerId: "ana",
+    scope: "a".repeat(64),
+    conversations: conversations.map(([id, unread, blocked = false]) => ({
+      conversationId: id,
+      person: { personId: id, name: id, blocked },
+      last: {
+        seq: 7,
+        messageId: `m-${id}`,
+        authorId: id,
+        authorName: id,
+        body: "hi",
+        createdAtMs: 1,
+      },
+      unread,
+    })) as never,
+  });
+
+  it("sums unread from people who aren't blocked, keeps it after a failed read, and renders nothing for the same sum", async () => {
+    const { api } = fakeApi();
+    api.directConversations.mockResolvedValue(list(["bob", 2], ["cy", 5, true], ["di", 1]));
+    vi.stubGlobal("dohcDesktop", api);
+    let renders = 0;
+    const { result } = renderHook(() => {
+      renders += 1;
+      return useDirectUnread(true);
+    });
+    await waitFor(() => expect(result.current).toBe(3));
+
+    const settled = renders;
+    api.directConversations.mockResolvedValueOnce(list(["bob", 1], ["cy", 9, true], ["di", 2]));
+    await act(() => directStore().refresh());
+    expect(result.current).toBe(3);
+    expect(renders).toBe(settled);
+
+    api.directConversations.mockRejectedValueOnce(new Error("offline"));
+    await act(() => directStore().refresh());
+    expect(directStore().snapshot()).toMatchObject({
+      status: "ready",
+      failure: expect.any(String),
+    });
+    expect(result.current).toBe(3);
+  });
+
+  it("counts nothing while signed out", async () => {
+    const { api } = fakeApi();
+    api.directConversations.mockResolvedValue({ available: false } as never);
+    vi.stubGlobal("dohcDesktop", api);
+    const { result } = renderHook(() => useDirectUnread(true));
+    await waitFor(() => expect(directStore().snapshot().status).toBe("signed-out"));
+    expect(result.current).toBe(0);
+  });
+
+  it("reads nothing and counts nothing while disabled", () => {
+    const { api } = fakeApi();
+    api.directConversations.mockResolvedValue(list(["bob", 2]));
+    vi.stubGlobal("dohcDesktop", api);
+    const { result } = renderHook(() => useDirectUnread(false));
+    expect(result.current).toBe(0);
+    expect(api.directConversations).not.toHaveBeenCalled();
   });
 });

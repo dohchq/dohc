@@ -288,6 +288,7 @@ type DemoDesktopBridge = Pick<
   | "onWorkspaceActivity"
   | "onCloudSessionChanged"
   | "listChatChannels"
+  | "listChatUnread"
   | "listChatChannelShares"
   | "listJoinedSharedChannels"
   | "directConversations"
@@ -802,6 +803,15 @@ const demoBridge = {
   },
   async listChatChannels() {
     return { channels: demoChannelRecords(chat()), fileThreads: demoFileThreadRecords(chat()) };
+  },
+  async listChatUnread() {
+    return {
+      chats: demoChannelRecords(chat()).map((channel) => ({
+        channelId: channel.id,
+        kind: channel.kind,
+        unreadCount: channel.unreadCount,
+      })),
+    };
   },
   async listChatChannelShares(payload: { channelWireIds: readonly string[] }) {
     return {

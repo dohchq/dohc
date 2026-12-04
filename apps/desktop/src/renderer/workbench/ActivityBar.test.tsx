@@ -56,4 +56,37 @@ describe("ActivityBar", () => {
     expect(screen.queryByTestId("activity-explorer-count")).toBeNull();
     expect(screen.queryByTestId("activity-search-count")).toBeNull();
   });
+
+  it("shows a dot for Group activity alone, and a number wins over it", () => {
+    const { rerender } = render(
+      <ActivityBar
+        views={VIEW_IDS}
+        activeView="explorer"
+        sidebarVisible
+        hasConflict={false}
+        chatsUnreadCount={0}
+        chatsActivity
+        onSelectView={vi.fn()}
+      />,
+    );
+    const chats = screen.getByTestId("activity-chats");
+    expect(screen.getByTestId("activity-chats-dot")).toBeTruthy();
+    expect(screen.queryByTestId("activity-chats-count")).toBeNull();
+    expect(chats.getAttribute("aria-label")).toBe("Chats, unread messages");
+
+    rerender(
+      <ActivityBar
+        views={VIEW_IDS}
+        activeView="explorer"
+        sidebarVisible
+        hasConflict={false}
+        chatsUnreadCount={2}
+        chatsActivity
+        onSelectView={vi.fn()}
+      />,
+    );
+    expect(screen.queryByTestId("activity-chats-dot")).toBeNull();
+    expect(screen.getByTestId("activity-chats-count").textContent).toBe("2");
+    expect(chats.getAttribute("aria-label")).toBe("Chats, 2 unread");
+  });
 });

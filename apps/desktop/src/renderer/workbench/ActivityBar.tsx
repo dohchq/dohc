@@ -23,12 +23,14 @@ export function RailCountBadge(props: { count: number; testId?: string }) {
   );
 }
 
+const BADGE_FILL = { danger: "bg-danger", unread: "bg-ink" } as const;
+
 function RailButton(props: {
   label: string;
   title?: string;
   testId: string;
   active?: boolean;
-  badge?: "danger" | "success";
+  badge?: keyof typeof BADGE_FILL;
   count?: number;
   onClick?: () => void;
   onPoint?: () => void;
@@ -52,9 +54,8 @@ function RailButton(props: {
       ) : props.badge ? (
         <span
           aria-hidden
-          className={`absolute right-1 top-1 h-1.5 w-1.5 rounded-full ${
-            props.badge === "danger" ? "bg-danger" : "bg-success"
-          }`}
+          data-testid={`${props.testId}-dot`}
+          className={`absolute right-1 top-1 h-1.5 w-1.5 rounded-full ${BADGE_FILL[props.badge]}`}
         />
       ) : null}
     </>
@@ -107,6 +108,7 @@ export function ActivityBar(props: {
   sidebarVisible: boolean;
   hasConflict: boolean;
   chatsUnreadCount?: number;
+  chatsActivity?: boolean;
   // Apps pinned in this workspace, after dohc's own views.
   pinnedApps?: readonly PinnedApp[];
   onPinnedAppMenu?: (appRoot: string) => void;
@@ -142,7 +144,9 @@ export function ActivityBar(props: {
           const active = props.sidebarVisible && props.activeView === view;
           const baseLabel = VIEW_IDENTITY[view].label;
           const count = view === "chats" ? (props.chatsUnreadCount ?? 0) : 0;
-          const label = count > 0 ? `${baseLabel}, ${count} unread` : baseLabel;
+          const activity = view === "chats" && props.chatsActivity === true;
+          const unread = count > 0 ? `${count} unread` : activity ? "unread messages" : null;
+          const label = unread ? `${baseLabel}, ${unread}` : baseLabel;
           return (
             <RailButton
               key={view}
@@ -155,7 +159,9 @@ export function ActivityBar(props: {
               badge={
                 !conflictOnSharing && view === "explorer" && props.hasConflict
                   ? "danger"
-                  : undefined
+                  : activity
+                    ? "unread"
+                    : undefined
               }
               onPoint={pointFor(view)}
               onClick={() => props.onSelectView(view)}

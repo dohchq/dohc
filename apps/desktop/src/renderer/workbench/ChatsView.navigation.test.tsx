@@ -187,6 +187,7 @@ describe("ChatsView expand-to-tab", () => {
         fileThreads: [],
         shares: null,
         shareReadFailure: null,
+        readAt: 0,
       },
       viewCache,
     });
@@ -224,6 +225,7 @@ describe("ChatsView expand-to-tab", () => {
         fileThreads: [],
         shares: null,
         shareReadFailure: null,
+        readAt: 0,
       },
     });
 
