@@ -88,7 +88,7 @@ function Chat(props: { messages: ChatMessageRecord[]; enabled?: boolean }) {
     <>
       <ChatMessageList
         testIdPrefix="chat"
-        messages={props.messages}
+        messages={remove.shown(props.messages)}
         loading={false}
         emptyLabel="No messages"
         listRef={createRef<ChatMessageListHandle>()}
@@ -111,6 +111,16 @@ function Chat(props: { messages: ChatMessageRecord[]; enabled?: boolean }) {
       />
       {remove.dialog}
     </>
+  );
+}
+
+function Preview(props: { item: { id: string; bodySnippet: string; deletedAtMs?: number } }) {
+  const remove = useMessageDelete({ workspaceId: "ws", viewerAuthorId: "user-me", enabled: false });
+  const [item = props.item] = remove.shown([props.item]);
+  return (
+    <p data-testid="preview">
+      {item.deletedAtMs === undefined ? item.bodySnippet : "Message deleted"}
+    </p>
   );
 }
 
@@ -220,7 +230,7 @@ describe("Delete on a message", () => {
     expect(within(line).queryByTestId("chat-delete")).toBeNull();
   });
 
-  it("asks, shows progress, and closes when the relay deletes", async () => {
+  it("asks, shows progress, and closes with the message gone when the relay deletes", async () => {
     const { deletes } = stubMembers(async () => view("member"));
     renderChat([mine]);
     await waitFor(() => expect(deleteIn("message-mine")).not.toBeNull());
@@ -252,6 +262,70 @@ describe("Delete on a message", () => {
 
     deletes[0]!.answer.resolve({ status: "done" });
     await waitFor(() => expect(screen.queryByTestId("message-delete")).toBeNull());
+    // Gone at once, without waiting for this copy to pull the delete.
+    expect(within(row("message-mine")).getByTestId("chat-message-deleted").textContent).toBe(
+      "Message deleted",
+    );
+    expect(within(row("message-mine")).queryByTestId("chat-message-body")).toBeNull();
+  });
+
+  it("keeps a message it deleted gone when a read from before the delete lands", async () => {
+    const { deletes } = stubMembers(async () => view("member"));
+    const shown = renderChat([mine, theirs]);
+    await waitFor(() => expect(deleteIn("message-mine")).not.toBeNull());
+    fireEvent.click(deleteIn("message-mine")!);
+    fireEvent.click(screen.getByTestId("message-delete-confirm"));
+    deletes[0]!.answer.resolve({ status: "done" });
+    await waitFor(() => expect(screen.queryByTestId("message-delete")).toBeNull());
+
+    shown.rerender(chatIn([{ ...mine }, { ...theirs }]));
+    expect(within(row("message-mine")).getByTestId("chat-message-deleted").textContent).toBe(
+      "Message deleted",
+    );
+    expect(within(row("message-theirs")).getByTestId("chat-message-body").textContent).toContain(
+      "Sam's plan",
+    );
+  });
+
+  it("keeps a message gone in a view that opens after the one that deleted it closed", async () => {
+    const { deletes } = stubMembers(async () => view("member"));
+    const shown = renderChat([mine, theirs]);
+    await waitFor(() => expect(deleteIn("message-mine")).not.toBeNull());
+    fireEvent.click(deleteIn("message-mine")!);
+    fireEvent.click(screen.getByTestId("message-delete-confirm"));
+    deletes[0]!.answer.resolve({ status: "done" });
+    await waitFor(() => expect(screen.queryByTestId("message-delete")).toBeNull());
+
+    shown.rerender(
+      <WorkspaceSessionProvider workspaceId="ws">
+        <MessageDeleteRole workspaceId="ws" refreshKey="online" admitted>
+          <p>Home</p>
+        </MessageDeleteRole>
+      </WorkspaceSessionProvider>,
+    );
+    shown.rerender(chatIn([mine, theirs]));
+    expect(within(row("message-mine")).getByTestId("chat-message-deleted").textContent).toBe(
+      "Message deleted",
+    );
+  });
+
+  it("keeps a deleted message out of a post's preview before the next read says so", async () => {
+    const { deletes } = stubMembers(async () => view("member"));
+    const shown = renderChat([mine, theirs]);
+    await waitFor(() => expect(deleteIn("message-mine")).not.toBeNull());
+    fireEvent.click(deleteIn("message-mine")!);
+    fireEvent.click(screen.getByTestId("message-delete-confirm"));
+    deletes[0]!.answer.resolve({ status: "done" });
+    await waitFor(() => expect(screen.queryByTestId("message-delete")).toBeNull());
+
+    shown.rerender(
+      <WorkspaceSessionProvider workspaceId="ws">
+        <MessageDeleteRole workspaceId="ws" refreshKey="online" admitted>
+          <Preview item={{ id: "message-mine", bodySnippet: "My plan" }} />
+        </MessageDeleteRole>
+      </WorkspaceSessionProvider>,
+    );
+    expect(screen.getByTestId("preview").textContent).toBe("Message deleted");
   });
 
   it("names the author and quotes the text of someone else's message", async () => {

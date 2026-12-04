@@ -15,6 +15,7 @@ import type {
   WorkspaceHeadingRecord,
 } from "../../ipc/bridgeContract";
 import type { MentionCandidate } from "@dohc/workspace-contracts/chat-mentions";
+import { PRESS } from "../ui/controls";
 import { CopyButton } from "../ui/CopyButton";
 import { Menu } from "../ui/Menu";
 import { chatWords } from "@dohc/interface-words/notices";
@@ -64,6 +65,7 @@ export function ThreadedChat(props: {
   messages: readonly ChatMessageRecord[];
   loading: boolean;
   emptyLabel: string;
+  failed?: ReactNode;
   // Where a thread is, for its header: "# general" or a name.
   place: ReactNode;
   // Over the conversation: its header and any banners. A thread opened
@@ -450,6 +452,7 @@ export function ThreadedChat(props: {
             loading={props.loading}
             emptyLabel={props.emptyLabel}
             emptyPicture={EMPTY_ART.posts}
+            failed={props.failed}
             listRef={streamListRef}
             mentionCandidates={mentionCandidates}
             onOpenPath={props.onOpenPath}
@@ -482,7 +485,7 @@ export function ThreadedChat(props: {
                 type="button"
                 data-testid={`${prefix}-new-messages`}
                 onClick={() => streamListRef.current?.scrollToEnd()}
-                className="dohc-popover dohc-pop-in absolute bottom-2 left-1/2 z-20 flex -translate-x-1/2 items-center gap-1.5 whitespace-nowrap rounded-full border border-line bg-panel px-3 py-1 text-[12px] font-medium text-ink transition-colors hover:bg-hover active:bg-selected"
+                className={`dohc-popover dohc-pop-in absolute bottom-2 left-1/2 z-20 flex -translate-x-1/2 items-center gap-1.5 whitespace-nowrap rounded-full border border-line bg-panel px-3 py-1 text-[12px] font-medium text-ink transition-colors hover:bg-hover active:bg-selected ${PRESS}`}
               >
                 <ArrowDown size={12} aria-hidden />
                 <span className="tabular-nums">{newCount}</span>
@@ -505,6 +508,7 @@ export function ThreadedChat(props: {
             style={narrow ? undefined : { paddingRight: gutter }}
           >
             <div className={`flex flex-col ${narrow ? "" : STREAM_COLUMN}`}>
+              {hasList ? props.failed : null}
               {props.belowList}
               {props.notice}
               {props.composer(narrow ? "narrow" : "stream")}
@@ -529,7 +533,14 @@ export function ThreadedChat(props: {
           listRef={threadListRef}
           flashMessageId={props.flashMessageId}
           working={working && workingRootId === openRootId ? working : null}
-          banner={streamShown ? undefined : props.banner}
+          banner={
+            streamShown ? undefined : (
+              <>
+                {props.banner}
+                {props.failed}
+              </>
+            )
+          }
           composer={
             props.replyNotice ?? (
               <MentionComposer

@@ -18,7 +18,12 @@ import {
 import { bridge } from "../bridge";
 import { ipcErrorMessage } from "../ipcError";
 import { withErrorWords } from "../../ipc/errorWords";
-import type { ChatMessageListHandle, ChatReactionControls } from "./chatMessages";
+import {
+  MessageGoneLine,
+  type ChatMessageListHandle,
+  type ChatReactionControls,
+} from "./chatMessages";
+import { RetryRow } from "../ui/controls";
 import { FailedRunLine, failedRunEnd, WaitingLine, type ChatWorking } from "./ChatThreadPanel";
 import { isWorkspaceGroup } from "@dohc/security-contract/chat-wire-ids";
 import { ThreadedChat } from "./ThreadedChat";
@@ -148,7 +153,7 @@ export function ChatLane(props: {
   // with the action that fixes it.
   notice?: ReactNode;
   // A message to land on once it loads, such as the reply a notice named.
-  // One the lane does not hold leaves it at its end.
+  // One the lane does not hold leaves it at its end, and says so.
   focusMessageId?: string;
   focusThreadId?: string;
   onFocusLanded?: (messageId: string) => void;
@@ -171,6 +176,9 @@ export function ChatLane(props: {
   const [shownFor, setShownFor] = useState<string | null>(shownAtMount ? props.channel.id : null);
   const reactions = useReactions();
   const [loading, setLoading] = useState(!shownAtMount);
+  const [failed, setFailed] = useState(false);
+  const [gone, setGone] = useState(false);
+  const reported = useRef(false);
   const [ownComposer, setOwnComposer] = useState("");
   const composer = props.draft?.value ?? ownComposer;
   const setComposer = props.draft?.onChange ?? setOwnComposer;
@@ -191,6 +199,8 @@ export function ChatLane(props: {
   const composerHandle = useRef<MentionComposerHandle>(null);
   const paintedRevision = useRef<PaintedLane | null>(null);
   const { workspaceId, onError, focusMessageId } = props;
+  const focus = useRef(focusMessageId);
+  focus.current = focusMessageId;
   const channelId = props.channel.id;
   // Lands once per message asked for: scrolls to it, washes it and moves
   // focus to it.
@@ -243,6 +253,14 @@ export function ChatLane(props: {
       const current = token.current;
       const sequence = ++loadSequence.current;
       const isCurrent = () => current === token.current && sequence === loadSequence.current;
+      const askedFor = focus.current;
+      const judge = (shown: readonly ChatMessageRecord[]) => {
+        setFailed(false);
+        reported.current = false;
+        if (askedFor === undefined || shown.some((message) => message.id === askedFor)) return;
+        setGone(true);
+        onFocusLanded.current?.(askedFor);
+      };
       try {
         const [listed, listedPosts] = await Promise.all([
           bridge().listChannelThreads({ workspaceId, channelId, lane: "chat" }),
@@ -266,6 +284,7 @@ export function ChatLane(props: {
           setDispatch(null);
           setShownFor(channelId);
           setLoading(false);
+          judge([]);
           return;
         }
         // Read the watermark before content so a concurrent write cannot be
@@ -300,11 +319,14 @@ export function ChatLane(props: {
         const painted = paintedRevision.current;
         if (
           !force &&
+          askedFor === undefined &&
           painted?.laneIds === laneKey &&
           painted.revisions === revisions &&
           painted.postsKey === postsKey &&
           painted.liveRunId === nextRunId
         ) {
+          setFailed(false);
+          reported.current = false;
           markRead(painted);
           return;
         }
@@ -359,12 +381,12 @@ export function ChatLane(props: {
         paintedRevision.current = next;
         setLaneIds(nextLaneIds);
         setPostThreadIds(posts.map((post) => post.id));
-        setMessages(
-          [
-            ...postReads.flatMap((read) => postAsThread(read.messages)),
-            ...laneReads.flatMap((read) => read.messages),
-          ].sort(compareMessageOrder),
-        );
+        const shown = [
+          ...postReads.flatMap((read) => postAsThread(read.messages)),
+          ...laneReads.flatMap((read) => read.messages),
+        ].sort(compareMessageOrder);
+        setMessages(shown);
+        judge(shown);
         setDecisions(reads.flatMap((read) => read.decisions));
         setRuns(Object.assign({}, ...reads.map((read) => read.runs)));
         setShownFor(channelId);
@@ -390,7 +412,14 @@ export function ChatLane(props: {
       } catch (error) {
         if (!isCurrent()) return;
         setLoading(false);
-        onError(ipcErrorMessage(error, "dohc could not load this chat."), error);
+        setFailed(true);
+        if (reported.current) return;
+        reported.current = true;
+        onError(ipcErrorMessage(error, "dohc could not load this chat."), error, () => {
+          if (current !== token.current) return;
+          reported.current = false;
+          void load(true);
+        });
       }
     },
     [agentDm, channelId, markRead, onError, reactions, workspaceId],
@@ -478,6 +507,9 @@ export function ChatLane(props: {
     setRetrying(false);
     setResuming(false);
     setFirstUnreadMessageId(null);
+    setFailed(false);
+    setGone(false);
+    reported.current = false;
     paintedRevision.current = null;
     setLoading(!shown);
     return () => {
@@ -509,6 +541,22 @@ export function ChatLane(props: {
       loadSequence.current += 1;
     };
   }, [load, props.revision]);
+
+  const judged = useRef(focusMessageId);
+  useEffect(() => {
+    const asked = focusMessageId !== judged.current;
+    judged.current = focusMessageId;
+    if (!asked || focusMessageId === undefined) return;
+    landed.current = null;
+    setGone(false);
+    void load(true);
+  }, [focusMessageId, load]);
+
+  const readAgain = () => {
+    setLoading(shownFor !== channelId);
+    reported.current = false;
+    void load(true);
+  };
 
   useEffect(() => {
     if (
@@ -1051,15 +1099,7 @@ export function ChatLane(props: {
           onToggle: (input) => {
             const target = messages.find((message) => message.id === input.messageId)?.threadId;
             if (!viewerAuthorId || !target) return;
-            const current = token.current;
-            reactions.toggle({
-              ...input,
-              threadId: target,
-              viewerAuthorId,
-              onError: (message, cause) => {
-                if (current === token.current) onError(message, cause);
-              },
-            });
+            reactions.toggle({ ...input, threadId: target, viewerAuthorId, onError });
           },
         }
       : undefined;
@@ -1076,7 +1116,7 @@ export function ChatLane(props: {
   const batch = useBatchPolls({
     resetKey: `${workspaceId}:${channelId}`,
     locked: props.locked,
-    messages,
+    messages: messageDelete.shown(messages),
     decisionsByMessage,
     isExcluded: isExcludedFromBatch,
   });
@@ -1310,10 +1350,17 @@ export function ChatLane(props: {
         deleteAction={messageDelete.action}
         testIdPrefix="chats-lane"
         chatIds={laneIds}
-        messages={messages}
+        messages={messageDelete.shown(messages)}
         runs={runs}
         loading={loading}
         emptyLabel={agentDm ? "No messages yet." : `No messages in #${props.channel.name} yet.`}
+        failed={
+          failed ? (
+            <RetryRow testId="chats-lane-retry" onRetry={readAgain}>
+              dohc could not load this chat.
+            </RetryRow>
+          ) : undefined
+        }
         place={place}
         header={
           <>
@@ -1340,11 +1387,14 @@ export function ChatLane(props: {
           ) : null
         }
         belowList={
-          <AgentThreadLines
-            workspaceId={workspaceId}
-            chatThreadIds={reactionThreads}
-            className="mx-5 mb-1 mt-2"
-          />
+          <>
+            {gone ? <MessageGoneLine testId="chats-lane-gone" className="mx-5 mt-2" /> : null}
+            <AgentThreadLines
+              workspaceId={workspaceId}
+              chatThreadIds={reactionThreads}
+              className="mx-5 mb-1 mt-2"
+            />
+          </>
         }
         notice={props.notice}
         composer={(inset) =>

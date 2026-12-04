@@ -1,6 +1,7 @@
 import { chatWords } from "@dohc/interface-words/notices";
 import { ArrowDown } from "lucide-react";
 import { type ReactNode, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { PRESS } from "../ui/controls";
 
 // Within this of its end, a conversation shows its newest message. LegendList
 // keeps a list at its end within the same distance.
@@ -18,7 +19,7 @@ export function JumpToLatest(props: { testId: string; onJump: () => void }) {
         aria-label={chatWords.jumpToLatest}
         title={chatWords.jumpToLatest}
         onClick={props.onJump}
-        className="dohc-popover dohc-pop-in absolute bottom-2 left-1/2 z-20 flex -translate-x-1/2 items-center gap-1 whitespace-nowrap rounded-full border border-line bg-panel px-2.5 py-1 text-[12px] font-medium text-muted transition-colors hover:bg-hover hover:text-ink active:bg-selected"
+        className={`dohc-popover dohc-pop-in absolute bottom-2 left-1/2 z-20 flex -translate-x-1/2 items-center gap-1 whitespace-nowrap rounded-full border border-line bg-panel px-2.5 py-1 text-[12px] font-medium text-muted transition-colors hover:bg-hover hover:text-ink active:bg-selected ${PRESS}`}
       >
         <ArrowDown size={13} aria-hidden />
         {chatWords.latest}
