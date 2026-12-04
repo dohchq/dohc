@@ -52,7 +52,7 @@ const openErrorIdentity = (notice: NoticeRow) =>
 // Main dismisses a failed run's notice once its run is queued again.
 const nothingToReread = () => undefined;
 
-export const SENT_NOTICES_LIST = "sent-notices-list";
+const SENT_NOTICES_LIST = "sent-notices-list";
 const AGENT_RUN_RETRY_FAILED = "dohc could not start your agent's run again.";
 const NO_FAILED_RUNS: ReadonlyMap<string, ChatDispatchFailedRun> = new Map();
 

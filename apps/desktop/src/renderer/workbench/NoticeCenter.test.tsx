@@ -319,6 +319,22 @@ describe("a failure that tries again in place", () => {
     view.rerender(noticeElement({ ...props, workspaceErrors: [{ ...failed, lead }] }));
     expect(said()).toBe(lead);
   });
+
+  it("keeps a read row read when Try again answers with its lead", async () => {
+    const props = { onRetryWorkspaceError: vi.fn() };
+    const view = renderNotices({ ...props, workspaceErrors: [failed] });
+    await userEvent.click(screen.getByTestId("notice-center-toggle"));
+    expect(screen.getByTestId("notice-sent-list-unread")).toBeTruthy();
+    fireEvent.pointerEnter(screen.getByTestId("notice-sent-list"));
+    expect(screen.queryByTestId("notice-sent-list-unread")).toBeNull();
+    view.rerender(noticeElement({ ...props, workspaceErrors: [{ ...failed, retryBusy: true }] }));
+    const lead = { ...failed, lead: "Tried again and failed." };
+    view.rerender(noticeElement({ ...props, workspaceErrors: [lead] }));
+    const row = screen.getByTestId("notice-sent-list");
+    expect(within(row).getByText("Tried again and failed.")).toBeTruthy();
+    expect(screen.queryByTestId("notice-sent-list-unread")).toBeNull();
+    expect(screen.queryByTestId("notice-center-count")).toBeNull();
+  });
 });
 
 it("offers Try again in place of All clear while a list Notices shows could not be read", async () => {

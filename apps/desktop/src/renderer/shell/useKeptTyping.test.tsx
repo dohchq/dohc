@@ -2,7 +2,7 @@
 import { act, cleanup, renderHook } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import type { KeptTyping } from "../../ipc/bridgeContract";
-import { KEPT_TYPING_LIST, useKeptTyping } from "./useKeptTyping";
+import { useKeptTyping } from "./useKeptTyping";
 
 afterEach(() => {
   cleanup();
@@ -50,14 +50,14 @@ it("keeps the last list when a read fails, files a row that tries again, and cle
     retry: result.current.retry,
     retryStays: true,
     repeat: true,
-    identity: KEPT_TYPING_LIST,
+    identity: "kept-typing-list",
   });
 
   notices.clearIdentity.mockClear();
   listKeptTyping.mockResolvedValueOnce([]);
   await act(async () => result.current.retry());
   expect([result.current.keptTyping, result.current.failure]).toEqual([[], null]);
-  expect(notices.clearIdentity).toHaveBeenCalledExactlyOnceWith(KEPT_TYPING_LIST);
+  expect(notices.clearIdentity).toHaveBeenCalledExactlyOnceWith("kept-typing-list");
 });
 
 it("settles a first read that fails, so Notices can say so", async () => {

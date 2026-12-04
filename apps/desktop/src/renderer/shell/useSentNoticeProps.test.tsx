@@ -13,7 +13,6 @@ import { deferred } from "../../testing/deferred";
 import {
   NO_OWN_WORKSPACE_NOTE,
   NOT_HERE_NOTE,
-  SENT_NOTICES_LIST,
   SHARE_LOOKUP_FAILED_NOTE,
   useSentNoticeProps,
 } from "./useSentNoticeProps";
@@ -1178,9 +1177,9 @@ describe("the list itself", () => {
       retry: sentNotices.relist,
       retryStays: true,
       repeat: true,
-      identity: SENT_NOTICES_LIST,
+      identity: "sent-notices-list",
     });
-    expect(clearShellError).not.toHaveBeenCalledWith(SENT_NOTICES_LIST);
+    expect(clearShellError).not.toHaveBeenCalledWith("sent-notices-list");
     result.current.onRetryLists?.();
     expect(sentNotices.relist).toHaveBeenCalledTimes(1);
     expect(keptTyping.retry).not.toHaveBeenCalled();
@@ -1188,7 +1187,7 @@ describe("the list itself", () => {
 
   it("clears the list's row once a list answers, and offers no retry line", () => {
     const { clearShellError, result } = setup([], [workspace("notes")]);
-    expect(clearShellError).toHaveBeenCalledWith(SENT_NOTICES_LIST);
+    expect(clearShellError).toHaveBeenCalledWith("sent-notices-list");
     expect(result.current.onRetryLists).toBeUndefined();
   });
 

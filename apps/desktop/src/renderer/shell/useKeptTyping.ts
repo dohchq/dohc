@@ -6,7 +6,7 @@ import { useRequestSequence } from "../useRequestSequence";
 import type { useShellError } from "./useShellError";
 
 const NONE: readonly KeptTyping[] = [];
-export const KEPT_TYPING_LIST = "kept-typing-list";
+const KEPT_TYPING_LIST = "kept-typing-list";
 
 // Typing kept for workspaces no longer in the list, such as one whose join
 // failed. Main says when it changes, as it does for Notices. A list that fails

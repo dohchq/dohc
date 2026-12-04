@@ -337,16 +337,10 @@ const ROW_ACTION_CLASS = `${ACTION_CLASS} disabled:opacity-50 aria-busy:opacity-
 type ReachHandlers = Pick<HTMLAttributes<HTMLElement>, "onPointerEnter" | "onFocus">;
 
 // A read row of this computer's is remembered by what it says, so one whose
-// words or time change is unread again.
+// words or time change is unread again. Its lead, the answer to the person's
+// own Try again, leaves it as it was.
 const localReadKey = (workspaceId: string, notice: Notice): string =>
-  JSON.stringify([
-    workspaceId,
-    notice.id,
-    notice.timeMs ?? null,
-    notice.title,
-    notice.lead ?? null,
-    notice.body,
-  ]);
+  JSON.stringify([workspaceId, notice.id, notice.timeMs ?? null, notice.title, notice.body]);
 
 // Every row keeps this column at its left edge, so unread rows line up and a
 // row that turns read does not move.
