@@ -5531,7 +5531,6 @@ function WorkspaceShell(props: {
         wbRef.current.editorGroups.flatMap((group) =>
           group.tabs.filter((tab) => tab.path === path).map((tab) => ({ groupId: group.id, tab })),
         ),
-        false,
       ),
     paths: chatPaths,
     activePaths: wb.editorGroups.flatMap((group) => (group.activeTab ? [group.activeTab] : [])),
@@ -6174,7 +6173,7 @@ function WorkspaceShell(props: {
   // before the flush: a reopened tab or a tab moved later must stay.
   const closedTabs = useRef<ClosedTabs[]>([]);
   const closeTabsAfterFlush = useCallback(
-    (targets: ReadonlyArray<{ groupId: string; tab: WorkbenchTab }>, remember = true) => {
+    (targets: ReadonlyArray<{ groupId: string; tab: WorkbenchTab }>, remember = false) => {
       const requested = new Map(targets.map(({ groupId, tab }) => [tab, groupId] as const));
       if (requested.size === 0) return;
       const writtenPaths = new Map<WorkbenchTab, string>();
@@ -6298,7 +6297,7 @@ function WorkspaceShell(props: {
     (groupId: string, path: string) => {
       const group = wbRef.current.editorGroups.find((candidate) => candidate.id === groupId);
       const tab = group?.tabs.find((candidate) => candidate.path === path);
-      if (tab) closeTabsAfterFlush([{ groupId, tab }]);
+      if (tab) closeTabsAfterFlush([{ groupId, tab }], true);
     },
     [closeTabsAfterFlush],
   );
@@ -6310,7 +6309,6 @@ function WorkspaceShell(props: {
         wbRef.current.editorGroups.flatMap((group) =>
           group.tabs.filter((tab) => tab.path === path).map((tab) => ({ groupId: group.id, tab })),
         ),
-        false,
       );
     },
     [closeTabsAfterFlush],
@@ -6354,7 +6352,7 @@ function WorkspaceShell(props: {
     const group = activeGroup(current);
     const tab = group.tabs.find((candidate) => candidate.path === group.activeTab);
     if (tab) {
-      closeTabsAfterFlush([{ groupId: group.id, tab }]);
+      closeTabsAfterFlush([{ groupId: group.id, tab }], true);
     } else if (current.editorGroups.length > 1) {
       mutateWb((state) => closeEditorGroup(state, group.id));
     } else if (group.tabs.length === 0 && bridge().platform === "darwin") {
@@ -6378,6 +6376,7 @@ function WorkspaceShell(props: {
       wbRef.current.editorGroups.flatMap((group) =>
         group.tabs.map((tab) => ({ groupId: group.id, tab })),
       ),
+      true,
     );
   }, [closeTabsAfterFlush]);
 
@@ -6388,6 +6387,7 @@ function WorkspaceShell(props: {
       if (!group?.tabs.some((tab) => tab.path === path)) return;
       closeTabsAfterFlush(
         group.tabs.filter((tab) => tab.path !== path).map((tab) => ({ groupId, tab })),
+        true,
       );
     },
     [closeTabsAfterFlush],
@@ -6958,7 +6958,10 @@ function WorkspaceShell(props: {
         mutateWb((state) => closeEditorGroup(state, groupId));
         return;
       }
-      closeTabsAfterFlush(group.tabs.map((tab) => ({ groupId, tab })));
+      closeTabsAfterFlush(
+        group.tabs.map((tab) => ({ groupId, tab })),
+        true,
+      );
     },
     [closeTabsAfterFlush, mutateWb],
   );
@@ -10588,15 +10591,12 @@ function WorkspaceShell(props: {
                                                               onOpenInTab={openChatsNavInTab}
                                                               onCloseTab={() => {
                                                                 if (tab)
-                                                                  closeTabsAfterFlush(
-                                                                    [
-                                                                      {
-                                                                        groupId: editorGroup.id,
-                                                                        tab,
-                                                                      },
-                                                                    ],
-                                                                    false,
-                                                                  );
+                                                                  closeTabsAfterFlush([
+                                                                    {
+                                                                      groupId: editorGroup.id,
+                                                                      tab,
+                                                                    },
+                                                                  ]);
                                                               }}
                                                               variant="page"
                                                             />

@@ -298,7 +298,7 @@ const Tab = memo(function Tab(props: {
             event.stopPropagation();
             props.onClose(props.groupId, props.path);
           }}
-          className={`relative grid size-5 place-items-center rounded text-subtle after:absolute after:-inset-y-1.5 after:-right-3 after:left-0 hover:bg-hover hover:text-ink ${CLOSE_SLOT} ${
+          className={`relative grid size-5 place-items-center rounded text-subtle after:absolute after:-inset-y-1.5 after:-right-[13px] after:left-0 hover:bg-hover hover:text-ink ${CLOSE_SLOT} ${
             props.dirty
               ? DIRTY_CLOSE_SWAP
               : props.active

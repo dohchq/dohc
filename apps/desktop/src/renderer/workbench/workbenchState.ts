@@ -865,13 +865,16 @@ export function reopenClosedTabs(state: WorkbenchState, closed: ClosedTabs) {
     const kept = state.editorGroups.some((group) => group.id === tab.groupId);
     const left = !kept && closed.groups.indexOf(tab.groupId) < fallbackAt;
     const at = kept ? tab.index + (tab.groupId === fallback ? front : 0) : left ? front : undefined;
-    const opened = openTabInBackground(next, tab.path, kept ? tab.groupId : fallback, at);
-    if (left && allTabs(opened).length > allTabs(next).length) front += 1;
-    if (tab.shown) shown = { groupId: kept ? tab.groupId : fallback, path: tab.path };
+    const target = kept ? tab.groupId : fallback;
+    const opened = openTabInBackground(next, tab.path, target, at);
+    const tabs = allTabs(opened);
+    if (allTabs(next).some((open) => !tabs.includes(open))) return null;
+    if (left && tabs.length > allTabs(next).length) front += 1;
+    if (tab.shown)
+      shown = { groupId: openTab(next, tab.path, target, at).activeEditorGroup, path: tab.path };
     next = opened;
   }
-  const tabs = allTabs(next);
-  return allTabs(state).every((tab) => tabs.includes(tab)) ? { state: next, shown } : null;
+  return { state: next, shown };
 }
 
 export function remapClosedTabs(stack: ClosedTabs[], project: (path: string) => string | null) {

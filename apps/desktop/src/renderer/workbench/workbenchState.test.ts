@@ -2001,6 +2001,29 @@ describe("closed tabs (Reopen closed tab)", () => {
     expect(reopenClosedTabs(openTab(next, "x.md"), closed)).toBeNull();
   });
 
+  it("changes nothing when a tab it puts back would push out another it put back", () => {
+    const full = Array.from({ length: MAX_OPEN_TABS }, (_, index) => `f${index}.md`);
+    const { closed, next } = close(
+      withTabs(...full),
+      (_, path) => path === "f0.md" || path === "f1.md",
+    );
+    expect(reopenClosedTabs(openTab(next, "x.md"), closed)).toBeNull();
+  });
+
+  it("shows a closed app where it has since been opened again", () => {
+    const app = siteTabPath("apps/trip-form");
+    const state = split("left");
+    state.editorGroups[0].tabs.push({ path: app });
+    state.editorGroups[0].activeTab = app;
+    const { closed, next } = close(state, (_, path) => path === app);
+    const reopened = reopenClosedTabs(openTabInBackground(next, app, "right"), closed)!;
+    expect(paths(reopened.state)).toEqual([
+      ["a.md", "b.md"],
+      ["c.md", "d.md", app],
+    ]);
+    expect(reopened.shown).toEqual({ groupId: "right", path: app });
+  });
+
   it("records a typed new page as the file it became, and no untouched page", () => {
     const state = withTabs("a.md", newPageTabPath("typed", ""), newPageTabPath("blank", ""));
     const typed = state.editorGroups[0].tabs[1];
