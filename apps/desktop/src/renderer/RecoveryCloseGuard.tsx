@@ -464,13 +464,11 @@ export function RecoveryCloseGuard(props: { children: ReactNode }) {
   useEffect(() => {
     if (!warningOpen || liveCount !== 0) return;
     // The last change at risk was resolved or saved: nothing is left in the
-    // way of the exit the person asked for. A round main is still deciding
-    // gets this window's answer, and any other exit resumes.
-    const round = closeWarning?.round;
+    // way of the exit the person asked for, so it resumes. For a round main
+    // is still deciding, resuming answers this window's part of it.
     const resume = closeWarning?.resume;
     setCloseWarning(null);
-    if (round !== undefined && activeRound?.id === round) answerRound(round, "clear");
-    else void resume?.();
+    void resume?.();
     // closeWarning is read once, at the moment the count reaches zero.
   }, [warningOpen, liveCount]);
   useEffect(() => {
@@ -563,6 +561,7 @@ export function RecoveryCloseGuard(props: { children: ReactNode }) {
       roundRequest = { request: exitRequest, kind: message.exit };
       const round = { id: message.roundId, kind: message.exit };
       activeRound = round;
+      clearTimeout(rearmTimer);
       // A quit replaces the restart this window was waiting to see through,
       // so no button keeps showing it under way. A newer restart carries
       // on, and ends through its own round.

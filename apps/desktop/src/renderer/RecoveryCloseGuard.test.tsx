@@ -1480,6 +1480,51 @@ describe("RecoveryCloseGuard with Data Collection changes", () => {
     }
   });
 
+  it("keeps Restart anyway's approval while other windows still decide the restart", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      const installUpdate = vi.fn(async () => ({ accepted: true }));
+      const main = roundBridge({ installUpdate });
+      const table = openTable();
+      renderGuard();
+      await main.ready();
+      table.change(1, "Ada");
+      await table.lose(0);
+      expect(await requestGuardedUpdateInstall()).toBeNull();
+      await userEvent.click(await screen.findByTestId("recovery-close-anyway"));
+      await waitFor(() => expect(installUpdate).toHaveBeenCalledTimes(1));
+      main.request(1, "update");
+      expect(main.answers()).toEqual([{ roundId: 1, decision: "clear" }]);
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(60_000);
+      });
+      main.proceed(1);
+      expect(dispatchUnload().defaultPrevented).toBe(false);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("a quit round's warning emptied after a native Close keeps the quit for a later change", async () => {
+    const user = userEvent.setup();
+    const main = roundBridge();
+    const table = openTable();
+    renderGuard();
+    await main.ready();
+    table.change(1, "Ada");
+    await table.lose(0);
+    main.request(1, "quit");
+    const dialog = await screen.findByTestId("recovery-close-warning");
+    expect(dispatchUnload().defaultPrevented).toBe(true);
+    await user.click(within(dialog).getByTestId("recovery-change-discard"));
+    await waitFor(() => expect(main.answers()).toContainEqual({ roundId: 1, decision: "clear" }));
+    table.change(2, "Grace");
+    await table.lose(1);
+    main.proceed(1);
+    expect(dispatchUnload().defaultPrevented).toBe(true);
+    expect((await screen.findByTestId("recovery-close-anyway")).textContent).toBe("Quit anyway");
+  });
+
   it("a native Close while a quit round asks keeps asking about the quit", async () => {
     const main = roundBridge();
     const table = openTable();
