@@ -1738,9 +1738,10 @@ describe("what quitting would lose", () => {
     const rules = host(),
       { queue, page } = open(rules);
     const lost = queue.enqueue(edit(row(1, 2), name, "Alicia"));
+    const [queued] = queue.atRisk();
     expect(queue.atRisk()).toEqual([
       {
-        key: `tx:${scope}:${lost}`,
+        key: expect.stringMatching(new RegExp(`^tx:[0-9]+:${lost}$`)),
         label: "Name in People",
         reason: "dohc has not saved this change yet.",
         settling: true,
@@ -1750,7 +1751,7 @@ describe("what quitting would lose", () => {
     await vi.waitFor(() => expect(state(page, 1, name)).toBe("unconfirmed"));
     const [risk] = queue.atRisk();
     expect(risk).toMatchObject({
-      key: `tx:${scope}:${lost}`,
+      key: queued!.key,
       reason: NOT_CONFIRMED,
       settling: false,
     });
@@ -1789,6 +1790,17 @@ describe("what quitting would lose", () => {
     for (const risk of queue.atRisk()) risk.discard!();
     expect(queue.atRisk()).toEqual([]);
     expect(queue.attention()).toMatchObject([{ kind: "deletion", name: "Ada" }]);
+  });
+
+  it("gives a change in a table's queue made again a key of its own", () => {
+    const first = open(host());
+    const id = first.queue.enqueue(edit(row(1, 2), name, "Alicia"));
+    const [before] = first.queue.atRisk();
+    resetWriteQueuesForTests();
+    shell = openShell();
+    const again = open(host());
+    expect(again.queue.enqueue(edit(row(1, 2), name, "Alicia"))).toBe(id);
+    expect(again.queue.atRisk()[0]!.key).not.toBe(before!.key);
   });
 
   it("says waiting cannot save a change while its workspace is not open", () => {

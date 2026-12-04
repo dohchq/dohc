@@ -148,6 +148,7 @@ export interface WriteQueuePage {
 export const NOT_CONFIRMED = "dohc could not confirm this change.";
 const REFUSED = "The Collection refused this change.";
 const NOT_SAVED = "dohc has not saved this change yet.";
+let queuesMade = 0;
 const WAITING_BEHIND = "Waiting for an earlier change to this record";
 /** What an offline copy says of a change it did not send. dohc keeps no change to send later. */
 const OFFLINE =
@@ -336,6 +337,7 @@ export class WriteQueue {
   private readonly unreadRows = new Set<string>();
   private readonly pages = new Set<Page>();
   private nextId = 1;
+  private readonly made = ++queuesMade;
   /** Rises with each outcome. A read that starts at or after an outcome's number shows it. */
   private seq = 0;
   /** The newest version the queue knows of a record, from a receipt or a read, for the record's next change. */
@@ -644,7 +646,7 @@ export class WriteQueue {
     const rules = this.rules,
       sends = !!rules && !rules.offline && collectionChangesAdmitted(rules.workspaceId);
     const risk = (id: number, names: string[], reason: string, settling = false, kept = true) => ({
-      key: `tx:${this.scope}:${id}`,
+      key: `tx:${this.made}:${id}`,
       label: `${names.join(", ") || "New record"} in ${rules?.tableName ?? "a Data Collection"}`,
       reason,
       settling,

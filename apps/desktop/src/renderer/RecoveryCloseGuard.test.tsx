@@ -1379,6 +1379,52 @@ describe("RecoveryCloseGuard with Data Collection changes", () => {
     expect(within(dialog).getAllByTestId("recovery-change-row")).toHaveLength(2);
   });
 
+  it("a second Close while a quit waits on a change keeps asking about the quit", async () => {
+    const user = userEvent.setup();
+    const main = roundBridge();
+    const table = openTable();
+    renderGuard();
+    await main.ready();
+    table.change(1, "Ada");
+    main.request(1, "quit");
+    expect(main.answers()).toEqual([{ roundId: 1, decision: "hold" }]);
+    expect(dispatchUnload().defaultPrevented).toBe(true);
+    expect(dispatchUnload().defaultPrevented).toBe(true);
+
+    await table.lose(0);
+    const dialog = await screen.findByTestId("recovery-close-warning");
+    expect(within(dialog).getByText("Quit without your unsaved change?")).toBeTruthy();
+    await user.click(within(dialog).getByTestId("recovery-close-goback"));
+    expect(main.answers()).toContainEqual({ roundId: 1, decision: "cancel" });
+  });
+
+  it("a quit round asks about open documents that do not finish saving in time, and Quit anyway exits", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const unregister = registerYDocDelivery({
+      pending: () => true,
+      flush: () => new Promise<void>(() => undefined),
+    });
+    try {
+      const main = roundBridge();
+      renderGuard();
+      await main.ready();
+      main.request(1, "quit");
+      expect(main.answers()).toEqual([{ roundId: 1, decision: "hold" }]);
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(COLLECTION_WRITE_STALL_MS + 1);
+      });
+      const dialog = await screen.findByTestId("recovery-close-warning");
+      expect(within(dialog).getByText("Documents")).toBeTruthy();
+      await userEvent.click(within(dialog).getByTestId("recovery-close-anyway"));
+      expect(main.answers()).toContainEqual({ roundId: 1, decision: "clear" });
+      main.proceed(1);
+      expect(dispatchUnload().defaultPrevented).toBe(false);
+    } finally {
+      unregister();
+      vi.useRealTimers();
+    }
+  });
+
   it("a restart with a change dohc could not confirm asks before it installs", async () => {
     const installUpdate = vi.fn(async () => ({ accepted: true }));
     stubBridge({ installUpdate });

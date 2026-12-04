@@ -275,32 +275,31 @@ function hasUnsettledWrites(): boolean {
 }
 
 async function settleWritesForExit(): Promise<void> {
-  await Promise.allSettled([
-    settleYDocDeliveries(),
-    settlePendingEditorDrafts(),
-    settleCollectionFieldWrites(undefined, { stallMs: COLLECTION_WRITE_STALL_MS }).then(
-      ({ stalled }) =>
-        stalled &&
-        abandonPendingCollectionFieldWrites(
-          "dohc could not finish saving this change. Try again before closing, or discard the unsaved change.",
-        ),
-    ),
-    new Promise<void>((resolve) => {
-      let timer: ReturnType<typeof setTimeout> | undefined;
-      const done = () => {
-        stop();
-        resolve();
-      };
-      const check = () => {
-        clearTimeout(timer);
-        if (tableChangesAtRisk().some((risk) => risk.settling && unapproved(risk)))
-          timer = setTimeout(done, COLLECTION_WRITE_STALL_MS);
-        else done();
-      };
-      const stop = subscribeToTableChanges(check);
-      check();
-    }),
+  let stop = () => {};
+  let deadline: ReturnType<typeof setTimeout> | undefined;
+  await Promise.race([
+    Promise.allSettled([
+      settleYDocDeliveries(),
+      settlePendingEditorDrafts(),
+      settleCollectionFieldWrites(undefined, { stallMs: COLLECTION_WRITE_STALL_MS }).then(
+        ({ stalled }) =>
+          stalled &&
+          abandonPendingCollectionFieldWrites(
+            "dohc could not finish saving this change. Try again before closing, or discard the unsaved change.",
+          ),
+      ),
+      new Promise<void>((resolve) => {
+        const check = () => {
+          if (!tableChangesAtRisk().some((risk) => risk.settling && unapproved(risk))) resolve();
+        };
+        stop = subscribeToTableChanges(check);
+        check();
+      }),
+    ]),
+    new Promise((resolve) => (deadline = setTimeout(resolve, COLLECTION_WRITE_STALL_MS))),
   ]);
+  clearTimeout(deadline);
+  stop();
 }
 
 function warnFor(pending: PendingUnload | null): void {
@@ -322,7 +321,7 @@ let pendingWritesDrain: { pending: PendingUnload | null; request: number } | nul
 
 function holdUnloadForWrites(pending: PendingUnload | null): void {
   if (pendingWritesDrain) {
-    pendingWritesDrain.pending = pending;
+    pendingWritesDrain.pending = pending ?? pendingWritesDrain.pending;
     pendingWritesDrain.request = exitRequest;
     return;
   }
