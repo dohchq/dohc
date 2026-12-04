@@ -840,10 +840,14 @@ export function useShellError(
     },
     [clearIdentity, push],
   );
-  const clearCollectionsWaiting = useCallback(() => {
-    clearKind("collections-waiting");
-    clearIdentity("collections-waiting-retry");
-  }, [clearKind, clearIdentity]);
+  const clearCollectionsWaiting = useCallback(
+    (paused: boolean) => {
+      clearKind("collections-waiting");
+      clearIdentity("collections-waiting-retry");
+      if (paused) clearIdentity("collections-waiting-pause");
+    },
+    [clearKind, clearIdentity],
+  );
   const showSyncRefusals = useCallback(
     (
       notices: readonly import("../../ipc/bridgeContract").NoticeRow[],

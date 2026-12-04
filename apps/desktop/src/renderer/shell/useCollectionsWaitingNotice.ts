@@ -1,13 +1,12 @@
 import { useCallback, useEffect, useRef } from "react";
 import type { SyncStatusResult } from "../../ipc/bridgeContract";
 import { bridge } from "../bridge";
-import type { useShellError } from "./useShellError";
+import type { ShellError, useShellError } from "./useShellError";
 
 type Waiting = NonNullable<SyncStatusResult["collectionsWaitingForSync"]>;
 
 // `failed` when the reopen after a pause failed, rather than a wait.
 type CollectionsWaitingNotice = { title: string; message: string; toast: boolean; failed: boolean };
-type NoticeAction = { label: string; run: () => void; busy?: number; stays?: true };
 
 export const COLLECTIONS_WAITING_TITLE = "Collection updates are waiting";
 export const SYNC_PAUSED = "Paused sync for this workspace.";
@@ -39,21 +38,23 @@ export function useCollectionsWaitingNotice(input: {
   workspaceId: string;
   // `undefined` while the status is still loading: unknown, not ended.
   waiting: Waiting | null | undefined;
+  paused: boolean;
   retryCloudSync: (workspaceId: string, reason: "person") => Promise<SyncStatusResult>;
   openSyncSettings: () => void;
   report: (
     notice: CollectionsWaitingNotice,
     retry: () => void | false,
-    action: NoticeAction,
+    action: NonNullable<ShellError["action"]>,
   ) => void;
   reportFailure: ReturnType<typeof useShellError>["reportShellError"];
   reportPaused: ReturnType<typeof useShellError>["showSuccessNotice"];
   onPaused: () => void;
-  clear: () => void;
+  clear: (paused: boolean) => void;
 }): { noteDismissed: () => void } {
   const {
     workspaceId,
     waiting,
+    paused,
     retryCloudSync,
     openSyncSettings,
     report,
@@ -103,11 +104,11 @@ export function useCollectionsWaitingNotice(input: {
   );
 
   const settle = useCallback(
-    (askedFor: string, next: Waiting | undefined) => {
+    (askedFor: string, next: Waiting | undefined, paused: boolean) => {
       if (!next) {
         shownWaits.delete(askedFor);
         filedRef.current = null;
-        clear();
+        clear(paused);
         return;
       }
       // The person asked and the updates still wait: say so again.
@@ -122,7 +123,7 @@ export function useCollectionsWaitingNotice(input: {
     pausingRef.current = true;
     const askedFor = workspaceRef.current;
     const unbusy = () => filedRef.current === `${askedFor}\0sync` && file(askedFor, "sync", false);
-    file(askedFor, "sync", false, true);
+    if (filedRef.current === `${askedFor}\0sync`) file(askedFor, "sync", false, true);
     void bridge()
       .cloudStopSync()
       .then(
@@ -133,10 +134,10 @@ export function useCollectionsWaitingNotice(input: {
           onPaused();
           const next = result.status.collectionsWaitingForSync;
           if (next !== "reopen" || filedRef.current !== `${askedFor}\0reopen`)
-            settle(askedFor, next);
+            settle(askedFor, next, true);
           if (next) return;
           const settings = { label: "Sync settings", run: openSyncSettings };
-          reportPaused(SYNC_PAUSED, undefined, undefined, settings, { to: "sync-settings" }, PAUSE);
+          reportPaused(SYNC_PAUSED, undefined, undefined, settings, { to: "sync-settings" });
         },
         (error: unknown) => {
           pausingRef.current = false;
@@ -161,7 +162,7 @@ export function useCollectionsWaitingNotice(input: {
     void retryCloudSync(askedFor, "person").then(
       (status) => {
         if (!mountedRef.current || workspaceRef.current !== askedFor) return;
-        settle(askedFor, status.collectionsWaitingForSync);
+        settle(askedFor, status.collectionsWaitingForSync, Boolean(status.syncPause));
       },
       (error: unknown) => {
         if (!mountedRef.current || workspaceRef.current !== askedFor) return;
@@ -186,7 +187,7 @@ export function useCollectionsWaitingNotice(input: {
     if (waiting === null) {
       shownWaits.delete(workspaceId);
       filedRef.current = null;
-      clear();
+      clear(paused);
       return;
     }
     if (filedRef.current === `${workspaceId}\0${waiting}`) return;
@@ -195,7 +196,7 @@ export function useCollectionsWaitingNotice(input: {
     const toast = shown?.waiting !== waiting;
     shownWaits.set(workspaceId, { waiting, dismissed: false });
     file(workspaceId, waiting, toast);
-  }, [clear, file, waiting, workspaceId]);
+  }, [clear, file, paused, waiting, workspaceId]);
 
   const noteDismissed = useCallback(() => {
     const shown = shownWaits.get(workspaceRef.current);

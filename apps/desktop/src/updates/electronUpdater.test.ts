@@ -421,7 +421,7 @@ describe("electron updater actions", () => {
     }
   });
 
-  it("toasts a background check failure once, and every failure a person asked for", async () => {
+  it("toasts a background check failure once, and every failure a person asked for, even joined", async () => {
     const updater = fakeUpdater();
     failChecksWith(updater, new Error("feed returned 500"));
     const controller = (await startWith(updater))!;
@@ -436,7 +436,22 @@ describe("electron updater actions", () => {
     expect(asked?.id).toBeGreaterThan(first!.id);
     failChecksWith(updater, new Error("feed returned 503"));
     await controller.checkForUpdates();
-    expect(controller.publicState().failure?.id).toBeGreaterThan(asked!.id);
+    const changed = controller.publicState().failure;
+    expect(changed?.id).toBeGreaterThan(asked!.id);
+    let finish: () => void = () => {};
+    updater.checkForUpdates.mockImplementationOnce(async () => {
+      updater.emit("checking-for-update");
+      await new Promise<void>((resolve) => {
+        finish = resolve;
+      });
+      updater.emit("error", new Error("feed returned 503"));
+      throw new Error("feed returned 503");
+    });
+    const background = controller.checkForUpdates();
+    expect((await controller.checkForUpdates(true)).checked).toBe(false);
+    finish();
+    await background;
+    expect(controller.publicState().failure?.id).toBeGreaterThan(changed!.id);
     failChecksWith(updater, new Error("net::ERR_INTERNET_DISCONNECTED"));
     await controller.checkForUpdates();
     expect(controller.publicState()).toMatchObject({ status: "offline" });

@@ -9063,6 +9063,7 @@ function WorkspaceShell(props: {
   const collectionsWaitingNotice = useCollectionsWaitingNotice({
     workspaceId,
     waiting: syncStatus === null ? undefined : (syncStatus.collectionsWaitingForSync ?? null),
+    paused: Boolean(syncStatus?.syncPause),
     retryCloudSync: retryCloudSyncCommand,
     openSyncSettings,
     report: reportCollectionsWaiting,
