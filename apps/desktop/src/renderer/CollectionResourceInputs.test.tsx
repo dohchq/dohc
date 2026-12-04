@@ -276,3 +276,28 @@ it("requires a visible delete confirmation without promising record restoration"
   fireEvent.click(screen.getByRole("button", { name: "Delete record" }));
   expect(onConfirm).toHaveBeenCalledOnce();
 });
+
+it("names the record it deletes, by its title or else its id", () => {
+  const { rerender } = render(
+    <DeleteCollectionRecordDialog
+      collectionName="Volunteers"
+      recordId={12}
+      recordLabel='"Ada Lovelace"'
+      onConfirm={vi.fn()}
+      onCancel={vi.fn()}
+    />,
+  );
+  expect(
+    screen.getByRole("dialog", { name: 'Delete "Ada Lovelace" from Volunteers?' }),
+  ).toBeTruthy();
+  expect(screen.getByRole("dialog").textContent).not.toContain("12");
+  rerender(
+    <DeleteCollectionRecordDialog
+      collectionName="Volunteers"
+      recordId={12}
+      onConfirm={vi.fn()}
+      onCancel={vi.fn()}
+    />,
+  );
+  expect(screen.getByRole("dialog", { name: "Delete record 12 from Volunteers?" })).toBeTruthy();
+});

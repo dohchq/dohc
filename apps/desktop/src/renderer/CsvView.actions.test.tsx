@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -210,7 +210,7 @@ describe("CSV view actions", () => {
 
     await user.click(screen.getByLabelText("Delete row 1"));
     expect((screen.getByLabelText("Row 1 column 1") as HTMLInputElement).value).toBe("Grace");
-    expect(notices.at(-1)?.message).toBe("Deleted row 1.");
+    expect(notices.at(-1)?.message).toBe('Deleted "Ada".');
 
     // Edit the surviving row before undoing the deletion.
     const surviving = screen.getByLabelText("Row 1 column 1") as HTMLInputElement;
@@ -253,11 +253,11 @@ describe("CSV view actions", () => {
 
     await user.click(screen.getByLabelText("Delete row 1"));
     const toast = await screen.findByTestId("workspace-shell-notice");
-    expect(within(toast).getByText("Deleted row 1.")).toBeTruthy();
+    expect(within(toast).getByText('Deleted "Ada".')).toBeTruthy();
     await user.click(screen.getByTestId("notice-center-toggle"));
     const noticesDialog = screen.getByRole("dialog", { name: "Notices" });
     expect(within(noticesDialog).queryByText('Deleted column "city".')).toBeNull();
-    expect(within(noticesDialog).getByText("Deleted row 1.")).toBeTruthy();
+    expect(within(noticesDialog).getByText('Deleted "Ada".')).toBeTruthy();
 
     await user.click(within(noticesDialog).getByRole("button", { name: "Undo" }));
     expect((screen.getByLabelText("Row 1 column 1") as HTMLInputElement).value).toBe("Ada");
@@ -281,6 +281,78 @@ describe("CSV view actions", () => {
     await user.click(mode("Raw"));
     expect(screen.queryByTestId("workspace-shell-notice")).toBeNull();
     expect(screen.queryByTestId("notice-center-toggle")).toBeNull();
+  });
+
+  it("keeps one Undo for rows deleted one after another, and puts every row back", async () => {
+    const user = userEvent.setup();
+    const notices: Array<{ message: string; onUndo: () => void; open: boolean }> = [];
+    render(
+      <CsvView
+        {...csvFile("ws-1", "data.csv", "name,count\nAda,1\nGrace,2\nLin,3\n,")}
+        onNotice={(message, undo) => {
+          const notice = {
+            message,
+            onUndo: () => {
+              notice.open = false;
+              undo();
+            },
+            open: true,
+          };
+          notices.push(notice);
+          return () => {
+            notice.open = false;
+          };
+        }}
+      />,
+    );
+    const names = () =>
+      screen
+        .getAllByLabelText(/^Row \d+ column 1$/)
+        .map((input) => (input as HTMLInputElement).value);
+    const open = () => notices.filter((notice) => notice.open).map((notice) => notice.message);
+
+    await user.click(screen.getByLabelText("Delete row 1"));
+    expect(open()).toEqual(['Deleted "Ada".']);
+    const grace = screen.getByLabelText("Row 1 column 1") as HTMLInputElement;
+    await user.clear(grace);
+    await user.type(grace, "Grace Hopper");
+    await user.click(screen.getByLabelText("Delete row 2"));
+    expect(names()).toEqual(["Grace Hopper", ""]);
+    expect(open()).toEqual(["Deleted 2 rows."]);
+
+    act(() => notices.at(-1)!.onUndo());
+    expect(names()).toEqual(["Ada", "Grace Hopper", "Lin", ""]);
+    act(() => notices[0]!.onUndo());
+    expect(names()).toEqual(["Ada", "Grace Hopper", "Lin", ""]);
+
+    await user.click(screen.getByLabelText("Delete row 4"));
+    expect(notices.at(-1)!.message).toBe("Deleted row 4.");
+    await user.click(screen.getByLabelText("Delete column 2"));
+    await user.click(screen.getByLabelText("Delete row 1"));
+    expect(open()).toEqual(['Deleted "Ada".']);
+  });
+
+  it("deletes one row on a double click and keeps the next row's action off a resting pointer", () => {
+    render(<CsvView {...csvFile("ws-1", "data.csv", "name\nAda\nGrace\nLin")} />);
+    const table = screen.getByRole("table");
+    const names = () =>
+      screen
+        .getAllByLabelText(/^Row \d+ column 1$/)
+        .map((input) => (input as HTMLInputElement).value);
+    const resting = () => table.hasAttribute("data-pointer-rest");
+
+    fireEvent.click(screen.getByLabelText("Delete row 1"), { detail: 1, clientX: 10, clientY: 40 });
+    fireEvent.click(screen.getByLabelText("Delete row 1"), { detail: 2, clientX: 10, clientY: 40 });
+    expect(names()).toEqual(["Grace", "Lin"]);
+    expect(resting()).toBe(true);
+    fireEvent.pointerMove(table, { clientX: 12, clientY: 42 });
+    expect(resting()).toBe(true);
+    fireEvent.pointerMove(table, { clientX: 20, clientY: 40 });
+    expect(resting()).toBe(false);
+
+    fireEvent.click(screen.getByLabelText("Delete row 1"), { detail: 0 });
+    expect(names()).toEqual(["Lin"]);
+    expect(resting()).toBe(false);
   });
 
   it("restores all rows on Undo after deleting the only column and dismisses Undo when starting from empty", async () => {

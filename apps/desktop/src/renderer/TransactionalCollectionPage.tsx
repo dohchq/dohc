@@ -118,6 +118,7 @@ import {
 import {
   buttonColumn,
   buttonField,
+  recordLabel,
   recordName,
   tableRecords,
   tableSchema,
@@ -125,6 +126,7 @@ import {
   visualSchema,
 } from "./transactionalVisualQueries";
 import {
+  recordOf,
   resetWriteQueuesForTests,
   RULES_DISALLOW,
   writeQueueFor,
@@ -383,8 +385,8 @@ const NO_BUTTONS: readonly string[] = [];
 function unconfirmedWords(write: QueuedWrite): string {
   if (write.kind === "create") return "dohc could not confirm the new record.";
   return write.kind === "delete"
-    ? `dohc could not confirm the deletion of record ${String(write.record?.id)}.`
-    : `dohc could not confirm a change to record ${String(write.record?.id)}.`;
+    ? `dohc could not confirm the deletion of ${recordOf(write)}.`
+    : `dohc could not confirm a change to ${recordOf(write)}.`;
 }
 /** A change that waits, in the words its cell would show: "Waiting for…" becomes "… is waiting for…". */
 function waitingWords(write: QueuedWrite, reason: string): string {
@@ -392,8 +394,8 @@ function waitingWords(write: QueuedWrite, reason: string): string {
     write.kind === "create"
       ? "A new record"
       : write.kind === "delete"
-        ? `The deletion of record ${String(write.record?.id)}`
-        : `A change to record ${String(write.record?.id)}`;
+        ? `The deletion of ${recordOf(write)}`
+        : `A change to ${recordOf(write)}`;
   return `${subject} is ${reason.charAt(0).toLowerCase()}${reason.slice(1)}.`;
 }
 /** A new record's values on one line, for its copy. */
@@ -460,7 +462,7 @@ function UnshownChanges({
         ) : item.kind === "held" ? (
           <div key={`value:${item.recordKey}:${item.fieldId}`} className="flex flex-col gap-1">
             <span>
-              {item.fieldName} of record {String(item.recordId)}
+              {item.fieldName} of {item.name}
             </span>
             <ChangedValue
               name={item.fieldName}
@@ -1595,7 +1597,7 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
         {
           kind: "delete",
           record: row,
-          name: recordName(row, fields),
+          name: recordLabel(row, fields),
           operationId: remove.operationId,
           label: "Deleted the record",
         },
@@ -1614,11 +1616,13 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
       const field = table.fields.find((entry) => entry.fieldId === fieldId);
       if (field) values[fieldId] = { value, under: field };
     }
+    const row = live.current?.rows.get(JSON.stringify(undo.id));
     queue.enqueue(
       {
         kind: "edit",
         undo: true,
         record: { id: undo.id, version: undo.version },
+        name: row && recordLabel(row, fields),
         operationId: undo.operation.operationId,
         values,
         label: "Reversed the last edit",
@@ -1742,6 +1746,7 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
         return queue.skip();
       }
       if (!now || !row || !field) return queue.skip();
+      const name = recordLabel(row, now.fields);
       const shown = view.statuses.get(recordKey, fieldId),
         refused = shown?.state === "refused";
       // A held draft compares with the record, not with its own text.
@@ -1755,15 +1760,16 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
       }
       const operation = now.editOperation(fieldId);
       if (!operation || !now.editable.has(fieldId))
-        return queue.hold(row, field, value ?? null, RULES_DISALLOW);
+        return queue.hold(row, field, value ?? null, RULES_DISALLOW, name);
       if (value === undefined)
-        return queue.hold(row, field, null, `Enter a value ${field.name} can take.`);
+        return queue.hold(row, field, null, `Enter a value ${field.name} can take.`, name);
       const problem = inputProblem(field, value);
-      if (problem !== null) return queue.hold(row, field, value, problem);
+      if (problem !== null) return queue.hold(row, field, value, problem, name);
       return queue.enqueue(
         {
           kind: "edit",
           record: row,
+          name,
           operationId: operation.operationId,
           values: { [fieldId]: { value, under: field } },
           label: "Saved the edit",
@@ -1789,7 +1795,8 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
   const keepDraft = useCallback(
     (draft: TableAbandonedDraft) => {
       const field = knownFields.current.get(draft.field),
-        row = live.current?.rows.get(draft.recordId);
+        now = live.current,
+        row = now?.rows.get(draft.recordId);
       if (!field) return;
       const shown = view.statuses.get(draft.recordId, draft.field);
       // Text the cell shows already is no change to keep.
@@ -1799,6 +1806,7 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
         field,
         draft.text,
         EDIT_LEFT_OPEN,
+        row && now ? recordLabel(row, now.fields) : undefined,
       );
     },
     [queue, view],
@@ -3001,6 +3009,7 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
                     {
                       kind: "edit",
                       record: row,
+                      name: recordLabel(row, fields),
                       operationId: operation.operationId,
                       values: { [fieldId]: { value, under: field } },
                       label: "Moved the record",

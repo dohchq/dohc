@@ -32,7 +32,7 @@ export interface QueuedWrite {
   readonly kind: "edit" | "create" | "delete";
   /** The record changed. A new record has none yet. */
   readonly record: { readonly id: string | number; readonly key: string } | null;
-  /** What the person calls the record, for a deletion that does not happen. */
+  /** What the person calls the record, such as `"Ada Lovelace"`. Without one, the record's id names it. */
   readonly name?: string;
   readonly operationId: string;
   /** What each field gets, by field id. A delete has none. */
@@ -99,6 +99,7 @@ export type WriteAttention =
       kind: "held";
       recordKey: string;
       recordId: string | number;
+      name: string;
       fieldId: string;
       fieldName: string;
       value: AppBackendJson;
@@ -172,6 +173,9 @@ const isOfflineRefusal = (cause: object) =>
   "code" in cause.refusal &&
   cause.refusal.code === "offline";
 
+/** The record a change is to, in the words of the change's sentence. */
+export const recordOf = (write: QueuedWrite) => write.name ?? `record ${String(write.record?.id)}`;
+
 /** What a table's row in Notices says of the changes that need the person: how many dohc could not confirm, did not save and did not delete, and how many wait. */
 function reminderWords(tableName: string, items: readonly WriteAttention[]): string {
   const of = (kind: WriteAttention["kind"]) => items.filter((item) => item.kind === kind).length;
@@ -217,6 +221,7 @@ function reminderWords(tableName: string, items: readonly WriteAttention[]): str
 type Held = {
   id: number;
   recordId: string | number;
+  name: string;
   fieldName: string;
   value: AppBackendJson;
   reason: string;
@@ -565,11 +570,13 @@ export class WriteQueue {
     field: TransactionalField,
     value: AppBackendJson,
     reason: string,
+    name = `record ${String(row.id)}`,
   ): number {
     const id = this.nextId++;
     put(this.held, JSON.stringify(row.id), field.fieldId, {
       id,
       recordId: row.id,
+      name,
       fieldName: field.name,
       value,
       reason,
@@ -631,6 +638,7 @@ export class WriteQueue {
           recordKey,
           fieldId,
           recordId: held.recordId,
+          name: held.name,
           fieldName: held.fieldName,
           value: held.value,
           reason: held.reason,
@@ -658,7 +666,7 @@ export class WriteQueue {
         const what = write.record
           ? `${Object.values(write.values)
               .map((typed) => typed.under.name)
-              .join(", ")} of record ${String(write.record.id)}`
+              .join(", ")} of ${recordOf(write)}`
           : "New record";
         const waits = this.waits.get(write.id);
         return write.state === "unconfirmed"
@@ -667,7 +675,7 @@ export class WriteQueue {
       }),
       ...[...this.held.values()].flatMap((cells) =>
         [...cells.values()].map((held) =>
-          risk(held.id, `${held.fieldName} of record ${String(held.recordId)}`, held.reason),
+          risk(held.id, `${held.fieldName} of ${held.name}`, held.reason),
         ),
       ),
       ...this.records.map((record) => risk(record.id, "New record", record.reason)),
@@ -1246,7 +1254,7 @@ export class WriteQueue {
             id: write.id,
             recordKey: key,
             recordId: id,
-            name: write.name ?? `record ${String(id)}`,
+            name: recordOf(write),
             reason,
           },
         ];
@@ -1278,6 +1286,7 @@ export class WriteQueue {
       put(this.held, key, fieldId, {
         id: write.id,
         recordId: id,
+        name: recordOf(write),
         fieldName,
         value: typed.value,
         reason,

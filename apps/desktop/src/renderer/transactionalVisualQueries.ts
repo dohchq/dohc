@@ -150,11 +150,22 @@ export function tableRecords(
   return { records, rows: new Map(rows.map((row, index) => [records[index]!.id, row])) };
 }
 
-/** What people call a record: its first text field with a value, or its id. */
-export function recordName(row: TransactionalRow, fields: readonly TransactionalField[]): string {
+function recordTitle(row: TransactionalRow, fields: readonly TransactionalField[]) {
   for (const field of fields) {
     const value = row.values[field.fieldId];
     if (field.type === "text" && typeof value === "string" && value.trim() !== "") return value;
   }
-  return `record ${String(row.id)}`;
+  return null;
+}
+
+/** What people call a record: its first text field with a value, or its id. */
+export function recordName(row: TransactionalRow, fields: readonly TransactionalField[]): string {
+  return recordTitle(row, fields) ?? `record ${String(row.id)}`;
+}
+
+/** A record's name in a sentence: its title in quotes, cut to 60 characters, or its id. */
+export function recordLabel(row: TransactionalRow, fields: readonly TransactionalField[]): string {
+  const title = recordTitle(row, fields)?.trim();
+  if (!title) return `record ${String(row.id)}`;
+  return `"${title.length > 60 ? `${title.slice(0, 59)}…` : title}"`;
 }

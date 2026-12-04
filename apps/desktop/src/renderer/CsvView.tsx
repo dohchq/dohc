@@ -114,6 +114,21 @@ const UNDO_FAILED = "dohc could not undo this import.";
 // reach another.
 type CsvNoticeCallback = (message: string, undo: () => void) => (() => void) | void;
 
+type PointerPlace = { x: number; y: number };
+type DeleteRun = {
+  session: number;
+  rows: Array<{ index: number; row: string[] }>;
+  dismiss?: () => void;
+};
+
+function deletedWords(deleted: DeleteRun["rows"]): string {
+  if (deleted.length > 1) return `Deleted ${deleted.length} rows.`;
+  const { index, row } = deleted[0]!;
+  const name = row.map((cell) => cell.trim()).find(Boolean);
+  if (!name) return `Deleted row ${index}.`;
+  return `Deleted "${name.length > 40 ? `${name.slice(0, 39)}…` : name}".`;
+}
+
 interface ImportHooks {
   onOpenPath?: (path: string) => void;
   onNotice?: CsvNoticeCallback;
@@ -402,7 +417,7 @@ const CsvTableRow = memo(function CsvTableRow({
   onUpdateCell: (rowIndex: number, cellIndex: number, value: string) => void;
   onEndEdit: (cellIndex: number) => void;
   onStepRow: (rowIndex: number, cellIndex: number, delta: -1 | 1, addIfLast: boolean) => void;
-  onDeleteRow: (rowIndex: number) => void;
+  onDeleteRow: (rowIndex: number, at?: PointerPlace) => void;
 }) {
   return (
     <DataGridRow>
@@ -415,7 +430,12 @@ const CsvTableRow = memo(function CsvTableRow({
               data-testid="csv-delete-row"
               aria-label={`Delete row ${rowIndex}`}
               title="Delete row"
-              onClick={() => onDeleteRow(rowIndex)}
+              onClick={(event) => {
+                if (event.detail > 1) return;
+                if (event.detail === 0) return onDeleteRow(rowIndex);
+                event.currentTarget.blur();
+                onDeleteRow(rowIndex, { x: event.clientX, y: event.clientY });
+              }}
               className={DELETE_BUTTON}
             >
               <Trash2 size={12} aria-hidden />
@@ -538,6 +558,7 @@ export function CsvView({
   const importing = useImportRunning(workspaceId, path);
   const pendingUndoDismissRef = useRef<Array<() => void>>([]);
   const tableSessionRef = useRef(1);
+  const deleteRunRef = useRef<DeleteRun | null>(null);
   const editedAfterDeleteRef = useRef(new Set<number>());
   const retirePendingUndos = useCallback(() => {
     tableSessionRef.current += 1;
@@ -745,14 +766,22 @@ export function CsvView({
       const previous = rowsRef.current;
       const removed = previous[rowIndex];
       if (!removed) return;
-      retirePendingUndos();
-      const session = tableSessionRef.current;
+      let run = deleteRunRef.current;
+      if (run?.session === tableSessionRef.current) {
+        run.dismiss?.();
+        clearDismiss(run.dismiss);
+      } else {
+        retirePendingUndos();
+        run = { session: tableSessionRef.current, rows: [] };
+        deleteRunRef.current = run;
+      }
+      const { session, rows: deleted } = run;
+      deleted.push({ index: rowIndex, row: removed });
       setRows(previous.filter((_, index) => index !== rowIndex));
-      let undone = false;
       let dismissNotice: (() => void) | undefined;
-      const dismiss = onNotice?.(`Deleted row ${rowIndex}.`, () => {
+      const dismiss = onNotice?.(deletedWords(deleted), () => {
         if (
-          undone ||
+          deleteRunRef.current !== run ||
           rawRef.current ||
           undoScopeRef.current.locked ||
           undoScopeRef.current.reopenKey !== reopenKey ||
@@ -762,14 +791,14 @@ export function CsvView({
           target.current?.path !== path
         )
           return;
-        undone = true;
+        deleteRunRef.current = null;
         clearDismiss(dismissNotice);
         const updated = [...rowsRef.current];
-        updated.splice(rowIndex, 0, removed);
+        for (const { index, row } of deleted.toReversed()) updated.splice(index, 0, row);
         setRows(updated);
       });
       if (dismiss) {
-        dismissNotice = dismiss;
+        run.dismiss = dismissNotice = dismiss;
         pendingUndoDismissRef.current.push(dismiss);
       }
     },
@@ -962,6 +991,14 @@ export function CsvTable(props: {
 }) {
   const { rows, columns, locked } = props;
   const containerRef = useRef<HTMLDivElement | null>(null);
+  const [restAt, setRestAt] = useState<PointerPlace | null>(null);
+  const deleteRow = useCallback(
+    (rowIndex: number, at?: PointerPlace) => {
+      setRestAt(at ?? null);
+      props.onDeleteRow(rowIndex);
+    },
+    [props.onDeleteRow],
+  );
   const pendingFocus = useRef<{ row: number; col: number } | null>(null);
   const previewRows = rows.slice(1, MAX_CSV_PREVIEW_ROWS + 1);
   const dataRowCount = Math.max(0, rows.length - 1);
@@ -1044,7 +1081,18 @@ export function CsvTable(props: {
   return (
     <div ref={containerRef} className="min-h-0 flex-1 overflow-auto p-4">
       {/* Room for Delete column: its 20px button and a 4px gap. */}
-      <DataGrid columns={columns} headerRoom={locked ? 0 : 24} trailing={!locked}>
+      <DataGrid
+        columns={columns}
+        headerRoom={locked ? 0 : 24}
+        trailing={!locked}
+        data-pointer-rest={restAt ? "" : undefined}
+        onPointerMove={(event) => {
+          if (restAt && Math.hypot(event.clientX - restAt.x, event.clientY - restAt.y) > 4)
+            setRestAt(null);
+        }}
+        onPointerLeave={() => setRestAt(null)}
+        onKeyDown={() => setRestAt(null)}
+      >
         <CsvTableHeader
           header={header}
           columnCount={columnCount}
@@ -1067,7 +1115,7 @@ export function CsvTable(props: {
               onUpdateCell={props.onUpdateCell}
               onEndEdit={props.onEndEdit}
               onStepRow={stepRow}
-              onDeleteRow={props.onDeleteRow}
+              onDeleteRow={deleteRow}
             />
           ))}
           {!locked ? (

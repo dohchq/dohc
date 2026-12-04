@@ -4,6 +4,7 @@ import { ConfirmDialog } from "./ui/ConfirmDialog";
 export function DeleteCollectionRecordDialog(props: {
   collectionName: string;
   recordId: string | number;
+  recordLabel?: string;
   onCancel(): void;
   onConfirm(): void;
 }) {
@@ -11,7 +12,7 @@ export function DeleteCollectionRecordDialog(props: {
     <ConfirmDialog
       intent="danger"
       icon={Trash2}
-      title={`Delete record from ${props.collectionName}?`}
+      title={`Delete ${props.recordLabel ?? `record ${props.recordId}`} from ${props.collectionName}?`}
       confirmLabel="Delete record"
       testId="delete-collection-record"
       cancelTestId="delete-collection-record-cancel"
@@ -19,10 +20,7 @@ export function DeleteCollectionRecordDialog(props: {
       onCancel={props.onCancel}
       onConfirm={props.onConfirm}
     >
-      <p>
-        Deletes record <span className="font-mono text-[12px]">{props.recordId}</span>. This cannot
-        be undone.
-      </p>
+      <p>This cannot be undone.</p>
     </ConfirmDialog>
   );
 }

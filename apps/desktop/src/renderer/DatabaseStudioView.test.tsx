@@ -240,6 +240,22 @@ describe("DatabaseStudioView", () => {
     },
   );
 
+  it("says when a table shows only its first rows", async () => {
+    const user = userEvent.setup();
+    const large = cloneSnapshot();
+    large.tables[0]!.nextOffset = 3;
+    bridgeMock.readWorkspaceDatabase.mockResolvedValueOnce(large);
+    renderStudio();
+    await screen.findByTestId("db-cell-category-txn_001");
+
+    const [wallet, notes] = screen.getAllByTestId("db-table-tab");
+    expect(wallet!.textContent).toBe("wallet3+ rows · 3 columns");
+    expect(notes!.textContent).toBe("notes1 row · 2 columns");
+    expect(screen.getByTestId("db-preview-bound").textContent).toBe("Showing the first 3 rows.");
+    await user.click(notes!);
+    expect(screen.queryByTestId("db-preview-bound")).toBeNull();
+  });
+
   it("sends one write per table at a time, so an older write's answer never lands after a newer one's", async () => {
     const user = userEvent.setup();
     const [groceries, travel] = writeAnswers(2);
