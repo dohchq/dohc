@@ -497,10 +497,12 @@ export function MarkdownView(props: {
     active === document.body ||
     (active.hasAttribute("data-focus-surface") && active.contains(viewRef.current));
   const typed = useRef(
-    opening && props.autoFocus !== false && !props.recordBody && !props.onEditorReady
+    opening && !props.recordBody && !props.onEditorReady
       ? { text: "", workspaceId: props.workspaceId, path: props.path }
       : null,
   );
+  const autoFocusRef = useRef(props.autoFocus);
+  autoFocusRef.current = props.autoFocus;
   const [typedDraftId, setTypedDraftId] = useState<number | null>(null);
   const settleTyped = (handle: MarkdownEditorHandle | null) => {
     const pending = typed.current;
@@ -508,7 +510,7 @@ export function MarkdownView(props: {
     if (!pending?.text) return;
     if (!handle?.insertTypedText(pending.text, pending.text.length, "end"))
       setTypedDraftId(captureOrphanedDraft(pending.workspaceId, pending.path, pending.text));
-    else if (focusUnclaimed()) handle.focus();
+    else if (autoFocusRef.current !== false && focusUnclaimed()) handle.focus();
   };
   const editorPendingUndo = useMemo(
     () =>
@@ -1277,8 +1279,8 @@ export function MarkdownView(props: {
       const pending = typed.current;
       if (!pending || event.defaultPrevented || event.ctrlKey || event.metaKey || event.altKey)
         return;
-      if (isComposingKey(event) || readOnlyRef.current || !focusUnclaimed()) return;
-      if (viewRef.current?.closest("[inert]")) return;
+      if (isComposingKey(event) || autoFocusRef.current === false || !focusUnclaimed()) return;
+      if (readOnlyRef.current || viewRef.current?.closest("[inert]")) return;
       const key = event.key === "Enter" ? "\n" : event.key;
       if (key === "Backspace" && pending.text) pending.text = pending.text.slice(0, -1);
       else if (key.length === 1 && (pending.text || key.trim())) pending.text += key;
