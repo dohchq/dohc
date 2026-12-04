@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   prepareQuickOpenPaths,
+  queryMatcher,
   rankPreparedQuickOpenPaths,
   type QuickOpenContext,
 } from "./quick-open-rank";
@@ -59,12 +60,13 @@ describe("rankPreparedQuickOpenPaths", () => {
     ]);
   });
 
-  it("puts pinned paths first regardless of tier", () => {
-    const ranked = rank("note", ["notes.md", "old/keynotes.md"], {
-      recent: [],
-      pinned: ["old/keynotes.md"],
-    });
-    expect(ranked[0]).toBe("old/keynotes.md");
+  it("ranks an exact name above a pinned weaker match, and pinned paths first within a tier", () => {
+    const context = { recent: [], pinned: ["old/keynotes.md", "z/notes-pinned.md"] };
+    expect(rank("note", ["notes.md", "old/keynotes.md", "z/notes-pinned.md"], context)).toEqual([
+      "z/notes-pinned.md",
+      "notes.md",
+      "old/keynotes.md",
+    ]);
   });
 
   it("boosts recent files within a tier, most recent first", () => {
@@ -104,38 +106,62 @@ describe("rankPreparedQuickOpenPaths", () => {
   });
 });
 
+describe("forgiving quick-open matches", () => {
+  const paths = ["reports/q3-budget.md", "reports/q3-plan.md", "notes/meeting.md"];
+
+  it("matches every word of a query in any order", () => {
+    expect(rank("q3 budget", paths)).toEqual(["reports/q3-budget.md"]);
+    expect(rank("budget q3", paths)).toEqual(["reports/q3-budget.md"]);
+    expect(rank("budget ", paths)).toEqual(rank("budget", paths));
+    expect(rank("  ", paths)).toEqual(rank("", paths));
+  });
+
+  it("keeps a name that contains the spaced query as a name match", () => {
+    expect(rank("meeting notes", ["notes/meeting.md", "meeting notes.md"])).toEqual([
+      "meeting notes.md",
+      "notes/meeting.md",
+    ]);
+  });
+
+  it("forgives one swapped, missing, extra, or wrong letter in a word of five or more", () => {
+    for (const query of ["bugdet", "budgt", "budgett", "nudget", "q3 bugdet"]) {
+      expect(rank(query, paths), query).toEqual(["reports/q3-budget.md"]);
+    }
+    expect(rank("bdu", ["budget.md"])).toEqual([]);
+    expect(rank("nute", ["note.md"])).toEqual([]);
+  });
+
+  it("forgives one typo per query, not one per word", () => {
+    expect(rank("bugdet roadmap", ["budget-roadmap.md"])).toEqual(["budget-roadmap.md"]);
+    expect(rank("bugdet raodmap", ["budget-roadmap.md"])).toEqual([]);
+  });
+
+  it("ranks a slip in a name word between real matches and scattered letters", () => {
+    expect(
+      rank("budgte", ["b-u-d-g-t-e.md", "budget.md", "x/budgte-notes.md"], {
+        recent: [],
+        pinned: ["b-u-d-g-t-e.md"],
+      }),
+    ).toEqual(["x/budgte-notes.md", "budget.md", "b-u-d-g-t-e.md"]);
+  });
+
+  it("keeps the intended file first among hundreds of scattered-letter decoys", () => {
+    const decoys = Array.from({ length: 300 }, (_, index) => `a/g/n/e/t/s/u/d/g/t-${index}.md`);
+    expect(rank("agnets", [...decoys, "AGENTS.md"])[0]).toBe("AGENTS.md");
+    expect(rank("budgt", [...decoys, "docs/budget.md"])[0]).toBe("docs/budget.md");
+  });
+
+  it("matches picker labels, and leaves scattered letters out when asked", () => {
+    expect(queryMatcher("tabel")("table")).not.toBeNull();
+    expect(queryMatcher("tabel")("toggle")).toBeNull();
+    expect(queryMatcher("test")("bulleted list")).not.toBeNull();
+    expect(queryMatcher("test", { scattered: false })("bulleted list")).toBeNull();
+  });
+});
+
 function legacyBasenameOf(path: string): string {
   const slash = path.lastIndexOf("/");
   return slash === -1 ? path : path.slice(slash + 1);
-}
-
-function legacyStartsAtWordBoundary(haystack: string, needle: string): boolean {
-  if (haystack.startsWith(needle)) return true;
-  for (let index = 1; index <= haystack.length - needle.length; index += 1) {
-    if (!/[/\-_. ]/.test(haystack[index - 1])) continue;
-    if (haystack.startsWith(needle, index)) return true;
-  }
-  return false;
-}
-
-function legacyIsSubsequence(needle: string, haystack: string): boolean {
-  let at = 0;
-  for (const character of haystack) {
-    if (character === needle[at]) at += 1;
-    if (at === needle.length) return true;
-  }
-  return needle.length === 0;
-}
-
-function legacyQuickOpenMatchTier(query: string, path: string): number | null {
-  const lowercaseQuery = query.toLowerCase();
-  if (lowercaseQuery.length === 0) return 2;
-  const lowercasePath = path.toLowerCase();
-  if (legacyBasenameOf(lowercasePath).startsWith(lowercaseQuery)) return 0;
-  if (legacyStartsAtWordBoundary(lowercasePath, lowercaseQuery)) return 1;
-  if (lowercasePath.includes(lowercaseQuery)) return 2;
-  if (legacyIsSubsequence(lowercaseQuery, lowercasePath)) return 3;
-  return null;
 }
 
 function legacyRankQuickOpenPaths(
@@ -147,7 +173,8 @@ function legacyRankQuickOpenPaths(
   const recentRank = new Map(context.recent.map((path, index) => [path, index]));
   const scored: Array<{ path: string; pinned: number; tier: number; recent: number }> = [];
   for (const path of paths) {
-    const tier = legacyQuickOpenMatchTier(query, path);
+    const lowercasePath = path.toLowerCase();
+    const tier = queryMatcher(query)(lowercasePath, legacyBasenameOf(lowercasePath));
     if (tier === null) continue;
     scored.push({
       path,
@@ -158,8 +185,8 @@ function legacyRankQuickOpenPaths(
   }
   scored.sort(
     (a, b) =>
-      a.pinned - b.pinned ||
       a.tier - b.tier ||
+      a.pinned - b.pinned ||
       a.recent - b.recent ||
       a.path.length - b.path.length ||
       (a.path < b.path ? -1 : a.path > b.path ? 1 : 0),
@@ -220,7 +247,10 @@ describe("incremental quick-open ranking", () => {
       };
       const sample = paths.length > 0 ? randomItem(random, paths) : "notes.md";
       const lowercaseSample = sample.toLowerCase();
+      const name = legacyBasenameOf(lowercaseSample);
       const queries = [
+        `${name.slice(0, 2)}${name.slice(3, 4)}${name.slice(2, 3)}${name.slice(4, 7)}`,
+        `q${name.slice(1, 7)} note`,
         "",
         randomItem(random, ["note", "REPORT", "beta", "x_r", "a p"]),
         lowercaseSample.slice(0, Math.min(5, lowercaseSample.length)),

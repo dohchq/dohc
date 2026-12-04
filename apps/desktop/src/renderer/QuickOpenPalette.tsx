@@ -18,6 +18,7 @@ export function QuickOpenPalette(props: {
   files: readonly QuickOpenFile[];
   recent: readonly string[];
   pinned: readonly string[];
+  preparing?: boolean;
   onOpenPath: (path: string) => void;
   onClose: () => void;
 }) {
@@ -76,6 +77,7 @@ export function QuickOpenPalette(props: {
       commands={commands}
       rank={rank}
       emptyText={quickOpenEmptyText}
+      pending={props.preparing ? "Loading files…" : undefined}
       acceptLabel="Open"
       onClose={props.onClose}
     />
@@ -83,5 +85,5 @@ export function QuickOpenPalette(props: {
 }
 
 function quickOpenEmptyText(query: string): string {
-  return query ? `No files match "${query}". Try a shorter search.` : "No files yet.";
+  return query.trim() ? `No files match "${query}". Try a shorter search.` : "No files yet.";
 }

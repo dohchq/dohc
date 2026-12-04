@@ -63,6 +63,7 @@ import {
   type FloatingMenuPlacement,
 } from "./floatingMenuPosition";
 import { MERMAID_STARTER_SNIPPET } from "./mermaidRender";
+import { queryMatcher } from "../workbench/quick-open-rank";
 
 export type SlashCommandId =
   | "wikilink"
@@ -299,25 +300,30 @@ export function dismissSlashCommand(view: EditorView): void {
   );
 }
 
-function slashCommandScore(command: SlashCommandItem, normalized: string): number {
+function slashCommandScore(
+  command: SlashCommandItem,
+  normalized: string,
+  match: (text: string) => number | null,
+): number {
   const label = command.label.toLowerCase();
   if (label === normalized || command.aliases.some((alias) => alias === normalized)) return 0;
   if (label.startsWith(normalized)) return 1;
   if (command.aliases.some((alias) => alias.startsWith(normalized))) return 2;
   if (label.includes(normalized)) return 3;
   if (command.aliases.some((alias) => alias.includes(normalized))) return 4;
-  return -1;
+  return 5 + Math.min(...[label, ...command.aliases].map((text) => match(text) ?? Infinity));
 }
 
 export function filterSlashCommands(query: string): SlashCommandItem[] {
   const normalized = query.trim().toLowerCase();
   if (!normalized) return SLASH_COMMANDS;
+  const match = queryMatcher(normalized, { scattered: false });
   return SLASH_COMMANDS.map((command, index) => ({
     command,
     index,
-    score: slashCommandScore(command, normalized),
+    score: slashCommandScore(command, normalized, match),
   }))
-    .filter((entry) => entry.score >= 0)
+    .filter((entry) => Number.isFinite(entry.score))
     .sort((left, right) => left.score - right.score || left.index - right.index)
     .map((entry) => entry.command);
 }
