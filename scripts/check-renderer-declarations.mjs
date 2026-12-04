@@ -73,7 +73,8 @@ function readModule(path, source) {
       else unnamed = true;
     } else if (
       node.type === "TSSatisfiesExpression" &&
-      node.typeAnnotation.typeName?.name === "OperationFamily"
+      (node.typeAnnotation.typeName?.name === "OperationFamily" ||
+        node.typeAnnotation.typeName?.name === "WriteFamily")
     ) {
       declares = true;
     }

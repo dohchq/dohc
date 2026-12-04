@@ -540,3 +540,50 @@ test("backdrop comparisons do not count as assignments", () => {
   ])
     assert.deepEqual(scanSource(path, source), [], source);
 });
+
+test("sparkles, heavy weights, skeletons, bounce/inline animations, bare focus-visible, and Are you sure fail", () => {
+  const rules = (source, file = path) => scanSource(file, source).map((finding) => finding.rule);
+  assert.deepEqual(rules('import { Sparkles, X } from "lucide-react";'), ["sparkles-icon"]);
+  assert.deepEqual(rules('import { Sparkle } from "lucide-react";'), ["sparkles-icon"]);
+  assert.deepEqual(rules('import { Bot, X } from "lucide-react";'), []);
+  assert.deepEqual(rules('const c = "font-bold font-extrabold font-black";'), [
+    "font-weight",
+    "font-weight",
+    "font-weight",
+  ]);
+  assert.deepEqual(rules('const c = "font-semibold font-medium";'), []);
+  assert.deepEqual(rules('const c = "bg-skeleton dohc-skeleton";'), ["skeleton", "skeleton"]);
+  assert.deepEqual(rules('const c = "animate-bounce";'), ["inline-animation"]);
+  assert.deepEqual(rules('const s = { animation: "spin 1s linear", animationName: "fade" };'), [
+    "inline-animation",
+    "inline-animation",
+  ]);
+  assert.deepEqual(
+    rules('const c = "focus-visible:ring-2 focus-visible:bg-hover focus-visible:outline-2";'),
+    ["bare-focus-visible", "bare-focus-visible", "bare-focus-visible"],
+  );
+  assert.deepEqual(
+    rules(
+      'const c = "focus-visible:outline-none focus-visible:-outline-offset-2 keyboard:focus-visible:bg-hover";',
+    ),
+    [],
+  );
+  assert.deepEqual(
+    rules(
+      'export const FOCUS_RING = "focus-visible:outline-2 focus-visible:outline-focus";',
+      `${renderer}ui/ConfirmDialog.tsx`,
+    ),
+    [],
+  );
+  assert.deepEqual(rules('const title = "Are you sure?";'), ["are-you-sure"]);
+  assert.deepEqual(rules("<p>Are you sure?</p>"), ["are-you-sure"]);
+  assert.deepEqual(rules('<ConfirmDialog confirmLabel="Confirm" />'), ["generic-button-label"]);
+  assert.deepEqual(rules("<><DangerButton>Yes</DangerButton><Button>OK</Button></>"), [
+    "generic-button-label",
+    "generic-button-label",
+  ]);
+  assert.deepEqual(
+    rules('<><ConfirmDialog confirmLabel="Delete page" /><option value="true">Yes</option></>'),
+    [],
+  );
+});

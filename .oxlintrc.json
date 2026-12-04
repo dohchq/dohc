@@ -7,6 +7,7 @@
   "rules": {
     // An async callback may go where a void one is expected: tests and callers await what a handler returns.
     "typescript/no-misused-promises": ["error", { "checksVoidReturn": false }],
+    "typescript/no-explicit-any": "error",
     "typescript/switch-exhaustiveness-check": ["error", { "considerDefaultExhaustiveForUnions": true }],
     // Sites, apps, and HTML previews run sandboxed. A frame without a sandbox needs a stated reason.
     "react/iframe-missing-sandbox": "error",
@@ -56,10 +57,12 @@
         "**/*.{test,spec,test-d,fixture,playwright}.{ts,tsx,mts,mjs,js}",
         "**/*.{integration,integration-helper,test-helper}.{ts,tsx,mjs}",
         "**/*.integration.fixture.ts",
+        "crates/*/tests/**",
         "**/e2e/**",
         "**/testing/**"
       ],
       "rules": {
+        "typescript/no-explicit-any": "off",
         "typescript/no-floating-promises": "off",
         "typescript/no-misused-promises": "off",
         "typescript/await-thenable": "off",
@@ -77,6 +80,11 @@
       // An example's backend source is hashed into its pinned revision, so its text stays as published.
       "files": ["examples/**/backend.ts"],
       "rules": { "eslint/no-unused-vars": "off" }
+    },
+    {
+      // Example apps stay standalone samples outside core type-strictness enforcement.
+      "files": ["examples/**/*.{ts,tsx}"],
+      "rules": { "typescript/no-explicit-any": "off" }
     },
     {
       // This function's source text runs inside the QuickJS sandbox, where it compiles the automation's own source.

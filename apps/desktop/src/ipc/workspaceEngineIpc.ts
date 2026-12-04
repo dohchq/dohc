@@ -117,6 +117,7 @@ export function createWorkspaceEngineIpc<
     assertCurrent(): void;
   },
 >(dependencies: {
+  // oxlint-disable-next-line typescript/no-explicit-any -- IPC registration accepts handlers typed with narrower payloads
   registerHandler(channel: string, handler: (event: Event, payload: any) => unknown): void;
   assertTrustedSender(event: Event): void;
   withRendererWorkspaceOperation<Result>(
