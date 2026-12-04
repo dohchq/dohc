@@ -52,5 +52,5 @@ const styles = StyleSheet.create({
     justifyContent: "center",
     paddingHorizontal: 16,
   },
-  label: { fontSize: 17, fontWeight: "600" },
+  label: { flexShrink: 1, fontSize: 17, fontWeight: "600", textAlign: "center" },
 });

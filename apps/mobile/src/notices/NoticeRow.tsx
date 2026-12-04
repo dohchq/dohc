@@ -224,7 +224,7 @@ export const NoticeRow = memo(function NoticeRow({
       rightThreshold={SWIPE_ARMS_AT}
       overshootLeft={false}
       overshootRight={false}
-      animationOptions={{ overshootClamping: true }}
+      animationOptions={SWIPE_SPRING}
       onSwipeableOpen={
         swipeOpen
           ? undefined
@@ -258,6 +258,8 @@ export const NoticeRow = memo(function NoticeRow({
     </ReanimatedSwipeable>
   );
 });
+
+const SWIPE_SPRING = { overshootClamping: true };
 
 const styles = StyleSheet.create({
   // The mark sits on the 16pt inset like the title above it; the unread dot is centred in that gutter, as in Mail.

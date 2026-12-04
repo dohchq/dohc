@@ -7,11 +7,11 @@ vi.mock("../haptics", () => ({ haptics: {} }));
 const { swipeArmed } = await import("./swipeBeat");
 
 function beats(path: number[]) {
-  let armed = false;
+  let armed: -1 | 0 | 1 = 0;
   let count = 0;
   for (const x of path) {
     const next = swipeArmed(armed, x);
-    if (next && !armed) count += 1;
+    if (next !== 0 && next !== armed) count += 1;
     armed = next;
   }
   return count;
@@ -34,6 +34,11 @@ describe("swipeArmed", () => {
   it("beats again only after the row is back at rest", () => {
     expect(beats([0, -70, -0.5, -70])).toBe(2);
     expect(beats([0, -70, -2, -70])).toBe(1);
+  });
+
+  it("beats again when a sweep arms the other side without stopping at rest", () => {
+    expect(beats([0, 70, 30, -5, -70])).toBe(2);
+    expect(beats([0, 70, 30, -5, -30, 0])).toBe(1);
   });
 
   it("beats once for a flick whose opening spring crosses the threshold", () => {

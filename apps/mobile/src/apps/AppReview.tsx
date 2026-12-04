@@ -476,7 +476,9 @@ function Review({
 function CheckingLine() {
   const theme = useTheme();
   return useHeld() ? (
-    <Text style={[styles.note, { color: theme.muted }]}>{appWords.checkingForChanges}</Text>
+    <Text style={[styles.note, { color: theme.muted }]} accessibilityLiveRegion="polite">
+      {appWords.checkingForChanges}
+    </Text>
   ) : null;
 }
 
