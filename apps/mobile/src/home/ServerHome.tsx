@@ -178,7 +178,7 @@ export function ServerHome() {
         setUploadFailure((prev) => ({
           instance: data.instance,
           problem: "refused",
-          body: fileWriteRefusalText(result.refusal, result.reason),
+          body: fileWriteRefusalText(result.refusal),
           failures: (prev.instance === data.instance ? prev.failures : 0) + 1,
         }));
       }

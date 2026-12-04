@@ -18,7 +18,7 @@ import { rowToLogRow } from "./rows";
 import type { SqliteDb, SyncRelayLogRow } from "./types";
 import { getWorkspaceMembership, workspaceRoleOf } from "./workspaceMembers";
 
-// Deleted chat messages (docs/engineering/plans/workspace-members.md, "Moderation").
+// Deleted chat messages (moderation).
 //
 // The relay is the only writer. A delete rewrites every append row of the
 // message, at every origin, into a `chat.message.tombstone` at the same

@@ -4,7 +4,7 @@ status: accepted
 
 # The server keeps a folder's access rule, and a marker follows the folder
 
-This records a design from [the workspace members plan](../plans/workspace-members.md).
+This records a design from the workspace members feature.
 
 An access rule decides which members reach a folder or a Group. The relay keeps every folder rule, as it keeps Group rules. The owner and admins change a rule in Members settings, the CLI, or MCP, and all three call one relay operation. Each rule has an id the relay mints and a revision. A change names the revision it was made from, and the relay refuses a stale one, so two admins cannot silently undo each other's entries. A rule names people by account email, and only a verified email matches a person.
 

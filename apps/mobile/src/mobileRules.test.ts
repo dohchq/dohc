@@ -101,4 +101,19 @@ describe("mobile architectural invariants", () => {
     }
     expect(offenders).toEqual([]);
   });
+
+  it("never calls untitled single-argument Alert.alert(message)", () => {
+    const offenders: string[] = [];
+    for (const file of allSources()) {
+      const rel = slashed(relative(ROOT, file));
+      const source = readFileSync(file, "utf8");
+      for (const match of source.matchAll(/\bAlert\.alert\s*\(([^()]*)\)/g)) {
+        if (!match[1].includes(",")) {
+          const line = source.slice(0, match.index).split("\n").length;
+          offenders.push(`${rel}:${line}`);
+        }
+      }
+    }
+    expect(offenders).toEqual([]);
+  });
 });

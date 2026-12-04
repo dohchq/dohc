@@ -109,4 +109,25 @@ describe("request generations", () => {
     expect(requests.isLatest(first)).toBe(false);
     expect(requests.isLatest(second)).toBe(true);
   });
+
+  it("aborts superseded requests and honours parent abort and explicit abort", () => {
+    const parent = new AbortController();
+    const requests = requestGenerations(parent.signal);
+    const first = requests.nextAbortable();
+    expect(first.signal.aborted).toBe(false);
+    const second = requests.nextAbortable();
+    expect(first.signal.aborted).toBe(true);
+    expect(requests.isLatest(first.id)).toBe(false);
+    expect(second.signal.aborted).toBe(false);
+    expect(requests.isLatest(second.id)).toBe(true);
+
+    requests.abort();
+    expect(second.signal.aborted).toBe(true);
+    expect(requests.isLatest(second.id)).toBe(false);
+
+    const third = requests.nextAbortable();
+    expect(third.signal.aborted).toBe(false);
+    parent.abort();
+    expect(third.signal.aborted).toBe(true);
+  });
 });

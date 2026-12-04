@@ -343,10 +343,48 @@ export function createServerClient(options: {
 }
 
 /** Requests whose results replace each other: each takes the next number, and only the latest may land. */
-export function requestGenerations(): { next(): number; isLatest(request: number): boolean } {
+export function requestGenerations(parent?: AbortSignal): {
+  next(): number;
+  nextAbortable(): { readonly id: number; readonly signal: AbortSignal };
+  isLatest(request: number): boolean;
+  abort(): void;
+} {
   let latest = 0;
+  let active: AbortController | null = null;
+  let detachParent: (() => void) | null = null;
+
+  function abortActive() {
+    detachParent?.();
+    detachParent = null;
+    active?.abort();
+    active = null;
+  }
+
   return {
-    next: () => ++latest,
+    next() {
+      abortActive();
+      return ++latest;
+    },
+    nextAbortable() {
+      abortActive();
+      const id = ++latest;
+      const controller = new AbortController();
+      active = controller;
+      if (parent) {
+        if (parent.aborted) {
+          controller.abort();
+        } else {
+          const onParentAbort = () => controller.abort();
+          parent.addEventListener("abort", onParentAbort, { once: true });
+          detachParent = () => parent.removeEventListener("abort", onParentAbort);
+        }
+      }
+      return { id, signal: controller.signal };
+    },
     isLatest: (request) => request === latest,
+    abort() {
+      latest += 1;
+      abortActive();
+    },
   };
 }
