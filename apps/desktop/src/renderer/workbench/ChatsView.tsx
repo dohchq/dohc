@@ -2365,8 +2365,6 @@ export function ChatsView(props: {
     setNewThreadBody("");
     setNewThreadPoll(null);
   }, [nav, newThreadBody, newThreadPoll, pending]);
-  // A new post opens once it saves, while its Group still shows with nothing
-  // newer drafted.
   usePendingSaved((saved) => {
     const thread = nav.level === "thread" ? nav.thread.id : null;
     if (saved.conversation === `thread:${thread}`) {

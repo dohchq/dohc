@@ -382,9 +382,9 @@ export function createOwnerDatasetCopyRegistry(options: {
         throw Error("Your server session is changing. Try again.");
       return !stopped && ownerKey === null && account === ownerTag(key) ? accountOrigin : null;
     },
+    sessionChanging: () => changing > 0,
     // A session change started. Call what it returns once that change ends,
     // whether it worked or not. Another change ending first lifts nothing.
-    sessionChanging: () => changing > 0,
     sessionChange(): () => void {
       changing++;
       let ended = false;
