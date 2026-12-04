@@ -1,3 +1,4 @@
+import { appTitleFromRoot } from "./appSource";
 import { stripWindowsAliasSuffix } from "./paths";
 import { isRecord } from "./records";
 import { fileVersionError, fileVersionReason } from "@dohc/workspace-contracts/file-version";
@@ -707,22 +708,6 @@ export function frameworkConfigName(names: ReadonlySet<string>): string | undefi
   return [...names].find(isFrameworkConfig);
 }
 
-function titleFromRoot(root: string): string {
-  const basename = root === "" ? "workspace site" : (root.split("/").at(-1) ?? root);
-  return basename
-    .replace(/^@/, "")
-    .replace(/[-_.]+/g, " ")
-    .replace(/\s+/g, " ")
-    .trim()
-    .replace(/\b\w/g, (char) => char.toUpperCase());
-}
-
-function packageTitle(pkg: PackageJson | undefined): string | undefined {
-  if (typeof pkg?.name !== "string" || pkg.name.trim() === "") return undefined;
-  const name = pkg.name.includes("/") ? (pkg.name.split("/").at(-1) ?? pkg.name) : pkg.name;
-  return titleFromRoot(name);
-}
-
 function siteKind(candidate: Candidate): SiteKind {
   if (candidate.hasDohcConfig || candidate.hasPublishManifest || candidate.hasFrameworkConfig)
     return "configured";
@@ -782,13 +767,8 @@ function finalizeSite(candidate: Candidate): WorkspaceSite {
 
   const configPath = candidate.dohcConfigPath ?? candidate.frameworkConfigPath;
   const entry = config?.preview?.entry ?? candidate.entry;
-  // config?.title is already bounded at config parse time (its own
-  // title-too-long diagnostic there), but a package.json name or a folder
-  // name can still be arbitrarily long and neither goes through that parse
-  // path — bound the title this site actually carries, whichever source won.
   const diagnostics = [...candidate.diagnostics];
-  const rawTitle =
-    config?.title ?? packageTitle(candidate.packageJson) ?? titleFromRoot(candidate.root);
+  const rawTitle = config?.title ?? appTitleFromRoot(candidate.root);
   const title =
     rawTitle.length > SITE_TITLE_MAX_LENGTH
       ? (() => {

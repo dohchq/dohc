@@ -31,9 +31,10 @@ import {
   useNotVersionedMark,
 } from "./notVersionedMarks";
 import { basenameOf, dirnameOf } from "../path";
-import { writeAppIcon } from "../appIcon";
+import { writeAppConfig } from "../appConfig";
 import { IconPicker } from "../IconPicker";
 import {
+  AppWindow,
   ChevronsUp,
   ChevronRight,
   FilePlus2,
@@ -276,9 +277,12 @@ export interface ExplorerProps {
   onNewCollection: (targetDir: string) => void;
 }
 
+const APP_NAME_MAX_LENGTH = 200;
+
 type EditingState =
   | { mode: "create"; parentPath: string }
-  | { mode: "rename"; path: string; isFolder: boolean };
+  | { mode: "rename"; path: string; isFolder: boolean }
+  | { mode: "app-name"; path: string };
 
 export type VisibleRow = FlatRow & {
   kind: WorkspaceFileEntry["kind"] | null;
@@ -1237,16 +1241,39 @@ export const Explorer = memo(function Explorer(props: ExplorerProps) {
   }, [activeTab, focusedPath, isFolderPath, selection]);
 
   const changes = props.changes !== false;
+  const appsState = props.apps?.state;
   const beginRename = useCallback(
     (path: string, isFolder: boolean) => {
       if (!changes) return;
-      setEditValue(basenameOf(path));
+      const appName =
+        home && isFolder && appsState?.status === "ready"
+          ? appsState.apps.find((app) => app.root === path)?.title
+          : undefined;
+      setEditValue(appName ?? basenameOf(path));
       setEditError(null);
       editDone.current = false;
       setEditPending(false);
-      setEditing({ mode: "rename", path, isFolder });
+      setEditing(
+        appName === undefined ? { mode: "rename", path, isFolder } : { mode: "app-name", path },
+      );
     },
-    [changes],
+    [appsState, changes, home],
+  );
+  const saveAppName = useCallback(
+    (root: string, name: string) => {
+      const save = () =>
+        writeAppConfig({
+          workspaceId,
+          root,
+          key: "title",
+          value: name,
+          listed: fileByPathRef.current.has(root === "." ? "dohc.json" : `${root}/dohc.json`),
+        }).catch((cause: unknown) =>
+          onError(ipcErrorMessage(cause, "dohc could not rename the app."), cause, save),
+        );
+      void save();
+    },
+    [onError, workspaceId],
   );
 
   useEffect(() => {
@@ -2002,10 +2029,11 @@ export const Explorer = memo(function Explorer(props: ExplorerProps) {
     (root: string, icon: string | undefined) => {
       setIconPicker(null);
       const save = () =>
-        writeAppIcon({
+        writeAppConfig({
           workspaceId,
           root,
-          icon,
+          key: "icon",
+          value: icon,
           listed: fileByPathRef.current.has(root === "." ? "dohc.json" : `${root}/dohc.json`),
         }).catch((cause: unknown) =>
           onError(ipcErrorMessage(cause, "dohc could not save the icon."), cause, save),
@@ -2602,6 +2630,8 @@ export const Explorer = memo(function Explorer(props: ExplorerProps) {
             size={GLYPH_SIZE}
             className={glyphTone(false)}
           />
+        ) : editing?.mode === "app-name" ? (
+          <AppWindow size={GLYPH_SIZE} aria-hidden className={`shrink-0 ${glyphTone(false)}`} />
         ) : folderEditExpanded ? (
           <FolderOpen size={GLYPH_SIZE} aria-hidden className={`shrink-0 ${glyphTone(false)}`} />
         ) : (
@@ -2612,8 +2642,9 @@ export const Explorer = memo(function Explorer(props: ExplorerProps) {
           ref={editInputRef}
           type="text"
           data-testid="tree-edit-input"
-          aria-label={editing?.mode === "rename" ? "New name" : "New folder name"}
+          aria-label={editing?.mode === "create" ? "New folder name" : "New name"}
           value={editValue}
+          maxLength={editing?.mode === "app-name" ? APP_NAME_MAX_LENGTH : undefined}
           aria-invalid={editError ? true : undefined}
           aria-describedby={editError ? "tree-name-error" : undefined}
           readOnly={editPending}
@@ -2658,6 +2689,16 @@ export const Explorer = memo(function Explorer(props: ExplorerProps) {
 
   function finishEdit(commit: boolean, returnFocus = false): void {
     if (editDone.current || !editing) return;
+    if (editing.mode === "app-name") {
+      editDone.current = true;
+      renameFocus.current = returnFocus ? { from: editing.path, to: editing.path } : null;
+      setEditing(null);
+      const name = editValue.trim();
+      const current = appsState?.status === "ready" ? appsState.apps : [];
+      if (commit && name && current.find((app) => app.root === editing.path)?.title !== name)
+        saveAppName(editing.path, name);
+      return;
+    }
     if (commit && editValue.trim()) {
       const platform = window.dohcDesktop?.platform ?? "";
       const typed = resolveTypedPath(
@@ -3037,7 +3078,7 @@ export const Explorer = memo(function Explorer(props: ExplorerProps) {
             onShowsActive={setHomeShowsActive}
             scrollerRef={fileTreeRef}
             aboveLayout={openEditorsLayout}
-            editingPath={editing?.mode === "rename" ? editing.path : null}
+            editingPath={editing && editing.mode !== "create" ? editing.path : null}
             renderEditRow={editRow}
             selection={selection}
             onSelect={setSelection}

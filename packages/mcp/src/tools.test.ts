@@ -1321,6 +1321,7 @@ describe("mcp tools operate on allowed paths", () => {
         ok: true,
         appRoot: "finance/ledger",
         files: [
+          "finance/ledger/dohc.json",
           "finance/ledger/app.publish.json",
           "finance/ledger/src/App.tsx",
           "finance/ledger/src/styles.css",
@@ -1402,7 +1403,11 @@ describe("mcp tools operate on allowed paths", () => {
         const result = await createApp(ctx, { appRoot: "finance/my_ledger", title });
         expect(result).toMatchObject({ ok: true });
         const app = await readFile(join(ctx.root, "finance/my_ledger/src/App.tsx"), "utf8");
-        expect(app).toContain(`<h1>{${JSON.stringify(title?.trim() || "My Ledger")}}</h1>`);
+        expect(app).toContain(`<h1>{${JSON.stringify(title?.trim() || "my_ledger")}}</h1>`);
+        // A given title is the name the Apps list shows; without one, the folder's name is.
+        await expect(testApp(ctx, { appRoot: "finance/my_ledger" })).resolves.toMatchObject({
+          app: { title: title?.trim() || "my_ledger" },
+        });
       });
     },
   );
