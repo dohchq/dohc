@@ -78,6 +78,7 @@ vi.mock("./DesktopWorkspaceShell", async () => {
       onSwitchWorkspace: (workspace: Workspace, open?: NoticeTarget) => void;
       openOnReady?: NoticeTarget;
       oldWindow?: { openElsewhere: boolean } | null;
+      userSettings: { settings: typeof DEFAULT_USER_SETTINGS } | null;
     }) => {
       shellRenders.count += 1;
       shellReactions.current = useReactions();
@@ -93,6 +94,7 @@ vi.mock("./DesktopWorkspaceShell", async () => {
           <span data-testid="workspace-count">{props.workspaces.length}</span>
           <span data-testid="open-on-ready">{JSON.stringify(props.openOnReady ?? null)}</span>
           <span data-testid="old-window">{JSON.stringify(props.oldWindow ?? null)}</span>
+          <span data-testid="shell-zoom">{props.userSettings?.settings.appearance.zoomLevel}</span>
           {props.workspaces.map((next) => (
             <span key={next.workspaceId}>
               <button type="button" onClick={() => props.onSwitchWorkspace(next)}>
@@ -843,6 +845,38 @@ describe("a settings file save", () => {
 
     await save({ ...onDisk.settings, profile: { preferredName: "Ada" } });
     expect(shellRenders.count).toBeGreaterThan(settled);
+  });
+
+  it("gives the shell a zoom level that changed alone", async () => {
+    type Read = { settings: typeof DEFAULT_USER_SETTINGS; source: "stored" };
+    let onDisk: Read = { settings: DEFAULT_USER_SETTINGS, source: "stored" };
+    let settingsChanged: ((result: Read) => void) | null = null;
+    vi.stubGlobal("dohcDesktop", {
+      ...windowBridge(),
+      getWorkspaceRegistry: vi.fn(async () => ({ workspaces: [workspace("a")] })),
+      cloudStatus: vi.fn(async () => ({ connected: false })),
+      onCloudSessionChanged: vi.fn(() => () => undefined),
+      getUserSettings: vi.fn(async () => onDisk),
+      onAgentColorChanged: vi.fn(() => () => undefined),
+      onUserSettingsChanged: vi.fn((callback: typeof settingsChanged) => {
+        settingsChanged = callback;
+        return () => undefined;
+      }),
+      onWorkspaceActivity: vi.fn(() => () => undefined),
+      onWorkspaceActivated: vi.fn(() => () => undefined),
+      takeConnectServerRequest: vi.fn(async () => null),
+      onConnectServerRequest: vi.fn(() => () => undefined),
+      onShareHandoffStatus: vi.fn(() => () => undefined),
+      getShareHandoffStatus: vi.fn(async () => ({ status: "idle" as const })),
+      dismissShareHandoff: vi.fn(async () => undefined),
+    });
+    render(<DesktopRoot />);
+    await waitFor(() => expect(screen.getByTestId("shell-zoom").textContent).toBe("0"));
+
+    const appearance = { ...DEFAULT_USER_SETTINGS.appearance, zoomLevel: 5 };
+    onDisk = { settings: { ...DEFAULT_USER_SETTINGS, appearance }, source: "stored" };
+    await act(async () => settingsChanged?.(onDisk));
+    expect(screen.getByTestId("shell-zoom").textContent).toBe("5");
   });
 });
 

@@ -14,11 +14,12 @@ import type {
 } from "../ipc/bridgeContract";
 import { DEFAULT_USER_SETTINGS } from "../settings/userSettings";
 import type { Workspace } from "./DesktopWorkspaceShell";
-import { deferred } from "../testing/deferred";
+import { type Deferred, deferred } from "../testing/deferred";
 import { reportsNoticeText } from "./shell/useReportsNotice";
 import { useInstallationNotices } from "./shell/installationNotices";
 import type { ConnectionErrorReport } from "./shell/connectionNotices";
 import { WorkspaceManager } from "./WorkspaceManager";
+import { REVEAL_MS, STALL_MS } from "./ui/useShownAfter";
 
 let menuListener: ((command: MenuCommand) => void) | null = null;
 
@@ -129,6 +130,7 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  vi.useRealTimers();
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
   vi.clearAllMocks();
@@ -686,6 +688,54 @@ describe("workspace manager with registered workspaces", () => {
 
     await user.click(screen.getByTestId("workspace-shell-error-retry"));
     await waitFor(() => expect(onOpen).toHaveBeenCalledTimes(2));
+  });
+
+  it("says Opening… on each row whose open is slow, until that row's opens answer", async () => {
+    const opens: Deferred[] = [];
+    render(
+      <WorkspaceManager
+        workspaces={KNOWN}
+        current={null}
+        onForgot={async () => KNOWN}
+        onOpenWorkspace={() => opens[opens.push(deferred()) - 1]!.promise}
+      />,
+    );
+    const teamButton = await screen.findByTitle("/home/sam/dohc/team");
+    const personalButton = screen.getByTitle("/home/sam/dohc/personal");
+    const team = teamButton.closest("li")!;
+    const personal = personalButton.closest("li")!;
+    let now = 0;
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    vi.spyOn(performance, "now").mockImplementation(() => now);
+    const pass = (ms: number) =>
+      act(() => {
+        now += ms;
+        vi.advanceTimersByTime(ms);
+      });
+    fireEvent.click(teamButton);
+    fireEvent.click(personalButton);
+    fireEvent.click(personalButton);
+    pass(REVEAL_MS - 1);
+    expect(within(team).queryByRole("status")).toBeNull();
+    expect(team.textContent).toContain("/home/sam/dohc");
+    pass(1);
+    expect(within(team).getByRole("status").textContent).toBe("Opening…");
+    expect(teamButton.contains(within(team).getByRole("status"))).toBe(false);
+    expect(team.textContent).not.toContain("/home/sam/dohc");
+    expect(within(personal).getByRole("status").textContent).toBe("Opening…");
+    pass(STALL_MS);
+    expect(within(team).getByRole("status").textContent).toContain(
+      "Its window has not finished loading.",
+    );
+
+    await act(async () => opens[0]!.reject(new Error("That folder is gone.")));
+    await act(async () => opens[1]!.reject(new Error("That folder is gone.")));
+    expect(within(team).queryByRole("status")).toBeNull();
+    expect(team.textContent).toContain("/home/sam/dohc");
+    expect(within(personal).getByRole("status")).toBeTruthy();
+    expect(screen.getByTestId("workspace-shell-error").textContent).toContain(
+      "That folder is gone.",
+    );
   });
 
   it("lets the first of two removal requests in one turn ask, and keeps the second's failure", async () => {
