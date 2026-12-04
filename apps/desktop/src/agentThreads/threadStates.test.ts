@@ -70,7 +70,7 @@ function setup(over: Partial<ThreadStatesDependencies> = {}, start: ForwardRow[]
     sent.push(input);
     return { runId: "run-remind" };
   });
-  const read = vi.fn(async (_threadId: string) => state);
+  const read = vi.fn(async (_threadId: string, _signal: AbortSignal) => state);
   // What the tool says of a run asked for by its id.
   // Unless a test says otherwise: as the thread lists it, or over when it does not.
   const ofRun = new Map<string, T3CodeRun["state"]>();
@@ -1009,28 +1009,37 @@ describe("what an agent thread is doing with a forwarded message", () => {
     });
     await vi.advanceTimersByTimeAsync(9_999);
     expect(done).toBe(false);
+    const signal = read.mock.calls[0]![1];
+    expect(signal.aborted).toBe(false);
     await vi.advanceTimersByTimeAsync(1);
     expect(done).toBe(true);
     expect(read).toHaveBeenCalledTimes(1);
     expect(errors.at(-1)).toMatchObject({ problem: "not-running" });
+    expect(signal.reason).toBe(errors.at(-1));
     states.stop();
   });
 
   it("gives up on a run's own status read after ten seconds", async () => {
     vi.useFakeTimers();
+    const signals: AbortSignal[] = [];
     const { states, errors } = setup({
       tool: {
         thread: async () => thread([]),
         forward: async () => ({ runId: "run-remind" }),
-        run: () => new Promise<T3CodeRun["state"]>(() => {}),
+        run: (_threadId, _runId, signal) => {
+          signals.push(signal);
+          return new Promise<T3CodeRun["state"]>(() => {});
+        },
       },
     });
     await states.forwarded(forwarded());
 
     await vi.advanceTimersByTimeAsync(9_999);
     expect(errors).toEqual([]);
+    expect(signals.map((signal) => signal.aborted)).toEqual([false]);
     await vi.advanceTimersByTimeAsync(1);
     expect(errors).toEqual([expect.objectContaining({ problem: "not-running" })]);
+    expect(signals[0]!.reason).toBe(errors[0]);
     states.stop();
   });
 

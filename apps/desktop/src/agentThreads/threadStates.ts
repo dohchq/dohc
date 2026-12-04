@@ -50,9 +50,9 @@ export interface AgentThreadLine {
 export interface ThreadStatesDependencies {
   ledger: ForwardLedger;
   tool: {
-    thread(threadId: string): Promise<T3CodeThreadState>;
+    thread(threadId: string, signal: AbortSignal): Promise<T3CodeThreadState>;
     /** Where one run stands, asked by its id. The tool lists only a thread's newest runs. */
-    run(threadId: string, runId: string): Promise<T3CodeRun["state"]>;
+    run(threadId: string, runId: string, signal: AbortSignal): Promise<T3CodeRun["state"]>;
     forward(input: {
       threadId: string;
       message: string;
@@ -83,22 +83,21 @@ const STATUS_READ_MS = 10_000;
 const FAILED_LOOKS_BEFORE_UNCHECKED = 2;
 const PAGE = 200;
 
-function bounded<T>(read: Promise<T>): Promise<T> {
+function bounded<T>(read: (signal: AbortSignal) => Promise<T>): Promise<T> {
+  const stop = new AbortController();
   let timer: ReturnType<typeof setTimeout> | undefined;
   const late = new Promise<never>((_, reject) => {
-    timer = setTimeout(
-      () =>
-        reject(
-          new T3CodeError(
-            "not-running",
-            `T3 Code did not answer within ${STATUS_READ_MS / 1_000} seconds.`,
-          ),
-        ),
-      STATUS_READ_MS,
-    );
+    timer = setTimeout(() => {
+      const error = new T3CodeError(
+        "not-running",
+        `T3 Code did not answer within ${STATUS_READ_MS / 1_000} seconds.`,
+      );
+      reject(error);
+      stop.abort(error);
+    }, STATUS_READ_MS);
     timer.unref?.();
   });
-  return Promise.race([read, late]).finally(() => clearTimeout(timer));
+  return Promise.race([read(stop.signal), late]).finally(() => clearTimeout(timer));
 }
 
 const keyOf = (row: Pick<ForwardRow, "workspaceId" | "agentId" | "chatThreadId">) =>
@@ -159,8 +158,8 @@ export function createThreadStates(dependencies: ThreadStatesDependencies) {
     return true;
   };
 
-  const ask = <T>(reading: Promise<T>): Promise<Answer<T>> =>
-    bounded(reading.then((value) => ({ value, atMs: nowMs() })));
+  const ask = <T>(reading: (signal: AbortSignal) => Promise<T>): Promise<Answer<T>> =>
+    bounded((signal) => reading(signal).then((value) => ({ value, atMs: nowMs() })));
 
   async function status<T>(row: ForwardRow, asking: Promise<Answer<T>>): Promise<T> {
     const key = keyOf(row);
@@ -235,7 +234,10 @@ export function createThreadStates(dependencies: ThreadStatesDependencies) {
     // list shows as over may go on in another run after the tool restarted,
     // which only the answer for the run itself tells.
     return {
-      phase: await status(row, ask(dependencies.tool.run(row.toolThreadId, runId))),
+      phase: await status(
+        row,
+        ask((signal) => dependencies.tool.run(row.toolThreadId, runId, signal)),
+      ),
       run,
     };
   }
@@ -369,7 +371,7 @@ export function createThreadStates(dependencies: ThreadStatesDependencies) {
         } else if (!settled && isCurrent(first)) {
           let thread = threads.get(first.toolThreadId);
           if (!thread) {
-            thread = ask(dependencies.tool.thread(first.toolThreadId));
+            thread = ask((signal) => dependencies.tool.thread(first.toolThreadId, signal));
             thread.catch(() => undefined);
             threads.set(first.toolThreadId, thread);
           }
