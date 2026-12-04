@@ -5,7 +5,6 @@ import { getDefaults, Lexer, Tokenizer } from "marked";
 import pipelineFixtureJson from "../../../crates/dohc-engine-domain/tests/fixtures/collection-field-pipeline.json";
 import frontmatterFixtureJson from "../../../crates/dohc-engine-domain/tests/fixtures/collection-frontmatter.json";
 import rawHtml from "./fixtures/raw-html.json";
-import { prosemirrorJSONToYXmlFragment, yXmlFragmentToProseMirrorRootNode } from "y-prosemirror";
 import * as Y from "yjs";
 import {
   emptyLinkRanges,
@@ -19,7 +18,8 @@ import {
   plainTextToYDoc,
   serializeRichdocBody,
 } from "./import-export.js";
-import { getDohcYDocBodyFragment } from "./body-fragment.js";
+import { writeNewBody } from "./bodySequenceWriter.js";
+import { placedBoundaries, readBodySequence } from "./bodySequenceYjs.js";
 import {
   FRONTMATTER_EDIT_REFUSED_MESSAGE,
   frontmatterEditsRefused,
@@ -75,7 +75,7 @@ it("scans a linear amount of text when rejecting block tokenizers for paragraphs
   const measure = (paragraphs: number) =>
     textWork(() => {
       const doc = markdownToYDoc(Array(paragraphs).fill("Ordinary paragraph.").join("\n\n"));
-      expect(getDohcYDocBodyFragment(doc).length).toBe(paragraphs);
+      expect(readBodySequence(getDohcProseMirrorSchema(), doc).childCount).toBe(paragraphs);
       doc.destroy();
     }).split;
   const small = measure(64);
@@ -222,10 +222,10 @@ function utf8Hex(value: string): string {
 
 function yDocFromBody(content: JSONContent[]): Y.Doc {
   const doc = new Y.Doc();
-  prosemirrorJSONToYXmlFragment(
-    getDohcProseMirrorSchema(),
-    { type: "doc", content },
-    getDohcYDocBodyFragment(doc),
+  const schema = getDohcProseMirrorSchema();
+  doc.getMap("meta").set("schemaVersion", 2);
+  writeNewBody(schema, doc, schema.nodeFromJSON({ type: "doc", content }), (_node, i) =>
+    i.toString(36),
   );
   return doc;
 }
@@ -259,10 +259,7 @@ it("preserves an NBSP paragraph after a task list without changing code whitespa
   const markdown = serializeRichdocBody(root);
   const restored = markdownToYDoc(markdown);
   try {
-    const body = yXmlFragmentToProseMirrorRootNode(
-      getDohcYDocBodyFragment(restored),
-      getDohcProseMirrorSchema(),
-    ).toJSON();
+    const body = readBodySequence(getDohcProseMirrorSchema(), restored).toJSON();
     expect(body).toMatchObject(root);
     expect(markdown).toContain("`code\u00a0space`");
     expect(markdown).toContain("\n\u00a0fenced code\n");
@@ -273,44 +270,8 @@ it("preserves an NBSP paragraph after a task list without changing code whitespa
 });
 
 function yDocBodyJSON(doc: Y.Doc): JSONContent {
-  return yXmlFragmentToProseMirrorRootNode(
-    getDohcYDocBodyFragment(doc),
-    getDohcProseMirrorSchema(),
-  ).toJSON() as JSONContent;
+  return readBodySequence(getDohcProseMirrorSchema(), doc).toJSON() as JSONContent;
 }
-
-// The editors keep an empty text piece someone may be typing into, so lines can hold one
-// beside a line break or alone. It shows nothing and must save nothing.
-it("saves the same Markdown for a line holding an empty text piece as for the line without it", () => {
-  const saved = (pieces: boolean) => {
-    const doc = markdownToYDoc("One.\n");
-    try {
-      const body = getDohcYDocBodyFragment(doc);
-      for (const [before, after, lineBreak] of [
-        ["", "", false],
-        ["", "", true],
-        ["Two.", "", true],
-        ["", "Three.", true],
-      ] as const) {
-        const line = new Y.XmlElement("paragraph");
-        body.push([line]);
-        const parts: (Y.XmlText | Y.XmlElement)[] = [];
-        if (before) parts.push(new Y.XmlText(before));
-        else if (pieces && (after || !lineBreak)) parts.push(new Y.XmlText());
-        if (lineBreak) parts.push(new Y.XmlElement("hardBreak"));
-        if (after) parts.push(new Y.XmlText(after));
-        else if (pieces && lineBreak) parts.push(new Y.XmlText());
-        line.push(parts);
-      }
-      return yDocToMarkdown(doc);
-    } finally {
-      doc.destroy();
-    }
-  };
-  const without = saved(false);
-  expect(without).toContain("Three.");
-  expect(saved(true)).toBe(without);
-});
 
 // Raw HTML is sealed as the file spells it. The desktop tests read the same
 // fixture where a DOM exists and must get this same document.
@@ -361,29 +322,17 @@ const RAW_HTML_SETTLED = [
 ].join("\n");
 
 function rawHtmlLiveDocument(): Y.Doc {
-  const doc = new Y.Doc();
-  const paragraph = (children: Array<Y.XmlText | Y.XmlElement>) => {
-    const element = new Y.XmlElement("paragraph");
-    element.insert(0, children);
-    return element;
-  };
-  const runs = (parts: Array<[string, Record<string, unknown>?]>) => {
-    const text = new Y.XmlText();
-    let offset = 0;
-    for (const [value, marks] of parts) {
-      text.insert(offset, value, marks ?? {});
-      offset += value.length;
-    }
-    return text;
-  };
-  const element = (name: string, attrs: Record<string, string>) => {
-    const node = new Y.XmlElement(name);
-    for (const [key, value] of Object.entries(attrs)) node.setAttribute(key, value);
-    return node;
-  };
-  getDohcYDocBodyFragment(doc).insert(0, [
+  const paragraph = (content: JSONContent[]) => ({ type: "paragraph", content });
+  const runs = (parts: Array<[string, Record<string, Record<string, unknown>>?]>) =>
+    parts.map(([text, attrs]) => ({
+      type: "text",
+      text,
+      marks: Object.entries(attrs ?? {}).map(([type, value]) => ({ type, attrs: value })),
+    }));
+  const element = (type: string, attrs: Record<string, string>) => ({ type, attrs });
+  return yDocFromBody([
     paragraph([
-      runs([
+      ...runs([
         [
           "Lit <span title=\"q 'é' &#92;\">\\* {{atom:a}} https://in.example/a_b www.in.example a@b.co <https://auto.example> &#123;",
         ],
@@ -404,28 +353,32 @@ function rawHtmlLiveDocument(): Y.Doc {
         [" end "],
       ]),
       element("inlineAtom", { atomId: "rate", params: "150", source: "atom:rate 150" }),
-      runs([[" ü."]]),
+      ...runs([[" ü."]]),
     ]),
-    paragraph([runs([["<b>a=b \\*c</b>", { highlight: {} }]])]),
-    paragraph([runs([["code "], ["<b>*x*</b>", { code: {} }]])]),
+    paragraph(runs([["<b>a=b \\*c</b>", { highlight: {} }]])),
+    paragraph(runs([["code "], ["<b>*x*</b>", { code: {} }]])),
     paragraph([
-      runs([["<!-- $x$ ==y== --> "]]),
+      ...runs([["<!-- $x$ ==y== --> "]]),
       element("mathInline", { tex: "z" }),
-      runs([["."]]),
+      ...runs([["."]]),
     ]),
-    paragraph([runs([["<b>x</b> &#123; &#92; <i>y</i>"]])]),
+    paragraph(runs([["<b>x</b> &#123; &#92; <i>y</i>"]])),
     paragraph([
-      runs([
+      ...runs([
         ["<!-- a: b,\n\n \t\n{{atom:a}} \\* https://in.example *y* --> "],
         ["real", { bold: {} }],
         ["."],
       ]),
     ]),
     paragraph([
-      runs([["<pre>one\n   ", { bold: {} }], ["\ntwo</pre> and "], ["real", { bold: {} }], ["."]]),
+      ...runs([
+        ["<pre>one\n   ", { bold: {} }],
+        ["\ntwo</pre> and "],
+        ["real", { bold: {} }],
+        ["."],
+      ]),
     ]),
   ]);
-  return doc;
 }
 
 it("settles raw HTML in a live document as inert text that reopens as the same document", () => {
@@ -1604,14 +1557,12 @@ it("keeps the Markdown around a link with no text across lines", () => {
 
 function typedParagraph(runs: Array<{ text: string; mark?: string }>, heading = false): Y.Doc {
   const doc = markdownToYDoc(heading ? "placeholder\n\n# Outside" : "placeholder");
-  const paragraph = getDohcYDocBodyFragment(doc).get(0) as Y.XmlElement;
-  const live = paragraph.get(0) as Y.XmlText;
+  const sequence = doc.getText("sequence");
   doc.transact(() => {
-    live.delete(0, live.length);
-    live.insert(0, runs.map((run) => run.text).join(""));
-    let at = 0;
+    sequence.delete(1, "placeholder".length);
+    let at = 1;
     for (const run of runs) {
-      if (run.mark) live.format(at, run.text.length, { [run.mark]: {} });
+      sequence.insert(at, run.text, run.mark ? { [run.mark]: {} } : {});
       at += run.text.length;
     }
   });
@@ -1687,10 +1638,7 @@ it.each([
     const heading = runs.length > 1;
     const doc = typedParagraph(runs, heading);
     try {
-      const initial = yXmlFragmentToProseMirrorRootNode(
-        getDohcYDocBodyFragment(doc),
-        getDohcProseMirrorSchema(),
-      ).toJSON();
+      const initial = readBodySequence(getDohcProseMirrorSchema(), doc).toJSON();
       expect(initial.content?.[0]?.content).toHaveLength(runs.length);
       expect(yDocToMarkdown(doc)).toBe(`${saved}\n`);
       expect(parseRichdocMarkdown(saved)).toEqual(initial);
@@ -3001,7 +2949,7 @@ describe("Y.Doc markdown import/export", () => {
 
     expect(doc.getMap("meta").get("dohcMarkdownCrlf")).toBe(true);
     expect(getDohcYDocMeta(doc)).toEqual({
-      schemaVersion: 1,
+      schemaVersion: 2,
       contentKind: undefined,
     });
     expect(getDohcYDocFrontmatter(doc)).toMatchObject({
@@ -3015,8 +2963,7 @@ describe("Y.Doc markdown import/export", () => {
   it.each(["a\r&#32;b", "a\r&#9;b", "- a\r\tb"])(
     "ends a line at a lone carriage return before reading %j",
     (markdown) => {
-      const body = (source: string) =>
-        getDohcYDocBodyFragment(markdownToYDoc(source)).toJSON() as unknown;
+      const body = (source: string) => yDocBodyJSON(markdownToYDoc(source));
 
       expect(body(markdown)).toEqual(body(markdown.replace("\r", "\n")));
     },
@@ -3058,47 +3005,27 @@ describe("Y.Doc markdown import/export", () => {
       ],
     },
   ])("reads back the space it writes as a reference after a marker: %j", (block) => {
-    const doc = new Y.Doc();
-    prosemirrorJSONToYXmlFragment(
-      getDohcProseMirrorSchema(),
-      { type: "doc", content: [block] },
-      getDohcYDocBodyFragment(doc),
-    );
-
-    expect(getDohcYDocBodyFragment(markdownToYDoc(yDocToMarkdown(doc))).toJSON()).toEqual(
-      getDohcYDocBodyFragment(doc).toJSON(),
-    );
+    const doc = yDocFromBody([block]);
+    expect(yDocBodyJSON(markdownToYDoc(yDocToMarkdown(doc)))).toEqual(yDocBodyJSON(doc));
   });
 
   it.each(["> &#32;h | b\n> --- | ---\n> &#32;c | d", "> &#32;x\n> ==="])(
     "keeps a reference after a quote marker as text outside a paragraph: %j",
     (markdown) => {
-      expect(JSON.stringify(getDohcYDocBodyFragment(markdownToYDoc(markdown)).toJSON())).toContain(
-        "&#32;",
-      );
+      expect(JSON.stringify(yDocBodyJSON(markdownToYDoc(markdown)))).toContain("&#32;");
     },
   );
 
   it.each([
-    ["> a\n    &#32;b", "<blockquote><paragraph>a\n&#32;b</paragraph></blockquote>"],
-    [
-      "> > a\n> &#32;b",
-      "<blockquote><blockquote><paragraph>a\n&#32;b</paragraph></blockquote></blockquote>",
-    ],
-    [
-      "> - a\n> &#32;b",
-      "<blockquote><bulletlist><listitem><paragraph>a\n&#32;b</paragraph></listitem></bulletlist></blockquote>",
-    ],
-    [
-      "> - a\n>   &#32;b",
-      "<blockquote><bulletlist><listitem><paragraph>a\n b</paragraph></listitem></bulletlist></blockquote>",
-    ],
-    [
-      "- > &#32;x",
-      "<bulletlist><listitem><paragraph></paragraph><blockquote><paragraph> x</paragraph></blockquote></listitem></bulletlist>",
-    ],
-  ])("reads a reference after the markers its line holds: %j", (markdown, body) => {
-    expect(getDohcYDocBodyFragment(markdownToYDoc(markdown)).toJSON()).toBe(body);
+    ["> a\n    &#32;b", ["blockquote", "paragraph"], "a\n&#32;b"],
+    ["> > a\n> &#32;b", ["blockquote", "blockquote", "paragraph"], "a\n&#32;b"],
+    ["> - a\n> &#32;b", ["blockquote", "bulletList", "listItem", "paragraph"], "a\n&#32;b"],
+    ["> - a\n>   &#32;b", ["blockquote", "bulletList", "listItem", "paragraph"], "a\n b"],
+    ["- > &#32;x", ["bulletList", "listItem", "blockquote", "paragraph"], " x"],
+  ] as const)("reads a reference after the markers its line holds: %j", (markdown, path, text) => {
+    let node = yDocBodyJSON(markdownToYDoc(markdown));
+    for (const type of path) node = node.content!.find((child) => child.type === type)!;
+    expect(node.content).toEqual([plain(text)]);
   });
 
   it("keeps comment-only frontmatter as an empty map and as the text written", () => {
@@ -4058,10 +3985,7 @@ describe("Y.Doc markdown import/export", () => {
   ])("keeps a standalone image in a paragraph %s", (_where, markdown) => {
     const doc = markdownToYDoc(markdown);
     try {
-      const root = yXmlFragmentToProseMirrorRootNode(
-        getDohcYDocBodyFragment(doc),
-        getDohcProseMirrorSchema(),
-      );
+      const root = readBodySequence(getDohcProseMirrorSchema(), doc);
       expect(() => root.check()).not.toThrow();
       let image: JSONContent | undefined;
       root.descendants((node, _pos, parent) => {
@@ -4226,10 +4150,12 @@ describe("Y.Doc markdown import/export", () => {
       return rows[index]?.attrs?.height ?? null;
     };
     const resizeRow = (doc: Y.Doc, index: number, height: unknown): void => {
-      const table = getDohcYDocBodyFragment(doc)
-        .toArray()
-        .find((node) => node instanceof Y.XmlElement && node.nodeName === "table") as Y.XmlElement;
-      (table.get(index) as Y.XmlElement).setAttribute("height", height as string);
+      const rows = new Set(
+        placedBoundaries(getDohcProseMirrorSchema(), doc).flatMap(({ path }) =>
+          path.filter(({ type }) => type === "tableRow").map(({ id }) => id),
+        ),
+      );
+      doc.getMap("containers").set(`${[...rows][index]}.height`, height);
     };
 
     it("writes a resized row above its table and reads it back byte-stable", () => {
@@ -4251,8 +4177,8 @@ describe("Y.Doc markdown import/export", () => {
 
     it("accepts the attribute forms the Rust projector accepts and omits the rest", () => {
       for (const [height, expected] of [
-        ["120", "row-heights=1:120"],
-        [" 7 ", "row-heights=1:7"],
+        [120, "row-heights=1:120"],
+        [7n, "row-heights=1:7"],
         [84.5, null],
         [0, null],
         [-84, null],
@@ -4366,7 +4292,7 @@ describe("Y.Doc markdown import/export", () => {
           const doc = markdownToYDoc(
             `${Array(annotations).fill("<!-- dohc:table row-heights=1:84 -->").join("\n")}\nNot a table.`,
           );
-          expect(getDohcYDocBodyFragment(doc).length).toBe(2);
+          expect(readBodySequence(getDohcProseMirrorSchema(), doc).childCount).toBe(2);
           doc.destroy();
         });
       const small = measure(32);
