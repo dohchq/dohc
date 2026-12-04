@@ -333,7 +333,7 @@ describe("CSV view actions", () => {
   });
 
   it("deletes one row on a double click and keeps the next row's action off a resting pointer", () => {
-    render(<CsvView {...csvFile("ws-1", "data.csv", "name\nAda\nGrace\nLin")} />);
+    render(<CsvView {...csvFile("ws-1", "data.csv", "name\nAda\nGrace\nLin\nKay")} />);
     const table = screen.getByRole("table");
     const names = () =>
       screen
@@ -343,15 +343,20 @@ describe("CSV view actions", () => {
 
     fireEvent.click(screen.getByLabelText("Delete row 1"), { detail: 1, clientX: 10, clientY: 40 });
     fireEvent.click(screen.getByLabelText("Delete row 1"), { detail: 2, clientX: 10, clientY: 40 });
-    expect(names()).toEqual(["Grace", "Lin"]);
+    expect(names()).toEqual(["Grace", "Lin", "Kay"]);
     expect(resting()).toBe(true);
     fireEvent.pointerMove(table, { clientX: 12, clientY: 42 });
     expect(resting()).toBe(true);
     fireEvent.pointerMove(table, { clientX: 20, clientY: 40 });
     expect(resting()).toBe(false);
 
+    fireEvent.click(screen.getByLabelText("Delete row 1"), { detail: 1, clientX: 10, clientY: 40 });
+    expect(resting()).toBe(true);
+    act(() => screen.getByLabelText("Row 1 column 1").focus());
+    expect(resting()).toBe(false);
+
     fireEvent.click(screen.getByLabelText("Delete row 1"), { detail: 0 });
-    expect(names()).toEqual(["Lin"]);
+    expect(names()).toEqual(["Kay"]);
     expect(resting()).toBe(false);
   });
 

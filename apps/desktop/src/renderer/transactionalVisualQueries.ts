@@ -3,8 +3,10 @@ import type {
   CollectionSchema,
   FieldDefinition,
 } from "@dohc/workspace-contracts";
+import { cutText } from "@dohc/workspace-contracts/names";
 import type { AppBackendJson } from "@dohc/security-contract/app-backend";
 import {
+  isGeneratedRecordIdField,
   object,
   parsePage,
   type TransactionalField,
@@ -153,7 +155,8 @@ export function tableRecords(
 function recordTitle(row: TransactionalRow, fields: readonly TransactionalField[]) {
   for (const field of fields) {
     const value = row.values[field.fieldId];
-    if (field.type === "text" && typeof value === "string" && value.trim() !== "") return value;
+    if (field.type !== "text" || isGeneratedRecordIdField(field)) continue;
+    if (typeof value === "string" && value.trim() !== "") return value;
   }
   return null;
 }
@@ -165,7 +168,6 @@ export function recordName(row: TransactionalRow, fields: readonly Transactional
 
 /** A record's name in a sentence: its title in quotes, cut to 60 characters, or its id. */
 export function recordLabel(row: TransactionalRow, fields: readonly TransactionalField[]): string {
-  const title = recordTitle(row, fields)?.trim();
-  if (!title) return `record ${String(row.id)}`;
-  return `"${title.length > 60 ? `${title.slice(0, 59)}…` : title}"`;
+  const title = recordTitle(row, fields)?.replace(/\s+/g, " ").trim();
+  return title ? `"${cutText(title, 60)}"` : `record ${String(row.id)}`;
 }

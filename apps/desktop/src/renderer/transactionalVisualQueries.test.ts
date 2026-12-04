@@ -112,4 +112,18 @@ it("names a record by its first text value, or by its id when it has none", () =
     `"${"x".repeat(59)}…"`,
   );
   expect(recordLabel({ id: 7, version: 1, values: { n: 5 } }, fields)).toBe("record 7");
+  const generated = {
+    fieldId: "id",
+    name: "ID",
+    type: "text" as const,
+    required: true,
+    unique: true,
+    generated: "record-id" as const,
+  };
+  expect(
+    recordLabel({ id: "01a2", version: 1, values: { id: "01a2", a: "Ada" } }, [
+      generated,
+      ...fields,
+    ]),
+  ).toBe('"Ada"');
 });

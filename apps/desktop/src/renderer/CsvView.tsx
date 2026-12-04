@@ -1,3 +1,4 @@
+import { cutText } from "@dohc/workspace-contracts/names";
 import type { SaveState } from "@dohc/workspace-contracts/save-state";
 import { Code, Database, LoaderCircle, Plus, Table, Trash2 } from "lucide-react";
 import { EmptyState, IconButton, SecondaryButton } from "./ui/controls";
@@ -116,7 +117,6 @@ type CsvNoticeCallback = (message: string, undo: () => void) => (() => void) | v
 
 type PointerPlace = { x: number; y: number };
 type DeleteRun = {
-  session: number;
   rows: Array<{ index: number; row: string[] }>;
   dismiss?: () => void;
 };
@@ -124,9 +124,8 @@ type DeleteRun = {
 function deletedWords(deleted: DeleteRun["rows"]): string {
   if (deleted.length > 1) return `Deleted ${deleted.length} rows.`;
   const { index, row } = deleted[0]!;
-  const name = row.map((cell) => cell.trim()).find(Boolean);
-  if (!name) return `Deleted row ${index}.`;
-  return `Deleted "${name.length > 40 ? `${name.slice(0, 39)}…` : name}".`;
+  const name = row.map((cell) => cell.replace(/\s+/g, " ").trim()).find(Boolean);
+  return name ? `Deleted "${cutText(name, 40)}".` : `Deleted row ${index}.`;
 }
 
 interface ImportHooks {
@@ -562,6 +561,7 @@ export function CsvView({
   const editedAfterDeleteRef = useRef(new Set<number>());
   const retirePendingUndos = useCallback(() => {
     tableSessionRef.current += 1;
+    deleteRunRef.current = null;
     editedAfterDeleteRef.current.clear();
     for (const dismiss of pendingUndoDismissRef.current.splice(0)) dismiss();
   }, []);
@@ -767,15 +767,15 @@ export function CsvView({
       const removed = previous[rowIndex];
       if (!removed) return;
       let run = deleteRunRef.current;
-      if (run?.session === tableSessionRef.current) {
+      if (run) {
         run.dismiss?.();
         clearDismiss(run.dismiss);
       } else {
         retirePendingUndos();
-        run = { session: tableSessionRef.current, rows: [] };
-        deleteRunRef.current = run;
+        run = deleteRunRef.current = { rows: [] };
       }
-      const { session, rows: deleted } = run;
+      const session = tableSessionRef.current;
+      const deleted = run.rows;
       deleted.push({ index: rowIndex, row: removed });
       setRows(previous.filter((_, index) => index !== rowIndex));
       let dismissNotice: (() => void) | undefined;
@@ -1091,7 +1091,7 @@ export function CsvTable(props: {
             setRestAt(null);
         }}
         onPointerLeave={() => setRestAt(null)}
-        onKeyDown={() => setRestAt(null)}
+        onFocus={() => setRestAt(null)}
       >
         <CsvTableHeader
           header={header}

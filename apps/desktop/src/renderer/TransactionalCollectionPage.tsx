@@ -252,6 +252,7 @@ const NEW_RECORD = "new-record";
 type Undo = {
   operation: DatasetOperation;
   id: string | number;
+  name?: string;
   version: number;
   values: Record<string, AppBackendJson>;
 };
@@ -299,7 +300,13 @@ function undoFromReceipt(
       Object.keys(prior).some((field) => !operation.fieldIds.includes(field))
     )
       return null;
-    return { operation, id: write.record.id, version: result.version, values: prior };
+    return {
+      operation,
+      id: write.record.id,
+      name: write.name,
+      version: result.version,
+      values: prior,
+    };
   } catch {
     return null;
   }
@@ -1616,13 +1623,12 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
       const field = table.fields.find((entry) => entry.fieldId === fieldId);
       if (field) values[fieldId] = { value, under: field };
     }
-    const row = live.current?.rows.get(JSON.stringify(undo.id));
     queue.enqueue(
       {
         kind: "edit",
         undo: true,
         record: { id: undo.id, version: undo.version },
-        name: row && recordLabel(row, fields),
+        name: undo.name,
         operationId: undo.operation.operationId,
         values,
         label: "Reversed the last edit",

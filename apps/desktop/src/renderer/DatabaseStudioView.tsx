@@ -539,7 +539,8 @@ export function DatabaseStudioView(props: {
                   data-testid="db-preview-bound"
                   className="mb-0 mt-2 shrink-0 text-[12px] text-subtle"
                 >
-                  Showing the first {active.rows.length} rows.
+                  Showing the first {active.rows.length} row
+                  {active.rows.length === 1 ? "" : "s"}.
                 </p>
               )}
             </>

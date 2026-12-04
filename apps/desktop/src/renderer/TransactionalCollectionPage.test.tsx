@@ -4745,6 +4745,35 @@ describe("one queue for a table's changes", () => {
     expect(sent(invoke, edit)[1]).toEqual(sent(invoke, edit)[0]);
   });
 
+  it("names an Undo dohc could not confirm by its record, also from another page", async () => {
+    let fail = false;
+    const invoke = vi.fn(
+      async (request: TransactionalInvoke): Promise<{ result: AppBackendJson }> => {
+        if (request.operationId !== read) {
+          if (fail) throw new Error("Lost reply");
+          return { result: receipt() };
+        }
+        const second =
+          request.input !== null && typeof request.input === "object" && "after" in request.input;
+        const bea = { id: 2, version: 4, values: { [name]: "Bea", [amount]: 7, [status]: "New" } };
+        return { result: second ? { rows: [bea], nextCursor: null } : page("Alice", true) };
+      },
+    );
+    setup({ invoke });
+    await screen.findByText("Alice");
+    type("Name", "Alicia");
+    await screen.findByRole("button", { name: "Undo last edit" });
+    fireEvent.click(screen.getByRole("button", { name: "Next" }));
+    await screen.findByText("Bea");
+    fail = true;
+    fireEvent.click(screen.getByRole("button", { name: "Undo last edit" }));
+    await waitFor(() =>
+      expect(
+        within(strip()!).getByText('dohc could not confirm a change to "Alice".'),
+      ).toBeTruthy(),
+    );
+  });
+
   it("keeps a confirmed value on its cell, and the next change on its receipt's version, when a read that started earlier returns the older record", async () => {
     const stale = deferred<{ result: AppBackendJson }>(),
       first = deferred<{ result: AppBackendJson }>(),
