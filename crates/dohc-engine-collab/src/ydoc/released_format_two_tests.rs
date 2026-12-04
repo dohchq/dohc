@@ -144,7 +144,7 @@ fn deleting_only(element: &XmlElementRef) -> Vec<u8> {
 
 #[test]
 fn a_released_format_two_note_takes_marks_joins_and_records() {
-    reading_body_sequence_here(|| {
+    {
         let letters = note("ab\n");
         assert_eq!(
             edited(&letters, |txn, sequence, _| sequence.format(
@@ -185,12 +185,12 @@ fn a_released_format_two_note_takes_marks_joins_and_records() {
             ),
             Admissible
         );
-    });
+    };
 }
 
 #[test]
 fn a_released_format_two_note_takes_the_writers_ordinary_edits() {
-    reading_body_sequence_here(|| {
+    {
         let mut differing = Vec::new();
         for (before, after) in [
             ("**ab**\n", "**a**\n\n**b**\n"),
@@ -209,12 +209,12 @@ fn a_released_format_two_note_takes_the_writers_ordinary_edits() {
             }
         }
         assert!(differing.is_empty(), "{}", differing.join("\n"));
-    });
+    };
 }
 
 #[test]
 fn a_released_format_two_note_holds_deleted_letters() {
-    reading_body_sequence_here(|| {
+    {
         let letters = note("ab\n");
         assert_eq!(
             edited(&letters, |txn, sequence, _| sequence
@@ -226,12 +226,12 @@ fn a_released_format_two_note_holds_deleted_letters() {
             edited(&lines, |txn, sequence, _| sequence.remove_range(txn, 1, 2)),
             Hold(LiveDeletion)
         );
-    });
+    };
 }
 
 #[test]
 fn a_deletion_running_past_the_head_holds_on_its_unknown_part() {
-    reading_body_sequence_here(|| {
+    {
         let base = by_hand(|txn, sequence, _| {
             line(txn, sequence, "paragraph", &[]);
             typed(txn, sequence, "a");
@@ -245,7 +245,7 @@ fn a_deletion_running_past_the_head_holds_on_its_unknown_part() {
             inspect_update(&head(&[&base]), &update),
             Hold(UnprovenDeletion)
         );
-    });
+    };
 }
 
 fn math_after_a_line() -> Ydoc {
@@ -259,7 +259,7 @@ fn math_after_a_line() -> Ydoc {
 
 #[test]
 fn a_released_format_two_note_holds_a_hidden_formula() {
-    reading_body_sequence_here(|| {
+    {
         let base = math_after_a_line();
         let math = boundaries(&base).swap_remove(1);
         assert_eq!(
@@ -289,7 +289,7 @@ fn a_released_format_two_note_holds_a_hidden_formula() {
             inspect_update(&head(&[&rule, &ahead]), &join),
             Hold(HiddenContent)
         );
-    });
+    };
 }
 
 fn titled_callout(above: bool) -> Ydoc {
@@ -307,7 +307,7 @@ fn titled_callout(above: bool) -> Ydoc {
 
 #[test]
 fn a_released_format_two_note_holds_a_hidden_callout_title() {
-    reading_body_sequence_here(|| {
+    {
         let callout = titled_callout(false);
         assert_eq!(
             edited(&callout, |txn, _, containers| {
@@ -331,12 +331,12 @@ fn a_released_format_two_note_holds_a_hidden_callout_title() {
             inspect_update(&head(&[&callout, &ahead]), &late),
             Hold(HiddenContent)
         );
-    });
+    };
 }
 
 #[test]
 fn a_released_format_two_note_holds_what_it_cannot_read_again() {
-    reading_body_sequence_here(|| {
+    {
         let ordered = by_hand(|txn, sequence, containers| {
             containers.insert(txn, "o", Any::from("orderedList"));
             containers.insert(txn, "o.start", Any::Number(3.0));
@@ -427,7 +427,7 @@ fn a_released_format_two_note_holds_what_it_cannot_read_again() {
         };
         assert_eq!(edited(&pictured, image("src")), Hold(LiveDeletion));
         assert_eq!(edited(&pictured, image("title")), Hold(ExistingParentKey));
-    });
+    };
 }
 
 #[test]
@@ -435,7 +435,7 @@ fn a_note_that_does_not_read_as_format_two_keeps_todays_rule() {
     let record = |txn: &mut TransactionMut, _: &TextRef, containers: &MapRef| {
         containers.insert(txn, "c", Any::from("callout"));
     };
-    reading_body_sequence_here(|| {
+    {
         let one = Ydoc::with_client_id(SEED);
         one.rewrite_content_to_markdown_for_fold(ContentKind::Richdoc, "ab\n")
             .expect("format 1");
@@ -468,8 +468,8 @@ fn a_note_that_does_not_read_as_format_two_keeps_todays_rule() {
         );
         assert_eq!(one.note_schema_version(), 2);
         assert_eq!(edited(&one, record), Hold(ExistingParentKey));
-    });
-    let two = reading_body_sequence_here(|| note("ab\n"));
+    };
+    let two = note("ab\n");
     let peer = copy(&two, LATE);
     let update = edit(&peer, |txn, sequence, _| sequence.format(txn, 1, 2, bold()));
     assert_eq!(

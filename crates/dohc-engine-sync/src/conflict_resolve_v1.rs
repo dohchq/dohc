@@ -32,10 +32,7 @@ pub(crate) mod note_format_two;
 pub(crate) use note_format_two::{
     CONVERSION_BASE_PENDING, CONVERSION_ID_PREFIX, CONVERSION_PENDING,
 };
-pub use note_format_two::{
-    FormatTwoConversion, FormatTwoPass, convert_note_to_format_two_in_tx,
-    convert_notes_to_format_two,
-};
+pub use note_format_two::{FormatTwoConversion, convert_note_to_format_two_in_tx};
 
 const FORMAT_VERSION: i64 = 1;
 
@@ -5277,7 +5274,7 @@ mod tests {
         );
         let build = || fresh_successor_base(&identity, "resolved text");
         let successor = if schema_version == 2 {
-            dohc_engine_collab::ydoc::reading_body_sequence_here(build)
+            build()
         } else {
             build()
         }
@@ -6025,29 +6022,28 @@ mod tests {
         use yrs::{Map as _, ReadTxn as _, Transact as _};
         let current = "Current text
 ";
-        let (_scratch, mut store, key) =
-            dohc_engine_collab::ydoc::reading_body_sequence_here(|| {
-                let marked = yrs::Doc::new();
-                let meta = marked.get_or_insert_map("meta");
-                meta.insert(&mut marked.transact_mut(), "schemaVersion", 2.0);
-                let doc = dohc_engine_collab::Ydoc::wire();
-                doc.apply(
-                    &marked
-                        .transact()
-                        .encode_state_as_update_v1(&yrs::StateVector::default()),
-                )
-                .expect("format 2");
-                doc.rewrite_content_to_markdown_for_fold(ContentKind::Richdoc, current)
-                    .expect("format-2 note");
-                assert_eq!(doc.note_schema_version(), 2);
-                content_conflict_store(
-                    current,
-                    "Incoming text
+        let (_scratch, mut store, key) = {
+            let marked = yrs::Doc::new();
+            let meta = marked.get_or_insert_map("meta");
+            meta.insert(&mut marked.transact_mut(), "schemaVersion", 2.0);
+            let doc = dohc_engine_collab::Ydoc::wire();
+            doc.apply(
+                &marked
+                    .transact()
+                    .encode_state_as_update_v1(&yrs::StateVector::default()),
+            )
+            .expect("format 2");
+            doc.rewrite_content_to_markdown_for_fold(ContentKind::Richdoc, current)
+                .expect("format-2 note");
+            assert_eq!(doc.note_schema_version(), 2);
+            content_conflict_store(
+                current,
+                "Incoming text
 ",
-                    Some(&doc.encode_full_state()),
-                    ContentKind::Richdoc,
-                )
-            });
+                Some(&doc.encode_full_state()),
+                ContentKind::Richdoc,
+            )
+        };
         let state = |store: &EngineStore| {
             let marker = dohc_engine_collab::read_marker(store, &key)
                 .unwrap()
@@ -8167,7 +8163,7 @@ mod tests {
             .as_str()
             .expect("successor claim")
             .to_owned();
-        dohc_engine_collab::ydoc::reading_body_sequence_here(|| {
+        {
             let parent = imported_envelope(0, "conflict.resolve", built.value);
             crate::apply_conflict_envelope(&mut store, &parent, &NoFaults, &crate::NoLiveLeases)
                 .expect("the successor installs");
@@ -8188,7 +8184,7 @@ mod tests {
                 kept_rows_and_notices(&store).1,
                 projected_ydoc_text(&mut store, &key),
             )
-        })
+        }
     }
 
     fn kept_successor_with_edit(
@@ -8230,7 +8226,7 @@ mod tests {
             )
         };
         let arrived = if arrive_reading {
-            dohc_engine_collab::ydoc::reading_body_sequence_here(|| arrive(&mut store))
+            arrive(&mut store)
         } else {
             arrive(&mut store)
         };
@@ -8261,13 +8257,13 @@ mod tests {
     }
 
     fn replay_reading(store: &mut EngineStore) -> usize {
-        dohc_engine_collab::ydoc::reading_body_sequence_here(|| {
+        {
             crate::replay_kept_format_two(
                 store,
                 &mut dohc_engine_collab::WriterDocCache::new(),
                 &NoFaults,
             )
-        })
+        }
         .expect("the replay goes on")
     }
 
@@ -8338,9 +8334,7 @@ mod tests {
                 assert_eq!(active_claim(&store, &key), Some(successor), "{case}");
                 assert_eq!(divergence_state(&store), (0, 0), "{case}");
                 assert_eq!(moments(&store, "moment-result"), 1, "{case}");
-                let text = dohc_engine_collab::ydoc::reading_body_sequence_here(|| {
-                    projected_ydoc_text(&mut store, &key)
-                });
+                let text = { projected_ydoc_text(&mut store, &key) };
                 assert!(
                     text.contains('z') && text.contains("resolved"),
                     "{case}: {text}"
@@ -8414,13 +8408,13 @@ mod tests {
                 mut store,
                 ..
             } = kept_successor_with_edit(moved, false, true);
-            dohc_engine_collab::ydoc::reading_body_sequence_here(|| {
+            {
                 crate::replay_kept_format_two(
                     &mut store,
                     &mut dohc_engine_collab::WriterDocCache::new(),
                     &counted,
                 )
-            })
+            }
             .expect("the replay goes on");
             let commits = counted.seen.load(Ordering::SeqCst);
             assert!(commits >= 3, "moved {moved}: {commits} commits");
@@ -8434,13 +8428,13 @@ mod tests {
                     ..
                 } = kept_successor_with_edit(moved, false, true);
                 let crashed = crash(nth);
-                let _ = dohc_engine_collab::ydoc::reading_body_sequence_here(|| {
+                let _ = {
                     crate::replay_kept_format_two(
                         &mut store,
                         &mut dohc_engine_collab::WriterDocCache::new(),
                         &crashed,
                     )
-                });
+                };
                 assert!(crashed.seen.load(Ordering::SeqCst) > nth, "{case}");
                 replay_reading(&mut store);
                 assert_eq!(kept_rows_and_notices(&store).0, 0, "{case}");
@@ -8449,9 +8443,7 @@ mod tests {
                     archived_successor_text(&store)
                 } else {
                     assert_eq!(active_claim(&store, &key), Some(successor), "{case}");
-                    dohc_engine_collab::ydoc::reading_body_sequence_here(|| {
-                        projected_ydoc_text(&mut store, &key)
-                    })
+                    { projected_ydoc_text(&mut store, &key) }
                 };
                 assert_eq!(text.matches('z').count(), 1, "{case}: {text}");
             }
@@ -8478,7 +8470,7 @@ mod tests {
             .transact()
             .encode_state_as_update_v1(&yrs::StateVector::default());
         let seeded = dohc_engine_storage::hex_sha256(b"current text");
-        dohc_engine_collab::ydoc::reading_body_sequence_here(|| {
+        {
             dohc_engine_collab::record_local_update(
                 &mut store,
                 &mut dohc_engine_collab::WriterDocCache::new(),
@@ -8499,7 +8491,7 @@ mod tests {
                 12,
                 |_tx, _outcome, _sha| Ok(()),
             )
-        })
+        }
         .expect("seed a format-2 note");
         let mut payload = built.validated.payload;
         payload.lineage_transition = None;

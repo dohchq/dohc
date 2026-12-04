@@ -2364,7 +2364,7 @@ fn an_edit_queued_after_its_format_two_base_was_kept_is_kept_and_the_drain_goes_
 fn a_queued_format_two_base_writing_under_body_is_set_aside_for_its_note() {
     use yrs::updates::decoder::Decode;
     use yrs::{ReadTxn, Transact, XmlFragment};
-    dohc_engine_collab::ydoc::reading_body_sequence_here(|| {
+    {
         let newer = dohc_engine_collab::ydoc::format_two_note_for_test("A note.\n");
         let stray = yrs::Doc::with_client_id(7);
         stray
@@ -2404,7 +2404,7 @@ fn a_queued_format_two_base_writing_under_body_is_set_aside_for_its_note() {
             ]
         );
         assert_the_format_one_lineage_drained(&engine, &key, &older_base, 0);
-    });
+    };
 }
 
 #[test]
@@ -2466,7 +2466,7 @@ fn an_edit_of_an_archived_format_two_lineage_is_refused_and_kept_every_way_in() 
         let archived = engine.put_binary_blob(&note.encode_full_state()).unwrap();
         let payload = |blob: &str, claim: &str, base: bool| json!({"versionId":"main","objectId":"archived-two","path":"archived.md","contentKind":"richdoc","updateBlobSha256":blob,"lineageClaimId":claim,"isBaseState":base});
         let key = dohc_engine_collab::DocKey::new("ws", "main", "archived-two").unwrap();
-        dohc_engine_collab::ydoc::reading_body_sequence_here(|| {
+        {
             apply_ydoc_envelope(
                 &mut engine,
                 &mut Default::default(),
@@ -2493,7 +2493,7 @@ fn an_edit_of_an_archived_format_two_lineage_is_refused_and_kept_every_way_in() 
                     )
                 })
                 .unwrap();
-        });
+        };
         let replacement = dohc_engine_collab::Ydoc::wire();
         replacement
             .rewrite_content_to_markdown(dohc_engine_collab::ContentKind::Richdoc, "Head.\n")
@@ -2638,7 +2638,7 @@ fn a_parked_duplicate_of_a_format_two_edit_is_refused_and_kept_when_drained() {
     let typed = engine.put_binary_blob(&edit).unwrap();
     let payload = |blob: &str, base: bool| json!({"versionId":"main","objectId":"note-two","path":"two.md","contentKind":"richdoc","updateBlobSha256":blob,"lineageClaimId":claim,"isBaseState":base});
     let key = dohc_engine_collab::DocKey::new("ws", "main", "note-two").unwrap();
-    dohc_engine_collab::ydoc::reading_body_sequence_here(|| {
+    {
         for (seq, blob, base) in [(0, &claim, true), (1, &typed, false)] {
             let applied = apply_ydoc_envelope(
                 &mut engine,
@@ -2650,7 +2650,7 @@ fn a_parked_duplicate_of_a_format_two_edit_is_refused_and_kept_when_drained() {
             .unwrap();
             assert!(matches!(applied.primary, ApplyDisposition::Applied(_)));
         }
-    });
+    };
     let mut duplicate = envelope("dup-peer", 0, "ydoc.update", payload(&typed, false));
     duplicate.relay_seq = Some(120);
     crate::apply_envelope_with(&mut engine, &duplicate, &NoFaults, |tx, op| {

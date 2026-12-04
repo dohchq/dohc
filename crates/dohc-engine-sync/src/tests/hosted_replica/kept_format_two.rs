@@ -1,6 +1,5 @@
 use super::*;
 use dohc_engine_collab::DocKey;
-use dohc_engine_collab::ydoc::reading_body_sequence_here;
 use rusqlite::OptionalExtension;
 
 fn ydoc_row(
@@ -54,14 +53,12 @@ fn kept_of(store: &EngineStore, object_id: &str) -> i64 {
 }
 
 fn replay_reading(store: &mut EngineStore) -> usize {
-    reading_body_sequence_here(|| {
-        crate::replay_kept_format_two(store, &mut WriterDocCache::new(), &NoFaults)
-    })
-    .expect("the replay goes on")
+    { crate::replay_kept_format_two(store, &mut WriterDocCache::new(), &NoFaults) }
+        .expect("the replay goes on")
 }
 
 fn note_text(store: &EngineStore, object_id: &str) -> String {
-    reading_body_sequence_here(|| {
+    {
         let key = DocKey::new("ws", "main", object_id).unwrap();
         dohc_engine_collab::load_persisted(store, &key)
             .unwrap()
@@ -70,7 +67,7 @@ fn note_text(store: &EngineStore, object_id: &str) -> String {
             .project(dohc_engine_collab::ContentKind::Richdoc)
             .unwrap()
             .content
-    })
+    }
 }
 
 fn sequence_text(store: &EngineStore, sha: &str) -> String {
@@ -86,7 +83,7 @@ fn sequence_text(store: &EngineStore, sha: &str) -> String {
 }
 
 fn reading_sync(client: &RelaySyncClient<HostedFeed>, store: &mut EngineStore) {
-    reading_body_sequence_here(|| {
+    {
         for _ in 0..64 {
             let outcome = pass(client, store, &NoFaults).unwrap();
             let freed = outcome.pending_cursor.as_ref().is_some_and(|pending| {
@@ -104,7 +101,7 @@ fn reading_sync(client: &RelaySyncClient<HostedFeed>, store: &mut EngineStore) {
             }
         }
         panic!("the hosted replica did not catch up");
-    });
+    };
 }
 
 fn kept_reasons(store: &EngineStore, origin: &str) -> Vec<Option<String>> {
@@ -175,7 +172,7 @@ fn a_hosted_replica_replays_the_kept_format_two_rows_of_its_documents_in_scope()
     sync(&client, &mut store);
     assert_eq!(replay_reading(&mut store), 0);
     assert!(!ready(&store, "doc-a"));
-    reading_body_sequence_here(|| sync(&client, &mut store));
+    sync(&client, &mut store);
     assert_eq!((kept_of(&store, "doc-a"), kept_of(&store, "doc-b")), (0, 2));
     assert!(ready(&store, "doc-a"));
     let text = note_text(&store, "doc-a");
@@ -205,10 +202,10 @@ fn archived_note_with(
     feed.create("owner", 2, "doc-a", "a.md", "A note.\n");
     feed.share("doc-a", "a.md");
     let client = RelaySyncClient::new(feed);
-    reading_body_sequence_here(|| sync(&client, &mut store));
+    sync(&client, &mut store);
     let key = DocKey::new("ws", "main", "doc-a").unwrap();
     let vector = dohc_engine_storage::hex_sha256(&note.encode_state_vector());
-    reading_body_sequence_here(|| {
+    {
         store
             .write_with(&NoFaults, |tx| {
                 dohc_engine_collab::archive_active_lineage_in_tx(
@@ -221,7 +218,7 @@ fn archived_note_with(
                 )
             })
             .unwrap()
-    });
+    };
     let replacement = dohc_engine_collab::Ydoc::wire();
     replacement
         .rewrite_content_to_markdown(dohc_engine_collab::ContentKind::Richdoc, "Head.\n")
@@ -251,7 +248,7 @@ fn a_replayed_archived_edit_stays_kept_with_the_refusal_an_always_reading_replic
     sync(&client, &mut store);
     assert_eq!(kept_of(&store, "doc-a"), 1);
     assert_eq!(replay_reading(&mut store), 0);
-    reading_body_sequence_here(|| sync(&client, &mut store));
+    sync(&client, &mut store);
     let refused = refusal_of(&always, "writer");
     assert_eq!(refusal_of(&store, "writer"), refused);
     assert_eq!(
@@ -332,7 +329,7 @@ fn a_kept_base_of_a_returning_note_waits_while_another_spelling_holds_its_path()
     sync_parking(&client, &mut store);
     feed.share("doc-a", "a.md");
     replay_reading(&mut store);
-    reading_body_sequence_here(|| sync_parking(&client, &mut store));
+    sync_parking(&client, &mut store);
     assert_eq!(kept_of(&store, "doc-a"), 2);
     assert!(hold(&store, "doc-a").is_some());
     assert_eq!(
@@ -343,8 +340,8 @@ fn a_kept_base_of_a_returning_note_waits_while_another_spelling_holds_its_path()
         0
     );
     feed.unshare("doc-c");
-    reading_body_sequence_here(|| sync_parking(&client, &mut store));
-    reading_body_sequence_here(|| sync_parking(&client, &mut store));
+    sync_parking(&client, &mut store);
+    sync_parking(&client, &mut store);
     assert!(ready(&store, "doc-a"));
     assert_eq!(kept_of(&store, "doc-a"), 0);
     let text = note_text(&store, "doc-a");
@@ -356,7 +353,7 @@ fn a_kept_base_past_the_text_cap_refuses_its_claim_and_the_edit_after_it() {
     let (_scratch, _path, mut store) = hosted_store();
     let feed = HostedFeed::new();
     feed.append(envelope("owner", 0, "workspace.init", json!({})));
-    let (base, later) = reading_body_sequence_here(|| {
+    let (base, later) = {
         let note = dohc_engine_collab::ydoc::format_two_note_for_test("A note.\n");
         note.apply(&crate::moment_apply_tests::format_two_sequence_edit(
             &note,
@@ -368,7 +365,7 @@ fn a_kept_base_past_the_text_cap_refuses_its_claim_and_the_edit_after_it() {
             note.encode_full_state(),
             crate::moment_apply_tests::format_two_sequence_edit(&note, 13, "q"),
         )
-    });
+    };
     let claim = dohc_engine_storage::hex_sha256(&base);
     ydoc_row(&feed, ("owner", 1), ("doc-a", "a.md"), base, &claim);
     feed.share("doc-a", "a.md");
@@ -452,7 +449,7 @@ pub(in crate::tests) fn resolution_after(
             )
         })
         .unwrap();
-    let (vector, deletes) = reading_body_sequence_here(|| {
+    let (vector, deletes) = {
         let doc = dohc_engine_collab::load_persisted(probe, &key)
             .unwrap()
             .unwrap()
@@ -461,7 +458,7 @@ pub(in crate::tests) fn resolution_after(
             hex(&doc.encode_state_vector()),
             hex(&doc.encode_delete_set()),
         )
-    });
+    };
     let head = dohc_engine_domain::VersionedTextStore::new(probe)
         .read_text("ws", "main", "a.md")
         .unwrap()
@@ -481,8 +478,7 @@ pub(in crate::tests) fn resolution_after(
         },
         2,
     );
-    let successor =
-        reading_body_sequence_here(|| fresh_successor_base(&identity, resolved)).unwrap();
+    let successor = fresh_successor_base(&identity, resolved).unwrap();
     let present = |moment: &str, sha: &str, length: usize, updated_at_ms| {
         HeadV1::Present(PresentHeadV1 {
             path_ref: 0,

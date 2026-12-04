@@ -1,5 +1,5 @@
 use super::*;
-use dohc_engine_collab::ydoc::{reading_body_sequence_here, seed_for_test};
+use dohc_engine_collab::ydoc::seed_for_test;
 use dohc_engine_collab::{
     ContentKind, DocKey, LocalAppend, MarkerCreation, Regime, WriterDocCache, seed_client_id,
 };
@@ -15,7 +15,7 @@ fn enrolled(
     schema_version: u8,
 ) -> (dohc_engine_testkit::ScratchDir, EngineStore) {
     let (scratch, _path, mut store) = open_store();
-    reading_body_sequence_here(|| {
+    {
         VersionedTextStore::new(&mut store)
             .ensure_main_version("ws", "main", 1, &NoFaults)
             .unwrap();
@@ -102,7 +102,7 @@ fn enrolled(
                 crate::enrolment::originate_unclaimed_ydoc_bases_in_tx(tx, "ws", &NoLiveLeases, 40)
             })
             .unwrap();
-    });
+    };
     (scratch, store)
 }
 

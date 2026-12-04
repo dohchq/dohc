@@ -2653,16 +2653,6 @@ export const CLI_COMMANDS: Readonly<Record<string, CliCommandSpec>> = withDeclar
       }),
     },
   },
-  notes: {
-    summary: "Convert this workspace's notes to the new format.",
-    notes: [],
-    verbs: {
-      convert: declaredWrite("notesConvert", ({ operands }) => {
-        noExtraArgs(operands, "notes convert");
-        return {};
-      }),
-    },
-  },
   update: {
     summary: "Check for, download, and restart into a dohc update.",
     notes: ["It works from any folder and updates the dohc app on this computer."],

@@ -326,7 +326,7 @@ mod tests {
 
     #[test]
     fn a_held_version_folds_onto_a_format_two_note() {
-        reading_body_sequence_here(|| {
+        {
             let waiting = "# Kept\n\nWaiting text\n";
             let note = format_two(waiting);
             let point = Ydoc::wire();
@@ -364,12 +364,12 @@ mod tests {
                 .restore_held_content(ContentKind::Richdoc, &point)
                 .is_err());
             assert_eq!(older.encode_full_state(), before);
-        });
+        };
     }
 
     #[test]
     fn a_blank_format_two_point_over_a_format_one_note_is_refused() {
-        reading_body_sequence_here(|| {
+        {
             let point = Ydoc::wire();
             let meta = point.doc.get_or_insert_map(ROOT_META);
             meta.insert(&mut point.doc.transact_mut(), "schemaVersion", 2.0);
@@ -382,12 +382,12 @@ mod tests {
                 .restore_held_content(ContentKind::Richdoc, &point)
                 .is_err());
             assert_eq!(older.encode_full_state(), before);
-        });
+        };
     }
 
     #[test]
     fn restoring_a_blank_point_leaves_a_peers_concurrent_paragraph_alone() {
-        reading_body_sequence_here(|| {
+        {
             let note = format_two("# Title\n");
             let peer = Ydoc::wire();
             peer.apply(&note.encode_full_state()).unwrap();
@@ -404,12 +404,12 @@ mod tests {
                 merged.apply(&second.encode_full_state()).unwrap();
                 assert_eq!(reading(&merged), "Peer\n");
             }
-        });
+        };
     }
 
     #[test]
     fn a_rich_format_one_point_restores_onto_a_format_two_note_with_crlf() {
-        reading_body_sequence_here(|| {
+        {
             let note = format_two("---\ntitle: Later\n---\n\nLater text\n");
             let point = Ydoc::wire();
             point
@@ -424,12 +424,12 @@ mod tests {
             assert_eq!(reading(&note), reading(&point));
             assert!(reading(&note).contains("title: Point\r\n"));
             assert_eq!(note.note_schema_version(), 2);
-        });
+        };
     }
 
     #[test]
     fn format_two_notes_that_read_differently_have_different_content() {
-        reading_body_sequence_here(|| {
+        {
             for (one, two) in [
                 ("One\n", "Two\n"),
                 ("# Title\n", "## Title\n"),
@@ -442,7 +442,7 @@ mod tests {
                     two.canonical_content_sha256()
                 );
             }
-        });
+        };
     }
 
     #[test]

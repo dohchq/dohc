@@ -118,51 +118,6 @@ pub const ROOT_SCENE_APP_STATE: &str = "excalidraw:app-state";
 /// Durable Excalidraw asset metadata, keyed by file id.
 pub const ROOT_SCENE_ASSETS: &str = "excalidraw:assets";
 
-/// The engine's setting for format-2 notes. An engine started with this
-/// environment variable set to `1` reads a note whose `meta.schemaVersion`
-/// is 2 from [`ROOT_SEQUENCE`] and [`ROOT_CONTAINERS`], and admits it as a
-/// public baseline. Any other engine refuses such a note as a baseline and
-/// writes what is under [`ROOT_BODY`].
-pub const BODY_SEQUENCE_SETTING: &str = "DOHC_ENGINE_NOTE_BODY_SEQUENCE";
-
-fn body_sequence_setting() -> bool {
-    #[cfg(any(test, feature = "test-support"))]
-    if READS_BODY_SEQUENCE_HERE.get() {
-        return true;
-    }
-    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| std::env::var(BODY_SEQUENCE_SETTING).is_ok_and(|value| value == "1"))
-}
-
-pub fn reads_body_sequence() -> bool {
-    body_sequence_setting()
-}
-
-#[cfg(any(test, feature = "test-support"))]
-thread_local! {
-    static READS_BODY_SEQUENCE_HERE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
-}
-
-#[cfg(any(test, feature = "test-support"))]
-type TestSwitch = std::thread::LocalKey<std::cell::Cell<bool>>;
-
-#[cfg(any(test, feature = "test-support"))]
-fn switched_on<R>(switch: &'static TestSwitch, run: impl FnOnce() -> R) -> R {
-    struct Restore(&'static TestSwitch, bool);
-    impl Drop for Restore {
-        fn drop(&mut self) {
-            self.0.set(self.1);
-        }
-    }
-    let _restore = Restore(switch, switch.replace(true));
-    run()
-}
-
-#[cfg(any(test, feature = "test-support"))]
-pub fn reading_body_sequence_here<R>(run: impl FnOnce() -> R) -> R {
-    switched_on(&READS_BODY_SEQUENCE_HERE, run)
-}
-
 #[cfg(test)]
 thread_local! {
     static REFUSES_THE_REREAD_HERE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
@@ -170,42 +125,24 @@ thread_local! {
 
 #[cfg(test)]
 fn refusing_the_reread_here<R>(run: impl FnOnce() -> R) -> R {
-    switched_on(&REFUSES_THE_REREAD_HERE, run)
+    struct Restore(bool);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            REFUSES_THE_REREAD_HERE.set(self.0);
+        }
+    }
+    let _restore = Restore(REFUSES_THE_REREAD_HERE.replace(true));
+    run()
 }
 
-/// The engine's setting for new notes. An engine started with this and
-/// [`BODY_SEQUENCE_SETTING`] both set to `1` writes a rich document it makes,
-/// or asks an editor to seed, in format 2.
-pub const NEW_NOTE_BODY_SEQUENCE_SETTING: &str = "DOHC_ENGINE_NEW_NOTE_BODY_SEQUENCE";
-
-/// The rich-document schema version a new note of `content_kind` is written
-/// in: 2 for a rich document on an engine with both settings on, otherwise 1.
+/// The schema version a new document of `content_kind` is written in: 2 for
+/// a rich document, 1 otherwise.
 pub fn new_note_schema_version(content_kind: ContentKind) -> u8 {
-    let writes_format_two = || {
-        #[cfg(any(test, feature = "test-support"))]
-        if WRITES_NEW_NOTES_IN_FORMAT_TWO_HERE.get() {
-            return true;
-        }
-        static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-        *ON.get_or_init(|| {
-            std::env::var(NEW_NOTE_BODY_SEQUENCE_SETTING).is_ok_and(|value| value == "1")
-        })
-    };
-    if content_kind == ContentKind::Richdoc && body_sequence_setting() && writes_format_two() {
+    if content_kind == ContentKind::Richdoc {
         2
     } else {
         1
     }
-}
-
-#[cfg(any(test, feature = "test-support"))]
-thread_local! {
-    static WRITES_NEW_NOTES_IN_FORMAT_TWO_HERE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
-}
-
-#[cfg(any(test, feature = "test-support"))]
-pub fn writing_new_notes_in_format_two_here<R>(run: impl FnOnce() -> R) -> R {
-    switched_on(&WRITES_NEW_NOTES_IN_FORMAT_TWO_HERE, run)
 }
 
 /// The seed an editor writes for a note holding `markdown` under `client`, in
@@ -213,7 +150,7 @@ pub fn writing_new_notes_in_format_two_here<R>(run: impl FnOnce() -> R) -> R {
 #[cfg(any(test, feature = "test-support"))]
 #[doc(hidden)]
 pub fn seed_for_test(client: u32, schema_version: u8, markdown: &str) -> Vec<u8> {
-    reading_body_sequence_here(|| {
+    {
         let doc = Ydoc::with_client_id(u64::from(client));
         if schema_version == 2 {
             let meta = doc.doc.get_or_insert_map(ROOT_META);
@@ -229,7 +166,7 @@ pub fn seed_for_test(client: u32, schema_version: u8, markdown: &str) -> Vec<u8>
         }
         .expect("seed the note");
         doc.encode_full_state()
-    })
+    }
 }
 
 /// A format-2 rich document holding `markdown`, read by an engine that reads
@@ -237,7 +174,7 @@ pub fn seed_for_test(client: u32, schema_version: u8, markdown: &str) -> Vec<u8>
 #[cfg(any(test, feature = "test-support"))]
 #[doc(hidden)]
 pub fn format_two_note_for_test(markdown: &str) -> Ydoc {
-    reading_body_sequence_here(|| {
+    {
         let marked = Doc::new();
         let meta = marked.get_or_insert_map(ROOT_META);
         meta.insert(&mut marked.transact_mut(), "schemaVersion", 2.0);
@@ -252,7 +189,7 @@ pub fn format_two_note_for_test(markdown: &str) -> Ydoc {
             .expect("write format 2");
         assert_eq!(doc.note_schema_version(), 2);
         doc
-    })
+    }
 }
 
 /// Which offset mode a `Doc` is built with. `Utf16` is the only wire-safe mode;
@@ -522,9 +459,6 @@ pub fn fresh_successor_base(
         });
     }
     let format_two = identity.schema_version == 2;
-    if format_two && !body_sequence_setting() {
-        return Err(CollabError::NewerBodyFormat);
-    }
     let candidate = format_two
         .then(|| successor_doc(identity, artifact, 2.0).ok())
         .flatten();
@@ -656,7 +590,6 @@ pub struct MarkdownSourceReference {
 /// A wire-facing durable Y.Doc.
 pub struct Ydoc {
     doc: Doc,
-    reads_body_sequence: bool,
 }
 
 impl std::fmt::Debug for Ydoc {
@@ -716,16 +649,7 @@ impl Ydoc {
         doc.get_or_insert_map(ROOT_SCENE_REVISIONS);
         doc.get_or_insert_map(ROOT_SCENE_APP_STATE);
         doc.get_or_insert_map(ROOT_SCENE_ASSETS);
-        Ydoc {
-            doc,
-            reads_body_sequence: body_sequence_setting(),
-        }
-    }
-
-    #[cfg(test)]
-    pub(crate) fn reading_body_sequence(mut self) -> Self {
-        self.reads_body_sequence = true;
-        self
+        Ydoc { doc }
     }
 
     /// The rich-document schema version this note is written in: 2 for a
@@ -758,16 +682,7 @@ impl Ydoc {
             .map_err(Some)
     }
 
-    /// Refuses a format-2 note on an engine that does not read format 2.
-    pub fn refuse_a_newer_format(&self) -> Result<(), CollabError> {
-        if !self.reads_body_sequence && self.note_schema_version() == 2 {
-            return Err(CollabError::NewerBodyFormat);
-        }
-        Ok(())
-    }
-
     pub(crate) fn check_format_two_roots(&self) -> Result<(), CollabError> {
-        self.refuse_a_newer_format()?;
         let Some((sequence, containers)) = self.body_sequence_roots() else {
             return Ok(());
         };
@@ -779,9 +694,6 @@ impl Ydoc {
     }
 
     pub(crate) fn reads_as_format_two(&self) -> bool {
-        if !self.reads_body_sequence {
-            return false;
-        }
         let reading = self.doc.transact();
         let marked = reading
             .get_map(ROOT_META)
@@ -819,9 +731,6 @@ impl Ydoc {
     }
 
     fn body_sequence_roots(&self) -> Option<(yrs::TextRef, MapRef)> {
-        if !self.reads_body_sequence {
-            return None;
-        }
         let meta = self.doc.get_or_insert_map(ROOT_META);
         let reading = self.doc.transact();
         let version = body_sequence::stored_under(&meta, "schemaVersion");
@@ -1161,7 +1070,6 @@ impl Ydoc {
                 });
             }
         }
-        self.refuse_a_newer_format()?;
         let meta = self.doc.get_or_insert_map(ROOT_META);
         self.doc.get_or_insert_map(ROOT_FRONTMATTER);
         let body = self.doc.get_or_insert_xml_fragment(ROOT_BODY);
@@ -2022,7 +1930,6 @@ impl Ydoc {
     /// The caller checks the settled body and proves this source against the
     /// retained XML before journaling the returned update.
     pub fn replace_frontmatter_for_fold(&self, markdown: &str) -> Result<Vec<u8>, CollabError> {
-        self.refuse_a_newer_format()?;
         let (frontmatter, _, _) = split_markdown_frontmatter(markdown);
         self.stage_own_source_edit(markdown, false, |staged| {
             let map = staged.doc.get_or_insert_map(ROOT_FRONTMATTER);
@@ -2121,8 +2028,7 @@ impl Ydoc {
     }
 
     fn staged_under(&self, client: u64, state: &[u8]) -> Result<Ydoc, CollabError> {
-        let mut staged = Ydoc::with_client_id(client);
-        staged.reads_body_sequence = self.reads_body_sequence;
+        let staged = Ydoc::with_client_id(client);
         staged.apply(state)?;
         Ok(staged)
     }
@@ -2147,7 +2053,6 @@ impl Ydoc {
                 })
             }
             ContentKind::Richdoc => {
-                self.refuse_a_newer_format()?;
                 let meta = self.doc.get_or_insert_map(ROOT_META);
                 let frag = self.doc.get_or_insert_xml_fragment(ROOT_BODY);
                 let sequence_roots = self.body_sequence_roots();
@@ -2728,8 +2633,7 @@ impl Ydoc {
         retain_matching_source: bool,
         edit: impl FnOnce(&Ydoc) -> Result<(), CollabError>,
     ) -> Result<Vec<u8>, CollabError> {
-        let mut staged = Ydoc::with_client_id(self.doc.client_id().get());
-        staged.reads_body_sequence = self.reads_body_sequence;
+        let staged = Ydoc::with_client_id(self.doc.client_id().get());
         self.stage_source_preserving_edit_under(
             staged,
             markdown,

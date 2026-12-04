@@ -1240,7 +1240,7 @@ fn assert_refused_fold(initial: &str, chosen_file_head: bool) {
 fn an_outside_save_a_format_two_note_cannot_hold_lands_with_its_file_as_the_source() {
     use yrs::{Map as _, ReadTxn as _, Transact as _};
     let file = "Run [`npm install`](https://example.com) first\n";
-    dohc_engine_collab::ydoc::reading_body_sequence_here(|| {
+    {
         let (_scratch, _path, mut engine) = open_store();
         VersionedTextStore::new(&mut engine)
             .ensure_main_version("ws", "main", 1_300, &NoFaults)
@@ -1338,7 +1338,7 @@ fn an_outside_save_a_format_two_note_cannot_hold_lands_with_its_file_as_the_sour
             settled.as_deref(),
             Some(dohc_engine_storage::hex_sha256(file.as_bytes()).as_str())
         );
-    });
+    };
 }
 
 #[test]

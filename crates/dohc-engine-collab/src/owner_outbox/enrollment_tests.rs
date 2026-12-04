@@ -1222,7 +1222,7 @@ fn draft_edit(
 fn a_format_two_owner_draft_refuses_an_edit_under_body_and_takes_a_typed_letter() {
     use crate::owner_outbox::draft::append_draft_cached;
     use yrs::{Text, Transact, XmlFragment};
-    crate::ydoc::reading_body_sequence_here(|| {
+    {
         let note = crate::ydoc::format_two_note_for_test("A note.\n");
         let markdown = note.project(crate::ContentKind::Richdoc).unwrap().content;
         let (_dir, mut store, observed, checkpoint) =
@@ -1262,7 +1262,7 @@ fn a_format_two_owner_draft_refuses_an_edit_under_body_and_takes_a_typed_letter(
             &NoFaults,
         )
         .expect("a typed letter appends");
-    });
+    };
 }
 
 #[test]

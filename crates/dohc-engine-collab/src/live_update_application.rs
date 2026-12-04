@@ -5019,7 +5019,7 @@ mod tests {
 
     #[test]
     fn typing_a_collaborator_never_saw_survives_their_delete_in_a_format_two_note() {
-        crate::ydoc::reading_body_sequence_here(|| {
+        {
             let fold = |doc: &Ydoc, file: &str| {
                 doc.rewrite_content_to_markdown_for_fold(ContentKind::Richdoc, file)
                     .unwrap()
@@ -5059,7 +5059,7 @@ mod tests {
                 );
                 assert_eq!(removals, vec![]);
             }
-        });
+        };
     }
 
     #[test]

@@ -1082,7 +1082,7 @@ pub(super) mod tests {
     }
 
     fn opened(update: &str) -> Ydoc {
-        let doc = Ydoc::wire().reading_body_sequence();
+        let doc = Ydoc::wire();
         let update = base64::engine::general_purpose::STANDARD
             .decode(update)
             .expect("the note's update is base64");
@@ -1091,7 +1091,7 @@ pub(super) mod tests {
     }
 
     fn note_of(write: impl FnOnce(&mut yrs::TransactionMut<'_>, &yrs::TextRef)) -> Ydoc {
-        let doc = Ydoc::with_client_id(5).reading_body_sequence();
+        let doc = Ydoc::with_client_id(5);
         let sequence = doc.doc.get_or_insert_text(ROOT_SEQUENCE);
         let meta = doc.doc.get_or_insert_map(ROOT_META);
         {
@@ -1497,7 +1497,7 @@ pub(super) mod tests {
 
     #[test]
     fn refuses_sequence_roots_on_a_note_whose_body_is_under_body() {
-        let doc = Ydoc::wire().reading_body_sequence();
+        let doc = Ydoc::wire();
         doc.richdoc_append_paragraph("under body");
         let meta = doc.doc.get_or_insert_map(ROOT_META);
         meta.insert(
@@ -1527,7 +1527,7 @@ pub(super) mod tests {
 
         let letter_and_delete = [note.encode_full_state(), DELETES_FIRST_UNIT.to_vec()];
         let baseline = merge_updates(&letter_and_delete).expect("they merge");
-        let empty = Ydoc::wire().reading_body_sequence();
+        let empty = Ydoc::wire();
         assert!(splits_a_letter(&empty, &baseline));
     }
 
@@ -1891,7 +1891,7 @@ pub(super) mod tests {
         var_string(&mut version, "2.0");
         version.push(0);
 
-        let doc = Ydoc::wire().reading_body_sequence();
+        let doc = Ydoc::wire();
         doc.apply(&version).expect("the version applies");
         let sequence = doc.doc.get_or_insert_text(ROOT_SEQUENCE);
         sequence.insert(&mut doc.doc.transact_mut(), 0, "letters");

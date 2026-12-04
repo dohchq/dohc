@@ -72,8 +72,7 @@ pub struct YdocOpenState {
     /// The Yjs client the seed of `seed_content` must use. Present exactly
     /// when `seed_content` is; see [`dohc_engine_collab::seed_client_id`].
     pub seed_client_id: Option<u32>,
-    /// The rich-document schema version the seed of `seed_content` is
-    /// written in; see [`WriterDocCache::relay_vouches_format_two`].
+    /// The schema version the seed of `seed_content` is written in.
     pub seed_schema_version: u8,
     pub artifact_assets: Vec<ArtifactAssetDescriptor>,
     pub seed_materialization_jobs: Vec<String>,
@@ -1407,53 +1406,6 @@ impl ActorHandle {
         .await
     }
 
-    /// Convert the next main note after `after` to format 2, skipping it when
-    /// it is open under `here` or live on the relay in `elsewhere`.
-    #[allow(clippy::too_many_arguments)]
-    pub async fn convert_next_note(
-        &self,
-        workspace_id: String,
-        root_dir: PathBuf,
-        after: Option<String>,
-        only: Option<String>,
-        here: dohc_engine_collab::LeaseRegistry,
-        elsewhere: Option<std::sync::Arc<HashSet<String>>>,
-        now_ms: i64,
-    ) -> Result<dohc_engine_sync::FormatTwoPass, RuntimeError> {
-        self.run(move |store, cache| {
-            convert_notes_on_store(
-                store,
-                cache,
-                &workspace_id,
-                after.as_deref(),
-                only.as_deref(),
-                1,
-                &here,
-                elsewhere.as_deref(),
-                &root_dir,
-                now_ms,
-            )
-        })
-        .await
-    }
-
-    /// How many notes the workspace's main version holds.
-    pub async fn main_note_count(&self, workspace_id: String) -> Result<i64, RuntimeError> {
-        self.run(move |store, _cache| {
-            store
-                .read_with(|conn| {
-                    conn.query_row(
-                        "SELECT COUNT(*) FROM ydoc_docs WHERE workspace_id=?1 \
-                         AND version_id='main' AND content_kind='richdoc'",
-                        [&workspace_id],
-                        |row| row.get(0),
-                    )
-                })
-                .map_err(|error| RuntimeError::Storage(StorageError::persist_public(error)))
-        })
-        .await
-    }
-
     pub async fn ydoc_close_session(
         &self,
         key: DocKey,
@@ -2632,11 +2584,7 @@ pub(super) fn ydoc_open_state_on_store(
     let seed = (content_kind != ContentKind::Scene && !lineage_existing)
         .then_some(head.as_ref())
         .flatten();
-    let seed_schema_version = if writes_new_notes_in_format_two(store, doc_cache, workspace_id)? {
-        dohc_engine_collab::new_note_schema_version(content_kind)
-    } else {
-        1
-    };
+    let seed_schema_version = dohc_engine_collab::new_note_schema_version(content_kind);
     let seed_client_id = seed.map(|snapshot| {
         dohc_engine_collab::seed_client_id(
             &key,
@@ -4577,10 +4525,6 @@ impl ActorHandle {
 #[path = "markdown_hold_tests.rs"]
 mod markdown_hold_tests;
 
-#[cfg(test)]
-#[path = "note_format_tests.rs"]
-mod note_format_tests;
-
 pub(super) fn refresh_head_materialized_in(
     conn: &rusqlite::Connection,
     key: &DocKey,
@@ -4775,77 +4719,6 @@ fn materialized_seed_proof(
             ProjectionTargetState::Text { sha256 } if sha256 == seed_source
         );
     Ok(on_disk.then_some(seed_source))
-}
-
-fn writes_new_notes_in_format_two(
-    store: &EngineStore,
-    cache: &WriterDocCache,
-    workspace_id: &str,
-) -> Result<bool, RuntimeError> {
-    if cache.relay_vouches_format_two {
-        return Ok(true);
-    }
-    Ok(store.read_with(|conn| dohc_engine_sync::workspace_is_local_only(conn, workspace_id))?)
-}
-
-struct OpenElsewhere<'a>(&'a HashSet<String>);
-
-impl dohc_engine_sync::LeaseProbe for OpenElsewhere<'_> {
-    fn is_live(&self, key: &DocKey) -> bool {
-        self.0.contains(&key.object_id)
-    }
-}
-
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn convert_notes_on_store(
-    store: &mut EngineStore,
-    cache: &mut WriterDocCache,
-    workspace_id: &str,
-    after: Option<&str>,
-    only: Option<&str>,
-    budget: usize,
-    here: &dohc_engine_collab::LeaseRegistry,
-    elsewhere: Option<&HashSet<String>>,
-    root_dir: &std::path::Path,
-    now_ms: i64,
-) -> Result<dohc_engine_sync::FormatTwoPass, RuntimeError> {
-    let unchecked = HashSet::new();
-    let elsewhere = match elsewhere {
-        Some(elsewhere) => elsewhere,
-        None => {
-            if store.read_with(|conn| {
-                dohc_engine_sync::workspace_replicates_with_relay(conn, workspace_id)
-            })? {
-                return Err(RuntimeError::NoteConversionRelayUnchecked);
-            }
-            &unchecked
-        }
-    };
-    let new_notes_in_format_two = writes_new_notes_in_format_two(store, cache, workspace_id)?
-        && dohc_engine_collab::new_note_schema_version(ContentKind::Richdoc) == 2;
-    let pass = dohc_engine_sync::convert_notes_to_format_two(
-        store,
-        workspace_id,
-        after,
-        only,
-        budget,
-        here,
-        &OpenElsewhere(elsewhere),
-        &|store, key, path| materialized_seed_proof(store, key, path, root_dir),
-        new_notes_in_format_two,
-        &NoFaults,
-        now_ms,
-    );
-    match &pass {
-        Ok(pass) => {
-            for key in &pass.converted {
-                cache.remove(key);
-                cache.unpin(key);
-            }
-        }
-        Err(_) => cache.clear(),
-    }
-    Ok(pass?)
 }
 
 /// Name the settlement work an unload must wait for: the condition a

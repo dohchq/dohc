@@ -2909,9 +2909,9 @@ fn kept_base_refusal(
     key: &DocKey,
     claim: &str,
 ) -> Result<Option<String>, SyncError> {
-    let kept: Option<(String, Option<String>)> = conn
+    let kept: Option<Option<String>> = conn
         .query_row(
-            "SELECT k.update_sha256, k.reason FROM replication_refused_ydoc_blobs k \
+            "SELECT k.reason FROM replication_refused_ydoc_blobs k \
              JOIN replication_log l USING (workspace_id, origin_id, origin_seq) \
              WHERE k.workspace_id=?1 AND k.update_sha256=?4 \
                AND ((l.op_kind='ydoc.update' \
@@ -2930,23 +2930,13 @@ fn kept_base_refusal(
                 claim,
                 LIVE_UNADMITTED_UPDATE
             ],
-            |row| Ok((row.get(0)?, row.get(1)?)),
+            |row| row.get(0),
         )
         .optional()
         .map_err(SyncError::corrupt)?;
-    let sha = match kept {
-        None => return Ok(None),
-        Some((_, Some(reason))) if reason != LIVE_UNADMITTED_UPDATE => return Ok(Some(reason)),
-        Some((sha, _)) => sha,
-    };
-    let bytes = get_binary_blob(conn, &sha)
-        .map_err(SyncError::Storage)?
-        .ok_or_else(|| local_corruption("a kept Y.Doc base blob is missing"))?;
-    let doc = dohc_engine_collab::Ydoc::wire();
-    Ok(
-        (doc.apply(&bytes).is_ok() && doc.refuse_a_newer_format().is_err())
-            .then(|| NEWER_BODY_FORMAT.to_owned()),
-    )
+    Ok(kept
+        .flatten()
+        .filter(|reason| reason != LIVE_UNADMITTED_UPDATE))
 }
 
 fn deferred_ydoc_refusal(

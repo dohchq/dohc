@@ -1,5 +1,4 @@
 use super::*;
-use dohc_engine_collab::ydoc::reading_body_sequence_here;
 use dohc_engine_collab::{DocKey, WriterDocCache};
 
 const CANNOT_SETTLE: &str = "ydoc-kept-base-cannot-settle";
@@ -44,7 +43,7 @@ fn note_from(newer: dohc_engine_collab::Ydoc) -> Note {
 fn stray_note() -> Note {
     use yrs::updates::decoder::Decode;
     use yrs::{ReadTxn, Transact, XmlFragment};
-    reading_body_sequence_here(|| {
+    {
         let newer = dohc_engine_collab::ydoc::format_two_note_for_test("A note.\n");
         let stray = yrs::Doc::with_client_id(7);
         stray
@@ -72,7 +71,7 @@ fn stray_note() -> Note {
             later,
             claim,
         }
-    })
+    }
 }
 
 fn seed_object(engine: &mut EngineStore, object: &str) -> DocKey {
@@ -164,9 +163,7 @@ fn replay_with(
     engine: &mut EngineStore,
     faults: &dyn dohc_engine_storage::FaultInjector,
 ) -> Result<usize, SyncError> {
-    reading_body_sequence_here(|| {
-        crate::replay_kept_format_two(engine, &mut WriterDocCache::new(), faults)
-    })
+    { crate::replay_kept_format_two(engine, &mut WriterDocCache::new(), faults) }
 }
 
 fn replay(engine: &mut EngineStore) -> usize {
@@ -180,7 +177,7 @@ fn count(engine: &EngineStore, sql: &str) -> i64 {
 }
 
 fn note_text(engine: &EngineStore, key: &DocKey) -> (Option<String>, String) {
-    reading_body_sequence_here(|| {
+    {
         let persisted = dohc_engine_collab::load_persisted(engine, key)
             .expect("load lineage")
             .expect("persisted lineage");
@@ -190,7 +187,7 @@ fn note_text(engine: &EngineStore, key: &DocKey) -> (Option<String>, String) {
             .expect("project")
             .content;
         (persisted.marker.lineage_claim_id, text)
-    })
+    }
 }
 
 fn notices(engine: &EngineStore) -> Vec<(String, i64, String)> {
@@ -439,10 +436,10 @@ fn a_replayed_format_two_base_meets_a_format_one_base_as_an_always_reading_engin
             &note.claim,
         );
         if reading_first {
-            reading_body_sequence_here(|| {
+            {
                 arrive(&mut engine, &newer);
                 arrive(&mut engine, &edit);
-            });
+            };
         } else {
             arrive(&mut engine, &newer);
             arrive(&mut engine, &edit);
@@ -645,11 +642,11 @@ fn the_same_note_arriving_first_from_another_origin_replays_without_doubling() {
         let key = if kept_first {
             keep(&mut engine, "object-two", "peer-a", 1, &note)
         } else {
-            let key = reading_body_sequence_here(|| keep_reading(&mut engine, &note));
+            let key = keep_reading(&mut engine, &note);
             assert_eq!(count(&engine, KEPT), 0);
             key
         };
-        reading_body_sequence_here(|| {
+        {
             for (seq, bytes) in [(0, &note.base), (1, &note.edits[0])] {
                 let op = op(
                     &mut engine,
@@ -663,7 +660,7 @@ fn the_same_note_arriving_first_from_another_origin_replays_without_doubling() {
                     ApplyDisposition::Applied(_)
                 ));
             }
-        });
+        };
         replay(&mut engine);
         assert_eq!((count(&engine, KEPT), count(&engine, NOTICES)), (0, 0));
         let (claim, text) = note_text(&engine, &key);
@@ -827,7 +824,7 @@ fn a_later_edit_for_a_claim_refused_on_replay_is_refused_for_the_same_reason_and
     keep(&mut engine, "object-two", "peer-a", 1, &stray);
     replay(&mut engine);
     assert_eq!(notices(&engine), all(STRAY_ROOTS, "peer-a", &[0, 1, 2]));
-    let later = reading_body_sequence_here(|| {
+    let later = {
         let later = op(
             &mut engine,
             "object-two",
@@ -836,7 +833,7 @@ fn a_later_edit_for_a_claim_refused_on_replay_is_refused_for_the_same_reason_and
             &stray.claim,
         );
         arrive(&mut engine, &later)
-    });
+    };
     assert_eq!(refused_as(&later), Some(STRAY_ROOTS));
     assert_eq!(count(&engine, QUEUED), 0);
 }
@@ -862,7 +859,7 @@ fn a_kept_coordinate_replays_only_with_its_own_payload() {
         &note.claim,
     );
     let replaying = |engine: &mut EngineStore, op: &ReplicationEnvelope| {
-        reading_body_sequence_here(|| {
+        {
             crate::kept_replay::replaying(|| {
                 apply_ydoc_envelope(
                     engine,
@@ -872,7 +869,7 @@ fn a_kept_coordinate_replays_only_with_its_own_payload() {
                     &NoLiveLeases,
                 )
             })
-        })
+        }
     };
     assert!(matches!(
         replaying(&mut engine, &changed),
@@ -893,7 +890,7 @@ fn archived_with_kept_edits(stray: bool) -> (ScratchDir, std::path::PathBuf, Eng
     let archived = engine
         .put_binary_blob(&note.encode_full_state())
         .expect("blob");
-    reading_body_sequence_here(|| {
+    {
         let base = envelope(
             "base-peer",
             0,
@@ -917,7 +914,7 @@ fn archived_with_kept_edits(stray: bool) -> (ScratchDir, std::path::PathBuf, Eng
                 )
             })
             .expect("archive");
-    });
+    };
     let replacement = dohc_engine_collab::Ydoc::wire();
     replacement
         .rewrite_content_to_markdown(dohc_engine_collab::ContentKind::Richdoc, "Head.\n")
@@ -1000,7 +997,7 @@ fn edits_kept_for_an_archived_note_replay_in_relay_order() {
 
 fn held_note() -> Note {
     use yrs::{Map, ReadTxn, Transact};
-    reading_body_sequence_here(|| {
+    {
         let newer = dohc_engine_collab::ydoc::format_two_note_for_test("A note.\n");
         let wire = yrs::Doc::new();
         wire.get_or_insert_map(dohc_engine_collab::ydoc::ROOT_META)
@@ -1017,7 +1014,7 @@ fn held_note() -> Note {
             )
             .expect("an unchecked witness");
         note_from(newer)
-    })
+    }
 }
 
 #[test]
@@ -1135,7 +1132,7 @@ fn an_archived_edit_its_drain_refuses_stays_kept_after_a_crash_at_each_commit() 
 }
 
 fn oversized_note() -> Note {
-    reading_body_sequence_here(|| {
+    {
         let newer = dohc_engine_collab::ydoc::format_two_note_for_test(
             "A note.
 ",
@@ -1147,7 +1144,7 @@ fn oversized_note() -> Note {
             ))
             .expect("a note past the text cap");
         note_from(newer)
-    })
+    }
 }
 
 fn kept_for(engine: &EngineStore, reason: &str) {
@@ -1191,7 +1188,7 @@ fn an_oversized_base_outside_the_replay_is_refused_and_counted_as_before() {
         &note.claim,
     );
     let changes = count(&engine, CHANGES);
-    let refused = reading_body_sequence_here(|| arrive(&mut engine, &base));
+    let refused = arrive(&mut engine, &base);
     assert!(refused_as(&refused).is_some_and(|reason| reason.contains("projection exceeds")));
     assert_eq!(count(&engine, CHANGES), changes + 1);
     assert_eq!(count(&engine, KEPT), 0);
@@ -1349,7 +1346,7 @@ fn edits_behind_a_base_kept_from_another_epoch_replay_onto_the_installed_base() 
             Ok::<_, SyncError>(())
         })
         .expect("age the base");
-    reading_body_sequence_here(|| {
+    {
         let fresh = op(
             &mut engine,
             "object-two",
@@ -1361,7 +1358,7 @@ fn edits_behind_a_base_kept_from_another_epoch_replay_onto_the_installed_base() 
             arrive(&mut engine, &fresh),
             ApplyDisposition::Applied(_)
         ));
-    });
+    };
     assert_eq!(replay(&mut engine), 2);
     assert_eq!(kept_reasons(&engine).len(), 1);
     assert_eq!(notices(&engine), all(NEWER_BODY_FORMAT, "peer-a", &[0]));
@@ -1386,7 +1383,7 @@ fn a_newer_format_row_decides_a_later_edit_over_a_live_unadmitted_row_of_the_sam
             Ok::<_, SyncError>(())
         })
         .expect("mark the first rows live");
-    let later = reading_body_sequence_here(|| {
+    let later = {
         let later = op(
             &mut engine,
             "object-two",
@@ -1395,7 +1392,7 @@ fn a_newer_format_row_decides_a_later_edit_over_a_live_unadmitted_row_of_the_sam
             &note.claim,
         );
         arrive(&mut engine, &later)
-    });
+    };
     assert_eq!(refused_as(&later), Some(NEWER_BODY_FORMAT));
     assert_eq!(count(&engine, QUEUED), 0);
 }
@@ -1432,7 +1429,7 @@ fn a_late_edit_of_a_kept_base_replays_after_the_resolution_it_followed() {
     };
     let (_probe_scratch, _probe_path, mut probe) = open();
     let base = row(&mut probe, "owner", 1, &note.base);
-    reading_body_sequence_here(|| apply(&mut probe, &base));
+    apply(&mut probe, &base);
     let (resolution, blobs, successor) =
         super::super::hosted_replica::kept_format_two::resolution_after(&mut probe, &note.claim);
     let pulled = |engine: &mut EngineStore| {
@@ -1477,7 +1474,7 @@ fn a_late_edit_of_a_kept_base_replays_after_the_resolution_it_followed() {
         (claim, count(engine, reviews), count(engine, opened))
     };
     let (_always_scratch, _always_path, mut always) = open();
-    reading_body_sequence_here(|| pulled(&mut always));
+    pulled(&mut always);
     assert_eq!(outcome(&always).0, Some(successor));
     let (_scratch, _path, mut engine) = open();
     pulled(&mut engine);

@@ -67,7 +67,7 @@ fn beside_its_peer(fold: &Fold, peer: &Peer) -> Result<String, CollabError> {
 fn each_shared_fold_reads_as_its_document_after() {
     let folds = shared_folds();
     let mut differing = Vec::new();
-    reading_body_sequence_here(|| {
+    {
         for fold in &folds {
             match folded(fold) {
                 Ok((document, markdown))
@@ -85,7 +85,7 @@ fn each_shared_fold_reads_as_its_document_after() {
                 }
             }
         }
-    });
+    };
     assert_eq!(folds.len(), 35);
     assert!(differing.is_empty(), "{}", differing.join("\n"));
 }
@@ -97,7 +97,7 @@ fn shared_folds() -> Vec<Fold> {
 #[test]
 fn an_outside_save_format_two_cannot_hold_keeps_its_file_as_the_source() {
     let file = "Run [`npm install`](https://example.com) first\n";
-    reading_body_sequence_here(|| {
+    {
         let doc = note(&shared_folds()[0].before);
         doc.rewrite_content_to_markdown_for_fold(ContentKind::Richdoc, file)
             .expect("the nearest reading");
@@ -112,12 +112,12 @@ fn an_outside_save_format_two_cannot_hold_keeps_its_file_as_the_source() {
                 .as_deref(),
             Some(file)
         );
-    });
+    };
 }
 
 #[test]
 fn a_rewrite_whose_reread_fails_leaves_its_note_alone() {
-    reading_body_sequence_here(|| {
+    {
         let doc = note(&shared_folds()[0].before);
         let (state, vector) = (doc.encode_full_state(), doc.encode_state_vector());
         let refused = refusing_the_reread_here(|| {
@@ -129,12 +129,12 @@ fn a_rewrite_whose_reread_fails_leaves_its_note_alone() {
         ));
         assert_eq!(doc.encode_full_state(), state);
         assert_eq!(doc.encode_state_vector(), vector);
-    });
+    };
 }
 
 #[test]
 fn a_format_two_note_takes_new_frontmatter_without_a_new_body() {
-    reading_body_sequence_here(|| {
+    {
         let fold = &shared_folds()[0];
         let doc = note(&fold.before);
         let (_, before) = reading(&doc).unwrap();
@@ -143,7 +143,7 @@ fn a_format_two_note_takes_new_frontmatter_without_a_new_body() {
             .expect("frontmatter");
         assert_eq!(doc.note_schema_version(), 2);
         assert_eq!(doc.project(ContentKind::Richdoc).unwrap().content, file);
-    });
+    };
 }
 
 const LINES: usize = 10_000;
@@ -245,7 +245,7 @@ fn sequence_length(doc: &Ydoc) -> usize {
 
 #[test]
 fn a_fold_of_a_long_note_does_work_and_writes_bytes_in_proportion_to_its_change() {
-    reading_body_sequence_here(|| {
+    {
         let file = markdown(&long_note(numbered));
         let (one, two) = (seeded(1, &file), seeded(2, &file));
         let boundary = {
@@ -290,13 +290,13 @@ fn a_fold_of_a_long_note_does_work_and_writes_bytes_in_proportion_to_its_change(
             }
         }
         assert!(over.is_empty(), "{}", over.join("\n"));
-    });
+    };
 }
 
 #[test]
 fn a_fold_keeps_the_letters_a_peer_is_typing_into() {
     let note = "one\n\ntwo\n\nthree\n";
-    reading_body_sequence_here(|| {
+    {
         for (folded, typed, merged) in [
             (
                 "two\n\nthree\n",
@@ -328,7 +328,7 @@ fn a_fold_keeps_the_letters_a_peer_is_typing_into() {
                 assert_eq!(doc.project(ContentKind::Richdoc).unwrap().content, merged);
             }
         }
-    });
+    };
 }
 
 fn edited(doc: &Ydoc, edit: impl FnOnce(&mut yrs::TransactionMut, &yrs::TextRef, &MapRef)) {
@@ -427,7 +427,7 @@ fn peers(base: &Ydoc) -> (Ydoc, Ydoc) {
 
 #[test]
 fn a_fold_keeps_code_letters_whose_marks_the_code_block_hides() {
-    reading_body_sequence_here(|| {
+    {
         let base = by_hand(|txn, sequence, _| {
             line(txn, sequence, "codeBlock", &[]);
             sequence.insert_with_attributes(txn, 1, "ab", marked("bold", bold()));
@@ -439,12 +439,12 @@ fn a_fold_keeps_code_letters_whose_marks_the_code_block_hides() {
         edited(&theirs, |txn, sequence, _| sequence.remove_range(txn, 2, 1));
         let after = "```\na\n```\n\nmore\n";
         assert_eq!(merged(&ours, &theirs), [after, after]);
-    });
+    };
 }
 
 #[test]
 fn a_new_line_above_a_line_leaves_that_line_its_boundary() {
-    reading_body_sequence_here(|| {
+    {
         let base = seeded(2, "# Title\n");
         let (ours, theirs) = peers(&base);
         fold(&ours, "Above\n\n# Title\n");
@@ -454,12 +454,12 @@ fn a_new_line_above_a_line_leaves_that_line_its_boundary() {
         });
         let after = "Above\n\n## Title\n";
         assert_eq!(merged(&ours, &theirs), [after, after]);
-    });
+    };
 }
 
 #[test]
 fn a_line_split_inside_bold_letters_writes_no_formatting_a_peer_must_undo() {
-    reading_body_sequence_here(|| {
+    {
         let base = seeded(2, "**ab**\n");
         let (ours, theirs) = peers(&base);
         fold(&ours, "**a**\n\n**b**\n");
@@ -468,7 +468,7 @@ fn a_line_split_inside_bold_letters_writes_no_formatting_a_peer_must_undo() {
         });
         let after = "a\n\nb\n";
         assert_eq!(merged(&ours, &theirs), [after, after]);
-    });
+    };
 }
 
 fn a_bullet_that_was_a_task(lines: &'static [&'static str]) -> Ydoc {
@@ -485,7 +485,7 @@ fn a_bullet_that_was_a_task(lines: &'static [&'static str]) -> Ydoc {
 
 #[test]
 fn a_fold_keeps_the_records_a_list_item_holds_for_another_kind() {
-    reading_body_sequence_here(|| {
+    {
         let base = a_bullet_that_was_a_task(&["a"]);
         assert_eq!(markdown_of(&base), "- a\n");
         let (ours, theirs) = peers(&base);
@@ -507,12 +507,12 @@ fn a_fold_keeps_the_records_a_list_item_holds_for_another_kind() {
             let checked = record(&split, &format!("{item}.checked"));
             assert_eq!(checked, Some(Any::Bool(true)), "{item}");
         }
-    });
+    };
 }
 
 #[test]
 fn a_wrap_keeps_the_ids_of_the_list_it_wraps() {
-    reading_body_sequence_here(|| {
+    {
         let base = seeded(2, "- a\n");
         let ids = path_of(&base, 0);
         let list = ids[0].clone();
@@ -524,12 +524,12 @@ fn a_wrap_keeps_the_ids_of_the_list_it_wraps() {
         let after = "> 1. a\n";
         assert_eq!(merged(&ours, &theirs), [after, after]);
         assert_eq!(path_of(&ours, 0)[1..], ids);
-    });
+    };
 }
 
 #[test]
 fn a_frontmatter_only_save_gives_no_line_a_boundary() {
-    reading_body_sequence_here(|| {
+    {
         let doc = by_hand(|txn, sequence, _| {
             line(txn, sequence, "codeBlock", &[]);
             typed(txn, sequence, "code");
@@ -545,12 +545,12 @@ fn a_frontmatter_only_save_gives_no_line_a_boundary() {
         fold(&doc, &file);
         assert_eq!(markdown_of(&doc), file);
         assert_eq!(sequence_length(&doc), length);
-    });
+    };
 }
 
 #[test]
 fn deleting_a_line_leaves_the_next_line_its_boundary() {
-    reading_body_sequence_here(|| {
+    {
         let base = seeded(2, "- [ ] one\n- [ ] two\n- [ ] three\n");
         let two = path_of(&base, 1);
         let item = two[1].clone();
@@ -580,7 +580,7 @@ fn deleting_a_line_leaves_the_next_line_its_boundary() {
             sequence.remove_range(txn, at, 1);
         });
         assert_eq!(merged(&ours, &theirs), ["# tlas\n", "# tlas\n"]);
-    });
+    };
 }
 
 fn bold_code() -> Ydoc {
@@ -594,19 +594,19 @@ fn bold_code() -> Ydoc {
 
 #[test]
 fn code_letters_that_leave_their_code_block_lose_the_marks_it_hid() {
-    reading_body_sequence_here(|| {
+    {
         assert_eq!(markdown_of(&bold_code()), "x\n\n```\nab\n```\n");
         for file in ["x\n\nab\n", "xab\n"] {
             let doc = bold_code();
             fold(&doc, file);
             assert_eq!(markdown_of(&doc), file);
         }
-    });
+    };
 }
 
 #[test]
 fn a_formatting_only_save_keeps_a_peer_delete() {
-    reading_body_sequence_here(|| {
+    {
         let base = seeded(2, "ab\n");
         let (ours, theirs) = peers(&base);
         let length = sequence_length(&ours);
@@ -617,12 +617,12 @@ fn a_formatting_only_save_keeps_a_peer_delete() {
             sequence.remove_range(txn, at, 1);
         });
         assert_eq!(merged(&ours, &theirs), ["**a**\n", "**a**\n"]);
-    });
+    };
 }
 
 #[test]
 fn an_element_that_replaces_bold_letters_writes_no_formatting_a_peer_must_undo() {
-    reading_body_sequence_here(|| {
+    {
         let base = seeded(2, "**ab**\n");
         let (ours, theirs) = peers(&base);
         fold(&ours, "![a](b.png)**b**\n");
@@ -632,12 +632,12 @@ fn an_element_that_replaces_bold_letters_writes_no_formatting_a_peer_must_undo()
         });
         let after = "![a](b.png)b\n";
         assert_eq!(merged(&ours, &theirs), [after, after]);
-    });
+    };
 }
 
 #[test]
 fn a_path_never_holds_one_id_twice() {
-    reading_body_sequence_here(|| {
+    {
         let doc = by_hand(|txn, sequence, containers| {
             containers.insert(txn, "q", Any::from("blockquote"));
             containers.insert(txn, "l", Any::from("bulletList"));
@@ -655,12 +655,12 @@ fn a_path_never_holds_one_id_twice() {
         assert_eq!(path.len(), 4, "{path:?}");
         assert_eq!(path[1..3], ["l", "i"]);
         assert_eq!(path.iter().collect::<BTreeSet<_>>().len(), 4, "{path:?}");
-    });
+    };
 }
 
 #[test]
 fn another_replica_writes_the_file_a_format_two_note_took_as_its_source() {
-    reading_body_sequence_here(|| {
+    {
         let base = seeded(2, "Run it first\n");
         let (ours, theirs) = peers(&base);
         let file = "Run [`npm install`](https://example.com) first\n";
@@ -672,12 +672,12 @@ fn another_replica_writes_the_file_a_format_two_note_took_as_its_source() {
         let snapshot = || Ok::<_, ()>(Some("Run it first\n".to_owned()));
         let source = theirs.settled_markdown_source(&projection, snapshot);
         assert_eq!(source, Ok(Some(file.to_owned())));
-    });
+    };
 }
 
 #[test]
 fn merging_two_quotes_keeps_the_ids_of_a_list_in_the_second() {
-    reading_body_sequence_here(|| {
+    {
         let base = seeded(2, "> a\n\nmiddle\n\n> - b\n");
         let last = boundaries(&base).len() - 1;
         let ids = path_of(&base, last)[1..].to_vec();
@@ -690,7 +690,7 @@ fn merging_two_quotes_keeps_the_ids_of_a_list_in_the_second() {
         let after = "> a\n>\n> middle\n>\n> 1. b\n";
         assert_eq!(merged(&ours, &theirs), [after, after]);
         assert_eq!(path_of(&ours, last)[1..], ids);
-    });
+    };
 }
 
 fn folded_while(
@@ -712,7 +712,7 @@ fn a_line_added_or_deleted_takes_no_letters_from_the_line_above() {
     fn shouted(txn: &mut yrs::TransactionMut, sequence: &yrs::TextRef, _: &MapRef) {
         sequence.insert(txn, 5, "!");
     }
-    reading_body_sequence_here(|| {
+    {
         let (three, two) = ("One.\n\nTwo.\n\nSix.\n", "One.\n\nSix.\n");
         let after = "One\n\nTwo.\n\nSix.\n";
         assert_eq!(folded_while(two, three, without_the_period), [after, after]);
@@ -761,7 +761,7 @@ fn a_line_added_or_deleted_takes_no_letters_from_the_line_above() {
         });
         expect(kept, "***\n\n- [x] a\n");
         assert!(wrong.is_empty(), "{wrong:#?}");
-    });
+    };
 }
 
 fn folded_beside(base: &str, file: &str, peer: impl FnOnce(&Ydoc)) -> [String; 2] {
@@ -783,7 +783,7 @@ fn last_line_given(doc: &Ydoc, attributes: &[(&'static str, Any)]) {
 
 #[test]
 fn a_formatting_only_save_leaves_a_bare_line_between_restyled_lines_alone() {
-    reading_body_sequence_here(|| {
+    {
         let doc = by_hand(|txn, sequence, _| {
             line(txn, sequence, "paragraph", &[]);
             typed(txn, sequence, "left");
@@ -804,12 +804,12 @@ fn a_formatting_only_save_leaves_a_bare_line_between_restyled_lines_alone() {
         fold(&doc, &file);
         assert_eq!(markdown_of(&doc), file);
         assert_eq!(boundaries(&doc).len(), lines);
-    });
+    };
 }
 
 #[test]
 fn an_outside_save_clears_the_marks_inline_code_hid() {
-    reading_body_sequence_here(|| {
+    {
         let (bolded, coded) = peers(&seeded(2, "a\n"));
         edited(&bolded, |txn, sequence, _| {
             sequence.format(txn, 1, 1, marked("bold", bold()))
@@ -820,12 +820,12 @@ fn an_outside_save_clears_the_marks_inline_code_hid() {
         assert_eq!(merged(&bolded, &coded), ["`a`\n", "`a`\n"]);
         fold(&bolded, "a\n");
         assert_eq!(markdown_of(&bolded), "a\n");
-    });
+    };
 }
 
 #[test]
 fn a_formatting_only_save_gives_the_bare_line_it_restyles_a_boundary() {
-    reading_body_sequence_here(|| {
+    {
         let (joined, cut) = peers(&seeded(2, "x\n\nab\n"));
         edited(&joined, |txn, sequence, _| sequence.remove_range(txn, 2, 1));
         edited(&cut, |txn, sequence, _| sequence.remove_range(txn, 0, 2));
@@ -834,7 +834,7 @@ fn a_formatting_only_save_gives_the_bare_line_it_restyles_a_boundary() {
         fold(&joined, "**ab**\n");
         assert_eq!(markdown_of(&joined), "**ab**\n");
         assert_eq!(boundaries(&joined).len(), 1);
-    });
+    };
 }
 
 fn format_items(doc: &Ydoc) -> usize {
@@ -849,7 +849,7 @@ fn format_items(doc: &Ydoc) -> usize {
 
 #[test]
 fn an_element_before_bold_letters_writes_no_formatting_a_peer_must_undo() {
-    reading_body_sequence_here(|| {
+    {
         let file = "c![a](b.png)**b**\n";
         for base in ["ca**b**\n", "cab\n"] {
             let (ours, theirs) = peers(&seeded(2, base));
@@ -866,23 +866,23 @@ fn an_element_before_bold_letters_writes_no_formatting_a_peer_must_undo() {
             assert_eq!(mine, theirs);
             assert!(mine.ends_with("b**\n"), "{base}: {mine}");
         }
-    });
+    };
 }
 
 #[test]
 fn a_fold_of_an_unchanged_file_leaves_a_language_the_reader_refuses_alone() {
-    reading_body_sequence_here(|| {
+    {
         let file = "```a\u{2028}b\nx\n```\n\npara\n";
         let doc = seeded(2, file);
         let before = doc.encode_full_state();
         fold(&doc, file);
         assert_eq!(doc.encode_full_state(), before);
-    });
+    };
 }
 
 #[test]
 fn an_element_after_letters_that_lose_their_marks_and_a_bare_line_takes_no_marks() {
-    reading_body_sequence_here(|| {
+    {
         let doc = by_hand(|txn, sequence, _| {
             line(txn, sequence, "codeBlock", &[]);
             sequence.insert_with_attributes(txn, 1, "ab", marked("bold", bold()));
@@ -897,7 +897,7 @@ fn an_element_after_letters_that_lose_their_marks_and_a_bare_line_takes_no_marks
         fold(&doc, file);
         assert_eq!(markdown_of(&doc), file);
         assert_eq!(format_items(&doc), format_items(&seeded(2, file)));
-    });
+    };
 }
 
 fn writers(update: &[u8]) -> Vec<u64> {
@@ -909,7 +909,7 @@ fn writers(update: &[u8]) -> Vec<u64> {
 
 #[test]
 fn two_computers_that_take_in_the_same_outside_save_in_format_two_write_it_once() {
-    reading_body_sequence_here(|| {
+    {
         let note = seeded(2, "# Plan\n\n- [ ] a\n  - b\n\nText\n");
         let fold = |client: u64, file: &str| {
             let doc = copy(&note, client);
@@ -935,5 +935,5 @@ fn two_computers_that_take_in_the_same_outside_save_in_format_two_write_it_once(
         merged
             .project(ContentKind::Richdoc)
             .expect("the merged note reads");
-    });
+    };
 }

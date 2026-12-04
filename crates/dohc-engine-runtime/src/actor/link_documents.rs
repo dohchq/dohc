@@ -411,7 +411,7 @@ mod tests {
 
     #[test]
     fn a_rename_rewrites_a_wikilink_in_a_format_two_note() {
-        dohc_engine_collab::ydoc::reading_body_sequence_here(|| {
+        {
             let doc = linked("old");
             let (before, after) = ("See [[old]] here\n", "See [[new]] here\n");
             assert_eq!(doc.project(ContentKind::Richdoc).unwrap().content, before);
@@ -420,12 +420,12 @@ mod tests {
                 .expect("the rename");
             doc.apply(&edit.update).unwrap();
             assert_eq!(doc.project(ContentKind::Richdoc).unwrap().content, after);
-        });
+        };
     }
 
     #[test]
     fn a_rename_keeps_the_label_of_a_wikilink_in_a_quoted_format_two_line() {
-        dohc_engine_collab::ydoc::reading_body_sequence_here(|| {
+        {
             let (before, after) = (
                 "> See [[old#part|label]] here\n",
                 "> See [[new#part|label]] here\n",
@@ -442,6 +442,6 @@ mod tests {
                 doc.project(ContentKind::Richdoc).unwrap().content,
                 "> See [[new#part|other]] here\n"
             );
-        });
+        };
     }
 }

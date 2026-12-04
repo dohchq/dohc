@@ -1,5 +1,5 @@
 use super::*;
-use dohc_engine_collab::ydoc::{format_two_note_for_test, reading_body_sequence_here};
+use dohc_engine_collab::ydoc::format_two_note_for_test;
 use dohc_engine_storage::{NoFaults, StorageError, hex_sha256};
 use dohc_engine_sync::ReplicationEnvelope;
 use dohc_engine_testkit::ScratchDir;
@@ -67,13 +67,13 @@ fn kept_after_open(passive: bool) -> i64 {
         EngineStore::open(&db, 0).unwrap()
     });
     let identity = EngineDbIdentity::of_existing(&db).unwrap();
-    let mut actor = reading_body_sequence_here(|| {
+    let mut actor = {
         if passive {
             WorkspaceActor::spawn_passive(db, identity, 1, 0, None, None, Default::default())
         } else {
             WorkspaceActor::spawn(db, identity, 1, 0, None, Default::default())
         }
-    })
+    }
     .unwrap();
     let kept = actor
         .handle()

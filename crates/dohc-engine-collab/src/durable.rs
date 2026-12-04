@@ -878,7 +878,6 @@ pub(crate) fn append_validated_and_index_update(
     // The one choke point every durable update write passes, local or remote:
     // an out-of-bounds attribution never reaches a row.
     validate_attribution(attribution)?;
-    base.refuse_a_newer_format()?;
     put_binary_blob_with_sha(conn, update, sha)?;
     let seq = append_row(
         conn,
@@ -3877,15 +3876,13 @@ mod successor_validation_tests {
             },
             2,
         );
-        crate::ydoc::reading_body_sequence_here(|| crate::fresh_successor_base(&identity, artifact))
-            .expect("format-2 successor")
+        crate::fresh_successor_base(&identity, artifact).expect("format-2 successor")
     }
 
     #[test]
     fn an_engine_that_does_not_read_format_two_refuses_a_format_two_successor_base() {
         let base = format_two_successor("A note.\n");
-        crate::ydoc::reading_body_sequence_here(|| validate_successor_base(&base, None))
-            .expect("an engine that reads format 2 takes the base");
+        validate_successor_base(&base, None).expect("an engine that reads format 2 takes the base");
         let error = validate_successor_base(&base, None).expect_err("refused");
         assert_eq!(
             error.code(),
@@ -3913,7 +3910,7 @@ mod successor_validation_tests {
         let update = raw
             .transact()
             .encode_state_as_update_v1(&yrs::StateVector::default());
-        let error = crate::ydoc::reading_body_sequence_here(|| {
+        let error = {
             let loaded = Ydoc::wire();
             loaded.apply(&update).expect("load crafted successor");
             let tampered = SuccessorBase {
@@ -3923,7 +3920,7 @@ mod successor_validation_tests {
                 ..valid
             };
             validate_successor_base(&tampered, None)
-        })
+        }
         .expect_err("refused");
         assert!(
             error.code() == "ydoc-update-outside-format-two-roots",
@@ -4302,7 +4299,7 @@ mod append_compaction_query_tests {
         use yrs::updates::decoder::Decode;
         use yrs::{Map, ReadTxn, Transact, XmlFragment};
 
-        crate::ydoc::reading_body_sequence_here(|| {
+        {
             let scratch = ScratchDir::new_named("format-two-append-under-body").expect("scratch");
             let mut store = EngineStore::open(&scratch.join("engine.db"), 1).expect("open store");
             let key = DocKey::new("ws", "main", "object").expect("key");
@@ -4384,7 +4381,7 @@ mod append_compaction_query_tests {
                 );
                 assert_eq!(stored(&store), kept);
             }
-        });
+        };
     }
 
     #[test]
@@ -4392,7 +4389,7 @@ mod append_compaction_query_tests {
         use yrs::updates::decoder::Decode;
         use yrs::{Map, ReadTxn, Text, Transact};
 
-        crate::ydoc::reading_body_sequence_here(|| {
+        {
             let scratch = ScratchDir::new_named("format-two-released-edits").expect("scratch");
             let mut store = EngineStore::open(&scratch.join("engine.db"), 1).expect("open store");
             let key = DocKey::new("ws", "main", "object").expect("key");
@@ -4469,7 +4466,7 @@ mod append_compaction_query_tests {
                     crate::UpdateInspection::Admissible
                 );
             }
-        });
+        };
     }
 }
 

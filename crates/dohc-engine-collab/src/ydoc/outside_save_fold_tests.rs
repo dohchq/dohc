@@ -904,7 +904,7 @@ fn two_computers_that_take_in_the_same_outside_save_write_it_once() {
             }
         };
         if two {
-            reading_body_sequence_here(run);
+            run();
         } else {
             run();
         }

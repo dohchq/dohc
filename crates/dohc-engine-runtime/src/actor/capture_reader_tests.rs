@@ -380,7 +380,7 @@ fn a_format_two_note_gets_no_fold_preparation() {
         .rewrite_content_to_markdown(ContentKind::Richdoc, source)
         .unwrap();
     let format_two = dohc_engine_collab::ydoc::format_two_note_for_test(source);
-    dohc_engine_collab::ydoc::reading_body_sequence_here(|| {
+    {
         for (doc, format, prepared) in [(format_one, 1, true), (format_two, 2, false)] {
             assert_eq!(doc.note_schema_version(), format);
             let (_scratch, store, key) = fixture_of(false, source, &doc);
@@ -391,7 +391,7 @@ fn a_format_two_note_gets_no_fold_preparation() {
                 .unwrap();
             assert_eq!(preparation.is_some(), prepared, "format {format}");
         }
-    });
+    };
 }
 
 #[tokio::test]

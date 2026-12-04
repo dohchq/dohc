@@ -3375,7 +3375,7 @@ fn a_reviewed_install_reports_an_unreadable_compacted_update_as_corruption() {
 fn a_remote_write_under_body_in_a_format_two_note_is_refused_and_a_typed_letter_applies() {
     use yrs::updates::decoder::Decode;
     use yrs::{ReadTxn, Text, Transact, XmlFragment};
-    dohc_engine_collab::ydoc::reading_body_sequence_here(|| {
+    {
         let note = dohc_engine_collab::ydoc::format_two_note_for_test("A note.\n");
         let base = note.encode_full_state();
         let elsewhere = |client: u64, edit: &dyn Fn(&yrs::Doc)| {
@@ -3461,7 +3461,7 @@ fn a_remote_write_under_body_in_a_format_two_note_is_refused_and_a_typed_letter_
             assert!(text.content.contains('z'), "{}", text.content);
             assert!(!text.content.contains("Typed"), "{}", text.content);
         }
-    });
+    };
 }
 
 #[test]
@@ -3486,7 +3486,7 @@ fn a_format_two_note_on_an_engine_with_the_switch_off_refuses_every_edit_as_newe
     let mut ts = fresh_store("format-two-switch-off");
     let key = test_key();
     seed_parents(&mut ts.store, &key, 1_000);
-    dohc_engine_collab::ydoc::reading_body_sequence_here(|| {
+    {
         committed(
             claim_base(
                 &mut ts.store,
@@ -3513,7 +3513,7 @@ fn a_format_two_note_on_an_engine_with_the_switch_off_refuses_every_edit_as_newe
             1_050,
         )
         .expect("a typed letter applies");
-    });
+    };
     let before = load_persisted(&ts.store, &key)
         .expect("load")
         .expect("note");
@@ -3619,7 +3619,7 @@ fn a_format_two_note_on_an_engine_with_the_switch_off_refuses_every_edit_as_newe
             == Some("ydoc-note-uses-a-newer-body-format"),
         "{frontmatter:?}"
     );
-    dohc_engine_collab::ydoc::reading_body_sequence_here(|| {
+    {
         let reread = load_persisted(&ts.store, &key)
             .expect("load")
             .expect("note");
@@ -3630,5 +3630,5 @@ fn a_format_two_note_on_an_engine_with_the_switch_off_refuses_every_edit_as_newe
             text.content
         );
         assert!(!text.content.contains("status"), "{}", text.content);
-    });
+    };
 }

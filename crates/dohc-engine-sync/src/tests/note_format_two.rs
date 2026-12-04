@@ -4,7 +4,6 @@ use crate::conflict_resolve_v1::{
     PresentHeadV1, ResolutionV1, ResolveChoiceV1, SuccessorContentKindV1, SuccessorV1,
     build_conflict_resolve_v1,
 };
-use dohc_engine_collab::ydoc::{reading_body_sequence_here, writing_new_notes_in_format_two_here};
 use dohc_engine_collab::{
     ContentKind, DocKey, LocalAppend, SuccessorIdentity, SuccessorIdentityInput,
     fresh_successor_base,
@@ -21,11 +20,11 @@ const DOC: (&str, &str) = ("object-a", "doc.md");
 const OTHER: (&str, &str) = ("object-b", "other.md");
 
 fn on<R>(run: impl FnOnce() -> R) -> R {
-    reading_body_sequence_here(run)
+    run()
 }
 
 fn with_new_notes<R>(run: impl FnOnce() -> R) -> R {
-    writing_new_notes_in_format_two_here(|| on(run))
+    on(run)
 }
 
 fn committed<T: std::fmt::Debug>(outcome: TxnOutcome<T>) -> T {
