@@ -906,10 +906,38 @@ describe("CollectionPage", () => {
     expect(
       await screen.findByText("dohc could not read this Collection's records. temporary failure"),
     ).toBeDefined();
+    expect(screen.queryByTestId("collection-record-count")).toBeNull();
+    expect(screen.queryByTestId("collection-new-record")).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "Try again" }));
 
     expect(await screen.findByText("Plan")).toBeDefined();
+    expect(screen.getByTestId("collection-record-count").textContent).toBe("1 record");
     expect(bridge.queryCollectionRecords).toHaveBeenCalledTimes(2);
+  });
+
+  it("draws the columns while the first read of records is pending", async () => {
+    const bridge = makeBridge([record("rec-1", "Plan")]);
+    let resolveRecords!: (value: QueryCollectionRecordsResult) => void;
+    bridge.queryCollectionRecords.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          resolveRecords = resolve;
+        }),
+    );
+    renderPage(bridge);
+
+    const grid = await screen.findByRole("grid");
+    expect(within(grid).getAllByRole("columnheader").length).toBeGreaterThan(0);
+    expect(screen.queryByTestId("collection-record-count")).toBeNull();
+    await act(async () =>
+      resolveRecords({
+        collection: { path: "tasks", objectId: "object-test", status: "valid", reasons: [] },
+        records: [record("rec-1", "Plan")],
+        groups: null,
+        nextCursor: null,
+      }),
+    );
+    expect(await within(grid).findByText("Plan")).toBeDefined();
   });
 });
 
@@ -1651,6 +1679,112 @@ describe("cell write queue", () => {
     await waitFor(() => expect(screen.queryByTestId("collection-writes-paused")).toBeNull());
     fireEvent.click(screen.getByRole("checkbox"));
     expect(doc.getMap("frontmatter").get("done")).toBe(true);
+  });
+
+  it("ticks a checkbox at once and keeps it ticked until a read that started after the save shows it", async () => {
+    const doc = new Y.Doc();
+    doc.getMap("frontmatter").set("id", "rec-1");
+    docMock.current = engineDocState({ available: true, doc });
+    const withDone = (done: boolean): CollectionRecord => {
+      const base = record("rec-1", "Plan");
+      const value = { field: "done", value: done, validation: { status: "valid" as const } };
+      return { ...base, values: [...base.values, { ...value, resolvedRelations: [] }] };
+    };
+    const bridge = makeBridge([withDone(false)], CHECKBOX_SCHEMA);
+    const page = renderPage(bridge);
+    await screen.findByText("Plan");
+    const ticked = () => (screen.getByRole("checkbox") as HTMLInputElement).checked;
+    const marks = () => document.querySelectorAll("[data-cell-status]").length;
+    vi.useFakeTimers();
+
+    fireEvent.click(screen.getByRole("checkbox"));
+    expect(ticked()).toBe(true);
+    expect(marks()).toBe(1);
+    const result = (done: boolean): QueryCollectionRecordsResult => ({
+      collection: { path: "tasks", objectId: "object-test", status: "valid", reasons: [] },
+      records: [withDone(done)],
+      groups: null,
+      nextCursor: null,
+    });
+    let resolveEarly!: (value: QueryCollectionRecordsResult) => void;
+    bridge.queryCollectionRecords.mockReturnValueOnce(
+      new Promise((resolve) => {
+        resolveEarly = resolve;
+      }),
+    );
+    bridge.emitWorkspaceActivity({ workspaceId: "ws-1", paths: ["tasks/Plan.md"] });
+    await act(() => vi.advanceTimersByTimeAsync(250));
+
+    docMock.current = engineDocState({ available: true, doc, saveState: { kind: "saving" } });
+    page.rerender(pageWithHost());
+    docMock.current = engineDocState({ available: true, doc, saveState: { kind: "saved-here" } });
+    page.rerender(pageWithHost());
+    expect(hasPendingCollectionFieldWrites()).toBe(false);
+    await act(async () => resolveEarly(result(false)));
+    expect(ticked()).toBe(true);
+    expect(marks()).toBe(1);
+
+    bridge.queryCollectionRecords.mockResolvedValueOnce(result(true));
+    bridge.emitWorkspaceActivity({ workspaceId: "ws-1", paths: ["tasks/Plan.md"] });
+    await act(() => vi.advanceTimersByTimeAsync(250));
+    expect(ticked()).toBe(true);
+    expect(marks()).toBe(0);
+  });
+
+  it("keeps a tick on a reopened page when the save lands after its first read started", async () => {
+    const doc = new Y.Doc();
+    doc.getMap("frontmatter").set("id", "rec-1");
+    docMock.current = engineDocState({ available: true, doc });
+    const base = record("rec-1", "Plan");
+    const unticked: CollectionRecord = {
+      ...base,
+      values: [
+        ...base.values,
+        { field: "done", value: false, validation: { status: "valid" }, resolvedRelations: [] },
+      ],
+    };
+    const bridge = makeBridge([unticked], CHECKBOX_SCHEMA);
+    vi.stubGlobal("dohcDesktop", bridge);
+    const host = render(<CollectionFieldWriteHost />);
+    const page = () => (
+      <CollectionPage
+        workspaceId="ws-1"
+        collectionPath="tasks"
+        activeViewName={null}
+        onActiveViewChange={() => undefined}
+        onNewRecord={() => undefined}
+        onOpenRecord={() => undefined}
+        {...SHELL_PROPS}
+      />
+    );
+    const first = render(page());
+    await screen.findByText("Plan");
+    fireEvent.click(screen.getByRole("checkbox"));
+    first.unmount();
+
+    let resolveFirstRead!: (value: QueryCollectionRecordsResult) => void;
+    bridge.queryCollectionRecords.mockReturnValueOnce(
+      new Promise((resolve) => {
+        resolveFirstRead = resolve;
+      }),
+    );
+    render(page());
+    await waitFor(() => expect(bridge.queryCollectionRecords).toHaveBeenCalledTimes(2));
+    docMock.current = engineDocState({ available: true, doc, saveState: { kind: "saving" } });
+    host.rerender(<CollectionFieldWriteHost />);
+    docMock.current = engineDocState({ available: true, doc, saveState: { kind: "saved-here" } });
+    host.rerender(<CollectionFieldWriteHost />);
+    expect(hasPendingCollectionFieldWrites()).toBe(false);
+    await act(async () =>
+      resolveFirstRead({
+        collection: { path: "tasks", objectId: "object-test", status: "valid", reasons: [] },
+        records: [unticked],
+        groups: null,
+        nextCursor: null,
+      }),
+    );
+    expect((screen.getByRole("checkbox") as HTMLInputElement).checked).toBe(true);
+    expect(document.querySelector('[data-cell-status="pending"]')).not.toBeNull();
   });
 });
 

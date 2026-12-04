@@ -3,7 +3,8 @@ import { frontmatterEditsRefused } from "@dohc/ydoc-projection/frontmatter";
 import { setFrontmatterValue } from "@dohc/ydoc-projection/frontmatter-map";
 import { PROPERTIES_READ_ONLY_REASON } from "../markdown/frontmatter";
 import type { CollectionCellChange } from "@dohc/collection-views";
-import type { CollectionValue } from "@dohc/workspace-contracts";
+import type { TableCellStatus, TableCellStatuses } from "@dohc/collection-views/table";
+import type { CollectionRecord, CollectionValue } from "@dohc/workspace-contracts";
 import { useEngineDoc } from "../collab/useEngineDoc";
 import { useReopenKey } from "../documentVersionKey";
 import { useBoundNoteCheck } from "../editor/lossyNote";
@@ -341,7 +342,7 @@ export function CollectionRecordFieldWrite({
         // Arm once so intermediate "saving" events cannot restart the window.
         {
           const file = change.recordPath.split("/").at(-1) ?? change.recordPath;
-          const message = `Another program has ${file} open, so dohc cannot update it on disk. This change is saved and dohc retries until the file is free.`;
+          const message = `dohc kept this change while another program had ${file} open. It applies when the file is free.`;
           onDurabilityConfirmed?.(message);
           if (lockedReport.current === null) {
             lockedReport.current = setTimeout(() => {
@@ -351,14 +352,12 @@ export function CollectionRecordFieldWrite({
         }
         return;
       case "saved-to-host":
-        onDurabilityConfirmed?.(
-          "The server accepted this change. The local file may still be updating.",
-        );
-        onHeldDurably("The server accepted this change. The local file may still be updating.");
+        onDurabilityConfirmed?.(HOST_HAS_CHANGE_MESSAGE);
+        onHeldDurably(HOST_HAS_CHANGE_MESSAGE);
         return;
       case "pending-share":
-        onDurabilityConfirmed?.("Saved on this device. The shared file update is pending.");
-        onHeldDurably("Saved on this device. The shared file update is pending.");
+        onDurabilityConfirmed?.(SHARE_PENDING_MESSAGE);
+        onHeldDurably(SHARE_PENDING_MESSAGE);
         return;
       case "error":
       case "changed-on-disk":
@@ -438,8 +437,19 @@ const EMPTY_STATUS: CollectionWriteStatus = Object.freeze({
 // visible failure stay.
 export const MAX_COLLECTION_WRITE_STATUSES = 100;
 
+type WriteTarget = Pick<
+  CollectionFieldWrite,
+  "id" | "workspaceId" | "collectionPath" | "lineage" | "change"
+>;
+
+// A write that left the queue. Its value shows until a read that started after it landed shows its record. A held
+// write's receipt then shows until the person dismisses it.
+type LandedWrite = WriteTarget & { landing: number; held: string | null; read: boolean };
+
 let queue: readonly CollectionFieldWrite[] = [];
 let failures: readonly CollectionWriteFailure[] = [];
+let landed: readonly LandedWrite[] = [];
+let landings = 0;
 let nextWriteId = 0;
 let appliedWrite: { id: number; durableMessage: string | null; stalled: boolean } | null = null;
 const statuses = new Map<string, CollectionWriteStatus>();
@@ -492,6 +502,11 @@ const LOSSY_RECORD_MESSAGE =
 const COPY_UNSAVED_RECORD = "Copy what you typed before discarding it.";
 const CHANGED_SELECTION_MESSAGE =
   "This selection changed since your edit. Copy your unsaved value before discarding it.";
+const HOST_HAS_CHANGE_MESSAGE =
+  "The host has this change. This device's file may still be updating.";
+const SHARE_PENDING_MESSAGE =
+  "This change is kept on this device. The shared file updates when the delivery completes.";
+export const EDITS_PAUSED_MESSAGE = "Editing is paused while dohc changes files in this workspace.";
 
 function sameCollectionValue(left: unknown, right: CollectionValue): boolean {
   if (Object.is(left, right)) return true;
@@ -544,7 +559,7 @@ function selectionChangedSinceEdit(
   );
 }
 
-function sameField(left: CollectionFieldWrite, right: CollectionFieldWrite): boolean {
+function sameField(left: WriteTarget, right: WriteTarget): boolean {
   return (
     left.workspaceId === right.workspaceId &&
     left.lineage === right.lineage &&
@@ -777,13 +792,21 @@ function completeCollectionFieldWritePreparation(id: number): void {
 
 // The host's settle callbacks carry the head's id so a late or repeated
 // callback from an unmounting writer cannot pop a write it does not own.
-function completeCollectionFieldWrite(id: number): void {
+// `held` is the receipt of a write the engine holds durably and retries: it
+// completes, since retaining it would offer a retry of a write not lost.
+function completeCollectionFieldWrite(id: number, held: string | null = null): void {
   const head = queue[0];
   if (head?.id !== id) return;
   if (appliedWrite?.id === id) appliedWrite = null;
   queue = queue.slice(1);
   settleNewRecordWrites(head);
   const key = keyFor(head.workspaceId, head.collectionPath);
+  landings += 1;
+  const { workspaceId, collectionPath, lineage, change } = head;
+  landed = [
+    ...landed.filter((entry) => !sameField(entry, head)),
+    { id, workspaceId, collectionPath, lineage, change, landing: landings, held, read: false },
+  ];
   const current = statuses.get(key) ?? EMPTY_STATUS;
   statuses.set(key, { ...current, settled: current.settled + 1, waiting: null });
   head.onIndexed?.();
@@ -808,31 +831,31 @@ function failCollectionFieldWrite(id: number, message: string | null, recoveryOn
   notify();
 }
 
-// A file-locked settle: the engine holds the write durably and retries, so
-// the queue reports the lock on the status line and completes — retaining it
-// here would offer a retry of a write that is not lost.
-function holdCollectionFieldWriteDurably(id: number, message: string): void {
-  const head = queue[0];
-  if (head?.id !== id) return;
-  const key = keyFor(head.workspaceId, head.collectionPath);
-  const current = statuses.get(key) ?? EMPTY_STATUS;
-  statuses.set(key, { ...current, error: message });
-  completeCollectionFieldWrite(id);
+/** What a retained failure says now, and whether Try again takes it. */
+function failureNow(failure: CollectionWriteFailure): {
+  message: string;
+  retry: "ready" | "paused" | "refused" | "never";
+} {
+  const refusal = accessRefusals.get(failure.workspaceId);
+  return failure.lineage !== collectionWriteLineage(failure.workspaceId)
+    ? { message: STALE_LINEAGE_MESSAGE, retry: "never" }
+    : failure.superseded
+      ? { message: SUPERSEDED_MESSAGE, retry: "never" }
+      : failure.recoveryOnly
+        ? { message: failure.message, retry: "never" }
+        : refusal !== undefined
+          ? { message: refusal, retry: "refused" }
+          : {
+              message: failure.message,
+              retry: pausedWorkspaces.has(failure.workspaceId) ? "paused" : "ready",
+            };
 }
 
 /** Replays a retained failure with its original value: back onto the queue. */
 export function retryCollectionFieldWrite(id: number): void {
   const failure = failures.find((entry) => entry.id === id);
-  if (!failure) return;
-  // While the workspace's edits are paused the retry button is disabled;
-  // this guard covers a programmatic caller. The failure stays retained.
-  if (accessRefusals.has(failure.workspaceId) || pausedWorkspaces.has(failure.workspaceId)) return;
-  if (
-    failure.superseded ||
-    failure.recoveryOnly ||
-    failure.lineage !== collectionWriteLineage(failure.workspaceId)
-  )
-    return;
+  // A paused or refused workspace keeps the failure until Try again can take it.
+  if (!failure || failureNow(failure).retry !== "ready") return;
   failures = failures.filter((entry) => entry.id !== id);
   enqueueCollectionFieldWrite(
     failure.workspaceId,
@@ -956,7 +979,7 @@ export function abandonPendingCollectionFieldWrites(
   }
   if (appliedWrite && queue[0]?.workspaceId !== exceptWorkspaceId) {
     if (appliedWrite.durableMessage !== null) {
-      holdCollectionFieldWriteDurably(appliedWrite.id, appliedWrite.durableMessage);
+      completeCollectionFieldWrite(appliedWrite.id, appliedWrite.durableMessage);
       return;
     }
     appliedWrite.stalled = true;
@@ -975,7 +998,7 @@ export function remapCollectionFieldWritePaths(
   workspaceId: string,
   project: (path: string) => string | null,
 ): void {
-  const remap = <T extends CollectionFieldWrite>(write: T): T => {
+  const remap = <T extends WriteTarget>(write: T): T => {
     if (write.workspaceId !== workspaceId) return write;
     const recordPath = project(write.change.recordPath) ?? write.change.recordPath;
     const collectionPath = project(write.collectionPath) ?? write.collectionPath;
@@ -986,7 +1009,12 @@ export function remapCollectionFieldWritePaths(
   };
   queue = queue.map(remap);
   failures = failures.map(remap);
-  // Completed file-locked writes still have a status after leaving the queue.
+  landed = landed.flatMap((entry) =>
+    entry.workspaceId === workspaceId && project(entry.collectionPath) === null
+      ? []
+      : [remap(entry)],
+  );
+  // A Collection's status outlives its writes.
   const movedStatuses: Array<[string, CollectionWriteStatus]> = [];
   for (const [key, status] of statuses) {
     const [statusWorkspaceId, collectionPath] = JSON.parse(key) as [string, string];
@@ -1120,7 +1148,7 @@ export function useCollectionWriteStatus(
     subscribe,
     () => accessRefusals.get(workspaceId) ?? null,
   );
-  // Saved holds use this line too; access explains only a retryable failure.
+  // Access explains only a failure a retry could take.
   const hasRetryableFailure = useSyncExternalStore(subscribe, () => {
     const error = statuses.get(keyFor(workspaceId, collectionPath))?.error ?? null;
     return (
@@ -1130,9 +1158,7 @@ export function useCollectionWriteStatus(
           failure.workspaceId === workspaceId &&
           failure.collectionPath === collectionPath &&
           failure.message === error &&
-          !failure.recoveryOnly &&
-          !failure.superseded &&
-          failure.lineage === collectionWriteLineage(workspaceId),
+          failureNow(failure).retry !== "never",
       )
     );
   });
@@ -1141,11 +1167,123 @@ export function useCollectionWriteStatus(
     : { ...status, error: accessRefusal };
 }
 
+/** How many writes have landed. A read that started at this count shows each of them. */
+export function collectionFieldWriteLandings(): number {
+  return landings;
+}
+
+/**
+ * One Collection's cells as its edits stand, for a page's table and record panel: a queued
+ * change, a failure Try again can take, and a landed change until a read that started after it
+ * shows its record. `readFrom` gives the landings a record's read started at; the page passes
+ * each read's records to `read`. `version` changes with any cell.
+ */
+export function createCollectionCellStatuses(
+  workspaceId: string,
+  collectionPath: string,
+  readFrom: (record: CollectionRecord) => number | undefined,
+): TableCellStatuses & { version(): number; read(records: readonly CollectionRecord[]): void } {
+  const listeners = new Set<() => void>();
+  let shown = new Map<string, { status: TableCellStatus; signature: string }>();
+  let version = 0;
+  let unsubscribe = () => {};
+  const ours = (write: WriteTarget) =>
+    write.workspaceId === workspaceId &&
+    write.collectionPath === collectionPath &&
+    write.lineage === collectionWriteLineage(workspaceId);
+  const update = () => {
+    const next: typeof shown = new Map();
+    const put = (write: WriteTarget, signature: string, status: () => TableCellStatus) => {
+      const cell = JSON.stringify([write.change.recordId, write.change.field]);
+      const last = shown.get(cell);
+      next.set(cell, last?.signature === signature ? last : { status: status(), signature });
+    };
+    for (const entry of landed.filter(ours)) {
+      const { held, change } = entry;
+      if (held === null || !entry.read)
+        put(entry, `pending ${entry.id}`, () => ({ state: "pending", value: change.value }));
+      else
+        put(entry, `held ${entry.id}`, () => ({
+          state: "held",
+          value: change.value,
+          reason: held,
+          dismiss: () => {
+            landed = landed.filter((other) => other.id !== entry.id);
+            notify();
+          },
+        }));
+    }
+    for (const failure of failures.filter(ours)) {
+      const now = failureNow(failure);
+      if (failure.newRecord || now.retry === "never") continue;
+      const value = failure.change.value;
+      put(failure, `${now.retry} ${failure.id} ${now.message}`, () =>
+        now.retry === "ready"
+          ? {
+              state: "unconfirmed",
+              value,
+              reason: now.message,
+              retry: () => retryCollectionFieldWrite(failure.id),
+            }
+          : {
+              state: "waiting",
+              value,
+              reason: now.retry === "paused" ? EDITS_PAUSED_MESSAGE : now.message,
+            },
+      );
+    }
+    const waiting = statuses.get(keyFor(workspaceId, collectionPath))?.waiting ?? null;
+    for (const write of queue.filter(ours))
+      put(write, `${write.id} ${waiting}`, () =>
+        waiting === null
+          ? { state: "pending", value: write.change.value }
+          : { state: "waiting", value: write.change.value, reason: waiting },
+      );
+    if (next.size === shown.size && [...next].every(([cell, entry]) => shown.get(cell) === entry))
+      return;
+    shown = next;
+    version += 1;
+    for (const listener of [...listeners]) listener();
+  };
+  update();
+  return {
+    subscribe(listener) {
+      if (listeners.size === 0) {
+        unsubscribe = subscribe(update);
+        update();
+      }
+      listeners.add(listener);
+      return () => {
+        listeners.delete(listener);
+        if (listeners.size === 0) unsubscribe();
+      };
+    },
+    get: (recordId, field) => shown.get(JSON.stringify([recordId, field]))?.status,
+    version: () => version,
+    read(records) {
+      const shows = (entry: LandedWrite) =>
+        !entry.read &&
+        ours(entry) &&
+        records.some(
+          (record) =>
+            record.id === entry.change.recordId && (readFrom(record) ?? 0) >= entry.landing,
+        );
+      if (!landed.some(shows)) return;
+      landed = landed.flatMap((entry) =>
+        !shows(entry) ? [entry] : entry.held === null ? [] : [{ ...entry, read: true }],
+      );
+      notify();
+    },
+  };
+}
+
 // Test seam: the queue is module state, so suites that enqueue writes reset
 // it between tests instead of leaking a pending head into each other.
 export function resetCollectionFieldWritesForTests(): void {
   queue = [];
   failures = [];
+  landed = [];
+  landings = 0;
   statuses.clear();
   pausedWorkspaces.clear();
   accessRefusals.clear();
@@ -1159,27 +1297,14 @@ export function resetCollectionFieldWritesForTests(): void {
 
 // Retry preserves the accepted value and waits until file operations finish.
 function CollectionWriteFailureRow({ failure }: { failure: CollectionWriteFailure }) {
-  const paused = useCollectionWritesPaused(failure.workspaceId);
-  const accessRefusal = useSyncExternalStore(
-    subscribe,
-    () => accessRefusals.get(failure.workspaceId) ?? null,
-  );
+  const message = useSyncExternalStore(subscribe, () => failureNow(failure).message);
+  const retry = useSyncExternalStore(subscribe, () => failureNow(failure).retry);
   // This host sits outside every notice owner, and the row's other way out
   // is a Discard that cannot be undone. A refused copy keeps its instruction
   // until the next copy starts.
   const [copyRefused, setCopyRefused] = useState(false);
   // A failed Open externally says so in place, for the same reason.
   const [openRefused, setOpenRefused] = useState<string | null>(null);
-  const lineage = useCollectionWriteLineage(failure.workspaceId);
-  const stale = failure.lineage !== lineage;
-  const recoverOnly = stale || failure.superseded || failure.recoveryOnly;
-  const message = stale
-    ? STALE_LINEAGE_MESSAGE
-    : failure.superseded
-      ? SUPERSEDED_MESSAGE
-      : failure.recoveryOnly
-        ? failure.message
-        : (accessRefusal ?? failure.message);
   const recoveryText = unsavedValueText(failure.change.value);
   const file = failure.change.recordPath.split("/").at(-1) ?? failure.change.recordPath;
   return (
@@ -1225,7 +1350,7 @@ function CollectionWriteFailureRow({ failure }: { failure: CollectionWriteFailur
         <SecondaryButton
           data-testid="collection-write-retry"
           className="disabled:opacity-50"
-          disabled={accessRefusal !== null || paused || recoverOnly}
+          disabled={retry !== "ready"}
           onClick={() => retryCollectionFieldWrite(failure.id)}
         >
           Try again
@@ -1308,10 +1433,10 @@ export function CollectionFieldWriteHost() {
           onDurabilityConfirmed={(message) => {
             if (appliedWrite?.id !== head.id) return;
             appliedWrite.durableMessage = message;
-            if (appliedWrite.stalled) holdCollectionFieldWriteDurably(head.id, message);
+            if (appliedWrite.stalled) completeCollectionFieldWrite(head.id, message);
           }}
           onSettled={() => completeCollectionFieldWrite(head.id)}
-          onHeldDurably={(message) => holdCollectionFieldWriteDurably(head.id, message)}
+          onHeldDurably={(message) => completeCollectionFieldWrite(head.id, message)}
           onFailed={(message, recoveryOnly) =>
             failCollectionFieldWrite(head.id, message, recoveryOnly)
           }

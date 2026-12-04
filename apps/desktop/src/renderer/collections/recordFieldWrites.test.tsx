@@ -14,14 +14,17 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import * as Y from "yjs";
 import { COPY_FEEDBACK_MS } from "../ui/CopyButton";
 import { markdownToYDoc, yDocToMarkdown } from "@dohc/ydoc-projection";
-import type { CollectionValue } from "@dohc/workspace-contracts";
+import type { CollectionRecord, CollectionValue } from "@dohc/workspace-contracts";
 import type { UseEngineDoc } from "../collab/useEngineDoc";
 import type { RecordSourceCheck } from "./recordSourceCheck";
 import {
   abandonPendingCollectionFieldWrites,
   advanceCollectionWriteLineage,
   beginCollectionWriteOperation,
+  collectionFieldWriteLandings,
   collectionWriteFailures,
+  createCollectionCellStatuses,
+  EDITS_PAUSED_MESSAGE,
   discardCollectionFieldWrite,
   CollectionFieldWriteHost,
   enqueueCollectionFieldWrite,
@@ -100,6 +103,13 @@ const CHANGE = {
   recordPath: "tasks/Plan.md",
   field: "status",
   value: "done",
+};
+
+const READ_RECORD: CollectionRecord = {
+  id: "rec-1",
+  path: "tasks/Plan.md",
+  conflicted: false,
+  values: [],
 };
 
 function enqueue(change: Parameters<typeof enqueueCollectionFieldWrite>[2] = CHANGE) {
@@ -935,13 +945,15 @@ describe("retained failures", () => {
     expect(screen.queryByTestId("collection-write-failures")).toBeNull();
   });
 
-  it("keeps the file-locked retry status when access is refused before or after its report", async () => {
+  it("shows a file-locked hold on its cell after a read, whatever access says, until dismissed", async () => {
     vi.useFakeTimers();
     const doc = new Y.Doc();
     doc.getMap("frontmatter").set("id", "rec-1");
     docMock.current = engineDocState({ available: true, doc });
     const host = render(<CollectionFieldWriteHost />);
     const status = renderHook(() => useCollectionWriteStatus("ws-1", "tasks"));
+    const cells = createCollectionCellStatuses("ws-1", "tasks", () => 1);
+    const unsubscribe = cells.subscribe(() => {});
     try {
       enqueue();
       act(() => setCollectionFieldWriteAccess("ws-1", "This share must be reopened."));
@@ -952,16 +964,26 @@ describe("retained failures", () => {
       });
       host.rerender(<CollectionFieldWriteHost />);
       await act(() => vi.advanceTimersByTimeAsync(FILE_LOCKED_REPORT_MS));
-      const message =
-        "Another program has Plan.md open, so dohc cannot update it on disk. This change is saved and dohc retries until the file is free.";
       expect(collectionWriteFailures()).toEqual([]);
       expect(hasPendingCollectionFieldWrites()).toBe(false);
-      expect(status.result.current.error).toBe(message);
+      expect(status.result.current.error).toBeNull();
+      expect(cells.get("rec-1", "status")).toEqual({ state: "pending", value: "done" });
+      act(() => cells.read([READ_RECORD]));
+      const held = {
+        state: "held",
+        value: "done",
+        reason:
+          "dohc kept this change while another program had Plan.md open. It applies when the file is free.",
+      };
+      expect(cells.get("rec-1", "status")).toMatchObject(held);
       act(() => setCollectionFieldWriteAccess("ws-1", "Your access to this share changed."));
-      expect(status.result.current.error).toBe(message);
       act(() => setCollectionFieldWriteAccess("ws-1", null));
-      expect(status.result.current.error).toBe(message);
+      const shown = cells.get("rec-1", "status");
+      expect(shown).toMatchObject(held);
+      act(() => (shown as { dismiss(): void }).dismiss());
+      expect(cells.get("rec-1", "status")).toBeUndefined();
     } finally {
+      unsubscribe();
       status.unmount();
       host.unmount();
       doc.destroy();
@@ -1585,6 +1607,76 @@ describe("abandoned schema preparation", () => {
   });
 });
 
+describe("createCollectionCellStatuses", () => {
+  it("shows a change from the queue until a read that started after it landed shows the record", async () => {
+    const doc = new Y.Doc();
+    doc.getMap("frontmatter").set("id", "rec-1");
+    docMock.current = engineDocState({ available: true, doc });
+    const host = render(<CollectionFieldWriteHost />);
+    let readStart = collectionFieldWriteLandings();
+    const cells = createCollectionCellStatuses("ws-1", "tasks", () => readStart);
+    const unsubscribe = cells.subscribe(() => {});
+    try {
+      enqueue();
+      expect(cells.get("rec-1", "status")).toEqual({ state: "pending", value: "done" });
+      await waitFor(() => expect(doc.getMap("frontmatter").get("status")).toBe("done"));
+      settleHead(host, doc);
+      expect(hasPendingCollectionFieldWrites()).toBe(false);
+      act(() => cells.read([READ_RECORD]));
+      expect(cells.get("rec-1", "status")).toEqual({ state: "pending", value: "done" });
+      readStart = collectionFieldWriteLandings();
+      act(() => cells.read([{ ...READ_RECORD, id: "rec-2" }]));
+      expect(cells.get("rec-1", "status")).toEqual({ state: "pending", value: "done" });
+      act(() => cells.read([READ_RECORD]));
+      expect(cells.get("rec-1", "status")).toBeUndefined();
+    } finally {
+      unsubscribe();
+      host.unmount();
+      doc.destroy();
+    }
+  });
+
+  it("offers Try again on a failed cell only while a retry can take it", () => {
+    docMock.current = engineDocState({ available: false });
+    render(<CollectionFieldWriteHost />);
+    const cells = createCollectionCellStatuses("ws-1", "tasks", () => undefined);
+    const unsubscribe = cells.subscribe(() => {});
+    try {
+      enqueue();
+      const failed = cells.get("rec-1", "status");
+      expect(failed).toMatchObject({
+        state: "unconfirmed",
+        value: "done",
+        reason: collectionWriteFailures()[0]!.message,
+      });
+      let guard!: ReturnType<typeof beginCollectionWriteOperation>;
+      act(() => {
+        guard = beginCollectionWriteOperation("ws-1");
+      });
+      expect(cells.get("rec-1", "status")).toEqual({
+        state: "waiting",
+        value: "done",
+        reason: EDITS_PAUSED_MESSAGE,
+      });
+      act(() => guard.release());
+      act(() => setCollectionFieldWriteAccess("ws-1", "This share must be reopened."));
+      expect(cells.get("rec-1", "status")).toEqual({
+        state: "waiting",
+        value: "done",
+        reason: "This share must be reopened.",
+      });
+      act(() => setCollectionFieldWriteAccess("ws-1", null));
+      const again = cells.get("rec-1", "status");
+      expect(again).toMatchObject({ state: "unconfirmed", value: "done" });
+      act(() => (again as { retry(): void }).retry());
+      expect(collectionWriteFailures()).toHaveLength(1);
+      expect(cells.get("rec-1", "status")).toMatchObject({ state: "unconfirmed", value: "done" });
+    } finally {
+      unsubscribe();
+    }
+  });
+});
+
 describe("abandonPendingCollectionFieldWrites", () => {
   it.each(["rename", "delete"] as const)(
     "clears the old completed file-lock status after collection %s",
@@ -1613,9 +1705,15 @@ describe("abandonPendingCollectionFieldWrites", () => {
       expect(collectionWriteFailures()).toEqual([]);
       const lockedStatus = observer.result.current.original;
       const otherStatus = observer.result.current.otherWorkspace;
-      expect(lockedStatus.error).not.toBeNull();
+      const cell = (workspaceId: string, collectionPath: string) =>
+        createCollectionCellStatuses(workspaceId, collectionPath, () => undefined).get(
+          "rec-1",
+          "status",
+        );
+      const landedCell = { state: "pending", value: "done" };
       expect(lockedStatus.settled).toBe(1);
-      expect(otherStatus.error).not.toBeNull();
+      expect(cell("ws-1", "tasks")).toEqual(landedCell);
+      expect(cell("ws-2", "tasks")).toEqual(landedCell);
       act(() =>
         remapCollectionFieldWritePaths("ws-1", (path) =>
           path === "tasks" || path.startsWith("tasks/")
@@ -1630,6 +1728,11 @@ describe("abandonPendingCollectionFieldWrites", () => {
       );
       expect(observer.result.current.original).toEqual({ error: null, settled: 0 });
       expect(observer.result.current.otherWorkspace).toEqual(otherStatus);
+      expect(cell("ws-1", "archive/tasks")).toEqual(
+        operation === "rename" ? landedCell : undefined,
+      );
+      expect(cell("ws-1", "tasks")).toBeUndefined();
+      expect(cell("ws-2", "tasks")).toEqual(landedCell);
     },
   );
 

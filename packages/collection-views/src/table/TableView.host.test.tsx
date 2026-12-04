@@ -202,6 +202,28 @@ describe("what the host allows and has not confirmed", () => {
     expect(screen.queryByRole("note")).toBeNull();
   });
 
+  it("shows the stored value beside a held change's words, edits from it, and Dismiss clears the words without opening the editor", () => {
+    const dismiss = vi.fn();
+    const reason = "The host has this change. This device's file may still be updating.";
+    const { store } = statusStore({
+      "rec-a:title": { state: "held", value: "Renamed", reason, dismiss },
+      "rec-a:done": { state: "held", value: true, reason, dismiss },
+    });
+    const { cell, press, editor, onCellChange } = setup({ cellStatuses: store });
+    expect(cell(0, 0).textContent).toBe(`Task a${reason}`);
+    expect(cell(0, 0).querySelector('[data-cell-status="held"]')).not.toBeNull();
+
+    fireEvent.click(within(cell(0, 0)).getByRole("button", { name: "Dismiss" }));
+    expect(dismiss).toHaveBeenCalledOnce();
+    expect(editor()).toBeNull();
+
+    fireEvent.click(cell(0, 2));
+    press(" ");
+    expect(onCellChange).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ recordId: "rec-a", field: "done", value: true }),
+    );
+  });
+
   it("offers Discard beside Try again when the host gives it, on the cell and under the selected cell, with Tab through both", () => {
     const retry = vi.fn(),
       discard = vi.fn();
