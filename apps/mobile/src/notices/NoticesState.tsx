@@ -23,7 +23,8 @@ import { isStorageProblem, type NoticeFailure, type NoticeListState } from "../s
 import { serverName } from "../server/origin";
 import { phoneWrites } from "../server/phoneWrites";
 import { readChats, readThread } from "../server/workspaceReads";
-import { failureStep, type Reported } from "../workspace/failureReports";
+import { failureStep, type Cover, type Reported } from "../workspace/failureReports";
+import { useCover } from "../workspace/serverUnreachable";
 import type { WakeView } from "../conversation/chatWakeState";
 import {
   answerLookup,
@@ -630,7 +631,8 @@ function ServerNoticesState({ children }: { children: ReactNode }) {
   }, [store, reloadWorkspaces, targets]);
 
   const instance = store?.instance ?? 0;
-  useReport("notices:reads", noticesWords.readFailed, relay.reads, instance, refresh, local);
+  const cover = useCover(true);
+  useReport("notices:reads", noticesWords.readFailed, relay.reads, instance, refresh, local, cover);
   const retryMarks = useCallback(() => store?.retryMarks(), [store]);
   useReport("notices:marks", noticesWords.marksFailed, relay.marks, instance, retryMarks, local);
 
@@ -660,6 +662,7 @@ function ServerNoticesState({ children }: { children: ReactNode }) {
  * Reports a failing read or send of the account's Notices once, as a toast on the other tabs and a row here, both with
  * Try again. Its next success takes both back. A failure of this phone's storage takes its own words, which say what
  * it means for the person's changes. A Sign out that hasn't finished gets no Try again, since trying again can't help.
+ * A read that fails offline gives way to the offline band, as a workspace's background reads do (failureReports.ts).
  */
 function useReport(
   id: string,
@@ -668,6 +671,7 @@ function useReport(
   instance: number,
   retry: () => void,
   local: { add(notice: PhoneNotice): void; remove(id: string): void },
+  cover: Cover | null = null,
 ) {
   const showToast = useShowToast();
   const hideToast = useHideToast();
@@ -675,7 +679,9 @@ function useReport(
   const reported = useRef<Reported>({ instance, failures: 0 });
   const { add, remove } = local;
   useEffect(() => {
-    const step = failureStep(reported.current, instance, state);
+    let step = failureStep(reported.current, instance, state, cover);
+    if (step.probe && !cover?.suspect?.())
+      step = failureStep(step.reported, instance, state, cover);
     reported.current = step.reported;
     if (step.takeBack) {
       hideToast(id);
@@ -708,7 +714,7 @@ function useReport(
       dismissible: true,
       failed: true,
     });
-  }, [id, title, state, instance, retry, server, showToast, hideToast, add, remove]);
+  }, [id, title, state, instance, cover, retry, server, showToast, hideToast, add, remove]);
 }
 
 export const useOptionalNotices = (): NoticesState | null => useContext(State);

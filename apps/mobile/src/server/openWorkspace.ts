@@ -39,6 +39,7 @@ export function createOpenWorkspace(options: {
   /** The open workspace becomes `workspaceId`, before the open store stops (appTeardown). */
   readonly beforeSwitch?: (workspaceId: string | null) => void;
   readonly onGone?: (workspaceId: string) => void;
+  readonly probes?: boolean;
 }): OpenWorkspace {
   const { signIn, list, cache, onMessages, onThreads, beforeSwitch, onGone } = options;
   const listeners = new Set<() => void>();
@@ -59,6 +60,7 @@ export function createOpenWorkspace(options: {
       workspaceId,
       role,
       cache,
+      probes: options.probes,
       onGone: () => {
         onGone?.(workspaceId);
         list.reload();

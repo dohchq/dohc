@@ -10,7 +10,9 @@ import { HeaderButton } from "../AndroidHeader";
 import { useAccount } from "../account/AccountProvider";
 import { useTheme } from "../theme";
 import { HoldRow } from "../workspace/ListStates";
+import { useServerUnreachable } from "../workspace/serverUnreachable";
 import { NoticeRow } from "./NoticeRow";
+import { OfflineBand } from "./OfflineBand";
 import { useNotices } from "./NoticesState";
 import { noticePages, type PhoneNotice } from "./phoneNotice";
 import { freeAnswer, useAnswerReveal } from "./useAnswerReveal";
@@ -24,6 +26,7 @@ export function ServerNotices() {
   const theme = useTheme();
   const { notices, unread, known, dismiss, setRead, markAllRead, refresh, see } = useNotices();
   const focused = useIsFocused();
+  const unreachable = useServerUnreachable() !== null;
   const onScreen = useRef<readonly string[]>([]);
   const isFocused = useRef(focused);
   isFocused.current = focused;
@@ -102,11 +105,14 @@ export function ServerNotices() {
         refreshing={false}
         onRefresh={refresh}
         onViewableItemsChanged={onViewableItemsChanged}
+        ListHeaderComponent={<OfflineBand />}
         ListFooterComponent={
-          notices.length > 0 ? undefined : known ? (
+          notices.length > 0 ? undefined : known || unreachable ? (
             <View style={styles.empty}>
-              <Check size={40} color={theme.subtle} strokeWidth={1.75} />
-              <Text style={[styles.emptyText, { color: theme.ink }]}>{noticesWords.allClear}</Text>
+              {unreachable ? null : <Check size={40} color={theme.subtle} strokeWidth={1.75} />}
+              <Text style={[styles.emptyText, { color: theme.ink }]}>
+                {unreachable ? noticesWords.noOtherNotices : noticesWords.allClear}
+              </Text>
             </View>
           ) : (
             <HoldRow />

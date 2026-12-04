@@ -16,10 +16,15 @@ export type BandLinesLayout = { total: number; text: number; line: number };
 
 export function SyncBand({
   problem,
+  body = phoneSyncBody[problem],
+  onRetry,
   lines,
   onLinesLayout,
 }: {
   problem: SyncProblem;
+  /** In place of the phone's words for the problem. */
+  body?: string;
+  onRetry?(): void;
   /** Draw the capped form in a region of whole lines. */
   lines?: BandLines;
   /** Draw the capped form at full height and report its measures (the hidden copy). */
@@ -27,11 +32,10 @@ export function SyncBand({
 }) {
   const theme = useTheme();
   const retry = problem === "serverUnreachable" || problem === "syncFailed";
-  const title = syncStatusWords[problem],
-    body = phoneSyncBody[problem];
+  const title = syncStatusWords[problem];
   const action = retry ? (
     <View style={styles.action}>
-      <ActionPill label={noticesWords.tryAgain} />
+      <ActionPill label={noticesWords.tryAgain} onPress={onRetry} />
     </View>
   ) : null;
   const capped = lines !== undefined || onLinesLayout !== undefined;

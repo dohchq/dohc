@@ -9,6 +9,7 @@ import {
   FEED_FAILURES_SHOWN,
   FEED_RETRY_MS,
   PREFETCH_MAX,
+  PROBE_TIMEOUT_MS,
   views,
   type ReadCache,
 } from "./workspaceData";
@@ -821,11 +822,11 @@ describe("a failing feed", () => {
     await vi.waitFor(() => expect(requests()).toBe(3));
     expect(data.feed().problem).toBeNull();
     await vi.waitFor(() => expect(waits).toHaveLength(FEED_FAILURES_SHOWN));
-    expect(data.feed()).toEqual({ problem: "server-busy", failures: 1 });
+    expect(data.feed()).toMatchObject({ problem: "server-busy", failures: 1 });
     await pass(3);
     await pass(4);
     await vi.waitFor(() => expect(requests()).toBe(5));
-    expect(data.feed()).toEqual({ problem: "server-busy", failures: 1 });
+    expect(data.feed()).toMatchObject({ problem: "server-busy", failures: 1 });
     expect(waits).toEqual([1, 2, 4, 8].map((times) => times * FEED_RETRY_MS));
   });
 
@@ -842,7 +843,7 @@ describe("a failing feed", () => {
     expect(requests()).toBe(FEED_FAILURES_SHOWN + 1);
     expect(waits).toEqual([1, 2, 4, 1].map((times) => times * FEED_RETRY_MS));
     // One failure since Try again: the failure shown stays until an answer, and isn't shown again.
-    expect(data.feed()).toEqual({ problem: "server-busy", failures: 1 });
+    expect(data.feed()).toMatchObject({ problem: "server-busy", failures: 1 });
   });
 
   it("takes its failure back at the next answer", async () => {
@@ -856,7 +857,7 @@ describe("a failing feed", () => {
     for (const waited of [1, 2, 3]) await pass(waited);
     await vi.waitFor(() => expect(count(server, feedPath("ws-a", "0.6.2"))).toBe(1));
     expect(requests()).toBe(FEED_FAILURES_SHOWN + 1);
-    expect(data.feed()).toEqual({ problem: null, failures: 1 });
+    expect(data.feed()).toMatchObject({ problem: null, failures: 1 });
   });
 
   it("counts no failure from before the background once it returns", async () => {
@@ -1902,5 +1903,158 @@ describe("prefetching pages", () => {
     );
     expect(fileThreadReads).toBe(2);
     expect(groupThreadReads).toBe(1);
+  });
+});
+
+describe("whether the server answers", () => {
+  const busy: Answer = { status: 503 };
+  const probePath = (since: string) => `/sync/ws-a/ops/changes?since=${since}&hold=0`;
+  const until = async (done: () => boolean) => {
+    for (let tries = 0; tries < 100 && !done(); tries += 1) await settled();
+  };
+
+  function probing(server: Server) {
+    const data = createWorkspaceData({
+      signIn: signInTo(server),
+      workspaceId: "ws-a",
+      cache: createReadCache(),
+      probes: true,
+      sleep: () => new Promise<void>(() => {}),
+    });
+    data.resume();
+    return data;
+  }
+
+  /** A store whose feed runs from 0.5.2, with the chats read answering `chats`. */
+  async function running(server: Server, ...chats: (Answer | (() => Promise<Answer>))[]) {
+    server.on("POST", "/sync/ws-a/ops/listFiles", ops(files(), "0.5.2"));
+    server.on("GET", feedPath("ws-a", "0.5.2"), held);
+    server.on("POST", "/sync/ws-a/ops/groupsFull", ...chats);
+    const data = probing(server);
+    data.subscribe(views.files, () => {});
+    await until(() => count(server, feedPath("ws-a", "0.5.2")) === 1);
+    data.subscribe(views.chats, () => {});
+    return data;
+  }
+
+  it("is offline from a read's first offline failure when no feed runs, until a response", async () => {
+    const server = testServer();
+    server.on("POST", "/sync/ws-a/ops/listFiles", "offline");
+    const data = probing(server);
+    data.subscribe(views.files, () => {});
+    await until(() => data.feed().reach === "offline");
+    expect(data.feed().reach).toBe("offline");
+
+    server.on("POST", "/sync/ws-a/ops/listFiles", busy);
+    data.retry(views.files);
+    await until(() => data.state(views.files).failures === 2);
+    expect(data.feed().reach).toBe("answering");
+
+    server.on("POST", "/sync/ws-a/ops/listFiles", "offline");
+    data.retry(views.files);
+    await until(() => data.feed().reach === "offline");
+    server.on("POST", "/sync/ws-a/ops/listFiles", ops(files(), "0.5.2"));
+    server.on("GET", feedPath("ws-a", "0.5.2"), held);
+    data.retry(views.files);
+    await until(() => data.feed().reach === "answering");
+    expect(data.feed().reach).toBe("answering");
+  });
+
+  it("probes the feed without a hold when a read fails offline, and answers if the probe does", async () => {
+    const server = testServer();
+    const probe = deferred<Answer>();
+    server.on("GET", probePath("0.5.2"), () => probe.promise);
+    const data = await running(server, "offline");
+    await until(() => data.feed().reach === "probing");
+    expect(data.feed().reach).toBe("probing");
+    expect(count(server, probePath("0.5.2"))).toBe(1);
+
+    probe.resolve(feed({ cursor: "0.5.2", changed: {} }));
+    await until(() => data.feed().reach === "answering");
+    expect(data.feed().reach).toBe("answering");
+    expect(data.state(views.chats).problem).toBe("offline");
+  });
+
+  it("lets a read's offline failure stand as its own while the feed fails as busy", async () => {
+    const server = testServer();
+    server.on("POST", "/sync/ws-a/ops/listFiles", ops(files(), "0.5.2"));
+    server.on("GET", feedPath("ws-a", "0.5.2"), busy);
+    server.on("POST", "/sync/ws-a/ops/groupsFull", "offline");
+    const data = probing(server);
+    data.subscribe(views.files, () => {});
+    await until(() => count(server, feedPath("ws-a", "0.5.2")) === 1);
+    await settled();
+    data.subscribe(views.chats, () => {});
+    await until(() => data.state(views.chats).problem === "offline");
+    expect(data.feed().reach).toBe("answering");
+    expect(data.suspect()).toBe(false);
+    expect(count(server, probePath("0.5.2"))).toBe(0);
+  });
+
+  it("probes when another store's read fails offline", async () => {
+    const server = testServer();
+    server.on("GET", probePath("0.5.2"), "offline");
+    const data = await running(server, busy);
+    await until(() => data.state(views.chats).problem === "server-busy");
+    expect(data.suspect()).toBe(true);
+    await until(() => data.feed().reach === "offline");
+    expect(data.feed().reach).toBe("offline");
+  });
+
+  it("is offline once the probe fails offline", async () => {
+    const server = testServer();
+    server.on("GET", probePath("0.5.2"), "offline");
+    const data = await running(server, "offline");
+    await until(() => data.feed().reach === "offline");
+    expect(data.feed().reach).toBe("offline");
+  });
+
+  it("counts a probe that takes 3 s as offline", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      const server = testServer();
+      server.on("GET", probePath("0.5.2"), held);
+      const data = await running(server, "offline");
+      await until(() => data.feed().reach === "probing");
+      await vi.advanceTimersByTimeAsync(PROBE_TIMEOUT_MS - 1);
+      expect(data.feed().reach).toBe("probing");
+      await vi.advanceTimersByTimeAsync(1);
+      await until(() => data.feed().reach === "offline");
+      expect(data.feed().reach).toBe("offline");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("drops what the probe held at a pause, and probes again on return", async () => {
+    const server = testServer();
+    server.on("GET", probePath("0.5.2"), held);
+    const data = await running(server, "offline");
+    await until(() => data.feed().reach === "probing");
+    const drops = data.feed().drops;
+
+    data.pause();
+    expect(data.feed()).toMatchObject({ reach: "answering", drops: drops + 1 });
+    data.resume();
+    await until(() => count(server, probePath("0.5.2")) === 2);
+    expect(count(server, probePath("0.5.2"))).toBe(2);
+    expect(data.feed().reach).toBe("probing");
+    await until(() => count(server, "/sync/ws-a/ops/groupsFull") === 2);
+    expect(count(server, "/sync/ws-a/ops/groupsFull")).toBe(2);
+  });
+
+  it("never lets an offline failure from before a newer response say so", async () => {
+    const server = testServer();
+    const slow = deferred<Answer>();
+    const data = await running(server, () => slow.promise);
+    await until(() => count(server, "/sync/ws-a/ops/groupsFull") === 1);
+    server.on("POST", "/sync/ws-a/ops/listFiles", ops(files(), "0.5.2"));
+    await data.refresh(views.files);
+
+    slow.resolve("offline");
+    await until(() => data.state(views.chats).problem !== null);
+    expect(data.state(views.chats).problem).toBe("offline");
+    expect(data.feed().reach).toBe("answering");
+    expect(count(server, probePath("0.5.2"))).toBe(0);
   });
 });

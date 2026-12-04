@@ -288,6 +288,8 @@ interface ScreenWrites {
         mentions: readonly PhoneMentionCandidate[] | null,
       ) => ReactNode)
     | null;
+  /** The composer's destination is known, so it shows before the first read answers. */
+  readonly lanesKnown: boolean;
   /** Writes aren't blocked, and the screen still shows its activation, as they are when it's called. */
   writable(): boolean;
   readonly lane?: { readonly shown: Lane; choose(lane: Lane): void };
@@ -699,6 +701,7 @@ function WritableStream({
       actions,
       reply,
       composer,
+      lanesKnown: lanes !== null && (lanes.post || lanes.send),
       writable,
       lane: { shown: lane, choose: chooseLane },
     }),
@@ -915,6 +918,7 @@ function WritableThread({
       ),
     [blocked, problem, question, replyTarget, parent, cancelReply, submit, files],
   );
+  const lanesKnown = chosen === null && answering === null && group !== null;
   const threadWrites = useMemo<ScreenWrites>(
     () => ({
       local,
@@ -922,9 +926,10 @@ function WritableThread({
       actions,
       reply,
       composer,
+      lanesKnown,
       writable,
     }),
-    [local, joined, message, react, answers, actions, reply, composer, writable],
+    [local, joined, message, react, answers, actions, reply, composer, lanesKnown, writable],
   );
   return <Thread threadId={threadId} messageId={messageId} writes={threadWrites} />;
 }
@@ -1073,11 +1078,11 @@ function Stream({
   }, [feed, decorated, titles]);
   const localOf = writes?.local;
   const local = useMemo(() => {
-    if (!localOf || !stream || !items) return undefined;
+    if (!localOf) return undefined;
     const rows = localOf(
       new Set(byId.keys()),
-      questionsIn(items.map((item) => item.message)),
-      new Map(stream.items.map((item) => [item.message.id, item.lane])),
+      questionsIn((items ?? []).map((item) => item.message)),
+      new Map(stream?.items.map((item) => [item.message.id, item.lane])),
     );
     if (!feed) return rows;
     const now = Date.now();
@@ -1134,6 +1139,7 @@ function Stream({
             onReply,
             ...(answers ? { answers } : {}),
             composer: writes.composer,
+            lanesKnown: writes.lanesKnown,
           }
         : {})}
     />
@@ -1188,10 +1194,7 @@ function Thread({
     [bases, thread, decorate, shown],
   );
   const localOf = writes?.local;
-  const local = useMemo(
-    () => (localOf && thread ? localOf(new Set(byId.keys()), new Set()) : undefined),
-    [localOf, thread, byId],
-  );
+  const local = useMemo(() => localOf?.(new Set(byId.keys()), new Set()), [localOf, byId]);
   const reply = writes?.reply;
   const onReply = useMemo(() => reply && ((message: Message) => reply(message, false)), [reply]);
   const answersOf = writes?.answers;
@@ -1226,6 +1229,7 @@ function Thread({
             onReply,
             ...(answers ? { answers } : {}),
             composer: writes.composer,
+            lanesKnown: writes.lanesKnown,
           }
         : {})}
     />
@@ -1251,6 +1255,7 @@ function Conversation({
   onReply,
   answers,
   composer,
+  lanesKnown = false,
 }: {
   title: string;
   state: ViewState<GroupStream | ChatThread | MissingChat>;
@@ -1278,6 +1283,7 @@ function Conversation({
   answers?: AnswerActions;
   /** Where writes are on: the composer, or null until the server says which lanes the chat takes. */
   composer?: ScreenWrites["composer"];
+  lanesKnown?: boolean;
 }) {
   const theme = useTheme();
   const router = useRouter();
@@ -1292,12 +1298,11 @@ function Conversation({
   const pollDrafts = useMemo(() => createPollDraftStore(), [data?.instance]);
   const mentions = wakes?.mentions;
   const items = useMemo(() => {
-    if (!messages) return [];
     const candidates = mentions?.length ? phoneMentions(mentions) : [];
     const drawn = (list: readonly Message[]) => list.map((entry) => withLinks(entry, candidates));
     return feed
-      ? feedItems(drawn(messages), local && drawn(local))
-      : conversationItems(drawn(messages), Date.now(), local && drawn(local));
+      ? feedItems(drawn(messages ?? []), local && drawn(local))
+      : conversationItems(drawn(messages ?? []), Date.now(), local && drawn(local));
   }, [messages, local, mentions, feed]);
   // A post this phone adds goes at the feed's top, so the feed shows it there.
   const localCount = local?.length ?? 0;
@@ -1430,28 +1435,30 @@ function Conversation({
         <ScreenFailure text={workspaceWords.chatMissing} />
       </View>
     );
-  if (!messages) {
+  const firstRead = state.problem ? (
+    <ScreenFailure
+      text={workspaceWords.chatFailed}
+      cause={problemText(state.problem)}
+      onRetry={retry}
+    />
+  ) : (
+    <HoldRow />
+  );
+  if (!messages && !(composer && lanesKnown && anchor === null)) {
     return (
       <View style={[styles.screen, { backgroundColor: theme.bg }]}>
         {header}
-        {state.problem ? (
-          <ScreenFailure
-            text={workspaceWords.chatFailed}
-            cause={problemText(state.problem)}
-            onRetry={retry}
-          />
-        ) : (
-          <HoldRow />
-        )}
+        {firstRead}
       </View>
     );
   }
+  const waiting = !messages && items.length === 0;
   return (
     <View style={[styles.screen, { backgroundColor: theme.bg }]}>
       {header}
       {lanes}
       {/* What's shown stays while a refresh that failed, or a failing feed, waits for Try again. */}
-      {kept ? (
+      {kept && !waiting ? (
         <View style={[styles.problem, { borderBottomColor: theme.line }]}>
           <ProblemLine text={kept.text} onRetry={kept.retry} />
         </View>
@@ -1465,7 +1472,9 @@ function Conversation({
         <ComposerBar.Provider value={bar}>
           <RevealAboveComposer.Provider value={reveal}>
             <PicturesProvider>
-              {items.length === 0 ? (
+              {waiting ? (
+                firstRead
+              ) : items.length === 0 ? (
                 <EmptyLine text={workspaceWords.noMessages} />
               ) : composer === undefined ? (
                 <LegendList

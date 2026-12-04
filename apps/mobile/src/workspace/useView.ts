@@ -9,9 +9,9 @@ import { useHideToast, useShowToast } from "../notices/Toast";
 import { serverName } from "../server/origin";
 import type { FeedState, ReadProblem, View, ViewState } from "../server/workspaceData";
 import { failureStep, type Reported } from "./failureReports";
+import { useCover, useFeedState } from "./serverUnreachable";
 
 const NOTHING: ViewState<never> = { value: null, loading: false, problem: null, failures: 0 };
-const NO_FEED: FeedState = { problem: null, failures: 0 };
 
 /**
  * A view of the open workspace, read while the screen shows it. `view` must keep its identity between renders: a
@@ -36,14 +36,7 @@ export function useView<T>(view: View<T> | null): { readonly state: ViewState<T>
 /** Whether the open workspace's change feed is failing, and Try again for it, which starts it again at once. */
 export function useFeed(): { readonly state: FeedState; retry(): void } {
   const { data } = useAccount();
-  const subscribe = useCallback(
-    (listener: () => void) => (data ? data.subscribeFeed(listener) : () => {}),
-    [data],
-  );
-  const state = useSyncExternalStore(
-    subscribe,
-    useCallback(() => (data ? data.feed() : NO_FEED), [data]),
-  );
+  const state = useFeedState();
   const retry = useCallback(() => data?.retryFeed(), [data]);
   return { state, retry };
 }
@@ -120,7 +113,8 @@ export function useFailureReport() {
  * Reports each failure, of a view's read or of the feed, on a tab as a toast and as a row in Notices, both with Try
  * again. A repeat replaces the row; a later success takes back both. The count is the open store's, so a new store's
  * first failure is reported, and the last store's report goes with it (failureReports.ts). Both go when the screen
- * does, with the workspace they're about: Try again would have nothing left to start.
+ * does, with the workspace they're about: Try again would have nothing left to start. A `background` read's offline
+ * failure gives way to the offline band.
  */
 export function useFailureNotice(
   id: string,
@@ -129,17 +123,23 @@ export function useFailureNotice(
     readonly problem: ReadProblem | null;
     readonly failures: number;
     readonly body?: string;
+    readonly loading?: boolean;
   },
   retry?: (() => void) | null,
+  background: boolean | "store" = false,
 ) {
   const { report, clear } = useFailureReport();
   const problemText = useProblemText();
   const instance = useAccount().data?.instance ?? 0;
+  const cover = useCover(background === "store");
+  const covering = background ? cover : null;
   const reported = useRef<Reported>({ instance, failures: 0 });
   const latest = useRef({ title, retry });
   latest.current = { title, retry };
   useEffect(() => {
-    const step = failureStep(reported.current, instance, state);
+    let step = failureStep(reported.current, instance, state, covering);
+    if (step.probe && !covering?.suspect?.())
+      step = failureStep(step.reported, instance, state, covering);
     reported.current = step.reported;
     if (step.takeBack) clear(id);
     if (!step.show || state.problem === null) return;
@@ -150,6 +150,6 @@ export function useFailureNotice(
       state.body ?? problemText(state.problem),
       retries ? () => latest.current.retry?.() : undefined,
     );
-  }, [id, instance, state, problemText, report, clear]);
+  }, [id, instance, state, covering, problemText, report, clear]);
   useEffect(() => () => clear(id), [id, clear]);
 }

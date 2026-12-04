@@ -15,12 +15,14 @@ import { View } from "react-native";
 import { useAccount, useSignIn } from "../account/AccountProvider";
 import { unsentChats } from "../conversation/outboxMessages";
 import { useOutboxState } from "../conversation/useOutbox";
+import { OfflineBand } from "../notices/OfflineBand";
 import { phoneWrites, writesIn } from "../server/phoneWrites";
 import { launchTimings } from "../startup";
 import { views } from "../server/workspaceData";
 import type { ChatGroup } from "../server/workspaceReads";
 import { markColor, useTheme } from "../theme";
 import { EmptyLine, HoldRow, NoWorkspace, RetryRow } from "../workspace/ListStates";
+import { useServerUnreachable } from "../workspace/serverUnreachable";
 import { useFailureNotice, useView } from "../workspace/useView";
 import { prefetchChat, unreadPrefetch } from "./chatPrefetch";
 import { ChatRow } from "./ChatRow";
@@ -91,7 +93,8 @@ function ServerChatList({ workspace }: { workspace: PhoneWorkspace }) {
   const signIn = useSignIn();
   const { state, retry } = useView(views.chats);
   const failed = workspaceWords.chatsFailed(workspace.name);
-  useFailureNotice(`read:${workspace.id}:chats`, failed, state, retry);
+  useFailureNotice(`read:${workspace.id}:chats`, failed, state, retry, true);
+  const offline = useServerUnreachable() !== null && state.problem === "offline";
   const groups = state.value;
   const kept = useOutboxState(phoneWrites ? outbox : null);
   const scope = { origin: signIn.origin, accountId: signIn.userId, workspaceId: workspace.id };
@@ -136,7 +139,8 @@ function ServerChatList({ workspace }: { workspace: PhoneWorkspace }) {
       current={workspace}
       sections={sections}
       onPressIn={prefetch}
-      failure={state.problem ? { label: failed, onRetry: retry } : null}
+      notice={<OfflineBand />}
+      failure={state.problem && !offline ? { label: failed, onRetry: retry } : null}
       refresh={{ refreshing: pulling, onRefresh: refresh }}
     />
   );
