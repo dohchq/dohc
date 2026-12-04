@@ -465,6 +465,8 @@ describe("ChatsView dispatch state", () => {
       .mockResolvedValueOnce({
         liveRunId: "run-1",
         liveTriggerMessageId: null,
+        liveStartedAtMs: Date.now() - 65_000,
+        liveAgent: { agentId: "scout", name: "Scout" },
         pendingCount: 2,
         paused: false,
         waiting: { agentId: "nova", name: "Nova", triggerMessageIds: ["message-1"] },
@@ -480,9 +482,13 @@ describe("ChatsView dispatch state", () => {
     await user.click(await screen.findByTestId("chats-channel"));
     await user.click(await screen.findByTestId("chats-thread"));
 
-    expect((await screen.findByTestId("chats-dispatch-status")).textContent).toBe(
-      "Agent working · 2 queued",
-    );
+    const strip = await screen.findByTestId("chats-run-strip");
+    expect(strip.textContent).toMatch(/^ScoutWorking1m \d+sStop2 queued$/);
+    expect(
+      strip.compareDocumentPosition(screen.getByTestId("chats-thread-scroller")) &
+        Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+    expect(screen.queryByTestId("chats-dispatch-status")).toBeNull();
     expect((await screen.findByTestId("chats-waiting")).textContent).toBe(
       "Waiting for Nova to finish its current run.",
     );
@@ -494,10 +500,49 @@ describe("ChatsView dispatch state", () => {
       workspaceId: "workspace-a",
       runId: "run-1",
     });
-    await waitFor(() => expect(screen.queryByTestId("chats-dispatch-status")).toBeNull());
+    await waitFor(() => expect(screen.queryByTestId("chats-run-strip")).toBeNull());
     expect(screen.queryByTestId("chats-waiting")).toBeNull();
     expect(screen.getByTestId("chats-dispatch-announcement")).toBe(announcement);
     expect(announcement.textContent).toBe("");
+  });
+
+  const scoutWorking = {
+    liveRunId: "run-1",
+    liveTriggerMessageId: null,
+    liveAgent: { agentId: "scout", name: "Scout" },
+    pendingCount: 2,
+  };
+
+  it("keeps Resume above the run while replies are paused, and holds the queue count", async () => {
+    const user = userEvent.setup();
+    bridgeMock.listChannelThreads.mockResolvedValue({ threads: [thread()] });
+    bridgeMock.listChatMessages.mockResolvedValue({ messages: [message()] });
+    bridgeMock.chatDispatchStateForThread.mockResolvedValue({ ...scoutWorking, paused: true });
+    renderView();
+
+    await user.click(await screen.findByTestId("chats-channel"));
+    await user.click(await screen.findByTestId("chats-thread"));
+
+    const strip = await screen.findByTestId("chats-run-strip");
+    expect(strip.textContent).toBe("ScoutWorkingStop");
+    const paused = screen.getByTestId("chats-dispatch-status");
+    expect(paused.textContent).toContain("Resume");
+    expect(paused.compareDocumentPosition(strip) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  });
+
+  it("shows the run without Stop in a post that is read-only for you", async () => {
+    const user = userEvent.setup();
+    bridgeMock.listChatChannelShares.mockRejectedValue(new Error("signed out"));
+    bridgeMock.listChannelThreads.mockResolvedValue({ threads: [thread()] });
+    bridgeMock.listChatMessages.mockResolvedValue({ messages: [message()] });
+    bridgeMock.chatDispatchStateForThread.mockResolvedValue({ ...scoutWorking, paused: false });
+    renderView();
+
+    await user.click(await screen.findByTestId("chats-channel"));
+    await user.click(await screen.findByTestId("chats-thread"));
+
+    expect((await screen.findByTestId("chats-run-strip")).textContent).toBe("ScoutWorking2 queued");
+    expect(screen.queryByTestId("chats-stop-agent-run")).toBeNull();
   });
 });
 
@@ -535,7 +580,9 @@ describe("ChatsView runs that didn't reply", () => {
       runId: "run-1",
     });
     await waitFor(() => expect(screen.queryByTestId("chats-run-failed")).toBeNull());
-    expect((await screen.findByTestId("chats-dispatch-status")).textContent).toBe("Agent working");
+    expect((await screen.findByTestId("chats-run-strip")).textContent).toBe(
+      "Your agentWorkingStop",
+    );
   });
 
   it("keeps the words without Try again once the request has had its second attempt", async () => {

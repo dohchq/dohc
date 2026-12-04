@@ -448,7 +448,7 @@ export async function signInToT3Code(input: {
 }
 
 export interface T3CodeSession {
-  call(tool: string, args: Record<string, unknown>): Promise<unknown>;
+  call(tool: string, args: Record<string, unknown>, signal?: AbortSignal): Promise<unknown>;
   /** Ends the session on T3 Code's side. */
   close(): Promise<void>;
 }
@@ -520,11 +520,15 @@ export async function openT3CodeSession(input: {
     ...(sessionId === null ? {} : { "mcp-session-id": sessionId }),
     ...(protocolVersion === null ? {} : { "mcp-protocol-version": protocolVersion }),
   });
-  const send = async (message: Record<string, unknown>): Promise<unknown[]> => {
+  const send = async (
+    message: Record<string, unknown>,
+    signal?: AbortSignal,
+  ): Promise<unknown[]> => {
     const response = await answerOf(fetcher, endpoint, {
       method: "POST",
       headers: { "content-type": "application/json", ...headers() },
       body: JSON.stringify(message),
+      signal: signal ?? null,
     });
     sessionId = response.headers.get("mcp-session-id") ?? sessionId;
     if (response.status === 401 || response.status === 403)
@@ -533,9 +537,13 @@ export async function openT3CodeSession(input: {
       await refuse(response, new T3CodeError("refused", `T3 Code answered ${response.status}.`));
     return payloadsOf(response);
   };
-  const request = async (method: string, params: Record<string, unknown>): Promise<unknown> => {
+  const request = async (
+    method: string,
+    params: Record<string, unknown>,
+    signal?: AbortSignal,
+  ): Promise<unknown> => {
     const id = `dohc-${nextId++}`;
-    const answers = (await send({ jsonrpc: "2.0", id, method, params })).map((payload) =>
+    const answers = (await send({ jsonrpc: "2.0", id, method, params }, signal)).map((payload) =>
       Envelope.safeParse(payload),
     );
     const answer = answers.find((entry) => entry.success && entry.data.id === id);
@@ -569,10 +577,10 @@ export async function openT3CodeSession(input: {
     throw error;
   }
   return {
-    async call(tool, args) {
+    async call(tool, args, signal) {
       const result = shaped(
         ToolResult,
-        await request("tools/call", { name: tool, arguments: args }),
+        await request("tools/call", { name: tool, arguments: args }, signal),
       );
       if (result.isError) {
         const words = result.content?.find((block) => block.text)?.text;
@@ -887,12 +895,13 @@ const RunStatus = z.object({ status: z.string(), timedOut: z.boolean() });
 export async function readT3CodeRun(
   session: T3CodeSession,
   input: { threadId: string; runId: string },
+  signal?: AbortSignal,
 ): Promise<T3CodeRun["state"]> {
   try {
     // T3 Code's wait answers at once with the run's status when given no time to wait.
     const { status, timedOut } = shaped(
       RunStatus,
-      await session.call("t3_thread_wait", { ...input, timeoutMs: 1 }),
+      await session.call("t3_thread_wait", { ...input, timeoutMs: 1 }, signal),
     );
     if (status === "queued") return "in-line";
     // A run that ended and still timed out waits for T3 Code to continue it after a restart.
@@ -1047,20 +1056,25 @@ export async function answerT3CodeQuestion(
 export async function readT3CodeThread(
   session: T3CodeSession,
   threadId: string,
+  signal?: AbortSignal,
 ): Promise<T3CodeThreadState> {
   const { thread, recentRuns, items } = shaped(
     ThreadRead,
-    await session.call("t3_thread_read", {
-      threadId,
-      // Activity holds the private box an agent opens for a key or password,
-      // which T3 Code does not count among the requests that wait. A position
-      // past the end reads the newest items.
-      view: "activity",
-      beforePosition: Number.MAX_SAFE_INTEGER,
-      limit: ACTIVITY_READ,
-      maxCharsPerItem: 1,
-      runLimit: RUNS_READ,
-    }),
+    await session.call(
+      "t3_thread_read",
+      {
+        threadId,
+        // Activity holds the private box an agent opens for a key or password,
+        // which T3 Code does not count among the requests that wait. A position
+        // past the end reads the newest items.
+        view: "activity",
+        beforePosition: Number.MAX_SAFE_INTEGER,
+        limit: ACTIVITY_READ,
+        maxCharsPerItem: 1,
+        runLimit: RUNS_READ,
+      },
+      signal,
+    ),
   );
   // Only the person can fill the box, and only in T3 Code.
   const privateBoxWaits =

@@ -70,7 +70,7 @@ function setup(over: Partial<ThreadStatesDependencies> = {}, start: ForwardRow[]
     sent.push(input);
     return { runId: "run-remind" };
   });
-  const read = vi.fn(async (_threadId: string) => state);
+  const read = vi.fn(async (_threadId: string, _signal: AbortSignal) => state);
   // What the tool says of a run asked for by its id.
   // Unless a test says otherwise: as the thread lists it, or over when it does not.
   const ofRun = new Map<string, T3CodeRun["state"]>();
@@ -875,6 +875,171 @@ describe("what an agent thread is doing with a forwarded message", () => {
     expect(read).not.toHaveBeenCalled();
     await vi.advanceTimersByTimeAsync(26_000);
     expect(read).toHaveBeenCalledTimes(1);
+    states.stop();
+  });
+
+  it("says it cannot check the thread after two looks in a row fail, from when it last answered", async () => {
+    const { states, read, at, changes } = setup();
+    at(6_000);
+    await states.forwarded(forwarded());
+    await states.check();
+    changes.length = 0;
+    await states.check();
+    expect(changes).toEqual([]);
+    read.mockRejectedValue(new T3CodeError("not-running", "T3 Code is not running."));
+
+    at(10_000);
+    await states.check();
+    expect(line(states)).not.toHaveProperty("uncheckedSinceMs");
+    expect(changes).toEqual([]);
+
+    at(14_000);
+    await states.check();
+    expect(line(states)).toMatchObject({
+      state: "in-line",
+      sinceMs: 1_100,
+      uncheckedSinceMs: 6_000,
+    });
+    expect(changes).toEqual([WORKSPACE]);
+
+    at(18_000);
+    await states.check();
+    expect(line(states)).toMatchObject({ uncheckedSinceMs: 6_000 });
+    expect(changes).toEqual([WORKSPACE]);
+
+    read.mockImplementation(async () => thread([run("run-1", "in-line")]));
+    await states.check();
+    expect(line(states)).toEqual({
+      agentId: "chief",
+      chatThreadId: "thread-a",
+      state: "in-line",
+      sinceMs: 1_100,
+      forwardedAtMs: 1_000,
+      questionId: null,
+      threadWaiting: false,
+    });
+    expect(changes).toEqual([WORKSPACE, WORKSPACE]);
+
+    read.mockRejectedValue(new T3CodeError("not-running", "T3 Code is not running."));
+    await states.check();
+    expect(line(states)).not.toHaveProperty("uncheckedSinceMs");
+    states.stop();
+  });
+
+  it("says when the tool last answered, the same for two chat threads one tool thread serves", async () => {
+    let clock = 6_000;
+    const { states, read } = setup({
+      nowMs: () => clock,
+      chats: {
+        listMessagesPage: async () => {
+          clock += 4_000;
+          return { messages: [] as never, nextAfterMessageOrder: null };
+        },
+      },
+    });
+    await states.forwarded(forwarded());
+    await states.forwarded(forwarded({ chatThreadId: "thread-b", messageId: "m9" }));
+    await states.check();
+    read.mockRejectedValue(new T3CodeError("not-running", "T3 Code is not running."));
+
+    await states.check();
+    await states.check();
+
+    const [first, second] = states.lines(WORKSPACE);
+    expect(first?.uncheckedSinceMs).toEqual(expect.any(Number));
+    expect(second?.uncheckedSinceMs).toBe(first?.uncheckedSinceMs);
+    states.stop();
+  });
+
+  it("says when the tool last told it everything, not when it answered part of a look", async () => {
+    const run = vi.fn(async (): Promise<T3CodeRun["state"]> => "working");
+    const { states, at } = setup({
+      tool: { thread: async () => thread([]), forward: async () => ({ runId: "run-remind" }), run },
+    });
+    at(6_000);
+    await states.forwarded(forwarded());
+    await states.check();
+    expect(line(states)).toMatchObject({ state: "working" });
+    run.mockRejectedValue(new T3CodeError("not-running", "T3 Code is not running."));
+
+    at(10_000);
+    await states.check();
+    at(14_000);
+    await states.check();
+
+    expect(line(states)).toMatchObject({ state: "working", uncheckedSinceMs: 6_000 });
+    states.stop();
+  });
+
+  it("does not say it cannot check the tool when what failed was not a status read", async () => {
+    const pages = vi.fn(async () => ({ messages: [] as never, nextAfterMessageOrder: null }));
+    const reminder = vi.fn(async () => "REMINDER");
+    const { states, tool, errors } = setup({ chats: { listMessagesPage: pages }, reminder });
+    await states.forwarded(forwarded());
+    await states.check();
+
+    pages.mockRejectedValue(new Error("The chat could not be read."));
+    await states.check();
+    await states.check();
+    expect(line(states)).not.toHaveProperty("uncheckedSinceMs");
+
+    pages.mockResolvedValue({ messages: [] as never, nextAfterMessageOrder: null });
+    tool(thread([run("run-1", "ended")]));
+    reminder.mockRejectedValue(new Error("The reminder could not be written."));
+    await states.check();
+    await states.check();
+    expect(errors).toHaveLength(4);
+    expect(line(states)).toMatchObject({ state: "in-line" });
+    expect(line(states)).not.toHaveProperty("uncheckedSinceMs");
+    states.stop();
+  });
+
+  it("gives up on a status read after ten seconds, once for a thread two chat threads share", async () => {
+    vi.useFakeTimers();
+    const { states, read, errors } = setup();
+    await states.forwarded(forwarded());
+    await states.forwarded(forwarded({ chatThreadId: "thread-b", messageId: "m9" }));
+    await states.check();
+    read.mockClear();
+    read.mockImplementation(() => new Promise<T3CodeThreadState>(() => {}));
+
+    let done = false;
+    void states.check().then(() => {
+      done = true;
+    });
+    await vi.advanceTimersByTimeAsync(9_999);
+    expect(done).toBe(false);
+    const signal = read.mock.calls[0]![1];
+    expect(signal.aborted).toBe(false);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(done).toBe(true);
+    expect(read).toHaveBeenCalledTimes(1);
+    expect(errors.at(-1)).toMatchObject({ problem: "not-running" });
+    expect(signal.reason).toBe(errors.at(-1));
+    states.stop();
+  });
+
+  it("gives up on a run's own status read after ten seconds", async () => {
+    vi.useFakeTimers();
+    const signals: AbortSignal[] = [];
+    const { states, errors } = setup({
+      tool: {
+        thread: async () => thread([]),
+        forward: async () => ({ runId: "run-remind" }),
+        run: (_threadId, _runId, signal) => {
+          signals.push(signal);
+          return new Promise<T3CodeRun["state"]>(() => {});
+        },
+      },
+    });
+    await states.forwarded(forwarded());
+
+    await vi.advanceTimersByTimeAsync(9_999);
+    expect(errors).toEqual([]);
+    expect(signals.map((signal) => signal.aborted)).toEqual([false]);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(errors).toEqual([expect.objectContaining({ problem: "not-running" })]);
+    expect(signals[0]!.reason).toBe(errors[0]);
     states.stop();
   });
 

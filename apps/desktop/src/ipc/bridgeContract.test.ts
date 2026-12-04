@@ -112,6 +112,7 @@ import {
   ChatRunRecordsForThreadResult,
   ChatDispatchStateForThreadPayload,
   ChatDispatchStateForThreadResult,
+  AgentThreadLine,
   ChatReactionRecord,
   DatabaseEditResult,
   DatabasePageResult,
@@ -2340,6 +2341,30 @@ describe("settings IPC contract", () => {
         paused: true,
       }).success,
     ).toBe(false);
+    const live = { liveRunId: "run-1", liveTriggerMessageId: null, pendingCount: 0, paused: false };
+    expect(
+      ChatDispatchStateForThreadResult.parse({ ...live, liveStartedAtMs: 1_700 }).liveStartedAtMs,
+    ).toBe(1_700);
+    expect(
+      ChatDispatchStateForThreadResult.safeParse({ ...live, liveStartedAtMs: -1 }).success,
+    ).toBe(false);
+  });
+
+  it("carries when an agent thread's status last answered, only as a time", () => {
+    const line = {
+      agentId: "nova",
+      chatThreadId: "thread-1",
+      state: "working",
+      sinceMs: 1_000,
+      forwardedAtMs: 900,
+      questionId: null,
+      threadWaiting: false,
+    };
+    expect(AgentThreadLine.parse(line)).not.toHaveProperty("uncheckedSinceMs");
+    expect(AgentThreadLine.parse({ ...line, uncheckedSinceMs: 1_200 }).uncheckedSinceMs).toBe(
+      1_200,
+    );
+    expect(AgentThreadLine.safeParse({ ...line, uncheckedSinceMs: 1.5 }).success).toBe(false);
   });
 });
 

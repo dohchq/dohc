@@ -7291,6 +7291,7 @@ export const ChatDispatchStateForThreadResult = z
     liveRunId: OPAQUE_ID.nullable(),
     // The message the live run answers, so its working line sits under it.
     liveTriggerMessageId: OPAQUE_ID.nullable(),
+    liveStartedAtMs: z.number().int().nonnegative().optional(),
     // The agent at work in the live run, so a group's chat can name it.
     liveAgent: z
       .object({ agentId: AgentId, name: z.string().min(1).max(1_000) })
@@ -8687,6 +8688,8 @@ export const AgentThreadLine = z.strictObject({
   questionId: z.string().min(1).max(512).nullable(),
   // The thread waits on its person: this message's own work, or the work it is in line behind.
   threadWaiting: z.boolean(),
+  // Present while dohc's status reads of the tool keep failing: when one last answered.
+  uncheckedSinceMs: z.number().int().nonnegative().optional(),
 });
 export type AgentThreadLine = z.infer<typeof AgentThreadLine>;
 // A question an agent asks the person in its tool's own question box.

@@ -366,7 +366,7 @@ export function ThreadedChat(props: {
             />
           ) : null}
           {working && workingRootId === message.id && openRootId !== message.id ? (
-            <WorkingLine testIdPrefix={prefix} working={working} />
+            <WorkingLine testIdPrefix={prefix} working={working} className="mt-1" />
           ) : null}
         </>
       );

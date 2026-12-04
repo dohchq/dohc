@@ -39,6 +39,7 @@ import {
 import type { GroupRuleLevel } from "@dohc/security-contract/workspace-members";
 import { emailKey, isEmail } from "./memberPicker";
 import { agentChatIdentity, isAgentRemoved, listedChannel, orderAgentChats } from "./agentChat";
+import { WorkingLine, type ChatWorking } from "./ChatThreadPanel";
 import { AgentThreadLines } from "./AgentThreadLines";
 import { EndScroller } from "./JumpToLatest";
 import { ChatLane } from "./ChatLane";
@@ -95,7 +96,6 @@ import {
   MessageSquare,
   Plus,
   Settings,
-  Square,
   TriangleAlert,
   UserPlus,
   Users,
@@ -4677,6 +4677,25 @@ export function ChatsView(props: {
       dispatchState !== null &&
       dispatchState.pendingCount > 0 &&
       liveRunId === null;
+    const postQueued =
+      computerPausedStrip || dispatchState?.paused ? 0 : (dispatchState?.pendingCount ?? 0);
+    const liveAgent = dispatchState?.liveAgent;
+    const liveStartedAtMs = dispatchState?.liveStartedAtMs;
+    const postIdentity = liveAgent
+      ? agentChatIdentity(liveAgent, settingsAgents)
+      : nav.channel.kind === "agent"
+        ? agentChatIdentity(nav.channel, settingsAgents)
+        : { label: "Your agent", presentation: neutralPresentation };
+    const postWorking: ChatWorking | null =
+      liveRunId === null
+        ? null
+        : {
+            agentName: postIdentity.label,
+            presentation: postIdentity.presentation,
+            stopping: dispatchActionBusy,
+            ...(liveStartedAtMs === undefined ? {} : { startedAtMs: liveStartedAtMs }),
+            ...(threadLocked ? {} : { onStop: () => void stopThreadRun() }),
+          };
     return (
       <div
         ref={showPost}
@@ -4694,42 +4713,26 @@ export function ChatsView(props: {
           onBack={goBack}
           backLabel={`#${nav.channel.name}`}
           action={
-            <span className="inline-flex items-center gap-1">
-              <BookmarkAction
-                active={Boolean(threadBookmark)}
-                busy={bookmarkBusy.has(threadBookmarkKey)}
-                destinationPath={threadBookmark?.destinationPath}
-                onToggle={
-                  threadLocked
-                    ? undefined
-                    : (mode) =>
-                        void toggleBookmark({
-                          target: { kind: "thread", threadId: nav.thread.id },
-                          mode,
-                        })
-                }
-                onOpen={
-                  threadBookmark && props.onOpenPath
-                    ? () => props.onOpenPath?.(threadBookmark.destinationPath)
-                    : undefined
-                }
-                testId="chats-thread-bookmark"
-              />
-              {!threadLocked && liveRunId !== null ? (
-                <SecondaryButton
-                  size="row"
-                  data-testid="chats-stop-agent-run"
-                  aria-label="Stop agent run"
-                  title="Stop agent run"
-                  disabled={dispatchActionBusy}
-                  onClick={() => void stopThreadRun()}
-                  className="shrink-0"
-                >
-                  <Square size={12} strokeWidth={2} aria-hidden />
-                  Stop
-                </SecondaryButton>
-              ) : null}
-            </span>
+            <BookmarkAction
+              active={Boolean(threadBookmark)}
+              busy={bookmarkBusy.has(threadBookmarkKey)}
+              destinationPath={threadBookmark?.destinationPath}
+              onToggle={
+                threadLocked
+                  ? undefined
+                  : (mode) =>
+                      void toggleBookmark({
+                        target: { kind: "thread", threadId: nav.thread.id },
+                        mode,
+                      })
+              }
+              onOpen={
+                threadBookmark && props.onOpenPath
+                  ? () => props.onOpenPath?.(threadBookmark.destinationPath)
+                  : undefined
+              }
+              testId="chats-thread-bookmark"
+            />
           }
           trailing={
             <>
@@ -4767,16 +4770,16 @@ export function ChatsView(props: {
                 : void resumeThreadDispatch()
             }
           />
-        ) : dispatchState && (liveRunId !== null || dispatchState.pendingCount > 0) ? (
+        ) : null}
+        {postWorking || postQueued > 0 ? (
           <div
-            data-testid="chats-dispatch-status"
-            className="flex h-7 shrink-0 items-center justify-center border-b border-line bg-panel-2/35 px-3 text-[12px] tabular-nums text-muted"
+            data-testid="chats-run-strip"
+            className="flex min-h-7 shrink-0 flex-wrap items-center justify-center gap-x-3 gap-y-1 border-b border-line bg-panel-2/35 px-3 text-[13px] tabular-nums text-muted"
           >
-            {liveRunId !== null
-              ? `Agent working${
-                  dispatchState.pendingCount > 0 ? ` · ${dispatchState.pendingCount} queued` : ""
-                }`
-              : `${dispatchState.pendingCount} queued`}
+            {postWorking ? (
+              <WorkingLine className="min-w-0" testIdPrefix="chats" working={postWorking} />
+            ) : null}
+            {postQueued > 0 ? `${postQueued} queued` : null}
           </div>
         ) : null}
         <DispatchAnnouncement
