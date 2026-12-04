@@ -15,6 +15,7 @@ import { captureOrphanedDraft, resetOrphanedDrafts } from "./orphanedDrafts";
 import type { DohcDesktopBridge } from "../ipc/bridgeContract";
 import { getSharedLocalDocument } from "./sharedLocalDocument";
 import { documentVersionKey } from "./documentVersionKey";
+import { CONNECTION_LOST_REASON, LIVE_STOPPED_REASON } from "./readOnlyReasons";
 import {
   textEditorContent,
   codeEditorText,
@@ -547,6 +548,36 @@ describe("engine markdown source view", () => {
   // bind the document, and a plain autosave meanwhile would write to disk
   // behind it. The document stays readable, read-only, with the
   // reason stated and a retry that issues a fresh open.
+  it.each([
+    { cause: "reconnecting", label: "Connection lost", reason: CONNECTION_LOST_REASON },
+    { cause: "live-stopped", label: "Read-only", reason: LIVE_STOPPED_REASON },
+  ] as const)(
+    "says $label when live editing drops ($cause), and Reopen opens a fresh session that takes edits",
+    async ({ cause, label, reason }) => {
+      const user = userEvent.setup();
+      const { bridgeMock, pushSaveState } = makeEngineBridge(DOC_MARKDOWN);
+      vi.stubGlobal("dohcDesktop", bridgeMock);
+      render(<FileInspector workspaceId="ws-1" path="a.md" />);
+      await screen.findByTestId("markdown-source-toggle");
+
+      act(() => pushSaveState("read-only", 0, cause));
+      await waitFor(() =>
+        expect(screen.getByTestId("markdown-save-state").textContent).toContain(label),
+      );
+      expect(screen.getByTestId("markdown-save-state").getAttribute("title")).toBe(reason);
+      expect(bridgeMock.openEngineYDocSession).toHaveBeenCalledTimes(1);
+
+      await user.click(screen.getByRole("button", { name: "Reopen" }));
+      await waitFor(() => expect(bridgeMock.openEngineYDocSession).toHaveBeenCalledTimes(2));
+      await waitFor(() => expect(screen.queryByRole("button", { name: "Reopen" })).toBeNull());
+      const reopened = bridgeMock.openEngineYDocSession.mock.calls[1]![0].sessionId;
+      await user.type(screen.getByTestId("page-title"), " Again.");
+      await waitFor(() =>
+        expect(bridgeMock.applyEngineYDocUpdate.mock.lastCall?.[0].sessionId).toBe(reopened),
+      );
+    },
+  );
+
   it("keeps a timed-out open read-only with the reason, and retries on request", async () => {
     const user = userEvent.setup();
     const { bridgeMock } = makeEngineBridge(DOC_MARKDOWN);

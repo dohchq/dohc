@@ -6667,14 +6667,15 @@ function Pane(props: { theme: "light" | "dark" }) {
             <MarkdownSourceStrip words={REPLACEMENT_FAILED_REASON} getText={() => null} />
           </div>
         </Specimen>
-        <Specimen label="the connection was lost: the chip, over the source strip">
+        <Specimen label="the connection was lost: the chip with Reopen, over the source strip">
           <div className="flex w-[440px] flex-col rounded-lg border border-line bg-panel">
             <div className="flex justify-end px-3 py-1.5">
               <StateMark
                 testId={`states-read-only-connection-${theme}`}
                 state="read-only"
-                shown="read-only-unavailable"
+                shown="connection-lost"
                 title={CONNECTION_LOST_REASON}
+                action={{ label: "Reopen", run: noop }}
               />
             </div>
             <MarkdownSourceStrip words={CONNECTION_LOST_REASON} getText={() => null} />

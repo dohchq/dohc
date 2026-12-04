@@ -194,7 +194,7 @@ describe("ViewActions", () => {
       act(() => vi.advanceTimersByTime(PENDING_SHARE_WORDS_DELAY_MS));
       const mark = screen.getByTestId("status-left");
       expect(mark.classList.contains("sr-only")).toBe(false);
-      expect(mark.textContent).toBe("Saved locally · pending share");
+      expect(mark.textContent).toBe("Waiting to share");
     });
 
     it("keeps its words while the person types, until the host takes the edits", () => {
@@ -207,13 +207,13 @@ describe("ViewActions", () => {
       };
       const { rerender } = render(group("pending-share"));
       act(() => vi.advanceTimersByTime(PENDING_SHARE_WORDS_DELAY_MS));
-      expect(words()).toBe("Saved locally · pending share");
+      expect(words()).toBe("Waiting to share");
       for (let keystroke = 0; keystroke < 5; keystroke += 1) {
         rerender(group("saving"));
-        expect(words()).toBe("Saved locally · pending share");
+        expect(words()).toBe("Waiting to share");
         act(() => vi.advanceTimersByTime(100));
         rerender(group("pending-share"));
-        expect(words()).toBe("Saved locally · pending share");
+        expect(words()).toBe("Waiting to share");
       }
       rerender(group("saving"));
       expect(screen.getByTestId("status-left").dataset.state).toBe("saving");

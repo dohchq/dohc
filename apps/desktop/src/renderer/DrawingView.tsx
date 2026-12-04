@@ -22,6 +22,7 @@ import { TriangleAlert, X } from "lucide-react";
 import { EmptyState, IconButton, SecondaryButton } from "./ui/controls";
 import { PendingState } from "./ui/PendingState";
 import { StateMark } from "./ui/StateMark";
+import { editingStopped, transitionReason } from "./readOnlyReasons";
 import type { SharedLocalDocument } from "./sharedLocalDocument";
 import { useAutosavedTextDraft, type DraftFlush } from "./useAutosavedTextDraft";
 
@@ -247,19 +248,23 @@ export function DrawingView({
   const drawingChipState =
     engineMode && engine.deletedWhileEditing
       ? engine.goneCause!
-      : readOnly || (truncated && !engineMode) || engineReadOnly
-        ? "read-only"
-        : engineMode
-          ? engine.saveState
-          : editor.saveState;
+      : engineMode && engine.permanentFailureWhileEditing
+        ? engine.saveState
+        : readOnly || (truncated && !engineMode) || engineReadOnly
+          ? "read-only"
+          : engineMode
+            ? engine.saveState
+            : editor.saveState;
   // Three reasons a drawing is read-only, named in the order they are known:
   // the share is read-only, the live session cannot take edits (its notice
   // says why), or the bounded read cut the file short.
   // A read-only status after every edit saved sets nothing aside.
   const drawingShown = engine.readOnlyWhileEditing
-    ? engine.saveState.kind === "unknown" && engine.readOnlyDraftId === null
-      ? "read-only"
-      : "read-only-transition"
+    ? engine.readOnlyCause === "reconnecting"
+      ? "connection-lost"
+      : engine.saveState.kind === "unknown" && engine.readOnlyDraftId === null
+        ? "read-only"
+        : "read-only-transition"
     : drawingChipState !== "read-only"
       ? drawingChipState
       : readOnly
@@ -277,6 +282,7 @@ export function DrawingView({
             testId="drawing-save-state"
             truncate
             quietWhenCalm
+            slow={engine.saveSlow}
             state={drawingChipState}
             shown={drawingShown}
             // A failed history replacement freezes the drawing read-only; its
@@ -286,12 +292,14 @@ export function DrawingView({
               (engine.retryReplacement ||
                 (typeof drawingChipState !== "string" && drawingChipState.kind === "error"))
                 ? engine.saveError
-                : undefined
+                : transitionReason(engine)
             }
             action={
               engine.retryReplacement
                 ? { label: "Try again", run: engine.retryReplacement }
-                : undefined
+                : editingStopped(engine)
+                  ? { label: "Reopen", run: onRetryEngineOpen }
+                  : undefined
             }
           />
         }

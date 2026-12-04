@@ -754,7 +754,7 @@ describe("notice center", () => {
     expect(held.textContent).toContain("Your edits are kept. History catches up on its own.");
     expect(held.textContent).not.toContain("Pending share");
     expect(screen.getByTestId("notice-owner-admission-pending-origin-2").textContent).toContain(
-      "Saved locally · Pending share",
+      "Waiting to share",
     );
 
     rerender(noticeElement({ syncStatus: status("live-history-held") }));

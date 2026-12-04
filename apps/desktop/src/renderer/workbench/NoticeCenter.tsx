@@ -2231,7 +2231,7 @@ export function NoticeCenter(props: {
       next.push({
         id: `owner-admission-pending-${pending.originId}-${pending.originSeq}`,
         tone: "warning",
-        title: pending.historyHeld ? historyHeldWords.title : "Saved locally · Pending share",
+        title: pending.historyHeld ? historyHeldWords.title : "Waiting to share",
         body: pending.historyHeld
           ? historyHeldWords.body
           : `Your edits to "${pending.path}" are saved on this computer. The shared file update is pending.`,

@@ -9535,7 +9535,12 @@ export type EngineYDocLineageReplacementEvent = z.infer<typeof EngineYDocLineage
 // STARTED. The renderer clears to "saved" only once this covers its latest
 // local edit — otherwise an in-flight settle's success would claim edits it
 // never carried.
-export const ReadOnlyTransitionCause = z.enum(["access-ended", "reconnecting", "lineage-failure"]);
+export const ReadOnlyTransitionCause = z.enum([
+  "access-ended",
+  "reconnecting",
+  "live-stopped",
+  "lineage-failure",
+]);
 export type ReadOnlyTransitionCause = z.infer<typeof ReadOnlyTransitionCause>;
 
 export const SaveFailureReason = z

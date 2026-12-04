@@ -22,11 +22,12 @@ export const REPLACED_WITHOUT_SET_ASIDE_EDIT_NOTICE =
   "Another file replaced this file while you had it open. Close this tab to open the file now at this path.";
 
 // The states a save chip can show. `recovery`, `read-only-transition`,
-// `read-only-unavailable` and `too-large` are the shell's own, not the
-// engine's: an unresolved set-aside draft beside a settled document, a
-// document that went read-only under an edit, a live session that cannot
-// take edits for a reason its own notice states, and a file the bounded read
-// cut short so the editor is disabled.
+// `read-only-unavailable`, `connection-lost` and `too-large` are the shell's
+// own, not the engine's: an unresolved set-aside draft beside a settled
+// document, a document that went read-only under an edit, a live session that
+// cannot take edits for a reason its own notice states, a shared page whose
+// live connection dropped, and a file the bounded read cut short so the editor
+// is disabled.
 export type SaveStateKey =
   | "saved"
   | "saving"
@@ -42,17 +43,18 @@ export type SaveStateKey =
   | "reloaded"
   | "read-only-transition"
   | "read-only-unavailable"
+  | "connection-lost"
   | "too-large";
 
 export const SAVE_STATE: Record<SaveStateKey, StatePresentation> = {
   saved: { label: "Saved", mark: "settled" },
   "saved-to-host": {
-    label: "Saved to host",
+    label: "On the server",
     mark: "working",
     title: "The server accepted your edits. The local file may still be updating.",
   },
   "pending-share": {
-    label: "Saved locally · pending share",
+    label: "Waiting to share",
     mark: "working",
     title: "Your edits are saved on this device. The shared file update is pending.",
   },
@@ -82,6 +84,7 @@ export const SAVE_STATE: Record<SaveStateKey, StatePresentation> = {
   // No title: the cause (still opening, deleted, the engine may hold it,
   // invalid assets, a removal in progress) is stated by its own notice.
   "read-only-unavailable": { label: "Read-only", mark: "held" },
+  "connection-lost": { label: "Connection lost", mark: "attention" },
   "too-large": {
     label: "Too large to edit",
     mark: "held",
@@ -199,7 +202,7 @@ function Mark(props: { kind: StateMarkKind }) {
  * saving or saved-to-host chip for screen readers only: those pass on their
  * own, so typing never changes what the row draws. Words appear when the
  * file is held, a pending share has lasted (and then stay while the person
- * keeps typing), or the state needs the person. `action` puts one step
+ * keeps typing), the save is `slow`, or the state needs the person. `action` puts one step
  * beside the chip, such as Try again for a state the editor can retry. */
 export function StateMark(props: {
   state: string | SaveState;
@@ -209,6 +212,7 @@ export function StateMark(props: {
   className?: string;
   truncate?: boolean;
   quietWhenCalm?: boolean;
+  slow?: boolean;
   action?: { label: string; run: () => void };
 }) {
   const storedKey =
@@ -276,7 +280,8 @@ export function StateMark(props: {
   if (
     quiet &&
     shownKey !== null &&
-    (CALM.has(shownKey) || (shownKey === "pending-share" && !pendingShareLasted))
+    ((CALM.has(shownKey) && !(props.slow && shownKey === "saving")) ||
+      (shownKey === "pending-share" && !pendingShareLasted))
   ) {
     return (
       <span

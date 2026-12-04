@@ -5,7 +5,11 @@ import * as Y from "yjs";
 import { insertElementRevision, putSceneAsset } from "@dohc/excalidraw-scene";
 import { resetOrphanedDrafts, useOrphanedDrafts } from "../orphanedDrafts";
 import { loadStoredDrafts } from "../orphanedDraftStorage";
-import { disposeEngineDocLeasesForTests, withClosedEngineDocSession } from "./engineDocLease";
+import {
+  disposeEngineDocLeasesForTests,
+  SAVE_SLOW_MS,
+  withClosedEngineDocSession,
+} from "./engineDocLease";
 import { retainObservedEngineDocLease } from "./engineDocLeaseTestHarness";
 import { harnessBridge, IMAGE_DESCRIPTOR } from "./engineDocSaveStateTestHarness";
 import { parseExcalidrawDocument } from "../excalidrawDocument";
@@ -217,6 +221,46 @@ it("never flips back to Saved on a timer — only a real settle report clears it
 
   harness.emit("saved", harness.applied.at(-1)!.seq);
   expect(retained.snapshot.saveState.kind).toBe("saved-here");
+});
+
+it("calls a save slow only once this person's last edit has waited SAVE_SLOW_MS", async () => {
+  await retainBound();
+
+  for (let second = 0; second < 6; second += 1) {
+    act(() => {
+      editDocument();
+    });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(SAVE_SLOW_MS - 1_000);
+    });
+    expect(retained.snapshot.saveSlow).toBe(false);
+  }
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(1_000);
+  });
+  expect(retained.snapshot.saveState.kind).toBe("saving");
+  expect(retained.snapshot.saveSlow).toBe(true);
+
+  act(() => {
+    editDocument();
+  });
+  await flushLocalBatch();
+  expect(retained.snapshot.saveSlow).toBe(true);
+
+  harness.emit("saved", harness.applied.at(-1)!.seq);
+  expect(retained.snapshot.saveState.kind).toBe("saved-here");
+  expect(retained.snapshot.saveSlow).toBe(false);
+});
+
+it("never calls someone else's edit this person's slow save", async () => {
+  await retainBound();
+
+  harness.emitRemoteEdit(" remote");
+  expect(retained.snapshot.saveState.kind).toBe("saving");
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(SAVE_SLOW_MS * 2);
+  });
+  expect(retained.snapshot.saveSlow).toBe(false);
 });
 
 it("loads scene asset bytes only when recovery needs them", async () => {

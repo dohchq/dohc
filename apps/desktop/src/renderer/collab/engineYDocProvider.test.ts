@@ -9,7 +9,9 @@ import {
 import { ENGINE_YDOC_UPDATE_MAX_BYTES } from "../../ipc/channels";
 import {
   bindEngineYDoc,
+  DELIVERY_STALL_ATTEMPTS,
   EngineYDocDeliveryRefusedError,
+  EngineYDocDeliveryStalledError,
   EngineYDocPendingLimitError,
   EngineYDocUpdateTooLargeError,
   type EngineYDocBatchScheduler,
@@ -737,6 +739,49 @@ describe("engine Y.Doc provider — renderer bridge", () => {
     await binding.destroy();
     mainDoc.destroy();
   });
+  it.each([
+    { failures: Infinity, refused: true },
+    { failures: DELIVERY_STALL_ATTEMPTS - 1, refused: false },
+  ])(
+    "stops a delivery that keeps failing after its last try and sets the mirror aside (failures=$failures)",
+    async ({ failures, refused }) => {
+      const mock = mockTransport();
+      let attempts = 0;
+      mock.transport.applyLocalUpdate = async () => {
+        attempts += 1;
+        if (attempts <= failures) throw new Error("main could not apply the update");
+      };
+      const handed: unknown[] = [];
+      const batches = manualBatchScheduler();
+      const binding = await bindEngineYDoc(mock.transport, batches.scheduler, {
+        onDeliveryFailure(snapshot, error) {
+          const recovered = new Y.Doc();
+          Y.applyUpdate(recovered, snapshot);
+          expect(bodyText(recovered)).toContain("Stalled edit.");
+          recovered.destroy();
+          handed.push(error);
+        },
+      });
+      typeIntoBody(binding.doc!, "Stalled edit.");
+
+      for (let run = 0; run <= DELIVERY_STALL_ATTEMPTS && batches.pendingCount() > 0; run += 1)
+        await batches.runNext();
+
+      expect(attempts).toBe(DELIVERY_STALL_ATTEMPTS);
+      expect(handed).toHaveLength(refused ? 1 : 0);
+      if (refused) {
+        expect(handed[0]).toBeInstanceOf(EngineYDocDeliveryStalledError);
+        expect((handed[0] as Error).message).toBe(
+          "dohc could not save this edit after 120 tries over 30 seconds. Copy the set-aside edit below.",
+        );
+      }
+      expect(batches.delays.filter((delay) => delay === 250)).toHaveLength(
+        DELIVERY_STALL_ATTEMPTS - 1,
+      );
+      await binding.destroy();
+    },
+  );
+
   it("bounds edits retained behind an in-flight batch and preserves the full mirror on refusal", async () => {
     const fixture = mockTransport([]);
     const scheduler = manualBatchScheduler();
