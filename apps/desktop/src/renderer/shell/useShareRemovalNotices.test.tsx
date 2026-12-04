@@ -1,14 +1,16 @@
 // @vitest-environment jsdom
 import { act, cleanup, renderHook } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { formatClock } from "../time";
 import { useShellError } from "./useShellError";
 import {
-  SHARE_UNDO_EXPIRED,
+  SHARE_UNDO_MS,
   agentDisconnectIdentity,
   disconnectedAgentKey,
   useDisconnectedLinkAgents,
   useShareRemovalNotices,
   type ShareRemoval,
+  type ShareUndo,
 } from "./useShareRemovalNotices";
 
 const bridgeMock = { undoRelayShare: vi.fn() };
@@ -48,7 +50,10 @@ beforeEach(() => {
   vi.resetAllMocks();
   bridgeMock.undoRelayShare.mockResolvedValue({ shareId: "share-1" });
 });
-afterEach(cleanup);
+afterEach(() => {
+  cleanup();
+  vi.restoreAllMocks();
+});
 
 describe("useShareRemovalNotices", () => {
   it("files an already-ended notice without an Undo action or deadline", () => {
@@ -67,17 +72,24 @@ describe("useShareRemovalNotices", () => {
     expect(result.current.shell.shellErrors[0]?.action).toBeUndefined();
   });
 
-  it("files a notice with Undo that states the 10 minutes and stays as a row after the toast closes", async () => {
+  it("files a notice with Undo that states until when and stays as a row after the toast closes", async () => {
     const restored = vi.fn();
     const { result } = renderNotices();
-    act(() => result.current.notices.removed(removal({ restored })));
+    const expiresAtMs = Date.now() + 300_000;
+    act(() =>
+      result.current.notices.removed(
+        removal({ restored, undo: { undoId: "undo-1", expiresAtMs } }),
+      ),
+    );
 
     const [notice] = result.current.shell.shellErrors;
     expect(notice).toMatchObject({
       tone: "success",
-      message: "Removed ana@example.com from team. You can undo this for 10 minutes.",
+      message: "Removed ana@example.com from team.",
       retry: null,
       action: { label: "Undo", ends: true },
+      undoUntil: expiresAtMs,
+      lastLine: `You can undo this until ${formatClock(expiresAtMs)}.`,
       seen: false,
     });
 
@@ -132,26 +144,74 @@ describe("useShareRemovalNotices", () => {
     ]);
   });
 
-  it("explains an Undo after the receipt expired instead of asking the relay", async () => {
+  it("keeps Undo until the receipt ends, at most 10 minutes, and lets the relay judge a receipt that looks expired", async () => {
+    const now = 1_800_000_000_000;
+    vi.spyOn(Date, "now").mockReturnValue(now);
     const { result } = renderNotices();
-    act(() =>
-      result.current.notices.removed(
-        removal({ undo: { undoId: "undo-1", expiresAtMs: Date.now() - 1 } }),
-      ),
-    );
+    const untils: (number | undefined)[] = [];
+    act(() => {
+      for (const [undoId, expiresAtMs] of [
+        ["soon", now + 60_000],
+        ["later", now + 3 * SHARE_UNDO_MS],
+        ["past", now - 1],
+      ] as const)
+        untils.push(
+          result.current.notices.removed(removal({ undo: { undoId, expiresAtMs } }))?.until,
+        );
+    });
+
+    expect(untils).toEqual([now + 60_000, now + SHARE_UNDO_MS, now + SHARE_UNDO_MS]);
+    expect(result.current.shell.shellErrors.map((error) => error.undoUntil)).toEqual([
+      now + 60_000,
+      now + SHARE_UNDO_MS,
+      now + SHARE_UNDO_MS,
+    ]);
 
     await act(async () =>
-      result.current.shell.runShellErrorAction(result.current.shell.shellErrors[0]!.id),
+      result.current.shell.runShellErrorAction(result.current.shell.shellErrors[2]!.id),
     );
-    expect(bridgeMock.undoRelayShare).not.toHaveBeenCalled();
-    expect(result.current.shell.shellErrors).toHaveLength(1);
-    expect(result.current.shell.shellErrors[0]).toMatchObject({
-      message: SHARE_UNDO_EXPIRED,
-      retry: null,
+    expect(bridgeMock.undoRelayShare).toHaveBeenCalledWith({
+      workspaceId: "ws-a",
+      shareId: "share-1",
+      undoId: "past",
     });
   });
 
-  it("ignores a removal from another workspace and an Undo that lands after a switch", async () => {
+  it("files a receipt reported twice as one row, and two receipts as two", () => {
+    const { result } = renderNotices();
+    act(() => {
+      result.current.notices.removed(removal());
+      result.current.notices.removed(removal());
+    });
+    expect(result.current.shell.shellErrors).toHaveLength(1);
+
+    act(() =>
+      result.current.notices.removed(
+        removal({ undo: { undoId: "undo-2", expiresAtMs: Date.now() + 600_000 } }),
+      ),
+    );
+    expect(result.current.shell.shellErrors).toHaveLength(2);
+  });
+
+  it("asks the relay once when Undo runs again after it worked", async () => {
+    const { result } = renderNotices();
+    let undo = null as ShareUndo | null;
+    act(() => {
+      undo = result.current.notices.removed(removal());
+    });
+
+    await act(async () => undo!.run());
+    expect(result.current.shell.shellErrors.map((error) => error.message)).toEqual([
+      "Restored ana@example.com to team.",
+    ]);
+    await act(async () => undo!.run());
+    expect(bridgeMock.undoRelayShare).toHaveBeenCalledOnce();
+    expect(result.current.shell.shellErrors.map((error) => error.message)).toEqual([
+      "Restored ana@example.com to team.",
+    ]);
+  });
+
+  it("ignores a removal or a change from another workspace and an Undo that lands after a switch", async () => {
     let finish!: (value: { shareId: string }) => void;
     bridgeMock.undoRelayShare.mockReturnValue(
       new Promise((resolve) => {
@@ -159,9 +219,14 @@ describe("useShareRemovalNotices", () => {
       }),
     );
     const { result, rerender } = renderNotices();
-    act(() => result.current.notices.removed(removal({ workspaceId: "ws-other" })));
+    act(() => {
+      expect(result.current.notices.removed(removal({ workspaceId: "ws-other" }))).toBeNull();
+      result.current.notices.changed?.("ws-other");
+    });
     expect(result.current.shell.shellErrors).toEqual([]);
     expect(sharesChanged).not.toHaveBeenCalled();
+    act(() => result.current.notices.changed?.("ws-a"));
+    expect(sharesChanged).toHaveBeenCalledOnce();
 
     act(() => result.current.notices.removed(removal()));
     act(() => result.current.shell.runShellErrorAction(result.current.shell.shellErrors[0]!.id));

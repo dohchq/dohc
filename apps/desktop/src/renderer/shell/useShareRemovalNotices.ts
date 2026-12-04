@@ -3,12 +3,10 @@ import type { RelayShareUndoReceipt } from "../../ipc/bridgeContract";
 import { withErrorWords } from "../../ipc/errorWords";
 import { bridge } from "../bridge";
 
-// The relay keeps a removal's receipt for 10 minutes. The notice states that,
-// and a late Undo explains itself instead of asking the relay to fail.
-export const SHARE_UNDO_WINDOW = "You can undo this for 10 minutes.";
-export const SHARE_UNDO_EXPIRED =
-  "The 10 minutes to undo this have passed. Share again to give access back.";
+export const SHARE_UNDO_MS = 10 * 60_000;
 export const SHARE_UNDO_FAILED = "dohc could not undo this removal.";
+
+export type ShareUndo = { run: () => void; until: number };
 
 export type ShareRemoval = {
   workspaceId: string;
@@ -21,7 +19,7 @@ export type ShareRemoval = {
   // Runs after access is back, so a list that is still open reads it again.
   restored?: () => void;
 };
-export type ReportShareRemoval = (removal: ShareRemoval) => void;
+export type ReportShareRemoval = (removal: ShareRemoval) => ShareUndo | null;
 
 // A removal the relay refused. The shell files it with Try again, which runs
 // the removal again, and the cause for Copy details.
@@ -72,6 +70,7 @@ export interface ShareRemovalNotices {
   // An agent's Disconnect succeeded, from a Share dialog or from Try again:
   // its failure's toast and row go, and every Agents list drops it.
   agentDisconnected: (agent: DisconnectedLinkAgent) => void;
+  changed?: (workspaceId: string) => void;
 }
 
 // A removal an owner made: a toast and a Notices row with Undo. The notice is
@@ -79,7 +78,14 @@ export interface ShareRemovalNotices {
 // Undo puts back the grants the removal ended; it never makes a new one.
 export function useShareRemovalNotices(input: {
   workspaceId: string;
-  showSuccessNotice: (message: string, undo?: () => void) => void;
+  showSuccessNotice: (
+    message: string,
+    undo?: ShareUndo,
+    kind?: never,
+    action?: never,
+    target?: never,
+    identity?: string,
+  ) => unknown;
   reportShellFailure: (failure: {
     message: string;
     cause?: unknown;
@@ -107,27 +113,27 @@ export function useShareRemovalNotices(input: {
       // A switch clears the shell's list, so an answer for the workspace this
       // removal came from must not land in another workspace's notices.
       const current = () => workspaceIdRef.current === removal.workspaceId;
-      if (!current()) return;
+      if (!current()) return null;
       onSharesChanged?.();
       const receipt = removal.undo;
       if (!receipt) {
         showSuccessNotice(removal.message);
-        return;
+        return null;
       }
+      const identity = `share-removal:${receipt.undoId}`;
       let busy = false;
+      let done = false;
       const undo = async () => {
-        if (!current() || busy) return;
-        if (Date.now() >= receipt.expiresAtMs) {
-          reportShellFailure({ message: SHARE_UNDO_EXPIRED });
-          return;
-        }
+        if (!current() || busy || done) return;
         busy = true;
+        clearIdentity(identity);
         try {
           await bridge().undoRelayShare({
             workspaceId: removal.workspaceId,
             shareId: removal.shareId,
             undoId: receipt.undoId,
           });
+          done = true;
           if (!current()) return;
           showSuccessNotice(removal.restoredMessage);
           onSharesChanged?.();
@@ -143,9 +149,18 @@ export function useShareRemovalNotices(input: {
           busy = false;
         }
       };
-      showSuccessNotice(`${removal.message} ${SHARE_UNDO_WINDOW}`, () => void undo());
+      const now = Date.now();
+      const shown: ShareUndo = {
+        run: () => void undo(),
+        until:
+          receipt.expiresAtMs > now
+            ? Math.min(receipt.expiresAtMs, now + SHARE_UNDO_MS)
+            : now + SHARE_UNDO_MS,
+      };
+      showSuccessNotice(removal.message, shown, undefined, undefined, undefined, identity);
+      return shown;
     },
-    [onSharesChanged, reportShellFailure, showSuccessNotice],
+    [clearIdentity, onSharesChanged, reportShellFailure, showSuccessNotice],
   );
   const failed = useCallback(
     (failure: ShareRemovalFailure) => {
@@ -167,8 +182,14 @@ export function useShareRemovalNotices(input: {
     },
     [clearIdentity, onAgentDisconnected],
   );
+  const changed = useCallback(
+    (workspaceId: string) => {
+      if (workspaceIdRef.current === workspaceId) onSharesChanged?.();
+    },
+    [onSharesChanged],
+  );
   return useMemo(
-    () => ({ removed, failed, agentDisconnected }),
-    [removed, failed, agentDisconnected],
+    () => ({ removed, failed, agentDisconnected, changed }),
+    [removed, failed, agentDisconnected, changed],
   );
 }
