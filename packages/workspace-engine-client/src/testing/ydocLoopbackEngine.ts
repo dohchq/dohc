@@ -672,7 +672,9 @@ export class YdocLoopbackEngine implements EngineTransport {
               ),
               ...(seedSchemaVersion === 2 ? { seedSchemaVersion } : {}),
             }
-          : {}),
+          : !lineage && file?.head !== "present" && seedSchemaVersion === 2
+            ? { seedSchemaVersion }
+            : {}),
       },
       blob: Y.encodeStateAsUpdate(doc),
     };

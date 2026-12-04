@@ -12,10 +12,7 @@ import type { RemovedText, UnsentText } from "@dohc/ydoc-projection/removed-text
 import { DraftReview, NamedDocumentEditor } from "./NamedDocumentEditor";
 
 let container: HTMLDivElement, root: Root;
-function session(
-  markdown: string,
-  reported: Partial<NamedLiveBrowserState> = {},
-) {
+function session(markdown: string, reported: Partial<NamedLiveBrowserState> = {}) {
   const doc = markdownToYDoc(markdown);
   let state: NamedLiveBrowserState = {
     status: "live",
