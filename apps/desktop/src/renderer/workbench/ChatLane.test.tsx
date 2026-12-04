@@ -2026,6 +2026,16 @@ describe("ChatLane reads that fail", () => {
     expect(screen.queryByTestId("chats-lane-gone")).toBeNull();
   });
 
+  it("lands a link to the same message again after it landed once", async () => {
+    const onFocusLanded = vi.fn();
+    const view = render(withExtra({ focusMessageId: "message-1", onFocusLanded }));
+    await waitFor(() => expect(onFocusLanded).toHaveBeenCalledOnce());
+
+    view.rerender(withExtra({ onFocusLanded }));
+    view.rerender(withExtra({ focusMessageId: "message-1", onFocusLanded }));
+    await waitFor(() => expect(onFocusLanded).toHaveBeenCalledTimes(2));
+  });
+
   it("reads again before it judges a link into a lane already open", async () => {
     const view = render(lane());
     await screen.findByText("Old message");

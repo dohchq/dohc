@@ -547,6 +547,7 @@ export function ChatLane(props: {
     const asked = focusMessageId !== judged.current;
     judged.current = focusMessageId;
     if (!asked || focusMessageId === undefined) return;
+    landed.current = null;
     setGone(false);
     void load(true);
   }, [focusMessageId, load]);
