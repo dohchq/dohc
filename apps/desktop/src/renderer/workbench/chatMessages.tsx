@@ -820,6 +820,18 @@ export interface ChatMessageListHandle {
   getScrollableNode: () => HTMLElement | null;
 }
 
+export function MessageGoneLine(props: { testId: string; className?: string }) {
+  return (
+    <p
+      role="status"
+      data-testid={props.testId}
+      className={`m-0 text-[12px] text-muted ${props.className ?? ""}`}
+    >
+      That message is no longer in this chat.
+    </p>
+  );
+}
+
 export const ChatMessageList = memo(function ChatMessageList(props: {
   testIdPrefix: string;
   messages: ChatMessageRecord[];

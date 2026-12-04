@@ -2,7 +2,7 @@ import { chatWords } from "@dohc/interface-words/notices";
 import { shareSenderLabel, shareAccessLabel } from "@dohc/security-contract/share-labels";
 import { GENERAL_CHANNEL_WIRE_ID, isWorkspaceGroup } from "@dohc/security-contract/chat-wire-ids";
 import { ShareSender } from "../ShareSender";
-import { DeletedMessageLine, MessageReactions } from "./chatMessages";
+import { DeletedMessageLine, MessageGoneLine, MessageReactions } from "./chatMessages";
 import { WorkLinkText } from "./workReferences";
 import {
   canonicalChatsNav,
@@ -13,7 +13,7 @@ import {
 import { parseTab } from "./workbenchState";
 import { PostFeedList } from "./PostFeedList";
 import { BookmarkAction, PollOptions, ThreadMessages } from "./ChatPosts";
-import { markDeleted, useMessageDelete } from "./messageDelete";
+import { useMessageDelete } from "./messageDelete";
 import {
   ActionButton,
   FEED_META,
@@ -74,7 +74,7 @@ import {
   type JoinedLaneOrder,
   type ShareListing,
 } from "./chatShareLanes";
-import { EmptyState, SecondaryButton, SectionLabel } from "../ui/controls";
+import { EmptyState, RetryRow, SecondaryButton, SectionLabel } from "../ui/controls";
 import { PendingState } from "../ui/PendingState";
 import { chatViews, keepChatView, type ChatViewCache, type GroupLane } from "./chatViewCache";
 import { AgentGlyph } from "../ui/KindGlyph";
@@ -813,6 +813,7 @@ export function ChatsView(props: {
     personalFeedLoading,
     personalFeedNextCursor,
     personalFeedOlderLoading,
+    personalFeedFailed,
     refreshPersonalFeed,
     loadOlderPersonalFeed,
     resetForWorkspace,
@@ -1731,6 +1732,27 @@ export function ChatsView(props: {
     setFeedPosts(snapshot.feedPosts);
   }, []);
 
+  const [lastRead, setLastRead] = useState<{
+    id: string;
+    ok: boolean;
+    report?: () => void;
+  } | null>(null);
+  const [goneIn, setGoneIn] = useState<string | null>(null);
+  const laneShows = useRef<string | null>(null);
+  const readFailed = useCallback(
+    (id: string, words: string, error: unknown, token: number) => {
+      const report = () => {
+        if (laneShows.current === id) return;
+        props.onError(ipcErrorMessage(error, words), error, () => {
+          if (token === liveToken.current) latestRefresh.current();
+        });
+      };
+      setLastRead((was) => (was?.id === id && !was.ok ? was : { id, ok: false, report }));
+    },
+    [props.onError],
+  );
+  useEffect(() => lastRead?.report?.(), [lastRead]);
+  const readWorked = useCallback((id: string) => setLastRead({ id, ok: true }), []);
   const openChannel = useCallback(
     async (
       channel: ChatChannelRecord,
@@ -1741,6 +1763,7 @@ export function ChatsView(props: {
       const token = ++liveToken.current;
       const refreshSeq = ++channelRefreshSeq.current;
       const listed = listedChannel(channel, latestChannels.current);
+      setLastRead(null);
       setNav({
         level: "channel",
         channel: listed,
@@ -1764,16 +1787,17 @@ export function ChatsView(props: {
           return;
         }
         applyChannelSnapshot(snapshot);
+        readWorked(channel.id);
       } catch (error) {
-        if (token !== liveToken.current) return;
-        props.onError(ipcErrorMessage(error, "dohc could not load this Group."), error);
+        if (token !== liveToken.current || refreshSeq !== channelRefreshSeq.current) return;
+        readFailed(channel.id, "dohc could not load this Group.", error, token);
       } finally {
         if (token === liveToken.current && refreshSeq === channelRefreshSeq.current) {
           setThreadsLoading(false);
         }
       }
     },
-    [applyChannelSnapshot, chooseGroupLane, loadChannelSnapshot, props.onError, viewCache],
+    [applyChannelSnapshot, chooseGroupLane, loadChannelSnapshot, readFailed, readWorked, viewCache],
   );
 
   const loadThreadSnapshot = useCallback(
@@ -1981,6 +2005,8 @@ export function ChatsView(props: {
       }
       const token = ++liveToken.current;
       const refreshSeq = ++threadRefreshSeq.current;
+      setLastRead(null);
+      setGoneIn(null);
       setNav({
         level: "thread",
         channel: listed,
@@ -2010,9 +2036,10 @@ export function ChatsView(props: {
           return;
         }
         applyThreadSnapshot(thread.id, snapshot, !channelIsLocked(listed, "read"));
+        readWorked(thread.id);
       } catch (error) {
-        if (token !== liveToken.current) return;
-        props.onError(ipcErrorMessage(error, "dohc could not load this chat."), error);
+        if (token !== liveToken.current || refreshSeq !== threadRefreshSeq.current) return;
+        readFailed(thread.id, "dohc could not load this chat.", error, token);
       } finally {
         if (token === liveToken.current && refreshSeq === threadRefreshSeq.current) {
           setMessagesLoading(false);
@@ -2024,7 +2051,8 @@ export function ChatsView(props: {
       channelIsLocked,
       loadThreadSnapshot,
       openChannel,
-      props.onError,
+      readFailed,
+      readWorked,
       viewCache,
     ],
   );
@@ -2075,11 +2103,13 @@ export function ChatsView(props: {
             return;
           }
           applyThreadSnapshot(threadId, snapshot, !channelIsLocked(nav.channel, "read"));
+          readWorked(threadId);
           setMessagesLoading(false);
         })
-        .catch(() => {
+        .catch((error: unknown) => {
           if (token === liveToken.current && refreshSeq === threadRefreshSeq.current) {
             setMessagesLoading(false);
+            readFailed(threadId, "dohc could not load this chat.", error, token);
           }
         });
       return;
@@ -2094,11 +2124,13 @@ export function ChatsView(props: {
             return;
           }
           applyChannelSnapshot(snapshot);
+          readWorked(channelId);
           setThreadsLoading(false);
         })
-        .catch(() => {
+        .catch((error: unknown) => {
           if (token === liveToken.current && refreshSeq === channelRefreshSeq.current) {
             setThreadsLoading(false);
+            readFailed(channelId, "dohc could not load this Group.", error, token);
           }
         });
     }
@@ -2109,6 +2141,8 @@ export function ChatsView(props: {
     loadChannelSnapshot,
     loadThreadSnapshot,
     nav,
+    readFailed,
+    readWorked,
     refreshChannelBadges,
     refreshPersonalFeed,
   ]);
@@ -4046,7 +4080,6 @@ export function ChatsView(props: {
     viewerAuthorId: threadReactions.viewerAuthorId,
     enabled:
       nav.level === "thread" && isWorkspaceGroup(nav.channel.wireId ?? null, nav.channel.kind),
-    onDeleted: (messageId) => setMessages(markDeleted(messageId)),
   });
 
   const decisionsByMessage = useMemo(
@@ -4112,6 +4145,13 @@ export function ChatsView(props: {
     });
     return () => cancelAnimationFrame(frame);
   }, [forgetFocusMessage, messages, messagesLoading, nav, scrollToMessage]);
+  useEffect(() => {
+    const focus = nav.level === "thread" ? nav.focusMessageId : undefined;
+    if (!focus || messagesLoading || !lastRead?.ok || lastRead.id !== openThreadId) return;
+    if (messages.some((message) => message.id === focus)) return;
+    setGoneIn(lastRead.id);
+    forgetFocusMessage(focus);
+  }, [forgetFocusMessage, lastRead, messages, messagesLoading, nav, openThreadId]);
 
   const beginReply = useCallback((message: ChatMessageRecord) => {
     setReplyTarget({
@@ -4315,6 +4355,19 @@ export function ChatsView(props: {
     [postThreadId],
   );
 
+  const laneOf = (channelId: string): GroupLane =>
+    (groupLanes.workspaceId === workspaceId ? groupLanes.lanes[channelId] : undefined) ??
+    viewCache?.groupLanes.get(channelId) ??
+    "posts";
+  const shownLane =
+    nav.level === "channel" &&
+    (nav.channel.kind === "agent" ||
+      nav.channel.type === "chat" ||
+      (nav.channel.type === "both" && laneOf(nav.channel.id) === "chat"))
+      ? nav.channel.id
+      : null;
+  laneShows.current = shownLane;
+
   if (nav.level === "direct-new") {
     return (
       <NewDirectMessage
@@ -4366,6 +4419,11 @@ export function ChatsView(props: {
   }
 
   if (nav.level === "feed") {
+    const feedRetry = personalFeedFailed ? (
+      <RetryRow testId="chats-feed-retry" onRetry={() => void refreshPersonalFeed()}>
+        dohc could not load Home.
+      </RetryRow>
+    ) : null;
     return (
       <div
         data-testid="chats-personal-feed"
@@ -4385,7 +4443,9 @@ export function ChatsView(props: {
           itemKey={(item) => item.message.id}
           columnClassName={pageColumn}
           empty={
-            personalFeedLoading ? undefined : (
+            personalFeedLoading ? undefined : feedRetry ? (
+              <div className="flex flex-1 justify-center py-12">{feedRetry}</div>
+            ) : (
               <div className="flex flex-1 py-12">
                 <EmptyState picture={EMPTY_ART.posts} title="No posts in your Groups yet.">
                   <SecondaryButton
@@ -4404,6 +4464,7 @@ export function ChatsView(props: {
               {personalFeedLoading || personalFeedOlderLoading ? (
                 <PendingState label="Loading…" className="py-5" />
               ) : null}
+              {homeFeed.length > 0 ? feedRetry : null}
               {personalFeedNextCursor && !personalFeedOlderLoading ? (
                 <SecondaryButton
                   data-testid="chats-feed-more"
@@ -4415,7 +4476,9 @@ export function ChatsView(props: {
               ) : null}
             </>
           }
-          renderItem={(item) => {
+          renderItem={(listed) => {
+            const [message = listed.message] = threadDelete.shown([listed.message]);
+            const item = { ...listed, message };
             const fileThread = item.channel
               ? null
               : (overview.fileThreads.find((thread) => thread.id === item.thread.id) ?? {
@@ -4785,7 +4848,7 @@ export function ChatsView(props: {
           }
         />
         <EndScroller
-          resetKey={nav.thread.id}
+          resetKey={goneIn === nav.thread.id ? `${nav.thread.id}:gone` : nav.thread.id}
           hold={nav.focusMessageId !== undefined}
           testId="chats-thread-scroller"
         >
@@ -4801,8 +4864,21 @@ export function ChatsView(props: {
                   ? agentChatIdentity(nav.channel, settingsAgents).label
                   : `#${nav.channel.name}`
               }
-              messages={messages}
+              messages={threadDelete.shown(messages)}
               messagesLoading={messagesLoading}
+              failed={
+                lastRead?.id === nav.thread.id && !lastRead.ok ? (
+                  <RetryRow
+                    testId="chats-thread-retry"
+                    onRetry={() => {
+                      setMessagesLoading(messages.length === 0);
+                      refreshForActivity();
+                    }}
+                  >
+                    dohc could not load this chat.
+                  </RetryRow>
+                ) : undefined
+              }
               threadLocked={threadLocked}
               flashMessageId={flashMessageId}
               runRecords={runRecords}
@@ -4836,6 +4912,9 @@ export function ChatsView(props: {
               setMessageNode={setMessageNode}
               deleteAction={threadDelete.action}
             />
+            {goneIn === nav.thread.id ? (
+              <MessageGoneLine testId="chats-thread-gone" className="mt-2 px-2" />
+            ) : null}
             {threadDelete.dialog}
           </div>
           <AgentThreadLines
@@ -4962,11 +5041,21 @@ export function ChatsView(props: {
     // An agent DM is one conversation, with threads. A group keeps its kind.
     const agentDm = nav.channel.kind === "agent";
     const groupType = agentDm ? "chat" : (nav.channel.type ?? "posts");
-    const localLane =
-      groupLanes.workspaceId === workspaceId ? groupLanes.lanes[nav.channel.id] : undefined;
-    const lane: GroupLane = localLane ?? viewCache?.groupLanes.get(nav.channel.id) ?? "posts";
+    const lane = laneOf(nav.channel.id);
     const setLane = (next: GroupLane) => selectGroupLane(nav.channel.id, next);
-    const showLane = groupType === "chat" || (groupType === "both" && lane === "chat");
+    const showLane = shownLane !== null;
+    const postsRetry =
+      lastRead?.id === nav.channel.id && !lastRead.ok ? (
+        <RetryRow
+          testId="chats-channel-retry"
+          onRetry={() => {
+            setThreadsLoading(channelThreads.length === 0);
+            refreshForActivity();
+          }}
+        >
+          dohc could not load this Group.
+        </RetryRow>
+      ) : null;
     // Only when the agent can't answer: what's wrong, and the fix. An agent
     // you run has no launch; it answers whenever it's connected. One with a
     // thread is off while dohc forwards nothing to it.
@@ -5287,9 +5376,12 @@ export function ChatsView(props: {
               itemKey={(thread) => thread.id}
               columnClassName="mx-auto w-full max-w-[640px]"
               bottomPadding={12}
+              footer={channelThreads.length > 0 ? (postsRetry ?? undefined) : undefined}
               empty={
                 threadsLoading ? (
                   <PendingState label="Loading…" className="pt-4" />
+                ) : postsRetry ? (
+                  <div className="flex flex-1 justify-center py-12">{postsRetry}</div>
                 ) : (
                   <div className="flex flex-1 py-12">
                     <EmptyState
@@ -5302,6 +5394,9 @@ export function ChatsView(props: {
               }
               renderItem={(thread) => {
                 const post = feedPosts[thread.id] ?? NO_POST;
+                const [openingMessage = null] = post.openingMessage
+                  ? threadDelete.shown([post.openingMessage])
+                  : [];
                 const postPoll = postPolls.value?.[thread.id];
                 // A preview covers its opening message only.
                 const postView = reactions.view(thread.id, post.openingMessage?.id ?? "");
@@ -5311,7 +5406,7 @@ export function ChatsView(props: {
                   <PostCard
                     key={thread.id}
                     thread={thread}
-                    data={{ ...post, ...postView }}
+                    data={{ ...post, openingMessage, ...postView }}
                     reactionControls={{
                       reactions: postView.reactions,
                       viewerAuthorId: postView.viewerAuthorId,

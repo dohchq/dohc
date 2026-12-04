@@ -860,6 +860,7 @@ export const ThreadMessages = memo(function ThreadMessages(props: {
   channelLabel: string;
   messages: ChatMessageRecord[];
   messagesLoading: boolean;
+  failed?: ReactNode;
   threadLocked: boolean;
   flashMessageId: string | null;
   runRecords: Record<string, ChatRunRecord>;
@@ -959,7 +960,11 @@ export const ThreadMessages = memo(function ThreadMessages(props: {
   if (openingMessage === null) {
     return (
       <div className="flex py-12">
-        <EmptyState picture={EMPTY_ART.posts} title="No messages yet." />
+        {props.failed ? (
+          <div className="flex flex-1 justify-center">{props.failed}</div>
+        ) : (
+          <EmptyState picture={EMPTY_ART.posts} title="No messages yet." />
+        )}
       </div>
     );
   }
@@ -1529,6 +1534,7 @@ export const ThreadMessages = memo(function ThreadMessages(props: {
           renderThreadComment(node, 0, null, commentTree[index - 1]),
         )}
       </ol>
+      {props.failed}
     </>
   );
 });

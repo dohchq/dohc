@@ -25,10 +25,15 @@ import {
   type AboutSectionId,
 } from "./About";
 import type { AccessContext } from "./accessReason";
-import { ChatComposer, ChatMessageList, type ChatMessageListHandle } from "./chatMessages";
+import {
+  ChatComposer,
+  ChatMessageList,
+  MessageGoneLine,
+  type ChatMessageListHandle,
+} from "./chatMessages";
 import { useReactions, type ReactionView } from "./reactionStore";
 import { CopyMessageLink } from "./messageLinks";
-import { markDeleted, useMessageDelete } from "./messageDelete";
+import { useMessageDelete } from "./messageDelete";
 import { AgentThreadLines } from "./AgentThreadLines";
 import { quotedCommentBody } from "../editor/commentAnchors";
 import {
@@ -172,6 +177,22 @@ export function LinkedChatsPanel(props: {
   // than the one shown is dropped, so a slow first read can't bring back a
   // message deleted since.
   const messageReads = useRef({ started: 0, shown: 0 });
+  const [failed, setFailed] = useState<{ focusMessageId?: string } | null>(null);
+  const [gone, setGone] = useState(false);
+  const reported = useRef(false);
+  const reopen = useRef<(threadId: string, focusMessageId?: string) => void>(() => {});
+  const readFailed = useCallback(
+    (threadId: string, focusMessageId: string | undefined, error: unknown) => {
+      setFailed({ focusMessageId });
+      if (reported.current) return;
+      reported.current = true;
+      const key = currentThreadsKey.current;
+      props.onError(ipcErrorMessage(error, "dohc could not load this chat."), error, () => {
+        if (currentThreadsKey.current === key) reopen.current(threadId, focusMessageId);
+      });
+    },
+    [props.onError],
+  );
   // The one read of an open chat's messages, for opening it and for activity.
   const readMessages = useCallback(
     (threadId: string) => bridge().listChatMessages({ workspaceId, threadId }),
@@ -320,8 +341,11 @@ export function LinkedChatsPanel(props: {
       const token = ++liveToken.current;
       const read = ++messageReads.current.started;
       if (thread.quote && filePath) revealFileComment(workspaceId, filePath, thread.quote);
+      if (shownThreadId.current !== thread.id) setMessages([]);
       setActiveThread(thread);
-      setMessages([]);
+      setFailed(null);
+      setGone(false);
+      reported.current = false;
       setMessagesLoading(true);
       try {
         const ticket = reactions.ticket();
@@ -335,6 +359,7 @@ export function LinkedChatsPanel(props: {
         if (read > messageReads.current.shown) {
           messageReads.current.shown = read;
           setMessages(result.messages);
+          setGone(!!focusMessageId && !result.messages.some(({ id }) => id === focusMessageId));
         }
         // Everything on screen is read. Reporting waits for the write to
         // land: the navigator refetches on that signal, and refetching earlier
@@ -354,14 +379,17 @@ export function LinkedChatsPanel(props: {
           );
         setScrollTarget({ token, focusMessageId });
       } catch (error) {
-        if (token !== liveToken.current) return;
-        props.onError(ipcErrorMessage(error, "dohc could not load this chat."), error);
+        if (token !== liveToken.current || read <= messageReads.current.shown) return;
+        readFailed(thread.id, focusMessageId, error);
       } finally {
         if (token === liveToken.current) setMessagesLoading(false);
       }
     },
-    [filePath, props.onError, props.onThreadRead, reactions, readMessages, workspaceId],
+    [filePath, props.onThreadRead, reactions, readFailed, readMessages, workspaceId],
   );
+  reopen.current = (threadId, focusMessageId) => {
+    if (activeThread?.id === threadId) void openThread(activeThread, focusMessageId);
+  };
 
   // The chat this panel shows, and none once it unmounts.
   const shownThreadId = useRef<string | null>(null);
@@ -632,8 +660,11 @@ export function LinkedChatsPanel(props: {
             ...fresh,
             ...current.filter((message) => !ids.has(message.id)),
           ]);
-        } catch {
-          // The open chat keeps what it shows; the next activity reads again.
+          setFailed(null);
+          reported.current = false;
+        } catch (error) {
+          if (active && read > messageReads.current.shown)
+            readFailed(activeThreadId, undefined, error);
         }
       } while (again && active);
       reading = false;
@@ -647,7 +678,7 @@ export function LinkedChatsPanel(props: {
       active = false;
       unsubscribe();
     };
-  }, [activeThreadId, readMessages, workspaceId]);
+  }, [activeThreadId, readFailed, readMessages, workspaceId]);
 
   // An untitled chat shows its opening message's first line, and the engine
   // titles it "New chat" once that message is deleted. The list it was opened
@@ -687,7 +718,6 @@ export function LinkedChatsPanel(props: {
     workspaceId,
     viewerAuthorId: threadReactions.viewerAuthorId,
     enabled: true,
-    onDeleted: (messageId) => setMessages(markDeleted(messageId)),
   });
   const deleteAction = messageDelete.action;
   // Stable while typing in the composer, so the list keeps its memo.
@@ -702,6 +732,14 @@ export function LinkedChatsPanel(props: {
   );
 
   if (activeThread) {
+    const retryRow = failed ? (
+      <RetryRow
+        testId="linked-chat-retry"
+        onRetry={() => void openThread(activeThread, failed.focusMessageId)}
+      >
+        dohc could not load this chat.
+      </RetryRow>
+    ) : undefined;
     return (
       <div data-testid="linked-chat-thread" className="flex min-h-0 flex-1 flex-col">
         <div className="flex h-8 shrink-0 items-center gap-1.5 border-b border-line px-2">
@@ -729,8 +767,9 @@ export function LinkedChatsPanel(props: {
         <ChatMessageList
           testIdPrefix="linked-chat"
           surface="panel"
-          messages={messages}
-          loading={messagesLoading}
+          messages={messageDelete.shown(messages)}
+          loading={messagesLoading && messages.length === 0}
+          failed={messages.length === 0 ? retryRow : undefined}
           emptyLabel={`No messages yet${filePath ? ` about ${basenameOf(filePath)}` : ""}.`}
           key={`${workspaceId}:${activeThread.id}`}
           listRef={listRef}
@@ -738,6 +777,8 @@ export function LinkedChatsPanel(props: {
           reactionControls={reactionControls}
           rowActions={rowActions}
         />
+        {messages.length > 0 ? retryRow : null}
+        {gone ? <MessageGoneLine testId="linked-chat-gone" className="px-3 py-1" /> : null}
         {messageDelete.dialog}
         <AgentThreadLines
           workspaceId={workspaceId}

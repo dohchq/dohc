@@ -5,6 +5,7 @@ import {
   useContext,
   useEffect,
   useId,
+  useMemo,
   useRef,
   useState,
   type ReactNode,
@@ -32,6 +33,10 @@ type Role = Extract<MembersResult, { status: "ready" }>["view"]["viewer"]["role"
 
 // The reader's role in the open workspace, or null where they delete nothing.
 const DeleteRole = createContext<Role | null>(null);
+type Deletable = { id: string; deletedAtMs?: number };
+type DeletedHere = { at: ReadonlyMap<string, number>; mark: (messageId: string) => void };
+const NONE_DELETED: DeletedHere = { at: new Map(), mark: () => {} };
+const DeletedHere = createContext<DeletedHere>(NONE_DELETED);
 
 /**
  * Reads the reader's role once main admits this window's workspace, and again
@@ -71,7 +76,16 @@ export function MessageDeleteRole(props: {
     return () => shareAccessCurrent.removeEventListener("current", tryAgain);
   }, [admitted, shareAccessCurrent, retryIfFailed]);
   const role = members.value?.status === "ready" ? members.value.view.viewer.role : null;
-  return <DeleteRole.Provider value={role}>{props.children}</DeleteRole.Provider>;
+  const [at, setAt] = useState(NONE_DELETED.at);
+  const deleted = useMemo(
+    () => ({ at, mark: (id: string) => setAt((was) => new Map(was).set(id, Date.now())) }),
+    [at],
+  );
+  return (
+    <DeleteRole.Provider value={role}>
+      <DeletedHere.Provider value={deleted}>{props.children}</DeletedHere.Provider>
+    </DeleteRole.Provider>
+  );
 }
 
 /**
@@ -86,13 +100,28 @@ export function useMessageDelete(input: {
   viewerAuthorId: string;
   // False where no one deletes, such as a chat with an agent.
   enabled: boolean;
-  // The relay deleted it: the open list shows it gone without waiting for the pull.
-  onDeleted: (messageId: string) => void;
 }): {
   action: (message: ChatMessageRecord, testId: string) => ReactNode;
   dialog: ReactNode;
+  shown: <T extends Deletable>(messages: T[]) => T[];
 } {
-  const { workspaceId, viewerAuthorId, enabled, onDeleted } = input;
+  const { workspaceId, viewerAuthorId, enabled } = input;
+  const { at, mark } = useContext(DeletedHere);
+  const shown = useMemo(() => {
+    const marked = new WeakMap<Deletable[], Deletable[]>();
+    return <T extends Deletable>(messages: T[]) => {
+      if (at.size === 0) return messages;
+      const known = marked.get(messages);
+      if (known) return known as T[];
+      const next = messages.map((message) => {
+        const deletedAtMs = at.get(message.id);
+        if (deletedAtMs === undefined || message.deletedAtMs !== undefined) return message;
+        return { ...message, body: "", deletedAtMs };
+      });
+      marked.set(messages, next);
+      return next;
+    };
+  }, [at]);
   const workspaceRole = useContext(DeleteRole);
   const role = enabled ? workspaceRole : null;
   const [asking, setAsking] = useState<{ message: ChatMessageRecord; own: boolean } | null>(null);
@@ -125,19 +154,12 @@ export function useMessageDelete(input: {
       workspaceId={workspaceId}
       message={asking.message}
       own={asking.own}
-      onDeleted={onDeleted}
+      onDeleted={mark}
       onClose={() => setAsking(null)}
     />
   ) : null;
-  return { action, dialog };
+  return { action, dialog, shown };
 }
-
-export const markDeleted =
-  (messageId: string) =>
-  (shown: ChatMessageRecord[]): ChatMessageRecord[] =>
-    shown.map((message) =>
-      message.id === messageId ? { ...message, body: "", deletedAtMs: Date.now() } : message,
-    );
 
 function MessageDeleteDialog(props: {
   workspaceId: string;

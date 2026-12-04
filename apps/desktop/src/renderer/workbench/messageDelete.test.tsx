@@ -114,6 +114,16 @@ function Chat(props: { messages: ChatMessageRecord[]; enabled?: boolean }) {
   );
 }
 
+function Preview(props: { item: { id: string; bodySnippet: string; deletedAtMs?: number } }) {
+  const remove = useMessageDelete({ workspaceId: "ws", viewerAuthorId: "user-me", enabled: false });
+  const [item = props.item] = remove.shown([props.item]);
+  return (
+    <p data-testid="preview">
+      {item.deletedAtMs === undefined ? item.bodySnippet : "Message deleted"}
+    </p>
+  );
+}
+
 function chatIn(
   messages: ChatMessageRecord[],
   enabled?: boolean,
@@ -297,6 +307,25 @@ describe("Delete on a message", () => {
     expect(within(row("message-mine")).getByTestId("chat-message-deleted").textContent).toBe(
       "Message deleted",
     );
+  });
+
+  it("keeps a deleted message out of a post's preview before the next read says so", async () => {
+    const { deletes } = stubMembers(async () => view("member"));
+    const shown = renderChat([mine, theirs]);
+    await waitFor(() => expect(deleteIn("message-mine")).not.toBeNull());
+    fireEvent.click(deleteIn("message-mine")!);
+    fireEvent.click(screen.getByTestId("message-delete-confirm"));
+    deletes[0]!.answer.resolve({ status: "done" });
+    await waitFor(() => expect(screen.queryByTestId("message-delete")).toBeNull());
+
+    shown.rerender(
+      <WorkspaceSessionProvider workspaceId="ws">
+        <MessageDeleteRole workspaceId="ws" refreshKey="online" admitted>
+          <Preview item={{ id: "message-mine", bodySnippet: "My plan" }} />
+        </MessageDeleteRole>
+      </WorkspaceSessionProvider>,
+    );
+    expect(screen.getByTestId("preview").textContent).toBe("Message deleted");
   });
 
   it("names the author and quotes the text of someone else's message", async () => {

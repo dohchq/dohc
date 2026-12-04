@@ -508,6 +508,7 @@ export function ThreadedChat(props: {
             style={narrow ? undefined : { paddingRight: gutter }}
           >
             <div className={`flex flex-col ${narrow ? "" : STREAM_COLUMN}`}>
+              {hasList ? props.failed : null}
               {props.belowList}
               {props.notice}
               {props.composer(narrow ? "narrow" : "stream")}
@@ -532,7 +533,14 @@ export function ThreadedChat(props: {
           listRef={threadListRef}
           flashMessageId={props.flashMessageId}
           working={working && workingRootId === openRootId ? working : null}
-          banner={streamShown ? undefined : props.banner}
+          banner={
+            streamShown ? undefined : (
+              <>
+                {props.banner}
+                {props.failed}
+              </>
+            )
+          }
           composer={
             props.replyNotice ?? (
               <MentionComposer

@@ -74,10 +74,12 @@ describe("ChatsView reads that fail", () => {
   });
 
   it("reports a chat Group's failed read once", async () => {
+    const chat = channel({ type: "chat" });
+    bridgeMock.listChatChannels.mockResolvedValue({ channels: [chat], fileThreads: [] });
     bridgeMock.listChannelThreads.mockRejectedValue(offline());
     const { onError } = renderView(vi.fn(), vi.fn(), {
       variant: "page",
-      initialNav: { level: "channel", channel: channel({ type: "chat" }) },
+      initialNav: { level: "channel", channel: chat },
     });
 
     expect(await screen.findByTestId("chats-lane-retry")).toBeTruthy();
@@ -215,7 +217,10 @@ describe("ChatsView links to a message", () => {
 
     await act(async () =>
       read.resolve({
-        messages: [message({ body: "Cached one" }), message({ id: "message-new", body: "New one" })],
+        messages: [
+          message({ body: "Cached one" }),
+          message({ id: "message-new", body: "New one" }),
+        ],
       }),
     );
     expect(await screen.findByText("New one")).toBeTruthy();
