@@ -56,7 +56,15 @@ it("preserved source admits exact owners and drops stale and forged witnesses", 
   // name, accepted, keeps the source, edit
   const cases: [string, boolean, boolean, (doc: Y.Doc) => void][] = [
     ["original", true, true, () => {}],
-    ["stale-after-edit", true, false, (doc) => doc.getText("sequence").insert(1, "Edited ", {})],
+    [
+      "stale-after-edit",
+      true,
+      false,
+      (doc) => {
+        const heading = doc.getXmlFragment("body").get(0) as Y.XmlElement;
+        (heading.get(0) as Y.XmlText).insert(0, "Edited ");
+      },
+    ],
     [
       "forged-active",
       true,

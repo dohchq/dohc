@@ -3435,7 +3435,7 @@ mod tests {
         ))
         .unwrap();
         let markdown = vector["markdown"].as_str().unwrap().to_owned();
-        let bytes: Vec<u8> = serde_json::from_value(vector["bytes"].clone()).unwrap();
+        let bytes: Vec<u8> = serde_json::from_value(vector["formatTwoBytes"].clone()).unwrap();
         let scratch = ScratchDir::new().unwrap();
         std::fs::create_dir(scratch.path().join("notes")).unwrap();
         std::fs::write(scratch.path().join("notes/owner.md"), &markdown).unwrap();
