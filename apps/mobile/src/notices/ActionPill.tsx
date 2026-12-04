@@ -1,9 +1,9 @@
-import { Pressable, StyleSheet, Text, View } from "react-native";
+import { Pressable, StyleSheet, Text } from "react-native";
 import { useTheme } from "../theme";
-import { TOUCH } from "../touch";
+import { pressOpacity, ripple, slopTo } from "../touch";
 
-// A worded action under a notice, toast or band: a 32pt outlined pill inside a real touch area as tall as TOUCH,
-// so the pill's row keeps its spacing while the whole height takes the tap. In a row too narrow for it, as beside
+// A worded action under a notice, toast or band: a 32pt outlined pill whose touch area reaches TOUCH tall through its
+// slop, so the pill's row keeps its spacing while the whole height takes the tap. In a row too narrow for it, as beside
 // Copy and × at the largest text sizes on a narrow phone, the pill shrinks and its label wraps.
 export function ActionPill({
   label,
@@ -32,30 +32,23 @@ export function ActionPill({
       accessibilityState={{ disabled, busy }}
       disabled={disabled}
       onPress={onPress}
-      style={styles.target}
+      hitSlop={slopTo(32)}
+      android_ripple={ripple(theme)}
+      style={({ pressed }) => [
+        styles.pill,
+        { borderColor: border },
+        pressOpacity(pressed, destructive ? 0.9 : 0.7),
+      ]}
     >
-      {({ pressed }) => (
-        <View
-          style={[
-            styles.pill,
-            {
-              borderColor: border,
-              backgroundColor: pressed ? theme.panel2 : "transparent",
-            },
-          ]}
-        >
-          <Text style={[styles.label, { color: ink }]}>{label}</Text>
-        </View>
-      )}
+      <Text style={[styles.label, { color: ink }]}>{label}</Text>
     </Pressable>
   );
 }
 
-const PAD = (TOUCH - 32) / 2;
-
 const styles = StyleSheet.create({
-  target: { flexShrink: 1, paddingVertical: PAD, marginVertical: -PAD },
   pill: {
+    flexShrink: 1,
+    overflow: "hidden",
     minHeight: 32,
     paddingHorizontal: 12,
     borderRadius: 16,

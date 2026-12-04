@@ -1,5 +1,6 @@
 import { Pressable, StyleSheet, Text } from "react-native";
 import { useTheme } from "../theme";
+import { pressOpacity, ripple } from "../touch";
 
 // Connect's full-width buttons: the accent fill for the step to take, or quiet text for the way back.
 export function Button({
@@ -20,11 +21,11 @@ export function Button({
       accessibilityState={{ disabled }}
       disabled={disabled}
       onPress={onPress}
+      android_ripple={ripple(theme, false, quiet ? theme.ink : theme.bg)}
       style={({ pressed }) => [
         styles.button,
-        quiet
-          ? null
-          : { backgroundColor: disabled ? theme.line : theme.accent, opacity: pressed ? 0.85 : 1 },
+        quiet ? null : { backgroundColor: disabled ? theme.line : theme.accent },
+        pressOpacity(pressed, quiet ? 0.6 : 0.85),
       ]}
     >
       <Text
@@ -40,6 +41,7 @@ const styles = StyleSheet.create({
   button: {
     minHeight: 50,
     borderRadius: 12,
+    overflow: "hidden",
     alignItems: "center",
     justifyContent: "center",
     paddingHorizontal: 16,

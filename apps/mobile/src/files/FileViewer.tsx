@@ -27,7 +27,7 @@ import {
 } from "../server/binaryFiles";
 import { ServerError, shownProblem } from "../server/client";
 import { useTheme } from "../theme";
-import { ripple, TOUCH } from "../touch";
+import { pressFill, pressOpacity, ripple, TOUCH } from "../touch";
 import { ScreenFailure } from "../workspace/ListStates";
 import { useProblemText } from "../workspace/useView";
 
@@ -172,7 +172,7 @@ export function FileViewerScreen() {
                     onPress={() => void openExternal(state.loaded)}
                     hitSlop={8}
                     android_ripple={ripple(theme, true)}
-                    style={styles.headerBtn}
+                    style={({ pressed }) => [styles.headerBtn, pressOpacity(pressed)]}
                     accessibilityRole="button"
                     accessibilityLabel={actionLabel}
                   >
@@ -241,7 +241,7 @@ export function FileViewerScreen() {
             style={({ pressed }) => [
               styles.openBtn,
               { backgroundColor: theme.panel, borderColor: theme.line },
-              pressed && { backgroundColor: theme.panel2 },
+              pressFill(theme, pressed),
             ]}
             accessibilityRole="button"
           >

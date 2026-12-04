@@ -8,7 +8,7 @@ import { useAccount } from "../account/AccountProvider";
 import { createPictureCache, type PictureCache } from "../server/binaryFiles";
 import type { Theme } from "../theme";
 import type { LinkedFile } from "./serverMessages";
-import { ripple, TOUCH } from "../touch";
+import { pressFill, pressOpacity, ripple, TOUCH } from "../touch";
 
 const PICTURE_HEIGHT = 192;
 
@@ -98,7 +98,8 @@ function FileButton({ file, theme }: { file: LinkedFile; theme: Theme }) {
       accessibilityLabel={workspaceWords.openFile(name)}
       style={({ pressed }) => [
         styles.button,
-        { backgroundColor: pressed ? theme.panel2 : theme.panel, borderColor: theme.line },
+        { backgroundColor: theme.panel, borderColor: theme.line },
+        pressFill(theme, pressed),
       ]}
     >
       <FileText size={16} color={theme.muted} />
@@ -139,7 +140,8 @@ export function FilePicture({ path, theme }: { path: string; theme: Theme }) {
       onPress={open}
       accessibilityRole="imagebutton"
       accessibilityLabel={workspaceWords.openFile(name)}
-      style={styles.pictureFrame}
+      android_ripple={{ ...ripple(theme), foreground: true }}
+      style={({ pressed }) => [styles.pictureFrame, styles.clip, pressOpacity(pressed)]}
     >
       {picture.status === "ready" ? (
         <Image
@@ -179,4 +181,5 @@ const styles = StyleSheet.create({
   pictureFrame: { alignSelf: "flex-start", maxWidth: "100%", marginVertical: 4 },
   picture: { height: PICTURE_HEIGHT, maxWidth: "100%", borderRadius: 6, borderWidth: 1 },
   pictureUnsized: { width: PICTURE_HEIGHT },
+  clip: { borderRadius: 6, overflow: "hidden" },
 });

@@ -2,7 +2,7 @@ import { accountWords } from "@dohc/interface-words/account";
 import { useRouter } from "expo-router";
 import { Pressable, StyleSheet, Text, View } from "react-native";
 import { useTheme } from "../theme";
-import { ripple, TOUCH } from "../touch";
+import { pressOpacity, ripple, TOUCH } from "../touch";
 import { useSignIn } from "./AccountProvider";
 
 export function SettingsButton() {
@@ -11,7 +11,7 @@ export function SettingsButton() {
   const { email } = useSignIn();
   return (
     <Pressable
-      style={styles.action}
+      style={({ pressed }) => [styles.action, pressOpacity(pressed)]}
       android_ripple={ripple(theme, true)}
       onPress={() => router.push("/settings")}
       accessibilityRole="button"

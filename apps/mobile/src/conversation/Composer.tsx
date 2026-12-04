@@ -24,7 +24,7 @@ import { ChatComposerField, type ClearRequest } from "../../modules/chat-compose
 import { ProblemLine } from "../account/ProblemLine";
 import type { OutboxState } from "../server/outbox";
 import { useTheme } from "../theme";
-import { TOUCH } from "../touch";
+import { pressOpacity, ripple, TOUCH } from "../touch";
 import { useBackCloses } from "../backCloses";
 import { ReplyContext, replyLabel, type ReplyTo } from "./ReplyContext";
 import {
@@ -297,7 +297,8 @@ export function Composer({
               accessibilityRole="button"
               accessibilityLabel={confirmWords.cancel}
               onPress={() => choose("send")}
-              style={styles.round}
+              android_ripple={ripple(theme, true)}
+              style={({ pressed }) => [styles.round, pressOpacity(pressed)]}
             >
               <SymbolView
                 name="xmark"
@@ -318,7 +319,8 @@ export function Composer({
             accessibilityRole="button"
             accessibilityLabel={workspaceWords.addFiles}
             onPress={files.add}
-            style={styles.round}
+            android_ripple={ripple(theme, true)}
+            style={({ pressed }) => [styles.round, pressOpacity(pressed)]}
           >
             <SymbolView
               name="plus"
@@ -334,7 +336,8 @@ export function Composer({
             accessibilityRole="button"
             accessibilityLabel={chatWords.newPost}
             onPress={() => choose("post")}
-            style={styles.round}
+            android_ripple={ripple(theme, true)}
+            style={({ pressed }) => [styles.round, pressOpacity(pressed)]}
           >
             <SymbolView
               name="square.and.pencil"
@@ -389,7 +392,13 @@ export function Composer({
           accessibilityLabel={label}
           accessibilityState={{ disabled: !ready, busy }}
           onPress={() => void submit()}
-          style={[styles.round, ready && { backgroundColor: theme.accent }]}
+          android_ripple={ripple(theme, false, theme.bg)}
+          style={({ pressed }) => [
+            styles.round,
+            styles.clip,
+            ready && { backgroundColor: theme.accent },
+            pressOpacity(pressed, 0.85),
+          ]}
         >
           <SymbolView
             name="arrow.up"
@@ -503,6 +512,7 @@ const styles = StyleSheet.create({
     alignItems: "center",
     justifyContent: "center",
   },
+  clip: { overflow: "hidden" },
   field: {
     flex: 1,
     minHeight: FIELD_MIN,

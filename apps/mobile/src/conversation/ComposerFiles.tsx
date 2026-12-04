@@ -11,6 +11,7 @@ import {
 } from "react-native";
 import { useTheme } from "../theme";
 import type { AddedFile } from "./useChatFiles";
+import { pressOpacity, ripple } from "../touch";
 
 const TILE = 56;
 
@@ -64,7 +65,8 @@ export function ComposerFiles({
             accessibilityRole="button"
             accessibilityLabel={workspaceWords.removeFile(file.name)}
             hitSlop={14}
-            style={styles.remove}
+            android_ripple={ripple(theme, true)}
+            style={({ pressed }) => [styles.remove, pressOpacity(pressed)]}
           >
             <X size={12} color="#ffffff" strokeWidth={2.6} />
           </Pressable>

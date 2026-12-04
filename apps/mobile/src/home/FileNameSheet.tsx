@@ -33,7 +33,7 @@ import {
 } from "../server/fileWrites";
 import { views, type WorkspaceData } from "../server/workspaceData";
 import { useTheme } from "../theme";
-import { ripple, TOUCH } from "../touch";
+import { pressOpacity, ripple, TOUCH } from "../touch";
 import { useProblemText } from "../workspace/useView";
 
 export interface FileTarget {
@@ -495,7 +495,7 @@ export function SheetModal(props: {
               onPress={close}
               disabled={!canDismiss}
               android_ripple={ripple(theme, true)}
-              style={[styles.btn, styles.side]}
+              style={({ pressed }) => [styles.btn, styles.side, pressOpacity(pressed)]}
               accessibilityRole="button"
             >
               <Text style={[styles.btnText, { color: !canDismiss ? theme.subtle : theme.ink }]}>
@@ -513,7 +513,12 @@ export function SheetModal(props: {
               <Pressable
                 onPress={props.onAction}
                 android_ripple={ripple(theme, true)}
-                style={[styles.btn, styles.side, styles.right]}
+                style={({ pressed }) => [
+                  styles.btn,
+                  styles.side,
+                  styles.right,
+                  pressOpacity(pressed),
+                ]}
                 accessibilityRole="button"
               >
                 <Text style={[styles.btnText, styles.strong, { color: theme.ink }]}>

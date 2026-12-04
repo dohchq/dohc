@@ -44,7 +44,7 @@ import { documentCollectionWrites } from "../server/phoneDocumentCollections";
 import { phoneWrites } from "../server/phoneWrites";
 import { views } from "../server/workspaceData";
 import { useTheme } from "../theme";
-import { TOUCH } from "../touch";
+import { pressOpacity, ripple, TOUCH } from "../touch";
 import { NoWorkspace, ScreenFailure, useWorkspaceGap } from "../workspace/ListStates";
 import { useKeptContentProblem, useProblemText, useView } from "../workspace/useView";
 import { documentActions } from "./documentActions";
@@ -693,7 +693,12 @@ function PageScreen(props: {
             ) : (
               <Pressable
                 onPress={() => setExplaining((value) => !value)}
-                style={[styles.headerTitle, styles.titleTarget]}
+                android_ripple={ripple(theme)}
+                style={({ pressed }) => [
+                  styles.headerTitle,
+                  styles.titleTarget,
+                  pressOpacity(pressed),
+                ]}
                 accessibilityRole="button"
                 accessibilityLabel={`${name}, ${labelOf(markKey)}`}
                 accessibilityValue={{ text: explanationOf(markKey) }}

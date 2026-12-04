@@ -2,7 +2,7 @@ import { Check, CheckCircle2, Copy, X } from "lucide-react-native";
 import { useEffect, useState } from "react";
 import { Pressable, StyleSheet, View, type StyleProp, type ViewStyle } from "react-native";
 import { useTheme } from "../theme";
-import { TOUCH } from "../touch";
+import { pressOpacity, ripple, TOUCH } from "../touch";
 
 // Copy and × on a notice's title line, each a 44pt target that doesn't overlap the other. A Notice from the server
 // takes Done there, a check in a circle, in place of ×. Without a dismiss label, that column stays empty so every copy
@@ -53,6 +53,7 @@ export function TitleControls({
           }}
           accessibilityRole="button"
           accessibilityLabel={copyLabel}
+          android_ripple={ripple(theme, true)}
           style={pressedBox}
         >
           {copied ? (
@@ -69,6 +70,7 @@ export function TitleControls({
           onPress={onDismiss}
           accessibilityRole="button"
           accessibilityLabel={dismissLabel}
+          android_ripple={ripple(theme, true)}
           style={pressedBox}
         >
           {done ? (
@@ -84,7 +86,7 @@ export function TitleControls({
   );
 }
 
-const pressedBox = ({ pressed }: { pressed: boolean }) => [styles.box, pressed && styles.pressed];
+const pressedBox = ({ pressed }: { pressed: boolean }) => [styles.box, pressOpacity(pressed, 0.5)];
 
 const styles = StyleSheet.create({
   // The gap keeps the two controls' touch squares from overlapping.
@@ -97,5 +99,4 @@ const styles = StyleSheet.create({
     alignItems: "center",
     justifyContent: "center",
   },
-  pressed: { opacity: 0.5 },
 });

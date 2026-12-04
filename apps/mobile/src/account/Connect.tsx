@@ -22,6 +22,7 @@ import { useAccount } from "./AccountProvider";
 import { Button } from "./Button";
 import { ProblemLine } from "./ProblemLine";
 import { ScanSheet } from "./ScanSheet";
+import { pressOpacity, ripple } from "../touch";
 
 type Phase =
   | { readonly kind: "form" }
@@ -223,9 +224,11 @@ export function Connect() {
                 accessibilityState={{ disabled: busy }}
                 disabled={busy}
                 onPress={() => setScan((current) => ({ open: true, session: current.session + 1 }))}
+                android_ripple={ripple(theme)}
                 style={({ pressed }) => [
                   styles.scan,
-                  { backgroundColor: theme.field, opacity: busy ? 0.4 : pressed ? 0.7 : 1 },
+                  { backgroundColor: theme.field, opacity: busy ? 0.4 : 1 },
+                  pressOpacity(pressed, 0.7),
                 ]}
               >
                 <ScanQrCode size={22} color={theme.ink} strokeWidth={1.9} />
@@ -294,6 +297,7 @@ const styles = StyleSheet.create({
     width: 44,
     minHeight: 44,
     borderRadius: 10,
+    overflow: "hidden",
     alignItems: "center",
     justifyContent: "center",
   },

@@ -3,6 +3,7 @@ import { SymbolView } from "expo-symbols";
 import { X } from "lucide-react-native";
 import { Pressable, StyleSheet, Text, View } from "react-native";
 import { useTheme } from "../theme";
+import { pressOpacity, ripple } from "../touch";
 
 /** The message a reply answers, as the composer names it. */
 export interface ReplyTo {
@@ -57,7 +58,8 @@ export function ReplyContext({ to, onCancel }: { to: ReplyTo; onCancel(): void }
         accessibilityRole="button"
         accessibilityLabel={chatWords.cancelReply}
         onPress={onCancel}
-        style={styles.cancel}
+        android_ripple={ripple(theme, true)}
+        style={({ pressed }) => [styles.cancel, pressOpacity(pressed)]}
       >
         <SymbolView
           name="xmark"

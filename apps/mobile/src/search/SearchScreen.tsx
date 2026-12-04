@@ -27,8 +27,9 @@ import {
 } from "../server/search";
 import { views } from "../server/workspaceData";
 import { useTheme } from "../theme";
-import { ripple, TOUCH } from "../touch";
+import { pressFill, pressOpacity, ripple, TOUCH } from "../touch";
 import { EmptyLine, NoWorkspace } from "../workspace/ListStates";
+import { RowPressable } from "../useRowPress";
 
 export function SearchScreen() {
   const theme = useTheme();
@@ -103,7 +104,7 @@ export function SearchScreen() {
       const folder = hit.path.includes("/") ? hit.path.slice(0, hit.path.lastIndexOf("/")) : "";
       const title = hit.title || pageTitle(hit.path);
       return (
-        <Pressable
+        <RowPressable
           key={hit.path}
           onPressIn={() => data?.prefetch(views.page(hit.path))}
           onPress={() =>
@@ -114,7 +115,7 @@ export function SearchScreen() {
             })
           }
           android_ripple={ripple(theme)}
-          style={({ pressed }) => [styles.row, pressed ? { backgroundColor: theme.panel2 } : null]}
+          style={({ pressed }) => [styles.row, pressFill(theme, pressed)]}
           accessibilityRole="button"
           accessibilityLabel={title}
         >
@@ -134,7 +135,7 @@ export function SearchScreen() {
               </Text>
             ) : null}
           </View>
-        </Pressable>
+        </RowPressable>
       );
     });
 
@@ -170,7 +171,7 @@ export function SearchScreen() {
                   onPress={() => setQuery("")}
                   hitSlop={6}
                   android_ripple={ripple(theme, true)}
-                  style={styles.clear}
+                  style={({ pressed }) => [styles.clear, pressOpacity(pressed)]}
                   accessibilityRole="button"
                   accessibilityLabel={workspaceWords.clearSearch}
                 >

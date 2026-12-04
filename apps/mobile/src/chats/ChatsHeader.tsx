@@ -9,7 +9,7 @@ import { waitingToSend } from "../demo";
 import type { PhoneWorkspace } from "./types";
 import { useWorkspaceMenu } from "./workspaceMenu";
 import { symbolFallback } from "../symbolFallback";
-import { ripple, TOUCH } from "../touch";
+import { pressOpacity, ripple, TOUCH } from "../touch";
 
 // The sample's "you", in a sample build only (src/sampleBuild.ts).
 // src/routes.test.ts reads the next statement as text, on one line.
@@ -43,7 +43,7 @@ export function ChatsHeader({
     >
       {workspace ? (
         <Pressable
-          style={styles.workspace}
+          style={({ pressed }) => [styles.workspace, pressOpacity(pressed)]}
           android_ripple={ripple(theme)}
           onPress={() => (sampleBuild ? void openMenu() : router.push("/workspaces"))}
           accessibilityRole="button"

@@ -18,6 +18,7 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useTheme } from "../theme";
 import { Button } from "./Button";
 import { cameraAccess, scanReader } from "./scan";
+import { pressOpacity, ripple } from "../touch";
 
 type Camera = typeof import("expo-camera");
 
@@ -129,7 +130,13 @@ function ScanContent({
       ]}
     >
       <View style={styles.header}>
-        <Pressable accessibilityRole="button" onPress={onClose} hitSlop={8} style={styles.cancel}>
+        <Pressable
+          accessibilityRole="button"
+          onPress={onClose}
+          hitSlop={8}
+          android_ripple={ripple(theme, true)}
+          style={({ pressed }) => [styles.cancel, pressOpacity(pressed)]}
+        >
           <Text style={[styles.cancelLabel, { color: theme.ink }]}>{confirmWords.cancel}</Text>
         </Pressable>
       </View>

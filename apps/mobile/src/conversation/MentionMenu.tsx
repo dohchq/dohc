@@ -4,6 +4,7 @@ import { useTheme, workspaceMarkFills } from "../theme";
 import type { PhoneMention } from "./mentionDraft";
 import { Avatar } from "./MessageRow";
 import { personAuthor } from "./serverMessages";
+import { pressFill, ripple } from "../touch";
 
 /** The most of the window's height the menu takes before it scrolls inside itself. */
 const MENU_SHARE = 0.3;
@@ -42,7 +43,8 @@ export function MentionMenu({
                 : chatWords.mentionAgent(candidate.label)
             }
             onPress={() => onPick(candidate)}
-            style={({ pressed }) => [styles.row, pressed && { backgroundColor: theme.panel2 }]}
+            android_ripple={ripple(theme)}
+            style={({ pressed }) => [styles.row, pressFill(theme, pressed)]}
           >
             <Avatar
               author={
