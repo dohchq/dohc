@@ -70,7 +70,10 @@ import {
   RECORD_PANEL_DEFAULT_WIDTH,
   RECORD_PANEL_MAX_WIDTH,
   RECORD_PANEL_MIN_WIDTH,
+  recordClosedTabs,
+  remapClosedTabs,
   remapWorkbenchPaths,
+  reopenClosedTabs,
   replaceTab,
   resizeEditorGroups,
   setFolderExpanded,
@@ -80,6 +83,7 @@ import {
   focusEditorGroup,
   toggleFolderExpanded,
   togglePinned,
+  type ClosedTabs,
   type WorkbenchState,
 } from "./workbenchState";
 
@@ -1909,5 +1913,164 @@ describe("fitWorkbenchSidebars", () => {
       ...previous,
       sidebarWidth: 320,
     });
+  });
+});
+
+describe("closed tabs (Reopen closed tab)", () => {
+  const paths = (state: WorkbenchState) =>
+    state.editorGroups.map((group) => group.tabs.map((tab) => tab.path));
+  const split = (activeEditorGroup: string): WorkbenchState => ({
+    ...defaultWorkbenchState(),
+    editorGroups: [
+      { id: "left", tabs: [{ path: "a.md" }, { path: "b.md" }], activeTab: "b.md", size: 0.5 },
+      { id: "right", tabs: [{ path: "c.md" }, { path: "d.md" }], activeTab: "c.md", size: 0.5 },
+    ],
+    activeEditorGroup,
+  });
+  const requests = (state: WorkbenchState, picks: (groupId: string, path: string) => boolean) =>
+    new Map(
+      state.editorGroups.flatMap((group) =>
+        group.tabs
+          .filter((tab) => picks(group.id, tab.path))
+          .map((tab) => [tab, group.id] as const),
+      ),
+    );
+  function close(state: WorkbenchState, picks: (groupId: string, path: string) => boolean) {
+    const requested = requests(state, picks);
+    const closed = recordClosedTabs(state, requested, new Map());
+    let next = state;
+    for (const group of state.editorGroups) {
+      for (const tab of group.tabs.filter((candidate) => requested.get(candidate) === group.id)) {
+        next = closeTab(next, group.id, tab.path);
+        if (next.editorGroups.find((candidate) => candidate.id === group.id)?.tabs.length === 0)
+          next = closeEditorGroup(next, group.id);
+      }
+    }
+    return { closed: closed!, next };
+  }
+
+  it("puts a closed tab back in its slot, shown, and never twice", () => {
+    const state = activateTab(withTabs("a.md", "b.md", "c.md"), DEFAULT_EDITOR_GROUP_ID, "b.md");
+    const { closed, next } = close(state, (_, path) => path === "b.md");
+    expect(paths(next)).toEqual([["a.md", "c.md"]]);
+    const reopened = reopenClosedTabs(next, closed)!;
+    expect(paths(reopened.state)).toEqual([["a.md", "b.md", "c.md"]]);
+    expect(reopened.shown).toEqual({ groupId: DEFAULT_EDITOR_GROUP_ID, path: "b.md" });
+    expect(paths(reopenClosedTabs(reopened.state, closed)!.state)).toEqual([
+      ["a.md", "b.md", "c.md"],
+    ]);
+  });
+
+  it("brings back what Close others closed in order, and leaves the kept tab shown", () => {
+    const state = activateTab(
+      withTabs("a.md", "b.md", "c.md", "d.md"),
+      DEFAULT_EDITOR_GROUP_ID,
+      "c.md",
+    );
+    const { closed, next } = close(state, (_, path) => path !== "c.md");
+    const reopened = reopenClosedTabs(next, closed)!;
+    expect(paths(reopened.state)).toEqual([["a.md", "b.md", "c.md", "d.md"]]);
+    expect(reopened.state.editorGroups[0].activeTab).toBe("c.md");
+    expect(reopened.shown).toBeNull();
+  });
+
+  it("brings a split's tabs back in reading order once Close all left one group", () => {
+    const { closed, next } = close(split("left"), () => true);
+    expect(next.editorGroups.map((group) => group.id)).toEqual(["right"]);
+    const reopened = reopenClosedTabs(next, closed)!;
+    expect(paths(reopened.state)).toEqual([["a.md", "b.md", "c.md", "d.md"]]);
+    expect(reopened.shown).toEqual({ groupId: "right", path: "b.md" });
+  });
+
+  it("puts a closed right group's tabs after the focused group's own", () => {
+    const { closed, next } = close(split("right"), (groupId) => groupId === "right");
+    const reopened = reopenClosedTabs(next, closed)!;
+    expect(paths(reopened.state)).toEqual([["a.md", "b.md", "c.md", "d.md"]]);
+    expect(reopened.shown).toEqual({ groupId: "left", path: "c.md" });
+  });
+
+  it("changes nothing when the tabs would push others out under the tab limit", () => {
+    const full = Array.from({ length: MAX_OPEN_TABS }, (_, index) => `f${index}.md`);
+    const { closed, next } = close(
+      withTabs(...full),
+      (_, path) => path === "f1.md" || path === "f2.md",
+    );
+    const refilled = openTab(openTab(next, "x.md"), "y.md");
+    expect(allTabs(refilled)).toHaveLength(MAX_OPEN_TABS);
+    expect(reopenClosedTabs(refilled, closed)).toBeNull();
+    expect(reopenClosedTabs(openTab(next, "x.md"), closed)).toBeNull();
+  });
+
+  it("changes nothing when a tab it puts back would push out another it put back", () => {
+    const full = Array.from({ length: MAX_OPEN_TABS }, (_, index) => `f${index}.md`);
+    const { closed, next } = close(
+      withTabs(...full),
+      (_, path) => path === "f0.md" || path === "f1.md",
+    );
+    expect(reopenClosedTabs(openTab(next, "x.md"), closed)).toBeNull();
+  });
+
+  it("changes nothing when every open tab shows in its own group", () => {
+    const { closed, next } = close(split("left"), (_, path) => path === "a.md");
+    const full: WorkbenchState = {
+      ...next,
+      editorGroups: Array.from({ length: MAX_OPEN_TABS }, (_, index) => ({
+        id: `g${index}`,
+        tabs: [{ path: "c.md" }],
+        activeTab: "c.md",
+        size: 1 / MAX_OPEN_TABS,
+      })),
+      activeEditorGroup: "g0",
+    };
+    expect(reopenClosedTabs(full, closed)).toBeNull();
+  });
+
+  it("shows a closed app where it has since been opened again", () => {
+    const app = siteTabPath("apps/trip-form");
+    const state = split("left");
+    state.editorGroups[0].tabs.push({ path: app });
+    state.editorGroups[0].activeTab = app;
+    const { closed, next } = close(state, (_, path) => path === app);
+    const reopened = reopenClosedTabs(openTabInBackground(next, app, "right"), closed)!;
+    expect(paths(reopened.state)).toEqual([
+      ["a.md", "b.md"],
+      ["c.md", "d.md", app],
+    ]);
+    expect(reopened.shown).toEqual({ groupId: "right", path: app });
+  });
+
+  it("records a typed new page as the file it became, and no untouched page", () => {
+    const state = withTabs("a.md", newPageTabPath("typed", ""), newPageTabPath("blank", ""));
+    const typed = state.editorGroups[0].tabs[1];
+    const requested = requests(state, (_, path) => path !== "a.md");
+    expect(recordClosedTabs(state, requested, new Map([[typed, "Plan.md"]]))?.tabs).toEqual([
+      { groupId: DEFAULT_EDITOR_GROUP_ID, path: "Plan.md", index: 1, shown: true },
+    ]);
+    expect(recordClosedTabs(state, requested, new Map())).toBeNull();
+  });
+
+  it("follows a rename, forgets a deleted path, and drops a close with nothing left", () => {
+    const at = (path: string, index: number) => ({
+      groupId: DEFAULT_EDITOR_GROUP_ID,
+      path,
+      index,
+      shown: index === 0,
+    });
+    const stack: ClosedTabs[] = [
+      { groups: [DEFAULT_EDITOR_GROUP_ID], tabs: [at("gone.md", 0)] },
+      {
+        groups: [DEFAULT_EDITOR_GROUP_ID],
+        tabs: [at("old.md", 0), at(collectionTabPath("old.csv"), 1)],
+      },
+    ];
+    const remapped = remapClosedTabs(stack, (path) =>
+      path === "gone.md" ? null : path.replace("old", "new"),
+    );
+    expect(remapped).toEqual([
+      {
+        groups: [DEFAULT_EDITOR_GROUP_ID],
+        tabs: [at("new.md", 0), at(collectionTabPath("new.csv"), 1)],
+      },
+    ]);
   });
 });

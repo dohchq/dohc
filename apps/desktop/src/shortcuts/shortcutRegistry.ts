@@ -116,6 +116,7 @@ export const SHORTCUTS = {
     mac: { accelerators: ["Ctrl+Shift+Tab", "CommandOrControl+Shift+["] },
   },
   "close-tab": { owner: "shell", accelerators: ["CommandOrControl+W"] },
+  "reopen-closed-tab": { owner: "shell", accelerators: ["CommandOrControl+Shift+T"] },
   "close-window": { owner: "native", accelerators: ["CommandOrControl+Shift+W"] },
   // macOS's app menu and Linux's File menu quit, as their apps do. Windows apps
   // quit with Alt+F4, and the tray icon Windows shows has Quit dohc.

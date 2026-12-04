@@ -834,6 +834,14 @@ describe("dirty tab close boundaries", () => {
     });
     await waitFor(() => expect(screen.queryByTestId("tab-a.md")).toBeNull());
     expect(screen.getByTestId("tab-b.md").dataset.active).toBe("true");
+
+    fireEvent.keyDown(window, { key: "T", ctrlKey: true, shiftKey: true });
+    expect(await screen.findByTestId("tab-a.md")).toBeTruthy();
+    expect(
+      within(screen.getByTestId("editor-group-primary"))
+        .getAllByRole("tab")
+        .map((tab) => tab.dataset.testid),
+    ).toEqual(["tab-a.md", "tab-b.md"]);
   });
 
   it("flushes an editor again when it changes while another close-all save waits", async () => {

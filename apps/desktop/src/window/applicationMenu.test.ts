@@ -94,6 +94,7 @@ describe("application menu template", () => {
     for (const [menu, label, accelerator] of [
       ["File", "New page", "CommandOrControl+N"],
       ["File", "Close tab", "CommandOrControl+W"],
+      ["File", "Reopen closed tab", "CommandOrControl+Shift+T"],
       ["View", "Command palette", "CommandOrControl+Shift+P"],
       ["View", "Go to", "CommandOrControl+P"],
       ["View", "Split right", "CommandOrControl+\\"],
@@ -191,13 +192,14 @@ describe("application menu template", () => {
       const file = items(template, "File");
       const quit = platform === "linux" ? 2 : 0;
       expect(
-        file.map((entry) => entry.label ?? entry.role).slice(-6 - quit, file.length - quit),
+        file.map((entry) => entry.label ?? entry.role).slice(-7 - quit, file.length - quit),
       ).toEqual([
         "Show next tab",
         "Show next tab (alternate)",
         "Show previous tab",
         "Show previous tab (alternate)",
         "Close tab",
+        "Reopen closed tab",
         "Close window",
       ]);
       for (const [label, accelerator, hidden] of [

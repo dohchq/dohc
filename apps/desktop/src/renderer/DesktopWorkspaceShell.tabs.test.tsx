@@ -432,6 +432,74 @@ describe("shell tab surfaces", () => {
     },
   );
 
+  it.each([
+    ["win32", { ctrlKey: true }],
+    ["darwin", { metaKey: true }],
+  ] as const)(
+    "reopens the tab just closed on %s, in its slot and shown, then the one before",
+    async (platform, primary) => {
+      const tabs = ["a.txt", "b.txt", "c.txt"];
+      const bridge = makeBridge(Promise.resolve(storedStateWithTabs(tabs, "b.txt")), platform);
+      bridge.listWorkspaceFiles.mockResolvedValue({
+        visibility: { status: "ready", rules: [] },
+        files: tabs.map((path) => ({ path, kind: "file" as const })),
+        folders: [],
+      });
+      renderShell(bridge);
+      await waitFor(() => expect(screen.getByTestId("workspace-shell").dataset.ready).toBe("true"));
+      const pane = within(screen.getByTestId("editor-group-primary"));
+      const strip = () => pane.getAllByRole("tab").map((tab) => tab.dataset.testid);
+      const active = () =>
+        pane.getAllByRole("tab").find((tab) => tab.getAttribute("aria-selected") === "true")
+          ?.dataset.testid;
+
+      fireEvent.keyDown(window, { key: "w", ...primary });
+      await waitFor(() => expect(strip()).toEqual(["a.txt", "c.txt"].map(editorTabTestId)));
+      act(() => bridge.emitMenuCommand("close-tab"));
+      await waitFor(() => expect(strip()).toEqual([editorTabTestId("a.txt")]));
+
+      fireEvent.keyDown(window, { key: "T", shiftKey: true, ...primary });
+      await waitFor(() => expect(strip()).toEqual(["a.txt", "c.txt"].map(editorTabTestId)));
+      expect(active()).toBe(editorTabTestId("c.txt"));
+      act(() => bridge.emitMenuCommand("reopen-closed-tab"));
+      await waitFor(() => expect(strip()).toEqual(tabs.map(editorTabTestId)));
+      expect(active()).toBe(editorTabTestId("b.txt"));
+
+      act(() => bridge.emitMenuCommand("reopen-closed-tab"));
+      expect(strip()).toEqual(tabs.map(editorTabTestId));
+      expect(active()).toBe(editorTabTestId("b.txt"));
+    },
+  );
+
+  it("passes over a closed file the listing no longer has, once it has read the listing again", async () => {
+    const bridge = makeBridge(Promise.resolve(storedStateWithTabs(["a.txt"])));
+    bridge.listWorkspaceFiles.mockResolvedValue({
+      visibility: { status: "ready", rules: [] },
+      files: [{ path: "a.txt", kind: "file" as const }],
+      folders: [],
+    });
+    renderShell(bridge);
+    await waitFor(() => expect(screen.getByTestId("workspace-shell").dataset.ready).toBe("true"));
+    const pane = within(screen.getByTestId("editor-group-primary"));
+    const strip = () => pane.queryAllByRole("tab").map((tab) => tab.dataset.testid);
+    requested.path = "gone.txt";
+    fireEvent.click(screen.getByRole("button", { name: "Open test tab" }));
+    await waitFor(() => expect(strip()).toEqual(["a.txt", "gone.txt"].map(editorTabTestId)));
+
+    act(() => bridge.emitMenuCommand("close-tab"));
+    act(() => bridge.emitMenuCommand("close-tab"));
+    await waitFor(() => expect(strip()).toEqual([]));
+    const reads = bridge.listWorkspaceFiles.mock.calls.length;
+    act(() => bridge.emitMenuCommand("reopen-closed-tab"));
+    await waitFor(() => expect(strip()).toEqual([editorTabTestId("a.txt")]));
+    expect(bridge.listWorkspaceFiles).toHaveBeenCalledTimes(reads);
+
+    act(() => bridge.emitMenuCommand("reopen-closed-tab"));
+    await waitFor(() => expect(bridge.listWorkspaceFiles).toHaveBeenCalledTimes(reads + 1));
+    await act(async () => {});
+    expect(strip()).toEqual([editorTabTestId("a.txt")]);
+  });
+
   it.each(["darwin", "win32"] as const)(
     "closes the last tab, then on macOS the window (%s)",
     async (platform) => {

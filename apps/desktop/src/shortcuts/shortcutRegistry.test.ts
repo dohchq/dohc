@@ -160,6 +160,7 @@ describe("shortcut menu contract", () => {
         "import-files": "Import files",
         "export-workspace": "Export workspace as ZIP",
         "close-tab": "Close tab",
+        "reopen-closed-tab": "Reopen closed tab",
         "next-tab": "Show next tab",
         "previous-tab": "Show previous tab",
         "command-palette": "Command palette",
