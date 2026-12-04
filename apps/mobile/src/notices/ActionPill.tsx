@@ -34,7 +34,11 @@ export function ActionPill({
       onPress={onPress}
       hitSlop={slopTo(32)}
       android_ripple={ripple(theme)}
-      style={({ pressed }) => [styles.pill, { borderColor: border }, pressOpacity(pressed, 0.7)]}
+      style={({ pressed }) => [
+        styles.pill,
+        { borderColor: border },
+        pressOpacity(pressed, destructive ? 0.9 : 0.7),
+      ]}
     >
       <Text style={[styles.label, { color: ink }]}>{label}</Text>
     </Pressable>
