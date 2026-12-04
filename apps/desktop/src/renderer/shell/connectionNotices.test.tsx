@@ -1,10 +1,10 @@
 // @vitest-environment jsdom
-import { act, cleanup, render, screen, within } from "@testing-library/react";
+import { act, cleanup, render, renderHook, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { COPY_FAILURE, CopyButton } from "../ui/CopyButton";
-import { ConnectionNotices, StandaloneNotices } from "./connectionNotices";
-import type { ReportShellFailure } from "./useShellError";
+import { ConnectionNotices, StandaloneNotices, useConnectionNotices } from "./connectionNotices";
+import { TRIED_AGAIN, type ReportShellFailure } from "./useShellError";
 
 beforeEach(() => {
   vi.stubGlobal("dohcDesktop", {
@@ -57,6 +57,23 @@ it("reports a copy refused from a notice to the owner it was given", async () =>
     cause: refusal,
     retry: expect.any(Function),
   });
+});
+
+it("shows the Workspace Manager a Try again that runs in place, and its lead when it fails again", () => {
+  const { result } = renderHook(() => useConnectionNotices());
+  const report = () =>
+    result.current.reportFailure({
+      message: "dohc could not read typing kept from workspaces no longer in your list.",
+      retry: () => undefined,
+      retryStays: true,
+      identity: "kept-typing-list",
+    });
+  act(report);
+  const id = result.current.notices[0]!.id;
+  act(() => result.current.retryNotice(id));
+  expect(result.current.notices[0]).toMatchObject({ id, retryBusy: true, retryStays: true });
+  act(report);
+  expect(result.current.notices[0]).toMatchObject({ id, lead: TRIED_AGAIN });
 });
 
 it("gives a copy on a screen with no notice owner a toast and Try again", async () => {

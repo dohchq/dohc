@@ -45,8 +45,8 @@ import {
   type SyncStatusResult,
 } from "../../ipc/bridgeContract";
 import { RELAY_API_VERSION_CAUSE, type NoticeKind } from "@dohc/workspace-contracts/relay";
-import { historyHeldWords } from "@dohc/interface-words/notices";
-import { DangerButton, SecondaryButton, SectionLabel } from "../ui/controls";
+import { historyHeldWords, noticesWords } from "@dohc/interface-words/notices";
+import { DangerButton, RetryRow, SecondaryButton, SectionLabel } from "../ui/controls";
 import { useAllOrphanedDrafts } from "../orphanedDrafts";
 import { DismissDraftControls, RecoveryList } from "../RecoveryList";
 import { errorDetails } from "../shell/copyDetails";
@@ -124,7 +124,7 @@ export type Notice = {
   // Where a press on the row goes: the thing it is about. A row without it
   // goes nowhere.
   target?: NoticeTarget;
-  Icon: typeof Bell;
+  Icon?: typeof Bell;
 };
 
 // What a message lets a person copy. A report says what happened, and its
@@ -337,16 +337,10 @@ const ROW_ACTION_CLASS = `${ACTION_CLASS} disabled:opacity-50 aria-busy:opacity-
 type ReachHandlers = Pick<HTMLAttributes<HTMLElement>, "onPointerEnter" | "onFocus">;
 
 // A read row of this computer's is remembered by what it says, so one whose
-// words or time change is unread again.
+// words or time change is unread again. Its lead, the answer to the person's
+// own Try again, leaves it as it was.
 const localReadKey = (workspaceId: string, notice: Notice): string =>
-  JSON.stringify([
-    workspaceId,
-    notice.id,
-    notice.timeMs ?? null,
-    notice.title,
-    notice.lead ?? null,
-    notice.body,
-  ]);
+  JSON.stringify([workspaceId, notice.id, notice.timeMs ?? null, notice.title, notice.body]);
 
 // Every row keeps this column at its left edge, so unread rows line up and a
 // row that turns read does not move.
@@ -1133,6 +1127,9 @@ function toneClass(tone: Notice["tone"]): string {
   return "text-subtle";
 }
 
+const retryingNow = (error: WorkspaceErrorNotice): boolean =>
+  Boolean(error.retryBusy && error.actionBusy === undefined);
+
 // A success has nothing to report, so it has nothing to copy.
 const shownCopy = (error: WorkspaceErrorNotice): NoticeCopy | undefined =>
   error.tone === "success" ? undefined : error.copy;
@@ -1145,6 +1142,23 @@ const shownCopy = (error: WorkspaceErrorNotice): NoticeCopy | undefined =>
 function besideTryAgain(message: string, blocked: boolean): string {
   const once = message.replace(/([.!?])\s+Try again\.\s*$/, "$1");
   return blocked ? once.replace(/(^|[.!?])\s*Try again in a moment\.\s*$/, "$1") : once;
+}
+
+export function NoticesAllClear(props: { onRetry?: (() => void) | undefined }) {
+  return (
+    <div className="flex h-20 items-center justify-center gap-2 px-3 text-subtle">
+      {props.onRetry ? (
+        <RetryRow testId="notice-center-read-failed" onRetry={props.onRetry}>
+          {noticesWords.readFailed}
+        </RetryRow>
+      ) : (
+        <>
+          <Check size={14} aria-hidden />
+          {noticesWords.allClear}
+        </>
+      )}
+    </div>
+  );
 }
 
 // The toast for the newest workspace error, or the notice that something
@@ -1172,11 +1186,11 @@ export function WorkspaceErrorToast(props: {
         data-testid="workspace-shell-error-retry"
         disabled={error.retryBusy || error.retryBlocked !== undefined}
         aria-describedby={error.retryBlocked === undefined ? undefined : reasonId}
-        aria-busy={error.retryBusy || undefined}
+        aria-busy={retryingNow(error) || undefined}
         onClick={() => props.onRetry?.(error.id)}
         className={TOAST_ACTION_CLASS}
       >
-        Try again
+        {retryingNow(error) ? "Trying again…" : "Try again"}
       </button>
     ) : null;
   const message = retry
@@ -1355,7 +1369,9 @@ export function LocalNoticeRow(props: {
     >
       <UnreadMark unread={props.unread} testId={`notice-${notice.id}-unread`} />
       <span className="flex h-6 w-4 shrink-0 items-center justify-center">
-        <notice.Icon size={14} aria-hidden className={toneClass(notice.tone)} />
+        {notice.Icon ? (
+          <notice.Icon size={14} aria-hidden className={toneClass(notice.tone)} />
+        ) : null}
       </span>
       <NoticeText
         title={notice.title}
@@ -1564,8 +1580,10 @@ export function NoticeCenter(props: {
   // fades; the row stays.
   sentNoticeToast?: SentNotice | null;
   onHideSentNoticeToast?: () => void;
-  // The first list has not answered yet: the panel shows no "All clear".
-  sentNoticesLoading?: boolean;
+  // A list the panel shows has not answered yet: it shows no "All clear".
+  listsLoading?: boolean;
+  // A list Notices shows failed its last read: the empty panel offers Try again, not "All clear".
+  onRetryLists?: (() => void) | undefined;
   // The signed-in account the sent notices belong to.
   sentNoticesAccount?: string | null;
   // Marks the notice read and opens it. Resolves to null once it opened, or
@@ -1957,14 +1975,15 @@ export function NoticeCenter(props: {
             }))
           : []),
       ];
+      const retrying = retryingNow(error);
       const retry: NoticeAction[] =
         error.canRetry && props.onRetryWorkspaceError
           ? [
               {
-                label: "Try again",
+                label: retrying ? "Trying again…" : "Try again",
                 onClick: () => props.onRetryWorkspaceError?.(error.id),
                 disabled: error.retryBusy || error.retryBlocked !== undefined,
-                busy: error.retryBusy,
+                busy: retrying,
                 ...(error.retryBlocked ? { reason: error.retryBlocked } : {}),
                 ...(error.retryStays ? { stays: true } : {}),
               },
@@ -2001,7 +2020,7 @@ export function NoticeCenter(props: {
         ...(error.paths?.length ? { paths: error.paths } : {}),
         ...(error.rows?.length ? { rows: error.rows } : {}),
         ...(error.lead ? { lead: error.lead } : {}),
-        Icon: error.tone === "success" ? CheckCircle2 : AlertTriangle,
+        ...(error.tone === "success" ? {} : { Icon: AlertTriangle }),
       });
     }
     if (props.automationHoldsUnreadable) {
@@ -2386,7 +2405,11 @@ export function NoticeCenter(props: {
       if (leads.current.get(notice.id) !== notice.lead) fresh = notice.lead;
     }
     leads.current = next;
-    setSaid(open && fresh !== undefined ? fresh : (current) => (open ? current : ""));
+    setSaid(
+      open && fresh !== undefined
+        ? fresh
+        : (current) => (open && [...next.values()].includes(current) ? current : ""),
+    );
   }, [notices, open]);
 
   const keptTyping = props.keptTyping ?? [];
@@ -2475,9 +2498,12 @@ export function NoticeCenter(props: {
   };
   // How to read each unread row as it is now, by a name that stays with the
   // row while its words change.
+  const readable = [
+    ...unreadNotices,
+    ...notices.filter((notice) => notice.read && notice.onRead && !savedRead(notice)),
+  ];
   const readers = new Map<string, () => void>();
-  for (const notice of unreadNotices)
-    readers.set(`local:${notice.id}`, () => readLocal([notice], []));
+  for (const notice of readable) readers.set(`local:${notice.id}`, () => readLocal([notice], []));
   if (setAsideUnread) readers.set("set-aside", () => readLocal([], [setAsideKey]));
   if (keptTypingUnread) readers.set("kept-typing", () => readLocal([], [keptTypingKey]));
   for (const { notice } of sentNotices) {
@@ -2507,6 +2533,20 @@ export function NoticeCenter(props: {
         .sort((a, b) => b.atMs - a.atMs)[0] ?? null,
     [props.workspaceErrors],
   );
+  const { workspaceErrors, onHideWorkspaceError } = props;
+  const lastToast = useRef(errorToast);
+  useEffect(() => {
+    const replaced = lastToast.current;
+    lastToast.current = errorToast;
+    if (
+      replaced &&
+      replaced.id !== errorToast?.id &&
+      replaced.tone === "success" &&
+      !replaced.stays &&
+      workspaceErrors?.some((error) => error.id === replaced.id && !error.seen)
+    )
+      onHideWorkspaceError?.(replaced.id);
+  }, [errorToast, workspaceErrors, onHideWorkspaceError]);
   const shownErrorToastId = open ? null : (errorToast?.id ?? null);
   const { onWorkspaceErrorShown } = props;
   useEffect(() => {
@@ -3032,7 +3072,7 @@ export function NoticeCenter(props: {
                         data-testid="notice-center-read-all"
                         onClick={() => {
                           centerRef.current?.focus();
-                          readLocal(unreadNotices, [setAsideKey, keptTypingKey]);
+                          readLocal(readable, [setAsideKey, keptTypingKey]);
                           if (unreadSent > 0) props.onReadAllSentNotices?.();
                         }}
                         className={HEADER_ACTION_CLASS}
@@ -3066,11 +3106,8 @@ export function NoticeCenter(props: {
                 {said}
               </p>
               {localCount === 0 && sentNotices.length === 0 ? (
-                props.sentNoticesLoading ? null : (
-                  <div className="flex h-20 items-center justify-center gap-2 px-3 text-subtle">
-                    <Check size={14} aria-hidden />
-                    All clear
-                  </div>
+                props.listsLoading ? null : (
+                  <NoticesAllClear onRetry={props.onRetryLists} />
                 )
               ) : (
                 <div className="min-h-0 max-h-[28rem] overflow-y-auto">

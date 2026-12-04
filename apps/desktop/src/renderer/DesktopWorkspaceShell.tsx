@@ -8222,7 +8222,7 @@ function WorkspaceShell(props: {
       if (note !== null) reportShellError(note, new Error(note), null);
     });
   }, [openNoticeRowTarget, pendingOpen, reportShellError]);
-  const keptTyping = useKeptTyping();
+  const keptTyping = useKeptTyping({ reportFailure: reportShellFailure, clearIdentity });
   const { retryDialog: sentNoticeRetryDialog, ...sentNoticeProps } = useSentNoticeProps({
     sentNotices: props.sentNotices,
     workspaceId,
@@ -8232,6 +8232,8 @@ function WorkspaceShell(props: {
     onOpenShare: setOpenShare,
     reportShellError,
     clearShellError: clearIdentity,
+    reportShellFailure,
+    keptTyping,
   });
   const shareChangeNotices = useMemo(
     () =>

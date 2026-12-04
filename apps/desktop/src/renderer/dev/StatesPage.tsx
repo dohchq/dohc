@@ -9,7 +9,6 @@ import {
 } from "@dohc/workspace-contracts/save-state";
 import {
   AlertTriangle,
-  CheckCircle2,
   Diff,
   Folder,
   Globe2,
@@ -192,11 +191,13 @@ import { NotVersionedMarks, type NotVersionedPaths } from "../workbench/notVersi
 import { explorerMenuEntries, type ExplorerMenuScope } from "../../workspaces/explorerMenu";
 import {
   LocalNoticeRow,
+  NoticesAllClear,
   WorkspaceErrorToast,
   accountUnconfirmedNotice,
   notConnectedNotice,
   signInExpiredNotice,
 } from "../workbench/NoticeCenter";
+import { TRIED_AGAIN, UNDO_ENDED } from "../shell/useShellError";
 import { doneNotice, undoRefusedNotice } from "../workbench/explorerOperationNotices";
 import { EMPTY_ART, type EmptyArtKind } from "../workbench/EmptyArt";
 import { EngineHistoryView, HistoryRow } from "../workbench/EngineHistory";
@@ -2585,9 +2586,12 @@ function notice(id: string, tone: "danger" | "success") {
     tone,
     title: tone === "success" ? "Moved 4 files to Archived" : "Sync stopped",
     body: tone === "success" ? "The files are in Archived." : RELAY_ERROR,
-    Icon: tone === "success" ? CheckCircle2 : AlertTriangle,
     ...(tone === "danger"
-      ? { actions: [{ label: "Try again", onClick: noop }], copy: { report: RELAY_REPORT } }
+      ? {
+          Icon: AlertTriangle,
+          actions: [{ label: "Try again", onClick: noop }],
+          copy: { report: RELAY_REPORT },
+        }
       : {}),
     onDismiss: noop,
   };
@@ -3659,6 +3663,11 @@ function Pane(props: { theme: "light" | "dark" }) {
           >
             <WorkspaceErrorToast error={toast("danger")} onRetry={noop} onHide={noop} />
           </div>
+          <WorkspaceErrorToast
+            error={{ ...toast("danger"), retryBusy: true }}
+            onRetry={noop}
+            onHide={noop}
+          />
           <WorkspaceErrorToast error={toast("success")} onHide={noop} />
           <WorkspaceErrorToast error={MERGE_BLOCKED_TOAST} onRetry={noop} onHide={noop} />
         </div>
@@ -3756,6 +3765,25 @@ function Pane(props: { theme: "light" | "dark" }) {
               onDismiss={noop}
             />
             <LocalNoticeRow
+              notice={{ ...notice("failed-again", "danger"), lead: TRIED_AGAIN }}
+              unread
+              onKeyDown={noop}
+              onAction={noop}
+              onDismiss={noop}
+            />
+            <LocalNoticeRow
+              notice={{
+                ...notice("undo-ended", "success"),
+                title: DELETED_BUDGET,
+                body: "",
+                lastLine: UNDO_ENDED,
+              }}
+              unread={false}
+              onKeyDown={noop}
+              onAction={noop}
+              onDismiss={noop}
+            />
+            <LocalNoticeRow
               notice={LONG_NOTICE}
               unread={false}
               onKeyDown={noop}
@@ -3800,6 +3828,9 @@ function Pane(props: { theme: "light" | "dark" }) {
               onDismiss={noop}
             />
           </ul>
+        </div>
+        <div className="w-[420px] rounded-lg border border-line bg-panel text-xs text-ink">
+          <NoticesAllClear onRetry={noop} />
         </div>
       </Section>
 

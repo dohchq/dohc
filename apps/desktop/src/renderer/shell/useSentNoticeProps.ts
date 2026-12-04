@@ -16,7 +16,9 @@ import { useRequestSequence } from "../useRequestSequence";
 import { workspaceName } from "../Titlebar";
 import type { SentNotice } from "../workbench/NoticeCenter";
 import { inputCount } from "../ui/inputCount";
-import type { ShellErrorKind } from "./useShellError";
+import type { ShellErrorKind, useShellError } from "./useShellError";
+import type { useKeptTyping } from "./useKeptTyping";
+import { withErrorWords } from "../../ipc/errorWords";
 import {
   sentNoticeFolder,
   sentNoticePlace,
@@ -50,6 +52,7 @@ const openErrorIdentity = (notice: NoticeRow) =>
 // Main dismisses a failed run's notice once its run is queued again.
 const nothingToReread = () => undefined;
 
+const SENT_NOTICES_LIST = "sent-notices-list";
 const AGENT_RUN_RETRY_FAILED = "dohc could not start your agent's run again.";
 const NO_FAILED_RUNS: ReadonlyMap<string, ChatDispatchFailedRun> = new Map();
 
@@ -121,6 +124,8 @@ export function useSentNoticeProps(input: {
     identity?: string,
   ) => void;
   clearShellError: (identity: string) => void;
+  reportShellFailure: ReturnType<typeof useShellError>["reportShellFailure"];
+  keptTyping: Pick<ReturnType<typeof useKeptTyping>, "settled" | "failure" | "retry">;
 }) {
   const {
     sentNotices,
@@ -131,6 +136,8 @@ export function useSentNoticeProps(input: {
     onOpenShare,
     reportShellError,
     clearShellError,
+    reportShellFailure,
+    keptTyping,
   } = input;
 
   // Each conversation's run that didn't reply. A notice offers Try again on
@@ -324,9 +331,19 @@ export function useSentNoticeProps(input: {
   const listFailure = sentNotices?.listFailure ?? null;
   const relist = sentNotices?.relist;
   useEffect(() => {
-    if (!listFailure || !relist) return;
-    reportShellError("dohc could not read Notices sent to you.", listFailure.error, relist);
-  }, [listFailure, relist, reportShellError]);
+    if (!listFailure || !relist) {
+      clearShellError(SENT_NOTICES_LIST);
+      return;
+    }
+    reportShellFailure({
+      message: withErrorWords("dohc could not read Notices sent to you.", listFailure.error),
+      cause: listFailure.error,
+      retry: relist,
+      retryStays: true,
+      repeat: true,
+      identity: SENT_NOTICES_LIST,
+    });
+  }, [listFailure, relist, reportShellFailure, clearShellError]);
 
   const account = sentNotices?.account ?? null;
   const runNow = useCallback(
@@ -589,7 +606,14 @@ export function useSentNoticeProps(input: {
   return {
     sentNoticesAccount: sentNotices?.account ?? null,
     sentNotices: rows,
-    sentNoticesLoading: sentNotices ? !sentNotices.settled : false,
+    listsLoading: (sentNotices ? !sentNotices.settled : false) || !keptTyping.settled,
+    onRetryLists:
+      keptTyping.failure || listFailure
+        ? () => {
+            if (keptTyping.failure) keptTyping.retry();
+            if (listFailure) relist?.();
+          }
+        : undefined,
     sentNoticeToast: toast,
     onHideSentNoticeToast: sentNotices?.hideToast,
     onOpenSentNotice,
