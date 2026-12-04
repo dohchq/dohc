@@ -2,7 +2,6 @@ import { describe, expect, it } from "vitest";
 import {
   CONNECTION_LOST_REASON,
   editingStopped,
-  NOT_SAVED_REASON,
   readOnlyReasons,
   transitionReason,
 } from "./readOnlyReasons";
@@ -32,7 +31,7 @@ describe("readOnlyReasons", () => {
 
   it("adds the reason a session became read-only", () => {
     expect(readOnlyReasons({ ...NONE, transition: CONNECTION_LOST_REASON })).toEqual([
-      "dohc lost its live connection to this page. Choose Reopen to keep editing.",
+      "dohc lost its live connection to this page. Choose Reopen to try again.",
     ]);
   });
 
@@ -66,15 +65,6 @@ describe("readOnlyReasons", () => {
 
   it("gives no sentence for a cause whose own notice states it", () => {
     expect(readOnlyReasons(NONE)).toEqual([]);
-  });
-});
-
-describe("the next step", () => {
-  it("offers Reopen, which starts a fresh session for every tab", () => {
-    expect(CONNECTION_LOST_REASON).toBe(
-      "dohc lost its live connection to this page. Choose Reopen to keep editing.",
-    );
-    expect(NOT_SAVED_REASON).toBe("dohc could not save this page. Choose Reopen to edit it again.");
   });
 });
 

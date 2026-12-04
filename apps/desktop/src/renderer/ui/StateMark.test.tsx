@@ -6,6 +6,7 @@ import { ViewActions } from "../fileInspectorUi";
 import type { SettingsSaveState } from "../settings/SettingsDialog";
 import {
   ACCESS_STATE,
+  PENDING_SHARE_WORDS_DELAY_MS,
   SAVE_STATE,
   StateMark,
   type AccessStateKey,
@@ -79,6 +80,23 @@ describe("StateMark", () => {
     expect(screen.getByTestId("mark").textContent).toBe("Saving…");
     rerender(<StateMark testId="mark" quietWhenCalm slow state="saved" shown="saved" />);
     expect(screen.getByTestId("mark").className).toBe("sr-only");
+  });
+
+  it("says Saving… over a lasting pending share once the save is slow", () => {
+    vi.useFakeTimers();
+    try {
+      const { rerender } = render(
+        <StateMark testId="mark" quietWhenCalm state="pending-share" shown="pending-share" />,
+      );
+      act(() => vi.advanceTimersByTime(PENDING_SHARE_WORDS_DELAY_MS));
+      rerender(<StateMark testId="mark" quietWhenCalm state="saving" shown="saving" />);
+      expect(screen.getByTestId("mark").textContent).toBe("Waiting to share");
+      rerender(<StateMark testId="mark" quietWhenCalm slow state="saving" shown="saving" />);
+      expect(screen.getByTestId("mark").className).not.toContain("sr-only");
+      expect(screen.getByTestId("mark").textContent).toBe("Saving…");
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("settles an access list only when main checked it within its window", () => {

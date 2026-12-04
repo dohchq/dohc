@@ -9,7 +9,7 @@ export const ACCESS_ENDED_REASON = "Your access to this page ended.";
 export const REPLACEMENT_FAILED_REASON =
   "dohc could not replace this page. Choose Try again to finish.";
 export const CONNECTION_LOST_REASON =
-  "dohc lost its live connection to this page. Choose Reopen to keep editing.";
+  "dohc lost its live connection to this page. Choose Reopen to try again.";
 export const LIVE_STOPPED_REASON =
   "Live editing stopped for this page. Choose Reopen to try again.";
 // An edit dohc refused for good, once its set-aside row is dismissed.

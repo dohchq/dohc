@@ -22,7 +22,7 @@ import { TriangleAlert, X } from "lucide-react";
 import { EmptyState, IconButton, SecondaryButton } from "./ui/controls";
 import { PendingState } from "./ui/PendingState";
 import { StateMark } from "./ui/StateMark";
-import { editingStopped, transitionReason } from "./readOnlyReasons";
+import { editingStopped } from "./readOnlyReasons";
 import type { SharedLocalDocument } from "./sharedLocalDocument";
 import { useAutosavedTextDraft, type DraftFlush } from "./useAutosavedTextDraft";
 
@@ -260,11 +260,9 @@ export function DrawingView({
   // says why), or the bounded read cut the file short.
   // A read-only status after every edit saved sets nothing aside.
   const drawingShown = engine.readOnlyWhileEditing
-    ? engine.readOnlyCause === "reconnecting"
-      ? "connection-lost"
-      : engine.saveState.kind === "unknown" && engine.readOnlyDraftId === null
-        ? "read-only"
-        : "read-only-transition"
+    ? engine.saveState.kind === "unknown" && engine.readOnlyDraftId === null
+      ? "read-only"
+      : "read-only-transition"
     : drawingChipState !== "read-only"
       ? drawingChipState
       : readOnly
@@ -292,7 +290,7 @@ export function DrawingView({
               (engine.retryReplacement ||
                 (typeof drawingChipState !== "string" && drawingChipState.kind === "error"))
                 ? engine.saveError
-                : transitionReason(engine)
+                : undefined
             }
             action={
               engine.retryReplacement

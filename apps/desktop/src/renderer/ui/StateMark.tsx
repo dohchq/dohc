@@ -219,7 +219,8 @@ export function StateMark(props: {
     typeof props.shown === "string" ? props.shown : saveStatePresentationKey(props.shown);
   const quiet = props.quietWhenCalm === true;
   const [shareHeld, setShareHeld] = useState(false);
-  const shownKey = quiet && shareHeld && storedKey === "saving" ? "pending-share" : storedKey;
+  const shownKey =
+    quiet && shareHeld && storedKey === "saving" && !props.slow ? "pending-share" : storedKey;
   const pendingShareLasted = useShownAfter(
     quiet && shownKey === "pending-share",
     PENDING_SHARE_WORDS_DELAY_MS,
