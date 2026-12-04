@@ -867,7 +867,7 @@ describe("a reaction", () => {
       enabled: phoneWrites,
       isCurrent: () => true,
     });
-    expect(await writes.react(HERE, target, "👍", "added")).toEqual({ kind: "blocked" });
+    expect(await writes.react(HERE, target, "👍", "added", null)).toEqual({ kind: "blocked" });
     expect(asked).toEqual([]);
   });
 
@@ -878,7 +878,7 @@ describe("a reaction", () => {
         outbox: owed.outbox,
         enabled: true,
         isCurrent: () => true,
-      }).react(HERE, target, "👍", "added"),
+      }).react(HERE, target, "👍", "added", null),
     ).toEqual({ kind: "blocked" });
     const gone = recordingOutbox();
     expect(
@@ -886,7 +886,7 @@ describe("a reaction", () => {
         outbox: gone.outbox,
         enabled: true,
         isCurrent: () => false,
-      }).react(HERE, target, "👍", "added"),
+      }).react(HERE, target, "👍", "added", null),
     ).toEqual({ kind: "stale" });
     expect([...owed.asked, ...gone.asked]).toEqual([]);
   });
@@ -894,27 +894,27 @@ describe("a reaction", () => {
   it("asks for the state it should end in, in its message's thread", async () => {
     const { outbox, inputs } = recordingOutbox();
     const writes = createConversationWrites({ outbox, enabled: true, isCurrent: () => true });
-    expect(await writes.react(HERE, target, "👍", "removed")).toEqual({ kind: "kept" });
+    expect(await writes.react(HERE, target, "👍", "removed", null)).toEqual({ kind: "kept" });
     expect(inputs).toEqual([
       { workspaceId: "ws-1", write: react("m-1", "removed"), thread: "thread-1" },
     ]);
   });
 
-  it("takes one at a time per message, while the first is being kept", async () => {
+  it("takes one at a time per message and emoji, while the first is being kept", async () => {
     const held = deferred<Kept>();
     const { outbox, inputs } = recordingOutbox(READY, () => held.promise);
     const writes = createConversationWrites({ outbox, enabled: true, isCurrent: () => true });
-    const first = writes.react(HERE, target, "👍", "added");
-    expect(await writes.react(HERE, target, "👍", "removed")).toEqual({ kind: "blocked" });
+    const first = writes.react(HERE, target, "👍", "added", null);
+    expect(await writes.react(HERE, target, "👍", "removed", null)).toEqual({ kind: "blocked" });
     // Another message's reaction doesn't wait for it.
-    const other = writes.react(HERE, { ...target, messageId: "m-2" }, "👍", "added");
+    const other = writes.react(HERE, { ...target, messageId: "m-2" }, "👍", "added", null);
     held.resolve({} as Kept);
     expect(await first).toEqual({ kind: "kept" });
     expect(await other).toEqual({ kind: "kept" });
     expect(inputs.map((input) => input.write)).toEqual([react("m-1"), react("m-2")]);
   });
 
-  it("takes none while the outbox has one for the message unsettled, a stalled one included", async () => {
+  it("takes none while the outbox has one for the emoji unsettled, a stalled one included", async () => {
     for (const fields of [
       { stage: "queued" as const },
       { stage: "queued" as const, withheld: true },
@@ -924,7 +924,7 @@ describe("a reaction", () => {
       const waiting = { ...outboxRecord(react("m-1")), ...fields };
       const { outbox, asked } = recordingOutbox({ ...READY, records: [waiting] });
       const writes = createConversationWrites({ outbox, enabled: true, isCurrent: () => true });
-      expect(await writes.react(HERE, target, "👍", "removed")).toEqual({ kind: "blocked" });
+      expect(await writes.react(HERE, target, "👍", "removed", null)).toEqual({ kind: "blocked" });
       expect(asked).toEqual([]);
     }
   });
@@ -938,7 +938,7 @@ describe("a reaction", () => {
     ];
     const { outbox, inputs } = recordingOutbox({ ...READY, records: elsewhere });
     const writes = createConversationWrites({ outbox, enabled: true, isCurrent: () => true });
-    expect(await writes.react(HERE, target, "👍", "added")).toEqual({ kind: "kept" });
+    expect(await writes.react(HERE, target, "👍", "added", null)).toEqual({ kind: "kept" });
     expect(inputs).toEqual([{ workspaceId: "ws-1", write: react("m-1"), thread: "thread-1" }]);
   });
 
@@ -950,8 +950,64 @@ describe("a reaction", () => {
     };
     const { outbox, inputs } = recordingOutbox({ ...READY, records: [saved] });
     const writes = createConversationWrites({ outbox, enabled: true, isCurrent: () => true });
-    expect(await writes.react(HERE, target, "👍", "removed")).toEqual({ kind: "kept" });
+    expect(await writes.react(HERE, target, "👍", "removed", null)).toEqual({ kind: "kept" });
     expect(inputs).toHaveLength(1);
+  });
+
+  it("locks only the emoji whose reaction waits, and cancels it while no request has carried it", async () => {
+    const server = testServer();
+    const reacts: (() => void)[] = [];
+    server.on("POST", "/sync/ws-1/ops/react", () => {
+      const answer = deferred<Answer>();
+      reacts.push(() => answer.resolve(ops({ ok: true, state: "saved", threadId: "thread-1" })));
+      return answer.promise;
+    });
+    const outbox = launch(keptDisk(), server);
+    await ready(outbox);
+    const writes = createConversationWrites({ outbox, enabled: true, isCurrent: () => true });
+    const ahead = { messageId: "m-0", threadId: "thread-1" };
+    expect(await writes.react(HERE, ahead, "👍", "added", null)).toEqual({ kind: "kept" });
+    await vi.waitFor(() => expect(reacts).toHaveLength(1));
+    expect(await writes.react(HERE, target, "👍", "added", null)).toEqual({ kind: "kept" });
+    expect(await writes.react(HERE, target, "❤️", "added", null)).toEqual({ kind: "kept" });
+    const waiting = (messageId: string, emoji: string) =>
+      outbox
+        .state()
+        .records.find(
+          (record) =>
+            record.write.operation === "react" &&
+            record.write.args.messageId === messageId &&
+            record.write.args.emoji === emoji,
+        )?.operationId ?? "";
+
+    expect(await writes.react(HERE, target, "👍", "removed", null)).toEqual({ kind: "blocked" });
+    expect(await writes.react(HERE, target, "👍", "removed", waiting("m-1", "👍"))).toEqual({
+      kind: "kept",
+    });
+    expect(await writes.react(HERE, ahead, "👍", "removed", waiting("m-0", "👍"))).toEqual({
+      kind: "blocked",
+    });
+    expect(outbox.state().records.map((record) => record.write.args)).toEqual([
+      { messageId: "m-0", emoji: "👍", state: "added" },
+      { messageId: "m-1", emoji: "❤️", state: "added" },
+    ]);
+
+    reacts[0]?.();
+    await vi.waitFor(() => expect(reacts).toHaveLength(2));
+    expect(requests(server, "react")).toEqual([
+      expect.objectContaining({ messageId: "m-0", emoji: "👍" }),
+      expect.objectContaining({ messageId: "m-1", emoji: "❤️" }),
+    ]);
+    const settled = waiting("m-1", "❤️");
+    reacts[1]?.();
+    const stage = () =>
+      outbox.state().records.find((record) => record.operationId === settled)?.stage;
+    await vi.waitFor(() => expect(stage()).toBe("saved"));
+    expect(await writes.react(HERE, target, "❤️", "removed", settled)).toEqual({ kind: "blocked" });
+    expect(outbox.state().records.map((record) => record.write.args)).toEqual([
+      { messageId: "m-0", emoji: "👍", state: "added" },
+      { messageId: "m-1", emoji: "❤️", state: "added" },
+    ]);
   });
 
   it("says the outbox may keep it withheld, so its Send retries that one", async () => {
@@ -959,7 +1015,7 @@ describe("a reaction", () => {
       Promise.reject(new OutboxError("indeterminate", "op-9")),
     );
     const writes = createConversationWrites({ outbox, enabled: true, isCurrent: () => true });
-    expect(await writes.react(HERE, target, "👍", "added")).toEqual({ kind: "withheld" });
+    expect(await writes.react(HERE, target, "👍", "added", null)).toEqual({ kind: "withheld" });
   });
 });
 

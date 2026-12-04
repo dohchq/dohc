@@ -211,10 +211,10 @@ export function ChatsScreen({
       router.push({ pathname: "/chat/[id]", params: { id: row.id, name: row.name } }),
     [router],
   );
-  const placeholder = sections ? (
-    <EmptyLine text={workspaceWords.noChats} />
-  ) : failure ? (
+  const placeholder = failure ? (
     <RetryRow label={failure.label} onRetry={failure.onRetry} />
+  ) : sections ? (
+    <EmptyLine text={workspaceWords.noChats} />
   ) : (
     <HoldRow />
   );

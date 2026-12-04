@@ -265,12 +265,12 @@ describe("the account's Notices", () => {
       `/sync/notices?scope=phone&limit=100&cursor=5&wait=${NOTICE_WAIT_MAX_MS}`,
     );
     expect(ids()).toEqual(["a"]);
-    expect(store.state().known).toBe(true);
+    expect(store.state().confirmed).toBe(true);
     store.mark("a", "read");
     expect((await server.marks()).path).toBe("/sync/notices/marks?scope=phone");
   });
 
-  it("isn't known until the last page, and reads on past pages the phone's scope emptied", async () => {
+  it("isn't confirmed until the last page, and reads on past pages the phone's scope emptied", async () => {
     const { server, store, ids, disk } = setup();
     store.resume();
     let call = await reply(server, server.read(), [], {
@@ -279,13 +279,13 @@ describe("the account's Notices", () => {
       nextCursor: "100.300",
     });
     expect(call.path).toBe("/sync/notices?scope=phone&limit=100&cursor=100.300");
-    expect(store.state().known).toBe(false);
+    expect(store.state().confirmed).toBe(false);
     expect(listed(disk)).toBeUndefined();
     call = await reply(server, call, [relayRow("b")], { hasMore: true, nextCursor: "200.300" });
     expect(ids()).toEqual([]);
     await reply(server, call, [], { nextCursor: "300" });
     expect(ids()).toEqual(["b"]);
-    expect(store.state().known).toBe(true);
+    expect(store.state().confirmed).toBe(true);
     await vi.waitFor(() => expect(listed(disk)).toHaveLength(1));
   });
 
@@ -325,7 +325,7 @@ describe("the account's Notices", () => {
     const call = await second.server.read();
     expect(call.path).toBe("/sync/notices?scope=phone&limit=100");
     expect(second.ids()).toEqual(["a"]);
-    expect(second.store.state().known).toBe(true);
+    expect(second.store.state().confirmed).toBe(false);
   });
 
   it("takes a newer change's cleared mark, and never an older change", async () => {
@@ -1042,8 +1042,13 @@ describe("Show on phone and the account's Notices", () => {
     const { server, store, list } = setup({ workspaces: [trip, { ...work, showOnPhone: false }] });
     store.resume();
     await reply(server, server.read(), [relayRow("a")], { replace: true, nextCursor: "8" });
+    expect(store.state().confirmed).toBe(true);
     list.set([trip, work]);
-    expect((await server.read()).path).toBe("/sync/notices?scope=phone&limit=100");
+    const read = await server.read();
+    expect(read.path).toBe("/sync/notices?scope=phone&limit=100");
+    expect(store.state().confirmed).toBe(false);
+    await reply(server, read, [relayRow("a")], { replace: true, nextCursor: "9" });
+    expect(store.state().confirmed).toBe(true);
   });
 });
 
@@ -1220,16 +1225,83 @@ describe("the account's Notices across sign-out and failure", () => {
     expect(await run(first, { status: "signed-in", signIn: signIn("u2") })).toBe(true);
   });
 
+  it("confirms only from a caught-up server page, never the copy saved at the last launch, and not after a failed read", async () => {
+    const disk = keptDisk();
+    const first = setup({ disk });
+    first.store.resume();
+    await reply(first.server, first.server.read(), [], { replace: true });
+    await vi.waitFor(() => expect(listed(disk)).toEqual([]));
+    first.store.stop();
+
+    const { server, timers, store } = setup({ disk });
+    store.resume();
+    for (let failure = 1; failure <= NOTICE_FAILURES_SHOWN; failure += 1) {
+      (await server.read()).answer(503, { ok: false, code: "server_busy" });
+      const wait = await timers.next();
+      expect(store.state().confirmed).toBe(false);
+      wait.done();
+    }
+    expect(store.state().reads.problem).toBe("server-busy");
+    const held = await reply(server, server.read(), [], { replace: true });
+    expect(store.state().confirmed).toBe(true);
+    const failed = published(store);
+    held.offline();
+    await failed;
+    expect(store.state().confirmed).toBe(false);
+    expect(store.state().reads.problem).toBeNull();
+    (await timers.next()).done();
+    const caughtUp = await reply(server, server.read(), [], { nextCursor: "2" });
+    expect(store.state().confirmed).toBe(true);
+    const lastPage = await reply(server, caughtUp, [], { hasMore: true, nextCursor: "3" });
+    expect(store.state().confirmed).toBe(false);
+    await reply(server, lastPage, [], { nextCursor: "4" });
+    expect(store.state().confirmed).toBe(true);
+  });
+
+  it("settles a refresh once its read catches up or first fails, or the store pauses or stops, and not at a restart", async () => {
+    const { server, timers, store } = setup();
+    const settled: string[] = [];
+    const track = (name: string, refresh: Promise<void>) =>
+      void refresh.then(() => settled.push(name));
+    store.resume();
+    await reply(server, server.read(), [], { replace: true });
+    track("first", store.refresh());
+    await server.read();
+    track("second", store.refresh());
+    const call = await server.read();
+    await Promise.resolve();
+    expect(settled).toEqual([]);
+    const more = await reply(server, call, [], { replace: true, hasMore: true, nextCursor: "1.2" });
+    expect(settled).toEqual([]);
+    await reply(server, more, [], { nextCursor: "2" });
+    await vi.waitFor(() => expect(settled).toEqual(["first", "second"]));
+
+    track("failed", store.refresh());
+    (await server.read()).offline();
+    await timers.next();
+    await vi.waitFor(() => expect(settled).toContain("failed"));
+
+    track("paused", store.refresh());
+    await server.read();
+    store.pause();
+    await vi.waitFor(() => expect(settled).toContain("paused"));
+    store.resume();
+    track("stopped", store.refresh());
+    store.stop();
+    await vi.waitFor(() => expect(settled).toContain("stopped"));
+    await store.refresh();
+  });
+
   it("shows the first failure at once with nothing known, and takes it back on the next answer", async () => {
     const { server, timers, store } = setup();
     store.resume();
     (await server.read()).offline();
     const wait = await timers.next();
     expect(store.state().reads).toEqual({ problem: "offline", failures: 1 });
-    expect(store.state().known).toBe(false);
+    expect(store.state().confirmed).toBe(false);
     wait.done();
     await reply(server, server.read(), [], { replace: true });
     expect(store.state().reads).toEqual({ problem: null, failures: 1 });
-    expect(store.state().known).toBe(true);
+    expect(store.state().confirmed).toBe(true);
   });
 });

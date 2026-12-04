@@ -102,7 +102,7 @@ describe("this phone's reactions over the server's", () => {
       { emoji: "👍", count: 1 },
       { emoji: "🎉", count: 2, mine: true, pending: true },
     ]);
-    expect(shown.busy).toBe(true);
+    expect(shown.waiting).toEqual({ "🎉": null });
     expect(shown.marks).toEqual([]);
   });
 
@@ -113,7 +113,7 @@ describe("this phone's reactions over the server's", () => {
       "m-1",
     );
     expect(shown.reactions).toEqual([]);
-    expect(shown.busy).toBe(false);
+    expect(shown.waiting).toEqual({});
   });
 
   it("add an emoji the server has none of", () => {
@@ -134,7 +134,7 @@ describe("this phone's reactions over the server's", () => {
         mark: expect.objectContaining({ operationId: failed.operationId }),
       },
     ]);
-    expect(shown.busy).toBe(false);
+    expect(shown.waiting).toEqual({});
   });
 
   it("keep an earlier saved reaction when a later one is refused", () => {
@@ -146,12 +146,29 @@ describe("this phone's reactions over the server's", () => {
     expect(shown.reactions).toEqual([{ emoji: "✅", count: 1, mine: true }]);
   });
 
-  it("show a withheld one pending, with its Send, and hold the message's reactions", () => {
+  it("show a withheld one pending, with its Send, and hold its emoji", () => {
     const withheld = reacted("🎉", "added", { withheld: true });
     const shown = withLocalReactions(confirmed, [withheld], "m-1");
     expect(shown.reactions[1]).toEqual({ emoji: "🎉", count: 2, mine: true, pending: true });
     expect(shown.marks.map(({ mark }) => mark.state.kind)).toEqual(["withheld"]);
-    expect(shown.busy).toBe(true);
+    expect(shown.waiting).toEqual({ "🎉": null });
+  });
+
+  it("let a tap cancel only a queued one no request has carried that the server's state undoes, emoji by emoji", () => {
+    const mine = [{ emoji: "👍", count: 1, mine: true }];
+    const removal = reacted("👍", "removed");
+    const added = reacted("🎉", "added");
+    expect(withLocalReactions(mine, [removal, added], "m-1").waiting).toEqual({
+      "👍": removal.operationId,
+      "🎉": added.operationId,
+    });
+    for (const record of [
+      reacted("👍", "added"),
+      reacted("👍", "removed", { attempted: true }),
+      reacted("👍", "removed", { withheld: true }),
+      reacted("👍", "removed", { stage: "sending", attempted: true }),
+    ])
+      expect(withLocalReactions(mine, [record], "m-1").waiting).toEqual({ "👍": null });
   });
 
   it("keep the chip of the account's sole reaction, at none and pending, while its removal isn't settled", () => {
@@ -162,9 +179,12 @@ describe("this phone's reactions over the server's", () => {
       { stage: "sending" as const, attempted: true },
       { stage: "stalled" as const, attempted: true },
     ]) {
-      const shown = withLocalReactions(sole, [reacted("👍", "removed", fields)], "m-1");
+      const removal = reacted("👍", "removed", fields);
+      const shown = withLocalReactions(sole, [removal], "m-1");
       expect(shown.reactions).toEqual([{ emoji: "👍", count: 0, pending: true }]);
-      expect(shown.busy).toBe(true);
+      expect(shown.waiting).toEqual({
+        "👍": Object.keys(fields).length ? null : removal.operationId,
+      });
     }
     // Saved, it goes, as the server will show it.
     expect(withLocalReactions(sole, [reacted("👍", "removed", saved)], "m-1").reactions).toEqual(
@@ -238,7 +258,7 @@ describe("this phone's reactions over the server's", () => {
 
   it("ignore another message's reactions", () => {
     const shown = withLocalReactions(confirmed, [reacted("🎉", "added", {}, "m-2")], "m-1");
-    expect(shown).toEqual({ reactions: confirmed, marks: [], busy: false });
+    expect(shown).toEqual({ reactions: confirmed, marks: [], waiting: {} });
   });
 });
 
@@ -286,7 +306,7 @@ describe("a tap on a reaction", () => {
       body: [],
     };
     const shown = withReactions(message, [], [reacted("👍", "added", { stage: "sending" })]);
-    expect(shown.reactionsBusy).toBe(true);
+    expect(shown.reactionsWaiting).toEqual({ "👍": null });
     expect(nextReaction(shown.reactions, "👍")).toBe("removed");
   });
 });

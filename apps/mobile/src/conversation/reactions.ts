@@ -1,6 +1,6 @@
 import { emojiKey, type OutboxState } from "../server/outbox";
 import type { ChatReaction } from "../server/workspaceReads";
-import { reactionWaits, type OutboxRecord } from "./conversationWrites";
+import { type OutboxRecord, unsettled } from "./conversationWrites";
 import { localMark, localState, type OutboxScope } from "./outboxMessages";
 import type { Message, Reaction, ReactionMark } from "./types";
 
@@ -54,8 +54,11 @@ export interface MessageReactions {
   readonly reactions: readonly Reaction[];
   /** Reactions that need the person: withheld, still sending, refused, missing, or saved but unconfirmed. */
   readonly marks: readonly ReactionMark[];
-  /** A reaction isn't settled, so the message takes no other yet. */
-  readonly busy: boolean;
+  /**
+   * Each emoji whose reaction isn't settled: the record a tap cancels, one no request has carried that leaves the
+   * server's state as the tap asks, or null while the emoji takes no tap.
+   */
+  readonly waiting: Readonly<Record<string, string | null>>;
 }
 
 /**
@@ -72,11 +75,23 @@ export function withLocalReactions(
 ): MessageReactions {
   const latest = new Map<string, { readonly mine: boolean; readonly pending: boolean }>();
   const marks: ReactionMark[] = [];
+  const waiting: Record<string, string | null> = {};
   for (const record of records) {
     if (record.write.operation !== "react" || record.write.args.messageId !== messageId) continue;
     const emoji = emojiKey(record.write.args.emoji);
     const state = localState(record);
     const doubted = state.kind === "saved" && unconfirmed.includes(record.operationId);
+    if (unsettled(record)) {
+      const mine = confirmed.some(
+        (reaction) => emojiKey(reaction.emoji) === emoji && reaction.mine,
+      );
+      const cancels =
+        record.stage === "queued" &&
+        !record.attempted &&
+        !record.withheld &&
+        mine !== (record.write.args.state === "added");
+      waiting[emoji] = cancels ? record.operationId : null;
+    }
     if (
       state.kind === "refused" ||
       state.kind === "missing" ||
@@ -113,11 +128,7 @@ export function withLocalReactions(
     else reactions.push(reaction);
   }
   for (const [emoji, local] of latest) if (!seen.has(emoji)) shown(emoji, 0, local);
-  return {
-    reactions,
-    marks,
-    busy: records.some((record) => reactionWaits(record, messageId)),
-  };
+  return { reactions, marks, waiting };
 }
 
 /** `message` with `confirmed`, the server's reactions to it, and this phone's `records` over them. */
@@ -132,9 +143,13 @@ export function withReactions(
     ...message,
     reactions: shown.reactions,
     ...(shown.marks.length > 0 ? { reactionMarks: shown.marks } : {}),
-    ...(shown.busy ? { reactionsBusy: true } : {}),
+    ...(Object.keys(shown.waiting).length > 0 ? { reactionsWaiting: shown.waiting } : {}),
   };
 }
+
+/** The record a tap on `emoji` cancels, null while the emoji takes no tap, or undefined when none waits. */
+export const reactionWait = (message: Message, emoji: string) =>
+  message.reactionsWaiting?.[emojiKey(emoji)];
 
 /** The state a tap on `emoji` asks for: removed when the account's reaction shows, else added. */
 export function nextReaction(

@@ -12,7 +12,7 @@ import {
 } from "./conversationWrites";
 import { answerWrite, type AnswerPlace } from "./decisionAnswers";
 import { maySend, type OutboxScope } from "./outboxMessages";
-import { nextReaction } from "./reactions";
+import { nextReaction, reactionWait } from "./reactions";
 import type { LocalMark, Message } from "./types";
 
 const never = () => () => undefined;
@@ -150,8 +150,8 @@ export function useLocalActions(writes: ConversationWrites, blocked: boolean): L
 /** Reactions to a conversation's messages, and a failure to keep one, shown under its message. */
 export interface ReactActions {
   /**
-   * Taps `emoji` on a message the server has: it asks for the state the tap should end in, from what shows. A message
-   * whose reaction isn't settled takes none.
+   * Taps `emoji` on a message the server has: it asks for the state the tap should end in, from what shows, or
+   * cancels the emoji's reaction no request has carried. An emoji whose reaction is on its way takes none.
    */
   react(message: Message, emoji: string): void;
   /** By message. */
@@ -167,7 +167,7 @@ export function useReact(
   const react = useCallback(
     (message: Message, emoji: string) => {
       const { threadId } = message;
-      if (scope === null || !threadId || message.local || message.reactionsBusy) return;
+      if (scope === null || !threadId || message.local) return;
       setProblem(message.id, null);
       void writes
         .react(
@@ -175,6 +175,7 @@ export function useReact(
           { messageId: message.id, threadId },
           emoji,
           nextReaction(message.reactions, emoji),
+          reactionWait(message, emoji) ?? null,
         )
         .then((outcome) => {
           if (outcome.kind === "kept") haptics.tick();

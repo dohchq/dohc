@@ -1,6 +1,12 @@
 import type { ClearRequest, FieldChange } from "../../modules/chat-composer";
 import type { ChatWrite } from "../server/chatWrites";
-import { OutboxError, type DiscardTarget, type Outbox, type OutboxState } from "../server/outbox";
+import {
+  emojiKey,
+  OutboxError,
+  type DiscardTarget,
+  type Outbox,
+  type OutboxState,
+} from "../server/outbox";
 import { isWritableJoinedGroup, type GroupChatAccess } from "../server/phoneWrites";
 import type { OutboxScope } from "./outboxMessages";
 
@@ -287,13 +293,18 @@ export const replyParentGone = (failure: SubmitFailure | null, replyTo: object |
   replyTo !== null && failure?.kind === "parent-gone" && failure.replyTo === replyTo;
 
 /**
- * A reaction to `messageId` the outbox hasn't settled: waiting, withheld, sending or still sending. While one is, the
- * message takes no other, so a stalled reaction is never sent again as another, and taps never pile up.
+ * A reaction with `emoji` to `messageId` the outbox hasn't settled: waiting, withheld, sending or still sending. While
+ * one is, the emoji takes no other on that message, so a stalled reaction is never sent again as another, and taps
+ * never pile up.
  */
-export const reactionWaits = (record: OutboxRecord, messageId: string) =>
+export const reactionWaits = (record: OutboxRecord, messageId: string, emoji: string) =>
   record.write.operation === "react" &&
   record.write.args.messageId === messageId &&
-  (record.stage === "queued" || record.stage === "sending" || record.stage === "stalled");
+  emojiKey(record.write.args.emoji) === emojiKey(emoji) &&
+  unsettled(record);
+
+export const unsettled = (record: OutboxRecord) =>
+  record.stage === "queued" || record.stage === "sending" || record.stage === "stalled";
 
 /** What became of a reaction, as a submit, without text to keep. */
 export type ReactOutcome = {
@@ -319,13 +330,15 @@ export interface ConversationWrites {
   submit(workspaceId: string, write: ChatWrite, dependsOn?: string): Promise<SubmitOutcome>;
   /**
    * Adds or removes the account's reaction in `scope`'s workspace, as the state it should end in, never a toggle. One at
-   * a time per message: a second while the first is being kept, or while the account's last isn't settled, does nothing.
+   * a time per message and emoji: while the account's last with that emoji isn't settled, a tap does nothing, unless
+   * it names that record in `cancels`, which deletes it if no request has carried it yet.
    */
   react(
     scope: OutboxScope & { readonly workspaceId: string },
     target: ReactionTarget,
     emoji: string,
     state: "added" | "removed",
+    cancels: string | null,
   ): Promise<ReactOutcome>;
   /** Sends a withheld record as its own operation, with the body it keeps. */
   retry(operationId: string): Promise<RetryOutcome>;
@@ -383,19 +396,33 @@ export function createConversationWrites(options: {
         }
       }),
 
-    react: (scope, target, emoji, state) =>
-      once<ReactOutcome>(`react:${target.messageId}`, async (box) => {
+    react: (scope, target, emoji, state, cancels) =>
+      once<ReactOutcome>(`react:${target.messageId}:${emojiKey(emoji)}`, async (box) => {
         // Only the account's own reactions in this workspace hold it: another account's may name the same message ID.
-        const waits = box
+        const waiting = box
           .state()
-          .records.some(
+          .records.find(
             (record) =>
               record.origin === scope.origin &&
               record.accountId === scope.accountId &&
               record.workspaceId === scope.workspaceId &&
-              reactionWaits(record, target.messageId),
+              reactionWaits(record, target.messageId, emoji),
           );
-        if (waits) return { kind: "blocked" };
+        if (waiting ? waiting.operationId !== cancels : cancels !== null)
+          return { kind: "blocked" };
+        if (waiting) {
+          try {
+            await box.discard(
+              { kind: "record", operationId: waiting.operationId },
+              { unsent: true },
+            );
+            return { kind: isCurrent() ? "kept" : "stale" };
+          } catch (error) {
+            if (!isCurrent()) return { kind: "stale" };
+            const refused = error instanceof OutboxError && error.kind !== "withheld-in-memory";
+            return { kind: refused ? "blocked" : "not-kept" };
+          }
+        }
         try {
           await box.enqueue({
             workspaceId: scope.workspaceId,

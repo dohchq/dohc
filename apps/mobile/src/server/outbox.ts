@@ -212,9 +212,10 @@ export interface Outbox {
    * another account's record or row, or a handle `state()` no longer gives; as `has-dependents` while a
    * waiting reply needs the record; as `withheld-in-memory` when neither the withheld record nor the delete is durable,
    * so a relaunch may send it; and otherwise as the StoreError when the delete didn't commit. A failed discard keeps
-   * the record in `state()`.
+   * the record in `state()`. `unsent` cancels a record no request has carried: it rejects as `invalid` unless the
+   * record is queued, never attempted and not withheld, checked in the queue the send's `attempted` commit runs in.
    */
-  discard(target: DiscardTarget): Promise<void>;
+  discard(target: DiscardTarget, options?: { readonly unsent?: boolean }): Promise<void>;
   /** Deletes a damaged kept.db, which the person was warned holds every message waiting on this phone, then reads. */
   deleteDamaged(): Promise<void>;
   /**
@@ -1100,7 +1101,7 @@ export function createOutbox(options: {
       });
     },
 
-    discard(target) {
+    discard(target, options) {
       const at = epoch;
       return serial(async () => {
         const signIn = session;
@@ -1118,7 +1119,11 @@ export function createOutbox(options: {
         const record = [...records.values()].find(
           (entry) => entry.operationId === target.operationId && ownedBy(entry, signIn),
         );
-        if (!record) throw new OutboxError("invalid");
+        if (
+          !record ||
+          (options?.unsent && (record.attempted || record.withheld || record.stage !== "queued"))
+        )
+          throw new OutboxError("invalid");
         if (waitedFor(record)) throw new OutboxError("has-dependents");
         const { sequence } = record;
         discarding.add(sequence);
