@@ -4366,7 +4366,7 @@ export function ChatsView(props: {
     if (lastRead?.id === readShown && readShown !== shownLane) lastRead.report?.();
   }, [lastRead, readShown, shownLane]);
   retryRead.current = () => {
-    if (shownLane !== null) return false;
+    if (shownLane !== null && lastRead?.ok === false) return false;
     setLastRead(null);
     if (nav.level === "thread") setMessagesLoading(messages.length === 0);
     if (nav.level === "channel") setThreadsLoading(channelThreads.length === 0);
