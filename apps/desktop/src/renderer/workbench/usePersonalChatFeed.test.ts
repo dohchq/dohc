@@ -388,7 +388,6 @@ describe("usePersonalChatFeed keeps the reader's place", () => {
     act(() => void result.current.refreshPersonalFeed());
     act(() => result.current.holdForSession(true));
     expect(result.current.personalFeedOlderLoading).toBe(false);
-    expect(cache.home).toBeNull();
     await act(async () => {
       older.resolve(feed([0]));
       head.resolve(feed([9, 8], "c8"));

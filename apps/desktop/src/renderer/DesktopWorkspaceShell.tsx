@@ -8589,6 +8589,7 @@ function WorkspaceShell(props: {
           clearAccountScopedSidebarCache(sidebarCacheRef.current.cache);
           clearChatViewCache(chatViewCacheRef.current);
         }
+        chatViewCacheRef.current.home = null;
         const epoch = cloudSessionRef.current.epoch;
         setCloudSession((current) => ({
           epoch,

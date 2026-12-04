@@ -65,10 +65,9 @@ export function usePersonalChatFeed({
   const holdForSession = useCallback(
     (on: boolean) => {
       held.current = on;
-      if (viewCache) viewCache.home = null;
       reset(shown.current);
     },
-    [reset, viewCache],
+    [reset],
   );
 
   const read = useCallback(

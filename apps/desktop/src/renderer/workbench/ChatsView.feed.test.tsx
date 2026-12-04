@@ -1474,24 +1474,20 @@ describe("Home keeps the reader's place", () => {
     expect(bridgeMock.listPersonalChatFeed).toHaveBeenCalledTimes(2);
   });
 
-  it("reads and keeps nothing for Home while the account changes, and reads once it settles", async () => {
-    const cache = emptyChatViewCache("workspace-a");
-    const cachedIds = () => cache.home?.items.map((item) => item.message.id);
+  it("reads nothing for Home while the account changes, and reads once it settles", async () => {
     bridgeMock.listPersonalChatFeed
       .mockResolvedValueOnce({ items: [post("First account's post", "message-1", NOW)] })
       .mockResolvedValueOnce({ items: [post("Second account's post", "message-2", NOW)] });
-    renderView(vi.fn(), vi.fn(), { viewCache: cache });
+    renderView();
     await openHome();
     await screen.findByText("First account's post");
     bridgeMock.listChatChannelShares.mockResolvedValue(shareListing({ sessionKey: null }));
 
     act(() => emitCloudSessionChanged("session-b"));
-    cache.home = null;
     act(() => emitWorkspaceActivity());
     await waitFor(() => expect(bridgeMock.listChatChannelShares).toHaveBeenCalledTimes(2));
     expect(bridgeMock.listPersonalChatFeed).toHaveBeenCalledTimes(1);
     expect(screen.getByText("Loading…")).toBeTruthy();
-    expect(cachedIds()).toBeUndefined();
     await userEvent.click(screen.getByTestId("chats-feed-back"));
     await openHome();
     expect(screen.getByText("Loading…")).toBeTruthy();
@@ -1501,7 +1497,22 @@ describe("Home keeps the reader's place", () => {
     act(() => emitCloudSessionChanged("session-b", "ready"));
     await screen.findByText("Second account's post");
     expect(bridgeMock.listPersonalChatFeed).toHaveBeenCalledTimes(2);
-    expect(cachedIds()).toEqual(["message-2"]);
+  });
+
+  it("clears Home at Disconnect and reads it again from its one ready", async () => {
+    bridgeMock.listPersonalChatFeed
+      .mockResolvedValueOnce({ items: [post("Account post", "message-1", NOW)] })
+      .mockResolvedValueOnce({ items: [post("This computer's post", "message-2", NOW)] });
+    renderView();
+    await openHome();
+    await screen.findByText("Account post");
+    bridgeMock.listChatChannelShares.mockResolvedValue(shareListing({ sessionKey: null }));
+
+    act(() => emitCloudSessionChanged(null, "ready"));
+    expect(screen.queryByText("Account post")).toBeNull();
+    expect(await screen.findByText("This computer's post")).toBeTruthy();
+    expect(bridgeMock.listPersonalChatFeed).toHaveBeenCalledTimes(2);
+    expect(screen.queryByText("Loading…")).toBeNull();
   });
 
   it("keeps Home's rows through the same account's sign-in, reads nothing during it, and reads once it settles", async () => {
