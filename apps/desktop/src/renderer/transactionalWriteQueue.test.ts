@@ -1792,6 +1792,23 @@ describe("what quitting would lose", () => {
     expect(queue.attention()).toMatchObject([{ kind: "deletion", name: "Ada" }]);
   });
 
+  it("names each change's record as the page named it, also once the Collection refuses the change", async () => {
+    const rules = host(),
+      { queue } = open(rules);
+    queue.enqueue({ ...edit(row(1, 2), name, "Alicia"), name: '"Alice"' });
+    rules.calls[0]!.answer.reject(refusal("No."));
+    await vi.waitFor(() => expect(queue.attention()).toHaveLength(1));
+    queue.hold(row(2, 1), amount, "x", "Enter a number.", '"Bea"');
+    expect(queue.atRisk().map(({ label }) => label)).toEqual([
+      'Name of "Alice" in People',
+      'Amount of "Bea" in People',
+    ]);
+    expect(queue.attention()).toMatchObject([
+      { kind: "held", name: '"Alice"' },
+      { kind: "held", name: '"Bea"' },
+    ]);
+  });
+
   it("gives a change in a table's queue made again a key of its own", () => {
     const first = open(host());
     const id = first.queue.enqueue(edit(row(1, 2), name, "Alicia"));

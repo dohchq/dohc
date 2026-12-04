@@ -22,6 +22,7 @@ import {
   type TransactionalInvoke,
 } from "./TransactionalCollectionPage";
 import { transactionalDescription } from "./transactionalCollectionModel";
+import { recordLabel } from "./transactionalVisualQueries";
 import { CollectionActionDialog } from "./CollectionActionDialog";
 import { CollectionPermissionsDialog } from "./CollectionPermissionsDialog";
 import { CollectionRecoveryExportDialog } from "./CollectionRecoveryExportDialog";
@@ -1242,6 +1243,10 @@ function ScopedCollection({
             dataset.tables.find((table) => table.tableId === tableId)?.name ?? dataset.name
           }
           recordId={deletion.id}
+          recordLabel={recordLabel(
+            deletion,
+            columns.tables.find((entry) => entry.tableId === tableId)?.fields ?? [],
+          )}
           onCancel={() => {
             deleteResult.current?.(false);
             deleteResult.current = null;

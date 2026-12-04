@@ -3,8 +3,10 @@ import type {
   CollectionSchema,
   FieldDefinition,
 } from "@dohc/workspace-contracts";
+import { cutText } from "@dohc/workspace-contracts/names";
 import type { AppBackendJson } from "@dohc/security-contract/app-backend";
 import {
+  isGeneratedRecordIdField,
   object,
   parsePage,
   type TransactionalField,
@@ -150,11 +152,22 @@ export function tableRecords(
   return { records, rows: new Map(rows.map((row, index) => [records[index]!.id, row])) };
 }
 
-/** What people call a record: its first text field with a value, or its id. */
-export function recordName(row: TransactionalRow, fields: readonly TransactionalField[]): string {
+function recordTitle(row: TransactionalRow, fields: readonly TransactionalField[]) {
   for (const field of fields) {
     const value = row.values[field.fieldId];
-    if (field.type === "text" && typeof value === "string" && value.trim() !== "") return value;
+    if (field.type !== "text" || isGeneratedRecordIdField(field)) continue;
+    if (typeof value === "string" && value.trim() !== "") return value;
   }
-  return `record ${String(row.id)}`;
+  return null;
+}
+
+/** What people call a record: its first text field with a value, or its id. */
+export function recordName(row: TransactionalRow, fields: readonly TransactionalField[]): string {
+  return recordTitle(row, fields) ?? `record ${String(row.id)}`;
+}
+
+/** A record's name in a sentence: its title in quotes, cut to 60 characters, or its id. */
+export function recordLabel(row: TransactionalRow, fields: readonly TransactionalField[]): string {
+  const title = recordTitle(row, fields)?.replace(/\s+/g, " ").trim();
+  return title ? `"${cutText(title, 60)}"` : `record ${String(row.id)}`;
 }

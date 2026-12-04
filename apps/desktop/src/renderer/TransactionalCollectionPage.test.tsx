@@ -3745,7 +3745,7 @@ describe("when the Collection's fields change", () => {
     result.rerender(<TransactionalCollectionPage {...result.props} dataset={without} />);
     await act(async () => first.resolve({ result: receipt(5, 2) }));
     const list = within(await screen.findByRole("group", { name: "Changes dohc did not confirm" }));
-    expect(list.getByText("Amount of record 1")).toBeTruthy();
+    expect(list.getByText('Amount of "Alice"')).toBeTruthy();
     expect(list.getByLabelText<HTMLInputElement>("Amount").value).toBe("9");
     expect(list.getByRole("alert").textContent).toBe(
       "This field was removed, so dohc did not save this value.",
@@ -4735,7 +4735,7 @@ describe("one queue for a table's changes", () => {
     // On the next page no cell shows the change, so the page lists it above the table.
     fireEvent.click(screen.getByRole("button", { name: "Next" }));
     await screen.findByText("Bea");
-    expect(within(strip()!).getByText("dohc could not confirm a change to record 1.")).toBeTruthy();
+    expect(within(strip()!).getByText('dohc could not confirm a change to "Alice".')).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "Previous" }));
     await screen.findByText("Alicia");
     expect(strip()).toBeNull();
@@ -4743,6 +4743,35 @@ describe("one queue for a table's changes", () => {
     fireEvent.click(within(cell("Name")).getByRole("button", { name: "Try again" }));
     await waitFor(() => expect(sent(invoke, edit)).toHaveLength(2));
     expect(sent(invoke, edit)[1]).toEqual(sent(invoke, edit)[0]);
+  });
+
+  it("names an Undo dohc could not confirm by its record, also from another page", async () => {
+    let fail = false;
+    const invoke = vi.fn(
+      async (request: TransactionalInvoke): Promise<{ result: AppBackendJson }> => {
+        if (request.operationId !== read) {
+          if (fail) throw new Error("Lost reply");
+          return { result: receipt() };
+        }
+        const second =
+          request.input !== null && typeof request.input === "object" && "after" in request.input;
+        const bea = { id: 2, version: 4, values: { [name]: "Bea", [amount]: 7, [status]: "New" } };
+        return { result: second ? { rows: [bea], nextCursor: null } : page("Alice", true) };
+      },
+    );
+    setup({ invoke });
+    await screen.findByText("Alice");
+    type("Name", "Alicia");
+    await screen.findByRole("button", { name: "Undo last edit" });
+    fireEvent.click(screen.getByRole("button", { name: "Next" }));
+    await screen.findByText("Bea");
+    fail = true;
+    fireEvent.click(screen.getByRole("button", { name: "Undo last edit" }));
+    await waitFor(() =>
+      expect(
+        within(strip()!).getByText('dohc could not confirm a change to "Alice".'),
+      ).toBeTruthy(),
+    );
   });
 
   it("keeps a confirmed value on its cell, and the next change on its receipt's version, when a read that started earlier returns the older record", async () => {
@@ -4918,7 +4947,7 @@ describe("what a change that did not save leaves for the person", () => {
     openPanel();
     fireEvent.click(recordCommand("Delete record…"));
     const words =
-      "dohc did not delete Alice. The Collection refused this change. Paid records stay.";
+      'dohc did not delete "Alice". The Collection refused this change. Paid records stay.';
     const line = await screen.findByText(words);
     expect(strip()!.contains(line)).toBe(true);
     // It stays after the page closes and opens again, since a deletion leaves no value on a cell.
@@ -4993,7 +5022,7 @@ describe("what a change that did not save leaves for the person", () => {
       entry.fieldIds = entry.fieldIds.filter((fieldId) => fieldId !== amount);
     result.rerender(<TransactionalCollectionPage {...result.props} dataset={without} />);
     const list = within(await screen.findByRole("group", { name: "Changes dohc did not confirm" }));
-    expect(list.getByText("Amount of record 1")).toBeTruthy();
+    expect(list.getByText('Amount of "Alice"')).toBeTruthy();
     expect(list.getByLabelText<HTMLInputElement>("Amount").value).toBe("12");
     expect(list.getByRole("alert").textContent).toBe(NOT_FINISHED);
     expect(list.getByRole("button", { name: "Copy value" })).toBeTruthy();
@@ -5057,7 +5086,7 @@ describe("what a change that did not save leaves for the person", () => {
     type("Name", "Alison");
     expect(mark("Name")).toBe("waiting");
     const list = within(strip()!);
-    expect(list.getByText("dohc could not confirm a change to record 1.")).toBeTruthy();
+    expect(list.getByText('dohc could not confirm a change to "Alice".')).toBeTruthy();
     fail = false;
     fireEvent.click(list.getByRole("button", { name: "Try again" }));
     await waitFor(() => expect(sent(invoke, edit)).toHaveLength(3));
@@ -5137,7 +5166,7 @@ describe("what a change that did not save leaves for the person", () => {
     gone = true;
     await act(async () => first.resolve({ result: null }));
     const list = within(await screen.findByRole("group", { name: "Changes dohc did not confirm" }));
-    expect(list.getByText("Amount of record 1")).toBeTruthy();
+    expect(list.getByText('Amount of "Alice"')).toBeTruthy();
     expect(list.getByLabelText<HTMLInputElement>("Amount").value).toBe("9");
     expect(list.getByRole("alert").textContent).toBe(
       "This record is no longer in the Collection, so dohc did not save this change.",
@@ -5512,7 +5541,7 @@ describe("what a change that did not save leaves for the person", () => {
     openPanel();
     fireEvent.click(recordCommand("Delete record…"));
     const words = await screen.findByText(
-      "The deletion of record 1 is waiting for an earlier change to this record.",
+      'The deletion of "Alice" is waiting for an earlier change to this record.',
     );
     expect(strip()!.contains(words)).toBe(true);
     expect(sent(invoke, remove)).toHaveLength(0);

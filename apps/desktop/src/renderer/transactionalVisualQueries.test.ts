@@ -5,6 +5,7 @@ import {
   calendarRange,
   parseCalendarPage,
   parseGroups,
+  recordLabel,
   recordName,
   tableRecords,
   tableSchema,
@@ -104,4 +105,25 @@ it("names a record by its first text value, or by its id when it has none", () =
     "First",
   );
   expect(recordName({ id: 7, version: 1, values: { n: 5 } }, fields)).toBe("record 7");
+  expect(recordLabel({ id: 7, version: 1, values: { a: " Ada Lovelace " } }, fields)).toBe(
+    '"Ada Lovelace"',
+  );
+  expect(recordLabel({ id: 7, version: 1, values: { a: "x".repeat(70) } }, fields)).toBe(
+    `"${"x".repeat(59)}…"`,
+  );
+  expect(recordLabel({ id: 7, version: 1, values: { n: 5 } }, fields)).toBe("record 7");
+  const generated = {
+    fieldId: "id",
+    name: "ID",
+    type: "text" as const,
+    required: true,
+    unique: true,
+    generated: "record-id" as const,
+  };
+  expect(
+    recordLabel({ id: "01a2", version: 1, values: { id: "01a2", a: "Ada" } }, [
+      generated,
+      ...fields,
+    ]),
+  ).toBe('"Ada"');
 });

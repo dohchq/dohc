@@ -481,8 +481,10 @@ export function DatabaseStudioView(props: {
                   <span className="min-w-0 flex-1">
                     <span className="block truncate text-[13px]">{table.name}</span>
                     <span className="block truncate text-[12px] text-subtle">
-                      {table.rows.length} row
-                      {table.rows.length === 1 ? "" : "s"} · {table.columns.length} column
+                      {table.rows.length}
+                      {table.nextOffset === null ? "" : "+"} row
+                      {table.rows.length === 1 && table.nextOffset === null ? "" : "s"} ·{" "}
+                      {table.columns.length} column
                       {table.columns.length === 1 ? "" : "s"}
                     </span>
                   </span>
@@ -532,6 +534,15 @@ export function DatabaseStudioView(props: {
                 onCommit={(value) => commitEdit(active, value)}
                 onCancel={() => setEditing(null)}
               />
+              {active.nextOffset === null ? null : (
+                <p
+                  data-testid="db-preview-bound"
+                  className="mb-0 mt-2 shrink-0 text-[12px] text-subtle"
+                >
+                  Showing the first {active.rows.length} row
+                  {active.rows.length === 1 ? "" : "s"}.
+                </p>
+              )}
             </>
           ) : (
             <EmptyState picture={EMPTY_ART.table} title="No tables in this database." />
