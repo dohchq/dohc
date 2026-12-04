@@ -324,11 +324,10 @@ pub fn rollback_waits_for_publication_in_tx(
     }
     let mut unsent = tx
         .prepare(
-            "SELECT r.payload_json FROM sync_identity i JOIN replication_log r \
-               ON r.workspace_id=i.workspace_id AND r.origin_id=i.origin_id \
-             WHERE i.workspace_id=?1 AND r.imported=0 AND r.op_kind='moment.append' \
+            "SELECT r.payload_json FROM replication_log r \
+             WHERE r.workspace_id=?1 AND r.imported=0 AND r.op_kind='moment.append' \
                AND r.origin_seq>COALESCE((SELECT pushed_seq FROM sync_relay_push_state p \
-                 WHERE p.workspace_id=i.workspace_id AND p.origin_id=i.origin_id),-1) \
+                 WHERE p.workspace_id=r.workspace_id AND p.origin_id=r.origin_id),-1) \
                AND json_extract(r.payload_json,'$.momentId')=?2",
         )
         .map_err(corrupt)?;

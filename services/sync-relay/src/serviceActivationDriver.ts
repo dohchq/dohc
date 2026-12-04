@@ -173,6 +173,19 @@ export type DepartedSettlement =
 export interface ServiceActivationReplica {
   pull(signal: AbortSignal): Promise<{ hasMore: boolean }>;
   publish(signal?: AbortSignal): Promise<{ pushed: number; hasMore: boolean }>;
+  /** Whether the last pushes held this document's History save over the read budget. Another document's hold never holds it. */
+  historyHeld(objectId: string): boolean;
+}
+/** Why the document's hosted publication is not through after one more publish, or undefined once it is. */
+export async function publicationWait(
+  replica: ServiceActivationReplica,
+  objectId: string,
+  signal?: AbortSignal,
+): Promise<string | undefined> {
+  if ((await replica.publish(signal)).hasMore) return "Hosted publication has more pages.";
+  return replica.historyHeld(objectId)
+    ? "Its History save is held over the read limit."
+    : undefined;
 }
 /** One activation pass's catch-up pull of each workspace, with the relay log head it started at. */
 export type ServiceCatchUp = Map<string, Promise<{ head: number; hasMore: boolean }>>;
@@ -1051,9 +1064,10 @@ export class ServiceActivationDriver {
         return { kind: "pending", reason: "Settlement has not reached the file." };
     }
     // Retained output publishes whether or not this pass settled any.
-    if ((await workspace.replica.publish(signal)).hasMore) {
+    const publishing = await publicationWait(workspace.replica, open.objectId, signal);
+    if (publishing) {
       check();
-      return { kind: "pending", reason: "Hosted publication has more pages." };
+      return { kind: "pending", reason: publishing };
     }
     check();
     const waiting = scope.departureWait();

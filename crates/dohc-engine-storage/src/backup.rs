@@ -145,6 +145,7 @@ const COMPARED_TABLES: &[&str] = &[
     "replication_log",
     "hosted_replicas",
     "hosted_documents",
+    "hosted_document_lines",
     "hosted_withheld_befores",
     "hosted_deferred_ops",
     "hosted_retired_files",

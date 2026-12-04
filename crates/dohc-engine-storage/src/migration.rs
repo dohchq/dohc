@@ -3859,6 +3859,13 @@ pub(crate) const BASELINE_MIGRATIONS: &[Migration] = &[
         id: "v2-owner-stop-answered",
         sql: "UPDATE owner_live_stops SET state='requested',binding_json=json_set(json_remove(binding_json,'$.deferred'),'$.state','requested','$.answered',json('true')) WHERE json_extract(binding_json,'$.deferred') IS NOT NULL;",
         sets_user_version: None,
+    }, // Each note a server hosts publishes its History on its own line, so a
+    // save held on one note never holds up another's.
+    Migration {
+        ordinal: 119,
+        id: "v2-hosted-document-lines",
+        sql: "CREATE TABLE hosted_document_lines (workspace_id TEXT NOT NULL REFERENCES hosted_replicas(workspace_id) ON DELETE CASCADE, object_id TEXT NOT NULL, origin_id TEXT NOT NULL UNIQUE CHECK (origin_id GLOB '*/*'), last_outbound_seq INTEGER NOT NULL DEFAULT -1 CHECK (last_outbound_seq >= -1), PRIMARY KEY (workspace_id, object_id)) STRICT;",
+        sets_user_version: None,
     },
 ];
 
@@ -6136,6 +6143,10 @@ mod tests {
             (
                 "v2-owner-stop-answered",
                 "4a7be6137088706f3dd85cfec2f22fc660212d8e4025896c3a55bb77ed491bb1",
+            ),
+            (
+                "v2-hosted-document-lines",
+                "0109f38c1ab34f4a617183530a03b7377279ebda66b405c369a267b6bb7c0bd4",
             ),
         ];
         assert_eq!(BASELINE_MIGRATIONS.len(), pinned.len());
