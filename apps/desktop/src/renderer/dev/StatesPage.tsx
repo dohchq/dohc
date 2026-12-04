@@ -378,13 +378,18 @@ const FOLDER_READING: PendingStateProps & { stalled: string } = {
   stalled: "dohc is still waiting for this folder's files.",
 };
 
-function FolderRead(props: { files?: readonly string[]; retryTestId: string }) {
+function FolderRead(props: { files?: readonly string[]; worked?: boolean; retryTestId: string }) {
   const [pending, setPending] = useState(false);
   const [retry] = useState(() => () => setPending(true));
   return (
     <EmptyPanel>
       <QueryBody
-        query={{ value: props.files, pending, error: pending ? null : READ_FAILED, retry }}
+        query={{
+          value: props.files,
+          pending,
+          error: pending || props.worked ? null : READ_FAILED,
+          retry,
+        }}
         isEmpty={(files) => files.length === 0}
         empty={<EmptyState title="No files in this folder." />}
         retryTestId={props.retryTestId}
@@ -3639,6 +3644,9 @@ function Pane(props: { theme: "light" | "dark" }) {
             files={["Budget.md", "Receipts", "Trip notes.md"]}
             retryTestId={`states-query-failed-items-${theme}`}
           />
+        </Specimen>
+        <Specimen label="read worked, folder empty">
+          <FolderRead files={[]} worked retryTestId={`states-query-empty-${theme}`} />
         </Specimen>
       </Section>
 

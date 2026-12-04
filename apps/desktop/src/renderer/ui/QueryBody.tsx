@@ -3,7 +3,7 @@ import { RetryRow } from "./controls";
 import { PendingStateAt, type PendingStateProps } from "./PendingState";
 import { usePendingPhase } from "./useShownAfter";
 
-/** A read's body: its pending line, a failure row with Try again, then `empty` or `children`. `empty` shows only when the newest read worked. A failure stands until a read of the same owner works; `query.retry` names the owner, so a new key in `useWorkspaceQuery` brings a new one. */
+/** `query.retry` names the read's owner, as `useWorkspaceQuery`'s does: a failure stands until a read of that owner works, and a new key brings a new owner. */
 export function QueryBody<T>(props: {
   query: { value: T | undefined; pending: boolean; error: unknown; retry: () => unknown };
   isEmpty: (value: T) => boolean;
@@ -24,6 +24,7 @@ export function QueryBody<T>(props: {
   const bare = value === undefined || (failed && props.isEmpty(value));
   const showLine = pending && (bare || failed);
   const phase = usePendingPhase(showLine, attempt);
+  const lineIn = usePendingPhase(showLine) !== "quiet";
   return (
     <>
       {failed ? (
@@ -37,9 +38,11 @@ export function QueryBody<T>(props: {
           {props.retryWords}
         </RetryRow>
       ) : null}
-      {showLine && (bare || phase !== "quiet") ? (
+      {showLine && (bare || lineIn) ? (
         <PendingStateAt
-          {...(bare ? props.pending : { ...props.pending, layout: "list", className: "px-2 py-1" })}
+          {...(bare
+            ? props.pending
+            : { ...props.pending, layout: "list", className: "px-2 py-1 [animation-delay:0ms]!" })}
           phase={phase === "quiet" ? "shown" : phase}
         />
       ) : null}

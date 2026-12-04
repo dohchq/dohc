@@ -98,6 +98,7 @@ describe("QueryBody", () => {
   it("waits on the first read, then shows empty only after a read worked", async () => {
     open();
     expect(status()?.textContent).toBe("Loading files…");
+    expect(status()?.className).not.toContain("animation-delay");
     expect(empty()).toBeNull();
     await answer([]);
     expect(empty()).not.toBeNull();
@@ -175,8 +176,23 @@ describe("QueryBody", () => {
     await act(async () => fireEvent.click(tryAgain()));
     pass(REVEAL_MS);
     expect(status()?.className).toContain("px-2 py-1");
+    expect(status()?.className).toContain("[animation-delay:0ms]!");
     expect(status()?.className).not.toContain("flex-1");
     expect(rowMounts).toBe(1);
+  });
+
+  it("over items, keeps a line that has shown through another press", async () => {
+    open();
+    await answer(["Budget.md"]);
+    await readAgain();
+    await fail();
+    await act(async () => fireEvent.click(tryAgain()));
+    pass(STALL_MS);
+    const line = status();
+    expect(line?.textContent).toBe("Loading files…Still reading.");
+    await act(async () => fireEvent.click(tryAgain()));
+    expect(status()).toBe(line);
+    expect(status()?.textContent).toBe("Loading files…");
   });
 
   it("starts the steps over when Try again is pressed at the stall", async () => {

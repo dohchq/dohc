@@ -24,7 +24,7 @@ const STEPS = [REVEAL_MS, SLOW_MS, STALL_MS];
 const PHASES = ["quiet", "shown", "slow", "stalled"] as const;
 export type PendingPhase = (typeof PHASES)[number];
 
-/** The waiting ladder: `quiet`, then `shown` at REVEAL_MS, `slow` at SLOW_MS and `stalled` at STALL_MS, counted from when `active` turned true or `restart` last changed. */
+/** Counted from when `active` turned true or `restart` last changed. */
 export function usePendingPhase(active: boolean, restart = 0): PendingPhase {
   const [step, setStep] = useState({ run: restart, passed: 0 });
   useEffect(() => {
