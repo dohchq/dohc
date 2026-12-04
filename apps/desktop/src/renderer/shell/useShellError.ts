@@ -817,24 +817,30 @@ export function useShellError(
   const reportCollectionsWaiting = useCallback(
     (
       notice: { title: string; message: string; toast: boolean; failed: boolean },
-      retry: () => void,
-      openSyncSettings: () => void,
-    ) =>
+      retry: () => void | false,
+      action: NonNullable<ShellError["action"]>,
+    ) => {
+      if (notice.failed) clearIdentity("collections-waiting-retry");
       push(
         {
           ...(notice.failed ? {} : { tone: "warning" as const }),
           title: notice.title,
           message: notice.message,
           retry,
-          action: { label: "Sync settings", run: openSyncSettings },
+          ...(action.busy === undefined ? {} : { retryBusy: true }),
+          action,
           target: { to: "sync-settings" },
           kind: "collections-waiting",
         },
-        notice.toast ? false : "keep",
-      ),
-    [push],
+        notice.toast ? false : "quiet",
+      );
+    },
+    [clearIdentity, push],
   );
-  const clearCollectionsWaiting = useCallback(() => clearKind("collections-waiting"), [clearKind]);
+  const clearCollectionsWaiting = useCallback(() => {
+    clearKind("collections-waiting");
+    clearIdentity("collections-waiting-retry");
+  }, [clearKind, clearIdentity]);
   const showSyncRefusals = useCallback(
     (
       notices: readonly import("../../ipc/bridgeContract").NoticeRow[],

@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { expect, test, type BrowserContext, type Page } from "@playwright/test";
 import type { DohcDesktopBridge } from "../src/ipc/bridgeContract";
 import { activityPin, settingsNavPin } from "../src/testPins";
+import { buildSyncCode } from "../src/workspaces/syncCode";
 import { launchDesktopApp, type LaunchedDesktopApp } from "./helpers/desktopApp";
 import { ownerEnrollment } from "./helpers/engineDb";
 import { readHistoryMoments } from "./helpers/history";
@@ -143,7 +144,7 @@ test("@live-note-conflict-resume a live-shared note whose version conflict is re
     await syncSwitch.click();
     await expect(syncSwitch).toHaveAttribute("aria-checked", "true");
     await expect(page.getByTestId("cloud-sync-code")).toBeVisible();
-    const syncCode = (await page.getByTestId("cloud-sync-code").textContent())!.trim();
+    const syncCode = buildSyncCode({ workspaceId, relayUrl: origin });
     await page.keyboard.press("Escape");
     await waitForWorkspaceFile(page, workspaceId, PATH);
     await revealExplorerPath(page, PATH);

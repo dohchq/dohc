@@ -1,16 +1,20 @@
 import { useCallback, useEffect, useRef } from "react";
 import type { SyncStatusResult } from "../../ipc/bridgeContract";
+import { bridge } from "../bridge";
+import type { useShellError } from "./useShellError";
 
 type Waiting = NonNullable<SyncStatusResult["collectionsWaitingForSync"]>;
 
 // `failed` when the reopen after a pause failed, rather than a wait.
 type CollectionsWaitingNotice = { title: string; message: string; toast: boolean; failed: boolean };
+type NoticeAction = { label: string; run: () => void; busy?: number; stays?: true };
 
 export const COLLECTIONS_WAITING_TITLE = "Collection updates are waiting";
+export const SYNC_PAUSED = "Paused sync for this workspace.";
 
 export function collectionsWaitingMessage(waiting: Waiting): string {
   return waiting === "sync"
-    ? "Collection updates will continue once sync finishes. To work offline, pause sync in Settings."
+    ? "Collection updates will continue once sync finishes. To work offline now, pause sync."
     : "dohc paused sync but could not reopen this workspace. Updates will continue once it reopens.";
 }
 
@@ -37,10 +41,12 @@ export function useCollectionsWaitingNotice(input: {
   openSyncSettings: () => void;
   report: (
     notice: CollectionsWaitingNotice,
-    retry: () => void,
-    openSyncSettings: () => void,
+    retry: () => void | false,
+    action: NoticeAction,
   ) => void;
   reportRetryFailure: (message: string, error: unknown, retry: () => void) => void;
+  reportPaused: ReturnType<typeof useShellError>["showSuccessNotice"];
+  onPaused: () => void;
   clear: () => void;
 }): { noteDismissed: () => void } {
   const {
@@ -50,6 +56,8 @@ export function useCollectionsWaitingNotice(input: {
     openSyncSettings,
     report,
     reportRetryFailure,
+    reportPaused,
+    onPaused,
     clear,
   } = input;
   const workspaceRef = useRef(workspaceId);
@@ -67,10 +75,12 @@ export function useCollectionsWaitingNotice(input: {
   // The workspace and state this mount last filed, so a repeated status does
   // not file it twice.
   const filedRef = useRef<string | null>(null);
-  const retryRef = useRef<() => void>(() => undefined);
+  const retryRef = useRef<() => void | false>(() => undefined);
+  const pauseRef = useRef<() => void>(() => undefined);
+  const pausingRef = useRef(false);
 
   const file = useCallback(
-    (forWorkspace: string, state: Waiting, toast: boolean) => {
+    (forWorkspace: string, state: Waiting, toast: boolean, pausing = false) => {
       filedRef.current = `${forWorkspace}\0${state}`;
       report(
         {
@@ -80,28 +90,72 @@ export function useCollectionsWaitingNotice(input: {
           failed: state === "reopen",
         },
         () => retryRef.current(),
-        openSyncSettings,
+        state === "sync"
+          ? pausing
+            ? { label: "Pausing…", run: () => undefined, busy: 0, stays: true }
+            : { label: "Pause sync", run: () => pauseRef.current(), stays: true }
+          : { label: "Sync settings", run: openSyncSettings },
       );
     },
     [openSyncSettings, report],
   );
 
+  const settle = useCallback(
+    (askedFor: string, next: Waiting | undefined) => {
+      if (!next) {
+        shownWaits.delete(askedFor);
+        filedRef.current = null;
+        clear();
+        return;
+      }
+      // The person asked and the updates still wait: say so again.
+      shownWaits.set(askedFor, { waiting: next, dismissed: false });
+      file(askedFor, next, true);
+    },
+    [clear, file],
+  );
+
+  const pause = useCallback(() => {
+    if (pausingRef.current) return;
+    pausingRef.current = true;
+    const askedFor = workspaceRef.current;
+    const unbusy = () => filedRef.current === `${askedFor}\0sync` && file(askedFor, "sync", false);
+    file(askedFor, "sync", false, true);
+    void bridge()
+      .cloudStopSync()
+      .then(
+        (result) => {
+          pausingRef.current = false;
+          if (!mountedRef.current || workspaceRef.current !== askedFor) return;
+          if (result.workspaceId !== askedFor) return void unbusy();
+          onPaused();
+          const next = result.status.collectionsWaitingForSync;
+          if (next !== "reopen" || filedRef.current !== `${askedFor}\0reopen`)
+            settle(askedFor, next);
+          if (next) return;
+          const settings = { label: "Sync settings", run: openSyncSettings };
+          reportPaused(SYNC_PAUSED, undefined, undefined, settings, { to: "sync-settings" });
+        },
+        (error: unknown) => {
+          pausingRef.current = false;
+          if (!mountedRef.current || workspaceRef.current !== askedFor) return;
+          unbusy();
+          reportRetryFailure("dohc could not pause sync for this workspace.", error, () =>
+            pauseRef.current(),
+          );
+        },
+      );
+  }, [file, onPaused, openSyncSettings, reportPaused, reportRetryFailure, settle]);
+  pauseRef.current = pause;
+
   const retry = useCallback(() => {
+    if (pausingRef.current) return false;
     const askedFor = workspaceRef.current;
     const reopen = waitingRef.current === "reopen";
     void retryCloudSync(askedFor, "person").then(
       (status) => {
         if (!mountedRef.current || workspaceRef.current !== askedFor) return;
-        const next = status.collectionsWaitingForSync;
-        if (!next) {
-          shownWaits.delete(askedFor);
-          filedRef.current = null;
-          clear();
-          return;
-        }
-        // The person asked and the updates still wait: say so again.
-        shownWaits.set(askedFor, { waiting: next, dismissed: false });
-        file(askedFor, next, true);
+        settle(askedFor, status.collectionsWaitingForSync);
       },
       (error: unknown) => {
         if (!mountedRef.current || workspaceRef.current !== askedFor) return;
@@ -114,7 +168,7 @@ export function useCollectionsWaitingNotice(input: {
         );
       },
     );
-  }, [clear, file, reportRetryFailure, retryCloudSync]);
+  }, [reportRetryFailure, retryCloudSync, settle]);
   retryRef.current = retry;
 
   useEffect(() => {

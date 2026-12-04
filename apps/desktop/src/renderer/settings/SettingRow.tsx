@@ -3,11 +3,12 @@ import {
   useId,
   useRef,
   useState,
+  useSyncExternalStore,
   type KeyboardEvent,
   type ReactNode,
   type Ref,
 } from "react";
-import { Check, LoaderCircle, Minus, Plus, RotateCcw } from "lucide-react";
+import { Check, Circle, LoaderCircle, Minus, Plus, RotateCcw } from "lucide-react";
 import {
   AGENT_HUES,
   IDENTITY_HUES,
@@ -17,6 +18,7 @@ import {
 import { identityHues, palette } from "../tokens";
 import { useColorScheme } from "../useColorScheme";
 import { useRadioGroup } from "../ui/SegmentedControl";
+import { ownPresentation, subscribePresentation } from "../workbench/actorPresentation";
 
 export function SettingRow(props: {
   title: string;
@@ -455,7 +457,9 @@ export function HueControl(
 ) {
   const optionRefs = useRef<Array<HTMLButtonElement | null>>([]);
   const hues: readonly AgentHue[] = props.shape === "agent" ? AGENT_HUES : IDENTITY_HUES;
-  const currentIndex = props.value === null ? 0 : Math.max(0, hues.indexOf(props.value));
+  const ownHue = useSyncExternalStore(subscribePresentation, () => ownPresentation.hue);
+  const picked = props.shape === "person" && props.value === null ? ownHue : null;
+  const currentIndex = Math.max(0, hues.indexOf(props.value ?? picked ?? hues[0]!));
   const choose = (hue: AgentHue) => {
     if (props.shape === "agent") props.onChange(hue);
     else if (hue !== "olive") props.onChange(hue);
@@ -494,7 +498,8 @@ export function HueControl(
             type="button"
             role="radio"
             aria-label={name}
-            title={name}
+            aria-description={picked === hue ? "Picked by dohc" : undefined}
+            title={picked === hue ? `${name}, picked by dohc` : name}
             aria-checked={props.value === hue}
             tabIndex={index === currentIndex ? 0 : -1}
             onClick={() => choose(hue)}
@@ -502,7 +507,11 @@ export function HueControl(
               props.shape === "person" ? "rounded-full" : "rounded-md"
             } ${HUE_FILLS[hue]}`}
           >
-            {props.value === hue ? <Check size={12} strokeWidth={2.5} aria-hidden /> : null}
+            {props.value === hue ? (
+              <Check size={12} strokeWidth={2.5} aria-hidden />
+            ) : picked === hue ? (
+              <Circle size={12} strokeWidth={2.5} aria-hidden />
+            ) : null}
           </button>
         );
       })}

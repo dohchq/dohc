@@ -1403,7 +1403,13 @@ function WorkspaceShell(props: {
   // palette, and the menus.
   const desktopUpdate = useDesktopUpdate(reportShellFailure);
   const clearUpdateFailure = useCallback(() => clearKind("update"), [clearKind]);
-  useUpdateFailureNotices(desktopUpdate, workspaceId, reportShellFailure, clearUpdateFailure);
+  useUpdateFailureNotices(
+    desktopUpdate,
+    workspaceId,
+    reportShellFailure,
+    clearUpdateFailure,
+    showSuccessNotice,
+  );
   const runDesktopUpdate = desktopUpdate.run;
   // The row or lane Settings search opened the Sharing view on.
   const [sharingFocus, setSharingFocus] = useState<SharingFocus | null>(null);
@@ -9066,6 +9072,8 @@ function WorkspaceShell(props: {
     openSyncSettings,
     report: reportCollectionsWaiting,
     reportRetryFailure: reportCollectionsWaitingRetryFailure,
+    reportPaused: showSuccessNotice,
+    onPaused: refreshCloudStatus,
     clear: clearCollectionsWaiting,
   });
   const filedObservationFailure = useRef<SyncStatusResult["fileObservationFailure"]>(undefined);

@@ -1,5 +1,5 @@
-import { Download, RefreshCw, type LucideIcon } from "lucide-react";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { Download, LoaderCircle, RefreshCw, type LucideIcon } from "lucide-react";
+import { useCallback, useEffect, useEffectEvent, useRef, useState } from "react";
 import type { UpdateStateEvent } from "../ipc/bridgeContract";
 import { readError } from "../ipc/errorWords";
 import { bridge } from "./bridge";
@@ -141,6 +141,8 @@ export interface DesktopUpdate {
   state: UpdateStateEvent | null;
   step: UpdateStep | null;
   run: (action: UpdateAction) => Promise<void>;
+  checking: boolean;
+  answer: UpdateStateEvent | null;
 }
 
 /** The updater's state and the step a person can take next. A failure main
@@ -159,15 +161,23 @@ export function useDesktopUpdate(report: ReportShellFailure | null): DesktopUpda
   // So does a person going back, in any window, on a restart a late draft
   // stopped.
   useEffect(() => onRestartStopped(() => setPending(null)), []);
+  const [checking, setChecking] = useState(false);
+  const [answer, setAnswer] = useState<UpdateStateEvent | null>(null);
+  if (checking && pending !== "check" && updateState && updateState.status !== "checking") {
+    setChecking(false);
+    setAnswer({ ...updateState });
+  }
 
   const run = useCallback(
     async function run(action: UpdateAction): Promise<void> {
-      const failed = (cause: unknown) =>
+      const failed = (cause: unknown) => {
+        setChecking(false);
         reportRef.current?.({
           message: `${updateFailureTitle(action)}.`,
           cause,
           retry: () => void run(action),
         });
+      };
       if (action === "download") {
         try {
           acceptUpdateResult((await bridge().downloadUpdate({})).state);
@@ -177,6 +187,7 @@ export function useDesktopUpdate(report: ReportShellFailure | null): DesktopUpda
         return;
       }
       setPending(action);
+      if (action === "check") setChecking(true);
       let restarting = false;
       try {
         if (action === "check") {
@@ -202,7 +213,7 @@ export function useDesktopUpdate(report: ReportShellFailure | null): DesktopUpda
     [acceptUpdateResult],
   );
 
-  return { state: updateState, step: updateStep(updateState, pending), run };
+  return { state: updateState, step: updateStep(updateState, pending), run, checking, answer };
 }
 
 type ReportUpdateFailure = (failure: {
@@ -228,15 +239,35 @@ export function useUpdateFailureNotices(
   scope: string,
   report: ReportUpdateFailure,
   clear: () => void,
+  success?: (message: string) => void,
 ): void {
   const shown = useRef<string | null>(null);
-  const { state, run } = update;
+  const { state, run, answer } = update;
+  const answered = useEffectEvent((answer: UpdateStateEvent) => {
+    if (answer.status === "up-to-date") {
+      const dohc = answer.currentVersion ? `dohc ${answer.currentVersion}` : "dohc";
+      success?.(`${dohc} is the latest version.`);
+    } else if (answer.status === "offline") {
+      shown.current = `${scope}:offline`;
+      report({
+        kind: "update",
+        title: updateFailureTitle("check"),
+        message: answer.message,
+        details: [],
+        retry: () => void run("check"),
+      });
+    }
+  });
+  useEffect(() => {
+    if (answer) answered(answer);
+  }, [answer]);
   useEffect(() => {
     if (!state) return;
     const failure = state.failure;
     if (!failure) {
       // A check that runs again may fail as before; its row waits.
-      if (state.status === "checking" || shown.current === null) return;
+      if (state.status === "checking" || state.status === "offline" || shown.current === null)
+        return;
       shown.current = null;
       clear();
       return;
@@ -256,7 +287,11 @@ export function useUpdateFailureNotices(
       ...(state.installCommand ? { command: state.installCommand } : {}),
       // dohc does not know why an update it opened without did not install.
       details: failure.notInstalled ? [] : [["Cause", state.message]],
-      retry: () => void run(failure.step),
+      retry: () => {
+        shown.current = null;
+        toastedFailures.delete(failure.id);
+        void run(failure.step);
+      },
     });
   }, [state, scope, report, clear, run]);
 }
@@ -266,7 +301,22 @@ export function useUpdateFailureNotices(
  * its icon, and its words become its name. */
 export function TitlebarUpdateButton(props: { update: DesktopUpdate }) {
   const step = props.update.step;
-  if (!step?.Icon) return null;
+  if (!step?.Icon) {
+    return props.update.checking ? (
+      <span
+        role="status"
+        title="Checking for updates"
+        data-testid="titlebar-update-checking"
+        className="dohc-reveal-if-slow inline-flex h-7 shrink-0 items-center gap-1.5 whitespace-nowrap px-2 text-[12px] text-muted"
+      >
+        <LoaderCircle size={12} aria-hidden className="shrink-0 motion-safe:animate-spin" />
+        <span aria-hidden className="hidden @min-[9.75rem]:inline">
+          Checking…
+        </span>
+        <span className="sr-only">Checking for updates</span>
+      </span>
+    ) : null;
+  }
   const { action, Icon } = step;
   return (
     <button

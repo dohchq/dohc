@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState, type FocusEvent } from "react";
+import { useEffect, useId, useMemo, useRef, useState, type FocusEvent } from "react";
 import { Plug, TriangleAlert } from "lucide-react";
 import { AgentGlyph } from "../ui/KindGlyph";
 import { isConnectedAgentId, shownAgentName } from "@dohc/workspace-contracts/actor-presentation";
@@ -21,7 +21,7 @@ import { ipcErrorMessage } from "../ipcError";
 import type { ConnectionErrorReport } from "../shell/connectionNotices";
 import { formatChatTime } from "../time";
 import { PrimaryButton, SecondaryButton } from "../ui/controls";
-import { CopyField, type CopySecret } from "../ui/CopyButton";
+import { CopyButton, type CopySecret } from "../ui/CopyButton";
 import { PendingState } from "../ui/PendingState";
 import { useRequestSequence } from "../useRequestSequence";
 import { CloudAccountRow } from "./CloudAccountRow";
@@ -33,6 +33,7 @@ const SYNC_CODE_SECRET: CopySecret = {
   again: "Copy it again from Settings.",
 };
 const PASSPHRASE_TOO_SHORT = `Enter at least ${MIN_SECRET_PASSPHRASE_LENGTH} characters to protect synced secrets.`;
+const PASSPHRASE_EMPTY = "Enter the protected-file passphrase.";
 export const REPLACES_PASSPHRASE =
   "A new passphrase replaces any earlier one, and the earlier one stops working.";
 // What turning sync off leaves alone. Groups and received shares sync on
@@ -438,17 +439,14 @@ export function CloudSyncSettings(props: {
           </SettingRow>
           {syncCode ? (
             <SettingRow title="Workspace code" testId="cloud-sync-code-block">
-              <div className="w-56">
-                <CopyField
-                  copyTestId="cloud-copy-sync-code"
-                  getText={() => syncCode}
-                  sensitive={SYNC_CODE_SECRET}
-                >
-                  <code data-testid="cloud-sync-code" title={syncCode}>
-                    {syncCode}
-                  </code>
-                </CopyField>
-              </div>
+              <CopyButton
+                key={syncCode}
+                getText={() => syncCode}
+                label="Copy code"
+                size="button"
+                sensitive={SYNC_CODE_SECRET}
+                testId="cloud-sync-code"
+              />
             </SettingRow>
           ) : null}
           {passphrasePurpose !== null || secretState !== "none" ? (
@@ -507,10 +505,8 @@ function SyncPausedLine(props: {
       "you"
     ) : null;
   return (
-    <span data-testid="cloud-sync-paused">
-      Paused{by ? <> by {by}</> : null}
-      {" · "}
-      <time dateTime={time.iso}>{time.label}</time>
+    <span data-testid="cloud-sync-paused" className="inline-flex flex-wrap gap-x-2">
+      <span>Paused{by ? <> by {by}</> : null}</span> <time dateTime={time.iso}>{time.label}</time>
     </span>
   );
 }
@@ -533,6 +529,13 @@ export function ProtectedFilesRow(props: {
   // A passphrase left in the field, rather than taken to its button, says how
   // to use it. Every other Settings field saves on leave; this one doesn't.
   const [left, setLeft] = useState(false);
+  const [refused, setRefused] = useState<PassphrasePurpose | null>(null);
+  if (refused !== null && refused !== props.purpose) setRefused(null);
+  const input = useRef<HTMLInputElement>(null);
+  const errorId = useId();
+  const error =
+    (refused === null ? null : refused === "protect" ? PASSPHRASE_TOO_SHORT : PASSPHRASE_EMPTY) ??
+    props.error;
   const hint =
     !left || !props.passphrase
       ? null
@@ -544,9 +547,9 @@ export function ProtectedFilesRow(props: {
       title="Protected files"
       testId="settings-row-protected-files"
       description={
-        props.error ? (
-          <span data-testid="cloud-sync-error" role="alert" className="text-danger">
-            {props.error}
+        error ? (
+          <span id={errorId} data-testid="cloud-sync-error" role="alert" className="text-danger">
+            {error}
           </span>
         ) : hint ? (
           <span data-testid="cloud-sync-hint" role="alert" className="text-warning">
@@ -562,7 +565,11 @@ export function ProtectedFilesRow(props: {
           className="flex items-center gap-2"
           onSubmit={(event) => {
             event.preventDefault();
-            if (!props.busy && !tooShort) props.onSubmit();
+            if (props.busy) return;
+            if (tooShort) {
+              setRefused(props.purpose);
+              input.current?.focus();
+            } else props.onSubmit();
           }}
           // Moving between the passphrase and its button isn't leaving.
           onBlur={(event) => {
@@ -571,16 +578,19 @@ export function ProtectedFilesRow(props: {
           }}
         >
           <input
+            ref={input}
             type="password"
             spellCheck={false}
             aria-label="Passphrase"
-            aria-invalid={props.error !== null}
+            aria-invalid={error !== null}
+            aria-describedby={error ? errorId : undefined}
             // A passphrase typed and not yet used is lost if Settings closes.
             data-unsaved={props.passphrase ? true : undefined}
             data-testid="cloud-sync-passphrase"
             value={props.passphrase}
             onChange={(event) => {
               setLeft(false);
+              setRefused(null);
               props.onPassphrase(event.currentTarget.value);
             }}
             className="h-8 w-40 rounded-md border border-line bg-bg px-2 text-[13px] text-ink focus:border-ink"
@@ -588,7 +598,7 @@ export function ProtectedFilesRow(props: {
           <PrimaryButton
             type="submit"
             data-testid="cloud-sync-passphrase-submit"
-            disabled={props.busy || tooShort}
+            disabled={props.busy}
           >
             {props.purpose === "protect"
               ? props.busy

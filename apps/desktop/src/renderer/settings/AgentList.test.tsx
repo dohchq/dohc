@@ -1376,6 +1376,17 @@ it("holds a skeleton row where personal agents will appear until the first roste
   expect(screen.queryByTestId("personal-agents-loading")).toBeNull();
 });
 
+it("puts Add agent in the empty state when there are no agents", async () => {
+  bridgeMock.readPersonalAgents.mockResolvedValueOnce({ accounts: [] });
+  renderList({ settings: { ...SETTINGS, agents: {} } });
+  const empty = await screen.findByTestId("agents-empty");
+  expect(screen.getAllByRole("button", { name: "Add agent" })).toEqual([
+    within(empty).getByRole("button", { name: "Add agent" }),
+  ]);
+  await userEvent.click(within(empty).getByRole("button", { name: "Add agent" }));
+  expect(screen.getByTestId("agent-add-sheet")).toBeTruthy();
+});
+
 it("holds a skeleton row in place of the list while an account's first roster is unread", async () => {
   bridgeMock.readPersonalAgents.mockResolvedValueOnce({
     accounts: [{ ...account(), roster: null, failure: null }],
@@ -1386,6 +1397,7 @@ it("holds a skeleton row in place of the list while an account's first roster is
   );
   expect(screen.queryByTestId("agents-empty")).toBeNull();
   expect(screen.queryByTestId("personal-agents-retry")).toBeNull();
+  expect(screen.getAllByRole("button", { name: "Add agent" })).toHaveLength(1);
 });
 
 it("says in the list that the account's agents couldn't be listed, with the cause in a toast", async () => {

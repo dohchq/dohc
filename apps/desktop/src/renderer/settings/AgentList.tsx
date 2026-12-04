@@ -1311,6 +1311,18 @@ export function AgentList(props: {
     );
   }
 
+  const none = rows.length === 0 && entries.length === 0;
+  const addAgent = (
+    <SecondaryButton
+      data-testid="agent-add"
+      disabled={adding}
+      onClick={() => setSheetOpen(true)}
+      className="inline-flex shrink-0 items-center gap-1.5"
+    >
+      <Plus size={14} aria-hidden />
+      Add agent
+    </SecondaryButton>
+  );
   return (
     <section data-testid="agent-list" aria-labelledby="agents-title">
       {/* The title sits where every Settings page title sits. */}
@@ -1335,15 +1347,7 @@ export function AgentList(props: {
             {paused ? <Play size={15} aria-hidden /> : <Pause size={15} aria-hidden />}
           </IconButton>
         ) : null}
-        <SecondaryButton
-          data-testid="agent-add"
-          disabled={adding}
-          onClick={() => setSheetOpen(true)}
-          className="inline-flex shrink-0 items-center gap-1.5"
-        >
-          <Plus size={14} aria-hidden />
-          Add agent
-        </SecondaryButton>
+        {none && personalKnown ? null : addAgent}
       </div>
       <div ref={card}>
         {restrictedBand}
@@ -1356,10 +1360,12 @@ export function AgentList(props: {
             Paused until you resume or quit dohc.
           </p>
         ) : null}
-        {rows.length === 0 && entries.length === 0 ? (
+        {none ? (
           personalKnown ? (
             <div className="py-12">
-              <EmptyState data-testid="agents-empty" icon={AgentGlyph} title="No agents yet." />
+              <EmptyState data-testid="agents-empty" icon={AgentGlyph} title="No agents yet.">
+                {addAgent}
+              </EmptyState>
             </div>
           ) : (
             personalLoading
