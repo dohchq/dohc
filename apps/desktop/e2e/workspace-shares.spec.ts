@@ -208,7 +208,7 @@ test("grant side: share a file by email from the explorer, copy the code, and en
     await page.getByTestId("explorer-menu-item-share").click();
     const dialog = page.getByTestId("share-dialog");
     await expect(dialog).toBeVisible();
-    await expect(dialog.getByTitle("docs/plan.md")).toHaveText("plan.md");
+    await expect(dialog.getByTitle("docs/plan.md")).toHaveText("plan");
 
     await dialog.getByTestId("share-email").fill(RECIPIENT_EMAIL);
     await dialog.getByTestId("share-create").click();
