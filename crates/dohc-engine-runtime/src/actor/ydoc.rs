@@ -2259,23 +2259,44 @@ fn rebuild_synced_format_one(
     doc_cache: &mut WriterDocCache,
     key: &DocKey,
     now_ms: i64,
-) -> Result<(), RuntimeError> {
+) -> Result<(Option<String>, Vec<String>), RuntimeError> {
     use dohc_engine_sync::FormatTwoConversion::{DoesNotFit, NotNow};
     doc_cache.remove(key);
     match store.write_with(&NoFaults, |tx| {
         dohc_engine_sync::convert_note_to_format_two_in_tx(tx, key, now_ms)
     })? {
         TxnOutcome::Crashed { .. } => Err(RuntimeError::OperationCrashed),
-        TxnOutcome::Committed(NotNow(_)) => Err(RuntimeError::Sync(
+        TxnOutcome::Committed((NotNow(_), ..)) => Err(RuntimeError::Sync(
             dohc_engine_sync::SyncError::RetryableState {
                 reason: "ydoc-note-format-one-waiting",
             },
         )),
-        TxnOutcome::Committed(DoesNotFit(_)) => Err(RuntimeError::Collab(
+        TxnOutcome::Committed((DoesNotFit(_), ..)) => Err(RuntimeError::Collab(
             dohc_engine_collab::CollabError::MarkdownNotRepresentable,
         )),
-        TxnOutcome::Committed(_) => Ok(()),
+        TxnOutcome::Committed((_, kept)) => {
+            let jobs = store.read_with(|conn| {
+                pending_jobs_at(conn, &key.workspace_id, kept.as_deref())
+                    .map_err(StorageError::persist_public)
+            })?;
+            Ok((kept, jobs))
+        }
     }
+}
+
+fn pending_jobs_at(
+    conn: &rusqlite::Connection,
+    workspace_id: &str,
+    path: Option<&str>,
+) -> rusqlite::Result<Vec<String>> {
+    let Some(path) = path else {
+        return Ok(Vec::new());
+    };
+    conn.prepare(
+        "SELECT job_id FROM materialization_jobs          WHERE workspace_id=?1 AND target_path=?2 AND status='pending'",
+    )?
+    .query_map(params![workspace_id, path], |row| row.get(0))?
+    .collect()
 }
 
 fn local_format_one(
@@ -2406,6 +2427,7 @@ pub(super) fn ydoc_open_state_on_store(
     // while the first session still holds the lease would delete the live
     // session's unmaterialized CRDT state out from under it.
     let mut kept_edits_path = None;
+    let mut kept_edits_jobs = Vec::new();
     if drain_deferred
         && expected_key_matches
         && (retired_artifact(store, &key, head.is_none())?
@@ -2434,6 +2456,8 @@ pub(super) fn ydoc_open_state_on_store(
                 .map_err(StorageError::persist_public)?,
                 None => None,
             };
+            let kept_jobs = pending_jobs_at(tx, &key.workspace_id, kept.as_deref())
+                .map_err(StorageError::persist_public)?;
             dohc_engine_collab::author_coverage::reset_in(tx, &key, false)
                 .map_err(StorageError::persist_public)?;
             tx.execute(
@@ -2451,11 +2475,14 @@ pub(super) fn ydoc_open_state_on_store(
                 params![key.workspace_id, key.version_id, key.object_id, now_ms],
             )
             .map_err(StorageError::persist_public)?;
-            Ok::<_, StorageError>(kept)
+            Ok::<_, StorageError>((kept, kept_jobs))
         })?;
         match cleared {
             TxnOutcome::Crashed { .. } => return Err(RuntimeError::OperationCrashed),
-            TxnOutcome::Committed(kept) => kept_edits_path = kept,
+            TxnOutcome::Committed((kept, jobs)) => {
+                kept_edits_path = kept;
+                kept_edits_jobs = jobs;
+            }
         }
     }
     // Re-converge before loading state: an envelope acked-but-deferred while
@@ -2498,7 +2525,8 @@ pub(super) fn ydoc_open_state_on_store(
         && expected_key_matches
         && synced_format_one(store, &key)?
     {
-        rebuild_synced_format_one(store, doc_cache, &key, now_ms)?;
+        (kept_edits_path, kept_edits_jobs) =
+            rebuild_synced_format_one(store, doc_cache, &key, now_ms)?;
     }
     // A conflict the earlier check left to the drain is refused here even
     // when nothing drained.
@@ -2665,7 +2693,7 @@ pub(super) fn ydoc_open_state_on_store(
         }
         pending_asset_jobs
     } else {
-        Vec::new()
+        kept_edits_jobs
     };
     let lineage_originated_here = lineage_originated_here_on_store(store, &key)?;
     let seed = (content_kind != ContentKind::Scene && !lineage_existing)
@@ -6855,6 +6883,19 @@ mod format_one_rebuild_tests {
             .text;
         assert!(text.contains("Pack the tent."), "{text}");
         assert!(text.contains("Buy a stove."), "{text}");
+        let [job] = opened.seed_materialization_jobs.as_slice() else {
+            panic!("{:?}", opened.seed_materialization_jobs);
+        };
+        assert_eq!(
+            count(
+                &store,
+                &format!(
+                    "SELECT COUNT(*) FROM materialization_jobs WHERE job_id='{job}' \
+                     AND target_path='{kept}' AND status='pending'"
+                )
+            ),
+            1
+        );
         assert_eq!(
             count(
                 &store,

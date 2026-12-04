@@ -138,6 +138,7 @@ fn convert(store: &mut EngineStore, key: &DocKey) -> FormatTwoConversion {
             })
             .unwrap(),
     )
+    .0
 }
 
 fn carriers(store: &EngineStore) -> Vec<serde_json::Value> {
@@ -599,7 +600,7 @@ fn a_second_call_writes_nothing() {
                         .map_err(SyncError::corrupt)
                 };
                 let before = changes(tx)?;
-                let conversion = convert_note_to_format_two_in_tx(tx, &key, 22)?;
+                let (conversion, _) = convert_note_to_format_two_in_tx(tx, &key, 22)?;
                 Ok::<_, SyncError>((conversion, changes(tx)? - before))
             })
             .unwrap();
@@ -692,6 +693,25 @@ fn a_note_waits_while_it_has_an_unsent_edit() {
         })
         .unwrap();
     assert_eq!(convert(&mut store, &key), FormatTwoConversion::Converted);
+}
+
+#[test]
+fn a_rebuild_keeps_pulled_edits_its_file_never_got() {
+    let kept = |base: &[u8]| {
+        let (_scratch, mut store, key) = owner(base);
+        let (conversion, kept) = committed(
+            store
+                .write_with(&NoFaults, |tx| {
+                    convert_note_to_format_two_in_tx(tx, &key, 21)
+                })
+                .unwrap(),
+        );
+        assert_eq!(conversion, FormatTwoConversion::Converted);
+        kept.map(|path| read_at(&mut store, &path).expect("the recovery copy"))
+    };
+    assert_eq!(kept(&base_of(&[NOTE])), None);
+    let recovered = kept(&base_of(&["A note.\n\nPulled edit.\n"])).expect("a recovery copy");
+    assert!(recovered.contains("Pulled edit."), "{recovered}");
 }
 
 #[test]

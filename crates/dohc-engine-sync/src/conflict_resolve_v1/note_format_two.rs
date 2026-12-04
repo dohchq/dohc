@@ -48,7 +48,7 @@ pub fn convert_note_to_format_two_in_tx(
     tx: &Transaction<'_>,
     key: &DocKey,
     now_ms: i64,
-) -> Result<FormatTwoConversion, SyncError> {
+) -> Result<(FormatTwoConversion, Option<String>), SyncError> {
     use FormatTwoConversion::{Converted, DoesNotFit, NotNow};
     let Ready {
         marker,
@@ -59,17 +59,17 @@ pub fn convert_note_to_format_two_in_tx(
         text_sha256,
     } = match ready_to_convert(tx, key, now_ms)? {
         Ok(ready) => ready,
-        Err(outcome) => return Ok(outcome),
+        Err(outcome) => return Ok((outcome, None)),
     };
     let Some(predecessor_claim_id) = marker
         .lineage_claim_id
         .clone()
         .filter(|_| marker.lineage_claim_status == LineageClaimStatus::Exact)
     else {
-        return Ok(NotNow("ydoc-lineage-unclaimed"));
+        return Ok((NotNow("ydoc-lineage-unclaimed"), None));
     };
     if marker.path.as_deref().is_some_and(|stored| stored != path) {
-        return Ok(NotNow("ydoc-unsettled"));
+        return Ok((NotNow("ydoc-unsettled"), None));
     }
     let head = head_from_conflict_side(&state, 0, None)?;
     let predecessor_state_vector_sha256 =
@@ -91,7 +91,7 @@ pub fn convert_note_to_format_two_in_tx(
         &text_sha256,
     ) {
         Ok(successor) => successor,
-        Err(overweight) => return Ok(DoesNotFit(overweight)),
+        Err(overweight) => return Ok((DoesNotFit(overweight), None)),
     };
     let created = object_created_at_ms(tx, &key.workspace_id, &key.object_id)?;
     let built = build_conflict_resolve_v1(ConflictResolveV1 {
@@ -154,7 +154,13 @@ pub fn convert_note_to_format_two_in_tx(
         &built,
         pre_effect_moment_order,
     )?;
-    Ok(Converted)
+    let kept = match settled_source(&doc, &text) {
+        Some(source) if source != text => {
+            crate::keep_rebuilt_note_edits_in_tx(tx, key, &path, &source, now_ms)?
+        }
+        _ => None,
+    };
+    Ok((Converted, kept))
 }
 
 struct Ready {

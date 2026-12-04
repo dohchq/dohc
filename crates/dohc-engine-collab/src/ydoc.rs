@@ -2005,6 +2005,7 @@ impl Ydoc {
                 let before = self.doc.transact().state_vector();
                 return self.apply(&staged.doc.transact().encode_state_as_update_v1(&before));
             }
+            return Err(CollabError::MarkdownNotRepresentable);
         }
         self.seed_relation_note(markdown)
     }
