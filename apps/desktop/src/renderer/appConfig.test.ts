@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { writeAppIcon } from "./appIcon";
+import { writeAppConfig } from "./appConfig";
 
 const backend = vi.hoisted(() => ({
   readWorkspaceText: vi.fn(),
@@ -15,10 +15,16 @@ function stored(text: string) {
   backend.writeWorkspaceText.mockResolvedValue({ status: "written" });
 }
 
-describe("writeAppIcon", () => {
+describe("writeAppConfig", () => {
   it("creates dohc.json when the listing has none", async () => {
     stored('{\n  "icon": "🌱"\n}\n');
-    await writeAppIcon({ workspaceId: "w", root: "trip", icon: "🌱", listed: false });
+    await writeAppConfig({
+      workspaceId: "w",
+      root: "trip",
+      key: "icon",
+      value: "🌱",
+      listed: false,
+    });
     expect(backend.createWorkspaceFile).toHaveBeenCalledWith({
       workspaceId: "w",
       relativePath: "trip/dohc.json",
@@ -30,7 +36,13 @@ describe("writeAppIcon", () => {
 
   it("adds the icon to a dohc.json a shared folder's create kept", async () => {
     stored('{"title":"Trip"}');
-    await writeAppIcon({ workspaceId: "w", root: "trip", icon: "🌱", listed: false });
+    await writeAppConfig({
+      workspaceId: "w",
+      root: "trip",
+      key: "icon",
+      value: "🌱",
+      listed: false,
+    });
     expect(backend.writeWorkspaceText).toHaveBeenCalledWith({
       workspaceId: "w",
       relativePath: "trip/dohc.json",
@@ -42,7 +54,13 @@ describe("writeAppIcon", () => {
   it("changes a dohc.json the listing had not caught up with in place", async () => {
     backend.createWorkspaceFile.mockRejectedValue(new Error("That file already exists."));
     stored('{"title":"Trip"}');
-    await writeAppIcon({ workspaceId: "w", root: "trip", icon: "🌱", listed: false });
+    await writeAppConfig({
+      workspaceId: "w",
+      root: "trip",
+      key: "icon",
+      value: "🌱",
+      listed: false,
+    });
     expect(backend.writeWorkspaceText).toHaveBeenCalledWith({
       workspaceId: "w",
       relativePath: "trip/dohc.json",
@@ -55,7 +73,7 @@ describe("writeAppIcon", () => {
     backend.createWorkspaceFile.mockRejectedValue(new Error("permission denied"));
     backend.readWorkspaceText.mockRejectedValue(new Error("The file is not there anymore."));
     await expect(
-      writeAppIcon({ workspaceId: "w", root: "trip", icon: "🌱", listed: false }),
+      writeAppConfig({ workspaceId: "w", root: "trip", key: "icon", value: "🌱", listed: false }),
     ).rejects.toThrow("permission denied");
     expect(backend.writeWorkspaceText).not.toHaveBeenCalled();
   });
@@ -63,7 +81,13 @@ describe("writeAppIcon", () => {
   it("passes on a read that failed, writing nothing", async () => {
     backend.readWorkspaceText.mockRejectedValue(new Error("permission denied"));
     await expect(
-      writeAppIcon({ workspaceId: "w", root: "trip", icon: undefined, listed: true }),
+      writeAppConfig({
+        workspaceId: "w",
+        root: "trip",
+        key: "icon",
+        value: undefined,
+        listed: true,
+      }),
     ).rejects.toThrow("permission denied");
     expect(backend.createWorkspaceFile).not.toHaveBeenCalled();
     expect(backend.writeWorkspaceText).not.toHaveBeenCalled();
@@ -71,7 +95,13 @@ describe("writeAppIcon", () => {
 
   it("keeps the other settings and writes against the hash it read", async () => {
     stored('{"title":"Trip","icon":"🚀"}');
-    await writeAppIcon({ workspaceId: "w", root: ".", icon: undefined, listed: true });
+    await writeAppConfig({
+      workspaceId: "w",
+      root: ".",
+      key: "icon",
+      value: undefined,
+      listed: true,
+    });
     expect(backend.writeWorkspaceText).toHaveBeenCalledWith({
       workspaceId: "w",
       relativePath: "dohc.json",
@@ -87,7 +117,7 @@ describe("writeAppIcon", () => {
   ])("refuses %s without writing", async (text, refusal) => {
     stored(text);
     await expect(
-      writeAppIcon({ workspaceId: "w", root: "trip", icon: "🌱", listed: true }),
+      writeAppConfig({ workspaceId: "w", root: "trip", key: "icon", value: "🌱", listed: true }),
     ).rejects.toThrow(refusal);
     expect(backend.writeWorkspaceText).not.toHaveBeenCalled();
   });

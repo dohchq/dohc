@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { generateAppSource, planNewApp } from "./appSource";
+import { generateAppSource, newApp, planNewApp } from "./appSource";
 import { discoverSites } from "./sites";
 
 const options = { title: "Ledger", appRoot: "finance/ledger" };
@@ -40,11 +40,11 @@ describe("app source generation", () => {
 });
 
 describe("new app plan", () => {
-  it("places the starter files in a new folder, titled from its name", () => {
+  it("places the starter files in a new folder, titled with its name as written", () => {
     expect(planNewApp({ appRoot: "trips/new_trip-app", folder: "missing" })).toEqual({
       ok: true,
       appRoot: "trips/new_trip-app",
-      files: generateAppSource({ title: "New Trip App" }).map((file) => ({
+      files: generateAppSource({ title: "new_trip-app" }).map((file) => ({
         ...file,
         path: `trips/new_trip-app/${file.path}`,
       })),
@@ -59,8 +59,18 @@ describe("new app plan", () => {
     expect(planNewApp({ appRoot, folder })).toEqual({ ok: false, reason });
   });
 
-  it("accepts an empty folder and a given title", () => {
-    const plan = planNewApp({ appRoot: "app", folder: { entryCount: 0 }, title: " Ledger " });
-    expect(plan.ok && plan.files[1]!.content).toContain('<h1>{"Ledger"}</h1>');
+  it("accepts an empty folder and keeps a given title in dohc.json", () => {
+    const plan = planNewApp({ appRoot: "app", folder: { entryCount: 0 }, title: " Ledger: Q3 " });
+    if (!plan.ok) throw new Error(plan.reason);
+    const file = (path: string) => plan.files.find((entry) => entry.path === path)?.content;
+    expect(JSON.parse(file("app/dohc.json")!)).toEqual({ title: "Ledger: Q3" });
+    expect(file("app/src/App.tsx")).toContain('<h1>{"Ledger: Q3"}</h1>');
+  });
+});
+
+describe("newApp", () => {
+  it("names each new app New app in the next free new-app folder", () => {
+    expect(newApp([])).toEqual({ root: "new-app", title: "New app" });
+    expect(newApp(["New-App", "notes.md"])).toEqual({ root: "new-app-2", title: "New app 2" });
   });
 });

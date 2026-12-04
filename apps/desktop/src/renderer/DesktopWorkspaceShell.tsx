@@ -23,7 +23,7 @@ import {
 } from "../shortcuts/shortcutRegistry";
 import { hasBlockingModal } from "./modalFocus";
 import { PendingState } from "./ui/PendingState";
-import { newAppRoot, planNewApp } from "@dohc/workspace-core/app-source";
+import { newApp, planNewApp } from "@dohc/workspace-core/app-source";
 import { isSharedWithMePath } from "@dohc/workspace-core/paths";
 import { ArrowLeft, ChevronRight, Eye, RefreshCw, Send, X } from "lucide-react";
 import {
@@ -3057,6 +3057,14 @@ function WorkspaceShell(props: {
       for (const app of listed.apps) if (app.icon) icons.set(app.root, app.icon);
     return icons;
   }, [workspaceApps.state, workspaceId]);
+  // Each app's name in the Apps list, which an open app's tab and bar follow after a rename.
+  const appTitles = useMemo(() => {
+    const titles = new Map<string, string>();
+    const listed = workspaceApps.state;
+    if (listed.status === "ready" && listed.workspaceId === workspaceId)
+      for (const app of listed.apps) titles.set(app.root, app.title);
+    return titles;
+  }, [workspaceApps.state, workspaceId]);
   // The app folder of each entry file, so a file view shows Run.
   const appEntries = useMemo(() => {
     const entries = new Map<string, string>();
@@ -5578,6 +5586,7 @@ function WorkspaceShell(props: {
     () =>
       new Map([
         ...knownTabLabels,
+        ...[...appTitles].map(([root, title]) => [siteTabPath(root), title] as const),
         ...chatEditors.titles,
         ...newPageTitles,
         ...dataCollections.flatMap((table) =>
@@ -5591,7 +5600,7 @@ function WorkspaceShell(props: {
               ],
         ),
       ]),
-    [knownTabLabels, chatEditors.titles, newPageTitles, dataCollections],
+    [knownTabLabels, appTitles, chatEditors.titles, newPageTitles, dataCollections],
   );
   const fileEntries = useMemo(() => new Map(files.map((file) => [file.path, file])), [files]);
   const onChatsThreadRead = useCallback(() => {
@@ -6735,12 +6744,13 @@ function WorkspaceShell(props: {
     if (creatingApp.current) return;
     creatingApp.current = true;
     try {
+      const { root, title } = newApp([...files.map((file) => file.path), ...folders]);
       const { path: appRoot } = await bridge().createWorkspaceFolder({
         workspaceId,
-        relativePath: newAppRoot([...files.map((file) => file.path), ...folders]),
+        relativePath: root,
         exclusive: true,
       });
-      const plan = planNewApp({ appRoot, folder: { entryCount: 0 } });
+      const plan = planNewApp({ appRoot, title, folder: { entryCount: 0 } });
       if (!plan.ok) throw new Error(plan.reason);
       for (const file of plan.files) {
         await bridge().createWorkspaceFile({
@@ -10065,6 +10075,7 @@ function WorkspaceShell(props: {
                                   }}
                                   selectedAppRoot={selectedAppRoot}
                                   keptPinnedApps={keptPinnedApps}
+                                  appTitles={appTitles}
                                   onPinnedAppRuns={onPinnedAppRuns}
                                   versionEpoch={versionEpoch}
                                   openAppTab={openAppTab}
@@ -11053,6 +11064,7 @@ function WorkspaceShell(props: {
                                             : 0
                                         }
                                         onTitle={(title) => resolveAppTitle(siteRoot, title)}
+                                        title={appTitles.get(siteRoot)}
                                         onOpenApp={openAppTab}
                                         siteRoot={siteRoot}
                                         onShowSource={() => showPathInExplorer(siteRoot, true)}

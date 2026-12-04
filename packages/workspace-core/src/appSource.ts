@@ -1,7 +1,6 @@
 export interface AppSourceOptions {
   title: string;
   appRoot?: string;
-  withDohcJson?: boolean;
 }
 
 export interface AppSourceFile {
@@ -53,19 +52,20 @@ h1 {
   ];
 }
 
+/** An app's name when its dohc.json sets no title: its folder's name, as written. */
 export function appTitleFromRoot(root: string): string {
-  const name = root.split("/").pop() || "App";
-  return name
-    .replace(/[-_]+/g, " ")
-    .replace(/\b\w/g, (letter) => letter.toUpperCase())
-    .trim();
+  return root.split("/").pop() || "App";
 }
 
-export function newAppRoot(occupied: Iterable<string>): string {
+/**
+ * A new app's folder and name. The folder keeps to the characters an app's
+ * source path may hold; the name, in its dohc.json, is the one people see and change.
+ */
+export function newApp(occupied: Iterable<string>): { root: string; title: string } {
   const taken = new Set([...occupied].map((path) => path.toLowerCase()));
   for (let index = 1; ; index += 1) {
     const root = index === 1 ? "new-app" : `new-app-${index}`;
-    if (!taken.has(root.toLowerCase())) return root;
+    if (!taken.has(root)) return { root, title: index === 1 ? "New app" : `New app ${index}` };
   }
 }
 
@@ -86,11 +86,16 @@ export function planNewApp(input: {
   if (folder !== "missing" && folder.entryCount > 0) {
     return { ok: false, reason: `app folder already exists and is not empty: ${appRoot}` };
   }
-  const title = input.title?.trim() || appTitleFromRoot(appRoot);
+  const named = input.title?.trim();
+  const title = named || appTitleFromRoot(appRoot);
+  // The Apps list shows dohc.json's title, which can hold a name its folder can't.
+  const config = named
+    ? [{ path: "dohc.json", content: `${JSON.stringify({ title: named }, null, 2)}\n` }]
+    : [];
   return {
     ok: true,
     appRoot,
-    files: generateAppSource({ title }).map((file) => ({
+    files: [...config, ...generateAppSource({ title })].map((file) => ({
       ...file,
       path: `${appRoot}/${file.path}`,
     })),

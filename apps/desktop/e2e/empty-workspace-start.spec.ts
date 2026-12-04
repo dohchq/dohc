@@ -1,7 +1,7 @@
 import { expect, test, type ElectronApplication, type Page } from "@playwright/test";
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
-import { appTitleFromRoot, newAppRoot, planNewApp } from "@dohc/workspace-core/app-source";
+import { newApp, planNewApp } from "@dohc/workspace-core/app-source";
 import { settingsNavPin } from "../src/testPins";
 import { launchDesktopApp } from "./helpers/desktopApp";
 import {
@@ -37,7 +37,7 @@ const appHeading = (app: ElectronApplication) =>
     return headings as (string | null)[];
   });
 
-async function approveAndOpen(page: Page, app: ElectronApplication, root: string) {
+async function approveAndOpen(page: Page, app: ElectronApplication, heading: string) {
   const shown = (testId: string) => page.getByTestId(testId).filter({ visible: true });
   await expect(shown("app-view-unapproved")).toBeVisible({ timeout: 20_000 });
   await shown("app-view-review").click();
@@ -46,9 +46,7 @@ async function approveAndOpen(page: Page, app: ElectronApplication, root: string
   await review.getByTestId("app-publication-approve").click();
   await expect(review).toBeHidden();
   await expect(shown("app-view-webview")).toBeVisible({ timeout: 60_000 });
-  await expect
-    .poll(() => appHeading(app).catch(() => []), { timeout: 30_000 })
-    .toContain(appTitleFromRoot(root));
+  await expect.poll(() => appHeading(app).catch(() => []), { timeout: 30_000 }).toContain(heading);
 }
 
 // An empty workspace offers an app and an agent first: Connect an agent opens
@@ -78,21 +76,45 @@ test("an empty workspace makes apps that open, and points to agent settings", as
     await page.getByRole("button", { name: "Close settings" }).click();
 
     await start.getByRole("button", { name: "App", exact: true }).click();
-    const first = newAppRoot([]);
-    await expect(appRow(page, first)).toBeVisible({ timeout: 20_000 });
-    const plan = planNewApp({ appRoot: first, folder: "missing" });
+    const first = newApp([]);
+    const row = appRow(page, first.root);
+    await expect(row).toContainText("New app", { timeout: 20_000 });
+    const plan = planNewApp({ appRoot: first.root, title: first.title, folder: "missing" });
     if (!plan.ok) throw new Error(plan.reason);
     for (const file of plan.files) {
       expect(await readFile(join(temp.rootPath, file.path), "utf8")).toBe(file.content);
     }
-    await approveAndOpen(page, desktop.app, first);
+    await approveAndOpen(page, desktop.app, first.title);
     await page.screenshot({ path: shot("first-app-open") });
 
+    // Rename in Home changes the name the Apps list shows, to any text, and
+    // leaves the app's folder where it is.
+    const name = "Trip Planner: Q3/Q4 ✈️";
+    await row.focus();
+    await page.keyboard.press("F2");
+    const rename = page.getByRole("textbox", { name: "New name" });
+    await expect(rename).toHaveValue("New app");
+    await rename.fill(name);
+    await rename.press("Enter");
+    await expect(row).toContainText(name, { timeout: 20_000 });
+    await expect(row).toBeFocused();
+    await expect(page.getByTestId("editor-tabs").getByRole("tab", { name })).toBeVisible();
+    await expect(
+      page
+        .getByTestId("site-preview-page")
+        .filter({ visible: true })
+        .getByTitle(name, { exact: true }),
+    ).toBeVisible();
+    expect(
+      JSON.parse(await readFile(join(temp.rootPath, first.root, "dohc.json"), "utf8")),
+    ).toEqual({ title: name });
+    await page.screenshot({ path: shot("first-app-renamed") });
+
     await page.getByTestId("explorer-apps-add").dblclick();
-    const second = newAppRoot([first]);
-    await expect(appRow(page, second)).toBeVisible({ timeout: 20_000 });
+    const second = newApp([first.root]);
+    await expect(appRow(page, second.root)).toContainText("New app 2", { timeout: 20_000 });
     await expect(page.getByTestId("sites-row")).toHaveCount(2);
-    await approveAndOpen(page, desktop.app, second);
+    await approveAndOpen(page, desktop.app, second.title);
     await expect(page.getByText("dohc could not create an app.")).toHaveCount(0);
     await page.screenshot({ path: shot("second-app-open") });
   } finally {
@@ -138,7 +160,7 @@ test("an app folder an earlier build named New app opens once renamed", async ()
     await expect(explorerRow(page, "new-app")).toBeVisible({ timeout: 20_000 });
     await openExplorerHome(page);
     await appRow(page, "new-app").click({ timeout: 20_000 });
-    await approveAndOpen(page, desktop.app, "new-app");
+    await approveAndOpen(page, desktop.app, "New app");
     await page.screenshot({ path: shot("earlier-app-open") });
   } finally {
     await cleanupDesktopWorkspace(desktop, temp);
