@@ -2976,15 +2976,9 @@ const SLASH_MENU_OPEN: SlashCommandState = {
 const TABLE_MENU_ROWS: readonly TableMenuRow[] = [
   { label: "Insert column left", icon: "column-left" },
   { label: "Insert column right", icon: "column-right" },
-  {
-    label: "Align left",
-    icon: "align-left",
-    role: "menuitemradio",
-    checked: false,
-    separatorBefore: true,
-  },
+  { label: "Align left", icon: "align-left", role: "menuitemradio", separatorBefore: true },
   { label: "Align center", icon: "align-center", role: "menuitemradio", checked: true },
-  { label: "Align right", icon: "align-right", role: "menuitemradio", checked: false },
+  { label: "Align right", icon: "align-right", role: "menuitemradio" },
   { label: "Duplicate column", icon: "duplicate" },
   { label: "Delete column", icon: "delete", destructive: true, separatorBefore: true },
 ];

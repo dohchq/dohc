@@ -34,20 +34,11 @@ export function countWordsAndCharacters(text: string): WordCharCount {
   return { words, characters };
 }
 
+const WIDE_SPACES = new Set([0xa0, 0x1680, 0x2028, 0x2029, 0x202f, 0x205f, 0x3000, 0xfeff]);
+
 function isSpace(code: number): boolean {
-  return (
-    code === 32 ||
-    (code >= 9 && code <= 13) ||
-    code === 0xa0 ||
-    code === 0x1680 ||
-    (code >= 0x2000 && code <= 0x200a) ||
-    code === 0x2028 ||
-    code === 0x2029 ||
-    code === 0x202f ||
-    code === 0x205f ||
-    code === 0x3000 ||
-    code === 0xfeff
-  );
+  if (code < 160) return code === 32 || (code > 8 && code < 14);
+  return (code >= 0x2000 && code <= 0x200a) || WIDE_SPACES.has(code);
 }
 
 /** The doc's full text, one block per line (headings/paragraphs/list items

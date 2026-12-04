@@ -165,7 +165,8 @@ export function useTypingRecoveryNotices(
       }
     };
     const unsubscribe = bridge().onWorkspaceActivity((event) => {
-      if (event.workspaceId === undefined || event.workspaceId === workspaceId) void refresh();
+      if (event.workspaceId === undefined || (event.workspaceId === workspaceId && !event.paths))
+        void refresh();
     });
     void refresh();
     return () => {

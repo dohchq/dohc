@@ -919,21 +919,14 @@ const MarkdownEditorInner = forwardRef<MarkdownEditorHandle, MarkdownEditorInner
               placeCaretOnFocus(view);
               return false;
             },
-            change: (view, event) => {
-              const box = event.target;
-              if (
-                view.editable &&
-                box instanceof HTMLInputElement &&
-                box.checked &&
-                box.closest("li")?.dataset.checked === "true"
-              ) {
-                box.classList.remove("dohc-landed");
-                void box.offsetWidth;
-                box.classList.add("dohc-landed");
-                box.addEventListener("animationend", () => box.classList.remove("dohc-landed"), {
-                  once: true,
-                });
-              }
+            change: (view, { target: box }) => {
+              if (!view.editable || !(box instanceof HTMLInputElement) || !box.checked)
+                return false;
+              if (box.closest("li")?.dataset.checked !== "true") return false;
+              box.classList.remove("dohc-landed");
+              void box.offsetWidth;
+              box.classList.add("dohc-landed");
+              box.onanimationend = () => box.classList.remove("dohc-landed");
               return false;
             },
           },

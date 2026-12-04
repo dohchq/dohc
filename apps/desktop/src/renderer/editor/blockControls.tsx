@@ -793,21 +793,20 @@ export function BlockMenu({
   const open = state.open;
   const pos = state.open ? state.pos : -1;
   const current = state.open ? state.current : null;
+  const opening = Math.max(
+    0,
+    TURN_INTO_ENTRIES.findIndex((entry) => entry.id === current),
+  );
   useDismiss({ open, container: menuRef, trigger, onClose });
 
   useEffect(() => {
     if (!open) return;
-    setActive(
-      Math.max(
-        0,
-        TURN_INTO_ENTRIES.findIndex((entry) => entry.id === current),
-      ),
-    );
+    setActive(opening);
     menuRef.current?.focus({ preventScroll: true });
     const handle = trigger.current;
     handle?.setAttribute("aria-expanded", "true");
     return () => handle?.setAttribute("aria-expanded", "false");
-  }, [open, pos, current]);
+  }, [open, pos, opening]);
 
   useEffect(() => {
     const menu = menuRef.current;

@@ -520,99 +520,61 @@ function appendRow(view: EditorView, lastRowCellPos: number): void {
   view.focus();
 }
 
-function columnAlign(state: EditorState, cellPos: number): unknown {
+const DANGER = { destructive: true, separatorBefore: true };
+const command = (run: TableCommand) => (view: EditorView) => runTableCommand(view, run);
+
+function item(
+  label: string,
+  icon: keyof typeof TABLE_MENU_ICONS,
+  run: GripMenuItem["run"],
+  more?: Partial<GripMenuItem>,
+): GripMenuItem {
+  return { label, icon, run, ...more };
+}
+
+function columnMenuItems(state: EditorState, cellPos: number): GripMenuItem[] {
   const aligns = new Set<unknown>();
   CellSelection.colSelection(state.doc.resolve(cellPos)).forEachCell((cell) =>
     aligns.add(cell.attrs.align),
   );
-  return aligns.size === 1 ? [...aligns][0] : null;
-}
-
-function columnMenuItems(state: EditorState, cellPos: number): GripMenuItem[] {
-  const align = columnAlign(state, cellPos);
-  const alignRow = (to: CellAlign, label: string): GripMenuItem => ({
-    label,
-    icon: `align-${to}`,
-    role: "menuitemradio",
-    checked: align === to,
-    run: (view) => setColumnAlign(view, cellPos, to),
-  });
+  const align = (to: CellAlign, label: string, more?: Partial<GripMenuItem>) =>
+    item(label, `align-${to}`, (view) => setColumnAlign(view, cellPos, to), {
+      role: "menuitemradio",
+      checked: aligns.size === 1 && aligns.has(to),
+      ...more,
+    });
   return [
-    {
-      label: "Insert column left",
-      icon: "column-left",
-      run: (view) => runTableCommand(view, addColumnBefore),
-    },
-    {
-      label: "Insert column right",
-      icon: "column-right",
-      run: (view) => runTableCommand(view, addColumnAfter),
-    },
-    { ...alignRow("left", "Align left"), separatorBefore: true },
-    alignRow("center", "Align center"),
-    alignRow("right", "Align right"),
-    {
-      label: "Duplicate column",
-      icon: "duplicate",
-      run: (view) => duplicateColumn(view, cellPos),
-    },
-    {
-      label: "Delete column",
-      icon: "delete",
-      destructive: true,
-      separatorBefore: true,
-      run: (view) => runTableCommand(view, deleteColumn),
-    },
+    item("Insert column left", "column-left", command(addColumnBefore)),
+    item("Insert column right", "column-right", command(addColumnAfter)),
+    align("left", "Align left", { separatorBefore: true }),
+    align("center", "Align center"),
+    align("right", "Align right"),
+    item("Duplicate column", "duplicate", (view) => duplicateColumn(view, cellPos)),
+    item("Delete column", "delete", command(deleteColumn), DANGER),
   ];
 }
 
 function rowMenuItems(cellPos: number): GripMenuItem[] {
   return [
-    {
-      label: "Insert row above",
-      icon: "row-above",
-      run: (view) => runTableCommand(view, addRowBefore),
-    },
-    {
-      label: "Insert row below",
-      icon: "row-below",
-      run: (view) => runTableCommand(view, addRowAfter),
-    },
-    { label: "Duplicate row", icon: "duplicate", run: (view) => duplicateRow(view, cellPos) },
-    {
-      label: "Delete row",
-      icon: "delete",
-      destructive: true,
-      separatorBefore: true,
-      run: (view) => runTableCommand(view, deleteRow),
-    },
+    item("Insert row above", "row-above", command(addRowBefore)),
+    item("Insert row below", "row-below", command(addRowAfter)),
+    item("Duplicate row", "duplicate", (view) => duplicateRow(view, cellPos)),
+    item("Delete row", "delete", command(deleteRow), DANGER),
   ];
 }
 
 function tableMenuItems(tablePos: number, table: PMNode): GripMenuItem[] {
+  const header = table.firstChild?.children.every(
+    (cell) => cell.type.spec.tableRole === "header_cell",
+  );
   return [
     isUnevenTable(table)
-      ? {
-          label: "Even out table",
-          icon: "even-out",
-          run: (view) => runTableCommand(view, evenOutTable(tablePos)),
-        }
-      : {
-          label: "Header row",
-          icon: "header-row",
+      ? item("Even out table", "even-out", command(evenOutTable(tablePos)))
+      : item("Header row", "header-row", command(toggleHeaderRow), {
           role: "menuitemcheckbox",
-          checked: !!table.firstChild?.children.every(
-            (cell) => cell.type.spec.tableRole === "header_cell",
-          ),
-          run: (view) => runTableCommand(view, toggleHeaderRow),
-        },
-    {
-      label: "Delete table",
-      icon: "delete",
-      destructive: true,
-      separatorBefore: true,
-      run: (view) => runTableCommand(view, deleteTableAt(tablePos)),
-    },
+          checked: !!header,
+        }),
+    item("Delete table", "delete", command(deleteTableAt(tablePos)), DANGER),
   ];
 }
 
