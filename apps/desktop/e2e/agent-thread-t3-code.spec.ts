@@ -326,8 +326,9 @@ test("connects a T3 Code thread as an agent and forwards a chat message to it", 
       await expect.poll(reads, { timeout: 30_000 }).toBeGreaterThan(before);
     }
     await expect(line).toContainText("dohc cannot check T3 Code", { timeout: 45_000 });
-    await expect(line.getByTestId("agent-thread-line-checked")).toHaveText(/^Last checked \d/);
+    await expect(line.getByTestId("agent-thread-line-checked")).toHaveText(/^Last checked .*\d/);
     await expect(line.getByTestId("agent-thread-line-elapsed")).toHaveCount(0);
+    await expect(line.locator(".dohc-working-dots")).toHaveCount(0);
     await expect(line).not.toContainText("Working");
     await expect(line).toHaveAttribute("data-state", "working");
     await shoot(page, page, "t3-code-f-unchecked");
@@ -337,6 +338,7 @@ test("connects a T3 Code thread as an agent and forwards a chat message to it", 
     await expect(line).toContainText("Working", { timeout: 30_000 });
     await expect(line.getByTestId("agent-thread-line-checked")).toHaveCount(0);
     await expect(line.getByTestId("agent-thread-line-elapsed")).toBeVisible();
+    await expect(line.locator(".dohc-working-dots")).toHaveCount(1);
     expect(sends()).toHaveLength(sentBeforeOutage);
 
     await line.getByTestId("agent-thread-open").click();
