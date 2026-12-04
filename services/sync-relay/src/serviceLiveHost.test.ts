@@ -2208,7 +2208,7 @@ it("frees a cancelled held read's slot on the engine's answer, and answers the e
 // supervisor reconciles only on its own wakes too.
 async function enrolledServiceHost({
   freshRegistrations = false,
-  frameChanges = false,
+  frameChanges = false as boolean | ReturnType<typeof createNamedFrameChanges>,
   maxApplications = 8,
   limits = {} as DrainLimits,
   supervised = false,
@@ -4476,7 +4476,10 @@ async function reclaimedBlocked(
   // Waits for the activation passes to visit the document a few more times.
   const passes = async () => {
     const visited = visits();
-    await vi.waitFor(() => expect(visits()).toBeGreaterThan(visited + 2));
+    await vi.waitFor(() => {
+      if (visits() <= visited + 2) notifyRelayWrite(o.f.storage);
+      expect(visits()).toBeGreaterThan(visited + 2);
+    });
   };
   await o.host.update({ workspaces, documents: [o.sibling], ...stay });
   await vi.waitFor(() => expect(o.host.blocked(o.sibling)).toBe(block));
@@ -6251,7 +6254,19 @@ async function readyHostedHost(
       return request.method === method && request.params?.workspaceId === workspaceId;
     }).length;
   const pulls = (workspaceId: string) => requests("sync.pullHosted", workspaceId);
-  const passes = (count: number) => afterPasses(f, count);
+  const passes = async (count: number) => {
+    let ended = 0;
+    const then = () => ended++;
+    f.passEnds.add(then);
+    try {
+      await vi.waitFor(() => {
+        if (ended < count) notifyRelayWrite(f.storage);
+        expect(ended).toBeGreaterThanOrEqual(count);
+      });
+    } finally {
+      f.passEnds.delete(then);
+    }
+  };
   // The replica applied every row the relay holds and the hosted scope it holds now, and its cursor reached the last row.
   const caughtUp = (workspaceId: string) => {
     const rows = relayRows(workspaceId),
@@ -7151,12 +7166,12 @@ const retiringKey = (o: Enrolled, tip: { journalCursor: number }) => ({
   acceptedThrough: tip.journalCursor,
 });
 
-function pacedPasses(poll = 250, ceiling = 2_000) {
+function pacedPasses(poll = 250, ceiling = 2_000, cap = ceiling) {
   const clock = manualClock();
   const timers = {
     nowMs: clock.nowMs,
     pauseTimer: (delayMs: number, fire: () => void) =>
-      clock.schedule(clock.nowMs() + delayMs, fire),
+      clock.schedule(clock.nowMs() + Math.min(delayMs, cap), fire),
   };
   // The clock time at which the pause the host waits in ends. A wake can end a pause before its caller runs, so it
   // resolves only while that pause still stands.
@@ -7209,52 +7224,27 @@ function pacedPasses(poll = 250, ceiling = 2_000) {
 }
 type Paced = ReturnType<typeof pacedPasses>;
 
-// Measures: the passes and engine requests of one simulated minute for one, five and twenty ready, quiet notes,
-// at an idle interval equal to the poll interval, which runs a pass every poll whether or not the last one found
-// anything, and at the live profile's two seconds.
-// Proves: an idle host's pause grows to its idle interval whatever the number of notes, and the recovery probe still
-// pulls every 30 s. Twenty notes take three passes a rotation, and their pause still reaches the interval.
-it.each(
-  [1, 5, 20].flatMap((notes): [number, number][] => [
-    [notes, 250],
-    [notes, 2_000],
-  ]),
-)(
-  "runs %i idle notes for a minute at an idle interval of %i ms",
-  async (notes, idlePollIntervalMs) => {
-    const paced = pacedPasses(250, idlePollIntervalMs);
-    const h = await readyHostedHost(["workspace"], {
-      notes,
-      intervals: { pollIntervalMs: 250, idlePollIntervalMs },
-    });
+it.each([14, 62])(
+  "parks an idle host with %i ready notes until its recovery probe",
+  async (notes) => {
+    const paced = pacedPasses(250, 2_000, Infinity);
+    const h = await readyHostedHost(["workspace"], { notes });
+    const authority = vi.spyOn(h.f.storage, "serviceActivationRetirement"),
+      coverage = vi.spyOn(h.f.storage, "serviceHostEnrollmentCovered");
     const host = await startServiceLiveHost({ ...h.f, ...paced.timers });
     cleanup.push(() => host.close());
-    await vi.waitFor(() => h.caughtUp("workspace"));
-    for (let pass = 0; pass < 8; pass++) await paced.step(h.f);
-    const longest = Math.max(250, idlePollIntervalMs);
-    await paced.until(h.f, () => paced.resting() === longest);
-    const before = h.sent(),
-      pulls = host.hostedPulls("workspace").total;
-    const passes = await paced.over(h.f, 60_000);
-    const requests: Record<string, number> = {};
-    for (const [method, count] of Object.entries(h.sent()))
-      if (count !== (before[method] ?? 0)) requests[method] = count - (before[method] ?? 0);
-    console.info(
-      `Idle host, ${notes} notes, idle interval ${idlePollIntervalMs} ms: ${passes} passes in 60 s, engine requests ${JSON.stringify(requests)}`,
-    );
-    // Each pass asks for the waiting edits of up to eight notes, once each. Only the pass after each probe pushes.
-    expect(requests["sync.push"]).toBe(2);
-    expect(requests["liveApplication.ownerState"]).toBe(Math.min(notes, 8) * passes);
-    // Only the recovery probe pulled, once every 30 s.
+    await paced.until(h.f, () => (paced.resting() ?? 0) > paced.ceiling);
+    expect(paced.resting()).toBeGreaterThan(20_000);
+    h.caughtUp("workspace");
+    authority.mockClear();
+    coverage.mockClear();
+    expect(await paced.over(h.f, 10_000)).toBe(0);
+    expect(authority).not.toHaveBeenCalled();
+    expect(coverage).not.toHaveBeenCalled();
+    const pulls = host.hostedPulls("workspace").total;
+    expect(await paced.over(h.f, 60_000)).toBeLessThan(8);
     expect(host.hostedPulls("workspace").total - pulls).toBe(2);
     expect(host.hostedPulls("workspace").reasons.probe).toBeGreaterThanOrEqual(2);
-    if (idlePollIntervalMs === 250) expect(passes).toBe(240);
-    else {
-      // No pause is longer than the idle interval, and a probe that brings nothing leaves the pause as it is: about
-      // 30 passes, for twenty notes as for one.
-      expect(passes).toBeGreaterThanOrEqual(Math.floor(60_000 / longest));
-      expect(passes).toBeLessThanOrEqual(Math.floor(60_000 / longest) + 2);
-    }
   },
 );
 
@@ -7383,11 +7373,12 @@ it("keeps an idle host's pause through a recovery probe that brings nothing, and
 // A real hosted note, delivered and settled by the real activation, on a host that reached its idle interval.
 // The clock then stands one poll interval into that pause, so the fixed pass is not due for the rest of it.
 // `passes` counts the passes that ended since.
-async function idleNote(options: { supervised?: boolean } = {}) {
-  const paced = pacedPasses(),
-    o = await enrolledServiceHost({ paced, frameChanges: true, ...options });
-  await paced.until(o.f, () => paced.resting() === paced.ceiling);
-  expect(paced.resting()).toBe(paced.ceiling);
+async function idleNote(options: { supervised?: boolean; parked?: boolean } = {}) {
+  const frameChanges = createNamedFrameChanges(16),
+    paced = pacedPasses(250, 2_000, options.parked ? Infinity : 2_000),
+    o = await enrolledServiceHost({ paced, frameChanges, ...options });
+  await paced.until(o.f, () => (paced.resting() ?? 0) >= paced.ceiling);
+  expect(paced.resting()).toBeGreaterThanOrEqual(paced.ceiling);
   const idle = paced.clock.nowMs();
   paced.clock.advance(idle + paced.poll);
   let passes = 0;
@@ -7401,6 +7392,7 @@ async function idleNote(options: { supervised?: boolean } = {}) {
   return {
     paced,
     o,
+    frameChanges,
     methods,
     passes: () => passes,
     // Whether the clock still stands where the wake found it, with the fixed pass not yet due.
@@ -7596,19 +7588,15 @@ it("logs why a document's activation is still waiting after a minute, once", asy
   expect(waits()).toEqual([line, line]);
 });
 
-// Proves: a connection whose drain applies an accepted edit still asks for a pass as that drain ends, so the edit
-// is settled and published at once. The edit's own relay write asked for a pass long before: passes left the
-// note's delivery to the connection, and the host went back to its idle interval with the edit unapplied.
-it("settles an edit a connection applies on an idle host at once, with the fixed pass held back", async () => {
+it("settles and publishes a pending edit on the first pass after a connection applies it", async () => {
   const paced = pacedPasses(),
     o = await enrolledServiceHost({ paced, frameChanges: true });
   o.passes.deliver = false;
   const edit = o.acceptEdit("typed");
-  await paced.until(o.f, () => paced.resting() === paced.ceiling);
-  expect(paced.resting()).toBe(paced.ceiling);
+  await paced.step(o.f);
+  expect(paced.resting()).toBe(paced.poll);
   expect(o.applied.has(edit.deliveryId)).toBe(false);
   const idle = paced.clock.nowMs();
-  paced.clock.advance(idle + paced.poll);
   let passes = 0;
   o.f.passEnds.add(() => {
     passes++;
@@ -7617,6 +7605,7 @@ it("settles an edit a connection applies on an idle host at once, with the fixed
   answerConnectionReads(o);
   (await openIdleOwnerConnection(o))();
   expect(o.applied.has(edit.deliveryId)).toBe(true);
+  await paced.step(o.f);
   await vi.waitFor(() =>
     expect(engineParams(o, "liveApplication.settle").at(-1)).toMatchObject({
       terminalReceipt: edit,
@@ -7665,7 +7654,7 @@ it("runs no pass for a reclaim sweep that finds nothing, and lets the pause keep
     await paced.step(o.f);
     pauses.push(paced.resting()!);
   }
-  expect(pauses).toEqual([500, 1_000, 2_000, 2_000, 2_000]);
+  expect(pauses).toEqual([2_000, 2_000, 2_000, 2_000, 2_000]);
   expect(o.host.isDocumentReady(o.document)).toBe(true);
 });
 
@@ -7991,10 +7980,20 @@ it("refuses an edit and retires a note's activation on an idle host at once when
   expect(held()).toBe(true);
 });
 
-// The relay's storage writing with no write notice, as another process on the same database does.
 const unannounced = (o: Enrolled) =>
   Object.assign(Object.create(o.f.storage) as typeof o.f.storage, {
-    tx: <T>(run: () => T) => (o.f.storage as StorageContext).quietTx(run),
+    db: o.raw,
+    tx<T>(run: () => T): T {
+      o.raw.exec("BEGIN IMMEDIATE");
+      try {
+        const result = run();
+        o.raw.exec("COMMIT");
+        return result;
+      } catch (error) {
+        o.raw.exec("ROLLBACK");
+        throw error;
+      }
+    },
   });
 // Proves: after a Pause, a Stop or a revocation that reaches the relay database with no notice, as from another
 // process, an idle host retires the note's activation at its next fixed pass, within one idle interval. The relay
@@ -8035,23 +8034,30 @@ const unannouncedChanges: [string, (storage: Enrolled["f"]["storage"], o: Enroll
   ],
 ];
 it.each(unannouncedChanges)(
-  "retires a note's activation within one idle interval of a %s no notice announced, and refuses an edit",
+  "wakes a parked host and rechecks socket standing after a second connection commits %s",
   async (_change, write) => {
-    const { paced, o, passes, idle } = await idleNote();
+    const { paced, o, idle, frameChanges } = await idleNote({ parked: true });
+    expect(paced.resting()).toBeGreaterThan(20_000);
     vi.spyOn(console, "error").mockImplementation(() => {});
+    const standing = vi.fn();
+    const unsubscribe = frameChanges.subscribe(standing, {
+      kind: "standing",
+      document: o.document,
+    });
+    cleanup.push(async () => unsubscribe());
     const sent = o.ownerCalls().length,
       late = o.prepareEdit("after");
     write(unannounced(o), o);
-    // No notice came, so no pass ran and the pause stands as it was.
-    await new Promise((resolve) => setImmediate(resolve));
-    expect(passes()).toBe(0);
-    expect(paced.resting()).toBe(paced.ceiling - paced.poll);
-    expect(o.calls(sent)).not.toContain("liveApplication.reconcileActivation");
-    await paced.step(o.f);
-    expect(paced.clock.nowMs()).toBe(idle + paced.ceiling);
-    expect(o.calls(sent)).toContain("liveApplication.reconcileActivation");
+    expect(late().result).toMatchObject({ kind: "refused" });
+    await vi.waitFor(
+      () => {
+        expect(standing).toHaveBeenCalled();
+        expect(o.calls(sent)).toContain("liveApplication.reconcileActivation");
+      },
+      { timeout: 2_000 },
+    );
+    expect(paced.clock.nowMs()).toBe(idle + paced.poll);
     expect(o.host.isDocumentReady(o.document)).toBe(false);
     expect(o.host.settled(o.sibling)).toBe(false);
-    expect(late().result).toMatchObject({ kind: "refused" });
   },
 );

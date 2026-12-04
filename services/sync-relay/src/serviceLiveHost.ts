@@ -14,7 +14,8 @@ import { passPlan } from "./servicePassOrder";
 import type { OwnerOutboxAdmission } from "./ownerOutboxDelivery";
 import { liveHostSignal, withDeadline, withLiveHostSignal } from "./liveHostSignal.js";
 import { untilAborted } from "./namedLiveFrameHost.js";
-import { observeRelayWrites, type LiveHostChanges } from "./relayWriteChanges.js";
+import type { LiveHostChanges } from "./relayWriteChanges.js";
+import { captureLiveHostRevision } from "./storage/readRevision.js";
 import { parseNativeLiveSyncConfig } from "./liveSyncConfig.js";
 import { LiveDocumentWork } from "./liveDocumentWork.js";
 import { createAppliedAcks } from "./appliedAcks.js";
@@ -1032,7 +1033,7 @@ export async function startServiceLiveHost(options: {
             // Subscribed before any pull reads relay state, so no write between the two goes unnoticed.
             const stop =
               changes || config.activation
-                ? observeRelayWrites(storage, (documents) => {
+                ? storage.observeLiveHostWrites((documents) => {
                     for (const attached of attachments.values()) attached.check = true;
                     changes?.notifyWrite(documents);
                     nudgePass();
@@ -1041,7 +1042,11 @@ export async function startServiceLiveHost(options: {
             signal.addEventListener("abort", stop, { once: true });
             return stop;
           }),
-          (stop) => Effect.sync(() => signal.removeEventListener("abort", stop)),
+          (stop) =>
+            Effect.sync(() => {
+              signal.removeEventListener("abort", stop);
+              stop();
+            }),
         );
         // Every connection change restarts the document's idle period. It asks for no pass: a connection that opens and
         // closes leaves a pass nothing, and what it delivers, or a reload it causes, asks for one itself.
@@ -2862,6 +2867,7 @@ export async function startServiceLiveHost(options: {
                 // A document or workspace it added waits for the next pass.
                 nudgePass();
                 armIdle();
+                checkProgress();
               }
             }),
           );
@@ -2932,16 +2938,12 @@ export async function startServiceLiveHost(options: {
             found,
             [...retained.keys()],
             [...movedRetiring.keys()],
+            [...diverged.keys()],
             confirmations,
           ]);
         };
         let progress: string | undefined;
-        const checkProgress = () => {
-          if (!activation) return;
-          const next = lifecycleProgress();
-          if (next === progress) return;
-          progress = next;
-          wakePass();
+        const reportProgress = () => {
           for (const listener of [...progressListeners]) {
             try {
               listener();
@@ -2949,6 +2951,14 @@ export async function startServiceLiveHost(options: {
               /* A listener must not stop the host. */
             }
           }
+        };
+        const checkProgress = () => {
+          if (!activation) return;
+          const next = lifecycleProgress();
+          if (next === progress) return;
+          progress = next;
+          wakePass();
+          reportProgress();
         };
         if (config.activation) {
           // A configured replica checks its origin before passes activate. One that could not retries on each pass.
@@ -3236,8 +3246,10 @@ export async function startServiceLiveHost(options: {
                 } finally {
                   timed.ms = Math.round(now() - startedAt);
                   endOpensAwaitingVisit(targetKey(target));
-                  if (activation!.blocked(target) !== blocked)
+                  if (activation!.blocked(target) !== blocked) {
                     changes?.notifyHost([target.workspaceId]);
+                    reportProgress();
+                  }
                 }
               };
               let turnVisitFailed = false;
@@ -3415,12 +3427,14 @@ export async function startServiceLiveHost(options: {
           };
           let rest = config.activation.pollIntervalMs,
             doubled = rest,
-            idlePasses = 0;
-          const judge = (clean: boolean) => {
+            idlePasses = 0,
+            unchangedPasses = 0;
+          const judge = (clean: boolean, unchanged: () => boolean) => {
             const bounds = config.activation!,
               idle = clean && !stirred && settled();
             stirred = false;
             idlePasses = idle ? idlePasses + 1 : 0;
+            unchangedPasses = idle && unchanged() ? unchangedPasses + 1 : 0;
             const awake = activation!.targets.filter(
               (target) => !activation!.dormant(target),
             ).length;
@@ -3435,7 +3449,16 @@ export async function startServiceLiveHost(options: {
             );
             let probe = Infinity;
             for (const attached of attachments.values()) probe = Math.min(probe, attached.probeAt);
-            rest = Math.max(bounds.pollIntervalMs, Math.min(doubled, probe - now()));
+            const work = engineWork();
+            const canPark =
+              unchangedPasses >= rotation &&
+              [...attachments].every(
+                ([id, attached]) => attached.pushedAt === work && activation!.workspaceReady(id),
+              );
+            rest = Math.max(
+              bounds.pollIntervalMs,
+              Math.min(canPark ? Infinity : doubled, probe - now()),
+            );
             return idle;
           };
           const pauseTimer =
@@ -3461,7 +3484,7 @@ export async function startServiceLiveHost(options: {
               cancel();
               resume(Effect.void);
             };
-            cancel = pauseTimer(lasts, end);
+            if (Number.isFinite(lasts)) cancel = pauseTimer(lasts, end);
             // A nudge leaves a pause of one poll interval or less as it is.
             hurry = () => {
               if (lasts <= poll) return;
@@ -3493,7 +3516,8 @@ export async function startServiceLiveHost(options: {
                     exclusive(async () => {
                       const numbered = requestId,
                         sent = sentRequests,
-                        counted = idleRequests + probeCredits;
+                        counted = idleRequests + probeCredits,
+                        unchanged = captureLiveHostRevision(storage);
                       const failed = await asRelayWrite("pass", pass);
                       const due = nextIdleDue(),
                         sweeping = due !== undefined && due <= idleClock.nowMs();
@@ -3506,6 +3530,7 @@ export async function startServiceLiveHost(options: {
                           !sweeping &&
                           requestId - numbered === idled &&
                           sentRequests - sent === idled,
+                        unchanged,
                       );
                     }),
                   ),

@@ -24,8 +24,8 @@ import {
   createLiveJournalHistoryAuthority,
 } from "./storage/liveJournalHistory";
 import { createNamedFrameChanges } from "./liveHostChanges";
-import { LIVE_NOTE_START_MAX_MS } from "./liveHostingLimits";
-import { hasRelayWriteObservers } from "./relayWriteChanges";
+import { LIVE_NOTE_START_MAX_MS, MEMBER_OPEN_DEMAND_MS } from "./liveHostingLimits";
+import { hasRelayWriteObservers, NO_LIVE_AUTHORITY } from "./relayWriteChanges";
 import { serviceHostDocumentEnabled } from "./storage/serviceHostEnrollment";
 import { openSyncRelayStorage } from "./storage";
 import type { StorageContext } from "./storage/context";
@@ -701,21 +701,29 @@ it("starts one empty daemon and attaches the first shared document's workspace t
 });
 
 it("keeps a document hosted while any Edit grant covers it and retires it once its replica lets it go", async () => {
-  const f = await fixture();
+  let other!: Awaited<ReturnType<typeof ticketFixture>>["storage"];
+  const f = await fixture({
+    async seed(_data, relay) {
+      other = openSyncRelayStorage(relay.path, relay.config);
+      cleanup.push(async () => other.close());
+    },
+  });
   await f.waitStarted(1);
   f.share("share-overlap", ["docs"]);
   f.share("share-notes", ["notes"]);
   f.add("notes/c.md", "object-c", "share-notes");
   await f.waitUpdate(["docs/a.md", "notes/c.md"]);
   f.pending.add(binding.objectId);
+  const scans = vi.spyOn(f.storage, "listUndrainedServiceHostEnrollments");
   expect(
-    f.storage.revokeShareGrant({ shareId: scope.shareId, grantId: scope.grantId, revokedAtMs: 20 })
-      .ok,
+    other.revokeShareGrant({ shareId: scope.shareId, grantId: scope.grantId, revokedAtMs: 20 }).ok,
   ).toBe(true);
+  await vi.waitFor(() => expect(scans).toHaveBeenCalled(), { timeout: 2_000 });
+  expect(f.storage.serviceHostEnrollmentCovered(f.enrollment()!)).toBe(true);
   f.add("notes/d.md", "object-d", "share-notes");
   await f.waitUpdate(["docs/a.md", "notes/c.md", "notes/d.md"]);
   expect(
-    f.storage.revokeShareGrant({
+    other.revokeShareGrant({
       shareId: "share-overlap",
       grantId: "share-overlap-edit",
       revokedAtMs: 21,
@@ -747,6 +755,117 @@ it("keeps a document hosted while any Edit grant covers it and retires it once i
     f.updates.slice(1).every((update) => update.documents.some((row) => row.path === "notes/c.md")),
   ).toBe(true);
 });
+
+it("shares a revision probe and keeps the scope of local writes", async () => {
+  const f = await ticketFixture();
+  cleanup.push(f.close);
+  const storage = f.storage as StorageContext;
+  f.raw.exec("CREATE TABLE probe (value INTEGER); INSERT INTO probe VALUES (0)");
+  vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+  const first = vi.fn(),
+    second = vi.fn(),
+    stopFirst = storage.observeLiveHostWrites(first),
+    stopSecond = storage.observeLiveHostWrites(second);
+  try {
+    expect(vi.getTimerCount()).toBe(1);
+    storage.tx(() => storage.db.exec("UPDATE probe SET value=1"), NO_LIVE_AUTHORITY);
+    await Promise.resolve();
+    expect(first.mock.calls).toEqual([[[]]]);
+    storage.quietTx(() => storage.db.exec("UPDATE probe SET value=2"));
+    f.raw.exec("BEGIN IMMEDIATE; UPDATE probe SET value=3");
+    vi.advanceTimersByTime(1_000);
+    expect(first.mock.calls).toEqual([[[]]]);
+    f.raw.exec("COMMIT");
+    vi.advanceTimersByTime(1_000);
+    expect(first.mock.calls).toEqual([[[]], []]);
+    expect(second.mock.calls).toEqual(first.mock.calls);
+    stopFirst();
+    expect(vi.getTimerCount()).toBe(1);
+  } finally {
+    stopFirst();
+    stopSecond();
+    expect(vi.getTimerCount()).toBe(0);
+    vi.useRealTimers();
+  }
+});
+
+it("wakes a parked supervisor when a clock-only deadline passes", async () => {
+  const start = 100_000_000;
+  const f = await fixture({
+    async seed(_data, relay) {
+      relay.raw.prepare("UPDATE sync_relay_service_host_enrollments SET since_ms=?").run(start);
+    },
+  });
+  await f.host.close();
+  vi.useFakeTimers({ toFake: ["Date", "setInterval", "clearInterval"] });
+  vi.setSystemTime(start + LIVE_NOTE_START_MAX_MS - 1_000);
+  f.clock.now = Date.now();
+  const host = await restart(f);
+  try {
+    await f.waitUpdate([binding.currentPath]);
+    expect(f.enrollment()?.note.state).toBe("starting");
+    vi.advanceTimersByTime(1_000);
+    f.clock.now = Date.now();
+    await vi.waitFor(() => expect(f.enrollment()?.note.state).toBe("off"));
+  } finally {
+    await host.close();
+    vi.useRealTimers();
+  }
+});
+
+it.each(["expiry", "demotion", "removal"])(
+  "ends hosting after member %s while parked",
+  async (change) => {
+    const now = Date.now();
+    const clock = vi.spyOn(Date, "now").mockReturnValue(now);
+    const member = { workspaceId: scope.workspaceId, actorUserId: "owner-1", nowMs: now };
+    const level = { ...member, workspaceName: undefined, newShareId: () => "members-share" };
+    let other!: Awaited<ReturnType<typeof ticketFixture>>["storage"];
+    const f = await fixture({
+      async seed(_data, relay) {
+        other = openSyncRelayStorage(relay.path, relay.config);
+        cleanup.push(async () => other.close());
+        expect(
+          other.inviteWorkspaceMember({
+            ...member,
+            workspaceName: "Plans",
+            recipientUserId: "member-1",
+            email: "member@example.test",
+            newMemberId: () => "member-entry",
+            newShareId: level.newShareId,
+            newGrantId: () => "member-grant",
+          }),
+        ).toMatchObject({ ok: true });
+        expect(other.setWorkspaceMemberLevel({ ...level, level: "edit" })).toEqual({ ok: true });
+        expect(
+          other.revokeShareGrant({
+            shareId: scope.shareId,
+            grantId: scope.grantId,
+            revokedAtMs: now,
+          }).ok,
+        ).toBe(true);
+        expect(
+          other.ensureOwnedLiveDocument({
+            ...member,
+            intent: "member-open",
+            userId: "member-1",
+            path: binding.currentPath,
+            nowMs: now - MEMBER_OPEN_DEMAND_MS + 500,
+            guard() {},
+          }),
+        ).toMatchObject({ shareId: "members-share", ownerDemand: false });
+      },
+    });
+    await f.waitUpdate([binding.currentPath]);
+    expect(f.storage.serviceHostEnrollmentCovered(f.enrollment()!)).toBe(true);
+    if (change === "expiry") clock.mockReturnValue(now + 500);
+    if (change === "demotion")
+      expect(other.setWorkspaceMemberLevel({ ...level, level: "view" })).toEqual({ ok: true });
+    if (change === "removal") expect(other.endWorkspaceMembership(member)).toEqual({ ok: true });
+    expect(f.storage.serviceHostEnrollmentCovered(f.enrollment()!)).toBe(false);
+    await vi.waitFor(() => expect(f.updates.at(-1)?.documents).toEqual([]), { timeout: 2_000 });
+  },
+);
 
 it("drains a stopped last document, then detaches the workspace and releases it, keeping its store", async () => {
   const f = await fixture();
@@ -1115,13 +1234,7 @@ it("retries a divergence marker that could not be written, fencing the store mea
   expect(f.attachedAfter.at(-1)).toEqual([]);
   expect(existsSync(marker)).toBe(false);
   markerFailure.error = undefined;
-  await vi.waitFor(
-    () => {
-      f.host.reconcile();
-      expect(markerFailure.synced).toBe(1);
-    },
-    { timeout: 10_000 },
-  );
+  await vi.waitFor(() => expect(markerFailure.synced).toBe(1), { timeout: 10_000 });
   expect(JSON.parse(await readFile(marker, "utf8"))).toEqual({ workspaceId: scope.workspaceId });
   await f.waitPasses();
   expect(markerFailure.synced).toBe(1);
