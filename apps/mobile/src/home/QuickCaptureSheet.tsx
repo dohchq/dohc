@@ -102,6 +102,11 @@ export function QuickCaptureSheet(props: {
       saving={saving}
       savingLabel={workspaceWords.capturing}
       actionLabel={workspaceWords.captureSave}
+      dirty={
+        note !== (draft?.body ?? "") ||
+        title !== (draft?.title ?? "") ||
+        link !== (draft?.url ?? "")
+      }
       onClose={onClose}
       onAction={() => void submit()}
     >

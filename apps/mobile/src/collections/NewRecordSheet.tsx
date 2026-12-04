@@ -1,7 +1,8 @@
 import { collectionWords } from "@dohc/interface-words/collections";
 import { confirmWords } from "@dohc/interface-words/confirmations";
 import { haptics } from "../haptics";
-import { useCallback, useEffect, useState } from "react";
+import { askDiscardEdits } from "../confirm";
+import { useCallback, useEffect, useRef, useState } from "react";
 import {
   ActivityIndicator,
   Modal,
@@ -66,6 +67,7 @@ export function NewRecordSheet(props: {
   const [drafts, setDrafts] = useState<Record<string, Draft>>(() =>
     initialDrafts(table.createFields, pendingValues),
   );
+  const openedDrafts = useRef(JSON.stringify(drafts));
   const [errors, setErrors] = useState<Record<string, string>>({});
   const [labels, setLabels] = useState<Record<string, Record<string, string>>>({});
   const [pickingId, setPickingId] = useState<string | null>(null);
@@ -90,7 +92,9 @@ export function NewRecordSheet(props: {
   useEffect(() => {
     upload.reset();
     if (!open) return;
-    setDrafts(initialDrafts(table.createFields, pendingValues));
+    const first = initialDrafts(table.createFields, pendingValues);
+    openedDrafts.current = JSON.stringify(first);
+    setDrafts(first);
     setErrors({});
     if (!pendingValues) {
       setLabels({});
@@ -103,8 +107,11 @@ export function NewRecordSheet(props: {
     !locked && pickingId ? (table.createFields.find((f) => f.fieldId === pickingId) ?? null) : null;
   const close = () => {
     if (saving || upload.uploadingField !== null) return;
-    if (picking) setPickingId(null);
-    else onClose();
+    if (picking) return setPickingId(null);
+    if (failed || JSON.stringify(drafts) === openedDrafts.current) return onClose();
+    void askDiscardEdits().then((discard) => {
+      if (discard) onClose();
+    });
   };
   const submit = async () => {
     if (locked) return;

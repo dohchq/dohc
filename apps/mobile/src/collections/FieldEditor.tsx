@@ -1,10 +1,11 @@
 import { collectionWords } from "@dohc/interface-words/collections";
 import { confirmWords } from "@dohc/interface-words/confirmations";
 import { haptics } from "../haptics";
-import { Stack, useLocalSearchParams, useRouter } from "expo-router";
-import { useCallback, useState } from "react";
+import { Stack, useLocalSearchParams, usePreventRemove, useRouter } from "expo-router";
+import { useCallback, useEffect, useState } from "react";
 import { Pressable, ScrollView, StyleSheet, Text } from "react-native";
 import { useAccount } from "../account/AccountProvider";
+import { askDiscardEdits } from "../confirm";
 import type {
   CollectionField,
   RecordCursor,
@@ -105,8 +106,17 @@ function Editor(props: {
     setDraft(fileId);
   }, []);
   const upload = useAttachmentUpload({ store, tableId, revision, revisionSha256, onUploaded });
+  const [leaving, setLeaving] = useState<(() => void) | null>(null);
+  const [startDraft] = useState(() => JSON.stringify(draft));
+  const typed = upload.uploadingField !== null || JSON.stringify(draft) !== startDraft;
+  usePreventRemove(typed && !leaving, ({ repeat }) => {
+    void askDiscardEdits().then((discard) => {
+      if (discard) setLeaving(() => repeat);
+    });
+  });
+  useEffect(() => leaving?.(), [leaving]);
   const save = (next: Draft = draft) => {
-    if (upload.uploadingField !== null) return;
+    if (leaving || upload.uploadingField !== null) return;
     const result = valueOf(field, next);
     if (!result) {
       haptics.refused();
@@ -118,7 +128,7 @@ function Editor(props: {
         kind === "relation" ? labels : undefined,
         kind === "attachment" ? files : undefined,
       );
-    router.back();
+    setLeaving(() => () => router.back());
   };
   const loadRelations = useCallback(
     (search: string, after: RecordCursor | null, signal: AbortSignal) =>
