@@ -71,7 +71,7 @@ async fn accepted_frame_editor_case(case: EditorCase) {
         "../../../dohc-engine-collab/tests/owner-source/owner-source-seed.json"
     ))
     .unwrap();
-    let bytes: Vec<u8> = serde_json::from_value(source["bytes"].clone()).unwrap();
+    let bytes: Vec<u8> = serde_json::from_value(source["formatTwoBytes"].clone()).unwrap();
     let text = source["markdown"].as_str().unwrap();
     let key = DocKey::new("workspace", "main", "object").unwrap();
     let mut binding = dohc_engine_collab::LiveObjectBinding {

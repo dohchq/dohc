@@ -167,11 +167,10 @@ pub fn seed_for_test(client: u32, schema_version: u8, markdown: &str) -> Vec<u8>
     doc.encode_full_state()
 }
 
-/// A format-2 rich document holding `markdown`, read by an engine that reads
-/// format 2.
+/// An empty format-2 rich document that every later write keeps in format 2.
 #[cfg(any(test, feature = "test-support"))]
 #[doc(hidden)]
-pub fn format_two_note_for_test(markdown: &str) -> Ydoc {
+pub fn empty_format_two_note_for_test() -> Ydoc {
     let marked = Doc::new();
     let meta = marked.get_or_insert_map(ROOT_META);
     meta.insert(&mut marked.transact_mut(), "schemaVersion", 2.0);
@@ -182,6 +181,15 @@ pub fn format_two_note_for_test(markdown: &str) -> Ydoc {
             .encode_state_as_update_v1(&StateVector::default()),
     )
     .expect("mark format 2");
+    doc
+}
+
+/// A format-2 rich document holding `markdown`, read by an engine that reads
+/// format 2.
+#[cfg(any(test, feature = "test-support"))]
+#[doc(hidden)]
+pub fn format_two_note_for_test(markdown: &str) -> Ydoc {
+    let doc = empty_format_two_note_for_test();
     doc.rewrite_content_to_markdown_for_fold(ContentKind::Richdoc, markdown)
         .expect("write format 2");
     assert_eq!(doc.note_schema_version(), 2);
@@ -1670,9 +1678,19 @@ impl Ydoc {
         })
     }
 
-    /// Append a `<paragraph>` holding `text` to the [`ROOT_BODY`] fragment and
-    /// return the encoded v1 delta.
+    /// Append a paragraph holding `text` to the note's body and return the
+    /// encoded v1 delta.
     pub fn richdoc_append_paragraph(&self, text: &str) -> Vec<u8> {
+        if self.note_schema_version() == 2 {
+            let sequence = self.doc.get_or_insert_text(ROOT_SEQUENCE);
+            return self.with_delta(|txn| {
+                let at = sequence.len(txn);
+                let boundary = sequence.insert_embed(txn, at, XmlElementPrelim::empty(BOUNDARY));
+                boundary.insert_attribute(txn, "type", Any::from("paragraph"));
+                boundary.insert_attribute(txn, "path", Any::from(Vec::<Any>::new()));
+                sequence.insert(txn, at + 1, text);
+            });
+        }
         let frag = self.doc.get_or_insert_xml_fragment(ROOT_BODY);
         self.with_delta(|txn| {
             let index = frag.len(txn);
