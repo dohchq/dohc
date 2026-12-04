@@ -121,6 +121,11 @@ describe("forgiving quick-open matches", () => {
       "meeting notes.md",
       "notes/meeting.md",
     ]);
+    const spaced = ["Q3 Budget.md", "Q3  Budget.md"];
+    expect(rank("Q3  Budget", spaced, { recent: [], pinned: ["Q3 Budget.md"] })[0]).toBe(
+      "Q3  Budget.md",
+    );
+    expect(rank("Q3 Budget", spaced, { recent: [], pinned: [] })[0]).toBe("Q3 Budget.md");
   });
 
   it("forgives one swapped, missing, extra, or wrong letter in a word of five or more", () => {

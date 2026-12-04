@@ -163,3 +163,25 @@ describe("CommandPalette keyboard selection", () => {
     expect(screen.getByRole("listbox", { name: "Results" })).toBeTruthy();
   });
 });
+
+describe("CommandPalette match highlight", () => {
+  it("marks each word of a spaced query, and scattered letters when no word is whole", async () => {
+    const commands: Command[] = ["Show or hide sidebar", "Budget report q3"].map((label) => ({
+      id: label,
+      label,
+      run: () => {},
+    }));
+    render(<CommandPalette commands={commands} onClose={() => {}} />);
+    const input = screen.getByRole("combobox", { name: "Command" });
+    const marks = () =>
+      Array.from(
+        screen.getAllByRole("option")[0]!.querySelectorAll("mark"),
+        (mark) => mark.textContent,
+      );
+    await userEvent.type(input, "budget q3");
+    expect(marks()).toEqual(["Budget", "q3"]);
+    await userEvent.clear(input);
+    await userEvent.type(input, "so sde");
+    expect(marks().join("")).toBe("So sde");
+  });
+});

@@ -47,20 +47,30 @@ function isSubsequence(needle: string, haystack: string): boolean {
   return needle.length === 0;
 }
 
-// The tier a lowercase path matches the lowercase query at, or null when it
-// doesn't match.
-function quickOpenMatchTierLowercase(
-  query: string,
-  path: string,
-  basename: string,
-  cutoff = TIER_FUZZY,
-): number | null {
+function literalTier(query: string, path: string, basename: string): number | null {
   if (query.length === 0) return TIER_SUBSTRING;
   if (basename.startsWith(query)) return TIER_BASENAME_PREFIX;
   if (startsAtWordBoundary(path, query)) return TIER_WORD_BOUNDARY;
   if (path.includes(query)) return TIER_SUBSTRING;
-  if (cutoff >= TIER_FUZZY && isSubsequence(query, path)) return TIER_FUZZY;
   return null;
+}
+
+// The tier a lowercase path matches the lowercase query at, or null when it
+// doesn't match.
+function quickOpenMatchTierLowercase(query: string, path: string, basename: string): number | null {
+  return literalTier(query, path, basename) ?? (isSubsequence(query, path) ? TIER_FUZZY : null);
+}
+
+function lettersLeftOut(needle: string, haystack: string): number {
+  let all = 0;
+  let allButOne = 1;
+  for (let i = 0; i < haystack.length; i++) {
+    const char = haystack.charCodeAt(i);
+    if (allButOne < needle.length && char === needle.charCodeAt(allButOne)) allButOne += 1;
+    if (char === needle.charCodeAt(all) && ++all === needle.length) return 0;
+    if (allButOne <= all) allButOne = all + 1;
+  }
+  return allButOne >= needle.length ? 1 : 2;
 }
 
 function sameFrom(text: string, at: number, token: string, from: number): boolean {
@@ -108,15 +118,21 @@ function tokensTier(
   let scattered: string | null = null;
   let scatteredCount = 0;
   for (const token of tokens) {
-    const tier = quickOpenMatchTierLowercase(token, text, name, cutoff);
-    if (tier === null) {
-      if (typoSpent || cutoff < TIER_TYPO || !nearNameWord(token, name)) return null;
-      typoSpent = true;
-      weakest = Math.max(weakest, TIER_TYPO);
-    } else if (tier === TIER_FUZZY) {
+    const tier = literalTier(token, text, name);
+    if (tier !== null) {
+      weakest = Math.max(weakest, tier);
+      continue;
+    }
+    const leftOut = cutoff < TIER_FUZZY ? 1 : lettersLeftOut(token, text);
+    if (leftOut === 0) {
       scattered = token;
       scatteredCount += 1;
-    } else weakest = Math.max(weakest, tier);
+    } else if (leftOut > 1 || typoSpent || cutoff < TIER_TYPO || !nearNameWord(token, name)) {
+      return null;
+    } else {
+      typoSpent = true;
+      weakest = Math.max(weakest, TIER_TYPO);
+    }
   }
   if (scattered === null) return weakest;
   const slip = scatteredCount === 1 && !typoSpent && nearNameWord(scattered, name);
@@ -127,13 +143,13 @@ export function queryMatcher(
   query: string,
   options: { scattered?: boolean } = {},
 ): (text: string, name?: string, cutoff?: number) => number | null {
-  const tokens = query.trim().toLowerCase().split(/\s+/);
-  const whole = tokens.join(" ");
+  const whole = query.trim().toLowerCase();
+  const tokens = whole.split(/\s+/);
   const loosest = options.scattered === false ? TIER_TYPO : TIER_FUZZY;
   return (text, name = text, cutoff = loosest) => {
     const tier = tokensTier(tokens, text, name, Math.min(cutoff, loosest));
     if (tokens.length === 1 || tier === null || tier === TIER_BASENAME_PREFIX) return tier;
-    return Math.min(tier, quickOpenMatchTierLowercase(whole, text, name, TIER_SUBSTRING) ?? tier);
+    return Math.min(tier, literalTier(whole, text, name) ?? tier);
   };
 }
 
@@ -1173,7 +1189,7 @@ export class GoToIndex {
       indices[count++] = i;
       if (removed.size && removed.has(rows[i].id)) continue;
       const priority = pathQuery && flags & 1 ? 1 : 0;
-      const bucketIndex = (priority * 5 + tier) * 2 + metadata[offset + 5];
+      const bucketIndex = (priority * 2 + metadata[offset + 5]) * 5 + tier;
       const rank = metadata[offset + 7];
       if (rank !== -1) recentBuckets[bucketIndex].push({ row: rows[i], rank });
       else if (buckets[bucketIndex].length < boundedLimit) buckets[bucketIndex].push(rows[i]);

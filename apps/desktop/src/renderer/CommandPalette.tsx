@@ -188,7 +188,8 @@ function renderHighlightedLabel(label: string, query: string): ReactNode {
       const start = lower.indexOf(word);
       if (start >= 0) for (let i = start; i < start + word.length; i += 1) matched.add(i);
     }
-  } else {
+  }
+  if (matched.size === 0) {
     let cursor = 0;
     for (let i = 0; i < needle.length; i += 1) {
       const found = lower.indexOf(needle[i]!, cursor);

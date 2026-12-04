@@ -331,7 +331,7 @@ describe("WikilinkPicker forgiving matches", () => {
     ["roadmpa", "Roadmap notes/2026-plan"],
     ["plan 2026", "Roadmap notes/2026-plan"],
   ])("finds the page for %s", (query, name) => {
-    const editor = makeEditor(`@${query}`);
+    const editor = makeEditor(`[[${query}`);
     render(
       createElement(WikilinkPicker, {
         state: { open: true, from: 1, query },
@@ -340,7 +340,6 @@ describe("WikilinkPicker forgiving matches", () => {
           { path: "notes/2026-plan.md", title: "Roadmap" },
         ],
         view: editor.view,
-        insertMode: "node",
         onDismiss: vi.fn(),
       }),
     );
