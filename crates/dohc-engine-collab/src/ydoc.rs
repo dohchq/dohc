@@ -12225,12 +12225,7 @@ mod projection_tests {
 
     #[test]
     fn engine_seeded_rewrite_refuses_unsupported_version_without_mutation() {
-        for version in [
-            Any::Number(0.0),
-            Any::from("1"),
-            Any::Null,
-            Any::Bool(true),
-        ] {
+        for version in [Any::Number(0.0), Any::from("1"), Any::Null, Any::Bool(true)] {
             for preserve_source in [false, true] {
                 let doc = Ydoc::wire();
                 doc.rewrite_content_to_markdown(
