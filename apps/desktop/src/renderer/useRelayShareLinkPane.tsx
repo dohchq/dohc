@@ -827,6 +827,7 @@ export function useRelayShareLinkPane(props: {
     setAddAccessByShareId({});
     setLinkError(null);
     setMinted(null);
+    mintCopied.current = null;
     setUndos(new Map());
     setUnsureUrls(new Set());
     focusAfterRender.current = null;
@@ -1848,6 +1849,7 @@ export function useRelayShareLinkPane(props: {
       (action.kind === "retune" && shareAccessRank(action.access) > shareAccessRank(row.access));
     setMutationBusy({ kind: action.kind, grantId: row.grantId });
     setLifecycleError(null);
+    if (changesCredential && mintCopied.current?.grantId === row.grantId) mintCopied.current = null;
 
     try {
       const result =

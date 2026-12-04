@@ -43,11 +43,11 @@ function received(access: ShareAccess): GetRelayReceivedShareResult {
 }
 
 describe("the notice after adding a share", () => {
-  it("says an Edit share was added as a read-only copy, and its Open to edit runs the open", () => {
+  it("says an Edit share was added and opens to edit, and its Open to edit runs the open", () => {
     const openToEdit = vi.fn();
     const notice = addedShareNotice(mounted("edit"), openToEdit);
 
-    expect(notice.message).toBe("Added Trip plan.md to shared-with-me as a read-only copy.");
+    expect(notice.message).toBe("Added Trip plan.md to shared-with-me. Open it to edit.");
     expect(notice.action?.label).toBe("Open to edit");
     expect(openToEdit).not.toHaveBeenCalled();
     notice.action?.run();

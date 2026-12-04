@@ -380,7 +380,7 @@ describe("EmailShareForm", () => {
     expect(within(screen.getByTestId("share-invited")).getAllByRole("button")).toHaveLength(1);
   });
 
-  it("ignores a creation response after the workspace changes", async () => {
+  it("ignores a creation response after the workspace changes, yet says a share was sent", async () => {
     let complete!: (result: unknown) => void;
     bridgeMock.createRelayShare.mockImplementation(
       () =>
@@ -388,14 +388,23 @@ describe("EmailShareForm", () => {
           complete = resolve;
         }),
     );
+    const sent = vi.fn();
     const user = userEvent.setup();
     const view = render(
-      <EmailShareForm workspaceId="ws-1" target={{ kind: "paths", paths: ["docs"] }} />,
+      <EmailShareForm
+        workspaceId="ws-1"
+        target={{ kind: "paths", paths: ["docs"] }}
+        onSent={sent}
+      />,
     );
     await user.type(screen.getByTestId("share-email"), "friend@dohc.test");
     await user.click(screen.getByTestId("share-create"));
     view.rerender(
-      <EmailShareForm workspaceId="ws-2" target={{ kind: "paths", paths: ["docs"] }} />,
+      <EmailShareForm
+        workspaceId="ws-2"
+        target={{ kind: "paths", paths: ["docs"] }}
+        onSent={sent}
+      />,
     );
     await act(async () =>
       complete({
@@ -406,6 +415,7 @@ describe("EmailShareForm", () => {
         browserInvitationUrl: "https://share.example.test/s/edit/old-grant",
       }),
     );
+    expect(sent).toHaveBeenCalledOnce();
     expect(screen.queryByText(/^Invited/)).toBeNull();
     expect(screen.queryByTestId("share-invitation-copy")).toBeNull();
     expect(screen.getByTestId<HTMLInputElement>("share-email").value).toBe("friend@dohc.test");
@@ -444,7 +454,26 @@ describe("EmailShareForm", () => {
     });
   });
 
-  it("shows the handler's honest error copy (secret refusal), stripped of IPC noise", async () => {
+  it("asks for an address before Invite sends anything, and typing takes the question back", async () => {
+    const user = userEvent.setup();
+    render(<EmailShareForm workspaceId="ws-1" target={{ kind: "paths", paths: ["docs"] }} />);
+    const field = screen.getByTestId("share-email");
+    await user.type(field, "ana");
+    await user.click(screen.getByTestId("share-create"));
+
+    const error = screen.getByTestId("share-error");
+    expect(error.textContent).toBe("Enter an email address, like name@example.com.");
+    expect(field.getAttribute("aria-invalid")).toBe("true");
+    expect(field.getAttribute("aria-describedby")).toBe(error.id);
+    expect(bridgeMock.automationShareImpact).not.toHaveBeenCalled();
+    expect(bridgeMock.createRelayShare).not.toHaveBeenCalled();
+
+    await user.type(field, "@dohc.test");
+    expect(screen.queryByTestId("share-error")).toBeNull();
+    expect(field.hasAttribute("aria-invalid")).toBe(false);
+  });
+
+  it("shows the handler's honest error copy (secret refusal), stripped of IPC noise, and returns to the field", async () => {
     bridgeMock.createRelayShare.mockRejectedValue(
       new Error(
         "Error invoking remote method 'desktop:create-relay-share': Error: Secret files can't be shared.",
@@ -452,8 +481,13 @@ describe("EmailShareForm", () => {
     );
     const user = userEvent.setup();
     render(<EmailShareForm workspaceId="ws-1" target={{ kind: "paths", paths: [".env"] }} />);
-    await user.type(screen.getByTestId("share-email"), "friend@dohc.test");
+    const field = screen.getByTestId("share-email");
+    await user.type(field, "friend@dohc.test");
     await user.click(screen.getByTestId("share-create"));
-    expect((await screen.findByRole("alert")).textContent).toBe("Secret files can't be shared.");
+    const error = await screen.findByTestId("share-error");
+    expect(error.textContent).toBe("Secret files can't be shared.");
+    expect(field.hasAttribute("aria-invalid")).toBe(false);
+    expect(field.getAttribute("aria-describedby")).toBe(error.id);
+    expect(document.activeElement).toBe(field);
   });
 });

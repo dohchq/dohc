@@ -840,7 +840,6 @@ function PersonRow(props: {
   const { grant, actions } = props;
   const name = recipientOf(grant);
   const access = levelNow(grant, props.change);
-  const changing = changingAccess(props.change);
   const writing = writeUnderWay(props.change, props.busy);
   const offered: ReadonlyArray<{ value: ShareAccess; description?: string }> = props.target
     ? accessOptions(props.target).map(({ value, description }) => ({ value, description }))

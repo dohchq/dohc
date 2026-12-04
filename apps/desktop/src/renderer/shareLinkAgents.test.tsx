@@ -81,7 +81,7 @@ function Shell(props: View) {
   const [disconnected, agentDisconnected] = useDisconnectedLinkAgents();
   const notices = useMemo<ShareRemovalNotices>(
     () => ({
-      removed: () => {},
+      removed: () => null,
       failed: (failure) => shell.failed(failure),
       agentDisconnected: (gone) => {
         shell.agentDisconnected(gone);
