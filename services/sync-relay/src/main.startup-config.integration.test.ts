@@ -9,7 +9,10 @@ import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import { realDaemonReaderConfig } from "../../../apps/desktop/src/testing/realDaemonWorkspaceSessions";
 import { initializeRelayDeployment } from "./relayDeployment";
-import { RELAY_API_VERSION_HEADER } from "@dohc/workspace-contracts/relay-values";
+import {
+  FORMAT_TWO_NOTES_HEADER,
+  RELAY_API_VERSION_HEADER,
+} from "@dohc/workspace-contracts/relay-values";
 import { RELAY_API_VERSIONS } from "./apiVersion";
 import { AUTOMATION_REPLICA_BEARER_PREFIX } from "./automationReplicaCredential";
 import { relayProcessFixture, projectionEngine, productionEnv } from "./mainProcessTestSupport";
@@ -187,6 +190,17 @@ describe("sync relay startup guards", () => {
     expect(((await replica.json()) as { code?: string }).code ?? "").not.toMatch(/^api_version/);
     expect(await codeFor("/sync/ws-a/log", "2")).not.toMatch(/^api_version/);
     expect(await codeFor("/sync/account/sessions")).not.toMatch(/^api_version/);
+  });
+
+  it("tells older desktops to write new notes in format 2", async () => {
+    const relay = await spawnRunningRelay(
+      join(await tempRoot("format-two-notes"), "relay.sqlite"),
+      {},
+    );
+    const answer = await fetch(`${relay.baseUrl}/sync/ws-a/log`, {
+      headers: { [RELAY_API_VERSION_HEADER]: "2" },
+    });
+    expect(answer.headers.get(FORMAT_TWO_NOTES_HEADER)).toBe("1");
   });
 
   it.each([

@@ -172,6 +172,7 @@ Implemented for the relay in `bodySequenceIntake.ts` and `liveDocumentValidation
 
 - The relay registers format-2 notes and takes changes to them.
   - The relay does not open a format-1 note live. It lists the note unavailable with the reason `note-format-old`, and a socket closes with `1013 note_format_old` before its room opens. Each client stops there without retrying. The relay reads each baseline once per process, cached by its lineage claim.
+  - Every relay answer carries `x-dohc-format-two-notes: 1`. Desktops from before format 1 was removed write new notes in format 2 only when they see it.
   - The desktop reads a copy by what it holds. A copy that says it is format 2 is read from `sequence` when that holds any item, whatever a writer that does not know the format put under `body`. It is read from `body` only when `sequence` holds no item and `body` holds some (a format-1 note that a change marked on a relay from before the marker rule below), so the file it writes holds what people wrote, not a blank body.
   - One rule changed for a format-1 note: the format marker (below).
 - Rule for the whole section: nothing intake admits is later refused by the save check, the registration check, or the engine for what its `sequence` or its `containers` hold. A test feeds each later check everything intake admitted, from people's changes and from changes no editor would send.

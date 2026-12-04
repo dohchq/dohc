@@ -2233,6 +2233,29 @@ fn ydoc_file_has_existed_on_store(
 }
 
 #[allow(clippy::too_many_arguments)]
+fn retired_artifact(store: &EngineStore, key: &DocKey, absent: bool) -> Result<bool, RuntimeError> {
+    Ok(absent
+        && dohc_engine_collab::read_marker(store, key)?
+            .is_some_and(|marker| marker.regime == Regime::LocalOnly)
+        && dohc_engine_collab::read_last_settled_sha(store, key)?.is_some())
+}
+
+fn local_format_one(
+    store: &EngineStore,
+    key: &DocKey,
+    present: bool,
+) -> Result<bool, RuntimeError> {
+    Ok(present
+        && dohc_engine_collab::read_marker(store, key)?.is_some_and(|marker| {
+            marker.regime == Regime::LocalOnly
+                && marker.lineage_claim_status == LineageClaimStatus::Unclaimed
+                && marker.content_kind == ContentKind::Richdoc
+                && ydoc_marker_has_durable_state(&marker)
+        })
+        && dohc_engine_collab::load_persisted(store, key)?
+            .is_some_and(|persisted| persisted.doc.note_schema_version() != 2))
+}
+
 pub(super) fn ydoc_open_state_on_store(
     store: &mut EngineStore,
     doc_cache: &mut WriterDocCache,
@@ -2346,10 +2369,8 @@ pub(super) fn ydoc_open_state_on_store(
     // session's unmaterialized CRDT state out from under it.
     if drain_deferred
         && expected_key_matches
-        && head.is_none()
-        && dohc_engine_collab::read_marker(store, &key)?
-            .is_some_and(|marker| marker.regime == dohc_engine_collab::Regime::LocalOnly)
-        && dohc_engine_collab::read_last_settled_sha(store, &key)?.is_some()
+        && (retired_artifact(store, &key, head.is_none())?
+            || local_format_one(store, &key, head.is_some())?)
     {
         // Invalidate before the reset. A committed crash returns before the
         // actor can run any post-transaction hook.
@@ -6620,5 +6641,103 @@ mod settle_preimage_tests {
             preimage(Some(&taken)),
             Ok(Some(Preimage::Present(sha))) if sha == taken
         ));
+    }
+}
+
+#[cfg(test)]
+mod format_one_rebuild_tests {
+    use super::*;
+    use dohc_engine_collab::ydoc::seed_for_test;
+    use dohc_engine_collab::{LocalAppend, MarkerCreation, seed_client_id};
+    use dohc_engine_domain::WriteText;
+    use dohc_engine_testkit::ScratchDir;
+
+    const TEXT: &str = "# Plan\n\nPack the tent.\n";
+
+    fn open(store: &mut EngineStore, cache: &mut WriterDocCache) -> YdocOpenState {
+        ydoc_open_state_on_store(
+            store,
+            cache,
+            "workspace",
+            3,
+            true,
+            None,
+            "main",
+            "plan.md",
+            Some(ContentKind::Richdoc),
+            false,
+            &CancellationToken::new(),
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn a_local_format_one_note_reopens_as_a_format_two_seed_of_its_file() {
+        let scratch = ScratchDir::new().unwrap();
+        let mut store =
+            EngineStore::open(&dohc_engine_testkit::engine_db_path(&scratch).unwrap(), 1).unwrap();
+        ensure_mutation_version_on_store(&mut store, "workspace", "main", 1, &NoFaults).unwrap();
+        VersionedTextStore::new(&mut store)
+            .write_text(
+                &WriteText {
+                    workspace_id: "workspace".into(),
+                    version_id: "main".into(),
+                    object_id: "plan".into(),
+                    path: "plan.md".into(),
+                    text: TEXT.into(),
+                    moment_id: "moment-plan".into(),
+                    request_id: None,
+                    metadata_origin: "test".into(),
+                    metadata_summary: None,
+                    metadata_correlation_id: None,
+                    author_json: None,
+                    now_ms: 2,
+                },
+                &NoFaults,
+            )
+            .unwrap();
+        let key = DocKey::new("workspace", "main", "plan").unwrap();
+        let sha = dohc_engine_storage::hex_sha256(TEXT.as_bytes());
+        let client = seed_client_id(&key, ContentKind::Richdoc, 1, "moment-plan", &sha);
+        dohc_engine_collab::record_local_update(
+            &mut store,
+            &mut WriterDocCache::new(),
+            &key,
+            &seed_for_test(client, 1, TEXT),
+            LocalAppend {
+                marker: Some(MarkerCreation {
+                    path: Some("plan.md"),
+                    content_kind: ContentKind::Richdoc,
+                    regime: Regime::LocalOnly,
+                }),
+                is_seed: true,
+                seed_source_sha256: Some(&sha),
+                require_empty_lineage: true,
+                ..Default::default()
+            },
+            &NoFaults,
+            2,
+            |_, _, _| Ok(()),
+        )
+        .unwrap();
+        let held = dohc_engine_collab::load_persisted(&store, &key)
+            .unwrap()
+            .unwrap();
+        assert_eq!(held.doc.note_schema_version(), 1);
+
+        let opened = open(&mut store, &mut WriterDocCache::new());
+        assert!(!opened.lineage_existing);
+        assert_eq!(opened.seed_content.as_deref(), Some(TEXT));
+        assert_eq!(opened.seed_schema_version, 2);
+        assert_eq!(
+            store
+                .read_with(|conn| conn.query_row(
+                    "SELECT COUNT(*) FROM ydoc_updates WHERE object_id='plan'",
+                    [],
+                    |row| row.get::<_, i64>(0)
+                ))
+                .unwrap(),
+            0
+        );
     }
 }

@@ -2,6 +2,7 @@ import { createAppExternalCalls } from "./appExternalCalls";
 import { accountIsFenced, workspaceIsDeleted } from "./storage/accountDeletion";
 import { parseRoute } from "./relayRoute";
 import { RELAY_ROUTE_PATTERNS, SYNC_RELAY_REQUEST_LOG } from "./requestLog";
+import { FORMAT_TWO_NOTES_HEADER } from "@dohc/workspace-contracts/relay-values";
 export { SYNC_RELAY_REQUEST_LOG } from "./requestLog";
 import { createWorkReferenceRoutes } from "./workReferenceRoutes";
 import { parsePublicEditRelease, type PublicEditRelease } from "@dohc/security-contract";
@@ -2314,7 +2315,10 @@ export function createSyncRelayHandler({
   };
   const handle: SyncRelayHandler = async (request) => {
     const result = await dispatch(request);
-    return await normalizeLinkRefusal(result, new URL(request.url).pathname);
+    const answer = await normalizeLinkRefusal(result, new URL(request.url).pathname);
+    const vouched = new Response(answer.body, answer);
+    vouched.headers.set(FORMAT_TWO_NOTES_HEADER, "1");
+    return vouched;
   };
   return Object.assign(handle, {
     linkAuthority,
