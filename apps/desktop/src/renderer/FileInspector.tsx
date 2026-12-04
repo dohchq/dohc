@@ -1020,6 +1020,7 @@ export const FileInspector = memo(function FileInspector(props: FileInspectorPro
             onButtonNotice={props.onButtonNotice}
             onOpenRecordHistory={props.onOpenRecordHistory}
             engine={engine}
+            presenceFactory={props.drawingCollaboration}
             lossyNote={lossyNote}
             changeHeld={changeHeld}
             // A shared view's session drops Edit anyway's consent, so a
