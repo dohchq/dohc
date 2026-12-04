@@ -1,5 +1,5 @@
 import { compareMessageOrder } from "@dohc/workspace-contracts/chat-order";
-import type { ChatMessage } from "../server/workspaceReads";
+import type { ChatMessage, GroupStream } from "../server/workspaceReads";
 
 /** The store's mark, which the screen sends without waiting for it. */
 type Marks = { markRead(threadId: string, messageId: string, clears: boolean): void };
@@ -62,12 +62,27 @@ export function markShownLanes(
   shown: "posts" | "chat" | null,
   unreadThreadIds: ReadonlySet<string> | null,
   visible: boolean,
-  fresh: boolean,
+  chatClears: boolean,
 ): void {
   const lane = (which: "posts" | "chat") =>
     items && (shown === null || shown === which)
       ? items.filter((item) => item.lane === which).map((item) => item.message)
       : null;
-  markShown(data, lane("chat"), visible, fresh);
+  markShown(data, lane("chat"), visible, chatClears);
   markShownPosts(data, lane("posts"), unreadThreadIds, visible);
+}
+
+/**
+ * Whether a stream shows every unread message of its chat lane: its unread count is the chat items after the read
+ * position, so none is a reply the stream leaves out.
+ */
+export function showsAllUnread(
+  stream: GroupStream,
+  unreadByThread: Readonly<Record<string, number>>,
+): boolean {
+  const after = stream.readPosition?.createdAtMs ?? -1;
+  const chat = stream.items.filter((item) => item.lane === "chat");
+  const threadId = chat.at(-1)?.message.threadId;
+  const unread = chat.filter((item) => item.message.createdAtMs > after).length;
+  return threadId !== undefined && unread === (unreadByThread[threadId] ?? 0);
 }

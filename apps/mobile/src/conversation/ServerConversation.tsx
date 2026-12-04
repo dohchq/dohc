@@ -85,7 +85,7 @@ import { createPollDraftStore, PollDrafts } from "./pollDrafts";
 import { heldPause, laneRows, streamRows, threadRows } from "./outboxMessages";
 import { LaneComposers, LaneSwitch, type Lane } from "./LaneSwitch";
 import { confirmedReactions, reactionRecords, withReactions } from "./reactions";
-import { markShown, markShownLanes, shownMessages } from "./readMarks";
+import { markShown, markShownLanes, shownMessages, showsAllUnread } from "./readMarks";
 import { UNSHOWN_MESSAGE, UNSHOWN_QUESTION, type ReplyTo } from "./ReplyContext";
 import {
   asPost,
@@ -1044,7 +1044,11 @@ function Stream({
     [stream, shownLane],
   );
   const hasGroup = group !== null;
-  const fresh = !state.fromCache && state.value !== null;
+  const clears =
+    !state.fromCache &&
+    stream !== null &&
+    group !== null &&
+    showsAllUnread(stream, group.unreadByThread);
   const unreadKey = chats ? chats.flatMap((each) => each.unreadThreadIds).join("\n") : null;
   const unreadThreadIds = useMemo(
     () => (unreadKey === null ? null : new Set(unreadKey ? unreadKey.split("\n") : [])),
@@ -1058,9 +1062,9 @@ function Stream({
         shownLane,
         unreadThreadIds,
         visible,
-        fresh,
+        clears,
       ),
-    [data, stream, hasGroup, shownLane, unreadThreadIds, visible, fresh],
+    [data, stream, hasGroup, shownLane, unreadThreadIds, visible, clears],
   );
   useFreshRead(
     view,

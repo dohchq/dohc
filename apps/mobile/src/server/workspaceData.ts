@@ -634,13 +634,17 @@ export function createWorkspaceData(options: {
   const clearing = new Map<string, { messageId: string; taken: boolean }>();
   let chatsRead: readonly ChatGroup[] | null = null;
   const withCleared = (groups: readonly ChatGroup[] | null) =>
-    groups?.map((group) => {
-      const less = group.unreadThreadIds.reduce(
-        (sum, id) => sum + (clearing.has(id) ? (group.unreadByThread[id] ?? 0) : 0),
-        0,
-      );
-      return less > 0 ? { ...group, unreadCount: Math.max(0, group.unreadCount - less) } : group;
-    }) ?? null;
+    clearing.size === 0
+      ? groups
+      : (groups?.map((group) => {
+          const less = group.unreadThreadIds.reduce(
+            (sum, id) => sum + (clearing.has(id) ? (group.unreadByThread[id] ?? 0) : 0),
+            0,
+          );
+          return less > 0
+            ? { ...group, unreadCount: Math.max(0, group.unreadCount - less) }
+            : group;
+        }) ?? null);
   function received(view: View<unknown>, value: unknown) {
     if (view.id !== views.chats.id) return value;
     chatsRead = value as readonly ChatGroup[];

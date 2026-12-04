@@ -1,6 +1,12 @@
 import { describe, expect, it } from "vitest";
-import type { ChatMessage } from "../server/workspaceReads";
-import { markShown, markShownLanes, markShownPosts, shownMessages } from "./readMarks";
+import type { ChatMessage, GroupStream } from "../server/workspaceReads";
+import {
+  markShown,
+  markShownLanes,
+  markShownPosts,
+  shownMessages,
+  showsAllUnread,
+} from "./readMarks";
 
 const message = (id: string, threadId: string, createdAtMs: number): ChatMessage => ({
   id,
@@ -215,5 +221,27 @@ describe("a Group that takes posts and chat", () => {
       ["thread-chat", "chat"],
       ["thread-post", "post"],
     ]);
+  });
+});
+
+describe("a stream's chat lane", () => {
+  const stream = (read: number | null, ...times: number[]): GroupStream => ({
+    kind: "stream",
+    name: "Trip",
+    groupKind: "group",
+    items: times.map((at) => ({
+      lane: "chat",
+      message: message(`m-${at}`, "chat", at),
+      replyCount: 0,
+      lastReplyAtMs: null,
+    })),
+    readPosition: read === null ? null : { createdAtMs: read, lane: "chat", id: `m-${read}` },
+  });
+
+  it("clears only when it shows every unread message, so a reply it leaves out stays counted", () => {
+    expect(showsAllUnread(stream(1, 1, 2), { chat: 1 })).toBe(true);
+    expect(showsAllUnread(stream(1, 1, 2), { chat: 2 })).toBe(false);
+    expect(showsAllUnread(stream(null, 1, 2), { chat: 2 })).toBe(true);
+    expect(showsAllUnread(stream(null), {})).toBe(false);
   });
 });
