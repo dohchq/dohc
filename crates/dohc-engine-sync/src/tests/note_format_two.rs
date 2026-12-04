@@ -570,7 +570,15 @@ fn a_note_without_a_final_newline_converts_and_keeps_its_bytes() {
     let bare = "A note.";
     let (_scratch, _path, mut store) = open_store();
     let key = seed_note(&mut store, bare, "moment-bare", Some(&base_of(&[bare])));
-    assert_eq!(convert(&mut store, &key), FormatTwoConversion::Converted);
+    let (conversion, kept) = committed(
+        store
+            .write_with(&NoFaults, |tx| {
+                convert_note_to_format_two_in_tx(tx, &key, 21)
+            })
+            .unwrap(),
+    );
+    assert_eq!(conversion, FormatTwoConversion::Converted);
+    assert_eq!(kept, None);
     assert_eq!(text(&mut store), bare);
     assert_eq!(note(&store, &key), (2, bare.to_owned()));
 }
@@ -690,6 +698,31 @@ fn a_note_waits_while_it_has_an_unsent_edit() {
             )
             .map_err(SyncError::persist)?;
             Ok::<_, SyncError>(())
+        })
+        .unwrap();
+    assert_eq!(convert(&mut store, &key), FormatTwoConversion::Converted);
+}
+
+#[test]
+fn a_note_the_server_still_hosts_waits_for_its_release() {
+    let (_scratch, mut store, key) = owner(&base_of(&[NOTE]));
+    let checkpoint = store.put_binary_blob(b"binding").unwrap();
+    let bind = |tx: &rusqlite::Transaction<'_>| {
+        tx.execute(
+            "INSERT INTO ydoc_owner_bindings VALUES (?1,?2,?3,?4,'{}','relay',1,0,0,?4,1024,1000)",
+            params![key.workspace_id, key.version_id, key.object_id, checkpoint],
+        )
+        .map_err(SyncError::persist)
+    };
+    store.write_with(&NoFaults, bind).unwrap();
+    assert_eq!(
+        convert(&mut store, &key),
+        FormatTwoConversion::NotNow("open-elsewhere")
+    );
+    store
+        .write_with(&NoFaults, |tx| {
+            tx.execute("DELETE FROM ydoc_owner_bindings", [])
+                .map_err(SyncError::persist)
         })
         .unwrap();
     assert_eq!(convert(&mut store, &key), FormatTwoConversion::Converted);

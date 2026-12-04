@@ -1,5 +1,6 @@
 use super::*;
 use dohc_engine_collab::Overweight;
+use dohc_engine_collab::ydoc::without_final_markdown_newline;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FormatTwoConversion {
@@ -57,7 +58,7 @@ pub fn convert_note_to_format_two_in_tx(
         state,
         text,
         text_sha256,
-    } = match ready_to_convert(tx, key, now_ms)? {
+    } = match ready_to_convert(tx, key)? {
         Ok(ready) => ready,
         Err(outcome) => return Ok((outcome, None)),
     };
@@ -155,7 +156,9 @@ pub fn convert_note_to_format_two_in_tx(
         pre_effect_moment_order,
     )?;
     let kept = match settled_source(&doc, &text) {
-        Some(source) if source != text => {
+        Some(source)
+            if source != text && without_final_markdown_newline(&source) != Some(text.as_str()) =>
+        {
             crate::keep_rebuilt_note_edits_in_tx(tx, key, &path, &source, now_ms)?
         }
         _ => None,
@@ -173,11 +176,9 @@ struct Ready {
 }
 
 fn ready_to_convert(
-    tx: &Transaction<'_>,
+    conn: &rusqlite::Connection,
     key: &DocKey,
-    now_ms: i64,
 ) -> Result<Result<Ready, FormatTwoConversion>, SyncError> {
-    let conn: &rusqlite::Connection = tx;
     use FormatTwoConversion::{NotNow, NothingToConvert};
     let Some(marker) = dohc_engine_collab::read_marker_in(conn, key)
         .map_err(map_local_collab_error)?
@@ -192,8 +193,6 @@ fn ready_to_convert(
     if doc.note_schema_version() == 2 {
         return Ok(Err(NothingToConvert));
     }
-    dohc_engine_collab::owner_outbox::retirement::close_retired_in_tx(tx, key, now_ms)
-        .map_err(crate::ydoc_apply::map_owner_retirement_error)?;
     if live_document_bound(conn, key)? {
         return Ok(Err(NotNow("open-elsewhere")));
     }
