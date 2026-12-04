@@ -106,7 +106,7 @@ async fn markdown_hold_link_rename_reports_unchecked_and_undo_completes_safe_and
             .unwrap();
         std::fs::write(root.join(&path), source).unwrap();
         if object != "safe" {
-            let doc = Ydoc::wire();
+            let doc = dohc_engine_collab::ydoc::empty_format_two_note_for_test();
             doc.richdoc_wikilinks_after_markdown_for_test("- parent\n  - child", BODY)
                 .unwrap();
             doc.preserve_folded_markdown_source(source).unwrap();

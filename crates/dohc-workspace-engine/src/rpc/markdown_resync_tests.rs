@@ -20,7 +20,7 @@ async fn markdown_hold_resync_emits_parked_record_facts_after_checker_failure() 
     let source = format!("---\nid: {RECORD}\nstatus: open\n---\n\n- parent\n  - child\n");
     let schema = "fields:\n  status:\n    type: text\n";
     let key = DocKey::new(WS, "main", "record").unwrap();
-    let remote = Ydoc::wire();
+    let remote = dohc_engine_collab::ydoc::empty_format_two_note_for_test();
     remote
         .rewrite_content_to_markdown_preserving_source(ContentKind::Richdoc, &source)
         .unwrap();

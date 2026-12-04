@@ -1403,7 +1403,7 @@ mod tests {
         let token = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
         crate::root_binding::write_root_binding(scratch.path(), token).unwrap();
         let source = "Imported note\n";
-        let imported = Ydoc::wire();
+        let imported = dohc_engine_collab::ydoc::empty_format_two_note_for_test();
         imported
             .rewrite_content_to_markdown_preserving_source(ContentKind::Richdoc, source)
             .unwrap();

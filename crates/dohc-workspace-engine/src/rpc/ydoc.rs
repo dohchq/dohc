@@ -3060,7 +3060,7 @@ mod tests {
         crate::root_binding::write_root_binding(scratch.path(), token).unwrap();
         let db = dohc_engine_testkit::engine_db_path(&scratch).unwrap();
         let source = "- parent\n  - child\n";
-        let doc = dohc_engine_collab::Ydoc::wire();
+        let doc = dohc_engine_collab::ydoc::empty_format_two_note_for_test();
         doc.rewrite_content_to_markdown_preserving_source(ContentKind::Richdoc, source)
             .unwrap();
         doc.richdoc_append_paragraph("Accepted before queueing");
