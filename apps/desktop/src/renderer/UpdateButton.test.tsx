@@ -1,16 +1,25 @@
 // @vitest-environment jsdom
-import { cleanup, render, renderHook, screen } from "@testing-library/react";
+import { act, cleanup, render, renderHook, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { UpdateStateEvent } from "../ipc/bridgeContract";
 import {
   TitlebarUpdateButton,
   updateFailureTitle,
   updateStatusLine,
   updateStep,
+  useDesktopUpdate,
   useUpdateFailureNotices,
   type DesktopUpdate,
 } from "./UpdateButton";
+
+const bridgeMock = vi.hoisted(() => ({
+  listener: null as ((state: UpdateStateEvent) => void) | null,
+  getUpdateState: vi.fn(),
+  onUpdateState: vi.fn(),
+  checkForUpdates: vi.fn(),
+}));
+vi.mock("./bridge", () => ({ bridge: () => bridgeMock }));
 
 const BASE = {
   currentVersion: "1.2.3",
@@ -44,8 +53,28 @@ const ready: UpdateStateEvent = {
   canInstall: true,
 };
 
-function update(state: UpdateStateEvent | null, run = vi.fn(async () => {})): DesktopUpdate {
-  return { state, step: updateStep(state, null), run };
+const checkingState: UpdateStateEvent = {
+  ...idle,
+  status: "checking",
+  message: "Checking for updates…",
+};
+const upToDate: UpdateStateEvent = {
+  ...idle,
+  status: "up-to-date",
+  message: "dohc is up to date.",
+};
+const offline: UpdateStateEvent = {
+  ...idle,
+  status: "offline",
+  message: "You are offline. dohc will check for updates again later.",
+};
+
+function update(
+  state: UpdateStateEvent | null,
+  run = vi.fn(async () => {}),
+  extra: Partial<DesktopUpdate> = {},
+): DesktopUpdate {
+  return { state, step: updateStep(state, null), run, checking: false, answer: null, ...extra };
 }
 
 afterEach(cleanup);
@@ -251,7 +280,7 @@ describe("useUpdateFailureNotices", () => {
     expect(run).toHaveBeenCalledWith("download");
   });
 
-  it("says an update a person chose did not install, and takes it back once Try again starts the download", () => {
+  it("says an update a person chose did not install, and says it again when Try again fails the same way", () => {
     const run = vi.fn(async () => {});
     const report = vi.fn();
     const clear = vi.fn();
@@ -280,7 +309,173 @@ describe("useUpdateFailureNotices", () => {
     report.mock.calls[0]![0].retry();
     expect(run).toHaveBeenCalledWith("download");
     rerender({ state: { ...downloading, version: "1.2.5" } });
+    rerender({ state: { ...notInstalled } });
+    expect(report).toHaveBeenCalledTimes(2);
+    expect(report.mock.calls[1]![0].quiet).toBe(false);
+    expect(clear).not.toHaveBeenCalled();
+  });
+
+  it("answers a check a person asked for, and says nothing for a check dohc ran itself", () => {
+    const report = vi.fn();
+    const success = vi.fn();
+    const { rerender } = renderHook(
+      (props: { answer: UpdateStateEvent | null }) =>
+        useUpdateFailureNotices(
+          update(upToDate, undefined, { answer: props.answer }),
+          "ws-1",
+          report,
+          () => {},
+          success,
+        ),
+      { initialProps: { answer: null as UpdateStateEvent | null } },
+    );
+    expect(success).not.toHaveBeenCalled();
+
+    const asked = { ...upToDate };
+    rerender({ answer: asked });
+    expect(success).toHaveBeenCalledExactlyOnceWith("dohc 1.2.3 is the latest version.");
+    rerender({ answer: asked });
+    expect(success).toHaveBeenCalledOnce();
+
+    rerender({ answer: { ...upToDate, currentVersion: undefined } });
+    expect(success).toHaveBeenLastCalledWith("dohc is the latest version.");
+    expect(report).not.toHaveBeenCalled();
+  });
+
+  it("says an asked check found dohc offline, retries the check, and clears once a check works", () => {
+    const run = vi.fn(async () => {});
+    const report = vi.fn();
+    const clear = vi.fn();
+    const success = vi.fn();
+    const { rerender } = renderHook(
+      (props: { state: UpdateStateEvent; answer: UpdateStateEvent | null }) =>
+        useUpdateFailureNotices(
+          update(props.state, run, { answer: props.answer }),
+          "ws-1",
+          report,
+          clear,
+          success,
+        ),
+      { initialProps: { state: offline, answer: null as UpdateStateEvent | null } },
+    );
+    expect(report).not.toHaveBeenCalled();
+
+    rerender({ state: offline, answer: { ...offline } });
+    expect(report).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({
+        kind: "update",
+        title: "dohc could not check for updates",
+        message: "You are offline. dohc will check for updates again later.",
+      }),
+    );
+    expect(success).not.toHaveBeenCalled();
+    report.mock.calls[0]![0].retry();
+    expect(run).toHaveBeenCalledWith("check");
+
+    rerender({ state: checkingState, answer: null });
+    rerender({ state: offline, answer: null });
+    expect(clear).not.toHaveBeenCalled();
+    rerender({ state: upToDate, answer: null });
     expect(clear).toHaveBeenCalledOnce();
+  });
+
+  it("clears a failed check once a check from Settings finds dohc offline", () => {
+    const report = vi.fn();
+    const clear = vi.fn();
+    const failed: UpdateStateEvent = {
+      ...idle,
+      message: "feed 500",
+      failure: { step: "check", id: 90 },
+    };
+    const { rerender } = renderHook(
+      (props: { state: UpdateStateEvent }) =>
+        useUpdateFailureNotices(update(props.state), "ws-1", report, clear),
+      { initialProps: { state: failed } },
+    );
+    expect(report).toHaveBeenCalledOnce();
+    rerender({ state: offline });
+    expect(clear).toHaveBeenCalledOnce();
+    expect(report).toHaveBeenCalledOnce();
+  });
+});
+
+describe("useDesktopUpdate", () => {
+  const send = (state: UpdateStateEvent) => act(() => bridgeMock.listener?.(state));
+
+  beforeEach(() => {
+    bridgeMock.listener = null;
+    bridgeMock.getUpdateState.mockReset().mockResolvedValue(upToDate);
+    bridgeMock.onUpdateState.mockReset().mockImplementation((listener) => {
+      bridgeMock.listener = listener;
+      return () => {};
+    });
+    bridgeMock.checkForUpdates.mockReset();
+  });
+
+  it("keeps checking through a background check it joined, then answers once", async () => {
+    bridgeMock.checkForUpdates.mockResolvedValue({ checked: false, state: checkingState });
+    const { result } = renderHook(() => useDesktopUpdate(null));
+    send(upToDate);
+
+    await act(() => result.current.run("check"));
+    expect(result.current.checking).toBe(true);
+    expect(result.current.answer).toBeNull();
+
+    send(offline);
+    expect(result.current.checking).toBe(false);
+    expect(result.current.answer).toEqual(offline);
+    const answer = result.current.answer;
+
+    send(checkingState);
+    send(upToDate);
+    expect(result.current.checking).toBe(false);
+    expect(result.current.answer).toBe(answer);
+  });
+
+  it("answers a joined check whose answer arrives before its reply", async () => {
+    let reply: (value: { checked: false; state: UpdateStateEvent }) => void = () => {};
+    bridgeMock.checkForUpdates.mockReturnValue(
+      new Promise((resolve) => {
+        reply = resolve;
+      }),
+    );
+    const { result } = renderHook(() => useDesktopUpdate(null));
+    send(upToDate);
+
+    let asked: Promise<void> = Promise.resolve();
+    act(() => {
+      asked = result.current.run("check");
+    });
+    send(offline);
+    await act(async () => {
+      reply({ checked: false, state: checkingState });
+      await asked;
+    });
+    expect(result.current.checking).toBe(false);
+    expect(result.current.answer).toEqual(offline);
+    expect(result.current.state).toEqual(offline);
+  });
+
+  it("answers at once when the check itself answers", async () => {
+    bridgeMock.checkForUpdates.mockResolvedValue({ checked: true, state: upToDate });
+    const { result } = renderHook(() => useDesktopUpdate(null));
+    send(upToDate);
+
+    await act(() => result.current.run("check"));
+    expect(result.current.checking).toBe(false);
+    expect(result.current.answer).toEqual(upToDate);
+  });
+
+  it("stops checking without an answer when the check never reached the updater", async () => {
+    bridgeMock.checkForUpdates.mockRejectedValue(new Error("ipc closed"));
+    const report = vi.fn();
+    const { result } = renderHook(() => useDesktopUpdate(report));
+    send(upToDate);
+
+    await act(() => result.current.run("check"));
+    expect(report).toHaveBeenCalledOnce();
+    expect(result.current.checking).toBe(false);
+    expect(result.current.answer).toBeNull();
   });
 });
 
@@ -288,6 +483,16 @@ describe("TitlebarUpdateButton", () => {
   it("shows nothing until an update is found", () => {
     render(<TitlebarUpdateButton update={update(idle)} />);
     expect(screen.queryByTestId("titlebar-update")).toBeNull();
+    expect(screen.queryByTestId("titlebar-update-checking")).toBeNull();
+  });
+
+  it("says it is checking while a check a person asked for runs", () => {
+    render(<TitlebarUpdateButton update={update(checkingState, undefined, { checking: true })} />);
+    const status = screen.getByRole("status");
+    expect(status.getAttribute("data-testid")).toBe("titlebar-update-checking");
+    expect(status.getAttribute("title")).toBe("Checking for updates");
+    expect(status.textContent).toContain("Checking for updates");
+    expect(screen.queryByRole("button")).toBeNull();
   });
 
   it("downloads only when pressed, and cannot be pressed while it downloads", async () => {

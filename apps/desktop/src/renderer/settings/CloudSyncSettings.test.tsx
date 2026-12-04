@@ -165,7 +165,7 @@ describe("CloudSyncSettings", () => {
     await waitFor(() =>
       expect(document.activeElement).toBe(screen.getByTestId("settings-cloud-connect")),
     );
-    expect(screen.getByTestId("cloud-sync-paused").textContent).toContain("Paused by you");
+    expect(screen.getByTestId("cloud-sync-paused").textContent).toMatch(/^Paused by you \S/u);
     expect(screen.getByTestId("cloud-sync-needs-server").textContent).toBe(SYNC_ON_NEEDS_SERVER);
   });
 
@@ -384,10 +384,16 @@ describe("CloudSyncSettings", () => {
     expect((syncSwitch() as HTMLButtonElement).disabled).toBe(true);
     const submit = screen.getByTestId("cloud-sync-passphrase-submit") as HTMLButtonElement;
     fireEvent.change(input, { target: { value: "12345678901" } });
-    expect(submit.disabled).toBe(true);
+    expect(submit.disabled).toBe(false);
+    submit.focus();
+    fireEvent.click(submit);
+    expect(bridgeMock.cloudEnableSync).toHaveBeenCalledOnce();
+    expect(screen.getByTestId("cloud-sync-error").textContent).toBe(
+      "Enter at least 12 characters to protect synced secrets.",
+    );
+    expect(document.activeElement).toBe(input);
 
     fireEvent.change(input, { target: { value: "123456789012" } });
-    expect(submit.disabled).toBe(false);
     fireEvent.click(submit);
 
     await waitFor(() =>
@@ -409,12 +415,19 @@ describe("CloudSyncSettings", () => {
     );
 
     fireEvent.click(screen.getByTestId("cloud-unlock-secrets"));
-    const submit = screen.getByTestId("cloud-sync-passphrase-submit") as HTMLButtonElement;
-    expect(submit.disabled).toBe(true);
-    fireEvent.change(screen.getByTestId("cloud-sync-passphrase"), {
-      target: { value: "shared passphrase" },
-    });
-    fireEvent.click(submit);
+    const input = screen.getByTestId("cloud-sync-passphrase");
+    fireEvent.submit(input.closest("form")!);
+    const error = screen.getByTestId("cloud-sync-error");
+    expect(error.textContent).toBe("Enter the protected-file passphrase.");
+    expect(input.getAttribute("aria-invalid")).toBe("true");
+    expect(input.getAttribute("aria-describedby")).toBe(error.id);
+    expect(document.activeElement).toBe(input);
+    expect(bridgeMock.cloudEnableSync).not.toHaveBeenCalled();
+
+    fireEvent.change(input, { target: { value: "shared passphrase" } });
+    expect(screen.queryByTestId("cloud-sync-error")).toBeNull();
+    expect(input.getAttribute("aria-invalid")).toBe("false");
+    fireEvent.click(screen.getByTestId("cloud-sync-passphrase-submit"));
 
     await waitFor(() =>
       expect(bridgeMock.cloudEnableSync).toHaveBeenLastCalledWith({
@@ -423,6 +436,46 @@ describe("CloudSyncSettings", () => {
       }),
     );
     expect(await screen.findByTestId("cloud-protect-secrets")).toBeTruthy();
+  });
+
+  it("says an empty passphrase is empty, not that the last one was wrong", async () => {
+    bridgeMock.cloudEnableSync.mockRejectedValueOnce(
+      new Error("Could not unlock synced secrets with that passphrase."),
+    );
+    render(
+      <CloudSyncSettings
+        workspaceId="ws-1"
+        cloud={cloud({ ...SYNCED, workspaceSecretState: "protected-key-missing" })}
+      />,
+    );
+
+    fireEvent.click(screen.getByTestId("cloud-unlock-secrets"));
+    const input = screen.getByTestId("cloud-sync-passphrase");
+    fireEvent.change(input, { target: { value: "wrong passphrase" } });
+    fireEvent.click(screen.getByTestId("cloud-sync-passphrase-submit"));
+    await waitFor(() =>
+      expect(screen.getByTestId("cloud-sync-error").textContent).toBe(
+        "That passphrase could not unlock synced secrets.",
+      ),
+    );
+    fireEvent.change(input, { target: { value: "" } });
+    fireEvent.click(screen.getByTestId("cloud-sync-passphrase-submit"));
+    expect(screen.getByTestId("cloud-sync-error").textContent).toBe(
+      "Enter the protected-file passphrase.",
+    );
+    expect(bridgeMock.cloudEnableSync).toHaveBeenCalledOnce();
+  });
+
+  it("copies the workspace code without showing it", async () => {
+    const user = userEvent.setup();
+    render(<CloudSyncSettings workspaceId="ws-1" cloud={cloud(SYNCED)} />);
+
+    const copy = screen.getByTestId("cloud-sync-code");
+    expect(copy.tagName).toBe("BUTTON");
+    expect(copy.textContent).toContain("Copy code");
+    expect(screen.getByTestId("cloud-sync-code-block").textContent).not.toContain("dohc-sync:");
+    await user.click(copy);
+    expect(await navigator.clipboard.readText()).toBe("dohc-sync:ws-1:https://relay.hollis.studio");
   });
 
   it.each([NO_PASSPHRASE_YET, OTHER_KEY_PROTECTS])(

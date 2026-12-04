@@ -103,18 +103,15 @@ test("@self-host-onboarding a real account connects two fresh desktops and keeps
     await expect(syncSwitch).toHaveAttribute("aria-checked", "true");
     await expect(left.page.getByTestId("cloud-sync-code")).toBeVisible();
     const syncCode = await holdSystemClipboard(test.info(), async (remainingMs) => {
-      await left!.page.getByTestId("cloud-copy-sync-code").click({ timeout: remainingMs() });
-      const syncCode = await left!.page
-        .getByTestId("cloud-sync-code")
-        .textContent({ timeout: remainingMs() });
+      await left!.app.evaluate(({ clipboard }) => clipboard.writeText(""));
+      await left!.page.getByTestId("cloud-sync-code").click({ timeout: remainingMs() });
       await expect
         .poll(() => left!.app.evaluate(({ clipboard }) => clipboard.readText()), {
           timeout: remainingMs(),
         })
-        .toBe(syncCode);
+        .toMatch(/^dohc-sync:/u);
       return await left!.app.evaluate(({ clipboard }) => clipboard.readText());
     });
-    expect(syncCode).toBe(await left.page.getByTestId("cloud-sync-code").textContent());
     expect(syncCode).toContain(stack.relayUrl);
     await left.page.keyboard.press("Escape");
 

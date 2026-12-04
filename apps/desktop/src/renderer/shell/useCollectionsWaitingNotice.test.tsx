@@ -1,7 +1,8 @@
 // @vitest-environment jsdom
 import { act, cleanup, renderHook, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { SyncStatusResult } from "../../ipc/bridgeContract";
+import type { CloudStopSyncResult, SyncStatusResult } from "../../ipc/bridgeContract";
+import { deferred } from "../../testing/deferred";
 import { useShellError } from "./useShellError";
 import {
   collectionsWaitingMessage,
@@ -9,9 +10,13 @@ import {
   useCollectionsWaitingNotice,
 } from "./useCollectionsWaitingNotice";
 
+const bridgeMock = vi.hoisted(() => ({ cloudStopSync: vi.fn() }));
+vi.mock("../bridge", () => ({ bridge: () => bridgeMock }));
+
 afterEach(() => {
   cleanup();
   forgetCollectionsWaitingNoticesForTests();
+  bridgeMock.cloudStopSync.mockReset();
 });
 
 type Waiting = SyncStatusResult["collectionsWaitingForSync"] | null;
@@ -24,6 +29,20 @@ const HEALTHY: SyncStatusResult = {
   historyShareView: false,
   liveSessionsGeneration: 0,
 };
+
+function paused(workspaceId: string, waiting: Waiting): CloudStopSyncResult {
+  return {
+    workspaceId,
+    workspaceSynced: false,
+    status: { ...HEALTHY, ...(waiting ? { collectionsWaitingForSync: waiting } : {}) },
+  };
+}
+
+function pendingPause() {
+  const pause = deferred<CloudStopSyncResult>();
+  bridgeMock.cloudStopSync.mockReturnValueOnce(pause.promise);
+  return pause;
+}
 
 function pendingRetry() {
   let settle: {
@@ -44,6 +63,8 @@ function pendingRetry() {
   };
 }
 
+type NoticeProps = { workspaceId: string; waiting: Waiting | undefined; paused?: boolean };
+
 function renderNotice(
   initial: { workspaceId?: string; waiting: Waiting | undefined },
   retryCloudSync = vi.fn(
@@ -51,42 +72,52 @@ function renderNotice(
   ),
 ) {
   const openSyncSettings = vi.fn();
+  const onPaused = vi.fn();
+  const initialProps: NoticeProps = {
+    workspaceId: initial.workspaceId ?? "ws-a",
+    waiting: initial.waiting,
+  };
   const view = renderHook(
-    ({ workspaceId, waiting }: { workspaceId: string; waiting: Waiting | undefined }) => {
+    ({ workspaceId, waiting, paused = false }: NoticeProps) => {
       const errors = useShellError(workspaceId);
       const notice = useCollectionsWaitingNotice({
         workspaceId,
         waiting,
+        paused,
         retryCloudSync,
         openSyncSettings,
         report: errors.reportCollectionsWaiting,
-        reportRetryFailure: (message, error, retry) =>
-          errors.reportShellError(message, error, retry, undefined, "collections-waiting-retry"),
+        reportFailure: errors.reportShellError,
+        reportPaused: errors.showSuccessNotice,
+        onPaused,
         clear: errors.clearCollectionsWaiting,
       });
       return { errors, notice };
     },
-    { initialProps: { workspaceId: initial.workspaceId ?? "ws-a", waiting: initial.waiting } },
+    { initialProps },
   );
   const rows = () => view.result.current.errors.shellErrors;
   const toasts = () => rows().filter((row) => !row.seen);
-  return { ...view, rows, toasts, retryCloudSync, openSyncSettings };
+  const row = (identity?: string) =>
+    rows().find((error) =>
+      identity ? error.identity === identity : error.kind === "collections-waiting",
+    );
+  return { ...view, rows, row, toasts, retryCloudSync, openSyncSettings, onPaused };
 }
 
 describe("useCollectionsWaitingNotice", () => {
-  it("toasts once, offers Try again and sync settings, and leaves after sync finishes", async () => {
+  it("toasts once, offers Try again and Pause sync, and leaves after sync finishes", async () => {
     const view = renderNotice({ waiting: "sync" });
     expect(view.toasts()).toHaveLength(1);
     const row = view.rows()[0]!;
     expect(row.title).toBe("Collection updates are waiting");
     expect(row.message).toBe(
-      "Collection updates will continue once sync finishes. To work offline, pause sync in Settings.",
+      "Collection updates will continue once sync finishes. To work offline now, pause sync.",
     );
     expect(row.tone).toBe("warning");
     expect(row.kind).toBe("collections-waiting");
-    expect(row.action?.label).toBe("Sync settings");
-    act(() => view.result.current.errors.runShellErrorAction(row.id));
-    expect(view.openSyncSettings).toHaveBeenCalledOnce();
+    expect(row.action).toMatchObject({ label: "Pause sync", stays: true });
+    expect(row.target).toEqual({ to: "sync-settings" });
     act(() => view.result.current.errors.retryShellError(row.id));
     await waitFor(() => expect(view.retryCloudSync).toHaveBeenCalledWith("ws-a", "person"));
     expect(view.rows()).toEqual([]);
@@ -202,6 +233,132 @@ describe("useCollectionsWaitingNotice", () => {
     expect(failure.message).toContain("dohc could not reopen this workspace.");
     act(() => view.result.current.errors.retryShellError(failure.id));
     expect(retry.retryCloudSync).toHaveBeenCalledTimes(2);
+  });
+
+  it("pauses sync from the row, then clears it and says sync is paused", async () => {
+    const pause = pendingPause();
+    const view = renderNotice({ waiting: "sync" });
+    const id = view.row()!.id;
+    act(() => view.result.current.errors.hideShellError(id));
+
+    act(() => view.result.current.errors.runShellErrorAction(id));
+    expect(bridgeMock.cloudStopSync).toHaveBeenCalledOnce();
+    expect(view.row()).toMatchObject({ id, retryBusy: true });
+    expect(view.row()!.action).toMatchObject({ label: "Pausing…", busy: 0, stays: true });
+    expect(view.toasts()).toEqual([]);
+    act(() => view.result.current.errors.runShellErrorAction(id));
+    act(() => view.result.current.errors.retryShellError(id));
+    expect(bridgeMock.cloudStopSync).toHaveBeenCalledOnce();
+    expect(view.retryCloudSync).not.toHaveBeenCalled();
+    expect(view.row()!.id).toBe(id);
+
+    await act(async () => pause.resolve(paused("ws-a", null)));
+    expect(view.onPaused).toHaveBeenCalledOnce();
+    expect(view.row()).toBeUndefined();
+    const done = view.rows().find((error) => error.tone === "success")!;
+    expect(done.message).toBe("Paused sync for this workspace.");
+    expect(done.target).toEqual({ to: "sync-settings" });
+    act(() => view.result.current.errors.runShellErrorAction(done.id));
+    expect(view.openSyncSettings).toHaveBeenCalledOnce();
+  });
+
+  it("keeps the row when a pause fails, and a pause that then reopens badly drops that failure", async () => {
+    const first = pendingPause();
+    const view = renderNotice({ waiting: "sync" });
+    act(() => view.result.current.errors.runShellErrorAction(view.row()!.id));
+    await act(async () => first.reject(new Error("relay closed")));
+
+    expect(view.row()!.action).toMatchObject({ label: "Pause sync" });
+    expect(view.row()!.retryBusy).toBeUndefined();
+    const failure = view.row("collections-waiting-pause")!;
+    expect(failure.message).toContain("dohc could not pause sync for this workspace.");
+    expect(view.onPaused).not.toHaveBeenCalled();
+
+    const second = pendingPause();
+    act(() => view.result.current.errors.retryShellError(failure.id));
+    expect(bridgeMock.cloudStopSync).toHaveBeenCalledTimes(2);
+    await act(async () => second.resolve(paused("ws-a", "reopen")));
+
+    expect(view.onPaused).toHaveBeenCalledOnce();
+    expect(view.row()!.message).toBe(collectionsWaitingMessage("reopen"));
+    expect(view.row()!.action).toEqual({ label: "Sync settings", run: view.openSyncSettings });
+    expect(view.row("collections-waiting-pause")).toBeUndefined();
+    expect(view.rows().filter((error) => error.tone === "success")).toEqual([]);
+  });
+
+  it("keeps a failed pause through the wait ending, drops a failed retry, and a pause that works replaces it", async () => {
+    const retry = pendingRetry();
+    const first = pendingPause();
+    const view = renderNotice({ waiting: "sync" }, retry.retryCloudSync);
+    act(() => view.result.current.errors.runShellErrorAction(view.row()!.id));
+    await act(async () => first.reject(new Error("relay closed")));
+    act(() => view.result.current.errors.retryShellError(view.row()!.id));
+    await act(async () => retry.fail(new Error("relay closed")));
+    expect(view.row("collections-waiting-retry")!.message).toContain(
+      "dohc could not retry sync for this workspace.",
+    );
+    const failure = view.row("collections-waiting-pause")!;
+    expect(failure.message).toContain("dohc could not pause sync for this workspace.");
+
+    view.rerender({ workspaceId: "ws-a", waiting: null });
+    expect(view.rows().map((row) => row.id)).toEqual([failure.id]);
+
+    const second = pendingPause();
+    act(() => view.result.current.errors.retryShellError(failure.id));
+    expect(view.row()).toBeUndefined();
+    await act(async () => second.reject(new Error("relay closed")));
+    expect(view.row()).toBeUndefined();
+
+    const third = pendingPause();
+    act(() =>
+      view.result.current.errors.retryShellError(view.row("collections-waiting-pause")!.id),
+    );
+    await act(async () => third.resolve(paused("ws-a", null)));
+    expect(view.rows().map((row) => [row.tone, row.message])).toEqual([
+      ["success", "Paused sync for this workspace."],
+    ]);
+  });
+
+  it("drops a failed pause once sync is paused another way", async () => {
+    const first = pendingPause();
+    const view = renderNotice({ waiting: "sync" });
+    act(() => view.result.current.errors.runShellErrorAction(view.row()!.id));
+    await act(async () => first.reject(new Error("relay closed")));
+    expect(view.row("collections-waiting-pause")).toBeDefined();
+    view.rerender({ workspaceId: "ws-a", waiting: null, paused: true });
+    expect(view.rows()).toEqual([]);
+  });
+
+  it("keeps a row the person dismissed while pausing gone when the pause fails", async () => {
+    const first = pendingPause();
+    const view = renderNotice({ waiting: "sync" });
+    const id = view.row()!.id;
+    act(() => view.result.current.errors.runShellErrorAction(id));
+    act(() => {
+      view.result.current.errors.dismissShellError(id);
+      view.result.current.notice.noteDismissed();
+    });
+    await act(async () => first.reject(new Error("relay closed")));
+    expect(view.row()).toBeUndefined();
+    const failure = view.row("collections-waiting-pause")!;
+
+    const second = pendingPause();
+    act(() => view.result.current.errors.retryShellError(failure.id));
+    expect(bridgeMock.cloudStopSync).toHaveBeenCalledTimes(2);
+    expect(view.row()).toBeUndefined();
+    await act(async () => second.reject(new Error("relay closed")));
+    expect(view.row()).toBeUndefined();
+    expect(view.row("collections-waiting-pause")).toBeDefined();
+  });
+
+  it("drops a pause answer that arrives after the workspace changed", async () => {
+    const pause = pendingPause();
+    const view = renderNotice({ waiting: "sync" });
+    act(() => view.result.current.errors.runShellErrorAction(view.row()!.id));
+    view.rerender({ workspaceId: "ws-b", waiting: null });
+    await act(async () => pause.resolve(paused("ws-a", null)));
+    expect(view.onPaused).not.toHaveBeenCalled();
+    expect(view.rows()).toEqual([]);
   });
 
   it("drops an answer that arrives after the workspace changed", async () => {

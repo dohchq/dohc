@@ -2577,7 +2577,7 @@ const COLLECTIONS_WAITING_NOTICE = {
   body: collectionsWaitingMessage("sync"),
   Icon: AlertTriangle,
   actions: [
-    { label: "Sync settings", onClick: noop },
+    { label: "Pause sync", onClick: noop },
     { label: "Try again", onClick: noop },
   ],
   // Its report follows the app's, the body and then the title, so it has Details.

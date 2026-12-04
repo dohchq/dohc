@@ -1403,7 +1403,13 @@ function WorkspaceShell(props: {
   // palette, and the menus.
   const desktopUpdate = useDesktopUpdate(reportShellFailure);
   const clearUpdateFailure = useCallback(() => clearKind("update"), [clearKind]);
-  useUpdateFailureNotices(desktopUpdate, workspaceId, reportShellFailure, clearUpdateFailure);
+  useUpdateFailureNotices(
+    desktopUpdate,
+    workspaceId,
+    reportShellFailure,
+    clearUpdateFailure,
+    showSuccessNotice,
+  );
   const runDesktopUpdate = desktopUpdate.run;
   // The row or lane Settings search opened the Sharing view on.
   const [sharingFocus, setSharingFocus] = useState<SharingFocus | null>(null);
@@ -9054,18 +9060,16 @@ function WorkspaceShell(props: {
     clear: clearSyncFailure,
   });
   const openSyncSettings = useCallback(() => openSettings("cloud"), [openSettings]);
-  const reportCollectionsWaitingRetryFailure = useCallback(
-    (message: string, error: unknown, retry: () => void) =>
-      reportShellError(message, error, retry, undefined, "collections-waiting-retry"),
-    [reportShellError],
-  );
   const collectionsWaitingNotice = useCollectionsWaitingNotice({
     workspaceId,
     waiting: syncStatus === null ? undefined : (syncStatus.collectionsWaitingForSync ?? null),
+    paused: Boolean(syncStatus?.syncPause),
     retryCloudSync: retryCloudSyncCommand,
     openSyncSettings,
     report: reportCollectionsWaiting,
-    reportRetryFailure: reportCollectionsWaitingRetryFailure,
+    reportFailure: reportShellError,
+    reportPaused: showSuccessNotice,
+    onPaused: refreshCloudStatus,
     clear: clearCollectionsWaiting,
   });
   const filedObservationFailure = useRef<SyncStatusResult["fileObservationFailure"]>(undefined);

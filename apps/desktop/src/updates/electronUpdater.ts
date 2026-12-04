@@ -465,6 +465,7 @@ export async function startAutoUpdates(options: {
       state.status === "downloading" ||
       state.status === "ready"
     ) {
+      if (checkInFlight && requested) checkRequested = true;
       return { checked: false, state: publicState() };
     }
     checkInFlight = true;
