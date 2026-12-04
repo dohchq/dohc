@@ -2376,6 +2376,10 @@ pub(super) fn ydoc_open_state_on_store(
         // actor can run any post-transaction hook.
         doc_cache.remove(&key);
         let cleared = store.write_with(&NoFaults, |tx| {
+            if head.is_some() {
+                dohc_engine_collab::set_aside_unclaimed_lineage_in_tx(tx, &key, now_ms)
+                    .map_err(StorageError::persist_public)?;
+            }
             dohc_engine_collab::author_coverage::reset_in(tx, &key, false)
                 .map_err(StorageError::persist_public)?;
             tx.execute(
@@ -6729,15 +6733,20 @@ mod format_one_rebuild_tests {
         assert!(!opened.lineage_existing);
         assert_eq!(opened.seed_content.as_deref(), Some(TEXT));
         assert_eq!(opened.seed_schema_version, 2);
-        assert_eq!(
+        let count = |sql: &str| {
             store
-                .read_with(|conn| conn.query_row(
-                    "SELECT COUNT(*) FROM ydoc_updates WHERE object_id='plan'",
-                    [],
-                    |row| row.get::<_, i64>(0)
-                ))
-                .unwrap(),
+                .read_with(|conn| conn.query_row(sql, [], |row| row.get::<_, i64>(0)))
+                .unwrap()
+        };
+        assert_eq!(
+            count("SELECT COUNT(*) FROM ydoc_updates WHERE object_id='plan'"),
             0
+        );
+        assert_eq!(
+            count(
+                "SELECT COUNT(*) FROM ydoc_inactive_lineages l JOIN binary_blobs b                  ON b.sha256=l.full_state_blob_sha256 WHERE l.object_id='plan'"
+            ),
+            1
         );
     }
 }

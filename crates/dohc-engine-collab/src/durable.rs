@@ -2126,6 +2126,37 @@ fn index_successor_frontmatter(
     )
 }
 
+/// Keep an unclaimed lineage's state as an inactive lineage named by its full state, so a reset
+/// that reseeds the note from its file never deletes the only copy of its edits.
+pub fn set_aside_unclaimed_lineage_in_tx(
+    tx: &Transaction<'_>,
+    key: &DocKey,
+    now_ms: i64,
+) -> Result<(), CollabError> {
+    let marker = read_marker_in(tx, key)?.ok_or(CollabError::NoMarker)?;
+    let doc = load_doc_in(tx, key)?;
+    let full_state_sha256 = put_binary_blob(tx, &doc.encode_full_state())?;
+    let state_vector_sha256 = put_binary_blob(tx, &doc.encode_state_vector())?;
+    tx.execute(
+        "INSERT OR IGNORE INTO ydoc_inactive_lineages (workspace_id, version_id, object_id, \
+         lineage_claim_id, disposition, content_kind, path, full_state_blob_sha256, \
+         state_vector_blob_sha256, recorded_at_ms, updated_at_ms) \
+         VALUES (?1, ?2, ?3, ?4, 'superseded-predecessor', ?5, ?6, ?4, ?7, ?8, ?8)",
+        rusqlite::params![
+            key.workspace_id,
+            key.version_id,
+            key.object_id,
+            full_state_sha256,
+            marker.content_kind.as_str(),
+            marker.path,
+            state_vector_sha256,
+            now_ms,
+        ],
+    )
+    .map_err(map_sql)?;
+    Ok(())
+}
+
 /// Archive an exact active lineage without installing a text successor.
 ///
 /// Binary, moved-object, and absent reviewed outcomes cannot keep the active
