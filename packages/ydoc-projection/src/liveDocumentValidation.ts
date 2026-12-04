@@ -30,6 +30,7 @@ import {
   getDohcProseMirrorSchema,
   getDohcYDocFrontmatter,
   markdownToYDoc,
+  NoteDoesNotFitError,
   isEmptyShell,
   yDocPropertiesToMarkdown,
   yDocToMarkdown,
@@ -1509,6 +1510,15 @@ function writtenMarkdown(scratch: Y.Doc): string {
   }
 }
 
+function reimportMarkdown(markdown: string): Y.Doc {
+  try {
+    return markdownToYDoc(markdown);
+  } catch (error) {
+    if (error instanceof NoteDoesNotFitError) refuse("invalid-schema");
+    throw error;
+  }
+}
+
 function validatePublicState(
   scratch: Y.Doc,
   policy: OrderedLiveUpdateCutPolicy,
@@ -1574,7 +1584,7 @@ function validatePublicState(
     refuse("invalid-schema");
   if (bodySequence) {
     // What the body holds never decides this: the properties are written with no body and read back.
-    const written = markdownToYDoc(yDocPropertiesToMarkdown(scratch));
+    const written = reimportMarkdown(yDocPropertiesToMarkdown(scratch));
     try {
       if (!semanticEqual(frontmatterSnapshot, getDohcYDocFrontmatter(written)))
         refuse("invalid-schema");
@@ -1582,12 +1592,13 @@ function validatePublicState(
       written.destroy();
     }
   } else if (!zeroStructSeed) {
-    const reimported = markdownToYDoc(projectedMarkdown);
+    const reimported = reimportMarkdown(projectedMarkdown);
     try {
       if (!semanticEqual(frontmatterSnapshot, getDohcYDocFrontmatter(reimported)))
         refuse("invalid-schema");
       const withoutSources = (values: Record<string, unknown>) => {
         const kept = { ...values };
+        delete kept.schemaVersion;
         delete kept[LINEAGE_EPOCH_META_KEY];
         if (emptied) delete kept.dohcMarkdownCrlf;
         if (engineReader) delete kept.dohcMarkdownSourceReader;

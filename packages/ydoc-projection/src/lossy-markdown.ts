@@ -2,8 +2,8 @@ import { exceedsLiveMarkdownLimit } from "@dohc/live-session-contract/limits";
 import { digest } from "lib0/hash/sha256";
 import { Marked } from "marked";
 import * as Y from "yjs";
-import { getDohcYDocBodyFragment } from "./body-fragment.js";
-import { markdownToYDoc, yDocToMarkdown } from "./import-export.js";
+import { readBodySequence } from "./bodySequenceYjs.js";
+import { getDohcProseMirrorSchema, markdownToYDoc, yDocToMarkdown } from "./import-export.js";
 
 const reader = new Marked();
 
@@ -140,13 +140,12 @@ export function checkMarkdownWitness(
 }
 
 function holdsSealedPieces(doc: Y.Doc): boolean {
-  return !getDohcYDocBodyFragment(doc)
-    .createTreeWalker(
-      (node) =>
-        node instanceof Y.XmlElement &&
-        (node.nodeName === "rawBlock" || node.nodeName === "rawInline"),
-    )
-    .next().done;
+  let sealed = false;
+  readBodySequence(getDohcProseMirrorSchema(), doc).descendants((node) => {
+    if (node.type.name === "rawBlock" || node.type.name === "rawInline") sealed = true;
+    return !sealed;
+  });
+  return sealed;
 }
 
 /** What an agent, the CLI or an automation is told when dohc can't read a note to check it. */
