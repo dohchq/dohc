@@ -93,7 +93,9 @@ const classRules = [
 const confirmDialogPath = `${renderer}ui/ConfirmDialog.tsx`;
 const animationPropertyName =
   /^(?:animation(?:Name|Duration)?|animation-name|animation-duration)$/u;
-const cssAnimationDeclaration = /(?:^|[;{]\s*)animation(?:-(?:name|duration))?\s*:/gu;
+const specificAnimationPropertyName =
+  /^(?:animation(?:Name|Duration)|animation-name|animation-duration)$/u;
+const cssAnimationDeclaration = /(?:^\s*|[;{]\s*)animation(?:-(?:name|duration))?\s*:/gu;
 const allowlistedHints = {
   "raw-hex": "Use interface tokens.",
   palette: "Use interface tokens.",
@@ -183,14 +185,28 @@ export function scanSource(path, source) {
         const colon = sibling(node.firstChild, "nextSibling");
         const valueNode = colon ? sibling(colon, "nextSibling") : null;
         let ancestor = node.parent;
-        let inStyleAttr = false;
+        let inStyleContext = false;
         while (ancestor) {
+          if (
+            ancestor.name === "FunctionDeclaration" ||
+            ancestor.name === "FunctionExpression" ||
+            ancestor.name === "ArrowFunction" ||
+            ancestor.name === "MethodDeclaration"
+          )
+            break;
           if (
             ancestor.name === "JSXAttribute" &&
             ancestor.firstChild &&
             source.slice(ancestor.firstChild.from, ancestor.firstChild.to) === "style"
           ) {
-            inStyleAttr = true;
+            inStyleContext = true;
+            break;
+          }
+          if (ancestor.name === "VariableDeclaration") {
+            let eq = ancestor.firstChild;
+            while (eq && eq.name !== "Equals") eq = eq.nextSibling;
+            if (eq && /\bCSSProperties\b|\bstyle\w*\b/iu.test(source.slice(ancestor.from, eq.from)))
+              inStyleContext = true;
             break;
           }
           ancestor = ancestor.parent;
@@ -201,7 +217,11 @@ export function scanSource(path, source) {
           valueNode?.name === "null" ||
           (valueNode?.name === "VariableName" &&
             source.slice(valueNode.from, valueNode.to) === "undefined");
-        if (isStringValue || (inStyleAttr && valueNode && !isNonStyleLiteral)) {
+        if (
+          valueNode &&
+          !isNonStyleLiteral &&
+          (isStringValue || inStyleContext || specificAnimationPropertyName.test(propName))
+        ) {
           add(node.firstChild.from, "inline-animation", propName);
         }
       }
@@ -242,12 +262,22 @@ export function scanSource(path, source) {
         const value = source.slice(...segments[0]).trim();
         if (genericButtonLabel.test(value)) add(segments[0][0], "generic-button-label", value);
       }
+      const isJsxTextExpr =
+        node.parent?.name === "JSXEscape" &&
+        (node.parent.parent?.name === "JSXFragment" ||
+          (node.parent.parent?.name === "JSXElement" &&
+            node.parent.parent.firstChild &&
+            !/^<style\b/iu.test(
+              source.slice(node.parent.parent.firstChild.from, node.parent.parent.firstChild.to),
+            )));
       for (const [start, end] of segments) {
         const value = source.slice(start, end);
         for (const match of value.matchAll(/\bare you sure\?/giu))
           add(start + match.index, "are-you-sure", match[0]);
-        for (const match of value.matchAll(cssAnimationDeclaration))
-          add(start + match.index, "inline-animation", match[0].trim());
+        if (!isJsxTextExpr) {
+          for (const match of value.matchAll(cssAnimationDeclaration))
+            add(start + match.index, "inline-animation", match[0].trim());
+        }
         if (/[.,;:?](?:\s|$)|(?:^|\s)\p{Lu}/u.test(value)) continue;
         for (const [rule, pattern] of classRules) {
           if (rule === "bare-focus-visible" && path === confirmDialogPath) continue;

@@ -16,9 +16,12 @@ test("rejects forbidden UI copy patterns in string and template literals", () =>
     rules('export const w = { ok: "OK", yes: "Yes", c: "Confirm" };', confirmations),
     ["generic-confirm", "generic-confirm", "generic-confirm"],
   );
-  assert.deepEqual(rules('export const w = { confirmButton: "Yes", booleanTrue: "Yes" };'), [
-    "generic-confirm",
-  ]);
+  assert.deepEqual(
+    rules(
+      'export const w = { confirmButton: "Yes", OKButton: "OK", buttons: { delete: "Yes" }, transactionSuccessful: "Yes", booleanTrue: "Yes" }; export const buttons = { remove: "Yes" };',
+    ),
+    ["generic-confirm", "generic-confirm", "generic-confirm", "generic-confirm"],
+  );
   assert.deepEqual(rules('export const w = { ask: "Are you sure?" };'), ["are-you-sure"]);
   assert.deepEqual(rules("export const w = { err: (x: string) => `dohc couldn't open ${x}.` };"), [
     "couldnt",

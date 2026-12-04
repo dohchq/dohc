@@ -12,7 +12,29 @@ const repoRoot = resolve(import.meta.dirname, "..");
 const { parse } = createRequire(join(repoRoot, "package.json"))("@babel/parser");
 
 const genericConfirm = /^(?:OK|Yes|Confirm)$/u;
-const confirmKey = /(?:^ok$|confirm|button|action|submit|accept|primary|danger)/iu;
+const confirmTokens = new Set([
+  "ok",
+  "confirm",
+  "confirmation",
+  "confirmations",
+  "button",
+  "buttons",
+  "action",
+  "actions",
+  "submit",
+  "accept",
+  "primary",
+  "danger",
+]);
+function isConfirmKey(key) {
+  if (!key) return false;
+  return key
+    .replace(/([A-Z]+)([A-Z][a-z])/gu, "$1 $2")
+    .replace(/([a-z0-9])([A-Z])/gu, "$1 $2")
+    .toLowerCase()
+    .split(/[^a-z0-9]+/u)
+    .some((token) => confirmTokens.has(token));
+}
 const copyChecks = [
   [
     "are-you-sure",
@@ -61,9 +83,9 @@ export function scanInterfaceWordsSource(path, source) {
   const program = parse(source, { sourceType: "module", plugins: ["typescript"] }).program;
   const isConfirmFile = path.replaceAll("\\", "/").endsWith("/confirmations.ts");
   const findings = [];
-  const check = (text, line, key) => {
+  const check = (text, line, inConfirmContext) => {
     if (!text) return;
-    if ((isConfirmFile || (key && confirmKey.test(key))) && genericConfirm.test(text.trim())) {
+    if (inConfirmContext && genericConfirm.test(text.trim())) {
       findings.push({
         path,
         line,
@@ -78,7 +100,7 @@ export function scanInterfaceWordsSource(path, source) {
   };
   const propertyKeyName = (node) =>
     node?.type === "Identifier" ? node.name : node?.type === "StringLiteral" ? node.value : null;
-  const visit = (node, parent, key) => {
+  const visit = (node, parent, inConfirmContext) => {
     if (
       parent?.type === "ImportDeclaration" ||
       parent?.type === "TSLiteralType" ||
@@ -88,20 +110,25 @@ export function scanInterfaceWordsSource(path, source) {
       (parent?.type === "ObjectProperty" && parent.key === node)
     )
       return;
-    const nextKey = node.type === "ObjectProperty" ? (propertyKeyName(node.key) ?? key) : key;
+    const nextConfirm =
+      inConfirmContext ||
+      (node.type === "ObjectProperty" && isConfirmKey(propertyKeyName(node.key))) ||
+      (node.type === "VariableDeclarator" &&
+        node.id?.type === "Identifier" &&
+        isConfirmKey(node.id.name));
     if (node.type === "StringLiteral") {
-      check(node.value, node.loc.start.line, nextKey);
+      check(node.value, node.loc.start.line, nextConfirm);
       return;
     }
     if (node.type === "TemplateLiteral") {
       const joined = node.quasis.map((q) => q.value.cooked ?? q.value.raw).join("X");
-      check(joined, node.loc.start.line, nextKey);
-      for (const expr of node.expressions) visit(expr, node, nextKey);
+      check(joined, node.loc.start.line, nextConfirm);
+      for (const expr of node.expressions) visit(expr, node, nextConfirm);
       return;
     }
-    for (const child of childNodes(node)) visit(child, node, nextKey);
+    for (const child of childNodes(node)) visit(child, node, nextConfirm);
   };
-  visit(program, null, null);
+  visit(program, null, isConfirmFile);
   return findings;
 }
 

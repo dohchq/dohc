@@ -559,8 +559,17 @@ test("sparkles, heavy weights, skeletons, bounce/inline animations, bare focus-v
     "inline-animation",
   ]);
   assert.deepEqual(rules("<div style={{ animation: anim }}>x</div>"), ["inline-animation"]);
-  assert.deepEqual(rules('const css = ".x { animation-duration: 200ms; }";'), ["inline-animation"]);
+  assert.deepEqual(rules("const s: CSSProperties = { animationDuration: 200, animation: anim };"), [
+    "inline-animation",
+    "inline-animation",
+  ]);
+  assert.deepEqual(
+    rules('const css = "  animation: spin 1s; .x { animation-duration: 200ms; }";'),
+    ["inline-animation", "inline-animation"],
+  );
+  assert.deepEqual(rules('<style>{"  animation: spin 1s;"}</style>'), ["inline-animation"]);
   assert.deepEqual(rules("<div>Supported animation: CSS</div>"), []);
+  assert.deepEqual(rules('<div>{"animation: CSS"}</div>'), []);
   assert.deepEqual(rules("const cfg = { animation: false };"), []);
   assert.deepEqual(
     rules('const c = "focus-visible:ring-2 focus-visible:bg-hover focus-visible:outline-2";'),
