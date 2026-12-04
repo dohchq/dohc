@@ -138,7 +138,8 @@ import { MENU_FRAME, MENU_SEPARATOR, Menu, type MenuEntry } from "../ui/Menu";
 import { MoreMenu } from "../ui/MoreMenu";
 import { Ref } from "../ui/Ref";
 import { SegmentedControl } from "../ui/SegmentedControl";
-import { PendingState } from "../ui/PendingState";
+import { PendingState, PendingStateAt, type PendingStateProps } from "../ui/PendingState";
+import { QueryBody } from "../ui/QueryBody";
 import { SAVE_STATE, StateMark, type SaveStateKey } from "../ui/StateMark";
 import { FolderChip, Step } from "../ui/Step";
 import { Titlebar } from "../Titlebar";
@@ -358,6 +359,52 @@ function EmptyPanel(props: { children: ReactNode }) {
     <div className="flex h-60 w-64 flex-col rounded-lg border border-line bg-panel">
       {props.children}
     </div>
+  );
+}
+
+const OPENING_WORDS = {
+  label: "Preparing this workspace",
+  slow: "dohc is checking your existing files before editing starts.",
+  stalled:
+    "dohc is still waiting for this workspace to open, so it can bring back your saved tabs. Choose another workspace from the title bar.",
+} as const;
+
+const READ_FAILED = new Error("The folder could not be read.");
+
+const FOLDER_READING: PendingStateProps & { stalled: string } = {
+  layout: "panel",
+  label: "Loading files…",
+  slow: "dohc is reading this folder.",
+  stalled: "dohc is still waiting for this folder's files.",
+};
+
+function FolderRead(props: { files?: readonly string[]; worked?: boolean; retryTestId: string }) {
+  const [pending, setPending] = useState(false);
+  const [retry] = useState(() => () => setPending(true));
+  return (
+    <EmptyPanel>
+      <QueryBody
+        query={{
+          value: props.files,
+          pending,
+          error: pending || props.worked ? null : READ_FAILED,
+          retry,
+        }}
+        isEmpty={(files) => files.length === 0}
+        empty={<EmptyState title="No files in this folder." />}
+        retryTestId={props.retryTestId}
+        retryWords="dohc could not read this folder."
+        pending={FOLDER_READING}
+      >
+        {(files) =>
+          files.map((name) => (
+            <div key={name} className="flex h-7 shrink-0 items-center px-3 text-[13px]">
+              {name}
+            </div>
+          ))
+        }
+      </QueryBody>
+    </EmptyPanel>
   );
 }
 
@@ -3578,6 +3625,28 @@ function Pane(props: { theme: "light" | "dark" }) {
           <div className="flex h-40 w-96 flex-col rounded-lg border border-line bg-bg">
             <PendingState layout="document" label="Loading…" className="pt-12" />
           </div>
+        </Specimen>
+        <Specimen label="slow, opening cover's words">
+          <EmptyPanel>
+            <PendingStateAt layout="panel" {...OPENING_WORDS} phase="slow" />
+          </EmptyPanel>
+        </Specimen>
+        <Specimen label="stalled, opening cover's words">
+          <EmptyPanel>
+            <PendingStateAt layout="panel" {...OPENING_WORDS} phase="stalled" />
+          </EmptyPanel>
+        </Specimen>
+        <Specimen label="read failed; Try again never answers">
+          <FolderRead retryTestId={`states-query-failed-${theme}`} />
+        </Specimen>
+        <Specimen label="read failed after items; Try again never answers">
+          <FolderRead
+            files={["Budget.md", "Receipts", "Trip notes.md"]}
+            retryTestId={`states-query-failed-items-${theme}`}
+          />
+        </Specimen>
+        <Specimen label="read worked, folder empty">
+          <FolderRead files={[]} worked retryTestId={`states-query-empty-${theme}`} />
         </Specimen>
       </Section>
 
