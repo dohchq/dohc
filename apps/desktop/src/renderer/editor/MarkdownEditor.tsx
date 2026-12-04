@@ -1266,7 +1266,7 @@ const MarkdownEditorInner = forwardRef<MarkdownEditorHandle, MarkdownEditorInner
           // An empty document's one empty paragraph gives way to the text.
           const empty =
             doc.childCount === 1 &&
-            doc.firstChild!.isTextblock &&
+            doc.firstChild!.type === schema.nodes.paragraph &&
             doc.firstChild!.content.size === 0;
           const from = at === "end" && !empty ? doc.content.size : 0;
           tr.replaceWith(from, empty ? doc.content.size : from, paragraphs);
