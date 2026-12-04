@@ -36,7 +36,8 @@ import {
 } from "../server/phoneDocumentCollections";
 import { views, type ReadProblem, type WorkspaceData } from "../server/workspaceData";
 import { useTheme } from "../theme";
-import { ripple, TOUCH } from "../touch";
+import { pressFill, pressOpacity, ripple, TOUCH } from "../touch";
+import { RowPressable } from "../useRowPress";
 import { EmptyLine, HoldRow, ScreenFailure } from "../workspace/ListStates";
 import { useProblemText, useView } from "../workspace/useView";
 import { draftOf, rowText, shownValue, type Draft } from "./collectionFields";
@@ -204,7 +205,7 @@ function DocumentRecords({ collectionPath }: { collectionPath: string }) {
                 onPress={() => setCreating(true)}
                 hitSlop={8}
                 android_ripple={ripple(theme, true)}
-                style={styles.iconBtn}
+                style={({ pressed }) => [styles.iconBtn, pressOpacity(pressed, 0.7)]}
                 accessibilityRole="button"
                 accessibilityLabel={collectionWords.newRecord}
               >
@@ -264,7 +265,7 @@ function DocumentRecords({ collectionPath }: { collectionPath: string }) {
             .slice(0, 2);
           return (
             <View style={[styles.rowWrap, { borderColor: theme.line }]}>
-              <Pressable
+              <RowPressable
                 onPress={() =>
                   router.push({
                     pathname: "/page",
@@ -272,10 +273,7 @@ function DocumentRecords({ collectionPath }: { collectionPath: string }) {
                   })
                 }
                 android_ripple={ripple(theme)}
-                style={({ pressed }) => [
-                  styles.recordRow,
-                  pressed && { backgroundColor: theme.panel2 },
-                ]}
+                style={({ pressed }) => [styles.recordRow, pressFill(theme, pressed)]}
                 accessibilityRole="button"
                 accessibilityLabel={[item.title, ...details].join(", ")}
               >
@@ -287,7 +285,7 @@ function DocumentRecords({ collectionPath }: { collectionPath: string }) {
                     {details.join(" · ")}
                   </Text>
                 ) : null}
-              </Pressable>
+              </RowPressable>
               {canEdit ? (
                 lifecycle.deletingPath === item.path ? (
                   <View style={styles.iconBtn}>
@@ -304,7 +302,7 @@ function DocumentRecords({ collectionPath }: { collectionPath: string }) {
                       })
                     }
                     android_ripple={ripple(theme, true)}
-                    style={styles.iconBtn}
+                    style={({ pressed }) => [styles.iconBtn, pressOpacity(pressed, 0.7)]}
                     accessibilityRole="button"
                     accessibilityLabel={collectionWords.actionsFor(item.title)}
                   >

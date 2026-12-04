@@ -44,7 +44,8 @@ import type {
 import { phoneWrites } from "../server/phoneWrites";
 import type { ReadProblem } from "../server/workspaceData";
 import { useTheme } from "../theme";
-import { ripple, TOUCH } from "../touch";
+import { pressFill, pressOpacity, ripple, TOUCH } from "../touch";
+import { RowPressable } from "../useRowPress";
 import { EmptyLine, HoldRow, ScreenFailure } from "../workspace/ListStates";
 import { useProblemText } from "../workspace/useView";
 import {
@@ -209,7 +210,7 @@ function Records({
                       onPress={() => void pickSort()}
                       hitSlop={8}
                       android_ripple={ripple(theme, true)}
-                      style={styles.headerButton}
+                      style={({ pressed }) => [styles.headerButton, pressOpacity(pressed, 0.7)]}
                       accessibilityRole="button"
                       accessibilityLabel={
                         sortField && view?.sort
@@ -242,7 +243,7 @@ function Records({
                       }
                       hitSlop={8}
                       android_ripple={ripple(theme, true)}
-                      style={styles.headerButton}
+                      style={({ pressed }) => [styles.headerButton, pressOpacity(pressed, 0.7)]}
                       accessibilityRole="button"
                       accessibilityLabel={collectionWords.newRecord}
                     >
@@ -283,26 +284,28 @@ function Records({
           {description.tables.map((each) => {
             const chosen = each.tableId === view.tableId;
             return (
-              <Pressable
-                key={each.tableId}
-                onPress={() => {
-                  haptics.tick();
-                  setSearchInput("");
-                  void collections.chooseTable(each.tableId);
-                }}
-                android_ripple={ripple(theme)}
-                style={[
-                  styles.table,
-                  { borderColor: theme.line },
-                  chosen ? { backgroundColor: theme.ink, borderColor: theme.ink } : null,
-                ]}
-                accessibilityRole="button"
-                accessibilityState={{ selected: chosen }}
-              >
-                <Text style={[styles.tableName, { color: chosen ? theme.bg : theme.ink }]}>
-                  {each.name}
-                </Text>
-              </Pressable>
+              <View key={each.tableId} style={styles.tableClip}>
+                <Pressable
+                  onPress={() => {
+                    haptics.tick();
+                    setSearchInput("");
+                    void collections.chooseTable(each.tableId);
+                  }}
+                  android_ripple={ripple(theme, false, chosen ? theme.bg : theme.ink)}
+                  style={({ pressed }) => [
+                    styles.table,
+                    { borderColor: theme.line },
+                    chosen ? { backgroundColor: theme.ink, borderColor: theme.ink } : null,
+                    pressOpacity(pressed, chosen ? 0.85 : 0.7),
+                  ]}
+                  accessibilityRole="button"
+                  accessibilityState={{ selected: chosen }}
+                >
+                  <Text style={[styles.tableName, { color: chosen ? theme.bg : theme.ink }]}>
+                    {each.name}
+                  </Text>
+                </Pressable>
+              </View>
             );
           })}
         </ScrollView>
@@ -328,7 +331,7 @@ function Records({
                 void collections.setQuery({ search: "" });
               }}
               android_ripple={ripple(theme, true)}
-              style={styles.headerButton}
+              style={({ pressed }) => [styles.headerButton, pressOpacity(pressed, 0.85)]}
               accessibilityRole="button"
               accessibilityLabel={collectionWords.clearSearch}
             >
@@ -448,10 +451,10 @@ const RecordRow = memo(function RecordRow(props: {
     )
     .slice(0, 2);
   return (
-    <Pressable
+    <RowPressable
       onPress={() => props.onPress(record)}
       android_ripple={ripple(theme)}
-      style={({ pressed }) => [styles.row, pressed ? { backgroundColor: theme.panel2 } : null]}
+      style={({ pressed }) => [styles.row, pressFill(theme, pressed)]}
       accessibilityRole="button"
       accessibilityLabel={[name, ...details].join(", ")}
     >
@@ -463,7 +466,7 @@ const RecordRow = memo(function RecordRow(props: {
           {details.join(" · ")}
         </Text>
       ) : null}
-    </Pressable>
+    </RowPressable>
   );
 });
 
@@ -555,7 +558,7 @@ export function RecordScreen() {
                         onPress={() => collections.undo(key)}
                         hitSlop={8}
                         android_ripple={ripple(theme, true)}
-                        style={styles.headerButton}
+                        style={({ pressed }) => [styles.headerButton, pressOpacity(pressed, 0.7)]}
                         accessibilityRole="button"
                         accessibilityLabel={collectionWords.undoLastEdit}
                       >
@@ -572,7 +575,7 @@ export function RecordScreen() {
                         disabled={last?.state.kind === "saving"}
                         hitSlop={8}
                         android_ripple={ripple(theme, true)}
-                        style={styles.headerButton}
+                        style={({ pressed }) => [styles.headerButton, pressOpacity(pressed, 0.7)]}
                         accessibilityRole="button"
                         accessibilityLabel={collectionWords.deleteRecord}
                       >
@@ -646,13 +649,14 @@ export function RecordScreen() {
         return (
           <View key={field.fieldId} style={styles.field} testID="record-field">
             {editable ? (
-              <Pressable
+              <RowPressable
                 onPress={() => edit(field.fieldId)}
-                style={({ pressed }) => [styles.editable, pressed ? { opacity: 0.6 } : null]}
+                android_ripple={ripple(theme)}
+                style={({ pressed }) => [styles.editable, pressFill(theme, pressed)]}
                 accessibilityRole="button"
               >
                 {body}
-              </Pressable>
+              </RowPressable>
             ) : (
               body
             )}
@@ -762,7 +766,8 @@ function FieldValue(props: {
       );
     return (
       <Pressable
-        style={styles.attachmentLink}
+        android_ripple={ripple(theme)}
+        style={({ pressed }) => [styles.attachmentLink, pressOpacity(pressed, 0.7)]}
         onPress={() =>
           router.push({
             pathname: "/file",
@@ -792,7 +797,8 @@ function FieldValue(props: {
     if (allowed)
       return (
         <Pressable
-          style={styles.linkTarget}
+          android_ripple={ripple(theme)}
+          style={({ pressed }) => [styles.linkTarget, pressOpacity(pressed, 0.7)]}
           onPress={() => offerLink(allowed)}
           accessibilityRole="link"
         >
@@ -823,6 +829,8 @@ const styles = StyleSheet.create({
     borderRadius: 22,
     borderWidth: StyleSheet.hairlineWidth,
   },
+  // Android draws a ripple under the Pressable's own clip, so the rounded clip sits on a wrapper.
+  tableClip: { borderRadius: 22, overflow: "hidden" },
   tableName: { fontSize: 15 },
   searchBar: {
     flexDirection: "row",
@@ -854,7 +862,7 @@ const styles = StyleSheet.create({
   linkTarget: { minHeight: TOUCH, justifyContent: "center" },
   attachmentLink: { minHeight: TOUCH, flexDirection: "row", alignItems: "center", gap: 6 },
   link: { textDecorationLine: "underline" },
-  editable: { minHeight: TOUCH, gap: 4 },
+  editable: { minHeight: TOUCH, gap: 4, marginHorizontal: -8, paddingHorizontal: 8 },
   valueLine: { flexDirection: "row", alignItems: "center", gap: 8 },
   valueText: { flex: 1 },
   headerButton: {

@@ -13,7 +13,8 @@ import type {
 } from "../server/phoneCollections";
 import type { ReadProblem } from "../server/workspaceData";
 import { useTheme } from "../theme";
-import { ripple, slopTo, TOUCH } from "../touch";
+import { pressFill, pressOpacity, ripple, slopTo, TOUCH } from "../touch";
+import { RowPressable } from "../useRowPress";
 import { EmptyLine, HoldRow } from "../workspace/ListStates";
 import { useProblemText } from "../workspace/useView";
 
@@ -125,7 +126,7 @@ export function RelationPicker(props: RelationPickerProps) {
           <Pressable
             onPress={() => setSearch("")}
             android_ripple={ripple(theme, true)}
-            style={styles.iconBtn}
+            style={({ pressed }) => [styles.iconBtn, pressOpacity(pressed, 0.85)]}
             accessibilityRole="button"
             accessibilityLabel={collectionWords.clearSearch}
           >
@@ -150,9 +151,10 @@ export function RelationPicker(props: RelationPickerProps) {
                       onPress={() => toggle(item)}
                       hitSlop={slopTo(36)}
                       android_ripple={ripple(theme)}
-                      style={[
+                      style={({ pressed }) => [
                         styles.chip,
                         { backgroundColor: theme.panel2, borderColor: theme.line },
+                        pressOpacity(pressed, 0.7),
                       ]}
                       accessibilityRole="button"
                       accessibilityLabel={`${collectionWords.remove} ${label}`}
@@ -184,13 +186,13 @@ export function RelationPicker(props: RelationPickerProps) {
         renderItem={({ item }) => {
           const on = pickedKeys.has(JSON.stringify(item.value));
           return (
-            <Pressable
+            <RowPressable
               onPress={() => toggle(item.value, item.label)}
               android_ripple={ripple(theme)}
               style={({ pressed }) => [
                 styles.row,
                 { borderColor: theme.line },
-                pressed && { backgroundColor: theme.panel2 },
+                pressFill(theme, pressed),
               ]}
               accessibilityRole={many ? "checkbox" : "radio"}
               accessibilityState={many ? { checked: on } : { selected: on }}
@@ -199,7 +201,7 @@ export function RelationPicker(props: RelationPickerProps) {
                 {item.label}
               </Text>
               {on ? <Check size={20} color={theme.accent} strokeWidth={2} /> : null}
-            </Pressable>
+            </RowPressable>
           );
         }}
         ListEmptyComponent={
