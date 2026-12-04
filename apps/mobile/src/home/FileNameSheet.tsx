@@ -466,7 +466,7 @@ export function SheetModal(props: {
   const canDismiss = !saving || props.allowDismissWhileSaving === true;
   const close = () => {
     if (!canDismiss) return;
-    if (!props.dirty) return props.onClose();
+    if (!props.dirty || saving) return props.onClose();
     void askDiscardEdits().then((discard) => {
       if (discard) props.onClose();
     });
