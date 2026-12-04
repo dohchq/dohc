@@ -14,6 +14,7 @@ export {
   getDohcYDocMeta,
   getDohcYDocPlainText,
   markdownToYDoc,
+  NoteDoesNotFitError,
   parseRichdocMarkdown,
   plainTextToYDoc,
   serializeRichdocBody,
