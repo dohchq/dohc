@@ -156,6 +156,72 @@ describe("reaction store: one chain per cell", () => {
     expect(bridgeMock.listChatReactions).not.toHaveBeenCalled();
   });
 
+  it("hands a refused write and a failed reload a Try again that repeats them", async () => {
+    const store = createReactionStore("ws");
+    bridgeMock.setChatReaction
+      .mockRejectedValueOnce(new TypeError("offline"))
+      .mockResolvedValueOnce(undefined);
+    bridgeMock.listChatReactions
+      .mockRejectedValueOnce(new TypeError("wire"))
+      .mockResolvedValueOnce(listing([you({ reactionId: "r-listed" })]));
+    const onError = vi.fn();
+    const toggle = { threadId: "thread-1", messageId: "m1", emoji: "👍", viewerAuthorId: "you@x" };
+    store.toggle({ ...toggle, nextState: "added", viewerLabel: "You", onError });
+    await waitFor(() => expect(onError).toHaveBeenCalledOnce());
+    expect(store.view("thread-1").reactions).toEqual([]);
+
+    onError.mock.calls[0]![2]();
+    expect(store.view("thread-1").reactions).toEqual([
+      expect.objectContaining({ authorId: "you@x", authorDisplayName: "You", emoji: "👍" }),
+    ]);
+    expect(bridgeMock.setChatReaction).toHaveBeenLastCalledWith({
+      workspaceId: "ws",
+      threadId: "thread-1",
+      messageId: "m1",
+      emoji: "👍",
+      state: "added",
+    });
+    await waitFor(() => expect(onError).toHaveBeenCalledTimes(2));
+    expect(onError.mock.calls[1]![0]).toBe(
+      "Your reaction was saved, but dohc could not reload reactions.",
+    );
+    onError.mock.calls[1]![2]();
+    await waitFor(() =>
+      expect(store.view("thread-1").reactions).toEqual([you({ reactionId: "r-listed" })]),
+    );
+    expect(bridgeMock.listChatReactions).toHaveBeenCalledTimes(2);
+  });
+
+  it("leaves a refused write to the newer choice behind it, and its Try again to that choice", async () => {
+    const h = setup();
+    const writes = controlled<undefined>(bridgeMock.setChatReaction);
+    bridgeMock.listChatReactions.mockReturnValue(deferred<never>().promise);
+    h.toggle("added");
+    h.toggle("removed");
+    writes[0]!.reject(new TypeError("offline"));
+    await waitFor(() => expect(writes).toHaveLength(2));
+    writes[1]!.resolve(undefined);
+    await waitFor(() => expect(bridgeMock.listChatReactions).toHaveBeenCalled());
+    expect(h.onError).not.toHaveBeenCalled();
+    expect(h.mineOn("👍")).toBe(false);
+
+    const report = vi.fn();
+    bridgeMock.setChatReaction.mockRejectedValueOnce(new TypeError("offline"));
+    h.store.toggle({
+      threadId: "thread-1",
+      messageId: "m2",
+      emoji: "👍",
+      nextState: "added",
+      viewerAuthorId: "you@x",
+      onError: report,
+    });
+    await waitFor(() => expect(report).toHaveBeenCalledOnce());
+    h.toggle("added", { messageId: "m2", emoji: "👍" });
+    const sent = bridgeMock.setChatReaction.mock.calls.length;
+    report.mock.calls[0]![2]();
+    expect(bridgeMock.setChatReaction).toHaveBeenCalledTimes(sent);
+  });
+
   it("keeps an acknowledged write and reports only the reload failure when the listing fails", async () => {
     const h = setup();
     bridgeMock.setChatReaction.mockResolvedValue(undefined);

@@ -1408,18 +1408,20 @@ export function createRelaySharesIpcHandlers<
       operation,
       async (operation, credentials, session) => {
         await beforeEditHosting(operation, input.access);
-        const relayResult = await session.run(() =>
-          relayShareJsonWithCredentials<unknown>(
-            credentials,
-            `/sync/${encodeURIComponent(operation.workspace.workspaceId)}/shares/links`,
-            {
-              method: "POST",
-              body: JSON.stringify(
-                "paths" in input
-                  ? { paths: input.paths, access: input.access }
-                  : { versionId: input.versionId, access: input.access },
-              ),
-            },
+        const relayResult = await session.run(
+          changingGrants(operation.workspace.workspaceId, () =>
+            relayShareJsonWithCredentials<unknown>(
+              credentials,
+              `/sync/${encodeURIComponent(operation.workspace.workspaceId)}/shares/links`,
+              {
+                method: "POST",
+                body: JSON.stringify(
+                  "paths" in input
+                    ? { paths: input.paths, access: input.access }
+                    : { versionId: input.versionId, access: input.access },
+                ),
+              },
+            ),
           ),
         );
         const parsed = RelayShareLinkCreateResponse.safeParse(relayResult);
@@ -1437,14 +1439,16 @@ export function createRelaySharesIpcHandlers<
       operation,
       async (operation, credentials, session) => {
         await beforeEditHosting(operation, input.access);
-        const relayResult = await session.run(() =>
-          relayShareJsonWithCredentials<unknown>(
-            credentials,
-            `/sync/${encodeURIComponent(operation.workspace.workspaceId)}/shares/${encodeURIComponent(input.shareId)}/links`,
-            {
-              method: "POST",
-              body: JSON.stringify({ access: input.access }),
-            },
+        const relayResult = await session.run(
+          changingGrants(operation.workspace.workspaceId, () =>
+            relayShareJsonWithCredentials<unknown>(
+              credentials,
+              `/sync/${encodeURIComponent(operation.workspace.workspaceId)}/shares/${encodeURIComponent(input.shareId)}/links`,
+              {
+                method: "POST",
+                body: JSON.stringify({ access: input.access }),
+              },
+            ),
           ),
         );
         const parsed = RelayShareLinkCreateResponse.safeParse(relayResult);

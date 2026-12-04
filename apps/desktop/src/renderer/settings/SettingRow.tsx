@@ -417,7 +417,7 @@ export function SwitchControl(props: {
             started from the button's centered content and slid off the end. */}
         <span
           aria-hidden
-          className={`absolute left-0.5 top-0.5 size-3.5 rounded-full transition-transform ${
+          className={`absolute left-0.5 top-0.5 size-3.5 rounded-full transition-transform duration-(--dohc-duration-move) ${
             props.checked ? "translate-x-4 bg-bg" : "translate-x-0 bg-subtle"
           }`}
         />

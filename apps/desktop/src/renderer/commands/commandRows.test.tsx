@@ -13,6 +13,7 @@ import { VIEW_IDENTITY } from "../workbench/viewIdentity";
 import { appViewId, VIEW_IDS } from "../workbench/workbenchState";
 import mainPalette from "./commandRows.main.json";
 import {
+  COMMAND_ROWS,
   isCommandAvailable,
   isStaticCommandId,
   paletteCommandRows,
@@ -238,5 +239,13 @@ describe("command inventory", () => {
     expect(screen.getAllByRole("option").map((row) => row.textContent)).toEqual(
       mainPalette.rows.map((row) => row.label),
     );
+  });
+
+  it("uses plain action labels without prefixes, Toggle, or trailing periods", () => {
+    for (const [id, row] of Object.entries(COMMAND_ROWS)) {
+      expect(row.label, `${id}: no View:/Settings: prefix`).not.toMatch(/^(?:View|Settings):/i);
+      expect(row.label, `${id}: no Toggle`).not.toMatch(/\bToggle\b/i);
+      expect(row.label, `${id}: no trailing period`).not.toMatch(/\.$/);
+    }
   });
 });

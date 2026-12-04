@@ -2,6 +2,7 @@ import { activityPin, desktopPins, settingsNavPin, settingsSectionPin } from "..
 import { expect, test, type Page } from "@playwright/test";
 import { chmod, mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
+import type { DohcDesktopBridge } from "../src/ipc/bridgeContract";
 import { DEFAULT_USER_SETTINGS, type DesktopUserSettings } from "../src/settings/userSettings";
 import { USER_SETTINGS_FILE } from "../src/settings/userSettingsStore";
 import { startFakeT3Code } from "../src/testing/fakeT3Code";
@@ -305,6 +306,40 @@ test("connects a T3 Code thread as an agent and forwards a chat message to it", 
     await expect(line).toContainText("Chief");
     await expect(line).toContainText("Working");
     await shoot(page, page, "t3-code-f-chat");
+
+    const reads = () => t3.calls.filter((call) => call.tool === "t3_thread_read").length;
+    const postInGeneral = () =>
+      page.evaluate(async (workspaceId) => {
+        const bridge = (window as unknown as { dohcDesktop: DohcDesktopBridge }).dohcDesktop;
+        const { channels } = await bridge.listChatChannels({ workspaceId });
+        await bridge.startChannelThread({
+          workspaceId,
+          channelId: channels.find((channel) => channel.name === "general")!.id,
+          body: "Has anyone seen the build logs?",
+        });
+      }, WORKSPACE_ID);
+    const sentBeforeOutage = sends().length;
+    t3.refusals.t3_thread_read = "T3 Code is restarting.";
+    for (let look = 0; look < 2; look += 1) {
+      const before = reads();
+      await postInGeneral();
+      await expect.poll(reads, { timeout: 30_000 }).toBeGreaterThan(before);
+    }
+    await expect(line).toContainText("dohc cannot check T3 Code", { timeout: 45_000 });
+    await expect(line.getByTestId("agent-thread-line-checked")).toHaveText(/^Last checked .*\d/);
+    await expect(line.getByTestId("agent-thread-line-elapsed")).toHaveCount(0);
+    await expect(line.locator(".dohc-working-dots")).toHaveCount(0);
+    await expect(line).not.toContainText("Working");
+    await expect(line).toHaveAttribute("data-state", "working");
+    await shoot(page, page, "t3-code-f-unchecked");
+
+    delete t3.refusals.t3_thread_read;
+    await postInGeneral();
+    await expect(line).toContainText("Working", { timeout: 30_000 });
+    await expect(line.getByTestId("agent-thread-line-checked")).toHaveCount(0);
+    await expect(line.getByTestId("agent-thread-line-elapsed")).toBeVisible();
+    await expect(line.locator(".dohc-working-dots")).toHaveCount(1);
+    expect(sends()).toHaveLength(sentBeforeOutage);
 
     await line.getByTestId("agent-thread-open").click();
     await expect

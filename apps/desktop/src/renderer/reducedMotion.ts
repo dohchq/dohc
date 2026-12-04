@@ -12,6 +12,24 @@ export function prefersReducedMotion(): boolean {
   );
 }
 
+export const MOTION = { quick: 100, enter: 130, exit: 120, move: 160 } as const;
+export const EASE = {
+  settle: "cubic-bezier(0.2, 0.8, 0.3, 1)",
+  exit: "cubic-bezier(0.4, 0, 1, 1)",
+} as const;
+export const HOVER_INTENT_MS = 180;
+export const ACK_MS = 1500;
+
+export function animate(el: Element, keyframes: Keyframe[], token: keyof typeof MOTION) {
+  if (prefersReducedMotion() || typeof el.animate !== "function") return null;
+  const exit = token === "exit";
+  return el.animate(keyframes, {
+    duration: MOTION[token],
+    easing: exit ? EASE.exit : EASE.settle,
+    fill: exit ? "forwards" : "none",
+  });
+}
+
 // GTK updates Electron's native preference without notifying existing media
 // queries. Read that preference only on visible Linux windows.
 export function initReducedMotion(): () => void {

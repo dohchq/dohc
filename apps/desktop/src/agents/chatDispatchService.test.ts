@@ -1637,9 +1637,12 @@ describe("chatDispatchService", () => {
     expect(
       dispatchedMessages.map((message) => fixture.readDispatch(message.id, trigger.threadId).state),
     ).toEqual(["running", "done", "done"]);
+    const { runId } = fixture.readDispatch(trigger.messageId, trigger.threadId);
+    const run = await fixture.dispatch.getRunRecord(runId!);
     expect(await fixture.service.dispatchStateForThread(WORKSPACE_ID, trigger.threadId)).toEqual({
-      liveRunId: expect.any(String),
+      liveRunId: runId,
       liveTriggerMessageId: expect.any(String),
+      liveStartedAtMs: run?.startedAtMs,
       liveAgent: { agentId: "default", name: "Nova" },
       pendingCount: 0,
       paused: false,

@@ -10,7 +10,6 @@
     "apps/desktop/src/renderer/CollectionPage.tsx | queryCollectionRecords #2",
     "apps/desktop/src/renderer/CollectionPage.tsx | readWorkspaceText",
     "apps/desktop/src/renderer/CollectionPermissionsDialog.tsx | dataset:permissions",
-    "apps/desktop/src/renderer/CollectionPermissionsDialog.tsx | listRelayShares",
     "apps/desktop/src/renderer/ConnectedTransactionalCollection.tsx | dataset:deletePreview",
     "apps/desktop/src/renderer/ConnectedTransactionalCollection.tsx | dataset:describe",
     "apps/desktop/src/renderer/ConnectedTransactionalCollection.tsx | dataset:file",

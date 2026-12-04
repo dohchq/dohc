@@ -120,4 +120,18 @@ describe("CollectionPendingResponsesDialog", () => {
     await screen.findByText("No pending responses.");
     expect(screen.queryByText("Submit registration")).toBeNull();
   });
+  it("says in the dialog when responses cannot load, and Try again reads them", async () => {
+    const props = fixture();
+    props.onLoad.mockReset().mockRejectedValueOnce(new Error("Offline"));
+    render(<CollectionPendingResponsesDialog {...props} />);
+    expect(screen.getByRole("heading").textContent).toBe("Pending responses for Fundraiser");
+    const failed = await screen.findByTestId("pending-responses-failed");
+    expect(failed.textContent).toContain("dohc could not load pending responses.");
+    expect(props.onError).not.toHaveBeenCalled();
+    props.onLoad.mockResolvedValueOnce({ datasetId, entries: [saved], nextAfter: null });
+    fireEvent.click(within(failed).getByRole("button", { name: "Try again" }));
+    await screen.findByText(/Saved in revision 3/);
+    expect(screen.queryByTestId("pending-responses-failed")).toBeNull();
+    expect(screen.getByText("Saved").className).not.toContain("text-success");
+  });
 });

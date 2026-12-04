@@ -1697,6 +1697,25 @@ impl<T: RelayTransport> RelaySyncClient<T> {
         if repairs.is_empty() && deferred.is_empty() {
             return Ok(Default::default());
         }
+        let mut line_pushed = BTreeMap::new();
+        for origin_id in repairs
+            .iter()
+            .map(|repair| &repair.origin_id)
+            .chain(deferred.iter().map(|(origin_id, ..)| origin_id))
+        {
+            if origin_id != &identity.origin_id
+                && crate::hosted::is_own_line(&identity.origin_id, origin_id)
+                && !line_pushed.contains_key(origin_id)
+            {
+                let pushed = read_pushed_seq(store, workspace_id, origin_id).map_err(local)?;
+                line_pushed.insert(origin_id.clone(), pushed);
+            }
+        }
+        let line_unpushed = |origin_id: &str, origin_seq: i64| {
+            line_pushed
+                .get(origin_id)
+                .is_some_and(|pushed| *pushed < origin_seq)
+        };
         let needs_confirmation = repairs.iter().any(|repair| {
             repair.origin_id == identity.origin_id && repair.origin_seq > local_pushed_seq
         }) || deferred.iter().any(|(origin_id, origin_seq, ..)| {
@@ -1921,9 +1940,10 @@ impl<T: RelayTransport> RelaySyncClient<T> {
                         Some(op.relay_seq.ok_or(RelayError::InvalidResponse)?)
                     }
                     LogCoordinateResponse::Absent
-                        if repair.origin_id == identity.origin_id
-                            && local_pushed_seq < repair.origin_seq
-                            && !passive =>
+                        if !passive
+                            && (repair.origin_id == identity.origin_id
+                                && local_pushed_seq < repair.origin_seq
+                                || line_unpushed(&repair.origin_id, repair.origin_seq)) =>
                     {
                         None
                     }
@@ -1978,9 +1998,10 @@ impl<T: RelayTransport> RelaySyncClient<T> {
                         )
                     }
                     LogCoordinateResponse::Absent
-                        if repair.origin_id == identity.origin_id
-                            && local_pushed_seq < repair.origin_seq
-                            && !passive =>
+                        if !passive
+                            && (repair.origin_id == identity.origin_id
+                                && local_pushed_seq < repair.origin_seq
+                                || line_unpushed(&repair.origin_id, repair.origin_seq)) =>
                     {
                         (None, true)
                     }
@@ -2406,7 +2427,7 @@ impl<T: RelayTransport> RelaySyncClient<T> {
                 let blocked = prefix.pending.is_some() || prefix.budget_exhausted;
                 let ops = &page.ops[..count];
                 if let Some(pending) = &prefix.pending {
-                    resume_needed |= pending.history_held.is_some();
+                    resume_needed |= pending.history_held.is_some() && !hosted;
                     owner_admission_pending.push(pending.clone());
                 }
                 if ops.is_empty() {
@@ -3334,7 +3355,8 @@ impl<T: RelayTransport> RelaySyncClient<T> {
     /// lost commits it already pushed. The counter is the only local record of
     /// them: a pull imports the host's own rows back into the journal, so the
     /// journal's maximum rises to the relay's. Sends one empty push to the
-    /// hosted log and writes nothing.
+    /// hosted log for the origin and one for the line of each document it
+    /// hosts that is not parked, and writes nothing.
     pub fn confirm_hosted_origin(
         &self,
         store: &EngineStore,
@@ -3358,6 +3380,37 @@ impl<T: RelayTransport> RelaySyncClient<T> {
         validate_probe_response(&probe)?;
         if probe.current_max_origin_seq > numbered {
             return Err(RelayError::OriginDiverged);
+        }
+        let lines = store
+            .read_with(|conn| {
+                let mut statement = conn
+                    .prepare(
+                        "SELECT d.object_id,COALESCE(l.last_outbound_seq,-1) \
+                         FROM hosted_documents d LEFT JOIN hosted_document_lines l \
+                         USING (workspace_id,object_id) \
+                         WHERE d.workspace_id=?1 AND d.state<>'parked' ORDER BY d.object_id",
+                    )
+                    .map_err(SyncError::corrupt)?;
+                statement
+                    .query_map([workspace_id], |row| {
+                        Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?))
+                    })
+                    .and_then(Iterator::collect::<Result<Vec<_>, _>>)
+                    .map_err(SyncError::corrupt)
+            })
+            .map_err(local)?;
+        for (object_id, numbered) in lines {
+            let line = crate::hosted::document_line(&identity.origin_id, &object_id);
+            let probe = self.transport.push_hosted(push_probe_request(
+                workspace_id,
+                &identity,
+                &line,
+                -1,
+            ))?;
+            validate_probe_response(&probe)?;
+            if probe.current_max_origin_seq > numbered {
+                return Err(RelayError::OriginDiverged);
+            }
         }
         Ok(())
     }
@@ -6618,17 +6671,39 @@ fn preflight_collisions(
                     .optional()
                     .map_err(SyncError::corrupt)?;
                 let Some((op_kind, payload_json, recorded_at_ms)) = existing else {
+                    if op.origin_id != local_origin_id
+                        && crate::hosted::is_own_line(local_origin_id, &op.origin_id)
+                        && conn
+                            .query_row(
+                                "SELECT ?3>COALESCE((SELECT last_outbound_seq \
+                                 FROM hosted_document_lines \
+                                 WHERE workspace_id=?1 AND origin_id=?2),-1)",
+                                params![workspace_id, op.origin_id, op.origin_seq],
+                                |row| row.get::<_, bool>(0),
+                            )
+                            .map_err(SyncError::corrupt)?
+                    {
+                        return Ok(Some(true));
+                    }
                     continue;
                 };
                 let local_payload: serde_json::Value = match serde_json::from_str(&payload_json) {
                     Ok(payload) => payload,
-                    Err(_) => return Ok(Some(op.origin_id == local_origin_id)),
+                    Err(_) => {
+                        return Ok(Some(crate::hosted::is_own_line(
+                            local_origin_id,
+                            &op.origin_id,
+                        )));
+                    }
                 };
                 if op_kind != op.op_kind
                     || recorded_at_ms != op.recorded_at_ms
                     || !replication_payloads_match(&op.op_kind, &local_payload, &op.payload)?
                 {
-                    return Ok(Some(op.origin_id == local_origin_id));
+                    return Ok(Some(crate::hosted::is_own_line(
+                        local_origin_id,
+                        &op.origin_id,
+                    )));
                 }
             }
             Ok(None)
@@ -7028,8 +7103,8 @@ fn list_workspace_origins(
     })
 }
 
-/// The highest sequence `origin_id` wrote here. A hosted replica's own origin
-/// reads its counter too, which outlives the journal rows it numbered.
+/// The highest sequence `origin_id` wrote here. A hosted replica's own lines
+/// read their counters too, which outlive the journal rows they numbered.
 pub(crate) fn local_max_origin_seq(
     store: &EngineStore,
     workspace_id: &str,
@@ -7041,7 +7116,9 @@ pub(crate) fn local_max_origin_seq(
                WHERE workspace_id=?1 AND origin_id=?2),-1), \
              COALESCE((SELECT h.last_outbound_seq FROM hosted_replicas h \
                JOIN sync_identity i ON i.workspace_id=h.workspace_id \
-               WHERE h.workspace_id=?1 AND i.origin_id=?2),-1))",
+               WHERE h.workspace_id=?1 AND i.origin_id=?2),-1), \
+             COALESCE((SELECT last_outbound_seq FROM hosted_document_lines \
+               WHERE workspace_id=?1 AND origin_id=?2),-1))",
             params![workspace_id, origin_id],
             |row| row.get(0),
         )

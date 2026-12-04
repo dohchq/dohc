@@ -1422,7 +1422,7 @@ describe("connected CSV transfers", () => {
         relativePath: request.relativePath,
       }),
     );
-    expect(screen.getByText(/1 accepted · 0 refused/)).toBeTruthy();
+    expect(screen.getByText("1 saved")).toBeTruthy();
     expect(screen.queryByText(`Saved in this workspace: ${request.relativePath}`)).toBeNull();
   });
   it("keeps the retry report when a row is not confirmed", async () => {
@@ -1436,7 +1436,7 @@ describe("connected CSV transfers", () => {
         : Promise.reject(Error("Offline")),
     );
     fireEvent.click(screen.getByRole("button", { name: "Save retry report and import" }));
-    await screen.findByText(/0 accepted · 0 refused · 1 uncertain/);
+    await screen.findByText("1 unconfirmed");
     const path = backend.createWorkspaceFile.mock.calls[0]![0].relativePath;
     expect(screen.getByText(`Saved in this workspace: ${path}`)).toBeTruthy();
     expect(backend.deleteWorkspacePath).not.toHaveBeenCalled();
@@ -1659,7 +1659,7 @@ it("keeps archived offline Collections read-only until refresh reaches the host"
   fireEvent.click(restore);
   expect(backend.dataset.mock.calls.some(([input]) => input.action === "restore")).toBe(false);
   expect(screen.getByRole("status").textContent).toBe(
-    "Offline copy · Restoring needs sync.example.test",
+    "Offline copy. Restoring needs sync.example.test.",
   );
   fireEvent.click(screen.getByRole("button", { name: "Refresh" }));
   await waitFor(() =>

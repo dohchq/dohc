@@ -119,7 +119,7 @@ export class ServiceHostedReplication {
   #unheard = false;
   #pushedAll = false;
   #historyKnown = false;
-  #historyHeld: ServiceHistoryHeld | undefined;
+  #historyHeld: ReadonlyMap<string, ServiceHistoryHeld> = new Map();
   constructor(
     readonly connection: {
       client: Pick<EngineClient, "sendRequest">;
@@ -154,11 +154,11 @@ export class ServiceHostedReplication {
   get listsWrapped(): boolean {
     return this.#heldAfter === undefined && this.#departedAfter === undefined && !this.#unheard;
   }
-  /** The document whose History save the last push held over the read budget, and since when. */
-  get historyHeld(): ServiceHistoryHeld | undefined {
+  /** The documents whose History save the last pushes held over the read budget, each since when. Each holds only its own saves. */
+  get historyHeld(): ReadonlyMap<string, ServiceHistoryHeld> {
     return this.#historyHeld;
   }
-  /** Whether this instance's last push left nothing to push or named what waits, so `historyHeld` speaks for the replica. */
+  /** Whether this instance's last push left nothing to push, so `historyHeld` speaks for the replica. */
   get historyKnown(): boolean {
     return this.#historyKnown;
   }
@@ -353,19 +353,24 @@ export class ServiceHostedReplication {
       "sync.push",
       await this.#request("sync.push", {}, signal),
     );
-    const [pending] = result.ownerAdmissionPending;
-    const held = pending?.historyHeld && { objectId: pending.objectId, ...pending.historyHeld };
-    this.#historyHeld = held && {
-      ...held,
-      since: this.#historyHeld?.objectId === held.objectId ? this.#historyHeld.since : Date.now(),
-    };
-    this.#pushedAll = result.pushed === 0 && !result.hasMore && !pending;
-    this.#historyKnown = !result.hasMore || pending !== undefined;
+    const pending = result.ownerAdmissionPending,
+      before = this.#historyHeld,
+      held = new Map(result.hasMore ? before : []);
+    for (const { objectId, historyHeld } of pending)
+      if (historyHeld)
+        held.set(objectId, {
+          objectId,
+          ...historyHeld,
+          since: before.get(objectId)?.since ?? Date.now(),
+        });
+    this.#historyHeld = held;
+    this.#pushedAll = result.pushed === 0 && !result.hasMore && pending.length === 0;
+    this.#historyKnown = !result.hasMore;
     return {
       pushed: result.pushed,
       hasMore: result.hasMore,
       sharingDeclined: result.sharingDeclined,
-      admissionPending: pending !== undefined && !held,
+      admissionPending: pending.some((entry) => !entry.historyHeld),
     };
   }
   async push(callerSignal?: AbortSignal) {
@@ -388,7 +393,7 @@ export class ServiceHostedReplication {
         const page = await this.#push(signal);
         pushed += page.pushed;
         hasMore = page.hasMore;
-        if (page.pushed === 0 || page.admissionPending || this.#historyHeld) break;
+        if (page.pushed === 0 || page.admissionPending) break;
       }
       return { pushed, hasMore };
     });

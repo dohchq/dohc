@@ -275,7 +275,11 @@ describe("ChatsView hybrid feed", () => {
     });
     expect(feedPill().textContent).toContain("2");
     expect(feedPill().getAttribute("aria-pressed")).toBe("true");
-    expect(onError).toHaveBeenCalledWith("Could not update that reaction.", expect.any(Error));
+    expect(onError).toHaveBeenCalledWith(
+      "Could not update that reaction.",
+      expect.any(Error),
+      expect.any(Function),
+    );
     expect(bridgeMock.listChatReactions).not.toHaveBeenCalled();
     // Home shows no row identity; reactionStore.test.tsx pins that the exact
     // read rows, not a rebuilt one, come back.
@@ -293,6 +297,7 @@ describe("ChatsView hybrid feed", () => {
       expect(onError).toHaveBeenCalledWith(
         "Your reaction was saved, but dohc could not reload reactions.",
         expect.any(Error),
+        expect.any(Function),
       ),
     );
     expect(feedPill().getAttribute("aria-pressed")).toBe("true");
@@ -570,7 +575,7 @@ describe("ChatsView hybrid feed", () => {
     expect(bridgeMock.listPersonalChatFeed).toHaveBeenCalledTimes(2);
   });
 
-  it("drops a delayed Home reaction failure after leaving Home", async () => {
+  it("reports a delayed Home reaction failure after leaving Home", async () => {
     const write = deferred<unknown>();
     const onError = vi.fn();
     bridgeMock.listPersonalChatFeed.mockResolvedValue({ items: [homeItem("A post", "message-1")] });
@@ -585,7 +590,11 @@ describe("ChatsView hybrid feed", () => {
       write.reject(wireFailure());
       await write.promise.catch(() => undefined);
     });
-    expect(onError).not.toHaveBeenCalled();
+    expect(onError).toHaveBeenCalledWith(
+      "Could not update that reaction.",
+      expect.any(Error),
+      expect.any(Function),
+    );
   });
 
   it("drops a delayed Home reaction answer from another workspace", async () => {
@@ -1375,7 +1384,11 @@ describe("Home and a file's chat share one reaction store", () => {
     await waitFor(() => expect(filePill().textContent).toContain("2"));
     expect(feedPill().textContent).toContain("2");
     expect(feedPill().getAttribute("aria-pressed")).toBe("true");
-    expect(onError).toHaveBeenCalledWith("Could not update that reaction.", expect.any(Error));
+    expect(onError).toHaveBeenCalledWith(
+      "Could not update that reaction.",
+      expect.any(Error),
+      expect.any(Function),
+    );
   });
 });
 

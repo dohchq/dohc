@@ -1733,6 +1733,8 @@ const SYNC_STATUS_BASE_FIELDS = {
   // an omitted boolean reads as false, and a producer that cannot say which
   // cause it means must not compile.
   historyRecordingUnavailable: z.boolean(),
+  /** This workspace syncs with the signed-in server, but sync can't start without History. */
+  syncNotRunning: z.literal(true).optional(),
   // A failed feed read or unavailable watcher does not establish that the
   // history recorder stopped. Omitted once observation recovers.
   fileObservationFailure: z.enum(["read-failed", "unavailable"]).optional(),
@@ -7287,6 +7289,7 @@ export const ChatDispatchStateForThreadResult = z
     liveRunId: OPAQUE_ID.nullable(),
     // The message the live run answers, so its working line sits under it.
     liveTriggerMessageId: OPAQUE_ID.nullable(),
+    liveStartedAtMs: z.number().int().nonnegative().optional(),
     // The agent at work in the live run, so a group's chat can name it.
     liveAgent: z
       .object({ agentId: AgentId, name: z.string().min(1).max(1_000) })
@@ -8655,6 +8658,8 @@ export const AgentThreadLine = z.strictObject({
   questionId: z.string().min(1).max(512).nullable(),
   // The thread waits on its person: this message's own work, or the work it is in line behind.
   threadWaiting: z.boolean(),
+  // Present while dohc's status reads of the tool keep failing: when one last answered.
+  uncheckedSinceMs: z.number().int().nonnegative().optional(),
 });
 export type AgentThreadLine = z.infer<typeof AgentThreadLine>;
 // A question an agent asks the person in its tool's own question box.
@@ -9506,7 +9511,12 @@ export type EngineYDocLineageReplacementEvent = z.infer<typeof EngineYDocLineage
 // STARTED. The renderer clears to "saved" only once this covers its latest
 // local edit — otherwise an in-flight settle's success would claim edits it
 // never carried.
-export const ReadOnlyTransitionCause = z.enum(["access-ended", "reconnecting", "lineage-failure"]);
+export const ReadOnlyTransitionCause = z.enum([
+  "access-ended",
+  "reconnecting",
+  "live-stopped",
+  "lineage-failure",
+]);
 export type ReadOnlyTransitionCause = z.infer<typeof ReadOnlyTransitionCause>;
 
 export const SaveFailureReason = z

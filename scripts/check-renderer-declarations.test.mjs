@@ -94,6 +94,20 @@ test("ignores renderer tests, which do not ship", (t) => {
   );
 });
 
+test("rejects a write family declaration even under a custom filename", (t) => {
+  const [failure, ...rest] = failures(t, {
+    [panel]:
+      'import { CUSTOM_WRITES } from "../ipc/customWrites";\nexport const w = CUSTOM_WRITES;',
+    "apps/desktop/src/ipc/customWrites.ts":
+      "export const CUSTOM_WRITES = { edit: { access: 'write' } } as const satisfies WriteFamily;",
+  });
+  assert.deepEqual(rest, []);
+  assert.match(
+    failure,
+    /^apps\/desktop\/src\/renderer\/Panel\.tsx loads the operation declarations in apps\/desktop\/src\/ipc\/customWrites\.ts at run time\./u,
+  );
+});
+
 test("recognises a declaration file by its name, however it spells the family type", (t) => {
   const panelLoads = {
     [panel]:

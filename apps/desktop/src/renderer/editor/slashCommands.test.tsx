@@ -536,6 +536,16 @@ describe("filterSlashCommands tiered scoring & code suppression", () => {
     ).toEqual(["math", "mermaid"]);
   });
 
+  it("forgives one slip in a command name, and leaves other words unmatched", () => {
+    expect(filterSlashCommands("hedaing")[0]?.id).toBe("heading-1");
+    expect(filterSlashCommands("tabel")[0]?.id).toBe("table");
+    expect(filterSlashCommands("bulet")[0]?.id).toBe("bulleted-list");
+    expect(filterSlashCommands("qoute")[0]?.id).toBe("quote");
+    for (const word of ["test", "data", "date", "path", "node", "live", "bin", "users"]) {
+      expect(filterSlashCommands(word), word).toEqual([]);
+    }
+  });
+
   it("does not trigger inside code blocks or inline code marks", () => {
     const { editor, stateRef } = makeSlashEditor();
     editor.commands.setContent("<pre><code>/he</code></pre>");

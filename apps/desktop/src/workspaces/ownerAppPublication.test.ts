@@ -10,7 +10,7 @@ import {
 import { type AppDatasetBinding, type DatasetRevision } from "@dohc/security-contract/dataset";
 import { describeDatasetRevision } from "@dohc/security-contract/dataset-artifacts";
 import { sourceCaptureAdapter } from "../testing/sourceCaptureAdapter";
-import { newAppRoot, planNewApp } from "@dohc/workspace-core/app-source";
+import { newApp, planNewApp } from "@dohc/workspace-core/app-source";
 
 const backend = {
   entryPath: "app/backend.ts",
@@ -159,9 +159,9 @@ describe("the starter app New app creates", () => {
 
   it("prepares for approval on this device, and so does a second one", async () => {
     const sources = new Map<string, string>();
-    const first = newAppRoot([]);
+    const first = newApp([]).root;
     starter(sources, first);
-    const second = newAppRoot([first]);
+    const second = newApp([first]).root;
     expect([first, second]).toEqual(["new-app", "new-app-2"]);
     starter(sources, second);
     for (const appRoot of [first, second]) {

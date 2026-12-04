@@ -22,6 +22,7 @@ import { TriangleAlert, X } from "lucide-react";
 import { EmptyState, IconButton, SecondaryButton } from "./ui/controls";
 import { PendingState } from "./ui/PendingState";
 import { StateMark } from "./ui/StateMark";
+import { editingStopped } from "./readOnlyReasons";
 import type { SharedLocalDocument } from "./sharedLocalDocument";
 import { useAutosavedTextDraft, type DraftFlush } from "./useAutosavedTextDraft";
 
@@ -247,11 +248,13 @@ export function DrawingView({
   const drawingChipState =
     engineMode && engine.deletedWhileEditing
       ? engine.goneCause!
-      : readOnly || (truncated && !engineMode) || engineReadOnly
-        ? "read-only"
-        : engineMode
-          ? engine.saveState
-          : editor.saveState;
+      : engineMode && engine.permanentFailureWhileEditing
+        ? engine.saveState
+        : readOnly || (truncated && !engineMode) || engineReadOnly
+          ? "read-only"
+          : engineMode
+            ? engine.saveState
+            : editor.saveState;
   // Three reasons a drawing is read-only, named in the order they are known:
   // the share is read-only, the live session cannot take edits (its notice
   // says why), or the bounded read cut the file short.
@@ -277,6 +280,7 @@ export function DrawingView({
             testId="drawing-save-state"
             truncate
             quietWhenCalm
+            slow={engine.saveSlow}
             state={drawingChipState}
             shown={drawingShown}
             // A failed history replacement freezes the drawing read-only; its
@@ -291,7 +295,9 @@ export function DrawingView({
             action={
               engine.retryReplacement
                 ? { label: "Try again", run: engine.retryReplacement }
-                : undefined
+                : editingStopped(engine)
+                  ? { label: "Reopen", run: onRetryEngineOpen }
+                  : undefined
             }
           />
         }

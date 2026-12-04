@@ -483,7 +483,7 @@ export function DatabaseStudioView(props: {
                     <span className="block truncate text-[12px] text-subtle">
                       {table.rows.length}
                       {table.nextOffset === null ? "" : "+"} row
-                      {table.rows.length === 1 && table.nextOffset === null ? "" : "s"} ·{" "}
+                      {table.rows.length === 1 && table.nextOffset === null ? "" : "s"},{" "}
                       {table.columns.length} column
                       {table.columns.length === 1 ? "" : "s"}
                     </span>

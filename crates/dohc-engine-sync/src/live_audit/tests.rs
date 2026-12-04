@@ -1,5 +1,5 @@
 use super::*;
-use crate::{ApplyDisposition, NoLiveLeases, RelayCursor};
+use crate::{ApplyDisposition, NoLiveLeases, RelayCursor, journal_local_op_in_tx};
 use dohc_engine_collab::WriterDocCache;
 use dohc_engine_collab::live_update_application::{
     ApplicationHandle, ApplicationHostCoordinate, ApplicationOwner, BootstrapResult,
@@ -4429,13 +4429,14 @@ fn a_parked_hosted_document_resumes_its_activation_after_it_returns() {
     )
     .unwrap();
     drop(owner);
-    let host_ops = crate::list_replication_ops(&store, "ws", HOST, -1, 500).unwrap();
+    let line = crate::hosted::document_line(HOST, "object");
+    let host_ops = crate::list_replication_ops(&store, "ws", &line, -1, 500).unwrap();
     store
         .write_with(&NoFaults, |tx| {
             tx.execute(
                 "INSERT INTO sync_relay_push_state (workspace_id,origin_id,pushed_seq) \
                  VALUES ('ws',?1,?2)",
-                params![HOST, host_ops.last().unwrap().origin_seq],
+                params![line, host_ops.last().unwrap().origin_seq],
             )
             .map_err(SyncError::persist)?;
             tx.execute(
@@ -4567,8 +4568,20 @@ fn a_hosted_replica_journals_note_edits_only_from_the_live_journal() {
             .map_err(SyncError::persist)
         })
         .unwrap();
-    let host_operations =
-        |store: &EngineStore| crate::list_replication_ops(store, "ws", HOST, -1, 500).unwrap();
+    let host_operations = |store: &EngineStore| {
+        let mut ops = crate::list_replication_ops(store, "ws", HOST, -1, 500).unwrap();
+        ops.extend(
+            crate::list_replication_ops(
+                store,
+                "ws",
+                &crate::hosted::document_line(HOST, "object"),
+                -1,
+                500,
+            )
+            .unwrap(),
+        );
+        ops
+    };
     bootstrap(&mut host, false).unwrap();
     let edit = dohc_engine_collab::Ydoc::wire();
     edit.apply(&host.bytes).unwrap();

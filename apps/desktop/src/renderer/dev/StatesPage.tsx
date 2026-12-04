@@ -9,7 +9,6 @@ import {
 } from "@dohc/workspace-contracts/save-state";
 import {
   AlertTriangle,
-  CheckCircle2,
   Diff,
   Folder,
   Globe2,
@@ -20,7 +19,7 @@ import {
   X,
 } from "lucide-react";
 import { createContext, useContext, useEffect, useLayoutEffect, useRef, useState } from "react";
-import type { ComponentProps, ReactNode } from "react";
+import type { ComponentProps, CSSProperties, ReactNode } from "react";
 import type { DesktopUserSettings } from "../../settings/userSettings";
 import type {
   ActorPresentation,
@@ -118,6 +117,8 @@ import {
   type UsageRecordView,
 } from "../settings/UsageRecordSettings";
 import { ConfirmDialogCard } from "../ui/ConfirmDialog";
+import { readableAccent } from "../accentColor";
+import { identityHues } from "../tokens";
 import { deleteConfirmText } from "../workbench/deleteConfirm";
 import { CopyButton, CopyField } from "../ui/CopyButton";
 import {
@@ -190,11 +191,13 @@ import { NotVersionedMarks, type NotVersionedPaths } from "../workbench/notVersi
 import { explorerMenuEntries, type ExplorerMenuScope } from "../../workspaces/explorerMenu";
 import {
   LocalNoticeRow,
+  NoticesAllClear,
   WorkspaceErrorToast,
   accountUnconfirmedNotice,
   notConnectedNotice,
   signInExpiredNotice,
 } from "../workbench/NoticeCenter";
+import { TRIED_AGAIN, UNDO_ENDED } from "../shell/useShellError";
 import { doneNotice, undoRefusedNotice } from "../workbench/explorerOperationNotices";
 import { EMPTY_ART, type EmptyArtKind } from "../workbench/EmptyArt";
 import { EngineHistoryView, HistoryRow } from "../workbench/EngineHistory";
@@ -230,7 +233,6 @@ import {
   endConfirmKey,
   endedGroupKey,
   leaveConfirmKey,
-  removeConfirmKey,
   sharedItemKey,
   type ShareMount,
   type SharingActions,
@@ -2505,7 +2507,7 @@ const SHARING_ACTIONS: SharingActions = {
   startEnd: noop,
   cancelEnd: noop,
   end: noop,
-  removePerson: noop,
+  removePerson: async () => undefined,
   retune: noop,
   share: noop,
   mount: noop,
@@ -2572,9 +2574,12 @@ function notice(id: string, tone: "danger" | "success") {
     tone,
     title: tone === "success" ? "Moved 4 files to Archived" : "Sync stopped",
     body: tone === "success" ? "The files are in Archived." : RELAY_ERROR,
-    Icon: tone === "success" ? CheckCircle2 : AlertTriangle,
     ...(tone === "danger"
-      ? { actions: [{ label: "Try again", onClick: noop }], copy: { report: RELAY_REPORT } }
+      ? {
+          Icon: AlertTriangle,
+          actions: [{ label: "Try again", onClick: noop }],
+          copy: { report: RELAY_REPORT },
+        }
       : {}),
     onDismiss: noop,
   };
@@ -2877,6 +2882,7 @@ const UNDO_TOAST = {
   canRetry: false,
   actionLabel: "Undo",
   seen: false,
+  stays: true,
 };
 const REFUSED_UNDO_TOAST = {
   id: "refused-undo",
@@ -3023,6 +3029,7 @@ function ReservedPillSpecimen() {
 
 function Pane(props: { theme: "light" | "dark" }) {
   const { theme } = props;
+  const rust = { "--dohc-accent": readableAccent(identityHues[theme].rust, theme) };
   return (
     <section
       data-theme={theme}
@@ -3061,9 +3068,16 @@ function Pane(props: { theme: "light" | "dark" }) {
             Save
           </PrimaryButton>
         </Specimen>
-        <Specimen label="danger: rest, hover, focus-visible, disabled">
+        <Specimen label="primary pressed: default and Rust accent">
+          <PrimaryButton data-force-state="hover active">Save</PrimaryButton>
+          <div style={rust as CSSProperties}>
+            <PrimaryButton data-force-state="hover active">Save</PrimaryButton>
+          </div>
+        </Specimen>
+        <Specimen label="danger: rest, hover, pressed, focus-visible, disabled">
           <DangerButton>Delete</DangerButton>
           <DangerButton data-force-state="hover">Delete</DangerButton>
+          <DangerButton data-force-state="hover active">Delete</DangerButton>
           <DangerButton data-force-state="focus-visible">Delete</DangerButton>
           <DangerButton disabled>Delete</DangerButton>
         </Specimen>
@@ -3646,7 +3660,12 @@ function Pane(props: { theme: "light" | "dark" }) {
           >
             <WorkspaceErrorToast error={toast("danger")} onRetry={noop} onHide={noop} />
           </div>
-          <WorkspaceErrorToast error={toast("success")} onHide={noop} />
+          <WorkspaceErrorToast
+            error={{ ...toast("danger"), retryBusy: true }}
+            onRetry={noop}
+            onHide={noop}
+          />
+          <WorkspaceErrorToast error={{ ...toast("success"), stays: true }} onHide={noop} />
           <WorkspaceErrorToast error={MERGE_BLOCKED_TOAST} onRetry={noop} onHide={noop} />
         </div>
       </Section>
@@ -3743,6 +3762,25 @@ function Pane(props: { theme: "light" | "dark" }) {
               onDismiss={noop}
             />
             <LocalNoticeRow
+              notice={{ ...notice("failed-again", "danger"), lead: TRIED_AGAIN }}
+              unread
+              onKeyDown={noop}
+              onAction={noop}
+              onDismiss={noop}
+            />
+            <LocalNoticeRow
+              notice={{
+                ...notice("undo-ended", "success"),
+                title: DELETED_BUDGET,
+                body: "",
+                lastLine: UNDO_ENDED,
+              }}
+              unread={false}
+              onKeyDown={noop}
+              onAction={noop}
+              onDismiss={noop}
+            />
+            <LocalNoticeRow
               notice={LONG_NOTICE}
               unread={false}
               onKeyDown={noop}
@@ -3787,6 +3825,9 @@ function Pane(props: { theme: "light" | "dark" }) {
               onDismiss={noop}
             />
           </ul>
+        </div>
+        <div className="w-[420px] rounded-lg border border-line bg-panel text-xs text-ink">
+          <NoticesAllClear onRetry={noop} />
         </div>
       </Section>
 
@@ -4711,15 +4752,6 @@ function Pane(props: { theme: "light" | "dark" }) {
             received={ready({ ...SHARING_RECEIVED, rows: [] })}
             mounts={[]}
             open={[sharedItemKey(SHARING_CROWDED_GRANT)]}
-          />
-        </Specimen>
-        <Specimen label="Shared by me: removing a person asks first">
-          <SharingSpecimen
-            granted={ready(SHARING_CROWDED)}
-            received={ready({ ...SHARING_RECEIVED, rows: [] })}
-            mounts={[]}
-            open={[sharedItemKey(SHARING_CROWDED_GRANT)]}
-            confirmKey={removeConfirmKey("grant-venue-joined")}
           />
         </Specimen>
         <Specimen label="Shared by me: more to load, and a share held until it does">
@@ -6592,14 +6624,15 @@ function Pane(props: { theme: "light" | "dark" }) {
             <MarkdownSourceStrip words={REPLACEMENT_FAILED_REASON} getText={() => null} />
           </div>
         </Specimen>
-        <Specimen label="the connection was lost: the chip, over the source strip">
+        <Specimen label="the connection was lost: the chip with Reopen, over the source strip">
           <div className="flex w-[440px] flex-col rounded-lg border border-line bg-panel">
             <div className="flex justify-end px-3 py-1.5">
               <StateMark
                 testId={`states-read-only-connection-${theme}`}
                 state="read-only"
-                shown="read-only-unavailable"
+                shown="connection-lost"
                 title={CONNECTION_LOST_REASON}
+                action={{ label: "Reopen", run: noop }}
               />
             </div>
             <MarkdownSourceStrip words={CONNECTION_LOST_REASON} getText={() => null} />

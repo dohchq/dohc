@@ -44,7 +44,7 @@ import {
 import { shortcutText, type ShortcutId } from "../../shortcuts/shortcutRegistry";
 import type * as Y from "yjs";
 import type { Awareness } from "y-protocols/awareness";
-import { caretSelectionRender, resolveCaretUser } from "../collab/caretPresence";
+import { caretRender, caretSelectionRender } from "../collab/caretPresence";
 import { desktopMarkdownExtensions, type DohcImageStorage } from "./extensions";
 import { getDohcYDocSelectionSeed } from "./import-export";
 import type { ImageSrcContext } from "./imageSrc";
@@ -183,11 +183,6 @@ type MarkdownEditorCollab = {
   status: "disabled" | "connecting" | "connected" | "disconnected";
   peerCount: number;
   synced: boolean;
-  // The Awareness bound to `ydoc` (docPresence.ts's bindDocPresence), if the
-  // caller has one — wires up CollaborationCaret for live remote carets.
-  // Optional and additive: undefined means "no presence yet" (today's only
-  // caller, FileInspector's engine-mode branch, doesn't pass one) and the
-  // editor renders exactly as it did before, presence indicator included.
   awareness?: Awareness;
 };
 
@@ -834,17 +829,11 @@ const MarkdownEditorInner = forwardRef<MarkdownEditorHandle, MarkdownEditorInner
                 name: "dohcCaretBeforeRemoteChanges",
                 addProseMirrorPlugins: () => [caretBeforeRemoteChanges(collabYDoc!)],
               }),
-              // Only wired when the caller hands us an Awareness
-              // bound to this same ydoc (docPresence.ts's bindDocPresence).
-              // No awareness (today's only caller, or a peer that dropped
-              // off the presence channel) means no carets, never a crash —
-              // the calm "N editing" indicator above the editor is
-              // unaffected either way.
               ...(awareness && noteFormat !== 2
                 ? [
                     collaborationExtensions!.CollaborationCaret.configure({
                       provider: { awareness },
-                      user: resolveCaretUser(awareness),
+                      render: caretRender,
                       selectionRender: caretSelectionRender,
                     }),
                   ]

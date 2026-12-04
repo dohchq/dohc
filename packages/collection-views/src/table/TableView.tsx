@@ -37,7 +37,11 @@ import { deriveColumns } from "../columns";
 import { recordLabel } from "../recordLabel";
 import type { CollectionQueryExecutor } from "../store";
 import { Tooltip, useTooltip } from "../tooltip";
-import { replayedSelection, useCarriedSelections } from "../useAcknowledgedSelection";
+import {
+  replayedSelection,
+  useCarriedSelections,
+  type CarriedSelection,
+} from "../useAcknowledgedSelection";
 import { FieldTypeIcon } from "../values";
 import {
   asText,
@@ -97,10 +101,12 @@ export interface TableFieldMark {
  * show yet. The host
  * gives the words: the table cannot know why a change waits or was refused.
  * `discard` gives the change up for good. Absent, the cell offers only Try again.
+ * A `held` change is kept and lands later: the cell shows the stored value beside the words until dismissed.
  */
 export type TableCellStatus = { value: CollectionValue } & (
   | { state: "pending" }
   | { state: "waiting"; reason: string }
+  | { state: "held"; reason: string; dismiss(): void }
   | { state: "unconfirmed"; reason: string; retry(): void; discard?(): void }
   | {
       state: "refused";
@@ -232,7 +238,7 @@ export interface TableViewProps {
   /** Cells the host draws, by field key. Built once by the host, as the marks are. */
   hostCells?: ReadonlyMap<string, TableHostCell>;
   /** What a table with no records says. */
-  emptyText?: string;
+  emptyText?: ReactNode;
   /** Highest saved edit id reflected in this record's queried field value. */
   acknowledgedWriteId?: (record: CollectionRecord, field: string) => number;
   /** Explicitly discarded edit ids retire local input without claiming a save. */
@@ -622,19 +628,19 @@ export function StatusMark({ status }: { status: TableCellStatus }) {
     );
   }
   const Icon =
-    status.state === "waiting"
+    status.state === "waiting" || status.state === "held"
       ? Clock
       : status.state === "unconfirmed"
         ? TriangleAlert
         : CircleAlert;
   const tone =
-    status.state === "waiting"
+    status.state === "waiting" || status.state === "held"
       ? "text-muted"
       : status.state === "unconfirmed"
         ? "text-warning"
         : "text-danger";
   const action =
-    status.state === "unconfirmed" ? "Try again" : status.state === "refused" ? "Dismiss" : null;
+    status.state === "unconfirmed" ? "Try again" : status.state === "waiting" ? null : "Dismiss";
   return (
     <span
       data-cell-status={status.state}
@@ -655,7 +661,7 @@ export function StatusMark({ status }: { status: TableCellStatus }) {
             // The press acts on the change. It neither selects nor edits the cell.
             event.stopPropagation();
             if (status.state === "unconfirmed") status.retry();
-            else if (status.state === "refused") status.dismiss();
+            else if (status.state !== "waiting") status.dismiss();
           }}
         >
           {status.state === "unconfirmed" ? <RotateCw {...MARK_ICON} /> : <X {...MARK_ICON} />}
@@ -680,14 +686,14 @@ export function StatusMark({ status }: { status: TableCellStatus }) {
   );
 }
 
-/** A status's value in place of the stored one. A change the Collection refused only starts the next edit. */
+/** A status's value in place of the stored one. A change the Collection refused only starts the next edit. A held one shows the stored value. */
 export function shownValue(
   field: string,
   indexed: CollectionIndexedValue | undefined,
   status: TableCellStatus | undefined,
   editing = false,
 ): CollectionIndexedValue | undefined {
-  if (!status) return indexed;
+  if (!status || status.state === "held") return indexed;
   const stored = status.state === "refused" && !editing ? status.stored : undefined;
   if (stored === true) return indexed;
   return {
@@ -696,6 +702,20 @@ export function shownValue(
     validation: { status: "valid" },
     resolvedRelations: indexed?.resolvedRelations ?? [],
   };
+}
+
+/** Where an edit starts. A multi-select edit replays onto the stored picks when this surface carries newer picks. */
+export function editStart(
+  field: FieldDefinition,
+  indexed: CollectionIndexedValue | undefined,
+  status: TableCellStatus | undefined,
+  carried: CarriedSelection | undefined,
+  acknowledged: number,
+): CollectionIndexedValue | undefined {
+  const replayed =
+    field.type === "multi-select" &&
+    carried?.pending.some((change) => change.writeId > acknowledged);
+  return shownValue(field.name, indexed, replayed ? undefined : status, true);
 }
 
 /**
@@ -1719,10 +1739,16 @@ export function TableView({
       return;
     }
     const cell = { recordId: record.id, recordPath: record.path, field: field.name };
-    const status = statuses.get(record.id, field.name);
-    const value = status
-      ? status.value
-      : (record.values.find((entry) => entry.field === field.name)?.value ?? null);
+    const carried = carriedSelection(cell);
+    const acknowledged = acknowledgedWriteId?.(record, field.name) ?? 0;
+    const value =
+      editStart(
+        field,
+        record.values.find((entry) => entry.field === field.name),
+        statuses.get(record.id, field.name),
+        carried,
+        acknowledged,
+      )?.value ?? null;
     if (field.type === "checkbox" && (key === "Enter" || key === " ")) {
       event.preventDefault();
       return onCellChange({ ...cell, value: value !== true });
@@ -1754,8 +1780,6 @@ export function TableView({
       if (field.type === "multi-select") {
         // Clear what the picker would show, saved picks the index lacks
         // included, and carry the clear so the next edit starts from it.
-        const carried = carriedSelection({ recordId: record.id, field: field.name });
-        const acknowledged = acknowledgedWriteId?.(record, field.name) ?? 0;
         const pending = carried.pending.filter((change) => change.writeId > acknowledged);
         const observed =
           value === null ? [] : Array.isArray(value) ? value.map(asText) : [asText(value)];
@@ -1942,14 +1966,6 @@ export function TableView({
             </div>
           ) : null}
         </div>
-        {records.length === 0 && !hasDraft ? (
-          <div
-            className="py-4 pr-2 text-sm text-muted"
-            style={{ paddingLeft: (openColumn ? OPEN_COLUMN_WIDTH : 0) + 8 }}
-          >
-            {emptyText ?? "No records in this Collection yet."}
-          </div>
-        ) : null}
         {records.length > 0 || hasDraft ? (
           <div className="relative">
             {records.length > 0 ? (
@@ -2311,11 +2327,12 @@ export function TableView({
                               : undefined
                           }
                           // The edit starts from what was typed, so a refused value is not typed twice.
-                          indexed={shownValue(
-                            editingField.name,
+                          indexed={editStart(
+                            editingField,
                             editingValue,
                             statuses.get(editing.recordId, editing.field),
-                            true,
+                            carriedSelection(editing),
+                            acknowledgedWriteId?.(editingRow.original, editingField.name) ?? 0,
                           )}
                           emit={(value, previousValues) =>
                             onCellChange({
@@ -2421,12 +2438,12 @@ export function TableView({
                       }}
                     >
                       <p
-                        className={`m-0 ${note.state === "waiting" ? "text-muted" : note.state === "unconfirmed" ? "text-warning" : "text-danger"}`}
+                        className={`m-0 ${note.state === "waiting" || note.state === "held" ? "text-muted" : note.state === "unconfirmed" ? "text-warning" : "text-danger"}`}
                       >
                         {note.reason}
                       </p>
                       <div className="flex gap-1 empty:hidden">
-                        {note.state === "unconfirmed" || note.state === "refused" ? (
+                        {note.state !== "waiting" ? (
                           <button
                             type="button"
                             // Tab on the selected cell reaches it.
@@ -2474,6 +2491,14 @@ export function TableView({
           </div>
         ) : null}
       </div>
+      {records.length === 0 && !hasDraft ? (
+        <div
+          className="sticky left-0 -mt-2 pb-4 pr-2 text-sm text-muted"
+          style={{ paddingLeft: (openColumn ? OPEN_COLUMN_WIDTH : 0) + 8 }}
+        >
+          {emptyText ?? "No records in this Collection yet."}
+        </div>
+      ) : null}
     </div>
   );
   return (

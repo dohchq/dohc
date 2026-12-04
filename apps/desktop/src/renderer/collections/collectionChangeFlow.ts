@@ -22,6 +22,7 @@ export type CollectionChangeApi = Pick<
   DohcDesktopBridge,
   | "dataset"
   | "readWorkspaceText"
+  | "listWorkspaceFiles"
   | "listFileChats"
   | "listEngineMoments"
   | "readEngineMoment"
@@ -210,7 +211,29 @@ export async function readCollectionChangeProposal(
   path: string,
 ): Promise<CollectionChangeProposal | null> {
   const text = await readText(api, workspaceId, path);
-  if (text === null) return null;
+  return text === null ? null : parseProposal(text);
+}
+
+export async function readCollectionChangeFile(
+  api: Api,
+  workspaceId: string,
+  path: string,
+): Promise<CollectionChangeProposal | null | "unread"> {
+  let read;
+  try {
+    read = await api.readWorkspaceText({ workspaceId, relativePath: path });
+  } catch {
+    try {
+      const listing = await api.listWorkspaceFiles({ workspaceId, filePath: path });
+      return listing.files.some((file) => file.path === path) ? "unread" : null;
+    } catch {
+      return "unread";
+    }
+  }
+  return read.truncated ? "unread" : parseProposal(read.text);
+}
+
+function parseProposal(text: string) {
   try {
     return CollectionChangeProposal.parse(JSON.parse(text));
   } catch {

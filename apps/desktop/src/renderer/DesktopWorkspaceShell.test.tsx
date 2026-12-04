@@ -804,6 +804,35 @@ describe("open editors", () => {
     expect(screen.queryByTestId("new-page")).toBeNull();
     expect(recovered()).toEqual([{ path: "Lisbon.md", text: LISBON }]);
   });
+
+  it("reopens a typed page closed before its file existed as the file it became", async () => {
+    const bridge = makeBridge(Promise.resolve(null));
+    bridge.createWorkspaceFile.mockImplementationOnce(async ({ relativePath }) => {
+      bridge.listWorkspaceFiles.mockResolvedValue({
+        visibility: { status: "ready", rules: [] },
+        files: [{ path: relativePath, kind: "file" }],
+        folders: [],
+      });
+      return { path: relativePath };
+    });
+    const user = userEvent.setup();
+    renderShell(bridge);
+
+    await screen.findAllByTestId("tree-row");
+    await user.click(
+      within(screen.getByTestId("explorer-files-header")).getByLabelText("New page"),
+    );
+    await user.keyboard("Lisbon");
+    await user.click(screen.getAllByLabelText("Close Lisbon")[0]!);
+    await waitFor(() => expect(screen.queryByRole("tab", { name: /Lisbon/ })).toBeNull());
+    expect(bridge.createWorkspaceFile).toHaveBeenCalledWith(
+      expect.objectContaining({ relativePath: "Lisbon.md" }),
+    );
+
+    fireEvent.keyDown(window, { key: "T", ctrlKey: true, shiftKey: true });
+    expect(await screen.findByTestId(editorTabTestId("Lisbon.md"))).toBeTruthy();
+    expect(screen.queryByTestId("new-page")).toBeNull();
+  });
 });
 
 describe("settings entry points", () => {

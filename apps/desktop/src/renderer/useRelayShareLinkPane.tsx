@@ -1,7 +1,7 @@
 import { withErrorWords } from "../ipc/errorWords";
 import { ipcErrorMessage } from "./ipcError";
 import { ChevronRight, X } from "lucide-react";
-import { useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { normalizeShareDiscussionBody } from "@dohc/security-contract/share-discussion";
 import { shareAccessRank } from "@dohc/security-contract/share-selector";
 import type {
@@ -13,7 +13,7 @@ import type {
 } from "../ipc/bridgeContract";
 import type { RelayShareTarget } from "./RelayShareDialog";
 import { bridge } from "./bridge";
-import type { ShareRemovalNotices } from "./shell/useShareRemovalNotices";
+import type { ShareRemovalNotices, ShareUndo } from "./shell/useShareRemovalNotices";
 import {
   AutomationShareNote,
   useAutomationShareCheck,
@@ -55,6 +55,9 @@ import {
   type ListedPerson,
 } from "./sharePerson";
 import { PendingState } from "./ui/PendingState";
+import { REVEAL_MS, useShownAfter } from "./ui/useShownAfter";
+import { useWorkspaceQuery } from "./workspace/useWorkspaceQuery";
+import { useWorkspaceSession } from "./workspace/workspaceSession";
 
 // The relay keeps a sealed copy of each link for its owner, so Share can
 // copy the same link again.
@@ -62,6 +65,10 @@ const SHARE_LINK_SECRET: CopySecret = {
   what: "the share link",
   again: "Open Share to copy it again.",
 };
+const LINK_WAS_RESET = "This link was reset since Share opened. Copy the new link.";
+const LINK_ENDED = "This link has ended since Share opened.";
+const AGENTS_DISCONNECT =
+  "Agents connected through it are disconnected, and Undo does not reconnect them.";
 
 type LinkAccess = "view" | "comment" | "edit";
 
@@ -184,13 +191,9 @@ type OwnerConfirmation =
       parentGrantId: string;
       parentGeneration: number;
       name: string;
-    }
-  | {
-      kind: "revoke";
-      shareId: string;
-      grantId: string;
-      name: string;
     };
+
+type NamedRemoval = { shareId: string; grantId: string; name: string };
 
 function newLinkReach(target: RelayShareTarget): string {
   const reach =
@@ -398,6 +401,14 @@ function dependentName(dependent: RelayShareLinkDependent): string {
   return dependent.recipientEmail ?? dependent.recipientUserId ?? "Unnamed person";
 }
 
+function lostAccess(dependents: readonly RelayShareLinkDependent[]): string {
+  const [first, ...others] = dependents;
+  if (first === undefined) return "";
+  const more =
+    others.length === 0 ? "" : ` and ${others.length} ${others.length === 1 ? "other" : "others"}`;
+  return ` ${dependentName(first)}${more} lost access through it.`;
+}
+
 const isActive = (row: RelayShareLinkRow) => row.status === "active";
 
 function isDiscussionMutationAction(actionKey: string): boolean {
@@ -439,24 +450,42 @@ function accessWords(access: string): string {
 const AGENT_COPY_WORDS = { copied: "Copied for an agent" };
 const LINK_ID_COPY_WORDS = { copied: "Copied link ID" };
 
+type CopyAnswer = Pick<ReturnType<typeof useCopy>, "feedback" | "words" | "announcement">;
+
 function LinkRowActions(props: {
   grantId: string;
   url: string | null;
   everyday: readonly MenuEntry[];
   lifecycle: readonly MenuEntry[];
+  verify?: (() => Promise<boolean>) | undefined;
+  copied?: CopyAnswer | undefined;
 }) {
   const { url } = props;
+  const [checking, setChecking] = useState(false);
+  const checkingShown = useShownAfter(checking, REVEAL_MS);
+  async function ifCurrent(text: string | null): Promise<string | null> {
+    if (!props.verify || text === null) return text;
+    setChecking(true);
+    try {
+      return (await props.verify()) ? text : null;
+    } finally {
+      setChecking(false);
+    }
+  }
   const address = url === null ? null : agentAddressFor(url);
   const setups = address === null ? [] : agentLinkSetups(address, "dohc-share");
   const agentCopy = useCopy<string | null>({
     getText: (setupId) =>
-      setupId === null ? address : (setups.find((setup) => setup.id === setupId)?.text ?? null),
+      ifCurrent(
+        setupId === null ? address : (setups.find((setup) => setup.id === setupId)?.text ?? null),
+      ),
     words: AGENT_COPY_WORDS,
     sensitive: AGENT_ADDRESS_SECRET,
   });
   const idCopy = useCopy({ getText: () => props.grantId, words: LINK_ID_COPY_WORDS });
   const [lastCopy, setLastCopy] = useState<"agent" | "id">("agent");
-  const shown = lastCopy === "id" ? idCopy : agentCopy;
+  const own = lastCopy === "id" ? idCopy : agentCopy;
+  const shown = own.feedback === null && props.copied?.feedback ? props.copied : own;
   const copyAs = (kind: "agent" | "id", copied: Promise<void>) => {
     void copied.then(() => setLastCopy(kind));
   };
@@ -491,9 +520,9 @@ function LinkRowActions(props: {
   return (
     <>
       <span
-        className={`min-w-0 flex-1 truncate text-right text-[12px] ${shown.feedback === "failed" ? "text-danger" : "text-muted"}`}
+        className={`min-w-0 flex-1 truncate text-right text-[12px] ${shown.feedback === "failed" && !checkingShown ? "text-danger" : "text-muted"}`}
       >
-        {shown.feedback ? shown.words[shown.feedback] : null}
+        {checkingShown ? "Checking…" : shown.feedback ? shown.words[shown.feedback] : null}
         <span role="status" aria-live="polite" className="sr-only">
           {shown.announcement}
         </span>
@@ -502,7 +531,7 @@ function LinkRowActions(props: {
         <CopyButton
           size="button"
           label="Copy link"
-          getText={() => url}
+          getText={() => ifCurrent(url)}
           sensitive={SHARE_LINK_SECRET}
           testId="share-link-copy"
         />
@@ -561,6 +590,21 @@ export function useRelayShareLinkPane(props: {
   close: () => void;
 } {
   const agentDisconnects = useLinkAgentDisconnects(props.shareRemovals, props.disconnectedAgents);
+  // End's count of the agents connected through a link, or null when it could not be read.
+  const endAsk = useRef<{ row: RelayShareLinkRow; answer: (n: number | null) => void }>(null);
+  const agentCheck = useWorkspaceQuery(useWorkspaceSession(), {
+    key: "end-link-agents",
+    manual: true,
+    load: async (signal) => {
+      const ask = endAsk.current;
+      if (!ask) return;
+      const { shareId, grantId } = ask.row;
+      const page = await bridge()
+        .listRelayShareLinkAgents({ workspaceId: props.workspaceId, shareId, grantId })
+        .catch(() => null);
+      if (!signal.aborted) ask.answer(page && page.agents.length);
+    },
+  });
   const [linkBusy, setLinkBusy] = useState(false);
   const [linkRequestBusy, setLinkRequestBusy] = useState<LinkRequestBusy | null>(null);
   const [supportedLinkAccess, setSupportedLinkAccess] = useState<readonly LinkAccess[]>([
@@ -596,13 +640,27 @@ export function useRelayShareLinkPane(props: {
   // access of the link just asked for. A new link shows first on its own and
   // then in its row, so its focus follows it there.
   const focusAfterRender = useRef<
-    { kind: "copy"; grantId: string; shown: boolean } | { kind: "draft"; testId: string } | null
+    | { kind: "copy"; grantId: string; shown: boolean }
+    | { kind: "draft"; testId: string }
+    | { kind: "undo"; grantId: string }
+    | null
   >(null);
   useLayoutEffect(() => {
     const target = focusAfterRender.current;
     if (target === null) return;
     if (!props.visible) {
       focusAfterRender.current = null;
+      return;
+    }
+    const focused = document.activeElement;
+    const nowhere = !focused || focused.querySelector("#share-links") !== null;
+    if (target.kind === "undo") {
+      focusAfterRender.current = null;
+      if (!nowhere && !focused.closest("#share-links")) return;
+      (
+        document.querySelector<HTMLElement>(`[data-testid="share-link-undo-${target.grantId}"]`) ??
+        document.querySelector<HTMLElement>('[data-testid="share-links-more"]')
+      )?.focus();
       return;
     }
     if (target.kind === "draft") {
@@ -622,12 +680,35 @@ export function useRelayShareLinkPane(props: {
     const copy = (inRow ?? boxes[0])?.querySelector<HTMLElement>('[data-testid="share-link-copy"]');
     if (!copy) return;
     // Once the link has shown, focus moves only if it was left nowhere.
-    const free =
-      !target.shown || document.activeElement === null || document.activeElement === document.body;
-    if (free && document.activeElement !== copy) copy.focus();
+    if ((!target.shown || nowhere) && focused !== copy) copy.focus();
     focusAfterRender.current = inRow ? null : { ...target, shown: true };
   });
   const [minted, setMinted] = useState<MintedLink | null>(null);
+  const mintCopied = useRef<(MintedLinkResult & { again: boolean }) | null>(null);
+  const mintCopy = useCopy<string>({
+    getText: async (grantId) => {
+      const mint = mintCopied.current;
+      if (mint?.grantId !== grantId) return null;
+      const again = mint.again;
+      mint.again = true;
+      return !again || (await verifyLink(mint.grantId, mint.url)) ? mint.url : null;
+    },
+    sensitive: SHARE_LINK_SECRET,
+  });
+  const [undos, setUndos] = useState<ReadonlyMap<string, ShareUndo>>(() => new Map());
+  useEffect(() => {
+    if (undos.size === 0) return;
+    const next = Math.min(...[...undos.values()].map((undo) => undo.until));
+    const timer = setTimeout(() => {
+      const now = Date.now();
+      const focused = document.activeElement?.getAttribute("data-testid");
+      const leaving = [...undos].filter(([, undo]) => undo.until <= now);
+      if (leaving.some(([grantId]) => focused === `share-link-undo-${grantId}`))
+        document.querySelector<HTMLElement>('[data-testid="share-links-more"]')?.focus();
+      setUndos((current) => new Map([...current].filter(([, undo]) => undo.until > now)));
+    }, next - Date.now());
+    return () => clearTimeout(timer);
+  }, [undos]);
   const [links, setLinks] = useState<RelayShareLinkRow[]>([]);
   // A read of the links that changes them reads each link's agents again. A
   // list reads once when it mounts.
@@ -637,6 +718,7 @@ export function useRelayShareLinkPane(props: {
   const [linksError, setLinksError] = useState<string | null>(null);
   const [confirmation, setConfirmation] = useState<LinkConfirmation | null>(null);
   const [mutationBusy, setMutationBusy] = useState<LinkMutationBusy | null>(null);
+  const endingShown = useShownAfter(mutationBusy?.kind === "end", REVEAL_MS);
   const [lifecycleError, setLifecycleError] = useState<string | null>(null);
   const [ownerDiscussionByShareId, setOwnerDiscussionByShareId] = useState<
     Record<string, OwnerDiscussionState>
@@ -649,6 +731,7 @@ export function useRelayShareLinkPane(props: {
   const linkScopeGeneration = useRef(0);
   const latestMintRequest = useRef(0);
   const latestInventoryRequest = useRef(0);
+  const latestRead = useRef<Promise<RelayShareLinkRow[] | null>>(Promise.resolve(null));
   const latestMutationRequest = useRef(0);
   const latestDiscussionRequestByShareId = useRef(new Map<string, number>());
   const activeFullDiscussionRequestByShareId = useRef(new Map<string, symbol>());
@@ -767,6 +850,8 @@ export function useRelayShareLinkPane(props: {
     setAddAccessByShareId({});
     setLinkError(null);
     setMinted(null);
+    mintCopied.current = null;
+    setUndos(new Map());
     setUnsureUrls(new Set());
     focusAfterRender.current = null;
     draftOpeners.current.clear();
@@ -1309,6 +1394,7 @@ export function useRelayShareLinkPane(props: {
 
     try {
       await request();
+      if (refresh === "inventories") props.shareRemovals?.changed?.(props.workspaceId);
       if (!isCurrentOwnerRequest(scopeGeneration, requestId, latestOwnerMutationRequest, shareId)) {
         return;
       }
@@ -1399,15 +1485,13 @@ export function useRelayShareLinkPane(props: {
           }),
         "inventories",
       );
-      return;
     }
-    endNamedAccess(action);
   }
 
   // A refusal shows under the person's row while the dialog can show it. Once
   // it cannot, the shell files it, and its Try again ends the access directly:
   // the owner mutation gate only admits shares the open dialog still lists.
-  function endNamedAccess(action: Extract<OwnerConfirmation, { kind: "revoke" }>) {
+  function endNamedAccess(action: NamedRemoval) {
     const { workspaceId, shareRemovals } = props;
     const scopeGeneration = linkScopeGeneration.current;
     const subject = `${action.name}'s access to ${targetLabel(props.target)}`;
@@ -1439,10 +1523,21 @@ export function useRelayShareLinkPane(props: {
     });
   }
 
-  async function refreshLinks(
+  function refreshLinks(
     scopeGeneration = linkScopeGeneration.current,
     options: { preserveOwnerMutationError?: boolean } = {},
-  ) {
+  ): Promise<RelayShareLinkRow[] | null> {
+    const read: Promise<RelayShareLinkRow[] | null> = readLinks(scopeGeneration, options).then(
+      (rows) => rows ?? (latestRead.current === read ? null : latestRead.current),
+    );
+    latestRead.current = read;
+    return read;
+  }
+
+  async function readLinks(
+    scopeGeneration: number,
+    options: { preserveOwnerMutationError?: boolean },
+  ): Promise<RelayShareLinkRow[] | null | undefined> {
     if (!isCurrentLinkScope(scopeGeneration)) return;
     const requestId = ++latestInventoryRequest.current;
     setLinksLoading(true);
@@ -1513,10 +1608,12 @@ export function useRelayShareLinkPane(props: {
       );
       setLinks(inventory);
       setUnsureUrls(new Set());
-      // Once the list holds a link's URL, that copy is the current one.
+      // Once the list holds a link's URL, or shows it ended, the list is current.
       setMinted((current) =>
         current !== null &&
-        inventory.some((row) => row.grantId === current.grantId && row.url !== null)
+        inventory.some(
+          (row) => row.grantId === current.grantId && (row.url !== null || row.status !== "active"),
+        )
           ? null
           : current,
       );
@@ -1543,6 +1640,7 @@ export function useRelayShareLinkPane(props: {
           ? null
           : current,
       );
+      return inventory;
     } catch (cause) {
       if (!isCurrentLinkScope(scopeGeneration) || latestInventoryRequest.current !== requestId) {
         return;
@@ -1551,6 +1649,7 @@ export function useRelayShareLinkPane(props: {
       setLinkAccess("view");
       setAddAccessByShareId({});
       setLinksError(ipcErrorMessage(cause));
+      return null;
     } finally {
       if (isCurrentLinkScope(scopeGeneration) && latestInventoryRequest.current === requestId) {
         setLinksLoading(false);
@@ -1571,14 +1670,18 @@ export function useRelayShareLinkPane(props: {
     setLinkBusy(true);
     setLinkRequestBusy(action);
     setLinkError(null);
+    setLifecycleError(null);
     setMinted(null);
     focusAfterRender.current = null;
 
     try {
       const result = await request();
+      props.shareRemovals?.changed?.(props.workspaceId);
       if (!isCurrentLinkScope(scopeGeneration) || latestMintRequest.current !== requestId) {
         return;
       }
+      mintCopied.current = { grantId: result.grantId, url: result.url, again: false };
+      void mintCopy.copy(result.grantId);
       setMinted({ grantId: result.grantId, url: result.url, access });
       focusAfterRender.current = { kind: "copy", grantId: result.grantId, shown: false };
       if (action.kind === "create") {
@@ -1702,6 +1805,41 @@ export function useRelayShareLinkPane(props: {
     }
   }
 
+  async function verifyLink(grantId: string, url: string): Promise<boolean> {
+    const scopeGeneration = linkScopeGeneration.current;
+    const rows = await refreshLinks(scopeGeneration, { preserveOwnerMutationError: true });
+    if (!isCurrentLinkScope(scopeGeneration)) return false;
+    const row = rows?.find((current) => current.grantId === grantId);
+    if (row?.status === "active" && row.url === url) {
+      setLifecycleError((current) =>
+        current === LINK_WAS_RESET || current === LINK_ENDED ? null : current,
+      );
+      return true;
+    }
+    if (rows === null) setUnsureUrls(new Set(links.map((link) => link.grantId)));
+    else if (row?.status !== "active") setLifecycleError(LINK_ENDED);
+    else if (row.url !== null) setLifecycleError(LINK_WAS_RESET);
+    return false;
+  }
+
+  async function endLink(row: RelayShareLinkRow) {
+    if (linkBusy || mutationBusy !== null || row.status !== "active") return;
+    const scopeGeneration = linkScopeGeneration.current;
+    setMutationBusy({ kind: "end", grantId: row.grantId });
+    setLifecycleError(null);
+    // A read the query drops, as when the workspace changes, answers undefined.
+    const agents = await new Promise<number | null | undefined>((answer) => {
+      endAsk.current = { row, answer };
+      void agentCheck.retry().then(() => answer(undefined));
+    });
+    if (!isCurrentLinkScope(scopeGeneration)) return;
+    setMutationBusy(null);
+    if (agents === undefined) return;
+    const action = { kind: "end", shareId: row.shareId, grantId: row.grantId } as const;
+    if (agents === 0) void mutateLink(action, row);
+    else setConfirmation(action);
+  }
+
   function openConfirmation(kind: LinkConfirmation["kind"], row: RelayShareLinkRow) {
     if (linkBusy || mutationBusy !== null || row.status !== "active") return;
     setLifecycleError(null);
@@ -1735,6 +1873,7 @@ export function useRelayShareLinkPane(props: {
       (action.kind === "retune" && shareAccessRank(action.access) > shareAccessRank(row.access));
     setMutationBusy({ kind: action.kind, grantId: row.grantId });
     setLifecycleError(null);
+    if (changesCredential && mintCopied.current?.grantId === row.grantId) mintCopied.current = null;
 
     try {
       const result =
@@ -1746,6 +1885,7 @@ export function useRelayShareLinkPane(props: {
                 ...payload,
                 access: action.access,
               });
+      props.shareRemovals?.changed?.(props.workspaceId);
       // The link ended whether or not this dialog is still current, so the
       // notice and its Undo are reported before the checks below.
       if (fromNotice && result.outcome === "dependents-changed") {
@@ -1756,19 +1896,21 @@ export function useRelayShareLinkPane(props: {
           cause: new Error("The link's recipients changed before removal."),
         });
       }
-      if (result.outcome === "ended") {
-        const subject = `the link to ${targetLabel(props.target)}`;
-        props.shareRemovals?.removed({
-          workspaceId: props.workspaceId,
-          shareId: row.shareId,
-          undo: result.undo,
-          message: `Ended ${subject}.`,
-          restoredMessage: `Restored ${subject}.`,
-          restored: () => {
-            if (isCurrentLinkScope(scopeGeneration)) void refreshLinks(scopeGeneration);
-          },
-        });
-      }
+      const undo =
+        result.outcome === "ended"
+          ? (props.shareRemovals?.removed({
+              workspaceId: props.workspaceId,
+              shareId: row.shareId,
+              undo: result.undo,
+              message: `Ended ${linkSubject(row)}.${lostAccess(row.dependents)}`,
+              restoredMessage: `Restored ${linkSubject(row)}.`,
+              restored: () => {
+                if (!isCurrentLinkScope(scopeGeneration)) return;
+                setUndos((current) => new Map([...current].filter(([id]) => id !== row.grantId)));
+                void refreshLinks(scopeGeneration);
+              },
+            }) ?? null)
+          : null;
       if (!isCurrentLinkScope(scopeGeneration) || latestMutationRequest.current !== requestId) {
         return;
       }
@@ -1781,9 +1923,7 @@ export function useRelayShareLinkPane(props: {
           ),
         );
         setConfirmation(null);
-        setLifecycleError(
-          "Access through this link changed. Check the updated names and confirm again.",
-        );
+        setLifecycleError("Access through this link changed. Check who has it, then try again.");
         void refreshLinks(scopeGeneration);
         return;
       }
@@ -1827,13 +1967,17 @@ export function useRelayShareLinkPane(props: {
             : { ...currentRow, url };
         }),
       );
+      if (undo) {
+        setUndos((current) => new Map(current).set(row.grantId, undo));
+        focusAfterRender.current = { kind: "undo", grantId: row.grantId };
+      }
       setConfirmation(null);
       void refreshLinks(scopeGeneration);
     } catch (cause) {
       if (action.kind === "end" && props.shareRemovals) {
         props.shareRemovals.failed({
           workspaceId: props.workspaceId,
-          message: `dohc could not end the link to ${targetLabel(props.target)}.`,
+          message: `dohc could not end ${linkSubject(row)}.`,
           cause,
           retry: () => void mutateLink(action, row, true),
         });
@@ -1854,6 +1998,11 @@ export function useRelayShareLinkPane(props: {
         setMutationBusy(null);
       }
     }
+  }
+
+  function linkSubject(row: RelayShareLinkRow) {
+    const access = linkAccessOf(row.access);
+    return `the ${access === null ? "" : `${access} `}link to ${targetLabel(props.target)}`;
   }
 
   function closeDialog() {
@@ -1949,13 +2098,14 @@ export function useRelayShareLinkPane(props: {
             </>
           ) : row.dependents.length === 0 ? (
             <>
-              End this link? It stops working right away. Copies people already made stay with them.
+              End this link? It stops working right away. Copies people already made stay with them.{" "}
+              {AGENTS_DISCONNECT}
             </>
           ) : (
             <>
               End this link? It stops working right away, and these people lose access through it:{" "}
               <DependentNames dependents={row.dependents} />. Copies they already made stay with
-              them.
+              them. {AGENTS_DISCONNECT}
             </>
           )}
         </p>
@@ -2135,8 +2285,10 @@ export function useRelayShareLinkPane(props: {
         : `Used ${shortTimestamp.format(row.lastUsedAtMs)}`;
     const issued =
       row.urlIssuedAtMs !== null && row.urlIssuedAtMs > row.createdAtMs
-        ? ` · Link reset ${shortDate.format(row.urlIssuedAtMs)}`
+        ? ` Reset ${shortDate.format(row.urlIssuedAtMs)}.`
         : "";
+    const undo = undos.get(row.grantId);
+    const ending = mutationBusy?.kind === "end" && mutationBusy.grantId === row.grantId;
     const confirming = confirmation !== null && confirmationRow?.grantId === row.grantId;
     const busy = linkBusy || mutationBusy !== null;
     const lifecycle: MenuEntry[] = !active
@@ -2157,7 +2309,7 @@ export function useRelayShareLinkPane(props: {
             label: "End link",
             danger: true,
             ...waits(busy),
-            onSelect: () => openConfirmation("end", row),
+            onSelect: () => void endLink(row),
           },
         ];
     const ofShare: MenuEntry[] = [
@@ -2237,10 +2389,28 @@ export function useRelayShareLinkPane(props: {
               <span className="min-w-0 flex-1 truncate text-[12px] text-subtle">
                 Ended {shortDate.format(row.revokedAtMs ?? row.createdAtMs)}
               </span>
+              {undo ? (
+                <GhostButton
+                  data-testid={`share-link-undo-${row.grantId}`}
+                  onClick={() => {
+                    focusAfterRender.current = { kind: "copy", grantId: row.grantId, shown: true };
+                    undo.run();
+                  }}
+                >
+                  Undo
+                </GhostButton>
+              ) : null}
               {damaged ? null : options}
             </>
           ) : damaged ? (
             options
+          ) : ending ? (
+            <span
+              role="status"
+              className="min-w-0 flex-1 truncate text-right text-[12px] text-muted"
+            >
+              {endingShown ? "Ending…" : null}
+            </span>
           ) : (
             // Keyed by the link, so a reset link is a new control.
             <LinkRowActions
@@ -2249,6 +2419,8 @@ export function useRelayShareLinkPane(props: {
               url={url}
               everyday={ofShare}
               lifecycle={lifecycle}
+              verify={url === null ? undefined : () => verifyLink(row.grantId, url)}
+              copied={mintCopied.current?.grantId === row.grantId ? mintCopy : undefined}
             />
           )}
         </ShareLinkRow>
@@ -2279,8 +2451,7 @@ export function useRelayShareLinkPane(props: {
               <>
                 {url !== null ? renderLinkUrl(url) : null}
                 <p className="m-0 text-[12px] leading-4 text-subtle">
-                  {used} · Created {shortDate.format(row.createdAtMs)}
-                  {issued}
+                  {used}. Created {shortDate.format(row.createdAtMs)}.{issued}
                 </p>
                 <LinkAgentsList
                   key={`${props.workspaceId}:${group.shareId}:${row.grantId}`}
@@ -2315,9 +2486,7 @@ export function useRelayShareLinkPane(props: {
             ? "Delete this comment? This cannot be undone. Readers see that a comment was deleted."
             : pending.kind === "block"
               ? `Block ${pending.name}? They cannot comment through this link from this browser until you unblock them. They can still comment from another browser or another link. To stop everyone with this link, reset it.`
-              : pending.kind === "promote"
-                ? `Make ${pending.name}'s access independent of this link? This is permanent. Resetting or ending the link no longer affects their access. You can end their access here at any time.`
-                : `Remove ${pending.name}'s access? They lose access right away. Copies they already made stay with them.`}
+              : `Make ${pending.name}'s access independent of this link? This is permanent. Resetting or ending the link no longer affects their access. You can end their access here at any time.`}
         </p>
         <div className="flex justify-end gap-2">
           <SecondaryButton
@@ -2336,9 +2505,7 @@ export function useRelayShareLinkPane(props: {
               ? "Delete comment"
               : pending.kind === "block"
                 ? "Block"
-                : pending.kind === "promote"
-                  ? "Make independent"
-                  : "Remove access"}
+                : "Make independent"}
           </OwnerConfirm>
         </div>
       </div>
@@ -2425,8 +2592,7 @@ export function useRelayShareLinkPane(props: {
           );
         })}
         {independentPeople.map((person) => {
-          const removal: Extract<OwnerConfirmation, { kind: "revoke" }> = {
-            kind: "revoke",
+          const removal: NamedRemoval = {
             shareId: group.shareId,
             grantId: person.grantId,
             name: person.name,
@@ -2450,10 +2616,11 @@ export function useRelayShareLinkPane(props: {
                   label: "Remove access",
                   danger: true,
                   testId: `share-remove-${person.grantId}`,
-                  onSelect: () => setOwnerConfirmation(removal),
+                  onSelect: () => endNamedAccess(removal),
                 },
               ]}
               onAccessChanged={(changed) => {
+                props.shareRemovals?.changed?.(props.workspaceId);
                 if (!isCurrentLinkScope(scopeGeneration)) return;
                 props.people.changed({ ...person, ...changed });
                 void refreshLinks(scopeGeneration);
@@ -2471,8 +2638,7 @@ export function useRelayShareLinkPane(props: {
             </PersonAccessRow>
           );
         })}
-        {ownerConfirmation?.shareId === group.shareId &&
-        (ownerConfirmation.kind === "promote" || ownerConfirmation.kind === "revoke")
+        {ownerConfirmation?.shareId === group.shareId && ownerConfirmation.kind === "promote"
           ? renderOwnerConfirmation(ownerConfirmation)
           : null}
       </div>
@@ -2953,7 +3119,11 @@ export function useRelayShareLinkPane(props: {
 
   return {
     content: props.visible ? (
-      <section className="flex flex-col gap-1" aria-labelledby="share-links-heading">
+      <section
+        id="share-links"
+        className="flex flex-col gap-1"
+        aria-labelledby="share-links-heading"
+      >
         <SectionLabel as="h3" id="share-links-heading" className="m-0">
           Anyone with the link
         </SectionLabel>
@@ -2972,6 +3142,7 @@ export function useRelayShareLinkPane(props: {
                 url={minted.url}
                 everyday={[]}
                 lifecycle={[]}
+                copied={mintCopied.current?.grantId === minted.grantId ? mintCopy : undefined}
               />
             </ShareLinkRow>
             {renderLinkDetails(minted.grantId, renderLinkUrl(minted.url))}

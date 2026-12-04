@@ -73,7 +73,7 @@ export class OwnerCommittedDelivery {
        * How many engine requests the host has sent that could add to any document's owner queue, as a hosted pull
        * can. Without it no drain is skipped.
        */
-      changes?(): number;
+      changes?(): number | undefined;
     },
   ) {
     authorityInteger(connection.bounds.maxBytes, 1);

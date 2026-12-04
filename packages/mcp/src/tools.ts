@@ -1823,7 +1823,6 @@ async function detectSiteAt(
           : "low";
   const configuredTitle =
     typeof config?.title === "string" && config.title.trim() ? config.title : undefined;
-  const packageTitle = typeof pkg?.name === "string" && pkg.name.trim() ? pkg.name : undefined;
   const entry = configuredEntry
     ? siteEntryPathFor(root, configuredEntry)
     : hasIndex
@@ -1834,7 +1833,7 @@ async function detectSiteAt(
   return {
     site: {
       root,
-      title: configuredTitle ?? packageTitle ?? appTitleFromRoot(root),
+      title: configuredTitle ?? appTitleFromRoot(root),
       kind,
       confidence,
       ...(entry ? { entry } : {}),

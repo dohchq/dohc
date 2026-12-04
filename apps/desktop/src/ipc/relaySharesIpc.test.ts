@@ -1386,6 +1386,23 @@ describe("registered relay share handlers", () => {
     });
   });
 
+  it("lists the share roster again when a link is created or added", async () => {
+    const h = harness();
+    await h.invoke(relayShareOperations.createRelayShareLink.channel, linkInput);
+    expect(h.sharesChanged.mock.calls).toEqual([[workspaceId]]);
+    await h.invoke(relayShareOperations.addRelayShareLink.channel, {
+      workspaceId,
+      shareId: "share",
+      access: "view",
+    });
+    expect(h.sharesChanged.mock.calls).toEqual([[workspaceId], [workspaceId]]);
+    h.request.mockRejectedValueOnce(new Error("relay down"));
+    await expect(
+      h.invoke(relayShareOperations.createRelayShareLink.channel, linkInput),
+    ).rejects.toThrow();
+    expect(h.sharesChanged).toHaveBeenCalledTimes(2);
+  });
+
   it("changes a person's access through the authorized workspace, and refuses an answer it cannot read", async () => {
     const h = harness();
     const changed = {

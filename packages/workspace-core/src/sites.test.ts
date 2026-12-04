@@ -87,7 +87,7 @@ describe("discoverSites", () => {
     ).toEqual([
       {
         root: "trip/trip-poll",
-        title: "Trip Poll",
+        title: "trip-poll",
         kind: "configured",
         confidence: "high",
         scripts: {},
@@ -117,7 +117,7 @@ describe("discoverSites", () => {
     ).toEqual([
       {
         root: "report",
-        title: "Report",
+        title: "report",
         kind: "static",
         confidence: "high",
         entry: "index.html",
@@ -150,7 +150,7 @@ describe("discoverSites", () => {
 
     expect(site).toMatchObject({
       root: "client-dashboard",
-      title: "Client Dashboard",
+      title: "client-dashboard",
       kind: "package",
       confidence: "medium",
       packageManager: "pnpm",
@@ -177,7 +177,7 @@ describe("discoverSites", () => {
     ).toEqual([
       {
         root: "portal",
-        title: "Portal",
+        title: "portal",
         kind: "configured",
         confidence: "high",
         configPath: "portal/next.config.mjs",
@@ -192,7 +192,7 @@ describe("discoverSites", () => {
     expect(discoverSites(["agent-console/app.config.ts", "agent-console/src/router.tsx"])).toEqual([
       {
         root: "agent-console",
-        title: "Agent Console",
+        title: "agent-console",
         kind: "configured",
         confidence: "high",
         configPath: "agent-console/app.config.ts",
@@ -316,7 +316,7 @@ describe("discoverSites", () => {
     expect(discoverSites(["snapshot/dist/index.html", "snapshot/dist/assets/app.js"])).toEqual([
       {
         root: "snapshot",
-        title: "Snapshot",
+        title: "snapshot",
         kind: "static",
         confidence: "medium",
         entry: "dist/index.html",
@@ -359,7 +359,7 @@ describe("discoverSites", () => {
     expect(discoverSites(["plugins/index.html", "plugins/chart.js"])).toEqual([
       {
         root: "plugins",
-        title: "Plugins",
+        title: "plugins",
         kind: "static",
         confidence: "high",
         entry: "index.html",
@@ -445,15 +445,20 @@ describe("discoverSites", () => {
     expect(site?.diagnostics).toEqual([expect.objectContaining({ code: "title-too-long" })]);
   });
 
-  it("does not let an over-length package.json-derived title escape as the site's own title", () => {
-    const longName = "x".repeat(250);
+  it("names an app by its folder as written, not by its package name", () => {
     const [site] = discoverSites([
       {
-        path: "pkg/package.json",
-        body: JSON.stringify({ name: longName, dependencies: { vite: "1.0.0" } }),
+        path: "apps/My trip_app/package.json",
+        body: JSON.stringify({ name: "web", dependencies: { vite: "1.0.0" } }),
       },
-      "pkg/index.html",
+      "apps/My trip_app/index.html",
     ]);
+
+    expect(site?.title).toBe("My trip_app");
+  });
+
+  it("does not let an over-length folder name escape as the site's own title", () => {
+    const [site] = discoverSites([`${"x".repeat(250)}/index.html`]);
 
     expect(site?.title).toHaveLength(200);
     expect(site?.diagnostics).toEqual([expect.objectContaining({ code: "title-too-long" })]);

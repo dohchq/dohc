@@ -36,7 +36,7 @@ import { LazySourceCodeEditor } from "./LazySourceCodeEditor";
 import { prepareArtifactSource, projectArtifactSource } from "./editor/artifactSource";
 import { canPreserveMarkdownSource } from "@dohc/ydoc-projection/artifact-markdown-guard";
 import type { PendingTextUndo } from "./fileEditorUndo";
-import { readOnlyReasons, transitionReason } from "./readOnlyReasons";
+import { editingStopped, readOnlyReasons, transitionReason } from "./readOnlyReasons";
 import {
   AUTOSAVE_DEBOUNCE_MS,
   publishOwnedUnmountDraft,
@@ -76,6 +76,9 @@ import {
 import { rendererMarks } from "../performance/rendererMarks";
 import { bridge } from "./bridge";
 import type { DocumentGoneCause } from "./collab/engineDocLease";
+import { notePaneAwareness } from "./collab/docPresence";
+import type { ExcalidrawPresenceFactory } from "./collab/excalidrawPresence";
+import { NoteFaces } from "./collab/PresenceIndicators";
 import type { UseEngineDoc } from "./collab/useEngineDoc";
 import type { LossyNoteCheck } from "./editor/lossyNote";
 import {
@@ -399,6 +402,7 @@ export function MarkdownView(props: {
   // reread fail before the queued open answers — so an open owned here would be
   // cancelled by the very race its refusal exists to name.
   engine: UseEngineDoc;
+  presenceFactory?: ExcalidrawPresenceFactory | null;
   lossyNote: LossyNoteCheck;
   // The engine holds a change to this note, which Edit anyway saves.
   changeHeld?: boolean;
@@ -823,6 +827,10 @@ export function MarkdownView(props: {
   // and its editor mounts once, editable.
   const displayDoc =
     props.lossyNote === "checking" || awaitingEditor ? null : (engine.doc ?? readOnlyCopy);
+  const paneAwareness = useMemo(
+    () => (engine.doc ? notePaneAwareness(engine.doc) : undefined),
+    [engine.doc],
+  );
 
   const openingRef = useRef(opening);
   if (opening && !openingRef.current) {
@@ -2475,45 +2483,62 @@ export function MarkdownView(props: {
         <ViewActions
           onShare={onShareCurrentPath}
           status={
-            <StateMark
-              testId="markdown-save-state"
-              truncate
-              quietWhenCalm
-              state={
-                engine.readOnlyWhileEditing || readOnlyCopy || props.liveEditingPaused
-                  ? "read-only"
-                  : engineChipState
-              }
-              shown={
-                engine.readOnlyWhileEditing || readOnlyCopy || props.liveEditingPaused
-                  ? orphanedDrafts.length > 0
-                    ? "read-only-transition"
-                    : engine.readOnlyCause === "access-ended"
-                      ? "read-only"
-                      : "read-only-unavailable"
-                  : engineChipState
-              }
-              title={
-                readOnly
-                  ? readOnlyWords
-                  : engine.changedOutside === "unsaved" &&
-                      engineChipState === engine.saveState &&
-                      engine.saveState.kind === "changed-on-disk"
-                    ? CHANGED_OUTSIDE_NOTICE
-                    : undefined
-              }
-              action={
-                engine.retryReplacement
-                  ? { label: "Try again", run: engine.retryReplacement }
-                  : // Waiting edits end by themselves; a refused pause ends in Live documents.
-                    props.liveEditingPaused === "refused" && props.onOpenLiveDocuments
-                    ? {
-                        label: "Open Live documents",
-                        run: () => props.onOpenLiveDocuments?.(props.path),
-                      }
-                    : undefined
-              }
-            />
+            <>
+              <StateMark
+                testId="markdown-save-state"
+                truncate
+                quietWhenCalm
+                slow={engine.saveSlow}
+                state={
+                  engine.readOnlyWhileEditing || readOnlyCopy || props.liveEditingPaused
+                    ? "read-only"
+                    : engineChipState
+                }
+                shown={
+                  engine.readOnlyWhileEditing || readOnlyCopy || props.liveEditingPaused
+                    ? engine.readOnlyWhileEditing && engine.readOnlyCause === "reconnecting"
+                      ? "connection-lost"
+                      : orphanedDrafts.length > 0
+                        ? "read-only-transition"
+                        : engine.readOnlyCause === "access-ended"
+                          ? "read-only"
+                          : "read-only-unavailable"
+                    : engineChipState
+                }
+                title={
+                  readOnly
+                    ? readOnlyWords
+                    : engine.changedOutside === "unsaved" &&
+                        engineChipState === engine.saveState &&
+                        engine.saveState.kind === "changed-on-disk"
+                      ? CHANGED_OUTSIDE_NOTICE
+                      : undefined
+                }
+                action={
+                  engine.retryReplacement
+                    ? { label: "Try again", run: engine.retryReplacement }
+                    : // Waiting edits end by themselves; a refused pause ends in Live documents.
+                      props.liveEditingPaused === "refused" && props.onOpenLiveDocuments
+                      ? {
+                          label: "Open Live documents",
+                          run: () => props.onOpenLiveDocuments?.(props.path),
+                        }
+                      : editingStopped(engine)
+                        ? { label: "Reopen", run: props.onRetryEngineOpen }
+                        : undefined
+                }
+              />
+              {props.presenceFactory && engine.doc && engine.objectId && engine.versionId ? (
+                <NoteFaces
+                  doc={engine.doc}
+                  factory={props.presenceFactory}
+                  workspaceId={props.workspaceId}
+                  versionId={engine.versionId}
+                  objectId={engine.objectId}
+                  enabled={!readOnly}
+                />
+              ) : null}
+            </>
           }
           actions={
             <DocumentControls
@@ -2649,12 +2674,10 @@ export function MarkdownView(props: {
               readOnly={readOnly}
               collab={{
                 ydoc: displayDoc,
-                // Solo engine editing shows the settle indicator, not presence
-                // chrome — "disabled" hides the in-editor presence bar while the
-                // ydoc still drives Tiptap (collabActive keys off ydoc, not this).
                 status: "disabled",
                 peerCount: 0,
                 synced: true,
+                awareness: displayDoc === engine.doc ? paneAwareness : undefined,
               }}
             >
               <MarkdownRenderCommitted onRendered={onMarkdownRendered} />

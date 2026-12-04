@@ -608,7 +608,7 @@ describe("document save notices", () => {
     expect(titleBar().textContent).toBe("Could not save 2 files");
     emit({ state: { kind: "saved-here" } });
     emit({ path: "notes/b.md", state: { kind: "saved-here" } });
-    expect(titleBar().textContent).toBe("Local · saved");
+    expect(titleBar().textContent).toBe("Saved on this computer");
   });
 
   it("files one toast and one row for a CSV file that couldn't save, keeps the row across failures, and clears it when Try again saves", async () => {
@@ -620,7 +620,7 @@ describe("document save notices", () => {
         <CsvView {...textFile("ws-1", "data.csv", "name\nAda\n")} />
       </Shell>,
     );
-    expect(titleBar().textContent).toBe("Local · saved");
+    expect(titleBar().textContent).toBe("Saved on this computer");
     const edit = (value: string) =>
       fireEvent.change(screen.getAllByTestId("csv-cell")[1]!, { target: { value } });
 
@@ -665,7 +665,7 @@ describe("document save notices", () => {
         name: "Try again",
       }),
     );
-    await waitFor(() => expect(titleBar().textContent).toBe("Local · saved"));
+    await waitFor(() => expect(titleBar().textContent).toBe("Saved on this computer"));
     expect(writeWorkspaceText).toHaveBeenCalledTimes(3);
     expect(writeWorkspaceText.mock.calls[2]![0]).toMatchObject({
       workspaceId: "ws-1",
@@ -709,7 +709,7 @@ describe("document save notices", () => {
     expect(open).toHaveBeenCalledWith("notes.txt");
     expect(writeWorkspaceText).toHaveBeenCalledTimes(3);
     expect(screen.queryByTestId("connection-notices")).toBeNull();
-    expect(titleBar().textContent).toBe("Local · saved");
+    expect(titleBar().textContent).toBe("Saved on this computer");
   });
 
   it("files nothing when a share refuses a text file's write, because the file is read-only only in dohc", async () => {
@@ -728,7 +728,7 @@ describe("document save notices", () => {
     expect(writeWorkspaceText).toHaveBeenCalledOnce();
     expect(document.localBuffer.getSnapshot().saveState.kind).toBe("error");
     expect(screen.queryByTestId("connection-notices")).toBeNull();
-    expect(titleBar().textContent).toBe("Local · saved");
+    expect(titleBar().textContent).toBe("Saved on this computer");
 
     await closeEditor(editor, document);
     expect(screen.queryByTestId("connection-notices")).toBeNull();
@@ -742,7 +742,7 @@ describe("document save notices", () => {
     await closeEditor(viewOnly, viewFile);
     expect(writeWorkspaceText).toHaveBeenCalledTimes(2);
     expect(screen.queryByTestId("connection-notices")).toBeNull();
-    expect(titleBar().textContent).toBe("Local · saved");
+    expect(titleBar().textContent).toBe("Saved on this computer");
   });
 
   it("leaves another workspace's title bar and Notices alone when a save fails late", async () => {
@@ -766,7 +766,7 @@ describe("document save notices", () => {
       saving = editor.result.current.saveNow();
     });
     shell.rerender(<Shell workspaceId="ws-2" />);
-    expect(titleBar().textContent).toBe("Local · saved");
+    expect(titleBar().textContent).toBe("Saved on this computer");
     expect(screen.queryByTestId("connection-notices")).toBeNull();
 
     await act(async () => {
@@ -775,12 +775,12 @@ describe("document save notices", () => {
     });
     expect(writeWorkspaceText).toHaveBeenCalledTimes(2);
     expect(document.localBuffer.getSnapshot().saveState.kind).toBe("error");
-    expect(titleBar().textContent).toBe("Local · saved");
+    expect(titleBar().textContent).toBe("Saved on this computer");
     expect(screen.queryByTestId("connection-notices")).toBeNull();
 
     await closeEditor(editor, document);
     expect(writeWorkspaceText).toHaveBeenCalledTimes(3);
-    expect(titleBar().textContent).toBe("Local · saved");
+    expect(titleBar().textContent).toBe("Saved on this computer");
     expect(screen.queryByTestId("connection-notices")).toBeNull();
   });
 
@@ -834,7 +834,7 @@ describe("document save notices", () => {
     });
     expect(writeWorkspaceText).toHaveBeenCalledOnce();
     expect(screen.queryByTestId("connection-notices")).toBeNull();
-    expect(titleBar().textContent).toBe("Local · saved");
+    expect(titleBar().textContent).toBe("Saved on this computer");
     await closeEditor(editor, document);
   });
 
@@ -868,7 +868,7 @@ describe("document save notices", () => {
     );
     expect(open).toHaveBeenCalledWith("a.txt");
     expect(writeWorkspaceText).toHaveBeenCalledOnce();
-    expect(titleBar().textContent).toBe("Local · saved");
+    expect(titleBar().textContent).toBe("Saved on this computer");
     await closeEditor(editor, second);
   });
 
@@ -896,7 +896,7 @@ describe("document save notices", () => {
       await saving;
     });
     expect(screen.queryByTestId("connection-notices")).toBeNull();
-    expect(titleBar().textContent).toBe("Local · saved");
+    expect(titleBar().textContent).toBe("Saved on this computer");
     await closeEditor(editor, second);
   });
 
@@ -925,7 +925,7 @@ describe("document save notices", () => {
       await editor.result.current.saveNow();
     });
     expect(screen.queryByTestId("connection-notices")).toBeNull();
-    expect(titleBar().textContent).toBe("Local · saved");
+    expect(titleBar().textContent).toBe("Saved on this computer");
 
     emit(failed());
     act(() => editor.result.current.setDraft("another plain edit"));
@@ -1009,7 +1009,7 @@ describe("document save notices", () => {
     );
     act(() => reportDocumentReplacement("ws-1", "notes/a.md", false, null));
     expect(screen.queryByTestId("connection-notices")).toBeNull();
-    expect(titleBar().textContent).toBe("Local · saved");
+    expect(titleBar().textContent).toBe("Saved on this computer");
   });
 
   it("retries every writer failing for a file from its one row", async () => {
@@ -1034,7 +1034,7 @@ describe("document save notices", () => {
     expect(retryEngineYDocSave).toHaveBeenCalledWith({ workspaceId: "ws-1", path: "notes/a.md" });
     expect(titleBar().textContent).toBe("Could not save 1 file");
     emit({ state: { kind: "saved-here" } });
-    expect(titleBar().textContent).toBe("Local · saved");
+    expect(titleBar().textContent).toBe("Saved on this computer");
     expect(screen.queryByTestId("connection-notices")).toBeNull();
     await closeEditor(editor, document);
   });

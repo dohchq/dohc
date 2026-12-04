@@ -6,6 +6,7 @@ import { ViewActions } from "../fileInspectorUi";
 import type { SettingsSaveState } from "../settings/SettingsDialog";
 import {
   ACCESS_STATE,
+  PENDING_SHARE_WORDS_DELAY_MS,
   SAVE_STATE,
   StateMark,
   type AccessStateKey,
@@ -64,13 +65,42 @@ describe("StateMark", () => {
     // opened the file as it is on disk.
     const settled = KEYS.filter((key) => SAVE_STATE[key].mark === "settled");
     expect(settled).toEqual(["saved", "reloaded"]);
-    // "Saved" at the start of a label claims the edit is durable somewhere.
-    // The host and the local engine store are the only other places that
-    // can make that claim.
+    // "Saved" has one meaning: the file on disk has the edit.
     const claimsSaved = KEYS.filter((key) => SAVE_STATE[key].label.startsWith("Saved"));
-    expect(claimsSaved.sort()).toEqual(["pending-share", "saved", "saved-to-host"]);
-    for (const key of claimsSaved) {
-      if (key !== "saved") expect(SAVE_STATE[key].mark).toBe("working");
+    expect(claimsSaved).toEqual(["saved"]);
+  });
+
+  it("shows a quiet saving chip's words only once the save is slow", () => {
+    const { rerender } = render(
+      <StateMark testId="mark" quietWhenCalm state="saving" shown="saving" />,
+    );
+    expect(screen.getByTestId("mark").className).toBe("sr-only");
+    rerender(<StateMark testId="mark" quietWhenCalm slow state="saving" shown="saving" />);
+    expect(screen.getByTestId("mark").className).not.toContain("sr-only");
+    expect(screen.getByTestId("mark").textContent).toBe("Saving…");
+    rerender(<StateMark testId="mark" quietWhenCalm slow state="saved" shown="saved" />);
+    expect(screen.getByTestId("mark").className).toBe("sr-only");
+  });
+
+  it("says Saving… over a lasting pending share once the save is slow", () => {
+    vi.useFakeTimers();
+    try {
+      const { rerender } = render(
+        <StateMark testId="mark" quietWhenCalm state="pending-share" shown="pending-share" />,
+      );
+      act(() => vi.advanceTimersByTime(PENDING_SHARE_WORDS_DELAY_MS));
+      rerender(<StateMark testId="mark" quietWhenCalm state="saving" shown="saving" />);
+      expect(screen.getByTestId("mark").textContent).toBe("Waiting to share");
+      rerender(<StateMark testId="mark" quietWhenCalm slow state="saving" shown="saving" />);
+      expect(screen.getByTestId("mark").className).not.toContain("sr-only");
+      expect(screen.getByTestId("mark").textContent).toBe("Saving…");
+      rerender(
+        <StateMark testId="mark" quietWhenCalm state="pending-share" shown="pending-share" />,
+      );
+      expect(screen.getByTestId("mark").textContent).toBe("Waiting to share");
+      expect(screen.getByTestId("mark").className).not.toContain("sr-only");
+    } finally {
+      vi.useRealTimers();
     }
   });
 
@@ -212,11 +242,11 @@ describe("StateMark", () => {
       await userEvent.setup().tab();
       expect(document.activeElement).toBe(chip);
       expect(screen.getByRole("tooltip").textContent).toBe(
-        "Saved locally · pending shareYour edits are saved on this device. The shared file update is pending.",
+        "Waiting to shareYour edits are saved on this device. The shared file update is pending.",
       );
-      expect(chip.textContent).toBe("Saved locally · pending share");
+      expect(chip.textContent).toBe("Waiting to share");
       expect(description(chip)).toBe(SAVE_STATE["pending-share"].title);
-      expect(description(chip), "the label is read twice").not.toContain("Saved locally");
+      expect(description(chip), "the label is read twice").not.toContain("Waiting to share");
 
       fireEvent.keyDown(chip, { key: "Escape" });
       expect(screen.queryByRole("tooltip")).toBeNull();

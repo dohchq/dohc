@@ -2,9 +2,10 @@ import { Check, Copy, TriangleAlert, type LucideIcon } from "lucide-react";
 import { useContext, useLayoutEffect, useRef, useState, type ReactNode, type Ref } from "react";
 import { withErrorWords } from "../../ipc/errorWords";
 import { ShellErrorReporter, type ReportShellFailure } from "../shell/useShellError";
-import { PrimaryButton } from "./controls";
+import { ACK_MS } from "../reducedMotion";
+import { PRESS, PrimaryButton } from "./controls";
 
-export const COPY_FEEDBACK_MS = 2000;
+export const COPY_FEEDBACK_MS = ACK_MS;
 export const COPY_FAILURE = "dohc could not copy to the clipboard.";
 export type CopyFeedback = "copied" | "failed";
 export const COPY_WORDS: Record<CopyFeedback, string> = {
@@ -15,16 +16,14 @@ export const COPY_WORDS: Record<CopyFeedback, string> = {
 // The tile, shared with the code-block toolbar. A copy is feedback on an
 // action, not a sign the work is safe, so Copied keeps the control's own
 // tone; only a failure takes danger.
-export const COPY_TILE_CLASS =
-  "grid size-6 shrink-0 place-items-center rounded-md transition-colors duration-75 hover:bg-hover disabled:pointer-events-none disabled:opacity-40";
+export const COPY_TILE_CLASS = `grid size-6 shrink-0 place-items-center rounded-md transition-colors ${PRESS} hover:bg-hover enabled:active:bg-selected disabled:pointer-events-none disabled:opacity-40`;
 export const COPY_TILE_STATE_CLASS: Record<CopyFeedback | "rest", string> = {
-  rest: "text-subtle hover:text-ink",
+  rest: "text-subtle hover:text-ink enabled:active:text-ink",
   copied: "bg-hover text-ink",
   failed: "bg-hover text-danger",
 };
 const ICON = { copied: Check, failed: TriangleAlert } as const;
-const wordsClass =
-  "inline-flex shrink-0 items-center border border-line text-muted transition-colors duration-75 hover:bg-hover hover:text-ink disabled:pointer-events-none disabled:opacity-40";
+const wordsClass = `inline-flex shrink-0 items-center border border-line text-muted transition-colors ${PRESS} hover:bg-hover hover:text-ink enabled:active:bg-selected enabled:active:text-ink disabled:pointer-events-none disabled:opacity-40`;
 // A row's copy, one among a page header's 28px buttons, or one beside a
 // default SecondaryButton.
 const WORDS_SIZE = {
@@ -196,12 +195,14 @@ export function useCopy<Choice = void>(options: {
 }): {
   copy: (choice: Choice) => Promise<void>;
   feedback: CopyFeedback | null;
+  answers: number;
   announcement: string;
   words: Record<CopyFeedback, string>;
 } {
   const report = useContext(ShellErrorReporter);
   const words: Record<CopyFeedback, string> = { ...COPY_WORDS, ...options.words };
   const [feedback, setFeedback] = useState<CopyFeedback | null>(null);
+  const [answers, setAnswers] = useState(0);
   const [announcement, setAnnouncement] = useState("");
   const getText = useRef<typeof options.getText | null>(options.getText);
   getText.current = options.getText;
@@ -228,6 +229,7 @@ export function useCopy<Choice = void>(options: {
       failure,
       show: (next) => {
         setFeedback(next);
+        if (next) setAnswers((count) => count + 1);
         // Cleared now and set in a later task, so a second answer inside
         // the feedback window is announced again.
         setAnnouncement("");
@@ -246,6 +248,7 @@ export function useCopy<Choice = void>(options: {
   return {
     copy: (choice) => action.current?.copy(choice) ?? Promise.resolve(),
     feedback,
+    answers,
     announcement,
     words,
   };
@@ -281,7 +284,7 @@ export function CopyButton(props: {
   ref?: Ref<HTMLButtonElement> | undefined;
 }) {
   const label = props.label ?? "Copy";
-  const { copy, feedback, announcement, words } = useCopy({
+  const { copy, feedback, answers, announcement, words } = useCopy({
     getText: props.getText,
     words: props.copiedLabel ? { copied: props.copiedLabel } : undefined,
     sensitive: props.sensitive,
@@ -290,6 +293,15 @@ export function CopyButton(props: {
 
   const shown = feedback ? words[feedback] : label;
   const Icon = feedback ? ICON[feedback] : (props.icon ?? Copy);
+  const toned = feedback === "failed" && !props.iconOnly && !props.primary;
+  const glyph = (
+    <Icon
+      key={answers}
+      size={props.size === "header" ? 12 : 13}
+      aria-hidden
+      className={feedback === "copied" ? "dohc-landed" : toned ? "text-danger" : undefined}
+    />
+  );
   const extraClass = props.className ? ` ${props.className}` : "";
   if (props.primary) {
     return (
@@ -302,7 +314,7 @@ export function CopyButton(props: {
           onClick={() => copy()}
           className={`inline-flex shrink-0 items-center gap-1.5${extraClass}`}
         >
-          <Icon size={13} aria-hidden />
+          {glyph}
           {shown}
         </PrimaryButton>
         <span role="status" aria-live="polite" className="sr-only">
@@ -327,11 +339,7 @@ export function CopyButton(props: {
             : `${wordsClass} ${WORDS_SIZE[props.size ?? "row"]}${extraClass}`
         }
       >
-        <Icon
-          size={props.size === "header" ? 12 : 13}
-          aria-hidden
-          className={!props.iconOnly && feedback === "failed" ? "text-danger" : undefined}
-        />
+        {glyph}
         {props.iconOnly ? null : shown}
       </button>
       <span role="status" aria-live="polite" className="sr-only">

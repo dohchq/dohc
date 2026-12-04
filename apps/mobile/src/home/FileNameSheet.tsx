@@ -134,7 +134,7 @@ export function useFileLifecycle(workspaceName: string) {
         });
         if (!alive(active)) return { ok: true };
         if (!result.ok) {
-          const msg = fileWriteRefusalText(result.refusal, result.reason);
+          const msg = fileWriteRefusalText(result.refusal);
           if (!fromSheet) reportFailure(noticeId, documentWords.couldntCreate, msg);
           return { ok: false, error: msg };
         }
@@ -194,7 +194,7 @@ export function useFileLifecycle(workspaceName: string) {
         });
         if (!alive(active)) return { ok: true };
         if (!result.ok) {
-          const msg = fileWriteRefusalText(result.refusal, result.reason);
+          const msg = fileWriteRefusalText(result.refusal);
           if (!fromSheet) {
             reportFailure(noticeId, documentWords.couldntRename, msg);
             if (mountedRef.current) target.onCancel?.();
@@ -263,7 +263,7 @@ export function useFileLifecycle(workspaceName: string) {
           reportFailure(
             noticeId,
             confirmWords.couldntRestore(fileName),
-            fileWriteRefusalText(res.refusal, res.reason),
+            fileWriteRefusalText(res.refusal),
             res.refusal === "live-active"
               ? () => void runRestore(active, target, deleteMomentId, restoreRequestId)
               : undefined,
@@ -314,7 +314,7 @@ export function useFileLifecycle(workspaceName: string) {
           reportFailure(
             noticeId,
             documentWords.couldntDelete,
-            fileWriteRefusalText(result.refusal, result.reason),
+            fileWriteRefusalText(result.refusal),
           );
           if (mountedRef.current) target.onCancel?.();
           return;

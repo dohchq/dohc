@@ -61,6 +61,10 @@
       "label": "Close tab"
     },
     {
+      "id": "reopen-closed-tab",
+      "label": "Reopen closed tab"
+    },
+    {
       "id": "next-tab",
       "label": "Show next tab"
     },

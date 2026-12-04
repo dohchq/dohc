@@ -180,6 +180,7 @@ export function buildMenuTemplate(options: {
         // macOS keeps tab switching in the Window menu.
         ...(isMac ? [] : [...command("next-tab"), ...command("previous-tab")]),
         ...command("close-tab"),
+        ...command("reopen-closed-tab"),
         // VS Code convention: CommandOrControl+W closes the tab in the
         // renderer. The close role uses a separate window shortcut.
         {

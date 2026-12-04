@@ -19,7 +19,7 @@ import {
   applyCollectionChange,
   applyCollectionChangeReview,
   loadCollectionChange,
-  readCollectionChangeProposal,
+  readCollectionChangeFile,
   recordCollectionChange,
   undoCollectionChange,
   type CollectionChange,
@@ -27,7 +27,7 @@ import {
 import { ipcErrorMessage } from "../ipcError";
 import { formatClock } from "../time";
 import { CopyButton } from "../ui/CopyButton";
-import { DangerButton, PrimaryButton, SecondaryButton } from "../ui/controls";
+import { DangerButton, PrimaryButton, RetryRow, SecondaryButton } from "../ui/controls";
 import { PendingState } from "../ui/PendingState";
 import {
   CHANGE_ICONS,
@@ -130,6 +130,7 @@ export function CollectionChangeCard(props: {
     () => shownChanges.get(shownKey) ?? null,
   );
   const [loadFailure, setLoadFailure] = useState<CollectionChangeLoadFailure | null>(null);
+  const [unread, setUnread] = useState(false);
   const [phase, setPhase] = useState<CollectionChangeCardPhase>({ kind: "idle" });
   const key = notNowKey(workspaceId, message.id);
   const [notNow, setNotNow] = useState(() => readNotNow(key));
@@ -151,8 +152,14 @@ export function CollectionChangeCard(props: {
     setLoadFailure(null);
     const api = bridge();
     void (async () => {
-      const read = await readCollectionChangeProposal(api, workspaceId, path);
+      const read = await readCollectionChangeFile(api, workspaceId, path);
       if (!current) return;
+      setUnread(read === "unread");
+      if (read === "unread") {
+        setChange(null);
+        setLoadFailure({ words: "dohc could not read this change.", ownerOnly: false });
+        return;
+      }
       setProposal(read);
       if (read === null) {
         remember(shownKey, null);
@@ -276,7 +283,17 @@ export function CollectionChangeCard(props: {
     }
   };
 
-  if (proposal === null) return null;
+  if (proposal === null)
+    return unread ? (
+      <div className="mt-2 w-full max-w-[740px] rounded-lg border border-line bg-panel px-1.5 py-1">
+        <RetryRow
+          testId={`${props.testIdPrefix}-change-unread`}
+          onRetry={() => setReload((value) => value + 1)}
+        >
+          dohc could not read this change.
+        </RetryRow>
+      </div>
+    ) : null;
   const putOff = () => {
     try {
       localStorage.setItem(key, "1");

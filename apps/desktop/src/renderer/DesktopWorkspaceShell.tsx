@@ -1,5 +1,6 @@
 import type { GraphNode } from "./workbench/graphData";
 import { useTypingRecoveryNotices } from "./shell/useTypingRecoveryNotices";
+import { useCommandNotices } from "./shell/commandNotices";
 import { useProtectedCopyNotices } from "./shell/useProtectedCopyNotices";
 import { useOutsideChangeNotices } from "./shell/useOutsideChangeNotices";
 import { isRefusalNoticeKind } from "../notices/refusalNoticeKind";
@@ -23,7 +24,7 @@ import {
 } from "../shortcuts/shortcutRegistry";
 import { hasBlockingModal } from "./modalFocus";
 import { PendingState } from "./ui/PendingState";
-import { newAppRoot, planNewApp } from "@dohc/workspace-core/app-source";
+import { newApp, planNewApp } from "@dohc/workspace-core/app-source";
 import { isSharedWithMePath } from "@dohc/workspace-core/paths";
 import { ArrowLeft, ChevronRight, Eye, RefreshCw, Send, X } from "lucide-react";
 import {
@@ -460,8 +461,11 @@ import {
   parseAppViewId,
   sidebarViews,
   parseUiState,
+  recordClosedTabs,
   recordRecentFile,
+  remapClosedTabs,
   remapWorkbenchPaths,
+  reopenClosedTabs,
   serializeUiState,
   siteTabPath,
   setCollectionActiveView,
@@ -484,6 +488,7 @@ import {
   toggleSidebarOnRail,
   SHARING_VIEW_ID,
   type ActivityViewId,
+  type ClosedTabs,
   type CollectionsGroupBy,
   type ExplorerMode,
   type WorkbenchState,
@@ -677,6 +682,7 @@ const COMMANDS_RUN_UNDER_COVER: ReadonlySet<CommandId> = new Set([
 ]);
 const COMMANDS_DROPPED_UNDER_COVER: ReadonlySet<CommandId> = new Set([
   "close-tab",
+  "reopen-closed-tab",
   "next-tab",
   "previous-tab",
   "new-editor-group-right",
@@ -2388,14 +2394,7 @@ function WorkspaceShell(props: {
     () => pinnedAppsFor(props.userSettings?.settings, workspaceId),
     [props.userSettings, workspaceId],
   );
-  const pinnedApps = usePinnedApps(workspaceId, pinnedRoots);
   const selectedAppRoot = parseAppViewId(wb.activeView);
-  const selectedApp = pinnedApps.find((app) => app.root === selectedAppRoot) ?? null;
-  const sidePanelTitle = isViewId(shownView)
-    ? SIDE_PANEL_VIEWS[shownView].label
-    : shownView === SHARING_VIEW_ID
-      ? "Sharing"
-      : (selectedApp?.label ?? "App");
 
   const railOrder = useMemo<readonly ActivityViewId[]>(
     () => [...railViews, ...pinnedRoots.map(appViewId), SHARING_VIEW_ID],
@@ -3049,6 +3048,20 @@ function WorkspaceShell(props: {
       for (const app of listed.apps) if (app.icon) icons.set(app.root, app.icon);
     return icons;
   }, [workspaceApps.state, workspaceId]);
+  const appTitles = useMemo(() => {
+    const titles = new Map<string, string>();
+    const listed = workspaceApps.state;
+    if (listed.status === "ready" && listed.workspaceId === workspaceId)
+      for (const app of listed.apps) titles.set(app.root, app.title);
+    return titles;
+  }, [workspaceApps.state, workspaceId]);
+  const pinnedApps = usePinnedApps(workspaceId, pinnedRoots, appTitles);
+  const selectedApp = pinnedApps.find((app) => app.root === selectedAppRoot) ?? null;
+  const sidePanelTitle = isViewId(shownView)
+    ? SIDE_PANEL_VIEWS[shownView].label
+    : shownView === SHARING_VIEW_ID
+      ? "Sharing"
+      : (selectedApp?.label ?? "App");
   // The app folder of each entry file, so a file view shows Run.
   const appEntries = useMemo(() => {
     const entries = new Map<string, string>();
@@ -5570,6 +5583,7 @@ function WorkspaceShell(props: {
     () =>
       new Map([
         ...knownTabLabels,
+        ...[...appTitles].map(([root, title]) => [siteTabPath(root), title] as const),
         ...chatEditors.titles,
         ...newPageTitles,
         ...dataCollections.flatMap((table) =>
@@ -5583,7 +5597,7 @@ function WorkspaceShell(props: {
               ],
         ),
       ]),
-    [knownTabLabels, chatEditors.titles, newPageTitles, dataCollections],
+    [knownTabLabels, appTitles, chatEditors.titles, newPageTitles, dataCollections],
   );
   const fileEntries = useMemo(() => new Map(files.map((file) => [file.path, file])), [files]);
   const onChatsThreadRead = useCallback(() => {
@@ -6150,10 +6164,12 @@ function WorkspaceShell(props: {
   // re-render the whole strip on every shell render, incl. each 800ms dirty
   // flip while typing). Capture the requested tab objects and their owners
   // before the flush: a reopened tab or a tab moved later must stay.
+  const closedTabs = useRef<ClosedTabs[]>([]);
   const closeTabsAfterFlush = useCallback(
-    (targets: ReadonlyArray<{ groupId: string; tab: WorkbenchTab }>) => {
+    (targets: ReadonlyArray<{ groupId: string; tab: WorkbenchTab }>, remember = false) => {
       const requested = new Map(targets.map(({ groupId, tab }) => [tab, groupId] as const));
       if (requested.size === 0) return;
+      const writtenPaths = new Map<WorkbenchTab, string>();
 
       const closeRequestedTabs = (state: WorkbenchState): WorkbenchState => {
         let next = state;
@@ -6181,6 +6197,8 @@ function WorkspaceShell(props: {
         for (const groupId of groupsMountingNewDocument(current, next)) {
           rendererMarks.mark(fileOpenStartMark(groupId));
         }
+        const closed = remember && recordClosedTabs(current, requested, writtenPaths);
+        if (closed) closedTabs.current.push(closed);
         mutateWb(closeRequestedTabs);
       };
       const closeAfterFlush = () => {
@@ -6217,6 +6235,7 @@ function WorkspaceShell(props: {
           const tabs =
             wbRef.current.editorGroups.find((candidate) => candidate.id === groupId)?.tabs ?? [];
           const path = written[index];
+          if (path) writtenPaths.set(tab, path);
           if (path && tabs.includes(tab)) return;
           requested.delete(tab);
           const fileTab = path ? tabs.find((candidate) => candidate.path === path) : undefined;
@@ -6235,11 +6254,43 @@ function WorkspaceShell(props: {
     ],
   );
 
+  const reopenClosedTab = useCallback(() => {
+    const closed = closedTabs.current.pop();
+    if (!closed) return;
+    const reopen = (present: ReadonlySet<string> | null, reread: boolean) => {
+      const tabs = closed.tabs.filter(
+        ({ path }) => !present || parseTab(path).kind !== "file" || present.has(path),
+      );
+      if (reread && tabs.length < closed.tabs.length)
+        return void refreshFiles().then(
+          (fresh) => reopen(new Set(fresh.files.map((file) => file.path)), false),
+          () => reopen(null, false),
+        );
+      if (tabs.length === 0) return reopenClosedTab();
+      const reopened = reopenClosedTabs(wbRef.current, { ...closed, tabs });
+      if (!reopened) {
+        closedTabs.current.push(closed);
+        return showTabLimitError(allTabs(wbRef.current).length, "open another tab");
+      }
+      clearTabLimitError();
+      mutateWb(() => reopened.state);
+      if (reopened.shown) activateEditorTab(reopened.shown.groupId, reopened.shown.path);
+    };
+    reopen(hasCommittedListing() ? presentPathsRef.current : null, true);
+  }, [
+    activateEditorTab,
+    clearTabLimitError,
+    hasCommittedListing,
+    mutateWb,
+    refreshFiles,
+    showTabLimitError,
+  ]);
+
   const closeFileTab = useCallback(
     (groupId: string, path: string) => {
       const group = wbRef.current.editorGroups.find((candidate) => candidate.id === groupId);
       const tab = group?.tabs.find((candidate) => candidate.path === path);
-      if (tab) closeTabsAfterFlush([{ groupId, tab }]);
+      if (tab) closeTabsAfterFlush([{ groupId, tab }], true);
     },
     [closeTabsAfterFlush],
   );
@@ -6294,7 +6345,7 @@ function WorkspaceShell(props: {
     const group = activeGroup(current);
     const tab = group.tabs.find((candidate) => candidate.path === group.activeTab);
     if (tab) {
-      closeTabsAfterFlush([{ groupId: group.id, tab }]);
+      closeTabsAfterFlush([{ groupId: group.id, tab }], true);
     } else if (current.editorGroups.length > 1) {
       mutateWb((state) => closeEditorGroup(state, group.id));
     } else if (group.tabs.length === 0 && bridge().platform === "darwin") {
@@ -6318,6 +6369,7 @@ function WorkspaceShell(props: {
       wbRef.current.editorGroups.flatMap((group) =>
         group.tabs.map((tab) => ({ groupId: group.id, tab })),
       ),
+      true,
     );
   }, [closeTabsAfterFlush]);
 
@@ -6328,6 +6380,7 @@ function WorkspaceShell(props: {
       if (!group?.tabs.some((tab) => tab.path === path)) return;
       closeTabsAfterFlush(
         group.tabs.filter((tab) => tab.path !== path).map((tab) => ({ groupId, tab })),
+        true,
       );
     },
     [closeTabsAfterFlush],
@@ -6459,6 +6512,9 @@ function WorkspaceShell(props: {
         rendererMarks.mark(fileOpenStartMark(groupId));
       }
       mutateWb((state) => remapWorkbenchPaths(state, (path) => projectTreePath(path, changes)));
+      closedTabs.current = remapClosedTabs(closedTabs.current, (path) =>
+        projectTreePath(path, changes),
+      );
     },
     [clearFailedMove, clearIdentity, mutateWb, workspaceId],
   );
@@ -6727,12 +6783,13 @@ function WorkspaceShell(props: {
     if (creatingApp.current) return;
     creatingApp.current = true;
     try {
+      const { root, title } = newApp([...files.map((file) => file.path), ...folders]);
       const { path: appRoot } = await bridge().createWorkspaceFolder({
         workspaceId,
-        relativePath: newAppRoot([...files.map((file) => file.path), ...folders]),
+        relativePath: root,
         exclusive: true,
       });
-      const plan = planNewApp({ appRoot, folder: { entryCount: 0 } });
+      const plan = planNewApp({ appRoot, title, folder: { entryCount: 0 } });
       if (!plan.ok) throw new Error(plan.reason);
       for (const file of plan.files) {
         await bridge().createWorkspaceFile({
@@ -6894,7 +6951,10 @@ function WorkspaceShell(props: {
         mutateWb((state) => closeEditorGroup(state, groupId));
         return;
       }
-      closeTabsAfterFlush(group.tabs.map((tab) => ({ groupId, tab })));
+      closeTabsAfterFlush(
+        group.tabs.map((tab) => ({ groupId, tab })),
+        true,
+      );
     },
     [closeTabsAfterFlush, mutateWb],
   );
@@ -7343,6 +7403,11 @@ function WorkspaceShell(props: {
       desktopUpdate.state?.status,
     ],
   );
+  const { stepZoom, exportWorkspace } = useCommandNotices(
+    workspaceId,
+    props.userSettings?.settings.appearance.zoomLevel,
+    { reportShellError, reportShellFailure, setShellRetryBusy, showSuccessNotice, clearIdentity },
+  );
   const commandHandlers = useMemo<CommandHandlers>(
     () => ({
       "new-file": () => openNewPage(""),
@@ -7356,12 +7421,10 @@ function WorkspaceShell(props: {
       "quick-open": () => setQuickOpenOpen(true),
       "open-workspace": () => void openWorkspaceFolder(),
       "import-files": () => void importFiles("palette"),
-      "export-workspace": () =>
-        void bridge()
-          .exportWorkspaceZip({ workspaceId })
-          .catch((error) => reportShellError("dohc could not export this workspace.", error)),
+      "export-workspace": () => void exportWorkspace(),
       "toggle-sidebar": toggleSidePanel,
       "close-tab": closeActiveTab,
+      "reopen-closed-tab": reopenClosedTab,
       "next-tab": () => showAdjacentTab(1),
       "previous-tab": () => showAdjacentTab(-1),
       "new-editor-group-right": () => openEditorGroupRight(),
@@ -7385,18 +7448,9 @@ function WorkspaceShell(props: {
       "install-update": () => void runDesktopUpdate("install"),
       "whats-new": () => openVirtualTab(WHATS_NEW_TAB_PATH),
       "toggle-theme": toggleTheme,
-      "zoom-in": () =>
-        void bridge()
-          .stepWindowZoom({ step: "in" })
-          .catch((error) => reportShellError("dohc could not change the window zoom.", error)),
-      "zoom-out": () =>
-        void bridge()
-          .stepWindowZoom({ step: "out" })
-          .catch((error) => reportShellError("dohc could not change the window zoom.", error)),
-      "zoom-reset": () =>
-        void bridge()
-          .stepWindowZoom({ step: "reset" })
-          .catch((error) => reportShellError("dohc could not change the window zoom.", error)),
+      "zoom-in": () => void stepZoom("in"),
+      "zoom-out": () => void stepZoom("out"),
+      "zoom-reset": () => void stepZoom("reset"),
       ...Object.fromEntries(
         pinnedApps.map(
           (app) =>
@@ -7415,6 +7469,7 @@ function WorkspaceShell(props: {
       createUntitledDrawing,
       openWorkspaceFolder,
       closeActiveTab,
+      reopenClosedTab,
       showAdjacentTab,
       importFiles,
       mutateWb,
@@ -7425,9 +7480,9 @@ function WorkspaceShell(props: {
       openEditorGroupRight,
       openSettings,
       openVersionsTab,
-      reportShellError,
+      exportWorkspace,
+      stepZoom,
       toggleSource,
-      workspaceId,
     ],
   );
   const runCommand = useCallback(
@@ -8214,7 +8269,7 @@ function WorkspaceShell(props: {
       if (note !== null) reportShellError(note, new Error(note), null);
     });
   }, [openNoticeRowTarget, pendingOpen, reportShellError]);
-  const keptTyping = useKeptTyping();
+  const keptTyping = useKeptTyping({ reportFailure: reportShellFailure, clearIdentity });
   const { retryDialog: sentNoticeRetryDialog, ...sentNoticeProps } = useSentNoticeProps({
     sentNotices: props.sentNotices,
     workspaceId,
@@ -8224,6 +8279,8 @@ function WorkspaceShell(props: {
     onOpenShare: setOpenShare,
     reportShellError,
     clearShellError: clearIdentity,
+    reportShellFailure,
+    keptTyping,
   });
   const shareChangeNotices = useMemo(
     () =>
@@ -10055,6 +10112,7 @@ function WorkspaceShell(props: {
                                   }}
                                   selectedAppRoot={selectedAppRoot}
                                   keptPinnedApps={keptPinnedApps}
+                                  appTitles={appTitles}
                                   onPinnedAppRuns={onPinnedAppRuns}
                                   versionEpoch={versionEpoch}
                                   openAppTab={openAppTab}
@@ -11043,6 +11101,7 @@ function WorkspaceShell(props: {
                                             : 0
                                         }
                                         onTitle={(title) => resolveAppTitle(siteRoot, title)}
+                                        title={appTitles.get(siteRoot)}
                                         onOpenApp={openAppTab}
                                         siteRoot={siteRoot}
                                         onShowSource={() => showPathInExplorer(siteRoot, true)}
@@ -11479,6 +11538,12 @@ function WorkspaceShell(props: {
                             files={files}
                             recent={wb.recentFiles}
                             pinned={wb.pinned}
+                            preparing={
+                              fileListingCommit === null &&
+                              listingsSettled === 0 &&
+                              !workspaceOpenFailure &&
+                              !workspaceStopped
+                            }
                             onOpenPath={openFile}
                             onClose={() => setQuickOpenOpen(false)}
                           />

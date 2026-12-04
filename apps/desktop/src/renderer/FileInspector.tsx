@@ -52,6 +52,7 @@ import { bridge } from "./bridge";
 import { useHeldChange } from "./useHeldChange";
 import { useEngineDoc } from "./collab/useEngineDoc";
 import { useLiveHostRefusalNotice } from "./collab/useLiveHostRefusalNotice";
+import { editingStopped } from "./readOnlyReasons";
 import { useBoundNoteCheck, useLossyNote, warmLossyNoteCheck } from "./editor/lossyNote";
 import { useAuthorCapacityNotice } from "./collab/useAuthorCapacityNotice";
 import type { WikilinkFile } from "./editor/wikilinkPlugin";
@@ -698,7 +699,7 @@ export const FileInspector = memo(function FileInspector(props: FileInspectorPro
   useLiveHostRefusalNotice({
     workspaceId: props.workspaceId,
     path: props.path,
-    refusal: engine.sharedWaiting ?? null,
+    refusal: engine.sharedWaiting ?? editingStopped(engine),
     available: engine.available,
     retry: retryEngineOpen,
   });
@@ -1028,6 +1029,7 @@ export const FileInspector = memo(function FileInspector(props: FileInspectorPro
             onButtonNotice={props.onButtonNotice}
             onOpenRecordHistory={props.onOpenRecordHistory}
             engine={engine}
+            presenceFactory={props.drawingCollaboration}
             lossyNote={lossyNote}
             changeHeld={changeHeld}
             // A shared view's session drops Edit anyway's consent, so a

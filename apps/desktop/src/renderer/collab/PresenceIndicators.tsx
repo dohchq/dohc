@@ -1,6 +1,9 @@
-import { useMemo } from "react";
+import { useEffect, useMemo, useState } from "react";
+import type * as Y from "yjs";
 import { relayPresentation } from "../workbench/actorPresentation";
 import { ChatAvatar } from "../workbench/ChatAvatar";
+import { docPresenceTopic, joinNotePresence } from "./docPresence";
+import type { ExcalidrawPresenceFactory } from "./excalidrawPresence";
 import { resolvePeerDisplayName, type PresencePeer } from "./presenceChannel";
 
 // Calm presence UI. Small initials for who's here and a subtle typing
@@ -69,6 +72,43 @@ export function PresenceFaces(props: {
   );
 }
 
+const NO_PEERS: PresencePeer[] = [];
+
+export function NoteFaces(props: {
+  doc: Y.Doc;
+  factory: ExcalidrawPresenceFactory;
+  workspaceId: string;
+  versionId: string;
+  objectId: string;
+  enabled: boolean;
+}) {
+  const { doc, factory, workspaceId, versionId, objectId, enabled } = props;
+  const [peers, setPeers] = useState(NO_PEERS);
+  useEffect(() => {
+    if (!enabled) return;
+    let leave: () => void;
+    try {
+      leave = joinNotePresence(
+        doc,
+        {
+          transport: factory.transportForScope({ kind: "workspace", workspaceId }),
+          topic: docPresenceTopic({ workspaceId, versionId, objectId }),
+          clientId: factory.clientId,
+          user: { name: factory.displayName },
+        },
+        (next) => setPeers((prev) => (prev.length === 0 && next.length === 0 ? prev : next)),
+      );
+    } catch {
+      return;
+    }
+    return () => {
+      leave();
+      setPeers(NO_PEERS);
+    };
+  }, [doc, factory, workspaceId, versionId, objectId, enabled]);
+  return <PresenceFaces others={peers} />;
+}
+
 function typingLabel(names: string[]): string {
   if (names.length === 0) return "";
   // Collapse duplicate names (a person typing from two tabs).
@@ -78,12 +118,18 @@ function typingLabel(names: string[]): string {
   return "Several people are typing…";
 }
 
-export function TypingIndicator(props: { names: string[]; className?: string }) {
-  const label = typingLabel(props.names);
+export function TypingIndicator(props: {
+  names: string[];
+  agentEditing?: boolean;
+  className?: string;
+}) {
+  const label = [typingLabel(props.names), props.agentEditing ? "Agent is editing" : ""]
+    .filter(Boolean)
+    .join(" · ");
   // Reserve nothing when idle — no layout thrash, just a polite live region.
   return (
     <div
-      className={`dohc-typing-indicator text-[12px] italic text-muted ${props.className ?? ""}`}
+      className={`dohc-typing-indicator text-[12px] text-muted ${props.className ?? ""}`}
       role="status"
       aria-live="polite"
       data-testid="presence-typing"

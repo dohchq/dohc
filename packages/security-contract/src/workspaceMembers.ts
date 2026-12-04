@@ -5,8 +5,7 @@ import type { ShareAccess } from "./shareSelector";
 // Workspace members: the wire contract between the relay, the desktop app,
 // the owner's CLI and MCP tools, and the browser. The relay is the only
 // authority.
-//
-// See docs/engineering/plans/workspace-members.md.
+// Workspace member roles and invite contracts.
 
 export const WORKSPACE_ROLES = ["owner", "admin", "member"] as const;
 export type WorkspaceRole = (typeof WORKSPACE_ROLES)[number];

@@ -971,6 +971,43 @@ describe("workspaceActivity agent run state", () => {
 });
 
 describe("workspaceActivity history-off status", () => {
+  it("leaves last synced empty when a local capture lands with no sync engine", async () => {
+    let observation!: WorkspaceObservationCallbacks;
+    const activity = createWorkspaceActivity(vi.fn(), {
+      observationFor: (w, callbacks) => {
+        observation = callbacks;
+        return idleObservation(w, callbacks);
+      },
+    });
+    await activity.open(workspace());
+    observation.captured();
+    expect(activity.getStatus("activity-test").lastSyncedAtMs).toBeNull();
+    await activity.stopAll();
+  });
+
+  it.each([
+    { syncsWithServer: true, buildFails: true, notRunning: true },
+    { syncsWithServer: false, buildFails: true, notRunning: undefined },
+    { syncsWithServer: true, buildFails: false, notRunning: undefined },
+  ])(
+    "says sync is not running only when a server-synced workspace's capture build fails: %o",
+    async ({ syncsWithServer, buildFails, notRunning }) => {
+      const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+      const activity = createWorkspaceActivity(() => {}, {
+        cloudStateFor: () => ({ syncsWithServer }),
+        captureFor: () => {
+          if (buildFails) throw new Error("engine store unavailable");
+          return { capture: null, shareView: false };
+        },
+      });
+      const status = await activity.open(workspace());
+      expect(status.syncNotRunning).toBe(notRunning);
+      expect(activity.getStatus("activity-test").syncNotRunning).toBe(notRunning);
+      errorSpy.mockRestore();
+      await activity.stopAll();
+    },
+  );
+
   it("reports no cause when captureFor yields no capture and names none", async () => {
     const activity = createWorkspaceActivity(() => {}, {
       captureFor: () => ({ capture: null, shareView: false }),

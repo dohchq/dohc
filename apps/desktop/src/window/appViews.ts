@@ -128,6 +128,7 @@ export function appViewShortcut(
       "quick-open",
       "command-palette",
       "close-tab",
+      "reopen-closed-tab",
       "toggle-sidebar",
       "next-tab",
       "previous-tab",

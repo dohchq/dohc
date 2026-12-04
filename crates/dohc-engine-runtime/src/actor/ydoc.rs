@@ -6072,7 +6072,7 @@ fn journal_local_append_in_tx(
             .ok_or_else(|| dohc_engine_collab::CollabError::Corrupt {
                 reason: "exact Y.Doc lineage has no claim id".to_owned(),
             })?;
-        let origin_seq = dohc_engine_sync::journal_local_op_in_tx(
+        let source = dohc_engine_sync::journal_local_op_coordinate_in_tx(
             tx,
             &key.workspace_id,
             "ydoc.update",
@@ -6106,16 +6106,7 @@ fn journal_local_append_in_tx(
         // base-originated or never-synced apply keeps `None`; its
         // per-change key is the history row id.
         if let Some(facts) = outcome.record_facts.as_mut() {
-            let origin_id: String = tx
-                .query_row(
-                    "SELECT origin_id FROM sync_identity WHERE workspace_id=?1",
-                    [&key.workspace_id],
-                    |row| row.get(0),
-                )
-                .map_err(|error| dohc_engine_collab::CollabError::Corrupt {
-                    reason: format!("journaled ydoc.update has no sync identity: {error}"),
-                })?;
-            facts.source = Some((origin_id, origin_seq));
+            facts.source = Some(source);
         }
     }
     Ok(true)

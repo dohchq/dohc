@@ -34,7 +34,7 @@ import { ipcErrorMessage } from "../ipcError";
 //      under both. A viewer changing, having no rows, or sharing a cell proves
 //      nothing, and a row keeps the author main listed it under most recently.
 // Nothing here sets a surface's state. Errors go to the destination the
-// toggle named, which each surface gates on its own visit.
+// toggle named, even after the person left the surface.
 
 export type ReactionState = "added" | "removed";
 
@@ -66,8 +66,8 @@ export interface ReactionToggle {
   viewerAuthorId: string;
   // The name the painted row shows. The viewer id when absent.
   viewerLabel?: string;
-  // Where this toggle's errors go, already gated on the surface's visit.
-  onError: (message: string, cause?: unknown) => void;
+  // Where this toggle's errors go, while it is the cell's newest. Try again repeats what failed.
+  onError: (message: string, cause?: unknown, retry?: () => void) => void;
 }
 
 export interface ReactionStore {
@@ -358,6 +358,9 @@ export function createReactionStore(workspaceId: string): ReactionStore {
               error,
             ),
             error,
+            () => {
+              if (cell.latest === latest) list(threadId, thread, cell);
+            },
           );
         },
       )
@@ -384,7 +387,19 @@ export function createReactionStore(workspaceId: string): ReactionStore {
           cell.unlisted = true;
         },
         (error: unknown) => {
-          intent.onError(ipcErrorMessage(error, "Could not update that reaction."), error);
+          if (cell.latest !== intent) return;
+          intent.onError(ipcErrorMessage(error, "Could not update that reaction."), error, () => {
+            if (cell.latest !== intent) return;
+            store.toggle({
+              threadId,
+              messageId,
+              emoji,
+              nextState: intent.state,
+              viewerAuthorId: intent.author,
+              viewerLabel: intent.label,
+              onError: intent.onError,
+            });
+          });
         },
       )
       .then(() => {
@@ -397,7 +412,7 @@ export function createReactionStore(workspaceId: string): ReactionStore {
       });
   }
 
-  return {
+  const store: ReactionStore = {
     ticket: () => ++seq,
     ingest(reads) {
       // Tickets always advance, but subscribers hear only a visible change.
@@ -468,6 +483,7 @@ export function createReactionStore(workspaceId: string): ReactionStore {
       else idleCallbacks.push(callback);
     },
   };
+  return store;
 }
 
 const ReactionStoreContext = createContext<ReactionStore | null>(null);

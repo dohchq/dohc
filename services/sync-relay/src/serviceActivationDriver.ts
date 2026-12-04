@@ -173,6 +173,19 @@ export type DepartedSettlement =
 export interface ServiceActivationReplica {
   pull(signal: AbortSignal): Promise<{ hasMore: boolean }>;
   publish(signal?: AbortSignal): Promise<{ pushed: number; hasMore: boolean }>;
+  /** Whether the last pushes held this document's History save over the read budget. Another document's hold never holds it. */
+  historyHeld(objectId: string): boolean;
+}
+/** Why the document's hosted publication is not through after one more publish, or undefined once it is. */
+export async function publicationWait(
+  replica: ServiceActivationReplica,
+  objectId: string,
+  signal?: AbortSignal,
+): Promise<string | undefined> {
+  if ((await replica.publish(signal)).hasMore) return "Hosted publication has more pages.";
+  return replica.historyHeld(objectId)
+    ? "Its History save is held over the read limit."
+    : undefined;
 }
 /** One activation pass's catch-up pull of each workspace, with the relay log head it started at. */
 export type ServiceCatchUp = Map<string, Promise<{ head: number; hasMore: boolean }>>;
@@ -283,8 +296,8 @@ export class ServiceActivationDriver {
       ): Promise<T>;
       /** Whether a submission's drain holds or waits for the document. */
       applying?(document: LiveDocumentKey): boolean;
-      /** The host's count of engine requests that could add to an owner queue. */
-      changes?(): number;
+      /** The owner queue revision, or undefined while a recovery pull's effect is unknown. */
+      changes?(): number | undefined;
       /** Ends with the host, and ends the wait for a validation slot with it. */
       lifetime: AbortSignal;
       /** Runs another pass soon: validation may have a slot for a capture it found busy. */
@@ -1051,9 +1064,10 @@ export class ServiceActivationDriver {
         return { kind: "pending", reason: "Settlement has not reached the file." };
     }
     // Retained output publishes whether or not this pass settled any.
-    if ((await workspace.replica.publish(signal)).hasMore) {
+    const publishing = await publicationWait(workspace.replica, open.objectId, signal);
+    if (publishing) {
       check();
-      return { kind: "pending", reason: "Hosted publication has more pages." };
+      return { kind: "pending", reason: publishing };
     }
     check();
     const waiting = scope.departureWait();

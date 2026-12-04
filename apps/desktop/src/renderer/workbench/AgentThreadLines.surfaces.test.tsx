@@ -134,7 +134,7 @@ it("shows the line over the composer of a Group's post", async () => {
   expect(before(screen.getByTestId("chats-thread-column"), shown)).toBe(true);
   expect(before(shown, screen.getByTestId("chats-composer"))).toBe(true);
   // The strip of an agent dohc starts has nothing to say.
-  expect(screen.queryByTestId("chats-dispatch-status")).toBeNull();
+  expect(screen.queryByTestId("chats-run-strip")).toBeNull();
   await waitFor(() =>
     expect(screen.getByTestId("chats-dispatch-announcement").textContent).toBe(""),
   );

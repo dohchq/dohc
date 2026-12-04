@@ -1,4 +1,4 @@
-import { AppWindow } from "lucide-react";
+import { AppWindow, TriangleAlert } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { bridge } from "./bridge";
 import { ipcErrorMessage } from "./ipcError";
@@ -6,7 +6,7 @@ import { KEYBOARD_NAV_ATTRIBUTE } from "./keyboardNavigation";
 import { openLinkExternally } from "./linkActivation";
 import { hasBlockingModal } from "./modalFocus";
 import { localLaunchUrl, openLocalApp } from "./OwnerAppPublication";
-import { EmptyState, PrimaryButton, RetryRow } from "./ui/controls";
+import { EmptyState, PrimaryButton, SecondaryButton } from "./ui/controls";
 import { readColorScheme, useColorScheme } from "./useColorScheme";
 
 type Api = ReturnType<typeof bridge>;
@@ -54,7 +54,7 @@ type ViewState =
   | { status: "unapproved"; ended: boolean }
   // `launch` keys the webview, so each launch gets a new guest.
   | { status: "open"; url: string; partition: string; launch: number }
-  | { status: "failed" };
+  | { status: "failed"; message: string };
 
 export type AppView = ReturnType<typeof useAppView>;
 
@@ -114,7 +114,7 @@ export function useAppView(options: {
 
   const fail = useCallback(
     (message: string, cause: unknown) => {
-      setState({ status: "failed" });
+      setState({ status: "failed", message });
       setLoading(false);
       latest.current.notices?.report({
         identity: failureId,
@@ -469,9 +469,14 @@ export function AppViewBody(props: { view: AppView; onReview: () => void }) {
     );
   if (state.status === "failed") {
     return (
-      <div className="flex flex-1 items-center justify-center px-6">
-        <RetryRow testId="app-view-retry" onRetry={view.relaunch} />
-      </div>
+      <EmptyState
+        data-testid="app-view-retry"
+        icon={TriangleAlert}
+        tone="danger"
+        title={state.message}
+      >
+        <SecondaryButton onClick={view.relaunch}>Try again</SecondaryButton>
+      </EmptyState>
     );
   }
   if (state.status === "unapproved") {

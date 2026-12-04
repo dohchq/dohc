@@ -76,9 +76,13 @@ pub fn is_hosted_replica(store: &EngineStore, workspace_id: &str) -> Result<bool
     store.read_with(|conn| is_hosted(conn, workspace_id))
 }
 
-/// The next sequence a hosted replica writes under its own origin, or `None`
-/// for any other replica. The count lives in the replica's row because the
-/// relay never forgets a coordinate, while this store's journal rows can go.
+/// The coordinate a hosted replica writes its next op at, or `None` for any
+/// other replica. Each hosted document publishes on its own line, so the
+/// relay's in-order rule holds one document's held History save back without
+/// holding back another's. A document keeps the replica's line while rows
+/// there that name it wait to be pushed, so its rows never pass each other.
+/// The counts live in rows because the relay never forgets a coordinate,
+/// while this store's journal rows can go.
 ///
 /// A hosted replica writes only what a session host does for a document it
 /// hosts: live `ydoc.update`, settlement `moment.append` and `live.audit.*`.
@@ -90,40 +94,82 @@ pub(crate) fn allocate_outbound_seq_in_tx(
     workspace_id: &str,
     op_kind: &str,
     payload_json: &str,
-) -> Result<Option<i64>, SyncError> {
-    let Some(last) = last_outbound_seq(tx, workspace_id)? else {
+) -> Result<Option<(String, i64)>, SyncError> {
+    let Some(replica) = tx
+        .query_row(
+            "SELECT i.origin_id,h.last_outbound_seq FROM hosted_replicas h \
+             JOIN sync_identity i USING (workspace_id) WHERE h.workspace_id=?1",
+            [workspace_id],
+            |row| Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?)),
+        )
+        .optional()
+        .map_err(SyncError::corrupt)?
+    else {
         return Ok(None);
     };
     let payload = serde_json::from_str(payload_json).map_err(|_| SyncError::InvalidInput {
         reason: "payload is not valid JSON",
     })?;
-    let hosted = match document_named(op_kind, &payload) {
-        Some(_) if op_kind == "conflict.resolve" => false,
-        Some(object_id) => tx
-            .query_row(
-                "SELECT EXISTS(SELECT 1 FROM hosted_documents \
-                 WHERE workspace_id=?1 AND object_id=?2 AND state<>'parked')",
-                params![workspace_id, object_id],
-                |row| row.get(0),
-            )
-            .map_err(SyncError::corrupt)?,
-        None => false,
+    let object_id = match document_named(op_kind, &payload) {
+        Some(object_id) if op_kind != "conflict.resolve" => object_id,
+        _ => {
+            return Err(SyncError::InvalidInput {
+                reason: dohc_engine_domain::HOSTED_REPLICA_WRITE_REFUSED,
+            });
+        }
     };
+    let hosted: bool = tx
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM hosted_documents \
+             WHERE workspace_id=?1 AND object_id=?2 AND state<>'parked')",
+            params![workspace_id, object_id],
+            |row| row.get(0),
+        )
+        .map_err(SyncError::corrupt)?;
     if !hosted {
         return Err(SyncError::InvalidInput {
             reason: dohc_engine_domain::HOSTED_REPLICA_WRITE_REFUSED,
         });
     }
+    let line = tx
+        .query_row(
+            "SELECT origin_id,last_outbound_seq FROM hosted_document_lines \
+             WHERE workspace_id=?1 AND object_id=?2",
+            params![workspace_id, object_id],
+            |row| Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?)),
+        )
+        .optional()
+        .map_err(SyncError::corrupt)?;
+    let (origin_id, last) = match line {
+        Some(line) => line,
+        None if unpushed_rows_name(tx, workspace_id, &replica.0, object_id)? => replica.clone(),
+        None => {
+            let origin_id = document_line(&replica.0, object_id);
+            tx.execute(
+                "INSERT INTO hosted_document_lines (workspace_id,object_id,origin_id) \
+                 VALUES (?1,?2,?3)",
+                params![workspace_id, object_id, origin_id],
+            )
+            .map_err(SyncError::persist)?;
+            (origin_id, -1)
+        }
+    };
     if !(-1..crate::MAX_WIRE_INTEGER).contains(&last) {
         return Err(SyncError::CoordinateDiverged);
     }
     let next = last + 1;
     tx.execute(
-        "UPDATE hosted_replicas SET last_outbound_seq=?2 WHERE workspace_id=?1",
-        rusqlite::params![workspace_id, next],
+        "UPDATE hosted_replicas SET last_outbound_seq=?2 WHERE workspace_id=?1 AND ?3",
+        params![workspace_id, next, origin_id == replica.0],
     )
     .map_err(SyncError::persist)?;
-    Ok(Some(next))
+    tx.execute(
+        "UPDATE hosted_document_lines SET last_outbound_seq=?3 \
+         WHERE workspace_id=?1 AND origin_id=?2",
+        params![workspace_id, origin_id, next],
+    )
+    .map_err(SyncError::persist)?;
+    Ok(Some((origin_id, next)))
 }
 
 /// The last sequence a hosted replica numbered under its own origin, or `None`
@@ -138,6 +184,41 @@ pub(crate) fn last_outbound_seq(
         |row| row.get(0),
     )
     .optional()
+    .map_err(SyncError::corrupt)
+}
+
+/// The line a hosted document publishes on: its replica's origin, then a
+/// digest of the document, so it stays within the relay's origin length.
+pub(crate) fn document_line(replica_origin: &str, object_id: &str) -> String {
+    let digest = dohc_engine_storage::hex_sha256(object_id.as_bytes());
+    format!("{replica_origin}/{}", &digest[..32])
+}
+
+/// Whether `origin_id` is a line this replica writes, given its own origin.
+pub(crate) fn is_own_line(local_origin_id: &str, origin_id: &str) -> bool {
+    origin_id
+        .strip_prefix(local_origin_id)
+        .is_some_and(|line| line.is_empty() || line.starts_with('/'))
+}
+
+/// Whether rows at `origin_id` this store has not pushed name `object_id`.
+fn unpushed_rows_name(
+    conn: &Connection,
+    workspace_id: &str,
+    origin_id: &str,
+    object_id: &str,
+) -> Result<bool, SyncError> {
+    conn.query_row(
+        &format!(
+            "SELECT EXISTS(SELECT 1 FROM replication_log \
+             WHERE workspace_id=?1 AND origin_id=?2 AND imported=0 \
+               AND origin_seq>COALESCE((SELECT pushed_seq FROM sync_relay_push_state \
+                 WHERE workspace_id=?1 AND origin_id=?2),-1) \
+               AND {DOCUMENT_NAMED_SQL}=?3)"
+        ),
+        params![workspace_id, origin_id, object_id],
+        |row| row.get(0),
+    )
     .map_err(SyncError::corrupt)
 }
 

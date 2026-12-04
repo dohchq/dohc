@@ -5,7 +5,6 @@ import { ScanQrCode } from "lucide-react-native";
 import { useEffect, useRef, useState } from "react";
 import {
   ActivityIndicator,
-  Pressable,
   ScrollView,
   StyleSheet,
   Text,
@@ -23,6 +22,7 @@ import { Button } from "./Button";
 import { ProblemLine } from "./ProblemLine";
 import { ScanSheet } from "./ScanSheet";
 import { haptics } from "../haptics";
+import { RipplePressable } from "../RipplePressable";
 import { pressOpacity, ripple } from "../touch";
 
 type Phase =
@@ -220,7 +220,8 @@ export function Connect() {
                   },
                 ]}
               />
-              <Pressable
+              <RipplePressable
+                radius={10}
                 accessibilityRole="button"
                 accessibilityLabel={accountWords.scanCode}
                 accessibilityState={{ disabled: busy }}
@@ -234,7 +235,7 @@ export function Connect() {
                 ]}
               >
                 <ScanQrCode size={22} color={theme.ink} strokeWidth={1.9} />
-              </Pressable>
+              </RipplePressable>
             </View>
             {addressProblem ? (
               <Text style={[styles.note, { color: theme.danger }]} accessibilityLiveRegion="polite">

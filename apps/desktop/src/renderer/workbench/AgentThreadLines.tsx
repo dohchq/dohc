@@ -21,12 +21,12 @@ import {
 import { bridge } from "../bridge";
 import { createAgentThreadLinesStore, type AgentThreadLinesStore } from "../shell/agentThreadLines";
 import type { ReportShellFailure } from "../shell/useShellError";
-import { formatRunDuration } from "../time";
+import { formatClock, formatDayClock, sameChatDay } from "../time";
 import { SecondaryButton } from "../ui/controls";
 import { agentChatIdentity } from "./agentChat";
 import { AgentThreadAnswerDialog } from "./AgentThreadAnswerDialog";
 import { ChatAvatar, useAgentInk } from "./ChatAvatar";
-import { WorkingDots } from "./ChatThreadPanel";
+import { Elapsed, WorkingDots } from "./ChatThreadPanel";
 
 // The tool an agent's thread is in, as the person knows it.
 const TOOL_NAMES: Record<AgentWithThread["thread"]["tool"], string> = { "t3-code": "T3 Code" };
@@ -227,7 +227,9 @@ function Lines(props: {
               requestId={answering.questionId}
               asked={all.some(
                 (line) =>
-                  line.agentId === answering.agent.id && line.questionId === answering.questionId,
+                  line.agentId === answering.agent.id &&
+                  line.questionId === answering.questionId &&
+                  line.uncheckedSinceMs === undefined,
               )}
               onOpenInTool={() => shown.open(answering.agent)}
               onClose={() => setAnswering(null)}
@@ -246,9 +248,11 @@ function Line(props: {
   onAnswer: (questionId: string) => void;
 }) {
   const { agent, line } = props;
+  const checkedAtMs = line.uncheckedSinceMs;
+  const current = checkedAtMs === undefined;
   // Only a question can be answered here. An approval stays in the tool. A
   // message in line while the thread waits on a question offers that question too.
-  const questionId = line.threadWaiting ? line.questionId : null;
+  const questionId = line.threadWaiting && current ? line.questionId : null;
   const { presentation } = agentChatIdentity({ agentId: agent.id, name: agent.name }, [agent]);
   const ink = useAgentInk(presentation);
   const tool = TOOL_NAMES[agent.thread.tool];
@@ -266,11 +270,28 @@ function Line(props: {
         <span role="status" className="flex min-w-0 items-center gap-2">
           <span className={`min-w-0 truncate font-semibold ${ink}`}>{agent.name}</span>
           <span className="min-w-12 shrink-[100] truncate">
-            {agentThreadLineWords(line.state, tool, line.threadWaiting)}
+            {current
+              ? agentThreadLineWords(line.state, tool, line.threadWaiting)
+              : `dohc cannot check ${tool}`}
           </span>
         </span>
-        {line.state === "working" ? <WorkingDots presentation={presentation} /> : null}
-        <Elapsed key={line.sinceMs} sinceMs={line.sinceMs} />
+        {current ? (
+          <>
+            {line.state === "working" ? <WorkingDots presentation={presentation} /> : null}
+            <Elapsed key={line.sinceMs} sinceMs={line.sinceMs} testId="agent-thread-line-elapsed" />
+          </>
+        ) : (
+          <span
+            data-testid="agent-thread-line-checked"
+            className="shrink-0 text-[12px] tabular-nums text-subtle"
+          >
+            {`Last checked ${
+              sameChatDay(checkedAtMs, Date.now())
+                ? formatClock(checkedAtMs)
+                : formatDayClock(checkedAtMs)
+            }`}
+          </span>
+        )}
       </span>
       {questionId === null ? null : (
         <SecondaryButton
@@ -291,58 +312,5 @@ function Line(props: {
         {`Open in ${tool}`}
       </SecondaryButton>
     </div>
-  );
-}
-
-const HOUR_MS = 3_600_000;
-
-// How long a state has lasted. Only this repaints as the time passes, once
-// for each change of its words: each second in the first hour, then each
-// minute. It keeps no timer while it is off screen or the window is hidden.
-function Elapsed(props: { sinceMs: number }) {
-  const { sinceMs } = props;
-  const node = useRef<HTMLSpanElement | null>(null);
-  const [nowMs, setNowMs] = useState(Date.now);
-  useEffect(() => {
-    let timer = 0;
-    let onScreen = true;
-    const schedule = () => {
-      window.clearTimeout(timer);
-      if (!onScreen || document.visibilityState === "hidden") return;
-      const lasted = Math.max(0, Date.now() - sinceMs);
-      const step = lasted < HOUR_MS ? 1_000 : 60_000;
-      // The words round to the second, so they change half a second before each step.
-      timer = window.setTimeout(resume, step - ((lasted + 500) % step));
-    };
-    const resume = () => {
-      setNowMs(Date.now());
-      schedule();
-    };
-    schedule();
-    document.addEventListener("visibilitychange", resume);
-    const observer =
-      typeof IntersectionObserver === "undefined"
-        ? null
-        : new IntersectionObserver((entries) => {
-            const seen = entries.at(-1)?.isIntersecting;
-            if (seen === undefined || seen === onScreen) return;
-            onScreen = seen;
-            resume();
-          });
-    if (node.current) observer?.observe(node.current);
-    return () => {
-      window.clearTimeout(timer);
-      document.removeEventListener("visibilitychange", resume);
-      observer?.disconnect();
-    };
-  }, [sinceMs]);
-  return (
-    <span
-      ref={node}
-      data-testid="agent-thread-line-elapsed"
-      className="shrink-0 text-[12px] tabular-nums text-subtle"
-    >
-      {formatRunDuration(Math.max(0, nowMs - sinceMs))}
-    </span>
   );
 }

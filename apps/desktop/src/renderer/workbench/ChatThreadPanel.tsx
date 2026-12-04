@@ -19,8 +19,8 @@ import {
   type ChatRunRecord,
 } from "../../ipc/bridgeContract";
 import type { MentionCandidate } from "@dohc/workspace-contracts/chat-mentions";
-import { formatClock, formatShortTime, sameChatDay } from "../time";
-import { SecondaryButton } from "../ui/controls";
+import { formatClock, formatRunDuration, formatShortTime, sameChatDay } from "../time";
+import { PRESS, SecondaryButton } from "../ui/controls";
 import { ChatAvatar, useAgentInk } from "./ChatAvatar";
 import { ChatMarkdown } from "./ChatMarkdown";
 import {
@@ -187,6 +187,59 @@ export function WorkingDots(props: { presentation: ActorPresentation }) {
   );
 }
 
+const HOUR_MS = 3_600_000;
+
+// How long a state has lasted. Only this repaints as the time passes, once
+// for each change of its words: each second in the first hour, then each
+// minute. It keeps no timer while it is off screen or the window is hidden.
+export function Elapsed(props: { sinceMs: number; testId: string }) {
+  const { sinceMs } = props;
+  const node = useRef<HTMLSpanElement | null>(null);
+  const [nowMs, setNowMs] = useState(Date.now);
+  useEffect(() => {
+    let timer = 0;
+    let onScreen = true;
+    const schedule = () => {
+      window.clearTimeout(timer);
+      if (!onScreen || document.visibilityState === "hidden") return;
+      const lasted = Math.max(0, Date.now() - sinceMs);
+      const step = lasted < HOUR_MS ? 1_000 : 60_000;
+      // The words round to the second, so they change half a second before each step.
+      timer = window.setTimeout(resume, step - ((lasted + 500) % step));
+    };
+    const resume = () => {
+      setNowMs(Date.now());
+      schedule();
+    };
+    schedule();
+    document.addEventListener("visibilitychange", resume);
+    const observer =
+      typeof IntersectionObserver === "undefined"
+        ? null
+        : new IntersectionObserver((entries) => {
+            const seen = entries.at(-1)?.isIntersecting;
+            if (seen === undefined || seen === onScreen) return;
+            onScreen = seen;
+            resume();
+          });
+    if (node.current) observer?.observe(node.current);
+    return () => {
+      window.clearTimeout(timer);
+      document.removeEventListener("visibilitychange", resume);
+      observer?.disconnect();
+    };
+  }, [sinceMs]);
+  return (
+    <span
+      ref={node}
+      data-testid={props.testId}
+      className="shrink-0 text-[12px] tabular-nums text-subtle"
+    >
+      {formatRunDuration(Math.max(0, nowMs - sinceMs))}
+    </span>
+  );
+}
+
 function StopButton(props: { testIdPrefix: string; stopping: boolean; onStop: () => void }) {
   return (
     <SecondaryButton
@@ -207,26 +260,24 @@ export interface ChatWorking {
   agentName: string;
   presentation: ActorPresentation;
   stopping: boolean;
+  startedAtMs?: number;
   // Absent when the reader can't stop the run.
   onStop?: () => void;
 }
 
-// Under the message an agent is answering: its mark, that it's working, and Stop.
-export function WorkingLine(props: { testIdPrefix: string; working: ChatWorking }) {
+function WorkingStatus(props: { testIdPrefix: string; working: ChatWorking }) {
   const { working } = props;
   return (
-    <div
-      data-testid={`${props.testIdPrefix}-working`}
-      className="mt-1 flex h-7 items-center gap-2 text-[13px] text-muted"
-    >
-      <ChatAvatar
-        presentation={working.presentation}
-        name={working.agentName}
-        kind="agent"
-        size="strip"
-      />
-      <span className="min-w-0 truncate">{`Working: ${working.agentName}`}</span>
+    <>
+      <span className="shrink-0">Working</span>
       <WorkingDots presentation={working.presentation} />
+      {working.startedAtMs === undefined ? null : (
+        <Elapsed
+          key={working.startedAtMs}
+          sinceMs={working.startedAtMs}
+          testId={`${props.testIdPrefix}-working-elapsed`}
+        />
+      )}
       {working.onStop ? (
         <StopButton
           testIdPrefix={props.testIdPrefix}
@@ -234,6 +285,30 @@ export function WorkingLine(props: { testIdPrefix: string; working: ChatWorking 
           onStop={working.onStop}
         />
       ) : null}
+    </>
+  );
+}
+
+export function WorkingLine(props: {
+  testIdPrefix: string;
+  working: ChatWorking;
+  className?: string;
+}) {
+  const { working } = props;
+  const ink = useAgentInk(working.presentation);
+  return (
+    <div
+      data-testid={`${props.testIdPrefix}-working`}
+      className={`flex min-h-7 flex-wrap items-center gap-x-2 gap-y-1 text-[13px] text-muted ${props.className ?? ""}`}
+    >
+      <ChatAvatar
+        presentation={working.presentation}
+        name={working.agentName}
+        kind="agent"
+        size="strip"
+      />
+      <span className={`min-w-0 truncate font-semibold ${ink}`}>{working.agentName}</span>
+      <WorkingStatus testIdPrefix={props.testIdPrefix} working={working} />
     </div>
   );
 }
@@ -399,16 +474,8 @@ export function WorkingRow(props: {
         <span className={`block truncate font-semibold leading-5 ${sizes.name} ${ink}`}>
           {working.agentName}
         </span>
-        <span className="flex h-7 items-center gap-2 text-[14px] text-muted">
-          Working
-          <WorkingDots presentation={working.presentation} />
-          {working.onStop ? (
-            <StopButton
-              testIdPrefix={props.testIdPrefix}
-              stopping={working.stopping}
-              onStop={working.onStop}
-            />
-          ) : null}
+        <span className="flex min-h-7 flex-wrap items-center gap-x-2 gap-y-1 text-[14px] text-muted">
+          <WorkingStatus testIdPrefix={props.testIdPrefix} working={working} />
         </span>
       </div>
     </div>
@@ -509,7 +576,7 @@ export function ChatThreadPanel(props: {
               setPanelWidth((width) => clampThreadWidth(width - 16));
             }
           }}
-          className="absolute inset-y-0 -left-0.5 z-10 w-1 cursor-col-resize transition-colors hover:bg-accent/50 active:bg-accent"
+          className={`absolute inset-y-0 -left-0.5 z-10 w-1 cursor-col-resize transition-colors hover:bg-accent/50 active:bg-accent ${PRESS}`}
         />
       )}
       <header

@@ -3920,6 +3920,11 @@ const workspaceActivity = createWorkspaceActivity(notifyRenderer, {
     const remote = workspace?.remote;
     return {
       syncPause: workspace ? syncPauseFor(workspace, localInstallationId()) : undefined,
+      ...(remote &&
+      cachedCredentials?.relayUrl &&
+      workspaceRemoteMatchesCredentials(remote, cachedCredentials)
+        ? { syncsWithServer: true }
+        : {}),
       // Legacy and different-account bindings stay local-only.
       ...(remote && !workspaceRemoteMatchesCredentials(remote, cachedCredentials)
         ? {

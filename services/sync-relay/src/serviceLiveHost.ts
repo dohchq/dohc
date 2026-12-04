@@ -3,6 +3,7 @@ import { stopWithoutSessionHost } from "./sessionHostStop";
 import {
   parseServiceActivationConfig,
   parseServiceActivationTarget,
+  publicationWait,
   ServiceActivationDriver,
   type ServiceActivationBlock,
   type ServiceActivationConfig,
@@ -13,7 +14,8 @@ import { passPlan } from "./servicePassOrder";
 import type { OwnerOutboxAdmission } from "./ownerOutboxDelivery";
 import { liveHostSignal, withDeadline, withLiveHostSignal } from "./liveHostSignal.js";
 import { untilAborted } from "./namedLiveFrameHost.js";
-import { observeRelayWrites, type LiveHostChanges } from "./relayWriteChanges.js";
+import type { LiveHostChanges } from "./relayWriteChanges.js";
+import { captureLiveHostRevision } from "./storage/readRevision.js";
 import { parseNativeLiveSyncConfig } from "./liveSyncConfig.js";
 import { LiveDocumentWork } from "./liveDocumentWork.js";
 import { createAppliedAcks } from "./appliedAcks.js";
@@ -28,6 +30,7 @@ import {
   parseLiveObjectBinding,
   type LiveObjectBinding,
 } from "@dohc/live-session-contract/live-object-binding";
+import { AsyncLocalStorage } from "node:async_hooks";
 import { randomBytes, randomUUID } from "node:crypto";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { readFileSync, realpathSync, statSync } from "node:fs";
@@ -414,6 +417,8 @@ const HELD_READ_CANCEL_GRACE_MS = 15_000;
 const held = new WeakSet<SyncRelayStorage>();
 // An earlier store's recovery handle closes after this long without a page read.
 const RECOVERY_IDLE_MS = 60_000;
+const heldNotes = (hosted: ServiceHostedReplication) =>
+  [...hosted.historyHeld.keys()].sort().join("\n");
 const OPEN_AWAITS_VISIT_MS = 10_000;
 // An engine refusal of an open with one of these codes proves it holds no
 // handle for the store. Any other failure, an overloaded or expired request
@@ -484,8 +489,7 @@ const IDLE_PASS_REQUESTS = new Set(["liveApplication.ownerState", "sync.push"]);
 // beside an open connection would never be idle.
 const CONNECTION_READS = new Set<PropertyKey>(["openLiveAppliedSync", "readNextLiveApplied"]);
 // The engine requests that cannot add to any document's owner queue: reads, a push out, and the steps a drain takes on
-// the document it holds. Every other request and client call counts as a change, so an open drains a document again
-// after any of them, as after a hosted pull.
+// the document it holds.
 const OWNER_QUEUE_QUIET_REQUESTS = new Set([
   "liveApplication.hosts",
   "liveApplication.register",
@@ -496,6 +500,11 @@ const OWNER_QUEUE_QUIET_REQUESTS = new Set([
   "sync.push",
   "sync.heldDocuments",
   "sync.heldDocument",
+]);
+const HOSTED_RECOVERY_REQUESTS = new Set([
+  "sync.pullHosted",
+  "sync.materializePendingCursor",
+  "sync.commitCursor",
 ]);
 const OWNER_QUEUE_QUIET_CALLS = new Set<PropertyKey>([
   ...CONNECTION_READS,
@@ -810,6 +819,8 @@ export async function startServiceLiveHost(options: {
     // was in flight sees it moved.
     ownerQueueChanges = 0,
     liveApplications = 0;
+  const recoveryProbe = new AsyncLocalStorage<true>();
+  let probesInFlight = 0;
   const engineWork = () => sentRequests - idleRequests + ownerQueueChanges + liveApplications;
   const appliedAcks = createAppliedAcks();
   const nextRequestId = () => {
@@ -1029,7 +1040,7 @@ export async function startServiceLiveHost(options: {
             // Subscribed before any pull reads relay state, so no write between the two goes unnoticed.
             const stop =
               changes || config.activation
-                ? observeRelayWrites(storage, (documents) => {
+                ? storage.observeLiveHostWrites((documents) => {
                     for (const attached of attachments.values()) attached.check = true;
                     changes?.notifyWrite(documents);
                     nudgePass();
@@ -1038,7 +1049,11 @@ export async function startServiceLiveHost(options: {
             signal.addEventListener("abort", stop, { once: true });
             return stop;
           }),
-          (stop) => Effect.sync(() => signal.removeEventListener("abort", stop)),
+          (stop) =>
+            Effect.sync(() => {
+              signal.removeEventListener("abort", stop);
+              stop();
+            }),
         );
         // Every connection change restarts the document's idle period. It asks for no pass: a connection that opens and
         // closes leaves a pass nothing, and what it delivers, or a reload it causes, asks for one itself.
@@ -1124,7 +1139,10 @@ export async function startServiceLiveHost(options: {
         const sendRequest: EngineClient["sendRequest"] = (request, ...rest) => {
           sentRequests++;
           if (IDLE_PASS_REQUESTS.has(request.method)) idleRequests++;
-          if (OWNER_QUEUE_QUIET_REQUESTS.has(request.method))
+          if (
+            OWNER_QUEUE_QUIET_REQUESTS.has(request.method) ||
+            (HOSTED_RECOVERY_REQUESTS.has(request.method) && recoveryProbe.getStore())
+          )
             return queued.sendRequest(request, ...rest);
           ownerQueueChanges++;
           return queued.sendRequest(request, ...rest).finally(() => {
@@ -1233,6 +1251,7 @@ export async function startServiceLiveHost(options: {
             replica: {
               pull: (joined) => pull(attached, joined, "activation"),
               publish: (joined) => paged(replica.publish(joined)),
+              historyHeld: (objectId) => replica.historyHeld.has(objectId),
             },
           };
           attachments.set(workspace.workspaceId, attached);
@@ -1307,10 +1326,15 @@ export async function startServiceLiveHost(options: {
           // the three requests of each of its pages count, for that pass, with the ones an idle pass sends.
           if (
             reason === "probe" &&
+            !attached.overlapped &&
             !result.hasMore &&
+            result.pages.length > 0 &&
             result.pages.every(
               (page) =>
                 page.committed &&
+                !page.adoptedScope &&
+                page.newlyHeld.complete &&
+                page.omitted.changedPaths === 0 &&
                 page.fetched === 0 &&
                 page.applied === 0 &&
                 page.refused === 0 &&
@@ -1362,10 +1386,17 @@ export async function startServiceLiveHost(options: {
           reason: HostedPullReason,
         ) => {
           const timed = passWorkspace(attached.hosted.connection.workspaceId),
-            startedAt = now();
+            startedAt = now(),
+            creditsBefore = probeCredits;
           try {
-            return await pullOnce(attached, joined, reason);
+            if (reason !== "probe") return await pullOnce(attached, joined, reason);
+            probesInFlight++;
+            return await recoveryProbe.run(true, () => pullOnce(attached, joined, reason));
           } finally {
+            if (reason === "probe") {
+              if (probeCredits === creditsBefore) ownerQueueChanges++;
+              probesInFlight--;
+            }
             if (timed) {
               const pulls = (timed.pulls ??= {});
               pulls[reason] = (pulls[reason] ?? 0) + 1;
@@ -1984,9 +2015,7 @@ export async function startServiceLiveHost(options: {
             if (goneSince(attached, row.objectId, required)) return gone(key, row, joined);
           }
           const publish = async (operation: AbortSignal) =>
-            (await attached.replica.publish(operation)).hasMore
-              ? "Hosted publication has more pages."
-              : undefined;
+            publicationWait(attached.replica, row.objectId, operation);
           if (lost) {
             recovering.delete(key);
             const document = activation!.departing(row.target, joined, row.objectId);
@@ -2118,11 +2147,12 @@ export async function startServiceLiveHost(options: {
               if (settled?.kind === "pending") return settled.reason;
               if (settled?.kind === "settled") {
                 if (!settled.settlement.materialized) return "Settlement has not reached the file.";
-                if (
-                  (await attachments.get(row.target.workspaceId)!.replica.publish(operation))
-                    .hasMore
-                )
-                  return "Hosted publication has more pages.";
+                const waiting = await publicationWait(
+                  attachments.get(row.target.workspaceId)!.replica,
+                  row.objectId,
+                  operation,
+                );
+                if (waiting) return waiting;
               }
             }
             return requestUnload(row, operation);
@@ -2187,11 +2217,12 @@ export async function startServiceLiveHost(options: {
                   if (!settled.materialized) return "Settlement has not reached the file.";
                 }
                 // Publish settled output now: passes skip a dormant document, so they may not push its workspace again.
-                if (
-                  (await attachments.get(row.target.workspaceId)!.replica.publish(operation))
-                    .hasMore
-                )
-                  return "Hosted publication has more pages.";
+                const waiting = await publicationWait(
+                  attachments.get(row.target.workspaceId)!.replica,
+                  row.objectId,
+                  operation,
+                );
+                if (waiting) return waiting;
                 if (!quiet()) return undefined;
               }
               try {
@@ -2858,6 +2889,7 @@ export async function startServiceLiveHost(options: {
                 // A document or workspace it added waits for the next pass.
                 nudgePass();
                 armIdle();
+                checkProgress();
               }
             }),
           );
@@ -2928,16 +2960,12 @@ export async function startServiceLiveHost(options: {
             found,
             [...retained.keys()],
             [...movedRetiring.keys()],
+            [...diverged.keys()],
             confirmations,
           ]);
         };
         let progress: string | undefined;
-        const checkProgress = () => {
-          if (!activation) return;
-          const next = lifecycleProgress();
-          if (next === progress) return;
-          progress = next;
-          wakePass();
+        const reportProgress = () => {
           for (const listener of [...progressListeners]) {
             try {
               listener();
@@ -2945,6 +2973,14 @@ export async function startServiceLiveHost(options: {
               /* A listener must not stop the host. */
             }
           }
+        };
+        const checkProgress = () => {
+          if (!activation) return;
+          const next = lifecycleProgress();
+          if (next === progress) return;
+          progress = next;
+          wakePass();
+          reportProgress();
         };
         if (config.activation) {
           // A configured replica checks its origin before passes activate. One that could not retries on each pass.
@@ -2974,7 +3010,7 @@ export async function startServiceLiveHost(options: {
               leftToDrain.add(key);
               return true;
             },
-            changes: () => ownerQueueChanges,
+            changes: () => (probesInFlight ? undefined : ownerQueueChanges),
             lifetime: signal,
             wake: wakePass,
           });
@@ -3232,8 +3268,10 @@ export async function startServiceLiveHost(options: {
                 } finally {
                   timed.ms = Math.round(now() - startedAt);
                   endOpensAwaitingVisit(targetKey(target));
-                  if (activation!.blocked(target) !== blocked)
+                  if (activation!.blocked(target) !== blocked) {
                     changes?.notifyHost([target.workspaceId]);
+                    reportProgress();
+                  }
                 }
               };
               let turnVisitFailed = false;
@@ -3263,21 +3301,23 @@ export async function startServiceLiveHost(options: {
                   if (attached.hosted.pushedAll && attached.pushedAt === work) return;
                   const timed = passWorkspace(workspaceId),
                     startedAt = now(),
-                    before = attached.hosted.historyHeld;
+                    before = heldNotes(attached.hosted);
                   try {
                     await attached.hosted.push(passSignal);
                     attached.pushedAt = work;
                   } finally {
                     if (timed) timed.pushMs = Math.round(now() - startedAt);
                   }
+                  if (heldNotes(attached.hosted) !== before) changes?.notifyHost([workspaceId]);
                   const held = attached.hosted.historyHeld;
-                  if (held?.objectId !== before?.objectId) changes?.notifyHost([workspaceId]);
-                  if (!held || now() - (attached.heldShownAt ?? -Infinity) < 60_000) return;
+                  if (held.size === 0 || now() - (attached.heldShownAt ?? -Infinity) < 60_000)
+                    return;
                   attached.heldShownAt = now();
                   try {
-                    console.error(
-                      `History is behind. workspace ${workspaceId} object ${held.objectId} is over the ${held.limitBytes}-byte read limit`,
-                    );
+                    for (const { objectId, limitBytes } of held.values())
+                      console.error(
+                        `History is behind. workspace ${workspaceId} object ${objectId} is over the ${limitBytes}-byte read limit`,
+                      );
                   } catch {
                     /* Reporting must not stop activation. */
                   }
@@ -3409,12 +3449,14 @@ export async function startServiceLiveHost(options: {
           };
           let rest = config.activation.pollIntervalMs,
             doubled = rest,
-            idlePasses = 0;
-          const judge = (clean: boolean) => {
+            idlePasses = 0,
+            unchangedPasses = 0;
+          const judge = (clean: boolean, unchanged: () => boolean) => {
             const bounds = config.activation!,
               idle = clean && !stirred && settled();
             stirred = false;
             idlePasses = idle ? idlePasses + 1 : 0;
+            unchangedPasses = idle && unchanged() ? unchangedPasses + 1 : 0;
             const awake = activation!.targets.filter(
               (target) => !activation!.dormant(target),
             ).length;
@@ -3429,7 +3471,16 @@ export async function startServiceLiveHost(options: {
             );
             let probe = Infinity;
             for (const attached of attachments.values()) probe = Math.min(probe, attached.probeAt);
-            rest = Math.max(bounds.pollIntervalMs, Math.min(doubled, probe - now()));
+            const work = engineWork();
+            const canPark =
+              unchangedPasses >= rotation &&
+              [...attachments].every(
+                ([id, attached]) => attached.pushedAt === work && activation!.workspaceReady(id),
+              );
+            rest = Math.max(
+              bounds.pollIntervalMs,
+              Math.min(canPark ? Infinity : doubled, probe - now()),
+            );
             return idle;
           };
           const pauseTimer =
@@ -3455,7 +3506,7 @@ export async function startServiceLiveHost(options: {
               cancel();
               resume(Effect.void);
             };
-            cancel = pauseTimer(lasts, end);
+            if (Number.isFinite(lasts)) cancel = pauseTimer(lasts, end);
             // A nudge leaves a pause of one poll interval or less as it is.
             hurry = () => {
               if (lasts <= poll) return;
@@ -3487,7 +3538,8 @@ export async function startServiceLiveHost(options: {
                     exclusive(async () => {
                       const numbered = requestId,
                         sent = sentRequests,
-                        counted = idleRequests + probeCredits;
+                        counted = idleRequests + probeCredits,
+                        unchanged = captureLiveHostRevision(storage);
                       const failed = await asRelayWrite("pass", pass);
                       const due = nextIdleDue(),
                         sweeping = due !== undefined && due <= idleClock.nowMs();
@@ -3500,6 +3552,7 @@ export async function startServiceLiveHost(options: {
                           !sweeping &&
                           requestId - numbered === idled &&
                           sentRequests - sent === idled,
+                        unchanged,
                       );
                     }),
                   ),
@@ -3654,8 +3707,7 @@ export async function startServiceLiveHost(options: {
           },
           /** Since when the hosted document's History save is held over the read budget, with that budget. */
           historyHeld(document: { workspaceId: string; objectId: string }) {
-            const held = attachments.get(document.workspaceId)?.hosted.historyHeld;
-            return held?.objectId === document.objectId ? held : undefined;
+            return attachments.get(document.workspaceId)?.hosted.historyHeld.get(document.objectId);
           },
           /** Why the hosted document's activation keeps failing, once its owner sees it. Passes keep trying it. */
           failing(document: { workspaceId: string; objectId: string }) {
@@ -3823,7 +3875,7 @@ export async function startServiceLiveHost(options: {
               const hosted = attached?.hosted;
               return (
                 hosted !== undefined &&
-                (!hosted.historyKnown || hosted.historyHeld?.objectId === document.objectId)
+                (!hosted.historyKnown || hosted.historyHeld.has(document.objectId))
               );
             };
             if (
@@ -3834,7 +3886,7 @@ export async function startServiceLiveHost(options: {
               (driver.workspaceReady(document.workspaceId) ||
                 driver.workspaceWaiting(document.workspaceId))
             ) {
-              const before = attached.hosted.historyHeld;
+              const before = heldNotes(attached.hosted);
               await exclusive(
                 () =>
                   withLiveHostSignal(signal, callerSignal, (joined) =>
@@ -3842,7 +3894,7 @@ export async function startServiceLiveHost(options: {
                   ),
                 callerSignal,
               ).catch(() => callerSignal?.throwIfAborted());
-              if (attached.hosted.historyHeld?.objectId !== before?.objectId)
+              if (heldNotes(attached.hosted) !== before)
                 changes?.notifyHost([document.workspaceId]);
             }
             if (historyWaits()) return "waiting";

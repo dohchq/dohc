@@ -159,6 +159,7 @@ export function SitePreviewPage(props: {
   // Changes each time the person presses this page's tab, which puts focus in the app.
   focusRequest?: number;
   onTitle?: (title: string) => void;
+  title?: string | undefined;
   onCollectionsChange?: () => void;
   onRunsAppView?: (runsAppView: boolean) => void;
   // The workspace's server connection, for Review app's Share links.
@@ -305,7 +306,13 @@ export function SitePreviewPage(props: {
   // tab start (or share) someone else's site under its own name. The exact
   // root match this checks is the same one prepareShare already requires
   // before sharing.
-  const site = load.status === "ready" && load.site.root === props.siteRoot ? load.site : null;
+  const loaded = load.status === "ready" && load.site.root === props.siteRoot ? load.site : null;
+  const liveTitle = props.title;
+  const site = useMemo(
+    () =>
+      loaded && liveTitle && liveTitle !== loaded.title ? { ...loaded, title: liveTitle } : loaded,
+    [loaded, liveTitle],
+  );
   const declaresApp =
     props.siteRoot !== "" &&
     props.siteRoot !== "." &&

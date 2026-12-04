@@ -12,7 +12,7 @@ import { ENGINE_YDOC_UPDATE_MAX_BYTES } from "../../ipc/channels";
 
 // Applied to the mirror doc for every update that originated in the engine
 // (initial state, forwarded remote deltas). The local-edit observer ignores it.
-const ENGINE_SOURCED_ORIGIN: unique symbol = Symbol("dohc.engineSourcedUpdate");
+export const ENGINE_SOURCED_ORIGIN: unique symbol = Symbol("dohc.engineSourcedUpdate");
 
 /**
  * The file head an update's state was read with. `committed` marks the head
@@ -227,6 +227,18 @@ const SCENE_UPDATE_FLUSH_DELAY_MS = 32;
 // Local IPC normally answers in one turn. A quarter-second retry avoids a hot
 // loop during an outage while recovering a brief renderer/main handoff quickly.
 const LOCAL_UPDATE_RETRY_MS = 250;
+export const DELIVERY_STALL_ATTEMPTS = 120;
+
+export class EngineYDocDeliveryStalledError extends Error {
+  constructor(cause: unknown) {
+    super(
+      `dohc could not save this edit after ${DELIVERY_STALL_ATTEMPTS} tries over ${(DELIVERY_STALL_ATTEMPTS * LOCAL_UPDATE_RETRY_MS) / 1000} seconds. Copy the set-aside edit below.`,
+      { cause },
+    );
+    this.name = "EngineYDocDeliveryStalledError";
+  }
+}
+
 const timeoutBatchScheduler: EngineYDocBatchScheduler = {
   schedule(callback, delayMs) {
     return globalThis.setTimeout(callback, delayMs);
@@ -491,7 +503,7 @@ export async function bindEngineYDoc(
       refuseLocalUpdates(new EngineYDocUpdateTooLargeError(batch.update.byteLength));
       return;
     }
-    for (;;) {
+    for (let attempt = 1; ; attempt += 1) {
       if (localUpdatesRefused) return;
       if (replacementInProgress || batchGeneration !== lineageGeneration) return;
       try {
@@ -517,6 +529,10 @@ export async function bindEngineYDoc(
         // An abandoned batch must not sleep first: a replacement is waiting
         // for this chain to drain before it preserves and acknowledges.
         if (replacementInProgress || batchGeneration !== lineageGeneration) {
+          return;
+        }
+        if (attempt >= DELIVERY_STALL_ATTEMPTS) {
+          refuseLocalUpdates(new EngineYDocDeliveryStalledError(error));
           return;
         }
         // Yjs increments a client's clock across updates. A later delta can

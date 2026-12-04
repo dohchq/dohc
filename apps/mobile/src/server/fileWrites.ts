@@ -40,8 +40,7 @@ export function newFileRequestId(): string {
   return `req-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 12)}`;
 }
 
-export const fileWriteRefusalText = (refusal: FileWriteRefusal, fallback: string): string =>
-  REFUSAL_TEXT[refusal]?.() ?? fallback;
+export const fileWriteRefusalText = (refusal: FileWriteRefusal): string => REFUSAL_TEXT[refusal]();
 
 export function isLifecycleManagedPath(path: string): boolean {
   if (!path || path.startsWith("/") || path.endsWith("/")) return false;

@@ -547,6 +547,39 @@ describe("FileInspector Excalidraw view", () => {
     expect(bridge.applyEngineYDocUpdate).toHaveBeenCalledTimes(sent);
   });
 
+  it("says Could not save on a drawing whose edit was refused, and Reopen opens a fresh session", async () => {
+    const scene = new Y.Doc();
+    declareSceneRoots(scene);
+    const bridge = bridgeFor(drawing("engine"), scene);
+    bridge.applyEngineYDocUpdate.mockResolvedValue({
+      accepted: false,
+      reason: "session-unavailable",
+    } as never);
+    vi.stubGlobal("dohcDesktop", bridge);
+    render(<FileInspector workspaceId="ws-1" path="drawing.excalidraw" />);
+    await screen.findByTestId("mock-excalidraw-canvas");
+    const boundDoc = (canvas.props as unknown as ExcalidrawCanvasProps).sceneDoc!;
+    act(() =>
+      insertElementRevision(boundDoc, {
+        id: "shape",
+        type: "rectangle",
+        version: 1,
+        versionNonce: 1,
+        isDeleted: false,
+        index: "a0",
+      }),
+    );
+
+    await waitFor(() =>
+      expect(screen.getByTestId("drawing-save-state").dataset.state).toBe("error"),
+    );
+    expect(screen.getByTestId("drawing-save-state").textContent).toContain("Could not save");
+    const reopen = screen.getByTestId("drawing-save-state-action");
+    expect(reopen.textContent).toBe("Reopen");
+    fireEvent.click(reopen);
+    await waitFor(() => expect(bridge.openEngineYDocSession).toHaveBeenCalledTimes(2));
+  });
+
   it("offers Try again on the frozen drawing when storage refuses its earlier edits", async () => {
     const scene = new Y.Doc();
     declareSceneRoots(scene);

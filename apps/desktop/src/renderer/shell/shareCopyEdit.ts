@@ -43,7 +43,7 @@ export function addedShareNotice(
     message: mounted.alreadyAdded
       ? `The share ${mounted.name} is already in shared-with-me.`
       : edit
-        ? `Added ${mounted.name} to shared-with-me as a read-only copy.`
+        ? `Added ${mounted.name} to shared-with-me. Open it to edit.`
         : `Added ${mounted.name} to shared-with-me. Its files are read-only and stay up to date.`,
     ...(edit ? { action: { label: OPEN_TO_EDIT, run: openToEdit } } : {}),
   };

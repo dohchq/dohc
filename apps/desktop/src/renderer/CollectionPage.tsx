@@ -3,9 +3,11 @@ import { collectionVersionError } from "@dohc/workspace-contracts/collection";
 import {
   useCallback,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
+  useSyncExternalStore,
   type DragEvent,
   type ReactNode,
 } from "react";
@@ -36,6 +38,7 @@ import {
   type TableAbandonedDraft,
   type TableNewRecord,
 } from "@dohc/collection-views";
+import { CellStatusNote } from "@dohc/collection-views/record";
 import type {
   CollectionQueryParams,
   CollectionQueryResult,
@@ -53,6 +56,7 @@ import { useWorkspaceQuery } from "./workspace/useWorkspaceQuery";
 import { useWorkspaceSession } from "./workspace/workspaceSession";
 import { SecondaryButton } from "./ui/controls";
 import { PendingState } from "./ui/PendingState";
+import { QueryBody } from "./ui/QueryBody";
 import { TextNotSavedError } from "./shell/copyDetails";
 import {
   CollectionCustomizeDialog,
@@ -67,8 +71,11 @@ import { FieldsDialog } from "./collections/FieldsDialog";
 import { ViewsDialog } from "./collections/ViewsDialog";
 import { collectionChangeShell } from "./collectionChangeShells";
 import {
+  collectionFieldWriteLandings,
   collectionWritesPaused,
+  createCollectionCellStatuses,
   currentCollectionWriteLineage,
+  EDITS_PAUSED_MESSAGE,
   enqueueCollectionFieldWrite,
   retainUnsavedCollectionRecord,
   retainUnsavedFieldText,
@@ -359,21 +366,31 @@ export function CollectionPage({
   }, []);
   const completedEdits = useRef(new Map<string, number>());
   const indexedEdits = useRef(new WeakMap<CollectionRecord, ReadonlyMap<string, number>>());
+  const readFrom = useRef(new WeakMap<CollectionRecord, number>());
   const executor = useCallback(
     async (params: CollectionQueryParams) => {
       // Only index commits confirmed before this query belong to its acknowledgement.
       const acknowledged = new Map(completedEdits.current);
+      const landings = collectionFieldWriteLandings();
       const result = await bridge().queryCollectionRecords({ workspaceId, ...params });
       return {
         ...result,
         records: result.records.map((record) => {
           const indexed = { ...record };
           indexedEdits.current.set(indexed, acknowledged);
+          readFrom.current.set(indexed, landings);
           return indexed;
         }),
       };
     },
     [workspaceId],
+  );
+  const cells = useMemo(
+    () =>
+      createCollectionCellStatuses(workspaceId, collectionPath, (record) =>
+        readFrom.current.get(record),
+      ),
+    [workspaceId, collectionPath],
   );
   const acknowledgedWriteId = useCallback(
     (record: CollectionRecord, field: string) =>
@@ -497,9 +514,8 @@ export function CollectionPage({
     showAutomations();
     onAutomationFocused();
   }, [automationFocus?.seq]);
-  const neverLoaded =
-    (state.status === "loading" || state.status === "idle") && state.collection === null;
-  const panelReady = details !== null && !neverLoaded;
+  const unread = state.collection === null;
+  const panelReady = details !== null && !unread;
   const lastRecordFocusSeq = useRef(0);
   useEffect(() => {
     if (!panelReady || !recordFocus || recordFocus.seq === lastRecordFocusSeq.current) return;
@@ -944,6 +960,11 @@ export function CollectionPage({
   if (heldRecord ?? found?.record) lastRecord.current = heldRecord ?? found?.record ?? null;
   else if (lastRecord.current?.id !== openRecordId || found !== null) lastRecord.current = null;
   const shownRecord = lastRecord.current;
+  useLayoutEffect(
+    () => cells.read(shownRecord ? [...state.records, shownRecord] : state.records),
+    [cells, state.records, shownRecord],
+  );
+  useSyncExternalStore(cells.subscribe, cells.version);
   const relationNavRef = useRef({ collectionPath, shownRecord, backTrail, onOpenRelatedRecord });
   relationNavRef.current = { collectionPath, shownRecord, backTrail, onOpenRelatedRecord };
   const openRelation = useCallback(
@@ -1066,10 +1087,10 @@ export function CollectionPage({
     // Each refresh of the view's records reads the record again, so a record outside them shows its changes.
   }, [openRecordId, held, state.status, state.records, state.groups, executor, collectionPath]);
   /** Reads the Collection's records again because a person asked, which looks again for a record an earlier search did not find. */
-  const readAgain = () => {
+  const readAgain = useCallback(() => {
     setSought(null);
     void refreshStore();
-  };
+  }, [refreshStore]);
   const recordDrafts = [
     ...new Map(
       [...state.records, ...(state.groups?.flatMap((group) => group.records) ?? [])]
@@ -1428,7 +1449,7 @@ export function CollectionPage({
   // Only the first load shows a placeholder. A refresh keeps the current
   // data on screen: unmounting the views would close open cell editors and
   // flicker every view on every activity event.
-  if (details === null || neverLoaded) {
+  if (details === null) {
     return <PendingState layout="panel" label="Loading Collection…" />;
   }
 
@@ -1488,6 +1509,7 @@ export function CollectionPage({
     ) : null;
 
   const kind = activeView?.kind ?? "table";
+  const heldNote = kind === "table" ? undefined : cells.held();
   const boardReady = kind === "board" && activeView?.groupBy && state.groups !== null;
   // A calendar uses its date field, or the first one when that is gone, no longer a date, or was never named, so adding a date field shows it.
   const dateFields = schema.fields.filter((field) => field.type === "date");
@@ -1504,6 +1526,27 @@ export function CollectionPage({
     ),
   ).size;
   const more = state.nextCursor !== null;
+  const count = `${loaded}${more ? "+" : ""} ${loaded === 1 && !more ? "record" : "records"}`;
+  const unreadBody = unread ? (
+    <QueryBody
+      query={{
+        value: undefined,
+        pending: state.status !== "error",
+        error: state.status === "error" ? state.error : null,
+        retry: readAgain,
+      }}
+      isEmpty={() => true}
+      empty={null}
+      retryTestId="collection-records-retry"
+      retryWords={`dohc could not read this Collection's records. ${state.error ?? ""}`}
+      pending={{
+        label: "Loading records…",
+        stalled: "dohc is still waiting for this Collection's records.",
+      }}
+    >
+      {() => null}
+    </QueryBody>
+  ) : undefined;
   // Someone who cannot change the Collection switches views and saves none.
   const frameViews: CollectionFrameViews | undefined = readOnly
     ? undefined
@@ -1533,7 +1576,7 @@ export function CollectionPage({
       ? {
           items: activeSorts.map((clause) => ({
             id: `sort:${clause.field}`,
-            label: `Sort: ${clause.field} (${clause.direction})`,
+            label: `Sorted by ${clause.field}, ${clause.direction === "desc" ? "descending" : "ascending"}`,
             onRemove: () =>
               void store.setQuery({
                 sort: activeSorts.filter((entry) => entry.field !== clause.field),
@@ -1546,7 +1589,7 @@ export function CollectionPage({
   // The open record, in the panel: its name as the table calls it, a row for each field of the Collection with
   // the table's own editors, and its page body. The ⚡ panel has the place while it is open.
   const recordPanelNode = (() => {
-    if (openRecordId === null || automationsOpen) return null;
+    if (openRecordId === null || automationsOpen || !panelReady) return null;
     const record = shownRecord;
     // The name opens for typing where it is a text field's value, which the page writes as the table's cell does:
     // the field that names the record, or with no name yet, the Collection's title or name field, so a new
@@ -1565,7 +1608,12 @@ export function CollectionPage({
       candidate && (typeof stored === "string" || stored === null || stored === undefined)
         ? candidate
         : undefined;
-    const storedText = typeof stored === "string" ? stored : "";
+    const status = nameField && record ? cells.get(record.id, nameField.name) : undefined;
+    const shown =
+      !status || status.state === "held" || (status.state === "refused" && status.stored === true)
+        ? stored
+        : status.value;
+    const shownText = typeof shown === "string" ? shown : "";
     const archiveInboxRecord = (target: CollectionRecord) => {
       if (inboxArchiving) return;
       setInboxArchiving(true);
@@ -1705,9 +1753,14 @@ export function CollectionPage({
         onBack={goBack}
         backLabel={backTarget ? `Back to ${backTarget.label}` : undefined}
         name={record === null ? "" : recordLabel(record)}
-        nameText={nameField ? storedText : undefined}
+        nameText={nameField ? shownText : undefined}
         nameField={nameField?.name}
         nameLabel={nameField?.name}
+        nameNote={
+          nameField ? (
+            <CellStatusNote statuses={cells} recordId={openRecordId} field={nameField.name} />
+          ) : undefined
+        }
         canRename={nameField !== undefined && onCellChange !== undefined && !readOnly}
         startRenaming={justMade === openRecordId}
         onNameChange={
@@ -1726,7 +1779,7 @@ export function CollectionPage({
         onNameAbandoned={
           nameField && record
             ? (text) => {
-                if (text !== storedText) saveLeftText(record, nameField.name, text, text || null);
+                if (text !== shownText) saveLeftText(record, nameField.name, text, text || null);
               }
             : undefined
         }
@@ -1770,6 +1823,7 @@ export function CollectionPage({
                 saveLeftText(record, draft.field, draft.text, draft.value)
               }
               editingDisabled={readOnly || writesPaused}
+              cellStatuses={cells}
               acknowledgedWriteId={acknowledgedWriteId}
               subscribeToDiscardedWrites={subscribeToDiscardedWrites}
               onCreateOption={readOnly ? undefined : createOption}
@@ -1796,9 +1850,9 @@ export function CollectionPage({
       name={name}
       // An editor, a picker and a menu each take their own Escape. The next one closes the open record.
       onKeyDown={recordPanel.onPageKeyDown}
-      count={`${loaded}${more ? "+" : ""} ${loaded === 1 && !more ? "record" : "records"}`}
+      count={unread ? undefined : count}
       status={
-        state.status === "error" ? (
+        state.status === "error" && !unread ? (
           <>
             <span className="truncate text-[12px] text-danger">
               dohc could not read this Collection's records. {state.error}
@@ -1809,7 +1863,7 @@ export function CollectionPage({
           </>
         ) : writesPaused ? (
           <span data-testid="collection-writes-paused" className="truncate text-[12px] text-muted">
-            Editing is paused while dohc changes files in this workspace.
+            {EDITS_PAUSED_MESSAGE}
           </span>
         ) : writeError || writeStatus.waiting ? (
           <>
@@ -1829,6 +1883,13 @@ export function CollectionPage({
                 {writeError}
               </span>
             ) : null}
+          </>
+        ) : heldNote?.state === "held" ? (
+          <>
+            <span className="truncate text-[12px] text-muted">{heldNote.reason}</span>
+            <SecondaryButton size="compact" onClick={heldNote.dismiss}>
+              Dismiss
+            </SecondaryButton>
           </>
         ) : null
       }
@@ -1861,7 +1922,7 @@ export function CollectionPage({
         count: automationCount(automations.file),
         onToggle: toggleAutomations,
       }}
-      newRecord={readOnly ? undefined : { onClick: newRecord, disabled: writesPaused }}
+      newRecord={readOnly || unread ? undefined : { onClick: newRecord, disabled: writesPaused }}
       menuLabel="Collection actions"
       menu={[
         {
@@ -1988,7 +2049,9 @@ export function CollectionPage({
             : undefined
         }
       >
-        {boardReady ? (
+        {unread && kind !== "table" ? (
+          <div className="p-2">{unreadBody}</div>
+        ) : boardReady ? (
           <BoardView
             schema={schema}
             groups={state.groups ?? []}
@@ -2029,6 +2092,8 @@ export function CollectionPage({
             onCellChange={readOnly ? undefined : enqueueCellChange}
             onDraftAbandoned={saveLeftCell}
             editingDisabled={readOnly || writesPaused}
+            cellStatuses={cells}
+            emptyText={unreadBody}
             acknowledgedWriteId={acknowledgedWriteId}
             subscribeToDiscardedWrites={subscribeToDiscardedWrites}
             onCreateOption={readOnly ? undefined : createOption}
@@ -2044,7 +2109,7 @@ export function CollectionPage({
             fieldMarks={tableFieldMarks}
             renderButton={readOnly ? undefined : renderButton}
             onNearEnd={loadNextPage}
-            newRecord={readOnly ? undefined : tableNewRecord}
+            newRecord={readOnly || unread ? undefined : tableNewRecord}
             onAddField={readOnly ? undefined : () => setFieldsOpen(true)}
           />
         )}

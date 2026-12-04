@@ -949,6 +949,53 @@ describe("EditorTabs pointer drag", () => {
     expect(first.style.transform).toBe("");
   });
 
+  it("cancels a drag on Escape: nothing moves, the neighbours slide home and the release does nothing", () => {
+    const { onMove, onPress } = renderGroup();
+    const first = screen.getByTestId("tab-a.md");
+    const second = screen.getByTestId("tab-b.md");
+    const third = screen.getByTestId("tab-c.md");
+    const outside = vi.fn();
+    window.addEventListener("keydown", outside);
+    try {
+      dragTab(first, 4, 260);
+      expect(second.style.transform).toBe("translateX(-100px)");
+      const escape = new KeyboardEvent("keydown", {
+        key: "Escape",
+        bubbles: true,
+        cancelable: true,
+      });
+      first.dispatchEvent(escape);
+      expect(escape.defaultPrevented).toBe(true);
+      expect(outside).not.toHaveBeenCalled();
+      expect(first.dataset.dragging).toBeUndefined();
+      expect(first.style.transition).toBe("none");
+      expect(first.animate).toHaveBeenCalledWith(
+        [{ transform: "translateX(250px)" }, { transform: "none" }],
+        expect.objectContaining({ duration: 160 }),
+      );
+      expect([second, third].map((tab) => [tab.style.transform, tab.style.transition])).toEqual([
+        ["", ""],
+        ["", ""],
+      ]);
+      fireEvent.pointerUp(first, { pointerId: 4, clientX: 260, clientY: 10 });
+      expect(onMove).not.toHaveBeenCalled();
+      expect(onPress).not.toHaveBeenCalled();
+
+      fireEvent.pointerDown(first, { button: 0, pointerId: 5, clientX: 10, clientY: 10 });
+      const early = new KeyboardEvent("keydown", {
+        key: "Escape",
+        bubbles: true,
+        cancelable: true,
+      });
+      first.dispatchEvent(early);
+      expect(early.defaultPrevented).toBe(false);
+      expect(outside).toHaveBeenCalledOnce();
+      fireEvent.pointerUp(first, { pointerId: 5, clientX: 10, clientY: 10 });
+    } finally {
+      window.removeEventListener("keydown", outside);
+    }
+  });
+
   it("commits the last position when the pointer is cancelled", () => {
     const { onMove } = renderGroup();
     const first = screen.getByTestId("tab-a.md");

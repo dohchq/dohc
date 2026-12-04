@@ -768,8 +768,9 @@ export function openTabInBackground(
   state: WorkbenchState,
   path: string,
   targetGroupId: string = state.activeEditorGroup,
+  index?: number,
 ): WorkbenchState {
-  const next = openTab(state, path, targetGroupId);
+  const next = openTab(state, path, targetGroupId, index);
   if (next === state) return state;
   return {
     ...next,
@@ -789,6 +790,7 @@ export function openTab(
   state: WorkbenchState,
   path: string,
   targetGroupId: string = state.activeEditorGroup,
+  index?: number,
 ): WorkbenchState {
   const parsed = parseTab(path);
   const singletonPath = singletonTabIdentity(parsed);
@@ -822,10 +824,67 @@ export function openTab(
   }
   next = replaceGroup(next, target, (group) => ({
     ...group,
-    tabs: [...group.tabs, { path: openedPath }],
+    tabs: group.tabs.toSpliced(index ?? group.tabs.length, 0, { path: openedPath }),
     activeTab: openedPath,
   }));
   return next.activeEditorGroup === target ? next : { ...next, activeEditorGroup: target };
+}
+
+export interface ClosedTabs {
+  groups: string[];
+  tabs: { groupId: string; path: string; index: number; shown: boolean }[];
+}
+
+const NOT_REOPENED: ReadonlySet<ParsedTab["kind"]> = new Set(["newPage", "removed", "momentDiff"]);
+
+export function recordClosedTabs(
+  state: WorkbenchState,
+  requested: ReadonlyMap<WorkbenchTab, string>,
+  written: ReadonlyMap<WorkbenchTab, string>,
+): ClosedTabs | null {
+  const tabs = state.editorGroups.flatMap((group) =>
+    group.tabs.flatMap((tab, index) => {
+      const path = written.get(tab) ?? tab.path;
+      if (requested.get(tab) !== group.id || NOT_REOPENED.has(parseTab(path).kind)) return [];
+      const shown = group.id === state.activeEditorGroup && tab.path === group.activeTab;
+      return [{ groupId: group.id, path, index, shown }];
+    }),
+  );
+  if (tabs.length === 1) tabs[0].shown = true;
+  return tabs.length === 0 ? null : { groups: state.editorGroups.map((group) => group.id), tabs };
+}
+
+export function reopenClosedTabs(state: WorkbenchState, closed: ClosedTabs) {
+  const fallback = state.activeEditorGroup;
+  const fallbackAt = closed.groups.indexOf(fallback);
+  let next = state;
+  let front = 0;
+  let shown: { groupId: string; path: string } | null = null;
+  for (const tab of closed.tabs) {
+    const kept = state.editorGroups.some((group) => group.id === tab.groupId);
+    const left = !kept && closed.groups.indexOf(tab.groupId) < fallbackAt;
+    const at = kept ? tab.index + (tab.groupId === fallback ? front : 0) : left ? front : undefined;
+    const target = kept ? tab.groupId : fallback;
+    const opened = openTabInBackground(next, tab.path, target, at);
+    const tabs = allTabs(opened);
+    const lost = allTabs(next).some((open) => !tabs.includes(open));
+    if (lost || !tabs.some((open) => open.path === tab.path)) return null;
+    if (left && tabs.length > allTabs(next).length) front += 1;
+    if (tab.shown)
+      shown = { groupId: openTab(next, tab.path, target, at).activeEditorGroup, path: tab.path };
+    next = opened;
+  }
+  return { state: next, shown };
+}
+
+export function remapClosedTabs(stack: ClosedTabs[], project: (path: string) => string | null) {
+  return stack.flatMap((closed) => {
+    const tabs = closed.tabs.flatMap((tab) => {
+      const path = projectTab(tab.path, project);
+      return path === null ? [] : [{ ...tab, path }];
+    });
+    return tabs.length === 0 ? [] : [{ ...closed, tabs }];
+  });
 }
 
 // History opens one diff tab per group and points it at each change the
@@ -1383,24 +1442,25 @@ export function togglePinned(state: WorkbenchState, path: string): WorkbenchStat
 // path behind tab://collection/, so the tab projects the DECODED folder and
 // re-encodes the result — projecting the tab path itself matches no rename,
 // and the tab would keep naming the folder the move vacated.
+function projectTab(path: string, project: (path: string) => string | null): string | null {
+  const tab = parseTab(path);
+  const collectionPath = tab.kind === "collection" ? tab.collectionPath : null;
+  if (collectionPath === null) return project(path);
+  const next = project(collectionPath);
+  if (next === null) return null;
+  return next === collectionPath ? path : collectionTabPath(next);
+}
+
 export function remapWorkbenchPaths(
   state: WorkbenchState,
   project: (path: string) => string | null,
 ): WorkbenchState {
-  const projectTab = (path: string): string | null => {
-    const tab = parseTab(path);
-    const collectionPath = tab.kind === "collection" ? tab.collectionPath : null;
-    if (collectionPath === null) return project(path);
-    const next = project(collectionPath);
-    if (next === null) return null;
-    return next === collectionPath ? path : collectionTabPath(next);
-  };
   const projected = new Map<string, string | null>();
   const editorGroups = state.editorGroups.map((group) => {
     const seen = new Set<string>();
     const tabs: WorkbenchTab[] = [];
     for (const tab of group.tabs) {
-      const next = projectTab(tab.path);
+      const next = projectTab(tab.path, project);
       projected.set(tab.path, next);
       if (next === null || seen.has(next)) continue;
       seen.add(next);
@@ -1432,7 +1492,7 @@ export function remapWorkbenchPaths(
   // An open record follows its tab to the tab's new path, and goes with a tab the move closed.
   const openRecords: Record<string, string> = {};
   for (const [path, record] of Object.entries(state.openRecords)) {
-    const next = projectTab(path);
+    const next = projectTab(path, project);
     if (next !== null && !Object.hasOwn(openRecords, next)) openRecords[next] = record;
   }
   return dropClosedTabRecords({

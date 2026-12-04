@@ -783,6 +783,20 @@ export function failLapsedLiveNoteStarts(
       : [];
   });
 }
+
+export function nextLiveHostDeadline(storage: StorageContext, nowMs: number): number {
+  const next = storage.db
+    .prepare(`SELECT MIN(CASE WHEN share_id IS NOT NULL AND owner_demand=0 AND demand_at_ms>? THEN demand_at_ms+? END) AS demand,
+      MIN(CASE WHEN state='starting' AND since_ms>? THEN since_ms+? END) AS start
+      FROM ${SERVICE_HOST_ENROLLMENTS} WHERE retired=0`)
+    .get(
+      nowMs - MEMBER_OPEN_DEMAND_MS,
+      MEMBER_OPEN_DEMAND_MS,
+      nowMs - LIVE_NOTE_START_MAX_MS,
+      LIVE_NOTE_START_MAX_MS,
+    )!;
+  return Math.min(Number(next.demand ?? Infinity), Number(next.start ?? Infinity));
+}
 function savedFile(payloadJson: string) {
   let save: Record<string, unknown> | null;
   try {
@@ -2199,14 +2213,18 @@ function acquireMutationFence(storage: object, workspaceId: string, objectId: st
     mutationFences.set(storage, map);
   }
   const key = mutationFenceKey(workspaceId, objectId);
-  map.set(key, (map.get(key) ?? 0) + 1);
+  const before = map.get(key) ?? 0;
+  map.set(key, before + 1);
+  if (before === 0) notifyRelayWrite(storage, NO_LIVE_AUTHORITY);
   let released = false;
   return () => {
     if (released) return;
     released = true;
     const count = map.get(key) ?? 0;
-    if (count <= 1) map.delete(key);
-    else map.set(key, count - 1);
+    if (count <= 1) {
+      map.delete(key);
+      notifyRelayWrite(storage, NO_LIVE_AUTHORITY);
+    } else map.set(key, count - 1);
     if (map.size === 0) mutationFences.delete(storage);
   };
 }

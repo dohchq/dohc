@@ -1,10 +1,16 @@
 // @vitest-environment jsdom
-import { cleanup, render, screen } from "@testing-library/react";
-import { afterEach, describe, expect, it } from "vitest";
+import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { WorkspaceSyncStatus } from "./WorkspaceSyncStatus";
 import type { SyncStatusResult } from "../../ipc/bridgeContract";
+import { formatChatTime } from "../time";
+import { REVEAL_MS, STALL_MS } from "../ui/useShownAfter";
 
-afterEach(cleanup);
+afterEach(() => {
+  cleanup();
+  vi.useRealTimers();
+  vi.restoreAllMocks();
+});
 function renderStatus(props: { syncStatus: SyncStatusResult | null; failedSaves?: number }) {
   return render(<WorkspaceSyncStatus failedSaves={0} {...props} />);
 }
@@ -118,7 +124,7 @@ describe("sync status surface", () => {
     expect(status.getAttribute("data-state")).toBe("sync-failed");
     expect(status.getAttribute("title")).toBe("Server busy. dohc keeps trying to sync.");
     expect(status.textContent).toBe("Server busy");
-    expect(dotOf()).toBe("working");
+    expect(dotOf()).toBe("ring");
     expect(worded()).toBe(false);
     rerender(<WorkspaceSyncStatus syncStatus={busy} failedSaves={1} />);
     expect(status.textContent).toBe("Could not save 1 file");
@@ -143,15 +149,57 @@ describe("sync status surface", () => {
 
   it("shows a saved workspace as the dot alone, named for screen readers", () => {
     renderStatus({ syncStatus: syncState("synced") });
-    const status = screen.getByRole("status", { name: "Local · saved" });
-    expect(status.getAttribute("title")).toBe("Local · saved");
+    const status = screen.getByRole("status", { name: "Saved on this computer" });
+    expect(status.getAttribute("title")).toBe("Saved on this computer");
     expect(dotOf()).toBe("saved");
     expect(worded()).toBe(false);
   });
 
+  it("never shows the settled mark for a workspace that has not synced with a server", () => {
+    const { rerender } = renderStatus({ syncStatus: syncState("synced") });
+    const status = screen.getByTestId("sync-status");
+    expect(dotOf()).toBe("saved");
+    expect(status.getAttribute("title")).toBe("Saved on this computer");
+    expect(status.querySelector(".bg-success")).toBeNull();
+
+    const syncedAtMs = Date.UTC(2026, 11, 4, 6, 45);
+    rerender(
+      <WorkspaceSyncStatus
+        syncStatus={{ ...syncState("synced"), lastSyncedAtMs: syncedAtMs }}
+        failedSaves={0}
+      />,
+    );
+    expect(dotOf()).toBe("synced");
+    expect(status.getAttribute("data-state")).toBe("synced");
+    expect(status.getAttribute("title")).toBe(`Synced as of ${formatChatTime(syncedAtMs).label}.`);
+    expect(status.textContent).toBe("Synced");
+    expect(worded()).toBe(false);
+  });
+
+  it("says sync is not running, and opens Notices, for a synced workspace whose History could not start", () => {
+    const onOpenNotices = vi.fn();
+    render(
+      <WorkspaceSyncStatus
+        syncStatus={{ ...syncState("synced"), syncNotRunning: true }}
+        failedSaves={0}
+        onOpenNotices={onOpenNotices}
+      />,
+    );
+    const status = screen.getByTestId("sync-status");
+    expect(status.getAttribute("data-state")).toBe("not-running");
+    expect(status.textContent).toBe("Sync not running");
+    expect(status.getAttribute("title")).toBe(
+      "Not syncing. Sync needs this workspace's History, which could not start. Restart dohc to try again.",
+    );
+    expect(dotOf()).toBe("attention");
+    expect(worded()).toBe(true);
+    fireEvent.click(screen.getByRole("button", { name: "Sync not running" }));
+    expect(onOpenNotices).toHaveBeenCalledOnce();
+  });
+
   it("shows a sync pass as a ring", () => {
     renderStatus({ syncStatus: syncState("syncing") });
-    expect(dotOf()).toBe("working");
+    expect(dotOf()).toBe("ring");
     expect(worded()).toBe(false);
   });
 
@@ -197,7 +245,7 @@ describe("sync status surface", () => {
 
       rerender(<WorkspaceSyncStatus syncStatus={syncState("synced")} failedSaves={0} />);
       expect(status.getAttribute("data-state")).toBe("synced");
-      expect(status.getAttribute("aria-label")).toBe("Local · saved");
+      expect(status.getAttribute("aria-label")).toBe("Saved on this computer");
       expect(dotOf()).toBe("saved");
     },
   );
@@ -249,7 +297,7 @@ describe("sync status surface", () => {
     expect(status.textContent).toBe("Could not save 2 files");
 
     rerender(<WorkspaceSyncStatus syncStatus={syncState("synced")} failedSaves={0} />);
-    expect(status.textContent).toBe("Local · saved");
+    expect(status.textContent).toBe("Saved on this computer");
     expect(status.getAttribute("data-state")).toBe("synced");
     expect(dotOf()).toBe("saved");
     expect(worded()).toBe(false);
@@ -381,7 +429,7 @@ describe("sync status surface", () => {
       expect(live.querySelector(".animate-spin")).toBeNull();
     }
     const status = screen.getByTestId("sync-status");
-    expect(status.textContent).toContain("Local · saved");
+    expect(status.textContent).toContain("Saved on this computer");
     expect(status.contains(live)).toBe(false);
     expect(live.textContent).not.toMatch(/synced|up to date/i);
   });
@@ -393,7 +441,7 @@ describe("sync status surface", () => {
         .querySelector("[data-dot]")
         ?.getAttribute("data-dot");
     const { rerender } = renderStatus({ syncStatus: liveDeliveryStatus("retrying") });
-    expect(liveDot()).toBe("working");
+    expect(liveDot()).toBe("ring");
 
     rerender(
       <WorkspaceSyncStatus
@@ -408,10 +456,20 @@ describe("sync status surface", () => {
         failedSaves={0}
       />,
     );
-    expect(liveDot()).toBe("working");
+    expect(liveDot()).toBe("ring");
     rerender(<WorkspaceSyncStatus syncStatus={liveDeliveryStatus("active")} failedSaves={0} />);
     expect(liveDot()).toBeUndefined();
   });
+
+  it.each(["preparing", "active"] as const)(
+    "keeps a normal live editing state (%s) neutral",
+    (delivery) => {
+      renderStatus({ syncStatus: liveDeliveryStatus(delivery) });
+      const live = screen.getByTestId("owner-live-delivery-status");
+      expect(live.querySelector(".bg-subtle")).not.toBeNull();
+      expect(live.querySelector(".bg-success, .bg-warning")).toBeNull();
+    },
+  );
 
   it("says nothing about live delivery when the status reports none", () => {
     renderStatus({
@@ -530,4 +588,58 @@ describe("sync status surface", () => {
       expect(status.textContent).toBe(label);
     },
   );
+});
+
+describe("the first status read", () => {
+  let now = 0;
+  function pass(ms: number) {
+    act(() => {
+      now += ms;
+      vi.advanceTimersByTime(ms);
+    });
+  }
+  function startClock() {
+    now = 0;
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    vi.spyOn(performance, "now").mockImplementation(() => now);
+  }
+
+  it("draws nothing for a quick read, a ring once it lasts, and says the status is unavailable once it stalls", () => {
+    startClock();
+    const { rerender } = renderStatus({ syncStatus: null });
+    const slot = screen.getByTestId("sync-status");
+    expect(slot.getAttribute("data-state")).toBe("unknown");
+    expect(slot.getAttribute("role")).toBeNull();
+    expect(slot.textContent).toBe("");
+    expect(dotOf()).toBeUndefined();
+
+    pass(REVEAL_MS);
+    screen.getByRole("status", { name: "Checking sync status…" });
+    expect(dotOf()).toBe("ring");
+    expect(worded()).toBe(false);
+
+    pass(STALL_MS - REVEAL_MS);
+    expect(dotOf()).toBe("stalled");
+    expect(worded()).toBe(true);
+    expect(screen.getByTestId("sync-status").textContent).toBe("Sync status unavailable");
+    expect(screen.getByTestId("sync-status").getAttribute("title")).toBe(
+      "Sync status unavailable. dohc shows it once this workspace opens.",
+    );
+
+    rerender(<WorkspaceSyncStatus syncStatus={syncState("synced")} failedSaves={0} />);
+    expect(dotOf()).toBe("saved");
+    expect(worded()).toBe(false);
+  });
+
+  it.each([
+    { name: "a failed save", props: { failedSaves: 1 }, dot: "attention" },
+    { name: "another account", props: { otherAccount: true }, dot: "attention" },
+    { name: "an ended membership", props: { ended: true }, dot: "off" },
+  ])("shows $name at once, with no wait before it", ({ props, dot }) => {
+    startClock();
+    render(<WorkspaceSyncStatus syncStatus={null} failedSaves={0} {...props} />);
+    expect(dotOf()).toBe(dot);
+    pass(STALL_MS);
+    expect(dotOf()).toBe(dot);
+  });
 });

@@ -8,8 +8,10 @@ import {
   type CSSProperties,
 } from "react";
 import { createPortal } from "react-dom";
-import { LoaderCircle, RefreshCw } from "lucide-react";
+import { Check, LoaderCircle, RefreshCw } from "lucide-react";
 import { IconButton, PrimaryButton, SecondaryButton } from "../ui/controls";
+import { hasBlockingModal } from "../modalFocus";
+import { windowFocused } from "../windowFocus";
 import {
   BUTTON_CHECKING,
   type IrreversibleAction,
@@ -21,6 +23,7 @@ const BUTTON_NOT_CHECKED = "dohc could not check this button.";
 const EDGE = 8;
 const GAP = 4;
 const list = new Intl.ListFormat("en", { type: "conjunction" });
+const landers = new WeakMap<AutomationButtons, Map<string, Set<{ current: () => boolean }>>>();
 
 export function RecordButton(props: {
   buttons: AutomationButtons;
@@ -74,13 +77,55 @@ export function RecordButton(props: {
   const warningId = useId();
   const open = asking !== null || (description !== null && (hovered || focused));
   const run = useRef<HTMLButtonElement>(null);
-  const press = (confirmed: readonly IrreversibleAction[] = []) =>
+  const onScreen = useRef(true);
+  const [landed, setLanded] = useState(false);
+  const land = useRef<() => boolean>(() => false);
+  land.current = () => {
+    const seen =
+      onScreen.current &&
+      document.visibilityState === "visible" &&
+      windowFocused() &&
+      !hasBlockingModal();
+    if (seen) setLanded(true);
+    return seen;
+  };
+  const key = JSON.stringify([props.field, props.recordId]);
+  useEffect(() => {
+    const mine = landers.get(props.buttons) ?? new Map<string, Set<{ current: () => boolean }>>();
+    const shown = mine.get(key) ?? new Set();
+    landers.set(props.buttons, mine.set(key, shown.add(land)));
+    return () => {
+      shown.delete(land);
+      if (!shown.size) mine.delete(key);
+    };
+  }, [props.buttons, key]);
+  const press = (confirmed: readonly IrreversibleAction[] = []) => {
+    onScreen.current = true;
+    setLanded(false);
     void props.buttons.press(
       props.field,
       { id: props.recordId, label: props.recordLabel },
       undefined,
       confirmed.map((action) => action.name),
+      () =>
+        [...(landers.get(props.buttons)?.get(key) ?? [])]
+          .map((each) => each.current())
+          .includes(true),
     );
+  };
+  useEffect(() => {
+    if (!running || !button.current || typeof IntersectionObserver === "undefined") return;
+    const observer = new IntersectionObserver(([entry]) => {
+      onScreen.current = entry?.isIntersecting ?? false;
+    });
+    observer.observe(button.current);
+    return () => observer.disconnect();
+  }, [running]);
+  useEffect(() => {
+    if (!landed) return;
+    const timer = setTimeout(() => setLanded(false), 1200);
+    return () => clearTimeout(timer);
+  }, [landed]);
   // Closing the question gives focus back to the button when focus was in
   // it, so it never falls to the page.
   const stopAsking = () => {
@@ -197,11 +242,16 @@ export function RecordButton(props: {
                 strokeWidth={1.9}
                 className="shrink-0 animate-spin"
               />
+            ) : landed ? (
+              <Check aria-hidden size={12} strokeWidth={1.9} className="shrink-0" />
             ) : null}
             <span className="truncate">{props.field}</span>
           </span>
         </span>
       </SecondaryButton>
+      <span role="status" className="sr-only">
+        {landed ? `Ran ${props.field}` : ""}
+      </span>
       {recheck ? (
         <IconButton
           ref={recheckRef}

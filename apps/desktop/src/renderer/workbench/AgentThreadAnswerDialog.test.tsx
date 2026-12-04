@@ -458,6 +458,18 @@ it("reads the question again once when its line stops carrying it, and shows wha
   expect(document.body.textContent).not.toContain("Squash it");
 });
 
+it("reads the question again once when dohc can no longer check the thread that asked it", async () => {
+  const { push, reads } = await answering(question({ allowCustomAnswer: true }));
+  fireEvent.change(screen.getByRole("textbox", { name: "Your own answer" }), {
+    target: { value: "Squash it" },
+  });
+
+  push([line({ uncheckedSinceMs: 0 })]);
+  expect(reads).toHaveLength(2);
+  await settle(() => reads[1]!.answer.resolve(openBox(question({ allowCustomAnswer: true }))));
+  expect(screen.getByRole<HTMLInputElement>("textbox").value).toBe("Squash it");
+});
+
 it("sends nothing while the second read is out, so no send outlives the dialog", async () => {
   const { push, reads, sends } = await answering(question());
   fireEvent.click(screen.getByRole("radio", { name: "Merge" }));

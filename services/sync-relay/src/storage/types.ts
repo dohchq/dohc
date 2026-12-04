@@ -1748,6 +1748,7 @@ export interface SyncRelayStorage {
     epochLogFloor: number;
   }): SyncRelayLogRow[];
   captureReadRevisionMatches(): () => boolean;
+  observeLiveHostWrites(changed: import("../relayWriteChanges").RelayWriteObserver): () => void;
   listCurrentFileLogRowsByBlob(input: {
     workspaceId: string;
     versionId: string;

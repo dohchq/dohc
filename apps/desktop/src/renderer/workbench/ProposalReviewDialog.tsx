@@ -8,6 +8,7 @@ import { bridge } from "../bridge";
 import { useWorkspaceQuery } from "../workspace/useWorkspaceQuery";
 import { useWorkspaceSession } from "../workspace/workspaceSession";
 import { PendingState } from "../ui/PendingState";
+import { PrimaryButton, SecondaryButton } from "../ui/controls";
 import { Overlay } from "../Overlay";
 import { ipcErrorMessage } from "../ipcError";
 import { UnifiedDiffLines, buildUnifiedDiffLines, computeTextDiff } from "./unifiedDiff";
@@ -156,7 +157,7 @@ export function ProposalReviewDialog(props: {
   onClose: () => void;
 }) {
   const { workspaceId, proposalId } = props;
-  const [settling, setSettling] = useState(false);
+  const [settling, setSettling] = useState<"accept" | "decline" | null>(null);
   const [settleError, setSettleError] = useState<string | null>(null);
   const liveToken = useRequestSequence([workspaceId, proposalId]);
   const read = useWorkspaceQuery(useWorkspaceSession(), {
@@ -179,7 +180,7 @@ export function ProposalReviewDialog(props: {
   const settle = useCallback(
     async (decision: "accept" | "decline") => {
       const token = liveToken.current();
-      setSettling(true);
+      setSettling(decision);
       setSettleError(null);
       try {
         await bridge().settleShareProposal({ workspaceId, proposalId, decision });
@@ -189,7 +190,7 @@ export function ProposalReviewDialog(props: {
       } catch (error) {
         if (!liveToken.isCurrent(token)) return;
         setSettleError(ipcErrorMessage(error, "dohc could not record your decision."));
-        setSettling(false);
+        setSettling(null);
       }
     },
     [props.onClose, props.onSettled, workspaceId, proposalId],
@@ -197,6 +198,7 @@ export function ProposalReviewDialog(props: {
 
   const sender = proposerName(load.status === "ready" ? load.changes : null);
   const files = load.status === "ready" ? load.changes.files : [];
+  const drifted = files.filter((file) => file.drifted).length;
 
   return (
     <Overlay onClose={() => (settling ? undefined : props.onClose())}>
@@ -243,37 +245,49 @@ export function ProposalReviewDialog(props: {
           ) : null}
         </div>
 
+        {drifted ? (
+          <p
+            data-testid="proposal-review-drift-summary"
+            className="m-0 border-t border-line px-4 py-2 text-[12px] leading-4 text-warning"
+          >
+            {drifted === 1
+              ? "1 file changed since they sent it."
+              : `${drifted} files changed since they sent them.`}{" "}
+            You will choose which copy to keep.
+          </p>
+        ) : null}
         <footer className="flex justify-end gap-2 border-t border-line px-4 py-3">
           {/* Deciding is never forced, and a keyboard user needs a control
               rather than only Escape. Same words the conflict review uses for
               the same act. */}
-          <button
-            type="button"
+          <SecondaryButton
             data-testid="proposal-review-later"
-            disabled={settling}
+            disabled={settling !== null}
             onClick={props.onClose}
-            className="mr-auto h-8 cursor-pointer rounded-md border border-line px-3 text-xs text-muted hover:bg-hover hover:text-ink disabled:cursor-not-allowed disabled:opacity-50"
+            className="mr-auto"
           >
             Finish later
-          </button>
-          <button
-            type="button"
+          </SecondaryButton>
+          <SecondaryButton
             data-testid="proposal-review-decline"
-            disabled={settling}
+            disabled={settling !== null}
             onClick={() => void settle("decline")}
-            className="h-8 cursor-pointer rounded-md border border-line px-3 text-xs text-muted hover:bg-hover hover:text-ink disabled:cursor-not-allowed disabled:opacity-50"
           >
-            Decline
-          </button>
-          <button
-            type="button"
+            {settling === "decline" ? "Declining…" : "Decline"}
+          </SecondaryButton>
+          <PrimaryButton
             data-testid="proposal-review-accept"
-            disabled={load.status !== "ready" || settling}
+            disabled={load.status !== "ready" || settling !== null}
             onClick={() => void settle("accept")}
-            className="h-8 cursor-pointer rounded-md bg-accent px-3 text-xs font-medium text-bg transition-opacity hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-50"
           >
-            Accept changes
-          </button>
+            {settling === "accept"
+              ? "Accepting…"
+              : load.status !== "ready"
+                ? "Accept changes"
+                : files.length === 1
+                  ? "Accept 1 file"
+                  : `Accept ${files.length} files`}
+          </PrimaryButton>
         </footer>
       </div>
     </Overlay>

@@ -60,6 +60,7 @@ export function useLiveHostRefusalNotice(input: {
         },
       });
     } else if (input.available) {
+      raised.current = null;
       reportLiveHostRefusal(input.workspaceId, input.path, null);
     }
     // The workspace and path are in `key`.

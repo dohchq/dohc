@@ -385,11 +385,16 @@ export function DesktopRoot() {
   // The look applies to the document directly. The shell keeps the copy it
   // has when nothing else changed, so a save that only restyles the window,
   // such as the accent or the editor font, does not render it again. Its
-  // look settings may then be older; saves send only what they change.
+  // look settings may then be older; saves send only what they change. Its
+  // zoom level is current, so the palette can say when a zoom step did nothing.
   const acceptUserSettings = useCallback((result: DesktopUserSettingsSnapshot) => {
     applyLookSettings(result.settings);
     setUserSettings((current) =>
-      current !== null && differsOnlyInLook(current, result) ? current : result,
+      current !== null &&
+      differsOnlyInLook(current, result) &&
+      current.settings.appearance.zoomLevel === result.settings.appearance.zoomLevel
+        ? current
+        : result,
     );
   }, []);
 

@@ -584,55 +584,53 @@ it("pages publication within the bound and stops at a page that waits for owner 
   await expect(f.driver.push()).rejects.toThrow("waiting for owner admission");
 });
 
-it("keeps a held History save outstanding without failing the push, and remembers since when it is held", async () => {
+it("holds each note's History save on its own, keeps publishing the others, and remembers since when each is held", async () => {
   vi.useFakeTimers({ now: 1_000 });
   try {
     const f = fixture(),
-      held = {
+      held = (objectId: string) => ({
         workspaceId: "workspace",
-        originId: "owner",
+        originId: `service-host:host/${objectId}`,
         originSeq: 9,
         versionId: "main",
-        objectId: "doc",
-        path: "docs/a.md",
+        objectId,
+        path: `docs/${objectId}.md`,
         historyHeld: { limitBytes: 10 },
-      };
-    f.answers["sync.push"] = () => ({
-      status: "complete",
-      pushed: 2,
-      hasMore: true,
-      sharingDeclined: [],
-      ownerAdmissionPending: [],
-    });
+      });
+    const answer =
+      (pushed: number, hasMore: boolean, ...objectIds: string[]) =>
+      () => ({
+        status: "complete",
+        pushed,
+        hasMore,
+        sharingDeclined: [],
+        ownerAdmissionPending: objectIds.map(held),
+      });
+    f.answers["sync.push"] = answer(2, true);
     await f.driver.push();
     expect(f.driver.historyKnown).toBe(false);
-    f.answers["sync.push"] = () => ({
-      status: "complete",
-      pushed: 0,
-      hasMore: true,
-      sharingDeclined: [],
-      ownerAdmissionPending: [held],
-    });
-    expect(await f.driver.push()).toEqual({ pushed: 0, hasMore: true, sharingDeclined: [] });
+    f.answers["sync.push"] = answer(0, false, "a");
+    expect(await f.driver.push()).toEqual({ pushed: 0, hasMore: false, sharingDeclined: [] });
     expect(f.driver.pushedAll).toBe(false);
     expect(f.driver.historyKnown).toBe(true);
-    expect(f.driver.historyHeld).toEqual({
-      objectId: "doc",
-      since: 1_000,
-      limitBytes: 10,
-    });
+    expect([...f.driver.historyHeld.values()]).toEqual([
+      { objectId: "a", since: 1_000, limitBytes: 10 },
+    ]);
     vi.setSystemTime(5_000);
-    expect(await f.driver.publish()).toEqual({ pushed: 0, hasMore: true });
-    expect(f.driver.historyHeld?.since).toBe(1_000);
-    f.answers["sync.push"] = () => ({
-      status: "complete",
-      pushed: 1,
-      hasMore: false,
-      sharingDeclined: [],
-      ownerAdmissionPending: [],
-    });
+    const pages = [answer(2, true, "a"), answer(1, false, "a")];
+    f.answers["sync.push"] = () => pages.shift()!();
+    expect(await f.driver.publish()).toEqual({ pushed: 3, hasMore: false });
+    expect(f.driver.historyHeld.get("a")?.since).toBe(1_000);
+    f.answers["sync.push"] = answer(1, true, "b");
     await f.driver.push();
-    expect(f.driver.historyHeld).toBeUndefined();
+    expect([...f.driver.historyHeld.keys()].sort()).toEqual(["a", "b"]);
+    expect(f.driver.historyHeld.get("b")?.since).toBe(5_000);
+    f.answers["sync.push"] = answer(1, false, "b");
+    await f.driver.push();
+    expect([...f.driver.historyHeld.keys()]).toEqual(["b"]);
+    f.answers["sync.push"] = answer(1, false);
+    await f.driver.push();
+    expect(f.driver.historyHeld.size).toBe(0);
     expect(f.driver.historyKnown).toBe(true);
   } finally {
     vi.useRealTimers();

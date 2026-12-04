@@ -247,6 +247,7 @@ function View(props: {
       removed: (removal: Parameters<typeof shareRemovals.removed>[0]) => {
         shareRemovals.removed(removal);
         sharesChanged();
+        return null;
       },
       failed: shareRemovals.failed,
       agentDisconnected: shareRemovals.agentDisconnected,
@@ -2231,7 +2232,7 @@ describe("Shared by me, by what is shared", () => {
     );
   });
 
-  it("removes one person from a share of several and leaves the others", async () => {
+  it("removes one person from a share of several at once and leaves the others", async () => {
     answerWith({
       granted: answer("granted", {
         rows: [
@@ -2254,12 +2255,7 @@ describe("Shared by me, by what is shared", () => {
         name: "Remove access",
       }),
     );
-    const confirm = within(nova!).getByTestId("sharing-end-confirm");
-    expect(confirm.textContent).toContain(
-      "Remove nova@example.com's access to product-plan.md? Their access ends. Copies they already made stay with them.",
-    );
-    expect(document.activeElement).toBe(within(confirm).getByTestId("sharing-end-cancel"));
-    await userEvent.click(within(confirm).getByRole("button", { name: "Remove access" }));
+    expect(screen.queryByTestId("sharing-end-confirm")).toBeNull();
     await waitFor(() => expect(shareRemovals.removed).toHaveBeenCalledOnce());
     expect(bridgeMock.revokeRelayShareGrant).toHaveBeenCalledExactlyOnceWith({
       workspaceId: "workspace-a",
@@ -2271,10 +2267,9 @@ describe("Shared by me, by what is shared", () => {
       workspaceId: "workspace-a",
       shareId: "share-1",
       undo,
-      message: "Removed nova@example.com's access to notes/product-plan.md.",
+      message: "Ended nova@example.com's access to notes/product-plan.md.",
       restoredMessage: "Restored nova@example.com's access to notes/product-plan.md.",
     });
-    await waitFor(() => expect(screen.queryByTestId("sharing-end-confirm")).toBeNull());
   });
 
   it("never ends the whole share from a person's row, even when that person is the only one listed", async () => {
@@ -2289,14 +2284,10 @@ describe("Shared by me, by what is shared", () => {
     await userEvent.click(
       within(await personMenu(sam!)).getByRole("menuitem", { hidden: true, name: "Remove access" }),
     );
-    expect(within(sam!).getByTestId("sharing-end-confirm").textContent).toContain(
-      "Remove sam@example.com's access to product-plan.md?",
-    );
-    await userEvent.click(within(sam!).getByRole("button", { name: "Remove access" }));
     await waitFor(() => expect(shareRemovals.failed).toHaveBeenCalledOnce());
     expect(shareRemovals.failed.mock.calls[0]![0]).toMatchObject({
       workspaceId: "workspace-a",
-      message: "dohc could not remove sam@example.com's access to notes/product-plan.md.",
+      message: "dohc could not end sam@example.com's access to notes/product-plan.md.",
     });
     await act(async () => shareRemovals.failed.mock.calls[0]![0].retry());
     await waitFor(() => expect(shareRemovals.removed).toHaveBeenCalledOnce());
@@ -2309,7 +2300,7 @@ describe("Shared by me, by what is shared", () => {
     expect(bridgeMock.revokeRelayShare).not.toHaveBeenCalled();
   });
 
-  it("removes a person who joined through a link by their own grant", async () => {
+  it("removes a person who joined through a link by their own grant at once, and says they can join again", async () => {
     answerWith({
       granted: answer("granted", {
         rows: [
@@ -2324,29 +2315,31 @@ describe("Shared by me, by what is shared", () => {
         ],
       }),
     });
-    bridgeMock.revokeRelayShareGrant.mockResolvedValue({
-      undo: { undoId: "undo-1", expiresAtMs: Date.now() + 600_000 },
-    });
+    const undo = { undoId: "undo-1", expiresAtMs: Date.now() + 600_000 };
+    bridgeMock.revokeRelayShareGrant.mockResolvedValue({ undo });
     render(<View />);
     const [sam] = await people(await grantedRow("share-link"));
     await userEvent.click(
       within(await personMenu(sam!)).getByRole("menuitem", { hidden: true, name: "Remove access" }),
     );
-    expect(within(sam!).getByTestId("sharing-end-confirm").textContent).toBe(
-      "Remove sam@example.com's access to product-plan.md? Their link access ends, though they can join again while the link is active. End the link in Share to keep them out.CancelRemove access",
-    );
-    await userEvent.click(within(sam!).getByRole("button", { name: "Remove access" }));
-    await waitFor(() =>
-      expect(bridgeMock.revokeRelayShareGrant).toHaveBeenCalledExactlyOnceWith({
-        workspaceId: "workspace-a",
-        shareId: "share-link",
-        grantId: "joined",
-      }),
-    );
+    await waitFor(() => expect(shareRemovals.removed).toHaveBeenCalledOnce());
+    expect(bridgeMock.revokeRelayShareGrant).toHaveBeenCalledExactlyOnceWith({
+      workspaceId: "workspace-a",
+      shareId: "share-link",
+      grantId: "joined",
+    });
     expect(bridgeMock.revokeRelayShare).not.toHaveBeenCalled();
+    expect(shareRemovals.removed).toHaveBeenCalledWith({
+      workspaceId: "workspace-a",
+      shareId: "share-link",
+      undo,
+      message:
+        "Ended sam@example.com's access to notes/product-plan.md. They can join again while the link works. End the link in Share to keep them out.",
+      restoredMessage: "Restored sam@example.com's access to notes/product-plan.md.",
+    });
   });
 
-  it("removes an invitation nobody has used by its own grant, and says only that", async () => {
+  it("removes an invitation nobody has used by its own grant at once, and says only that", async () => {
     answerWith({
       granted: answer("granted", {
         rows: [
@@ -2368,10 +2361,6 @@ describe("Shared by me, by what is shared", () => {
     await userEvent.click(
       within(menu).getByRole("menuitem", { hidden: true, name: "Remove access" }),
     );
-    expect(within(nova!).getByTestId("sharing-end-confirm").textContent).toBe(
-      "Remove nova@example.com's access to product-plan.md? Their pending email invitation ends.CancelRemove access",
-    );
-    await userEvent.click(within(nova!).getByRole("button", { name: "Remove access" }));
     await waitFor(() => expect(shareRemovals.removed).toHaveBeenCalledOnce());
     expect(bridgeMock.revokeRelayShareGrant).toHaveBeenCalledExactlyOnceWith({
       workspaceId: "workspace-a",
@@ -2383,7 +2372,7 @@ describe("Shared by me, by what is shared", () => {
       workspaceId: "workspace-a",
       shareId: "share-1",
       undo,
-      message: "Removed nova@example.com's email invitation to notes/product-plan.md.",
+      message: "Ended nova@example.com's email invitation to notes/product-plan.md.",
       restoredMessage: "Restored nova@example.com's email invitation to notes/product-plan.md.",
     });
   });
@@ -2444,36 +2433,34 @@ describe("Shared by me, by what is shared", () => {
     );
   });
 
-  it("holds an open Remove access while that person's level is changing", async () => {
+  it("offers no Remove access while that person's level is changing, and says Removing… while it runs", async () => {
     answerWith({ granted: answer("granted", { rows: [granted({ access: "view" })] }) });
     const change = deferred<{ access: "edit"; generation: number }>();
     bridgeMock.retuneRelayShareGrant.mockReturnValueOnce(change.promise);
+    const removal = deferred<{ undo: { undoId: string; expiresAtMs: number } }>();
+    bridgeMock.revokeRelayShareGrant.mockReturnValueOnce(removal.promise);
     render(<View />);
     const [person] = await people(await grantedRow("share-1"));
-    await userEvent.click(
-      within(await personMenu(person!)).getByRole("menuitem", {
-        hidden: true,
-        name: "Remove access",
-      }),
-    );
-    const confirm = within(person!).getByTestId("sharing-end-confirm");
-    const remove = within(confirm).getByTestId("sharing-end");
-    expect(remove).toHaveProperty("disabled", false);
-
-    await userEvent.click(within(person!).getByTestId("sharing-person-access-grant-1"));
+    const level = within(person!).getByTestId("sharing-person-access-grant-1");
+    await userEvent.click(level);
     await userEvent.click(screen.getByTestId("sharing-person-access-grant-1-edit"));
     expect(bridgeMock.retuneRelayShareGrant).toHaveBeenCalledOnce();
-    expect(remove).toHaveProperty("disabled", true);
-    expect(remove.textContent).toBe("Remove access");
-    const why = within(confirm).getByTestId("sharing-end-held");
-    expect(why.textContent).toBe("Changing access…");
-    expect(remove.getAttribute("aria-describedby")).toBe(why.id);
-    await userEvent.click(remove);
-    expect(bridgeMock.revokeRelayShareGrant).not.toHaveBeenCalled();
+    expect(level).toHaveProperty("disabled", true);
+    await userEvent.click(level);
+    expect(screen.queryByTestId("sharing-person-remove-grant-1")).toBeNull();
 
     await act(async () => change.resolve({ access: "edit", generation: 2 }));
-    await waitFor(() => expect(remove).toHaveProperty("disabled", false));
-    expect(within(confirm).queryByTestId("sharing-end-held")).toBeNull();
+    await waitFor(() => expect(level).toHaveProperty("disabled", false));
+    expect(bridgeMock.revokeRelayShareGrant).not.toHaveBeenCalled();
+    await userEvent.click(level);
+    await userEvent.click(screen.getByTestId("sharing-person-remove-grant-1"));
+    expect(bridgeMock.revokeRelayShareGrant).toHaveBeenCalledOnce();
+    const detail = within(person!).getByTestId("sharing-person-detail");
+    await waitFor(() => expect(detail.textContent).toBe("Removing…"));
+    await act(async () =>
+      removal.resolve({ undo: { undoId: "undo-1", expiresAtMs: Date.now() + 600_000 } }),
+    );
+    await waitFor(() => expect(shareRemovals.removed).toHaveBeenCalledOnce());
   });
 
   it("starts no level change from a Try again while that person's removal is under way", async () => {
@@ -2496,7 +2483,6 @@ describe("Shared by me, by what is shared", () => {
         name: "Remove access",
       }),
     );
-    await userEvent.click(within(person!).getByTestId("sharing-end"));
     expect(bridgeMock.revokeRelayShareGrant).toHaveBeenCalledOnce();
     expect(changeAgain()).toBe(false);
     expect(bridgeMock.retuneRelayShareGrant).toHaveBeenCalledOnce();
@@ -2514,7 +2500,6 @@ describe("Shared by me, by what is shared", () => {
         name: "Remove access",
       }),
     );
-    await userEvent.click(within(person!).getByTestId("sharing-end"));
     await waitFor(() => expect(shareRemovals.failed).toHaveBeenCalledOnce());
     const removeAgain = shareRemovals.failed.mock.calls[0]![0].retry as () => void | false;
     await waitFor(() => expect(level).toHaveProperty("disabled", false));

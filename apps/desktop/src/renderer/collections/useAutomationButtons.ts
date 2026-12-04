@@ -58,6 +58,7 @@ interface Run {
   /** Null while main has not answered the press. */
   claimId: string | null;
   waiting: string | null;
+  landed?: () => boolean;
 }
 
 type Outcome = Pick<AutomationRunSettledEvent, "outcome" | "error">;
@@ -163,7 +164,7 @@ export function createAutomationButtons(scope: { workspaceId: string; of: Button
     finish(key);
     buttonResult(workspaceId, "settled");
     const { onNotice } = report();
-    if (outcome.outcome === "done") onNotice(`Ran ${run.field} on ${run.label}`);
+    if (outcome.outcome === "done" && !run.landed?.()) onNotice(`Ran ${run.field} on ${run.label}`);
     else if (outcome.outcome === "skipped")
       onNotice(`No changes from ${run.field} on ${run.label}`);
     // A press sent again after its run record was trimmed: it ended, and dohc cannot say how.
@@ -275,10 +276,11 @@ export function createAutomationButtons(scope: { workspaceId: string; of: Button
       record: PressedRecord,
       pressId: string = crypto.randomUUID(),
       confirmed: readonly string[] = [],
+      landed?: () => boolean,
     ): Promise<void> {
       const key = runKey(field, record.id);
       if (closed || runs.has(key)) return;
-      const run: Run = { field, label: record.label, claimId: null, waiting: null };
+      const run: Run = { field, label: record.label, claimId: null, waiting: null, landed };
       runs.set(key, run);
       notes.delete(key);
       changed(key);
@@ -318,7 +320,7 @@ export function createAutomationButtons(scope: { workspaceId: string; of: Button
         report().onError(
           `dohc could not start ${field}.`,
           error,
-          () => void live()?.press(field, record, pressId, confirmed),
+          () => void live()?.press(field, record, pressId, confirmed, landed),
         );
       }
     },

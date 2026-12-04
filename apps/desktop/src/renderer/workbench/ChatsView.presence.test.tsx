@@ -836,3 +836,70 @@ describe("ChatsView presence when the first share lookup never answers", () => {
     );
   });
 });
+
+describe("ChatsView agent editing line", () => {
+  const self: PresencePeer = {
+    faceToken: "me",
+    sessionToken: "me",
+    isSelf: true,
+    displayName: "Me",
+    paletteSlot: 0,
+    state: {},
+    updatedAtMs: 0,
+  };
+  const workingAgent: PresencePeer = {
+    faceToken: "me",
+    sessionToken: "agent:workspace-a",
+    isSelf: false,
+    displayName: "Me",
+    paletteSlot: 0,
+    state: { displayName: "Me", agent: true, activity: "working", typing: true },
+    updatedAtMs: 0,
+  };
+
+  it("names who is typing and says the agent is editing in a group thread", async () => {
+    const t = topicAwareTransport();
+    const user = userEvent.setup();
+    renderView(collabWith(t.transport));
+    await openThread(user);
+    await waitFor(() => expect(t.topics).toContain("chat:thread:thread-1"));
+    act(() => {
+      t.set("chat:thread:thread-1", [
+        self,
+        {
+          faceToken: "bob",
+          sessionToken: "cb",
+          isSelf: false,
+          displayName: "Bob",
+          paletteSlot: 1,
+          state: { typing: true },
+          updatedAtMs: 0,
+        },
+        workingAgent,
+      ]);
+    });
+    await waitFor(() =>
+      expect(screen.getByTestId("presence-typing").textContent).toBe(
+        "Bob is typing… · Agent is editing",
+      ),
+    );
+  });
+
+  it("says nothing about editing in the agent's own chat", async () => {
+    bridgeMock.listChatChannels.mockResolvedValue({
+      channels: [agentChannelRecord],
+      fileThreads: [],
+    });
+    bridgeMock.listChannelThreads.mockResolvedValue({ threads: [agentThreadRecord] });
+    const t = pushableTransport();
+    const user = userEvent.setup();
+    renderView(collabWith(t.transport), settingsWithAgent({ name: "Me" }));
+    await user.click(await screen.findByTestId("chats-my-agent"));
+    await screen.findByTestId("chats-channel-view");
+    act(() => {
+      t.set([self, workingAgent]);
+    });
+    expect((await screen.findAllByLabelText("Agent is working")).length).toBeGreaterThan(0);
+    expect(screen.queryByText(/Agent is editing/)).toBeNull();
+  });
+});

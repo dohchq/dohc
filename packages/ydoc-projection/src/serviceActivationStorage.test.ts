@@ -791,7 +791,7 @@ function activationDriver(
       id === "workspace"
         ? {
             handle: "native-workspace",
-            replica: { pull, publish: vi.fn() },
+            replica: { pull, publish: vi.fn(), historyHeld: () => false },
             identity: { replicationEpoch: "epoch", streamIdentity: "stream" },
           }
         : undefined,

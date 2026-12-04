@@ -60,9 +60,9 @@ export interface T3CodeConnection extends AgentThreadTool {
     cursor?: number;
   }): Promise<{ threads: T3CodeThread[]; nextCursor: number | null }>;
   startThread(input: Parameters<typeof startT3CodeThread>[1]): Promise<{ id: string }>;
-  thread(threadId: string): Promise<T3CodeThreadState>;
+  thread(threadId: string, signal?: AbortSignal): Promise<T3CodeThreadState>;
   /** Where one run of a thread stands, asked by its id. */
-  run(threadId: string, runId: string): Promise<T3CodeRun["state"]>;
+  run(threadId: string, runId: string, signal?: AbortSignal): Promise<T3CodeRun["state"]>;
   /** The question box that waits on the person in a thread. */
   question(threadId: string, requestId: string): Promise<T3CodeQuestionBox>;
   /** Answers it. The first answer wins, here or in T3 Code. */
@@ -186,8 +186,9 @@ export function createT3CodeConnection(dependencies: {
     models: () => use(listT3CodeModels),
     threads: (input) => use((session) => listT3CodeThreads(session, input)),
     startThread: (input) => use((session) => startT3CodeThread(session, input)),
-    thread: (threadId) => use((session) => readT3CodeThread(session, threadId)),
-    run: (threadId, runId) => use((session) => readT3CodeRun(session, { threadId, runId })),
+    thread: (threadId, signal) => use((session) => readT3CodeThread(session, threadId, signal)),
+    run: (threadId, runId, signal) =>
+      use((session) => readT3CodeRun(session, { threadId, runId }, signal)),
     question: (threadId, requestId) =>
       use((session) => readT3CodeQuestion(session, { threadId, requestId })),
     answer: (threadId, requestId, answers) =>

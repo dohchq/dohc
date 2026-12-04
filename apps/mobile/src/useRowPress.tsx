@@ -9,12 +9,17 @@ import {
 } from "react-native";
 
 // React Native presses a row the moment a finger lands, and cancels it for a scroll only after its 130 ms minimum, so
-// a row's pressed look waits past that. A tap quicker than the wait flashes it. Android's ripple needs none of this.
+// on iOS a row's pressed look waits past that, and a tap quicker than the wait flashes it. Android's ripple starts at
+// press-in, so there press-in waits instead, and the row's own press-in, a prefetch, runs at touch-down.
 const SHOW_AFTER_MS = 150;
 const FLASH_MS = 100;
 const ios = Platform.OS === "ios";
 
 type Handler = (event: GestureResponderEvent) => void;
+
+/** A press in a scrolling list: on Android its ripple waits out a scroll's start, and `prefetch` runs at touch-down. */
+export const delayedPress = (prefetch?: Handler) =>
+  ios ? { onPressIn: prefetch } : { unstable_pressDelay: 100, onTouchStart: prefetch };
 
 /** A row in a scrolling list: its pressed look, and handlers that wrap the row's own. */
 export function useRowPress(own: { onPressIn?: Handler | null; onPress?: Handler | null }) {
@@ -29,6 +34,7 @@ export function useRowPress(own: { onPressIn?: Handler | null; onPress?: Handler
   };
   useEffect(() => () => clearTimeout(timer.current), []);
   const handlers = {
+    ...(ios ? {} : delayedPress(own.onPressIn ?? undefined)),
     onPressIn(event: GestureResponderEvent) {
       pressedInAt.current = event.nativeEvent.timestamp;
       if (ios) {
@@ -39,8 +45,8 @@ export function useRowPress(own: { onPressIn?: Handler | null; onPress?: Handler
           shown.current = true;
           setPressed(true);
         }, SHOW_AFTER_MS);
+        own.onPressIn?.(event);
       }
-      own.onPressIn?.(event);
     },
     onPressOut(event: GestureResponderEvent) {
       if (!ios || flashing.current || event.nativeEvent.timestamp < pressedInAt.current) return;
@@ -68,7 +74,7 @@ export function RowPressable({
   onPress,
   style,
   ...props
-}: Omit<PressableProps, "style" | "onPressOut"> & {
+}: Omit<PressableProps, "style" | "onPressOut" | "onTouchStart" | "unstable_pressDelay"> & {
   style: (state: { pressed: boolean }) => StyleProp<ViewStyle>;
 }) {
   const press = useRowPress({ onPressIn, onPress });

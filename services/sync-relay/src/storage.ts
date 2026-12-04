@@ -184,7 +184,7 @@ import * as handoffStorage from "./storage/handoff";
 import * as objectIndexStorage from "./storage/objectIndex";
 import * as proposalsStorage from "./storage/proposals";
 import * as currentFilesStorage from "./storage/currentFiles";
-import { captureSqliteReadRevisionMatches } from "./storage/readRevision";
+import { captureSqliteReadRevisionMatches, sqliteReadRevision } from "./storage/readRevision";
 import type { LiveTicketScope } from "./liveBrowserContext";
 import * as liveDocumentAuthorityStorage from "./storage/liveDocumentAuthority";
 import { liveEditors } from "./liveEditors";
@@ -451,6 +451,8 @@ class SqliteSyncRelayStorage implements SyncRelayStorage {
   }
   readonly newDiscussionId: () => string;
   private readingLiveAuthority = false;
+  private readonly liveHostObservers = new Set<RelayWriteObserver>();
+  private liveHostProbe?: NodeJS.Timeout;
 
   constructor(
     readonly db: SqliteDb,
@@ -466,6 +468,7 @@ class SqliteSyncRelayStorage implements SyncRelayStorage {
   }
 
   close(): void {
+    clearInterval(this.liveHostProbe);
     serviceHostEnrollmentStorage.endIdleRetireHolds(this);
     this.owner.close();
   }
@@ -2418,6 +2421,62 @@ class SqliteSyncRelayStorage implements SyncRelayStorage {
     return captureSqliteReadRevisionMatches(this.db);
   }
 
+  observeLiveHostWrites(changed: RelayWriteObserver): () => void {
+    const stop = observeRelayWrites(this, changed);
+    this.liveHostObservers.add(changed);
+    if (this.liveHostProbe === undefined) {
+      let read: ReturnType<typeof sqliteReadRevision> | undefined,
+        previous: ReturnType<ReturnType<typeof sqliteReadRevision>> | undefined,
+        clock = Date.now(),
+        deadline = Infinity;
+      const probe = (initial = false) => {
+        if (this.unavailable.aborted) return;
+        const now = Date.now(),
+          lastProbeAt = clock;
+        let wake = now < lastProbeAt || now >= deadline;
+        clock = now;
+        try {
+          if (this.db.isTransaction) throw new Error("Live host probe needs autocommit.");
+          const revision = (read ??= sqliteReadRevision(this.db))();
+          wake ||=
+            previous?.dataVersion !== revision.dataVersion ||
+            previous?.schemaVersion !== revision.schemaVersion;
+          if (wake || previous?.changes !== revision.changes) {
+            deadline = serviceHostEnrollmentStorage.nextLiveHostDeadline(
+              this,
+              wake ? now : lastProbeAt,
+            );
+            if (deadline <= now) {
+              wake = true;
+              deadline = serviceHostEnrollmentStorage.nextLiveHostDeadline(this, now);
+            }
+          }
+          previous = revision;
+        } catch {
+          previous = undefined;
+          wake = true;
+        }
+        if (wake && !initial)
+          for (const listener of this.liveHostObservers) {
+            try {
+              listener();
+            } catch {
+              /* One host cannot suppress another host's wake. */
+            }
+          }
+      };
+      probe(true);
+      this.liveHostProbe = setInterval(probe, 1_000).unref();
+    }
+    return () => {
+      stop();
+      if (this.liveHostObservers.delete(changed) && this.liveHostObservers.size === 0) {
+        clearInterval(this.liveHostProbe);
+        this.liveHostProbe = undefined;
+      }
+    };
+  }
+
   listCurrentFileLogRowsByBlob(input: {
     workspaceId: string;
     versionId: string;
@@ -3089,6 +3148,8 @@ import {
   hasRelayWriteObservers,
   NO_LIVE_AUTHORITY,
   notifyRelayWrite,
+  observeRelayWrites,
+  type RelayWriteObserver,
   type RelayWriteScope,
 } from "./relayWriteChanges";
 import {

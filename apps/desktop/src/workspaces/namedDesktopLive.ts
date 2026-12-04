@@ -10,6 +10,7 @@ import {
   createNamedLiveBrowserTransport,
   LiveAuthorityUnavailableError,
   LiveNoteFormatOldError,
+  NAMED_LIVE_NO_AUTOMATIC_RETRY,
   parseNamedLiveBrowserLimits,
   type NamedLiveSelection,
 } from "@dohc/ydoc-projection/named-live-browser-transport";
@@ -299,7 +300,11 @@ export function createNamedDesktopLiveCapture(options: {
             token,
             "status",
             undefined,
-            options.accessEnded() ? "access-ended" : "reconnecting",
+            options.accessEnded() || state.reason === "access-removed"
+              ? "access-ended"
+              : NAMED_LIVE_NO_AUTOMATIC_RETRY.includes(state.reason ?? "")
+                ? "live-stopped"
+                : "reconnecting",
           );
         else if (state.pendingUpdates === 0)
           for (const accepted of pendingTokens.splice(0))

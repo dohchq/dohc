@@ -81,12 +81,12 @@ describe("path & stem helpers", () => {
 
 describe("fileWriteOperations & refusals", () => {
   it("maps refusal codes to document words and sends operations with the cold-copy timeout", async () => {
-    expect(fileWriteRefusalText("path-exists", "x")).toBe(documentWords.refusedExists);
-    expect(fileWriteRefusalText("not-found", "x")).toBe(documentWords.refusedMissing);
-    expect(fileWriteRefusalText("stale-object", "x")).toBe(documentWords.refusedChanged);
-    expect(fileWriteRefusalText("live-active", "x")).toBe(documentWords.refusedLiveActive);
-    expect(fileWriteRefusalText("live-unsettled", "x")).toBe(documentWords.refusedLiveUnsettled);
-    expect(fileWriteRefusalText("restore-unavailable", "x")).toBe(confirmWords.restoreUnavailable);
+    expect(fileWriteRefusalText("path-exists")).toBe(documentWords.refusedExists);
+    expect(fileWriteRefusalText("not-found")).toBe(documentWords.refusedMissing);
+    expect(fileWriteRefusalText("stale-object")).toBe(documentWords.refusedChanged);
+    expect(fileWriteRefusalText("live-active")).toBe(documentWords.refusedLiveActive);
+    expect(fileWriteRefusalText("live-unsettled")).toBe(documentWords.refusedLiveUnsettled);
+    expect(fileWriteRefusalText("restore-unavailable")).toBe(confirmWords.restoreUnavailable);
     expect(newFileRequestId()).toMatch(/^[A-Za-z0-9._-]{8,96}$/u);
 
     const send = vi.fn(async (_method, path, read, _body, opts) => {

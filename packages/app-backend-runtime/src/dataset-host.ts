@@ -888,7 +888,16 @@ export function createDatasetHost<Context>(options: DatasetHostOptions<Context>)
     return head.cursor;
   }
   const traces = createDatasetTraceBuffer();
-  const traceKey = (key: DatasetScope) => JSON.stringify([key.workspaceId, key.datasetId]);
+  async function retireScope(key: DatasetScope): Promise<void> {
+    traces.clear(key);
+    await options.supervisor.retire?.(key);
+    for (const [id, saved] of migrationCandidates)
+      if (
+        saved.candidate.expected.workspaceId === key.workspaceId &&
+        saved.candidate.expected.datasetId === key.datasetId
+      )
+        migrationCandidates.delete(id);
+  }
   const host = {
     /** For the trusted executor. Commits and presses claim through the host; deleting a dataset forgets its claims. */
     automationClaims: {
@@ -1016,13 +1025,7 @@ export function createDatasetHost<Context>(options: DatasetHostOptions<Context>)
             );
         },
       });
-      await options.supervisor.retire?.(key);
-      for (const [id, saved] of migrationCandidates)
-        if (
-          saved.candidate.expected.workspaceId === key.workspaceId &&
-          saved.candidate.expected.datasetId === key.datasetId
-        )
-          migrationCandidates.delete(id);
+      await retireScope(key);
       return { deleted: true as const, datasetId: key.datasetId };
     },
     async prepareMigration(
@@ -2413,6 +2416,7 @@ export function createDatasetHost<Context>(options: DatasetHostOptions<Context>)
         journal.head(key, authorize);
       }
       const started = performance.now();
+      const recordTrace = traces.start(key);
       let response: DatasetInvocationResult;
       try {
         response = await options.supervisor.invoke({
@@ -2459,15 +2463,11 @@ export function createDatasetHost<Context>(options: DatasetHostOptions<Context>)
             ),
           };
       } catch (error) {
-        traces.record(
-          traceKey(key),
-          traceFailure(operation.name, permitted.authority.caller.kind, started, error),
-        );
+        recordTrace(traceFailure(operation.name, permitted.authority.caller.kind, started, error));
         throw error;
       }
       const { metrics, changesetBytes, ...publicResponse } = response;
-      traces.record(
-        traceKey(key),
+      recordTrace(
         traceSuccess(
           operation.name,
           permitted.authority.caller.kind,
@@ -2528,7 +2528,7 @@ export function createDatasetHost<Context>(options: DatasetHostOptions<Context>)
           "invalid",
           `Choose a trace limit from 1 to ${DATASET_TRACE_CAPACITY}.`,
         );
-      return { entries: traces.list(traceKey(key), limit), limit };
+      return { entries: traces.list(key, limit), limit };
     },
     /** Resolve a protected resource only while the operation's data revision and grants still hold. */
     async readOperation<T>(
@@ -2578,17 +2578,5 @@ export function createDatasetHost<Context>(options: DatasetHostOptions<Context>)
       });
     },
   };
-  return Object.assign(host, {
-    async retireScope(key: DatasetScope): Promise<void> {
-      traces.clear(traceKey(key));
-      await options.supervisor.retire?.(key);
-      for (const [id, saved] of migrationCandidates) {
-        if (
-          saved.candidate.expected.workspaceId === key.workspaceId &&
-          saved.candidate.expected.datasetId === key.datasetId
-        )
-          migrationCandidates.delete(id);
-      }
-    },
-  });
+  return Object.assign(host, { retireScope });
 }

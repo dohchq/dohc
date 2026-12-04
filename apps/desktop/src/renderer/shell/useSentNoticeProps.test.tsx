@@ -116,6 +116,12 @@ afterEach(() => {
 });
 
 const live = () => new AbortController().signal;
+const keptTypingAnswered = () => ({ settled: true, failure: null, retry: vi.fn() });
+let keptTyping: { settled: boolean; failure: { error: unknown } | null; retry: () => void } =
+  keptTypingAnswered();
+beforeEach(() => {
+  keptTyping = keptTypingAnswered();
+});
 const OPEN_ERROR = "sent-notice-open:account:n1";
 
 function sentNoticesOf(notices: NoticeRow[], extra: Partial<SentNotices> = {}): SentNotices {
@@ -202,6 +208,8 @@ function setup(
     onOpenShare: vi.fn(),
     reportShellError: vi.fn(),
     clearShellError: vi.fn(),
+    reportShellFailure: vi.fn(),
+    keptTyping,
   };
   const { result, unmount } = renderHook(() => useSentNoticeProps(input));
   return { ...input, ...opens, sentNotices, result, unmount };
@@ -381,7 +389,7 @@ describe("opening a sent notice", () => {
       undefined,
       OPEN_ERROR,
     );
-    expect(clearShellError).not.toHaveBeenCalled();
+    expect(clearShellError).not.toHaveBeenCalledWith(OPEN_ERROR);
     getRelayReceivedShare.mockResolvedValueOnce(RECEIVED);
     await act(async () => vi.mocked(reportShellError).mock.calls[0]?.[2]?.());
     await waitFor(() => expect(onOpenShare).toHaveBeenCalledTimes(1));
@@ -432,7 +440,7 @@ describe("opening a sent notice", () => {
     // A macrotask runs after every queued continuation of the lookup.
     await new Promise((resolve) => setTimeout(resolve, 0));
     expect(onOpenShare).not.toHaveBeenCalled();
-    expect(clearShellError).not.toHaveBeenCalled();
+    expect(clearShellError).not.toHaveBeenCalledWith(OPEN_ERROR);
   });
 
   it("reports nothing when the share lookup fails after Open was cancelled", async () => {
@@ -1144,23 +1152,51 @@ describe("a failed run's notice", () => {
 describe("the list itself", () => {
   it("holds back All clear until the first list answers", () => {
     expect(
-      setup([], [workspace("notes")], "notes", { settled: false }).result.current
-        .sentNoticesLoading,
+      setup([], [workspace("notes")], "notes", { settled: false }).result.current.listsLoading,
     ).toBe(true);
     cleanup();
-    expect(setup([], [workspace("notes")]).result.current.sentNoticesLoading).toBe(false);
+    expect(setup([], [workspace("notes")]).result.current.listsLoading).toBe(false);
   });
 
-  it("reports a list main could not read, with Try again that lists again", () => {
+  it("holds back All clear until Kept typing answers too", () => {
+    keptTyping = { ...keptTyping, settled: false };
+    expect(setup([], [workspace("notes")]).result.current.listsLoading).toBe(true);
+  });
+
+  it("reports a list main could not read in place, with Try again that lists again", () => {
     const error = new Error("notices file unreadable");
-    const { reportShellError, sentNotices } = setup([], [workspace("notes")], "notes", {
-      listFailure: { error },
-    });
-    expect(reportShellError).toHaveBeenCalledWith(
-      "dohc could not read Notices sent to you.",
-      error,
-      sentNotices.relist,
+    const { reportShellFailure, clearShellError, result, sentNotices } = setup(
+      [],
+      [workspace("notes")],
+      "notes",
+      { listFailure: { error } },
     );
+    expect(reportShellFailure).toHaveBeenCalledWith({
+      message: "dohc could not read Notices sent to you. notices file unreadable",
+      cause: error,
+      retry: sentNotices.relist,
+      retryStays: true,
+      repeat: true,
+      identity: "sent-notices-list",
+    });
+    expect(clearShellError).not.toHaveBeenCalledWith("sent-notices-list");
+    result.current.onRetryLists?.();
+    expect(sentNotices.relist).toHaveBeenCalledTimes(1);
+    expect(keptTyping.retry).not.toHaveBeenCalled();
+  });
+
+  it("clears the list's row once a list answers, and offers no retry line", () => {
+    const { clearShellError, result } = setup([], [workspace("notes")]);
+    expect(clearShellError).toHaveBeenCalledWith("sent-notices-list");
+    expect(result.current.onRetryLists).toBeUndefined();
+  });
+
+  it("reads a failed Kept typing list again from the retry line", () => {
+    keptTyping = { ...keptTyping, failure: { error: new Error("denied") } };
+    const { result, sentNotices } = setup([], [workspace("notes")]);
+    result.current.onRetryLists?.();
+    expect(keptTyping.retry).toHaveBeenCalledTimes(1);
+    expect(sentNotices.relist).not.toHaveBeenCalled();
   });
 });
 
@@ -1778,6 +1814,8 @@ describe("a share this workspace holds", () => {
       onOpenShare,
       reportShellError,
       clearShellError,
+      reportShellFailure: vi.fn(),
+      keptTyping,
     };
     const { result } = renderHook(() => {
       const sentNotices = useSentNotices(true);

@@ -1,4 +1,5 @@
-import { ActivityIndicator, Pressable, StyleSheet, Text } from "react-native";
+import { ActivityIndicator, Platform, StyleSheet, Text } from "react-native";
+import { RipplePressable } from "../RipplePressable";
 import { useTheme } from "../theme";
 import { pressOpacity, ripple } from "../touch";
 
@@ -22,9 +23,10 @@ export function Button({
   const dim = disabled && busy === undefined;
   const ink = quiet ? theme.ink : dim ? theme.subtle : theme.bg;
   return (
-    <Pressable
+    <RipplePressable
+      radius={12}
       accessibilityRole="button"
-      accessibilityLabel={busy}
+      accessibilityLabel={Platform.OS === "android" ? (busy ?? label) : busy}
       accessibilityState={{ disabled: off, busy: busy !== undefined }}
       disabled={off}
       onPress={onPress}
@@ -37,7 +39,7 @@ export function Button({
     >
       {busy !== undefined ? <ActivityIndicator color={ink} /> : null}
       <Text style={[styles.label, { color: ink }]}>{busy ?? label}</Text>
-    </Pressable>
+    </RipplePressable>
   );
 }
 

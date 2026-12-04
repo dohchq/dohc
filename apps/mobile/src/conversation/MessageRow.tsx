@@ -45,7 +45,8 @@ import { symbolFallback } from "../symbolFallback";
 import { useLineClamp } from "../textScale";
 import { useBackCloses } from "../backCloses";
 import { pressFill, pressOpacity, ripple, slopTo } from "../touch";
-import { useRowPress } from "../useRowPress";
+import { RipplePressable } from "../RipplePressable";
+import { delayedPress, useRowPress } from "../useRowPress";
 
 // One message, as in Slack: an author line starts a group; follow-ups from the same author within a few minutes don't repeat it.
 // Its words are selectable, and Copy under it copies them, unless its outbox footer offers Copy message.
@@ -181,7 +182,7 @@ export const MessageRow = memo(function MessageRow({
             android_ripple={ripple(theme)}
             hitSlop={slopTo(22)}
             accessibilityRole="button"
-            onPressIn={onPrefetchReplies ? () => onPrefetchReplies(message) : undefined}
+            {...delayedPress(onPrefetchReplies ? () => onPrefetchReplies(message) : undefined)}
             onPress={onOpenReplies ? () => onOpenReplies(message) : undefined}
             accessibilityLabel={`${message.replies.count} replies, last at ${message.replies.last}`}
           >
@@ -266,7 +267,7 @@ export const PostRow = memo(function PostRow({
         hitSlop={{ ...slopTo(26), left: 4, right: 4 }}
         android_ripple={ripple(theme)}
         disabled={!openReplies}
-        onPressIn={prefetch}
+        {...delayedPress(openReplies ? prefetch : undefined)}
         onPress={openReplies}
         accessibilityRole="button"
         accessibilityLabel={workspaceWords.replies(count)}
@@ -483,7 +484,8 @@ function ReactionChip({
       </View>
     );
   return (
-    <Pressable
+    <RipplePressable
+      radius={13}
       hitSlop={{ ...slopTo(26), left: 2, right: 2 }}
       android_ripple={ripple(theme)}
       disabled={disabled}
@@ -494,13 +496,14 @@ function ReactionChip({
       style={({ pressed }) => [style, pressOpacity(pressed)]}
     >
       {content}
-    </Pressable>
+    </RipplePressable>
   );
 }
 
 function ReplyButton({ onPress, theme }: { onPress(): void; theme: Theme }) {
   return (
-    <Pressable
+    <RipplePressable
+      radius={13}
       hitSlop={{ ...slopTo(26), left: 4, right: 4 }}
       android_ripple={ripple(theme)}
       onPress={onPress}
@@ -520,7 +523,7 @@ function ReplyButton({ onPress, theme }: { onPress(): void; theme: Theme }) {
         tintColor={theme.muted}
         fallback={<Reply size={15} color={theme.muted} strokeWidth={2} />}
       />
-    </Pressable>
+    </RipplePressable>
   );
 }
 
@@ -533,7 +536,8 @@ function CopyButton({ message, theme }: { message: Message; theme: Theme }) {
     .filter((part) => part.trim() !== "")
     .join("\n");
   return (
-    <Pressable
+    <RipplePressable
+      radius={13}
       hitSlop={{ ...slopTo(26), left: 4, right: 4 }}
       android_ripple={ripple(theme)}
       onPress={() => {
@@ -566,7 +570,7 @@ function CopyButton({ message, theme }: { message: Message; theme: Theme }) {
           fallback={<Copy size={15} color={theme.muted} strokeWidth={2} />}
         />
       )}
-    </Pressable>
+    </RipplePressable>
   );
 }
 
@@ -617,7 +621,8 @@ function MessageActions({
             theme={theme}
           />
         ))}
-        <Pressable
+        <RipplePressable
+          radius={13}
           ref={opener}
           hitSlop={{ ...slopTo(26), left: 4, right: 4 }}
           android_ripple={ripple(theme)}
@@ -642,7 +647,7 @@ function MessageActions({
               <SmilePlus size={15} color={blocked ? theme.subtle : theme.muted} strokeWidth={2} />
             }
           />
-        </Pressable>
+        </RipplePressable>
         {onReply ? (
           <ReplyButton
             onPress={() => {

@@ -710,10 +710,10 @@ function ScopedCollection({
           </p>
           {copy?.offline && (
             <p role="status" className="m-0 text-[12px] text-muted">
-              Offline copy ·{" "}
+              Offline copy.{" "}
               {copy.host && !copy.signedOut
-                ? `Restoring needs ${copy.host}`
-                : "Connect to restore this Collection"}
+                ? `Restoring needs ${copy.host}.`
+                : "Connect to restore this Collection."}
             </p>
           )}
           {owner && (

@@ -24,6 +24,7 @@ async function setup(
     canKeep?: boolean;
     /** Whether T3 Code's program is there to make dohc's own sign-in code. Left out, dohc has no way to make one. */
     program?: boolean;
+    fetch?: typeof fetch;
   } = {},
 ) {
   const t3 = await startFakeT3Code();
@@ -41,6 +42,7 @@ async function setup(
   const connection = createT3CodeConnection({
     home,
     store,
+    ...(options.fetch ? { fetch: options.fetch } : {}),
     ...(options.program === undefined
       ? {}
       : {
@@ -160,6 +162,51 @@ describe("dohc's connection to T3 Code", () => {
     t3.tools.t3_thread_send = send;
     await forward("f5");
     expect(t3.calls.at(-1)?.args.clientRequestId).toBe("f5");
+  });
+
+  it("stops a status read its caller gave up on, and opens another session after it", async () => {
+    const held: string[] = [];
+    const { t3, connection } = await setup({
+      fetch: (url, init) => {
+        const tool = /"name":"(t3_thread_read|t3_thread_wait)"/u.exec(String(init?.body))?.[1];
+        if (!tool || held.includes(tool)) return fetch(url, init);
+        held.push(tool);
+        return new Promise<Response>((_, reject) =>
+          init!.signal!.addEventListener("abort", () => reject(init!.signal!.reason)),
+        );
+      },
+    });
+    await connection.signIn({ open: browser });
+    t3.tools.t3_thread_read = () => ({
+      recentRuns: [],
+      items: [],
+      thread: {
+        title: "Mac build",
+        activeRunId: null,
+        pendingRequestCount: 0,
+        archived: false,
+        settled: false,
+      },
+    });
+    t3.tools.t3_thread_wait = () => ({ runId: "r1", status: "running", timedOut: true });
+
+    const reads = [
+      (signal: AbortSignal) => connection.thread("t1", signal),
+      (signal: AbortSignal) => connection.run("t1", "r1", signal),
+    ];
+    for (const [index, read] of reads.entries()) {
+      const stop = new AbortController();
+      const reading = read(stop.signal);
+      await vi.waitFor(() => expect(held).toHaveLength(index + 1));
+      const late = new T3CodeError("not-running", "T3 Code did not answer within 10 seconds.");
+      stop.abort(late);
+      await expect(reading).rejects.toBe(late);
+    }
+    await vi.waitFor(() => expect(t3.ended).toBe(2));
+    await expect(connection.thread("t1", new AbortController().signal)).resolves.toMatchObject({
+      title: "Mac build",
+    });
+    await expect(connection.run("t1", "r1")).resolves.toBe("working");
   });
 
   it("drops a sign-in T3 Code no longer takes", async () => {

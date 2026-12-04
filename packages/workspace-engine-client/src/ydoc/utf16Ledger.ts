@@ -44,6 +44,7 @@ function visitValueStrings(item: Y.Item, visit: (value: string) => void): void {
   }
 }
 
+// oxlint-disable-next-line typescript/no-explicit-any -- Yjs AbstractType requires invariant Y.YEvent<any>
 type SharedType = Y.AbstractType<Y.YEvent<any>>;
 
 function liveTextReplacements(type: SharedType): number {

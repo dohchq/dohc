@@ -1,4 +1,5 @@
-import { Pressable, StyleSheet, Text } from "react-native";
+import { Platform, StyleSheet, Text } from "react-native";
+import { RipplePressable } from "../RipplePressable";
 import { useTheme } from "../theme";
 import { pressOpacity, ripple, slopTo } from "../touch";
 
@@ -26,9 +27,13 @@ export function ActionPill({
   const ink = disabled ? theme.subtle : destructive ? theme.danger : theme.ink;
   const border = !disabled && destructive ? theme.danger : theme.outline;
   return (
-    <Pressable
+    <RipplePressable
+      radius={16}
+      clipStyle={styles.clip}
       accessibilityRole="button"
-      accessibilityLabel={accessibilityLabel}
+      accessibilityLabel={
+        Platform.OS === "android" ? (accessibilityLabel ?? label) : accessibilityLabel
+      }
       accessibilityState={{ disabled, busy }}
       disabled={disabled}
       onPress={onPress}
@@ -41,11 +46,12 @@ export function ActionPill({
       ]}
     >
       <Text style={[styles.label, { color: ink }]}>{label}</Text>
-    </Pressable>
+    </RipplePressable>
   );
 }
 
 const styles = StyleSheet.create({
+  clip: { flexShrink: 1 },
   pill: {
     flexShrink: 1,
     overflow: "hidden",

@@ -61,7 +61,7 @@ describe("the record panel", () => {
     const view = setup({
       properties: <p>Fields</p>,
       body: <p>Page text</p>,
-      footer: "Offline copy · Read-only",
+      footer: "Offline copy, read-only",
     });
     expect(view.panel.getAttribute("aria-modal")).toBeNull();
     expect(screen.queryByRole("dialog")).toBeNull();
@@ -69,7 +69,7 @@ describe("the record panel", () => {
     expect(view.in.getByText("People")).toBeTruthy();
     expect(view.in.getByText("Fields")).toBeTruthy();
     expect(view.in.getByText("Page text")).toBeTruthy();
-    expect(view.in.getByText("Offline copy · Read-only")).toBeTruthy();
+    expect(view.in.getByText("Offline copy, read-only")).toBeTruthy();
     expect(view.in.queryByRole("button", { name: "Open as page" })).toBeNull();
     expect(view.in.queryByRole("button", { name: "Record actions" })).toBeNull();
     screen.getByRole("button", { name: "Beside the panel" }).focus();

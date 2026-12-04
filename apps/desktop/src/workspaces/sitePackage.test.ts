@@ -293,8 +293,8 @@ describe("listSitePackages", () => {
 
     const sites = await listSitePackages(root);
     expect(sites.map((site) => [site.root, site.kind, site.title])).toEqual([
-      ["dash", "package", "Dash"],
-      ["report", "static", "Report"],
+      ["dash", "package", "dash"],
+      ["report", "static", "report"],
     ]);
     expect(sites.find((site) => site.root === "dash")).toMatchObject({
       packageManager: "pnpm",

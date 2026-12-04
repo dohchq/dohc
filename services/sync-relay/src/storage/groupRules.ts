@@ -10,7 +10,7 @@ import { findChannelCreateKind } from "./objectIndex";
 import type { SqliteDb } from "./types";
 import { workspaceRoleOf } from "./workspaceMembers";
 
-// A Group's rule (docs/engineering/plans/workspace-members.md, piece 4): one
+// A Group's access rule: one
 // level for every member, kept by the relay beside the member level and
 // roles. The text is a folder rule's text, so person entries can come later
 // with no migration; today the action writes only `members`.

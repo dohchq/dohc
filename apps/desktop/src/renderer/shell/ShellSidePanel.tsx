@@ -53,6 +53,7 @@ export interface ShellSidePanelProps {
   sharing: ComponentProps<typeof LazySharingView>;
   selectedAppRoot: string | null;
   keptPinnedApps: readonly string[];
+  appTitles: ReadonlyMap<string, string>;
   onPinnedAppRuns: (appRoot: string, runsAppView: boolean) => void;
   versionEpoch: number;
   openAppTab: SitePreviewPageProps["onOpenApp"];
@@ -77,6 +78,7 @@ export function ShellSidePanel(props: ShellSidePanelProps) {
     sharing,
     selectedAppRoot,
     keptPinnedApps,
+    appTitles,
     onPinnedAppRuns,
     versionEpoch,
     openAppTab,
@@ -147,6 +149,7 @@ export function ShellSidePanel(props: ShellSidePanelProps) {
                 reportError={reportShellError}
                 notices={appNotices}
                 siteRoot={appRoot}
+                title={appTitles.get(appRoot)}
                 sharedView={!!shareView}
                 onShareSite={(target) =>
                   setShareTarget({ kind: "paths", paths: target.paths, label: target.label })

@@ -12,7 +12,7 @@ use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use crate::apply::{MutationOutcome, apply_envelope_with_mutation_outcome};
-use crate::{ApplyOutcome, ReplicationEnvelope, SyncError, journal_local_op_in_tx};
+use crate::{ApplyOutcome, ReplicationEnvelope, SyncError};
 
 mod application_record;
 mod chunks;
@@ -368,14 +368,7 @@ pub fn journal_live_base_in_tx(
                         "native base has an unresolved publication coordinate",
                     ));
                 }
-                let origin_id: String = tx
-                    .query_row(
-                        "SELECT origin_id FROM sync_identity WHERE workspace_id=?1",
-                        [&binding.workspace_id],
-                        |row| row.get(0),
-                    )
-                    .map_err(SyncError::corrupt)?;
-                let origin_seq = journal_local_op_in_tx(
+                let (origin_id, origin_seq) = crate::journal_local_op_coordinate_in_tx(
                     tx,
                     &binding.workspace_id,
                     "ydoc.update",
@@ -419,14 +412,7 @@ pub fn journal_live_base_in_tx(
         if let Some(existing) = existing {
             existing
         } else {
-            let origin_id = tx
-                .query_row(
-                    "SELECT origin_id FROM sync_identity WHERE workspace_id=?1",
-                    [&binding.workspace_id],
-                    |r| r.get(0),
-                )
-                .map_err(SyncError::corrupt)?;
-            let origin_seq = journal_local_op_in_tx(
+            let (origin_id, origin_seq) = crate::journal_local_op_coordinate_in_tx(
                 tx,
                 &binding.workspace_id,
                 "ydoc.update",
@@ -452,15 +438,15 @@ pub fn journal_live_base_in_tx(
     record.validate(&binding.workspace_id)?;
     require_base_blob(tx, &record)?;
     require_base_coordinate(tx, &record)?;
-    let sequence = journal_local_op_in_tx(
+    let (origin, sequence) = crate::journal_local_op_coordinate_in_tx(
         tx,
         &binding.workspace_id,
         BASE_OP,
         &record.payload()?,
         now_ms,
     )?;
-    tx.execute("INSERT INTO live_audit_base_publications(relay_database_namespace,workspace_id,main_version_id,object_id,lineage_claim_id,record_json,base_blob_sha256,origin_id,origin_seq) VALUES (?1,?2,?3,?4,?5,?6,?7,(SELECT origin_id FROM sync_identity WHERE workspace_id=?2),?8)",
-        params![p[0],p[1],p[2],p[3],p[4],record.canonical_json()?,record.checkpoint.state_digest,sequence]).map_err(SyncError::persist)?;
+    tx.execute("INSERT INTO live_audit_base_publications(relay_database_namespace,workspace_id,main_version_id,object_id,lineage_claim_id,record_json,base_blob_sha256,origin_id,origin_seq) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9)",
+        params![p[0],p[1],p[2],p[3],p[4],record.canonical_json()?,record.checkpoint.state_digest,origin,sequence]).map_err(SyncError::persist)?;
     let json = record.canonical_json()?;
     if let Some(imported) = base_in(tx, "live_audit_bases", p)?.filter(|imported| *imported != json)
     {

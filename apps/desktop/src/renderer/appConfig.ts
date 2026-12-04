@@ -1,21 +1,25 @@
 import { bridge } from "./bridge";
 
-export async function writeAppIcon(options: {
+const NOUN = { icon: "icon", title: "name" } as const;
+
+export async function writeAppConfig(options: {
   workspaceId: string;
   root: string;
-  icon: string | undefined;
+  key: keyof typeof NOUN;
+  value: string | undefined;
   listed: boolean;
 }): Promise<void> {
-  const { workspaceId, icon } = options;
+  const { workspaceId, key, value } = options;
+  const noun = NOUN[key];
   const relativePath = options.root === "." ? "dohc.json" : `${options.root}/dohc.json`;
   let createError: unknown = null;
   if (!options.listed) {
-    if (icon === undefined) return;
+    if (value === undefined) return;
     try {
       await bridge().createWorkspaceFile({
         workspaceId,
         relativePath,
-        initialText: `${JSON.stringify({ icon }, null, 2)}\n`,
+        initialText: `${JSON.stringify({ [key]: value }, null, 2)}\n`,
         exclusive: true,
       });
     } catch (error) {
@@ -28,7 +32,9 @@ export async function writeAppIcon(options: {
       throw createError ?? error;
     });
   if (read.truncated)
-    throw new Error("dohc.json is too large for dohc to change. Add the icon to the file by hand.");
+    throw new Error(
+      `dohc.json is too large for dohc to change. Add the ${noun} to the file by hand.`,
+    );
   let config: unknown;
   let lossy = false;
   try {
@@ -36,10 +42,10 @@ export async function writeAppIcon(options: {
       read.text,
       // A number JavaScript can't hold exactly would be rewritten as another
       // number. The source text shows which ones.
-      (_key: string, value: unknown, context?: { source?: string }) => {
-        if (typeof value === "number" && context?.source !== undefined)
-          lossy ||= JSON.stringify(value) !== context.source;
-        return value;
+      (_key: string, parsed: unknown, context?: { source?: string }) => {
+        if (typeof parsed === "number" && context?.source !== undefined)
+          lossy ||= JSON.stringify(parsed) !== context.source;
+        return parsed;
       },
     );
   } catch {
@@ -49,13 +55,13 @@ export async function writeAppIcon(options: {
     throw new Error("dohc.json must hold a JSON object. Fix the file, then try again.");
   if (lossy)
     throw new Error(
-      "dohc.json has a number dohc can't rewrite exactly. Add the icon to the file by hand.",
+      `dohc.json has a number dohc can't rewrite exactly. Add the ${noun} to the file by hand.`,
     );
-  const saved = icon === undefined ? !("icon" in config) : "icon" in config && config.icon === icon;
-  if (saved) return;
   const next: Record<string, unknown> = { ...config };
-  if (icon === undefined) delete next.icon;
-  else next.icon = icon;
+  const saved = value === undefined ? !(key in next) : next[key] === value;
+  if (saved) return;
+  if (value === undefined) delete next[key];
+  else next[key] = value;
   const result = await bridge().writeWorkspaceText({
     workspaceId,
     relativePath,
@@ -63,5 +69,5 @@ export async function writeAppIcon(options: {
     expectedContentHash: read.contentHash,
   });
   if (result.status === "conflict")
-    throw new Error("dohc.json changed while the icon was saving. Try again.");
+    throw new Error(`dohc.json changed while the ${noun} was saving. Try again.`);
 }

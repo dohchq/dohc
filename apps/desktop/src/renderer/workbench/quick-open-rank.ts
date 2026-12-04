@@ -17,14 +17,17 @@ import type {
 } from "../../ipc/bridgeContract";
 import { basenameOf } from "../path";
 // Pure quick-open ranking (Phase E5.0 polish). Tier order is the plan's:
-// prefix > word-boundary > substring > fuzzy subsequence; PINNED paths sort
-// first overall, recent files are boosted within a tier (most recent wins),
-// then shorter paths, then alphabetical. Case-insensitive throughout.
+// prefix > word-boundary > substring > one typo in a name word > fuzzy
+// subsequence; pinned paths lead their tier, recent files are boosted within a
+// tier (most recent wins), then shorter paths, then alphabetical.
+// Case-insensitive throughout.
 
 const TIER_BASENAME_PREFIX = 0;
 const TIER_WORD_BOUNDARY = 1;
 const TIER_SUBSTRING = 2;
-const TIER_FUZZY = 3;
+const TIER_TYPO = 3;
+const TIER_FUZZY = 4;
+const TYPO_MIN_LENGTH = 5;
 
 // Word boundaries: the string start and any position after a separator
 // (slash, dash, underscore, dot, space).
@@ -44,15 +47,110 @@ function isSubsequence(needle: string, haystack: string): boolean {
   return needle.length === 0;
 }
 
-// The tier a lowercase path matches the lowercase query at, or null when it
-// doesn't match.
-function quickOpenMatchTierLowercase(query: string, path: string, basename: string): number | null {
+function literalTier(query: string, path: string, basename: string): number | null {
   if (query.length === 0) return TIER_SUBSTRING;
   if (basename.startsWith(query)) return TIER_BASENAME_PREFIX;
   if (startsAtWordBoundary(path, query)) return TIER_WORD_BOUNDARY;
   if (path.includes(query)) return TIER_SUBSTRING;
-  if (isSubsequence(query, path)) return TIER_FUZZY;
   return null;
+}
+
+// The tier a lowercase path matches the lowercase query at, or null when it
+// doesn't match.
+function quickOpenMatchTierLowercase(query: string, path: string, basename: string): number | null {
+  return literalTier(query, path, basename) ?? (isSubsequence(query, path) ? TIER_FUZZY : null);
+}
+
+function lettersLeftOut(needle: string, haystack: string): number {
+  let all = 0;
+  let allButOne = 1;
+  for (let i = 0; i < haystack.length; i++) {
+    const char = haystack.charCodeAt(i);
+    if (allButOne < needle.length && char === needle.charCodeAt(allButOne)) allButOne += 1;
+    if (char === needle.charCodeAt(all) && ++all === needle.length) return 0;
+    if (allButOne <= all) allButOne = all + 1;
+  }
+  return allButOne >= needle.length ? 1 : 2;
+}
+
+function sameFrom(text: string, at: number, token: string, from: number): boolean {
+  for (let i = from; i < token.length; i++) if (token[i] !== text[at + i - from]) return false;
+  return true;
+}
+
+function startsWithinOneEdit(text: string, at: number, token: string): boolean {
+  let i = 0;
+  while (i < token.length && token[i] === text[at + i]) i++;
+  if (i === token.length) return true;
+  const j = at + i;
+  return (
+    sameFrom(text, j + 1, token, i + 1) ||
+    sameFrom(text, j, token, i + 1) ||
+    sameFrom(text, j + 1, token, i) ||
+    (token[i] === text[j + 1] && token[i + 1] === text[j] && sameFrom(text, j + 2, token, i + 2))
+  );
+}
+
+function lacksAtMostOne(token: string, name: string): boolean {
+  let lacking = 0;
+  for (let i = 0; i < token.length; i++)
+    if (!name.includes(token[i]) && ++lacking > 1) return false;
+  return true;
+}
+
+function nearNameWord(token: string, name: string): boolean {
+  if (token.length < TYPO_MIN_LENGTH || !lacksAtMostOne(token, name)) return false;
+  for (let at = 0; at < name.length; at++) {
+    if ((at === 0 || "/-_. ".includes(name[at - 1])) && startsWithinOneEdit(name, at, token))
+      return true;
+  }
+  return false;
+}
+
+function tokensTier(
+  tokens: readonly string[],
+  text: string,
+  name: string,
+  cutoff: number,
+): number | null {
+  let weakest = TIER_BASENAME_PREFIX;
+  let typoSpent = false;
+  let scattered: string | null = null;
+  let scatteredCount = 0;
+  for (const token of tokens) {
+    const tier = literalTier(token, text, name);
+    if (tier !== null) {
+      weakest = Math.max(weakest, tier);
+      continue;
+    }
+    const leftOut = cutoff < TIER_FUZZY ? 1 : lettersLeftOut(token, text);
+    if (leftOut === 0) {
+      scattered = token;
+      scatteredCount += 1;
+    } else if (leftOut > 1 || typoSpent || cutoff < TIER_TYPO || !nearNameWord(token, name)) {
+      return null;
+    } else {
+      typoSpent = true;
+      weakest = Math.max(weakest, TIER_TYPO);
+    }
+  }
+  if (scattered === null) return weakest;
+  const slip = scatteredCount === 1 && !typoSpent && nearNameWord(scattered, name);
+  return Math.max(weakest, slip ? TIER_TYPO : TIER_FUZZY);
+}
+
+export function queryMatcher(
+  query: string,
+  options: { scattered?: boolean } = {},
+): (text: string, name?: string, cutoff?: number) => number | null {
+  const whole = query.trim().toLowerCase();
+  const tokens = whole.split(/\s+/);
+  const loosest = options.scattered === false ? TIER_TYPO : TIER_FUZZY;
+  return (text, name = text, cutoff = loosest) => {
+    const tier = tokensTier(tokens, text, name, Math.min(cutoff, loosest));
+    if (tokens.length === 1 || tier === null || tier === TIER_BASENAME_PREFIX) return tier;
+    return Math.min(tier, literalTier(whole, text, name) ?? tier);
+  };
 }
 
 export interface QuickOpenContext {
@@ -106,8 +204,8 @@ function compareCandidate(
   const other = scored.prepared;
   return (
     priority - scored.priority ||
-    path.pinnedRank - other.pinnedRank ||
     tier - scored.tier ||
+    path.pinnedRank - other.pinnedRank ||
     path.recentRank - other.recentRank ||
     path.path.length - other.path.length ||
     (path.path < other.path ? -1 : path.path > other.path ? 1 : 0) ||
@@ -139,7 +237,7 @@ function insertBounded<T extends PreparedQuickOpenPath>(
 }
 
 // Rank a prepared index and retain at most `limit` paths. Non-matching paths
-// are excluded. Sort key, in order: pinned first → match tier → recency rank
+// are excluded. Sort key, in order: match tier → pinned first → recency rank
 // (more recent first; the "recent files boosted" rule) → shorter path →
 // alphabetical. A finite limit uses bounded insertion, so a query never sorts
 // the complete match set.
@@ -151,14 +249,11 @@ export function rankPreparedQuickOpenPaths(
   const boundedLimit = Math.max(0, Math.floor(limit));
   if (boundedLimit === 0) return [];
 
-  const lowercaseQuery = query.toLowerCase();
+  const match = queryMatcher(query);
   const selected: ScoredQuickOpenPath[] = [];
   for (const path of paths) {
-    const tier = quickOpenMatchTierLowercase(
-      lowercaseQuery,
-      path.lowercasePath,
-      path.lowercaseBasename,
-    );
+    const cutoff = selected.length === boundedLimit ? selected[boundedLimit - 1].tier : TIER_FUZZY;
+    const tier = match(path.lowercasePath, path.lowercaseBasename, cutoff);
     if (tier === null) continue;
     insertBounded(selected, path, tier, boundedLimit);
   }
@@ -1048,9 +1143,9 @@ export class GoToIndex {
     const indices = narrow ? previous.indices : new Int32Array(rows.length);
     const scanCount = narrow ? previous.count : rows.length;
     let count = 0;
-    const buckets: PreparedGoToRow[][] = Array.from({ length: 16 }, () => []);
+    const buckets: PreparedGoToRow[][] = Array.from({ length: 20 }, () => []);
     const recentBuckets: { row: PreparedGoToRow; rank: number }[][] = Array.from(
-      { length: 16 },
+      { length: 20 },
       () => [],
     );
     const pathQuery = isGoToPathQuery(q);
@@ -1094,7 +1189,7 @@ export class GoToIndex {
       indices[count++] = i;
       if (removed.size && removed.has(rows[i].id)) continue;
       const priority = pathQuery && flags & 1 ? 1 : 0;
-      const bucketIndex = (priority * 2 + metadata[offset + 5]) * 4 + tier;
+      const bucketIndex = (priority * 2 + metadata[offset + 5]) * 5 + tier;
       const rank = metadata[offset + 7];
       if (rank !== -1) recentBuckets[bucketIndex].push({ row: rows[i], rank });
       else if (buckets[bucketIndex].length < boundedLimit) buckets[bucketIndex].push(rows[i]);

@@ -25,6 +25,7 @@ function palette(
     files?: readonly { path: string }[];
     recent?: readonly string[];
     pinned?: readonly string[];
+    preparing?: boolean;
     onOpenPath?: (path: string) => void;
     onClose?: () => void;
   } = {},
@@ -34,6 +35,7 @@ function palette(
       files={overrides.files ?? files}
       recent={overrides.recent ?? recent}
       pinned={overrides.pinned ?? pinned}
+      preparing={overrides.preparing}
       onOpenPath={overrides.onOpenPath ?? onOpenPath}
       onClose={overrides.onClose ?? onClose}
     />
@@ -118,13 +120,27 @@ it("rebuilds derived file data when each ranking input identity changes", () => 
 
 it.each([
   { files, query: "zzz", text: 'No files match "zzz". Try a shorter search.' },
-  { files, query: " ", text: 'No files match " ". Try a shorter search.' },
   { files: [], query: "", text: "No files yet." },
 ])("says what is missing when no file matches $query", ({ files: listed, query, text }) => {
   render(palette({ files: listed }));
   fireEvent.change(screen.getByRole("combobox", { name: "File" }), { target: { value: query } });
   const list = screen.getByRole("listbox");
   expect(list.textContent).toBe(text);
+});
+
+it("says it is loading files until they arrive, then shows what the typed words match", () => {
+  const view = render(palette({ files: [], preparing: true }));
+  fireEvent.change(screen.getByRole("combobox", { name: "File" }), {
+    target: { value: "report docs" },
+  });
+  expect(screen.getByRole("status").textContent).toBe("Loading files…");
+  expect(screen.getByRole("listbox").textContent).toBe("");
+
+  view.rerender(palette({ preparing: false }));
+  expect(screen.queryByRole("status")).toBeNull();
+  expect(screen.getAllByRole("option").map((option) => option.getAttribute("aria-label"))).toEqual([
+    "docs/report.md",
+  ]);
 });
 
 it("exposes full relative paths on options and keeps the File label unique to the input", () => {

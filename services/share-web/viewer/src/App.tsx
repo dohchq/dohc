@@ -53,15 +53,13 @@ import {
   type LoadedCurrentState,
 } from "./viewFiles";
 
-const LinkDocumentEditor = lazy(() =>
-  import("./LinkDocumentEditor").then((module) => ({ default: module.LinkDocumentEditor })),
-);
+type LinkEditor = typeof import("./LinkDocumentEditor").LinkDocumentEditor;
 const CollectionFileEditor = lazy(() =>
   import("./CollectionFileEditor").then((module) => ({ default: module.CollectionFileEditor })),
 );
 
 class EditorLoadBoundary extends Component<
-  { children: ReactNode; fallback: ReactNode; onError: () => void },
+  { children: ReactNode; fallback: ReactNode; onError: () => void; loadFailed: boolean },
   { failed: boolean }
 > {
   state = { failed: false };
@@ -75,7 +73,7 @@ class EditorLoadBoundary extends Component<
   }
 
   render(): ReactNode {
-    return this.state.failed ? this.props.fallback : this.props.children;
+    return this.state.failed || this.props.loadFailed ? this.props.fallback : this.props.children;
   }
 }
 
@@ -456,6 +454,7 @@ export function App() {
     path: string;
     blobSha256: string;
     objectId: string | undefined;
+    linkEditor: LinkEditor | "loading" | "failed" | null;
   } | null>(null);
   // The bar's place for an editor's Done, Save and saved state, and whether the live editor has the file.
   const [barSlot, setBarSlot] = useState<HTMLElement | null>(null);
@@ -910,6 +909,7 @@ export function App() {
     editable &&
     selected !== undefined &&
     (editing.objectId === undefined || selected.objectId === editing.objectId);
+  const LinkDocumentEditor = typeof editing?.linkEditor === "function" ? editing.linkEditor : null;
   // The editor mounts once the bar has its place, so Done never shows anywhere else first.
   const editor =
     !editing || !barSlot ? null : editingCollectionFile ? (
@@ -922,7 +922,7 @@ export function App() {
         onClose={stopEditing}
         barSlot={barSlot}
       />
-    ) : (
+    ) : LinkDocumentEditor ? (
       <LinkDocumentEditor
         key={`${editing.discriminator}:${editing.path}`}
         discriminator={editing.discriminator}
@@ -943,7 +943,7 @@ export function App() {
         }
         otherWay={ready ? <OpenInDohc key={ready.session} session={ready.session} /> : undefined}
       />
-    );
+    ) : null;
   // The read-only text stays while live editing opens or cannot start, until the editor has the server's text: its
   // early state or a live sync. A Collection's file shows only its editor.
   const reads =
@@ -1039,7 +1039,13 @@ export function App() {
                   ) : null}
                 </button>
               ) : null}
-              <div className="editor-bar-slot" ref={setBarSlot} />
+              <div className="editor-bar-slot" ref={setBarSlot}>
+                {editing.linkEditor === "loading" && (
+                  <button type="button" className="handoff-button secondary" onClick={stopEditing}>
+                    Done
+                  </button>
+                )}
+              </div>
             </div>
           ) : (
             <div className="header-actions">
@@ -1120,12 +1126,24 @@ export function App() {
                   onClick={() => {
                     setSurface(null);
                     setEditorLoadFailed(false);
-                    setEditing({
+                    const request = {
                       discriminator: ready.session,
                       path: selected.path,
                       blobSha256: selected.blobSha256,
                       objectId: selected.objectId,
-                    });
+                      linkEditor: isCollectionOwnFile(selected.path) ? null : ("loading" as const),
+                    };
+                    setEditing(request);
+                    if (request.linkEditor === "loading") {
+                      const finish = (linkEditor: LinkEditor | "failed") =>
+                        setEditing((current) =>
+                          current === request ? { ...request, linkEditor } : current,
+                        );
+                      void import("./LinkDocumentEditor").then(
+                        (module) => finish(module.LinkDocumentEditor),
+                        () => finish("failed"),
+                      );
+                    }
                   }}
                 >
                   <Icon name="pencil" size={14} />
@@ -1171,6 +1189,7 @@ export function App() {
                     <EditorLoadBoundary
                       key={`${editing.discriminator}:${editing.path}`}
                       onError={() => setEditorLoadFailed(true)}
+                      loadFailed={editing.linkEditor === "failed"}
                       fallback={
                         <div className="edit-notice" role="alert">
                           <span className="tile bad">
@@ -1199,7 +1218,11 @@ export function App() {
                         </div>
                       }
                     >
-                      <Suspense fallback={null}>{editor}</Suspense>
+                      {editingCollectionFile ? (
+                        <Suspense fallback={null}>{editor}</Suspense>
+                      ) : (
+                        editor
+                      )}
                     </EditorLoadBoundary>
                   ) : null}
                   {reads && ready && selected ? (

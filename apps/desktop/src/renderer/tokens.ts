@@ -32,6 +32,8 @@ export interface ThemeTokens {
   onDanger: string;
   dangerTint: string;
   selection: string;
+  pressMix: string;
+  dangerPress: string;
 }
 
 export const palette: Record<"light" | "dark", ThemeTokens> = {
@@ -79,6 +81,8 @@ export const palette: Record<"light" | "dark", ThemeTokens> = {
     // The tile behind a danger confirmation's glyph, and nothing else.
     dangerTint: "#eadcd3",
     selection: "rgba(58, 126, 233, 0.22)",
+    pressMix: "#000000",
+    dangerPress: "#853322",
   },
   dark: {
     // Warm charcoal, never pure black. The ladder climbs away from the
@@ -111,6 +115,8 @@ export const palette: Record<"light" | "dark", ThemeTokens> = {
     onDanger: "#f6f4ee",
     dangerTint: "#30241f",
     selection: "rgba(102, 148, 245, 0.30)",
+    pressMix: "#ffffff",
+    dangerPress: "#bd4a34",
   },
 };
 
@@ -140,6 +146,8 @@ export const CSS_TOKEN_NAMES: Record<keyof ThemeTokens, string> = {
   onDanger: "--dohc-on-danger",
   dangerTint: "--dohc-danger-tint",
   selection: "--dohc-selection",
+  pressMix: "--dohc-press-mix",
+  dangerPress: "--dohc-danger-press",
 };
 
 export const identityHues: Record<"light" | "dark", Record<IdentityHue, string>> = {

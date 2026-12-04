@@ -273,8 +273,8 @@ describe("Titlebar", () => {
     expect(quickOpen.className).toContain("@container");
     expect(within(quickOpen).getByText("Go to…").className).toContain("@max-[8.5rem]:sr-only");
     expect(quickOpen.querySelector("kbd")?.className).not.toContain("sr-only");
-    const restricted = screen.getByRole("button", { name: "Restricted Mode" });
-    expect(within(restricted).getByText("Restricted Mode").className).toContain(
+    const restricted = screen.getByRole("button", { name: "Restricted mode" });
+    expect(within(restricted).getByText("Restricted mode").className).toContain(
       "max-[1100px]:sr-only",
     );
 

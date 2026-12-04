@@ -156,6 +156,16 @@ describe("app view boundaries", () => {
       appViewShortcut({ ...input, key: "I", shift: true, control: false, meta: true }, "darwin"),
     ).not.toBeNull();
     expect(appViewShortcut({ ...input, key: "i" }, "win32")).toBeNull();
+    expect(
+      appViewShortcut({ ...input, key: "T", code: "KeyT", shift: true }, "win32"),
+    ).not.toBeNull();
+    expect(
+      appViewShortcut(
+        { ...input, key: "T", code: "KeyT", shift: true, control: false, meta: true },
+        "darwin",
+      ),
+    ).not.toBeNull();
+    expect(appViewShortcut({ ...input, key: "t", code: "KeyT" }, "win32")).toBeNull();
     for (const key of ["F5", "F6"])
       expect(appViewShortcut({ ...input, key, control: false }, "win32")).not.toBeNull();
     for (const shift of [true, false])

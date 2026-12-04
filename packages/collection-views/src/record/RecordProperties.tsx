@@ -16,6 +16,7 @@ import { CellEditor, FieldCell } from "../table/cells";
 import { composing, pickerWidth, type CellMove } from "../table/pickers";
 import {
   DISCARD_HINT,
+  editStart,
   HOST_EDITOR_WIDTH,
   NO_STATUSES,
   opensEditor,
@@ -84,13 +85,13 @@ type Unconfirmed = Exclude<TableCellStatus, { state: "pending" }>;
  */
 function StatusNote({ status, onAct }: { status: Unconfirmed; onAct?: () => void }) {
   const Icon =
-    status.state === "waiting"
+    status.state === "waiting" || status.state === "held"
       ? Clock
       : status.state === "unconfirmed"
         ? TriangleAlert
         : CircleAlert;
   const tone =
-    status.state === "waiting"
+    status.state === "waiting" || status.state === "held"
       ? "text-muted"
       : status.state === "unconfirmed"
         ? "text-warning"
@@ -366,7 +367,13 @@ function PropertyRow(props: RowProps) {
                 subscribeToDiscardedWrites={props.subscribeToDiscardedWrites}
                 carried={props.carried}
                 // The edit starts from what was typed, so a refused value is not typed twice.
-                indexed={shownValue(field.name, stored, status, true)}
+                indexed={editStart(
+                  field,
+                  stored,
+                  status,
+                  props.carried,
+                  props.acknowledgedWriteId?.(record, field.name) ?? 0,
+                )}
                 emit={(value, previousValues) =>
                   onCellChange({
                     ...cell,
