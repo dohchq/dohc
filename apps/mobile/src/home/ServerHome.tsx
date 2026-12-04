@@ -546,7 +546,7 @@ function Files({
   }, [focused, collections]);
   const retryApps = useCallback(() => void apps?.refresh(), [apps]);
   const appsFailed = appWords.appsFailed(workspace);
-  useFailureNotice(`read:${workspaceId}:apps`, appsFailed, appsState, retryApps, true);
+  useFailureNotice(`read:${workspaceId}:apps`, appsFailed, appsState, retryApps, "store");
   const retryCollections = useCallback(() => void collections?.refresh(), [collections]);
   const collectionsFailed = collectionWords.collectionsFailed(workspace);
   useFailureNotice(
@@ -554,7 +554,7 @@ function Files({
     collectionsFailed,
     collectionsState,
     retryCollections,
-    true,
+    "store",
   );
   useFailureNotice(
     `read:${workspaceId}:doc-collections`,

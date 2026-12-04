@@ -12,12 +12,16 @@ export interface Reported {
   /** Its failures already reported. */
   readonly failures: number;
   readonly drop?: string;
+  /** The failure count that already asked the store to probe. */
+  readonly suspected?: number;
 }
 
 /** The open store's reach, and `drop`, which changes when a pause, a stop or another store drops what's held. */
 export interface Cover {
   readonly reach: FeedState["reach"];
   readonly drop: string;
+  /** The read is another store's, so its first offline failure asks the workspace store to probe. */
+  readonly suspect?: boolean;
 }
 
 export interface FailureStep {
@@ -26,6 +30,8 @@ export interface FailureStep {
   readonly show: boolean;
   /** Take back what's reported: the failure is over, or its store is. */
   readonly takeBack: boolean;
+  /** Ask the workspace store to probe. */
+  readonly probe?: boolean;
 }
 
 export function failureStep(
@@ -47,8 +53,24 @@ export function failureStep(
         show: false,
         takeBack: true,
       };
+    if (
+      fresh &&
+      cover.suspect &&
+      cover.reach === "answering" &&
+      reported.suspected !== state.failures
+    )
+      return {
+        reported: { instance, failures: counted, drop, suspected: state.failures },
+        show: false,
+        takeBack: old,
+        probe: true,
+      };
     if (fresh && (cover.reach === "probing" || state.loading))
-      return { reported: { instance, failures: counted, drop }, show: false, takeBack: old };
+      return {
+        reported: { instance, failures: counted, drop, suspected: reported.suspected },
+        show: false,
+        takeBack: old,
+      };
   }
   if (fresh)
     return { reported: { instance, failures: state.failures, drop }, show: true, takeBack: old };

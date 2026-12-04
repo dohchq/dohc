@@ -529,6 +529,8 @@ export interface WorkspaceData {
   retryFeed(): void;
   /** Reads again each open view whose read failed, and starts the feed again if it is failing. */
   retryFailed(): void;
+  /** Another store's read failed offline: probe as for a view's. */
+  suspect(): void;
   /** Starts the feed, or starts it again after `pause`. */
   resume(): void;
   /** Stops the feed until `resume`, as when the app goes to the background. */
@@ -603,7 +605,7 @@ export function createWorkspaceData(options: {
     for (const listener of feedListeners) listener();
   }
   let responses = 0;
-  let feedFailing = false;
+  let feedFailing: string | null = null;
   const setReach = (reach: FeedState["reach"]) =>
     reach !== feedState.reach && setFeed({ ...feedState, reach });
   function answered() {
@@ -611,8 +613,8 @@ export function createWorkspaceData(options: {
     setReach("answering");
   }
   function wentOffline(seen: number, read: boolean) {
-    if (seen !== responses) return;
-    const canProbe = running && cursor !== null && !feedFailing;
+    if (seen !== responses || (read && feedFailing !== null && feedFailing !== "offline")) return;
+    const canProbe = running && cursor !== null && feedFailing === null;
     if (read && options.probes && feedState.reach === "answering" && canProbe) return probe();
     if (!read || feedState.reach !== "probing") setReach("offline");
   }
@@ -953,9 +955,9 @@ export function createWorkspaceData(options: {
           return;
         if (isGone(error)) return gone();
         failures += 1;
-        feedFailing = true;
         const delay = Math.min(FEED_RETRY_MS * 2 ** (failures - 1), FEED_RETRY_MAX_MS);
         const problem = shownProblem(error);
+        feedFailing = problem ?? "failing";
         if (problem === "offline") wentOffline(seen, false);
         else answered();
         if (
@@ -977,7 +979,7 @@ export function createWorkspaceData(options: {
       failures = 0;
       shown = false;
       if (signal.aborted || !live()) return;
-      feedFailing = false;
+      feedFailing = null;
       answered();
       if (feedState.problem !== null) setFeed({ ...feedState, problem: null });
       cursor = answer.cursor;
@@ -1122,6 +1124,7 @@ export function createWorkspaceData(options: {
       stopFeed();
       startFeed(options.probes);
     },
+    suspect: () => wentOffline(responses, true),
     retryFailed() {
       if (!live()) return;
       for (const target of failing()) void read(target);

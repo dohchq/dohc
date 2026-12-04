@@ -1975,6 +1975,31 @@ describe("whether the server answers", () => {
     expect(data.state(views.chats).problem).toBe("offline");
   });
 
+  it("lets a read's offline failure stand as its own while the feed fails as busy", async () => {
+    const server = testServer();
+    server.on("POST", "/sync/ws-a/ops/listFiles", ops(files(), "0.5.2"));
+    server.on("GET", feedPath("ws-a", "0.5.2"), busy);
+    server.on("POST", "/sync/ws-a/ops/groupsFull", "offline");
+    const data = probing(server);
+    data.subscribe(views.files, () => {});
+    await until(() => count(server, feedPath("ws-a", "0.5.2")) === 1);
+    await settled();
+    data.subscribe(views.chats, () => {});
+    await until(() => data.state(views.chats).problem === "offline");
+    expect(data.feed().reach).toBe("answering");
+    expect(count(server, probePath("0.5.2"))).toBe(0);
+  });
+
+  it("probes when another store's read fails offline", async () => {
+    const server = testServer();
+    server.on("GET", probePath("0.5.2"), "offline");
+    const data = await running(server, busy);
+    await until(() => data.state(views.chats).problem === "server-busy");
+    data.suspect();
+    await until(() => data.feed().reach === "offline");
+    expect(data.feed().reach).toBe("offline");
+  });
+
   it("is offline once the probe fails offline", async () => {
     const server = testServer();
     server.on("GET", probePath("0.5.2"), "offline");
