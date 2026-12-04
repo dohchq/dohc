@@ -55,9 +55,7 @@ test("@unfit-note a note format 2 can't hold edits as Markdown, saves to its fil
     desktop = await launchDesktopApp({ workspace: temp });
     await openWorkspaceFromFirstRun(desktop.page, temp);
     await expect(await openUnfit(desktop.page)).toContainText("Then run the tests.");
-    expect(await readFile(join(temp.rootPath, PATH), "utf8")).toBe(
-      `${UNFIT}Then run the tests.\n`,
-    );
+    expect(await readFile(join(temp.rootPath, PATH), "utf8")).toBe(`${UNFIT}Then run the tests.\n`);
   } finally {
     await cleanupDesktopWorkspace(desktop, temp);
   }
