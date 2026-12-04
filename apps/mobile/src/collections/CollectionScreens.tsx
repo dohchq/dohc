@@ -649,14 +649,14 @@ export function RecordScreen() {
         return (
           <View key={field.fieldId} style={styles.field} testID="record-field">
             {editable ? (
-              <Pressable
+              <RowPressable
                 onPress={() => edit(field.fieldId)}
                 android_ripple={ripple(theme)}
                 style={({ pressed }) => [styles.editable, pressFill(theme, pressed)]}
                 accessibilityRole="button"
               >
                 {body}
-              </Pressable>
+              </RowPressable>
             ) : (
               body
             )}
