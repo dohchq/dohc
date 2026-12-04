@@ -106,7 +106,7 @@ export class LiveStoppedError extends Error {}
 export class LiveStartingError extends Error {}
 /** The server answered that the link can take no more people. Trying again cannot help. */
 export class LiveLinkFullError extends Error {}
-/** The server answered that its operator turned off the note format the document uses. Trying again cannot help. */
+/** The server answered that the document uses an old note format, which its owner's dohc rebuilds. Trying again cannot help. */
 export class LiveNoteFormatOldError extends Error {}
 /** The server answered that the owner removed this account's access. */
 class AccessRemoved extends Error {}

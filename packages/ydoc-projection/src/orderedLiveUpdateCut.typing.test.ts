@@ -3,7 +3,6 @@ import * as Y from "yjs";
 import { selfHostLiveProfile } from "../../../services/sync-relay/src/selfHostLiveProfile.js";
 import { getDohcYDocBodyFragment } from "./body-fragment.js";
 import { markdownToYDoc, yDocToMarkdown } from "./import-export.js";
-
 import {
   validateJournalCutForProjection,
   validateRegistrationCutForProjection,
@@ -143,9 +142,6 @@ function deleteReplayWork(format: 1 | 2, paragraphs: number) {
 it.each([1, 2] as const)(
   "replays single deletes with work that does not grow with the note's length in format %i",
   (format) => {
-    try {
-      expect(deleteReplayWork(format, 800)).toBeLessThan(2 * deleteReplayWork(format, 200));
-    } finally {
-    }
+    expect(deleteReplayWork(format, 800)).toBeLessThan(2 * deleteReplayWork(format, 200));
   },
 );

@@ -1921,7 +1921,7 @@ it("opens the owner's page live on the binding the relay's owner socket sends, a
   await peer.submitted();
 });
 
-it("stops on a socket the server closed because it turned off the note's format, and never reconnects by itself", async () => {
+it("stops on a socket the server closed because the note is in the old format, and never reconnects by itself", async () => {
   vi.useFakeTimers();
   const f = fixture(),
     connecting = f.value.reconnect(),

@@ -828,14 +828,14 @@ it("stops desktop admission retries when access ends", async () => {
   await provider.close();
 });
 
-const formatOffReason =
+const formatOldReason =
   "This page uses an old note format. It is rebuilt the next time its owner opens it in dohc.";
 
 it.each([
   ["the open", () => Response.json({ ok: false, code: "note-format-old" }, { status: 409 })],
   ["the socket", undefined],
 ] as const)(
-  "ends the open on a note whose format the server turned off when %s refuses it, without waiting for the host",
+  "ends the open on a note in the old format when %s refuses it, without waiting for the host",
   async (_where, refusal) => {
     const f = fixture();
     if (refusal) f.request.mockResolvedValueOnce(refusal());
@@ -852,8 +852,8 @@ it.each([
     await expect(opened).rejects.toMatchObject({
       waiting: {
         state: "host-refused",
-        message: `dohc could not open this page for editing. ${formatOffReason}`,
-        reason: formatOffReason,
+        message: `dohc could not open this page for editing. ${formatOldReason}`,
+        reason: formatOldReason,
       },
     });
     expect(
@@ -863,7 +863,7 @@ it.each([
   },
 );
 
-it("stops reconnecting once the server refuses a note whose format it turned off", async () => {
+it("stops reconnecting once the server refuses a note in the old format", async () => {
   const f = fixture();
   const provider = await f.capture.openYDocSession({
     path: "docs/a.md",

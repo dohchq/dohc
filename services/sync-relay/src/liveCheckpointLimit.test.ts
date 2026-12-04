@@ -1,4 +1,4 @@
-import { expect, it, vi } from "vitest";
+import { expect, it } from "vitest";
 import * as Y from "yjs";
 import { markdownToYDoc, yDocToMarkdown } from "@dohc/ydoc-projection";
 import { WORKER_LIVE_VALIDATION_POLICY } from "@dohc/ydoc-projection/live-journal-validation";
@@ -7,7 +7,6 @@ import {
   hash,
   registered,
 } from "../../../packages/ydoc-projection/src/liveCommittedDeliveryTestSupport.js";
-import { BODY_SEQUENCE_SETTING } from "./bodySequenceSetting.js";
 import { createLiveValidationExecutor } from "./liveValidation.js";
 
 const run = process.env.DOHC_LIVE_CHECKPOINT;
@@ -107,7 +106,6 @@ it.runIf(run === "reduced" || full).each(notes)(
       doc.destroy();
       close();
       cleanupLiveDeliveryFixtures();
-      vi.unstubAllEnvs();
     }
   },
   full ? 60 * 60_000 : 180_000,

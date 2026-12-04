@@ -221,7 +221,7 @@ it.each([
   ["browser", "open"],
   ["browser", "ready"],
 ] as const)(
-  "answers a member's %s %s at once on a note whose format the server turned off, before any ticket",
+  "answers a member's %s %s at once on a note in the old format, before any ticket",
   async (client, route) => {
     const f = await fixture({ browser: client === "browser" });
     const formatOld = vi.spyOn(f.storage, "liveNoteFormatOld").mockReturnValue(true);

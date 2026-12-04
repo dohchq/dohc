@@ -126,7 +126,7 @@ it("shows a live document whose History save is held as behind, not as live", as
   ]);
 });
 
-it("shows a document whose note format the server turned off, with Stop and no Resume", async () => {
+it("shows a document in the old note format, with Stop and no Resume", async () => {
   const h = harness();
   h.load.mockResolvedValue(
     page([

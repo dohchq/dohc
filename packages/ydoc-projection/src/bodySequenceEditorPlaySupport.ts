@@ -1,4 +1,4 @@
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { describe, expect, it } from "vitest";
 import * as Y from "yjs";
 import { lift, wrapIn } from "@tiptap/pm/commands";
 import { type Node as ProseMirrorNode } from "@tiptap/pm/model";

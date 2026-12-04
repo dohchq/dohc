@@ -9,8 +9,7 @@ use dohc_engine_collab::{
     fresh_successor_base,
 };
 use dohc_engine_domain::{
-    CreateNamedVersion, DeleteTextFile, ResolveConflictKind, WriteText,
-    select_snapshot_by_path_in_tx,
+    DeleteTextFile, ResolveConflictKind, WriteText, select_snapshot_by_path_in_tx,
 };
 use dohc_engine_storage::hex_sha256;
 
@@ -1205,6 +1204,14 @@ fn a_peer_with_the_note_open_holds_the_conversion_until_it_closes() {
     );
     assert_eq!(claim(&peer, &key), Some(successor_claim(&carrier)));
     assert_eq!(note(&peer, &key), (2, NOTE.to_owned()));
+}
+
+fn exec(store: &mut EngineStore, sql: &str) {
+    store
+        .write_with(&NoFaults, |tx| {
+            tx.execute_batch(sql).map_err(SyncError::persist)
+        })
+        .unwrap();
 }
 
 const STALE: &str = "Typed on the old note.\n";

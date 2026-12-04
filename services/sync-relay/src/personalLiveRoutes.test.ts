@@ -1005,7 +1005,7 @@ it.each([null, "pause", "retire"] as const)(
   },
 );
 
-it("closes an agent's socket on a format-2 note while the relay's switch is off, before its initial sync", async () => {
+it("closes an agent's socket on a note in the old format, before its initial sync", async () => {
   const f = await fixture(),
     helper = f.agent("helper");
   const { token } = await f.mint(helper);

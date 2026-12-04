@@ -5272,13 +5272,7 @@ mod tests {
             },
             schema_version,
         );
-        let build = || fresh_successor_base(&identity, "resolved text");
-        let successor = if schema_version == 2 {
-            build()
-        } else {
-            build()
-        }
-        .expect("successor");
+        let successor = fresh_successor_base(&identity, "resolved text").expect("successor");
         let successor = shape(successor);
         let update_blob_sha256 = store
             .put_binary_blob(&successor.update)

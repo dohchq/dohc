@@ -2392,20 +2392,17 @@ describe("seeding an absent lineage", () => {
     const note = await seededUnder(content, 2);
     expect(note.getMap("meta").get("schemaVersion")).toBe(1);
     const checkpoint = Y.encodeStateAsUpdate(note);
-    try {
-      const result = createLiveMarkdownRegistrationValidator(WORKER_LIVE_VALIDATION_POLICY)({
-        document: {
-          workspaceId: WORKSPACE,
-          mainVersionId: "main",
-          objectId: "object",
-          lineageClaimId: createHash("sha256").update(checkpoint).digest("hex"),
-        },
-        currentPath: "notes/live.md",
-        checkpoint,
-      });
-      expect(result.kind).toBe("accepted");
-    } finally {
-    }
+    const result = createLiveMarkdownRegistrationValidator(WORKER_LIVE_VALIDATION_POLICY)({
+      document: {
+        workspaceId: WORKSPACE,
+        mainVersionId: "main",
+        objectId: "object",
+        lineageClaimId: createHash("sha256").update(checkpoint).digest("hex"),
+      },
+      currentPath: "notes/live.md",
+      checkpoint,
+    });
+    expect(result.kind).toBe("accepted");
   });
 
   it("names the seed client the engine names, in each format", () => {

@@ -417,9 +417,8 @@ it("answers a note's early state as its socket's opening sync, and no state for 
   expect([asleep.status, await asleep.text()]).toEqual([204, ""]);
 });
 
-// Proves: a format-2 note the relay's switch turned off gives no state, so a reader never types into it before its
-// socket is refused.
-it("gives no state for a note whose format the relay turned off", async () => {
+// Proves: a note in the old format gives no state, so a reader never types into it before its socket is refused.
+it("gives no state for a note in the old format", async () => {
   const f = await awakeFixture();
   vi.spyOn(f.storage, "liveNoteFormatOld").mockReturnValue(true);
   const response = await f.handle(stateRequest());

@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { afterAll, beforeAll, expect, it, vi } from "vitest";
+import { beforeAll, expect, it, vi } from "vitest";
 import * as Y from "yjs";
 import { mountLiveBodyEditor } from "./browser-editor.js";
 import { markdownToYDoc, yDocToMarkdown } from "./import-export.js";

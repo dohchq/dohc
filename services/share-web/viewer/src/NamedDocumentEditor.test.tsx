@@ -536,7 +536,7 @@ it.each([
   [false, ""],
   [true, " You can still read and comment here."],
 ])(
-  "says the server turned off the note's format and who can turn it on, with no retry (link: %s)",
+  "says the note is in the old format and who rebuilds it, with no retry (link: %s)",
   async (link, suffix) => {
     const live = session("Body");
     const off: NamedLiveBrowserState = {

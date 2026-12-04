@@ -1265,7 +1265,7 @@ const relayAdapters: [string, (relayUrl: string) => LiveGatewayOptions["openHost
 ];
 
 it.each(relayAdapters)(
-  "forwards the relay's format-off close through the %s route with its code and reason",
+  "forwards the relay's old-format close through the %s route with its code and reason",
   async (_route, adapter) => {
     const state = await fixture();
     state.open.mockImplementation(adapter(state.hostUrl));
@@ -1277,7 +1277,7 @@ it.each(relayAdapters)(
 );
 
 it.each(relayAdapters)(
-  "forwards the relay's format-off close through the %s route when the browser's hello arrives while the relay closes",
+  "forwards the relay's old-format close through the %s route when the browser's hello arrives while the relay closes",
   async (_route, adapter) => {
     const state = await fixture({ limits: { ...limits, drainTimeoutMs: 10_000 } });
     state.open.mockImplementation(adapter(state.hostUrl));

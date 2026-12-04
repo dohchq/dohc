@@ -1,6 +1,6 @@
 import { prosemirrorJSONToYXmlFragment } from "y-prosemirror";
 import type { Node as ProseMirrorNode } from "@tiptap/pm/model";
-import { afterAll, beforeAll, describe, expect, test } from "vitest";
+import { describe, expect, test } from "vitest";
 import * as Y from "yjs";
 import { getDohcYDocBodyFragment } from "./body-fragment.js";
 import { BODY_SEQUENCE_FIELD, holdsBodySequence, readsBodySequence } from "./bodySequenceStore.js";

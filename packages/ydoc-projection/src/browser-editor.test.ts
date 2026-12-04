@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { liftListItem, wrapInList } from "@tiptap/pm/schema-list";
 import { EditorState, Selection, TextSelection, type Transaction } from "@tiptap/pm/state";
-import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import { beforeAll, describe, expect, it, vi } from "vitest";
 import * as Y from "yjs";
 import {
   mountLiveBodyEditor,

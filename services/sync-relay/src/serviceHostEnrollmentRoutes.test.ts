@@ -1,4 +1,3 @@
-import { seededNote } from "../../../packages/ydoc-projection/src/bodySequenceChecksTestSupport.js";
 import { DiscussionActivityHub } from "./discussionActivity";
 import { ClientClosedRequest } from "@dohc/service-http";
 import { guardRelayResponses } from "./relayResponseStanding";
@@ -1816,7 +1815,7 @@ it("offers Resume on a stopped, drained, moved note and rebinds it directly at i
   });
 });
 
-it("lists a format-2 note unavailable while the relay's switch is off, with no Resume, and ready with it on", async () => {
+it("lists a note in the old format unavailable, with no Resume", async () => {
   const f = await fixture(),
     enrolled = f.storage.ensureOwnedLiveDocument({ intent: "share", ...f.input });
   const state = async () => (await (await f.handle(f.request())).json()).documents[0];
@@ -1830,7 +1829,7 @@ it("lists a format-2 note unavailable while the relay's switch is off, with no R
     nowMs: 30,
     move: "started",
   });
-  f.raw.prepare("UPDATE sync_relay_live_documents SET baseline_bytes = ?").run(seededNote());
+  vi.spyOn(f.storage, "liveNoteFormatOld").mockReturnValue(true);
   expect(await state()).toEqual({
     path: binding.currentPath,
     objectId: binding.objectId,
@@ -1842,12 +1841,6 @@ it("lists a format-2 note unavailable while the relay's switch is off, with no R
   expect((await state()).reason).toBe("note-format-old");
   f.raw.exec("UPDATE sync_relay_service_activations SET completion_json=NULL");
   expect((await state()).reason).toBe("note-format-old");
-  f.raw.exec("UPDATE sync_relay_service_activations SET completion_json='{}'");
-  f.host.ready.mockReturnValue(true);
-  try {
-    expect((await state()).status).toBe("ready");
-  } finally {
-  }
 });
 
 async function idleNote(options: { rooms?: Pick<LiveRooms, "saveFirst"> } = {}) {

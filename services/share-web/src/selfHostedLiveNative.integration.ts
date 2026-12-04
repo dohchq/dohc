@@ -18,11 +18,9 @@ import { DatabaseSync } from "node:sqlite";
 import { WebSocket } from "ws";
 import { getCookies, parseSetCookieHeader } from "better-auth/cookies";
 import { Client, Pool } from "pg";
-import { beforeAll, expect, it, vi } from "vitest";
+import { expect, it, vi } from "vitest";
 import * as Y from "yjs";
 import { markdownToYDoc, yDocToMarkdown } from "@dohc/ydoc-projection";
-
-import { BODY_SEQUENCE_SETTING } from "../../sync-relay/src/bodySequenceSetting.js";
 import { createLiveValidationExecutor } from "../../sync-relay/src/liveValidation.js";
 import { createLiveRooms } from "../../sync-relay/src/liveRoom.js";
 import { readOrdinaryActivationBasis } from "../../sync-relay/src/storage/ordinaryActivationBasis.js";
@@ -84,14 +82,6 @@ import {
 } from "@dohc/ydoc-projection/named-live-browser-transport";
 
 const hash = (bytes: Uint8Array) => createHash("sha256").update(bytes).digest("hex");
-beforeAll(() => {
-  const previous = process.env[BODY_SEQUENCE_SETTING];
-  process.env[BODY_SEQUENCE_SETTING] = "1";
-  return () => {
-    if (previous === undefined) delete process.env[BODY_SEQUENCE_SETTING];
-    else process.env[BODY_SEQUENCE_SETTING] = previous;
-  };
-});
 
 const profile = selfHostLiveProfile();
 const frames = profile.frames,
