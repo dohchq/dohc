@@ -1,3 +1,4 @@
+import { confirmWords } from "@dohc/interface-words/confirmations";
 import { documentWords } from "@dohc/interface-words/documents";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -38,7 +39,7 @@ describe("asking before typed work is discarded", () => {
     const first = askDiscardEdits();
     expect(await askDiscardEdits()).toBe(false);
     expect(native.sheets).toHaveLength(1);
-    expect(native.sheets[0]?.options).toEqual([documentWords.discardEdits, "Cancel"]);
+    expect(native.sheets[0]?.options).toEqual([documentWords.discardEdits, confirmWords.cancel]);
     native.sheets[0]?.answer(0);
     expect(await first).toBe(true);
     const kept = askDiscardEdits();

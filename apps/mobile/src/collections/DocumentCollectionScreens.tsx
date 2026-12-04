@@ -549,11 +549,14 @@ export function PropertyEditorSheet(props: {
   const { data } = useAccount();
   const signIn = useSignIn();
   const [draft, setDraft] = useState<Draft>("");
+  const [opened, setOpened] = useState("");
   const [localError, setLocalError] = useState<string | null>(null);
   const [labels, setLabels] = useState<Readonly<Record<string, string>>>({});
   useEffect(() => {
     if (!open || !field) return;
-    setDraft(openedDraft(field, value));
+    const first = openedDraft(field, value);
+    setDraft(first);
+    setOpened(JSON.stringify(first));
     setLocalError(null);
     setLabels(toJsonKeyLabels(props.relationLabels));
   }, [open, field, value]);
@@ -619,7 +622,7 @@ export function PropertyEditorSheet(props: {
       allowDismissWhileSaving={allowDismissWhileSaving}
       savingLabel={collectionWords.saving}
       actionLabel={collectionWords.save}
-      dirty={field !== null && JSON.stringify(draft) !== JSON.stringify(openedDraft(field, value))}
+      dirty={JSON.stringify(draft) !== opened}
       onClose={onClose}
       onAction={() => commit()}
     >

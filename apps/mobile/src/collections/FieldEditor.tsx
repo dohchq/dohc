@@ -116,7 +116,7 @@ function Editor(props: {
   });
   useEffect(() => leaving?.(), [leaving]);
   const save = (next: Draft = draft) => {
-    if (upload.uploadingField !== null) return;
+    if (leaving || upload.uploadingField !== null) return;
     const result = valueOf(field, next);
     if (!result) {
       haptics.refused();

@@ -108,7 +108,7 @@ export function NewRecordSheet(props: {
   const close = () => {
     if (saving || upload.uploadingField !== null) return;
     if (picking) return setPickingId(null);
-    if (JSON.stringify(drafts) === openedDrafts.current) return onClose();
+    if (failed || JSON.stringify(drafts) === openedDrafts.current) return onClose();
     void askDiscardEdits().then((discard) => {
       if (discard) onClose();
     });
