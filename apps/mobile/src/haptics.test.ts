@@ -118,6 +118,14 @@ describe("haptic moments", () => {
       "android:long-press",
     ]);
     native.calls = [];
+    expect(await playAll("android", 30)).toEqual([
+      "android:clock-tick",
+      "android:clock-tick",
+      "android:clock-tick",
+      "android:confirm",
+      "android:reject",
+    ]);
+    native.calls = [];
     expect(await playAll("android", 33)).toEqual([
       "android:clock-tick",
       "android:clock-tick",
