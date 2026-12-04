@@ -537,3 +537,146 @@ it("runs an explicit retry at once when a targeted request took its wake-up", as
   expect(runPass.mock.calls.map(([id]) => id)).toEqual(["one", "two"]);
   await owner.stop();
 });
+
+it("answers a wait for a pass only once a pass for that workspace that started after it ends", async () => {
+  vi.useFakeTimers();
+  const running = deferred<{ documentCount: number; acknowledged: boolean }>();
+  const next = deferred<{ documentCount: number; acknowledged: boolean }>();
+  const runPass = vi
+    .fn()
+    .mockImplementationOnce(() => running.promise)
+    .mockImplementationOnce(() => next.promise)
+    .mockResolvedValue({ documentCount: 1, acknowledged: false });
+  const owner = startServerOwnerDelivery({
+    workspaceIds: () => ["one"],
+    attemptTimeoutMs: 5000,
+    retryDelayMs: 1000,
+    runPass,
+    onError: vi.fn(),
+  });
+  await vi.advanceTimersByTimeAsync(0);
+  let answered = false;
+  void owner.passed("one", new AbortController().signal).then(() => {
+    answered = true;
+  });
+  running.resolve({ documentCount: 1, acknowledged: false });
+  await vi.advanceTimersByTimeAsync(1);
+  expect(runPass).toHaveBeenCalledTimes(2);
+  expect(answered).toBe(false);
+  next.resolve({ documentCount: 1, acknowledged: false });
+  await vi.advanceTimersByTimeAsync(0);
+  expect(answered).toBe(true);
+  await expect(owner.passed("gone", new AbortController().signal)).resolves.toBeUndefined();
+  await owner.stop();
+});
+
+it("runs a waiting workspace's pass without backoff after another workspace's retry takes the next pass", async () => {
+  vi.useFakeTimers();
+  const runPass = vi.fn(async (_workspaceId: string) => ({
+    documentCount: 1,
+    acknowledged: false,
+  }));
+  const owner = startServerOwnerDelivery({
+    workspaceIds: () => ["one", "two"],
+    attemptTimeoutMs: 5000,
+    retryDelayMs: 1000,
+    runPass,
+    onError: vi.fn(),
+  });
+  await vi.advanceTimersByTimeAsync(0);
+  runPass.mockClear();
+  let answered = false;
+  void owner.passed("one", new AbortController().signal).then(() => {
+    answered = true;
+  });
+  owner.retry("two");
+  await vi.advanceTimersByTimeAsync(1);
+  expect(runPass.mock.calls.map(([workspaceId]) => workspaceId)).toEqual(["two", "one"]);
+  expect(answered).toBe(true);
+  await owner.stop();
+});
+
+it("answers a wait for a workspace that leaves the list, without a pass for it", async () => {
+  vi.useFakeTimers();
+  let listed = ["one", "two"];
+  const running = deferred<{ documentCount: number; acknowledged: boolean }>();
+  const runPass = vi
+    .fn()
+    .mockImplementationOnce(() => running.promise)
+    .mockResolvedValue({ documentCount: 1, acknowledged: false });
+  const owner = startServerOwnerDelivery({
+    workspaceIds: () => listed,
+    attemptTimeoutMs: 5000,
+    retryDelayMs: 1000,
+    runPass,
+    onError: vi.fn(),
+  });
+  await vi.advanceTimersByTimeAsync(0);
+  let answered = false;
+  void owner.passed("two", new AbortController().signal).then(() => {
+    answered = true;
+  });
+  listed = ["one"];
+  running.resolve({ documentCount: 1, acknowledged: false });
+  await vi.advanceTimersByTimeAsync(1);
+  expect(answered).toBe(true);
+  expect(runPass.mock.calls.map(([workspaceId]) => workspaceId)).not.toContain("two");
+  await owner.stop();
+});
+
+it("answers a wait at once when its signal aborts, and drops it so later passes keep their backoff", async () => {
+  vi.useFakeTimers();
+  const running = deferred<{ documentCount: number; acknowledged: boolean }>();
+  const runPass = vi
+    .fn()
+    .mockImplementationOnce(() => running.promise)
+    .mockResolvedValue({ documentCount: 1, acknowledged: false });
+  const owner = startServerOwnerDelivery({
+    workspaceIds: () => ["one"],
+    attemptTimeoutMs: 5000,
+    retryDelayMs: 1000,
+    runPass,
+    onError: vi.fn(),
+  });
+  await vi.advanceTimersByTimeAsync(0);
+  const waiting = new AbortController();
+  let answered = false;
+  void owner.passed("one", waiting.signal).then(() => {
+    answered = true;
+  });
+  waiting.abort();
+  await vi.advanceTimersByTimeAsync(0);
+  expect(answered).toBe(true);
+  running.resolve({ documentCount: 1, acknowledged: false });
+  await vi.advanceTimersByTimeAsync(10);
+  expect(runPass).toHaveBeenCalledTimes(2);
+  await owner.stop();
+});
+
+it("answers a wait only after a pass that read the server's listing fresh, so a note the server just retired is released", async () => {
+  vi.useFakeTimers();
+  let serverLists = true,
+    cached = true,
+    released = false;
+  const runPass = vi.fn(
+    async (_workspaceId: string, _index: number, _signal: AbortSignal, fresh?: boolean) => {
+      if (fresh) cached = serverLists;
+      released = !cached;
+      return { documentCount: 1, acknowledged: false };
+    },
+  );
+  const owner = startServerOwnerDelivery({
+    workspaceIds: () => ["workspace"],
+    attemptTimeoutMs: 5000,
+    retryDelayMs: 1000,
+    runPass,
+    onError: vi.fn(),
+  });
+  await vi.advanceTimersByTimeAsync(0);
+  serverLists = false;
+  const waited = owner.passed("workspace", new AbortController().signal);
+  await vi.advanceTimersByTimeAsync(1);
+  await waited;
+  expect(released).toBe(true);
+  await owner.stop();
+});

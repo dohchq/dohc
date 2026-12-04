@@ -160,7 +160,7 @@ type EngineDocOpenOutcome =
   | { kind: "live-host-unavailable" }
   | { kind: "shared-waiting"; waiting: SharedDocumentOpenState }
   | { kind: "engine-may-hold-document" }
-  | { kind: "engine-refused-open"; detail: string }
+  | { kind: "engine-refused-open"; detail: string; message?: string }
   | { kind: "artifact-assets-invalid" }
   | { kind: "removal-in-progress"; removal: EngineRemovalInProgress };
 
@@ -1401,7 +1401,7 @@ function createEngineDocSession(input: EngineDocInput, requestKey: string): Engi
             } else if (bound.engineMayHoldDocument) {
               setOutcome({ kind: "engine-may-hold-document" });
             } else if (bound.engineRefusedOpen) {
-              setOutcome({ kind: "engine-refused-open", detail: bound.engineRefusedOpen.detail });
+              setOutcome({ kind: "engine-refused-open", ...bound.engineRefusedOpen });
             } else if (bound.removalInProgress) {
               writesRefused.current = true;
               setOutcome({

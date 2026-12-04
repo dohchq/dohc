@@ -465,6 +465,7 @@ import {
   writtenOnlyBy,
 } from "./workspaces/backgroundLiveStart";
 import { createShowOnPhone } from "./workspaces/showOnPhone";
+import { createIdleLiveHostingRelease } from "./workspaces/idleLiveHosting";
 import { holdsRoom } from "./workspaces/ownerLivePause";
 import { createDocumentProjectionWorker } from "./workspaces/documentProjection";
 import {
@@ -8933,6 +8934,20 @@ const engineYDocSessionIpc = createEngineYDocSessionIpc({
     holdsRoom(desktopEngine.ownerLivePauses(workspaceId), binding),
   onOwnerOpened: (workspaceId, path) => desktopEngine.ownerOpenedLiveDocument(workspaceId, path),
   onOwnerEdit: (workspaceId) => desktopEngine.ownerEditLanded(workspaceId),
+  releaseIdleLiveHosting: createIdleLiveHostingRelease({
+    synced: (workspaceId) => Boolean(findWorkspace(workspaceId)?.remote),
+    objectIdFor: async ({ workspaceId, rootPath }, path) =>
+      (await activity.engineCaptureFor(workspaceId, rootPath)?.fileObjectIdForPath(path)) ?? null,
+    retire: async (workspaceId, objectId) =>
+      relayShareJsonWithCredentials<unknown>(
+        (await remoteForWorkspace(requireWorkspace(workspaceId))).credentials,
+        `/sync/${encodeURIComponent(workspaceId)}/live-host`,
+        { method: "DELETE", body: JSON.stringify({ objectId, idle: true }) },
+      ),
+    ownerPassed: (workspaceId, signal) => desktopEngine.ownerPassed(workspaceId, signal),
+    onError: (error) =>
+      console.error("[desktop] the server kept hosting a note dohc must rebuild:", error),
+  }),
   sessionFor: (sender) => rendererWorkspaceSessions.current(sender as WebContents),
   authorities: workspaceAuthorities,
   acquireWorkspace: (workspaceId) => {

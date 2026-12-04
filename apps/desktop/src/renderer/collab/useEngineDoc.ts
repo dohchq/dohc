@@ -395,7 +395,12 @@ export function useEngineDoc(input: EngineDocInput): UseEngineDoc {
       outcome?.kind === "live-host-unavailable" || outcome?.kind === "shared-waiting",
     sharedWaiting: outcome?.kind === "shared-waiting" ? outcome.waiting : null,
     engineMayHoldDocument,
-    openRefusal: outcome?.kind === "capture-held" ? captureHeldLiveMessage(input.path) : undefined,
+    openRefusal:
+      outcome?.kind === "capture-held"
+        ? captureHeldLiveMessage(input.path)
+        : outcome?.kind === "engine-refused-open"
+          ? outcome.message
+          : undefined,
     openRefusalDetail: outcome?.kind === "engine-refused-open" ? outcome.detail : undefined,
     artifactAssetsInvalid,
     keptEditsPath: outcome?.kind === "bound" ? outcome.keptEditsPath : null,

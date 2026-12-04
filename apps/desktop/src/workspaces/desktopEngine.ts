@@ -319,6 +319,7 @@ export function createDesktopEngine<State extends EngineAuthorityState>(
   let ownerDelivery:
     | (ReturnType<typeof startDesktopOwnerDelivery> & {
         retry?(workspaceId: string): void;
+        passed?(workspaceId: string, signal: AbortSignal): Promise<void>;
         catchUp?(
           workspaceId: string,
           objectIds: readonly string[],
@@ -1065,7 +1066,7 @@ export function createDesktopEngine<State extends EngineAuthorityState>(
             workspaceIds: () => server.workspaceIds(),
             ...profile,
             onError: (error) => console.error("[desktop] server owner delivery failed:", error),
-            runPass: async (workspaceId, index, lifetime) => {
+            runPass: async (workspaceId, index, lifetime, fresh) => {
               if (!workspaceAuthorities.withOperation)
                 throw new Error("This build is missing a dependency required for live editing.");
               activeOwnerWorkspace = workspaceId;
@@ -1157,7 +1158,7 @@ export function createDesktopEngine<State extends EngineAuthorityState>(
                     const listedAt = ++ownerOpenClock;
                     const response = await session.documents(
                       signal,
-                      (ownerOpened.get(workspaceId)?.size ?? 0) > 0,
+                      fresh || (ownerOpened.get(workspaceId)?.size ?? 0) > 0,
                     );
                     check();
                     // A scan that does not complete keeps the last complete answer: the edits are still on the server.
@@ -2124,6 +2125,10 @@ export function createDesktopEngine<State extends EngineAuthorityState>(
       signal: AbortSignal,
     ): Promise<boolean> {
       return ownerDelivery?.catchUp?.(workspaceId, objectIds, signal) ?? Promise.resolve(false);
+    },
+    /** Resolves once an owner pass that started after this call ends, so a note the server retired is released here. */
+    ownerPassed(workspaceId: string, signal: AbortSignal): Promise<void> {
+      return ownerDelivery?.passed?.(workspaceId, signal) ?? Promise.resolve();
     },
     retryOwnerDelivery(workspaceId: string): void {
       if (dependencies.serverOwnerDelivery?.workspaceIds().includes(workspaceId))
