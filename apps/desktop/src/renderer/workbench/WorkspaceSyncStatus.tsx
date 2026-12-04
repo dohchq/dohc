@@ -1,10 +1,12 @@
-import { CloudOff, TriangleAlert } from "lucide-react";
+import { Check, Clock, CloudCheck, CloudOff, TriangleAlert } from "lucide-react";
 import { historyHeldWords } from "@dohc/interface-words/notices";
 import type { SyncStatusResult } from "../../ipc/bridgeContract";
+import { formatChatTime } from "../time";
+import { usePendingPhase } from "../ui/useShownAfter";
 
 // A pass in flight is syncing, never saving: the files are already on disk.
 const SYNC_LABEL: Record<SyncStatusResult["state"], string> = {
-  synced: "Local · saved",
+  synced: "Saved on this computer",
   syncing: "Syncing…",
   "local-changes": "Local changes",
   conflict: "Conflict",
@@ -24,12 +26,12 @@ const SYNC_DESCRIPTION: Partial<Record<SyncStatusResult["state"], string>> = {
   "sign-in-expired": "Not syncing. Your sign-in expired.",
 };
 
-type DotKind = "saved" | "working" | "waiting" | "off" | "attention";
+type DotKind = "synced" | "saved" | "ring" | "stalled" | "off" | "attention";
 
 const SYNC_DOT: Record<SyncStatusResult["state"], DotKind> = {
   synced: "saved",
-  syncing: "working",
-  "local-changes": "working",
+  syncing: "ring",
+  "local-changes": "ring",
   conflict: "attention",
   "sync-failed": "attention",
   // Disconnecting is a choice, not a fault, and it won't change by itself.
@@ -41,26 +43,22 @@ const SYNC_DOT: Record<SyncStatusResult["state"], DotKind> = {
 
 function Dot(props: { kind: DotKind }) {
   switch (props.kind) {
+    case "synced":
+      return (
+        <CloudCheck aria-hidden data-dot="synced" size={14} className="shrink-0 text-subtle" />
+      );
     case "saved":
-      return (
-        <span aria-hidden data-dot="saved" className="size-1.5 shrink-0 rounded-full bg-success" />
-      );
-    case "working":
+      return <Check aria-hidden data-dot="saved" size={12} className="shrink-0 text-subtle" />;
+    case "ring":
       return (
         <span
           aria-hidden
-          data-dot="working"
-          className="size-2 shrink-0 rounded-full border-[1.5px] border-warning"
-        />
-      );
-    case "waiting":
-      return (
-        <span
-          aria-hidden
-          data-dot="waiting"
+          data-dot="ring"
           className="size-2 shrink-0 rounded-full border-[1.5px] border-subtle"
         />
       );
+    case "stalled":
+      return <Clock aria-hidden data-dot="stalled" size={12} className="shrink-0 text-subtle" />;
     case "off":
       return <CloudOff aria-hidden data-dot="off" size={12} className="shrink-0 text-subtle" />;
     case "attention":
@@ -141,6 +139,12 @@ const SERVER_BUSY_DESCRIPTION = "Server busy. dohc keeps trying to sync.";
 // is left, so the mark carries no words beside it.
 const ENDED_LABEL = "Not syncing";
 const ENDED_DESCRIPTION = "Not syncing. This copy stays on this computer.";
+const NOT_RUNNING_LABEL = "Sync not running";
+const NOT_RUNNING_DESCRIPTION =
+  "Not syncing. Sync needs this workspace's History, which could not start. Restart dohc to try again.";
+const CHECKING_LABEL = "Checking sync status…";
+const UNAVAILABLE_LABEL = "Sync status unavailable";
+const UNAVAILABLE_DESCRIPTION = "Sync status unavailable. dohc shows it once this workspace opens.";
 
 // The title bar says "Server unreachable". Features that need the server
 // then add no indicator, toast or row of their own, since the server's
@@ -196,6 +200,11 @@ export function WorkspaceSyncStatus({
   onOpenNotices?: () => void;
 }) {
   const state = syncStatus?.state;
+  const saveFailed = saveFailedLabel(syncStatus, failedSaves);
+  const checking = !syncStatus && !ended && !otherAccount && !saveFailed;
+  const phase = usePendingPhase(checking);
+  const notRunning = state === "synced" && syncStatus?.syncNotRunning === true;
+  const syncedAtMs = state === "synced" ? syncStatus?.lastSyncedAtMs : null;
   const conflictCount = state === "conflict" ? (syncStatus?.conflictCount ?? 0) : 0;
   // A failed sync names the server when the server is what failed.
   const busy = syncWaitsOnBusyServer(syncStatus);
@@ -207,13 +216,18 @@ export function WorkspaceSyncStatus({
         ? "Server unreachable"
         : busy
           ? SERVER_BUSY_LABEL
-          : state
-            ? SYNC_LABEL[state]
-            : null;
+          : notRunning
+            ? NOT_RUNNING_LABEL
+            : syncedAtMs
+              ? "Synced"
+              : state
+                ? SYNC_LABEL[state]
+                : null;
   const label = stateLabel
     ? `${stateLabel}${conflictCount > 0 ? ` (${conflictCount})` : ""}`
-    : "Checking status…";
-  const saveFailed = saveFailedLabel(syncStatus, failedSaves);
+    : phase === "stalled"
+      ? UNAVAILABLE_LABEL
+      : CHECKING_LABEL;
   const shownLabel =
     saveFailed ??
     (syncStatus?.updateRequired
@@ -227,27 +241,39 @@ export function WorkspaceSyncStatus({
       ? OTHER_ACCOUNT_DESCRIPTION
       : busy
         ? SERVER_BUSY_DESCRIPTION
-        : state
-          ? SYNC_DESCRIPTION[state]
-          : undefined;
+        : notRunning
+          ? NOT_RUNNING_DESCRIPTION
+          : syncedAtMs
+            ? `Synced as of ${formatChatTime(syncedAtMs).label}.`
+            : state
+              ? SYNC_DESCRIPTION[state]
+              : phase === "stalled"
+                ? UNAVAILABLE_DESCRIPTION
+                : undefined;
   const description = (shownLabel === label ? stateDescription : undefined) ?? shownLabel;
   const dot: DotKind = ended
     ? "off"
     : saveFailed || syncStatus?.updateRequired || otherAccount
       ? "attention"
       : busy
-        ? "working"
-        : state
-          ? SYNC_DOT[state]
-          : "waiting";
-  // A state that needs the person, or waits on the person to connect, says
-  // so in words beside the mark.
-  const worded = !ended && (dot === "attention" || dot === "off");
+        ? "ring"
+        : notRunning
+          ? "attention"
+          : syncedAtMs
+            ? "synced"
+            : state
+              ? SYNC_DOT[state]
+              : phase === "stalled"
+                ? "stalled"
+                : "ring";
+  // A state that needs the person, waits on the person to connect, or has
+  // waited too long says so in words beside the mark.
+  const worded = !ended && (dot === "attention" || dot === "off" || dot === "stalled");
   // Nothing here fixes an ended membership or another signed-in account.
   const action =
     ended || otherAccount
       ? undefined
-      : saveFailed
+      : saveFailed || notRunning
         ? onOpenNotices
         : state === "conflict"
           ? onOpenConflicts
@@ -274,11 +300,13 @@ export function WorkspaceSyncStatus({
     liveDelivery === "retrying" &&
     (!syncStatus?.ownerLiveDeliveryReason ||
       syncStatus.ownerLiveDeliveryReason === "server-unreachable");
+  if (checking && phase === "quiet")
+    return <span data-testid="sync-status" data-state="unknown" className="h-6 w-5 shrink-0" />;
   return (
     <>
       <span
         data-testid="sync-status"
-        data-state={saveFailed ? "save-failed" : (state ?? "unknown")}
+        data-state={saveFailed ? "save-failed" : notRunning ? "not-running" : (state ?? "unknown")}
         role="status"
         aria-label={description}
         title={description}
@@ -315,12 +343,14 @@ export function WorkspaceSyncStatus({
           className="flex min-w-0 items-center gap-1.5 text-[12px] text-muted"
         >
           {liveDialling ? (
-            <Dot kind="working" />
+            <Dot kind="ring" />
           ) : (
             <span
               aria-hidden
               className={`inline-block size-1.5 shrink-0 rounded-full ${
-                liveDelivery === "active" ? "bg-success" : "bg-warning"
+                liveDelivery === "active" || liveDelivery === "preparing"
+                  ? "bg-subtle"
+                  : "bg-warning"
               }`}
             />
           )}

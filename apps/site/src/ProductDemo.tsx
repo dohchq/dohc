@@ -276,6 +276,7 @@ function ProductDemoWindow() {
   const editorRef = useRef<MarkdownEditorHandle>(null);
   const saveTimer = useRef<number | null>(null);
   const sessionOnly = useRef<keyof typeof SESSION_ONLY_MESSAGES | null>(null);
+  const [savedOnlyInTab, setSavedOnlyInTab] = useState(false);
 
   // One notice says how long this browser keeps the demo. Losing files
   // outranks losing images, so a later image notice never replaces it.
@@ -283,6 +284,7 @@ function ProductDemoWindow() {
     (scope: keyof typeof SESSION_ONLY_MESSAGES) => {
       if (sessionOnly.current === "workspace" || sessionOnly.current === scope) return;
       sessionOnly.current = scope;
+      if (scope === "workspace") setSavedOnlyInTab(true);
       reportShellFailure({
         tone: "warning",
         identity: "demo-storage",
@@ -1257,7 +1259,11 @@ function ProductDemoWindow() {
         onSwitchWorkspace={() => undefined}
         onQuickOpen={() => setPalette("quick-open")}
         version={<DemoVersion />}
-        workspaceStatus={<WorkspaceSyncStatus syncStatus={DEMO_SYNC_STATUS} failedSaves={0} />}
+        workspaceStatus={
+          savedOnlyInTab ? undefined : (
+            <WorkspaceSyncStatus syncStatus={DEMO_SYNC_STATUS} failedSaves={0} />
+          )
+        }
         primarySidebar={{ visible: sidebarVisible, onToggle: toggleSidebar }}
       />
       <span
