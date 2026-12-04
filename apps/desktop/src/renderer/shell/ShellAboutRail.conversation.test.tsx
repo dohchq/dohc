@@ -12,6 +12,7 @@ import { publishAboutConversation, type AboutConversation } from "../workbench/a
 import { setChosenColors } from "../workbench/chosenColors";
 import { settingsWithAgent } from "../../testing/agentSettings";
 import { ReactionStoreProvider } from "../workbench/reactionStore";
+import { PendingSendsProvider } from "../workbench/pendingSends";
 import {
   CHATS_TAB_PATH,
   GRAPH_TAB_PATH,
@@ -31,6 +32,8 @@ const bridgeMock = {
   linksIn: vi.fn(async () => null),
   chatFileMentionsPage: vi.fn(async () => null),
   onWorkspaceActivity: vi.fn(() => () => undefined),
+  cloudStatus: vi.fn(async () => ({ connected: false, settled: true })),
+  onCloudSessionChanged: vi.fn(() => () => undefined),
   chatLinks:
     vi.fn<
       (input: {
@@ -153,33 +156,35 @@ function publish(workspaceId: string, tabPath: string, entry: AboutConversation 
 function Rail(props: Partial<ComponentProps<typeof ShellAboutRail>>) {
   return (
     <ReactionStoreProvider workspaceId={props.workspaceId ?? "workspace-a"}>
-      <ShellAboutRail
-        wb={defaultWorkbenchState()}
-        mutateWb={() => undefined}
-        captureAvailable
-        captureDecided
-        focusedTabPath={GENERAL}
-        syncStatus={null}
-        workspaceId="workspace-a"
-        activeDocumentPath={null}
-        aboutTabOpen={false}
-        shareView={null}
-        searchChatTarget={null}
-        onSearchHitRead={() => undefined}
-        onSearchHitClosed={() => undefined}
-        openPathWithHeading={() => undefined}
-        onChatsThreadRead={() => undefined}
-        reportFailureMessage={() => undefined}
-        historyRevision={0}
-        openMoment={() => undefined}
-        openHistory={() => undefined}
-        linksRevision={0}
-        openPathAtLine={() => undefined}
-        openChatMention={() => undefined}
-        aboutNotices={notices}
-        accessContext={accessContext}
-        {...props}
-      />
+      <PendingSendsProvider workspaceId={props.workspaceId ?? "workspace-a"}>
+        <ShellAboutRail
+          wb={defaultWorkbenchState()}
+          mutateWb={() => undefined}
+          captureAvailable
+          captureDecided
+          focusedTabPath={GENERAL}
+          syncStatus={null}
+          workspaceId="workspace-a"
+          activeDocumentPath={null}
+          aboutTabOpen={false}
+          shareView={null}
+          searchChatTarget={null}
+          onSearchHitRead={() => undefined}
+          onSearchHitClosed={() => undefined}
+          openPathWithHeading={() => undefined}
+          onChatsThreadRead={() => undefined}
+          reportFailureMessage={() => undefined}
+          historyRevision={0}
+          openMoment={() => undefined}
+          openHistory={() => undefined}
+          linksRevision={0}
+          openPathAtLine={() => undefined}
+          openChatMention={() => undefined}
+          aboutNotices={notices}
+          accessContext={accessContext}
+          {...props}
+        />
+      </PendingSendsProvider>
     </ReactionStoreProvider>
   );
 }
@@ -188,6 +193,8 @@ beforeEach(() => {
   for (const mock of [...Object.values(bridgeMock), notices.report, notices.clear])
     mock.mockReset();
   bridgeMock.requestAccessRefresh.mockResolvedValue(undefined);
+  bridgeMock.cloudStatus.mockResolvedValue({ connected: false, settled: true });
+  bridgeMock.onCloudSessionChanged.mockReturnValue(() => undefined);
   bridgeMock.chatLinks.mockResolvedValue(linksPage([]));
   vi.stubGlobal("dohcDesktop", bridgeMock);
 });

@@ -596,11 +596,17 @@ describe("whether Settings offers Convert notes", () => {
     const shell = mount("ws-a");
     await waitFor(() => expect(shell.conversion().offer.value).toBe(true));
 
-    act(() => accounts.forEach((listener) => listener({ sessionKey: null, phase: "changing" })));
+    act(() =>
+      accounts.forEach((listener) =>
+        listener({ sessionKey: null, phase: "changing", settled: false }),
+      ),
+    );
     expect(shell.conversion().offer.value).toBeUndefined();
     expect(offered).toHaveBeenCalledOnce();
 
-    act(() => accounts.forEach((listener) => listener({ sessionKey: "b", phase: "ready" })));
+    act(() =>
+      accounts.forEach((listener) => listener({ sessionKey: "b", phase: "ready", settled: true })),
+    );
     await waitFor(() => expect(shell.conversion().offer.value).toBe(true));
     expect(offered).toHaveBeenCalledTimes(2);
   });

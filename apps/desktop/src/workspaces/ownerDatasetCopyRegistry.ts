@@ -384,6 +384,7 @@ export function createOwnerDatasetCopyRegistry(options: {
     },
     // A session change started. Call what it returns once that change ends,
     // whether it worked or not. Another change ending first lifts nothing.
+    sessionChanging: () => changing > 0,
     sessionChange(): () => void {
       changing++;
       let ended = false;

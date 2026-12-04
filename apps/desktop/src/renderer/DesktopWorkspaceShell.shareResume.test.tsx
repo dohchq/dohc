@@ -30,6 +30,7 @@ import {
 
 const SIGNED_IN_LOCAL: CloudStatusResult = {
   connected: true,
+  settled: true,
   email: "me@dohc.test",
   serverUrl: "https://sync.dohc.test",
   workspaceSynced: false,
@@ -38,12 +39,14 @@ const SIGNED_IN_LOCAL: CloudStatusResult = {
 
 const SIGNED_OUT_LOCAL: CloudStatusResult = {
   connected: false,
+  settled: true,
   workspaceSynced: false,
   workspaceSyncConnected: false,
 };
 
 const SYNCED_READY: CloudStatusResult = {
   connected: true,
+  settled: true,
   email: "me@dohc.test",
   serverUrl: "https://sync.dohc.test",
   workspaceSynced: true,

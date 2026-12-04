@@ -339,7 +339,7 @@ describe("instant sidebar tab switching", () => {
   it("drops cached account-scoped shares when the cloud session changes while another tab is active", async () => {
     const user = userEvent.setup();
     const sessionListeners: Array<
-      (event: { sessionKey: string | null; phase: "changing" | "ready" }) => void
+      (event: { sessionKey: string | null; phase: "changing" | "ready"; settled: boolean }) => void
     > = [];
     const bridge = makeBridge(Promise.resolve(null));
     bridge.onCloudSessionChanged = vi.fn((listener) => {
@@ -416,7 +416,7 @@ describe("instant sidebar tab switching", () => {
     requestAccessRefresh.mockReturnValue(deferred<never>().promise);
     act(() => {
       for (const listener of [...sessionListeners]) {
-        listener({ sessionKey: "account-b", phase: "changing" });
+        listener({ sessionKey: "account-b", phase: "changing", settled: false });
       }
     });
     expect(within(panel).queryByText("account-a-doc")).toBeNull();
@@ -440,11 +440,12 @@ describe("instant sidebar tab switching", () => {
   it("preserves Sharing rows and skips reads during same-account reauthentication, then revalidates on ready", async () => {
     const user = userEvent.setup();
     const sessionListeners: Array<
-      (event: { sessionKey: string | null; phase: "changing" | "ready" }) => void
+      (event: { sessionKey: string | null; phase: "changing" | "ready"; settled: boolean }) => void
     > = [];
     const bridge = makeBridge(Promise.resolve(null));
     bridge.cloudStatus.mockResolvedValue({
       connected: true,
+      settled: true,
       workspaceSynced: true,
       workspaceSyncConnected: true,
       sessionKey: "account-a",
@@ -487,6 +488,7 @@ describe("instant sidebar tab switching", () => {
 
     const statusGate = deferred<{
       connected: boolean;
+      settled: boolean;
       workspaceSynced: boolean;
       workspaceSyncConnected: boolean;
       sessionKey: string;
@@ -496,7 +498,7 @@ describe("instant sidebar tab switching", () => {
     await user.click(screen.getByTestId("activity-explorer"));
     act(() => {
       for (const listener of [...sessionListeners]) {
-        listener({ sessionKey: "account-a", phase: "changing" });
+        listener({ sessionKey: "account-a", phase: "changing", settled: false });
       }
     });
     await act(async () => {
@@ -516,6 +518,7 @@ describe("instant sidebar tab switching", () => {
     await act(async () => {
       statusGate.resolve({
         connected: true,
+        settled: true,
         workspaceSynced: true,
         workspaceSyncConnected: false,
         sessionKey: "account-a",
@@ -532,13 +535,14 @@ describe("instant sidebar tab switching", () => {
     requestAccessRefresh.mockResolvedValue({ status: "requested" });
     bridge.cloudStatus.mockResolvedValue({
       connected: true,
+      settled: true,
       workspaceSynced: true,
       workspaceSyncConnected: true,
       sessionKey: "account-a",
     });
     act(() => {
       for (const listener of [...sessionListeners]) {
-        listener({ sessionKey: "account-a", phase: "ready" });
+        listener({ sessionKey: "account-a", phase: "ready", settled: true });
       }
     });
     expect(within(panel).getByText("account-a-doc")).toBeTruthy();

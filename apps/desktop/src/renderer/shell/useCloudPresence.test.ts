@@ -20,7 +20,7 @@ vi.mock("../bridge", () => ({ bridge: () => bridgeMock }));
 
 beforeEach(() => {
   vi.resetAllMocks();
-  bridgeMock.cloudStatus.mockResolvedValue({ connected: false });
+  bridgeMock.cloudStatus.mockResolvedValue({ connected: false, settled: true });
   bridgeMock.onCloudSessionChanged.mockReturnValue(() => undefined);
 });
 
@@ -30,7 +30,7 @@ it("answers for the workspace on screen, not the one the window just left", asyn
   const pending = deferred<CloudStatusResult>();
   bridgeMock.cloudStatus.mockImplementation(async (payload) =>
     payload.workspaceId === "ws-synced"
-      ? { connected: true, workspaceSynced: true }
+      ? { connected: true, settled: true, workspaceSynced: true }
       : await pending.promise,
   );
 
@@ -49,7 +49,7 @@ it("drops a status that arrives after the workspace changed", async () => {
   bridgeMock.cloudStatus.mockImplementation(async (payload) =>
     payload.workspaceId === "ws-a"
       ? await stale.promise
-      : { connected: true, workspaceSynced: false },
+      : { connected: true, settled: true, workspaceSynced: false },
   );
 
   const { result, rerender } = renderHook(
@@ -58,7 +58,7 @@ it("drops a status that arrives after the workspace changed", async () => {
   );
   rerender({ workspaceId: "ws-b" });
   await act(async () => {
-    stale.resolve({ connected: true, workspaceSynced: true });
+    stale.resolve({ connected: true, settled: true, workspaceSynced: true });
     await stale.promise;
   });
 
@@ -67,8 +67,8 @@ it("drops a status that arrives after the workspace changed", async () => {
 
 it("reports sync for this workspace after a refresh", async () => {
   bridgeMock.cloudStatus
-    .mockResolvedValueOnce({ connected: true, workspaceSynced: false })
-    .mockResolvedValue({ connected: true, workspaceSynced: true });
+    .mockResolvedValueOnce({ connected: true, settled: true, workspaceSynced: false })
+    .mockResolvedValue({ connected: true, settled: true, workspaceSynced: true });
 
   const { result } = renderHook(() => useCloudPresence("ws-1", onStatusUnavailable, true));
   await waitFor(() => expect(bridgeMock.cloudStatus).toHaveBeenCalledTimes(1));
@@ -83,7 +83,7 @@ it("reports sync for this workspace after a refresh", async () => {
 it("reports a failed read and retries the current workspace", async () => {
   bridgeMock.cloudStatus
     .mockRejectedValueOnce(new Error("engine unavailable"))
-    .mockResolvedValue({ connected: true, workspaceSynced: true });
+    .mockResolvedValue({ connected: true, settled: true, workspaceSynced: true });
   const { result } = renderHook(() => useCloudPresence("ws-1", onStatusUnavailable, true));
   await waitFor(() => expect(onStatusUnavailable).toHaveBeenCalledTimes(1));
   expect(result.current.workspaceSynced).toBe(false);
@@ -94,9 +94,9 @@ it("reports a failed read and retries the current workspace", async () => {
 
 it("says nothing while the workspace is still updating, then reads again", async () => {
   bridgeMock.cloudStatus
-    .mockResolvedValueOnce({ connected: true, workspaceSynced: true })
+    .mockResolvedValueOnce({ connected: true, settled: true, workspaceSynced: true })
     .mockRejectedValueOnce(stillUpdating())
-    .mockResolvedValue({ connected: true, workspaceSynced: false });
+    .mockResolvedValue({ connected: true, settled: true, workspaceSynced: false });
   const { result } = renderHook(() => useCloudPresence("ws-1", onStatusUnavailable, true));
   await waitFor(() => expect(result.current.workspaceSynced).toBe(true));
 
@@ -137,7 +137,7 @@ it("keeps a still-updating answer workspace A asked for out of workspace B", asy
   bridgeMock.cloudStatus.mockImplementation(async (payload) =>
     payload.workspaceId === "ws-a"
       ? await slow.promise
-      : { connected: true, workspaceSynced: true },
+      : { connected: true, settled: true, workspaceSynced: true },
   );
   const { result, rerender } = renderHook(
     ({ workspaceId }) => useCloudPresence(workspaceId, onStatusUnavailable, true),
@@ -156,7 +156,7 @@ it("keeps a still-updating answer workspace A asked for out of workspace B", asy
 it("says the status could not be read until a read answers, for this workspace only", async () => {
   bridgeMock.cloudStatus
     .mockRejectedValueOnce(new Error("engine unavailable"))
-    .mockResolvedValue({ connected: true, workspaceSynced: true });
+    .mockResolvedValue({ connected: true, settled: true, workspaceSynced: true });
   const { result, rerender } = renderHook(
     ({ workspaceId }) => useCloudPresence(workspaceId, onStatusUnavailable, true),
     { initialProps: { workspaceId: "ws-1" } },
@@ -171,7 +171,11 @@ it("says the status could not be read until a read answers, for this workspace o
 });
 
 it("does not report a confirmed unsynced workspace as unavailable", async () => {
-  bridgeMock.cloudStatus.mockResolvedValue({ connected: true, workspaceSynced: false });
+  bridgeMock.cloudStatus.mockResolvedValue({
+    connected: true,
+    settled: true,
+    workspaceSynced: false,
+  });
   renderHook(() => useCloudPresence("ws-1", onStatusUnavailable, true));
   await act(async () => {});
   expect(onStatusUnavailable).not.toHaveBeenCalled();
@@ -182,7 +186,7 @@ it("ignores stale failures and retires retry actions on workspace switch", async
   bridgeMock.cloudStatus
     .mockRejectedValueOnce(new Error("old failure"))
     .mockReturnValueOnce(pending.promise)
-    .mockResolvedValue({ connected: true, workspaceSynced: true });
+    .mockResolvedValue({ connected: true, settled: true, workspaceSynced: true });
   const { rerender } = renderHook(
     ({ workspaceId }) => useCloudPresence(workspaceId, onStatusUnavailable, true),
     { initialProps: { workspaceId: "ws-a" } },
@@ -225,7 +229,7 @@ it("resolves a superseded refreshCloudStatus caller with the newest concurrent r
   const first = deferred<CloudStatusResult>();
   const second = deferred<CloudStatusResult>();
   bridgeMock.cloudStatus
-    .mockResolvedValueOnce({ connected: true, workspaceSynced: false })
+    .mockResolvedValueOnce({ connected: true, settled: true, workspaceSynced: false })
     .mockReturnValueOnce(first.promise)
     .mockReturnValueOnce(second.promise);
 
@@ -244,13 +248,14 @@ it("resolves a superseded refreshCloudStatus caller with the newest concurrent r
   });
 
   await act(async () => {
-    first.resolve({ connected: true, workspaceSynced: false });
+    first.resolve({ connected: true, settled: true, workspaceSynced: false });
     await first.promise;
   });
   expect(firstResult).toBeUndefined();
 
   const fresh: CloudStatusResult = {
     connected: true,
+    settled: true,
     workspaceSynced: true,
     workspaceSyncConnected: true,
   };
@@ -275,11 +280,11 @@ it("resolves an in-flight refresh with a superseding session-change refresh, and
   const fastSessionRefresh = deferred<CloudStatusResult>();
   const switchedPending = deferred<CloudStatusResult>();
   bridgeMock.cloudStatus
-    .mockResolvedValueOnce({ connected: false, workspaceSynced: false })
+    .mockResolvedValueOnce({ connected: false, settled: true, workspaceSynced: false })
     .mockReturnValueOnce(slowFirst.promise)
     .mockReturnValueOnce(fastSessionRefresh.promise)
     .mockReturnValueOnce(switchedPending.promise)
-    .mockResolvedValue({ connected: true, workspaceSynced: true });
+    .mockResolvedValue({ connected: true, settled: true, workspaceSynced: true });
 
   const { result, rerender } = renderHook(
     ({ workspaceId }) => useCloudPresence(workspaceId, onStatusUnavailable, true),
@@ -297,6 +302,7 @@ it("resolves an in-flight refresh with a superseding session-change refresh, and
 
   const synced: CloudStatusResult = {
     connected: true,
+    settled: true,
     workspaceSynced: true,
     workspaceSyncConnected: true,
   };
@@ -307,7 +313,7 @@ it("resolves an in-flight refresh with a superseding session-change refresh, and
   expect(firstResult).toEqual(synced);
 
   await act(async () => {
-    slowFirst.resolve({ connected: false, workspaceSynced: false });
+    slowFirst.resolve({ connected: false, settled: true, workspaceSynced: false });
     await slowFirst.promise;
   });
   expect(result.current.workspaceSynced).toBe(true);

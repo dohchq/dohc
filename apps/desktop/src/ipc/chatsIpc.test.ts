@@ -397,6 +397,8 @@ function fixture(kind: ScopeKind = "local", persistedStore?: DesktopLinkedChatSt
     warmCredentials: async () => undefined,
     currentCredentials: () => chatCredentials,
     currentCredentialGeneration: () => 0,
+    currentSessionKey: () => null,
+    sessionChanging: () => false,
     localUserDisplayName: () => "Sam",
     agentDisplayName: async () => "Nova",
     agentIdsToWake: async (_body, dmAgentId) => (dmAgentId === null ? [] : [dmAgentId]),

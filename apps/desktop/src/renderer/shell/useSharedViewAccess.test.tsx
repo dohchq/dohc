@@ -297,10 +297,10 @@ it("pauses a 401 until credentials change, including focus, online and explicit 
   expect(pull).toHaveBeenCalledTimes(1);
   expect(check).toHaveBeenCalledTimes(1);
   pull.mockResolvedValue("other");
-  act(() => credentialsChanged({ phase: "changing", sessionKey: "account" }));
+  act(() => credentialsChanged({ phase: "changing", settled: false, sessionKey: "account" }));
   await flush();
   expect(pull).toHaveBeenCalledTimes(1);
-  act(() => credentialsChanged({ phase: "ready", sessionKey: "account" }));
+  act(() => credentialsChanged({ phase: "ready", settled: true, sessionKey: "account" }));
   await flush();
   expect(pull).toHaveBeenCalledTimes(2);
 });
@@ -406,7 +406,7 @@ it("returns unverified to a write caller when credentials change during access v
   act(() => {
     requested = hook.result.current();
   });
-  act(() => credentialsChanged({ phase: "changing", sessionKey: "Y" }));
+  act(() => credentialsChanged({ phase: "changing", settled: false, sessionKey: "Y" }));
   await act(async () => {
     response.resolve({ status: "ended" });
     expect(await requested).toEqual({ status: "unverified" });
@@ -505,7 +505,7 @@ it.each(["hidden", "credentials", "workspace", "failure"])(
       act(() => document.dispatchEvent(new Event("visibilitychange")));
     }
     if (reason === "credentials")
-      act(() => credentialsChanged({ phase: "changing", sessionKey: "Y" }));
+      act(() => credentialsChanged({ phase: "changing", settled: false, sessionKey: "Y" }));
     if (reason === "workspace") {
       hook.rerender({ workspaceId: "B", admission: { superseded: false } });
       await flush();

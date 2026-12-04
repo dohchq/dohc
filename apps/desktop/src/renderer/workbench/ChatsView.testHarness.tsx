@@ -11,6 +11,7 @@ import type {
 } from "../../ipc/bridgeContract";
 import { ChatsView as ProductionChatsView } from "./ChatsView";
 import { ReactionStoreProvider } from "./reactionStore";
+import { PendingSendsProvider } from "./pendingSends";
 import { WorkspaceSessionProvider } from "../workspace/workspaceSession";
 
 type TestChatsViewProps = Parameters<typeof ProductionChatsView>[0];
@@ -20,7 +21,9 @@ export function ChatsView(props: TestChatsViewProps) {
   return (
     <WorkspaceSessionProvider workspaceId={props.workspaceId}>
       <ReactionStoreProvider workspaceId={props.workspaceId}>
-        <ProductionChatsView {...props} />
+        <PendingSendsProvider workspaceId={props.workspaceId}>
+          <ProductionChatsView {...props} />
+        </PendingSendsProvider>
       </ReactionStoreProvider>
     </WorkspaceSessionProvider>
   );
@@ -174,6 +177,7 @@ export const bridgeMock = {
   listFileChats: vi.fn(),
   onWorkspaceActivity: vi.fn(),
   onCloudSessionChanged: vi.fn(),
+  cloudStatus: vi.fn(),
 };
 
 Element.prototype.scrollIntoView = vi.fn();
@@ -274,6 +278,7 @@ beforeEach(() => {
       };
     },
   );
+  bridgeMock.cloudStatus.mockResolvedValue({ connected: false, settled: true });
   bridgeMock.detectAgentTools.mockResolvedValue({ workingDirectory: "/workspace", tools: [] });
   bridgeMock.listChatChannels.mockResolvedValue({
     channels: [channel()],

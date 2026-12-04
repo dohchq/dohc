@@ -946,6 +946,7 @@ describe("ui-state merge-on-load", () => {
     );
     bridge.cloudStatus = vi.fn(async () => ({
       connected: true,
+      settled: true,
       email: "me@dohc.test",
       serverUrl: "https://cloud.dohc.test",
       relayUrl: "wss://relay.dohc.test",

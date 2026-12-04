@@ -8,6 +8,7 @@ import { ChatLane } from "./ChatLane";
 import { emptyChatViewCache } from "./chatViewCache";
 import { ipcErrorMessage } from "../ipcError";
 import { ReactionStoreProvider } from "./reactionStore";
+import { PendingSendsProvider } from "./pendingSends";
 import { MessageDeleteRole } from "./messageDelete";
 import { WorkspaceSessionProvider } from "../workspace/workspaceSession";
 import type { MembersResult } from "@dohc/cli/members";
@@ -42,19 +43,21 @@ function lane(
 ) {
   return (
     <ReactionStoreProvider workspaceId={workspaceId}>
-      <ChatLane
-        workspaceId={workspaceId}
-        channel={channel({ id, type: "chat", kind, ...(agentId ? { agentId } : {}) })}
-        locked={false}
-        mentionCandidates={mentionCandidates}
-        onError={onError}
-        onThreadRead={onThreadRead}
-        revision={0}
-        dispatchPaused={dispatchPaused}
-        onAgentWaitsForTrust={onAgentWaitsForTrust}
-        onOpenAgentSettings={onOpenAgentSettings}
-        {...extra}
-      />
+      <PendingSendsProvider workspaceId={workspaceId}>
+        <ChatLane
+          workspaceId={workspaceId}
+          channel={channel({ id, type: "chat", kind, ...(agentId ? { agentId } : {}) })}
+          locked={false}
+          mentionCandidates={mentionCandidates}
+          onError={onError}
+          onThreadRead={onThreadRead}
+          revision={0}
+          dispatchPaused={dispatchPaused}
+          onAgentWaitsForTrust={onAgentWaitsForTrust}
+          onOpenAgentSettings={onOpenAgentSettings}
+          {...extra}
+        />
+      </PendingSendsProvider>
     </ReactionStoreProvider>
   );
 }
@@ -108,7 +111,7 @@ describe("ChatLane", () => {
     expect(await screen.findByText("After retry")).toBeTruthy();
   });
 
-  it("ignores a send from the previous channel without unlocking the current send", async () => {
+  it("keeps the composer usable while a send is out, and shows a send only in its own channel", async () => {
     const view = render(lane());
     await screen.findByText("Old message");
     const oldSend = deferred<{ message: ReturnType<typeof message> }>();
@@ -117,6 +120,10 @@ describe("ChatLane", () => {
       .mockReturnValueOnce(oldSend.promise)
       .mockReturnValueOnce(newSend.promise);
     send("Old send");
+    const composer = () => screen.getByTestId("chats-lane-composer") as HTMLTextAreaElement;
+    expect(composer().disabled).toBe(false);
+    expect(composer().value).toBe("");
+    expect(screen.getByTestId("chats-lane-pending-row").textContent).toContain("Old send");
     bridgeMock.listChannelThreads.mockResolvedValue({
       threads: [thread({ id: "thread-2", channelId: "channel-2" })],
     });
@@ -125,24 +132,26 @@ describe("ChatLane", () => {
     });
     view.rerender(lane("channel-2"));
     await screen.findByText("Second channel");
-    expect((screen.getByTestId("chats-lane-composer") as HTMLTextAreaElement).disabled).toBe(false);
+    expect(screen.queryByText("Old send")).toBeNull();
     send("New send");
+    expect(composer().disabled).toBe(false);
     await act(async () =>
       oldSend.resolve({ message: message({ id: "old-send", body: "Old send" }) }),
     );
     expect(screen.queryByText("Old send")).toBeNull();
-    expect((screen.getByTestId("chats-lane-composer") as HTMLTextAreaElement).disabled).toBe(true);
     expect(bridgeMock.sendChatMessage).toHaveBeenLastCalledWith({
       workspaceId: "workspace-a",
       threadId: "thread-2",
       body: "New send",
+      messageId: expect.stringMatching(/^message-/),
+      sessionKey: null,
     });
     await act(async () =>
       newSend.resolve({
         message: message({ id: "new-send", threadId: "thread-2", body: "New send" }),
       }),
     );
-    expect((screen.getByTestId("chats-lane-composer") as HTMLTextAreaElement).disabled).toBe(false);
+    expect(screen.queryByTestId("chats-lane-pending")).toBeNull();
   });
 
   it("does not let an older activity snapshot erase a completed send", async () => {
@@ -176,42 +185,24 @@ describe("ChatLane", () => {
     expect(screen.getByText("Remote reply")).toBeTruthy();
   });
 
-  it("gives a message that saved a Try again that reloads its conversation, only while the lane shows it", async () => {
-    const view = render(lane());
+  it("reads its conversation again when a message saved but could not show", async () => {
+    render(lane());
     await screen.findByText("Old message");
     bridgeMock.sendChatMessage.mockResolvedValueOnce({
       message: { id: "reply", threadId: "thread-1" },
       failure: "Error: The bookmark projection stopped.",
     });
-    const before = bridgeMock.listChatMessages.mock.calls.length;
-    send("Reply");
-    // The send's own reload has read the conversation before the message shows.
-    await waitFor(() =>
-      expect(bridgeMock.listChatMessages.mock.calls.length).toBeGreaterThan(before),
-    );
-    expect(onError).toHaveBeenCalledOnce();
-    const again = onError.mock.lastCall?.[2] as () => void;
     bridgeMock.listChatMessages.mockResolvedValue({
       messages: [message({ body: "Old message" }), message({ id: "reply", body: "Reply" })],
     });
-    await act(async () => again());
-    await screen.findByText("Reply");
-
-    bridgeMock.listChatMessages.mockResolvedValue({
-      messages: [message({ body: "Other workspace" })],
-    });
-    view.rerender(lane("channel-1", "workspace-b"));
-    await screen.findByText("Other workspace");
-    const reads = bridgeMock.listChatMessages.mock.calls.length;
-    await act(async () => again());
-    expect(bridgeMock.listChatMessages).toHaveBeenCalledTimes(reads);
-    expect(bridgeMock.listChannelThreads).not.toHaveBeenLastCalledWith(
-      expect.objectContaining({ workspaceId: "workspace-a" }),
-    );
+    send("Reply");
+    await waitFor(() => expect(screen.queryByTestId("chats-lane-pending")).toBeNull());
+    expect(await screen.findByText("Reply")).toBeTruthy();
+    expect(onError).not.toHaveBeenCalled();
   });
 
   it.each(["message", "post"] as const)(
-    "says a %s that saved nothing failed to send and keeps the draft",
+    "keeps a %s that saved nothing on its own row, out of the composer",
     async (kind) => {
       if (kind === "post") bridgeMock.listChannelThreads.mockResolvedValueOnce({ threads: [] });
       render(lane());
@@ -223,15 +214,17 @@ describe("ChatLane", () => {
       ).mockRejectedValueOnce(refusal);
       send("Reply");
       await waitFor(() =>
-        expect(onError).toHaveBeenCalledExactlyOnceWith(
-          ipcErrorMessage(refusal, "Could not send that message."),
-          refusal,
-        ),
+        expect(screen.getByTestId("chats-lane-pending-row").dataset.state).toBe("failed"),
       );
-      expect(onError.mock.lastCall?.[0]).not.toMatch(/^Sent/);
-      expect((screen.getByTestId("chats-lane-composer") as HTMLTextAreaElement).value).toBe(
-        "Reply",
+      const row = screen.getByTestId("chats-lane-pending-row");
+      expect(row.textContent).toContain("Reply");
+      expect(row.textContent).toContain(
+        ipcErrorMessage(refusal, "dohc could not send this message."),
       );
+      expect(screen.getByTestId("chats-lane-pending-retry")).toBeTruthy();
+      expect(screen.getByTestId("chats-lane-pending-discard")).toBeTruthy();
+      expect((screen.getByTestId("chats-lane-composer") as HTMLTextAreaElement).value).toBe("");
+      expect(onError).not.toHaveBeenCalled();
     },
   );
 
@@ -246,20 +239,22 @@ describe("ChatLane", () => {
     expect(onThreadRead).not.toHaveBeenCalled();
   });
 
-  it("shows a conversation switched back to while it reads, but waits for an empty one's read before a send starts it", async () => {
+  it("shows a conversation switched back to while it reads, and sends while an empty one reads", async () => {
     const viewCache = emptyChatViewCache("workspace-a");
     const withCache = (id: string) => (
       <ReactionStoreProvider workspaceId="workspace-a">
-        <ChatLane
-          workspaceId="workspace-a"
-          channel={channel({ id, type: "chat", kind: "channel" })}
-          locked={false}
-          mentionCandidates={[]}
-          onError={onError}
-          onThreadRead={onThreadRead}
-          revision={0}
-          viewCache={viewCache}
-        />
+        <PendingSendsProvider workspaceId="workspace-a">
+          <ChatLane
+            workspaceId="workspace-a"
+            channel={channel({ id, type: "chat", kind: "channel" })}
+            locked={false}
+            mentionCandidates={[]}
+            onError={onError}
+            onThreadRead={onThreadRead}
+            revision={0}
+            viewCache={viewCache}
+          />
+        </PendingSendsProvider>
       </ReactionStoreProvider>
     );
     const first = render(withCache("channel-1"));
@@ -277,7 +272,9 @@ describe("ChatLane", () => {
     again.unmount();
     render(withCache("channel-2"));
     send("Hello");
-    expect(bridgeMock.startChannelThread).not.toHaveBeenCalled();
+    expect(bridgeMock.startChannelThread).toHaveBeenCalledWith(
+      expect.objectContaining({ channelId: "channel-2", lane: "chat", body: "Hello" }),
+    );
   });
 
   it("marks the first unread message with a New divider when the lane opens", async () => {
@@ -468,13 +465,8 @@ describe("ChatLane", () => {
     });
     return composer as HTMLTextAreaElement;
   }
-  const choiceValues = () =>
-    screen
-      .getAllByTestId("chats-lane-poll-choice")
-      .map((input) => (input as HTMLInputElement).value);
-
   it.each(["sent", "failed"] as const)(
-    "asks a poll with its trimmed choices and keeps them until it has %s",
+    "asks a poll with its trimmed choices and clears it at the press when the send %s",
     async (outcome) => {
       render(lane());
       await screen.findByText("Old message");
@@ -491,15 +483,17 @@ describe("ChatLane", () => {
         body: "Lunch?",
         needsDecision: true,
         options: ["Soup", "Salad"],
+        messageId: expect.stringMatching(/^message-/),
+        sessionKey: null,
       });
-      if (outcome === "sent") {
-        await waitFor(() => expect(screen.queryByTestId("chats-lane-poll")).toBeNull());
-        expect(composer.value).toBe("");
-      } else {
-        await waitFor(() => expect(onError).toHaveBeenCalledOnce());
-        expect(composer.value).toBe("Lunch?");
-        expect(choiceValues()).toEqual([" Soup ", "", "Salad"]);
-      }
+      expect(screen.queryByTestId("chats-lane-poll")).toBeNull();
+      expect(composer.value).toBe("");
+      if (outcome === "sent")
+        await waitFor(() => expect(screen.queryByTestId("chats-lane-pending")).toBeNull());
+      else
+        await waitFor(() =>
+          expect(screen.getByTestId("chats-lane-pending-row").dataset.state).toBe("failed"),
+        );
     },
   );
 
@@ -671,6 +665,8 @@ describe("ChatLane", () => {
         workspaceId: "workspace-a",
         threadId: "thread-first",
         body: "Next",
+        messageId: expect.stringMatching(/^message-/),
+        sessionKey: null,
       }),
     );
     // Both threads are marked read up to what showed.
@@ -695,6 +691,8 @@ describe("ChatLane", () => {
         threadId: "thread-later",
         body: "Thanks",
         parentMessageId: "b",
+        messageId: expect.stringMatching(/^message-/),
+        sessionKey: null,
       }),
     );
   });
@@ -968,7 +966,7 @@ describe("ChatLane", () => {
     expect(notices()).toHaveLength(2);
   });
 
-  it("puts the cursor in the reply box once a reply still sending ends, when Answer is pressed meanwhile", async () => {
+  it("keeps the reply box usable while a reply sends, so Answer puts the cursor there at once", async () => {
     bridgeMock.listChatMessages.mockResolvedValue({
       messages: [
         message({ id: "ask", body: "Write the summary" }),
@@ -991,14 +989,18 @@ describe("ChatLane", () => {
     const reply = (await screen.findByTestId("chats-lane-thread-composer")) as HTMLTextAreaElement;
     fireEvent.change(reply, { target: { value: "One moment" } });
     fireEvent.keyDown(reply, { key: "Enter" });
-    await waitFor(() => expect(reply.disabled).toBe(true));
+    expect(reply.disabled).toBe(false);
+    expect(reply.value).toBe("");
     // Pressing Answer moves focus to it, as a click does in a browser.
     const answer = screen.getByRole("button", { name: "Answer" });
     answer.focus();
     fireEvent.click(answer);
-    expect(document.activeElement).not.toBe(reply);
-    sent.resolve({ message: message({ id: "plain", body: "One moment", parentMessageId: "ask" }) });
     await waitFor(() => expect(document.activeElement).toBe(reply));
+    await act(async () =>
+      sent.resolve({
+        message: message({ id: "plain", body: "One moment", parentMessageId: "ask" }),
+      }),
+    );
     bridgeMock.sendChatMessage.mockResolvedValue({
       message: message({ id: "answer", body: "notes.md", parentMessageId: "ask" }),
     });
@@ -1060,6 +1062,8 @@ describe("ChatLane", () => {
         threadId: "thread-1",
         body: "Thanks",
         parentMessageId: "ask",
+        messageId: expect.stringMatching(/^message-/),
+        sessionKey: null,
       }),
     );
   });
@@ -1622,15 +1626,17 @@ describe("ChatLane", () => {
       });
       render(
         <ReactionStoreProvider workspaceId="workspace-a">
-          <ChatLane
-            workspaceId="workspace-a"
-            channel={channel({ id: "agent-dm", type: "chat", kind: "agent" })}
-            locked
-            mentionCandidates={[]}
-            onError={onError}
-            onThreadRead={onThreadRead}
-            revision={0}
-          />
+          <PendingSendsProvider workspaceId="workspace-a">
+            <ChatLane
+              workspaceId="workspace-a"
+              channel={channel({ id: "agent-dm", type: "chat", kind: "agent" })}
+              locked
+              mentionCandidates={[]}
+              onError={onError}
+              onThreadRead={onThreadRead}
+              revision={0}
+            />
+          </PendingSendsProvider>
         </ReactionStoreProvider>,
       );
       const lockedStrip = await screen.findByTestId("chats-lane-dispatch-status");
@@ -1772,16 +1778,18 @@ describe("ChatLane", () => {
 
       render(
         <ReactionStoreProvider workspaceId="workspace-a">
-          <ChatLane
-            workspaceId="workspace-a"
-            channel={channel({ id: "channel-1", type: "chat", kind: "channel" })}
-            locked={false}
-            mentionCandidates={[]}
-            onError={onError}
-            onThreadRead={onThreadRead}
-            revision={0}
-            focusThreadId="lane-new"
-          />
+          <PendingSendsProvider workspaceId="workspace-a">
+            <ChatLane
+              workspaceId="workspace-a"
+              channel={channel({ id: "channel-1", type: "chat", kind: "channel" })}
+              locked={false}
+              mentionCandidates={[]}
+              onError={onError}
+              onThreadRead={onThreadRead}
+              revision={0}
+              focusThreadId="lane-new"
+            />
+          </PendingSendsProvider>
         </ReactionStoreProvider>,
       );
 

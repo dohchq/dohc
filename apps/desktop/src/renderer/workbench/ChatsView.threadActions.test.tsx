@@ -48,6 +48,8 @@ describe("ChatsView decisions", () => {
         workspaceId: "workspace-a",
         threadId: "thread-1",
         body: "Plain comment",
+        messageId: expect.stringMatching(/^message-/),
+        sessionKey: null,
       }),
     );
   });

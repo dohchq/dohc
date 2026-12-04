@@ -146,6 +146,7 @@ describe("a joined workspace", () => {
       });
       bridge.cloudStatus.mockResolvedValue({
         connected: true,
+        settled: true,
         email: "lee@dohc.test",
         serverUrl: "https://cloud.dohc.test",
         workspaceSynced: true,
@@ -175,6 +176,7 @@ describe("a joined workspace", () => {
     const bridge = makeShareBridge(Promise.resolve(storedStateWithTabs(["a.md"])));
     bridge.cloudStatus.mockResolvedValue({
       connected: true,
+      settled: true,
       email: "lee@dohc.test",
       serverUrl: "https://cloud.dohc.test",
       workspaceSynced: true,
@@ -230,6 +232,7 @@ describe("a joined workspace", () => {
     });
     const status = (joinedBySignedInAccount: boolean) => ({
       connected: true,
+      settled: true,
       email: "lee@dohc.test",
       serverUrl: "https://cloud.dohc.test",
       workspaceSynced: true,
@@ -237,7 +240,7 @@ describe("a joined workspace", () => {
     });
     bridge.cloudStatus.mockResolvedValue(status(switches));
     const sessionListeners: Array<
-      (event: { sessionKey: string | null; phase: "changing" | "ready" }) => void
+      (event: { sessionKey: string | null; phase: "changing" | "ready"; settled: boolean }) => void
     > = [];
     bridge.onCloudSessionChanged.mockImplementation((listener) => {
       sessionListeners.push(listener);
@@ -282,7 +285,8 @@ describe("a joined workspace", () => {
       await waitFor(() => expect(bridge.writeWorkspaceText).toHaveBeenCalledOnce());
       bridge.cloudStatus.mockResolvedValue(status(false));
       act(() => {
-        for (const listener of sessionListeners) listener({ sessionKey: "lee", phase: "ready" });
+        for (const listener of sessionListeners)
+          listener({ sessionKey: "lee", phase: "ready", settled: true });
       });
     }
     await waitFor(() =>
@@ -307,6 +311,7 @@ describe("a joined workspace", () => {
     );
     bridge.cloudStatus.mockResolvedValue({
       connected: true,
+      settled: true,
       email: "lee@dohc.test",
       serverUrl: "https://cloud.dohc.test",
       workspaceSynced: true,
@@ -325,6 +330,7 @@ describe("a joined workspace", () => {
     const bridge = makeShareBridge();
     bridge.cloudStatus.mockResolvedValue({
       connected: true,
+      settled: true,
       email: "lee@dohc.test",
       serverUrl: "https://cloud.dohc.test",
       workspaceSynced: true,
@@ -693,6 +699,7 @@ describe("a joined workspace", () => {
       const bridge = makeShareBridge();
       bridge.cloudStatus.mockResolvedValue({
         connected: true,
+        settled: true,
         email: "lee@dohc.test",
         serverUrl: "https://cloud.dohc.test",
         workspaceSynced: true,
@@ -722,6 +729,7 @@ describe("a joined workspace", () => {
     );
     bridge.cloudStatus.mockResolvedValue({
       connected: true,
+      settled: true,
       email: "lee@dohc.test",
       serverUrl: "https://cloud.dohc.test",
       workspaceSynced: true,

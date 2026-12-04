@@ -6179,6 +6179,7 @@ function Pane(props: { theme: "light" | "dark" }) {
               workspaceId="ws-trip"
               cloud={settingsCloud({
                 connected: false,
+                settled: true,
                 workspaceSyncOwned: true,
                 workspaceSynced: true,
               })}
@@ -6210,7 +6211,10 @@ function Pane(props: { theme: "light" | "dark" }) {
         </Specimen>
         <Specimen label="signed out">
           <div className="w-[640px]">
-            <CloudSyncSettings workspaceId="ws-trip" cloud={settingsCloud({ connected: false })} />
+            <CloudSyncSettings
+              workspaceId="ws-trip"
+              cloud={settingsCloud({ connected: false, settled: true })}
+            />
           </div>
         </Specimen>
         <Specimen label="signed out, paused by you: turning sync on needs the server">
@@ -6219,6 +6223,7 @@ function Pane(props: { theme: "light" | "dark" }) {
               workspaceId="ws-trip"
               cloud={settingsCloud({
                 connected: false,
+                settled: true,
                 workspaceSyncOwned: true,
                 workspaceSynced: false,
                 syncPause: SYNC_PAUSED_BY_YOU,
@@ -6856,6 +6861,7 @@ const FILE_VIEW_TEXT_STATES: { label: string; saveState: SaveState }[] = [
 
 const CLOUD_SIGNED_IN: CloudStatusResult = {
   connected: true,
+  settled: true,
   email: "sam@hollis.studio",
   // Fixed, so the account avatar doesn't take this run's installation colour.
   ownPresentation: { group: "own", hue: "amber", self: true },

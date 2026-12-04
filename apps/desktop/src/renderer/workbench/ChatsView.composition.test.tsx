@@ -82,7 +82,11 @@ describe("ChatsView composer-first threads (anti-forum)", () => {
       expect(bridgeMock.startChannelThread).toHaveBeenCalledWith({
         workspaceId: "workspace-a",
         channelId: "channel-1",
+        lane: "posts",
         body: "Should we ship on Friday?",
+        threadId: expect.stringMatching(/^thread-/),
+        messageId: expect.stringMatching(/^message-/),
+        sessionKey: null,
       }),
     );
     expect((await screen.findByTestId("chats-thread-title")).textContent).toBe(
@@ -176,6 +180,8 @@ describe("ChatsView document thread", () => {
         threadId: "thread-1",
         parentMessageId: "comment-parent",
         body: "Monday works.",
+        messageId: expect.stringMatching(/^message-/),
+        sessionKey: null,
       }),
     );
     const postedReply = document.querySelector(
