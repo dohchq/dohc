@@ -13424,6 +13424,14 @@ function registerIpcHandlers(): void {
         ownerPendingShare.refresh(target.workspaceId);
       },
       localPerson,
+      neverShared: async (workspaceId) => {
+        const workspace = requireWorkspace(workspaceId);
+        return provedNeverShared(workspace, () =>
+          withEngineAdapter(workspace, (adapter) => adapter.remoteChangesApplied()).catch(
+            () => null,
+          ),
+        );
+      },
       authorNames: (workspaceId, event: IpcMainInvokeEvent) =>
         workspaceEngineIpc.authorNames(workspaceId, event.sender, () => []),
       onRefusalsChanged: notifyNoticesChanged,

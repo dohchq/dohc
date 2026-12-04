@@ -232,6 +232,22 @@ describe("MarkdownEditor on a format-2 note", () => {
     expect(yDocToMarkdown(ydoc)).toBe("Lunch\n\nPack\n");
   });
 
+  it("adds text typed while a note opened after what the note holds, caret last", async () => {
+    const ydoc = note("Pack\n\nLunch");
+    const handle = createRef<MarkdownEditorHandle>();
+    render(<LiveEditor ydoc={ydoc} handle={handle} />);
+    const editor = await editorIn();
+
+    let taken: boolean | undefined;
+    act(() => {
+      taken = handle.current!.insertTypedText("Tent\nStove", 10, "end");
+    });
+
+    expect(taken).toBe(true);
+    expect(yDocToMarkdown(ydoc)).toBe("Pack\n\nLunch\n\nTent\n\nStove\n");
+    expect(editor.state.selection.from).toBe(editor.state.doc.content.size - 1);
+  });
+
   it("keeps a pasted URL's offer through a peer's change that arrives straight after", async () => {
     const url = "https://example.com/trip";
     const ydoc = note("Before\n\nAfter");

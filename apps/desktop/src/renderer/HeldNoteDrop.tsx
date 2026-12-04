@@ -47,7 +47,9 @@ export function HeldNoteDrop(props: {
         path: props.path,
         action: "review",
       });
-      if (current.current === scope) setReview({ scope, result });
+      if (current.current !== scope) return;
+      if (result.local) await drop(result.token);
+      else setReview({ scope, result });
     } catch (error) {
       if (current.current === scope)
         props.onError?.("dohc could not read the held change.", error, () => {

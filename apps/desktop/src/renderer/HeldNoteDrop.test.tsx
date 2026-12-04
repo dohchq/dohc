@@ -101,6 +101,40 @@ it("names the waiting authors, cancels safely, and offers Undo after the band di
   await screen.findByText("Restored the held change");
 });
 
+it("drops a change only this person made at once and offers Undo", async () => {
+  const user = userEvent.setup();
+  let finishDrop!: (result: HeldNoteChangeResult) => void;
+  heldNoteChange.mockImplementation(async (input: { action: string }) => {
+    if (input.action === "review") return { ...review, local: true };
+    if (input.action === "drop")
+      return new Promise((resolve) => {
+        finishDrop = resolve;
+      });
+    return { ...review, historyMomentId: "history" };
+  });
+  render(
+    <StrictMode>
+      <Harness />
+    </StrictMode>,
+  );
+  await user.click(screen.getByRole("button", { name: "Drop" }));
+  await waitFor(() =>
+    expect(heldNoteChange.mock.calls.map(([input]) => input.action)).toEqual(["review", "drop"]),
+  );
+  expect(screen.getByRole("button", { name: "Drop" }).hasAttribute("disabled")).toBe(true);
+  await act(async () => finishDrop({ ...review, held: false, historyMomentId: "history" }));
+  expect(screen.queryByRole("dialog")).toBeNull();
+  const toast = await screen.findByRole("status");
+  expect(toast.textContent).toContain("Dropped the held change");
+  await user.click(within(toast).getByRole("button", { name: "Undo" }));
+  await screen.findByText("Restored the held change");
+  expect(heldNoteChange.mock.calls.map(([input]) => input.action)).toEqual([
+    "review",
+    "drop",
+    "undo",
+  ]);
+});
+
 it("keeps Undo when an engine event removes the band before the Drop reply", async () => {
   const onNotice = vi.fn();
   const user = userEvent.setup();
