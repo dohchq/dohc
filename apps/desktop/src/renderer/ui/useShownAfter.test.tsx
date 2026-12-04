@@ -107,7 +107,6 @@ describe("usePendingPhase", () => {
 
   it("matches the stylesheet's reveal delay", () => {
     const reveal = /\.dohc-reveal-if-slow\s*\{\s*animation:([^;]+);/.exec(css)?.[1];
-    const times = reveal?.match(/\d+ms/g);
-    expect(times?.[1]).toBe(`${REVEAL_MS}ms`);
+    expect(reveal?.match(/\d+ms/g)).toEqual([`${REVEAL_MS}ms`]);
   });
 });
