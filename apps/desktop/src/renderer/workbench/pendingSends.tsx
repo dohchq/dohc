@@ -15,6 +15,8 @@ import type {
   ChatDecisionRecord,
   ChatFileReferenceInput,
   ChatMessageRecord,
+  SendChatMessageResult,
+  StartChannelThreadResult,
 } from "../../ipc/bridgeContract";
 import { CHAT_SESSION_HELD, refusalCode } from "../../ipc/errorWords";
 import type { NoticeTarget } from "../../notices/noticeTarget";
@@ -29,6 +31,7 @@ import { usePendingPhase } from "../ui/useShownAfter";
 
 export interface PendingSendInput {
   conversation: string;
+  queue?: string;
   threadId?: string;
   start?: { channelId: string; lane: "posts" | "chat" };
   parentMessageId?: string;
@@ -72,6 +75,7 @@ let paused = false;
 let openWorkspace: string | null = null;
 let version = 0;
 const stores = new Map<string, ReturnType<typeof createStore>>();
+const announced = new Set<string>();
 const guardListeners = new Set<() => void>();
 const changed = () => {
   version += 1;
@@ -143,6 +147,7 @@ export function resetPendingSendsForTests(): void {
   paused = false;
   openWorkspace = null;
   stores.clear();
+  announced.clear();
   guardListeners.clear();
 }
 
@@ -204,27 +209,19 @@ function createStore(workspaceId: string) {
     return null;
   };
 
-  const saved = (
-    row: PendingSend,
-    result: Omit<PendingSaved, "id" | "conversation" | "threadId" | "message"> & {
-      message: { id: string; threadId: string };
-    },
-  ) => {
+  const saved = (row: PendingSend, result: Omit<PendingSaved, "id" | "conversation">) => {
     remove(row.id);
-    const full = "body" in result.message ? (result.message as ChatMessageRecord) : undefined;
-    const event: PendingSaved = {
-      ...result,
-      id: row.id,
-      conversation: row.conversation,
-      threadId: result.message.threadId,
-      message: full,
-    };
+    const event = { ...result, id: row.id, conversation: row.conversation };
     for (const listener of savedListeners) listener(event);
   };
+  const savedFrom = (result: SendChatMessageResult | StartChannelThreadResult) =>
+    "failure" in result
+      ? { threadId: result.message.threadId, failure: result.failure }
+      : { ...result, threadId: result.message.threadId };
 
   const failed = async (row: PendingSend, error: unknown) => {
     const found = await lookUp(row).catch(() => undefined);
-    if (found) return saved(row, { message: found });
+    if (found) return saved(row, { threadId: found.threadId });
     update(row.id, {
       state: "failed",
       reason: ipcErrorMessage(error, "dohc could not send this message."),
@@ -238,11 +235,14 @@ function createStore(workspaceId: string) {
     try {
       const found = row.lookFirst ? await lookUp(row).catch(() => undefined) : null;
       if (found === undefined) update(row.id, { state: "failed", maySent: true });
-      else if (found) saved(row, { message: found });
-      else if (rows.some((each) => each.id === row.id)) saved(row, await issue(row));
+      else if (found) saved(row, { threadId: found.threadId });
+      else if (openWorkspace !== workspaceId || !issuing() || row.stamp !== session.key)
+        update(row.id, session.changing ? { state: "held" } : release(row));
+      else if (rows.some((each) => each.id === row.id)) saved(row, savedFrom(await issue(row)));
     } catch (error) {
       if (refusalCode(error) !== CHAT_SESSION_HELD) await failed(row, error);
-      else if (at !== session.epoch && issuing()) update(row.id, release(row));
+      else if (at !== session.epoch && session.known && !session.changing)
+        update(row.id, release(row));
       else update(row.id, { state: "held" });
     }
     pump();
@@ -250,13 +250,11 @@ function createStore(workspaceId: string) {
 
   const pump = () => {
     if (openWorkspace !== workspaceId || !issuing()) return;
-    const busy = new Set(
-      rows.filter((row) => row.state === "sending").map((row) => row.conversation),
-    );
+    const queueOf = (row: PendingSend) => row.queue ?? row.conversation;
+    const busy = new Set(rows.filter((row) => row.state === "sending").map(queueOf));
     for (const row of rows) {
-      if (row.state !== "queued" || busy.has(row.conversation) || row.stamp !== session.key)
-        continue;
-      busy.add(row.conversation);
+      if (row.state !== "queued" || busy.has(queueOf(row)) || row.stamp !== session.key) continue;
+      busy.add(queueOf(row));
       void attempt(row);
     }
   };
@@ -286,7 +284,7 @@ function createStore(workspaceId: string) {
       const row = rows.find((each) => each.id === id);
       if (!row) return;
       if (row.stamp === undefined) return readSession();
-      if (row.state !== "failed") return;
+      if (row.state !== "failed" || !session.known || row.stamp !== session.key) return;
       rows = [
         ...rows.filter((each) => each.id !== id),
         {
@@ -385,7 +383,7 @@ export function pendingSendsAtRisk() {
               : chatWords.notSent,
         settling:
           row.state === "sending" ||
-          (row.state === "queued" && openWorkspace === store.workspaceId && !paused),
+          (row.state === "queued" && openWorkspace === store.workspaceId && issuing()),
         text: row.body,
         copyLabel: chatWords.copyMessage,
         discard: () => store.discard(row.id),
@@ -432,11 +430,9 @@ export function PendingSendNotices(props: {
   const store = usePendingSends();
   const report = useContext(ShellErrorReporter);
   const clear = useContext(ShellNoticeClear);
-  const filed = useRef(new Map<string, boolean>());
-  const trust = useRef(props.onAgentWaitsForTrust);
-  trust.current = props.onAgentWaitsForTrust;
+  const filed = useRef(new Set<string>());
   usePendingSaved((saved) => {
-    if (saved.waitsForTrust) trust.current?.(store.workspaceId);
+    if (saved.waitsForTrust) props.onAgentWaitsForTrust?.(store.workspaceId);
     if (saved.failure)
       report?.({
         message: "Sent your message. dohc could not show it yet.",
@@ -449,10 +445,10 @@ export function PendingSendNotices(props: {
     for (const row of store.rows()) {
       if (row.state !== "failed" || !store.visible(row)) continue;
       showing.add(row.id);
-      if (filed.current.get(row.id)) continue;
+      if (filed.current.has(row.id)) continue;
       report?.({
         message: failedWords(row),
-        quiet: filed.current.has(row.id),
+        quiet: announced.has(row.id),
         retry: () => store.retry(row.id),
         action: {
           label: chatWords.discard,
@@ -463,14 +459,13 @@ export function PendingSendNotices(props: {
         target: row.start ? { to: "chat-channel", channel: row.start.channelId } : row.target,
         identity: `chat-send:${row.id}`,
       });
-      filed.current.set(row.id, true);
+      filed.current.add(row.id);
+      announced.add(row.id);
     }
-    for (const [id, shown] of filed.current) {
-      if (!shown || showing.has(id)) continue;
+    for (const id of filed.current) {
+      if (showing.has(id)) continue;
       clear?.(`chat-send:${id}`);
-      if ([...stores.values()].some((each) => each.rows().some((row) => row.id === id)))
-        filed.current.set(id, false);
-      else filed.current.delete(id);
+      filed.current.delete(id);
     }
   });
   return null;

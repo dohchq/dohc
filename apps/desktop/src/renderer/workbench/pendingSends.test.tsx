@@ -58,7 +58,7 @@ function tree(workspaceId: string) {
     <ShellErrorReporter.Provider value={report}>
       <ShellNoticeClear.Provider value={clear}>
         <PendingSendsProvider workspaceId={workspaceId}>
-          <PendingSendNotices />
+          <PendingSendNotices key={workspaceId} />
           <Probe />
         </PendingSendsProvider>
       </ShellNoticeClear.Provider>
@@ -151,6 +151,7 @@ describe("pending sends", () => {
     const row = send();
     await waitFor(() => expect(store.rows()).toEqual([]));
     expect(savedEvents).toMatchObject([{ id: row.id, threadId: "thread-a" }]);
+    expect(savedEvents[0]).not.toHaveProperty("message");
     expect(report).not.toHaveBeenCalled();
   });
 
@@ -228,7 +229,7 @@ describe("pending sends", () => {
     expect(store.rows()).toEqual([]);
   });
 
-  it("sends Try again under the account the message was written in", async () => {
+  it("keeps Try again for the account the message was written in", async () => {
     await mount();
     bridgeMock.sendChatMessage.mockRejectedValueOnce(new Error("Server said no."));
     const row = send();
@@ -240,13 +241,54 @@ describe("pending sends", () => {
     await ready(null);
     bridgeMock.sendChatMessage.mockRejectedValueOnce(refusal(CHAT_SESSION_HELD));
     await act(async () => look.resolve({ messages: [] }));
-    expect(bridgeMock.sendChatMessage).toHaveBeenLastCalledWith(
-      expect.objectContaining({ messageId: row.id, sessionKey: "user-1" }),
-    );
+    expect(bridgeMock.sendChatMessage).toHaveBeenCalledTimes(1);
     await waitFor(() =>
       expect(store.rows()[0]).toMatchObject({ state: "failed", stamp: "user-1" }),
     );
     expect(screen.queryByTestId("t-pending-row")).toBeNull();
+  });
+
+  it("waits to send a Try again whose lookup ends while sends are paused", async () => {
+    await mount();
+    bridgeMock.sendChatMessage.mockRejectedValueOnce(new Error("Server said no."));
+    const row = send();
+    await waitFor(() => expect(rowState()).toBe("failed"));
+    const look = deferred<unknown>();
+    bridgeMock.listChatMessages.mockReturnValueOnce(look.promise);
+    act(() => store.retry(row.id));
+    act(() => pausePendingSends(true));
+    bridgeMock.sendChatMessage.mockResolvedValueOnce({ message: message(row.id) });
+    await act(async () => look.resolve({ messages: [] }));
+    expect(bridgeMock.sendChatMessage).toHaveBeenCalledTimes(1);
+    expect(rowState()).toBe("queued");
+    act(() => pausePendingSends(false));
+    await waitFor(() => expect(store.rows()).toEqual([]));
+    expect(bridgeMock.sendChatMessage).toHaveBeenCalledTimes(2);
+  });
+
+  it("does nothing on Try again while another account is current", async () => {
+    await mount();
+    bridgeMock.sendChatMessage.mockRejectedValueOnce(new Error("Server said no."));
+    const row = send();
+    await waitFor(() => expect(rowState()).toBe("failed"));
+    await ready("user-2");
+    act(() => store.retry(row.id));
+    await ready("user-1");
+    expect(bridgeMock.sendChatMessage).toHaveBeenCalledTimes(1);
+    expect(store.rows()[0]?.state).toBe("failed");
+  });
+
+  it("queues a reply behind its Group's send to the same chat", async () => {
+    await mount();
+    const first = deferred<unknown>();
+    bridgeMock.sendChatMessage
+      .mockReturnValueOnce(first.promise)
+      .mockImplementation(async (payload) => ({ message: message(payload.messageId) }));
+    send("group:c", "Lane");
+    send("reply:r", "Reply", { queue: "group:c", parentMessageId: "r" });
+    expect(sentBodies()).toEqual(["Lane"]);
+    await act(async () => first.resolve({ message: message("x") }));
+    await waitFor(() => expect(sentBodies()).toEqual(["Lane", "Reply"]));
   });
 
   it("shows a Group's failed start in both of its views, and a sending one only in its own", async () => {
@@ -339,6 +381,23 @@ describe("pending sends", () => {
     );
   });
 
+  it("queues a send refused as held while paused after the account settled, and sends it after", async () => {
+    await mount();
+    const first = deferred<unknown>();
+    bridgeMock.sendChatMessage
+      .mockReturnValueOnce(first.promise)
+      .mockImplementation(async (payload) => ({ message: message(payload.messageId) }));
+    send();
+    act(() => pausePendingSends(true));
+    await changing();
+    await ready("user-1");
+    await act(async () => first.reject(refusal(CHAT_SESSION_HELD)));
+    expect(rowState()).toBe("queued");
+    act(() => pausePendingSends(false));
+    await waitFor(() => expect(store.rows()).toEqual([]));
+    expect(bridgeMock.sendChatMessage).toHaveBeenCalledTimes(2);
+  });
+
   it("sends only while its workspace is open, keeping two queued sends across a switch", async () => {
     const view = await mount("w1");
     const first = deferred<unknown>();
@@ -379,6 +438,18 @@ describe("pending sends", () => {
     expect(store.rows()).toEqual([]);
   });
 
+  it("files a failed send again quietly when its workspace opens again", async () => {
+    const view = await mount("w1");
+    bridgeMock.sendChatMessage.mockRejectedValueOnce(new Error("Server said no."));
+    send();
+    await waitFor(() => expect(report).toHaveBeenCalledTimes(1));
+    expect(report.mock.lastCall?.[0].quiet).toBe(false);
+    await view.switchTo("w2");
+    await view.switchTo("w1");
+    await waitFor(() => expect(report).toHaveBeenCalledTimes(2));
+    expect(report.mock.lastCall?.[0].quiet).toBe(true);
+  });
+
   it("says a send saved but could not show, without a Try again", async () => {
     await mount();
     bridgeMock.sendChatMessage.mockResolvedValueOnce({
@@ -393,8 +464,8 @@ describe("pending sends", () => {
         identity: `chat-send:${row.id}`,
       }),
     );
-    expect(savedEvents).toMatchObject([
-      { id: row.id, message: undefined, failure: "Read failed." },
+    expect(savedEvents).toEqual([
+      { id: row.id, conversation: "thread:a", threadId: "thread-a", failure: "Read failed." },
     ]);
   });
 
@@ -420,6 +491,18 @@ describe("pending sends", () => {
     act(() => pausePendingSends(false));
     await waitFor(() => expect(pendingSendsAtRisk()).toEqual([]));
     expect(sentBodies()).toEqual(["A1", "B1"]);
+  });
+
+  it("does not wait on a queued send while the account is changing", async () => {
+    await mount();
+    bridgeMock.sendChatMessage.mockReturnValueOnce(new Promise(() => {}));
+    send("thread:a", "A1");
+    send("thread:a", "A2");
+    await changing();
+    expect(pendingSendsAtRisk()).toMatchObject([
+      { label: "A1", settling: true },
+      { label: "A2", settling: false },
+    ]);
   });
 });
 

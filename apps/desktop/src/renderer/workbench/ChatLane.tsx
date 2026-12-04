@@ -194,6 +194,7 @@ export function ChatLane(props: {
   const [firstUnreadMessageId, setFirstUnreadMessageId] = useState<string | null>(null);
   const token = useRef(0);
   const loadSequence = useRef(0);
+  const loadsDone = useRef(0);
   const onThreadRead = useRef(props.onThreadRead);
   onThreadRead.current = props.onThreadRead;
   const listRef = useRef<ChatMessageListHandle | null>(null);
@@ -427,6 +428,8 @@ export function ChatLane(props: {
           reported.current = false;
           void load(true);
         });
+      } finally {
+        if (sequence === loadSequence.current) loadsDone.current = sequence;
       }
     },
     [agentDm, channelId, markRead, onError, reactions, readThread, revisionOf, workspaceId],
@@ -438,6 +441,7 @@ export function ChatLane(props: {
       const at = painted?.laneIds.split("|").indexOf(id) ?? -1;
       if (!painted || at < 0) return load(true);
       const current = token.current;
+      const behind = loadsDone.current !== loadSequence.current;
       const sequence = ++loadSequence.current;
       const isCurrent = () => current === token.current && sequence === loadSequence.current;
       try {
@@ -458,6 +462,7 @@ export function ChatLane(props: {
           readState: "retry",
         };
         paintedRevision.current = next;
+        loadsDone.current = sequence;
         setMessages((shown) =>
           [...shown.filter((each) => each.threadId !== id), ...read.messages].sort(
             compareMessageOrder,
@@ -469,6 +474,7 @@ export function ChatLane(props: {
         ]);
         setRuns((shown) => ({ ...shown, ...read.runs }));
         markRead(next);
+        if (behind) void load();
       } catch {
         if (isCurrent()) void load(true);
       }
@@ -783,6 +789,7 @@ export function ChatLane(props: {
       const references = extractChatFileReferences(body);
       pending.send({
         conversation: `reply:${rootId}`,
+        queue: conversation,
         threadId: target,
         ...(root !== undefined && postThreadIds.includes(root) ? {} : { parentMessageId: rootId }),
         body,
@@ -791,7 +798,16 @@ export function ChatLane(props: {
       });
       return true;
     },
-    [answerInReply, channelId, messages, pending, postThreadIds, props.locked, threadId],
+    [
+      answerInReply,
+      channelId,
+      conversation,
+      messages,
+      pending,
+      postThreadIds,
+      props.locked,
+      threadId,
+    ],
   );
 
   const sendPollAnswers = useCallback(

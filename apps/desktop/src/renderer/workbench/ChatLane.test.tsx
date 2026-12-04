@@ -185,6 +185,33 @@ describe("ChatLane", () => {
     expect(screen.getByText("Remote reply")).toBeTruthy();
   });
 
+  it("reads the lane again when a send's reread overtakes an activity read", async () => {
+    const idleNow = { liveRunId: null, liveTriggerMessageId: null, pendingCount: 0, paused: false };
+    bridgeMock.chatDispatchStateForThread.mockResolvedValue(idleNow);
+    render(lane("agent-dm", "workspace-a", "agent"));
+    await screen.findByText("Old message");
+    const dispatch = deferred<typeof idleNow>();
+    bridgeMock.chatDispatchStateForThread.mockReturnValueOnce(dispatch.promise);
+    bridgeMock.getChatThreadRevision.mockResolvedValue({ revision: 1 });
+    await act(async () => activity({ workspaceId: "workspace-a" }));
+    bridgeMock.chatDispatchStateForThread.mockResolvedValue({ ...idleNow, liveRunId: "run-1" });
+    bridgeMock.sendChatMessage.mockResolvedValueOnce({
+      message: message({ id: "reply", body: "Reply" }),
+    });
+    bridgeMock.listChatMessages.mockResolvedValue({
+      messages: [message({ body: "Old message" }), message({ id: "reply", body: "Reply" })],
+    });
+    send("Reply");
+    await screen.findByText("Reply");
+    await act(async () => dispatch.resolve(idleNow));
+    await waitFor(() =>
+      expect(screen.getByTestId("chats-lane-dispatch-announcement").textContent).toBe(
+        "Agent working",
+      ),
+    );
+    expect(screen.getByText("Reply")).toBeTruthy();
+  });
+
   it("reads only its thread again after a send, and its own activity reads nothing more", async () => {
     render(lane());
     await screen.findByText("Old message");

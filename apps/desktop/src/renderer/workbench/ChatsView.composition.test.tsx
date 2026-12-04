@@ -96,6 +96,67 @@ describe("ChatsView composer-first threads (anti-forum)", () => {
     expect(onThreadStarted).toHaveBeenCalledTimes(1);
   });
 
+  it("keeps the Group's Chat lane and its draft when a post saves after switching to it", async () => {
+    bridgeMock.listChatChannels.mockResolvedValue({
+      channels: [channel({ type: "both" })],
+      fileThreads: [],
+    });
+    bridgeMock.listChannelThreads.mockImplementation(async (input) => ({
+      threads: input.lane === "chat" ? [thread({ id: "lane-1" })] : [],
+    }));
+    bridgeMock.listChatMessages.mockResolvedValue({ messages: [] });
+    const start = deferred<{
+      thread: ReturnType<typeof thread>;
+      message: ReturnType<typeof message>;
+      viewerAuthorId: string;
+    }>();
+    bridgeMock.startChannelThread.mockReturnValueOnce(start.promise);
+    renderView();
+    fireEvent.click(await screen.findByTestId("chats-channel"));
+    const composer = await screen.findByTestId("chats-new-thread-composer");
+    fireEvent.change(composer, { target: { value: "Ship on Friday?" } });
+    fireEvent.keyDown(composer, { key: "Enter" });
+    expect(bridgeMock.startChannelThread).toHaveBeenCalledTimes(1);
+    fireEvent.click(screen.getByTestId("chats-group-lane-chat"));
+    const draft = await screen.findByTestId("chats-lane-composer");
+    fireEvent.change(draft, { target: { value: "A draft in the chat" } });
+    await act(async () =>
+      start.resolve({ thread: thread(), message: message(), viewerAuthorId: "you@example.com" }),
+    );
+    expect((screen.getByTestId("chats-lane-composer") as HTMLTextAreaElement).value).toBe(
+      "A draft in the chat",
+    );
+    expect(screen.queryByTestId("chats-thread-title")).toBeNull();
+  });
+
+  it("stays on the Group while another new post is still sending", async () => {
+    const first = deferred<{
+      thread: ReturnType<typeof thread>;
+      message: ReturnType<typeof message>;
+      viewerAuthorId: string;
+    }>();
+    bridgeMock.startChannelThread
+      .mockReturnValueOnce(first.promise)
+      .mockReturnValueOnce(new Promise(() => {}));
+    renderView();
+    fireEvent.click(await screen.findByTestId("chats-channel"));
+    const composer = await screen.findByTestId("chats-new-thread-composer");
+    for (const body of ["One", "Two"]) {
+      fireEvent.change(composer, { target: { value: body } });
+      fireEvent.keyDown(composer, { key: "Enter" });
+    }
+    await act(async () =>
+      first.resolve({
+        thread: thread(),
+        message: message({ body: "One" }),
+        viewerAuthorId: "you@example.com",
+      }),
+    );
+    await waitFor(() => expect(bridgeMock.startChannelThread).toHaveBeenCalledTimes(2));
+    expect(screen.queryByTestId("chats-thread-title")).toBeNull();
+    expect(screen.getByTestId("chats-new-thread-composer")).toBeTruthy();
+  });
+
   it("can react to a newly started thread before any reload", async () => {
     const user = userEvent.setup();
     const startedThread = thread();

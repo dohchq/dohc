@@ -36,6 +36,7 @@ import type { AppBackendJson } from "@dohc/security-contract/app-backend";
 import { admitCollectionChanges, openCollectionChangeShell } from "./collectionChangeShells";
 import type { TransactionalField } from "./transactionalCollectionModel";
 import { NOT_CONFIRMED, resetWriteQueuesForTests, writeQueueFor } from "./transactionalWriteQueue";
+import { PendingSendsProvider, usePendingSends } from "./workbench/pendingSends";
 
 let disk = draftFilesForTests();
 
@@ -341,6 +342,54 @@ describe("RecoveryCloseGuard", () => {
     ).toHaveBeenCalledTimes(2);
     expect(closeSpy).not.toHaveBeenCalled();
     closeSpy.mockRestore();
+  });
+
+  it("lets chat sends go again when the warning empties and its exit does not happen", async () => {
+    const user = userEvent.setup();
+    const reloadRenderer = vi
+      .fn()
+      .mockResolvedValueOnce(undefined)
+      .mockRejectedValueOnce(new Error("No."));
+    const sendChatMessage = vi.fn(() => new Promise(() => {}));
+    stubBridge({
+      reloadRenderer,
+      sendChatMessage,
+      cloudStatus: async () => ({ connected: false, settled: true }),
+      onCloudSessionChanged: () => () => undefined,
+    });
+    captureOrphanedDraft("ws-1", "a.md", "Kept!");
+    let send = () => {};
+    function Composer() {
+      const pending = usePendingSends();
+      send = () =>
+        pending.send({
+          conversation: "thread:a",
+          threadId: "a",
+          body: "Hi",
+          target: { to: "chat", thread: "a" },
+        });
+      return null;
+    }
+    render(
+      <RecoveryCloseGuard>
+        <PendingSendsProvider workspaceId="ws-1">
+          <Composer />
+        </PendingSendsProvider>
+      </RecoveryCloseGuard>,
+    );
+    requestGuardedReload();
+    act(() => {
+      window.dispatchEvent(new Event("beforeunload", { cancelable: true }));
+    });
+    await screen.findByTestId("recovery-close-warning");
+    await user.click(screen.getByTestId("recovery-dismiss"));
+    await user.click(screen.getByTestId("recovery-dismiss-confirm"));
+    await waitFor(() => expect(reloadRenderer).toHaveBeenCalledTimes(2));
+    await act(async () => {
+      await Promise.resolve();
+    });
+    act(() => send());
+    expect(sendChatMessage).toHaveBeenCalledTimes(1);
   });
 
   const READY_STATE = {
