@@ -189,7 +189,14 @@ test("@ui-audit Copy for an agent and a link's Agents list", async () => {
       .toBe(true);
 
     let dialog = await openLinkPane(page);
-    await dialog.getByRole("button", { name: "Create link", exact: true }).click();
+    await holdSystemClipboard(test.info(), async (remainingMs) => {
+      await dialog
+        .getByRole("button", { name: "Create link", exact: true })
+        .click({ timeout: remainingMs() });
+      await expect(dialog.getByText("Copied", { exact: true }).first()).toBeVisible({
+        timeout: remainingMs(),
+      });
+    });
     await dialog.getByRole("button", { name: "Link details", exact: true }).click();
     const linkUrl = new URL((await dialog.getByTestId("share-link-url").textContent()) ?? "");
     expect(linkUrl.origin).toBe(sharedDatasetViewerOrigin);

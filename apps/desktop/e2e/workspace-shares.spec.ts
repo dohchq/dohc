@@ -403,10 +403,19 @@ confidentialTest.describe("View link lifecycle", () => {
         await expect(dialog).toContainText("Can read, not change.");
         await page.keyboard.press("Escape");
 
-        await dialog.getByRole("button", { name: "Create link", exact: true }).click();
+        const copiedOnCreate = await holdSystemClipboard(test.info(), async (remainingMs) => {
+          await dialog
+            .getByRole("button", { name: "Create link", exact: true })
+            .click({ timeout: remainingMs() });
+          await expect(dialog.getByText("Copied", { exact: true }).first()).toBeVisible({
+            timeout: remainingMs(),
+          });
+          return desktop!.app.evaluate(({ clipboard }) => clipboard.readText());
+        });
         await dialog.getByRole("button", { name: "Link details", exact: true }).click();
         const oneTimeUrl = await dialog.getByTestId("share-link-url").textContent();
         if (oneTimeUrl === null) throw new Error("The Share dialog did not expose the link.");
+        expect(copiedOnCreate).toBe(oneTimeUrl);
         const oldUrl = new URL(oneTimeUrl);
         expect(oldUrl.origin === publicViewerOrigin).toBe(true);
         const oldSecret = oldUrl.hash.slice(1);
@@ -634,14 +643,18 @@ confidentialTest.describe("View link lifecycle", () => {
 
         await linkRow.getByRole("button", { name: "Link options" }).click();
         await dialog.getByRole("menuitem", { name: "End link" }).click();
-        confirmation = dialog.getByTestId("share-link-confirmation");
-        await expect(confirmation).toContainText(RECIPIENT_EMAIL);
-        await expect(confirmation).toContainText("lose access");
-        await expect(confirmation).toContainText("Copies they already made stay with them.");
-        await confirmation.getByRole("button", { name: "Cancel" }).click();
-        await expect(confirmation).not.toBeVisible();
+        await expect(linkRows).toHaveCount(0);
+        await expect(dialog.getByTestId("share-link-confirmation")).toHaveCount(0);
+        await expect(dialog.getByTestId("share-links-more")).toBeFocused();
+        await expect(page.getByTestId("notice-toasts")).toContainText(
+          `${RECIPIENT_EMAIL} lost access through it.`,
+        );
+        await dialog.getByTestId("share-links-more").click();
+        await expect(linkRow).toContainText("Ended");
+        await linkRow.getByRole("button", { name: "Undo", exact: true }).click();
+        await expect(linkRow).toHaveAttribute("data-status", "active");
         expect(
-          (await readViewLink(relay.baseUrl, currentCapability, "/sync/link/share")).status,
+          (await exchangeViewLink(relay.baseUrl, relayExchangeKey, currentSecret)).status,
         ).toBe(200);
         expect(
           (
@@ -655,11 +668,7 @@ confidentialTest.describe("View link lifecycle", () => {
 
         await linkRow.getByRole("button", { name: "Link options" }).click();
         await dialog.getByRole("menuitem", { name: "End link" }).click();
-        confirmation = dialog.getByTestId("share-link-confirmation");
-        await confirmation.getByRole("button", { name: "End link" }).click();
-        await expect(confirmation).not.toBeVisible();
-        await expect(linkRows).toHaveCount(0);
-        await dialog.getByTestId("share-links-more").click();
+        await expect(linkRow).toHaveAttribute("data-status", "revoked");
         await expect(linkRow).toContainText("Ended");
 
         const currentSecretAfterEnd = await exchangeViewLink(
@@ -1111,7 +1120,7 @@ test("mount side: an Edit code opens separately by default, and added to a works
     await expect(page.getByTestId("open-share-start")).toHaveText("Add share");
     await page.getByTestId("open-share-start").click();
     await expect(page.getByTestId("workspace-shell-notice")).toContainText(
-      "Added e2e-granter to shared-with-me as a read-only copy.",
+      "Added e2e-granter to shared-with-me. Open it to edit.",
     );
     await expect(
       page.getByTestId("workspace-shell-notice").getByRole("button", { name: "Open to edit" }),

@@ -482,7 +482,8 @@ function LinkRowActions(props: {
   });
   const idCopy = useCopy({ getText: () => props.grantId, words: LINK_ID_COPY_WORDS });
   const [lastCopy, setLastCopy] = useState<"agent" | "id">("agent");
-  const shown = props.copied?.feedback ? props.copied : lastCopy === "id" ? idCopy : agentCopy;
+  const own = lastCopy === "id" ? idCopy : agentCopy;
+  const shown = own.feedback === null && props.copied?.feedback ? props.copied : own;
   const copyAs = (kind: "agent" | "id", copied: Promise<void>) => {
     void copied.then(() => setLastCopy(kind));
   };
