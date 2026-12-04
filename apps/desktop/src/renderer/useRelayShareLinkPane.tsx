@@ -1806,9 +1806,9 @@ export function useRelayShareLinkPane(props: {
   }
 
   async function verifyLink(grantId: string, url: string): Promise<boolean> {
-    const rows = await refreshLinks(linkScopeGeneration.current, {
-      preserveOwnerMutationError: true,
-    });
+    const scopeGeneration = linkScopeGeneration.current;
+    const rows = await refreshLinks(scopeGeneration, { preserveOwnerMutationError: true });
+    if (!isCurrentLinkScope(scopeGeneration)) return false;
     const row = rows?.find((current) => current.grantId === grantId);
     if (row?.status === "active" && row.url === url) {
       setLifecycleError((current) =>

@@ -1390,6 +1390,50 @@ describe("RelayShareDialog", () => {
     expect(writeText).toHaveBeenCalledOnce();
   });
 
+  it("drops a copy check that comes back after Share moved to another workspace", async () => {
+    const kept = readableLink("kept-link", {
+      url: LINK_URL_A,
+      selector: { paths: ["docs/a.md"], versionId: null },
+    });
+    const other = readableLink("other-link", {
+      url: LINK_URL_B,
+      selector: { paths: ["docs/b.md"], versionId: null },
+    });
+    const check = controllable<{ links: LinkRow[] }>();
+    bridgeMock.listRelayShareLinks
+      .mockResolvedValueOnce({ links: [kept] })
+      .mockReturnValueOnce(check.promise)
+      .mockResolvedValue({ links: [other] });
+    const user = userEvent.setup();
+    const view = render(
+      <RelayShareDialog
+        workspaceId="ws-a"
+        target={{ kind: "paths", paths: ["docs/a.md"] }}
+        onClose={() => {}}
+      />,
+    );
+    await user.click(
+      within(await screen.findByTestId("share-link-row-kept-link")).getByTestId("share-link-copy"),
+    );
+    expect(bridgeMock.listRelayShareLinks).toHaveBeenCalledTimes(2);
+
+    view.rerender(
+      <RelayShareDialog
+        workspaceId="ws-b"
+        target={{ kind: "paths", paths: ["docs/b.md"] }}
+        onClose={() => {}}
+      />,
+    );
+    await screen.findByTestId("share-link-row-other-link");
+    await act(async () => {
+      check.resolve({ links: [kept] });
+    });
+
+    expect(screen.queryByText("This link has ended since Share opened.")).toBeNull();
+    expect(screen.queryByTestId("share-link-row-kept-link")).toBeNull();
+    expect(writeText).not.toHaveBeenCalled();
+  });
+
   it("copies nothing, and says the links could not be loaded, when the fresh read fails", async () => {
     const kept = readableLink("kept-link", { url: LINK_URL_A });
     const other = readableLink("other-link", { url: LINK_URL_B, createdAtMs: CREATED_MS + 1 });
