@@ -3960,6 +3960,7 @@ export const HeldNoteChangeResult = z
     authors: z.array(z.object({ name: z.string().nullable() }).strict()),
     held: z.boolean(),
     historyMomentId: z.string().nullable(),
+    local: z.boolean().optional(),
   })
   .strict();
 export type HeldNoteChangeResult = z.infer<typeof HeldNoteChangeResult>;

@@ -1,4 +1,12 @@
-import { useEffect, useId, useRef, useState, type ClipboardEvent, type DragEvent } from "react";
+import {
+  useEffect,
+  useId,
+  useRef,
+  useState,
+  useSyncExternalStore,
+  type ClipboardEvent,
+  type DragEvent,
+} from "react";
 import { ImagePlus, Paperclip, Trash2, X } from "lucide-react";
 import {
   INBOX_PASTED_IMAGE_MIME_TYPES,
@@ -45,6 +53,39 @@ function isAllowedImageMime(type: string): type is InboxPastedImageMimeType {
   return (INBOX_PASTED_IMAGE_MIME_TYPES as readonly string[]).includes(type);
 }
 
+type Draft = {
+  title: string;
+  url: string;
+  body: string;
+  pastedImages: InboxPastedImage[];
+  droppedPaths: string[];
+};
+
+const EMPTY_DRAFT: Draft = { title: "", url: "", body: "", pastedImages: [], droppedPaths: [] };
+
+const drafts = new Map<string, Draft>();
+const clears = new Map<string, number>();
+const draftListeners = new Set<() => void>();
+
+function subscribeDrafts(listener: () => void) {
+  draftListeners.add(listener);
+  return () => draftListeners.delete(listener);
+}
+
+function writeDraft(workspaceId: string, change: (current: Draft) => Partial<Draft>) {
+  const current = drafts.get(workspaceId) ?? EMPTY_DRAFT;
+  const next = { ...current, ...change(current) };
+  if (next.title || next.url || next.body || next.pastedImages.length || next.droppedPaths.length)
+    drafts.set(workspaceId, next);
+  else drafts.delete(workspaceId);
+  for (const listener of draftListeners) listener();
+}
+
+function clearDraft(workspaceId: string) {
+  clears.set(workspaceId, (clears.get(workspaceId) ?? 0) + 1);
+  writeDraft(workspaceId, () => EMPTY_DRAFT);
+}
+
 export function QuickCaptureDialog(props: QuickCaptureDialogProps) {
   return <ScopedQuickCaptureDialog key={props.workspaceId} {...props} />;
 }
@@ -57,11 +98,9 @@ function ScopedQuickCaptureDialog({
 }: QuickCaptureDialogProps) {
   const titleId = useId();
   const errorId = useId();
-  const [title, setTitle] = useState("");
-  const [url, setUrl] = useState("");
-  const [body, setBody] = useState("");
-  const [pastedImages, setPastedImages] = useState<InboxPastedImage[]>([]);
-  const [droppedPaths, setDroppedPaths] = useState<string[]>([]);
+  const draft = useSyncExternalStore(subscribeDrafts, () => drafts.get(workspaceId) ?? EMPTY_DRAFT);
+  const { title, url, body, pastedImages, droppedPaths } = draft;
+  const edit = (change: Partial<Draft>) => writeDraft(workspaceId, () => change);
   const [dragOver, setDragOver] = useState(false);
   const [pending, setPending] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -86,6 +125,7 @@ function ScopedQuickCaptureDialog({
 
     event.preventDefault();
     setError(null);
+    const generation = clears.get(workspaceId);
     const next: InboxPastedImage[] = [];
     for (const file of imageFiles) {
       if (pastedImages.length + next.length >= MAX_INBOX_PASTED_IMAGES) {
@@ -107,8 +147,10 @@ function ScopedQuickCaptureDialog({
         bytesBase64,
       });
     }
-    if (alive.current && next.length > 0) {
-      setPastedImages((current) => [...current, ...next]);
+    if (next.length > 0 && clears.get(workspaceId) === generation) {
+      writeDraft(workspaceId, (current) => ({
+        pastedImages: [...current.pastedImages, ...next].slice(0, MAX_INBOX_PASTED_IMAGES),
+      }));
     }
   }
 
@@ -127,7 +169,12 @@ function ScopedQuickCaptureDialog({
     const paths = resolveDroppedFilePaths(files);
     if (paths.length === 0) return;
     setError(null);
-    setDroppedPaths((current) => [...new Set([...current, ...paths])]);
+    edit({ droppedPaths: [...new Set([...droppedPaths, ...paths])] });
+  }
+
+  function cancel() {
+    clearDraft(workspaceId);
+    onClose();
   }
 
   async function handlePickFiles() {
@@ -144,6 +191,7 @@ function ScopedQuickCaptureDialog({
         ...(pastedImages.length > 0 ? { pastedImages } : {}),
         ...(droppedPaths.length > 0 ? { droppedPaths } : {}),
       });
+      if (outcome.items.length > 0) clearDraft(workspaceId);
       if (!alive.current) return;
       if (outcome.items.length === 0 && outcome.skipped === 0) {
         setPending(false);
@@ -179,6 +227,7 @@ function ScopedQuickCaptureDialog({
           ...(url.trim() ? { url: url.trim() } : {}),
           ...(body.trim() ? { body } : {}),
         });
+        if (outcome.items.length > 0) clearDraft(workspaceId);
         if (!alive.current) return;
         onCaptured(outcome);
         return;
@@ -190,6 +239,7 @@ function ScopedQuickCaptureDialog({
         ...(url.trim() ? { url: url.trim() } : {}),
         ...(body.trim() ? { body } : {}),
       });
+      clearDraft(workspaceId);
       if (!alive.current) return;
       onCaptured({
         items: [
@@ -251,7 +301,7 @@ function ScopedQuickCaptureDialog({
               disabled={pending}
               placeholder="Optional title"
               onChange={(event) => {
-                setTitle(event.target.value);
+                edit({ title: event.target.value });
                 if (error) setError(null);
               }}
               onPaste={(event) => void handlePaste(event)}
@@ -267,7 +317,7 @@ function ScopedQuickCaptureDialog({
               disabled={pending}
               placeholder="https://…"
               onChange={(event) => {
-                setUrl(event.target.value);
+                edit({ url: event.target.value });
                 if (error) setError(null);
               }}
               className={INPUT_CLASS}
@@ -280,9 +330,10 @@ function ScopedQuickCaptureDialog({
               rows={5}
               value={body}
               disabled={pending}
+              data-unsaved={draft !== EMPTY_DRAFT || undefined}
               placeholder="Write a note, drop files here, or paste an image…"
               onChange={(event) => {
-                setBody(event.target.value);
+                edit({ body: event.target.value });
                 if (error) setError(null);
               }}
               onPaste={(event) => void handlePaste(event)}
@@ -304,7 +355,7 @@ function ScopedQuickCaptureDialog({
                     aria-label={`Remove ${image.name}`}
                     disabled={pending}
                     onClick={() =>
-                      setPastedImages((current) => current.filter((_, at) => at !== index))
+                      edit({ pastedImages: pastedImages.filter((_, at) => at !== index) })
                     }
                     className="text-muted hover:text-ink"
                   >
@@ -326,7 +377,7 @@ function ScopedQuickCaptureDialog({
                       aria-label={`Remove ${label}`}
                       disabled={pending}
                       onClick={() =>
-                        setDroppedPaths((current) => current.filter((entry) => entry !== filePath))
+                        edit({ droppedPaths: droppedPaths.filter((entry) => entry !== filePath) })
                       }
                       className="text-muted hover:text-ink"
                     >
@@ -352,7 +403,7 @@ function ScopedQuickCaptureDialog({
             </SecondaryButton>
 
             <div className="flex items-center gap-2">
-              <SecondaryButton type="button" disabled={pending} onClick={onClose}>
+              <SecondaryButton type="button" disabled={pending} onClick={cancel}>
                 Cancel
               </SecondaryButton>
               <PrimaryButton type="submit" disabled={pending}>

@@ -52,6 +52,7 @@ import {
 import { sameFrontmatterValue } from "@dohc/ydoc-projection/frontmatter";
 import { frontmatterMapValues, setFrontmatterValue } from "@dohc/ydoc-projection/frontmatter-map";
 import { PendingState } from "./ui/PendingState";
+import { isComposingKey } from "./ui/keys";
 import {
   useCallback,
   useEffect,
@@ -491,6 +492,26 @@ export function MarkdownView(props: {
   // opening document reads; its chosen mode is kept and restored, so a
   // document that would have opened straight into the editor still does.
   const surfaceMode = opening ? "read" : mode;
+  const focusUnclaimed = (active = document.activeElement) =>
+    !active ||
+    active === document.body ||
+    (active.hasAttribute("data-focus-surface") && active.contains(viewRef.current));
+  const freshTyped = () =>
+    opening && !props.recordBody && !props.onEditorReady
+      ? { text: "", workspaceId: props.workspaceId, path: props.path }
+      : null;
+  const typed = useRef(freshTyped());
+  const autoFocusRef = useRef(props.autoFocus);
+  autoFocusRef.current = props.autoFocus;
+  const [typedDraftId, setTypedDraftId] = useState<number | null>(null);
+  const settleTyped = (handle: MarkdownEditorHandle | null) => {
+    const pending = typed.current;
+    typed.current = null;
+    if (!pending?.text) return;
+    if (!handle?.insertTypedText(pending.text, pending.text.length, "end"))
+      setTypedDraftId(captureOrphanedDraft(pending.workspaceId, pending.path, pending.text));
+    else if (autoFocusRef.current !== false && focusUnclaimed()) handle.focus();
+  };
   const editorPendingUndo = useMemo(
     () =>
       props.pendingUndo
@@ -532,6 +553,8 @@ export function MarkdownView(props: {
   if (props.reopenKey !== jumpReopenKey.current) {
     jumpReopenKey.current = props.reopenKey;
     if (jump) setJump(null);
+    settleTyped(null);
+    typed.current = freshTyped();
   }
   const scrollTargetNonce = props.scrollTarget?.nonce;
   useEffect(() => {
@@ -764,6 +787,7 @@ export function MarkdownView(props: {
   // writeDraftNow documents). The transition guard keeps it idempotent under
   // replayed renders (`readOnlyRef` precedent below).
   const orphanedDrafts = useOrphanedDrafts(props.workspaceId, props.path);
+  const typedDraft = orphanedDrafts.some(({ id }) => id === typedDraftId) ? typedDraftId : null;
   const lastLiveDoc = useRef<{ key: string; doc: Y.Doc } | null>(null);
   const [endedCopy, setEndedCopy] = useState<{ key: string; doc: Y.Doc } | null>(null);
   if (engine.doc) lastLiveDoc.current = { key: props.documentKey, doc: engine.doc };
@@ -800,6 +824,7 @@ export function MarkdownView(props: {
 
   const openingRef = useRef(opening);
   if (opening && !openingRef.current) {
+    settleTyped(null);
     if (saveTimer.current) {
       clearTimeout(saveTimer.current);
       saveTimer.current = null;
@@ -1201,15 +1226,10 @@ export function MarkdownView(props: {
       if (at !== null) refocus.current = { key: documentKeyRef.current, at };
       return;
     }
+    if (!openingRef.current && !readOnlyRef.current) settleTyped(handle);
     const pending = refocus.current;
     if (!pending) return;
-    const active = document.activeElement;
-    const view = viewRef.current;
-    const unclaimed =
-      !active ||
-      active === document.body ||
-      (active.hasAttribute("data-focus-surface") && view !== null && active.contains(view));
-    if (pending.key !== documentKeyRef.current || !unclaimed) {
+    if (pending.key !== documentKeyRef.current || !focusUnclaimed()) {
       refocus.current = null;
       return;
     }
@@ -1252,6 +1272,30 @@ export function MarkdownView(props: {
     });
     // onPropertiesDraft reads refs and this render's readOnly, checked above.
   }, [displayDoc, onEditorReady, opening, pageEditor, readOnly, surfaceMode]);
+  useEffect(() => {
+    if (opening || !typed.current) return;
+    if (readOnly || (!displayDoc && surfaceMode !== "wysiwyg")) settleTyped(null);
+    else if (wysiwygRef.current) settleTyped(wysiwygRef.current);
+  }, [displayDoc, opening, readOnly, surfaceMode]);
+  useEffect(() => {
+    function onKeyDown(event: KeyboardEvent) {
+      const pending = typed.current;
+      if (!pending || event.defaultPrevented || event.ctrlKey || event.metaKey || event.altKey)
+        return;
+      if (isComposingKey(event) || autoFocusRef.current === false || !focusUnclaimed()) return;
+      if (readOnlyRef.current || viewRef.current?.closest("[inert]")) return;
+      const key = event.key === "Enter" ? "\n" : event.key;
+      if (key === "Backspace" && pending.text) pending.text = pending.text.slice(0, -1);
+      else if (key.length === 1 && (pending.text || key.trim())) pending.text += key;
+      else return;
+      event.preventDefault();
+    }
+    window.addEventListener("keydown", onKeyDown);
+    return () => {
+      window.removeEventListener("keydown", onKeyDown);
+      if (typed.current?.text) settleTyped(null);
+    };
+  }, []);
   // A record's properties show the ⚡ of the automations that set them. An
   // editable file in a folder asks; main answers none for a folder that is
   // not a document Collection. A shared file's automations run on its
@@ -2392,14 +2436,17 @@ export function MarkdownView(props: {
         workspaceId={props.workspaceId}
         path={props.path}
         message={
-          engine.permanentFailureWhileEditing
-            ? DOCUMENT_NOT_SAVED_DRAFT_NOTICE
-            : "This file became read-only before your edits saved. Copy your edits to keep them."
+          typedDraft !== null
+            ? "You typed this while the page opened, and the page could not take it. Copy it to keep it."
+            : engine.permanentFailureWhileEditing
+              ? DOCUMENT_NOT_SAVED_DRAFT_NOTICE
+              : "This file became read-only before your edits saved. Copy your edits to keep them."
         }
         messageDraftId={
-          engine.permanentFailureWhileEditing
+          typedDraft ??
+          (engine.permanentFailureWhileEditing
             ? engine.permanentFailureDraftId
-            : readOnlyDraftId.current
+            : readOnlyDraftId.current)
         }
         replacedDraftIds={engine.replacedDraftIds}
       />

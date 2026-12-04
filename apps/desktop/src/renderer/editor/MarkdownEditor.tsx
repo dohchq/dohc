@@ -175,7 +175,7 @@ export type MarkdownEditorHandle = {
   getMarkdown: () => string;
   replaceMarkdown: (markdown: string) => void;
   /** False when the editor refused the text, so the caller keeps it elsewhere. */
-  insertTypedText: (text: string, caret: number) => boolean;
+  insertTypedText: (text: string, caret: number, at?: "start" | "end") => boolean;
 };
 
 type MarkdownEditorCollab = {
@@ -1252,11 +1252,11 @@ const MarkdownEditorInner = forwardRef<MarkdownEditorHandle, MarkdownEditorInner
             .resolve(documentAfter);
           editor.view.dispatch(editor.state.tr.setSelection(mappedSelection));
         },
-        // What a new page held while this editor loaded: each line becomes a
-        // paragraph at the start, and the caret lands where it stood in
-        // `text` (a UTF-16 offset, as a textarea counts).
-        insertTypedText(text, caret) {
-          if (!editor || editor.isDestroyed) return false;
+        // What a page held while this editor loaded: each line becomes a
+        // paragraph at `at`, and the caret lands where it stood in `text`
+        // (a UTF-16 offset, as a textarea counts).
+        insertTypedText(text, caret, at = "start") {
+          if (!editor || editor.isDestroyed || !editor.isEditable) return false;
           if (text === "") return true;
           const { view } = editor;
           const { doc, schema, tr } = view.state;
@@ -1266,13 +1266,14 @@ const MarkdownEditorInner = forwardRef<MarkdownEditorHandle, MarkdownEditorInner
           // An empty document's one empty paragraph gives way to the text.
           const empty =
             doc.childCount === 1 &&
-            doc.firstChild!.isTextblock &&
+            doc.firstChild!.type === schema.nodes.paragraph &&
             doc.firstChild!.content.size === 0;
-          tr.replaceWith(0, empty ? doc.content.size : 0, paragraphs);
+          const from = at === "end" && !empty ? doc.content.size : 0;
+          tr.replaceWith(from, empty ? doc.content.size : from, paragraphs);
           // Each paragraph before the caret's line is its text plus its two
           // boundaries; 1 enters the first paragraph.
           const lines = text.slice(0, caret).split("\n");
-          const position = lines.reduce((sum, line) => sum + line.length + 2, 1) - 2;
+          const position = lines.reduce((sum, line) => sum + line.length + 2, from + 1) - 2;
           view.dispatch(tr.setSelection(TextSelection.create(tr.doc, position)));
           return view.state.doc.eq(tr.doc);
         },

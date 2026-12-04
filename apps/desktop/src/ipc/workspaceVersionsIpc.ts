@@ -1,4 +1,8 @@
-import type { WorkspaceVersionRecord, workspaceVersionOperations } from "./bridgeContract";
+import {
+  EngineMomentAuthor,
+  type WorkspaceVersionRecord,
+  type workspaceVersionOperations,
+} from "./bridgeContract";
 import type { protectedCopyOperations } from "./writeOperations";
 import {
   heldChangeAuthorsForIpc,
@@ -59,8 +63,22 @@ export function workspaceVersionForIpc(version: {
   };
 }
 
+function writtenBy(personId: string, value: unknown): boolean {
+  const author = EngineMomentAuthor.safeParse(value).data;
+  if (author?.kind === "agent" || author?.kind === "automation")
+    return author.onBehalfOf === personId;
+  return (
+    author?.kind === "human" &&
+    !("humanName" in author) &&
+    !author.relayConfirmed &&
+    author.humanId === personId &&
+    (author.onBehalfOf ?? personId) === personId
+  );
+}
+
 export function workspaceVersionHandlers<Event = unknown>(dependencies: {
-  localPerson(): Promise<WriteAuthor>;
+  localPerson(): Promise<Extract<WriteAuthor, { kind: "human" }>>;
+  neverShared(workspaceId: string): Promise<boolean>;
   authorNames(workspaceId: string, event: Event): EngineMomentAuthorNames;
   onRefusalsChanged?(): void;
   requireEngineCapture(
@@ -106,10 +124,8 @@ export function workspaceVersionHandlers<Event = unknown>(dependencies: {
   return {
     async heldNoteChange(input, { event }) {
       const { workspaceId, ...params } = input;
-      const request =
-        params.action === "review"
-          ? params
-          : { ...params, author: await dependencies.localPerson() };
+      const person = await dependencies.localPerson();
+      const request = params.action === "review" ? params : { ...params, author: person };
       const capture = await requireVersionOperations(workspaceId);
       const result = await capture.heldNoteChange(request);
       if (input.action !== "review") {
@@ -117,12 +133,19 @@ export function workspaceVersionHandlers<Event = unknown>(dependencies: {
         dependencies.onRefusalsChanged?.();
         activity.queueCloudSync(input.workspaceId);
       }
+      const local =
+        input.action === "review" &&
+        result.held &&
+        result.authors.length > 0 &&
+        result.authors.every((author) => writtenBy(person.humanId, author)) &&
+        (await dependencies.neverShared(workspaceId).catch(() => false));
       return {
         ...result,
         authors: heldChangeAuthorsForIpc(
           result.authors,
           dependencies.authorNames(workspaceId, event),
         ),
+        ...(input.action === "review" ? { local } : {}),
       };
     },
     async listWorkspaceVersions(input) {

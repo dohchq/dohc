@@ -164,6 +164,7 @@ function harness(onRefusalsChanged?: Dependencies["onRefusalsChanged"]) {
     }),
   };
   const listDiskFiles = vi.fn<Dependencies["listDiskFiles"]>(async () => ["notes.md", "clip.mp4"]);
+  const neverShared = vi.fn<Dependencies["neverShared"]>(async () => true);
   const requireEngineCapture = vi.fn<Dependencies["requireEngineCapture"]>(async () => {
     steps.push("capture");
     return { capture: operations };
@@ -191,6 +192,7 @@ function harness(onRefusalsChanged?: Dependencies["onRefusalsChanged"]) {
       notifyRenderer,
       listDiskFiles,
       localPerson: async () => ({ kind: "human", humanId: "local-person" }),
+      neverShared,
       authorNames: () => ({
         person: (author) => (author.humanId === "local-person" ? "Ice" : undefined),
         agent: () => "Codex",
@@ -214,9 +216,21 @@ function harness(onRefusalsChanged?: Dependencies["onRefusalsChanged"]) {
     notifyRenderer,
     queueCloudSync,
     listDiskFiles,
+    neverShared,
     invoke,
   };
 }
+
+const own = [
+  { kind: "human", humanId: "local-person" },
+  { kind: "agent", agentId: "writer", agentName: "Codex", onBehalfOf: "local-person" },
+  {
+    kind: "automation",
+    automationId: "collection:Tasks#stamp",
+    onBehalfOf: "local-person",
+    depth: 0,
+  },
+];
 
 describe("registered workspace version handlers", () => {
   it.each(["drop", "undo"] as const)(
@@ -266,6 +280,89 @@ describe("registered workspace version handlers", () => {
     ).toMatchObject({
       authors: [{ name: "Ice" }, { name: "Codex" }, { name: "Stamp" }, { name: null }],
     });
+  });
+
+  it("calls a held change local when only this person wrote it in a workspace never shared", async () => {
+    const h = harness();
+    h.operations.heldNoteChange.mockResolvedValue({
+      path: "notes.md",
+      token: "a".repeat(64),
+      held: true,
+      historyMomentId: null,
+      authors: own,
+    });
+    const review = { workspaceId, path: "notes.md", action: "review" };
+    expect(await h.invoke(ops.heldNoteChange.channel, review)).toMatchObject({ local: true });
+    expect(h.neverShared).toHaveBeenCalledExactlyOnceWith(workspaceId);
+  });
+
+  it("keeps the confirmation when nothing is held", async () => {
+    const h = harness();
+    h.operations.heldNoteChange.mockResolvedValue({
+      path: "notes.md",
+      token: "a".repeat(64),
+      held: false,
+      historyMomentId: null,
+      authors: own,
+    });
+    const review = { workspaceId, path: "notes.md", action: "review" };
+    expect(await h.invoke(ops.heldNoteChange.channel, review)).toMatchObject({ local: false });
+    expect(h.neverShared).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["no author", [], true],
+    [
+      "another person, as in a folder copied from their computer",
+      [{ kind: "human", humanId: "pat" }],
+      true,
+    ],
+    ["a guest from a share", [{ kind: "human", humanId: "guest", humanName: "Pat" }], true],
+    ["a relayed author", [{ kind: "human", humanId: "local-person", relayConfirmed: true }], true],
+    [
+      "this id on someone's behalf",
+      [{ kind: "human", humanId: "local-person", onBehalfOf: "pat" }],
+      true,
+    ],
+    ["an agent for someone else", [{ kind: "agent", agentId: "writer", onBehalfOf: "pat" }], true],
+    ["an automation for nobody", [{ kind: "automation", automationId: "a", depth: 0 }], true],
+    ["an unknown author", [{ kind: "unattributed" }], true],
+    ["an unreadable author", [{ kind: "human" }], true],
+    ["a workspace that was shared", [], false],
+    ["a workspace whose proof fails", [], null],
+  ])("keeps the confirmation for %s", async (_, others, neverShared) => {
+    const h = harness();
+    if (neverShared === null) h.neverShared.mockRejectedValue(new Error("unreadable history"));
+    else h.neverShared.mockResolvedValue(neverShared);
+    h.operations.heldNoteChange.mockResolvedValue({
+      path: "notes.md",
+      token: "a".repeat(64),
+      held: true,
+      historyMomentId: null,
+      authors: neverShared === true && others.length === 0 ? [] : [...own, ...others],
+    });
+    const review = { workspaceId, path: "notes.md", action: "review" };
+    expect(await h.invoke(ops.heldNoteChange.channel, review)).toMatchObject({ local: false });
+  });
+
+  it.each(["drop", "undo"] as const)("answers local only on review, not %s", async (action) => {
+    const h = harness();
+    const token = "a".repeat(64);
+    h.operations.heldNoteChange.mockResolvedValue({
+      path: "notes.md",
+      token,
+      held: action === "undo",
+      authors: own,
+      historyMomentId: "history",
+    });
+    const result = await h.invoke(ops.heldNoteChange.channel, {
+      workspaceId,
+      path: "notes.md",
+      action,
+      token,
+    });
+    expect(result).not.toHaveProperty("local");
+    expect(h.neverShared).not.toHaveBeenCalled();
   });
 
   it.each(requests)(
