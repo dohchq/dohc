@@ -6,7 +6,7 @@ import { docPresenceTopic } from "../src/renderer/collab/docPresence";
 import { activityPin, settingsNavPin } from "../src/testPins";
 import { launchDesktopApp } from "./helpers/desktopApp";
 import { claimRelayWorkspace, relayJson } from "./helpers/relayPeer";
-import { spawnSyncRelay, type SyncRelayHandle } from "./helpers/syncRelay";
+import { relayAdoptedIdentity, spawnSyncRelay, type SyncRelayHandle } from "./helpers/syncRelay";
 import {
   cleanupDesktopWorkspace,
   createTempWorkspace,
@@ -20,8 +20,9 @@ import {
 
 // Note presence over a real relay. The owner's desktop opens a note; a member
 // with edit access publishes awareness on their workspace share, as their own
-// desktop will once member presence is routed. The owner sees the member's face
-// and caret in one hue, in split panes, and both go when the member leaves.
+// desktop will once member presence is routed. On a format-1 note the owner sees
+// the member's face and caret in one hue, in split panes; a format-2 note shows
+// the face alone. Both go when the member leaves.
 
 const WORKSPACE_ID = "e4-note-presence";
 const OWNER = { token: "test:e4-presence-owner", user: "e4-presence-owner" };
@@ -41,23 +42,19 @@ async function relayOk(relay: SyncRelayHandle, token: string, path: string, body
   return JSON.parse(answer.body) as unknown;
 }
 
-function findObjectId(log: unknown, path: string): string | null {
-  if (Array.isArray(log)) {
-    for (const item of log) {
-      const found = findObjectId(item, path);
-      if (found) return found;
+async function objectIdOf(relay: SyncRelayHandle, path: string): Promise<string | undefined> {
+  const identity = relayAdoptedIdentity(relay.dbPath, WORKSPACE_ID);
+  if (!identity) return undefined;
+  const query = new URLSearchParams({ since: "0", limit: "1000", ...identity });
+  const log = await relayJson(relay.baseUrl, OWNER.token, `/sync/${WORKSPACE_ID}/log?${query}`);
+  if (log.status !== 200) return undefined;
+  const ops = (
+    JSON.parse(log.body) as {
+      ops: { opKind: string; payload: { objectId?: string; payloadAfterPath?: string } }[];
     }
-    return null;
-  }
-  if (log === null || typeof log !== "object") return null;
-  const record = log as Record<string, unknown>;
-  if (record.payloadAfterPath === path && typeof record.objectId === "string")
-    return record.objectId;
-  for (const value of Object.values(record)) {
-    const found = findObjectId(value, path);
-    if (found) return found;
-  }
-  return null;
+  ).ops;
+  return ops.find((op) => op.opKind === "moment.append" && op.payload.payloadAfterPath === path)
+    ?.payload.objectId;
 }
 
 interface Peer {
@@ -119,149 +116,127 @@ const borderColor = (caret: Locator) =>
   caret.evaluate((node) => getComputedStyle(node).borderLeftColor);
 const textColor = (face: Locator) => face.evaluate((node) => getComputedStyle(node).color);
 
-test("@two-client a member's face and caret show on the owner's note in one hue", async () => {
-  test.setTimeout(240_000);
-  const temp = await createTempWorkspace();
-  let relay: SyncRelayHandle | null = null;
-  let desktop: Awaited<ReturnType<typeof launchDesktopApp>> | null = null;
-  try {
-    await writeWorkspaceFiles(temp, [
-      { path: "plan.md", contents: "# Plan\n\nPack bags.\n\nBook the ferry.\n" },
-    ]);
-    await seedWorkspaceManifest(temp, WORKSPACE_ID);
-    relay = await spawnSyncRelay({
-      dbPath: join(temp.baseDir, "relay", "relay.sqlite"),
-      env: { DOHC_RELAY_ENGINE_API_MIN: "2", DOHC_RELAY_BODY_SEQUENCE_NOTES: "1" },
-    });
-    await claimRelayWorkspace({
-      baseUrl: relay.baseUrl,
-      token: OWNER.token,
-      workspaceId: WORKSPACE_ID,
-    });
-    await seedWorkspaceRegistry(temp, [
-      {
+for (const format of ["1", "2"] as const)
+  test(`@two-client a member is present on the owner's format-${format} note`, async () => {
+    test.setTimeout(240_000);
+    const temp = await createTempWorkspace();
+    let relay: SyncRelayHandle | null = null;
+    let desktop: Awaited<ReturnType<typeof launchDesktopApp>> | null = null;
+    try {
+      await writeWorkspaceFiles(temp, [
+        { path: "plan.md", contents: "# Plan\n\nPack bags.\n\nBook the ferry.\n" },
+      ]);
+      await seedWorkspaceManifest(temp, WORKSPACE_ID);
+      relay = await spawnSyncRelay({
+        dbPath: join(temp.baseDir, "relay", "relay.sqlite"),
+        env: { DOHC_RELAY_ENGINE_API_MIN: "2", DOHC_RELAY_BODY_SEQUENCE_NOTES: "1" },
+      });
+      await claimRelayWorkspace({
+        baseUrl: relay.baseUrl,
+        token: OWNER.token,
         workspaceId: WORKSPACE_ID,
-        rootPath: temp.rootPath,
-        remote: { serverUrl: relay.baseUrl, ownerUserId: OWNER.user },
-      },
-    ]);
-    await seedCloudCredentials(temp, {
-      serverUrl: relay.baseUrl,
-      relayUrl: relay.baseUrl,
-      email: `${OWNER.user}@dohc.test`,
-      userId: OWNER.user,
-      token: OWNER.token,
-    });
-    desktop = await launchDesktopApp({
-      workspace: temp,
-      env: {
-        DOHC_ENGINE_NOTE_BODY_SEQUENCE: undefined,
-        DOHC_ENGINE_NEW_NOTE_BODY_SEQUENCE: undefined,
-        DOHC_TEST_SYNC_DEBOUNCE_MS: "150",
-        DOHC_TEST_SYNC_BACKOFF_MS: "250",
-      },
-    });
-    const page = desktop.page;
-    await openWorkspaceFromFirstRun(page, temp);
+      });
+      await seedWorkspaceRegistry(temp, [
+        {
+          workspaceId: WORKSPACE_ID,
+          rootPath: temp.rootPath,
+          remote: { serverUrl: relay.baseUrl, ownerUserId: OWNER.user },
+        },
+      ]);
+      await seedCloudCredentials(temp, {
+        serverUrl: relay.baseUrl,
+        relayUrl: relay.baseUrl,
+        email: `${OWNER.user}@dohc.test`,
+        userId: OWNER.user,
+        token: OWNER.token,
+      });
+      desktop = await launchDesktopApp({
+        workspace: temp,
+        env: {
+          DOHC_ENGINE_NOTE_BODY_SEQUENCE: undefined,
+          DOHC_ENGINE_NEW_NOTE_BODY_SEQUENCE: format === "1" ? "0" : "1",
+          DOHC_TEST_SYNC_DEBOUNCE_MS: "150",
+          DOHC_TEST_SYNC_BACKOFF_MS: "250",
+        },
+      });
+      const page = desktop.page;
+      await openWorkspaceFromFirstRun(page, temp);
 
-    await relayOk(relay, OWNER.token, `/sync/${WORKSPACE_ID}/members/invites`, {
-      email: MEMBER.email,
-      workspaceName: "Trip",
-    });
-    await relayOk(relay, OWNER.token, `/sync/${WORKSPACE_ID}/members/level`, { level: "edit" });
-    const shares = (await relayOk(relay, MEMBER.token, "/sync/shares")) as {
-      received: { shareId: string; selector: { kind?: string } }[];
-    };
-    const shareId = shares.received.find((row) => row.selector.kind === "workspace")!.shareId;
-    const objectIdOf = async (path: string) => {
-      let objectId: string | null = null;
+      await relayOk(relay, OWNER.token, `/sync/${WORKSPACE_ID}/members/invites`, {
+        email: MEMBER.email,
+        workspaceName: "Trip",
+      });
+      await relayOk(relay, OWNER.token, `/sync/${WORKSPACE_ID}/members/level`, { level: "edit" });
+      const shares = (await relayOk(relay, MEMBER.token, "/sync/shares")) as {
+        received: { shareId: string; selector: { kind?: string } }[];
+      };
+      const shareId = shares.received.find((row) => row.selector.kind === "workspace")!.shareId;
+      let objectId: string | undefined;
       await expect
-        .poll(
-          async () => {
-            const log = await relayJson(
-              relay!.baseUrl,
-              MEMBER.token,
-              `/sync/shares/${shareId}/log?since=0&limit=500`,
-            );
-            objectId = log.status === 200 ? findObjectId(JSON.parse(log.body), path) : null;
-            return objectId !== null;
-          },
-          { timeout: 60_000 },
-        )
-        .toBe(true);
-      return objectId!;
-    };
+        .poll(async () => (objectId = await objectIdOf(relay!, "plan.md")), { timeout: 60_000 })
+        .toEqual(expect.any(String));
+      const sam = member(relay, shareId, objectId!);
 
-    await explorerRow(page, "plan.md").click();
-    const left = page.getByRole("region", { name: "Editor group 1" });
-    const leftEditor = left.getByTestId("markdown-editor");
-    await expect(leftEditor).toHaveAttribute("data-note-format", "1", { timeout: 30_000 });
-    const sam = member(relay, shareId, await objectIdOf("plan.md"));
-    await sam.publish({ anchor: BODY_END, head: BODY_END });
+      await explorerRow(page, "plan.md").click();
+      const left = page.getByRole("region", { name: "Editor group 1" });
+      const leftEditor = left.getByTestId("markdown-editor");
+      await expect(leftEditor).toHaveAttribute("data-note-format", format, { timeout: 30_000 });
+      await sam.publish({ anchor: BODY_END, head: BODY_END });
 
-    const face = left.getByRole("status", { name: /is here$/ });
-    await expect(face).toBeVisible({ timeout: 30_000 });
-    const name = (await face.getAttribute("title"))!;
-    const caret = leftEditor.locator(".collaboration-carets__caret");
-    await expect(caret).toHaveCount(1);
-    await expect(caret.locator(".collaboration-carets__label")).toHaveText(name);
-    expect(await borderColor(caret)).toBe(await textColor(face.locator("> *").first()));
+      const face = left.getByRole("status", { name: /is here$/ });
+      await expect(face).toBeVisible({ timeout: 30_000 });
+      const caret = leftEditor.locator(".collaboration-carets__caret");
+      if (format === "2") {
+        await expect(caret).toHaveCount(0);
+        await sam.leave();
+        await expect(face).toHaveCount(0, { timeout: 30_000 });
+        return;
+      }
+      const name = (await face.getAttribute("title"))!;
+      await expect(caret).toHaveCount(1);
+      await expect(caret.locator(".collaboration-carets__label")).toHaveText(name);
+      expect(await borderColor(caret)).toBe(await textColor(face.locator("> *").first()));
 
-    await page.getByTestId("create-editor-group-right").click();
-    const right = page.getByRole("region", { name: "Editor group 2" });
-    const rightEditor = right.getByTestId("markdown-editor");
-    await expect(rightEditor.locator(".collaboration-carets__caret")).toHaveCount(1);
-    await expect(right.getByRole("status", { name: /is here$/ })).toBeVisible();
+      await page.getByTestId("create-editor-group-right").click();
+      const right = page.getByRole("region", { name: "Editor group 2" });
+      const rightEditor = right.getByTestId("markdown-editor");
+      await expect(rightEditor.locator(".collaboration-carets__caret")).toHaveCount(1);
+      await expect(right.getByRole("status", { name: /is here$/ })).toBeVisible();
 
-    const ownerCursorIsSet = () =>
-      expect
-        .poll(() => sam.ownerCursor(), { timeout: 15_000 })
-        .toEqual({ anchor: expect.any(Object), head: expect.any(Object) });
-    await leftEditor.getByText("Pack bags.").click();
-    await ownerCursorIsSet();
-    await right.getByRole("button", { name: /^Close plan/ }).dispatchEvent("click");
-    await expect(rightEditor).toHaveCount(0);
-    await expect(leftEditor).toBeFocused();
-    await ownerCursorIsSet();
-    await expect(caret).toHaveCount(1);
+      const ownerCursorIsSet = () =>
+        expect
+          .poll(() => sam.ownerCursor(), { timeout: 15_000 })
+          .toEqual({ anchor: expect.any(Object), head: expect.any(Object) });
+      await leftEditor.getByText("Pack bags.").click();
+      await ownerCursorIsSet();
+      await right.getByRole("button", { name: /^Close plan/ }).dispatchEvent("click");
+      await expect(rightEditor).toHaveCount(0);
+      await expect(leftEditor).toBeFocused();
+      await ownerCursorIsSet();
+      await expect(caret).toHaveCount(1);
 
-    await sam.publish({ anchor: BODY_START, head: BODY_END });
-    const tint = leftEditor.locator('span[style*="color-mix"]').first();
-    await expect(tint).toBeVisible();
-    expect(await tint.evaluate((node) => getComputedStyle(node).opacity)).toBe("1");
-    for (const theme of ["light", "dark"] as const) {
-      await setTheme(page, theme);
-      await page.screenshot({ path: test.info().outputPath(`note-presence-range-${theme}.png`) });
+      await sam.publish({ anchor: BODY_START, head: BODY_END });
+      const tint = leftEditor.locator('span[style*="color-mix"]').first();
+      await expect(tint).toBeVisible();
+      expect(await tint.evaluate((node) => getComputedStyle(node).opacity)).toBe("1");
+      for (const theme of ["light", "dark"] as const) {
+        await setTheme(page, theme);
+        await page.screenshot({ path: test.info().outputPath(`note-presence-range-${theme}.png`) });
+      }
+      await sam.publish({ anchor: BODY_END, head: BODY_END });
+      for (const theme of ["light", "dark"] as const) {
+        await setTheme(page, theme);
+        await page.screenshot({ path: test.info().outputPath(`note-presence-caret-${theme}.png`) });
+      }
+
+      await sam.leave();
+      await expect(left.getByRole("status", { name: /is here$/ })).toHaveCount(0, {
+        timeout: 30_000,
+      });
+      await expect(caret).toHaveCount(0);
+    } finally {
+      await relay?.stop();
+      if (desktop) await cleanupDesktopWorkspace(desktop, temp);
+      else await temp.cleanup();
     }
-    await sam.publish({ anchor: BODY_END, head: BODY_END });
-    for (const theme of ["light", "dark"] as const) {
-      await setTheme(page, theme);
-      await page.screenshot({ path: test.info().outputPath(`note-presence-caret-${theme}.png`) });
-    }
-
-    await sam.leave();
-    await expect(left.getByRole("status", { name: /is here$/ })).toHaveCount(0, {
-      timeout: 30_000,
-    });
-    await expect(leftEditor.locator(".collaboration-carets__caret")).toHaveCount(0);
-
-    await page.keyboard.press("ControlOrMeta+n");
-    await expect(page.getByLabel("Page title")).toBeFocused();
-    await page.keyboard.type("Trip");
-    await page.keyboard.press("Enter");
-    await page.keyboard.type("Pack bags.");
-    const tripEditor = page.getByTestId("markdown-editor").first();
-    await expect(tripEditor).toHaveAttribute("data-note-format", "2", { timeout: 30_000 });
-    const kai = member(relay, shareId, await objectIdOf("Trip.md"));
-    await kai.publish({ anchor: BODY_END, head: BODY_END });
-    await expect(page.getByRole("status", { name: /is here$/ }).first()).toBeVisible({
-      timeout: 30_000,
-    });
-    await expect(tripEditor.locator(".collaboration-carets__caret")).toHaveCount(0);
-    await kai.leave();
-  } finally {
-    await relay?.stop();
-    if (desktop) await cleanupDesktopWorkspace(desktop, temp);
-    else await temp.cleanup();
-  }
-});
+  });

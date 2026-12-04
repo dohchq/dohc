@@ -100,11 +100,14 @@ interface DocPresenceOptions {
   awareness?: SnapshotAwareness;
 }
 
-// The relay admits null cursor ends, which y-tiptap's cursor plugin cannot decode.
+// The relay admits cursor ends that name no type, name or item, which Yjs cannot decode.
 function cursorDecodes(cursor: unknown): boolean {
   if (cursor === null || cursor === undefined) return true;
   const ends = cursor as { anchor?: unknown; head?: unknown };
-  return [ends.anchor, ends.head].every((end) => typeof end === "object" && end !== null);
+  return [ends.anchor, ends.head].every((end) => {
+    const at = (end ?? {}) as { type?: unknown; tname?: unknown; item?: unknown };
+    return [at.type, at.tname, at.item].some((part) => part != null);
+  });
 }
 
 // y-protocols' applyAwarenessUpdate trusts whatever clientIDs are embedded in

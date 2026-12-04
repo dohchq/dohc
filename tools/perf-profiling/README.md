@@ -194,9 +194,8 @@ The owner observer counts remote awareness updates during the typing window thro
 It reports `presenceUpdatesReceived` and the binding explicitly. An unbound baseline reports zero.
 A caret extension without observable awareness or received updates refuses the run.
 
-No product Markdown object-topic builder exists on this base.
-PR 5 must move and import `makePresenceObjectTopic` from `apps/desktop/e2e/helpers/presenceBenchmark.ts` as its shared topic definition.
-It must expose the bound awareness through the caret extension's standard `options.provider.awareness` for this observer.
+The harness builds the object topic with the product's `docPresenceTopic` from `apps/desktop/src/renderer/collab/docPresence.ts`.
+The Markdown editor exposes the bound awareness through the caret extension's standard `options.provider.awareness` for this observer.
 Both sizes use the rich editor. The retained baseline package may have no Markdown caret binding; record that limitation with the package receipt.
 
 The result stores raw keystrokes and long tasks for each arm and document in every run.

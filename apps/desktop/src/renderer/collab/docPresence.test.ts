@@ -642,13 +642,16 @@ describe("doc presence state", () => {
     expect(presence.remote(bob.clientID)?.user.paletteSlot).toBe(3);
   });
 
-  it("drops cursor ends the editor cannot decode and keeps the face", async () => {
-    await using presence = await bound();
-    const bob = remoteAwareness({ cursor: { anchor: null, head: null } });
-    await presence.relay.push([framePeer(bob)]);
-    expect(presence.remote(bob.clientID)?.cursor).toBeNull();
-    expect(lastNames(presence.onPeers)).toEqual(["Bob"]);
-  });
+  it.each([null, {}, { type: null, tname: null, item: null, assoc: 0 }])(
+    "drops a cursor end of %j, which the editor cannot decode, and keeps the face",
+    async (end) => {
+      await using presence = await bound();
+      const bob = remoteAwareness({ cursor: { anchor: end, head: end } });
+      await presence.relay.push([framePeer(bob)]);
+      expect(presence.remote(bob.clientID)?.cursor).toBeNull();
+      expect(lastNames(presence.onPeers)).toEqual(["Bob"]);
+    },
+  );
 });
 
 describe("note presence", () => {
