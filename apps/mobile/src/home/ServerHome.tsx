@@ -89,6 +89,7 @@ import {
   type HomeRow,
 } from "./homeModel";
 import { RowPressable, useRowPress } from "../useRowPress";
+import { Rotating } from "../Rotating";
 
 const NO_APPS: AppsState = { apps: null, unsent: [], problem: null, failures: 0, serverReads: 0 };
 const NO_COLLECTIONS: CollectionsState = { collections: null, problem: null, failures: 0 };
@@ -981,12 +982,9 @@ const Row = memo(function Row({
     <>
       <View style={styles.chevron}>
         {row.kind === "folder" ? (
-          <ChevronRight
-            size={14}
-            color={theme.muted}
-            strokeWidth={2}
-            style={{ transform: [{ rotate: row.open ? "90deg" : "0deg" }] }}
-          />
+          <Rotating degrees={row.open ? 90 : 0}>
+            <ChevronRight size={14} color={theme.muted} strokeWidth={2} />
+          </Rotating>
         ) : null}
       </View>
       <Icon size={18} color={listed ? theme.subtle : theme.ink} strokeWidth={1.9} />

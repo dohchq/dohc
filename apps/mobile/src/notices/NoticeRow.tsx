@@ -38,6 +38,7 @@ import {
 import { useRouter } from "expo-router";
 import { SenderMark } from "./SenderMark";
 import { TitleControls } from "./TitleControls";
+import { SWIPE_ARMS_AT, SwipeBeat } from "./swipeBeat";
 
 export const NoticeRow = memo(function NoticeRow({
   notice,
@@ -219,17 +220,18 @@ export const NoticeRow = memo(function NoticeRow({
     <ReanimatedSwipeable
       ref={swipeable}
       friction={2}
-      leftThreshold={64}
-      rightThreshold={64}
+      leftThreshold={SWIPE_ARMS_AT}
+      rightThreshold={SWIPE_ARMS_AT}
       overshootLeft={false}
       overshootRight={false}
+      animationOptions={SWIPE_SPRING}
       onSwipeableOpen={
         swipeOpen
           ? undefined
           : (direction) => {
-              if (direction === SwipeDirection.LEFT) return dismiss();
+              if (direction === SwipeDirection.LEFT) return onDismiss(notice.id);
               swipeable.current?.close();
-              setRead(false);
+              onSetRead?.(notice.id, false);
             }
       }
       renderLeftActions={
@@ -241,8 +243,9 @@ export const NoticeRow = memo(function NoticeRow({
             )
           : undefined
       }
-      renderRightActions={() => (
+      renderRightActions={(_progress, translation) => (
         <View style={[styles.swipe, { backgroundColor: theme.panel2 }]}>
+          {swipeOpen ? null : <SwipeBeat translation={translation} />}
           {done ? (
             <CheckCircle2 size={22} color={theme.ink} strokeWidth={2} />
           ) : (
@@ -255,6 +258,8 @@ export const NoticeRow = memo(function NoticeRow({
     </ReanimatedSwipeable>
   );
 });
+
+const SWIPE_SPRING = { overshootClamping: true };
 
 const styles = StyleSheet.create({
   // The mark sits on the 16pt inset like the title above it; the unread dot is centred in that gutter, as in Mail.

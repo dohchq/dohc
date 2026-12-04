@@ -1,4 +1,4 @@
-import { Pressable, StyleSheet, Text } from "react-native";
+import { ActivityIndicator, Pressable, StyleSheet, Text } from "react-native";
 import { useTheme } from "../theme";
 import { pressOpacity, ripple } from "../touch";
 
@@ -7,32 +7,36 @@ export function Button({
   label,
   onPress,
   disabled = false,
+  busy,
   quiet = false,
 }: {
   label: string;
   onPress(): void;
   disabled?: boolean;
   quiet?: boolean;
+  /** Its action is running: the word that says so, beside a spinner. It takes no tap until the action ends. */
+  busy?: string;
 }) {
   const theme = useTheme();
+  const off = disabled || busy !== undefined;
+  const dim = disabled && busy === undefined;
+  const ink = quiet ? theme.ink : dim ? theme.subtle : theme.bg;
   return (
     <Pressable
       accessibilityRole="button"
-      accessibilityState={{ disabled }}
-      disabled={disabled}
+      accessibilityLabel={busy}
+      accessibilityState={{ disabled: off, busy: busy !== undefined }}
+      disabled={off}
       onPress={onPress}
       android_ripple={ripple(theme, false, quiet ? theme.ink : theme.bg)}
       style={({ pressed }) => [
         styles.button,
-        quiet ? null : { backgroundColor: disabled ? theme.line : theme.accent },
+        quiet ? null : { backgroundColor: dim ? theme.line : theme.accent },
         pressOpacity(pressed, quiet ? 0.6 : 0.85),
       ]}
     >
-      <Text
-        style={[styles.label, { color: quiet ? theme.ink : disabled ? theme.subtle : theme.bg }]}
-      >
-        {label}
-      </Text>
+      {busy !== undefined ? <ActivityIndicator color={ink} /> : null}
+      <Text style={[styles.label, { color: ink }]}>{busy ?? label}</Text>
     </Pressable>
   );
 }
@@ -42,9 +46,11 @@ const styles = StyleSheet.create({
     minHeight: 50,
     borderRadius: 12,
     overflow: "hidden",
+    flexDirection: "row",
+    gap: 8,
     alignItems: "center",
     justifyContent: "center",
     paddingHorizontal: 16,
   },
-  label: { fontSize: 17, fontWeight: "600" },
+  label: { flexShrink: 1, fontSize: 17, fontWeight: "600", textAlign: "center" },
 });

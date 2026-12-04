@@ -177,6 +177,7 @@ export function useReact(
           nextReaction(message.reactions, emoji),
         )
         .then((outcome) => {
+          if (outcome.kind === "kept") haptics.tick();
           if (outcome.kind !== "not-kept") return;
           setProblem(message.id, chatWords.reactionNotKept);
           AccessibilityInfo.announceForAccessibility(chatWords.reactionNotKept);

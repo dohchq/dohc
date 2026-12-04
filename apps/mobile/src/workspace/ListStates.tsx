@@ -62,7 +62,8 @@ export function HoldScreen() {
   );
 }
 
-function useHeld() {
+/** True once 150 ms have passed since mounting, so a quick wait never flashes. */
+export function useHeld() {
   const [shown, setShown] = useState(false);
   useEffect(() => {
     const timer = setTimeout(() => setShown(true), 150);
