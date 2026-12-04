@@ -601,6 +601,34 @@ describe("MarkdownEditor table gutter", () => {
   );
 });
 
+describe("MarkdownEditor block menu", () => {
+  it("changes nothing when the block's own checked type is picked", async () => {
+    render(
+      createElement(MarkdownEditor, {
+        value: "> > [!note] Title\n> > Body",
+        onDirty: vi.fn(),
+        workspaceId: "workspace-1",
+        path: "notes/quote.md",
+        knownFiles: [],
+      }),
+    );
+    const surface = await screen.findByTestId("markdown-editor");
+    const editor = editorBehind(surface);
+    const before = editor.state.doc;
+    fireEvent.mouseMove(surface.querySelector("blockquote")!);
+    fireEvent.click(
+      surface.querySelector<HTMLElement>(".dohc-block-affordance.is-visible .dohc-block-handle")!,
+    );
+    const menu = await screen.findByRole("menu", { name: "Block actions" });
+    const quote = screen.getByRole("menuitemradio", { name: /^Quote/, checked: true });
+    await waitFor(() => expect(menu.getAttribute("aria-activedescendant")).toBe(quote.id));
+
+    fireEvent.keyDown(menu, { key: "Enter" });
+    expect(screen.queryByRole("menu", { name: "Block actions" })).toBeNull();
+    expect(editor.state.doc.eq(before)).toBe(true);
+  });
+});
+
 describe("MarkdownEditor history", () => {
   it("shares one ordered undo history across duplicate collaboration views", async () => {
     const ydoc = markdownToYDoc("seed");

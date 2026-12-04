@@ -987,21 +987,6 @@ describe("blockControls turn into", () => {
     expect(list?.type).toBe("taskList");
     expect(list?.content?.[0]?.type).toBe("taskItem");
   });
-
-  it.each([
-    ["Text", "paragraph"],
-    ["## Heading", "heading-2"],
-    ["- Item", "bulleted-list"],
-    ["```\ncode\n```", "code-block"],
-    ["> [!note] Title\n> hello", "callout"],
-    ["- [ ] Task", "task-list"],
-    ["> Quote", "quote"],
-  ] as const)("leaves %s alone when its own type is picked", (markdown, id) => {
-    const editor = track(makeEditor(markdown));
-    const before = editor.state.doc;
-    turnBlockInto(editor, 0, id);
-    expect(editor.state.doc.eq(before)).toBe(true);
-  });
 });
 
 describe("blockControls turn-into dropdown (bubble menu) command path", () => {

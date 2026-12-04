@@ -1055,7 +1055,7 @@ const MarkdownEditorInner = forwardRef<MarkdownEditorHandle, MarkdownEditorInner
         const { pos } = current;
         setBlockMenuState(CLOSED_BLOCK_MENU_STATE);
         if (entry.kind === "turn-into") {
-          turnBlockInto(editor, pos, entry.id);
+          if (entry.id !== current.current) turnBlockInto(editor, pos, entry.id);
           return;
         }
         switch (entry.id) {

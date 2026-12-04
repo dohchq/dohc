@@ -564,7 +564,7 @@ function rowMenuItems(cellPos: number): GripMenuItem[] {
 }
 
 function tableMenuItems(tablePos: number, table: PMNode): GripMenuItem[] {
-  const header = table.firstChild?.children.every(
+  const header = table.firstChild?.children.some(
     (cell) => cell.type.spec.tableRole === "header_cell",
   );
   return [

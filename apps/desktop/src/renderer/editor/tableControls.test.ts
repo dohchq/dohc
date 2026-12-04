@@ -736,18 +736,31 @@ describe("table controls grips", () => {
     expect(aligns()).toEqual(["false", "false", "false"]);
   });
 
-  it("checks Header row while the whole first row is header cells", () => {
+  it("checks Header row while the first row has a header cell, so one click unchecks it", () => {
     const table = createTableEditor(2, 2);
     editor = table;
-    const menuButton = () => table.view.dom.querySelector(".dohc-table-menu-btn") as HTMLElement;
-    click(menuButton());
-    const header = menuItemByLabel("Header row");
+    const headerRow = () => {
+      click(table.view.dom.querySelector(".dohc-table-menu-btn") as HTMLElement);
+      return menuItemByLabel("Header row");
+    };
+    const header = headerRow();
     expect(header.getAttribute("role")).toBe("menuitemcheckbox");
     expect(header.getAttribute("aria-checked")).toBe("true");
-
     click(header);
-    click(menuButton());
-    expect(menuItemByLabel("Header row").getAttribute("aria-checked")).toBe("false");
+    expect(headerRow().getAttribute("aria-checked")).toBe("false");
+    click(menuItemByLabel("Header row"));
+
+    let secondCell = -1;
+    table.state.doc.descendants((node, pos) => {
+      if (node.type.name === "tableHeader") secondCell = pos;
+    });
+    table.view.dispatch(table.state.tr.setNodeMarkup(secondCell, table.schema.nodes.tableCell));
+    expect(headerRow().getAttribute("aria-checked")).toBe("true");
+    click(menuItemByLabel("Header row"));
+    expect(tableNode(table).content?.[0]?.content?.map((cell) => cell.type)).toEqual([
+      "tableCell",
+      "tableCell",
+    ]);
   });
 
   it("grip menu keyboard nav: ArrowDown then Enter runs the second item", () => {
