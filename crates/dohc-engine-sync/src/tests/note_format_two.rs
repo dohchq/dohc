@@ -130,11 +130,11 @@ fn edit_keeping_source(
     write(store, text, moment_id, 30);
 }
 
-fn convert(store: &mut EngineStore, key: &DocKey, leases: &dyn LeaseProbe) -> FormatTwoConversion {
+fn convert(store: &mut EngineStore, key: &DocKey) -> FormatTwoConversion {
     committed(
         store
             .write_with(&NoFaults, |tx| {
-                convert_note_to_format_two_in_tx(tx, key, leases, &NoLiveLeases, 21)
+                convert_note_to_format_two_in_tx(tx, key, 21)
             })
             .unwrap(),
     )
@@ -159,10 +159,7 @@ fn carriers(store: &EngineStore) -> Vec<serde_json::Value> {
 
 fn converted_owner(base: &[u8]) -> (ScratchDir, EngineStore, serde_json::Value) {
     let (scratch, mut store, key) = owner(base);
-    assert_eq!(
-        convert(&mut store, &key, &NoLiveLeases),
-        FormatTwoConversion::Converted
-    );
+    assert_eq!(convert(&mut store, &key), FormatTwoConversion::Converted);
     let carrier = carriers(&store).pop().unwrap();
     (scratch, store, carrier)
 }
@@ -187,7 +184,15 @@ fn prebuilt_at(
             let snapshot = state.snapshot.unwrap();
             let vector = hex_sha256(&doc.encode_state_vector());
             let deletes = hex_sha256(&doc.encode_delete_set());
-            let cut = json!(["ws", "main", object_id, claim, vector, deletes]);
+            let cut = json!([
+                "ws",
+                "main",
+                object_id,
+                claim,
+                vector,
+                deletes,
+                snapshot.blob_sha256
+            ]);
             let conflict_id = named.map_or_else(
                 || format!("note-format-two-{}", hex_sha256(cut.to_string().as_bytes())),
                 str::to_owned,
@@ -551,10 +556,7 @@ fn a_converted_note_projects_the_same_bytes_in_format_two() {
     let (_scratch, mut store, key) = owner(&base_of(&[NOTE]));
     assert_eq!(note(&store, &key), (1, NOTE.to_owned()));
     let expected = prebuilt(&mut store, 2, None);
-    assert_eq!(
-        convert(&mut store, &key, &NoLiveLeases),
-        FormatTwoConversion::Converted
-    );
+    assert_eq!(convert(&mut store, &key), FormatTwoConversion::Converted);
     assert_eq!(note(&store, &key), (2, NOTE.to_owned()));
     assert_eq!(text(&mut store), NOTE);
     let carrier = carriers(&store).pop().unwrap();
@@ -567,10 +569,7 @@ fn a_note_without_a_final_newline_converts_and_keeps_its_bytes() {
     let bare = "A note.";
     let (_scratch, _path, mut store) = open_store();
     let key = seed_note(&mut store, bare, "moment-bare", Some(&base_of(&[bare])));
-    assert_eq!(
-        convert(&mut store, &key, &NoLiveLeases),
-        FormatTwoConversion::Converted
-    );
+    assert_eq!(convert(&mut store, &key), FormatTwoConversion::Converted);
     assert_eq!(text(&mut store), bare);
     assert_eq!(note(&store, &key), (2, bare.to_owned()));
 }
@@ -592,10 +591,7 @@ fn two_stores_at_one_state_build_the_same_successor() {
 fn a_second_call_writes_nothing() {
     let (_scratch, mut store, key) = owner(&base_of(&[NOTE]));
     {
-        assert_eq!(
-            convert(&mut store, &key, &NoLiveLeases),
-            FormatTwoConversion::Converted
-        );
+        assert_eq!(convert(&mut store, &key), FormatTwoConversion::Converted);
         let second = store
             .write_with(&NoFaults, |tx| {
                 let changes = |tx: &rusqlite::Transaction<'_>| {
@@ -603,8 +599,7 @@ fn a_second_call_writes_nothing() {
                         .map_err(SyncError::corrupt)
                 };
                 let before = changes(tx)?;
-                let conversion =
-                    convert_note_to_format_two_in_tx(tx, &key, &NoLiveLeases, &NoLiveLeases, 22)?;
+                let conversion = convert_note_to_format_two_in_tx(tx, &key, 22)?;
                 Ok::<_, SyncError>((conversion, changes(tx)? - before))
             })
             .unwrap();
@@ -626,11 +621,11 @@ fn a_crash_at_each_commit_converts_once() {
         let faults = ScriptedFaults::crash_at(point);
         let _ = {
             store.write_with(&*faults, |tx| {
-                convert_note_to_format_two_in_tx(tx, &key, &NoLiveLeases, &NoLiveLeases, 21)
+                convert_note_to_format_two_in_tx(tx, &key, 21)
             })
         };
         assert!(faults.fired(), "{point:?}");
-        let retried = convert(&mut store, &key, &NoLiveLeases);
+        let retried = convert(&mut store, &key);
         let expected = if point == FaultPoint::StorageBeforePersist {
             FormatTwoConversion::Converted
         } else {
@@ -656,7 +651,7 @@ fn a_note_format_two_cannot_hold_is_left_in_format_one() {
         );
         let before = claim(&store, &key);
         assert_eq!(
-            convert(&mut store, &key, &NoLiveLeases),
+            convert(&mut store, &key),
             FormatTwoConversion::DoesNotFit(None),
             "{markdown:?}"
         );
@@ -667,12 +662,8 @@ fn a_note_format_two_cannot_hold_is_left_in_format_one() {
 }
 
 #[test]
-fn a_note_waits_while_it_is_live_or_unsent() {
+fn a_note_waits_while_it_has_an_unsent_edit() {
     let (_scratch, mut store, key) = owner(&base_of(&[NOTE]));
-    assert_eq!(
-        convert(&mut store, &key, &AlwaysLive),
-        FormatTwoConversion::NotNow("open-here")
-    );
     store
         .write_with(&NoFaults, |tx| {
             tx.execute(
@@ -686,7 +677,7 @@ fn a_note_waits_while_it_is_live_or_unsent() {
         })
         .unwrap();
     assert_eq!(
-        convert(&mut store, &key, &NoLiveLeases),
+        convert(&mut store, &key),
         FormatTwoConversion::NotNow("unsent-edit")
     );
     store
@@ -700,10 +691,7 @@ fn a_note_waits_while_it_is_live_or_unsent() {
             Ok::<_, SyncError>(())
         })
         .unwrap();
-    assert_eq!(
-        convert(&mut store, &key, &NoLiveLeases),
-        FormatTwoConversion::Converted
-    );
+    assert_eq!(convert(&mut store, &key), FormatTwoConversion::Converted);
 }
 
 #[test]
@@ -1134,8 +1122,7 @@ fn a_note_too_large_for_format_two_does_not_fit() {
         Some(&base_of(&[&large])),
     );
     let before = claim(&store, &key);
-    let FormatTwoConversion::DoesNotFit(Some(over)) = convert(&mut store, &key, &NoLiveLeases)
-    else {
+    let FormatTwoConversion::DoesNotFit(Some(over)) = convert(&mut store, &key) else {
         panic!("the note fits format 2");
     };
     assert_eq!(
@@ -1223,10 +1210,7 @@ fn converted_at(
     let (scratch, _path, mut store) = open_store();
     seed_identity(&mut store);
     let key = seed_note(&mut store, NOTE, moment_id, Some(base));
-    assert_eq!(
-        convert(&mut store, &key, &NoLiveLeases),
-        FormatTwoConversion::Converted
-    );
+    assert_eq!(convert(&mut store, &key), FormatTwoConversion::Converted);
     let carrier = carriers(&store).pop().unwrap();
     (scratch, store, key, carrier)
 }
@@ -2149,10 +2133,7 @@ fn a_save_typed_into_a_paragraph_deleted_before_the_conversion_is_in_a_recovered
     let key = seed_note(&mut store, BOTH_PARAGRAPHS, "moment-current", Some(&both));
     let save = saved_as(&mut store, "joiner", &settled('4'), TYPED_INTO_GONE);
     edit(&mut store, &key, KEPT_PARAGRAPH, "moment-deleted");
-    assert_eq!(
-        convert(&mut store, &key, &NoLiveLeases),
-        FormatTwoConversion::Converted
-    );
+    assert_eq!(convert(&mut store, &key), FormatTwoConversion::Converted);
     let carrier = carriers(&store).pop().unwrap();
     let typed = typed_on_replaced_as(&store, &both, &carrier, "joiner", TYPED_INTO_GONE);
     deliver(&mut store, &typed);

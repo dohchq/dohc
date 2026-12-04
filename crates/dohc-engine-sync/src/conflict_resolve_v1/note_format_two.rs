@@ -1,6 +1,5 @@
 use super::*;
 use dohc_engine_collab::Overweight;
-use dohc_engine_collab::ydoc::without_final_markdown_newline;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FormatTwoConversion {
@@ -42,13 +41,12 @@ const WAITS: [(&str, &str); 5] = [
     ),
 ];
 
-/// Replace a format-1 note's Y.Doc with a format-2 successor holding the same
-/// text, and queue the `conflict.resolve` that hands it to every peer.
+/// Replace the format-1 note its opener holds with a format-2 successor built
+/// from its saved file, and queue the `conflict.resolve` that hands it to every
+/// peer. The replaced state stays as an inactive lineage.
 pub fn convert_note_to_format_two_in_tx(
     tx: &Transaction<'_>,
     key: &DocKey,
-    here: &dyn LeaseProbe,
-    elsewhere: &dyn LeaseProbe,
     now_ms: i64,
 ) -> Result<FormatTwoConversion, SyncError> {
     use FormatTwoConversion::{Converted, DoesNotFit, NotNow};
@@ -59,7 +57,7 @@ pub fn convert_note_to_format_two_in_tx(
         state,
         text,
         text_sha256,
-    } = match ready_to_convert(tx, key, here, elsewhere)? {
+    } = match ready_to_convert(tx, key, now_ms)? {
         Ok(ready) => ready,
         Err(outcome) => return Ok(outcome),
     };
@@ -70,10 +68,7 @@ pub fn convert_note_to_format_two_in_tx(
     else {
         return Ok(NotNow("ydoc-lineage-unclaimed"));
     };
-    let settled = settled_source(&doc, &text).is_some_and(|source| {
-        source == text || without_final_markdown_newline(&source) == Some(text.as_str())
-    });
-    if marker.path.as_deref().is_some_and(|stored| stored != path) || !settled {
+    if marker.path.as_deref().is_some_and(|stored| stored != path) {
         return Ok(NotNow("ydoc-unsettled"));
     }
     let head = head_from_conflict_side(&state, 0, None)?;
@@ -85,6 +80,7 @@ pub fn convert_note_to_format_two_in_tx(
         &predecessor_claim_id,
         &predecessor_state_vector_sha256,
         &predecessor_delete_set_sha256,
+        &text_sha256,
     );
     let successor = match successor_in_format_two(
         key,
@@ -171,11 +167,11 @@ struct Ready {
 }
 
 fn ready_to_convert(
-    conn: &rusqlite::Connection,
+    tx: &Transaction<'_>,
     key: &DocKey,
-    here: &dyn LeaseProbe,
-    elsewhere: &dyn LeaseProbe,
+    now_ms: i64,
 ) -> Result<Result<Ready, FormatTwoConversion>, SyncError> {
+    let conn: &rusqlite::Connection = tx;
     use FormatTwoConversion::{NotNow, NothingToConvert};
     let Some(marker) = dohc_engine_collab::read_marker_in(conn, key)
         .map_err(map_local_collab_error)?
@@ -190,10 +186,9 @@ fn ready_to_convert(
     if doc.note_schema_version() == 2 {
         return Ok(Err(NothingToConvert));
     }
-    if here.is_live(key) {
-        return Ok(Err(NotNow("open-here")));
-    }
-    if elsewhere.is_live(key) || live_document_bound(conn, key)? {
+    dohc_engine_collab::owner_outbox::retirement::close_retired_in_tx(tx, key, now_ms)
+        .map_err(crate::ydoc_apply::map_owner_retirement_error)?;
+    if live_document_bound(conn, key)? {
         return Ok(Err(NotNow("open-elsewhere")));
     }
     if doc.has_pending_dependencies() {
@@ -241,7 +236,13 @@ fn ready_to_convert(
     }))
 }
 
-fn conversion_id(key: &DocKey, claim: &str, state_vector: &str, delete_set: &str) -> String {
+fn conversion_id(
+    key: &DocKey,
+    claim: &str,
+    state_vector: &str,
+    delete_set: &str,
+    text_sha256: &str,
+) -> String {
     let cut = json!([
         key.workspace_id,
         key.version_id,
@@ -249,6 +250,7 @@ fn conversion_id(key: &DocKey, claim: &str, state_vector: &str, delete_set: &str
         claim,
         state_vector,
         delete_set,
+        text_sha256,
     ]);
     format!(
         "{CONVERSION_ID_PREFIX}{}",
@@ -335,6 +337,7 @@ pub(super) fn received(
         &transition.predecessor_claim_id,
         &transition.predecessor_state_vector_sha256,
         &transition.predecessor_delete_set_sha256,
+        &current.blob_sha256,
     );
     if payload.conflict_id != named {
         return Ok(Received::NotAConversion);

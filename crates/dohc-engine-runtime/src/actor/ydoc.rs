@@ -2240,6 +2240,41 @@ fn retired_artifact(store: &EngineStore, key: &DocKey, absent: bool) -> Result<b
         && dohc_engine_collab::read_last_settled_sha(store, key)?.is_some())
 }
 
+fn synced_format_one(store: &EngineStore, key: &DocKey) -> Result<bool, RuntimeError> {
+    Ok(
+        dohc_engine_collab::read_marker(store, key)?.is_some_and(|marker| {
+            marker.regime == Regime::Replicated
+                && marker.lineage_claim_status == LineageClaimStatus::Exact
+                && marker.content_kind == ContentKind::Richdoc
+        }) && dohc_engine_collab::load_persisted(store, key)?
+            .is_some_and(|persisted| persisted.doc.note_schema_version() != 2),
+    )
+}
+
+fn rebuild_synced_format_one(
+    store: &mut EngineStore,
+    doc_cache: &mut WriterDocCache,
+    key: &DocKey,
+    now_ms: i64,
+) -> Result<(), RuntimeError> {
+    use dohc_engine_sync::FormatTwoConversion::{DoesNotFit, NotNow};
+    doc_cache.remove(key);
+    match store.write_with(&NoFaults, |tx| {
+        dohc_engine_sync::convert_note_to_format_two_in_tx(tx, key, now_ms)
+    })? {
+        TxnOutcome::Crashed { .. } => Err(RuntimeError::OperationCrashed),
+        TxnOutcome::Committed(NotNow(_)) => Err(RuntimeError::Sync(
+            dohc_engine_sync::SyncError::RetryableState {
+                reason: "ydoc-note-format-one-waiting",
+            },
+        )),
+        TxnOutcome::Committed(DoesNotFit(_)) => Err(RuntimeError::Collab(
+            dohc_engine_collab::CollabError::MarkdownNotRepresentable,
+        )),
+        TxnOutcome::Committed(_) => Ok(()),
+    }
+}
+
 fn local_format_one(
     store: &EngineStore,
     key: &DocKey,
@@ -2437,6 +2472,13 @@ pub(super) fn ydoc_open_state_on_store(
         }
         dohc_engine_sync::complete_deferred_ydoc_drain_cleanup(store, cleanup, &NoFaults)?;
         drained = Some(result);
+    }
+    if drain_deferred
+        && restore_generation.is_none()
+        && expected_key_matches
+        && synced_format_one(store, &key)?
+    {
+        rebuild_synced_format_one(store, doc_cache, &key, now_ms)?;
     }
     // A conflict the earlier check left to the drain is refused here even
     // when nothing drained.

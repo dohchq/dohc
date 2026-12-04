@@ -277,13 +277,11 @@ fn map_runtime_inner(error: &RuntimeError) -> WireError {
     if let RuntimeError::CaptureFileHeld { path } = error {
         return WireError::new(ErrorCode::Conflict, format!("capture-file-held: {path}"));
     }
-    if matches!(
-        error,
-        RuntimeError::Sync(SyncError::RetryableState {
-            reason: "settlement-materialization-pending"
-        })
-    ) {
-        return WireError::new(ErrorCode::Overloaded, "settlement-materialization-pending");
+    if let RuntimeError::Sync(SyncError::RetryableState {
+        reason: reason @ ("settlement-materialization-pending" | "ydoc-note-format-one-waiting"),
+    }) = error
+    {
+        return WireError::new(ErrorCode::Overloaded, *reason);
     }
     if reader_retryable(error) {
         return WireError::new(ErrorCode::Overloaded, "markdown-reader-retryable");
