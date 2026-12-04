@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { PendingSendRows, usePendingSaved, usePendingSends } from "./pendingSends";
+import { groupRows, PendingSendRows, usePendingSaved, usePendingSends } from "./pendingSends";
 import type {
   ActorPresentation,
   ChatChannelRecord,
@@ -249,6 +249,36 @@ export function ChatLane(props: {
     [workspaceId],
   );
 
+  const revisionOf = useCallback(
+    (id: string) =>
+      bridge()
+        .getChatThreadRevision({ workspaceId, threadId: id })
+        .then((read) => read.revision),
+    [workspaceId],
+  );
+
+  const readThread = useCallback(
+    async (id: string) => {
+      const [page, reacted, polled, ran] = await Promise.all([
+        bridge().listChatMessages({ workspaceId, threadId: id }),
+        bridge().listChatReactions({ workspaceId, threadId: id }),
+        bridge().listChatThreadDecisions({ workspaceId, threadId: id }),
+        // Without an agent's runs the chat still shows.
+        bridge()
+          .chatRunRecordsForThread({ workspaceId, threadId: id })
+          .catch(() => null),
+      ]);
+      return {
+        id,
+        messages: page.messages,
+        reacted,
+        decisions: polled.decisions,
+        runs: ran?.runs ?? {},
+      };
+    },
+    [workspaceId],
+  );
+
   const load = useCallback(
     async (force = false) => {
       const current = token.current;
@@ -297,13 +327,7 @@ export function ChatLane(props: {
         const postIds = posts.slice(0, CHAT_DISPATCH_POST_THREADS_MAX).map((post) => post.id);
         const laneRest = nextLaneIds.slice(1, CHAT_DISPATCH_POST_THREADS_MAX + 1);
         const [revisionList, nextDispatch] = await Promise.all([
-          Promise.all(
-            nextLaneIds.map((id) =>
-              bridge()
-                .getChatThreadRevision({ workspaceId, threadId: id })
-                .then((read) => read.revision),
-            ),
-          ),
+          Promise.all(nextLaneIds.map(revisionOf)),
           bridge()
             .chatDispatchStateForThread({
               workspaceId,
@@ -332,24 +356,6 @@ export function ChatLane(props: {
           return;
         }
         const ticket = reactions.ticket();
-        const readThread = async (id: string) => {
-          const [page, reacted, polled, ran] = await Promise.all([
-            bridge().listChatMessages({ workspaceId, threadId: id }),
-            bridge().listChatReactions({ workspaceId, threadId: id }),
-            bridge().listChatThreadDecisions({ workspaceId, threadId: id }),
-            // Without an agent's runs the chat still shows.
-            bridge()
-              .chatRunRecordsForThread({ workspaceId, threadId: id })
-              .catch(() => null),
-          ]);
-          return {
-            id,
-            messages: page.messages,
-            reacted,
-            decisions: polled.decisions,
-            runs: ran?.runs ?? {},
-          };
-        };
         const reads = await Promise.all([
           ...lane.map((each) => readThread(each.id)),
           ...posts.map((post) => readThread(post.id)),
@@ -423,7 +429,51 @@ export function ChatLane(props: {
         });
       }
     },
-    [agentDm, channelId, markRead, onError, reactions, workspaceId],
+    [agentDm, channelId, markRead, onError, reactions, readThread, revisionOf, workspaceId],
+  );
+
+  const rereadThread = useCallback(
+    async (id: string) => {
+      const painted = paintedRevision.current;
+      const at = painted?.laneIds.split("|").indexOf(id) ?? -1;
+      if (!painted || at < 0) return load(true);
+      const current = token.current;
+      const sequence = ++loadSequence.current;
+      const isCurrent = () => current === token.current && sequence === loadSequence.current;
+      try {
+        const ticket = reactions.ticket();
+        const revision = await revisionOf(id);
+        const read = await readThread(id);
+        reactions.ingest([{ threadId: id, ...read.reacted, ticket }]);
+        if (!isCurrent() || paintedRevision.current !== painted) return;
+        const next: PaintedLane = {
+          ...painted,
+          revisions: painted.revisions
+            .split("|")
+            .map((each, index) => (index === at ? String(revision) : each))
+            .join("|"),
+          read: painted.read.map((each) =>
+            each.threadId === id ? { threadId: id, messageCount: read.messages.length } : each,
+          ),
+          readState: "retry",
+        };
+        paintedRevision.current = next;
+        setMessages((shown) =>
+          [...shown.filter((each) => each.threadId !== id), ...read.messages].sort(
+            compareMessageOrder,
+          ),
+        );
+        setDecisions((shown) => [
+          ...shown.filter((each) => each.threadId !== id),
+          ...read.decisions,
+        ]);
+        setRuns((shown) => ({ ...shown, ...read.runs }));
+        markRead(next);
+      } catch {
+        if (isCurrent()) void load(true);
+      }
+    },
+    [load, markRead, reactions, readThread, revisionOf],
   );
 
   // A message that saved while a later step failed. Try again reloads the
@@ -655,8 +705,7 @@ export function ChatLane(props: {
       setMessages((existing) =>
         existing.some((each) => each.id === message.id) ? existing : [...existing, message],
       );
-    loadSequence.current += 1;
-    void load(true);
+    void rereadThread(saved.threadId);
   });
 
   // A reply goes under the message the thread hangs from. A reply to an
@@ -1400,7 +1449,7 @@ export function ChatLane(props: {
                 />
               ) : null}
               <PendingSendRows
-                show={(row) => row.conversation === conversation}
+                show={groupRows(conversation, channelId)}
                 testIdPrefix="chats-lane"
                 className="mx-5 mb-2"
               />

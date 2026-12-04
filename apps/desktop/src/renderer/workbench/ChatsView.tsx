@@ -46,7 +46,7 @@ import { ChatLane } from "./ChatLane";
 import { focusMessage, TARGET_FLASH_MS } from "./landOnMessage";
 import { usePersonalChatFeed } from "./usePersonalChatFeed";
 import { useReactions, type ReactionView } from "./reactionStore";
-import { PendingSendRows, usePendingSaved, usePendingSends } from "./pendingSends";
+import { groupRows, PendingSendRows, usePendingSaved, usePendingSends } from "./pendingSends";
 import {
   AgentPresenceHint,
   UnreadPill,
@@ -5478,7 +5478,7 @@ export function ChatsView(props: {
             ) : (
               <div className="mx-auto max-h-[60%] w-full max-w-[640px] shrink-0 overflow-y-auto px-2 pt-2">
                 <PendingSendRows
-                  show={(row) => row.conversation === `posts:${nav.channel.id}`}
+                  show={groupRows(`posts:${nav.channel.id}`, nav.channel.id)}
                   testIdPrefix="chats-new-thread"
                   className="mx-3 mb-2"
                 />

@@ -185,6 +185,30 @@ describe("ChatLane", () => {
     expect(screen.getByText("Remote reply")).toBeTruthy();
   });
 
+  it("reads only its thread again after a send, and its own activity reads nothing more", async () => {
+    render(lane());
+    await screen.findByText("Old message");
+    bridgeMock.getChatThreadRevision.mockResolvedValue({ revision: 2 });
+    bridgeMock.sendChatMessage.mockResolvedValueOnce({
+      message: message({ id: "reply", body: "Reply" }),
+    });
+    bridgeMock.listChatMessages.mockResolvedValue({
+      messages: [message({ body: "Old message" }), message({ id: "reply", body: "Reply" })],
+    });
+    const lists = bridgeMock.listChannelThreads.mock.calls.length;
+    const reads = bridgeMock.listChatMessages.mock.calls.length;
+    send("Reply");
+    await waitFor(() => expect(bridgeMock.listChatMessages).toHaveBeenCalledTimes(reads + 1));
+    expect(bridgeMock.listChatMessages).toHaveBeenLastCalledWith({
+      workspaceId: "workspace-a",
+      threadId: "thread-1",
+    });
+    expect(bridgeMock.listChannelThreads).toHaveBeenCalledTimes(lists);
+    await act(async () => activity({ workspaceId: "workspace-a" }));
+    expect(bridgeMock.listChatMessages).toHaveBeenCalledTimes(reads + 1);
+    expect(screen.getByText("Reply")).toBeTruthy();
+  });
+
   it("reads its conversation again when a message saved but could not show", async () => {
     render(lane());
     await screen.findByText("Old message");

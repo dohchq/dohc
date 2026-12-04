@@ -7,6 +7,7 @@ import { CHAT_SESSION_HELD } from "../../ipc/errorWords";
 import { deferred } from "../../testing/deferred";
 import { ShellErrorReporter, ShellNoticeClear } from "../shell/useShellError";
 import {
+  groupRows,
   PendingSendNotices,
   PendingSendRows,
   PendingSendsProvider,
@@ -194,6 +195,70 @@ describe("pending sends", () => {
     expect(bridgeMock.sendChatMessage).toHaveBeenLastCalledWith(
       expect.objectContaining({ messageId: row.id }),
     );
+  });
+
+  it("lets the next send in a chat go once Try again finds its message", async () => {
+    await mount();
+    bridgeMock.sendChatMessage
+      .mockRejectedValueOnce(new Error("Server said no."))
+      .mockImplementation(async (payload) => ({ message: message(payload.messageId) }));
+    const first = send("thread:a", "A1");
+    await waitFor(() => expect(store.rows()[0]?.state).toBe("failed"));
+    const look = deferred<unknown>();
+    bridgeMock.listChatMessages.mockReturnValueOnce(look.promise);
+    act(() => store.retry(first.id));
+    send("thread:a", "A2");
+    expect(sentBodies()).toEqual(["A1"]);
+    await act(async () => look.resolve({ messages: [message(first.id)] }));
+    await waitFor(() => expect(sentBodies()).toEqual(["A1", "A2"]));
+    await waitFor(() => expect(store.rows()).toEqual([]));
+  });
+
+  it("sends nothing for a message discarded while Try again looks for it", async () => {
+    await mount();
+    bridgeMock.sendChatMessage.mockRejectedValueOnce(new Error("Server said no."));
+    const row = send();
+    await waitFor(() => expect(rowState()).toBe("failed"));
+    const look = deferred<unknown>();
+    bridgeMock.listChatMessages.mockReturnValueOnce(look.promise);
+    act(() => store.retry(row.id));
+    act(() => store.discard(row.id));
+    await act(async () => look.resolve({ messages: [] }));
+    expect(bridgeMock.sendChatMessage).toHaveBeenCalledTimes(1);
+    expect(store.rows()).toEqual([]);
+  });
+
+  it("sends Try again under the account the message was written in", async () => {
+    await mount();
+    bridgeMock.sendChatMessage.mockRejectedValueOnce(new Error("Server said no."));
+    const row = send();
+    await waitFor(() => expect(rowState()).toBe("failed"));
+    const look = deferred<unknown>();
+    bridgeMock.listChatMessages.mockReturnValueOnce(look.promise);
+    act(() => store.retry(row.id));
+    await changing();
+    await ready(null);
+    bridgeMock.sendChatMessage.mockRejectedValueOnce(refusal(CHAT_SESSION_HELD));
+    await act(async () => look.resolve({ messages: [] }));
+    expect(bridgeMock.sendChatMessage).toHaveBeenLastCalledWith(
+      expect.objectContaining({ messageId: row.id, sessionKey: "user-1" }),
+    );
+    await waitFor(() =>
+      expect(store.rows()[0]).toMatchObject({ state: "failed", stamp: "user-1" }),
+    );
+    expect(screen.queryByTestId("t-pending-row")).toBeNull();
+  });
+
+  it("shows a Group's failed start in both of its views, and a sending one only in its own", async () => {
+    await mount();
+    bridgeMock.startChannelThread.mockRejectedValueOnce(new Error("Server said no."));
+    send("group:c", "Lane", { threadId: undefined, start: { channelId: "c", lane: "chat" } });
+    const start = store.rows()[0]!;
+    const inPosts = groupRows("posts:c", "c");
+    expect(inPosts(start)).toBe(false);
+    await waitFor(() => expect(store.rows()[0]?.state).toBe("failed"));
+    expect(inPosts(store.rows()[0]!)).toBe(true);
+    expect(groupRows("posts:d", "d")(store.rows()[0]!)).toBe(false);
   });
 
   it.each([

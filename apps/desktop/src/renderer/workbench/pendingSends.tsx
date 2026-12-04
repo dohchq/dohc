@@ -45,6 +45,7 @@ export interface PendingSend extends PendingSendInput {
   state: "queued" | "sending" | "held" | "failed" | "lost";
   reason?: string;
   maySent?: boolean;
+  lookFirst?: boolean;
 }
 
 export interface PendingSaved {
@@ -68,10 +69,12 @@ const session = {
 };
 let stopSession: (() => void) | null = null;
 let paused = false;
+let openWorkspace: string | null = null;
+let version = 0;
 const stores = new Map<string, ReturnType<typeof createStore>>();
 const guardListeners = new Set<() => void>();
 const changed = () => {
-  for (const store of stores.values()) store.touch();
+  version += 1;
   for (const listener of guardListeners) listener();
 };
 
@@ -138,22 +141,16 @@ export function resetPendingSendsForTests(): void {
   stopSession = null;
   Object.assign(session, { known: false, key: null, changing: false, epoch: 0, readFailed: false });
   paused = false;
+  openWorkspace = null;
   stores.clear();
   guardListeners.clear();
 }
 
 function createStore(workspaceId: string) {
   let rows: PendingSend[] = [];
-  let open = false;
-  let version = 0;
-  const listeners = new Set<() => void>();
   const savedListeners = new Set<(saved: PendingSaved) => void>();
-  const touch = () => {
-    version += 1;
-    for (const listener of listeners) listener();
-  };
   const dropIfDone = () => {
-    if (!open && rows.length === 0) stores.delete(workspaceId);
+    if (openWorkspace !== workspaceId && rows.length === 0) stores.delete(workspaceId);
   };
   const update = (id: string, patch: Partial<PendingSend>) => {
     rows = rows.map((row) => (row.id === id ? { ...row, ...patch } : row));
@@ -239,7 +236,10 @@ function createStore(workspaceId: string) {
     update(row.id, { state: "sending" });
     const at = session.epoch;
     try {
-      saved(row, await issue(row));
+      const found = row.lookFirst ? await lookUp(row).catch(() => undefined) : null;
+      if (found === undefined) update(row.id, { state: "failed", maySent: true });
+      else if (found) saved(row, { message: found });
+      else if (rows.some((each) => each.id === row.id)) saved(row, await issue(row));
     } catch (error) {
       if (refusalCode(error) !== CHAT_SESSION_HELD) await failed(row, error);
       else if (at !== session.epoch && issuing()) update(row.id, release(row));
@@ -249,7 +249,7 @@ function createStore(workspaceId: string) {
   };
 
   const pump = () => {
-    if (!open || !issuing()) return;
+    if (openWorkspace !== workspaceId || !issuing()) return;
     const busy = new Set(
       rows.filter((row) => row.state === "sending").map((row) => row.conversation),
     );
@@ -287,42 +287,24 @@ function createStore(workspaceId: string) {
       if (!row) return;
       if (row.stamp === undefined) return readSession();
       if (row.state !== "failed") return;
-      update(id, { state: "sending" });
-      void lookUp(row).then(
-        (found) => {
-          if (found) return saved(row, { message: found });
-          rows = [
-            ...rows.filter((each) => each.id !== id),
-            {
-              ...row,
-              stamp: session.key,
-              state: session.changing ? "held" : "queued",
-              reason: undefined,
-              maySent: false,
-            },
-          ];
-          changed();
-          pump();
+      rows = [
+        ...rows.filter((each) => each.id !== id),
+        {
+          ...row,
+          lookFirst: true,
+          state: session.changing ? "held" : "queued",
+          reason: undefined,
+          maySent: false,
         },
-        (error: unknown) =>
-          update(id, {
-            state: "failed",
-            reason: ipcErrorMessage(error, "dohc could not check whether this message was sent."),
-            maySent: true,
-          }),
-      );
+      ];
+      changed();
+      pump();
     },
     discard: remove,
     onSaved(listener: (saved: PendingSaved) => void) {
       savedListeners.add(listener);
       return () => void savedListeners.delete(listener);
     },
-    subscribe(listener: () => void) {
-      listeners.add(listener);
-      return () => listeners.delete(listener);
-    },
-    version: () => version,
-    touch,
     settle() {
       for (const row of rows) {
         if (row.stamp === undefined && row.state === "held")
@@ -340,13 +322,10 @@ function createStore(workspaceId: string) {
       for (const row of rows)
         if (row.stamp === undefined && row.state === "held") update(row.id, { state: "lost" });
     },
-    setOpen(next: boolean) {
-      open = next;
+    reopen() {
       dropIfDone();
-      touch();
       pump();
     },
-    isOpen: () => open,
     pump,
   };
 }
@@ -367,7 +346,9 @@ export function PendingSendsProvider(props: { workspaceId: string | null; childr
   useLayoutEffect(() => {
     startSession();
     if (workspaceId !== null) storeFor(workspaceId);
-    for (const [id, each] of stores) each.setOpen(id === workspaceId);
+    openWorkspace = workspaceId;
+    for (const each of [...stores.values()]) each.reopen();
+    changed();
   }, [workspaceId]);
   return (
     <PendingSendsContext.Provider value={store}>{props.children}</PendingSendsContext.Provider>
@@ -377,7 +358,7 @@ export function PendingSendsProvider(props: { workspaceId: string | null; childr
 export function usePendingSends(): PendingSendStore {
   const store = useContext(PendingSendsContext);
   if (!store) throw new Error("usePendingSends needs a PendingSendsProvider.");
-  useSyncExternalStore(store.subscribe, store.version);
+  useSyncExternalStore(subscribeToPendingSends, () => version);
   return store;
 }
 
@@ -402,7 +383,9 @@ export function pendingSendsAtRisk() {
             : row.state === "failed"
               ? (row.reason ?? chatWords.notSent)
               : chatWords.notSent,
-        settling: row.state === "sending" || (row.state === "queued" && store.isOpen() && !paused),
+        settling:
+          row.state === "sending" ||
+          (row.state === "queued" && openWorkspace === store.workspaceId && !paused),
         text: row.body,
         copyLabel: chatWords.copyMessage,
         discard: () => store.discard(row.id),
@@ -435,6 +418,10 @@ export function pausePendingSends(next: boolean): void {
   for (const store of stores.values()) store.pump();
   changed();
 }
+
+export const groupRows = (conversation: string, channelId: string) => (row: PendingSend) =>
+  row.conversation === conversation ||
+  (row.state === "failed" && row.start?.channelId === channelId);
 
 const failedWords = (row: PendingSend) =>
   row.maySent ? `${chatWords.notSent} ${chatWords.maySend}` : (row.reason ?? chatWords.notSent);
