@@ -1222,47 +1222,45 @@ fn draft_edit(
 fn a_format_two_owner_draft_refuses_an_edit_under_body_and_takes_a_typed_letter() {
     use crate::owner_outbox::draft::append_draft_cached;
     use yrs::{Text, Transact, XmlFragment};
-    {
-        let note = crate::ydoc::format_two_note_for_test("A note.\n");
-        let markdown = note.project(crate::ContentKind::Richdoc).unwrap().content;
-        let (_dir, mut store, observed, checkpoint) =
-            fixture_with_source(&note.encode_full_state(), &markdown, "owner.md");
-        let enrollment = input(&store, &observed, checkpoint.clone());
-        let enrolled = enroll(&mut store, &enrollment, &observed.limits).unwrap();
-        let mut cache = crate::WriterDocCache::new();
-        let under_body = edited_elsewhere(&checkpoint, |doc| {
-            let body = doc.get_or_insert_xml_fragment(crate::ROOT_BODY);
-            body.insert(&mut doc.transact_mut(), 0, yrs::XmlTextPrelim::new("Typed"));
-        });
-        let entries = store.table_row_count("owner_ydoc_outbox_entries").unwrap();
-        let refused = append_draft_cached(
-            &mut store,
-            &mut cache,
-            "workspace",
-            draft_edit(&observed, enrolled.revision, "under-body", under_body),
-            &NoFaults,
-        );
-        assert!(
-            matches!(refused, Err(OwnerOutboxError::InvalidInput(_))),
-            "{refused:?}"
-        );
-        assert_eq!(
-            store.table_row_count("owner_ydoc_outbox_entries").unwrap(),
-            entries
-        );
-        let typed = edited_elsewhere(&checkpoint, |doc| {
-            let sequence = doc.get_or_insert_text(crate::ydoc::ROOT_SEQUENCE);
-            sequence.insert(&mut doc.transact_mut(), 1, "z");
-        });
-        append_draft_cached(
-            &mut store,
-            &mut cache,
-            "workspace",
-            draft_edit(&observed, enrolled.revision, "typed", typed),
-            &NoFaults,
-        )
-        .expect("a typed letter appends");
-    };
+    let note = crate::ydoc::format_two_note_for_test("A note.\n");
+    let markdown = note.project(crate::ContentKind::Richdoc).unwrap().content;
+    let (_dir, mut store, observed, checkpoint) =
+        fixture_with_source(&note.encode_full_state(), &markdown, "owner.md");
+    let enrollment = input(&store, &observed, checkpoint.clone());
+    let enrolled = enroll(&mut store, &enrollment, &observed.limits).unwrap();
+    let mut cache = crate::WriterDocCache::new();
+    let under_body = edited_elsewhere(&checkpoint, |doc| {
+        let body = doc.get_or_insert_xml_fragment(crate::ROOT_BODY);
+        body.insert(&mut doc.transact_mut(), 0, yrs::XmlTextPrelim::new("Typed"));
+    });
+    let entries = store.table_row_count("owner_ydoc_outbox_entries").unwrap();
+    let refused = append_draft_cached(
+        &mut store,
+        &mut cache,
+        "workspace",
+        draft_edit(&observed, enrolled.revision, "under-body", under_body),
+        &NoFaults,
+    );
+    assert!(
+        matches!(refused, Err(OwnerOutboxError::InvalidInput(_))),
+        "{refused:?}"
+    );
+    assert_eq!(
+        store.table_row_count("owner_ydoc_outbox_entries").unwrap(),
+        entries
+    );
+    let typed = edited_elsewhere(&checkpoint, |doc| {
+        let sequence = doc.get_or_insert_text(crate::ydoc::ROOT_SEQUENCE);
+        sequence.insert(&mut doc.transact_mut(), 1, "z");
+    });
+    append_draft_cached(
+        &mut store,
+        &mut cache,
+        "workspace",
+        draft_edit(&observed, enrolled.revision, "typed", typed),
+        &NoFaults,
+    )
+    .expect("a typed letter appends");
 }
 
 #[test]

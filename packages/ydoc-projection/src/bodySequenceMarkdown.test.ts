@@ -14,10 +14,7 @@ import {
   markdownToYDoc,
   yDocToMarkdown,
 } from "./import-export.js";
-import {
-  admitBodySequenceNotes,
-  createLiveMarkdownRegistrationValidator,
-} from "./liveDocumentValidation.js";
+import { createLiveMarkdownRegistrationValidator } from "./liveDocumentValidation.js";
 import {
   fitsNewNote,
   LIVE_NOTE_CAPACITY,
@@ -45,8 +42,6 @@ import {
 
 const schema = getDohcProseMirrorSchema();
 const register = createLiveMarkdownRegistrationValidator(WORKER_LIVE_VALIDATION_POLICY);
-beforeAll(() => admitBodySequenceNotes(true));
-afterAll(() => admitBodySequenceNotes(false));
 
 const made: Y.Doc[] = [];
 afterEach(() => {

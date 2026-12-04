@@ -2,7 +2,6 @@ import { createHash } from "node:crypto";
 import { describe, expect, it, vi } from "vitest";
 import * as ydocProjection from "@dohc/ydoc-projection";
 import {
-  admitBodySequenceNotes,
   createLiveMarkdownRegistrationValidator,
   WORKER_LIVE_VALIDATION_POLICY,
 } from "@dohc/ydoc-projection/live-journal-validation";
@@ -2393,7 +2392,6 @@ describe("seeding an absent lineage", () => {
     const note = await seededUnder(content, 2);
     expect(note.getMap("meta").get("schemaVersion")).toBe(1);
     const checkpoint = Y.encodeStateAsUpdate(note);
-    admitBodySequenceNotes(true);
     try {
       const result = createLiveMarkdownRegistrationValidator(WORKER_LIVE_VALIDATION_POLICY)({
         document: {
@@ -2407,7 +2405,6 @@ describe("seeding an absent lineage", () => {
       });
       expect(result.kind).toBe("accepted");
     } finally {
-      admitBodySequenceNotes(false);
     }
   });
 

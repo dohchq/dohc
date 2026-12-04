@@ -474,8 +474,8 @@ it("refuses a format-2 page while the relay's switch is off, for the phone and t
   const f = await phone();
   f.ready();
   f.raw.prepare("UPDATE sync_relay_live_documents SET baseline_bytes = ?").run(seededNote());
-  expect(await f.open(binding.currentPath)).toEqual(refused("note-format-off"));
-  expect(await f.browserOpen(binding.currentPath)).toEqual(refused("note-format-off"));
+  expect(await f.open(binding.currentPath)).toEqual(refused("note-format-old"));
+  expect(await f.browserOpen(binding.currentPath)).toEqual(refused("note-format-old"));
   expect(f.mint).not.toHaveBeenCalled();
 });
 

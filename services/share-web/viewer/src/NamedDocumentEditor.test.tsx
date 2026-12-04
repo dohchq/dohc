@@ -542,7 +542,7 @@ it.each([
     const off: NamedLiveBrowserState = {
       ...live.state(),
       status: "disconnected",
-      reason: "note-format-off",
+      reason: "note-format-old",
     };
     await act(async () =>
       root.render(
@@ -555,7 +555,7 @@ it.each([
       ),
     );
     expect(container.querySelector('[role="status"]')?.textContent).toBe(
-      `Live editing is off because the server turned off the newer note format this file uses. Ask the server's operator to turn it back on.${suffix}`,
+      `Live editing is off because this file uses an old note format. It is rebuilt the next time its owner opens it in dohc.${suffix}`,
     );
     expect(container.querySelector("button")).toBeNull();
   },

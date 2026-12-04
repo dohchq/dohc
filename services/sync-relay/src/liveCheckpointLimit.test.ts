@@ -1,10 +1,7 @@
 import { expect, it, vi } from "vitest";
 import * as Y from "yjs";
 import { markdownToYDoc, yDocToMarkdown } from "@dohc/ydoc-projection";
-import {
-  admitBodySequenceNotes,
-  WORKER_LIVE_VALIDATION_POLICY,
-} from "@dohc/ydoc-projection/live-journal-validation";
+import { WORKER_LIVE_VALIDATION_POLICY } from "@dohc/ydoc-projection/live-journal-validation";
 import {
   cleanupLiveDeliveryFixtures,
   hash,
@@ -31,8 +28,6 @@ const notes = full
 it.runIf(run === "reduced" || full).each(notes)(
   "accepts 400 live edits near the index limit in format $format",
   async ({ format, paragraphs, maxIndexOperations }) => {
-    vi.stubEnv(BODY_SEQUENCE_SETTING, "1");
-    admitBodySequenceNotes(true);
     const policy = {
       ...WORKER_LIVE_VALIDATION_POLICY,
       maxIndexOperations,
@@ -112,7 +107,6 @@ it.runIf(run === "reduced" || full).each(notes)(
       doc.destroy();
       close();
       cleanupLiveDeliveryFixtures();
-      admitBodySequenceNotes(false);
       vi.unstubAllEnvs();
     }
   },

@@ -829,10 +829,10 @@ it("stops desktop admission retries when access ends", async () => {
 });
 
 const formatOffReason =
-  "The server turned off the newer note format this page uses. Ask the server's operator to turn it back on.";
+  "This page uses an old note format. It is rebuilt the next time its owner opens it in dohc.";
 
 it.each([
-  ["the open", () => Response.json({ ok: false, code: "note-format-off" }, { status: 409 })],
+  ["the open", () => Response.json({ ok: false, code: "note-format-old" }, { status: 409 })],
   ["the socket", undefined],
 ] as const)(
   "ends the open on a note whose format the server turned off when %s refuses it, without waiting for the host",
@@ -842,7 +842,7 @@ it.each([
     else {
       f.session.reconnect = async () => {};
       const state = f.session.state;
-      f.session.state = () => ({ ...state(), reason: "note-format-off" });
+      f.session.state = () => ({ ...state(), reason: "note-format-old" });
     }
     const opened = f.capture.openYDocSession({
       path: "docs/a.md",
@@ -884,7 +884,7 @@ it("stops reconnecting once the server refuses a note whose format it turned off
   };
   await options.authorize!(selected, new AbortController().signal);
   f.request.mockResolvedValue(
-    Response.json({ ok: false, code: "note-format-off" }, { status: 409 }),
+    Response.json({ ok: false, code: "note-format-old" }, { status: 409 }),
   );
   vi.useFakeTimers();
   const openSocket = vi.fn();
@@ -892,7 +892,7 @@ it("stops reconnecting once the server refuses a note whose format it turned off
   cleanup.push(async () => manager.close());
   const session = manager.select(selected);
   await session.reconnect();
-  expect(session.state()).toMatchObject({ status: "disconnected", reason: "note-format-off" });
+  expect(session.state()).toMatchObject({ status: "disconnected", reason: "note-format-old" });
   await vi.advanceTimersByTimeAsync(20_000);
   expect(f.request).toHaveBeenCalledTimes(2);
   expect(openSocket).not.toHaveBeenCalled();

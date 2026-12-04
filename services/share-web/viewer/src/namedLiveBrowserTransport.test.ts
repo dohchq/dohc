@@ -1929,9 +1929,9 @@ it("stops on a socket the server closed because it turned off the note's format,
   socket.open();
   await connecting;
   const event = new Event("close");
-  Object.assign(event, { code: 1013, reason: "note_format_off" });
+  Object.assign(event, { code: 1013, reason: "note_format_old" });
   socket.dispatchEvent(event);
-  expect(f.value.state()).toMatchObject({ status: "disconnected", reason: "note-format-off" });
+  expect(f.value.state()).toMatchObject({ status: "disconnected", reason: "note-format-old" });
   expect(socket.listenerCount).toBe(0);
   expect(vi.getTimerCount()).toBe(0);
 });

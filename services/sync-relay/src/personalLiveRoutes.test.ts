@@ -1009,8 +1009,8 @@ it("closes an agent's socket on a format-2 note while the relay's switch is off,
   const f = await fixture(),
     helper = f.agent("helper");
   const { token } = await f.mint(helper);
-  vi.spyOn(f.storage, "liveNoteFormatOff").mockReturnValue(true);
+  vi.spyOn(f.storage, "liveNoteFormatOld").mockReturnValue(true);
   const socket = f.connect(token, helper);
-  expect(await socket.closed).toEqual([TRY_AGAIN_LATER, "note_format_off"]);
+  expect(await socket.closed).toEqual([TRY_AGAIN_LATER, "note_format_old"]);
   expect(f.native.client.openLiveAppliedSync).not.toHaveBeenCalled();
 });

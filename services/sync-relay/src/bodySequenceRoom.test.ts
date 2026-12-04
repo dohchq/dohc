@@ -3,10 +3,7 @@ import { afterAll, afterEach, beforeAll, expect, it, vi } from "vitest";
 import * as Y from "yjs";
 import { parseHostEpoch } from "@dohc/live-session-contract/host-control";
 import type { LiveAuthorSnapshot } from "@dohc/live-session-contract/live-authorship";
-import {
-  admitBodySequenceNotes,
-  createLiveMarkdownJournalValidator,
-} from "@dohc/ydoc-projection/live-journal-validation";
+import { createLiveMarkdownJournalValidator } from "@dohc/ydoc-projection/live-journal-validation";
 import {
   changeMadeBy,
   openPerson,
@@ -30,8 +27,6 @@ import type { LiveRoomAuthority } from "./storage/types.js";
 type Fixture = ReturnType<typeof registered>;
 const open: Fixture[] = [];
 const rooms: { close(): Promise<void> }[] = [];
-beforeAll(() => admitBodySequenceNotes(true));
-afterAll(() => admitBodySequenceNotes(false));
 afterEach(async () => {
   await Promise.all(rooms.splice(0).map((room) => room.close()));
   for (const fixture of open.splice(0)) fixture.close();
@@ -260,7 +255,6 @@ it("with the setting turned off, a room refuses each change to a format-2 note a
     changeMadeBy(baseline, 77, ({ sequence }) => sequence.insert(2, "x"))!,
     changeMadeBy(baseline, 78, ({ doc }) => doc.getMap("frontmatter").set("status", "done"))!,
   ];
-  admitBodySequenceNotes(false);
   try {
     for (const change of changes)
       expect(await submitted(session, change)).toEqual({
@@ -268,7 +262,6 @@ it("with the setting turned off, a room refuses each change to a format-2 note a
         reason: "invalid-update",
       });
   } finally {
-    admitBodySequenceNotes(true);
   }
   expect(paused(f)).toBe(false);
   for (const change of changes)
@@ -285,12 +278,10 @@ it("after the setting goes off, a room cannot save the changes it had taken to a
   await session.openSync(Y.encodeStateVector(new Y.Doc()), signal);
   const typed = changeMadeBy(baseline, 77, ({ sequence }) => sequence.insert(2, "kept"))!;
   expect(await submitted(session, typed)).toMatchObject({ result: "success" });
-  admitBodySequenceNotes(false);
   try {
     session.close();
     await vi.waitFor(() => expect(paused(f)).toBe(true));
   } finally {
-    admitBodySequenceNotes(true);
   }
   const storage = f.storage as StorageContext;
   const [pause] = liveRoomPauses(storage, "workspace");

@@ -12,7 +12,7 @@ import {
 } from "@tiptap/pm/state";
 import { recordsOfContainer } from "./bodySequenceGrammar.js";
 import { isBodySequenceChange } from "./bodySequenceEditor.js";
-import { admitBodySequenceNotes, liveEditRefusal } from "./liveDocumentValidation.js";
+import { liveEditRefusal } from "./liveDocumentValidation.js";
 import { LIVE_UPDATE_MAX_BYTES } from "./liveValidationPolicy.js";
 import {
   boundary,
@@ -324,8 +324,6 @@ export function playTogether(
   acts: readonly [string, Act][],
 ): void {
   describe.each([3, 4])(`%i people who make ${what} at once, with undo and redo`, (size) => {
-    beforeAll(() => admitBodySequenceNotes(true));
-    afterAll(() => admitBodySequenceNotes(false));
     it.each(["merged", "after a reconnect"] as const)(
       "read the same note and keep every record, and each write breaks no container rule, with changes delivered %s",
       (arrive) => {

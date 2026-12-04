@@ -19,7 +19,6 @@ import type { LiveAuthorContext } from "@dohc/live-session-contract";
 import { markdownToYDoc, yDocToMarkdown } from "@dohc/ydoc-projection";
 import { bodySequenceReading } from "@dohc/ydoc-projection/body-sequence-yjs";
 import {
-  admitBodySequenceNotes,
   createLiveMarkdownJournalValidator,
   liveEditRefusal,
   WORKER_LIVE_VALIDATION_POLICY,
@@ -1605,8 +1604,6 @@ describe("a format-2 note in the browser provider", () => {
   });
 
   it("sends a replacement after its line's new boundary, and a refused replacement keeps the text", async () => {
-    admitBodySequenceNotes(true);
-    cleanup.push(() => admitBodySequenceNotes(false));
     const doc = note("Second line.");
     doc.transact(() => sequenceOf(doc).insert(0, "First "));
     const checkpoint = Y.encodeStateAsUpdate(doc);

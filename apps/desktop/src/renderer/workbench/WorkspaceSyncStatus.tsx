@@ -99,7 +99,7 @@ function liveDeliveryLabel(
   if (
     reason === "session-host-refused" ||
     reason === "session-host-diverged" ||
-    reason === "note-format-off" ||
+    reason === "note-format-old" ||
     reason === "live-edit-unadmitted"
   )
     return "Live editing stopped";

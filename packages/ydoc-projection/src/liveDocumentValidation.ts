@@ -101,20 +101,6 @@ const ENGINE_META_KEYS = new Set(["dohcLineageEpoch", "dohcMarkdownSourceReader"
 const LINEAGE_EPOCH_META_KEY = "dohcLineageEpoch";
 const SHA256_HEX = /^[0-9a-f]{64}$/;
 
-let bodySequenceNotesAdmitted = false;
-
-/**
- * The relay's one setting for notes whose body is one sequence. While it is off, which is how
- * every process starts, each check in this module refuses such a note and every change to one.
- */
-export function admitBodySequenceNotes(admitted: boolean): void {
-  bodySequenceNotesAdmitted = admitted;
-}
-
-export function bodySequenceNotesRefused(): boolean {
-  return !bodySequenceNotesAdmitted;
-}
-
 export function baselineHoldsBodySequence(baseline: Uint8Array): boolean {
   const doc = new Y.Doc();
   try {
@@ -155,8 +141,7 @@ const ROOM_METADATA = bodySequenceMetadata(false);
 function bodySequenceCut(
   policy: OrderedLiveUpdateCutPolicy,
   engineReader: boolean,
-): BodySequenceCut | undefined {
-  if (!bodySequenceNotesAdmitted) return undefined;
+): BodySequenceCut {
   const rules = { policy, metadata: bodySequenceMetadata(engineReader) };
   const stateRules = { policy, metadata: bodySequenceMetadata(engineReader, true) };
   return {
@@ -1026,7 +1011,6 @@ export function liveEditRefusal(
 ): LiveEditRefusal | undefined {
   const invalid: LiveEditRefusal = { reason: "invalid-update" };
   if (!holdsBodySequence(copy)) return editFitsFormat1(copy, update) ? undefined : invalid;
-  if (!bodySequenceNotesAdmitted) return invalid;
   return bodySequenceEditRefusal(copy, update, policy, work);
 }
 
@@ -1534,7 +1518,7 @@ function validatePublicState(
 ): string {
   // Projection and reimport are the costliest steps, so a note too dense for them is refused first.
   if (!withinLiveNoteCapacity(scratch, policy)) refuse("capacity-refused");
-  const bodySequence = bodySequenceNotesAdmitted && holdsBodySequence(scratch);
+  const bodySequence = holdsBodySequence(scratch);
   const roots = bodySequence ? BODY_SEQUENCE_NOTE_ROOTS : PUBLIC_ROOTS;
   if (
     [...PUBLIC_ROOTS].some((key) => !scratch.share.has(key)) ||

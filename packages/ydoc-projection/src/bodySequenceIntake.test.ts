@@ -40,7 +40,6 @@ import {
   yDocToMarkdown,
 } from "./import-export.js";
 import {
-  admitBodySequenceNotes,
   createLiveMarkdownHistoryValidator,
   createLiveMarkdownJournalValidator,
   createLiveMarkdownRegistrationValidator,
@@ -74,9 +73,7 @@ if (!Number.isSafeInteger(SEEDS) || SEEDS < 1)
   );
 
 const honest = { histories: 0, changes: 0 };
-beforeAll(() => admitBodySequenceNotes(true));
 afterAll(() => {
-  admitBodySequenceNotes(false);
   console.log(`people's changes: ${JSON.stringify(honest)}`);
 });
 
@@ -2296,7 +2293,6 @@ describe.each([
   "the format marker of a format-1 note, with the relay's setting %s",
   (_name, admitted) => {
     beforeAll(() => admitBodySequenceNotes(admitted));
-    afterAll(() => admitBodySequenceNotes(true));
     const fits = (note: Uint8Array, change: Uint8Array) => {
       const copy = new Y.Doc({ gc: false });
       Y.applyUpdate(copy, note);
@@ -2383,7 +2379,6 @@ describe("the relay's setting", () => {
       journal: ["accepted", "accepted", "accepted"],
     };
     expect(answers()).toEqual(on);
-    admitBodySequenceNotes(false);
     try {
       expect(answers()).toEqual({
         registration: REFUSED_AT_REGISTRATION,
@@ -2391,7 +2386,6 @@ describe("the relay's setting", () => {
         journal: Array.from({ length: 3 }, () => "refused: invalid-schema (admitted-cut)"),
       });
     } finally {
-      admitBodySequenceNotes(true);
     }
     expect(answers()).toEqual(on);
   });

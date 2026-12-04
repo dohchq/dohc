@@ -1918,7 +1918,7 @@
   "services/sync-relay/src/namedShareHistory.test.ts": 2.551,
   "services/sync-relay/src/namedShareLogScan.test.ts": 1.841,
   "services/sync-relay/src/namedShareTransportRoutes.test.ts": 2.745,
-  "services/sync-relay/src/noteFormatOff.test.ts": 4.221,
+  "services/sync-relay/src/noteFormatOld.test.ts": 4.221,
   "services/sync-relay/src/noticeMarks.test.ts": 1.904,
   "services/sync-relay/src/notices.test.ts": 5.746,
   "services/sync-relay/src/noticeWaits.test.ts": 3.015,

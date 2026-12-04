@@ -21,7 +21,7 @@ import { Client, Pool } from "pg";
 import { beforeAll, expect, it, vi } from "vitest";
 import * as Y from "yjs";
 import { markdownToYDoc, yDocToMarkdown } from "@dohc/ydoc-projection";
-import { admitBodySequenceNotes } from "@dohc/ydoc-projection/live-journal-validation";
+
 import { BODY_SEQUENCE_SETTING } from "../../sync-relay/src/bodySequenceSetting.js";
 import { createLiveValidationExecutor } from "../../sync-relay/src/liveValidation.js";
 import { createLiveRooms } from "../../sync-relay/src/liveRoom.js";
@@ -87,11 +87,9 @@ const hash = (bytes: Uint8Array) => createHash("sha256").update(bytes).digest("h
 beforeAll(() => {
   const previous = process.env[BODY_SEQUENCE_SETTING];
   process.env[BODY_SEQUENCE_SETTING] = "1";
-  admitBodySequenceNotes(true);
   return () => {
     if (previous === undefined) delete process.env[BODY_SEQUENCE_SETTING];
     else process.env[BODY_SEQUENCE_SETTING] = previous;
-    admitBodySequenceNotes(false);
   };
 });
 

@@ -10,7 +10,6 @@ import * as ordered from "./orderedLiveUpdateCut.js";
 import { type OrderedLiveUpdateCutPolicy } from "./orderedLiveUpdateCut.js";
 import { holdsBodySequence } from "./bodySequenceStore.js";
 import {
-  admitBodySequenceNotes,
   createLiveMarkdownJournalValidator,
   createLiveMarkdownRegistrationValidator,
   liveEditFitsCopy,
@@ -1169,7 +1168,6 @@ describe("notes the save threw on or refused by mistake (#4475, #4601)", () => {
     "registers inline code under a link or bold as written, and keeps format 1 when format 2 is asked for: %j",
     (markdown) => {
       expect(accepted(encode(markdown)).projectedMarkdown).toBe(markdown);
-      admitBodySequenceNotes(true);
       try {
         const doc = markdownToYDoc(markdown, { bodySequence: true });
         try {
@@ -1179,7 +1177,6 @@ describe("notes the save threw on or refused by mistake (#4475, #4601)", () => {
           doc.destroy();
         }
       } finally {
-        admitBodySequenceNotes(false);
       }
     },
   );

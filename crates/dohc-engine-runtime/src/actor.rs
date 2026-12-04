@@ -1708,10 +1708,6 @@ mod reader_tests;
 mod page_check_tests;
 
 #[cfg(test)]
-#[path = "actor/kept_format_two_tests.rs"]
-mod kept_format_two_tests;
-
-#[cfg(test)]
 #[path = "actor/owner_retirement_tests.rs"]
 mod owner_retirement_tests;
 

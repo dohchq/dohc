@@ -1,4 +1,3 @@
-import { admitBodySequenceNotes } from "@dohc/ydoc-projection/live-journal-validation";
 import { seededNote } from "../../../packages/ydoc-projection/src/bodySequenceChecksTestSupport.js";
 import { DiscussionActivityHub } from "./discussionActivity";
 import { ClientClosedRequest } from "@dohc/service-http";
@@ -1836,20 +1835,18 @@ it("lists a format-2 note unavailable while the relay's switch is off, with no R
     path: binding.currentPath,
     objectId: binding.objectId,
     status: "unavailable",
-    reason: "note-format-off",
+    reason: "note-format-old",
     ...noted(["stop"], "live"),
   });
   f.host.ready.mockReturnValue(false);
-  expect((await state()).reason).toBe("note-format-off");
+  expect((await state()).reason).toBe("note-format-old");
   f.raw.exec("UPDATE sync_relay_service_activations SET completion_json=NULL");
-  expect((await state()).reason).toBe("note-format-off");
+  expect((await state()).reason).toBe("note-format-old");
   f.raw.exec("UPDATE sync_relay_service_activations SET completion_json='{}'");
   f.host.ready.mockReturnValue(true);
-  admitBodySequenceNotes(true);
   try {
     expect((await state()).status).toBe("ready");
   } finally {
-    admitBodySequenceNotes(false);
   }
 });
 

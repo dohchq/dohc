@@ -644,8 +644,8 @@ it("refuses an agent's open of a format-2 document while the relay's switch is o
   f.raw.prepare("UPDATE sync_relay_live_documents SET baseline_bytes = ?").run(seededNote());
   expect(await body(await a.open(), 409)).toEqual({
     ok: false,
-    code: "note-format-off",
+    code: "note-format-old",
     error:
-      "This server turned off the newer note format this document uses. Ask the server's operator to turn it back on.",
+      "This document uses an old note format. It is rebuilt the next time its owner opens it in dohc.",
   });
 });

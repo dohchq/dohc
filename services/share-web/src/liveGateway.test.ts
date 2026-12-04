@@ -1271,8 +1271,8 @@ it.each(relayAdapters)(
     state.open.mockImplementation(adapter(state.hostUrl));
     const client = state.browser({ cookie: accountCookie });
     expect(await client.status).toBe(101);
-    state.hosts[0]!.close(1013, "note_format_off");
-    expect(await client.closed).toEqual([1013, "note_format_off"]);
+    state.hosts[0]!.close(1013, "note_format_old");
+    expect(await client.closed).toEqual([1013, "note_format_old"]);
   },
 );
 
@@ -1285,7 +1285,7 @@ it.each(relayAdapters)(
     expect(await client.status).toBe(101);
     const relay = state.hostTransports[0]!;
     relay.pause();
-    state.hosts[0]!.close(1013, "note_format_off");
+    state.hosts[0]!.close(1013, "note_format_old");
     await vi.waitFor(() => expect(relay.readableLength).toBeGreaterThan(0));
     client.socket.send(
       encodeLiveFrame(
@@ -1304,7 +1304,7 @@ it.each(relayAdapters)(
     client.socket.ping(Buffer.from("after hello"));
     await Promise.race([once(client.socket, "pong"), client.closed]);
     relay.resume();
-    expect(await client.closed).toEqual([1013, "note_format_off"]);
+    expect(await client.closed).toEqual([1013, "note_format_old"]);
   },
 );
 

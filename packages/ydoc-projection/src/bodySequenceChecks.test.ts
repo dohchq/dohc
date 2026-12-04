@@ -18,7 +18,6 @@ import {
 } from "./bodySequenceChecksTestSupport.js";
 import { getDohcProseMirrorSchema, markdownToYDoc, yDocToMarkdown } from "./import-export.js";
 import {
-  admitBodySequenceNotes,
   createLiveMarkdownHistoryValidator,
   createLiveMarkdownJournalValidator,
   createLiveMarkdownRegistrationValidator,
@@ -506,9 +505,6 @@ function boldAgainstDelete(yjsCleanup: boolean) {
 }
 
 describe("formatting that Yjs deletes on its own when changes meet, on a relay that admits format-2 notes", () => {
-  beforeAll(() => admitBodySequenceNotes(true));
-  afterAll(() => admitBodySequenceNotes(false));
-
   it.each(EDITS)(
     "%s, by pages that let Yjs clean: a document that never declares the sequence deletes none of it, and every page that sends ends as the stored note",
     (edits) => {

@@ -110,8 +110,6 @@ import { operatorSecretPath, operatorSocketPath } from "./appPublicationOperator
 import { openRelayDeployment } from "./relayDeployment";
 import { guardRelayResponses } from "./relayResponseStanding";
 import { checkReaderConfig } from "./readerConfig";
-import { admitBodySequenceNotes } from "@dohc/ydoc-projection/live-journal-validation";
-import { BODY_SEQUENCE_SETTING, bodySequenceNotesAdmitted } from "./bodySequenceSetting";
 import { vouchesForFormatTwoNotes } from "./formatTwoVouch";
 import { startServiceLiveHost, deleteConfiguredServiceWorkspaceRoots } from "./serviceLiveHost";
 import { startEngineProjection } from "./engineProjection";
@@ -261,11 +259,6 @@ if (automationsSetting !== undefined && !["0", "1"].includes(automationsSetting)
   fatal("FATAL: DOHC_RELAY_AUTOMATIONS must be 0 or 1.");
 const automationsOn =
   automationsSetting === undefined ? selfHostedLive : automationsSetting === "1";
-try {
-  admitBodySequenceNotes(bodySequenceNotesAdmitted());
-} catch {
-  fatal(`FATAL: ${BODY_SEQUENCE_SETTING} must be 0 or 1.`);
-}
 const engineApiMin =
   engineApiMinimum() ??
   fatal(

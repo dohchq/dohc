@@ -3,7 +3,6 @@ import { afterAll, beforeAll, expect, it, vi } from "vitest";
 import * as Y from "yjs";
 import { mountLiveBodyEditor } from "./browser-editor.js";
 import { markdownToYDoc, yDocToMarkdown } from "./import-export.js";
-import { admitBodySequenceNotes } from "./liveDocumentValidation.js";
 
 vi.hoisted(() =>
   Object.defineProperty(navigator, "userAgent", {
@@ -14,14 +13,12 @@ vi.hoisted(() =>
 );
 
 beforeAll(() => {
-  admitBodySequenceNotes(true);
   Object.defineProperty(Range.prototype, "getClientRects", { configurable: true, value: () => [] });
   Object.defineProperty(Range.prototype, "getBoundingClientRect", {
     configurable: true,
     value: () => new DOMRect(),
   });
 });
-afterAll(() => admitBodySequenceNotes(false));
 
 function appendToFirstLine(doc: Y.Doc, format: number, inserted: string): void {
   if (format === 1) {

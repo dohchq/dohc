@@ -117,7 +117,6 @@ import { createAccountlessPathProjection } from "../accountlessPathProjection";
 import { notifyDesktopReadiness } from "../desktopReadinessChanges";
 import {
   baselineHoldsBodySequence,
-  bodySequenceNotesRefused,
 } from "@dohc/ydoc-projection/live-journal-validation";
 
 export function snapshotCurrentBindingRequest(
@@ -465,8 +464,7 @@ export function assertCurrentAuthorityHost(db: SqliteDb, host: HostControlSnapsh
 
 const baselineFormats = new WeakMap<StorageContext, Map<string, boolean>>();
 
-export function liveNoteFormatOff(storage: StorageContext, document: LiveDocumentKey): boolean {
-  if (!bodySequenceNotesRefused()) return false;
+export function liveNoteFormatOld(storage: StorageContext, document: LiveDocumentKey): boolean {
   let formats = baselineFormats.get(storage);
   if (!formats) baselineFormats.set(storage, (formats = new Map()));
   let held = formats.get(document.lineageClaimId);
@@ -484,7 +482,7 @@ export function liveNoteFormatOff(storage: StorageContext, document: LiveDocumen
     held = baselineHoldsBodySequence(row.baseline_bytes);
     formats.set(document.lineageClaimId, held);
   }
-  return held;
+  return !held;
 }
 
 function readLiveDocumentAuthority(

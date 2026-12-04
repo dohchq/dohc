@@ -1,7 +1,7 @@
 import {
   LIVE_CONNECTION_LIMIT_CLOSE_CODE,
   liveConnectionLimitMessage,
-  NOTE_FORMAT_OFF,
+  NOTE_FORMAT_OLD,
   TRY_AGAIN_LATER_CLOSE_CODE,
 } from "@dohc/live-session-contract/live-connection";
 import { parseLiveUpdateIdentifier } from "@dohc/live-session-contract/live-update-admission";
@@ -42,7 +42,7 @@ export const NAMED_LIVE_NO_AUTOMATIC_RETRY: readonly string[] = [
   "paused",
   "live-stopped",
   "document-gone",
-  "note-format-off",
+  "note-format-old",
 ];
 /** How often a page whose note is off checks, while it is visible, whether its owner started it again. */
 export const NAMED_LIVE_OFF_CHECK_MS = 30_000;
@@ -107,7 +107,7 @@ export class LiveStartingError extends Error {}
 /** The server answered that the link can take no more people. Trying again cannot help. */
 export class LiveLinkFullError extends Error {}
 /** The server answered that its operator turned off the note format the document uses. Trying again cannot help. */
-export class LiveNoteFormatOffError extends Error {}
+export class LiveNoteFormatOldError extends Error {}
 /** The server answered that the owner removed this account's access. */
 class AccessRemoved extends Error {}
 /** The page has no session and has already asked for a new one in this outage. */
@@ -415,8 +415,8 @@ export function createNamedLiveBrowserTransport<
             event.code === LIVE_CONNECTION_LIMIT_CLOSE_CODE &&
             liveConnectionLimitMessage(event.reason)
               ? event.reason
-              : event.code === TRY_AGAIN_LATER_CLOSE_CODE && event.reason === NOTE_FORMAT_OFF
-                ? "note-format-off"
+              : event.code === TRY_AGAIN_LATER_CLOSE_CODE && event.reason === NOTE_FORMAT_OLD
+                ? "note-format-old"
                 : undefined;
           if (reason) {
             fail(held, "disconnected", reason);
@@ -692,8 +692,8 @@ export function createNamedLiveBrowserTransport<
               ? "access-removed"
               : error instanceof LiveLinkFullError
                 ? "link-full"
-                : error instanceof LiveNoteFormatOffError
-                  ? "note-format-off"
+                : error instanceof LiveNoteFormatOldError
+                  ? "note-format-old"
                   : error instanceof SessionSpent
                     ? "grantId" in target && (await accessRemoved(held, String(target.grantId)))
                       ? "access-removed"

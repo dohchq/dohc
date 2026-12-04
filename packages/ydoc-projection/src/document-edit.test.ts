@@ -23,7 +23,7 @@ import {
   startsWithFrontmatter,
   yDocToMarkdown,
 } from "./import-export.js";
-import { admitBodySequenceNotes, liveEditRefusal } from "./liveDocumentValidation.js";
+import { liveEditRefusal } from "./liveDocumentValidation.js";
 import { LIVE_UPDATE_MAX_BYTES } from "./liveValidationPolicy.js";
 
 const open = { keepBlocks: true };
@@ -390,9 +390,6 @@ test("changes a block's text beside a list a merge left empty, while the documen
 });
 
 describe("an edit to a note whose body is one sequence", () => {
-  beforeAll(() => admitBodySequenceNotes(true));
-  afterAll(() => admitBodySequenceNotes(false));
-
   const schema = getDohcProseMirrorSchema();
 
   function sequenceNote(markdown: string): Y.Doc {

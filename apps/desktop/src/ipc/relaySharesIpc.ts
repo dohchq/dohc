@@ -966,7 +966,7 @@ export function createOwnerLiveDocumentActions<
             (!row.movedTo || row.canResume) &&
             row.reason !== "session-host-diverged" &&
             row.reason !== "conflict-parent-withheld" &&
-            row.reason !== "note-format-off" &&
+            row.reason !== "note-format-old" &&
             row.reason !== "live-document-too-large";
           if (localStops.some((stop) => stop.document.objectId === row.objectId && stop.answered))
             Object.assign(row, { stopping: true });

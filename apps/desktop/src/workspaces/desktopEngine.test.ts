@@ -2807,7 +2807,7 @@ describe("server owner peer lifecycle", () => {
     const edited = { path: "edited.md", status: "unavailable", reason: "live-edit-unadmitted" };
     const held = { path: "held.md", status: "unavailable", reason: "conflict-parent-withheld" };
     const long = { path: "long.md", status: "unavailable", reason: "live-history-over-budget" };
-    const formatOff = { path: "off.md", status: "unavailable", reason: "note-format-off" };
+    const formatOld = { path: "off.md", status: "unavailable", reason: "note-format-old" };
     const failing = {
       path: "failing.md",
       status: "unavailable",
@@ -2883,10 +2883,10 @@ describe("server owner peer lifecycle", () => {
       await vi.waitFor(() =>
         expect(f.engine.ownerLiveDeliveryReason("owner")).toBe("live-history-over-budget"),
       );
-      rows = [...others, failing, long, refused, unopened, edited, held, formatOff];
+      rows = [...others, failing, long, refused, unopened, edited, held, formatOld];
       f.engine.retryOwnerDelivery("owner");
       await vi.waitFor(() =>
-        expect(f.engine.ownerLiveDeliveryReason("owner")).toBe("note-format-off"),
+        expect(f.engine.ownerLiveDeliveryReason("owner")).toBe("note-format-old"),
       );
       expect(f.engine.ownerLiveDeliveryStatus("owner")).toBe("retrying");
       rows = [...others, refused];
@@ -3007,10 +3007,10 @@ describe("server owner peer lifecycle", () => {
       rows = [ready];
       f.engine.retryOwnerDelivery("owner");
       await vi.waitFor(() => expect(f.engine.ownerLiveDeliveryStatus("owner")).toBe("active"));
-      rows = [{ ...formatOff, path: "a.md" }];
+      rows = [{ ...formatOld, path: "a.md" }];
       f.engine.retryOwnerDelivery("owner");
       await vi.waitFor(() =>
-        expect(f.engine.ownerLiveDeliveryReason("owner")).toBe("note-format-off"),
+        expect(f.engine.ownerLiveDeliveryReason("owner")).toBe("note-format-old"),
       );
       const passes = ownerDeliveryMock.pass.mock.calls.length,
         listed = lists;

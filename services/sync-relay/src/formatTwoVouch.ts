@@ -1,9 +1,8 @@
 import { FORMAT_TWO_NOTES_HEADER } from "@dohc/workspace-contracts/relay-values";
 import { RELAY_API_VERSIONS, engineApiMinimum } from "./apiVersion";
-import { bodySequenceNotesAdmitted } from "./bodySequenceSetting";
 
 export function vouchesForFormatTwoNotes(): boolean {
-  return (engineApiMinimum() ?? RELAY_API_VERSIONS.min) >= 2 && bodySequenceNotesAdmitted();
+  return (engineApiMinimum() ?? RELAY_API_VERSIONS.min) >= 2;
 }
 
 export function vouchedForFormatTwoNotes(answer: Response): Response {

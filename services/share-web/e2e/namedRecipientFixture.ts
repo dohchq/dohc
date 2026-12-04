@@ -7,10 +7,7 @@ import { expect, type Browser } from "@playwright/test";
 import { WebSocketServer } from "ws";
 import * as Y from "yjs";
 import { markdownToYDoc } from "@dohc/ydoc-projection";
-import {
-  admitBodySequenceNotes,
-  liveEditRefusal,
-} from "@dohc/ydoc-projection/live-journal-validation";
+import { liveEditRefusal } from "@dohc/ydoc-projection/live-journal-validation";
 import {
   createLiveFrameSession,
   encodeLiveFrameSync,
@@ -32,7 +29,6 @@ export async function openNamedRecipient(
   markdown: string,
   options: { bodySequence?: boolean; holdSync?: boolean } = {},
 ) {
-  admitBodySequenceNotes(true);
   const service = fileURLToPath(new URL("..", import.meta.url)),
     tls = await ensureLocalhostTls();
   const frames = {
@@ -292,7 +288,6 @@ export async function openNamedRecipient(
       await new Promise<void>((resolve) => server.close(() => resolve()));
       doc.destroy();
       checked.destroy();
-      admitBodySequenceNotes(false);
     },
   };
 }

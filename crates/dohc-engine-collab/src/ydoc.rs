@@ -150,23 +150,21 @@ pub fn new_note_schema_version(content_kind: ContentKind) -> u8 {
 #[cfg(any(test, feature = "test-support"))]
 #[doc(hidden)]
 pub fn seed_for_test(client: u32, schema_version: u8, markdown: &str) -> Vec<u8> {
-    {
-        let doc = Ydoc::with_client_id(u64::from(client));
-        if schema_version == 2 {
-            let meta = doc.doc.get_or_insert_map(ROOT_META);
-            meta.insert(&mut doc.doc.transact_mut(), "schemaVersion", 2.0);
-            doc.rewrite_content_to_markdown_checked::<true>(
-                ContentKind::Richdoc,
-                markdown,
-                MarkdownReading::Projection,
-                FileFold::Strict,
-            )
-        } else {
-            doc.rewrite_content_to_markdown(ContentKind::Richdoc, markdown)
-        }
-        .expect("seed the note");
-        doc.encode_full_state()
+    let doc = Ydoc::with_client_id(u64::from(client));
+    if schema_version == 2 {
+        let meta = doc.doc.get_or_insert_map(ROOT_META);
+        meta.insert(&mut doc.doc.transact_mut(), "schemaVersion", 2.0);
+        doc.rewrite_content_to_markdown_checked::<true>(
+            ContentKind::Richdoc,
+            markdown,
+            MarkdownReading::Projection,
+            FileFold::Strict,
+        )
+    } else {
+        doc.rewrite_content_to_markdown(ContentKind::Richdoc, markdown)
     }
+    .expect("seed the note");
+    doc.encode_full_state()
 }
 
 /// A format-2 rich document holding `markdown`, read by an engine that reads
@@ -174,22 +172,20 @@ pub fn seed_for_test(client: u32, schema_version: u8, markdown: &str) -> Vec<u8>
 #[cfg(any(test, feature = "test-support"))]
 #[doc(hidden)]
 pub fn format_two_note_for_test(markdown: &str) -> Ydoc {
-    {
-        let marked = Doc::new();
-        let meta = marked.get_or_insert_map(ROOT_META);
-        meta.insert(&mut marked.transact_mut(), "schemaVersion", 2.0);
-        let doc = Ydoc::wire();
-        doc.apply(
-            &marked
-                .transact()
-                .encode_state_as_update_v1(&StateVector::default()),
-        )
-        .expect("mark format 2");
-        doc.rewrite_content_to_markdown_for_fold(ContentKind::Richdoc, markdown)
-            .expect("write format 2");
-        assert_eq!(doc.note_schema_version(), 2);
-        doc
-    }
+    let marked = Doc::new();
+    let meta = marked.get_or_insert_map(ROOT_META);
+    meta.insert(&mut marked.transact_mut(), "schemaVersion", 2.0);
+    let doc = Ydoc::wire();
+    doc.apply(
+        &marked
+            .transact()
+            .encode_state_as_update_v1(&StateVector::default()),
+    )
+    .expect("mark format 2");
+    doc.rewrite_content_to_markdown_for_fold(ContentKind::Richdoc, markdown)
+        .expect("write format 2");
+    assert_eq!(doc.note_schema_version(), 2);
+    doc
 }
 
 /// Which offset mode a `Doc` is built with. `Utf16` is the only wire-safe mode;

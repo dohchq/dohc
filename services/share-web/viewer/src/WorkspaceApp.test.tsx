@@ -3000,8 +3000,8 @@ describe("the owner's page", () => {
       "The server's copy of this workspace no longer matches the synced one, so live editing stopped. Contact the server's operator.",
     ],
     [
-      "note-format-off",
-      "The server turned off the newer note format this page uses. Ask the server's operator to turn it back on.",
+      "note-format-old",
+      "This page uses an old note format. It is rebuilt the next time its owner opens it in dohc.",
     ],
   ])("tells the owner why a page refused with %s", async (code, sentence) => {
     server({ level: "edit", session: OWNER_SESSION });

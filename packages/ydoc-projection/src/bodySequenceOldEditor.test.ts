@@ -3,10 +3,9 @@ import { afterAll, beforeAll, expect, it, vi } from "vitest";
 import * as Y from "yjs";
 import { seededNote, storedReading } from "./bodySequenceChecksTestSupport.js";
 import { mountLiveBodyEditor } from "./browser-editor.js";
-import { admitBodySequenceNotes, liveEditFitsCopy } from "./liveDocumentValidation.js";
+import { liveEditFitsCopy } from "./liveDocumentValidation.js";
 
 beforeAll(() => {
-  admitBodySequenceNotes(true);
   const emptyRect = {
     top: 0,
     left: 0,
@@ -28,7 +27,6 @@ beforeAll(() => {
   if (!HTMLElement.prototype.scrollIntoView) HTMLElement.prototype.scrollIntoView = () => {};
 });
 afterAll(() => {
-  admitBodySequenceNotes(false);
   vi.useRealTimers();
 });
 

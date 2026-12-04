@@ -7,10 +7,7 @@ import { getDohcYDocBodyFragment } from "./body-fragment.js";
 import { writeNewBody } from "./bodySequenceWriter.js";
 import { storedValue } from "./bodySequenceStore.js";
 import { getDohcProseMirrorSchema, markdownToYDoc, yDocToMarkdown } from "./import-export.js";
-import {
-  admitBodySequenceNotes,
-  createLiveMarkdownRegistrationValidator,
-} from "./liveDocumentValidation.js";
+import { createLiveMarkdownRegistrationValidator } from "./liveDocumentValidation.js";
 import * as policy from "./liveValidationPolicy.js";
 import {
   type IndexCounts,
@@ -28,8 +25,6 @@ const registerWithMoreIndexOperations = createLiveMarkdownRegistrationValidator(
   ...WORKER_LIVE_VALIDATION_POLICY,
   maxIndexOperations: 10 * WORKER_LIVE_VALIDATION_POLICY.maxIndexOperations,
 });
-beforeAll(() => admitBodySequenceNotes(true));
-afterAll(() => admitBodySequenceNotes(false));
 
 type Parts = [count: number, text: string][];
 type Recipe = { name: string; frontmatter: Parts; body: Parts };

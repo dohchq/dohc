@@ -15,7 +15,7 @@ import {
   parseRichdocMarkdown,
   yDocToMarkdown,
 } from "./import-export.js";
-import { admitBodySequenceNotes, liveEditRefusal } from "./liveDocumentValidation.js";
+import { liveEditRefusal } from "./liveDocumentValidation.js";
 
 beforeAll(() => {
   const emptyRect = {
@@ -612,9 +612,6 @@ describe("mountLiveBodyEditor", () => {
 });
 
 describe("mountLiveBodyEditor on a note in format 2", () => {
-  beforeAll(() => admitBodySequenceNotes(true));
-  afterAll(() => admitBodySequenceNotes(false));
-
   function sequenceNote(markdown: string, options: { editable?: boolean } = {}) {
     const ctx = setup(markdown, { ...options, bodySequence: true });
     const stored = new Y.Doc();
@@ -796,9 +793,6 @@ describe("mountLiveBodyEditor on a note in format 2", () => {
 });
 
 describe("mountLiveBodyEditor with a change from someone else", () => {
-  beforeAll(() => admitBodySequenceNotes(true));
-  afterAll(() => admitBodySequenceNotes(false));
-
   it.each([1, 2])(
     "keeps a caret the browser moved just before the change arrived, in format %i",
     (format) => {

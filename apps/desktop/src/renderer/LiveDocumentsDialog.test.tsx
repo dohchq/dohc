@@ -130,15 +130,15 @@ it("shows a document whose note format the server turned off, with Stop and no R
   const h = harness();
   h.load.mockResolvedValue(
     page([
-      row("docs/off.md", { status: "unavailable", reason: "note-format-off", canResume: false }),
+      row("docs/off.md", { status: "unavailable", reason: "note-format-old", canResume: false }),
     ]),
   );
   render(<LiveDocumentsDialog workspaceId="ws-1" {...h} />);
   const off = await screen.findByTestId("live-document-row-docs/off.md");
-  expect(off.children[1]?.textContent).toBe("Turned off on server");
+  expect(off.children[1]?.textContent).toBe("Old note format");
   expect(
     within(off).getByText(
-      "This page uses a newer format that is turned off on the server. Ask the server's operator to turn it back on.",
+      "This page uses an old note format. dohc rebuilds it the next time you open it.",
     ),
   ).toBeDefined();
   expect(actions("docs/off.md").filter((name) => name?.endsWith("live editing"))).toEqual([
