@@ -9,6 +9,7 @@ import {
 } from "../../settings/userSettings";
 import { deferred } from "../../testing/deferred";
 import type { ReportShellFailure } from "../shell/useShellError";
+import { formatClock, formatDayClock } from "../time";
 import { AgentThreadLines, AgentThreadLinesProvider } from "./AgentThreadLines";
 
 const NOW = Date.UTC(2026, 10, 14, 9, 0, 0);
@@ -240,6 +241,32 @@ it("counts the time a state has lasted, outside the status, and stops with the l
 
   view.unmount();
   expect(vi.getTimerCount()).toBe(0);
+});
+
+it("says when dohc cannot check the tool, from when it last answered, and offers no answer", () => {
+  vi.useFakeTimers({ now: NOW });
+  const { push } = stubDesktop();
+  render(chat());
+  const buttons = () => screen.getAllByRole("button").map((button) => button.textContent);
+  const waiting = { state: "waiting-in-tool", threadWaiting: true, questionId: "q-1" } as const;
+  push([line({ ...waiting, uncheckedSinceMs: NOW - 90_000 })]);
+
+  expect(within(screen.getByRole("status")).getByText("dohc cannot check T3 Code")).toBeTruthy();
+  expect(screen.getByTestId("agent-thread-line-checked").textContent).toBe(
+    `Last checked ${formatClock(NOW - 90_000)}`,
+  );
+  expect(screen.queryByTestId("agent-thread-line-elapsed")).toBeNull();
+  expect(buttons()).toEqual(["Open in T3 Code"]);
+
+  push([line({ ...waiting, uncheckedSinceMs: NOW - 2 * 86_400_000 })]);
+  expect(screen.getByTestId("agent-thread-line-checked").textContent).toBe(
+    `Last checked ${formatDayClock(NOW - 2 * 86_400_000)}`,
+  );
+
+  push([line(waiting)]);
+  expect(within(screen.getByRole("status")).getByText("Waiting for you in T3 Code")).toBeTruthy();
+  expect(screen.queryByTestId("agent-thread-line-checked")).toBeNull();
+  expect(buttons()).toEqual(["Answer here", "Open in T3 Code"]);
 });
 
 it("keeps no timer while the window is hidden, and catches up when it shows", async () => {

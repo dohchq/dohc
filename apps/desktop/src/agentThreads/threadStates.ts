@@ -43,6 +43,8 @@ export interface AgentThreadLine {
    * and for one in line while anything in the thread does.
    */
   threadWaiting: boolean;
+  /** Present while dohc's status reads of the tool keep failing: when one last answered. */
+  uncheckedSinceMs?: number;
 }
 
 export interface ThreadStatesDependencies {
@@ -77,7 +79,27 @@ export interface ThreadStatesDependencies {
 const POLL_MS = 4_000;
 // After a look that failed, such as the tool not running, dohc waits longer.
 const POLL_MS_AFTER_FAILURE = 30_000;
+const STATUS_READ_MS = 10_000;
+const FAILED_LOOKS_BEFORE_UNCHECKED = 2;
 const PAGE = 200;
+
+function bounded<T>(read: Promise<T>): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const late = new Promise<never>((_, reject) => {
+    timer = setTimeout(
+      () =>
+        reject(
+          new T3CodeError(
+            "not-running",
+            `T3 Code did not answer within ${STATUS_READ_MS / 1_000} seconds.`,
+          ),
+        ),
+      STATUS_READ_MS,
+    );
+    timer.unref?.();
+  });
+  return Promise.race([read, late]).finally(() => clearTimeout(timer));
+}
 
 const keyOf = (row: Pick<ForwardRow, "workspaceId" | "agentId" | "chatThreadId">) =>
   [row.workspaceId, row.agentId, row.chatThreadId].join("\n");
@@ -94,6 +116,10 @@ export function createThreadStates(dependencies: ThreadStatesDependencies) {
   const lines = new Map<string, AgentThreadLine>();
   // The last message order read in each row's chat thread, so a reply is looked for once.
   const read = new Map<string, number>();
+  // When a status read last answered for each row, and how many looks in a row its status reads failed.
+  const contact = new Map<string, { atMs: number; misses: number }>();
+  // Whether each row's status reads in the current look all answered.
+  const answered = new Map<string, boolean>();
   let stopped = false;
   let timer: ReturnType<typeof setTimeout> | undefined;
   let checking: Promise<void> | null = null;
@@ -129,9 +155,37 @@ export function createThreadStates(dependencies: ThreadStatesDependencies) {
     rows.delete(key);
     lines.delete(key);
     read.delete(key);
+    contact.delete(key);
     void write(() => ledger.remove(row)).catch(() => undefined);
     return true;
   };
+
+  async function status<T>(row: ForwardRow, reading: Promise<T>): Promise<T> {
+    const key = keyOf(row);
+    try {
+      const value = await reading;
+      if (isCurrent(row)) {
+        contact.set(key, { atMs: nowMs(), misses: contact.get(key)?.misses ?? 0 });
+        if (!answered.has(key)) answered.set(key, true);
+      }
+      return value;
+    } catch (error) {
+      answered.set(key, false);
+      throw error;
+    }
+  }
+
+  /** Counts a look whose status reads failed, and says on the second in a row that dohc cannot check the line. */
+  function settle(key: string): void {
+    const outcome = answered.get(key);
+    const seen = contact.get(key);
+    if (outcome === undefined || !seen) return;
+    const misses = outcome ? 0 : seen.misses + 1;
+    contact.set(key, { ...seen, misses });
+    const line = lines.get(key);
+    if (misses >= FAILED_LOOKS_BEFORE_UNCHECKED && line && line.uncheckedSinceMs === undefined)
+      lines.set(key, { ...line, uncheckedSinceMs: seen.atMs });
+  }
 
   /** Puts `next` in place of `was` while `was` is still current. The promise settles when it is saved. */
   const replace = (was: ForwardRow, next: ForwardRow): Promise<void> | null => {
@@ -163,7 +217,7 @@ export function createThreadStates(dependencies: ThreadStatesDependencies) {
 
   /** Where the work a message started stands. */
   async function phaseOf(
-    toolThreadId: string,
+    row: ForwardRow,
     runId: string | null,
     thread: T3CodeThreadState,
   ): Promise<Phase> {
@@ -177,7 +231,10 @@ export function createThreadStates(dependencies: ThreadStatesDependencies) {
     // order, so the list says nothing of a run it does not hold. And a run the
     // list shows as over may go on in another run after the tool restarted,
     // which only the answer for the run itself tells.
-    return { phase: await dependencies.tool.run(toolThreadId, runId), run };
+    return {
+      phase: await status(row, bounded(dependencies.tool.run(row.toolThreadId, runId))),
+      run,
+    };
   }
 
   /** Sets the row's line. A state that goes on keeps the time it began. */
@@ -192,19 +249,22 @@ export function createThreadStates(dependencies: ThreadStatesDependencies) {
     const key = keyOf(row);
     const before = lines.get(key);
     const { questionId, on: threadWaiting } = waiting;
-    if (before?.state === state) {
-      // The same state, and the time it began, with another question or wait:
-      // one question answered and the next asked, or the work ahead of a
-      // message in line started or stopped waiting on the person.
-      if (before.questionId !== questionId || before.threadWaiting !== threadWaiting)
-        lines.set(key, { ...before, questionId, threadWaiting });
+    const same = before?.state === state;
+    if (
+      same &&
+      before.questionId === questionId &&
+      before.threadWaiting === threadWaiting &&
+      before.uncheckedSinceMs === undefined
+    )
       return;
-    }
     const now = nowMs();
     // The tool's time for a state is when it began, unless the line was in
     // another state since then, as work that waited on the person and went on.
-    const sinceMs =
-      before && toolMs <= before.sinceMs ? now : Math.min(now, Math.max(toolMs, sentAtMs));
+    const sinceMs = same
+      ? before.sinceMs
+      : before && toolMs <= before.sinceMs
+        ? now
+        : Math.min(now, Math.max(toolMs, sentAtMs));
     lines.set(key, {
       agentId: row.agentId,
       chatThreadId: row.chatThreadId,
@@ -238,7 +298,7 @@ export function createThreadStates(dependencies: ThreadStatesDependencies) {
     }
     const sentAtMs = reminder.state === "sent" ? reminder.atMs : row.forwardedAtMs;
     const { phase, run } = await phaseOf(
-      row.toolThreadId,
+      row,
       reminder.state === "sent" ? reminder.runId : row.runId,
       thread,
     );
@@ -290,6 +350,7 @@ export function createThreadStates(dependencies: ThreadStatesDependencies) {
   async function look(scope: { all: boolean; workspaces: ReadonlySet<string> }): Promise<boolean> {
     await loaded;
     let anyFailed = false;
+    answered.clear();
     const threads = new Map<string, Promise<T3CodeThreadState>>();
     const changed = new Set<string>();
     for (const first of [...rows.values()]) {
@@ -305,11 +366,11 @@ export function createThreadStates(dependencies: ThreadStatesDependencies) {
         } else if (!settled && isCurrent(first)) {
           let thread = threads.get(first.toolThreadId);
           if (!thread) {
-            thread = dependencies.tool.thread(first.toolThreadId);
+            thread = bounded(dependencies.tool.thread(first.toolThreadId));
             thread.catch(() => undefined);
             threads.set(first.toolThreadId, thread);
           }
-          const state = await thread;
+          const state = await status(first, thread);
           if (isCurrent(first)) await follow(first, state);
         }
       } catch (error) {
@@ -322,6 +383,7 @@ export function createThreadStates(dependencies: ThreadStatesDependencies) {
           failed(error);
         }
       }
+      settle(key);
       if (lines.get(key) !== before) changed.add(first.workspaceId);
     }
     for (const workspaceId of changed) {
@@ -396,6 +458,7 @@ export function createThreadStates(dependencies: ThreadStatesDependencies) {
         const next: ForwardRow = { ...row, reminder: { state: "none" } };
         const shown = lines.delete(key);
         read.delete(key);
+        contact.delete(key);
         rows.delete(key);
         rows.set(key, next);
         void write(() => ledger.put(next)).catch(() => undefined);

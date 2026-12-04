@@ -696,10 +696,13 @@ describe("ChatLane", () => {
   it("stops an agent's run from a group's chat and goes on in the composer", async () => {
     bridgeMock.chatDispatchStateForThread.mockResolvedValue({
       ...working,
+      liveStartedAtMs: Date.now() - 65_000,
       liveAgent: { agentId: "nova", name: "Nova" },
     });
     render(lane());
-    expect((await screen.findByTestId("chats-lane-working")).textContent).toContain("Nova");
+    expect((await screen.findByTestId("chats-lane-working")).textContent).toMatch(
+      /^NovaWorking1m [56]sStop$/,
+    );
     expect(screen.getByTestId("chats-lane-dispatch-announcement").textContent).toBe(
       "Agent working",
     );
@@ -1650,6 +1653,35 @@ describe("ChatLane", () => {
           threadId: "post-paused",
         }),
       );
+    });
+
+    it("shows the run at work with Stop beside the Resume of a paused post", async () => {
+      bridgeMock.listChannelThreads.mockImplementation(async ({ lane: laneName }) => ({
+        threads:
+          laneName === "posts"
+            ? [thread({ id: "post-paused", title: "Paused wake" })]
+            : [thread({ id: "chat-main" })],
+      }));
+      bridgeMock.listChatMessages.mockImplementation(async ({ threadId }) => ({
+        messages:
+          threadId === "post-paused"
+            ? [message({ id: "p1", threadId, body: "Paused post root", createdAtMs: 1 })]
+            : [message({ id: "c1", threadId, body: "Main chat", createdAtMs: 4 })],
+      }));
+      bridgeMock.chatDispatchStateForThread.mockResolvedValue({
+        liveRunId: "run-1",
+        liveTriggerMessageId: "c1",
+        liveStartedAtMs: Date.now() - 5_000,
+        liveAgent: { agentId: "nova", name: "Nova" },
+        pendingCount: 0,
+        paused: false,
+        pausedOtherThreadIds: ["post-paused"],
+      });
+
+      render(lane("agent-dm", "workspace-a", "agent"));
+      const working = await screen.findByTestId("chats-lane-working");
+      expect(working.textContent).toMatch(/^NovaWorking[56]sStop$/);
+      expect(screen.getByTestId("chats-lane-resume-post")).toBeTruthy();
     });
 
     it("shows computer-wide Resume when dispatchPaused is set and messages or folded posts are queued", async () => {

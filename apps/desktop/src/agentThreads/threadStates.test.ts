@@ -878,6 +878,113 @@ describe("what an agent thread is doing with a forwarded message", () => {
     states.stop();
   });
 
+  it("says it cannot check the thread after two looks in a row fail, from when it last answered", async () => {
+    const { states, read, at, changes } = setup();
+    at(6_000);
+    await states.forwarded(forwarded());
+    await states.check();
+    changes.length = 0;
+    await states.check();
+    expect(changes).toEqual([]);
+    read.mockRejectedValue(new T3CodeError("not-running", "T3 Code is not running."));
+
+    at(10_000);
+    await states.check();
+    expect(line(states)).not.toHaveProperty("uncheckedSinceMs");
+    expect(changes).toEqual([]);
+
+    at(14_000);
+    await states.check();
+    expect(line(states)).toMatchObject({
+      state: "in-line",
+      sinceMs: 1_100,
+      uncheckedSinceMs: 6_000,
+    });
+    expect(changes).toEqual([WORKSPACE]);
+
+    at(18_000);
+    await states.check();
+    expect(line(states)).toMatchObject({ uncheckedSinceMs: 6_000 });
+    expect(changes).toEqual([WORKSPACE]);
+
+    read.mockImplementation(async () => thread([run("run-1", "in-line")]));
+    await states.check();
+    expect(line(states)).toEqual({
+      agentId: "chief",
+      chatThreadId: "thread-a",
+      state: "in-line",
+      sinceMs: 1_100,
+      forwardedAtMs: 1_000,
+      questionId: null,
+      threadWaiting: false,
+    });
+    expect(changes).toEqual([WORKSPACE, WORKSPACE]);
+    states.stop();
+  });
+
+  it("does not say it cannot check the tool when what failed was not a status read", async () => {
+    const pages = vi.fn(async () => ({ messages: [] as never, nextAfterMessageOrder: null }));
+    const reminder = vi.fn(async () => "REMINDER");
+    const { states, tool, errors } = setup({ chats: { listMessagesPage: pages }, reminder });
+    await states.forwarded(forwarded());
+    await states.check();
+
+    pages.mockRejectedValue(new Error("The chat could not be read."));
+    await states.check();
+    await states.check();
+    expect(line(states)).not.toHaveProperty("uncheckedSinceMs");
+
+    pages.mockResolvedValue({ messages: [] as never, nextAfterMessageOrder: null });
+    tool(thread([run("run-1", "ended")]));
+    reminder.mockRejectedValue(new Error("The reminder could not be written."));
+    await states.check();
+    await states.check();
+    expect(errors).toHaveLength(4);
+    expect(line(states)).toMatchObject({ state: "in-line" });
+    expect(line(states)).not.toHaveProperty("uncheckedSinceMs");
+    states.stop();
+  });
+
+  it("gives up on a status read after ten seconds, once for a thread two chat threads share", async () => {
+    vi.useFakeTimers();
+    const { states, read, errors } = setup();
+    await states.forwarded(forwarded());
+    await states.forwarded(forwarded({ chatThreadId: "thread-b", messageId: "m9" }));
+    await states.check();
+    read.mockClear();
+    read.mockImplementation(() => new Promise<T3CodeThreadState>(() => {}));
+
+    let done = false;
+    void states.check().then(() => {
+      done = true;
+    });
+    await vi.advanceTimersByTimeAsync(9_999);
+    expect(done).toBe(false);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(done).toBe(true);
+    expect(read).toHaveBeenCalledTimes(1);
+    expect(errors.at(-1)).toMatchObject({ problem: "not-running" });
+    states.stop();
+  });
+
+  it("gives up on a run's own status read after ten seconds", async () => {
+    vi.useFakeTimers();
+    const { states, errors } = setup({
+      tool: {
+        thread: async () => thread([]),
+        forward: async () => ({ runId: "run-remind" }),
+        run: () => new Promise<T3CodeRun["state"]>(() => {}),
+      },
+    });
+    await states.forwarded(forwarded());
+
+    await vi.advanceTimersByTimeAsync(9_999);
+    expect(errors).toEqual([]);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(errors).toEqual([expect.objectContaining({ problem: "not-running" })]);
+    states.stop();
+  });
+
   it("forgets a workspace's rows, and looks at nothing once stopped", async () => {
     vi.useFakeTimers();
     const { states, rows, changes, read } = setup();

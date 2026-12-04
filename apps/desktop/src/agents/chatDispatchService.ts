@@ -346,6 +346,7 @@ interface StoppedRun {
 interface ChatDispatchThreadState {
   liveRunId: string | null;
   liveTriggerMessageId: string | null;
+  liveStartedAtMs?: number;
   liveAgent?: { agentId: string; name: string };
   pendingCount: number;
   postPending?: boolean;
@@ -2114,7 +2115,12 @@ export function createChatDispatchService(options: ChatDispatchServiceOptions) {
     return {
       liveRunId: running?.runId ?? null,
       liveTriggerMessageId: running?.triggerMessageId ?? null,
-      ...(running && live ? { liveAgent: { agentId: running.agentId, name: live.agentName } } : {}),
+      ...(running && live
+        ? {
+            liveStartedAtMs: running.startedAtMs,
+            liveAgent: { agentId: running.agentId, name: live.agentName },
+          }
+        : {}),
       pendingCount: queued.length,
       ...(pendingPostThreadIds.length > 0 ? { postPending: true } : {}),
       paused: pauseState?.paused ?? false,

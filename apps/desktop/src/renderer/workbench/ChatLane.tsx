@@ -990,6 +990,7 @@ export function ChatLane(props: {
   // stop it.
   const liveAgentId = dispatch?.liveAgent?.agentId;
   const liveAgentName = dispatch?.liveAgent?.name;
+  const liveStartedAtMs = dispatch?.liveStartedAtMs;
   const working = useMemo<ChatWorking | null>(() => {
     if (liveRunId === null) return null;
     const identity =
@@ -1003,6 +1004,7 @@ export function ChatLane(props: {
       agentName: identity.label,
       presentation: identity.presentation,
       stopping,
+      ...(liveStartedAtMs === undefined ? {} : { startedAtMs: liveStartedAtMs }),
       ...(props.locked ? {} : { onStop: () => void stopRun() }),
     };
   }, [
@@ -1010,6 +1012,7 @@ export function ChatLane(props: {
     liveAgentId,
     liveAgentName,
     liveRunId,
+    liveStartedAtMs,
     props.agentName,
     props.agentPresentation,
     props.agents,
