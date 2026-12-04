@@ -20,8 +20,9 @@ export interface Reported {
 export interface Cover {
   readonly reach: FeedState["reach"];
   readonly drop: string;
-  /** The read is another store's, so its first offline failure asks the workspace store to probe. */
-  readonly suspect?: boolean;
+  /** The read is another store's: its first offline failure asks the workspace store to probe, and this says whether
+   * that store now probes or is offline. */
+  readonly suspect?: () => boolean;
 }
 
 export interface FailureStep {

@@ -93,9 +93,10 @@ describe("a background read's offline failure", () => {
   });
 
   it("from another store asks the workspace store to probe once, then shows if the probe answers", () => {
-    const store = (reach: Cover["reach"]): Cover => ({ ...cover(reach), suspect: true });
+    const store = (reach: Cover["reach"]): Cover => ({ ...cover(reach), suspect: () => true });
     const asked = failureStep(none, 1, offline(1), store("answering"));
     expect(asked).toMatchObject({ show: false, probe: true, reported: { failures: 0 } });
+    expect(failureStep(asked.reported, 1, offline(1), store("answering")).show).toBe(true);
     const held = failureStep(asked.reported, 1, offline(1), store("probing"));
     expect(held).toMatchObject({ show: false });
     const shown = failureStep(held.reported, 1, offline(1), store("answering"));

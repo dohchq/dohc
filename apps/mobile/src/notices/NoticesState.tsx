@@ -631,7 +631,7 @@ function ServerNoticesState({ children }: { children: ReactNode }) {
   }, [store, reloadWorkspaces, targets]);
 
   const instance = store?.instance ?? 0;
-  const cover = useCover();
+  const cover = useCover(true);
   useReport("notices:reads", noticesWords.readFailed, relay.reads, instance, refresh, local, cover);
   const retryMarks = useCallback(() => store?.retryMarks(), [store]);
   useReport("notices:marks", noticesWords.marksFailed, relay.marks, instance, retryMarks, local);
@@ -679,7 +679,9 @@ function useReport(
   const reported = useRef<Reported>({ instance, failures: 0 });
   const { add, remove } = local;
   useEffect(() => {
-    const step = failureStep(reported.current, instance, state, cover);
+    let step = failureStep(reported.current, instance, state, cover);
+    if (step.probe && !cover?.suspect?.())
+      step = failureStep(step.reported, instance, state, cover);
     reported.current = step.reported;
     if (step.takeBack) {
       hideToast(id);

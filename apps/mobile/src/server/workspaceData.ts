@@ -529,8 +529,8 @@ export interface WorkspaceData {
   retryFeed(): void;
   /** Reads again each open view whose read failed, and starts the feed again if it is failing. */
   retryFailed(): void;
-  /** Another store's read failed offline: probe as for a view's. */
-  suspect(): void;
+  /** Another store's read failed offline: probe as for a view's. Says whether the store now probes or is offline. */
+  suspect(): boolean;
   /** Starts the feed, or starts it again after `pause`. */
   resume(): void;
   /** Stops the feed until `resume`, as when the app goes to the background. */
@@ -1124,7 +1124,10 @@ export function createWorkspaceData(options: {
       stopFeed();
       startFeed(options.probes);
     },
-    suspect: () => wentOffline(responses, true),
+    suspect() {
+      if (live()) wentOffline(responses, true);
+      return live() && feedState.reach !== "answering";
+    },
     retryFailed() {
       if (!live()) return;
       for (const target of failing()) void read(target);

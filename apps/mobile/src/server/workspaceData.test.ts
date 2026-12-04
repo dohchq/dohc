@@ -1987,6 +1987,7 @@ describe("whether the server answers", () => {
     data.subscribe(views.chats, () => {});
     await until(() => data.state(views.chats).problem === "offline");
     expect(data.feed().reach).toBe("answering");
+    expect(data.suspect()).toBe(false);
     expect(count(server, probePath("0.5.2"))).toBe(0);
   });
 
@@ -1995,7 +1996,7 @@ describe("whether the server answers", () => {
     server.on("GET", probePath("0.5.2"), "offline");
     const data = await running(server, busy);
     await until(() => data.state(views.chats).problem === "server-busy");
-    data.suspect();
+    expect(data.suspect()).toBe(true);
     await until(() => data.feed().reach === "offline");
     expect(data.feed().reach).toBe("offline");
   });

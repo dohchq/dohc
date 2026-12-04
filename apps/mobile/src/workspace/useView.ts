@@ -1,7 +1,7 @@
 import { accountWords } from "@dohc/interface-words/account";
 import { noticesWords } from "@dohc/interface-words/notices";
 import { workspaceWords } from "@dohc/interface-words/workspace";
-import { useCallback, useEffect, useMemo, useRef, useSyncExternalStore } from "react";
+import { useCallback, useEffect, useRef, useSyncExternalStore } from "react";
 import { useAccount, useSignIn } from "../account/AccountProvider";
 import { useShownWorkspaces } from "../chats/Workspaces";
 import { useNotices } from "../notices/NoticesState";
@@ -130,20 +130,17 @@ export function useFailureNotice(
 ) {
   const { report, clear } = useFailureReport();
   const problemText = useProblemText();
-  const { data } = useAccount();
-  const instance = data?.instance ?? 0;
-  const cover = useCover();
-  const covering = useMemo(
-    () => (background && cover ? { ...cover, suspect: background === "store" } : null),
-    [background, cover],
-  );
+  const instance = useAccount().data?.instance ?? 0;
+  const cover = useCover(background === "store");
+  const covering = background ? cover : null;
   const reported = useRef<Reported>({ instance, failures: 0 });
   const latest = useRef({ title, retry });
   latest.current = { title, retry };
   useEffect(() => {
-    const step = failureStep(reported.current, instance, state, covering);
+    let step = failureStep(reported.current, instance, state, covering);
+    if (step.probe && !covering?.suspect?.())
+      step = failureStep(step.reported, instance, state, covering);
     reported.current = step.reported;
-    if (step.probe) data?.suspect();
     if (step.takeBack) clear(id);
     if (!step.show || state.problem === null) return;
     const retries = latest.current.retry !== null && latest.current.retry !== undefined;
@@ -153,6 +150,6 @@ export function useFailureNotice(
       state.body ?? problemText(state.problem),
       retries ? () => latest.current.retry?.() : undefined,
     );
-  }, [id, instance, state, covering, data, problemText, report, clear]);
+  }, [id, instance, state, covering, problemText, report, clear]);
   useEffect(() => () => clear(id), [id, clear]);
 }
