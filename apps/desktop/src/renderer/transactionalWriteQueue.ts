@@ -645,9 +645,9 @@ export class WriteQueue {
   atRisk() {
     const rules = this.rules,
       sends = !!rules && !rules.offline && collectionChangesAdmitted(rules.workspaceId);
-    const risk = (id: number, names: string[], reason: string, settling = false, kept = true) => ({
+    const risk = (id: number, what: string, reason: string, settling = false, kept = true) => ({
       key: `tx:${this.made}:${id}`,
-      label: `${names.join(", ") || "New record"} in ${rules?.tableName ?? "a Data Collection"}`,
+      label: `${what} in ${rules?.tableName ?? "a Data Collection"}`,
       reason,
       settling,
       ...(kept ? { discard: () => this.letGo(id) } : {}),
@@ -655,16 +655,22 @@ export class WriteQueue {
     return [
       ...this.writes.flatMap((write) => {
         if (write.kind === "delete") return [];
-        const names = write.record ? Object.values(write.values).map((t) => t.under.name) : [];
+        const what = write.record
+          ? `${Object.values(write.values)
+              .map((typed) => typed.under.name)
+              .join(", ")} of record ${String(write.record.id)}`
+          : "New record";
         const waits = this.waits.get(write.id);
         return write.state === "unconfirmed"
-          ? [risk(write.id, names, NOT_CONFIRMED)]
-          : [risk(write.id, names, waits ?? NOT_SAVED, sends && !waits, false)];
+          ? [risk(write.id, what, NOT_CONFIRMED)]
+          : [risk(write.id, what, waits ?? NOT_SAVED, sends && !waits, false)];
       }),
       ...[...this.held.values()].flatMap((cells) =>
-        [...cells.values()].map((held) => risk(held.id, [held.fieldName], held.reason)),
+        [...cells.values()].map((held) =>
+          risk(held.id, `${held.fieldName} of record ${String(held.recordId)}`, held.reason),
+        ),
       ),
-      ...this.records.map((record) => risk(record.id, [], record.reason)),
+      ...this.records.map((record) => risk(record.id, "New record", record.reason)),
     ];
   }
   private letGo(id: number): void {

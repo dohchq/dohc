@@ -6,9 +6,7 @@ import type { UpdateActionResult } from "../ipc/bridgeContract";
 import { bridge } from "./bridge";
 import {
   COLLECTION_WRITE_STALL_MS,
-  abandonPendingCollectionFieldWrites,
   collectionFieldWritesAtRisk,
-  settleCollectionFieldWrites,
   subscribeToCollectionFieldWrites,
 } from "./collections/recordFieldWrites";
 import { Overlay } from "./Overlay";
@@ -153,7 +151,7 @@ export function requestGuardedReload(): void {
 // are checked first: on a clear path the install runs at once (main
 // pre-approves the quit it starts), and on a blocked path the dialog opens
 // instead of the install, whose confirm makes the one and only call.
-// Returns null when the dialog took over — the caller's own flow ends here.
+// Returns null when the dialog took over — the caller's own flow ends there.
 export async function requestGuardedUpdateInstall(): Promise<UpdateActionResult | null> {
   const request = ++exitRequest;
   if (hasUnsettledWrites()) await settleWritesForExit();
@@ -258,7 +256,7 @@ let rearmTimer: ReturnType<typeof setTimeout> | undefined;
 function rearmGuard(keys: readonly string[] = []): void {
   approved = new Set(keys);
   clearTimeout(rearmTimer);
-  if (keys.length > 0) rearmTimer = setTimeout(rearmGuard, BYPASS_REARM_MS);
+  if (keys.length > 0 && activeRound === null) rearmTimer = setTimeout(rearmGuard, BYPASS_REARM_MS);
 }
 
 const unapproved = (risk: { key: string }) => !approved.has(risk.key);
@@ -275,31 +273,25 @@ function hasUnsettledWrites(): boolean {
 }
 
 async function settleWritesForExit(): Promise<void> {
-  let stop = () => {};
+  let stops: Array<() => void> = [];
   let deadline: ReturnType<typeof setTimeout> | undefined;
   await Promise.race([
     Promise.allSettled([
       settleYDocDeliveries(),
       settlePendingEditorDrafts(),
-      settleCollectionFieldWrites(undefined, { stallMs: COLLECTION_WRITE_STALL_MS }).then(
-        ({ stalled }) =>
-          stalled &&
-          abandonPendingCollectionFieldWrites(
-            "dohc could not finish saving this change. Try again before closing, or discard the unsaved change.",
-          ),
-      ),
       new Promise<void>((resolve) => {
         const check = () => {
-          if (!tableChangesAtRisk().some((risk) => risk.settling && unapproved(risk))) resolve();
+          const risks = [...collectionFieldWritesAtRisk(), ...tableChangesAtRisk()];
+          if (!risks.some((risk) => risk.settling && unapproved(risk))) resolve();
         };
-        stop = subscribeToTableChanges(check);
+        stops = [subscribeToCollectionFieldWrites(check), subscribeToTableChanges(check)];
         check();
       }),
     ]),
     new Promise((resolve) => (deadline = setTimeout(resolve, COLLECTION_WRITE_STALL_MS))),
   ]);
   clearTimeout(deadline);
-  stop();
+  stops.forEach((stop) => stop());
 }
 
 function warnFor(pending: PendingUnload | null): void {
@@ -332,8 +324,12 @@ function holdUnloadForWrites(pending: PendingUnload | null): void {
     pendingWritesDrain = null;
     if (drain.request !== exitRequest) return;
     const claimed = drain.pending;
+    const roundAsks = claimed !== null && activeRound?.kind === claimed.kind;
+    if (changesAtRisk().some(unapproved) || (roundAsks && hasUnapprovedRisks())) {
+      rearmGuard();
+      return warnFor(claimed);
+    }
     if (claimed) pendingUnload = claimed;
-    if (hasUnapprovedRisks()) return warnFor(claimed);
     void (claimed?.resume ?? closeWindow)().then((unloading) => {
       // A resume that failed without unloading must not label a later,
       // unrelated close (`requestGuardedReload` precedent).
@@ -428,7 +424,7 @@ export function RecoveryCloseGuard(props: { children: ReactNode }) {
   const [closeWarning, setCloseWarning] = useState<{
     // What the user asked for — the confirm button resumes exactly it.
     kind: UnloadKind;
-    resume: (() => Promise<boolean>) | null;
+    resume: () => Promise<boolean>;
     // The exit round this dialog answers for, when main is waiting on it,
     // or the proceeded round whose exit this window's veto holds. A newer
     // reload or close holds no round.
@@ -454,14 +450,16 @@ export function RecoveryCloseGuard(props: { children: ReactNode }) {
   const returnFocusRef = useRef<HTMLElement | null>(null);
   const showCloseWarning = (warning: {
     kind: UnloadKind;
-    resume: (() => Promise<boolean>) | null;
+    resume: () => Promise<boolean>;
     round?: number;
   }) => {
     const active = document.activeElement;
     if (active instanceof HTMLElement && !warningRef.current?.contains(active)) {
       returnFocusRef.current = active;
     }
-    setCloseWarning(warning);
+    setCloseWarning((current) =>
+      current?.round !== undefined && warning.round === undefined ? current : warning,
+    );
   };
   useEffect(() => {
     if (!warningOpen || liveCount !== 0) return;
@@ -554,6 +552,7 @@ export function RecoveryCloseGuard(props: { children: ReactNode }) {
         if (activeRound?.id === message.roundId) {
           proceededRound = activeRound;
           activeRound = null;
+          if (approved.size > 0) rearmGuard([...approved]);
         }
         return;
       }
@@ -654,7 +653,12 @@ export function RecoveryCloseGuard(props: { children: ReactNode }) {
                   Copy {liveCount === 1 ? "it" : "them"} here to keep the text.
                 </p>
               ) : (
-                <p>{`${liveCount === 1 ? "It" : "They"} may be lost when dohc ${UNLOAD_COPY[closeWarning.kind].verb}.`}</p>
+                <p>
+                  {`${liveCount === 1 ? "It" : "They"} may be lost when dohc ${UNLOAD_COPY[closeWarning.kind].verb}.`}
+                  {liveDrafts.length > 0 || changes.some((risk) => risk.text !== undefined)
+                    ? " Copy what you need here first."
+                    : null}
+                </p>
               )}
             </ConfirmationHead>
             <div className="max-h-60 overflow-y-auto">
@@ -725,7 +729,7 @@ export function RecoveryCloseGuard(props: { children: ReactNode }) {
                   // reload, restart, or quit must not become a plain exit.
                   const kind = closeWarning.kind;
                   const round = closeWarning.round;
-                  const resume = closeWarning.resume ?? closeWindow;
+                  const resume = closeWarning.resume;
                   setCloseWarning(null);
                   // The approval is scoped to this attempt:
                   // consumed by the unload it permits, cleared on an explicit

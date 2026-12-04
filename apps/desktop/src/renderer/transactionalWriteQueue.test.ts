@@ -1742,7 +1742,7 @@ describe("what quitting would lose", () => {
     expect(queue.atRisk()).toEqual([
       {
         key: expect.stringMatching(new RegExp(`^tx:[0-9]+:${lost}$`)),
-        label: "Name in People",
+        label: "Name of record 1 in People",
         reason: "dohc has not saved this change yet.",
         settling: true,
       },
@@ -1784,7 +1784,7 @@ describe("what quitting would lose", () => {
     rules.calls[1]!.answer.reject(refusal("No."));
     await vi.waitFor(() => expect(queue.attention()).toHaveLength(3));
     expect(queue.atRisk().map(({ label, settling }) => ({ label, settling }))).toEqual([
-      { label: "Amount in People", settling: false },
+      { label: "Amount of record 2 in People", settling: false },
       { label: "New record in People", settling: false },
     ]);
     for (const risk of queue.atRisk()) risk.discard!();

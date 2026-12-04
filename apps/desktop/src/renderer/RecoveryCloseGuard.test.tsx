@@ -1072,7 +1072,7 @@ describe("RecoveryCloseGuard with pending collection writes", () => {
     expect((await screen.findByTestId("recovery-close-anyway")).textContent).toBe("Close anyway");
   });
 
-  it("asks about a write its round's drain gave up on, and Restart anyway exits without waiting again", async () => {
+  it("asks about a write still saving when its round's wait ends, and Restart anyway exits without waiting again", async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
     try {
       const main = stubRoundWriteBridge();
@@ -1088,9 +1088,10 @@ describe("RecoveryCloseGuard with pending collection writes", () => {
       });
       const dialog = await screen.findByTestId("recovery-close-warning");
       expect(within(dialog).getByText("Restart without your unsaved change?")).toBeTruthy();
+      expect(within(dialog).getByText("dohc is still saving this change.")).toBeTruthy();
       expect(
         within(dialog).getByText(
-          "dohc has not confirmed this save yet. Keep dohc open until saving finishes.",
+          "It may be lost when dohc restarts. Copy what you need here first.",
         ),
       ).toBeTruthy();
       expect(within(dialog).queryByTestId("recovery-change-discard")).toBeNull();
@@ -1099,6 +1100,33 @@ describe("RecoveryCloseGuard with pending collection writes", () => {
       expect(main.answers()).toContainEqual({ roundId: 5, decision: "clear" });
       main.proceed(5);
       expect(dispatchUnload().defaultPrevented).toBe(false);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("leaves writes still saving when a round's wait ends queued, so they save after Go back", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      const main = stubRoundWriteBridge();
+      renderGuardWithHost();
+      act(() => {
+        enqueueCollectionFieldWrite("ws-1", "tasks", CHANGE_ONE);
+        enqueueCollectionFieldWrite("ws-1", "tasks", CHANGE_TWO);
+      });
+      await main.awaitStaged("tasks/one.md");
+      main.request(5, "quit");
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(COLLECTION_WRITE_STALL_MS + 1);
+      });
+      const dialog = await screen.findByTestId("recovery-close-warning");
+      expect(within(dialog).getAllByText("dohc is still saving this change.")).toHaveLength(2);
+      await userEvent.click(within(dialog).getByTestId("recovery-close-goback"));
+      expect(main.answers()).toContainEqual({ roundId: 5, decision: "cancel" });
+      main.settleSave("tasks/one.md");
+      await main.awaitStaged("tasks/two.md");
+      main.settleSave("tasks/two.md");
+      expect(collectionWriteFailures()).toEqual([]);
     } finally {
       vi.useRealTimers();
     }
@@ -1326,7 +1354,7 @@ describe("RecoveryCloseGuard with Data Collection changes", () => {
     const dialog = await screen.findByTestId("recovery-close-warning");
     expect(within(dialog).getByText("Close without your unsaved change?")).toBeTruthy();
     expect(within(dialog).getByText("It may be lost when dohc closes.")).toBeTruthy();
-    expect(within(dialog).getByText("Name in People")).toBeTruthy();
+    expect(within(dialog).getByText("Name of record 1 in People")).toBeTruthy();
     expect(within(dialog).getByText(NOT_CONFIRMED)).toBeTruthy();
     expect(within(dialog).queryByTestId("recovery-change-copy")).toBeNull();
 
@@ -1377,6 +1405,57 @@ describe("RecoveryCloseGuard with Data Collection changes", () => {
     const dialog = await screen.findByTestId("recovery-close-warning");
     expect(within(dialog).getByText("Quit without 2 unsaved changes?")).toBeTruthy();
     expect(within(dialog).getAllByTestId("recovery-change-row")).toHaveLength(2);
+  });
+
+  it("keeps Quit anyway's approval while other windows still decide the round", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      const main = roundBridge();
+      const table = openTable();
+      renderGuard();
+      await main.ready();
+      table.change(1, "Ada");
+      await table.lose(0);
+      main.request(1, "quit");
+      await userEvent.click(await screen.findByTestId("recovery-close-anyway"));
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(60_000);
+      });
+      main.proceed(1);
+      expect(dispatchUnload().defaultPrevented).toBe(false);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("a native Close while a quit round asks keeps asking about the quit", async () => {
+    const main = roundBridge();
+    const table = openTable();
+    renderGuard();
+    await main.ready();
+    table.change(1, "Ada");
+    await table.lose(0);
+    main.request(1, "quit");
+    await screen.findByTestId("recovery-close-warning");
+    expect(dispatchUnload().defaultPrevented).toBe(true);
+    expect(dispatchUnload().defaultPrevented).toBe(true);
+    await userEvent.click(screen.getByTestId("recovery-close-anyway"));
+    expect(main.answers()).toContainEqual({ roundId: 1, decision: "clear" });
+  });
+
+  it("going back on a reload that waited for a change leaves the next close a close", async () => {
+    const user = userEvent.setup();
+    stubBridge({ reloadRenderer: vi.fn(async () => void dispatchUnload()) });
+    const table = openTable();
+    renderGuard();
+    table.change(1, "Ada");
+    act(() => requestGuardedReload());
+    await table.lose(0);
+    const dialog = await screen.findByTestId("recovery-close-warning");
+    expect(within(dialog).getByTestId("recovery-close-anyway").textContent).toBe("Reload anyway");
+    await user.click(within(dialog).getByTestId("recovery-close-goback"));
+    expect(dispatchUnload().defaultPrevented).toBe(true);
+    expect((await screen.findByTestId("recovery-close-anyway")).textContent).toBe("Close anyway");
   });
 
   it("a second Close while a quit waits on a change keeps asking about the quit", async () => {
