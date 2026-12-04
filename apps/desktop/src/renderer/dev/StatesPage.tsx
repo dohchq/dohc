@@ -4504,7 +4504,7 @@ function Pane(props: { theme: "light" | "dark" }) {
             />
           </AboutPanelSpecimen>
         </Specimen>
-        <Specimen label="the first read: pending indicator after 150 ms until it answers">
+        <Specimen label="the first read: spinner after 150 ms until it answers">
           <AboutPanelSpecimen>
             <AboutHeader subject={{ path: ABOUT_PATH }} />
             <AboutSection id="chats" label="Comments" expanded onToggle={noop}>
