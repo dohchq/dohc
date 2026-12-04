@@ -1360,6 +1360,54 @@ it("shows a Collection's trace, with a link app's refusal, to its owner alone an
   expect((await f.http(`${f.path}/trace`, {})).status).toBe(405);
 });
 
+it("keeps Collection traces in a second workspace when one workspace fills its trace capacity", async () => {
+  const f = await httpFixture();
+  f.storage.claimWorkspace({ workspaceId: "other", ownerUserId: "owner", createdAtMs: 1 });
+  async function runCollection(workspaceId: string, datasetId: string) {
+    const path = `${workspaceId}/datasets/${datasetId}`;
+    const revision = describeDatasetRevision({
+      definition: { ...definition, datasetId },
+      revision: 1,
+      schemaSql,
+      operationSource,
+    });
+    const activation = await f.http(`${path}/activate`, {
+      revision,
+      schemaSql,
+      operationSource,
+      capacityBytes: 64 * 1024,
+    });
+    expect(activation.status).toBe(200);
+    const invocation = await f.http(`${path}/invoke`, {
+      revision: 1,
+      revisionSha256: revision.revisionSha256,
+      operationId: id(6),
+      input: {},
+      idempotencyKey: "read",
+    });
+    expect(invocation.status).toBe(200);
+  }
+  const datasets = Array.from({ length: 257 }, (_, i) => id(1000 + i));
+  const first = datasets[0]!,
+    last = datasets.at(-1)!;
+  await runCollection("other", first);
+  await runCollection("w", first);
+  for (let n = 1; n < datasets.length; n += 4)
+    await Promise.all(datasets.slice(n, n + 4).map((datasetId) => runCollection("w", datasetId)));
+
+  const otherPath = `other/datasets/${first}/trace`;
+  const lastPath = `w/datasets/${last}/trace`;
+  const other = await f.http(otherPath);
+  expect(other.status).toBe(200);
+  expect(await other.json()).toMatchObject({ entries: [{ status: "ok" }] });
+  expect(await (await f.http(`w/datasets/${first}/trace`)).json()).toMatchObject({
+    entries: [],
+  });
+  await f.host.deleteWorkspaces([{ workspaceId: "other", datasetId: first }]);
+  expect(await (await f.http(otherPath)).json()).toMatchObject({ entries: [] });
+  expect(await (await f.http(lastPath)).json()).toMatchObject({ entries: [{ status: "ok" }] });
+}, 120_000);
+
 it("archives and restores a dataset with its rows, app bindings, and retry receipts intact", async () => {
   const f = await httpFixture();
   await f.activate();
