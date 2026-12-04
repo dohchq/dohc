@@ -1,3 +1,4 @@
+import { DohcMark } from "@dohc/brand";
 import { Tooltip, useTooltip } from "@dohc/collection-views/tooltip";
 import {
   ArrowLeft,
@@ -761,7 +762,10 @@ export function WorkspaceManager(props: {
           </aside>
         ) : null}
         <div className="dohc-paper-grid flex min-h-0 flex-1 flex-col overflow-y-auto px-6 py-8">
-          <div className="m-auto flex w-105 max-w-full flex-col items-center">{routes}</div>
+          <div className="m-auto flex w-105 max-w-full flex-col items-center gap-8">
+            <DohcMark size={32} className="text-ink" />
+            {routes}
+          </div>
         </div>
       </div>
       {connectingTo !== null ? (
