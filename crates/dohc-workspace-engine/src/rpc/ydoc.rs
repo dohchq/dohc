@@ -3501,7 +3501,7 @@ mod tests {
             .unwrap();
         drop(egress);
         assert_eq!(session["seedContent"], markdown);
-        assert!(session.get("seedSchemaVersion").is_none());
+        assert_eq!(session["seedSchemaVersion"], 2);
         service.ydoc_record_update(&RequestContext::unbounded(),Some(handle.clone()),Some("owner-source-seed".into()),json!({
             "sessionId":session["sessionId"],"updateBase64":base64::engine::general_purpose::STANDARD.encode(&bytes),"seed":true,
             "expectedLineageClaimId":session["lineageClaimId"]

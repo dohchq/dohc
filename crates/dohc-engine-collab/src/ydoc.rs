@@ -12226,7 +12226,6 @@ mod projection_tests {
     #[test]
     fn engine_seeded_rewrite_refuses_unsupported_version_without_mutation() {
         for version in [
-            Any::Number(2.0),
             Any::Number(0.0),
             Any::from("1"),
             Any::Null,

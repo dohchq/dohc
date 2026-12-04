@@ -667,12 +667,8 @@ fn a_note_format_two_cannot_hold_is_left_in_format_one() {
 }
 
 #[test]
-fn a_note_waits_while_it_is_live_unsent_or_switched_off() {
+fn a_note_waits_while_it_is_live_or_unsent() {
     let (_scratch, mut store, key) = owner(&base_of(&[NOTE]));
-    assert_eq!(
-        convert(&mut store, &key, &NoLiveLeases),
-        FormatTwoConversion::NotNow("note-format-two-off")
-    );
     assert_eq!(
         convert(&mut store, &key, &AlwaysLive),
         FormatTwoConversion::NotNow("open-here")

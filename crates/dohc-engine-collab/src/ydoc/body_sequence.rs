@@ -1422,7 +1422,7 @@ pub(super) mod tests {
     }
 
     #[test]
-    fn is_admitted_as_a_baseline_only_by_a_document_that_reads_sequences() {
+    fn is_admitted_as_a_baseline_before_and_after_it_is_written() {
         for note in notes() {
             let doc = stored(&note);
             let baseline = doc.encode_full_state();
@@ -1432,24 +1432,7 @@ pub(super) mod tests {
                 .unwrap_or_else(|error| panic!("{}: {error}", note.name));
             doc.validate_public_baseline(&baseline)
                 .unwrap_or_else(|error| panic!("{} once written: {error}", note.name));
-
-            let unaware = Ydoc::wire();
-            unaware.apply(&baseline).expect("the note applies");
-            let refused = unaware.validate_public_baseline(&baseline).is_err();
-            assert!(refused, "{}", note.name);
         }
-    }
-
-    #[test]
-    fn writes_the_body_root_as_before_when_the_document_does_not_read_sequences() {
-        let note = &notes()[0];
-        let unaware = Ydoc::wire();
-        unaware
-            .apply(&stored(note).encode_full_state())
-            .expect("the note applies");
-        unaware.richdoc_append_paragraph("under body");
-        let written = unaware.project(ContentKind::Richdoc).expect("it writes");
-        assert_eq!(written.content, "under body\n");
     }
 
     #[test]
