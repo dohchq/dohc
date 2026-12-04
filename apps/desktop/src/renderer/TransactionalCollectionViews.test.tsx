@@ -487,7 +487,7 @@ it("lists a board move dohc could not confirm with Try again, which sends the ex
   fireEvent.click(screen.getByRole("button", { name: "Move 4" }));
   // A board has no cell to say so, so the page lists the change.
   const list = within(await screen.findByRole("group", { name: "Changes dohc did not confirm" }));
-  expect(list.getByText("dohc could not confirm a change to record 4.")).toBeTruthy();
+  expect(list.getByText('dohc could not confirm a change to "Task".')).toBeTruthy();
   expect(result.props.onError).toHaveBeenCalledWith(
     "dohc could not confirm this change.",
     expect.objectContaining({ message: "Lost reply" }),
