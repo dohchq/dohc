@@ -68,7 +68,7 @@ export function failureStep(
       };
     if (fresh && (cover.reach === "probing" || state.loading))
       return {
-        reported: { instance, failures: counted, drop, suspected: reported.suspected },
+        reported: { instance, failures: counted, drop, suspected: state.failures },
         show: false,
         takeBack: old,
       };

@@ -19,13 +19,14 @@ export function useFeedState(): FeedState {
 /** On iOS, what covers a background read's offline failure: the open store's reach (failureReports.ts). */
 export function useCover(store = false): Cover | null {
   const data = useAccount().data;
-  const { reach, drops } = useFeedState();
+  const feed = useFeedState();
+  const { reach, drops } = feed;
   return useMemo(
     () =>
       Platform.OS === "ios" && data
         ? { reach, drop: `${data.instance}.${drops}`, ...(store ? { suspect: data.suspect } : {}) }
         : null,
-    [data, reach, drops, store],
+    [data, feed, store],
   );
 }
 

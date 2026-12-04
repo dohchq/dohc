@@ -105,6 +105,15 @@ describe("a background read's offline failure", () => {
     expect(failureStep(asked.reported, 1, offline(1), store("offline")).show).toBe(false);
   });
 
+  it("from another store, during a probe it didn't ask for, shows when that probe answers", () => {
+    const store = (reach: Cover["reach"]): Cover => ({ ...cover(reach), suspect: () => true });
+    const held = failureStep(none, 1, offline(1), store("probing"));
+    expect(held).toMatchObject({ show: false });
+    const shown = failureStep(held.reported, 1, offline(1), store("answering"));
+    expect(shown).toMatchObject({ show: true });
+    expect(shown.probe).toBeUndefined();
+  });
+
   it("leaves other problems, and reads without a cover, reported as before", () => {
     expect(failureStep(none, 1, busy(1), cover("offline")).show).toBe(true);
     expect(failureStep(none, 1, offline(1), null).show).toBe(true);
