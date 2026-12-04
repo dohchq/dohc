@@ -280,6 +280,7 @@ describe("the account's unread state", () => {
         threadIds: ["thread-1", "thread-2", "thread-3"],
         unreadCount: 3,
         unreadThreadIds: ["thread-1", "thread-3"],
+        unreadByThread: { "thread-1": 2, "thread-3": 1 },
       },
     ]);
   });

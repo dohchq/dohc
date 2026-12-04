@@ -2,13 +2,17 @@ import { compareMessageOrder } from "@dohc/workspace-contracts/chat-order";
 import type { ChatMessage } from "../server/workspaceReads";
 
 /** The store's mark, which the screen sends without waiting for it. */
-type Marks = { markRead(threadId: string, messageId: string): void };
+type Marks = { markRead(threadId: string, messageId: string, clears: boolean): void };
 
-/** Marks each thread of `messages` read at its newest message, while `visible`. */
+/**
+ * Marks each thread of `messages` read at its newest message, while `visible`. `clears`: each is its thread's newest,
+ * on a screen the server has answered.
+ */
 export function markShown(
   data: Marks | null,
   messages: readonly ChatMessage[] | null,
   visible: boolean,
+  clears: boolean,
 ): void {
   if (!data || !messages || !visible) return;
   const newest = new Map<string, ChatMessage>();
@@ -16,7 +20,7 @@ export function markShown(
     const known = newest.get(message.threadId);
     if (!known || compareMessageOrder(message, known) > 0) newest.set(message.threadId, message);
   }
-  for (const message of newest.values()) data.markRead(message.threadId, message.id);
+  for (const message of newest.values()) data.markRead(message.threadId, message.id, clears);
 }
 
 /**
@@ -49,7 +53,7 @@ export function markShownPosts(
 ): void {
   if (!data || !posts || !unreadThreadIds || !visible) return;
   for (const post of posts)
-    if (unreadThreadIds.has(post.threadId)) data.markRead(post.threadId, post.id);
+    if (unreadThreadIds.has(post.threadId)) data.markRead(post.threadId, post.id, false);
 }
 
 export function markShownLanes(
@@ -58,11 +62,12 @@ export function markShownLanes(
   shown: "posts" | "chat" | null,
   unreadThreadIds: ReadonlySet<string> | null,
   visible: boolean,
+  fresh: boolean,
 ): void {
   const lane = (which: "posts" | "chat") =>
     items && (shown === null || shown === which)
       ? items.filter((item) => item.lane === which).map((item) => item.message)
       : null;
-  markShown(data, lane("chat"), visible);
+  markShown(data, lane("chat"), visible, fresh);
   markShownPosts(data, lane("posts"), unreadThreadIds, visible);
 }

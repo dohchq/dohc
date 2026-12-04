@@ -544,6 +544,7 @@ describe("which Notice offers Answer", () => {
       ...(postThreadIds ? { postThreadIds } : {}),
       unreadCount: 0,
       unreadThreadIds: [],
+      unreadByThread: {},
     });
     expect(isPost([group(["t1"])], "t1")).toBe(true);
     expect(isPost([group(["t2"])], "t1")).toBe(false);

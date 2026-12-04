@@ -106,6 +106,8 @@ export interface ChatGroup {
   /** The account's unread messages across its threads. */
   readonly unreadCount: number;
   readonly unreadThreadIds: readonly string[];
+  /** Each unread thread's count, so a thread read on this phone can come off the group's. */
+  readonly unreadByThread: Readonly<Record<string, number>>;
   /** An agent's chat whose agent none of the account's computers has now. Absent otherwise. */
   readonly archived?: true;
   /** The owner's chats only: the folder a message's added files go into, which the server answers by the desktop's rule. */
@@ -149,6 +151,7 @@ export function readChats(
         );
         if (threads === null) return null;
         const unreadCount = threads.reduce((sum, thread) => sum + thread.unreadCount, 0);
+        const unread = threads.filter((thread) => thread.unreadCount > 0);
         const postThreadIds = threads.filter((thread) => thread.post).map((thread) => thread.id);
         const archived = group.kind === "agent" && group.archived === true;
         const channelWireId = text(group.channelWireId, 256) ? group.channelWireId : undefined;
@@ -182,9 +185,10 @@ export function readChats(
                   }
                 : {}),
               unreadCount,
-              unreadThreadIds: threads
-                .filter((thread) => thread.unreadCount > 0)
-                .map((thread) => thread.id),
+              unreadThreadIds: unread.map((thread) => thread.id),
+              unreadByThread: Object.fromEntries(
+                unread.map((thread) => [thread.id, thread.unreadCount]),
+              ),
             }
           : null;
       }),

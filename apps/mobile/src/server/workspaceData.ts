@@ -542,8 +542,12 @@ export interface WorkspaceData {
    * not sent again; one that failed, including the server's "Couldn't send", says nothing, and the next showing sends
    * it again. A 404 that still counts means the workspace may be gone, as for a read. Resolves once the mark settles,
    * at once for one it doesn't send; it never rejects.
+   *
+   * `clears`: the message is the thread's newest, from a screen the server has answered. The chats view then shows
+   * the thread's unread count gone at once, once per mark. Once the server takes the mark, a chats read corrects it;
+   * that read's answer or failure ends it. A failed mark shows the count again.
    */
-  markRead(threadId: string, messageId: string): Promise<void>;
+  markRead(threadId: string, messageId: string, clears: boolean): Promise<void>;
 }
 
 export const FEED_RETRY_MS = 1000;
@@ -627,6 +631,38 @@ export function createWorkspaceData(options: {
     [...entries.values()].filter(
       (t) => t.listeners.size > 0 && t.state.problem && !t.state.loading,
     );
+  const clearing = new Map<string, { messageId: string; taken: boolean }>();
+  let chatsRead: readonly ChatGroup[] | null = null;
+  const withCleared = (groups: readonly ChatGroup[] | null) =>
+    groups?.map((group) => {
+      const less = group.unreadThreadIds.reduce(
+        (sum, id) => sum + (clearing.has(id) ? (group.unreadByThread[id] ?? 0) : 0),
+        0,
+      );
+      return less > 0 ? { ...group, unreadCount: Math.max(0, group.unreadCount - less) } : group;
+    }) ?? null;
+  function received(view: View<unknown>, value: unknown) {
+    if (view.id !== views.chats.id) return value;
+    chatsRead = value as readonly ChatGroup[];
+    return withCleared(chatsRead);
+  }
+  function showChats() {
+    const target = entries.get(views.chats.id);
+    if (target && chatsRead) set(target, { ...target.state, value: withCleared(chatsRead) });
+  }
+  /** Shows the thread's count gone, if the chats showed one, and says whether it did. */
+  function clear(threadId: string, messageId: string) {
+    if (!chatsRead?.some((group) => (group.unreadByThread[threadId] ?? 0) > 0)) return false;
+    clearing.set(threadId, { messageId, taken: false });
+    showChats();
+    return true;
+  }
+  function correct(threadId: string, messageId: string) {
+    const found = clearing.get(threadId);
+    if (found?.messageId !== messageId) return;
+    found.taken = true;
+    void store.refresh(views.chats);
+  }
   function seed(found: readonly Cached[]) {
     const reaches = new Set(
       found.flatMap((cached) => (cached.cursor ? [reachOf(cached.cursor)] : [])),
@@ -638,8 +674,9 @@ export function createWorkspaceData(options: {
     for (const cached of found) {
       if (cached.stale && cached.prefetched) continue;
       const target = entries.get(cached.view.id);
+      const value = received(cached.view, cached.value);
       if (target) {
-        target.state = { ...target.state, value: cached.value, fromCache: true };
+        target.state = { ...target.state, value, fromCache: true };
         target.stale = cached.stale;
         target.prefetched = cached.prefetched;
         shown(target);
@@ -647,7 +684,7 @@ export function createWorkspaceData(options: {
         entries.set(cached.view.id, {
           view: cached.view,
           state: {
-            value: cached.value,
+            value,
             loading: false,
             problem: null,
             failures: 0,
@@ -693,9 +730,9 @@ export function createWorkspaceData(options: {
   }
 
   const live = () => !stopped && signIn.isCurrent();
-  // The message each thread's mark is on its way at, and the one the server last took.
-  const sending = new Map<string, string>();
-  const marked = new Map<string, string>();
+  // The message each thread's mark is on its way at, and the one the server last took, each with whether it cleared.
+  const sending = new Map<string, { messageId: string; cleared: boolean }>();
+  const marked = new Map<string, { messageId: string; cleared: boolean }>();
   const isGone = (error: unknown) => error instanceof ServerError && error.problem === "not-found";
   let hasGone = false;
 
@@ -762,6 +799,12 @@ export function createWorkspaceData(options: {
     const unseen = target.prefetched || target.state.value === null;
     const ahead = typeof by === "string" ? null : by;
     let isAhead = ahead !== null;
+    const retiring =
+      target.view.id === views.chats.id ? [...clearing].filter(([, found]) => found.taken) : [];
+    const retire = () => {
+      for (const [threadId, found] of retiring)
+        if (clearing.get(threadId) === found) clearing.delete(threadId);
+    };
     if (!isAhead) set(target, { ...target.state, loading: true });
     const reading = ahead
       ? target.view.read(signIn.client, workspaceId, ahead.signal)
@@ -795,7 +838,13 @@ export function createWorkspaceData(options: {
           (unseen || shownAs(value) !== shownAs(previous));
         const saved = { view: target.view, value, cursor: answer.cursor, stale: false };
         cache.set(scope, { ...saved, prefetched: target.prefetched || undefined });
-        set(target, { value, loading: false, problem: null, failures: target.state.failures });
+        retire();
+        set(target, {
+          value: received(target.view, value),
+          loading: false,
+          problem: null,
+          failures: target.state.failures,
+        });
         if (target.view.messages) options.onMessages?.(target.view.messages(value));
         if (target.view.threads) options.onThreads?.(target.view.threads(value));
         if (answer.cursor !== null)
@@ -807,6 +856,10 @@ export function createWorkspaceData(options: {
         // An answer that no longer counts says nothing, not even that the workspace has gone.
         if (!live() || !target.reads.isLatest(request)) return;
         if (isGone(error)) return gone();
+        if (retiring.length > 0) {
+          retire();
+          showChats();
+        }
         const problem = shownProblem(error);
         if (problem === "offline") wentOffline(seen, true);
         else if (problem !== null) answered();
@@ -998,6 +1051,7 @@ export function createWorkspaceData(options: {
   function apply(answer: FeedAnswer) {
     if (answer.replace) {
       cache.drop(scope);
+      chatsRead = null;
       for (const [id, target] of entries) {
         if (target.listeners.size > 0) {
           target.stale = false;
@@ -1156,27 +1210,38 @@ export function createWorkspaceData(options: {
       stopFeed();
       everything.abort();
     },
-    markRead(threadId, messageId) {
-      if (
-        store.joined ||
-        !live() ||
-        sending.get(threadId) === messageId ||
-        marked.get(threadId) === messageId
-      )
+    markRead(threadId, messageId, clears) {
+      if (store.joined || !live()) return Promise.resolve();
+      const known = [marked.get(threadId), sending.get(threadId)].find(
+        (mark) => mark?.messageId === messageId,
+      );
+      if (known) {
+        if (clears && !known.cleared) {
+          known.cleared = true;
+          if (clear(threadId, messageId) && known === marked.get(threadId))
+            correct(threadId, messageId);
+        }
         return Promise.resolve();
-      sending.set(threadId, messageId);
+      }
+      const own = { messageId, cleared: clears };
+      sending.set(threadId, own);
+      if (clears) clear(threadId, messageId);
       return markThreadRead(signIn.client, workspaceId, threadId, messageId, everything.signal)
         .then(
           () => {
-            marked.set(threadId, messageId);
+            marked.set(threadId, own);
+            if (own.cleared) correct(threadId, messageId);
           },
           (error: unknown) => {
             // As a read's 404 does, one that still counts says the workspace may be gone from this phone.
-            if (live() && isGone(error)) gone();
+            if (live() && isGone(error)) return gone();
+            if (!live() || clearing.get(threadId)?.messageId !== messageId) return;
+            clearing.delete(threadId);
+            showChats();
           },
         )
         .finally(() => {
-          if (sending.get(threadId) === messageId) sending.delete(threadId);
+          if (sending.get(threadId) === own) sending.delete(threadId);
         });
     },
   };
