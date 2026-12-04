@@ -23,6 +23,7 @@ import {
 import type { ShareRemovalNotices } from "./shell/useShareRemovalNotices";
 import { IconButton, PrimaryButton, RetryRow, SectionLabel } from "./ui/controls";
 import { useCopy } from "./ui/CopyButton";
+import { PendingState } from "./ui/PendingState";
 import { NameLine } from "./ui/NameLine";
 import {
   rowMatchesTarget,
@@ -222,8 +223,8 @@ export function RelayShareDialog(props: {
   // New notes the server has no file for until their open editor is left.
   notSentWhileOpen?: readonly string[];
 }) {
-  // The form shows but takes no input while a cause dohc can name stops a
-  // share, or while it is still read. Nothing is read from the server until
+  // Only the setup band shows while a cause dohc can name stops a share, or
+  // while it is still read. Nothing is read from the server until
   // then. Main still refuses a share it cannot make, as when sync stops while
   // the dialog is open.
   const reason = accessReasonForLane(props.accessContext.facts, "granted");
@@ -319,13 +320,13 @@ export function RelayShareDialog(props: {
           />
           {held ? null : <NotSent target={props.target} notSent={props.notSentWhileOpen ?? []} />}
 
-          <div inert={held || undefined} className="flex flex-col gap-6">
+          <div className={held ? "hidden" : "flex flex-col gap-6"}>
             <EmailShareForm
               key={scope}
               workspaceId={props.workspaceId}
               target={props.target}
-              held={held}
               retiredGrantIds={local.retired}
+              onSent={() => props.shareRemovals?.changed?.(props.workspaceId)}
               onCreated={({ browserInvitation, ...person }) => {
                 local.keep({ ...person, email: person.name, generation: 1 });
                 if (!browserInvitation && invitationCanBeBrowserLink(person.access, props.target))
@@ -389,6 +390,7 @@ export function RelayShareDialog(props: {
                         });
                       }}
                       onAccessChanged={(changed) => {
+                        props.shareRemovals?.changed?.(props.workspaceId);
                         local.keep({ ...person, ...changed });
                         reloadInvited();
                       }}
@@ -570,6 +572,7 @@ function ShareSetup(props: {
   const { context, server } = props;
   switch (props.reason) {
     case "checking":
+      return <PendingState label="Checking your server connection…" testId="share-checking" />;
     case "unexplained":
       return null;
     case "not-synced":

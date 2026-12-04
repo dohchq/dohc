@@ -64,6 +64,7 @@ import type { MenuEntry } from "../ui/Menu";
 import { MoreMenu, type MoreMenuItem } from "../ui/MoreMenu";
 import { NameLine } from "../ui/NameLine";
 import { useRadioGroup } from "../ui/SegmentedControl";
+import { REVEAL_MS, useShownAfter } from "../ui/useShownAfter";
 import { notSentWords } from "../notSentWords";
 import { useRequestSequence } from "../useRequestSequence";
 import { useWorkspaceQuery } from "../workspace/useWorkspaceQuery";
@@ -239,7 +240,6 @@ export function sharedItemKey(row: AccessShareRow): string {
 
 export const endedGroupKey = (lane: SharingLane) => `ended\0${lane}`;
 export const endConfirmKey = (shareId: string) => `end\0${shareId}`;
-export const removeConfirmKey = (grantId: string) => `remove\0${grantId}`;
 const accessConfirmKey = (grantId: string) => `access\0${grantId}`;
 const NEVER_CHECKED: RelayShareTarget = { kind: "version", versionId: "main" };
 export const leaveConfirmKey = (shareId: string) => `leave\0${shareId}`;
@@ -385,7 +385,6 @@ const levelNow = (row: LeveledRow, change: AccessChange | undefined): Level =>
 const changingAccess = (change: AccessChange | undefined) => !!change?.asked;
 const writeUnderWay = (change: AccessChange | undefined, shareBusy: boolean) =>
   changingAccess(change) || shareBusy;
-const CHANGING_ACCESS = "Changing access…";
 
 const END_LINKS_IN_SHARE = "End links in Share.";
 const NOT_ALL_SHOWN = "Not every share is loaded yet. Any others stay unchanged.";
@@ -429,16 +428,6 @@ const removable = (grant: AccessShareRow) =>
   (grant.via === "named" || grant.via === "dependent") && filesOf(grant) !== null;
 const invitedOnly = (grant: AccessShareRow) =>
   grant.via === "named" && grant.recipientUserId === null;
-
-function removalConfirmWords(grant: AccessShareRow, item: string): string {
-  const what =
-    grant.via === "dependent"
-      ? "Their link access ends, though they can join again while the link is active. End the link in Share to keep them out."
-      : invitedOnly(grant)
-        ? "Their pending email invitation ends."
-        : "Their access ends. Copies they already made stay with them.";
-  return `Remove ${recipientOf(grant)}'s access to ${item}? ${what}`;
-}
 
 function removalSubject(grant: AccessShareRow, title: string): string {
   return `${recipientOf(grant)}'s ${invitedOnly(grant) ? "email invitation" : "access"} to ${title}`;
@@ -816,7 +805,7 @@ export type SharingActions = {
   startEnd: (confirmKey: string) => void;
   cancelEnd: () => void;
   end: (shares: readonly ShareGroup[]) => void;
-  removePerson: (grant: AccessShareRow, title: string) => void;
+  removePerson: (grant: AccessShareRow, title: string) => Promise<void>;
   retune: (grant: AccessShareRow, access: ShareAccess, title: string) => void;
   share: ((target: RelayShareTarget) => void) | null;
   mount: (shareId: string) => void;
@@ -865,7 +854,8 @@ function PersonRow(props: {
     testId: `sharing-person-access-${grant.grantId}-${option.value}`,
   }));
 
-  const confirmKey = removeConfirmKey(grant.grantId);
+  const [removing, setRemoving] = useState(false);
+  const removingShown = useShownAfter(removing, REVEAL_MS);
   const detail =
     filesOf(grant) === null
       ? null
@@ -982,9 +972,12 @@ function PersonRow(props: {
             id: "remove",
             label: "Remove access",
             danger: true,
-            disabled: writing,
+            disabled: writing || checking,
             testId: `sharing-person-remove-${grant.grantId}`,
-            onSelect: () => actions.startEnd(confirmKey),
+            onSelect: () => {
+              setRemoving(true);
+              void actions.removePerson(grant, props.title).finally(() => setRemoving(false));
+            },
           },
         ]
       : []),
@@ -1038,7 +1031,9 @@ function PersonRow(props: {
             )}
           </span>
           <span data-testid="sharing-person-detail" className={`${SECOND_LINE} text-muted`}>
-            {copied.feedback !== null ? (
+            {removingShown ? (
+              "Removing…"
+            ) : copied.feedback !== null ? (
               <span className={copied.feedback === "failed" ? "text-danger" : undefined}>
                 {copied.words[copied.feedback]}
               </span>
@@ -1053,18 +1048,6 @@ function PersonRow(props: {
           </span>
         </span>
       </div>
-      {removable(grant) && props.confirmKey === confirmKey ? (
-        <ConfirmCard
-          testId="sharing-end"
-          words={removalConfirmWords(grant, props.item)}
-          verb="Remove access"
-          running="Removing…"
-          busy={props.busy}
-          held={changing || checking ? CHANGING_ACCESS : null}
-          onCancel={actions.cancelEnd}
-          onConfirm={() => actions.removePerson(grant, props.title)}
-        />
-      ) : null}
       {warning !== null && wanted ? (
         <ConfirmCard
           testId="sharing-access"
@@ -2636,7 +2619,6 @@ export function SharingView(props: {
   async function removePerson(grant: AccessShareRow, title: string) {
     if (writing(grant)) return;
     const token = epoch.current();
-    const asked = confirmNow.current;
     const subject = removalSubject(grant, title);
     setBusy(grant.shareId, true);
     try {
@@ -2649,14 +2631,13 @@ export function SharingView(props: {
         workspaceId,
         shareId: grant.shareId,
         undo: result.undo,
-        message: `Removed ${subject}.`,
+        message: `Ended ${subject}.${grant.via === "dependent" ? " They can join again while the link works. End the link in Share to keep them out." : ""}`,
         restoredMessage: `Restored ${subject}.`,
       });
-      if (epoch.isCurrent(token)) closeConfirm(asked);
     } catch (cause) {
       props.shareRemovals.failed({
         workspaceId,
-        message: `dohc could not remove ${subject}.`,
+        message: `dohc could not end ${subject}.`,
         cause,
         retry: unlessWriting(grant, () => void removePerson(grant, title)),
       });
@@ -2856,7 +2837,7 @@ export function SharingView(props: {
     startEnd: setConfirmKey,
     cancelEnd: () => setConfirmKey(null),
     end: (shares) => void end(shares),
-    removePerson: (grant, title) => void removePerson(grant, title),
+    removePerson,
     retune: (grant, access, title) => void retune(grant, access, title),
     share: onShare ?? null,
     mount: (shareId) => void mount(shareId),

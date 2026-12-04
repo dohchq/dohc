@@ -235,7 +235,6 @@ import {
   endConfirmKey,
   endedGroupKey,
   leaveConfirmKey,
-  removeConfirmKey,
   sharedItemKey,
   type ShareMount,
   type SharingActions,
@@ -2521,7 +2520,7 @@ const SHARING_ACTIONS: SharingActions = {
   startEnd: noop,
   cancelEnd: noop,
   end: noop,
-  removePerson: noop,
+  removePerson: async () => undefined,
   retune: noop,
   share: noop,
   mount: noop,
@@ -4766,15 +4765,6 @@ function Pane(props: { theme: "light" | "dark" }) {
             received={ready({ ...SHARING_RECEIVED, rows: [] })}
             mounts={[]}
             open={[sharedItemKey(SHARING_CROWDED_GRANT)]}
-          />
-        </Specimen>
-        <Specimen label="Shared by me: removing a person asks first">
-          <SharingSpecimen
-            granted={ready(SHARING_CROWDED)}
-            received={ready({ ...SHARING_RECEIVED, rows: [] })}
-            mounts={[]}
-            open={[sharedItemKey(SHARING_CROWDED_GRANT)]}
-            confirmKey={removeConfirmKey("grant-venue-joined")}
           />
         </Specimen>
         <Specimen label="Shared by me: more to load, and a share held until it does">

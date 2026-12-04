@@ -1,4 +1,4 @@
-import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { isComposingKey } from "./ui/keys";
 import type {
   CreateRelaySharePayload,
@@ -9,12 +9,13 @@ import { AutomationShareNote, useAutomationShareCheck } from "./automationShareC
 import type { RelayShareTarget } from "./RelayShareDialog";
 import { bridge } from "./bridge";
 import { ipcErrorMessage } from "./ipcError";
-import { PrimaryButton } from "./ui/controls";
+import { FieldError, PrimaryButton } from "./ui/controls";
 import { CopyButton } from "./ui/CopyButton";
 import { nextInvitationCopy } from "./invitationCopy";
 import { SHARE_ACCESS_DESCRIPTIONS, ShareAccessMenu } from "./shareAccess";
 import { INVITATION_SECRET } from "./shareCopySecrets";
 import { useRequestSequence } from "./useRequestSequence";
+import { isEmail } from "./workbench/memberPicker";
 
 export function accessOptions(
   _target: RelayShareTarget,
@@ -39,8 +40,6 @@ function whyNoEmail(
 export function EmailShareForm(props: {
   workspaceId: string;
   target: RelayShareTarget;
-  // Sharing cannot work yet, so every control shows disabled.
-  held?: boolean;
   // People whose invitation this form no longer offers to copy: their access
   // was removed here, or it ended.
   retiredGrantIds?: readonly string[];
@@ -52,17 +51,19 @@ export function EmailShareForm(props: {
     access: ShareAccess;
     browserInvitation: boolean;
   }) => void;
+  onSent?: () => void;
 }) {
   const [email, setEmail] = useState("");
   const [access, setAccess] = useState<ShareAccess>("view");
   const [phase, setPhase] = useState<"idle" | "checking" | "creating">("idle");
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<{ words: string; address: boolean } | null>(null);
   const [made, setInvited] = useState<{
     result: CreateRelayShareResult;
     share: { recipientEmail: string; access: ShareAccess };
   } | null>(null);
   const invited = made && !props.retiredGrantIds?.includes(made.result.grantId) ? made : null;
   const emailId = useId();
+  const errorId = useId();
   const form = useRef<HTMLDivElement>(null);
   const field = useRef<HTMLInputElement>(null);
   // RelayShareDialog keys this form by the canonical target, so changing the
@@ -77,12 +78,10 @@ export function EmailShareForm(props: {
   useLayoutEffect(() => {
     const focused = document.activeElement;
     const free = focused === null || focused === document.body;
-    if (made && (free || form.current?.contains(focused))) field.current?.focus();
-  }, [made]);
+    if ((made || error) && (free || form.current?.contains(focused))) field.current?.focus();
+  }, [made, error]);
 
   const busy = phase !== "idle";
-  const held = props.held === true;
-  const canSubmit = useMemo(() => email.trim().length > 2 && !busy && !held, [busy, email, held]);
   const share = { recipientEmail: email.trim(), access };
   const note = automations.noteFor(share);
   const invitedNote = invited ? automations.noteFor(invited.share) : null;
@@ -99,7 +98,11 @@ export function EmailShareForm(props: {
   }
 
   async function createShare() {
-    if (!canSubmit) return;
+    if (busy) return;
+    if (!isEmail(share.recipientEmail)) {
+      setError({ words: "Enter an email address, like name@example.com.", address: true });
+      return;
+    }
     const token = requests.next();
     const current = () => requests.isCurrent(token);
     const asked = { ...share };
@@ -123,6 +126,7 @@ export function EmailShareForm(props: {
           : { paths: props.target.paths }),
       };
       const result = await bridge().createRelayShare(payload);
+      props.onSent?.();
       if (current()) {
         if (warned) automations.forget();
         setInvited({ result, share: asked });
@@ -136,7 +140,7 @@ export function EmailShareForm(props: {
         });
       }
     } catch (cause) {
-      if (current()) setError(ipcErrorMessage(cause));
+      if (current()) setError({ words: ipcErrorMessage(cause), address: false });
     } finally {
       if (current()) setPhase("idle");
     }
@@ -145,10 +149,7 @@ export function EmailShareForm(props: {
   return (
     <div ref={form} className="flex flex-col">
       <div className="flex flex-col gap-1">
-        <label
-          htmlFor={emailId}
-          className={`text-[12px] font-medium ${held ? "text-subtle" : "text-muted"}`}
-        >
+        <label htmlFor={emailId} className="text-[12px] font-medium text-muted">
           Invite by email
         </label>
         <div className="flex items-center gap-2">
@@ -158,23 +159,28 @@ export function EmailShareForm(props: {
             data-testid="share-email"
             type="email"
             value={email}
-            disabled={held || phase === "creating"}
+            disabled={phase === "creating"}
+            aria-invalid={error?.address || undefined}
+            aria-describedby={error ? errorId : undefined}
             onChange={(event) => {
               const next = event.currentTarget.value;
-              edit(() => setEmail(next));
+              edit(() => {
+                setEmail(next);
+                setError(null);
+              });
             }}
             onKeyDown={(event) => {
               if (event.key === "Enter" && !isComposingKey(event)) void createShare();
             }}
-            placeholder={held ? undefined : "name@example.com"}
+            placeholder="name@example.com"
             spellCheck={false}
-            className={`h-8 min-w-0 flex-1 rounded-md border border-line px-3 text-[13px] text-ink placeholder:text-subtle focus:border-ink ${held ? "bg-transparent" : "bg-bg"}`}
+            className="h-8 min-w-0 flex-1 rounded-md border border-line bg-bg px-3 text-[13px] text-ink placeholder:text-subtle focus:border-ink"
           />
           <ShareAccessMenu
             label="Access"
             access={access}
             options={options}
-            disabled={held || phase === "creating"}
+            disabled={phase === "creating"}
             testId="share-access"
             width={288}
             align="end"
@@ -184,7 +190,7 @@ export function EmailShareForm(props: {
             type="button"
             className="shrink-0"
             data-testid="share-create"
-            disabled={!canSubmit}
+            disabled={busy}
             onClick={() => void createShare()}
           >
             {phase === "checking"
@@ -204,9 +210,9 @@ export function EmailShareForm(props: {
         </div>
       ) : null}
       {error ? (
-        <p data-testid="share-error" role="alert" className="m-0 mt-2 text-xs text-danger">
-          {error}
-        </p>
+        <FieldError id={errorId} testId="share-error" className="mt-2">
+          {error.words}
+        </FieldError>
       ) : null}
       <div
         data-testid="share-invited"
