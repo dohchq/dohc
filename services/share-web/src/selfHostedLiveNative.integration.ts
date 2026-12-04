@@ -2134,6 +2134,10 @@ async function openSelfHostProof(name: string) {
         startHost: (options) =>
           startServiceLiveHost({
             ...options,
+            pauseTimer: (delay, fire) => {
+              const timer = setTimeout(fire, Math.min(delay, 2_000)).unref();
+              return () => clearTimeout(timer);
+            },
             onPass: (idle) => {
               idlePasses = idle ? idlePasses + 1 : Math.min(idlePasses, 0);
             },
@@ -2618,17 +2622,23 @@ async function openSelfHostProof(name: string) {
       started: (method: string) =>
         harness.calls.filter((call) => call.method === method && call.status === "started").length,
       /**
-       * Resolves once a reconciliation that began after the call ended, and the service host then ended two idle
-       * passes in a row that began after it.
+       * Resolves after a new reconciliation and two idle passes, or once the workspace is detached.
        */
       async settled() {
         // The first reconciliation to end, and then the first pass, may have begun before.
         const from = reconciliations;
-        await vi.waitFor(() => expect(reconciliations).toBeGreaterThanOrEqual(from + 2), {
-          timeout: 30000,
-        });
+        await vi.waitFor(
+          () => {
+            supervisor!.reconcile();
+            expect(reconciliations).toBeGreaterThanOrEqual(from + 2);
+          },
+          { timeout: 30000 },
+        );
         idlePasses = -1;
-        await vi.waitFor(() => expect(idlePasses).toBeGreaterThanOrEqual(2), { timeout: 30000 });
+        await vi.waitFor(
+          () => expect(idlePasses >= 2 || live().automationLedger("workspace") === null).toBe(true),
+          { timeout: 30000 },
+        );
       },
       /** The rows the service host wrote that the relay does not have. */
       unpushed: () =>

@@ -22,7 +22,8 @@ import type {
 } from "./storage/serviceHostEnrollment";
 import type { ServiceKeptEdits } from "./storage/serviceKeptEdits";
 import { deriveServiceHostBearer } from "./serviceHostCredential";
-import { observeRelayWrites, type LiveHostChanges } from "./relayWriteChanges";
+import type { LiveHostChanges } from "./relayWriteChanges";
+import { captureLiveHostRevision } from "./storage/readRevision";
 import { startServiceLiveHost, type ServiceHostedSet } from "./serviceLiveHost";
 import { selfHostLiveProfile } from "./selfHostLiveProfile";
 import { discoverServiceHostDocuments } from "./serviceHostEnrollmentRoutes";
@@ -195,6 +196,8 @@ export async function startSelfHostedLiveHost(options: {
   const eventHandlers = new Set<(event: Event) => void>();
   const signal = AbortSignal.any([lifetime.signal, storage.unavailable]);
   const changes = Effect.runSync(Queue.sliding<void>(1));
+  let retryNeeded = true,
+    retryTimer: NodeJS.Timeout | undefined;
   const covered = (row: ServiceHostEnrollment) => storage.serviceHostEnrollmentCovered(row);
   const documentKey = (row: Pick<ServiceHostEnrollment, "workspaceId" | "objectId">) =>
     JSON.stringify([row.workspaceId, row.objectId]);
@@ -427,6 +430,7 @@ export async function startSelfHostedLiveHost(options: {
   async function reconcile() {
     // An owner's Pause or Stop, or the loss of the last Edit grant, takes
     // effect once no hosted replica holds the document.
+    const unchanged = captureLiveHostRevision(storage);
     let selected: ReturnType<typeof select> | undefined;
     left.clear();
     try {
@@ -498,6 +502,10 @@ export async function startSelfHostedLiveHost(options: {
           if (replacing) {
             replacing = false;
             console.error("Live host started again after its engine ended.");
+          }
+          if (next !== selectionSignature(selection())) {
+            schedule();
+            return;
           }
         }
         // A failed update may already have changed membership, so the next reconciliation updates again.
@@ -591,6 +599,18 @@ export async function startSelfHostedLiveHost(options: {
           schedule();
         }
       }
+      retryNeeded =
+        !initialReconciliationComplete ||
+        lastError !== undefined ||
+        !selected ||
+        !!discoveryCursor ||
+        scannedGeneration !== writeGeneration ||
+        !!retiredCursor ||
+        !!selected.nextCursor ||
+        selected.departing.length > 0 ||
+        selected.obsolete.length > 0 ||
+        unmarked.size > 0 ||
+        !unchanged();
     }
   }
   // Reconciliations and account deletions take turns, so no reconciliation
@@ -607,7 +627,9 @@ export async function startSelfHostedLiveHost(options: {
         yield* Effect.acquireRelease(Effect.succeed(changes), Queue.shutdown);
         yield* Effect.acquireRelease(
           Effect.sync(() =>
-            observeRelayWrites(storage, () => {
+            storage.observeLiveHostWrites((documents) => {
+              if (!current || current.invalidated.aborted)
+                options.frameChanges.notifyWrite(documents);
               writeGeneration++;
               schedule();
             }),
@@ -615,16 +637,10 @@ export async function startSelfHostedLiveHost(options: {
           (stopWatching) =>
             Effect.gen(function* () {
               stopWatching();
+              clearTimeout(retryTimer);
               // After any start a recovery read began outside reconciliation.
               yield* Effect.promise(() => exclusive(stopCurrent));
             }),
-        );
-        yield* Effect.forkScoped(
-          Effect.forever(
-            pause(options.reconcileIntervalMs ?? profile.reconcileIntervalMs).pipe(
-              Effect.andThen(Effect.sync(schedule)),
-            ),
-          ),
         );
         // Once a minute, starting a retention period in: after a restart, clients reconnect before any document counts as unconnected.
         yield* Effect.forkScoped(
@@ -637,12 +653,18 @@ export async function startSelfHostedLiveHost(options: {
         schedule();
         while (true) {
           yield* Queue.take(changes);
+          clearTimeout(retryTimer);
           yield* pause(100);
           yield* Queue.clear(changes);
           // File operations and daemon starts may ignore cancellation. Drain them
           // before finalization, so a late start cannot escape its owner's close.
           yield* Effect.uninterruptible(Effect.promise(() => exclusive(reconcile)));
           options.onReconcile?.();
+          if (retryNeeded && !signal.aborted)
+            retryTimer = setTimeout(
+              schedule,
+              options.reconcileIntervalMs ?? profile.reconcileIntervalMs,
+            ).unref();
         }
       }),
     ),

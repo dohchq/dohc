@@ -296,8 +296,8 @@ export class ServiceActivationDriver {
       ): Promise<T>;
       /** Whether a submission's drain holds or waits for the document. */
       applying?(document: LiveDocumentKey): boolean;
-      /** The host's count of engine requests that could add to an owner queue. */
-      changes?(): number;
+      /** The owner queue revision, or undefined while a recovery pull's effect is unknown. */
+      changes?(): number | undefined;
       /** Ends with the host, and ends the wait for a validation slot with it. */
       lifetime: AbortSignal;
       /** Runs another pass soon: validation may have a slot for a capture it found busy. */
