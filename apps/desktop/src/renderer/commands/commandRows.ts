@@ -166,6 +166,13 @@ export const COMMAND_ROWS = {
     icon: "x",
     keywords: ["editor", "dismiss"],
   },
+  "reopen-closed-tab": {
+    label: "Reopen closed tab",
+    availability: "always",
+    group: "Editor & layout",
+    icon: "rotate-ccw",
+    keywords: ["editor", "restore", "undo"],
+  },
   "next-tab": {
     label: "Show next tab",
     availability: "always",

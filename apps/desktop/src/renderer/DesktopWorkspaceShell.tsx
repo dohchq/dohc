@@ -461,8 +461,11 @@ import {
   parseAppViewId,
   sidebarViews,
   parseUiState,
+  recordClosedTabs,
   recordRecentFile,
+  remapClosedTabs,
   remapWorkbenchPaths,
+  reopenClosedTabs,
   serializeUiState,
   siteTabPath,
   setCollectionActiveView,
@@ -485,6 +488,7 @@ import {
   toggleSidebarOnRail,
   SHARING_VIEW_ID,
   type ActivityViewId,
+  type ClosedTabs,
   type CollectionsGroupBy,
   type ExplorerMode,
   type WorkbenchState,
@@ -678,6 +682,7 @@ const COMMANDS_RUN_UNDER_COVER: ReadonlySet<CommandId> = new Set([
 ]);
 const COMMANDS_DROPPED_UNDER_COVER: ReadonlySet<CommandId> = new Set([
   "close-tab",
+  "reopen-closed-tab",
   "next-tab",
   "previous-tab",
   "new-editor-group-right",
@@ -5526,6 +5531,7 @@ function WorkspaceShell(props: {
         wbRef.current.editorGroups.flatMap((group) =>
           group.tabs.filter((tab) => tab.path === path).map((tab) => ({ groupId: group.id, tab })),
         ),
+        false,
       ),
     paths: chatPaths,
     activePaths: wb.editorGroups.flatMap((group) => (group.activeTab ? [group.activeTab] : [])),
@@ -6166,10 +6172,12 @@ function WorkspaceShell(props: {
   // re-render the whole strip on every shell render, incl. each 800ms dirty
   // flip while typing). Capture the requested tab objects and their owners
   // before the flush: a reopened tab or a tab moved later must stay.
+  const closedTabs = useRef<ClosedTabs[]>([]);
   const closeTabsAfterFlush = useCallback(
-    (targets: ReadonlyArray<{ groupId: string; tab: WorkbenchTab }>) => {
+    (targets: ReadonlyArray<{ groupId: string; tab: WorkbenchTab }>, remember = true) => {
       const requested = new Map(targets.map(({ groupId, tab }) => [tab, groupId] as const));
       if (requested.size === 0) return;
+      const writtenPaths = new Map<WorkbenchTab, string>();
 
       const closeRequestedTabs = (state: WorkbenchState): WorkbenchState => {
         let next = state;
@@ -6197,6 +6205,8 @@ function WorkspaceShell(props: {
         for (const groupId of groupsMountingNewDocument(current, next)) {
           rendererMarks.mark(fileOpenStartMark(groupId));
         }
+        const closed = remember && recordClosedTabs(current, requested, writtenPaths);
+        if (closed) closedTabs.current.push(closed);
         mutateWb(closeRequestedTabs);
       };
       const closeAfterFlush = () => {
@@ -6233,6 +6243,7 @@ function WorkspaceShell(props: {
           const tabs =
             wbRef.current.editorGroups.find((candidate) => candidate.id === groupId)?.tabs ?? [];
           const path = written[index];
+          if (path) writtenPaths.set(tab, path);
           if (path && tabs.includes(tab)) return;
           requested.delete(tab);
           const fileTab = path ? tabs.find((candidate) => candidate.path === path) : undefined;
@@ -6251,6 +6262,38 @@ function WorkspaceShell(props: {
     ],
   );
 
+  const reopenClosedTab = useCallback(() => {
+    const closed = closedTabs.current.pop();
+    if (!closed) return;
+    const reopen = (present: ReadonlySet<string> | null, reread: boolean) => {
+      const tabs = closed.tabs.filter(
+        ({ path }) => !present || parseTab(path).kind !== "file" || present.has(path),
+      );
+      if (reread && tabs.length < closed.tabs.length)
+        return void refreshFiles().then(
+          (fresh) => reopen(new Set(fresh.files.map((file) => file.path)), false),
+          () => reopen(null, false),
+        );
+      if (tabs.length === 0) return reopenClosedTab();
+      const reopened = reopenClosedTabs(wbRef.current, { ...closed, tabs });
+      if (!reopened) {
+        closedTabs.current.push(closed);
+        return showTabLimitError(allTabs(wbRef.current).length, "open another tab");
+      }
+      clearTabLimitError();
+      mutateWb(() => reopened.state);
+      if (reopened.shown) activateEditorTab(reopened.shown.groupId, reopened.shown.path);
+    };
+    reopen(hasCommittedListing() ? presentPathsRef.current : null, true);
+  }, [
+    activateEditorTab,
+    clearTabLimitError,
+    hasCommittedListing,
+    mutateWb,
+    refreshFiles,
+    showTabLimitError,
+  ]);
+
   const closeFileTab = useCallback(
     (groupId: string, path: string) => {
       const group = wbRef.current.editorGroups.find((candidate) => candidate.id === groupId);
@@ -6267,6 +6310,7 @@ function WorkspaceShell(props: {
         wbRef.current.editorGroups.flatMap((group) =>
           group.tabs.filter((tab) => tab.path === path).map((tab) => ({ groupId: group.id, tab })),
         ),
+        false,
       );
     },
     [closeTabsAfterFlush],
@@ -6475,6 +6519,9 @@ function WorkspaceShell(props: {
         rendererMarks.mark(fileOpenStartMark(groupId));
       }
       mutateWb((state) => remapWorkbenchPaths(state, (path) => projectTreePath(path, changes)));
+      closedTabs.current = remapClosedTabs(closedTabs.current, (path) =>
+        projectTreePath(path, changes),
+      );
     },
     [clearFailedMove, clearIdentity, mutateWb, workspaceId],
   );
@@ -7379,6 +7426,7 @@ function WorkspaceShell(props: {
           .catch((error) => reportShellError("dohc could not export this workspace.", error)),
       "toggle-sidebar": toggleSidePanel,
       "close-tab": closeActiveTab,
+      "reopen-closed-tab": reopenClosedTab,
       "next-tab": () => showAdjacentTab(1),
       "previous-tab": () => showAdjacentTab(-1),
       "new-editor-group-right": () => openEditorGroupRight(),
@@ -7432,6 +7480,7 @@ function WorkspaceShell(props: {
       createUntitledDrawing,
       openWorkspaceFolder,
       closeActiveTab,
+      reopenClosedTab,
       showAdjacentTab,
       importFiles,
       mutateWb,
@@ -10539,12 +10588,15 @@ function WorkspaceShell(props: {
                                                               onOpenInTab={openChatsNavInTab}
                                                               onCloseTab={() => {
                                                                 if (tab)
-                                                                  closeTabsAfterFlush([
-                                                                    {
-                                                                      groupId: editorGroup.id,
-                                                                      tab,
-                                                                    },
-                                                                  ]);
+                                                                  closeTabsAfterFlush(
+                                                                    [
+                                                                      {
+                                                                        groupId: editorGroup.id,
+                                                                        tab,
+                                                                      },
+                                                                    ],
+                                                                    false,
+                                                                  );
                                                               }}
                                                               variant="page"
                                                             />

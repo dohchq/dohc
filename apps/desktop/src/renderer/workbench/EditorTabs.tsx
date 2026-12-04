@@ -298,7 +298,7 @@ const Tab = memo(function Tab(props: {
             event.stopPropagation();
             props.onClose(props.groupId, props.path);
           }}
-          className={`grid size-5 place-items-center rounded text-subtle hover:bg-hover hover:text-ink ${CLOSE_SLOT} ${
+          className={`relative grid size-5 place-items-center rounded text-subtle after:absolute after:-inset-y-1.5 after:-right-3 after:left-0 hover:bg-hover hover:text-ink ${CLOSE_SLOT} ${
             props.dirty
               ? DIRTY_CLOSE_SWAP
               : props.active
@@ -571,6 +571,7 @@ function createTabDrag(host: TabDragHost) {
     window.removeEventListener("pointerup", onPointerUp);
     window.removeEventListener("pointercancel", onPointerCancel);
     window.removeEventListener("blur", onBlur);
+    window.removeEventListener("keydown", onKeyDown, true);
   };
 
   const finish = (commit: boolean, release: PointerEvent | null) => {
@@ -600,13 +601,13 @@ function createTabDrag(host: TabDragHost) {
     for (const el of decorations(s)) {
       if (el instanceof HTMLElement) el.style.transition = "";
     }
-    // Every tab resets without a slide: the displaced neighbours are about to
+    // A drop resets every tab without a slide: the displaced neighbours are about to
     // re-render in their new slots, and the dragged tab settles through its
     // own animation. Transitions return next frame, once the commit's render
     // has landed and nothing is left to interpolate.
     const slot = s.slots[s.index];
     for (const other of s.slots) {
-      other.el.style.transition = "none";
+      if (commit || other === slot) other.el.style.transition = "none";
       if (other !== slot) other.el.style.transform = "";
     }
     requestAnimationFrame(() => {
@@ -660,6 +661,12 @@ function createTabDrag(host: TabDragHost) {
     if (session?.pointerId === event.pointerId) finish(true, null);
   };
   const onBlur = () => finish(true, null);
+  const onKeyDown = (event: KeyboardEvent) => {
+    if (event.key !== "Escape" || !session?.active) return;
+    event.preventDefault();
+    event.stopPropagation();
+    finish(false, null);
+  };
 
   return {
     begin(event: ReactPointerEvent<HTMLElement>, path: string) {
@@ -692,6 +699,7 @@ function createTabDrag(host: TabDragHost) {
       window.addEventListener("pointerup", onPointerUp);
       window.addEventListener("pointercancel", onPointerCancel);
       window.addEventListener("blur", onBlur);
+      window.addEventListener("keydown", onKeyDown, true);
     },
     active() {
       return session?.active === true;

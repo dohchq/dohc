@@ -34,6 +34,7 @@ export const MENU_COMMANDS = [
   "install-update",
   "new-editor-group-right",
   "close-tab",
+  "reopen-closed-tab",
   "next-tab",
   "previous-tab",
   ...EDITOR_MENU_COMMANDS,
