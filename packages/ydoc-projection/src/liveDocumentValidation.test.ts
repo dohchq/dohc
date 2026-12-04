@@ -8,7 +8,6 @@ import * as projection from "./import-export.js";
 import { getDohcYDocFrontmatter, markdownToYDoc } from "./import-export.js";
 import * as ordered from "./orderedLiveUpdateCut.js";
 import { type OrderedLiveUpdateCutPolicy } from "./orderedLiveUpdateCut.js";
-import { holdsBodySequence } from "./bodySequenceStore.js";
 import {
   createLiveMarkdownJournalValidator,
   createLiveMarkdownRegistrationValidator,
@@ -1163,20 +1162,6 @@ describe("notes the save threw on or refused by mistake (#4475, #4601)", () => {
     );
     expect(journal(call)).toEqual({ kind: "refused", reason: "invalid-schema", source: "final" });
   });
-
-  it.each(["Run [`npm install`](https://docs.example/install) first.\n", "A **`flag`** here.\n"])(
-    "registers inline code under a link or bold as written, and keeps format 1 when format 2 is asked for: %j",
-    (markdown) => {
-      expect(accepted(encode(markdown)).projectedMarkdown).toBe(markdown);
-      const doc = markdownToYDoc(markdown, { bodySequence: true });
-      try {
-        expect(holdsBodySequence(doc)).toBe(false);
-        expect(accepted(Y.encodeStateAsUpdate(doc)).projectedMarkdown).toBe(markdown);
-      } finally {
-        doc.destroy();
-      }
-    },
-  );
 
   it.each([
     "[`a`](https://a.example)[`b`](https://b.example)\n",

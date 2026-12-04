@@ -1,20 +1,11 @@
 import { expect, it } from "vitest";
 import * as Y from "yjs";
 import { selfHostLiveProfile } from "../../../services/sync-relay/src/selfHostLiveProfile.js";
-import { getDohcYDocBodyFragment } from "./body-fragment.js";
 import { markdownToYDoc, yDocToMarkdown } from "./import-export.js";
 import {
   validateJournalCutForProjection,
   validateRegistrationCutForProjection,
 } from "./orderedLiveUpdateCut.js";
-
-function bodyText(document: Y.Doc): Y.XmlText {
-  const paragraph = getDohcYDocBodyFragment(document).get(0);
-  if (!(paragraph instanceof Y.XmlElement)) throw new Error("Expected a paragraph");
-  const text = paragraph.get(0);
-  if (!(text instanceof Y.XmlText)) throw new Error("Expected paragraph text");
-  return text;
-}
 
 it.each([
   { name: "one author", authors: 1, backspaceEvery: 0 },
@@ -38,11 +29,11 @@ it.each([
       const emitted: Uint8Array[] = [];
       const capture = (update: Uint8Array) => emitted.push(update);
       document.on("update", capture);
-      const text = bodyText(document);
+      const text = document.getText("sequence");
       if (backspaceEvery !== 0 && index % backspaceEvery === backspaceEvery - 1) {
         text.delete(text.length - 2, 1);
       } else {
-        text.insert(text.length, String.fromCharCode(97 + (index % 26)));
+        text.insert(text.length, String.fromCharCode(97 + (index % 26)), {});
       }
       document.off("update", capture);
       expect(emitted).toHaveLength(1);
@@ -102,23 +93,19 @@ const UNBOUNDED = {
   maxIndexOperations: Number.MAX_SAFE_INTEGER,
 };
 
-function deleteReplayWork(format: 1 | 2, paragraphs: number) {
+function deleteReplayWork(paragraphs: number) {
   const document = markdownToYDoc(`${"a".repeat(201)}\n\n${"a\n\n".repeat(paragraphs)}`, {
-    bodySequence: format === 2,
     clientID: 7,
   });
   try {
     const checkpoint = Y.encodeStateAsUpdate(document);
     document.clientID = 8;
-    const text =
-      format === 2
-        ? document.getText("sequence")
-        : ((document.getXmlFragment("body").get(0) as Y.XmlElement).get(0) as Y.XmlText);
+    const text = document.getText("sequence");
     const updates: Uint8Array[] = [];
     document.on("update", (update: Uint8Array) => updates.push(update));
     const work: number[] = [];
     for (let edit = 1; edit <= 200; edit++) {
-      text.delete(format === 2 ? 1 : 0, 1);
+      text.delete(1, 1);
       if (edit !== 100 && edit !== 200) continue;
       const result = validateJournalCutForProjection(
         {
@@ -139,9 +126,6 @@ function deleteReplayWork(format: 1 | 2, paragraphs: number) {
   }
 }
 
-it.each([1, 2] as const)(
-  "replays single deletes with work that does not grow with the note's length in format %i",
-  (format) => {
-    expect(deleteReplayWork(format, 800)).toBeLessThan(2 * deleteReplayWork(format, 200));
-  },
-);
+it("replays single deletes with work that does not grow with the note's length", () => {
+  expect(deleteReplayWork(800)).toBeLessThan(2 * deleteReplayWork(200));
+});

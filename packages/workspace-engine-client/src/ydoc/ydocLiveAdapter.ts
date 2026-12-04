@@ -4,7 +4,7 @@ import { YDOC_PENDING_MAX_BYTES, YDOC_PENDING_MAX_RECORDS } from "./ydocPendingL
 import { ydocUpdateDependsOn } from "./ydocUpdateDependencies";
 import { isWellFormedUtf16, Utf16Ledger } from "./utf16Ledger";
 import { EXCALIDRAW_SCENE_ROOTS } from "@dohc/workspace-contracts/live-documents";
-import { markdownToYDoc, yDocToMarkdown } from "@dohc/ydoc-projection";
+import { markdownToYDoc, NoteDoesNotFitError, yDocToMarkdown } from "@dohc/ydoc-projection";
 import { EngineRequestDeadlineError, EngineRequestError } from "../daemon/engineClient";
 import {
   DaemonRefusalError,
@@ -85,6 +85,7 @@ export type YdocAdapterErrorCode =
   | "invalid-update"
   | "lineage-changed"
   | "missing-response-blob"
+  | "note-does-not-fit"
   | "response-mismatch"
   | "resync-needed"
   | "seed-not-permitted"
@@ -1733,6 +1734,8 @@ export class YdocLiveAdapter {
             settle: true,
           }).catch(() => undefined);
         }
+        if (error instanceof NoteDoesNotFitError)
+          throw new YdocAdapterError("note-does-not-fit", error.message);
         throw error;
       }
     }

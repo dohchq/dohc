@@ -4,6 +4,8 @@ import { LIVE_MARKDOWN_MAX_BYTES } from "@dohc/live-session-contract/limits";
 import { updateYFragment, yXmlFragmentToProseMirrorRootNode } from "y-prosemirror";
 import * as Y from "yjs";
 import { readMarkdownSourceWitness } from "./artifact-markdown.js";
+import { readsBodySequence } from "./bodySequenceStore.js";
+import { readBodySequence } from "./bodySequenceYjs.js";
 import { omitsFinalMarkdownNewline } from "./artifact-markdown-guard.js";
 import {
   sameFrontmatterValue,
@@ -18,6 +20,7 @@ import {
   getDohcYDocFrontmatter,
   MarkdownCapacityError,
   markdownToYDoc,
+  NoteDoesNotFitError,
   yDocToMarkdown,
 } from "./import-export.js";
 import {
@@ -39,7 +42,10 @@ const sha = (bytes: Uint8Array) =>
   Array.from(digest(bytes), (byte) => byte.toString(16).padStart(2, "0")).join("");
 const textSha = (text: string) => sha(utf8.encode(text));
 const schema = getDohcProseMirrorSchema();
-const root = (doc: Y.Doc) => yXmlFragmentToProseMirrorRootNode(doc.getXmlFragment("body"), schema);
+const root = (doc: Y.Doc) =>
+  readsBodySequence(doc)
+    ? readBodySequence(schema, doc)
+    : yXmlFragmentToProseMirrorRootNode(doc.getXmlFragment("body"), schema);
 function checkRoot(node: ReturnType<typeof root>): void {
   try {
     if (node.childCount > 0) node.check();
@@ -134,6 +140,7 @@ function importSource(source: string, policy: OrderedLiveUpdateCutPolicy): Y.Doc
     doc = markdownToYDoc(source, { maxElements: MAX_SOURCE_ELEMENTS });
   } catch (error) {
     if (error instanceof MarkdownCapacityError) throw new Refusal("capacity-refused");
+    if (error instanceof NoteDoesNotFitError) throw new Refusal("invalid-source");
     throw error;
   }
   try {

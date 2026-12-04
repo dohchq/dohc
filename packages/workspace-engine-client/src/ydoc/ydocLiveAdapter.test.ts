@@ -1,10 +1,6 @@
 import { createHash } from "node:crypto";
 import { describe, expect, it, vi } from "vitest";
 import * as ydocProjection from "@dohc/ydoc-projection";
-import {
-  createLiveMarkdownRegistrationValidator,
-  WORKER_LIVE_VALIDATION_POLICY,
-} from "@dohc/ydoc-projection/live-journal-validation";
 import commonmark from "../../../ydoc-projection/src/fixtures/commonmark-edit-meaning.json";
 import * as Y from "yjs";
 import { EXCALIDRAW_SCENE_ROOTS } from "@dohc/workspace-contracts/live-documents";
@@ -2142,13 +2138,14 @@ function richdocUpdate(initialUpdate: Uint8Array, text: string): Uint8Array {
   const mirror = new Y.Doc();
   mirror.getMap("frontmatter");
   mirror.getMap("meta");
-  mirror.getText("plainText");
-  const body = mirror.getXmlFragment("body");
+  const sequence = mirror.getText("sequence");
   Y.applyUpdate(mirror, initialUpdate);
   const before = Y.encodeStateVector(mirror);
-  const paragraph = new Y.XmlElement("paragraph");
-  paragraph.insert(0, [new Y.XmlText(text)]);
-  body.insert(0, [paragraph]);
+  const paragraph = new Y.XmlElement("block");
+  paragraph.setAttribute("type", "paragraph");
+  paragraph.setAttribute("path", [] as never);
+  sequence.insertEmbed(0, paragraph, {});
+  sequence.insert(1, text, {});
   return Y.encodeStateAsUpdate(mirror, before);
 }
 
@@ -2347,67 +2344,21 @@ describe("seeding an absent lineage", () => {
     } finally {
       adapter.dispose();
     }
-    return { refusal, seeds: recordedUpdates(engine, true) };
+    return { engine, refusal, seeds: recordedUpdates(engine, true) };
   }
-  async function seededUnder(content: string, seedSchemaVersion?: number): Promise<Y.Doc> {
-    const { refusal, seeds } = await openUnder(content, seedSchemaVersion);
-    expect(refusal).toBeUndefined();
-    expect(seeds).toHaveLength(1);
-    const note = new Y.Doc();
-    Y.applyUpdate(note, seeds[0]!);
-    return note;
-  }
-  const formatOf = (note: Y.Doc) => ({
-    marker: note.getMap("meta").get("schemaVersion"),
-    underBody: note.getXmlFragment("body").length > 0,
-    inSequence: note.getText("sequence").length > 0,
-    markdown: ydocProjection.yDocToMarkdown(note),
+
+  it.each([
+    ["a link on inline code", "Run [`npm install`](https://docs.example/install) first.\n"],
+    ["a note past the relay's capacity", "a\n\n".repeat(29_000)],
+  ])("refuses to seed %s and releases the session", async (_name, content) => {
+    const { engine, refusal, seeds } = await openUnder(content);
+    expect(refusal).toMatchObject({ code: "note-does-not-fit" });
+    expect(seeds).toHaveLength(0);
+    expect(engine.activeSessionIds()).toEqual([]);
   });
 
-  it("seeds a note in the format the engine's answer names: format 2 for 2, and format 1 for 1 or for none", async () => {
-    const content = "# Shared\n\n- one\n- two\n";
-    const first = { marker: 1, underBody: true, inSequence: false, markdown: content };
-    expect(formatOf(await seededUnder(content))).toEqual(first);
-    expect(formatOf(await seededUnder(content, 1))).toEqual(first);
-    expect(formatOf(await seededUnder(content, 2))).toEqual({
-      marker: 2,
-      underBody: false,
-      inSequence: true,
-      markdown: content,
-    });
-  });
-
-  it("seeds format 1 when the engine names 2 and the text holds what format 2 cannot: a link on inline code", async () => {
-    const content = "Run [`npm install`](https://docs.example/install) first.\n";
-    expect(formatOf(await seededUnder(content, 2))).toEqual({
-      marker: 1,
-      underBody: true,
-      inSequence: false,
-      markdown: content,
-    });
-  });
-
-  it("seeds format 1 when the engine names 2 and a format-2 note of the text would be past the relay's capacity", async () => {
-    const content = "a\n\n".repeat(29_000);
-    const note = await seededUnder(content, 2);
-    expect(note.getMap("meta").get("schemaVersion")).toBe(1);
-    const checkpoint = Y.encodeStateAsUpdate(note);
-    const result = createLiveMarkdownRegistrationValidator(WORKER_LIVE_VALIDATION_POLICY)({
-      document: {
-        workspaceId: WORKSPACE,
-        mainVersionId: "main",
-        objectId: "object",
-        lineageClaimId: createHash("sha256").update(checkpoint).digest("hex"),
-      },
-      currentPath: "notes/live.md",
-      checkpoint,
-    });
-    expect(result.kind).toBe("accepted");
-  });
-
-  it("names the seed client the engine names, in each format", () => {
+  it("names the seed client the engine names", () => {
     const fields = ["workspace", "main", "object", "richdoc", "moment", "blob"] as const;
-    expect(seedClientId(fields, 1)).toBe(3_076_933_556);
     expect(seedClientId(fields, 2)).toBe(963_707_788);
   });
 
@@ -2431,12 +2382,9 @@ describe("seeding an absent lineage", () => {
     const [seed] = recordedUpdates(engine, true);
     const note = new Y.Doc();
     Y.applyUpdate(note, seed!);
-    expect(formatOf(note)).toEqual({
-      marker: 2,
-      underBody: false,
-      inSequence: true,
-      markdown: content,
-    });
+    expect(note.getMap("meta").get("schemaVersion")).toBe(2);
+    expect(note.getText("sequence").length).toBeGreaterThan(0);
+    expect(ydocProjection.yDocToMarkdown(note)).toBe(content);
     const typed = new Y.Doc();
     Y.applyUpdate(typed, Y.encodeStateAsUpdate(session.doc));
     const before = Y.encodeStateVector(typed);
@@ -7761,8 +7709,6 @@ describe("no-edit settle skip", () => {
         } else {
           const session = await opening;
           try {
-            const code = session.doc.getXmlFragment("body").get(0) as Y.XmlElement;
-            expect(code.getAttribute("language")).toBe("js");
             expect(ydocProjection.yDocToMarkdown(session.doc)).toBe(source);
             expect(session.doc.getMap("meta").has("dohcMarkdownSource")).toBe(false);
             expect(engine.recordedUpdates).toHaveLength(1);
@@ -7831,9 +7777,8 @@ describe("no-edit settle skip", () => {
           createHash("sha256").update(canonical).digest("hex"),
         );
 
-        const paragraph = receiver.getXmlFragment("body").get(1) as Y.XmlElement;
-        const text = paragraph.get(0) as Y.XmlText;
-        text.insert(text.length, " Both desktops see this edit.");
+        const sequence = receiver.getText("sequence");
+        sequence.insert(sequence.length - 1, " Both desktops see this edit.", {});
         expect(ydocProjection.yDocToMarkdown(receiver)).toBe(
           `${canonical.trimEnd()} Both desktops see this edit.\n`,
         );

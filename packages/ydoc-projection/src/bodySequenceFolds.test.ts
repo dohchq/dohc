@@ -32,7 +32,7 @@ const base64 = (doc: Y.Doc) => Buffer.from(Y.encodeStateAsUpdate(doc)).toString(
 const byNumber = (_container: unknown, index: number) => index.toString(36);
 
 function formatTwo(markdown: string): Y.Doc {
-  const doc = markdownToYDoc(markdown, { bodySequence: true, clientID: 1 });
+  const doc = markdownToYDoc(markdown, { clientID: 1 });
   expect(doc.getMap("meta").get("schemaVersion")).toBe(BODY_SEQUENCE_SCHEMA_VERSION);
   return doc;
 }

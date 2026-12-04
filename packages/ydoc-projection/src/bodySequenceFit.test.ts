@@ -1,12 +1,16 @@
 import { createHash } from "node:crypto";
-import { readFileSync, writeFileSync } from "node:fs";
-import { yXmlFragmentToProseMirrorRootNode } from "y-prosemirror";
+import { readFileSync } from "node:fs";
 import { describe, expect, it, vi } from "vitest";
 import * as Y from "yjs";
-import { getDohcYDocBodyFragment } from "./body-fragment.js";
 import { writeNewBody } from "./bodySequenceWriter.js";
 import { storedValue } from "./bodySequenceStore.js";
-import { getDohcProseMirrorSchema, markdownToYDoc, yDocToMarkdown } from "./import-export.js";
+import {
+  getDohcProseMirrorSchema,
+  markdownToYDoc,
+  NoteDoesNotFitError,
+  parseRichdocMarkdown,
+  yDocToMarkdown,
+} from "./import-export.js";
 import { createLiveMarkdownRegistrationValidator } from "./liveDocumentValidation.js";
 import * as policy from "./liveValidationPolicy.js";
 import {
@@ -29,7 +33,7 @@ const registerWithMoreIndexOperations = createLiveMarkdownRegistrationValidator(
 type Parts = [count: number, text: string][];
 type Recipe = { name: string; frontmatter: Parts; body: Parts };
 type Bound = IndexCounts & { indexOperations: number };
-type Note = Recipe & Bound & { format: number };
+type Note = Recipe & Bound & { fits: boolean };
 
 const keys = (count: number, key: string): Parts => [
   [1, "---\ntable:\n"],
@@ -154,7 +158,7 @@ const markdownOf = (recipe: Recipe) => expand(recipe.frontmatter) + expand(recip
 const sha = (text: Uint8Array | string) => createHash("sha256").update(text).digest("hex");
 const formatOf = (doc: Y.Doc) => storedValue(doc.share.get("meta"), "schemaVersion");
 
-function made(markdown: string): { doc: Y.Doc; counts: NewNoteCounts } {
+function made(markdown: string): { doc: Y.Doc | null; counts: NewNoteCounts } {
   const fits = policy.fitsNewNote;
   const seen: NewNoteCounts[] = [];
   const spy = vi.spyOn(policy, "fitsNewNote").mockImplementation((counts, limits) => {
@@ -162,7 +166,12 @@ function made(markdown: string): { doc: Y.Doc; counts: NewNoteCounts } {
     return fits(counts, limits);
   });
   try {
-    const doc = markdownToYDoc(markdown, { clientID: CLIENT, bodySequence: true });
+    let doc: Y.Doc | null = null;
+    try {
+      doc = markdownToYDoc(markdown, { clientID: CLIENT });
+    } catch (error) {
+      if (!(error instanceof NoteDoesNotFitError)) throw error;
+    }
     expect(seen).toHaveLength(1);
     return { doc, counts: seen[0]! };
   } finally {
@@ -178,14 +187,12 @@ function withItsSource(doc: Y.Doc, markdown: string): Y.Doc {
   return doc;
 }
 
-function inFormatTwoByHand(recipe: Recipe, markdown: string): Y.Doc {
-  const doc = markdownToYDoc(expand(recipe.frontmatter), { clientID: CLIENT, bodySequence: true });
+function inFormatTwoByHand(recipe: Recipe): Y.Doc {
+  const doc = markdownToYDoc(expand(recipe.frontmatter), { clientID: CLIENT });
   expect(formatOf(doc)).toBe(2);
-  const inFormatOne = markdownToYDoc(markdown, { clientID: CLIENT });
-  const body = yXmlFragmentToProseMirrorRootNode(getDohcYDocBodyFragment(inFormatOne), schema);
-  inFormatOne.destroy();
+  const body = schema.nodeFromJSON(parseRichdocMarkdown(expand(recipe.body)));
   writeNewBody(schema, doc, body, (_container, index) => index.toString(36));
-  return withItsSource(doc, markdown);
+  return withItsSource(doc, yDocToMarkdown(doc).slice(0, -1));
 }
 
 function registered(checkpoint: Uint8Array, registrar = register) {
@@ -231,13 +238,13 @@ const indexCounts = ({ structs, rootEntries, keySorts, astral }: IndexCounts): I
 describe("the index operations a new note is counted at", () => {
   const notes: Note[] = RECIPES.map((recipe) => {
     const { doc, counts } = made(markdownOf(recipe));
-    const format = formatOf(doc) as number;
-    doc.destroy();
+    const fits = doc !== null;
+    doc?.destroy();
     return {
       ...recipe,
       ...indexCounts(counts),
       indexOperations: newNoteIndexOperations(counts),
-      format,
+      fits,
     };
   });
   const bounds: Bound[] = BOUNDS.map((counts) => ({
@@ -245,34 +252,21 @@ describe("the index operations a new note is counted at", () => {
     indexOperations: newNoteIndexOperations(counts),
   }));
 
-  it("are kept with each recipe's counts, bound and format, for the engine to count alike", () => {
-    if (process.env.BODY_SEQUENCE_WRITE_FIXTURES === "1")
-      writeFileSync(FIT_FILE, `${JSON.stringify({ bounds, notes }, null, 2)}\n`);
-    expect(JSON.parse(readFileSync(FIT_FILE, "utf8"))).toEqual({ bounds, notes });
+  it("match each recipe's counts, bound, and capacity verdict", () => {
+    const retained = JSON.parse(readFileSync(FIT_FILE, "utf8")) as {
+      bounds: Bound[];
+      notes: Array<Recipe & Bound & { format: number }>;
+    };
+    expect(bounds).toEqual(retained.bounds);
+    expect(notes).toEqual(
+      retained.notes.map(({ format, ...note }) => ({ ...note, fits: format === 2 })),
+    );
     expect(bounds.map((bound) => bound.indexOperations).slice(0, 2)).toEqual([55_000, 55_123]);
   });
 
-  it("send a note to format 1 where the relay would refuse it in format 2", () => {
-    const formats = Object.fromEntries(notes.map((note) => [note.name, note.format]));
-    expect(formats).toEqual({
-      "a body of paragraphs at the struct cap": 2,
-      "mark-dense lines at the struct cap": 2,
-      "a realistic note near the struct cap": 2,
-      "a list of 10,000 items": 2,
-      "a table of 1,000 cells": 2,
-      "one paragraph of 250,000 astral letters": 2,
-      "400,000 astral letters and 24,000 paragraphs": 1,
-      "20,000 keys in a map and 24,000 paragraphs": 1,
-      "20,000 keys in a map and paragraphs just under the limit": 2,
-      "20,000 keys in a map and paragraphs just over the limit": 1,
-      "a shared map of 3,000 keys and 23,900 paragraphs": 1,
-      "a shared map holding a plain map of 3,000 keys and 23,900 paragraphs": 2,
-      "20,000 keys in a map and overlapping marks just under the limit": 2,
-      "2,000 keys of 100 bytes in a map": 2,
-      "a map with a constructor key, written as a shared map": 2,
-    });
+  it("refuses notes beyond the relay's index operation limit", () => {
     for (const recipe of RECIPES.filter(({ name }) => THE_RELAY_REFUSES_IN_FORMAT_TWO.has(name))) {
-      const doc = inFormatTwoByHand(recipe, markdownOf(recipe));
+      const doc = inFormatTwoByHand(recipe);
       const checkpoint = Y.encodeStateAsUpdate(doc);
       doc.destroy();
       expect(registered(checkpoint).kind, recipe.name).toBe("capacity-refused");
@@ -286,9 +280,9 @@ describe("the index operations a new note is counted at", () => {
     "%s: in format 2, the relay takes it within its bound",
     (name, recipe) => {
       const note = notes.find((each) => each.name === name)!;
-      if (note.format !== 2) return;
+      if (!note.fits) return;
       const markdown = markdownOf(recipe);
-      const { doc } = made(markdown);
+      const doc = markdownToYDoc(markdown, { clientID: CLIENT });
       const result = registered(Y.encodeStateAsUpdate(withItsSource(doc, markdown)));
       doc.destroy();
       expect(result.kind).toBe("accepted");

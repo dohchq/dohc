@@ -3,7 +3,7 @@ import { LIVE_MARKDOWN_MAX_BYTES } from "@dohc/live-session-contract/limits";
 import { expect, it, vi } from "vitest";
 import * as Y from "yjs";
 import commonmark from "./fixtures/commonmark-edit-meaning.json";
-import { markdownToYDoc, yDocToMarkdown } from "./import-export.js";
+import { markdownToYDoc, NoteDoesNotFitError, yDocToMarkdown } from "./import-export.js";
 import {
   isLossyDocument,
   isLossyDocumentState,
@@ -32,6 +32,15 @@ it("flags every CommonMark example whose meaning an edit would change", () => {
     .map((example) => example.example);
   const extra = commonmark.examples
     .filter((example) => !changed.includes(example) && isLossyMarkdown(example.markdown))
+    .filter((example) => {
+      try {
+        markdownToYDoc(example.markdown).destroy();
+        return true;
+      } catch (error) {
+        if (error instanceof NoteDoesNotFitError) return false;
+        throw error;
+      }
+    })
     .map((example) => example.example);
   expect(commonmark.examples).toHaveLength(646);
   expect(changed).toHaveLength(115);
@@ -44,6 +53,7 @@ it("flags every CommonMark example whose meaning an edit would change", () => {
 const lossySource = "1. Run this:\n\n       pnpm install\n\n2. Done\n";
 
 it.each([
+  ["inline code under a link", "[`code`](/reference)\n"],
   ["an image with a root-relative path", "![logo](/docs/logo.png)\n"],
   ["code indented under a list item", lossySource],
   ["a comment that never closes", "<!-- draft\n\nNotes\n"],
