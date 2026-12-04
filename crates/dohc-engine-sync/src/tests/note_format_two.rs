@@ -1696,7 +1696,7 @@ fn an_applied_review_of_an_edited_raw_html_conversion_keeps_the_html_and_the_edi
     let (_owner_scratch, _path, mut owner_store) = open_store();
     seed_note(&mut owner_store, RAW_HTML, "moment-current", Some(&base));
     assert_eq!(
-        convert(&mut owner_store, &key, &NoLiveLeases),
+        convert(&mut owner_store, &key),
         FormatTwoConversion::Converted
     );
     let carrier = carriers(&owner_store).pop().unwrap();
