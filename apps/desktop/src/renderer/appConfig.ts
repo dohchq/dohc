@@ -1,10 +1,7 @@
 import { bridge } from "./bridge";
 
-// The settings in an app's dohc.json that dohc changes for people: the icon
-// and the name the Apps list shows.
 const NOUN = { icon: "icon", title: "name" } as const;
 
-/** Sets or clears one field of an app's dohc.json, keeping the rest of the file. */
 export async function writeAppConfig(options: {
   workspaceId: string;
   root: string;

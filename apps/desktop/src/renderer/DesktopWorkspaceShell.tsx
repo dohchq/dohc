@@ -3050,7 +3050,6 @@ function WorkspaceShell(props: {
       for (const app of listed.apps) if (app.icon) icons.set(app.root, app.icon);
     return icons;
   }, [workspaceApps.state, workspaceId]);
-  // Each app's name in the Apps list, which an open or pinned app follows after a rename.
   const appTitles = useMemo(() => {
     const titles = new Map<string, string>();
     const listed = workspaceApps.state;

@@ -277,13 +277,11 @@ export interface ExplorerProps {
   onNewCollection: (targetDir: string) => void;
 }
 
-// The longest dohc.json title the Apps list shows whole.
 const APP_NAME_MAX_LENGTH = 200;
 
 type EditingState =
   | { mode: "create"; parentPath: string }
   | { mode: "rename"; path: string; isFolder: boolean }
-  // An app's name in Home's Apps list. Its folder keeps its own name.
   | { mode: "app-name"; path: string };
 
 export type VisibleRow = FlatRow & {
@@ -1247,7 +1245,6 @@ export const Explorer = memo(function Explorer(props: ExplorerProps) {
   const beginRename = useCallback(
     (path: string, isFolder: boolean) => {
       if (!changes) return;
-      // Home shows an app by its name, so renaming it there changes the name.
       const appName =
         home && isFolder && appsState?.status === "ready"
           ? appsState.apps.find((app) => app.root === path)?.title

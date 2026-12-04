@@ -767,9 +767,6 @@ function finalizeSite(candidate: Candidate): WorkspaceSite {
 
   const configPath = candidate.dohcConfigPath ?? candidate.frameworkConfigPath;
   const entry = config?.preview?.entry ?? candidate.entry;
-  // config?.title is already bounded at config parse time (its own
-  // title-too-long diagnostic there), but a folder name doesn't go through
-  // that parse path — bound the title this site actually carries.
   const diagnostics = [...candidate.diagnostics];
   const rawTitle = config?.title ?? appTitleFromRoot(candidate.root);
   const title =

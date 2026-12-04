@@ -88,7 +88,6 @@ export function planNewApp(input: {
   }
   const named = input.title?.trim();
   const title = named || appTitleFromRoot(appRoot);
-  // The Apps list shows dohc.json's title, which can hold a name its folder can't.
   const config = named
     ? [{ path: "dohc.json", content: `${JSON.stringify({ title: named }, null, 2)}\n` }]
     : [];

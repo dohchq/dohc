@@ -28,8 +28,7 @@ const NO_TITLES: ReadonlyMap<string, string> = new Map();
 
 /**
  * Reads each pinned app once when the pins change, so the sidebar can use its
- * title. Until an answer arrives the folder stands in. A name in `titles`, the
- * Apps list's, wins, so a rename shows at once.
+ * title. Until an answer arrives the folder stands in.
  */
 export function usePinnedApps(
   workspaceId: string,
