@@ -74,7 +74,9 @@ body { font: 1rem/1.6 "Inter Variable", -apple-system, system-ui, sans-serif; }
 .markdown li > p { margin: 0; min-height: 1.65em; }
 .markdown ul[data-type="taskList"] { padding-left: 0; list-style: none; }
 .markdown li[data-type="taskItem"] { display: flex; align-items: flex-start; gap: 8px; list-style: none; }
-.markdown li[data-type="taskItem"] > label { display: inline-flex; flex: none; align-items: center; padding-top: 0.28em; }
+.markdown li[data-type="taskItem"] > label { position: relative; display: inline-flex; flex: none; align-self: stretch; align-items: flex-start; padding-top: 0.28em; }
+.markdown li[data-type="taskItem"] > label > input { width: 20px; height: 20px; margin: 0; accent-color: var(--accent); }
+.markdown li[data-type="taskItem"] > label::before { content: ""; position: absolute; top: 0; bottom: 0; right: -4px; width: var(--touch, 48px); }
 .markdown li[data-type="taskItem"] > div { flex: 1; min-width: 0; }
 .markdown li[data-type="taskItem"] > div > p { margin: 0; min-height: 1.65em; }
 .markdown li[data-type="taskItem"][data-checked="true"] > div > p { color: var(--subtle); text-decoration: line-through; }

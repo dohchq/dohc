@@ -1,6 +1,7 @@
 import { collectionWords } from "@dohc/interface-words/collections";
 import { confirmWords } from "@dohc/interface-words/confirmations";
 import { haptics } from "../haptics";
+import { askDiscardEdits } from "../confirm";
 import { useCallback, useEffect, useState } from "react";
 import {
   ActivityIndicator,
@@ -103,8 +104,13 @@ export function NewRecordSheet(props: {
     !locked && pickingId ? (table.createFields.find((f) => f.fieldId === pickingId) ?? null) : null;
   const close = () => {
     if (saving || upload.uploadingField !== null) return;
-    if (picking) setPickingId(null);
-    else onClose();
+    if (picking) return setPickingId(null);
+    const typed =
+      JSON.stringify(drafts) !== JSON.stringify(initialDrafts(table.createFields, pendingValues));
+    if (!typed) return onClose();
+    void askDiscardEdits().then((discard) => {
+      if (discard) onClose();
+    });
   };
   const submit = async () => {
     if (locked) return;

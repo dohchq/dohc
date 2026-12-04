@@ -18,7 +18,7 @@ import {
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useAccount, useSignIn } from "../account/AccountProvider";
 import { useBackCloses } from "../backCloses";
-import { choose, confirm } from "../confirm";
+import { askDiscardEdits, choose, confirm } from "../confirm";
 import { useOptionalNotices } from "../notices/NoticesState";
 import { useHideToast, useShowToast } from "../notices/Toast";
 import { shownProblem } from "../server/client";
@@ -449,6 +449,8 @@ export function useFileLifecycle(workspaceName: string) {
 export function SheetModal(props: {
   readonly open: boolean;
   readonly title: string;
+  /** Holds typed work, so a swipe, Back or Cancel asks before closing. */
+  readonly dirty?: boolean;
   readonly closeLabel?: string;
   readonly saving?: boolean;
   readonly allowDismissWhileSaving?: boolean;
@@ -463,7 +465,11 @@ export function SheetModal(props: {
   const saving = props.saving === true;
   const canDismiss = !saving || props.allowDismissWhileSaving === true;
   const close = () => {
-    if (canDismiss) props.onClose();
+    if (!canDismiss) return;
+    if (!props.dirty) return props.onClose();
+    void askDiscardEdits().then((discard) => {
+      if (discard) props.onClose();
+    });
   };
   useBackCloses(props.open, close);
   return (
@@ -591,6 +597,7 @@ export function FileNameSheet(props: {
       saving={saving}
       savingLabel={savingLabel}
       actionLabel={mode === "create" ? documentWords.create : documentWords.save}
+      dirty={name !== initialName}
       onClose={onClose}
       onAction={() => void submit()}
     >

@@ -43,6 +43,11 @@ import { draftOf, rowText, shownValue, type Draft } from "./collectionFields";
 import { FieldInput, type FieldInputSpec } from "./FieldInput";
 import { RelationPicker } from "./RelationPicker";
 
+function openedDraft(field: FieldDefinition, value: RecordValue): Draft {
+  const spec = fieldSpec(field);
+  return draftOf({ type: spec.type, relation: spec.relation }, value, { emptyDate: false });
+}
+
 function fieldSpec(field: FieldDefinition): FieldInputSpec {
   const type = field.type === "person" || field.type === "button" ? "text" : field.type;
   return {
@@ -486,6 +491,7 @@ function CreateNameSheet(props: {
       saving={saving}
       savingLabel={collectionWords.creating}
       actionLabel={collectionWords.create}
+      dirty={name !== ""}
       onClose={props.onClose}
       onAction={() => void run()}
     >
@@ -547,8 +553,7 @@ export function PropertyEditorSheet(props: {
   const [labels, setLabels] = useState<Readonly<Record<string, string>>>({});
   useEffect(() => {
     if (!open || !field) return;
-    const spec = fieldSpec(field);
-    setDraft(draftOf({ type: spec.type, relation: spec.relation }, value, { emptyDate: false }));
+    setDraft(openedDraft(field, value));
     setLocalError(null);
     setLabels(toJsonKeyLabels(props.relationLabels));
   }, [open, field, value]);
@@ -614,6 +619,7 @@ export function PropertyEditorSheet(props: {
       allowDismissWhileSaving={allowDismissWhileSaving}
       savingLabel={collectionWords.saving}
       actionLabel={collectionWords.save}
+      dirty={field !== null && JSON.stringify(draft) !== JSON.stringify(openedDraft(field, value))}
       onClose={onClose}
       onAction={() => commit()}
     >

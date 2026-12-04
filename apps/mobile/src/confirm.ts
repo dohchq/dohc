@@ -1,4 +1,5 @@
 import { confirmWords } from "@dohc/interface-words/confirmations";
+import { documentWords } from "@dohc/interface-words/documents";
 import { ActionSheetIOS, Alert, Platform } from "react-native";
 
 export interface Choice {
@@ -83,4 +84,23 @@ export async function confirm({
   ...rest
 }: Confirmation): Promise<boolean> {
   return (await choose({ ...rest, options: [{ label, destructive }] })) === 0;
+}
+
+let askingDiscard = false;
+
+/** Asks before closing what holds typed work. Resolves true when the person chose to discard it, false while it already asks. */
+export async function askDiscardEdits(): Promise<boolean> {
+  if (askingDiscard) return false;
+  askingDiscard = true;
+  try {
+    const title = Platform.OS === "android" ? documentWords.discardEdits : undefined;
+    return (
+      (await choose({
+        title,
+        options: [{ label: documentWords.discardEdits, destructive: true }],
+      })) === 0
+    );
+  } finally {
+    askingDiscard = false;
+  }
 }
