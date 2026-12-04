@@ -107,8 +107,7 @@ async fn markdown_hold_link_rename_reports_unchecked_and_undo_completes_safe_and
         std::fs::write(root.join(&path), source).unwrap();
         if object != "safe" {
             let doc = dohc_engine_collab::ydoc::empty_format_two_note_for_test();
-            doc.rewrite_content_to_markdown_preserving_source(ContentKind::Richdoc, source)
-                .unwrap();
+            doc.format_two_wikilinks_for_test(source).unwrap();
             let projection = doc.project(ContentKind::Richdoc).unwrap().content;
             assert_eq!(
                 doc.settled_markdown_source(&projection, || Ok::<_, ()>(Some(source.to_owned())))

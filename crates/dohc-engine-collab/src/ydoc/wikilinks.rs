@@ -124,6 +124,46 @@ impl Ydoc {
         self.richdoc_wikilinks_after_markdown_for_test("", markdown)
     }
 
+    pub fn format_two_wikilinks_for_test(&self, markdown: &str) -> Result<Vec<u8>, CollabError> {
+        self.stage_source_preserving_edit(markdown, |staged| {
+            staged.rewrite_content_to_markdown(ContentKind::Richdoc, markdown)?;
+            let (sequence, _) = staged.body_sequence_roots().expect("a format-2 note");
+            let mut txn = staged.doc.transact_mut();
+            loop {
+                let mut at = 0;
+                let mut found = None;
+                for diff in sequence.diff(&txn, yrs::types::text::YChange::identity) {
+                    match diff.insert {
+                        Out::Any(Any::String(letters)) => {
+                            if let Some(start) = letters.find("[[") {
+                                let end = letters[start..].find("]]").unwrap() + start;
+                                found =
+                                    Some((at + start as u32, letters[start + 2..end].to_owned()));
+                                break;
+                            }
+                            at += letters.len() as u32;
+                        }
+                        _ => at += 1,
+                    }
+                }
+                let Some((start, inner)) = found else {
+                    break;
+                };
+                sequence.remove_range(&mut txn, start, inner.len() as u32 + 4);
+                let (target, label) = inner
+                    .split_once('|')
+                    .map_or((inner.as_str(), None), |(t, l)| (t, Some(l)));
+                let link =
+                    sequence.insert_embed(&mut txn, start, XmlElementPrelim::empty("wikilink"));
+                link.insert_attribute(&mut txn, "target", target);
+                if let Some(label) = label {
+                    link.insert_attribute(&mut txn, "label", label);
+                }
+            }
+            Ok(())
+        })
+    }
+
     pub fn richdoc_wikilinks_after_markdown_for_test(
         &self,
         prefix: &str,
