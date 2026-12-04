@@ -2,8 +2,6 @@ import { describe, expect, it, vi } from "vitest";
 import {
   GoToIndex,
   isGoToPathQuery,
-  prepareQuickOpenPaths,
-  rankPreparedQuickOpenPaths,
   type GoToListing,
   type PreparedGoToRow,
 } from "./quick-open-rank";
@@ -210,10 +208,18 @@ it("keeps the existing file-only tier, pin, recency, tie, and duplicate semantic
   const index = new GoToIndex("workspace");
   update(index, { listing: listing(paths) }, ranking);
   for (const query of ["", "no", "note", "nte", "notes.md"]) {
-    expect(index.query(query).map((row) => row.path)).toEqual(
-      rankPreparedQuickOpenPaths(query, prepareQuickOpenPaths([...new Set(paths)], ranking), 50),
-    );
+    expect(
+      index.query(query).map((row) => row.path),
+      query,
+    ).toEqual(["old/keynotes.md", "a/notes.md", "notes.md", "z/notes.md"]);
   }
+  update(index, { listing: listing(paths) }, context);
+  expect(index.query("note").map((row) => row.path)).toEqual([
+    "notes.md",
+    "a/notes.md",
+    "z/notes.md",
+    "old/keynotes.md",
+  ]);
 });
 it("subtracts only host rule verdicts, leaving .env and mounted names findable after a policy edit", () => {
   const index = new GoToIndex("workspace");

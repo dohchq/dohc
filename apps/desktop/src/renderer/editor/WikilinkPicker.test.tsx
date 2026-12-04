@@ -326,6 +326,30 @@ describe("WikilinkPicker on the Menu part's recipe", () => {
   });
 });
 
+describe("WikilinkPicker forgiving matches", () => {
+  it.each([
+    ["roadmpa", "Roadmap notes/2026-plan"],
+    ["plan 2026", "Roadmap notes/2026-plan"],
+  ])("finds the page for %s", (query, name) => {
+    const editor = makeEditor(`[[${query}`);
+    render(
+      createElement(WikilinkPicker, {
+        state: { open: true, from: 1, query },
+        files: [
+          { path: "notes/broad.md", title: "Broad" },
+          { path: "notes/2026-plan.md", title: "Roadmap" },
+        ],
+        view: editor.view,
+        onDismiss: vi.fn(),
+      }),
+    );
+    expect(
+      screen.getAllByRole("option").map((option) => option.getAttribute("aria-label")),
+    ).toEqual([name]);
+    editor.destroy();
+  });
+});
+
 describe("WikilinkPicker when something scrolls", () => {
   function openPicker(container?: HTMLElement) {
     const editor = makeEditor("[[ro");

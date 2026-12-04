@@ -11487,6 +11487,12 @@ function WorkspaceShell(props: {
                             files={files}
                             recent={wb.recentFiles}
                             pinned={wb.pinned}
+                            preparing={
+                              fileListingCommit === null &&
+                              listingsSettled === 0 &&
+                              !workspaceOpenFailure &&
+                              !workspaceStopped
+                            }
                             onOpenPath={openFile}
                             onClose={() => setQuickOpenOpen(false)}
                           />

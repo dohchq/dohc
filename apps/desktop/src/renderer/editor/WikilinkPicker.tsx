@@ -23,6 +23,7 @@ import {
   revealMenuRow,
 } from "../ui/Menu";
 import { Ref } from "../ui/Ref";
+import { queryMatcher } from "../workbench/quick-open-rank";
 
 export type WikilinkPickerState =
   | { open: false }
@@ -131,6 +132,7 @@ export function WikilinkPicker({ state, files, view, insertMode = "text", onDism
   const matches = useMemo(() => {
     if (!state.open) return [];
     const q = state.query.toLowerCase().trim();
+    const match = queryMatcher(q, { scattered: false });
     const scored = files.map((f) => {
       const path = f.path.replace(/\.md$/i, "").toLowerCase();
       const title = (f.title ?? "").toLowerCase();
@@ -141,10 +143,10 @@ export function WikilinkPicker({ state, files, view, insertMode = "text", onDism
       if (title && title.includes(q)) return { f, score: 2 };
       if (leaf.includes(q)) return { f, score: 3 };
       if (path.includes(q)) return { f, score: 4 };
-      return { f, score: -1 };
+      return { f, score: 5 + Math.min(match(title) ?? Infinity, match(path, leaf) ?? Infinity) };
     });
     return scored
-      .filter((x) => x.score >= 0)
+      .filter((x) => Number.isFinite(x.score))
       .sort((a, b) => a.score - b.score || a.f.path.localeCompare(b.f.path))
       .slice(0, 12)
       .map((x) => x.f);

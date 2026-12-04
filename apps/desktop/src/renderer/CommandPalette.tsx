@@ -40,6 +40,7 @@ import type { CommandIconId } from "./commands/commandRows";
 import { Overlay } from "./Overlay";
 import { MENU_ACTIVE_OPTION, movedPointer } from "./ui/Menu";
 import { OBJECT_GLYPHS } from "./ui/KindGlyph";
+import { PendingState } from "./ui/PendingState";
 
 const COMMAND_ICONS: Record<CommandIconId, LucideIcon> = {
   "file-plus": FilePlus2,
@@ -180,15 +181,25 @@ function renderHighlightedLabel(label: string, query: string): ReactNode {
       </>
     );
   }
-  const indices: number[] = [];
-  let cursor = 0;
-  for (let i = 0; i < needle.length; i += 1) {
-    const found = lower.indexOf(needle[i]!, cursor);
-    if (found < 0) return label;
-    indices.push(found);
-    cursor = found + 1;
+  const words = needle.split(/\s+/);
+  const matched = new Set<number>();
+  for (const word of words.length > 1 ? words : []) {
+    const start = lower.indexOf(word);
+    if (start < 0) {
+      matched.clear();
+      break;
+    }
+    for (let i = start; i < start + word.length; i += 1) matched.add(i);
   }
-  const matched = new Set(indices);
+  if (matched.size === 0) {
+    let cursor = 0;
+    for (let i = 0; i < needle.length; i += 1) {
+      const found = lower.indexOf(needle[i]!, cursor);
+      if (found < 0) return label;
+      matched.add(found);
+      cursor = found + 1;
+    }
+  }
   const parts: ReactNode[] = [];
   let chunkStart = 0;
   for (let i = 0; i < label.length; i += 1) {
@@ -222,6 +233,7 @@ export function CommandPalette(props: {
   // ranker. Default palettes use word-prefix + ordered-subsequence scoring.
   rank?: (query: string, commands: Command[]) => Command[];
   emptyText?: (query: string) => string;
+  pending?: string;
   acceptLabel?: string;
 }) {
   const [query, setQuery] = useState("");
@@ -366,7 +378,7 @@ export function CommandPalette(props: {
           aria-label="Results"
           className="m-0 max-h-96 list-none overflow-y-auto p-1"
         >
-          {matches.length === 0 ? (
+          {matches.length === 0 && props.pending ? null : matches.length === 0 ? (
             <li className="px-3 py-2.5 text-xs text-subtle">
               {props.emptyText?.(query) ??
                 (query ? `No commands match "${query}".` : "No matching commands.")}
@@ -463,6 +475,9 @@ export function CommandPalette(props: {
             })
           )}
         </ul>
+        {matches.length === 0 && props.pending ? (
+          <PendingState label={props.pending} className="-mt-2 px-4 py-3.5" />
+        ) : null}
         <div className="flex items-center gap-3 border-t border-line px-3.5 py-2 text-[12px] text-subtle">
           <span className="flex items-center gap-1">
             <kbd className="rounded border border-line bg-bg px-1 font-sans text-[12px]">
