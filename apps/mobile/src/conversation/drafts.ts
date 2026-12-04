@@ -24,9 +24,9 @@ export function createDraftStore() {
 export type DraftStore = ReturnType<typeof createDraftStore>;
 
 /** A lane's field: its text, its edits, the edits at its last Send, and whether it holds a reply's context. */
-export type LaneDraft = { text: string; edits: number; sentAt: number | null; marked: boolean };
+type LaneDraft = { text: string; edits: number; sentAt: number | null; marked: boolean };
 
-export const savesOnLeave = (lane: LaneDraft) =>
+const savesOnLeave = (lane: LaneDraft) =>
   !lane.marked && lane.text !== "" && (lane.sentAt === null || lane.edits > lane.sentAt);
 
 type Lane = LaneDraft & { picked: boolean };
@@ -58,7 +58,7 @@ export function createDraftLanes(store: DraftStore, keyOf: (lane: string) => str
           own.edits += 1;
           if (next === "" && !own.picked) own.marked = false;
         },
-        onCleared: () => void (own.marked = false),
+        onCleared: () => void (own.marked = own.picked),
         onCancelReply: () => [(own.marked = false), onCancelReply()],
         onSubmit: submit,
       };

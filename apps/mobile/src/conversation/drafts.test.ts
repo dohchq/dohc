@@ -100,6 +100,17 @@ describe("drafts", () => {
     expect(store.take(key("chat"))).toBe("Typed after");
   });
 
+  it("keeps the mark through a clear while another reply is chosen", () => {
+    const { store, lanes, open } = screen();
+    const field = open("reply", true);
+    lanes.choose("reply");
+    field.onText?.("For A");
+    field.onCleared?.();
+    field.onText?.("For B");
+    lanes.leave();
+    expect(store.take(key("reply"))).toBe("");
+  });
+
   it("lifts the mark on a lane switch only once its field is empty", () => {
     const { store, lanes, open } = screen();
     const empty = open("posts");
