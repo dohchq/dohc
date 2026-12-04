@@ -1,7 +1,7 @@
 import { useEffect, useState, type ReactNode } from "react";
 import { RetryRow } from "./controls";
 import { PendingStateAt, type PendingStateProps } from "./PendingState";
-import { usePendingPhase } from "./useShownAfter";
+import { REVEAL_MS, usePendingPhase, useShownAfter } from "./useShownAfter";
 
 /** `query.retry` names the read's owner, as `useWorkspaceQuery`'s does: a failure stands until a read of that owner works, and a new key brings a new owner. */
 export function QueryBody<T>(props: {
@@ -24,7 +24,7 @@ export function QueryBody<T>(props: {
   const bare = value === undefined || (failed && props.isEmpty(value));
   const showLine = pending && (bare || failed);
   const phase = usePendingPhase(showLine, attempt);
-  const lineIn = usePendingPhase(showLine) !== "quiet";
+  const lineIn = useShownAfter(showLine && !bare, REVEAL_MS);
   return (
     <>
       {failed ? (

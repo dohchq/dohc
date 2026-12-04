@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
-import { useEffect, type ReactNode } from "react";
+import { Profiler, useEffect, type ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { deferred, type Deferred } from "../../testing/deferred";
 import { useWorkspaceQuery, type WorkspaceQuery } from "../workspace/useWorkspaceQuery";
@@ -80,9 +80,11 @@ function Folder(props: { folder: string }) {
   );
 }
 
-function open(folder = "a") {
+function open(folder = "a", onCommit?: () => void) {
   const wrap = (node: ReactNode) => (
-    <WorkspaceSessionProvider workspaceId="w">{node}</WorkspaceSessionProvider>
+    <Profiler id="body" onRender={() => onCommit?.()}>
+      <WorkspaceSessionProvider workspaceId="w">{node}</WorkspaceSessionProvider>
+    </Profiler>
   );
   const view = render(wrap(<Folder folder={folder} />));
   return { switchTo: (next: string) => view.rerender(wrap(<Folder folder={next} />)) };
@@ -157,6 +159,17 @@ describe("QueryBody", () => {
     expect(screen.getByText("Budget.md")).not.toBeNull();
   });
 
+  it("keeps a failure after an empty read standing while a read started elsewhere runs", async () => {
+    open();
+    await answer([]);
+    await readAgain();
+    await fail();
+    await readAgain();
+    expect(row()).not.toBeNull();
+    expect(empty()).toBeNull();
+    expect(status()?.textContent).toBe("Loading files…");
+  });
+
   it("over items, shows the retry's pending line only once the wait passes 150 ms", async () => {
     open();
     await answer(["Budget.md"]);
@@ -173,8 +186,10 @@ describe("QueryBody", () => {
 
     await readAgain();
     await fail();
+    tryAgain().focus();
     await act(async () => fireEvent.click(tryAgain()));
     pass(REVEAL_MS);
+    expect(document.activeElement).toBe(tryAgain());
     expect(status()?.className).toContain("px-2 py-1");
     expect(status()?.className).toContain("[animation-delay:0ms]!");
     expect(status()?.className).not.toContain("flex-1");
@@ -217,6 +232,20 @@ describe("QueryBody", () => {
     await answer([]);
     expect(empty()).not.toBeNull();
     expect(row()).toBeNull();
+  });
+
+  it("starts a new key's read at the label alone, though the old read had stalled", async () => {
+    const commits: string[] = [];
+    const folder = open("a", () => commits.push(status()?.textContent ?? ""));
+    pass(STALL_MS);
+    expect(status()?.textContent).toBe("Loading files…Still reading.");
+    commits.length = 0;
+    folder.switchTo("b");
+    await act(async () => undefined);
+    expect(commits).toContain("Loading files…");
+    expect(commits.filter((text) => text.includes("Still reading."))).toEqual([]);
+    pass(SLOW_MS);
+    expect(status()?.textContent).toBe("Loading files…Reading.");
   });
 
   it("drops the row for a new owner that is already reading", () => {
