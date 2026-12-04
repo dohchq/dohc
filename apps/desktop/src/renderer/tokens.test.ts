@@ -400,15 +400,20 @@ describe("styles.css mirrors tokens.ts", () => {
 
   it("spells interface timing only through the motion tokens, beside named lengths", () => {
     const rules = css.replace(/\/\*[\s\S]*?\*\//g, "");
-    for (const curve of Object.values(EASE)) expect(rules.split(curve)).toHaveLength(2);
+    const beziers = (text: string) =>
+      [...text.matchAll(/cubic-bezier\(([^)]*)\)/g)].map(([, args]) =>
+        args.split(",").map(Number).join(),
+      );
+    for (const [curve] of Object.values(EASE).map(beziers))
+      expect(beziers(rules).filter((other) => other === curve)).toHaveLength(1);
     const timed = (text: string) =>
-      /(?<![\w.-])(?:\d*\.)?\d*[1-9]\d*m?s\b|\b(?:ease(?:-in|-out|-in-out)?|linear|cubic-bezier|steps)\b(?![\w-])/.test(
+      /(?<![\w.-])(?=[\d.]*[1-9])[\d.]+m?s\b|(?<![\w-])(?:ease(?:-in|-out|-in-out)?|linear|cubic-bezier|steps)\b(?![\w-])/.test(
         text.replace(/var\(--dohc-[\w-]+\)/g, ""),
       );
     const declarations = [
       ...rules.matchAll(/(?<![\w-])(?:transition|animation)(?:-[a-z-]+)?\s*:[^;{}]+/g),
     ].map(([text]) => text.replace(/\s+/g, " ").trim());
-    const applied = [...rules.matchAll(/@apply [^;]+/g)].map(([text]) => text);
+    const applied = [...rules.matchAll(/@apply\s[^;{}]+/g)].map(([text]) => text);
     expect(
       applied.filter((text) =>
         /(?<![\w-])(?:(?:duration|delay)-(?!\(|0\b)|ease-(?!\(|settle\b))/.test(text),

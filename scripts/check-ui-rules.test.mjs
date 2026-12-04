@@ -183,7 +183,9 @@ test("raw timing, curves, motion variants, repainting transitions, and loud moti
     ["duration-[160ms]", "raw-duration"],
     ["delay-300", "raw-duration"],
     ["delay-[var(--wait)]", "raw-duration"],
+    ["duration-initial", "raw-duration"],
     ["ease-out", "raw-curve"],
+    ["ease-initial", "raw-curve"],
     ["ease-in-out", "raw-curve"],
     ["ease-linear", "raw-curve"],
     ["ease-[cubic-bezier(0.2,0.8,0.3,1)]", "raw-curve"],
@@ -215,16 +217,17 @@ test("raw timing, curves, motion variants, repainting transitions, and loud moti
 
 test("element.animate counts outside the reduced-motion helper", () => {
   const source =
-    "tab.animate([{ opacity: 0 }], 120); el.animate ([], 1); // el.animate(old)\nanimate(el, [], 'move');";
+    "tab.animate([{ opacity: 0 }], 120); el.animate ([], 1); // el.animate(old)\nanimate(el, [], 'move'); row.animate?.([], 1);";
   assert.deepEqual(
     scanSource(path, source).map(({ rule, line }) => [rule, line]),
     [
       ["raw-animate", 1],
       ["raw-animate", 1],
+      ["raw-animate", 2],
     ],
   );
   assert.deepEqual(scanSource(`${renderer}reducedMotion.ts`, source), []);
-  assert.equal(scanSource(`${renderer}nested/reducedMotion.ts`, source).length, 2);
+  assert.equal(scanSource(`${renderer}nested/reducedMotion.ts`, source).length, 3);
 });
 
 test("motion rules use the allowlist ratchet", (t) => {

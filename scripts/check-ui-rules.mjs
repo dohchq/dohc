@@ -101,7 +101,7 @@ const compositorProperty =
 const motionRules = [
   [
     "raw-duration",
-    /(?<![\w/-])(?:duration|delay)-(?:0*[1-9]\d*|\[[^\]]+\])(?![\w/-])/gu,
+    /(?<![\w/-])(?:duration|delay)-(?:0*[1-9]\d*|initial|\[[^\]]+\])(?![\w/-])/gu,
     "Use a motion token: a bare transition is quick, movement takes duration-(--dohc-duration-move).",
   ],
   [
@@ -367,7 +367,7 @@ export function scanSource(path, source) {
   ))
     add(match.index, "backdrop", match[0]);
   if (path !== `${renderer}reducedMotion.ts`)
-    for (const match of uncommented.matchAll(/\.animate\s*\(/gu))
+    for (const match of uncommented.matchAll(/\.animate(?:\?\.)?\s*\(/gu))
       add(match.index, "raw-animate", match[0]);
   return findings;
 }
