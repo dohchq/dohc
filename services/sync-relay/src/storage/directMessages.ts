@@ -8,7 +8,7 @@ import type { StorageContext } from "./context";
 import type { SqliteDb } from "./types";
 import { workspaceRoleOf } from "./workspaceMembers";
 
-// Direct messages (docs/engineering/plans/workspace-members.md, "Chats").
+// Direct messages between workspace members.
 //
 // A conversation is between two accounts on this relay and belongs to no
 // workspace. `people_key` is the pair, as a sorted JSON array, so two people

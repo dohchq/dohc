@@ -27,7 +27,7 @@ import {
   testStorage,
 } from "./testing";
 
-// Moderation (docs/engineering/plans/workspace-members.md): the relay deletes
+// Moderation: the relay deletes
 // a message in a Group or a file's Comments, rewrites every append of it into
 // a tombstone, and appends the delete op every copy pulls.
 

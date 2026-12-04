@@ -3,8 +3,8 @@ import type { ChatShareAccess } from "@dohc/security-contract/share-grant";
 import type { MemberReach } from "./storage/memberReach";
 
 // What a person in a workspace reaches through the workspace share. Every
-// surface asks these functions and nothing else, so access rules (piece 4 of
-// docs/engineering/plans/workspace-members.md) narrow reach here once.
+// surface asks these functions and nothing else, so folder and Group access
+// rules narrow reach here once.
 //
 // Files: every tracked path on main, current and future. The engine path
 // floor still applies, so secret and engine paths stay out.

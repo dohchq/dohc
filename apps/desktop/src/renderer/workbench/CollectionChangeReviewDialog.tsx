@@ -355,7 +355,7 @@ function ReviewRow(props: {
         ref={props.buttonRef}
         aria-expanded={props.open}
         onClick={props.onToggle}
-        className="grid w-full grid-cols-[18px_minmax(0,1fr)_auto] items-start gap-x-2.5 gap-y-0.5 rounded-md px-2.5 py-[7px] text-left text-[13px] hover:bg-panel-2 focus-visible:bg-panel-2"
+        className="grid w-full grid-cols-[18px_minmax(0,1fr)_auto] items-start gap-x-2.5 gap-y-0.5 rounded-md px-2.5 py-[7px] text-left text-[13px] hover:bg-panel-2 keyboard:focus-visible:bg-panel-2"
       >
         <span className={`grid size-[18px] place-items-center ${tone}`}>
           <Icon size={14} strokeWidth={1.9} aria-hidden />

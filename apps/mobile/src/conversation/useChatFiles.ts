@@ -160,7 +160,7 @@ export function useChatFiles(folder: string | null): ChatFiles | null {
           return;
         }
         drop();
-        refuse(fileWriteRefusalText(result.refusal, result.reason));
+        refuse(fileWriteRefusalText(result.refusal));
       } catch (error) {
         if (signal.aborted || !signIn.isCurrent() || !data.isOpen() || removed.current.has(id))
           return;

@@ -109,4 +109,40 @@ describe("request generations", () => {
     expect(requests.isLatest(first)).toBe(false);
     expect(requests.isLatest(second)).toBe(true);
   });
+
+  it("aborts superseded requests and honours parent abort and explicit abort", () => {
+    const parent = new AbortController();
+    const requests = requestGenerations(parent.signal);
+    const first = requests.nextAbortable();
+    let seenLatestInAbortListener: boolean | null = null;
+    first.signal.addEventListener("abort", () => {
+      seenLatestInAbortListener = requests.isLatest(first.id);
+    });
+    expect(first.signal.aborted).toBe(false);
+    const second = requests.nextAbortable();
+    expect(first.signal.aborted).toBe(true);
+    expect(seenLatestInAbortListener).toBe(false);
+    expect(requests.isLatest(first.id)).toBe(false);
+    expect(second.signal.aborted).toBe(false);
+    expect(requests.isLatest(second.id)).toBe(true);
+
+    requests.abort();
+    expect(second.signal.aborted).toBe(true);
+    expect(requests.isLatest(second.id)).toBe(false);
+
+    const third = requests.nextAbortable();
+    expect(third.signal.aborted).toBe(false);
+    let seenLatestOnParentAbort: boolean | null = null;
+    third.signal.addEventListener("abort", () => {
+      seenLatestOnParentAbort = requests.isLatest(third.id);
+    });
+    parent.abort();
+    expect(third.signal.aborted).toBe(true);
+    expect(seenLatestOnParentAbort).toBe(false);
+    expect(requests.isLatest(third.id)).toBe(false);
+
+    const afterParentAbort = requests.nextAbortable();
+    expect(afterParentAbort.signal.aborted).toBe(true);
+    expect(requests.isLatest(afterParentAbort.id)).toBe(false);
+  });
 });

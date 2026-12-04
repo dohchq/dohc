@@ -4,8 +4,7 @@ import { isRecord } from "@dohc/workspace-core/records";
 // the browser. A conversation is between two accounts on one relay and
 // belongs to no workspace. The relay is the only authority; a reader treats a
 // response these checks refuse as unreadable, never as a narrower answer.
-//
-// See docs/engineering/plans/workspace-members.md, "Chats".
+// Direct message channels between workspace members.
 
 /** The longest message body, in UTF-8 bytes. */
 export const DIRECT_MESSAGE_BODY_MAX_BYTES = 16_384;

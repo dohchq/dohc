@@ -69,15 +69,49 @@ const classRules = [
     /(?<![\w-])(?:inset-|drop-)?shadow-\[(?![^\]]*var\(--)[^\]]*\]/gu,
     "Build the shadow from a var(--dohc-*) token.",
   ],
+  [
+    "font-weight",
+    /(?<![\w/-])font-(?:bold|extrabold|black)(?![\w/-])/gu,
+    "The heaviest interface weight is font-semibold.",
+  ],
+  [
+    "skeleton",
+    /(?<![\w/-])(?:bg-skeleton|dohc-skeleton)(?![\w/-])/gu,
+    "Do not add skeleton loaders; use PendingState.",
+  ],
+  [
+    "inline-animation",
+    /(?<![\w/-])animate-bounce(?![\w/-])/gu,
+    "Reduced motion is handled globally; never use animate-bounce or inline animation styles.",
+  ],
+  [
+    "bare-focus-visible",
+    /(?<![\w:/-])focus-visible:(?:ring(?:-[\w./[\]-]+)?|bg-[\w./[\]-]+|border-[\w./[\]-]+|shadow(?:-[\w./[\]-]+)?|outline-(?!none(?![\w/-])|-outline-offset-2(?![\w/-]))[\w./[\]-]+)/gu,
+    "Use keyboard:focus-visible: or the global focus halo / dohc-focus-row instead of bare focus-visible:.",
+  ],
 ];
+const confirmDialogPath = `${renderer}ui/ConfirmDialog.tsx`;
+const animationPropertyName =
+  /^(?:animation(?:Name|Duration)?|animation-name|animation-duration)$/u;
+const specificAnimationPropertyName =
+  /^(?:animation(?:Name|Duration)|animation-name|animation-duration)$/u;
+const cssAnimationDeclaration = /(?:^\s*|[;{]\s*)animation(?:-(?:name|duration))?\s*:/gu;
 const allowlistedHints = {
   "raw-hex": "Use interface tokens.",
   palette: "Use interface tokens.",
   backdrop: "Remove blur.",
   "icon-library": "Use lucide-react.",
 };
+const extraHints = {
+  "sparkles-icon": "Use AgentGlyph for agent marks; never import Sparkle or Sparkles.",
+  "are-you-sure": "Name the exact action and object instead of asking 'Are you sure?'.",
+  "generic-button-label": "Label buttons with the specific verb (never OK, Yes, or Confirm).",
+};
+const genericButtonLabel = /^(?:OK|Yes|Confirm)$/u;
+const buttonTag = /^<(?:button|Button|PrimaryButton|DangerButton)\b/u;
 const hints = {
   ...allowlistedHints,
+  ...extraHints,
   ...Object.fromEntries(classRules.map(([rule, , hint]) => [rule, hint])),
 };
 
@@ -132,6 +166,66 @@ export function scanSource(path, source) {
       comments.push(node);
       return;
     }
+    if (node.name === "JSXText") {
+      const value = source.slice(node.from, node.to);
+      for (const match of value.matchAll(/\bare you sure\?/giu))
+        add(node.from + match.index, "are-you-sure", match[0]);
+      const trimmed = value.trim();
+      if (genericButtonLabel.test(trimmed) && node.parent?.name === "JSXElement") {
+        const openTag = node.parent.firstChild;
+        if (openTag && buttonTag.test(source.slice(openTag.from, openTag.to)))
+          add(node.from, "generic-button-label", trimmed);
+      }
+    }
+    if (node.name === "Property" && node.firstChild) {
+      const propName = source
+        .slice(node.firstChild.from, node.firstChild.to)
+        .replace(/^["']|["']$/gu, "");
+      if (animationPropertyName.test(propName)) {
+        const colon = sibling(node.firstChild, "nextSibling");
+        const valueNode = colon ? sibling(colon, "nextSibling") : null;
+        let ancestor = node.parent;
+        let inStyleContext = false;
+        while (ancestor) {
+          if (
+            ancestor.name === "FunctionDeclaration" ||
+            ancestor.name === "FunctionExpression" ||
+            ancestor.name === "ArrowFunction" ||
+            ancestor.name === "MethodDeclaration"
+          )
+            break;
+          if (
+            ancestor.name === "JSXAttribute" &&
+            ancestor.firstChild &&
+            source.slice(ancestor.firstChild.from, ancestor.firstChild.to) === "style"
+          ) {
+            inStyleContext = true;
+            break;
+          }
+          if (ancestor.name === "VariableDeclaration") {
+            let eq = ancestor.firstChild;
+            while (eq && eq.name !== "Equals") eq = eq.nextSibling;
+            if (eq && /\bCSSProperties\b|\bstyle\w*\b/iu.test(source.slice(ancestor.from, eq.from)))
+              inStyleContext = true;
+            break;
+          }
+          ancestor = ancestor.parent;
+        }
+        const isStringValue = valueNode?.name === "String" || valueNode?.name === "TemplateString";
+        const isNonStyleLiteral =
+          valueNode?.name === "BooleanLiteral" ||
+          valueNode?.name === "null" ||
+          (valueNode?.name === "VariableName" &&
+            source.slice(valueNode.from, valueNode.to) === "undefined");
+        if (
+          valueNode &&
+          !isNonStyleLiteral &&
+          (isStringValue || inStyleContext || specificAnimationPropertyName.test(propName))
+        ) {
+          add(node.firstChild.from, "inline-animation", propName);
+        }
+      }
+    }
     if (["String", "JSXAttributeValue", "TemplateString"].includes(node.name)) {
       const segments = [];
       let start = node.from + 1;
@@ -163,11 +257,32 @@ export function scanSource(path, source) {
           }
         }
       }
+      const labelContext = literalContext(node, source);
+      if (labelContext === "confirmLabel" && segments.length === 1) {
+        const value = source.slice(...segments[0]).trim();
+        if (genericButtonLabel.test(value)) add(segments[0][0], "generic-button-label", value);
+      }
+      const isJsxTextExpr =
+        node.parent?.name === "JSXEscape" &&
+        (node.parent.parent?.name === "JSXFragment" ||
+          (node.parent.parent?.name === "JSXElement" &&
+            node.parent.parent.firstChild &&
+            !/^<style\b/iu.test(
+              source.slice(node.parent.parent.firstChild.from, node.parent.parent.firstChild.to),
+            )));
       for (const [start, end] of segments) {
         const value = source.slice(start, end);
+        for (const match of value.matchAll(/\bare you sure\?/giu))
+          add(start + match.index, "are-you-sure", match[0]);
+        if (!isJsxTextExpr) {
+          for (const match of value.matchAll(cssAnimationDeclaration))
+            add(start + match.index, "inline-animation", match[0].trim());
+        }
         if (/[.,;:?](?:\s|$)|(?:^|\s)\p{Lu}/u.test(value)) continue;
-        for (const [rule, pattern] of classRules)
+        for (const [rule, pattern] of classRules) {
+          if (rule === "bare-focus-visible" && path === confirmDialogPath) continue;
           for (const match of value.matchAll(pattern)) add(start + match.index, rule, match[0]);
+        }
       }
       const parent = node.parent;
       const staticImport =
@@ -183,6 +298,11 @@ export function scanSource(path, source) {
         sibling(parent.getChild("("), "nextSibling")?.from === node.from;
       if (staticImport || requireCall || dynamicImport) {
         const module = source.slice(...segments[0]);
+        if (staticImport && (module === "lucide-react" || module.startsWith("lucide-react/"))) {
+          const importText = source.slice(parent.from, parent.to);
+          for (const match of importText.matchAll(/\bSparkles?\b/gu))
+            add(parent.from + match.index, "sparkles-icon", match[0]);
+        }
         if (
           module !== "lucide-react" &&
           !module.startsWith("lucide-react/") &&

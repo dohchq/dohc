@@ -28,7 +28,7 @@ import {
 export { setWorkspaceGroupRule } from "./groupRules";
 import { workspaceUsageBytes } from "./workspaces";
 
-// Workspace members (docs/engineering/plans/workspace-members.md, piece 1).
+// Workspace members and roles.
 //
 // A workspace has at most one membership. It names one `{"kind":"workspace"}`
 // share, and every person in the workspace holds one independent grant on it
