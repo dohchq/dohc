@@ -31,7 +31,6 @@ interface WatchedWorkspace {
   workspace: ActivityWorkspace;
   handle: WorkspaceObservationHandle;
   inFlight: boolean;
-  lastSyncedAtMs: number | null;
   engine: CloudSyncEngine | null;
   // Per-workspace engine-capture singleton; null for a shared view or when
   // the capture build failed. Torn down in stopAll
@@ -115,6 +114,7 @@ export interface WorkspaceActivityOptions {
   cloudStateFor?: (workspaceId: string) => {
     syncBlocked?: "not-connected" | "account-unconfirmed";
     syncPause?: SyncStatusResult["syncPause"];
+    syncsWithServer?: boolean;
   };
   // Builds a sync engine for a workspace when it is enabled and connected;
   // null keeps the workspace local-only. Called on open and on enableCloud.
@@ -347,7 +347,7 @@ export function createWorkspaceActivity(
       syncBlocked: snap?.updateRequired
         ? "update-required"
         : (cloud.syncBlocked ?? (snap?.authExpired ? "sign-in-expired" : null)),
-      lastSyncedAtMs: snap?.lastSyncedAtMs ?? w?.lastSyncedAtMs ?? null,
+      lastSyncedAtMs: snap?.lastSyncedAtMs ?? null,
     });
     // Additive surface: the status bar shows how many files conflict, and
     // the notice center shows when history capture is failing or when a
@@ -362,6 +362,9 @@ export function createWorkspaceActivity(
       ...(snap?.updateRequired ? { updateRequired: snap.updateRequired } : {}),
       ...(snap?.authExpired ? { signInExpired: true } : {}),
       historyRecordingUnavailable: w?.historyRecordingUnavailable ?? false,
+      ...(cloud.syncsWithServer && w?.historyRecordingUnavailable
+        ? { syncNotRunning: true as const }
+        : {}),
       ...(w?.fileObservationFailure ? { fileObservationFailure: w.fileObservationFailure } : {}),
       historyShareView: w?.historyShareView ?? false,
       atomicPlacementUnavailable: w?.atomicPlacementUnavailable ?? false,
@@ -472,7 +475,6 @@ export function createWorkspaceActivity(
       const entry: WatchedWorkspace = {
         workspace,
         inFlight: false,
-        lastSyncedAtMs: null,
         handle: {
           stop: async () => {},
           ready: Promise.resolve(),
@@ -670,7 +672,6 @@ export function createWorkspaceActivity(
         captured(paths) {
           if (state.entry !== entry) return;
           entry.inFlight = false;
-          entry.lastSyncedAtMs = Date.now();
           entry.engine?.queueSync();
           entry.engine?.queueWatchedUpload();
           notify({ workspaceId: workspace.workspaceId, paths, pathSetChanged: false });

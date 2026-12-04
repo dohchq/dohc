@@ -1735,6 +1735,8 @@ const SYNC_STATUS_BASE_FIELDS = {
   // an omitted boolean reads as false, and a producer that cannot say which
   // cause it means must not compile.
   historyRecordingUnavailable: z.boolean(),
+  /** This workspace syncs with the signed-in server, but sync can't start without History. */
+  syncNotRunning: z.literal(true).optional(),
   // A failed feed read or unavailable watcher does not establish that the
   // history recorder stopped. Omitted once observation recovers.
   fileObservationFailure: z.enum(["read-failed", "unavailable"]).optional(),
