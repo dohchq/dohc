@@ -28,7 +28,7 @@ import type { AccessContext } from "./accessReason";
 import { ChatComposer, ChatMessageList, type ChatMessageListHandle } from "./chatMessages";
 import { useReactions, type ReactionView } from "./reactionStore";
 import { CopyMessageLink } from "./messageLinks";
-import { useMessageDelete } from "./messageDelete";
+import { markDeleted, useMessageDelete } from "./messageDelete";
 import { AgentThreadLines } from "./AgentThreadLines";
 import { quotedCommentBody } from "../editor/commentAnchors";
 import {
@@ -596,14 +596,11 @@ export function LinkedChatsPanel(props: {
     (input: { messageId: string; emoji: string; nextState: "added" | "removed" }) => {
       const thread = activeThread;
       if (!thread || !threadReactions.viewerAuthorId) return;
-      const token = liveToken.current;
       reactions.toggle({
         ...input,
         threadId: thread.id,
         viewerAuthorId: threadReactions.viewerAuthorId,
-        onError: (message, cause) => {
-          if (token === liveToken.current) props.onError(message, cause);
-        },
+        onError: props.onError,
       });
     },
     [activeThread, props.onError, reactions, threadReactions.viewerAuthorId],
@@ -690,6 +687,7 @@ export function LinkedChatsPanel(props: {
     workspaceId,
     viewerAuthorId: threadReactions.viewerAuthorId,
     enabled: true,
+    onDeleted: (messageId) => setMessages(markDeleted(messageId)),
   });
   const deleteAction = messageDelete.action;
   // Stable while typing in the composer, so the list keeps its memo.

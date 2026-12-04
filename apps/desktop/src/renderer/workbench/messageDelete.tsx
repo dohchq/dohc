@@ -86,11 +86,13 @@ export function useMessageDelete(input: {
   viewerAuthorId: string;
   // False where no one deletes, such as a chat with an agent.
   enabled: boolean;
+  // The relay deleted it: the open list shows it gone without waiting for the pull.
+  onDeleted: (messageId: string) => void;
 }): {
   action: (message: ChatMessageRecord, testId: string) => ReactNode;
   dialog: ReactNode;
 } {
-  const { workspaceId, viewerAuthorId, enabled } = input;
+  const { workspaceId, viewerAuthorId, enabled, onDeleted } = input;
   const workspaceRole = useContext(DeleteRole);
   const role = enabled ? workspaceRole : null;
   const [asking, setAsking] = useState<{ message: ChatMessageRecord; own: boolean } | null>(null);
@@ -123,17 +125,26 @@ export function useMessageDelete(input: {
       workspaceId={workspaceId}
       message={asking.message}
       own={asking.own}
+      onDeleted={onDeleted}
       onClose={() => setAsking(null)}
     />
   ) : null;
   return { action, dialog };
 }
 
+export const markDeleted =
+  (messageId: string) =>
+  (shown: ChatMessageRecord[]): ChatMessageRecord[] =>
+    shown.map((message) =>
+      message.id === messageId ? { ...message, body: "", deletedAtMs: Date.now() } : message,
+    );
+
 function MessageDeleteDialog(props: {
   workspaceId: string;
   message: ChatMessageRecord;
   // The reader's own message keeps "this"; another's names its author.
   own: boolean;
+  onDeleted: (messageId: string) => void;
   onClose: () => void;
 }) {
   const id = useId();
@@ -159,8 +170,7 @@ function MessageDeleteDialog(props: {
     setDeleting(true);
     setFailure(null);
     try {
-      // Nothing here changes until the relay answers. The line turns into
-      // "Message deleted" when this copy pulls the delete.
+      // Nothing here changes until the relay answers.
       await bridge().workspaceMembers({
         workspaceId: props.workspaceId,
         request: {
@@ -169,6 +179,7 @@ function MessageDeleteDialog(props: {
           messageId: props.message.id,
         },
       });
+      props.onDeleted(props.message.id);
       if (alive.current) props.onClose();
     } catch (cause) {
       if (!alive.current) return;

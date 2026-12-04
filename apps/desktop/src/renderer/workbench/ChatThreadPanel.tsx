@@ -20,7 +20,7 @@ import {
 } from "../../ipc/bridgeContract";
 import type { MentionCandidate } from "@dohc/workspace-contracts/chat-mentions";
 import { formatClock, formatRunDuration, formatShortTime, sameChatDay } from "../time";
-import { SecondaryButton } from "../ui/controls";
+import { PRESS, SecondaryButton } from "../ui/controls";
 import { ChatAvatar, useAgentInk } from "./ChatAvatar";
 import { ChatMarkdown } from "./ChatMarkdown";
 import {
@@ -576,7 +576,7 @@ export function ChatThreadPanel(props: {
               setPanelWidth((width) => clampThreadWidth(width - 16));
             }
           }}
-          className="absolute inset-y-0 -left-0.5 z-10 w-1 cursor-col-resize transition-colors hover:bg-accent/50 active:bg-accent"
+          className={`absolute inset-y-0 -left-0.5 z-10 w-1 cursor-col-resize transition-colors hover:bg-accent/50 active:bg-accent ${PRESS}`}
         />
       )}
       <header

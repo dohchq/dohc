@@ -13,7 +13,7 @@ import {
 import { parseTab } from "./workbenchState";
 import { PostFeedList } from "./PostFeedList";
 import { BookmarkAction, PollOptions, ThreadMessages } from "./ChatPosts";
-import { useMessageDelete } from "./messageDelete";
+import { markDeleted, useMessageDelete } from "./messageDelete";
 import {
   ActionButton,
   FEED_META,
@@ -2630,8 +2630,7 @@ export function ChatsView(props: {
   );
 
   // Reactions write and paint through the workspace's reaction
-  // store. Errors reach the user only while this view is still where the
-  // toggle happened.
+  // store. Errors reach the user even after they left the chat.
   const reactionThreadId = nav.level === "thread" ? nav.thread.id : null;
   const threadReactions = reactionThreadId ? reactions.view(reactionThreadId) : NO_REACTIONS;
   const toggleInView = useCallback(
@@ -2642,15 +2641,7 @@ export function ChatsView(props: {
       nextState: "added" | "removed";
       viewerAuthorId: string;
       viewerLabel?: string;
-    }) => {
-      const token = liveToken.current;
-      reactions.toggle({
-        ...input,
-        onError: (message, cause) => {
-          if (token === liveToken.current) props.onError(message, cause);
-        },
-      });
-    },
+    }) => reactions.toggle({ ...input, onError: props.onError }),
     [props.onError, reactions],
   );
   const toggleReaction = useCallback(
@@ -4055,6 +4046,7 @@ export function ChatsView(props: {
     viewerAuthorId: threadReactions.viewerAuthorId,
     enabled:
       nav.level === "thread" && isWorkspaceGroup(nav.channel.wireId ?? null, nav.channel.kind),
+    onDeleted: (messageId) => setMessages(markDeleted(messageId)),
   });
 
   const decisionsByMessage = useMemo(

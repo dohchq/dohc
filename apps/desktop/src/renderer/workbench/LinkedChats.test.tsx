@@ -1339,3 +1339,81 @@ describe("LinkedChatsPanel comment on a passage", () => {
 // a workspace this machine owns. The shell is what guarantees that, and it
 // is why this prop carries the decision rather than the level: a damaged
 // grant has no level to read, and reading one would answer "writable".
+
+describe("LinkedChatsPanel reads that fail", () => {
+  const said = {
+    presentation: { group: "fixture", hue: null, self: false },
+    id: "message-1",
+    threadId: "thread-1",
+    authorKind: "human" as const,
+    authorDisplayName: "Granter",
+    body: "the comet tail",
+    createdAtMs: 1,
+    attachments: [],
+  };
+  const open = (extra: Partial<PanelProps> = {}) =>
+    render(
+      <LinkedChatsPanel
+        workspaceId="workspace-1"
+        filePath="docs/plan.md"
+        initialThread={searchThread}
+        onError={vi.fn()}
+        {...extra}
+      />,
+    );
+
+  it("shows Try again in place of a chat whose read failed, and Try again reads it", async () => {
+    bridgeMock.listChatMessages.mockRejectedValueOnce(new Error("Offline"));
+    bridgeMock.listChatMessages.mockResolvedValue({ messages: [said] });
+    const onError = vi.fn();
+    open({ onError });
+
+    const retry = await screen.findByTestId("linked-chat-retry");
+    expect(screen.queryByText("No messages yet about plan.md.")).toBeNull();
+    expect(onError).toHaveBeenCalledWith(
+      expect.any(String),
+      expect.anything(),
+      expect.any(Function),
+    );
+
+    fireEvent.click(within(retry).getByRole("button", { name: "Try again" }));
+    expect(await screen.findByText("the comet tail")).toBeTruthy();
+    expect(screen.queryByTestId("linked-chat-retry")).toBeNull();
+  });
+
+  it("keeps a chat's messages when a later read fails, adds Try again, and lets it go on the next read", async () => {
+    bridgeMock.listChatMessages.mockResolvedValue({ messages: [said] });
+    open();
+    await screen.findByText("the comet tail");
+
+    bridgeMock.listChatMessages.mockRejectedValueOnce(new Error("Offline"));
+    await act(async () => {
+      for (const callback of [...activity]) callback({ workspaceId: "workspace-1" });
+    });
+    expect(await screen.findByTestId("linked-chat-retry")).toBeTruthy();
+    expect(screen.getByText("the comet tail")).toBeTruthy();
+
+    await act(async () => {
+      for (const callback of [...activity]) callback({ workspaceId: "workspace-1" });
+    });
+    await waitFor(() => expect(screen.queryByTestId("linked-chat-retry")).toBeNull());
+  });
+
+  it("says a linked message is gone", async () => {
+    bridgeMock.listChatMessages.mockResolvedValue({ messages: [said] });
+    open({ initialFocusMessageId: "message-gone" });
+
+    expect((await screen.findByTestId("linked-chat-gone")).textContent).toBe(
+      "That message is no longer in this chat.",
+    );
+  });
+
+  it("says nothing of a linked message that is there", async () => {
+    bridgeMock.listChatMessages.mockResolvedValue({ messages: [said] });
+    open({ initialFocusMessageId: "message-1" });
+
+    await screen.findByText("the comet tail");
+    await act(async () => {});
+    expect(screen.queryByTestId("linked-chat-gone")).toBeNull();
+  });
+});

@@ -828,6 +828,7 @@ export const ChatMessageList = memo(function ChatMessageList(props: {
   // A chat that fills its own panel shows this picture over the label; without
   // it the label is one muted line, for a chat inside a surface with more in it.
   emptyPicture?: ReactNode;
+  failed?: ReactNode;
   listRef?: RefObject<ChatMessageListHandle | null>;
   // When provided, message bodies render @-mention chips for these handles.
   mentionCandidates?: readonly MentionCandidate[];
@@ -1291,12 +1292,16 @@ export const ChatMessageList = memo(function ChatMessageList(props: {
   );
   // The list draws a row again only when this changes, so a rename shows on rows already drawn.
   const listExtraData = useMemo(() => ({ props, personalNames }), [props, personalNames]);
-  if (!props.loading && props.messages.length === 0 && props.emptyPicture) {
+  if (!props.loading && props.messages.length === 0 && (props.failed || props.emptyPicture)) {
     return (
       <div
         className={`flex min-h-0 flex-1 flex-col overflow-y-auto py-2 ${props.column ? "[scrollbar-gutter:stable]" : ""}`}
       >
-        <EmptyState picture={props.emptyPicture} title={props.emptyLabel} />
+        {props.failed ? (
+          <div className="flex flex-1 flex-col items-center justify-center">{props.failed}</div>
+        ) : (
+          <EmptyState picture={props.emptyPicture} title={props.emptyLabel} />
+        )}
       </div>
     );
   }

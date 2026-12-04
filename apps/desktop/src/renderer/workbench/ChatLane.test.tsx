@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import type { ComponentProps } from "react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { deferred } from "../../testing/deferred";
 import { bridgeMock, channel, message, thread } from "./ChatsView.testHarness";
@@ -34,6 +35,7 @@ function lane(
   agentId?: string,
   mentionCandidates: MentionCandidate[] = [],
   dispatchPaused = false,
+  extra: Partial<ComponentProps<typeof ChatLane>> = {},
 ) {
   return (
     <ReactionStoreProvider workspaceId={workspaceId}>
@@ -48,6 +50,7 @@ function lane(
         dispatchPaused={dispatchPaused}
         onAgentWaitsForTrust={onAgentWaitsForTrust}
         onOpenAgentSettings={onOpenAgentSettings}
+        {...extra}
       />
     </ReactionStoreProvider>
   );
@@ -1892,5 +1895,92 @@ describe("ChatLane", () => {
         globalThis.ResizeObserver = OriginalResizeObserver;
       }
     });
+  });
+});
+
+describe("ChatLane reads that fail", () => {
+  const withExtra = (extra: Partial<ComponentProps<typeof ChatLane>>) =>
+    lane("channel-1", "workspace-a", "channel", undefined, [], false, extra);
+
+  it("shows Try again in place of a lane whose first read failed, and Try again reads it", async () => {
+    bridgeMock.listChatMessages.mockRejectedValueOnce(new Error("Offline"));
+    render(lane());
+
+    const retry = await screen.findByTestId("chats-lane-retry");
+    expect(screen.queryByText("No messages in #general yet.")).toBeNull();
+    expect(onError).toHaveBeenCalledWith(
+      expect.any(String),
+      expect.anything(),
+      expect.any(Function),
+    );
+
+    fireEvent.click(within(retry).getByRole("button", { name: "Try again" }));
+    expect(await screen.findByText("Old message")).toBeTruthy();
+    expect(screen.queryByTestId("chats-lane-retry")).toBeNull();
+  });
+
+  it("keeps a lane's messages when a later read fails, adds Try again, and lets it go on the next read", async () => {
+    render(lane());
+    await screen.findByText("Old message");
+    bridgeMock.getChatThreadRevision.mockResolvedValue({ revision: 1 });
+    bridgeMock.listChatMessages.mockRejectedValueOnce(new Error("Offline"));
+    await act(async () => activity({ workspaceId: "workspace-a" }));
+
+    expect(await screen.findByTestId("chats-lane-retry")).toBeTruthy();
+    expect(screen.getByText("Old message")).toBeTruthy();
+
+    bridgeMock.getChatThreadRevision.mockResolvedValue({ revision: 2 });
+    await act(async () => activity({ workspaceId: "workspace-a" }));
+    await waitFor(() => expect(screen.queryByTestId("chats-lane-retry")).toBeNull());
+  });
+
+  it("says a linked message is gone once its read answers, and lets go of the link", async () => {
+    const onFocusLanded = vi.fn();
+    render(withExtra({ focusMessageId: "message-gone", onFocusLanded }));
+
+    expect((await screen.findByTestId("chats-lane-gone")).textContent).toBe(
+      "That message is no longer in this chat.",
+    );
+    expect(onFocusLanded).toHaveBeenCalledWith("message-gone");
+  });
+
+  it("waits for a read before it says a message from a cached view is gone", async () => {
+    const read = deferred<{ messages: ReturnType<typeof message>[] }>();
+    bridgeMock.listChatMessages.mockReturnValueOnce(read.promise);
+    const viewCache = emptyChatViewCache("workspace-a");
+    viewCache.lanes.set("channel-1", {
+      laneIds: ["thread-1"],
+      postThreadIds: [],
+      messages: [message({ body: "Old message" })],
+      decisions: [],
+      runs: {},
+    });
+    render(withExtra({ focusMessageId: "message-new", viewCache }));
+    await screen.findByText("Old message");
+    expect(screen.queryByTestId("chats-lane-gone")).toBeNull();
+
+    await act(async () =>
+      read.resolve({
+        messages: [
+          message({ body: "Old message" }),
+          message({ id: "message-new", body: "New one" }),
+        ],
+      }),
+    );
+    expect(await screen.findByText("New one")).toBeTruthy();
+    expect(screen.queryByTestId("chats-lane-gone")).toBeNull();
+  });
+
+  it("reads again before it judges a link into a lane already open", async () => {
+    const view = render(lane());
+    await screen.findByText("Old message");
+    bridgeMock.getChatThreadRevision.mockResolvedValue({ revision: 1 });
+    bridgeMock.listChatMessages.mockResolvedValue({
+      messages: [message({ body: "Old message" }), message({ id: "message-new", body: "New one" })],
+    });
+
+    view.rerender(withExtra({ focusMessageId: "message-new" }));
+    expect(await screen.findByText("New one")).toBeTruthy();
+    expect(screen.queryByTestId("chats-lane-gone")).toBeNull();
   });
 });

@@ -22,7 +22,7 @@ import type { ChatMessageListHandle, ChatReactionControls } from "./chatMessages
 import { FailedRunLine, failedRunEnd, WaitingLine, type ChatWorking } from "./ChatThreadPanel";
 import { isWorkspaceGroup } from "@dohc/security-contract/chat-wire-ids";
 import { ThreadedChat } from "./ThreadedChat";
-import { useMessageDelete } from "./messageDelete";
+import { markDeleted, useMessageDelete } from "./messageDelete";
 import { useReactions } from "./reactionStore";
 import {
   MentionComposer,
@@ -1037,6 +1037,7 @@ export function ChatLane(props: {
     workspaceId,
     viewerAuthorId,
     enabled: isWorkspaceGroup(props.channel.wireId ?? null, props.channel.kind),
+    onDeleted: (messageId) => setMessages(markDeleted(messageId)),
   });
   const reactionControls: ChatReactionControls | undefined =
     reactionViews.length > 0
@@ -1051,15 +1052,7 @@ export function ChatLane(props: {
           onToggle: (input) => {
             const target = messages.find((message) => message.id === input.messageId)?.threadId;
             if (!viewerAuthorId || !target) return;
-            const current = token.current;
-            reactions.toggle({
-              ...input,
-              threadId: target,
-              viewerAuthorId,
-              onError: (message, cause) => {
-                if (current === token.current) onError(message, cause);
-              },
-            });
+            reactions.toggle({ ...input, threadId: target, viewerAuthorId, onError });
           },
         }
       : undefined;
