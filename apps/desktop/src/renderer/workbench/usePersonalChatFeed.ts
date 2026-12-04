@@ -122,8 +122,7 @@ export function usePersonalChatFeed({
       const token = liveToken.current;
       const seq = ++pageSeq.current;
       const owned = () => seq === pageSeq.current;
-      const current = () =>
-        owned() && token === liveToken.current && shown.current?.nextCursor === cursor;
+      const current = () => owned() && token === liveToken.current;
       setOlderLoading(true);
       try {
         const page = await read(cursor);

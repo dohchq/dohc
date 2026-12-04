@@ -3426,10 +3426,7 @@ export function ChatsView(props: {
         setComposer("");
         setPoll(null);
         resetForWorkspace();
-        homeOwed.current = phase === "changing";
         void refreshShares();
-        if (phase === "ready") void homeRefresh.current?.();
-        return;
       }
       // Same key, two moments. The changing phase refreshes nothing:
       // mid-transition the credential cache is deliberately empty, and a
@@ -3438,10 +3435,9 @@ export function ChatsView(props: {
       // adoption end — the one revalidation, now against the settled
       // session, so invitations and revocations from during the reauth
       // land.
-      if (phase !== "ready") return;
-      void refreshShares();
-      homeOwed.current = false;
-      void homeRefresh.current?.();
+      if (!changed && phase === "ready") void refreshShares();
+      homeOwed.current = phase === "changing";
+      if (phase === "ready") void homeRefresh.current?.();
     });
   }, [refreshShares, resetForWorkspace]);
 

@@ -1504,7 +1504,7 @@ describe("Home keeps the reader's place", () => {
     expect(cachedIds()).toEqual(["message-2"]);
   });
 
-  it("reads Home again and keeps its rows when the same account's session settles", async () => {
+  it("keeps Home's rows through the same account's sign-in, reads nothing during it, and reads once it settles", async () => {
     bridgeMock.listPersonalChatFeed.mockResolvedValue({
       items: [post("A post", "message-1", NOW)],
     });
@@ -1512,6 +1512,10 @@ describe("Home keeps the reader's place", () => {
     await openHome();
     await screen.findByText("A post");
 
+    act(() => emitCloudSessionChanged("session-a"));
+    act(() => emitWorkspaceActivity());
+    expect(screen.getByText("A post")).toBeTruthy();
+    expect(bridgeMock.listPersonalChatFeed).toHaveBeenCalledTimes(1);
     act(() => emitCloudSessionChanged("session-a", "ready"));
     await waitFor(() => expect(bridgeMock.listPersonalChatFeed).toHaveBeenCalledTimes(2));
     expect(screen.getByText("A post")).toBeTruthy();
