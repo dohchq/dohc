@@ -2,6 +2,7 @@
 import { act, cleanup, render, waitFor } from "@testing-library/react";
 import type { Editor } from "@tiptap/core";
 import { Slice } from "@tiptap/pm/model";
+import { Plugin } from "@tiptap/pm/state";
 import { createRef } from "react";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import * as Y from "yjs";
@@ -230,6 +231,17 @@ describe("MarkdownEditor on a format-2 note", () => {
     act(() => boxes()[1]!.click());
     expect(boxes()[1]!.checked).toBe(false);
     expect(landed()).toEqual([true, false, false]);
+  });
+
+  it("plays no landed beat on a tick the editor does not take", async () => {
+    render(<LiveEditor ydoc={note("- [ ] Milk")} />);
+    const editor = await editorIn();
+    act(() => editor.registerPlugin(new Plugin({ filterTransaction: (tr) => !tr.docChanged })));
+    const box = editor.view.dom.querySelector<HTMLInputElement>("li input")!;
+
+    act(() => box.click());
+    expect(editor.state.doc.firstChild?.firstChild?.attrs.checked).toBe(false);
+    expect(box.classList.contains("dohc-landed")).toBe(false);
   });
 
   it("refuses typed text it cannot write, puts the note back, and files one notice", async () => {
