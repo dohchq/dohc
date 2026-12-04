@@ -22,6 +22,7 @@ import { StyleSheet, Text, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useAccount, useSignIn } from "../account/AccountProvider";
 import { canWriteFiles } from "../server/fileWrites";
+import { serverName } from "../server/origin";
 import { useAccountName } from "../account/useAccountName";
 import { ProblemLine } from "../account/ProblemLine";
 import { chatTitle } from "../chats/chatLabels";
@@ -80,7 +81,7 @@ import { JumpToLatest } from "./JumpToLatest";
 import { useChatFiles, type ChatFiles } from "./useChatFiles";
 import { ComposerBar, RevealAboveComposer, useRevealAboveComposer } from "./revealAboveComposer";
 import { createPollDraftStore, PollDrafts } from "./pollDrafts";
-import { laneRows, streamRows, threadRows } from "./outboxMessages";
+import { heldPause, laneRows, streamRows, threadRows } from "./outboxMessages";
 import { LaneComposers, LaneSwitch, type Lane } from "./LaneSwitch";
 import { confirmedReactions, reactionRecords, withReactions } from "./reactions";
 import { markShown, markShownLanes, shownMessages } from "./readMarks";
@@ -297,7 +298,7 @@ interface ScreenWrites {
  * sign-in, workspace store and chat or thread, so a slow enqueue can't clear another draft or paint its rows, and a
  * Discard confirmed after a change deletes nothing.
  */
-function useScreenWrites(target: string) {
+function useScreenWrites(target: string, threads: readonly string[] = []) {
   const signIn = useSignIn();
   const { data, outbox } = useAccount();
   const state = useOutboxState(outbox);
@@ -364,9 +365,20 @@ function useScreenWrites(target: string) {
     [signIn, reactionsByMessage, answersByQuestion, unconfirmed, plain],
   );
   const chooser = useChoose(writes, workspaceId);
+  const pause = rowScope ? heldPause(state, rowScope, [target, ...threads]) : null;
   const problem = useMemo(
     () => outboxProblem(state, blocked, () => outbox.wake()),
     [state, blocked, outbox],
+  );
+  const waiting = useMemo(
+    () =>
+      pause && rowScope
+        ? {
+            text: chatWords.waitingReason(pause, serverName(rowScope.origin)),
+            retry: () => outbox.wake(rowScope),
+          }
+        : null,
+    [outbox, pause, rowScope],
   );
   return {
     state,
@@ -379,6 +391,7 @@ function useScreenWrites(target: string) {
     rowScope,
     message,
     problem,
+    waiting,
     answersByQuestion,
     chooser,
     writable,
@@ -467,6 +480,7 @@ function WritableStream({
   joined: boolean;
 }) {
   const router = useRouter();
+  const listed = useView(views.chats).state.value?.find((each) => each.id === groupId);
   const {
     state,
     writes,
@@ -478,10 +492,10 @@ function WritableStream({
     rowScope,
     message,
     problem: outboxProblemNow,
+    waiting,
     chooser,
     writable,
-  } = useScreenWrites(postGroupId);
-  const listed = useView(views.chats).state.value?.find((each) => each.id === groupId);
+  } = useScreenWrites(postGroupId, listed?.threadIds);
   const switched = laneSwitched(listed);
   const folder = useFileFolder(joined ? null : listed);
   const files = useChatFiles(folder);
@@ -584,7 +598,15 @@ function WritableStream({
     },
     [router, workspaceId],
   );
-  const problem = outboxProblemNow ?? lanesProblem;
+  const lanesRetry = useMemo(
+    () =>
+      lanesProblem && {
+        text: waiting ? `${lanesProblem.text} ${waiting.text}` : lanesProblem.text,
+        retry: () => [lanesProblem.retry(), waiting?.retry()],
+      },
+    [lanesProblem, waiting],
+  );
+  const problem = outboxProblemNow ?? lanesRetry ?? waiting;
   const submit = useCallback(
     async (kind: "send" | "post" | "reply", body: string, title: string) => {
       if (workspaceId === null) return { kind: "blocked" as const };
@@ -663,12 +685,12 @@ function WritableStream({
             ) : (
               composerFor(lanes, files, true, onLayoutHeight, title, mentions)
             )
-        : lanesProblem
+        : lanesRetry
           ? (onLayoutHeight: (height: number) => void) => (
-              <ComposerProblem problem={lanesProblem} onLayoutHeight={onLayoutHeight} />
+              <ComposerProblem problem={lanesRetry} onLayoutHeight={onLayoutHeight} />
             )
           : null,
-    [lanes, shownLane, composerFor, files, chatFiles, lanesProblem],
+    [lanes, shownLane, composerFor, files, chatFiles, lanesRetry],
   );
   const streamWrites = useMemo<ScreenWrites>(
     () => ({
@@ -713,6 +735,7 @@ function WritableThread({
     rowScope,
     message,
     problem: outboxProblemNow,
+    waiting,
     answersByQuestion,
     chooser,
     writable,
@@ -790,8 +813,8 @@ function WritableThread({
             text: `${chatWords.lanesFailed} ${problemText(chatsState.problem)}`,
             retry: retryChats,
           }
-        : null),
-    [outboxProblemNow, answersWait, chatsState.problem, problemText, retryChats],
+        : waiting),
+    [outboxProblemNow, answersWait, chatsState.problem, problemText, retryChats, waiting],
   );
   const local = useCallback(
     (shown: ReadonlySet<string>) =>

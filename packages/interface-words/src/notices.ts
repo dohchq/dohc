@@ -130,6 +130,18 @@ export const chatWords = {
   sending: "Sending",
   /** The server has answered "pending" for a long time. It may still be saved. */
   stillSending: "Still sending",
+  /**
+   * Why the phone's messages to a workspace wait, above its composer and in Messages on this phone. The phone keeps
+   * asking, except after `not-found`, until Try again or a read of the workspace answers.
+   */
+  waitingReason: (pause: "offline" | "busy" | "not-found" | "failing", server: string): string =>
+    ({
+      offline: `dohc could not reach ${server}. Messages wait on this phone and send when it answers.`,
+      busy: `${server} is busy. Messages wait on this phone and send when it answers.`,
+      "not-found": `${server} could not find this workspace for your account. Messages wait on this phone.`,
+      failing: `dohc could not send to ${server}. Messages wait on this phone, and dohc keeps trying.`,
+    })[pause],
+  unsentInChat: "message not sent",
   /** Kept on the phone, withheld: nothing sends it until Send, unless `notSentMaySendOnReopen` says otherwise. */
   notSent: "This message has not been sent.",
   /** Withheld, but the phone's storage may still hold it ready to send, as after a failed commit or Discard. */
@@ -162,8 +174,13 @@ export const chatWords = {
   discard: "Discard",
   discardTitle: "Discard this message?",
   /** Discard deletes the phone's copy only. The server may already have it. */
-  maySend: "It may still send.",
+  maySend: "It may already have been sent.",
+  mayStillSend: "It may still send.",
+  stoppedMaySend: "dohc stopped sending this message. It may already have been sent.",
+  stoppedMaySendOnReopen:
+    "dohc stopped sending this message. It may already have been sent, or send if you close dohc and open it again.",
   discardFailed: "dohc could not discard this message.",
+  discardRepliesFirst: "Discard the replies to this message first.",
   /** Discard made neither the withheld record nor its delete durable. */
   discardNotKept:
     "dohc could not discard this message. It may send if you close dohc and open it again.",
@@ -208,6 +225,8 @@ export const chatWords = {
   /** Withheld, but the commit that would have made it sendable failed and may still stand. */
   reactionNotSentMaySendOnReopen: (emoji: string) =>
     `Your ${emoji} reaction has not been sent. It may send if you close dohc and open it again.`,
+  /** A reaction whose request failed, or that waits behind one that did. It's asked again. */
+  reactionWaitingToSend: (emoji: string) => `Your ${emoji} reaction is waiting to send.`,
   /** The server has answered "pending" for a reaction for a long time. It may still be saved. */
   reactionStillSending: (emoji: string) => `Your ${emoji} reaction is still sending.`,
   /** The server refused a reaction, or can't find its message. */

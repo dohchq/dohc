@@ -32,7 +32,8 @@ export type Segment =
  * are settled without the message, and say why.
  */
 export type LocalState =
-  | { readonly kind: "waiting" | "sending" | "stalled" | "saved" | "withheld" }
+  | { readonly kind: "waiting" | "sending" | "held" | "stalled" | "withheld" }
+  | { readonly kind: "saved"; readonly atMs?: number }
   | { readonly kind: "refused"; readonly reason: string }
   | { readonly kind: "missing" };
 

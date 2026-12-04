@@ -59,6 +59,9 @@ import type { ChatMessage } from "./workspaceReads";
  */
 type OutboxStage = "queued" | "sending" | "saved" | "stalled" | "refused";
 
+/** Why an unfinished record waits: no answer or a timeout, a 429 or 5xx, a 404, or any other failure. */
+export type OutboxPause = "offline" | "busy" | "not-found" | "failing";
+
 /** How a record settled. `missing` is a target the server can't find or hides, as reads answer one. */
 type OutboxResult =
   | { readonly kind: "saved"; readonly threadId: string | null; readonly messageId: string | null }
@@ -107,6 +110,10 @@ interface OutboxRecord {
   /** When the current run of `pending` answers began. A failed request ends the run. */
   readonly pendingSinceMs: number | null;
   readonly result: OutboxResult | null;
+  /** When the server's saved answer reached the phone, by the phone's clock. Absent in rows an earlier build wrote. */
+  readonly savedAtMs?: number;
+  /** In `state()` only: its last request failed, its workspace stopped after 404s, or it waits behind one that failed. */
+  readonly held?: OutboxPause;
   /**
    * In memory only, never written: withheld here, but the disk may hold it sendable, so a relaunch may send it: a
    * commit that made it sendable failed and may still stand, or a failed Discard left it so. Its next committed version
@@ -239,8 +246,8 @@ export interface Outbox {
    * saves a list. The list clear that `leave`'s sign-in change runs finds no list left, so it adds no text to the WAL.
    */
   holding(): boolean;
-  /** Tries again what failed: reading, and dependency changes. Cuts every retry wait short. */
-  wake(): void;
+  /** Tries again what failed: reading, dependency changes and sends; with `workspace`, only that workspace's sends. */
+  wake(workspace?: Pick<OutboxRecord, "origin" | "accountId" | "workspaceId">): void;
   /** Reads the records, then sends with each sign-in. A 401 only pauses. Returns a stop. */
   follow(account: {
     state(): AccountState;
@@ -250,7 +257,7 @@ export interface Outbox {
 
 const FORMAT = 1;
 /** A record as a commit leaves it: what a row holds, with nothing left in doubt. */
-const committed = ({ maySendOnReopen: _, ...record }: OutboxRecord): OutboxRecord => record;
+const committed = ({ maySendOnReopen: _, held: __, ...record }: OutboxRecord) => record;
 /** A row's record, without its sequence, which is the row's own. */
 const serialize = (record: OutboxRecord) => {
   const { sequence: _, ...row } = committed(record);
@@ -305,6 +312,11 @@ const isTerminal = (error: unknown) =>
   error instanceof ServerError && (error.status === 400 || error.status === 413);
 const isNotFound = (error: unknown) =>
   error instanceof ServerError && error.problem === "not-found";
+function pauseOf(error: unknown): OutboxPause {
+  if (!(error instanceof ServerError)) return "failing";
+  if (error.problem === "server-busy") return "busy";
+  return error.problem === "offline" || error.problem === "not-found" ? error.problem : "failing";
+}
 
 /** Where a write waits its turn, or undefined for a reaction without its message's thread. */
 function targetOf(write: ChatWrite, thread: string | undefined): Target | null | undefined {
@@ -403,6 +415,20 @@ export function createOutbox(options: {
   const discarding = new Set<number>();
   /** Workspaces, by scope, whose records wait after repeated 404s. */
   const unreachable = new Set<string>();
+  const failing = new Map<number, OutboxPause>();
+  const resting = new Set<number>();
+  function heldBy(record: OutboxRecord): OutboxPause | undefined {
+    if (!unfinished(record) || record.withheld) return undefined;
+    const scope = scopeOf(record);
+    if (unreachable.has(scope)) return "not-found";
+    const own = failing.get(record.sequence);
+    if (own || record.stage !== "queued") return own;
+    for (const [sequence, pause] of failing) {
+      const other = records.get(sequence);
+      if (other && unfinished(other) && !other.withheld && scopeOf(other) === scope) return pause;
+    }
+    return undefined;
+  }
   /** The latest messages reads showed, for one account and workspace. */
   let observed: { readonly scope: string; readonly messages: Map<string, ChatMessage> } | null =
     null;
@@ -458,7 +484,7 @@ export function createOutbox(options: {
       (other) =>
         other.dependsOn === record.operationId &&
         scopeOf(other) === scopeOf(record) &&
-        other.stage === "queued" &&
+        (other.stage === "queued" || other.stage === "refused") &&
         (unfinished(record) || record.stage === "refused" || needsThread(other)),
     );
 
@@ -717,9 +743,11 @@ export function createOutbox(options: {
      * or a relaunch, starts a new run even when the record's reset couldn't be written.
      */
     let pendingSince: number | null = null;
-    const rest = (stalled: boolean) => {
+    const rest = async (stalled: boolean) => {
       failures += 1;
-      return pause(stalled ? stalledRetryMs : retryMs(failures), own.signal);
+      resting.add(sequence);
+      await pause(stalled ? stalledRetryMs : retryMs(failures), own.signal);
+      resting.delete(sequence);
     };
     try {
       while (live()) {
@@ -759,6 +787,7 @@ export function createOutbox(options: {
           // A 401, or the sign-in ending, has already stopped this sender.
           if (!live()) return;
           if (isTerminal(error)) {
+            if (failing.delete(sequence)) changed();
             if (
               (await settle(
                 sequence,
@@ -771,10 +800,17 @@ export function createOutbox(options: {
             await rest(sent.stage === "stalled");
             continue;
           }
+          const pause = pauseOf(error);
+          resting.add(sequence);
+          if (failing.get(sequence) !== pause) {
+            failing.set(sequence, pause);
+            changed();
+          }
           // The workspace may be gone from this phone. Its records wait, still uncertain, for a read of it or `wake`.
           notFound = isNotFound(error) ? notFound + 1 : 0;
           if (notFound >= UNREACHABLE_AFTER) {
             unreachable.add(scopeOf(sent));
+            changed();
             return;
           }
           // A failed request ends a run of pending answers: only continuous pending counts toward stalled.
@@ -794,6 +830,7 @@ export function createOutbox(options: {
           continue;
         }
         notFound = 0;
+        if (failing.delete(sequence)) changed();
         if (!live()) return;
         if (answer.kind === "pending") {
           pendingSince ??= now();
@@ -817,7 +854,10 @@ export function createOutbox(options: {
         await rest(sent.stage === "stalled");
       }
     } finally {
-      if (running.get(sequence) === own) running.delete(sequence);
+      if (running.get(sequence) === own) {
+        running.delete(sequence);
+        resting.delete(sequence);
+      }
       settleConfirm(sequence, false);
       // The next record in its lane, or this one again for a sign-in that replaced this sender's.
       pump();
@@ -850,6 +890,7 @@ export function createOutbox(options: {
               stage: result.kind === "saved" ? "saved" : "refused",
               pendingSinceMs: null,
               result,
+              ...(result.kind === "saved" ? { savedAtMs: now() } : {}),
             }
           : null,
       valid,
@@ -857,6 +898,21 @@ export function createOutbox(options: {
     // A read may have shown it before the answer came.
     if (written && result.kind === "saved") reconcile();
     return written;
+  }
+
+  function askAgain(scope: string | null, forget: boolean) {
+    let altered = false;
+    for (const key of unreachable)
+      if (scope === null || key === scope) altered = unreachable.delete(key);
+    for (const [sequence, pause] of failing) {
+      const record = records.get(sequence);
+      if (!record) failing.delete(sequence);
+      else if ((scope === null || scopeOf(record) === scope) && (forget || pause === "offline")) {
+        if (resting.has(sequence)) running.get(sequence)?.abort();
+        if (forget) altered = failing.delete(sequence);
+      }
+    }
+    if (altered) changed();
   }
 
   function stopSending() {
@@ -885,6 +941,7 @@ export function createOutbox(options: {
   /** Makes a withheld record sendable in one commit, and keeps it once that commit has returned. Runs in the queue. */
   async function release(record: OutboxRecord, at: number): Promise<OutboxRecord> {
     const sendable = committed({ ...record, withheld: false });
+    failing.delete(record.sequence);
     try {
       await transact((sql) => put(sql, sendable));
     } catch (error) {
@@ -905,7 +962,11 @@ export function createOutbox(options: {
         status,
         records: [...records.values()]
           .filter((record) => !confirming.has(record.sequence))
-          .sort((a, b) => a.sequence - b.sequence),
+          .sort((a, b) => a.sequence - b.sequence)
+          .map((record) => {
+            const held = heldBy(record);
+            return held ? { ...record, held } : record;
+          }),
         unreadable: [...unreadable]
           .filter(([, row]) => ownedBy(row, lastAccount))
           .map(([handle]) => handle),
@@ -1142,7 +1203,7 @@ export function createOutbox(options: {
     handoff(account, workspaceId, messages) {
       const scope = scopeOf({ origin: account.origin, accountId: account.userId, workspaceId });
       // A read of the workspace answered, so its records can go again.
-      unreachable.delete(scope);
+      askAgain(scope, false);
       if (observed?.scope !== scope) observed = { scope, messages: new Map() };
       for (const message of messages) {
         observed.messages.delete(message.id);
@@ -1177,7 +1238,7 @@ export function createOutbox(options: {
 
     handoffThreads(account, workspaceId, threadIds) {
       const scope = scopeOf({ origin: account.origin, accountId: account.userId, workspaceId });
-      unreachable.delete(scope);
+      askAgain(scope, false);
       if (observedThreads?.scope !== scope) observedThreads = { scope, ids: new Set() };
       for (const id of threadIds) {
         observedThreads.ids.delete(id);
@@ -1205,6 +1266,7 @@ export function createOutbox(options: {
       observed = null;
       observedThreads = null;
       unreachable.clear();
+      failing.clear();
       unconfirmed.clear();
       status = "loading";
       changed();
@@ -1251,10 +1313,12 @@ export function createOutbox(options: {
 
     holding: () => held,
 
-    wake() {
-      nudge.abort();
-      nudge = new AbortController();
-      unreachable.clear();
+    wake(workspace) {
+      if (!workspace) {
+        nudge.abort();
+        nudge = new AbortController();
+      }
+      askAgain(workspace ? scopeOf(workspace) : null, true);
       if (status === "locked" || status === "failed") void load();
       else pump();
     },
@@ -1269,6 +1333,7 @@ export function createOutbox(options: {
         observed = null;
         observedThreads = null;
         unreachable.clear();
+        failing.clear();
         stopSending();
         changed();
         pump();
@@ -1406,6 +1471,7 @@ function readRecord(saved: unknown, sequence: number): OutboxRecord | null {
     attempted,
     withheld,
     pendingSinceMs,
+    savedAtMs,
   } = value;
   if (
     !write ||
@@ -1420,7 +1486,8 @@ function readRecord(saved: unknown, sequence: number): OutboxRecord | null {
     !isStage(stage) ||
     typeof attempted !== "boolean" ||
     typeof withheld !== "boolean" ||
-    !(pendingSinceMs === null || count(pendingSinceMs))
+    !(pendingSinceMs === null || count(pendingSinceMs)) ||
+    !(savedAtMs === undefined || count(savedAtMs))
   )
     return null;
   // The stage and the result agree, and only a reply waiting for a write it names lacks a target.
@@ -1444,5 +1511,6 @@ function readRecord(saved: unknown, sequence: number): OutboxRecord | null {
     withheld,
     pendingSinceMs,
     result,
+    ...(savedAtMs === undefined ? {} : { savedAtMs }),
   };
 }

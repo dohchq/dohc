@@ -407,6 +407,15 @@ describe("Discard", () => {
     });
   });
 
+  it("says a message whose replies are still on the phone needs them discarded first", async () => {
+    const { outbox } = fakeOutbox(READY);
+    outbox.discard = () => Promise.reject(new OutboxError("has-dependents", "op-1"));
+    const writes = createConversationWrites({ outbox, enabled: true, isCurrent: () => true });
+    expect(await writes.discard({ kind: "record", operationId: "op-1" })).toEqual({
+      kind: "has-replies",
+    });
+  });
+
   it("deletes a record that can't be read by its handle", async () => {
     const { outbox, asked } = fakeOutbox(READY);
     const writes = createConversationWrites({ outbox, enabled: true, isCurrent: () => true });

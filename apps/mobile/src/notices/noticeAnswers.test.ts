@@ -652,10 +652,11 @@ describe("an answer the person is still writing or sending", () => {
       await editor.recovery.discard({ kind: "record", operationId: mark.operationId }),
     ).toEqual({ kind: "discarded" });
 
-    // One not yet tried has Discard too, without the warning. Elsewhere, a waiting message offers nothing.
+    // One not yet tried has Discard too, still warning: it may start sending before the Discard does. Elsewhere, a
+    // waiting message offers nothing.
     const waiting = { ...mark, state: { kind: "waiting" as const }, attempted: false };
     expect(localOffers(waiting, { sendable: false, discardsPending: true }).discard).toBe(true);
-    expect(maySend(waiting)).toBe(false);
+    expect(maySend(waiting)).toBe(true);
     expect(localOffers(waiting, { sendable: true, discardsPending: false }).discard).toBe(false);
   });
 

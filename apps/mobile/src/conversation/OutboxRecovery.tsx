@@ -7,6 +7,7 @@ import { useAccountName } from "../account/useAccountName";
 import { workspaceName } from "../chats/workspaceName";
 import { NotYet } from "../NotYet";
 import { ActionPill } from "../notices/ActionPill";
+import { serverName } from "../server/origin";
 import { phoneWrites } from "../server/phoneWrites";
 import { useTheme, workspaceMarkFills } from "../theme";
 import { outboxProblem } from "./Composer";
@@ -14,7 +15,7 @@ import { ProblemLine } from "../account/ProblemLine";
 import { blockedBy } from "./conversationWrites";
 import { DamagedKept } from "./DamagedKept";
 import { MessageRow } from "./MessageRow";
-import { recoveryRows, type RecoveryRow } from "./outboxMessages";
+import { heldPause, recoveryRows, type RecoveryRow } from "./outboxMessages";
 import { localAuthor } from "./serverMessages";
 import { useConversationWrites, useLocalActions, useOutboxState } from "./useOutbox";
 
@@ -37,9 +38,13 @@ export function OutboxRecovery() {
   const you = useMemo(() => localAuthor(accountName, workspaceMarkFills), [accountName]);
   if (!phoneWrites) return <NotYet symbol="hammer" />;
 
-  const { rows, unreadable } = state
-    ? recoveryRows(state, { origin: signIn.origin, accountId: signIn.userId })
+  const account = { origin: signIn.origin, accountId: signIn.userId };
+  const { rows: kept, unreadable } = state
+    ? recoveryRows(state, account)
     : { rows: [], unreadable: [] };
+  const rows = [...new Set(kept.map((row) => row.workspaceId))].flatMap((id) =>
+    kept.filter((row) => row.workspaceId === id),
+  );
   const damaged = state?.status === "damaged";
   const problem = damaged ? null : outboxProblem(state, blocked, () => outbox.wake());
   const nameOf = (workspaceId: string) => {
@@ -105,6 +110,8 @@ export function OutboxRecovery() {
         const workspace = nameOf(row.workspaceId);
         const previous = rows[index - 1];
         const onOpen = open(row);
+        const scope = { ...account, workspaceId: row.workspaceId };
+        const pause = previous?.workspaceId !== row.workspaceId && heldPause(state, scope);
         return (
           <View key={row.mark.operationId}>
             {workspace && previous?.workspaceId !== row.workspaceId ? (
@@ -114,6 +121,14 @@ export function OutboxRecovery() {
               >
                 {workspace}
               </Text>
+            ) : null}
+            {pause ? (
+              <View style={styles.inset}>
+                <ProblemLine
+                  text={chatWords.waitingReason(pause, serverName(signIn.origin))}
+                  onRetry={() => outbox.wake(scope)}
+                />
+              </View>
             ) : null}
             <MessageRow
               message={{

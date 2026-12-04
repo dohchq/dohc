@@ -34,7 +34,7 @@ function ensureFormats() {
   timeFormat = new Intl.DateTimeFormat(undefined, { hour: "numeric", minute: "2-digit" });
   dayFormat = new Intl.DateTimeFormat(undefined, { month: "short", day: "numeric" });
 }
-const timeOf = (ms: number) => {
+export const timeOf = (ms: number) => {
   ensureFormats();
   return timeFormat.format(ms);
 };

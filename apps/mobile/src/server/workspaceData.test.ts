@@ -753,6 +753,26 @@ describe("the change feed", () => {
     expect(waits).toEqual([FEED_RETRY_MS, 2 * FEED_RETRY_MS]);
   });
 
+  it("tells the outbox the server answers again once the feed recovers, and not before", async () => {
+    const server = testServer();
+    server.on("POST", "/sync/ws-a/ops/listFiles", ops(files(), "0.5.2"));
+    server.on("GET", feedPath("ws-a", "0.5.2"), "offline", feed({ cursor: "0.6.2", changed: {} }));
+    server.on("GET", feedPath("ws-a", "0.6.2"), feed({ cursor: "0.7.2", changed: {} }));
+    server.on("GET", feedPath("ws-a", "0.7.2"), held);
+    const onMessages = vi.fn();
+    const data = createWorkspaceData({
+      signIn: signInTo(server),
+      workspaceId: "ws-a",
+      cache: createReadCache(),
+      sleep: async () => {},
+      onMessages,
+    });
+    data.resume();
+    data.subscribe(views.files, () => {});
+    await vi.waitFor(() => expect(count(server, feedPath("ws-a", "0.7.2"))).toBe(1));
+    expect(onMessages.mock.calls).toEqual([[[]]]);
+  });
+
   it("stops in the background and starts again from where it was", async () => {
     const server = testServer();
     server.on("POST", "/sync/ws-a/ops/listFiles", ops(files(), "0.5.2"));

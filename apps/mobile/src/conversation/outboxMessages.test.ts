@@ -2,7 +2,17 @@ import { describe, expect, it } from "vitest";
 import type { ChatWrite } from "../server/chatWrites";
 import type { OutboxState } from "../server/outbox";
 import type { OutboxRecord } from "./conversationWrites";
-import { fileCommentRows, laneRows, recoveryRows, streamRows, threadRows } from "./outboxMessages";
+import {
+  fileCommentRows,
+  heldPause,
+  laneRows,
+  localOffers,
+  maySend,
+  recoveryRows,
+  streamRows,
+  threadRows,
+  unsentChats,
+} from "./outboxMessages";
 
 const ME = { origin: "https://dohc.example.com", accountId: "u-1" };
 const HERE = { ...ME, workspaceId: "ws-1" };
@@ -121,6 +131,14 @@ describe("a stream's outbox rows", () => {
           attempted: true,
           result: { kind: "missing", reason: "gone" },
         }),
+        record(send("g"), { stage: "sending", attempted: true, held: "offline" }),
+        record(send("h"), { stage: "stalled", attempted: true, held: "not-found" }),
+        record(send("i"), {
+          stage: "saved",
+          attempted: true,
+          savedAtMs: 1_000,
+          result: { kind: "saved", threadId: "t", messageId: null },
+        }),
       ]),
       HERE,
       "group-1",
@@ -133,7 +151,48 @@ describe("a stream's outbox rows", () => {
       { kind: "withheld" },
       { kind: "refused", reason: "too old" },
       { kind: "missing" },
+      { kind: "held" },
+      { kind: "held" },
+      { kind: "saved", atMs: 1_000 },
     ]);
+  });
+
+  it("give a held message Copy and Discard, warn that anything unsettled may already have been sent, and say why once", () => {
+    const held = record(send("Held"), { stage: "sending", attempted: true, held: "busy" });
+    const outbox = state([record(send("Elsewhere"), { workspaceId: "ws-2" }), held]);
+    const [row] = streamRows(outbox, HERE, "group-1", new Set());
+    expect(localOffers(row!.mark, { sendable: true, discardsPending: false })).toEqual({
+      send: false,
+      copy: true,
+      discard: true,
+    });
+    const mark = (state: OutboxRecord["stage"], fields: Partial<OutboxRecord> = {}) =>
+      streamRows(
+        outboxOf(record(send("x"), { stage: state, ...fields })),
+        HERE,
+        "group-1",
+        new Set(),
+      )[0]!.mark;
+    const outboxOf = (one: OutboxRecord) => state([one]);
+    expect(maySend(row!.mark)).toBe(true);
+    // Not yet asked, it may still start before the Discard does.
+    expect(maySend(mark("queued"))).toBe(true);
+    expect(maySend(mark("queued", { withheld: true }))).toBe(false);
+    expect(maySend(mark("sending", { withheld: true, attempted: true }))).toBe(true);
+    expect(heldPause(outbox, HERE)).toBe("busy");
+    expect(heldPause(outbox, HERE, ["group-1"])).toBe("busy");
+    expect(heldPause(outbox, HERE, ["group-2", "thread-x"])).toBeNull();
+    const reaction = record(
+      { operation: "react", args: { messageId: "m", emoji: "👍", state: "added" } },
+      {
+        target: { kind: "thread", id: "thread-x" },
+        stage: "sending",
+        attempted: true,
+        held: "offline",
+      },
+    );
+    expect(heldPause(state([reaction]), HERE, ["group-2", "thread-x"])).toBe("offline");
+    expect(heldPause(outbox, { ...HERE, workspaceId: "ws-3" })).toBeNull();
   });
 
   it("keep a withheld message's stored body and operation, for Send", () => {
@@ -393,5 +452,81 @@ describe("replies on this phone", () => {
         filePath: "docs/other.md",
       }),
     ]);
+  });
+});
+
+describe("Chats' marks", () => {
+  const refused = {
+    stage: "refused" as const,
+    attempted: true,
+    result: {
+      kind: "refused" as const,
+      reason: "too old" as const,
+      threadId: null,
+      winnerMessageId: null,
+    },
+  };
+  const groups = [
+    { id: "group-1", threadIds: ["thread-1"] },
+    { id: "joined", channelWireId: "wire-2", threadIds: ["thread-2"] },
+    { id: "quiet", threadIds: ["thread-3"] },
+  ];
+
+  it("mark each chat holding a message, post or reply that needs the person, by its row's ID", () => {
+    const post = record(
+      { operation: "post", args: { groupId: "wire-2", body: "p" } },
+      { withheld: true },
+    );
+    const chats = unsentChats(
+      state([
+        record(send("refused"), refused),
+        post,
+        record(reply("waits", null), {
+          dependsOn: post.operationId,
+          stage: "refused",
+          attempted: false,
+          result: refused.result,
+        }),
+        record(reply("in a thread", "thread-3"), {
+          result: { kind: "missing", reason: "gone" },
+          stage: "refused",
+        }),
+      ]),
+      HERE,
+      groups,
+    );
+    expect([...chats].sort()).toEqual(["group-1", "joined", "quiet"]);
+  });
+
+  it("mark nothing for what still sends, was saved, lost to another answer, a reaction, or another workspace", () => {
+    const chats = unsentChats(
+      state([
+        record(send("waiting")),
+        record(send("held"), { stage: "sending", attempted: true, held: "offline" }),
+        record(send("stalled"), { stage: "stalled", attempted: true }),
+        record(reply("lost", "thread-3"), {
+          ...refused,
+          result: {
+            kind: "refused",
+            reason: "already answered",
+            threadId: null,
+            winnerMessageId: null,
+          },
+        }),
+        record(
+          { operation: "react", args: { messageId: "m", emoji: "👍", state: "added" } },
+          refused,
+        ),
+        record(send("elsewhere"), { ...refused, workspaceId: "ws-2" }),
+        record(send("stopped after a request"), {
+          stage: "sending",
+          attempted: true,
+          withheld: true,
+        }),
+      ]),
+      HERE,
+      groups,
+    );
+    expect([...chats]).toEqual([]);
   });
 });

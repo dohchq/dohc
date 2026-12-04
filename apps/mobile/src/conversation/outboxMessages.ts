@@ -1,5 +1,5 @@
-import { emojiKey, type OutboxState } from "../server/outbox";
-import type { OutboxRecord } from "./conversationWrites";
+import { emojiKey, type OutboxPause, type OutboxState } from "../server/outbox";
+import { groupForStream, type OutboxRecord } from "./conversationWrites";
 import type { LocalMark, LocalState, ReactionMark } from "./types";
 
 // The outbox's records as the phone shows them: in the conversation they were written to, until a read shows the
@@ -43,8 +43,9 @@ const messageOf = (record: OutboxRecord) =>
 export function localState(record: OutboxRecord): LocalState {
   if (record.result?.kind === "missing") return { kind: "missing" };
   if (record.result?.kind === "refused") return { kind: "refused", reason: record.result.reason };
-  if (record.stage === "saved") return { kind: "saved" };
+  if (record.stage === "saved") return { kind: "saved", atMs: record.savedAtMs };
   if (record.withheld) return { kind: "withheld" };
+  if (record.held) return { kind: "held" };
   if (record.stage === "stalled") return { kind: "stalled" };
   if (record.stage === "sending") return { kind: "sending" };
   return { kind: "waiting" };
@@ -73,7 +74,7 @@ export function localOffers(
   options: { readonly sendable: boolean; readonly discardsPending: boolean },
 ): { readonly send: boolean; readonly copy: boolean; readonly discard: boolean } {
   const { state } = mark;
-  const copy = state.kind === "stalled" || state.kind === "refused" || state.kind === "missing";
+  const copy = ["held", "stalled", "refused", "missing"].includes(state.kind);
   const pending = options.discardsPending && (state.kind === "waiting" || state.kind === "sending");
   return {
     send: state.kind === "withheld" && options.sendable,
@@ -82,12 +83,11 @@ export function localOffers(
   };
 }
 
-/** A settled message won't send. One a request may have reached, unsettled, may still send after Discard. */
+/** Unsettled, it may still send after Discard: a request may have reached the server, or may start first. */
 export const maySend = (mark: LocalMark) =>
-  mark.attempted &&
-  (mark.state.kind === "sending" ||
-    mark.state.kind === "stalled" ||
-    mark.state.kind === "withheld");
+  mark.state.kind === "withheld"
+    ? mark.attempted
+    : mark.state.kind !== "saved" && mark.state.kind !== "refused" && mark.state.kind !== "missing";
 
 /** The row of a record whose message a read doesn't show yet, or null. */
 function row(
@@ -114,6 +114,20 @@ function row(
 
 const here = (record: OutboxRecord, scope: OutboxScope & { readonly workspaceId: string }) =>
   owned(record, scope) && record.workspaceId === scope.workspaceId;
+
+/** Why the account's messages to a workspace, or to one stream or thread in it, wait, or null while none is held. */
+export const heldPause = (
+  state: OutboxState | null,
+  scope: OutboxScope & { readonly workspaceId: string },
+  targets?: readonly string[],
+): OutboxPause | null => {
+  const held = state?.records.flatMap((record) =>
+    record.held && here(record, scope) && (!targets || targets.includes(record.target?.id ?? ""))
+      ? [record.held]
+      : [],
+  );
+  return held?.includes("not-found") ? "not-found" : (held?.[0] ?? null);
+};
 
 /**
  * The account's posts and messages to one stream that its reads don't show yet, oldest first, each followed by the
@@ -278,4 +292,41 @@ export function recoveryRows(
     ];
   });
   return { rows, unreadable: state.unreadable };
+}
+
+/** The Chats rows holding a message, post or reply of the account's that won't send unless the person acts. */
+export function unsentChats(
+  state: OutboxState | null,
+  scope: OutboxScope & { readonly workspaceId: string },
+  groups: readonly {
+    readonly id: string;
+    readonly channelWireId?: string;
+    readonly threadIds: readonly string[];
+  }[],
+): ReadonlySet<string> {
+  const chats = new Set<string>();
+  if (!state) return chats;
+  const byOperation = new Map<string, OutboxRecord>();
+  for (const record of state.records)
+    if (here(record, scope)) byOperation.set(record.operationId, record);
+  const chatOf = (record: OutboxRecord | undefined): string | null => {
+    const write = record?.write;
+    if (!write) return null;
+    if (write.operation === "send") return groupForStream(groups, write.args.streamId)?.id ?? null;
+    if (write.operation === "post") return groupForStream(groups, write.args.groupId)?.id ?? null;
+    if (write.operation !== "reply") return null;
+    const { threadId } = write.args;
+    const found = threadId && groups.find((group) => group.threadIds.includes(threadId));
+    return found ? found.id : chatOf(byOperation.get(record?.dependsOn ?? ""));
+  };
+  for (const record of byOperation.values()) {
+    const state = localState(record);
+    const needed =
+      (state.kind === "withheld" && !record.attempted) ||
+      state.kind === "missing" ||
+      (state.kind === "refused" && state.reason !== "already answered");
+    const chat = needed ? chatOf(record) : null;
+    if (chat !== null) chats.add(chat);
+  }
+  return chats;
 }
