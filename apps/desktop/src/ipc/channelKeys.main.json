@@ -215,8 +215,6 @@
   "runnerSelfTest",
   "saveChatBookmark",
   "scheduleHostChanged",
-  "noteConversionProgress",
-  "noteConversionRetried",
   "searchResults",
   "sendChatMessage",
   "setAppPinned",

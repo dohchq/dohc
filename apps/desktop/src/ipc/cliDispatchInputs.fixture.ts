@@ -213,7 +213,6 @@ export const CLI_DISPATCH_ARGUMENTS: Readonly<Record<string, readonly string[]>>
   "drawing edit": ["plan.excalidraw", '{"update":[{"id":"a","expectedVersion":1,"x":10}]}'],
   "automation use-server": ["--generation", "3"],
   "webhook create": ["Waitlist", "--collection", "waitlist"],
-  "notes convert": [],
   "webhook update": ["whk_0123456789abcdef", "--pause"],
   "webhook rotate": ["whk_0123456789abcdef"],
   "webhook delete": ["whk_0123456789abcdef"],
