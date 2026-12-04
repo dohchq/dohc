@@ -116,7 +116,6 @@ export function FeedReactionPill(props: {
   title?: string;
   mine?: boolean;
   disabled?: boolean;
-  pending?: boolean;
   onClick: (event: React.MouseEvent<HTMLButtonElement>) => void;
 }) {
   return (
@@ -127,14 +126,13 @@ export function FeedReactionPill(props: {
       data-mine={props.mine}
       aria-label={`${props.emoji} ${props.count}`}
       aria-pressed={props.mine}
-      aria-disabled={props.pending || undefined}
       title={props.title}
       disabled={props.disabled}
       onClick={(event) => {
         event.stopPropagation();
         props.onClick(event);
       }}
-      className={`inline-flex h-6 items-center gap-1 rounded-full border px-1.5 font-sans text-[11px] leading-none transition-colors disabled:cursor-default aria-disabled:cursor-default aria-disabled:opacity-50 ${
+      className={`inline-flex h-6 items-center gap-1 rounded-full border px-1.5 font-sans text-[11px] leading-none transition-colors disabled:cursor-default ${
         props.mine
           ? "border-accent/60 bg-accent/15 text-ink"
           : "border-line bg-bg text-muted hover:border-accent/60 hover:text-ink"

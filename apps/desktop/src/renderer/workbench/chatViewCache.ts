@@ -1,5 +1,6 @@
 import type { ChannelSnapshot, ThreadView } from "./ChatsView";
 import type { LaneView } from "./ChatLane";
+import type { PersonalFeed } from "./usePersonalChatFeed";
 
 export type GroupLane = "posts" | "chat";
 
@@ -16,6 +17,7 @@ export interface ChatViewCache {
   lanes: Map<string, LaneView>;
   // By channel id.
   groupLanes: Map<string, GroupLane>;
+  home: PersonalFeed | null;
 }
 
 const KEPT = 20;
@@ -27,6 +29,7 @@ export function emptyChatViewCache(workspaceId: string): ChatViewCache {
     threads: new Map(),
     lanes: new Map(),
     groupLanes: new Map(),
+    home: null,
   };
 }
 
@@ -35,6 +38,7 @@ export function clearChatViewCache(cache: ChatViewCache): void {
   cache.threads.clear();
   cache.lanes.clear();
   cache.groupLanes.clear();
+  cache.home = null;
 }
 
 // The cache's views when it holds this workspace's.

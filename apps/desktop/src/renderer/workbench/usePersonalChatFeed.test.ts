@@ -1,10 +1,11 @@
 // @vitest-environment jsdom
 import { act, renderHook, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { ChatReactionRecord } from "../../ipc/bridgeContract";
+import type { ChatFeedItemRecord, ChatReactionRecord } from "../../ipc/bridgeContract";
 import { deferred } from "../../testing/deferred";
+import { emptyChatViewCache, type ChatViewCache } from "./chatViewCache";
 import { createReactionStore } from "./reactionStore";
-import { usePersonalChatFeed } from "./usePersonalChatFeed";
+import { mergeHead, usePersonalChatFeed, type PersonalFeed } from "./usePersonalChatFeed";
 
 const bridgeMock = {
   listPersonalChatFeed: vi.fn(),
@@ -27,7 +28,7 @@ function row(overrides: Partial<ChatReactionRecord> = {}): ChatReactionRecord {
 }
 
 // The fields the hook reads. Main's items carry more; the hook passes them through.
-function item(id: string, reactions: ChatReactionRecord[] = []) {
+function item(id: string, reactions: ChatReactionRecord[] = [], at = 1) {
   return {
     message: {
       presentation: { group: "fixture", hue: null, self: false },
@@ -36,7 +37,7 @@ function item(id: string, reactions: ChatReactionRecord[] = []) {
       authorKind: "human",
       authorDisplayName: "You",
       body: id,
-      createdAtMs: 1,
+      createdAtMs: at,
     },
     thread: { id: "thread-1", title: "Thread", createdAtMs: 1, updatedAtMs: 1 },
     reactions,
@@ -45,14 +46,32 @@ function item(id: string, reactions: ChatReactionRecord[] = []) {
   };
 }
 
+function posts(...ats: number[]) {
+  return ats.map((at) => item(`m${at}`, [], at)) as unknown as ChatFeedItemRecord[];
+}
+
+function feed(ats: number[], nextCursor?: string): PersonalFeed {
+  return { items: posts(...ats), ...(nextCursor ? { nextCursor } : {}) };
+}
+
+function ids(shown: { items: ChatFeedItemRecord[] } | ChatFeedItemRecord[]) {
+  return ("items" in shown ? shown.items : shown).map((entry) => entry.message.id);
+}
+
 // Home pages and the workspace's reaction store together, the way the
 // Chats view renders an item: its page is ingested, its message is viewed.
-function setup() {
+function setup(viewCache: ChatViewCache | null = null) {
   const store = createReactionStore("workspace-a");
   const liveToken = { current: 0 };
   const onError = vi.fn();
   const hook = renderHook(() =>
-    usePersonalChatFeed({ workspaceId: "workspace-a", liveToken, reactions: store, onError }),
+    usePersonalChatFeed({
+      workspaceId: "workspace-a",
+      liveToken,
+      reactions: store,
+      viewCache,
+      onError,
+    }),
   );
   const shown = (index = 0) => {
     const entry = hook.result.current.personalFeed[index]!;
@@ -91,10 +110,10 @@ describe("usePersonalChatFeed with the reaction store", () => {
       .mockImplementationOnce(() => refresh.promise);
     bridgeMock.setChatReaction.mockReturnValue(deferred<unknown>().promise);
     const { result, shown, like } = setup();
-    await act(() => result.current.loadPersonalFeed());
+    await act(() => result.current.refreshPersonalFeed());
 
     await like();
-    act(() => void result.current.loadPersonalFeed());
+    act(() => void result.current.refreshPersonalFeed());
     await act(async () => {
       refresh.resolve({
         items: [item("message-1", [row({ reactionId: "reaction-peer", authorId: "author-peer" })])],
@@ -119,15 +138,15 @@ describe("usePersonalChatFeed with the reaction store", () => {
       viewerAuthorId: "author-you",
     });
     const { result, store, shown, like } = setup();
-    await act(() => result.current.loadPersonalFeed());
-    act(() => void result.current.loadPersonalFeed());
+    await act(() => result.current.refreshPersonalFeed());
+    act(() => void result.current.refreshPersonalFeed());
 
     await like();
     await act(async () => {
       write.resolve({});
       await write.promise;
     });
-    await waitFor(() => expect(store.pending("thread-1", "message-1")).toBe(false));
+    await act(() => new Promise<void>((resolve) => store.whenIdle(resolve)));
     expect(shown()).toEqual([row()]);
 
     await act(async () => {
@@ -144,7 +163,7 @@ describe("usePersonalChatFeed with the reaction store", () => {
     const { result, store, liveToken } = setup();
     // A thread read that began before the page.
     const earlier = store.ticket();
-    act(() => void result.current.loadPersonalFeed());
+    act(() => void result.current.refreshPersonalFeed());
     // The person left Home; the answer still says what the server holds.
     liveToken.current += 1;
     store.ingest([
@@ -166,5 +185,221 @@ describe("usePersonalChatFeed with the reaction store", () => {
     expect(store.view("thread-1", "message-2").reactions).toEqual([
       row({ reactionId: "reaction-other", messageId: "message-2", authorId: "author-peer" }),
     ]);
+  });
+});
+
+describe("mergeHead", () => {
+  it("lays new posts over the shown list and keeps the older pages and their cursor", () => {
+    const merged = mergeHead(feed([10, 9, 8, 7, 6, 5], "c5"), feed([12, 11, 10, 9], "c9"));
+    expect(ids(merged)).toEqual(["m12", "m11", "m10", "m9", "m8", "m7", "m6", "m5"]);
+    expect(merged.nextCursor).toBe("c5");
+  });
+
+  it("drops a shown post the head no longer has, and places one that arrived in its range", () => {
+    const merged = mergeHead(feed([10, 9, 7, 6, 5], "c5"), feed([10, 8, 7, 6], "c6"));
+    expect(ids(merged)).toEqual(["m10", "m8", "m7", "m6", "m5"]);
+    expect(merged.nextCursor).toBe("c5");
+  });
+
+  it("takes the head's cursor when nothing shown is older than the head", () => {
+    const merged = mergeHead(feed([3, 2, 1]), feed([3, 2, 1], "c1"));
+    expect(ids(merged)).toEqual(["m3", "m2", "m1"]);
+    expect(merged.nextCursor).toBe("c1");
+  });
+
+  it("takes the head as the whole list when it is the whole feed", () => {
+    const merged = mergeHead(feed([4, 3, 2, 1], "c1"), feed([5, 4]));
+    expect(ids(merged)).toEqual(["m5", "m4"]);
+    expect(merged.nextCursor).toBeUndefined();
+  });
+
+  it("takes the head as the whole list when more posts arrived than it holds", () => {
+    const merged = mergeHead(feed([5, 4], "c4"), feed([9, 8, 7], "c7"));
+    expect(ids(merged)).toEqual(["m9", "m8", "m7"]);
+    expect(merged.nextCursor).toBe("c7");
+  });
+});
+
+describe("usePersonalChatFeed keeps the reader's place", () => {
+  it("keeps a Load older page when activity reads the head before it lands, and shows no pending state for the head", async () => {
+    const older = deferred<unknown>();
+    const head = deferred<unknown>();
+    bridgeMock.listPersonalChatFeed
+      .mockResolvedValueOnce(feed([4, 3], "c3"))
+      .mockImplementationOnce(() => older.promise)
+      .mockImplementationOnce(() => head.promise);
+    const { result } = setup();
+    expect(result.current.personalFeedLoading).toBe(true);
+    await act(() => result.current.refreshPersonalFeed());
+    expect(result.current.personalFeedLoading).toBe(false);
+
+    act(() => void result.current.loadOlderPersonalFeed());
+    expect(result.current.personalFeedOlderLoading).toBe(true);
+    act(() => void result.current.refreshPersonalFeed());
+    expect(result.current.personalFeedLoading).toBe(false);
+    await act(async () => {
+      head.resolve(feed([5, 4], "c4"));
+      await head.promise;
+    });
+    expect(ids(result.current.personalFeed)).toEqual(["m5", "m4", "m3"]);
+    expect(result.current.personalFeedNextCursor).toBe("c3");
+
+    await act(async () => {
+      older.resolve(feed([2, 1]));
+      await older.promise;
+    });
+    expect(ids(result.current.personalFeed)).toEqual(["m5", "m4", "m3", "m2", "m1"]);
+    expect(result.current.personalFeedNextCursor).toBeUndefined();
+    expect(result.current.personalFeedOlderLoading).toBe(false);
+    expect(bridgeMock.listPersonalChatFeed).toHaveBeenNthCalledWith(2, {
+      workspaceId: "workspace-a",
+      cursor: "c3",
+      limit: 30,
+    });
+  });
+
+  it("opens from the last Home at once and lays the read over it", async () => {
+    const cache = emptyChatViewCache("workspace-a");
+    const reopened = deferred<unknown>();
+    bridgeMock.listPersonalChatFeed
+      .mockResolvedValueOnce(feed([2, 1], "c1"))
+      .mockImplementationOnce(() => reopened.promise);
+    const { result } = setup(cache);
+    await act(() => result.current.refreshPersonalFeed());
+    expect(ids(cache.home!)).toEqual(["m2", "m1"]);
+
+    act(() => result.current.resetForWorkspace());
+    expect(result.current.personalFeedLoading).toBe(true);
+    act(() => result.current.prepareOpen());
+    expect(result.current.personalFeedLoading).toBe(false);
+    expect(ids(result.current.personalFeed)).toEqual(["m2", "m1"]);
+    act(() => void result.current.refreshPersonalFeed());
+    await act(async () => {
+      reopened.resolve(feed([3, 2], "c2"));
+      await reopened.promise;
+    });
+    expect(ids(result.current.personalFeed)).toEqual(["m3", "m2", "m1"]);
+    expect(result.current.personalFeedNextCursor).toBe("c1");
+    expect(ids(cache.home!)).toEqual(["m3", "m2"]);
+  });
+
+  it("never paints or keeps a read the person left", async () => {
+    const cache = emptyChatViewCache("workspace-a");
+    const left = deferred<unknown>();
+    bridgeMock.listPersonalChatFeed.mockImplementationOnce(() => left.promise);
+    const { result, liveToken } = setup(cache);
+    act(() => void result.current.refreshPersonalFeed());
+    liveToken.current += 1;
+    await act(async () => {
+      left.resolve(feed([1]));
+      await left.promise;
+    });
+    expect(result.current.personalFeedLoading).toBe(true);
+    expect(cache.home).toBeNull();
+    expect(bridgeMock.markPersonalChatFeedSeen).not.toHaveBeenCalled();
+  });
+
+  it("lets go of a Load older when a head read moves the cursor", async () => {
+    const older = deferred<unknown>();
+    bridgeMock.listPersonalChatFeed
+      .mockResolvedValueOnce(feed([2, 1], "c1"))
+      .mockImplementationOnce(() => older.promise)
+      .mockResolvedValueOnce(feed([4, 3, 2, 1]));
+    const { result } = setup();
+    await act(() => result.current.refreshPersonalFeed());
+    act(() => void result.current.loadOlderPersonalFeed());
+    expect(result.current.personalFeedOlderLoading).toBe(true);
+    await act(() => result.current.refreshPersonalFeed());
+    expect(result.current.personalFeedOlderLoading).toBe(false);
+    expect(result.current.personalFeedNextCursor).toBeUndefined();
+    await act(async () => {
+      older.resolve(feed([0]));
+      await older.promise;
+    });
+    expect(ids(result.current.personalFeed)).toEqual(["m4", "m3", "m2", "m1"]);
+    expect(result.current.personalFeedOlderLoading).toBe(false);
+  });
+
+  it("lets go of a Load older when Home opens again, so its pending state never sticks", async () => {
+    const cache = emptyChatViewCache("workspace-a");
+    const older = deferred<unknown>();
+    bridgeMock.listPersonalChatFeed
+      .mockResolvedValueOnce(feed([2], "c2"))
+      .mockImplementationOnce(() => older.promise);
+    const { result } = setup(cache);
+    await act(() => result.current.refreshPersonalFeed());
+    act(() => void result.current.loadOlderPersonalFeed());
+    act(() => result.current.prepareOpen());
+    expect(result.current.personalFeedOlderLoading).toBe(false);
+    await act(async () => {
+      older.resolve(feed([1]));
+      await older.promise;
+    });
+    expect(ids(result.current.personalFeed)).toEqual(["m2"]);
+    expect(result.current.personalFeedOlderLoading).toBe(false);
+  });
+
+  it("drops what Home showed and its read in flight when the account changes", async () => {
+    const before = deferred<unknown>();
+    bridgeMock.listPersonalChatFeed
+      .mockResolvedValueOnce(feed([2, 1]))
+      .mockImplementationOnce(() => before.promise);
+    const { result } = setup();
+    await act(() => result.current.refreshPersonalFeed());
+    act(() => void result.current.refreshPersonalFeed());
+    act(() => result.current.resetForWorkspace());
+    expect(result.current.personalFeedLoading).toBe(true);
+    await act(async () => {
+      before.resolve(feed([3, 2, 1]));
+      await before.promise;
+    });
+    expect(result.current.personalFeedLoading).toBe(true);
+    expect(result.current.personalFeed).toEqual([]);
+  });
+
+  it("offers Try again for a failed read, and Try again reads again", async () => {
+    const failure = new Error("ECONNRESET");
+    bridgeMock.listPersonalChatFeed.mockRejectedValueOnce(failure).mockResolvedValueOnce(feed([1]));
+    const { result, onError } = setup();
+    await act(() => result.current.refreshPersonalFeed());
+    expect(result.current.personalFeedLoading).toBe(false);
+    expect(onError).toHaveBeenCalledWith(
+      "dohc could not load Home.",
+      failure,
+      expect.any(Function),
+    );
+    const retry = onError.mock.calls[0]![2] as () => void;
+    await act(async () => retry());
+    await waitFor(() => expect(ids(result.current.personalFeed)).toEqual(["m1"]));
+  });
+
+  it("does nothing on Try again once the person moved on", async () => {
+    bridgeMock.listPersonalChatFeed.mockRejectedValueOnce(new Error("ECONNRESET"));
+    const { result, onError, liveToken } = setup();
+    await act(() => result.current.refreshPersonalFeed());
+    liveToken.current += 1;
+    const retry = onError.mock.calls[0]![2] as () => void;
+    await act(async () => retry());
+    expect(bridgeMock.listPersonalChatFeed).toHaveBeenCalledOnce();
+  });
+
+  it("offers Try again for a failed Load older, which reads the same page again", async () => {
+    bridgeMock.listPersonalChatFeed
+      .mockResolvedValueOnce(feed([2], "c2"))
+      .mockRejectedValueOnce(new Error("ECONNRESET"))
+      .mockResolvedValueOnce(feed([1]));
+    const { result, onError } = setup();
+    await act(() => result.current.refreshPersonalFeed());
+    await act(() => result.current.loadOlderPersonalFeed());
+    expect(result.current.personalFeedOlderLoading).toBe(false);
+    expect(result.current.personalFeedNextCursor).toBe("c2");
+    const retry = onError.mock.calls[0]![2] as () => void;
+    await act(async () => retry());
+    await waitFor(() => expect(ids(result.current.personalFeed)).toEqual(["m2", "m1"]));
+    expect(bridgeMock.listPersonalChatFeed).toHaveBeenLastCalledWith({
+      workspaceId: "workspace-a",
+      cursor: "c2",
+      limit: 30,
+    });
   });
 });

@@ -812,11 +812,19 @@ export function ChatsView(props: {
     personalFeed,
     personalFeedLoading,
     personalFeedNextCursor,
-    loadPersonalFeed,
+    personalFeedOlderLoading,
+    refreshPersonalFeed,
+    loadOlderPersonalFeed,
     resetForWorkspace,
     prepareOpen,
-    invalidate,
-  } = usePersonalChatFeed({ workspaceId, liveToken, reactions, onError: props.onError });
+  } = usePersonalChatFeed({
+    workspaceId,
+    liveToken,
+    reactions,
+    viewCache,
+    onError: props.onError,
+  });
+  const homeOwed = useRef(false);
   // Direct messages moved to the account's server. A workspace's older
   // person-to-person chats have no place to open any more, so Home leaves them out.
   const homeFeed = useMemo(
@@ -1518,7 +1526,7 @@ export function ChatsView(props: {
     }
     return () => {
       liveToken.current += 1;
-      invalidate();
+      resetForWorkspace();
       bookmarkWorkspaceGeneration.current += 1;
       bookmarkListGeneration.current += 1;
       bookmarkMutationGeneration.current += 1;
@@ -1526,7 +1534,6 @@ export function ChatsView(props: {
     };
   }, [
     directPage,
-    invalidate,
     refreshBookmarks,
     refreshOverview,
     resetForWorkspace,
@@ -2052,7 +2059,7 @@ export function ChatsView(props: {
       return;
     }
     if (nav.level === "feed") {
-      void loadPersonalFeed();
+      if (!homeOwed.current) void refreshPersonalFeed();
       return;
     }
     // An open Group's composer offers files by the rule in the channel list,
@@ -2100,10 +2107,10 @@ export function ChatsView(props: {
     applyThreadSnapshot,
     channelIsLocked,
     loadChannelSnapshot,
-    loadPersonalFeed,
     loadThreadSnapshot,
     nav,
     refreshChannelBadges,
+    refreshPersonalFeed,
   ]);
   // The open post keeps the thread it opened with. When its first message is
   // deleted, the engine titles an untitled post "New chat", so the thread is
@@ -2188,6 +2195,8 @@ export function ChatsView(props: {
   }, [postPollsError, retryPostPolls]);
   const latestRefresh = useRef(refreshForActivity);
   latestRefresh.current = refreshForActivity;
+  const homeRefresh = useRef<(() => Promise<void>) | null>(null);
+  homeRefresh.current = nav.level === "feed" ? refreshPersonalFeed : null;
   // False once this view unmounts, so its notices' Try again reloads nothing.
   const mounted = useRef(false);
   useEffect(() => {
@@ -2655,8 +2664,7 @@ export function ChatsView(props: {
 
   // Like from Home. The item's own viewer (per thread) paints the change at
   // once, under the name the composer shows for you, never an id. An item
-  // that names no viewer still writes, and its listing names them. One write
-  // per message at a time: its controls rest until it settles.
+  // that names no viewer still writes, and its listing names them.
   const viewerLabel = collaboration?.displayName || props.agentSetup?.preferredName || "You";
   const toggleHomeReaction = useCallback(
     (
@@ -2665,7 +2673,7 @@ export function ChatsView(props: {
       emoji: string,
       nextState: "added" | "removed",
     ) => {
-      if (nav.level !== "feed" || reactions.pending(item.thread.id, item.message.id)) return;
+      if (nav.level !== "feed") return;
       toggleInView({
         threadId: item.thread.id,
         messageId: item.message.id,
@@ -2675,7 +2683,7 @@ export function ChatsView(props: {
         viewerLabel,
       });
     },
-    [nav.level, reactions, toggleInView, viewerLabel],
+    [nav.level, toggleInView, viewerLabel],
   );
 
   const toggleFeedReaction = useCallback(
@@ -2716,11 +2724,8 @@ export function ChatsView(props: {
     liveToken.current += 1;
     prepareOpen();
     setNav(target);
-  }, [prepareOpen, props.onOpenInTab, variant]);
-
-  useEffect(() => {
-    if (nav.level === "feed") void loadPersonalFeed();
-  }, [loadPersonalFeed, nav.level]);
+    if (!homeOwed.current) void refreshPersonalFeed();
+  }, [prepareOpen, props.onOpenInTab, refreshPersonalFeed, variant]);
 
   const answerPost = useCallback((thread: ChannelThreadRecord, option: string) => {
     const opening = thread.openingMessage;
@@ -3420,7 +3425,10 @@ export function ChatsView(props: {
         setMessagesLoading(false);
         setComposer("");
         setPoll(null);
+        resetForWorkspace();
+        homeOwed.current = phase === "changing";
         void refreshShares();
+        if (phase === "ready") void homeRefresh.current?.();
         return;
       }
       // Same key, two moments. The changing phase refreshes nothing:
@@ -3430,9 +3438,12 @@ export function ChatsView(props: {
       // adoption end — the one revalidation, now against the settled
       // session, so invitations and revocations from during the reauth
       // land.
-      if (phase === "ready") void refreshShares();
+      if (phase !== "ready") return;
+      void refreshShares();
+      homeOwed.current = false;
+      void homeRefresh.current?.();
     });
-  }, [refreshShares]);
+  }, [refreshShares, resetForWorkspace]);
 
   const submitShare = useCallback(
     async (channelId: string, input: { email: string; viewOnly: boolean }): Promise<boolean> => {
@@ -4402,11 +4413,13 @@ export function ChatsView(props: {
           }
           footer={
             <>
-              {personalFeedLoading ? <PendingState label="Loading…" className="py-5" /> : null}
-              {personalFeedNextCursor && !personalFeedLoading ? (
+              {personalFeedLoading || personalFeedOlderLoading ? (
+                <PendingState label="Loading…" className="py-5" />
+              ) : null}
+              {personalFeedNextCursor && !personalFeedOlderLoading ? (
                 <SecondaryButton
                   data-testid="chats-feed-more"
-                  onClick={() => void loadPersonalFeed(personalFeedNextCursor)}
+                  onClick={() => void loadOlderPersonalFeed()}
                   className="mt-4 w-full justify-center"
                 >
                   Load older
@@ -4454,7 +4467,6 @@ export function ChatsView(props: {
               byEmoji.set(reaction.emoji, (byEmoji.get(reaction.emoji) ?? 0) + 1);
             }
             const itemViewer = itemView.viewerAuthorId;
-            const reactionPending = reactions.pending(item.thread.id, item.message.id);
             const where = item.channel
               ? item.channel.kind === "agent"
                 ? agentChatIdentity(listedChannel(item.channel, overview.channels), settingsAgents)
@@ -4583,9 +4595,7 @@ export function ChatsView(props: {
                               count={count}
                               mine={mine}
                               disabled={locked}
-                              pending={reactionPending}
                               onClick={(event) => {
-                                if (reactionPending) return;
                                 // Removing the only row unmounts this pill. Focus
                                 // that came with the activation stays in the post.
                                 if (
@@ -4625,7 +4635,6 @@ export function ChatsView(props: {
                     reactions: itemReactions,
                     viewerAuthorId: itemViewer,
                     readOnly: locked,
-                    pending: reactionPending,
                     onToggle: ({ emoji, nextState }) =>
                       toggleHomeReaction(item, itemViewer, emoji, nextState),
                   }}
