@@ -2,7 +2,7 @@ import { chatWords as messageWords } from "@dohc/interface-words/notices";
 import { SymbolView } from "expo-symbols";
 import { CircleAlert } from "lucide-react-native";
 import { memo } from "react";
-import { Platform, Pressable, StyleSheet, Text, View } from "react-native";
+import { Pressable, StyleSheet, Text, View } from "react-native";
 import { AgentMark } from "../AgentMark";
 import { useTheme, type Theme } from "../theme";
 import { chatWords, countText } from "./chatLabels";
@@ -10,9 +10,6 @@ import type { ChatRowData } from "./types";
 import { symbolFallback } from "../symbolFallback";
 import { ripple, TOUCH } from "../touch";
 import { useRowPress } from "../useRowPress";
-
-// iOS shades a pressed row; Android ripples instead.
-const shades = Platform.OS === "ios";
 
 // One line per chat, as in Slack: the leading mark says what it is, bright and bold says unread, grey says read, and the
 // bell says muted.
@@ -30,7 +27,6 @@ export const ChatRow = memo(function ChatRow({
     onPressIn: () => onPressIn?.(row),
     onPress: () => onPress(row),
   });
-  const shaded = press.pressed && shades;
   // An agent that gave no name is "Agent", as on the desktop.
   const name = row.kind === "agent" && row.name.trim() === "" ? chatWords.unnamedAgent : row.name;
   const tone = textTone(row, theme);
@@ -38,11 +34,11 @@ export const ChatRow = memo(function ChatRow({
     <Pressable
       {...press.handlers}
       android_ripple={ripple(theme)}
-      style={[styles.row, shaded && { backgroundColor: theme.panel2 }]}
+      style={[styles.row, press.pressed && { backgroundColor: theme.panel2 }]}
       accessibilityRole="button"
       accessibilityLabel={`${name}${row.kind === "agent" ? (row.connected ? ", connected agent" : ", agent") : ""}${row.unread ? ", unread" : ""}${row.count ? `, ${row.count} new` : ""}${row.muted ? ", muted" : ""}${row.unsent ? `, ${messageWords.unsentInChat}` : ""}`}
     >
-      <Leading row={row} theme={theme} pressed={shaded} />
+      <Leading row={row} theme={theme} pressed={press.pressed} />
       <Text
         numberOfLines={1}
         style={[styles.name, { color: tone, fontWeight: row.unread && !row.muted ? "700" : "400" }]}

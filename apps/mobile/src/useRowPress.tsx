@@ -21,6 +21,7 @@ export function useRowPress(own: { onPressIn?: Handler | null; onPress?: Handler
   const [pressed, setPressed] = useState(false);
   const shown = useRef(false);
   const flashing = useRef(false);
+  const pressedInAt = useRef(0);
   const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const later = (run: () => void, ms: number) => {
     clearTimeout(timer.current);
@@ -29,6 +30,7 @@ export function useRowPress(own: { onPressIn?: Handler | null; onPress?: Handler
   useEffect(() => () => clearTimeout(timer.current), []);
   const handlers = {
     onPressIn(event: GestureResponderEvent) {
+      pressedInAt.current = event.nativeEvent.timestamp;
       if (ios) {
         shown.current = false;
         flashing.current = false;
@@ -40,8 +42,8 @@ export function useRowPress(own: { onPressIn?: Handler | null; onPress?: Handler
       }
       own.onPressIn?.(event);
     },
-    onPressOut() {
-      if (!ios || flashing.current) return;
+    onPressOut(event: GestureResponderEvent) {
+      if (!ios || flashing.current || event.nativeEvent.timestamp < pressedInAt.current) return;
       clearTimeout(timer.current);
       setPressed(false);
     },
@@ -66,7 +68,7 @@ export function RowPressable({
   onPress,
   style,
   ...props
-}: Omit<PressableProps, "style"> & {
+}: Omit<PressableProps, "style" | "onPressOut"> & {
   style: (state: { pressed: boolean }) => StyleProp<ViewStyle>;
 }) {
   const press = useRowPress({ onPressIn, onPress });

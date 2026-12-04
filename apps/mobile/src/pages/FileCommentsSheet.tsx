@@ -25,7 +25,7 @@ import { ActionPill } from "../notices/ActionPill";
 import { phoneWrites } from "../server/phoneWrites";
 import { views } from "../server/workspaceData";
 import { useTheme, workspaceMarkFills } from "../theme";
-import { ripple, TOUCH } from "../touch";
+import { pressFill, ripple, TOUCH } from "../touch";
 import { EmptyLine, HoldRow } from "../workspace/ListStates";
 import { useView } from "../workspace/useView";
 
@@ -160,10 +160,7 @@ export function FileCommentsSheet(props: {
                   key={thread.id}
                   onPress={() => openThread(thread.id)}
                   android_ripple={ripple(theme)}
-                  style={({ pressed }) => [
-                    styles.row,
-                    pressed ? { backgroundColor: theme.panel2 } : null,
-                  ]}
+                  style={({ pressed }) => [styles.row, pressFill(theme, pressed)]}
                   accessibilityRole="button"
                   accessibilityLabel={thread.title || documentWords.commentThread}
                 >

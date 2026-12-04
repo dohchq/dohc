@@ -29,6 +29,7 @@ import { views } from "../server/workspaceData";
 import { useTheme } from "../theme";
 import { pressFill, pressOpacity, ripple, TOUCH } from "../touch";
 import { EmptyLine, NoWorkspace } from "../workspace/ListStates";
+import { RowPressable } from "../useRowPress";
 
 export function SearchScreen() {
   const theme = useTheme();
@@ -103,7 +104,7 @@ export function SearchScreen() {
       const folder = hit.path.includes("/") ? hit.path.slice(0, hit.path.lastIndexOf("/")) : "";
       const title = hit.title || pageTitle(hit.path);
       return (
-        <Pressable
+        <RowPressable
           key={hit.path}
           onPressIn={() => data?.prefetch(views.page(hit.path))}
           onPress={() =>
@@ -134,7 +135,7 @@ export function SearchScreen() {
               </Text>
             ) : null}
           </View>
-        </Pressable>
+        </RowPressable>
       );
     });
 

@@ -228,7 +228,7 @@ export function Connect() {
                 style={({ pressed }) => [
                   styles.scan,
                   { backgroundColor: theme.field, opacity: busy ? 0.4 : 1 },
-                  busy ? null : pressOpacity(pressed, 0.7),
+                  pressOpacity(pressed, 0.7),
                 ]}
               >
                 <ScanQrCode size={22} color={theme.ink} strokeWidth={1.9} />

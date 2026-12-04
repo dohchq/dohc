@@ -392,12 +392,12 @@ export function Composer({
           accessibilityLabel={label}
           accessibilityState={{ disabled: !ready, busy }}
           onPress={() => void submit()}
-          android_ripple={ripple(theme, false, ready ? theme.bg : theme.ink)}
+          android_ripple={ripple(theme, false, theme.bg)}
           style={({ pressed }) => [
             styles.round,
             styles.clip,
             ready && { backgroundColor: theme.accent },
-            pressOpacity(pressed, ready ? 0.85 : 0.6),
+            pressOpacity(pressed, 0.85),
           ]}
         >
           <SymbolView

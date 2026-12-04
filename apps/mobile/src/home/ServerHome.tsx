@@ -589,7 +589,7 @@ function Files({
               <Row key={row.key} row={row} onPress={press} />
             ))}
             {onShowAll && list.count > list.shown.length ? (
-              <Pressable
+              <RowPressable
                 onPress={onShowAll}
                 android_ripple={ripple(theme)}
                 style={({ pressed }) => [styles.row, styles.app, pressFill(theme, pressed)]}
@@ -599,7 +599,7 @@ function Files({
                 <Text style={[styles.name, { color: theme.accent }]} numberOfLines={1}>
                   {workspaceWords.showAll(list.count)}
                 </Text>
-              </Pressable>
+              </RowPressable>
             ) : null}
           </>
         )}
@@ -745,7 +745,7 @@ function Files({
                 />
               ))}
               {!showAllSketches && rows && rows.sketches.count > rows.sketches.shown.length ? (
-                <Pressable
+                <RowPressable
                   onPress={() => setShowAllSketches(true)}
                   android_ripple={ripple(theme)}
                   style={({ pressed }) => [styles.row, styles.app, pressFill(theme, pressed)]}
@@ -754,10 +754,10 @@ function Files({
                   <Text style={[styles.name, { color: theme.accent }]} numberOfLines={1}>
                     {workspaceWords.showAllSketches(rows.sketches.count)}
                   </Text>
-                </Pressable>
+                </RowPressable>
               ) : null}
               {canCreateSketch ? (
-                <Pressable
+                <RowPressable
                   disabled={creatingSketch}
                   onPress={() => void startNewSketch()}
                   android_ripple={ripple(theme)}
@@ -773,7 +773,7 @@ function Files({
                   <Text style={[styles.name, { color: theme.accent }]} numberOfLines={1}>
                     {creatingSketch ? workspaceWords.creatingSketch : workspaceWords.newSketch}
                   </Text>
-                </Pressable>
+                </RowPressable>
               ) : null}
             </>
           )}
