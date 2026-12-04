@@ -18,6 +18,7 @@ import { describe, expect, it, vi } from "vitest";
 import {
   documentEditUpdate,
   documentMarkdown,
+  formatOneNoteForTests,
   markdownToYDoc,
   type DocumentEdit,
 } from "@dohc/ydoc-projection";
@@ -2678,8 +2679,12 @@ describe("engine Y.Doc IPC adapter", () => {
 
     // A session over a real document: an applied update lands in its doc, the
     // way the capture's canonical doc takes a journaled update.
-    function editableSession(trace: string[] = [], markdown = "# Plan\n\nBefore.") {
-      const doc = markdownToYDoc(markdown);
+    function editableSession(
+      trace: string[] = [],
+      markdown = "# Plan\n\nBefore.",
+      makeNote = formatOneNoteForTests,
+    ) {
+      const doc = makeNote(markdown);
       const session = providerSession({
         doc,
         applyDecidedLocalUpdate: vi.fn(async (decide, onArmed) => {
@@ -2932,7 +2937,7 @@ describe("engine Y.Doc IPC adapter", () => {
     });
 
     it("tells the agent when a person's join took a kind change but not the text", async () => {
-      const session = editableSession();
+      const session = editableSession([], "# Plan\n\nBefore.", markdownToYDoc);
       const h = harness(session);
       await h.ipc.open(new FakeSender(7), openPayload);
       const join = documentEditUpdate(

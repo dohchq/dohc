@@ -664,14 +664,38 @@ const containerId = (_container: ProseMirrorNode, index: number) => index.toStri
  * document, so every device that makes a note from one text under one `clientID` makes the same
  * bytes.
  */
-export function markdownToYDoc(
-  markdown: string,
-  options: {
-    clientID?: number;
-    reading?: "source" | "projection";
-    maxElements?: number;
-  } = {},
-): Y.Doc {
+export function markdownToYDoc(markdown: string, options: NewNoteOptions = {}): Y.Doc {
+  const { parsed, note } = newNote(markdown, options);
+  const sequence = newBodyWeight(schema, parsed, containerId);
+  if (!sequence) throw new NoteDoesNotFitError();
+  const doc = note(BODY_SEQUENCE_SCHEMA_VERSION);
+  const counts = newNoteCounts(doc, sequence, markdown);
+  if (!counts || !fitsNewNote(counts, WORKER_LIVE_VALIDATION_POLICY)) {
+    doc.destroy();
+    throw new NoteDoesNotFitError();
+  }
+  writeNewBody(schema, doc, parsed, containerId);
+  return doc;
+}
+
+/**
+ * A note in format 1, whose body is the `body` XML fragment. dohc makes no new note in it. Only
+ * tests that still read or write format 1 make one.
+ */
+export function formatOneNoteForTests(markdown: string, options: NewNoteOptions = {}): Y.Doc {
+  const { parsed, note } = newNote(markdown, options);
+  const doc = note(DOHC_SCHEMA_VERSION);
+  prosemirrorToYXmlFragment(parsed, getDohcYDocBodyFragment(doc));
+  return doc;
+}
+
+type NewNoteOptions = {
+  clientID?: number;
+  reading?: "source" | "projection";
+  maxElements?: number;
+};
+
+function newNote(markdown: string, options: NewNoteOptions) {
   const usesCrlf = markdown.includes("\r\n");
   const { meta, body, frontmatterSource } = parseFrontmatter(markdown, usesCrlf);
   const tiptapJson = parseRichdocMarkdown(body, options.reading);
@@ -695,17 +719,7 @@ export function markdownToYDoc(
     }
     return doc;
   };
-
-  const sequence = newBodyWeight(schema, parsed, containerId);
-  if (!sequence) throw new NoteDoesNotFitError();
-  const doc = note(BODY_SEQUENCE_SCHEMA_VERSION);
-  const counts = newNoteCounts(doc, sequence, markdown);
-  if (!counts || !fitsNewNote(counts, WORKER_LIVE_VALIDATION_POLICY)) {
-    doc.destroy();
-    throw new NoteDoesNotFitError();
-  }
-  writeNewBody(schema, doc, parsed, containerId);
-  return doc;
+  return { parsed, note };
 }
 
 /** `note` is the whole note `markdown` is a piece of, so the piece can use its definitions. */

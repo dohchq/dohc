@@ -15,7 +15,7 @@ import {
   MarkdownOrderedList,
   MarkdownTaskList,
 } from "@dohc/ydoc-projection/markdown-extensions";
-import { getDohcYDocBodyFragment, markdownToYDoc, yDocToMarkdown } from "@dohc/ydoc-projection";
+import { getDohcYDocBodyFragment, formatOneNoteForTests, yDocToMarkdown } from "@dohc/ydoc-projection";
 import { yXmlFragmentToProseMirrorRootNode } from "y-prosemirror";
 import {
   createLiveMarkdownJournalValidator,
@@ -183,7 +183,7 @@ async function throughServer(baseline: Uint8Array, people: Person[]) {
 }
 
 function read(note: string, view: EditorView) {
-  const doc = markdownToYDoc(note);
+  const doc = formatOneNoteForTests(note);
   const node = yXmlFragmentToProseMirrorRootNode(getDohcYDocBodyFragment(doc), view.state.schema);
   doc.destroy();
   return shown(node);
@@ -192,7 +192,7 @@ function read(note: string, view: EditorView) {
 // Backspace at the start of a to-do on the desktop turns it into a plain line. When two people do
 // that to neighbouring to-dos at once, the merged list keeps an empty to-do list between them.
 it("shows each person the note's to-do boxes after two people turn neighbouring to-dos into plain lines at once", async () => {
-  const seed = markdownToYDoc(TASKS);
+  const seed = formatOneNoteForTests(TASKS);
   const baseline = Y.encodeStateAsUpdate(seed);
   seed.destroy();
   const a = await desktop(baseline),

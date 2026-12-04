@@ -57,7 +57,7 @@ it.each(["**bold** plain", "**bold** plain **tail**"])(
 );
 
 describe("a format-2 note", () => {
-  const note = (markdown: string) => markdownToYDoc(markdown, { bodySequence: true });
+  const note = (markdown: string) => markdownToYDoc(markdown);
   /** Replaces in the note, and checks each change it makes as the relay checks a page's edit. */
   function replaced(
     markdown: string,

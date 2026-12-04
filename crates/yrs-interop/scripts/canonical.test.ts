@@ -8,7 +8,7 @@ import { DOHC_SCHEMA } from "./rustPeer.js";
 const GOLDEN = new URL("../fixtures/canonical-format-two.json", import.meta.url);
 
 it("a format-2 note reads as the canonical golden the Rust harness also reads", () => {
-  const doc = markdownToYDoc("- [ ] a\n  - b\n", { bodySequence: true, clientID: 1 });
+  const doc = markdownToYDoc("- [ ] a\n  - b\n", { clientID: 1 });
   const content = normalize(canonicalContent(doc, DOHC_SCHEMA) as never);
   const made = {
     update: Buffer.from(Y.encodeStateAsUpdate(doc)).toString("base64"),

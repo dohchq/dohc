@@ -11,28 +11,18 @@ import { createLiveValidationExecutor } from "./liveValidation.js";
 
 const run = process.env.DOHC_LIVE_CHECKPOINT;
 const full = run === "full";
-const notes = full
-  ? [
-      {
-        format: 2,
-        paragraphs: 24_900,
-        maxIndexOperations: WORKER_LIVE_VALIDATION_POLICY.maxIndexOperations,
-      },
-    ]
-  : [
-      { format: 2, paragraphs: 800, maxIndexOperations: 2_500_000 },
-      { format: 1, paragraphs: 800, maxIndexOperations: 1_900_000 },
-    ];
+const { paragraphs, maxIndexOperations } = full
+  ? { paragraphs: 24_900, maxIndexOperations: WORKER_LIVE_VALIDATION_POLICY.maxIndexOperations }
+  : { paragraphs: 800, maxIndexOperations: 2_500_000 };
 
-it.runIf(run === "reduced" || full).each(notes)(
-  "accepts 400 live edits near the index limit in format $format",
-  async ({ format, paragraphs, maxIndexOperations }) => {
+it.runIf(run === "reduced" || full)(
+  "accepts 400 live edits near the index limit",
+  async () => {
     const policy = {
       ...WORKER_LIVE_VALIDATION_POLICY,
       maxIndexOperations,
     };
     const note = markdownToYDoc(`${"a".repeat(201)}\n\n${"a\n\n".repeat(paragraphs)}`, {
-      bodySequence: format === 2,
       clientID: 7,
     });
     const baseline = Y.encodeStateAsUpdate(note);
@@ -46,21 +36,17 @@ it.runIf(run === "reduced" || full).each(notes)(
     const pool = createLiveValidationExecutor(undefined, undefined, full ? 60_000 : undefined);
     const validate = pool.validator(policy);
     try {
-      expect(doc.getMap("meta").get("schemaVersion")).toBe(format);
+      expect(doc.getMap("meta").get("schemaVersion")).toBe(2);
       doc.clientID = 8;
       const document = input.evidence.document;
       const current = storage.resolveCurrentLiveDocumentBinding({ document, actor });
       if (current.kind !== "current") throw new Error(JSON.stringify(current));
-      const text =
-        format === 2
-          ? doc.getText("sequence")
-          : ((doc.getXmlFragment("body").get(0) as Y.XmlElement).get(0) as Y.XmlText);
-      const offset = format === 2 ? 1 : 0;
+      const text = doc.getText("sequence");
       for (let edit = 0; edit < 400; edit++) {
         let candidate: Uint8Array | undefined;
         doc.once("update", (bytes: Uint8Array) => (candidate = bytes));
-        if (edit < 200) text.delete(offset, 1);
-        else text.insert(offset, "b");
+        if (edit < 200) text.delete(1, 1);
+        else text.insert(1, "b");
         if (!candidate) throw new Error(`Edit ${edit} did not produce an update.`);
         const read = storage.readLiveUpdateJournalCut({ document });
         if (read.kind !== "cut") throw new Error(JSON.stringify(read));

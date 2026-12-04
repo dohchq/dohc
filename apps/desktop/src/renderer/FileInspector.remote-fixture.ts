@@ -1,7 +1,7 @@
 import {
   getDohcYDocBodyFragment,
   getDohcYDocPlainText,
-  markdownToYDoc,
+  formatOneNoteForTests,
 } from "@dohc/ydoc-projection";
 import { FRONTMATTER_SOURCE_META_KEY } from "@dohc/ydoc-projection/frontmatter";
 import { recordFrontmatterSourceItems } from "@dohc/ydoc-projection/frontmatter-map";
@@ -17,7 +17,7 @@ export function replaceYDocWithMarkdown(doc: Y.Doc, markdown: string): void {
   if (getDohcYDocPlainText(doc)) {
     throw new Error("replaceYDocWithMarkdown replaces rich documents only.");
   }
-  const written = markdownToYDoc(markdown);
+  const written = formatOneNoteForTests(markdown);
   try {
     doc.transact(() => {
       const frontmatter = doc.getMap<unknown>("frontmatter");

@@ -1495,7 +1495,7 @@ it("bounds pending application resubmissions and retains the draft at the attemp
 
 describe("a format-2 note in the browser provider", () => {
   const note = (markdown: string) => {
-    const doc = markdownToYDoc(markdown, { bodySequence: true });
+    const doc = markdownToYDoc(markdown);
     cleanup.push(() => doc.destroy());
     return doc;
   };

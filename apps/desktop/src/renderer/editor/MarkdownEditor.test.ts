@@ -18,7 +18,7 @@ import { desktopMarkdownExtensions } from "./extensions";
 import {
   getDohcProseMirrorSchema,
   getDohcYDocBodyFragment,
-  markdownToYDoc,
+  formatOneNoteForTests,
 } from "@dohc/ydoc-projection";
 import { MarkdownEditor, type MarkdownEditorHandle } from "./MarkdownEditor";
 import { sendToFocusedEditor } from "./editorMenuCommands";
@@ -153,7 +153,7 @@ describe("MarkdownEditor collaboration selection", () => {
   it("recomputes the selection seed on a rebuild, not the mount-time doc shape", async () => {
     const selectionWarning = /TextSelection endpoint not pointing into a node with inline content/;
     const warn = vi.spyOn(console, "warn");
-    const ydoc = markdownToYDoc("First paragraph.");
+    const ydoc = formatOneNoteForTests("First paragraph.");
     const view = render(
       createElement(MarkdownEditor, {
         value: "First paragraph.",
@@ -388,7 +388,7 @@ describe.each(["local", "collaboration"])(
     });
 
     async function mount(markdown: string) {
-      ydoc = mode === "collaboration" ? markdownToYDoc(markdown) : undefined;
+      ydoc = mode === "collaboration" ? formatOneNoteForTests(markdown) : undefined;
       render(
         createElement(MarkdownEditor, {
           value: markdown,
@@ -600,7 +600,7 @@ describe("MarkdownEditor table gutter", () => {
 
 describe("MarkdownEditor history", () => {
   it("shares one ordered undo history across duplicate collaboration views", async () => {
-    const ydoc = markdownToYDoc("seed");
+    const ydoc = formatOneNoteForTests("seed");
     const user = userEvent.setup();
     const collab = {
       ydoc,
@@ -1091,7 +1091,7 @@ describe("MarkdownEditor dirty tracking", () => {
     holdAnimationFrames();
     const onDirty = vi.fn();
     const user = userEvent.setup();
-    const ydoc = markdownToYDoc(BODY);
+    const ydoc = formatOneNoteForTests(BODY);
     const view = render(
       createElement(MarkdownEditor, {
         ...editorProps(onDirty),

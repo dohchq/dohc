@@ -5,7 +5,7 @@ import { Slice } from "@tiptap/pm/model";
 import { createRef } from "react";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import * as Y from "yjs";
-import { markdownToYDoc, yDocToMarkdown } from "@dohc/ydoc-projection";
+import { formatOneNoteForTests, markdownToYDoc, yDocToMarkdown } from "@dohc/ydoc-projection";
 import { declareBodySequence } from "@dohc/ydoc-projection/body-sequence-yjs";
 import { ShellErrorReporter, type ReportShellFailure } from "../shell/useShellError";
 import { MarkdownEditor, type MarkdownEditorHandle } from "./MarkdownEditor";
@@ -159,7 +159,7 @@ describe("MarkdownEditor on a format-2 note", () => {
   });
 
   it("mounts again with the note's format when its document is replaced", async () => {
-    const first = markdownToYDoc("Old body");
+    const first = formatOneNoteForTests("Old body");
     docs.push(first);
     const view = render(<LiveEditor ydoc={first} />);
     expect((await editorIn()).view.dom.getAttribute("data-note-format")).toBe("1");
@@ -307,7 +307,7 @@ describe("MarkdownEditor with a peer's change", () => {
       const ydoc = note(markdown);
       return { ydoc, peer: withPeer(ydoc) };
     }
-    const ydoc = markdownToYDoc(markdown);
+    const ydoc = formatOneNoteForTests(markdown);
     const peer = new Y.Doc();
     Y.applyUpdate(peer, Y.encodeStateAsUpdate(ydoc));
     docs.push(ydoc, peer);

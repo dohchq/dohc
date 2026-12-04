@@ -85,7 +85,7 @@ async fn markdown_hold_link_rename_reports_unchecked_and_undo_completes_safe_and
     let binding = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
     crate::root_binding::write_root_binding(&root, binding).unwrap();
     let db = engine_db_path(&root).unwrap();
-    let nested = format!("- parent\n  - child\n\n{BODY}");
+    let nested = "- parent\n  - child\n\n[[old#part|label]] [[./old.md]]\n".to_owned();
     let mut store = EngineStore::open(&db, 1).unwrap();
     store.bind_root_token(binding, &NoFaults).unwrap();
     VersionedTextStore::new(&mut store)

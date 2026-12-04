@@ -13,6 +13,7 @@ export {
   getDohcYDocFrontmatter,
   getDohcYDocMeta,
   getDohcYDocPlainText,
+  formatOneNoteForTests,
   markdownToYDoc,
   NoteDoesNotFitError,
   parseRichdocMarkdown,

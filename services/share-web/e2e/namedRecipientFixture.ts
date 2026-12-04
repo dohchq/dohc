@@ -27,7 +27,7 @@ import { viewerPage } from "../viewer/src/pages";
 export async function openNamedRecipient(
   browser: Browser,
   markdown: string,
-  options: { bodySequence?: boolean; holdSync?: boolean } = {},
+  options: { holdSync?: boolean } = {},
 ) {
   const service = fileURLToPath(new URL("..", import.meta.url)),
     tls = await ensureLocalhostTls();
@@ -57,7 +57,7 @@ export async function openNamedRecipient(
     sendTimeoutMs: 1000,
     drainPollMs: 10,
   };
-  const doc = markdownToYDoc(markdown, { bodySequence: options.bodySequence ?? false });
+  const doc = markdownToYDoc(markdown);
   const checked = new Y.Doc();
   Y.applyUpdate(checked, Y.encodeStateAsUpdate(doc));
   const binding = {
