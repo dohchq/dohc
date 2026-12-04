@@ -1,13 +1,17 @@
-import { Platform, type PressableAndroidRippleConfig } from "react-native";
+import { Platform, type PressableAndroidRippleConfig, type ViewStyle } from "react-native";
 import type { Theme } from "./theme";
 
 // The smallest touch target: 44 pt on iOS, Material's 48 dp on Android.
 export const TOUCH = Platform.OS === "android" ? 48 : 44;
 
-// Material's press feedback on Android: a ripple of ink at 12%, bounded by the control, or round past an icon's edges
-// when `borderless`. iOS shows its own feedback.
+// Press feedback. Android ripples: ink at 12%, bounded by the control, or round past an icon's edges when
+// `borderless`. iOS's Pressable shows nothing, so a row or pill takes `pressFill`. A control never takes both.
 export function ripple(theme: Theme, borderless = false): PressableAndroidRippleConfig | undefined {
   return Platform.OS === "android" ? { color: `${theme.ink}1f`, borderless } : undefined;
+}
+
+export function pressFill(theme: Theme, pressed: boolean): ViewStyle | null {
+  return pressed && Platform.OS === "ios" ? { backgroundColor: theme.panel2 } : null;
 }
 
 // The vertical slop that brings a control `height` tall up to TOUCH.

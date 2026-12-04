@@ -1,6 +1,6 @@
 import { collectionWords } from "@dohc/interface-words/collections";
 import { confirmWords } from "@dohc/interface-words/confirmations";
-import * as Haptics from "expo-haptics";
+import { haptics } from "../haptics";
 import { Stack, useLocalSearchParams, useRouter } from "expo-router";
 import { useCallback, useState } from "react";
 import { Pressable, ScrollView, StyleSheet, Text } from "react-native";
@@ -109,7 +109,7 @@ function Editor(props: {
     if (upload.uploadingField !== null) return;
     const result = valueOf(field, next);
     if (!result) {
-      void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Error);
+      haptics.refused();
       return;
     }
     if (JSON.stringify(result.value) !== JSON.stringify(props.current))

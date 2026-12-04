@@ -1,6 +1,6 @@
 import { collectionWords } from "@dohc/interface-words/collections";
 import { confirmWords } from "@dohc/interface-words/confirmations";
-import * as Haptics from "expo-haptics";
+import { haptics } from "../haptics";
 import { useCallback, useEffect, useState } from "react";
 import {
   ActivityIndicator,
@@ -118,7 +118,7 @@ export function NewRecordSheet(props: {
     }
     if (Object.keys(nextErrors).length > 0) {
       setErrors(nextErrors);
-      void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Error);
+      haptics.refused();
       return;
     }
     if (action && (action.state.kind === "refused" || action.state.kind === "rulesChanged"))

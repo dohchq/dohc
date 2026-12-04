@@ -3,7 +3,7 @@ import { noticesWords } from "@dohc/interface-words/notices";
 import type { DatasetColumnFieldType } from "@dohc/security-contract/dataset";
 import DateTimePicker, { DateTimePickerAndroid } from "@react-native-community/datetimepicker";
 import * as Crypto from "expo-crypto";
-import * as Haptics from "expo-haptics";
+import { haptics } from "../haptics";
 import { Check, ChevronRight, Paperclip } from "lucide-react-native";
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
@@ -243,7 +243,7 @@ export function FieldInput(props: FieldInputProps) {
           key={option}
           disabled={disabled}
           onPress={() => {
-            void Haptics.selectionAsync();
+            haptics.tick();
             onChange(
               on ? chosen.filter((x) => x !== option) : many ? [...chosen, option] : [option],
             );

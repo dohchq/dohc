@@ -1,5 +1,5 @@
 import { accountWords } from "@dohc/interface-words/account";
-import * as Haptics from "expo-haptics";
+import { haptics } from "../haptics";
 import { SymbolView } from "expo-symbols";
 import type { LucideIcon } from "lucide-react-native";
 import { Children, Fragment, isValidElement, type ReactNode } from "react";
@@ -130,7 +130,7 @@ export function SettingsSwitch(props: SwitchProps) {
       value={props.value}
       disabled={props.disabled}
       onValueChange={(next) => {
-        void Haptics.selectionAsync();
+        haptics.tick();
         props.onValueChange(next);
       }}
       accessibilityLabel={props.accessibilityLabel}

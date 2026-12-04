@@ -21,6 +21,7 @@ import { appName, shortVersion, type AppReview, type AppSource } from "../server
 import { phoneWrites } from "../server/phoneWrites";
 import { replacingReview } from "../home/homeModel";
 import { useTheme } from "../theme";
+import { ripple } from "../touch";
 import { HoldRow, ScreenFailure } from "../workspace/ListStates";
 import { useProblemText } from "../workspace/useView";
 import type { AppRunner, WorkspaceApps } from "./appStore";
@@ -416,7 +417,7 @@ function Review({
                 key={prev.publicationId}
                 onPressIn={() => apps.prefetchReview(prev.publicationId)}
                 onPress={() => router.push({ pathname: "/app-review", params })}
-                android_ripple={{ color: theme.panel2 }}
+                android_ripple={ripple(theme)}
                 style={styles.previousRow}
                 accessibilityRole="button"
                 accessibilityLabel={`${approved}, ${rev}`}
@@ -469,7 +470,7 @@ function SourceFile(props: { apps: WorkspaceApps; publicationId: string; path: s
       <Pressable
         onPressIn={prefetch}
         onPress={toggle}
-        android_ripple={{ color: theme.panel2 }}
+        android_ripple={ripple(theme)}
         style={styles.file}
         accessibilityRole="button"
         accessibilityState={{ expanded: open }}

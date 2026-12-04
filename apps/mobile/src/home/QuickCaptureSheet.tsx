@@ -1,6 +1,6 @@
 import { workspaceWords } from "@dohc/interface-words/workspace";
 import { MAX_INBOX_TITLE_CHARS, validateInboxUrl } from "@dohc/workspace-contracts/inbox";
-import * as Haptics from "expo-haptics";
+import { haptics } from "../haptics";
 import { useEffect, useRef, useState } from "react";
 import { ScrollView, StyleSheet, Text, TextInput } from "react-native";
 import { useAccount } from "../account/AccountProvider";
@@ -46,7 +46,7 @@ export function QuickCaptureSheet(props: {
   };
   const fail = (message: string) => {
     setError(message);
-    void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Error);
+    haptics.refused();
   };
 
   const submit = async () => {
@@ -82,7 +82,7 @@ export function QuickCaptureSheet(props: {
       await captureQueue.enqueue({ ...payload, requestId: sentId });
       if (draft && draft.requestId !== sentId) void captureQueue.discard(draft.requestId);
       requestId.current = null;
-      void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
+      haptics.landed();
       onClose();
     } catch {
       setSaving(false);

@@ -1,7 +1,8 @@
 import { SymbolView } from "expo-symbols";
 import { memo, useEffect } from "react";
 import { Pressable, StyleSheet, Text } from "react-native";
-import Animated, { useAnimatedStyle, useSharedValue, withTiming } from "react-native-reanimated";
+import Animated, { useAnimatedStyle, useSharedValue, withSpring } from "react-native-reanimated";
+import { SETTLE } from "../motion";
 import { useTheme } from "../theme";
 import { symbolFallback } from "../symbolFallback";
 import { ripple, slopTo } from "../touch";
@@ -23,7 +24,7 @@ export const SectionHeader = memo(function SectionHeader({
   const theme = useTheme();
   const turn = useSharedValue(collapsed ? -90 : 0);
   useEffect(() => {
-    turn.value = withTiming(collapsed ? -90 : 0, { duration: 180 });
+    turn.value = withSpring(collapsed ? -90 : 0, SETTLE);
   }, [collapsed, turn]);
   const chevron = useAnimatedStyle(() => ({ transform: [{ rotate: `${turn.value}deg` }] }));
   return (

@@ -1,5 +1,5 @@
 import { accountWords } from "@dohc/interface-words/account";
-import * as Haptics from "expo-haptics";
+import { haptics } from "../src/haptics";
 import { useRouter } from "expo-router";
 import { Check } from "lucide-react-native";
 import { Platform, Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
@@ -20,7 +20,7 @@ function WorkspacesSheet() {
   const { own, shared } = workspaceGroups(workspaces);
   const split = shared.length > 0;
   const open = (workspaceId: string) => {
-    void Haptics.selectionAsync();
+    haptics.tick();
     choose(workspaceId);
     router.back();
   };

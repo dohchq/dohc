@@ -1,6 +1,6 @@
 import { workspaceWords } from "@dohc/interface-words/workspace";
 import { LegendList, type LegendListRef } from "@legendapp/list/react-native";
-import * as Haptics from "expo-haptics";
+import { haptics } from "../haptics";
 import { Stack, useRouter, useScrollToTop } from "expo-router";
 import {
   useCallback,
@@ -184,7 +184,7 @@ export function ChatsScreen({
     });
   }, [sections, collapsed]);
   const toggle = useCallback((key: string) => {
-    void Haptics.selectionAsync();
+    haptics.tick();
     setCollapsed((previous) => {
       const next = new Set(previous);
       if (!next.delete(key)) next.add(key);
