@@ -573,7 +573,8 @@ function CopyButton({ message, theme }: { message: Message; theme: Theme }) {
 /**
  * Under a message the server has: its reactions, Add reaction and Reply. Add reaction opens the choices under it, and
  * a choice or Cancel closes them and puts focus back on Add reaction. While a reaction of this phone's to the message
- * isn't settled, or while writes wait, its reactions take no tap.
+ * isn't settled, its emoji takes only the tap that cancels it, if no request has carried it; while writes wait, no
+ * reaction takes a tap.
  */
 function MessageActions({
   message,
