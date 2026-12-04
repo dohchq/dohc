@@ -1106,6 +1106,14 @@ pub(super) mod tests {
         note_of(|_, _| {})
     }
 
+    fn under_body(note: &Ydoc, text: &str) {
+        let body = note.doc.get_or_insert_xml_fragment(ROOT_BODY);
+        let mut txn = note.doc.transact_mut();
+        let at = body.len(&txn);
+        let paragraph = body.insert(&mut txn, at, XmlElementPrelim::empty(PARAGRAPH));
+        paragraph.insert(&mut txn, 0, XmlTextPrelim::new(text));
+    }
+
     fn insert_boundary(
         txn: &mut yrs::TransactionMut<'_>,
         sequence: &yrs::TextRef,
@@ -1439,11 +1447,11 @@ pub(super) mod tests {
     fn refuses_a_sequence_note_that_holds_any_item_under_body() {
         let note = empty_note();
         assert!(admitted(&note).is_ok());
-        note.richdoc_append_paragraph("under body");
+        under_body(&note, "under body");
         assert!(admitted(&note).is_err());
 
         let note = empty_note();
-        note.richdoc_append_paragraph("under body");
+        under_body(&note, "under body");
         note.richdoc_remove_block(0);
         assert!(admitted(&note).is_err());
 
@@ -1846,7 +1854,7 @@ pub(super) mod tests {
     #[test]
     fn reads_body_when_a_copy_marked_2_holds_its_text_only_there() {
         let copy = empty_note();
-        copy.richdoc_append_paragraph("Written before the marker");
+        under_body(&copy, "Written before the marker");
         assert!(copy.body_sequence_roots().is_some());
         assert_eq!(live_items(&copy), 0);
         let written = copy.project(ContentKind::Richdoc).expect("it writes");
@@ -1859,7 +1867,7 @@ pub(super) mod tests {
         let note = &notes()[0];
         let markdown = note.markdown.as_deref().expect("it is recorded");
         let doc = stored(note);
-        doc.richdoc_append_paragraph("stray");
+        under_body(&doc, "stray");
         let written = doc.project(ContentKind::Richdoc).expect("it writes");
         assert_eq!(written.content, markdown);
         assert!(admitted(&doc).is_err());

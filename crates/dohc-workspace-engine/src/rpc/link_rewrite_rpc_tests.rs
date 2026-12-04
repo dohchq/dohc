@@ -79,7 +79,7 @@ async fn rpc_rewrite_and_undo_cancel_each_unpublished_source_job() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn markdown_hold_link_rename_reports_unchecked_and_undo_completes_safe_and_pristine_peers() {
     use dohc_engine_collab::{
-        ContentKind, DocKey, LocalAppend, MarkerCreation, Regime, WriterDocCache, Ydoc,
+        ContentKind, DocKey, LocalAppend, MarkerCreation, Regime, WriterDocCache,
     };
     let root = ScratchDir::new().unwrap();
     let binding = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
@@ -107,9 +107,8 @@ async fn markdown_hold_link_rename_reports_unchecked_and_undo_completes_safe_and
         std::fs::write(root.join(&path), source).unwrap();
         if object != "safe" {
             let doc = dohc_engine_collab::ydoc::empty_format_two_note_for_test();
-            doc.richdoc_wikilinks_after_markdown_for_test("- parent\n  - child", BODY)
+            doc.rewrite_content_to_markdown_preserving_source(ContentKind::Richdoc, source)
                 .unwrap();
-            doc.preserve_folded_markdown_source(source).unwrap();
             let projection = doc.project(ContentKind::Richdoc).unwrap().content;
             assert_eq!(
                 doc.settled_markdown_source(&projection, || Ok::<_, ()>(Some(source.to_owned())))
