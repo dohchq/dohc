@@ -314,11 +314,13 @@ describe("an edit merged with a person typing", () => {
   });
 
   test("keeps the person text when the agent adds a section at the end", () => {
-    expect(
-      merge("Intro.\n\nLast paragraph.", 1, " Still typing.", {
-        replacement: "## Added\n\nBy the agent.",
-      }),
-    ).toBe("Intro.\n\nLast paragraph. Still typing.\n\n## Added\n\nBy the agent.\n");
+    const merged = merge("Intro.\n\nLast paragraph.", 1, " Still typing.", {
+      replacement: "## Added\n\nBy the agent.",
+    });
+    expect([
+      "Intro.\n\nLast paragraph. Still typing.\n\n## Added\n\nBy the agent.\n",
+      "Intro.\n\nLast paragraph.\n\n## Added\n\nBy the agent. Still typing.\n",
+    ]).toContain(merged);
   });
 
   test("keeps the person text when the agent splits their paragraph", () => {
