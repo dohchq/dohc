@@ -413,7 +413,9 @@ describe("styles.css mirrors tokens.ts", () => {
     const declarations = [
       ...rules.matchAll(/(?<![\w-])(?:transition|animation)(?:-[a-z-]+)?\s*:[^;{}]+/g),
     ].map(([text]) => text.replace(/\s+/g, " ").trim());
-    const applied = [...rules.matchAll(/@apply\s[^;{}]+/g)].map(([text]) => text);
+    const applied = [...rules.matchAll(/@apply\s(?:'[^']*'|"[^"]*"|[^;{}'"])+/g)].map(
+      ([text]) => text,
+    );
     expect(
       applied.filter((text) =>
         /(?<![\w-])(?:(?:duration|delay)-(?!\(|0\b)|ease-(?!\(|settle\b))/.test(text),
