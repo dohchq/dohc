@@ -28,6 +28,7 @@ describe("an app review's controls", () => {
     expect(reviewControls(owner, writes)).toEqual({
       open: false,
       approve: appWords.approveAndOpen,
+      approving: appWords.approving,
       revoke: false,
     });
     expect(reviewControls(owner, { phoneWrites: true, canOpen: false }).approve).toBe(
@@ -36,6 +37,7 @@ describe("an app review's controls", () => {
     expect(reviewControls(member("none"), writes)).toEqual({
       open: false,
       approve: appWords.allowAndOpen,
+      approving: appWords.allowing,
       revoke: false,
     });
     expect(reviewControls(owner, readOnly).approve).toBeNull();
@@ -50,6 +52,9 @@ describe("an app review's controls", () => {
     expect(reviewControls(update(false), cantOpen).approve).toBe(appWords.approveChanges);
     expect(reviewControls(update(true), readOnly).approve).toBeNull();
     expect(reviewControls({ ...update(true), approved: true }, writes).approve).toBeNull();
+    expect(reviewControls(update(true), writes).approving).toBe(appWords.updating);
+    expect(reviewControls(update(false), cantOpen).approving).toBe(appWords.approving);
+    expect(reviewControls({ ...update(true), approved: true }, writes).approving).toBeNull();
   });
 
   it("opens an approved app only in a build that runs apps", () => {
@@ -67,11 +72,13 @@ describe("an app review's controls", () => {
     expect(reviewControls(member("changed", false, true), readOnly)).toEqual({
       open: false,
       approve: null,
+      approving: null,
       revoke: true,
     });
     expect(reviewControls(member("changed", false, true), writes)).toEqual({
       open: false,
       approve: appWords.allowAndOpen,
+      approving: appWords.allowing,
       revoke: true,
     });
   });
@@ -91,16 +98,19 @@ describe("an app review's controls", () => {
     expect(reviewControls(restorable, writes)).toEqual({
       open: false,
       approve: appWords.restoreAndOpen,
+      approving: appWords.restoring,
       revoke: false,
     });
     expect(reviewControls(restorable, { phoneWrites: true, canOpen: false })).toEqual({
       open: false,
       approve: appWords.restore,
+      approving: appWords.restoring,
       revoke: false,
     });
     expect(reviewControls(restorable, readOnly)).toEqual({
       open: false,
       approve: null,
+      approving: null,
       revoke: false,
     });
     expect(reviewStatus(restorable, true)).toBe(appWords.earlierVersion);

@@ -1,4 +1,5 @@
 import { appWords } from "@dohc/interface-words/apps";
+import { documentWords } from "@dohc/interface-words/documents";
 import { sharingWords } from "@dohc/interface-words/sharing";
 import type { ServerProblemKind } from "@dohc/interface-words/account";
 import { Stack, useIsFocused, useLocalSearchParams, useRouter } from "expo-router";
@@ -22,12 +23,14 @@ import { phoneWrites } from "../server/phoneWrites";
 import { replacingReview } from "../home/homeModel";
 import { useTheme } from "../theme";
 import { pressFill, ripple } from "../touch";
-import { HoldRow, ScreenFailure } from "../workspace/ListStates";
+import { HoldRow, ScreenFailure, useHeld } from "../workspace/ListStates";
+import { haptics } from "../haptics";
 import { useProblemText } from "../workspace/useView";
 import type { AppRunner, WorkspaceApps } from "./appStore";
 import { canOpenApps } from "./canOpenApps";
 import { reviewControls, reviewStatus } from "./reviewControls";
 import { RowPressable } from "../useRowPress";
+import { Rotating } from "../Rotating";
 
 // An app's review, from Home: when it was published, who published or made it, what it can reach, its version and
 // declared source under Details, and Approve, Open and Revoke. A newer copy of the person's approved app says whether
@@ -82,10 +85,15 @@ function useLatest<T>(
   }));
   const reads = useRef(requestGenerations());
   const loading = useRef(false);
+  const [reading, setReading] = useState(false);
   const load = useCallback(() => {
     const request = reads.current.next();
     loading.current = true;
-    const lands = () => apps.isLive() && reads.current.isLatest(request);
+    setReading(true);
+    const lands = () => {
+      if (reads.current.isLatest(request)) setReading(false);
+      return apps.isLive() && reads.current.isLatest(request);
+    };
     read().then(
       (value) => {
         if (!lands()) return;
@@ -109,7 +117,7 @@ function useLatest<T>(
   const invalidate = useCallback(() => {
     setState((previous) => (previous.fresh ? { ...previous, fresh: false } : previous));
   }, []);
-  return { state, load, loading, invalidate };
+  return { state, load, loading, reading, invalidate };
 }
 
 function Review({
@@ -126,12 +134,13 @@ function Review({
   const problemText = useProblemText();
   const read = useCallback(() => apps.readReview(publicationId), [apps, publicationId]);
   const [initial] = useState(() => apps.cachedReview(publicationId));
-  const { state, load, invalidate } = useLatest(apps, read, initial, true);
+  const { state, load, reading, invalidate } = useLatest(apps, read, initial, true);
   useEffect(load, [load]);
   // Leaving the review ends a launch still on its way, and its move to the runner.
   const [leaving] = useState(() => new AbortController());
   useEffect(() => () => leaving.abort(), [leaving]);
-  const [busy, setBusy] = useState(false);
+  const [running, setRunning] = useState<"approve" | "open" | "revoke" | null>(null);
+  const busy = running !== null;
   const [failure, setFailure] = useState<{ text: string; retry(): void } | null>(null);
   const catalog = useSyncExternalStore(apps.subscribe, apps.state);
   const listed = catalog.apps?.find((app) => app.publicationId === publicationId);
@@ -172,15 +181,16 @@ function Review({
   const name = review ? appName(review) : listed ? appName(listed) : "";
 
   // One action at a time. Its failure's Try again repeats it; a changed app's reads the review again.
+  const here = () => !leaving.signal.aborted && apps.isLive();
   const act = async (
+    kind: "approve" | "open" | "revoke",
     failed: string | (() => string),
     run: (app: AppReview) => Promise<unknown>,
     mutates = true,
   ) => {
     if (busy || !state.fresh || !review) return;
-    setBusy(true);
+    setRunning(kind);
     setFailure(null);
-    const here = () => !leaving.signal.aborted && apps.isLive();
     try {
       await run(review);
     } catch (error) {
@@ -197,12 +207,12 @@ function Review({
               }
             : {
                 text: `${typeof failed === "string" ? failed : failed()} ${problemText(problem)}`,
-                retry: () => void actRef.current(failed, run, mutates),
+                retry: () => void actRef.current(kind, failed, run, mutates),
               },
         );
     } finally {
       if (here()) {
-        setBusy(false);
+        setRunning(null);
         if (mutates) invalidate();
         load();
       }
@@ -219,6 +229,7 @@ function Review({
     let approved = false;
     let failed: string = appWords.approveFailed;
     return act(
+      "approve",
       () => failed,
       async (app) => {
         if (!approved) {
@@ -229,13 +240,16 @@ function Review({
               : appWords.approveFailed;
           await apps.approve(app);
           approved = true;
+          if (here()) haptics.landed();
         }
         failed = appWords.openFailed;
-        if (canOpenApps) await launch(app);
+        if (!canOpenApps) return;
+        setRunning("open");
+        await launch(app);
       },
     );
   };
-  const open = () => act(appWords.openFailed, launch, false);
+  const open = () => act("open", appWords.openFailed, launch, false);
   // This app's web process died while it ran: the runner's screen has left, and Try again opens it again. The runner
   // forgets it when its sign-in or workspace ends.
   const stopped = useSyncExternalStore(runner.subscribe, runner.stopped);
@@ -250,7 +264,7 @@ function Review({
         destructive: true,
       })
     )
-      void act(appWords.revokeFailed, (app) => apps.revoke(app));
+      void act("revoke", appWords.revokeFailed, (app) => apps.revoke(app));
   };
 
   if (!review)
@@ -292,6 +306,14 @@ function Review({
   const controls = reviewControls(review, { phoneWrites, canOpen: canOpenApps });
   const revocable =
     !review.restorable && (controls.revoke || apps.copiesToRevoke(review).length > 1);
+  const working =
+    running === "open"
+      ? documentWords.opening
+      : running === "approve"
+        ? (controls.approving ?? undefined)
+        : undefined;
+  const checking =
+    !busy && !state.fresh && reading && (controls.open || !!controls.approve || revocable);
   return (
     <ScrollView
       contentInsetAdjustmentBehavior="automatic"
@@ -337,20 +359,23 @@ function Review({
       {canOpenApps ? null : (
         <Text style={[styles.note, { color: theme.muted }]}>{appWords.cantOpenHere}</Text>
       )}
-      {controls.open ? <Button label={appWords.open} onPress={open} disabled={waiting} /> : null}
+      {controls.open ? (
+        <Button label={appWords.open} onPress={open} disabled={waiting} busy={working} />
+      ) : null}
       {controls.approve ? (
-        <Button label={controls.approve} onPress={approve} disabled={waiting} />
+        <Button label={controls.approve} onPress={approve} disabled={waiting} busy={working} />
       ) : null}
       {revocable ? (
         <View style={styles.row}>
           <ActionPill
-            label={appWords.revoke}
+            label={running === "revoke" ? appWords.revoking : appWords.revoke}
             onPress={revoke}
             busy={busy}
             disabled={!state.fresh}
           />
         </View>
       ) : null}
+      {checking ? <CheckingLine /> : null}
       {failure ? (
         <ProblemLine text={failure.text} onRetry={failure.retry} />
       ) : stoppedHere ? (
@@ -448,6 +473,13 @@ function Review({
   );
 }
 
+function CheckingLine() {
+  const theme = useTheme();
+  return useHeld() ? (
+    <Text style={[styles.note, { color: theme.muted }]}>{appWords.checkingForChanges}</Text>
+  ) : null;
+}
+
 /** One declared source file, read as plain text when opened. Never run, and never shown in a web view. */
 function SourceFile(props: { apps: WorkspaceApps; publicationId: string; path: string }) {
   const { apps, publicationId, path } = props;
@@ -481,12 +513,9 @@ function SourceFile(props: { apps: WorkspaceApps; publicationId: string; path: s
         <Text style={[styles.path, { color: theme.ink }]} numberOfLines={2}>
           {path}
         </Text>
-        <ChevronRight
-          size={16}
-          color={theme.muted}
-          strokeWidth={2}
-          style={{ transform: [{ rotate: open ? "90deg" : "0deg" }] }}
-        />
+        <Rotating degrees={open ? 90 : 0}>
+          <ChevronRight size={16} color={theme.muted} strokeWidth={2} />
+        </Rotating>
       </RowPressable>
       {!open ? null : state.value?.available ? (
         <ScrollView horizontal style={[styles.code, { backgroundColor: theme.panel2 }]}>

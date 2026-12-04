@@ -1,8 +1,7 @@
 import { SymbolView } from "expo-symbols";
-import { memo, useEffect } from "react";
+import { memo } from "react";
 import { Pressable, StyleSheet, Text } from "react-native";
-import Animated, { useAnimatedStyle, useSharedValue, withSpring } from "react-native-reanimated";
-import { SETTLE } from "../motion";
+import { Rotating } from "../Rotating";
 import { useTheme } from "../theme";
 import { symbolFallback } from "../symbolFallback";
 import { pressFill, ripple, slopTo } from "../touch";
@@ -23,11 +22,6 @@ export const SectionHeader = memo(function SectionHeader({
   onToggle(): void;
 }) {
   const theme = useTheme();
-  const turn = useSharedValue(collapsed ? -90 : 0);
-  useEffect(() => {
-    turn.value = withSpring(collapsed ? -90 : 0, SETTLE);
-  }, [collapsed, turn]);
-  const chevron = useAnimatedStyle(() => ({ transform: [{ rotate: `${turn.value}deg` }] }));
   const press = useRowPress({ onPress: onToggle });
   return (
     <Pressable
@@ -42,7 +36,7 @@ export const SectionHeader = memo(function SectionHeader({
       <Text style={[styles.title, { color: collapsed && unread ? theme.ink : theme.muted }]}>
         {title}
       </Text>
-      <Animated.View style={[styles.trailing, chevron]}>
+      <Rotating degrees={collapsed ? -90 : 0} style={styles.trailing}>
         <SymbolView
           name="chevron.down"
           size={12}
@@ -50,7 +44,7 @@ export const SectionHeader = memo(function SectionHeader({
           tintColor={theme.muted}
           fallback={symbolFallback("chevron.down", 12, theme.muted)}
         />
-      </Animated.View>
+      </Rotating>
     </Pressable>
   );
 });

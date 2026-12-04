@@ -18,8 +18,10 @@ export const appWords = {
   cantOpenHere: "This app can't be opened on this phone yet.",
   approve: "Approve",
   approveAndOpen: "Approve and open",
+  approving: "Approving…",
   open: "Open",
   revoke: "Revoke",
+  revoking: "Revoking…",
   revokeTitle: (app: string) => `Revoke ${app}?`,
   revokeBody:
     "Every approved version of it closes on every phone, and needs approval again to open.",
@@ -35,6 +37,7 @@ export const appWords = {
   /** Home's button beside an approved app, which opens its newer version's review. */
   updateThis: (app: string) => `Update ${app}`,
   updateAndOpen: "Update and open",
+  updating: "Updating…",
   /** Home's note on an app whose newer changes the owner's computer couldn't send to their phones. */
   notSentLatest: "Latest changes not sent",
   /** Home's row for an app the owner's computer couldn't send to their phones at all. */
@@ -50,6 +53,7 @@ export const appWords = {
   earlierVersion: "Earlier version",
   restore: "Restore",
   restoreAndOpen: "Restore and open",
+  restoring: "Restoring…",
   restoreNote:
     "Restores this earlier approved version on your phones. Files on your computer do not change.",
   restoreSameReach: "This version can reach the same things as your current approved version.",
@@ -66,6 +70,7 @@ export const appWords = {
   changedToOpen: "This app changed. Review it again before you open it.",
   allowedEverywhere: "Allowed for your account",
   allowAndOpen: "Allow and open",
+  allowing: "Allowing…",
   allowFailed: "dohc could not allow this app.",
   access: (level: string) => `${level} access`,
   memberRevokeBody:
@@ -87,6 +92,8 @@ export const appWords = {
   sourceFailed: "dohc could not read this file.",
 
   changed: "This app changed. Review it again.",
+  /** Under a review's buttons while they wait for a read of the app. */
+  checkingForChanges: "Checking for changes…",
   approveFailed: "dohc could not approve this app.",
   revokeFailed: "dohc could not revoke this app.",
   openFailed: "dohc could not open this app.",

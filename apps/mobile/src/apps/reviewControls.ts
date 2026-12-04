@@ -13,23 +13,21 @@ export function reviewControls(
   build: { readonly phoneWrites: boolean; readonly canOpen: boolean },
 ) {
   const change = review.capabilityChange;
-  const [andOpen, alone] = review.restorable
-    ? [appWords.restoreAndOpen, appWords.restore]
-    : !change
-      ? [appWords.approveAndOpen, appWords.approve]
-      : change.unchanged
-        ? [appWords.updateAndOpen, appWords.update]
-        : [appWords.approveChangesAndOpen, appWords.approveChanges];
+  const [andOpen, alone, running] = review.member
+    ? [appWords.allowAndOpen, appWords.allowAndOpen, appWords.allowing]
+    : review.restorable
+      ? [appWords.restoreAndOpen, appWords.restore, appWords.restoring]
+      : !change
+        ? [appWords.approveAndOpen, appWords.approve, appWords.approving]
+        : change.unchanged
+          ? [appWords.updateAndOpen, appWords.update, appWords.updating]
+          : [appWords.approveChangesAndOpen, appWords.approveChanges, appWords.approving];
+  const offered = !review.approved && build.phoneWrites;
   return {
     open: review.approved && build.canOpen,
-    approve:
-      review.approved || !build.phoneWrites
-        ? null
-        : review.member
-          ? appWords.allowAndOpen
-          : build.canOpen
-            ? andOpen
-            : alone,
+    approve: offered ? (build.canOpen ? andOpen : alone) : null,
+    /** What the approve button says while its approval runs. */
+    approving: offered ? running : null,
     revoke: review.revocable && !review.restorable,
   };
 }

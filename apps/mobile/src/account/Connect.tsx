@@ -22,6 +22,7 @@ import { useAccount } from "./AccountProvider";
 import { Button } from "./Button";
 import { ProblemLine } from "./ProblemLine";
 import { ScanSheet } from "./ScanSheet";
+import { haptics } from "../haptics";
 import { pressOpacity, ripple } from "../touch";
 
 type Phase =
@@ -87,6 +88,7 @@ export function Connect() {
       if (result === "cancelled") return;
       void closeApproval();
       if (result === "signed-in") {
+        haptics.landed();
         // Connect stays on screen only while a Sign out's delete is owed, and shows its form until the delete finishes.
         setPhase({ kind: "form" });
         return;
@@ -245,8 +247,9 @@ export function Connect() {
               </Text>
             ) : null}
             <Button
-              label={busy ? accountWords.connecting : accountWords.connectServer}
-              disabled={busy || blocked}
+              label={accountWords.connectServer}
+              busy={busy ? accountWords.connecting : undefined}
+              disabled={blocked}
               onPress={() => void connect()}
             />
           </View>
