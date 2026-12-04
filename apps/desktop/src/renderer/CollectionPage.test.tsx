@@ -50,6 +50,7 @@ import {
   hasPendingCollectionFieldWrites,
   resetCollectionFieldWritesForTests,
   retainedCollectionFieldWritePaths,
+  retainUnsavedFieldText,
   retryCollectionFieldWrite,
   setCollectionFieldWriteAccess,
 } from "./collections/recordFieldWrites";
@@ -1841,6 +1842,20 @@ describe("cell write queue", () => {
     expect(screen.getByText(receipt)).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "Dismiss" }));
     expect(screen.queryByText(receipt)).toBeNull();
+  });
+
+  it("names a record by its stored title while title text that was never saved waits in its panel", async () => {
+    retainUnsavedFieldText(
+      "ws-1",
+      "tasks",
+      { recordId: "rec-1", recordPath: "tasks/Plan.md", field: "title" },
+      "Unsaved plan",
+      "Edits are paused.",
+    );
+    renderPage(makeBridge([record("rec-1", "Plan")]));
+    fireEvent.click(await screen.findByRole("button", { name: "Open Plan" }));
+    const panel = await screen.findByRole("complementary", { name: "Plan" });
+    expect(within(panel).getByRole("heading", { name: "Plan" })).toBeTruthy();
   });
 });
 

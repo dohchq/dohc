@@ -1609,7 +1609,10 @@ export function CollectionPage({
         ? candidate
         : undefined;
     const status = nameField && record ? cells.get(record.id, nameField.name) : undefined;
-    const shown = status && status.state !== "held" ? status.value : stored;
+    const shown =
+      !status || status.state === "held" || (status.state === "refused" && status.stored === true)
+        ? stored
+        : status.value;
     const shownText = typeof shown === "string" ? shown : "";
     const archiveInboxRecord = (target: CollectionRecord) => {
       if (inboxArchiving) return;

@@ -1255,7 +1255,7 @@ export function createCollectionCellStatuses(
     },
     get: (recordId: string, field: string) => shown.get(JSON.stringify([recordId, field]))?.status,
     version: () => version,
-    held: () => [...shown.values()].find(({ status }) => status.state === "held")?.status,
+    held: () => [...shown.values()].findLast(({ status }) => status.state === "held")?.status,
     read(records: readonly CollectionRecord[]) {
       const shows = (entry: LandedWrite) =>
         !entry.read &&

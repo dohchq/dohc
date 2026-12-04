@@ -1704,6 +1704,44 @@ describe("createCollectionCellStatuses", () => {
       host.unmount();
     }
   });
+
+  it("gives the newest held change as the Collection's held note, then the older one after its Dismiss", async () => {
+    vi.useFakeTimers();
+    const doc = new Y.Doc();
+    doc.getMap("frontmatter").set("id", "rec-1");
+    docMock.current = engineDocState({ available: true, doc });
+    const host = render(<CollectionFieldWriteHost />);
+    const cells = createCollectionCellStatuses("ws-1", "tasks", () =>
+      collectionFieldWriteLandings(),
+    );
+    const unsubscribe = cells.subscribe(() => {});
+    const hold = async (field: string) => {
+      docMock.current = engineDocState({ available: true, doc });
+      host.rerender(<CollectionFieldWriteHost />);
+      enqueue({ ...CHANGE, field });
+      docMock.current = engineDocState({
+        available: true,
+        doc,
+        saveState: { kind: "file-locked", reason: "test failure", issueId: null },
+      });
+      host.rerender(<CollectionFieldWriteHost />);
+      await act(() => vi.advanceTimersByTimeAsync(FILE_LOCKED_REPORT_MS));
+      act(() => cells.read([READ_RECORD]));
+    };
+    try {
+      await hold("status");
+      await hold("stage");
+      expect(cells.get("rec-1", "status")).toMatchObject({ state: "held" });
+      expect(cells.get("rec-1", "stage")).toMatchObject({ state: "held" });
+      expect(cells.held()).toBe(cells.get("rec-1", "stage"));
+      act(() => (cells.held() as { dismiss(): void }).dismiss());
+      expect(cells.held()).toBe(cells.get("rec-1", "status"));
+    } finally {
+      unsubscribe();
+      host.unmount();
+      doc.destroy();
+    }
+  });
 });
 
 describe("abandonPendingCollectionFieldWrites", () => {
