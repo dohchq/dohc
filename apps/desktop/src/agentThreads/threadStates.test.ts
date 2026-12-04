@@ -922,6 +922,31 @@ describe("what an agent thread is doing with a forwarded message", () => {
     states.stop();
   });
 
+  it("says when the tool last answered, the same for two chat threads one tool thread serves", async () => {
+    let clock = 6_000;
+    const { states, read } = setup({
+      nowMs: () => clock,
+      chats: {
+        listMessagesPage: async () => {
+          clock += 4_000;
+          return { messages: [] as never, nextAfterMessageOrder: null };
+        },
+      },
+    });
+    await states.forwarded(forwarded());
+    await states.forwarded(forwarded({ chatThreadId: "thread-b", messageId: "m9" }));
+    await states.check();
+    read.mockRejectedValue(new T3CodeError("not-running", "T3 Code is not running."));
+
+    await states.check();
+    await states.check();
+
+    const [first, second] = states.lines(WORKSPACE);
+    expect(first?.uncheckedSinceMs).toEqual(expect.any(Number));
+    expect(second?.uncheckedSinceMs).toBe(first?.uncheckedSinceMs);
+    states.stop();
+  });
+
   it("does not say it cannot check the tool when what failed was not a status read", async () => {
     const pages = vi.fn(async () => ({ messages: [] as never, nextAfterMessageOrder: null }));
     const reminder = vi.fn(async () => "REMINDER");

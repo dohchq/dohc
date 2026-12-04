@@ -4257,32 +4257,6 @@ export function ChatsView(props: {
         : null,
     [settingsAgents, waitingDispatch],
   );
-  const liveAgent = dispatchState?.liveAgent;
-  const liveStartedAtMs = dispatchState?.liveStartedAtMs;
-  const postWorking = useMemo<ChatWorking | null>(() => {
-    if (liveRunId === null) return null;
-    const identity = liveAgent
-      ? agentChatIdentity(liveAgent, settingsAgents)
-      : nav.level === "thread" && nav.channel.kind === "agent"
-        ? agentChatIdentity(nav.channel, settingsAgents)
-        : { label: "Your agent", presentation: neutralPresentation };
-    return {
-      agentName: identity.label,
-      presentation: identity.presentation,
-      stopping: dispatchActionBusy,
-      ...(liveStartedAtMs === undefined ? {} : { startedAtMs: liveStartedAtMs }),
-      ...(threadLocked ? {} : { onStop: () => void stopThreadRun() }),
-    };
-  }, [
-    dispatchActionBusy,
-    liveAgent,
-    liveRunId,
-    liveStartedAtMs,
-    nav,
-    settingsAgents,
-    stopThreadRun,
-    threadLocked,
-  ]);
   const retryFailedRun = useCallback(async () => {
     if (nav.level !== "thread" || !failedRun?.retryable || dispatchActionBusy) return;
     const { id: threadId, title } = nav.thread;
@@ -4705,6 +4679,23 @@ export function ChatsView(props: {
       liveRunId === null;
     const postQueued =
       computerPausedStrip || dispatchState?.paused ? 0 : (dispatchState?.pendingCount ?? 0);
+    const liveAgent = dispatchState?.liveAgent;
+    const liveStartedAtMs = dispatchState?.liveStartedAtMs;
+    const postIdentity = liveAgent
+      ? agentChatIdentity(liveAgent, settingsAgents)
+      : nav.channel.kind === "agent"
+        ? agentChatIdentity(nav.channel, settingsAgents)
+        : { label: "Your agent", presentation: neutralPresentation };
+    const postWorking: ChatWorking | null =
+      liveRunId === null
+        ? null
+        : {
+            agentName: postIdentity.label,
+            presentation: postIdentity.presentation,
+            stopping: dispatchActionBusy,
+            ...(liveStartedAtMs === undefined ? {} : { startedAtMs: liveStartedAtMs }),
+            ...(threadLocked ? {} : { onStop: () => void stopThreadRun() }),
+          };
     return (
       <div
         ref={showPost}

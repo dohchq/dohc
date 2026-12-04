@@ -105,6 +105,7 @@ const keyOf = (row: Pick<ForwardRow, "workspaceId" | "agentId" | "chatThreadId">
   [row.workspaceId, row.agentId, row.chatThreadId].join("\n");
 
 type Phase = { phase: "in-line" | "working" | "ended"; run?: T3CodeRun };
+type Answer<T> = { value: T; atMs: number };
 
 export function createThreadStates(dependencies: ThreadStatesDependencies) {
   const { ledger, chats } = dependencies;
@@ -116,10 +117,8 @@ export function createThreadStates(dependencies: ThreadStatesDependencies) {
   const lines = new Map<string, AgentThreadLine>();
   // The last message order read in each row's chat thread, so a reply is looked for once.
   const read = new Map<string, number>();
-  // When a status read last answered for each row, and how many looks in a row its status reads failed.
-  const contact = new Map<string, { atMs: number; misses: number }>();
-  // Whether each row's status reads in the current look all answered.
-  const answered = new Map<string, boolean>();
+  const lastAnswer = new Map<string, { atMs: number; failedLooks: number }>();
+  const answeredThisLook = new Map<string, boolean>();
   let stopped = false;
   let timer: ReturnType<typeof setTimeout> | undefined;
   let checking: Promise<void> | null = null;
@@ -155,35 +154,37 @@ export function createThreadStates(dependencies: ThreadStatesDependencies) {
     rows.delete(key);
     lines.delete(key);
     read.delete(key);
-    contact.delete(key);
+    lastAnswer.delete(key);
     void write(() => ledger.remove(row)).catch(() => undefined);
     return true;
   };
 
-  async function status<T>(row: ForwardRow, reading: Promise<T>): Promise<T> {
+  const ask = <T>(reading: Promise<T>): Promise<Answer<T>> =>
+    bounded(reading.then((value) => ({ value, atMs: nowMs() })));
+
+  async function status<T>(row: ForwardRow, asking: Promise<Answer<T>>): Promise<T> {
     const key = keyOf(row);
     try {
-      const value = await reading;
+      const { value, atMs } = await asking;
       if (isCurrent(row)) {
-        contact.set(key, { atMs: nowMs(), misses: contact.get(key)?.misses ?? 0 });
-        if (!answered.has(key)) answered.set(key, true);
+        lastAnswer.set(key, { atMs, failedLooks: lastAnswer.get(key)?.failedLooks ?? 0 });
+        if (!answeredThisLook.has(key)) answeredThisLook.set(key, true);
       }
       return value;
     } catch (error) {
-      answered.set(key, false);
+      answeredThisLook.set(key, false);
       throw error;
     }
   }
 
-  /** Counts a look whose status reads failed, and says on the second in a row that dohc cannot check the line. */
-  function settle(key: string): void {
-    const outcome = answered.get(key);
-    const seen = contact.get(key);
+  function tallyLook(key: string): void {
+    const outcome = answeredThisLook.get(key);
+    const seen = lastAnswer.get(key);
     if (outcome === undefined || !seen) return;
-    const misses = outcome ? 0 : seen.misses + 1;
-    contact.set(key, { ...seen, misses });
+    const failedLooks = outcome ? 0 : seen.failedLooks + 1;
+    lastAnswer.set(key, { ...seen, failedLooks });
     const line = lines.get(key);
-    if (misses >= FAILED_LOOKS_BEFORE_UNCHECKED && line && line.uncheckedSinceMs === undefined)
+    if (failedLooks >= FAILED_LOOKS_BEFORE_UNCHECKED && line && line.uncheckedSinceMs === undefined)
       lines.set(key, { ...line, uncheckedSinceMs: seen.atMs });
   }
 
@@ -232,7 +233,7 @@ export function createThreadStates(dependencies: ThreadStatesDependencies) {
     // list shows as over may go on in another run after the tool restarted,
     // which only the answer for the run itself tells.
     return {
-      phase: await status(row, bounded(dependencies.tool.run(row.toolThreadId, runId))),
+      phase: await status(row, ask(dependencies.tool.run(row.toolThreadId, runId))),
       run,
     };
   }
@@ -350,8 +351,8 @@ export function createThreadStates(dependencies: ThreadStatesDependencies) {
   async function look(scope: { all: boolean; workspaces: ReadonlySet<string> }): Promise<boolean> {
     await loaded;
     let anyFailed = false;
-    answered.clear();
-    const threads = new Map<string, Promise<T3CodeThreadState>>();
+    answeredThisLook.clear();
+    const threads = new Map<string, Promise<Answer<T3CodeThreadState>>>();
     const changed = new Set<string>();
     for (const first of [...rows.values()]) {
       if (stopped) return false;
@@ -366,7 +367,7 @@ export function createThreadStates(dependencies: ThreadStatesDependencies) {
         } else if (!settled && isCurrent(first)) {
           let thread = threads.get(first.toolThreadId);
           if (!thread) {
-            thread = bounded(dependencies.tool.thread(first.toolThreadId));
+            thread = ask(dependencies.tool.thread(first.toolThreadId));
             thread.catch(() => undefined);
             threads.set(first.toolThreadId, thread);
           }
@@ -383,7 +384,7 @@ export function createThreadStates(dependencies: ThreadStatesDependencies) {
           failed(error);
         }
       }
-      settle(key);
+      tallyLook(key);
       if (lines.get(key) !== before) changed.add(first.workspaceId);
     }
     for (const workspaceId of changed) {
@@ -458,7 +459,7 @@ export function createThreadStates(dependencies: ThreadStatesDependencies) {
         const next: ForwardRow = { ...row, reminder: { state: "none" } };
         const shown = lines.delete(key);
         read.delete(key);
-        contact.delete(key);
+        lastAnswer.delete(key);
         rows.delete(key);
         rows.set(key, next);
         void write(() => ledger.put(next)).catch(() => undefined);
