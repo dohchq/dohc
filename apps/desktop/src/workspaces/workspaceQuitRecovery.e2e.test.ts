@@ -11,6 +11,7 @@ import {
 import { createTestScratch } from "./testTemp";
 import { createWorkspaceEngineCapture } from "./workspaceEngineCapture";
 import { waitForPathMoments } from "./waitForPathMoments";
+import { appendToLine } from "../testing/noteLines";
 
 const engine = requireEngineBinaryOrSkip();
 
@@ -62,9 +63,7 @@ it.skipIf(engine.missing).each(["quit"] as const)(
         return result;
       });
       const before = Y.encodeStateVector(editor);
-      const paragraph = editor.getXmlFragment("body").get(1) as Y.XmlElement;
-      const text = paragraph.get(0) as Y.XmlText;
-      text.insert(text.length, human);
+      appendToLine(editor, 1, human);
       session.applyLocalUpdate(Y.encodeStateAsUpdate(editor, before));
       await recording.promise;
       expect(journaled).toBe(false);

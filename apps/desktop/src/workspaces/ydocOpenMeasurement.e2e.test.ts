@@ -1,7 +1,6 @@
 import { writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { expect, it } from "vitest";
-import * as Y from "yjs";
 import {
   YDOC_OPEN_DEADLINE_MS,
   YdocLiveAdapter,
@@ -16,6 +15,7 @@ import {
   createRealDaemonWorkspaceSessions,
 } from "../testing/realDaemonWorkspaceSessions";
 import { createTestScratch } from "./testTemp";
+import { appendToLine } from "../testing/noteLines";
 
 // YDOC_OPEN_DEADLINE_MS
 // rejects a `ydoc.open` that has not answered, so the only work it can reject
@@ -95,18 +95,6 @@ class TimingTransport implements EngineTransport {
     if (this.openMs === undefined) throw new Error("No ydoc.open was measured.");
     return this.openMs;
   }
-}
-
-function bodyText(doc: Y.Doc): Y.XmlText {
-  const first = doc.getXmlFragment("body").get(0);
-  if (!(first instanceof Y.XmlElement)) {
-    throw new Error("The document body has no first block.");
-  }
-  const text = first.get(0);
-  if (!(text instanceof Y.XmlText)) {
-    throw new Error("The document's first block holds no text.");
-  }
-  return text;
 }
 
 it("keeps the bound clear of the recorded healthy range", () => {
@@ -203,10 +191,7 @@ it.skipIf(engine.missing)(
           contentKind: "richdoc",
         });
         for (let index = 0; index < appends; index += 1) {
-          await session.applyLocalEdit((doc) => {
-            const text = bodyText(doc);
-            text.insert(text.length, `w${index} `);
-          });
+          await session.applyLocalEdit((doc) => appendToLine(doc, 0, `w${index} `));
         }
         adapter.dispose();
       });
@@ -233,7 +218,7 @@ it.skipIf(engine.missing)(
         async (session) => {
           // The typed text is really there: an open that answered an empty
           // document would be fast and would measure nothing.
-          expect(bodyText(session.doc).length).toBeGreaterThan(appends * 3);
+          expect(session.doc.getText("sequence").length).toBeGreaterThan(appends * 3);
         },
       );
     } finally {

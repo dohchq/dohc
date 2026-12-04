@@ -2,6 +2,7 @@ import { expect, test, type Page } from "@playwright/test";
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { launchDesktopApp } from "./helpers/desktopApp";
+import { DOCUMENT_END } from "./helpers/keys";
 import {
   cleanupDesktopWorkspace,
   createTempWorkspace,
@@ -43,7 +44,7 @@ test("@unfit-note a note format 2 can't hold edits as Markdown, saves to its fil
     const source = await openUnfit(desktop.page);
     await shoot(desktop.page, "unfit-note-notice");
     await source.click();
-    await desktop.page.keyboard.press("Control+End");
+    await desktop.page.keyboard.press(DOCUMENT_END);
     await desktop.page.keyboard.insertText("Then run the tests.\n");
     await expect
       .poll(() => readFile(join(temp.rootPath, PATH), "utf8"), { timeout: 30_000 })

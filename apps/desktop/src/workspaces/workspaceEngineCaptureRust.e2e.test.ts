@@ -15,6 +15,7 @@ import {
 import { createTestScratch } from "./testTemp";
 import { waitForPathMoments } from "./waitForPathMoments";
 import { engine } from "./workspaceEngineCaptureRust.fixture";
+import { appendParagraph } from "../testing/noteLines";
 
 it.skipIf(engine.missing).each([true])(
   "preserves hand-made Markdown opened before adoption (later edit=%s)",
@@ -197,10 +198,7 @@ it.skipIf(engine.missing)(
         const editor = new Y.Doc();
         Y.applyUpdate(editor, edited.initialUpdate);
         const vector = Y.encodeStateVector(editor);
-        const body = editor.getXmlFragment("body");
-        const paragraph = new Y.XmlElement("paragraph");
-        paragraph.insert(0, [new Y.XmlText("A real edit.")]);
-        body.insert(body.length, [paragraph]);
+        appendParagraph(editor, "A real edit.");
         await edited.applyLocalUpdate(Y.encodeStateAsUpdate(editor, vector));
         await edited.close();
         await expect.poll(() => readmeEvents().length, { timeout: 60_000 }).toBeGreaterThan(0);
