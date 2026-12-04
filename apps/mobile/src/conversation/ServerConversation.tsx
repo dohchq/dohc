@@ -85,7 +85,7 @@ import { createPollDraftStore, PollDrafts } from "./pollDrafts";
 import { heldPause, laneRows, streamRows, threadRows } from "./outboxMessages";
 import { LaneComposers, LaneSwitch, type Lane } from "./LaneSwitch";
 import { confirmedReactions, reactionRecords, withReactions } from "./reactions";
-import { markShown, markShownLanes, shownMessages } from "./readMarks";
+import { markShown, markShownLanes, shownMessages, showsEveryMessage } from "./readMarks";
 import { UNSHOWN_MESSAGE, UNSHOWN_QUESTION, type ReplyTo } from "./ReplyContext";
 import {
   asPost,
@@ -1005,6 +1005,16 @@ function usePostPollThreads(
   }, [data, key, tick]);
 }
 
+/** Reads a view shown from the cache once while `wanted`, so its read marks can clear. */
+function useFreshRead(view: object, wanted: boolean, retry: () => void) {
+  const read = useRef<object | null>(null);
+  useEffect(() => {
+    if (!wanted || read.current === view) return;
+    read.current = view;
+    retry();
+  }, [view, wanted, retry]);
+}
+
 function Stream({
   groupId,
   name,
@@ -1033,20 +1043,33 @@ function Stream({
     () => (shownLane ? stream?.items.filter((item) => item.lane === shownLane) : stream?.items),
     [stream, shownLane],
   );
+  const hasGroup = group !== null;
+  const clears =
+    !state.fromCache &&
+    stream !== null &&
+    group !== null &&
+    showsEveryMessage(stream, group.messagesByThread);
+  const unreadKey = chats ? chats.flatMap((each) => each.unreadThreadIds).join("\n") : null;
   const unreadThreadIds = useMemo(
-    () => (chats ? new Set(chats.flatMap((group) => group.unreadThreadIds)) : null),
-    [chats],
+    () => (unreadKey === null ? null : new Set(unreadKey ? unreadKey.split("\n") : [])),
+    [unreadKey],
   );
   useEffect(
     () =>
       markShownLanes(
         data,
-        stream && (stream.groupKind !== "group" || group) ? stream.items : null,
+        stream && (stream.groupKind !== "group" || hasGroup) ? stream.items : null,
         shownLane,
         unreadThreadIds,
         visible,
+        clears,
       ),
-    [data, stream, group, shownLane, unreadThreadIds, visible],
+    [data, stream, hasGroup, shownLane, unreadThreadIds, visible, clears],
+  );
+  useFreshRead(
+    view,
+    visible && state.fromCache === true && (group?.unreadThreadIds.length ?? 0) > 0,
+    retry,
   );
   const byId = useMemo(() => byIdOf(stream?.items.map((item) => item.message) ?? []), [stream]);
   const postPollThreadIds = useMemo(() => unresolvedPostPollThreads(items ?? []), [items]);
@@ -1188,11 +1211,12 @@ function Thread({
       ),
     [],
   );
-  useEffect(
-    () =>
-      markShown(data, thread ? shownMessages(thread.messages, messageId, onScreen) : null, visible),
-    [data, thread, messageId, onScreen, visible],
-  );
+  const fresh = !state.fromCache && state.value !== null;
+  useEffect(() => {
+    const shown = thread ? shownMessages(thread.messages, messageId, onScreen) : null;
+    markShown(data, shown, visible, fresh && shown?.length === thread?.messages.length);
+  }, [data, thread, messageId, onScreen, visible, fresh]);
+  useFreshRead(view, visible && state.fromCache === true, retry);
   const byId = useMemo(() => byIdOf(thread?.messages ?? []), [thread]);
   const shown = useMemo(() => shownById(thread?.messages ?? []), [thread]);
   const bases = useMemo(

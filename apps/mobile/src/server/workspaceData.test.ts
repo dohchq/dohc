@@ -950,7 +950,7 @@ describe("a workspace's read marks", () => {
       role: "member",
       cache: createReadCache(),
     });
-    await data.markRead("thread-1", "message-1");
+    await data.markRead("thread-1", "message-1", false);
     expect(count(server, "/sync/ws-a/ops/markRead")).toBe(0);
     data.stop();
   });
@@ -966,14 +966,14 @@ describe("a workspace's read marks", () => {
       ops({ ok: true }, "0.1.1"),
     );
     const { data } = open(server);
-    data.markRead("thread-1", "message-1");
-    data.markRead("thread-1", "message-1");
+    data.markRead("thread-1", "message-1", false);
+    data.markRead("thread-1", "message-1", false);
     await vi.waitFor(() => expect(count(server, path)).toBe(1));
-    data.markRead("thread-1", "message-2");
+    data.markRead("thread-1", "message-2", false);
     await vi.waitFor(() => expect(count(server, path)).toBe(2));
     // The failed mark is sent again once a screen shows the message again, after the failure lands.
     await vi.waitFor(() => {
-      data.markRead("thread-1", "message-2");
+      data.markRead("thread-1", "message-2", false);
       expect(count(server, path)).toBe(3);
     });
     expect(server.calls.filter((call) => call.path === path).map((call) => call.body)).toEqual([
@@ -982,7 +982,7 @@ describe("a workspace's read marks", () => {
       { threadId: "thread-1", messageId: "message-2" },
     ]);
     data.stop();
-    data.markRead("thread-2", "message-3");
+    data.markRead("thread-2", "message-3", false);
     await settled();
     expect(count(server, path)).toBe(3);
   });
@@ -999,11 +999,11 @@ describe("a read mark the server couldn't send", () => {
       ops({ ok: true }, "0.1.1"),
     );
     const { data } = open(server);
-    await data.markRead("thread-1", "message-1");
+    await data.markRead("thread-1", "message-1", false);
     expect(count(server, path)).toBe(1);
-    await data.markRead("thread-1", "message-1");
+    await data.markRead("thread-1", "message-1", false);
     expect(count(server, path)).toBe(2);
-    await data.markRead("thread-1", "message-1");
+    await data.markRead("thread-1", "message-1", false);
     expect(count(server, path)).toBe(2);
   });
 
@@ -1019,11 +1019,225 @@ describe("a read mark the server couldn't send", () => {
       onGone,
     });
     data.resume();
-    await data.markRead("thread-1", "message-1");
+    await data.markRead("thread-1", "message-1", false);
     expect(onGone).toHaveBeenCalledTimes(1);
     expect(data.state(views.files)).toMatchObject({ value: null, problem: "refused" });
-    await data.markRead("thread-2", "message-2");
+    await data.markRead("thread-2", "message-2", false);
     expect(count(server, path)).toBe(1);
+  });
+});
+
+describe("a read mark that clears its chat", () => {
+  const CHATS = "/sync/ws-a/ops/groupsFull";
+  const MARK = "/sync/ws-a/ops/markRead";
+  const TOOK = ops({ ok: true }, "0.5.2");
+  const BUSY: Answer = { status: 503, body: { ok: false, code: "server_busy" } };
+  const unread = (...threads: [string, number][]) =>
+    ops(
+      {
+        ok: true,
+        groups: [
+          {
+            id: "channel-1",
+            name: "Trip",
+            slug: "trip",
+            kind: "group",
+            threadCount: threads.length,
+            threads: threads.map(([id, unreadCount]) => ({
+              id,
+              title: "",
+              messageCount: 2,
+              unreadCount,
+              updatedAtMs: 1,
+            })),
+          },
+        ],
+      },
+      "0.5.2",
+    );
+  const shown = (data: ReturnType<typeof open>["data"]) =>
+    data.state(views.chats).value?.map((group) => group.unreadCount);
+
+  async function chats(server: Server, ...threads: [string, number][]) {
+    server.on("POST", CHATS, unread(...threads));
+    server.on("GET", feedPath("ws-a", "0.5.2"), held);
+    const { data, cache } = open(server);
+    data.subscribe(views.chats, () => {});
+    await vi.waitFor(() => expect(data.state(views.chats).value).not.toBeNull());
+    return { data, cache };
+  }
+
+  it("takes the chat lane's count off its group at once, keeps it through an earlier read, and shows the server's after", async () => {
+    const server = testServer();
+    const { data, cache } = await chats(server, ["thread-chat", 2], ["thread-post", 1]);
+    expect(shown(data)).toEqual([3]);
+    const mark = deferred<Answer>();
+    server.on("POST", MARK, () => mark.promise);
+    void data.markRead("thread-chat", "message-2", true);
+    expect(shown(data)).toEqual([1]);
+    expect(cache.get(cacheScope(signInTo(server), "ws-a"), "chats")?.value).toMatchObject([
+      { unreadCount: 3 },
+    ]);
+    await data.refresh(views.chats);
+    expect(shown(data)).toEqual([1]);
+
+    server.on("POST", CHATS, unread(["thread-chat", 1], ["thread-post", 1]));
+    mark.resolve(TOOK);
+    await vi.waitFor(() => expect(shown(data)).toEqual([2]));
+    expect(count(server, CHATS)).toBe(3);
+    expect(count(server, MARK)).toBe(1);
+  });
+
+  it("shows the server's count again when the correcting read fails", async () => {
+    const server = testServer();
+    const { data } = await chats(server, ["thread-chat", 2]);
+    server.on("POST", MARK, TOOK);
+    server.on("POST", CHATS, BUSY);
+    await data.markRead("thread-chat", "message-2", true);
+    await vi.waitFor(() => expect(count(server, CHATS)).toBe(2));
+    await vi.waitFor(() => expect(data.state(views.chats).problem).not.toBeNull());
+    expect(shown(data)).toEqual([2]);
+  });
+
+  it("shows the count again when the mark fails, and sends it again at the next showing with no read between", async () => {
+    const server = testServer();
+    const { data } = await chats(server, ["thread-chat", 2]);
+    server.on("POST", MARK, BUSY, TOOK);
+    await data.markRead("thread-chat", "message-2", true);
+    expect(shown(data)).toEqual([2]);
+    const again = data.markRead("thread-chat", "message-2", true);
+    expect(shown(data)).toEqual([0]);
+    await again;
+    expect(count(server, MARK)).toBe(2);
+    await vi.waitFor(() => expect(count(server, CHATS)).toBe(2));
+  });
+
+  it("changes nothing for a mark that doesn't clear, a chat already read, or a workspace the account joined, until one clears", async () => {
+    const server = testServer();
+    const { data } = await chats(server, ["thread-chat", 2], ["thread-read", 0]);
+    server.on("POST", MARK, TOOK);
+    await data.markRead("thread-chat", "message-2", false);
+    await data.markRead("thread-read", "message-3", true);
+    await settled();
+    expect(shown(data)).toEqual([2]);
+    expect(count(server, CHATS)).toBe(1);
+    void data.markRead("thread-chat", "message-2", true);
+    expect(shown(data)).toEqual([0]);
+
+    const joined = createWorkspaceData({
+      signIn: signInTo(server),
+      workspaceId: "ws-a",
+      role: "member",
+      cache: createReadCache(),
+    });
+    joined.resume();
+    joined.subscribe(views.chats, () => {});
+    await vi.waitFor(() => expect(joined.state(views.chats).value).not.toBeNull());
+    await joined.markRead("thread-chat", "message-2", true);
+    expect(joined.state(views.chats).value?.map((group) => group.unreadCount)).toEqual([2]);
+    expect(count(server, MARK)).toBe(2);
+    joined.stop();
+  });
+
+  it("starts one correcting read for a chat left open, however many chats answers follow", async () => {
+    const server = testServer();
+    const { data } = await chats(server, ["thread-chat", 2]);
+    server.on("POST", MARK, TOOK);
+    server.on("POST", CHATS, unread(["thread-chat", 0]));
+    await data.markRead("thread-chat", "message-2", true);
+    await vi.waitFor(() => expect(count(server, CHATS)).toBe(2));
+    for (let answer = 0; answer < 3; answer += 1) {
+      await data.refresh(views.chats);
+      await data.markRead("thread-chat", "message-2", true);
+    }
+    await settled();
+    expect(count(server, CHATS)).toBe(5);
+    expect(count(server, MARK)).toBe(1);
+    expect(shown(data)).toEqual([0]);
+  });
+
+  it("clears once a fresh read shows the message a cached screen marked, whether or not that mark has answered", async () => {
+    for (const order of ["mark answered first", "fresh read first"] as const) {
+      const server = testServer();
+      const { data } = await chats(server, ["thread-chat", 2]);
+      const mark = deferred<Answer>();
+      server.on("POST", MARK, () => mark.promise);
+      const cached = data.markRead("thread-chat", "message-2", false);
+      expect(shown(data), order).toEqual([2]);
+      if (order === "mark answered first") {
+        mark.resolve(TOOK);
+        await cached;
+        void data.markRead("thread-chat", "message-2", true);
+        expect(shown(data), order).toEqual([0]);
+      } else {
+        void data.markRead("thread-chat", "message-2", true);
+        expect(shown(data), order).toEqual([0]);
+        expect(count(server, CHATS), order).toBe(1);
+        mark.resolve(TOOK);
+        await cached;
+      }
+      await vi.waitFor(() => expect(count(server, CHATS), order).toBe(2));
+      server.on("POST", CHATS, unread(["thread-chat", 0]));
+      for (let answer = 0; answer < 3; answer += 1) {
+        await data.refresh(views.chats);
+        await data.markRead("thread-chat", "message-2", true);
+      }
+      await settled();
+      expect(count(server, CHATS), order).toBe(5);
+      expect(count(server, MARK), order).toBe(1);
+    }
+  });
+
+  it("reads a chat shown from the cache once after a relaunch, and its fresh answer's mark clears", async () => {
+    const server = testServer();
+    server.on("POST", CHATS, unread(["thread-chat", 2]));
+    server.on("POST", "/sync/ws-a/ops/chat", ops(thread("thread-chat", "hello"), "0.5.2"));
+    server.on("GET", feedPath("ws-a", "0.5.2"), held);
+    server.on("POST", MARK, TOOK);
+    const cache = createReadCache();
+    const view = views.thread("thread-chat");
+    const first = open(server, "ws-a", cache).data;
+    first.subscribe(views.chats, () => {});
+    first.subscribe(view, () => {});
+    await vi.waitFor(() => expect(first.state(view).value).not.toBeNull());
+    await vi.waitFor(() => expect(first.state(views.chats).value).not.toBeNull());
+    first.stop();
+
+    const { data } = open(server, "ws-a", cache);
+    data.subscribe(views.chats, () => {});
+    data.subscribe(view, () => {});
+    expect(data.state(view).fromCache).toBe(true);
+    await data.markRead("thread-chat", "message-1", false);
+    expect(shown(data)).toEqual([2]);
+    data.retry(view);
+    data.retry(view);
+    await vi.waitFor(() => expect(data.state(view).fromCache).toBeFalsy());
+    expect(count(server, "/sync/ws-a/ops/chat")).toBe(2);
+    void data.markRead("thread-chat", "message-1", true);
+    expect(shown(data)).toEqual([0]);
+    await vi.waitFor(() => expect(count(server, CHATS)).toBe(2));
+    expect(count(server, MARK)).toBe(1);
+  });
+
+  it("sends a cached screen's mark for the last message seen when it closes before its fresh read, and clears nothing", async () => {
+    const server = testServer();
+    const { data } = await chats(server, ["thread-chat", 2]);
+    server.on("POST", MARK, TOOK);
+    const view = views.thread("thread-chat");
+    const fresh = deferred<Answer>();
+    server.on("POST", "/sync/ws-a/ops/chat", () => fresh.promise);
+    const close = data.subscribe(view, () => {});
+    data.retry(view);
+    await data.markRead("thread-chat", "message-1", false);
+    close();
+    fresh.resolve(ops(thread("thread-chat", "newer"), "0.5.2"));
+    await settled();
+    expect(server.calls.filter((call) => call.path === MARK).map((call) => call.body)).toEqual([
+      { threadId: "thread-chat", messageId: "message-1" },
+    ]);
+    expect(shown(data)).toEqual([2]);
+    void data.markRead("thread-chat", "message-2", true);
+    expect(shown(data)).toEqual([0]);
   });
 });
 
