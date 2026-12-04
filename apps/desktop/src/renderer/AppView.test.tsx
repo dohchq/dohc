@@ -10,7 +10,7 @@ import type {
 } from "../ipc/ownerAppPublicationContract";
 import { DEFAULT_WORKSPACE_SETTINGS } from "../workspaces/workspaceSettings";
 import { deferred } from "../testing/deferred";
-import { APP_CRASHED, APP_OPEN_FAILED } from "./AppView";
+import { APP_CRASHED, APP_LIMIT, APP_OPEN_FAILED } from "./AppView";
 import { SitePreviewPage } from "./SitePreviewPage";
 
 configure({ asyncUtilTimeout: 10_000 });
@@ -324,7 +324,7 @@ describe("an owner app in its tab", () => {
       errorCode: -102,
       errorDescription: "ERR_CONNECTION_REFUSED",
     });
-    expect(screen.getByTestId("app-view-retry")).toBeTruthy();
+    expect(within(screen.getByTestId("app-view-retry")).getByText(APP_OPEN_FAILED)).toBeTruthy();
     expect(screen.queryByTestId("app-view-webview")).toBeNull();
     expect(notices.report).toHaveBeenLastCalledWith(
       expect.objectContaining({ message: APP_OPEN_FAILED }),
@@ -336,7 +336,17 @@ describe("an owner app in its tab", () => {
     expect(notices.report).toHaveBeenLastCalledWith(
       expect.objectContaining({ message: APP_CRASHED }),
     );
-    expect(screen.getByTestId("app-view-retry")).toBeTruthy();
+    expect(within(screen.getByTestId("app-view-retry")).getByText(APP_CRASHED)).toBeTruthy();
+  });
+
+  it("says to close another app when too many are open, and Try again opens it", async () => {
+    appView.mockRejectedValueOnce(new Error(APP_LIMIT));
+    render(<Page />);
+    const failed = within(await screen.findByTestId("app-view-retry"));
+    expect(failed.getByText(APP_LIMIT)).toBeTruthy();
+    await userEvent.setup().click(failed.getByRole("button", { name: "Try again" }));
+    await openedView();
+    expect(opens()).toBe(2);
   });
 
   it("closes the app when its approval ends, and says so after a relaunch finds it unapproved", async () => {

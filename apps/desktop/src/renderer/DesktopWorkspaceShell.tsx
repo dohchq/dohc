@@ -1,5 +1,6 @@
 import type { GraphNode } from "./workbench/graphData";
 import { useTypingRecoveryNotices } from "./shell/useTypingRecoveryNotices";
+import { useCommandNotices } from "./shell/commandNotices";
 import { useProtectedCopyNotices } from "./shell/useProtectedCopyNotices";
 import { useOutsideChangeNotices } from "./shell/useOutsideChangeNotices";
 import { isRefusalNoticeKind } from "../notices/refusalNoticeKind";
@@ -7410,6 +7411,11 @@ function WorkspaceShell(props: {
       desktopUpdate.state?.status,
     ],
   );
+  const { stepZoom, exportWorkspace } = useCommandNotices(
+    workspaceId,
+    props.userSettings?.settings.appearance.zoomLevel,
+    { reportShellError, reportShellFailure, setShellRetryBusy, showSuccessNotice, clearIdentity },
+  );
   const commandHandlers = useMemo<CommandHandlers>(
     () => ({
       "new-file": () => openNewPage(""),
@@ -7423,10 +7429,7 @@ function WorkspaceShell(props: {
       "quick-open": () => setQuickOpenOpen(true),
       "open-workspace": () => void openWorkspaceFolder(),
       "import-files": () => void importFiles("palette"),
-      "export-workspace": () =>
-        void bridge()
-          .exportWorkspaceZip({ workspaceId })
-          .catch((error) => reportShellError("dohc could not export this workspace.", error)),
+      "export-workspace": () => void exportWorkspace(),
       "toggle-sidebar": toggleSidePanel,
       "close-tab": closeActiveTab,
       "reopen-closed-tab": reopenClosedTab,
@@ -7453,18 +7456,9 @@ function WorkspaceShell(props: {
       "install-update": () => void runDesktopUpdate("install"),
       "whats-new": () => openVirtualTab(WHATS_NEW_TAB_PATH),
       "toggle-theme": toggleTheme,
-      "zoom-in": () =>
-        void bridge()
-          .stepWindowZoom({ step: "in" })
-          .catch((error) => reportShellError("dohc could not change the window zoom.", error)),
-      "zoom-out": () =>
-        void bridge()
-          .stepWindowZoom({ step: "out" })
-          .catch((error) => reportShellError("dohc could not change the window zoom.", error)),
-      "zoom-reset": () =>
-        void bridge()
-          .stepWindowZoom({ step: "reset" })
-          .catch((error) => reportShellError("dohc could not change the window zoom.", error)),
+      "zoom-in": () => void stepZoom("in"),
+      "zoom-out": () => void stepZoom("out"),
+      "zoom-reset": () => void stepZoom("reset"),
       ...Object.fromEntries(
         pinnedApps.map(
           (app) =>
@@ -7494,9 +7488,9 @@ function WorkspaceShell(props: {
       openEditorGroupRight,
       openSettings,
       openVersionsTab,
-      reportShellError,
+      exportWorkspace,
+      stepZoom,
       toggleSource,
-      workspaceId,
     ],
   );
   const runCommand = useCallback(

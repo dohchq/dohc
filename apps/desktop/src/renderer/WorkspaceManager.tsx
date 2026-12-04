@@ -37,6 +37,8 @@ import { ipcErrorMessage } from "./ipcError";
 import { REMOVE_FAILED, RemoveFromListDialog } from "./RemoveFromListDialog";
 import { GhostButton, IconButton } from "./ui/controls";
 import { Menu } from "./ui/Menu";
+import { PendingStateAt } from "./ui/PendingState";
+import { usePendingPhase } from "./ui/useShownAfter";
 import { removalFacts } from "./workspaceRemoval";
 import { PathLine } from "./ui/PathLine";
 import { useCommitOnRelease } from "./workbench/useCommitOnRelease";
@@ -146,43 +148,52 @@ const rowIdentity = (action: RowAction, workspaceId: string) =>
 function WorkspaceRow(props: {
   workspace: Workspace;
   current: boolean;
+  opening: boolean;
   onOpen: () => void;
   onReveal: () => void;
   onRemove: () => void;
 }) {
   const [menuOpen, setMenuOpen] = useState(false);
   const label = `More for ${workspaceName(props.workspace)}`;
+  const opening = usePendingPhase(props.opening);
 
   return (
     <li
       data-testid="workspace-manager-row"
       data-workspace-id={props.workspace.workspaceId}
-      className={`group relative flex items-center gap-2 rounded-lg px-3 py-2.5 transition-colors ${
-        props.current ? "bg-selected font-medium" : "hover:bg-hover"
+      className={`dohc-row-open group flex items-center gap-2 rounded-lg px-3 py-2.5 transition-colors ${
+        props.current ? "bg-selected font-medium" : ""
       }`}
     >
-      <button
-        type="button"
-        title={displayPath(props.workspace.rootPath)}
-        onClick={props.onOpen}
-        className="flex min-w-0 flex-1 items-center gap-2 text-left"
-      >
-        {props.workspace.kind === "shared" || props.workspace.shareView ? (
-          <Link2 size={14} aria-hidden className="shrink-0 text-subtle" />
-        ) : (
-          <Folder size={14} aria-hidden className="shrink-0 text-subtle" />
-        )}
-        <span className="flex min-w-0 flex-1 flex-col">
-          <span className="flex min-w-0 items-center gap-1.5 text-[13px] font-medium leading-5 text-ink">
-            <span className="truncate">{workspaceName(props.workspace)}</span>
-            {props.workspace.shareView?.membership ? <JoinedWorkspaceMark /> : null}
-          </span>
+      {props.workspace.kind === "shared" || props.workspace.shareView ? (
+        <Link2 size={14} aria-hidden className="shrink-0 text-subtle" />
+      ) : (
+        <Folder size={14} aria-hidden className="shrink-0 text-subtle" />
+      )}
+      <div className="flex min-w-0 flex-1 flex-col">
+        <button
+          type="button"
+          title={displayPath(props.workspace.rootPath)}
+          onClick={props.onOpen}
+          className={`dohc-row-open-target flex min-w-0 items-center gap-1.5 text-left text-[13px] font-medium leading-5 text-ink ${props.opening ? "after:cursor-wait" : ""}`}
+        >
+          <span className="truncate">{workspaceName(props.workspace)}</span>
+          {props.workspace.shareView?.membership ? <JoinedWorkspaceMark /> : null}
+        </button>
+        {opening === "quiet" ? (
           <PathLine
             path={displayPath(props.workspace.rootPath)}
             className="text-[12px] leading-4 text-subtle"
           />
-        </span>
-      </button>
+        ) : (
+          <PendingStateAt
+            label="Opening…"
+            stalled="Its window has not finished loading."
+            phase={opening}
+            className="flex flex-col [animation-delay:0ms]!"
+          />
+        )}
+      </div>
       {/* One slot at the end: when it was last opened at rest, the row menu
           on hover, focus, or while open. Nothing else moves. */}
       <div className="relative grid size-7 shrink-0 place-items-center">
@@ -251,6 +262,7 @@ export function WorkspaceManager(props: {
   const [privacyOpen, setPrivacyOpen] = useState(false);
   const [pendingPrivacy, setPendingPrivacy] = useState<Partial<PrivacySettings>>({});
   const [removing, setRemovingState] = useState<RemovalDialog | null>(null);
+  const [opening, setOpening] = useState<readonly string[]>([]);
   // Written only with the state, so two requests in one turn see each other
   // whenever React renders.
   const removingRef = useRef<RemovalDialog | null>(null);
@@ -500,6 +512,7 @@ export function WorkspaceManager(props: {
   workspacesRef.current = props.workspaces;
 
   async function open(workspace: Workspace) {
+    setOpening((ids) => [...ids, workspace.workspaceId]);
     try {
       await props.onOpenWorkspace(workspace);
       clearIdentity(rowIdentity("open", workspace.workspaceId));
@@ -511,6 +524,8 @@ export function WorkspaceManager(props: {
         cause,
         () => void open(workspace),
       );
+    } finally {
+      setOpening((ids) => ids.toSpliced(ids.indexOf(workspace.workspaceId), 1));
     }
   }
 
@@ -705,6 +720,7 @@ export function WorkspaceManager(props: {
                   key={workspace.workspaceId}
                   workspace={workspace}
                   current={workspace.workspaceId === props.current?.workspaceId}
+                  opening={opening.includes(workspace.workspaceId)}
                   onOpen={() => void open(workspace)}
                   onReveal={() => void reveal(workspace)}
                   onRemove={() => requestRemoval(workspace)}

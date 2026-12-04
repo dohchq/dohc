@@ -37,6 +37,7 @@ export function JoinedWorkspaceMark() {
   return (
     <span
       data-testid="workspace-joined-mark"
+      data-row-above
       role="img"
       aria-label="Joined workspace"
       title="Joined workspace"
